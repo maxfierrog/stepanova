@@ -505,7 +505,12 @@ impl App {
             Report::Input(Event::Tap(at)) | Report::Tap(at) => {
                 self.hit(*at) != undo
             },
-            Report::Input(Event::Fingers(_) | Event::Power) => false,
+            Report::Input(
+                Event::Fingers(_)
+                | Event::Power
+                | Event::Drag { .. }
+                | Event::Pinch { .. },
+            ) => false,
             Report::Rendered(_) | Report::Quit => false,
             _ => true,
         }
@@ -909,6 +914,30 @@ mod test {
         app.desk.lock();
         act(&mut app, Report::Tap(UNDO));
         assert_eq!(app.desk.len(), 1);
+    }
+
+    #[test]
+    fn scrolling_or_pinching_the_library_keeps_undo() {
+        let (mut app, tasks) = library();
+        act(&mut app, Event::Press(THUMB).into());
+        let delete = select::Id::Toggle(select::Action::Delete);
+        app.shelf
+            .choose(delete, &mut app.ports);
+        app.shelf
+            .choose(select::Id::Done, &mut app.ports);
+        let (from, to) = (Point::new(800, 1500), Point::new(800, 700));
+        act(&mut app, Event::Drag { from, to }.into());
+        let spread = [Point::new(700, 1000), Point::new(900, 1000)];
+        let wider = [Point::new(600, 1000), Point::new(1000, 1000)];
+        act(
+            &mut app,
+            Event::Pinch {
+                from: spread,
+                to: wider,
+            }
+            .into(),
+        );
+        assert!(tasks.try_recv().is_err(), "nothing deleted yet");
     }
 
     #[test]

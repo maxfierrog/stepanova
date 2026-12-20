@@ -7,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod arb;
 pub mod codec;
 pub mod edit;
 pub mod geom;

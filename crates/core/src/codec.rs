@@ -99,7 +99,8 @@ pub struct Reader<'a> {
 }
 
 /// The extension map that ends a record: tags (bit 0 marks a critical
-/// one) with opaque values, kept so unknown ones round-trip.
+/// one) with opaque values, kept so unknown ones round-trip. Tags are kept
+/// in their encoded order, so two maps with the same tags are equal.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Ext {
     tags: Vec<(u16, Vec<u8>)>,
@@ -353,7 +354,10 @@ impl Ext {
     pub fn with(mut self, tag: u16, value: Vec<u8>) -> Self {
         self.tags
             .retain(|(t, _)| *t != tag);
-        self.tags.push((tag, value));
+        let at = self
+            .tags
+            .partition_point(|(t, _)| key(*t) < key(tag));
+        self.tags.insert(at, (tag, value));
         self
     }
 }

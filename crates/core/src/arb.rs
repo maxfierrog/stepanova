@@ -1,0 +1,245 @@
+//! # Arb Module
+//!
+//! Property tests over the format: random values of its types, and the
+//! properties every decoder and every edit must keep. Decoders never panic,
+//! values round trip, bytes a decoder accepts are the ones the encoder
+//! writes for what it read, and an edit's inverse restores the tree.
+
+use proptest::collection::vec;
+use proptest::prelude::*;
+
+use crate::codec::Ext;
+use crate::codec::Object;
+use crate::codec::open;
+use crate::codec::seal;
+use crate::edit::Edit;
+use crate::geom::Point;
+use crate::geom::Rect;
+use crate::geom::Sp;
+use crate::glyph::Body;
+use crate::glyph::Brush;
+use crate::glyph::Doc;
+use crate::glyph::GlyphID;
+use crate::glyph::Highlight;
+use crate::glyph::Paint;
+use crate::glyph::Spot;
+use crate::glyph::Stroke;
+use crate::glyph::Tree;
+use crate::meta::Last;
+use crate::meta::Meta;
+use crate::path::Extractor;
+use crate::path::Quote;
+use crate::path::Span;
+use crate::profile::Clock;
+use crate::profile::Open;
+use crate::profile::Profile;
+use crate::profile::Settings;
+use crate::version::Stamp;
+
+/* CONSTANTS */
+
+const FAR: i64 = 1 << 40;
+
+/* STRATEGIES */
+
+fn sp() -> impl Strategy<Value = Sp> {
+    (-FAR..FAR).prop_map(Sp)
+}
+
+fn point() -> impl Strategy<Value = Point> {
+    (sp(), sp()).prop_map(|(x, y)| Point::new(x, y))
+}
+
+fn paint() -> impl Strategy<Value = Paint> {
+    (0..3u8, 0..3u8).prop_map(|(tone, color)| Paint { tone, color })
+}
+
+fn stroke() -> impl Strategy<Value = Stroke> {
+    let spots = vec((point(), any::<u16>()), 1..12);
+    (spots, paint(), 0..(1i64 << 20)).prop_map(|(spots, paint, radius)| {
+        let spots: Vec<Spot> = spots
+            .into_iter()
+            .map(|(at, pressure)| Spot { at, pressure })
+            .collect();
+        let brush = Brush {
+            min: Sp(radius / 2),
+            max: Sp(radius),
+            version: 1,
+        };
+        Stroke::new(brush, paint, &spots).unwrap()
+    })
+}
+
+fn span() -> impl Strategy<Value = Span> {
+    let quads = vec((0..9u32, point(), point()), 0..4);
+    let words = ("[a-z ]{0,8}", "[a-z ]{0,8}", "[a-z ]{0,8}");
+    (quads, words, 0..100u32, 0..100u32, any::<u8>()).prop_map(
+        |(quads, (before, exact, after), a, b, engine)| {
+            let quads = quads
+                .into_iter()
+                .map(|(page, p, q)| {
+                    let min = Point::new(p.x.min(q.x), p.y.min(q.y));
+                    let max = Point::new(p.x.max(q.x), p.y.max(q.y));
+                    (page, Rect { min, max })
+                })
+                .collect();
+            Span {
+                extractor: Extractor { version: 1, engine },
+                quote: Quote {
+                    before,
+                    after,
+                    exact,
+                },
+                from: a.min(b),
+                to: a.max(b),
+                quads,
+            }
+        },
+    )
+}
+
+fn body() -> impl Strategy<Value = Body> {
+    prop_oneof![
+        6 => stroke().prop_map(Body::Stroke),
+        2 => (span(), paint()).prop_map(|(span, paint)| {
+            Body::Highlight(Highlight { span, paint })
+        }),
+        1 => Just(Body::Page),
+        1 => Just(Body::Canvas),
+    ]
+}
+
+fn edit() -> impl Strategy<Value = Edit> {
+    let one = prop_oneof![
+        3 => (1..40u64, body(), 0..4u32, 0..4u64).prop_map(
+            |(id, body, at, parent)| Edit::Insert {
+                tree: Tree::leaf(GlyphID(id), body),
+                parent: GlyphID(parent),
+                at,
+            }
+        ),
+        1 => (0..40u64).prop_map(|id| Edit::Remove { id: GlyphID(id) }),
+    ];
+    prop_oneof![
+        4 => one.clone(),
+        1 => vec(one, 0..4).prop_map(Edit::Batch),
+    ]
+}
+
+fn meta() -> impl Strategy<Value = Meta> {
+    let last = (
+        point(),
+        proptest::option::of(0..999u32),
+        1..800u32,
+    )
+        .prop_map(|(origin, page, zoom)| Last { origin, page, zoom });
+    let flags = (any::<bool>(), any::<bool>());
+    let tags = vec((10..40u16, vec(any::<u8>(), 0..4)), 0..3);
+    let fields = (
+        proptest::option::of(last),
+        proptest::option::of(0..9u32),
+    );
+    (
+        "[A-Za-z ·]{0,20}",
+        any::<i64>(),
+        any::<i64>(),
+        flags,
+        fields,
+        tags,
+    )
+        .prop_map(
+            |(title, a, b, (hidden, locked), (last, pages), tags)| {
+                let ext = tags
+                    .into_iter()
+                    .filter(|(tag, _)| tag % 2 == 0)
+                    .fold(Ext::default(), |ext, (tag, value)| {
+                        ext.with(tag, value)
+                    });
+                Meta {
+                    created: Stamp(a),
+                    opened: Stamp(b),
+                    hidden,
+                    locked,
+                    pages,
+                    title,
+                    last,
+                    ext,
+                }
+            },
+        )
+}
+
+fn profile() -> impl Strategy<Value = Profile> {
+    let open = || prop_oneof![Just(Open::First), Just(Open::Last)];
+    let clock = prop_oneof![Just(Clock::Full), Just(Clock::Half)];
+    (open(), open(), clock).prop_map(|(thumbs, open, clock)| Profile {
+        settings: Settings {
+            thumbs,
+            open,
+            clock,
+        },
+        ext: Ext::default(),
+    })
+}
+
+/// Arbitrary bytes after a valid header for objects of `T`'s kind, so the
+/// decoder gets past the header and into the body.
+fn bodies<T: Object + 'static>(sample: T) -> impl Strategy<Value = Vec<u8>> {
+    let header = seal(&sample)[..2].to_vec();
+    vec(any::<u8>(), 0..256)
+        .prop_map(move |body| [header.clone(), body].concat())
+}
+
+/* PROPERTIES */
+
+proptest! {
+    #[test]
+    fn decoders_never_panic(bytes in vec(any::<u8>(), 0..512)) {
+        let _ = open::<Edit>(&bytes);
+        let _ = open::<Tree>(&bytes);
+        let _ = open::<Meta>(&bytes);
+        let _ = open::<Profile>(&bytes);
+    }
+
+    #[test]
+    fn accepted_edits_are_what_the_encoder_writes(
+        bytes in bodies(Edit::Remove { id: GlyphID(0) })
+    ) {
+        if let Ok(edit) = open::<Edit>(&bytes) {
+            prop_assert_eq!(seal(&edit), bytes);
+        }
+    }
+
+    #[test]
+    fn accepted_trees_are_what_the_encoder_writes(
+        bytes in bodies(Tree::leaf(GlyphID(0), Body::Canvas))
+    ) {
+        if let Ok(tree) = open::<Tree>(&bytes) {
+            prop_assert_eq!(seal(&tree), bytes);
+        }
+    }
+
+    #[test]
+    fn values_round_trip(edit in edit(), meta in meta(), profile in profile()) {
+        prop_assert_eq!(open::<Edit>(&seal(&edit)), Ok(edit));
+        prop_assert_eq!(open::<Meta>(&seal(&meta)), Ok(meta));
+        prop_assert_eq!(open::<Profile>(&seal(&profile)), Ok(profile));
+    }
+
+    #[test]
+    fn inverses_restore_the_tree(edits in vec(edit(), 1..24)) {
+        let mut doc = Doc::new(Body::Canvas);
+        edits.iter().try_for_each(|edit| {
+            let before = doc.tree();
+            let Ok(inverse) = doc.apply(edit) else {
+                let unchanged = doc.tree() == before;
+                prop_assert!(unchanged, "a refusal changes nothing");
+                return Ok(());
+            };
+            doc.apply(&inverse).unwrap();
+            prop_assert_eq!(doc.tree(), before);
+            doc.apply(edit).unwrap();
+            Ok(())
+        })?;
+    }
+}

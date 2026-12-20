@@ -66,7 +66,8 @@ impl Pages {
 
     /// Asks the worker for what is missing near what `view` shows in
     /// `frame`, at its zoom: each page's part within half a frame of it,
-    /// pages in view first. Forgets the pages no longer near.
+    /// pages in view first. Forgets the pages no longer near, rendered and
+    /// read alike.
     pub(crate) fn prepare(
         &mut self,
         view: &Viewport,
@@ -83,6 +84,8 @@ impl Pages {
         let around = Area::new(x0, y0 - reach, x1, y1 + reach);
         let mut near = self.shown(view, around);
         self.rasters
+            .retain(|n, _| near.contains(n));
+        self.texts
             .retain(|n, _| near.contains(n));
         self.asked
             .retain(|n, _| near.contains(n));

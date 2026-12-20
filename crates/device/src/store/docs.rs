@@ -226,7 +226,12 @@ impl Store {
             } => self.checkpoint(doc, seq, tree, next),
             Task::Journal { edit, doc, seq } => self.journal(doc, seq, &edit),
             Task::Load { reply, doc } => {
-                let _ = reply.send(self.load(doc).ok());
+                let loaded = self.load(doc).inspect_err(|e| {
+                    say(format_args!(
+                        "stepanova: store: load {doc}: {e:#}"
+                    ));
+                });
+                let _ = reply.send(loaded.ok());
                 Ok(())
             },
             Task::Create { doc, meta } => self.create(doc, &meta, Body::Canvas),
@@ -235,7 +240,15 @@ impl Store {
                 replace(&self.dir(doc).join("meta"), &seal(&meta))
             },
             Task::Media { reply, media } => {
-                let _ = reply.send(self.objects.read(&media).ok());
+                let read = self
+                    .objects
+                    .read(&media)
+                    .inspect_err(|e| {
+                        say(format_args!(
+                            "stepanova: store: media {media}: {e}"
+                        ));
+                    });
+                let _ = reply.send(read.ok());
                 Ok(())
             },
             Task::Profile(profile) => {
@@ -260,9 +273,16 @@ impl Store {
         fs::create_dir(&dir)?;
         File::open(self.root.join("docs"))?.sync_all()?;
         let tree = Doc::new(root).tree();
-        let head = self.head(None, &tree, 1)?;
-        replace(&dir.join("refs"), &seal(&Refs { head, seq: 0 }))?;
-        replace(&dir.join("meta"), &seal(meta))
+        let made = self
+            .head(None, &tree, 1)
+            .and_then(|head| {
+                replace(&dir.join("refs"), &seal(&Refs { head, seq: 0 }))?;
+                replace(&dir.join("meta"), &seal(meta))
+            });
+        if made.is_err() {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        made
     }
 
     fn delete(&mut self, doc: DocID) -> Result<()> {
@@ -476,6 +496,8 @@ mod test {
     use super::*;
 
     use std::env;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
     use std::process;
     use std::sync::mpsc::channel;
     use std::thread;
@@ -680,6 +702,26 @@ mod test {
         );
         drop(store);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_create_leaves_nothing_a_journal_could_fill() {
+        let dir = root("failed");
+        let doc = fresh();
+        let mut store = Store::open(&dir).unwrap();
+        let objects = dir.join("objects");
+        let mode = |m| fs::set_permissions(&objects, Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let created = store.create(doc, &meta(), Body::Canvas);
+        mode(0o755).unwrap();
+        assert!(created.is_err());
+        let edit = insert(&Doc::new(Body::Canvas), 50);
+        assert!(
+            store
+                .journal(doc, 1, &edit)
+                .is_err()
+        );
+        assert!(!store.dir(doc).exists());
     }
 
     #[test]

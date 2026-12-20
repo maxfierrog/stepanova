@@ -11,6 +11,7 @@ use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::io;
+use std::io::ErrorKind;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -115,8 +116,20 @@ impl Journal {
 /* Utilities for Journal */
 
 impl Journal {
+    /// A new segment for records from `seq`. The journal's directory is
+    /// made if missing, but never its document's: a journal cannot bring a
+    /// deleted or half-made document back.
     fn segment(&self, seq: u64) -> io::Result<File> {
-        fs::create_dir_all(&self.dir)?;
+        match fs::create_dir(&self.dir) {
+            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+            Err(_) => {},
+            Ok(()) => File::open(
+                self.dir
+                    .parent()
+                    .unwrap_or(&self.dir),
+            )?
+            .sync_all()?,
+        }
         let file = OpenOptions::new()
             .create(true)
             .append(true)

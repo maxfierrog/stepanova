@@ -32,9 +32,13 @@ pub struct Objects {
 /* IMPLEMENTATIONS */
 
 impl Objects {
-    /// The objects under `root`, which is created if missing.
+    /// The objects under `root`, which is created if missing. Temporary
+    /// files that failed or interrupted writes left are removed, so only one
+    /// process may write the objects at a time.
     pub fn open(root: &Path) -> io::Result<Self> {
-        fs::create_dir_all(root.join("tmp"))?;
+        let tmp = root.join("tmp");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp)?;
         Ok(Self {
             root: root.to_path_buf(),
         })
@@ -53,11 +57,12 @@ impl Objects {
             .root
             .join("tmp")
             .join(hash.to_string());
-        let mut file = File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.set_permissions(Permissions::from_mode(READONLY))?;
-        file.sync_all()?;
-        fs::rename(&tmp, &path)?;
+        let _ = fs::remove_file(&tmp);
+        let written = write(&tmp, bytes).and_then(|()| fs::rename(&tmp, &path));
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        written?;
         File::open(shard)?.sync_all()?;
         Ok(hash)
     }
@@ -107,6 +112,14 @@ impl Objects {
             .join(&name[..2])
             .join(name)
     }
+}
+
+/// Writes `bytes` to a new read-only file at `path`, durably.
+fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    file.set_permissions(Permissions::from_mode(READONLY))?;
+    file.sync_all()
 }
 
 #[cfg(test)]

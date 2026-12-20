@@ -57,6 +57,13 @@ pub(crate) struct Book {
     pdf: Pdf,
 }
 
+/// A book's pages being rendered one after another, sharing the fonts and
+/// glyphs they decode, so each is decoded once per book, not once per page.
+pub(crate) struct Press<'a> {
+    cache: RenderCache<'a>,
+    book: &'a Book,
+}
+
 /// A window of a page's pixels, row by row: `size` pixels whose top left is
 /// `at` from the page's top left.
 pub(crate) struct Bitmap {
@@ -148,14 +155,37 @@ impl Book {
         window: (i32, i32, i32, i32),
         shift: (f32, f32),
     ) -> Option<Bitmap> {
+        self.press()
+            .render(n, scale, window, shift)
+    }
+
+    /// A press for rendering its pages one after another.
+    pub(crate) fn press(&self) -> Press<'_> {
+        Press {
+            cache: RenderCache::new(),
+            book: self,
+        }
+    }
+}
+
+impl Press<'_> {
+    /// As [`Book::render`], with the fonts and glyphs decoded for earlier
+    /// pages at hand.
+    pub(crate) fn render(
+        &self,
+        n: usize,
+        scale: f32,
+        window: (i32, i32, i32, i32),
+        shift: (f32, f32),
+    ) -> Option<Bitmap> {
         let draw = || self.draw(n, scale, window, shift);
         catch_unwind(AssertUnwindSafe(draw)).ok()?
     }
 }
 
-/* Utilities for Book */
+/* Utilities for Press */
 
-impl Book {
+impl Press<'_> {
     fn draw(
         &self,
         n: usize,
@@ -163,7 +193,7 @@ impl Book {
         window: (i32, i32, i32, i32),
         shift: (f32, f32),
     ) -> Option<Bitmap> {
-        let page = self.pdf.pages().get(n)?;
+        let page = self.book.pdf.pages().get(n)?;
         let (x, y, w, h) = window;
         let side = |v: i32| {
             u16::try_from(v)
@@ -171,7 +201,6 @@ impl Book {
                 .filter(|v| *v > 0)
         };
         let (width, height) = (side(w)?, side(h)?);
-        let cache = RenderCache::new();
         let mut ctx = RenderContext::new(width, height);
         let offset = Affine::translate((
             f64::from(shift.0) - f64::from(x),
@@ -185,7 +214,7 @@ impl Book {
                 .to_kurbo();
         render_into(
             page,
-            &cache,
+            &self.cache,
             &InterpreterSettings::default(),
             &RenderSettings::default(),
             &mut ctx,

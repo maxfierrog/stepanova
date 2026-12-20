@@ -74,29 +74,52 @@ fn latest(mut jobs: Vec<Job>) -> Vec<Job> {
 }
 
 fn work<R: From<Done>>(queue: &Receiver<Job>, reply: &Sender<R>) {
-    let mut open: Option<(Hash, Book)> = None;
-    while let Ok(first) = queue.recv() {
-        let jobs = latest(
-            iter::once(first)
-                .chain(queue.try_iter())
-                .collect(),
-        );
-        let Some(media) = jobs.first().map(|job| job.media) else {
+    let mut waiting = next(queue);
+    while let Some(jobs) = waiting.take() {
+        let Some(first) = jobs.first() else {
+            waiting = next(queue);
             continue;
         };
-        let ready = open
-            .as_ref()
-            .is_some_and(|(m, _)| *m == media);
-        if !ready {
-            let bytes = Arc::clone(&jobs[0].bytes);
-            open = Book::open(bytes, media).map(|book| (media, book));
+        let bytes = Arc::clone(&first.bytes);
+        waiting = match Book::open(bytes, first.media) {
+            Some(book) => serve(&book, jobs, queue, reply),
+            None => next(queue),
+        };
+    }
+}
+
+/// The jobs waiting once one arrives, of them only the latest, or none if
+/// the app is gone.
+fn next(queue: &Receiver<Job>) -> Option<Vec<Job>> {
+    let first = queue.recv().ok()?;
+    Some(latest(
+        iter::once(first)
+            .chain(queue.try_iter())
+            .collect(),
+    ))
+}
+
+/// Renders `jobs`, and those that follow for the same file, with one press,
+/// until jobs for another file arrive, which it returns, or the app is
+/// gone.
+fn serve<R: From<Done>>(
+    book: &Book,
+    mut jobs: Vec<Job>,
+    queue: &Receiver<Job>,
+    reply: &Sender<R>,
+) -> Option<Vec<Job>> {
+    let press = book.press();
+    let media = book.media();
+    loop {
+        if jobs
+            .first()
+            .is_some_and(|job| job.media != media)
+        {
+            return Some(jobs);
         }
-        let Some((_, book)) = &open else {
-            continue;
-        };
         let gone = jobs.into_iter().any(|job| {
             let raster =
-                book.render(job.page, job.scale, job.window, job.shift);
+                press.render(job.page, job.scale, job.window, job.shift);
             let Some(raster) = raster else {
                 return false;
             };
@@ -109,8 +132,9 @@ fn work<R: From<Done>>(queue: &Receiver<Job>, reply: &Sender<R>) {
             reply.send(done.into()).is_err()
         });
         if gone {
-            return;
+            return None;
         }
+        jobs = next(queue)?;
     }
 }
 

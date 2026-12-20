@@ -101,19 +101,27 @@ impl Viewport {
         self.zoom
     }
 
-    /// The view as a document's last screen.
-    pub(crate) fn last(&self) -> Last {
+    /// The view as a document's last screen, its top left point in the
+    /// space of page `page`, whose frame starts at `frame`, or of the
+    /// document if there is no page.
+    pub(crate) fn last(&self, page: Option<u32>, frame: geom::Point) -> Last {
+        let x = self.origin.x.0 - frame.x.0;
+        let y = self.origin.y.0 - frame.y.0;
         Last {
-            origin: self.origin,
+            origin: geom::Point::new(Sp(x), Sp(y)),
             zoom: self.zoom,
+            page,
         }
     }
 
-    /// The view a document's last screen was seen from.
-    pub(crate) fn from(last: Last) -> Self {
+    /// The view a document's last screen was seen from, its page's frame
+    /// starting at `frame`.
+    pub(crate) fn from(last: Last, frame: geom::Point) -> Self {
+        let x = last.origin.x.0 + frame.x.0;
+        let y = last.origin.y.0 + frame.y.0;
         Self {
             zoom: last.zoom.clamp(ZOOM.0, ZOOM.1),
-            origin: last.origin,
+            origin: geom::Point::new(Sp(x), Sp(y)),
         }
     }
 

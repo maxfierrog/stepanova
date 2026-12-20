@@ -7,6 +7,7 @@
 //! document selected, the About card can open over the grid, and the bar
 //! hides while it is open.
 
+use stepanova_core::geom::Point;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
 use stepanova_core::profile::Open;
@@ -16,7 +17,6 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use crate::canvas::layout::Layout;
 use crate::canvas::note::Note;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
@@ -33,7 +33,6 @@ use crate::reader::pdf;
 use crate::reader::pdf::Book;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
-use crate::ui::geom::Point;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 
@@ -115,20 +114,22 @@ impl Shelf {
             .into_iter()
             .for_each(|(doc, meta)| {
                 let last = match thumbs {
-                    Open::Last => meta.last.map(Viewport::from),
+                    Open::Last => meta.last,
                     Open::First => None,
                 };
                 let picture = ports.load(doc).and_then(|l| {
                     let Some(media) = pdf::media(&l.doc) else {
-                        let view = last.unwrap_or_default();
+                        let origin = Point::default();
+                        let view = last.map(|v| Viewport::from(v, origin));
+                        let view = view.unwrap_or_default();
                         return preview(&Note::open(l.doc, None), view, size.0);
                     };
                     let bytes = Arc::new(ports.media(media)?);
                     let book = Book::open(bytes, media)?;
-                    let middle = Point::new(size.0 / 2, size.1 / 2);
-                    let layout = Layout::column(&book.sizes());
-                    let page = last.map_or(0, |v| layout.page(v.sp(middle)));
-                    cover(&book, &l.doc, page)
+                    let page = last
+                        .and_then(|v| v.page)
+                        .unwrap_or(0);
+                    cover(&book, &l.doc, page as usize)
                 });
                 if let Some(picture) = picture {
                     self.previews.insert(doc, picture);

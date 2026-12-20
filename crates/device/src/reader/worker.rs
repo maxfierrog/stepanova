@@ -3,11 +3,12 @@
 //! The page renderer's own thread, so rendering a PDF page never holds up
 //! the app. It is asked for pages of one file at one scale; while it works,
 //! requests pile up, and it then renders only those for the file and zoom
-//! asked for last, oldest first, dropping the rest as stale. Each page goes
-//! back to the app as it is done.
+//! asked for last, and of those only the latest for each page, dropping the
+//! rest as stale. Each page goes back to the app as it is done.
 
 use stepanova_core::hash::Hash;
 
+use std::collections::HashSet;
 use std::iter;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -55,20 +56,32 @@ where
 
 /* Utilities for spawn */
 
+/// Of `jobs`, in the order asked, those for the file and zoom asked for
+/// last, and of those only the latest for each page.
+fn latest(mut jobs: Vec<Job>) -> Vec<Job> {
+    let Some(last) = jobs.last() else {
+        return jobs;
+    };
+    let (media, zoom) = (last.media, last.zoom);
+    jobs.retain(|job| job.media == media && job.zoom == zoom);
+    let mut pages = HashSet::new();
+    jobs.reverse();
+    jobs.retain(|job| pages.insert(job.page));
+    jobs.reverse();
+    jobs
+}
+
 fn work<R: From<Done>>(queue: &Receiver<Job>, reply: &Sender<R>) {
     let mut open: Option<(Hash, Book)> = None;
     while let Ok(first) = queue.recv() {
-        let mut jobs: Vec<Job> = iter::once(first)
-            .chain(queue.try_iter())
-            .collect();
-        let Some(last) = jobs.last() else {
+        let jobs = latest(
+            iter::once(first)
+                .chain(queue.try_iter())
+                .collect(),
+        );
+        let Some(media) = jobs.first().map(|job| job.media) else {
             continue;
         };
-        let (media, zoom) = (last.media, last.zoom);
-        jobs.retain(|job| job.media == media && job.zoom == zoom);
-        jobs.reverse();
-        jobs.dedup_by_key(|job| job.page);
-        jobs.reverse();
         let ready = open
             .as_ref()
             .is_some_and(|(m, _)| *m == media);
@@ -95,5 +108,36 @@ fn work<R: From<Done>>(queue: &Receiver<Job>, reply: &Sender<R>) {
         if gone {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn job(page: usize, zoom: u32, y: i32) -> Job {
+        Job {
+            bytes: Arc::new(Vec::new()),
+            media: Hash::of(b"pdf"),
+            window: (0, y, 10, 10),
+            scale: 1.0,
+            page,
+            zoom,
+        }
+    }
+
+    #[test]
+    fn only_the_latest_job_for_each_page_at_the_last_zoom_is_kept() {
+        let jobs = vec![
+            job(0, 70, 0),
+            job(1, 70, 0),
+            job(5, 50, 0),
+            job(0, 70, 9),
+        ];
+        let kept: Vec<(usize, i32)> = latest(jobs)
+            .iter()
+            .map(|job| (job.page, job.window.1))
+            .collect();
+        assert_eq!(kept, [(1, 0), (0, 9)]);
     }
 }

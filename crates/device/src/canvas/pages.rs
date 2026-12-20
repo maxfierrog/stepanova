@@ -2,9 +2,11 @@
 //!
 //! A PDF's pages as the reader shows them: the part of each page within half
 //! a screen of the view, asked of the worker at the view's zoom and kept
-//! while near, painted on the ground between and around the pages. Only
-//! windows near the screen are rendered, so memory stays bounded at any
-//! zoom. What is not rendered yet shows as blank paper.
+//! while near, painted on the ground between and around the pages. A page
+//! up to two screens' worth of pixels is rendered whole, so turning to a
+//! prefetched page shows all of it at once; a larger one, deep in a zoom,
+//! only near the screen, so memory stays bounded at any zoom. What is not
+//! rendered yet shows as blank paper.
 
 use stepanova_core::hash::Hash;
 
@@ -24,6 +26,7 @@ use crate::ui::token::GROUND;
 
 /* CONSTANTS */
 
+const WHOLE: i64 = 2 * 1620 * 2160;
 const BP: f32 = 65_536.0;
 
 /* API STRUCTURES */
@@ -138,7 +141,11 @@ impl Pages {
         let area = self.area(view, page);
         let (x, y, _, _) = area.bounds().unwrap_or_default();
         let need = area.clip(frames.0).shift(-x, -y);
-        let want = area.clip(frames.1).shift(-x, -y);
+        let (w, h) = area.size();
+        let want = match area.pixels() <= WHOLE {
+            true => Area::sized(0, 0, w, h),
+            false => area.clip(frames.1).shift(-x, -y),
+        };
         let held = self
             .rasters
             .get(&page)
@@ -213,5 +220,23 @@ mod test {
         }));
         pages.prepare(&wide, frame, &ports);
         assert!(queue.try_recv().is_err(), "nothing asked twice");
+    }
+
+    #[test]
+    fn at_fit_width_pages_are_asked_for_whole() {
+        let book = Book::open(Arc::new(letter(3)), Hash::of(b"3")).unwrap();
+        let layout = Layout::column(&book.sizes());
+        let mut pages = Pages::new(book, layout);
+        let (jobs, queue) = channel();
+        let ports = Ports::new(channel().0, channel().0, jobs);
+        let frame = Area::sized(0, 0, 1620, 2160);
+        let fit = Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
+        pages.prepare(&fit, frame, &ports);
+        let asked: Vec<Job> = queue.try_iter().collect();
+        assert_eq!(asked.len(), 2);
+        assert!(asked.iter().all(|job| {
+            let area = pages.area(&fit, job.page);
+            job.window == (0, 0, area.size().0, area.size().1)
+        }));
     }
 }

@@ -9,6 +9,7 @@
 //! is left, until another is put on it: the pen rests, and late ink is
 //! wiped.
 
+use stepanova_core::geom;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
@@ -145,8 +146,16 @@ impl Desk {
             },
         }
         if let (Open::Last, Some(last)) = (open, meta.last) {
+            let layout = self
+                .pages
+                .as_ref()
+                .map(Pages::layout);
+            let frame = match (layout, last.page) {
+                (Some(layout), Some(n)) => layout.offset(n as usize),
+                _ => geom::Point::default(),
+            };
             self.note
-                .look(Viewport::from(last));
+                .look(Viewport::from(last, frame));
         }
         self.outline = false;
         self.open = true;
@@ -321,16 +330,24 @@ impl Desk {
         self.open = false;
         let doc = self.entry.doc.take()?;
         let view = self.note.view();
-        self.entry.meta.last = Some(view.last());
+        let layout = self
+            .pages
+            .as_ref()
+            .map(Pages::layout);
+        let last = match layout {
+            Some(layout) => {
+                let page = layout.page(view.sp(Point::new(0, 0)));
+                view.last(Some(page as u32), layout.offset(page))
+            },
+            None => view.last(None, geom::Point::default()),
+        };
+        self.entry.meta.last = Some(last);
         let picture = match (&self.pages, thumbs) {
             (Some(pages), Open::First) => {
                 cover(pages.book(), self.note.doc(), 0)
             },
             (Some(pages), Open::Last) => {
-                let middle = Point::new(size.0 / 2, size.1 / 2);
-                let page = pages
-                    .layout()
-                    .page(view.sp(middle));
+                let page = last.page.unwrap_or(0) as usize;
                 cover(pages.book(), self.note.doc(), page)
             },
             (None, Open::First) => {

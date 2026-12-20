@@ -45,11 +45,16 @@ pub struct Meta {
     pub last: Option<Last>,
 }
 
-/// A screen of a document: the point at its top left, and the zoom.
+/// A screen of a document: the point at its top left, and the zoom. In a
+/// paginated document the point is in the space of a page, so it survives
+/// any change in how the pages are laid out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Last {
-    /// The document point at the screen's top left pixel.
+    /// The point at the screen's top left pixel: in the document, or in
+    /// page `page`.
     pub origin: Point,
+    /// The page whose space `origin` is in, from 0.
+    pub page: Option<u32>,
     /// The zoom, in percent.
     pub zoom: u32,
 }
@@ -85,6 +90,10 @@ impl Encode for Meta {
                 let mut view = Writer::new();
                 view.put(&last.origin);
                 view.uint(u64::from(last.zoom));
+                view.uint(
+                    last.page
+                        .map_or(0, |n| u64::from(n) + 1),
+                );
                 ext.with(LAST, view.finish())
             },
             None => ext,
@@ -114,8 +123,12 @@ impl Decode for Meta {
                 let origin: Point = view.get()?;
                 let zoom =
                     u32::try_from(view.uint()?).map_err(|_| Error::Range)?;
+                let page = match view.uint()? {
+                    0 => None,
+                    n => Some(u32::try_from(n - 1).map_err(|_| Error::Range)?),
+                };
                 view.end()?;
-                Some(Last { origin, zoom })
+                Some(Last { origin, page, zoom })
             },
             None => None,
         };
@@ -153,7 +166,11 @@ mod test {
         assert_eq!(open::<Meta>(&seal(&meta)), Ok(meta.clone()));
         let origin = Point::new(Sp(-5), Sp(1 << 40));
         let flagged = Meta {
-            last: Some(Last { origin, zoom: 70 }),
+            last: Some(Last {
+                page: Some(3),
+                zoom: 70,
+                origin,
+            }),
             pages: Some(608),
             hidden: true,
             locked: true,

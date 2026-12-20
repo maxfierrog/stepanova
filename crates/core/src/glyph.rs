@@ -561,9 +561,13 @@ fn step(r: &mut Reader<'_>, last: Spot) -> Result<Option<Spot>> {
     if r.done() {
         return Ok(None);
     }
-    let x = last.at.x.0 + r.int()?;
-    let y = last.at.y.0 + r.int()?;
-    let pressure = i64::from(last.pressure) + r.int()?;
+    let add = |a: i64, b: i64| {
+        a.checked_add(b)
+            .ok_or(Error::Range)
+    };
+    let x = add(last.at.x.0, r.int()?)?;
+    let y = add(last.at.y.0, r.int()?)?;
+    let pressure = add(i64::from(last.pressure), r.int()?)?;
     let pressure = u16::try_from(pressure).map_err(|_| Error::Range)?;
     let at = Point::new(Sp(x), Sp(y));
     Ok(Some(Spot { at, pressure }))

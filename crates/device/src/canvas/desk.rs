@@ -641,6 +641,15 @@ pub(crate) mod test {
         desk
     }
 
+    /// The panel row at height `points` down the first page.
+    fn row(desk: &Desk, points: f64) -> i32 {
+        let y = Sp((points * 65_536.0) as i64);
+        desk.note
+            .view()
+            .px(geom::Point::new(Sp(0), y))
+            .y
+    }
+
     fn highlighter(desk: &Desk, from: Point, to: Point) -> Stroke {
         let mut ink = Ink::new(Mark::highlight(), desk.note.view());
         ink.push(from, 100);
@@ -771,10 +780,37 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn a_highlighter_on_one_line_never_reaches_the_next() {
+        let (ports, _cmds, _tasks) = ports();
+        let content = "BT /F1 10 Tf 72 700 Td (first line of text) Tj ET \
+                       BT /F1 10 Tf 72 688 Td (second line of text) Tj ET";
+        let mut desk = opened(page(content));
+        let baseline = row(&desk, 92.0);
+        let stroke = highlighter(
+            &desk,
+            Point::new(300, baseline),
+            Point::new(400, baseline),
+        );
+        desk.retire(1, stroke, &ports);
+        let quads = desk
+            .note
+            .drain()
+            .into_iter()
+            .find_map(|edit| match edit {
+                Edit::Insert { tree, .. } => match tree.body {
+                    Body::Highlight(mark) => Some(mark.span.quads.len()),
+                    _ => None,
+                },
+                _ => None,
+            });
+        assert_eq!(quads, Some(1), "one line, not two");
+    }
+
+    #[test]
     fn a_highlighter_just_below_the_text_still_covers_it() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
-        let below = 40 + 98 * 1380 / 612;
+        let below = row(&desk, 97.5);
         let stroke = highlighter(
             &desk,
             Point::new(300, below),

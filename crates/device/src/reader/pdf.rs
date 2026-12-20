@@ -4,7 +4,9 @@
 //! after rotation, origin at the top left, y down), and a window of a page
 //! rendered at a scale as opaque pixels on white, ready to copy into a
 //! strip. Rendering a window rather than the page keeps memory bounded by
-//! the window, whatever the zoom.
+//! the window, whatever the zoom. A panic inside the engine, which a
+//! malformed file can cause, is caught: the file reads as unreadable, or
+//! the window as not rendered.
 
 use hayro::RenderCache;
 use hayro::RenderSettings;
@@ -25,6 +27,8 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::hash::Hash;
 
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
 use std::sync::Arc;
 
 /* CONSTANTS */
@@ -54,8 +58,10 @@ impl Book {
     /// The PDF in `bytes`, stored as `media`, unless it cannot be read or
     /// has no pages.
     pub(crate) fn open(bytes: Arc<Vec<u8>>, media: Hash) -> Option<Self> {
-        let pdf = Pdf::new(Arc::clone(&bytes)).ok()?;
-        (!pdf.pages().is_empty()).then_some(Self { bytes, media, pdf })
+        let data = Arc::clone(&bytes);
+        let pdf = catch_unwind(move || Pdf::new(data).ok()).ok()??;
+        let pages = catch_unwind(AssertUnwindSafe(|| pdf.pages().len()));
+        (pages.unwrap_or(0) > 0).then_some(Self { bytes, media, pdf })
     }
 
     /// The hash the store keeps the file under.
@@ -88,6 +94,19 @@ impl Book {
     /// The window `(x, y, w, h)` of page `n` rendered at `scale` pixels per
     /// point, `(x, y)` from the page's top left.
     pub(crate) fn render(
+        &self,
+        n: usize,
+        scale: f32,
+        window: (i32, i32, i32, i32),
+    ) -> Option<Raster> {
+        catch_unwind(AssertUnwindSafe(|| self.draw(n, scale, window))).ok()?
+    }
+}
+
+/* Utilities for Book */
+
+impl Book {
+    fn draw(
         &self,
         n: usize,
         scale: f32,
@@ -163,6 +182,12 @@ pub(crate) mod test {
 
     /// A PDF of `pages` Letter pages, each with a filled square.
     pub(crate) fn letter(pages: usize) -> Vec<u8> {
+        sheets(pages, (612, 792))
+    }
+
+    /// A PDF of `pages` pages of `size` points, each with a filled square.
+    fn sheets(pages: usize, size: (u32, u32)) -> Vec<u8> {
+        let (w, h) = size;
         let content = "0 g 100 100 200 200 re f";
         let mut objects = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
@@ -174,11 +199,10 @@ pub(crate) mod test {
         ];
         let kids: Vec<String> = (0..pages)
             .map(|n| {
-                objects.push(
-                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+                objects.push(format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] \
                      /Contents 3 0 R >>"
-                        .to_owned(),
-                );
+                ));
                 format!("{} 0 R", 4 + n)
             })
             .collect();
@@ -233,5 +257,14 @@ pub(crate) mod test {
             book.render(0, 1.0, (0, 0, 0, 10))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_page_too_tall_for_the_engine_never_takes_the_app_down() {
+        let bytes = Arc::new(sheets(1, (40, 14_400)));
+        let book = Book::open(bytes, Hash::of(b"tall")).unwrap();
+        let deep = book.render(0, 8.6, (0, 120_000, 345, 460));
+        let top = book.render(0, 8.6, (0, 0, 345, 460));
+        assert!(top.is_some() || deep.is_none());
     }
 }

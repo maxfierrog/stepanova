@@ -3,7 +3,9 @@
 //! The library's state: every document's catalog entry, the previews drawn
 //! so far, the multiselect in progress, and what Undo would restore after
 //! Done. Hidden documents stay in the catalog but off the grid, which shows
-//! the newest opened first. Deleting waits until Undo is gone.
+//! the newest opened first. Deleting waits until Undo is gone. With one
+//! document selected, the About card can open over the grid, and the bar
+//! hides while it is open.
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
@@ -14,6 +16,8 @@ use std::hash::Hash;
 
 use crate::canvas::note::Note;
 use crate::canvas::preview::preview;
+use crate::library::about;
+use crate::library::about::About;
 use crate::library::grid;
 use crate::library::grid::Card;
 use crate::library::select;
@@ -21,6 +25,7 @@ use crate::library::select::Selection;
 use crate::os::clock::day;
 use crate::ports::Ports;
 use crate::store::docs::Task;
+use crate::ui::geom::Area;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 
@@ -31,6 +36,7 @@ pub(crate) struct Shelf {
     previews: HashMap<DocID, Picture>,
     catalog: Vec<(DocID, Meta)>,
     select: Option<Selection>,
+    about: Option<DocID>,
     undo: Option<Undo>,
 }
 
@@ -53,6 +59,7 @@ impl Shelf {
         Self {
             previews: HashMap::new(),
             select: None,
+            about: None,
             undo: None,
             catalog,
         }
@@ -143,10 +150,16 @@ impl Shelf {
                     selection.tap(action);
                 }
             },
+            select::Id::About => self.about = self.single(),
             select::Id::Done => self.apply(ports),
             select::Id::Undo => self.revert(ports),
             select::Id::Count | select::Id::Bar => {},
         }
+    }
+
+    /// Closes the About card, back to multiselect.
+    pub(crate) fn close(&mut self) {
+        self.about = None;
     }
 
     /// Lets go of Undo, deleting for good what Done deleted.
@@ -165,10 +178,21 @@ impl Shelf {
     /// Adds the grid, the multiselect bar, and Undo on a `size` screen.
     pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
     where
-        I: Copy + Eq + Hash + From<grid::Id> + From<select::Id>,
+        I: Copy
+            + Eq
+            + Hash
+            + From<grid::Id>
+            + From<select::Id>
+            + From<about::Id>,
     {
         grid::view(scene, size, &self.cards());
-        if let Some(selection) = &self.select {
+        if let Some(card) = self
+            .about
+            .and_then(|doc| self.card_of(doc, size))
+        {
+            let (thumb, about) = card;
+            about::view(scene, size, thumb, &about);
+        } else if let Some(selection) = &self.select {
             select::bar(scene, size, selection);
         }
         if let Some(undo) = &self.undo {
@@ -184,6 +208,7 @@ impl Shelf {
         let Some(selection) = self.select.take() else {
             return;
         };
+        self.about = None;
         let batch = selection.batch();
         let chosen: Vec<DocID> = selection.docs().collect();
         let before: Vec<(DocID, Meta)> = self
@@ -229,6 +254,34 @@ impl Shelf {
                 self.file(doc, meta, None);
             });
         self.select = Some(undo.selection);
+    }
+
+    fn single(&self) -> Option<DocID> {
+        let mut docs = self.select.as_ref()?.docs();
+        let doc = docs.next()?;
+        docs.next()
+            .is_none()
+            .then_some(doc)
+    }
+
+    /// The thumbnail `doc` hangs from on a `size` screen, and what its About
+    /// card says.
+    fn card_of(&self, doc: DocID, size: (i32, i32)) -> Option<(Area, About)> {
+        let sorted = self.sorted();
+        let n = sorted
+            .iter()
+            .position(|(d, _)| *d == doc)?;
+        let (_, meta) = &sorted[n];
+        let dates = format!(
+            "Created {} · Opened {}",
+            day(meta.created),
+            day(meta.opened)
+        );
+        let about = About {
+            facts: vec!["Note · On device".to_owned(), dates],
+            title: meta.title.clone(),
+        };
+        Some((grid::place(n, size)?, about))
     }
 
     fn sorted(&self) -> Vec<(DocID, Meta)> {
@@ -313,6 +366,20 @@ mod test {
             Ok(Task::Delete { .. })
         ));
         assert!(!shelf.undoable());
+    }
+
+    #[test]
+    fn one_selected_document_opens_its_about_card() {
+        let (mut shelf, mut ports, _tasks) = shelf();
+        shelf.press(0);
+        shelf.choose(select::Id::About, &mut ports);
+        let (thumb, about) = shelf
+            .card_of(shelf.about.unwrap(), (1620, 2160))
+            .unwrap();
+        assert_eq!(thumb.bounds().map(|b| b.0), Some(60));
+        assert_eq!(about.title, "Note");
+        shelf.close();
+        assert!(shelf.about.is_none() && shelf.selecting());
     }
 
     #[test]

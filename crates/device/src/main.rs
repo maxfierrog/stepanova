@@ -19,6 +19,7 @@ mod canvas {
     pub(crate) mod viewport;
 }
 mod library {
+    pub(crate) mod about;
     pub(crate) mod grid;
     pub(crate) mod picker;
     pub(crate) mod select;

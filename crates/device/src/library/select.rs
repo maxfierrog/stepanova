@@ -41,6 +41,8 @@ pub(crate) enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Id {
     Toggle(Action),
+    /// Opens the About card, in place of the count for one document.
+    About,
     Count,
     Done,
     Undo,
@@ -167,11 +169,19 @@ pub(crate) fn bar<I>(
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
-    let count = Slot::Word {
-        text: format!("{} selected", selection.docs.len()),
-        id: Id::Count.into(),
-        kind: BODY_STRONG,
-        mode: Mode::Label,
+    let count = match selection.docs.len() {
+        1 => Slot::Word {
+            text: "About".into(),
+            id: Id::About.into(),
+            mode: Mode::Button,
+            kind: BODY,
+        },
+        n => Slot::Word {
+            text: format!("{n} selected"),
+            id: Id::Count.into(),
+            kind: BODY_STRONG,
+            mode: Mode::Label,
+        },
     };
     let toggles = ACTIONS.iter().map(|action| {
         let toggle = selection.toggles[slot(*action)];

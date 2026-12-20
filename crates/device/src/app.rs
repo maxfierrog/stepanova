@@ -22,6 +22,7 @@ use std::time::Instant;
 
 use crate::canvas::desk::Desk;
 use crate::canvas::panels;
+use crate::library::about;
 use crate::library::grid;
 use crate::library::picker;
 use crate::library::select;
@@ -81,6 +82,7 @@ pub(crate) enum Report {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Id {
     Sidebar(sidebar::Id),
+    About(about::Id),
     Select(select::Id),
     Picker(picker::Id),
     Quick(quick::Id),
@@ -169,6 +171,12 @@ impl From<sidebar::Id> for Id {
 impl From<panes::Id> for Id {
     fn from(id: panes::Id) -> Self {
         Id::Pane(id)
+    }
+}
+
+impl From<about::Id> for Id {
+    fn from(id: about::Id) -> Self {
+        Id::About(id)
     }
 }
 
@@ -307,6 +315,10 @@ impl App {
                 None
             },
             Id::Sidebar(sidebar::Id::Exit) => self.end(After::Return),
+            Id::About(about::Id::Close | about::Id::Outside) => {
+                self.shelf.close();
+                None
+            },
             Id::Picker(picker::Id::Close) => self.go(self.under),
             Id::Pane(id) => self.adjust(id),
             Id::Picker(picker::Id::Blank) => self.blank(),

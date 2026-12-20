@@ -59,16 +59,12 @@ where
         widget::empty(scene, id, size);
         widget::peek(scene, id, size);
     }
-    let columns = (size.0 - 2 * MARGIN + GAP.0) / (THUMB.0 + GAP.0);
-    let rows = (size.1 - TOP - THUMB.1) / (THUMB.1 + GAP.1) + 1;
     cards
         .iter()
-        .take((columns * rows).max(0) as usize)
         .enumerate()
-        .for_each(|(n, card)| {
-            let (row, column) = (n as i32 / columns, n as i32 % columns);
-            let x = MARGIN + column * (THUMB.0 + GAP.0);
-            let y = TOP + row * (THUMB.1 + GAP.1);
+        .filter_map(|(n, card)| Some((n, card, place(n, size)?)))
+        .for_each(|(n, card, area)| {
+            let (x, y, _, _) = area.bounds().unwrap_or_default();
             let lines = (card.title.as_str(), card.date.as_str());
             let preview = card.preview.clone();
             let id = Id::Doc(n).into();
@@ -82,6 +78,20 @@ where
             }
         });
     scene.hole(Area::sized(0, 0, size.0, size.1));
+}
+
+/// Where the thumbnail at position `n` sits on a `size` screen, if it fits.
+pub(crate) fn place(n: usize, size: (i32, i32)) -> Option<Area> {
+    let columns = (size.0 - 2 * MARGIN + GAP.0) / (THUMB.0 + GAP.0);
+    let rows = (size.1 - TOP - THUMB.1) / (THUMB.1 + GAP.1) + 1;
+    let n = i32::try_from(n).ok()?;
+    if columns <= 0 || n >= columns * rows {
+        return None;
+    }
+    let (row, column) = (n / columns, n % columns);
+    let x = MARGIN + column * (THUMB.0 + GAP.0);
+    let y = TOP + row * (THUMB.1 + GAP.1);
+    Some(Area::sized(x, y, THUMB.0, THUMB.1))
 }
 
 #[cfg(test)]

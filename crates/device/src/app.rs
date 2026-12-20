@@ -5,6 +5,9 @@
 //! keeps the status indicator and quick settings, and answers with frames:
 //! strips for every area that changed, found by comparing a fresh scene with
 //! the one on the panel and adding the content the areas say they touched.
+//! Views are pure: device facts are read into the app's state when they may
+//! have changed (a minute's poll, an overlay opening, the clock turning
+//! while it is shown), and the app sleeps until the earliest deadline.
 //! It never touches the panel itself, and the areas reach the screen and the
 //! store only through its ports.
 
@@ -30,6 +33,7 @@ use crate::library::shelf::Shelf;
 use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::clock;
+use crate::os::clock::Now;
 use crate::os::input::Event;
 use crate::os::input::Side;
 use crate::os::light;
@@ -57,7 +61,6 @@ use crate::ui::widget;
 /* CONSTANTS */
 
 const TICK: Duration = Duration::from_secs(60);
-const IDLE: Duration = Duration::from_secs(5);
 const MARGIN: (i32, i32) = (12, 10);
 const FINGERS: usize = 5;
 
@@ -118,11 +121,9 @@ enum View {
 /// The app's state.
 pub(crate) struct App {
     after: Option<After>,
+    readings: Readings,
     settings: Settings,
-    charge: Option<Charge>,
-    battery: Option<u8>,
     scene: Scene<Id>,
-    checked: Instant,
     size: (i32, i32),
     ports: Ports,
     shelf: Shelf,
@@ -131,6 +132,15 @@ pub(crate) struct App {
     lamp: Lamp,
     view: View,
     desk: Desk,
+}
+
+/// The device facts the interface shows, as last read.
+struct Readings {
+    charge: Option<Charge>,
+    battery: Option<u8>,
+    taken: Instant,
+    wifi: bool,
+    now: Now,
 }
 
 /* IMPLEMENTATIONS */
@@ -204,9 +214,7 @@ impl App {
             lamp: Lamp::at(light::level()),
             settings: Settings::new(profile),
             shelf: Shelf::new(catalog),
-            battery: battery::level(),
-            charge: battery::charge(),
-            checked: Instant::now(),
+            readings: Readings::take(),
             under: View::Library,
             scene: Scene::new(),
             view: View::Library,
@@ -240,6 +248,7 @@ impl App {
                 .collect();
             self.desk.save(&mut self.ports);
             self.frame(damage);
+            self.due();
             if stop.is_some() {
                 self.after
                     .get_or_insert(After::Return);
@@ -261,18 +270,38 @@ impl App {
 
 impl App {
     fn wait(&mut self, reports: &Receiver<Report>) -> Option<Report> {
-        let mut next = reports.recv_timeout(IDLE);
+        let mut next = self.receive(reports);
         while let Err(RecvTimeoutError::Timeout) = next {
-            self.idle();
-            next = reports.recv_timeout(IDLE);
+            self.due();
+            next = self.receive(reports);
         }
         next.ok()
     }
 
-    fn idle(&mut self) {
-        if self.checked.elapsed() >= TICK {
-            self.battery = battery::level();
-            self.checked = Instant::now();
+    /// The next report, waiting no later than the earliest deadline.
+    fn receive(
+        &self,
+        reports: &Receiver<Report>,
+    ) -> Result<Report, RecvTimeoutError> {
+        let poll = self.readings.taken + TICK;
+        let minute = self
+            .quick
+            .then(|| Instant::now() + clock::turn());
+        let deadline = [Some(poll), minute, self.desk.due()]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(poll);
+        reports.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    }
+
+    /// Does what is due: fresh readings once they are stale, or once the
+    /// shown clock has turned, and a checkpoint after a quiet minute.
+    fn due(&mut self) {
+        let stale = self.readings.taken.elapsed() >= TICK;
+        let turned = self.quick && clock::now() != self.readings.now;
+        if stale || turned {
+            self.readings = Readings::take();
             self.frame(Vec::new());
         }
         self.desk.idle(&mut self.ports);
@@ -310,7 +339,7 @@ impl App {
             },
             Id::Status => {
                 self.quick ^= true;
-                self.charge = battery::charge();
+                self.readings = Readings::take();
                 None
             },
             Id::Sidebar(sidebar::Id::Group(group)) => {
@@ -422,6 +451,18 @@ impl App {
     }
 }
 
+impl Readings {
+    fn take() -> Self {
+        Self {
+            battery: battery::level(),
+            charge: battery::charge(),
+            taken: Instant::now(),
+            wifi: network::wifi(),
+            now: clock::now(),
+        }
+    }
+}
+
 /* Utilities for App: navigation */
 
 impl App {
@@ -434,7 +475,10 @@ impl App {
             View::Library => self
                 .shelf
                 .fill(&self.ports, self.size.0),
-            View::Settings => self.settings.open(),
+            View::Settings => {
+                self.readings = Readings::take();
+                self.settings.open();
+            },
             View::Note => self.desk.show(&self.ports),
             View::Picker => {},
         }
@@ -523,7 +567,7 @@ impl App {
             View::Note => self.desk.view(&mut scene, size),
         }
         let status = self.view != View::Settings;
-        if let (true, Some(level)) = (status, self.battery) {
+        if let (true, Some(level)) = (status, self.readings.battery) {
             let (w, h) = widget::STATUS;
             let x = size.0 - MARGIN.0 - w;
             let area = Area::sized(x, MARGIN.1, w, h);
@@ -538,10 +582,10 @@ impl App {
     fn facts(&self) -> Facts {
         Facts {
             clock: self.settings.clock(),
-            battery: self.battery,
-            charge: self.charge,
-            wifi: network::wifi(),
-            now: clock::now(),
+            battery: self.readings.battery,
+            charge: self.readings.charge,
+            wifi: self.readings.wifi,
+            now: self.readings.now,
             lamp: self.lamp,
         }
     }
@@ -600,7 +644,7 @@ mod test {
             Vec::new(),
             Profile::default(),
         );
-        app.battery = Some(82);
+        app.readings.battery = Some(82);
         app.frame(vec![(app.area(), Class::Page)]);
         (app, rx, tasks)
     }

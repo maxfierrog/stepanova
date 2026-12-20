@@ -13,6 +13,9 @@ use stepanova_core::version::Stamp;
 
 use std::mem;
 use std::ptr;
+use std::time::Duration;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 /* CONSTANTS */
 
@@ -71,6 +74,15 @@ impl Now {
 pub(crate) fn now() -> Now {
     let seconds: time_t = unsafe { time(ptr::null_mut()) };
     local(seconds)
+}
+
+/// How long until the minute turns.
+pub(crate) fn turn() -> Duration {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let into = Duration::from_millis((since.as_millis() % 60_000) as u64);
+    Duration::from_secs(60).saturating_sub(into)
 }
 
 /// The local day of `at`, as "20 Dec 2026".

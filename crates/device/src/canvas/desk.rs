@@ -239,6 +239,13 @@ impl Desk {
         self.entry.edited = Some(Instant::now());
     }
 
+    /// When the note will have been quiet long enough to checkpoint.
+    pub(crate) fn due(&self) -> Option<Instant> {
+        self.entry
+            .edited
+            .map(|t| t + QUIET)
+    }
+
     /// Checkpoints the note if it has been quiet for a minute.
     pub(crate) fn idle(&mut self, ports: &mut Ports) {
         if self

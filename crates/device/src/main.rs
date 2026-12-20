@@ -73,6 +73,7 @@ use std::env;
 use std::path::Path;
 use std::sync::mpsc::channel;
 use std::thread;
+use std::time::Duration;
 
 use app::After;
 use app::App;
@@ -80,6 +81,7 @@ use app::Report;
 use os::display::Display;
 use os::input::listen;
 use os::power;
+use os::takeover;
 use os::takeover::Takeover;
 use screen::Screen;
 use store::docs::Store;
@@ -87,6 +89,7 @@ use store::docs::Store;
 /* CONSTANTS */
 
 const STORE: &str = "/home/root/.local/share/stepanova";
+const ESCAPE: Duration = Duration::from_secs(15);
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
@@ -111,6 +114,7 @@ fn main() -> Result<()> {
     let screen = Screen::new(display, reports.clone());
     eprintln!("stepanova: ready");
     screen.run(&takeover, arrivals);
+    takeover::bound(ESCAPE);
     let _ = reports.send(Report::Quit);
     let (after, strokes) = app
         .join()

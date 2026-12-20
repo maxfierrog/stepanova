@@ -10,11 +10,16 @@ use stepanova_core::hash::Hash;
 
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
+use std::time::Duration;
 
 use crate::screen::Cmd;
 use crate::screen::Input;
 use crate::store::docs::Loaded;
 use crate::store::docs::Task;
+
+/* CONSTANTS */
+
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /* API STRUCTURES */
 
@@ -68,7 +73,8 @@ impl Ports {
         answer.recv().ok()?
     }
 
-    /// Waits until the store has made everything durable.
+    /// Waits until the store has made everything durable, or gives up after
+    /// a while.
     pub(crate) fn flush(&self) {
         let (done, wait) = channel();
         if self
@@ -76,7 +82,7 @@ impl Ports {
             .send(Task::Flush(done))
             .is_ok()
         {
-            let _ = wait.recv();
+            let _ = wait.recv_timeout(PATIENCE);
         }
     }
 

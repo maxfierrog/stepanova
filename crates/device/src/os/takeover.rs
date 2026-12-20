@@ -7,6 +7,9 @@
 //! detached watchdog also restores it however this process ends. The watchdog
 //! blocks reading a pipe whose write end only this process holds: the kernel
 //! closes it on any exit, including `SIGKILL` and aborts, so nothing polls.
+//! That makes ending the process outright a safe last resort: once an exit
+//! is asked for, [`bound`] ends the process if it is still running a few
+//! seconds later, so a stalled thread can never keep the panel.
 
 use anyhow::Context;
 use anyhow::Result;
@@ -17,12 +20,15 @@ use signal_hook::flag;
 
 use std::fs;
 use std::os::unix::process::CommandExt;
+use std::process;
 use std::process::ChildStdin;
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
 
 /* CONSTANTS */
 
@@ -73,6 +79,17 @@ impl Drop for Takeover {
         }
         let _ = fs::write(UNLOCK, NAME);
     }
+}
+
+/// Ends the process if it is still running `after` from now; the watchdog
+/// then restores the stock UI. Data is safe: edits reach the journal before
+/// any checkpoint, and checkpoints replace files atomically.
+pub(crate) fn bound(after: Duration) {
+    thread::spawn(move || {
+        thread::sleep(after);
+        eprintln!("stepanova: still running {after:?} after exit; ending now");
+        process::exit(3);
+    });
 }
 
 /* Utilities for Takeover */

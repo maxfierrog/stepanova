@@ -23,6 +23,7 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
+use crate::os::takeover;
 use crate::ui::geom::Point;
 
 /* CONSTANTS */
@@ -55,6 +56,7 @@ const HOLD: Duration = Duration::from_millis(400);
 const TRAVEL: i32 = 160;
 const SLOP: f64 = 24.0;
 const EDGE: i32 = 48;
+const ESCAPE: Duration = Duration::from_secs(5);
 
 /* ENUMERATIONS */
 
@@ -395,9 +397,14 @@ fn pen_event(pen: &mut Pen, raw: Raw, w: i32, h: i32) -> Option<Sample> {
     None
 }
 
+/// A press of the power key, which asks to exit. It also bounds the exit,
+/// so the key works even when the app thread is stalled.
 fn power_event(raw: Raw) -> Option<Event> {
-    (raw.kind == EV_KEY && raw.code == KEY_POWER && raw.value == 1)
-        .then_some(Event::Power)
+    let press = raw.kind == EV_KEY && raw.code == KEY_POWER && raw.value == 1;
+    if press {
+        takeover::bound(ESCAPE);
+    }
+    press.then_some(Event::Power)
 }
 
 fn scale(value: i32, range: i64, size: i32) -> i32 {

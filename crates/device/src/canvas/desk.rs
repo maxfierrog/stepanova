@@ -396,8 +396,10 @@ impl Entry {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
+
+    use crate::screen::Input;
 
     use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
@@ -408,7 +410,18 @@ mod test {
     use crate::canvas::ink::Width;
     use crate::canvas::viewport::Viewport;
 
-    fn ports() -> (Ports, Receiver<Cmd>, Receiver<Task>) {
+    /// The commands sent so far.
+    pub(crate) fn commands(inputs: &Receiver<Input>) -> Vec<Cmd> {
+        inputs
+            .try_iter()
+            .filter_map(|input| match input {
+                Input::Cmd(cmd) => Some(cmd),
+                Input::Pen(_) => None,
+            })
+            .collect()
+    }
+
+    fn ports() -> (Ports, Receiver<Input>, Receiver<Task>) {
         let (screen, cmds) = channel();
         let (store, tasks) = channel();
         (Ports::new(screen, store), cmds, tasks)
@@ -482,7 +495,7 @@ mod test {
         desk.blank();
         desk.entry.meta.locked = true;
         desk.show(&ports);
-        let sent: Vec<Cmd> = cmds.try_iter().collect();
+        let sent: Vec<Cmd> = commands(&cmds);
         assert!(
             sent.iter()
                 .any(|c| matches!(c, Cmd::Nib(Nib::Rest)))
@@ -490,6 +503,6 @@ mod test {
         let (area, _) = desk.retire(7, stroke(), &ports);
         assert!(!area.empty());
         assert_eq!(desk.len(), 0);
-        assert!(matches!(cmds.try_recv(), Ok(Cmd::Retire(7))));
+        assert!(matches!(commands(&cmds)[..], [Cmd::Retire(7)]));
     }
 }

@@ -41,6 +41,7 @@ use crate::ports::Ports;
 use crate::reader::pdf;
 use crate::reader::pdf::Book;
 use crate::screen::Cmd;
+use crate::screen::Input;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
 use crate::settings::sidebar;
@@ -192,7 +193,7 @@ impl App {
     /// The library of `catalog` on a `size` panel, shown through `screen`
     /// and kept in `store`, with the device as `profile` left it.
     pub(crate) fn new(
-        screen: Sender<Cmd>,
+        screen: Sender<Input>,
         store: Sender<Task>,
         size: (i32, i32),
         catalog: Vec<(DocID, Meta)>,
@@ -572,6 +573,8 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
+    use crate::canvas::desk::test::commands;
+
     use std::sync::mpsc::channel;
     use std::thread;
 
@@ -587,7 +590,7 @@ mod test {
     const UNDO: Point = Point { x: 1421, y: 33 };
     const PEN: Point = Point { x: 33, y: 1033 };
 
-    fn app() -> (App, Receiver<Cmd>, Receiver<Task>) {
+    fn app() -> (App, Receiver<Input>, Receiver<Task>) {
         let (tx, rx) = channel();
         let (store, tasks) = channel();
         let mut app = App::new(
@@ -616,7 +619,7 @@ mod test {
         app.frame(damage.into_iter().collect());
     }
 
-    fn note() -> (App, Receiver<Cmd>, Receiver<Task>) {
+    fn note() -> (App, Receiver<Input>, Receiver<Task>) {
         let (mut app, rx, tasks) = app();
         act(&mut app, Event::Swipe(Side::Right).into());
         act(&mut app, Report::Tap(BLANK));
@@ -734,7 +737,7 @@ mod test {
         let (mut app, rx, _tasks) = note();
         let highlighter = Point::new(PEN.x, PEN.y + 62);
         act(&mut app, Report::Tap(highlighter));
-        let cmds: Vec<Cmd> = rx.try_iter().collect();
+        let cmds: Vec<Cmd> = commands(&rx);
         let mark = Mark::highlight();
         assert!(matches!(cmds[0], Cmd::Nib(Nib::Mark(m)) if m == mark));
         app.report(Report::Stroke(1, stroke()));

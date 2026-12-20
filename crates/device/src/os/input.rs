@@ -140,13 +140,14 @@ struct Touch {
 
 /// Starts one reader per input device. Pen samples, scaled to a `width` by
 /// `height` screen, go to `pen`; touch and button events go to `keys`.
-pub(crate) fn listen<T>(
+pub(crate) fn listen<P, T>(
     width: i32,
     height: i32,
-    pen: Sender<Sample>,
+    pen: Sender<P>,
     keys: Sender<T>,
 ) -> Result<()>
 where
+    P: From<Sample> + Send + 'static,
     T: From<Event> + Send + 'static,
 {
     let size = (width, height);
@@ -349,11 +350,14 @@ fn open(source: Source) -> Result<File> {
     Ok(file)
 }
 
-fn read_pen(file: File, tx: Sender<Sample>, size: (i32, i32)) {
+fn read_pen<P>(file: File, tx: Sender<P>, size: (i32, i32))
+where
+    P: From<Sample>,
+{
     let mut pen = Pen::new(&file);
     stream(file, |raw| {
         pen_event(&mut pen, raw, size.0, size.1)
-            .is_none_or(|sample| tx.send(sample).is_ok())
+            .is_none_or(|sample| tx.send(sample.into()).is_ok())
     });
 }
 

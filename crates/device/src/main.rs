@@ -100,18 +100,17 @@ fn main() -> Result<()> {
     let takeover = Takeover::begin()?;
     let display = Display::open()?;
     let size = (display.width(), display.height());
-    let (pen, samples) = channel();
+    let (inputs, arrivals) = channel();
     let (reports, inbox) = channel();
-    let (cmds, orders) = channel();
     let (tasks, queue) = channel();
-    listen(size.0, size.1, pen, reports.clone())?;
+    listen(size.0, size.1, inputs.clone(), reports.clone())?;
     let keeper = thread::spawn(move || store.run(queue));
     let app = thread::spawn(move || {
-        App::new(cmds, tasks, size, catalog, profile).run(inbox)
+        App::new(inputs, tasks, size, catalog, profile).run(inbox)
     });
     let screen = Screen::new(display, reports.clone());
     eprintln!("stepanova: ready");
-    screen.run(&takeover, samples, orders);
+    screen.run(&takeover, arrivals);
     let _ = reports.send(Report::Quit);
     let (after, strokes) = app
         .join()

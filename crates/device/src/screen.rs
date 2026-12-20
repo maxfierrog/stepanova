@@ -2,18 +2,21 @@
 //!
 //! The panel's own loop, on the main thread, where the vendor engine lives.
 //! Pen samples arrive here before anywhere else and are inked at once, so
-//! writing never waits for the app; a contact that lands on chrome is a tap
+//! writing never waits for the app. Samples and the app's commands share one
+//! channel, so each is handled in the order it arrived and the loop sleeps
+//! until something comes, waking early only to flush wet ink or, slowly, to
+//! let the vendor engine run. A contact that lands on chrome is a tap
 //! instead, and wet ink never enters chrome. A finished stroke stays painted
 //! over every strip until the app confirms it holds it. Strips are copied in
 //! and refreshed with the waveform their class and pixels call for. On exit
 //! the screen reports the software part of ink latency: pen event to refresh
 //! submission.
 
+use std::iter;
 use std::mem;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
-use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -44,6 +47,12 @@ const LATENCIES: usize = 100_000;
 const THRESHOLD: i32 = 40;
 
 /* ENUMERATIONS */
+
+/// What reaches the screen: a pen sample or a command from the app.
+pub(crate) enum Input {
+    Pen(Sample),
+    Cmd(Cmd),
+}
 
 /// What the app asks of the screen.
 pub(crate) enum Cmd {
@@ -122,13 +131,8 @@ impl Screen {
     }
 
     /// Inks and presents until the app quits or a signal arrives.
-    pub(crate) fn run(
-        mut self,
-        takeover: &Takeover,
-        pen: Receiver<Sample>,
-        cmds: Receiver<Cmd>,
-    ) {
-        while !takeover.stopping() && self.obey(&cmds) && self.read(&pen) {
+    pub(crate) fn run(mut self, takeover: &Takeover, inputs: Receiver<Input>) {
+        while !takeover.stopping() && !self.lost && self.next(&inputs) {
             self.flush();
             self.display.pump();
         }
@@ -136,18 +140,38 @@ impl Screen {
     }
 }
 
-/* Utilities for Screen: commands */
+impl From<Sample> for Input {
+    fn from(sample: Sample) -> Self {
+        Input::Pen(sample)
+    }
+}
+
+impl From<Cmd> for Input {
+    fn from(cmd: Cmd) -> Self {
+        Input::Cmd(cmd)
+    }
+}
+
+/* Utilities for Screen: inputs */
 
 impl Screen {
-    fn obey(&mut self, cmds: &Receiver<Cmd>) -> bool {
-        let mut next = cmds.try_recv();
-        while let Ok(cmd) = next {
-            if !self.apply(cmd) {
-                return false;
-            }
-            next = cmds.try_recv();
-        }
-        !self.lost && matches!(next, Err(TryRecvError::Empty))
+    /// Handles what arrives within the screen's patience, in order. Returns
+    /// whether to go on.
+    fn next(&mut self, inputs: &Receiver<Input>) -> bool {
+        let first = match inputs.recv_timeout(self.patience()) {
+            Err(RecvTimeoutError::Disconnected) => return false,
+            Err(RecvTimeoutError::Timeout) => return true,
+            Ok(input) => input,
+        };
+        iter::once(first)
+            .chain(inputs.try_iter())
+            .all(|input| match input {
+                Input::Pen(sample) => {
+                    self.pen(sample);
+                    true
+                },
+                Input::Cmd(cmd) => self.apply(cmd),
+            })
     }
 
     fn apply(&mut self, cmd: Cmd) -> bool {
@@ -197,18 +221,6 @@ impl Screen {
 /* Utilities for Screen: the pen */
 
 impl Screen {
-    fn read(&mut self, pen: &Receiver<Sample>) -> bool {
-        let first = match pen.recv_timeout(self.patience()) {
-            Err(RecvTimeoutError::Disconnected) => return false,
-            Err(RecvTimeoutError::Timeout) => return true,
-            Ok(sample) => sample,
-        };
-        self.pen(first);
-        pen.try_iter()
-            .for_each(|s| self.pen(s));
-        true
-    }
-
     fn pen(&mut self, sample: Sample) {
         let down = sample.touching && sample.pressure > THRESHOLD;
         let here = Point::new(sample.x, sample.y);

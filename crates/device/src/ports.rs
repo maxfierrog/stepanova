@@ -12,6 +12,7 @@ use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 
 use crate::screen::Cmd;
+use crate::screen::Input;
 use crate::store::docs::Loaded;
 use crate::store::docs::Task;
 
@@ -19,7 +20,7 @@ use crate::store::docs::Task;
 
 /// The app's channels to the screen and the store.
 pub(crate) struct Ports {
-    screen: Sender<Cmd>,
+    screen: Sender<Input>,
     store: Sender<Task>,
     broken: bool,
 }
@@ -28,7 +29,7 @@ pub(crate) struct Ports {
 
 impl Ports {
     /// Lines to `screen` and `store`.
-    pub(crate) fn new(screen: Sender<Cmd>, store: Sender<Task>) -> Self {
+    pub(crate) fn new(screen: Sender<Input>, store: Sender<Task>) -> Self {
         Self {
             broken: false,
             screen,
@@ -38,7 +39,7 @@ impl Ports {
 
     /// Tells the screen `cmd`.
     pub(crate) fn show(&self, cmd: Cmd) {
-        let _ = self.screen.send(cmd);
+        let _ = self.screen.send(cmd.into());
     }
 
     /// Asks the store for `task`.

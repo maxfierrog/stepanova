@@ -361,7 +361,7 @@ impl Desk {
             .map(Pages::layout);
         let last = match layout {
             Some(layout) => {
-                let page = layout.page(view.sp(Point::new(0, 0)));
+                let page = layout.page(view.sp(Point::new(0, MARGIN.1)));
                 view.last(Some(page as u32), layout.offset(page))
             },
             None => view.last(None, geom::Point::default()),
@@ -390,7 +390,7 @@ impl Desk {
     where
         I: Copy + Eq + Hash + From<panels::Id> + From<outline::Id>,
     {
-        let paging = self.paging(size);
+        let paging = self.paging();
         panels::view(scene, size, &self.kit, paging);
         if let (true, Some((page, _))) = (self.outline, paging) {
             let title = &self.entry.meta.title;
@@ -421,42 +421,44 @@ impl Desk {
 /* Utilities for Desk */
 
 impl Desk {
-    /// For a PDF, the page under the middle of a `size` screen, from 1, and
-    /// how many there are.
-    fn paging(&self, size: (i32, i32)) -> Option<(usize, usize)> {
+    /// For a PDF, the page being read: the one at the reading margin.
+    fn current(&self) -> Option<usize> {
         let layout = self.pages.as_ref()?.layout();
-        let middle = Point::new(size.0 / 2, size.1 / 2);
-        let page = layout.page(self.note.view().sp(middle));
-        Some((page + 1, layout.len()))
+        let row = Point::new(0, MARGIN.1);
+        Some(layout.page(self.note.view().sp(row)))
+    }
+
+    /// For a PDF, the page being read, from 1, and how many there are.
+    fn paging(&self) -> Option<(usize, usize)> {
+        let total = self.pages.as_ref()?.layout().len();
+        Some((self.current()? + 1, total))
     }
 
     /// Shows the page a paging item goes to, at the same zoom, its top at
     /// the reading margin, if that moves the view the item's way: Next on
     /// the last page, read halfway down, stays put rather than going back.
+    /// Previous goes back to the top of the page being read first.
     fn turn(
         &mut self,
         turn: Paging,
         ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
-        let (current, total) = self.paging(size)?;
+        let current = self.current()?;
+        let layout = self.pages.as_ref()?.layout();
+        let total = layout.len();
+        let view = self.note.view();
+        let at = |v: Viewport| v.sp(Point::new(0, 0)).y;
+        let top = |n: usize| at(view.top(layout.offset(n).y, MARGIN.1));
         let n = match turn {
-            Paging::Previous => current.saturating_sub(2),
-            Paging::Next => current.min(total - 1),
+            Paging::Previous if top(current) < at(view) => current,
+            Paging::Previous => current.saturating_sub(1),
+            Paging::Next => (current + 1).min(total - 1),
             Paging::Last => total - 1,
             Paging::First => 0,
         };
-        let top = self
-            .pages
-            .as_ref()?
-            .layout()
-            .offset(n)
-            .y;
-        let view = self.note.view();
-        let at = |v: Viewport| v.sp(Point::new(0, 0)).y;
-        let ahead = at(view.top(top, MARGIN.1)) > at(view);
         let forward = matches!(turn, Paging::Next | Paging::Last);
-        if ahead != forward {
+        if (top(n) > at(view)) != forward {
             return None;
         }
         self.reach(n, ports, size)
@@ -568,6 +570,7 @@ pub(crate) mod test {
     use crate::canvas::ink::Width;
     use crate::canvas::viewport::Viewport;
     use crate::reader::pdf::Bytes;
+    use crate::reader::pdf::test::document;
     use crate::reader::pdf::test::page;
     use crate::store::docs::Loaded;
 
@@ -596,7 +599,12 @@ pub(crate) mod test {
     /// Helvetica from (72, 92) pt, at fit width on a Paper Pro.
     fn reading() -> Desk {
         let content = "BT /F1 20 Tf 72 700 Td (Outer measure) Tj ET";
-        let bytes = Arc::new(Bytes::Held(page(content)));
+        opened(page(content))
+    }
+
+    /// A desk with the PDF in `file` open at fit width on a Paper Pro.
+    fn opened(file: Vec<u8>) -> Desk {
+        let bytes = Arc::new(Bytes::Held(file));
         let book = Book::open(bytes, Hash::of(b"outer")).unwrap();
         let media = book.media();
         let arrange = Arrange::Column;
@@ -623,6 +631,43 @@ pub(crate) mod test {
         ink.push(from, 100);
         ink.push(to, 100);
         ink.glyph().unwrap()
+    }
+
+    #[test]
+    fn paging_follows_the_page_at_the_margin_on_short_pages() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = opened(document(6, (960, 540), "", &[]));
+        let size = (1620, 2160);
+        assert_eq!(
+            desk.paging(),
+            Some((1, 6)),
+            "slides fit two to a screen"
+        );
+        assert!(
+            desk.turn(Paging::Next, &ports, size)
+                .is_some()
+        );
+        assert_eq!(desk.paging(), Some((2, 6)));
+        assert!(
+            desk.turn(Paging::Previous, &ports, size)
+                .is_some()
+        );
+        assert_eq!(desk.paging(), Some((1, 6)));
+        let down = desk
+            .note
+            .view()
+            .top(Sp(700 * 65_536), 40);
+        desk.note.look(down);
+        let reading = desk.paging();
+        assert!(
+            desk.turn(Paging::Previous, &ports, size)
+                .is_some()
+        );
+        assert_eq!(
+            desk.paging(),
+            reading,
+            "back to the top of the same page"
+        );
     }
 
     #[test]

@@ -8,6 +8,11 @@
 //! Applying an edit is a pure function of the document and the edit: it
 //! checks the document's invariants, then changes it and returns the edit
 //! that undoes it.
+//!
+//! A PDF's root holds a page node for each page that has kids, in ascending
+//! page order, under ids reserved for pages. A page without kids has no node:
+//! inserting into a page creates its node, and removing its last kid removes
+//! it, so an edit and its inverse stay exact.
 
 use std::collections::BTreeMap;
 use std::iter;
@@ -28,6 +33,7 @@ use crate::edit::Refusal;
 use crate::geom::LIMIT;
 use crate::geom::Point;
 use crate::geom::Sp;
+use crate::hash::Hash;
 
 /* CONSTANTS */
 
@@ -36,6 +42,8 @@ pub const PRESSURE: u16 = u16::MAX;
 
 const CANVAS: u64 = 0;
 const STROKE: u64 = 1;
+const PAGE: u64 = 3;
+const PDF: u64 = 2;
 const PAGES: u64 = 1 << 63;
 const DEPTH: u8 = 64;
 
@@ -46,8 +54,24 @@ const DEPTH: u8 = 64;
 pub enum Body {
     /// A pen stroke.
     Stroke(Stroke),
+    /// The root of a PDF: its pages, as the file has them.
+    Pdf(Pdf),
     /// The root of a handwritten note: an unbounded surface for strokes.
     Canvas,
+    /// A PDF page, holding what is written on it in its own space.
+    Page,
+}
+
+/// How a PDF's pages are laid out for reading; the view applies it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Arrange {
+    /// Two pages side by side, as a book opens.
+    Spreads,
+    /// One page under the other.
+    #[default]
+    Column,
+    /// One page beside the other.
+    Row,
 }
 
 /* API STRUCTURES */
@@ -55,6 +79,15 @@ pub enum Body {
 /// A glyph's identity within its document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GlyphID(pub u64);
+
+/// A PDF root: the file, by the hash of its bytes, and its arrangement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Pdf {
+    /// The PDF file.
+    pub media: Hash,
+    /// How its pages are laid out.
+    pub arrange: Arrange,
+}
 
 /// How a stroke's radius follows pressure, from `min` at none to `max` at
 /// full; `version` pins the curve.
@@ -134,6 +167,16 @@ impl GlyphID {
     /// Whether the id is one a document hands out to new glyphs.
     pub fn counted(self) -> bool {
         (1..PAGES).contains(&self.0)
+    }
+
+    /// The id of page `n`, counted from 0.
+    pub fn page(n: u32) -> GlyphID {
+        GlyphID(PAGES + u64::from(n))
+    }
+
+    /// The page number, if the id is a page's.
+    pub fn number(self) -> Option<u32> {
+        u32::try_from(self.0.checked_sub(PAGES)?).ok()
     }
 }
 
@@ -278,19 +321,30 @@ impl Doc {
         at: u32,
         tree: &Tree,
     ) -> Outcome<Edit> {
-        let host = self
-            .nodes
-            .get(&parent)
-            .ok_or(Refusal::Missing(parent))?;
+        let blank = self.blank(parent);
+        let host = match &blank {
+            Some(page) => page,
+            None => self
+                .nodes
+                .get(&parent)
+                .ok_or(Refusal::Missing(parent))?,
+        };
         if !accepts(&host.body, &tree.body) || at as usize > host.kids.len() {
             return Err(Refusal::Rejects(parent));
         }
         let ids = ids(tree);
-        let clash = ids
-            .iter()
-            .find(|id| !id.counted() || self.nodes.contains_key(id));
+        let clash = ids.iter().find(|id| {
+            let page = **id == tree.id && tree.body == Body::Page;
+            id.counted() == page || self.nodes.contains_key(id)
+        });
         if let Some(id) = clash.or(repeated(&ids)) {
             return Err(Refusal::Taken(*id));
+        }
+        if tree.body == Body::Page && !self.slot(tree, at) {
+            return Err(Refusal::Rejects(parent));
+        }
+        if let Some(page) = blank {
+            self.open(parent, page);
         }
         self.graft(parent, tree);
         let kids = &mut self
@@ -299,9 +353,52 @@ impl Doc {
             .ok_or(Refusal::Missing(parent))?
             .kids;
         kids.insert(at as usize, tree.id);
-        let top = ids.iter().map(|id| id.0 + 1).max();
+        let top = ids
+            .iter()
+            .filter(|id| id.counted())
+            .map(|id| id.0 + 1)
+            .max();
         self.next = self.next.max(top.unwrap_or(0));
         Ok(Edit::Remove { id: tree.id })
+    }
+
+    /// The node a page about to receive its first kid gets, if `id` is a
+    /// page of a PDF without one.
+    fn blank(&self, id: GlyphID) -> Option<Node> {
+        id.number()?;
+        let root = &self
+            .nodes
+            .get(&GlyphID::ROOT)?
+            .body;
+        let pdf = matches!(root, Body::Pdf(_));
+        (pdf && !self.nodes.contains_key(&id)).then(|| Node {
+            up: GlyphID::ROOT,
+            kids: Vec::new(),
+            body: Body::Page,
+        })
+    }
+
+    /// Adds `page`'s node at its place among the root's pages.
+    fn open(&mut self, id: GlyphID, page: Node) {
+        self.nodes.insert(id, page);
+        if let Some(root) = self.nodes.get_mut(&GlyphID::ROOT) {
+            let at = root
+                .kids
+                .partition_point(|k| *k < id);
+            root.kids.insert(at, id);
+        }
+    }
+
+    /// Whether `at` is where the page `tree` belongs among the root's
+    /// pages, and the page has kids, since an empty page has no node.
+    fn slot(&self, tree: &Tree, at: u32) -> bool {
+        let Some(root) = self.nodes.get(&GlyphID::ROOT) else {
+            return false;
+        };
+        let place = root
+            .kids
+            .partition_point(|k| *k < tree.id);
+        !tree.kids.is_empty() && place == at as usize
     }
 
     fn remove(&mut self, id: GlyphID) -> Outcome<Edit> {
@@ -324,11 +421,23 @@ impl Doc {
             .position(|k| *k == id)
             .unwrap_or(0);
         kids.remove(at);
+        let empty = kids.is_empty();
         ids(&tree)
             .iter()
             .for_each(|gone| drop(self.nodes.remove(gone)));
+        if empty && parent.number().is_some() {
+            self.close(parent);
+        }
         let at = at as u32;
         Ok(Edit::Insert { parent, tree, at })
+    }
+
+    /// Removes an empty page's node.
+    fn close(&mut self, page: GlyphID) {
+        self.nodes.remove(&page);
+        if let Some(root) = self.nodes.get_mut(&GlyphID::ROOT) {
+            root.kids.retain(|k| *k != page);
+        }
     }
 
     fn batch(&mut self, edits: &[Edit]) -> Outcome<Edit> {
@@ -341,6 +450,13 @@ impl Doc {
             Ok(())
         });
         undo.reverse();
+        let undo: Vec<Edit> = undo
+            .into_iter()
+            .flat_map(|inverse| match inverse {
+                Edit::Batch(edits) => edits,
+                edit => vec![edit],
+            })
+            .collect();
         if let Err(refusal) = outcome {
             undo.iter()
                 .for_each(|inverse| drop(self.apply(inverse)));
@@ -382,7 +498,11 @@ impl Doc {
 }
 
 fn accepts(parent: &Body, kid: &Body) -> bool {
-    matches!((parent, kid), (Body::Canvas, Body::Stroke(_)))
+    matches!(
+        (parent, kid),
+        (Body::Canvas | Body::Page, Body::Stroke(_))
+            | (Body::Pdf(_), Body::Page)
+    )
 }
 
 fn ids(tree: &Tree) -> Vec<GlyphID> {
@@ -443,7 +563,17 @@ impl Encode for Body {
                 w.uint(STROKE);
                 w.put(stroke);
             },
+            Body::Pdf(pdf) => {
+                w.uint(PDF);
+                w.hash(&pdf.media);
+                w.uint(match pdf.arrange {
+                    Arrange::Column => 0,
+                    Arrange::Row => 1,
+                    Arrange::Spreads => 2,
+                });
+            },
             Body::Canvas => w.uint(CANVAS),
+            Body::Page => w.uint(PAGE),
         }
         w.put(&Ext::default());
     }
@@ -453,7 +583,17 @@ impl Decode for Body {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let body = match r.uint()? {
             STROKE => Body::Stroke(r.get()?),
+            PDF => Body::Pdf(Pdf {
+                media: r.hash()?,
+                arrange: match r.uint()? {
+                    0 => Arrange::Column,
+                    1 => Arrange::Row,
+                    2 => Arrange::Spreads,
+                    _ => return Err(Error::Range),
+                },
+            }),
             CANVAS => Body::Canvas,
+            PAGE => Body::Page,
             _ => return Err(Error::Range),
         };
         r.get::<Ext>()?;
@@ -540,6 +680,105 @@ mod test {
 
     use crate::codec::open;
     use crate::codec::seal;
+
+    fn pdf() -> Doc {
+        let media = Hash::of(b"%PDF");
+        let arrange = Arrange::Column;
+        Doc::new(Body::Pdf(Pdf { media, arrange }))
+    }
+
+    fn ink(doc: &mut Doc, page: u32, id: u64) -> Edit {
+        let tree = Tree::leaf(GlyphID(id), Body::Stroke(stroke(&[(1, 2, 3)])));
+        let parent = GlyphID::page(page);
+        doc.apply(&Edit::Insert {
+            tree,
+            parent,
+            at: 0,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn writing_on_a_page_makes_its_node_and_erasing_unmakes_it() {
+        let mut doc = pdf();
+        ink(&mut doc, 3, 1);
+        ink(&mut doc, 1, 2);
+        let pages = [GlyphID::page(1), GlyphID::page(3)];
+        assert_eq!(doc.kids(GlyphID::ROOT), pages);
+        let undo = doc
+            .apply(&Edit::Remove { id: GlyphID(1) })
+            .unwrap();
+        assert_eq!(doc.kids(GlyphID::ROOT), &pages[..1]);
+        doc.apply(&undo).unwrap();
+        assert_eq!(doc.kids(GlyphID::ROOT), pages);
+        assert_eq!(doc.next(), 3);
+        let copy = Doc::from(doc.tree(), doc.next()).unwrap();
+        assert_eq!(copy.tree(), doc.tree());
+    }
+
+    #[test]
+    fn page_ids_are_reserved_and_pages_keep_their_order() {
+        let mut doc = pdf();
+        let wrong = Tree::leaf(
+            GlyphID::page(0),
+            Body::Stroke(stroke(&[(0, 0, 0)])),
+        );
+        let at = Edit::Insert {
+            parent: GlyphID::page(0),
+            tree: wrong,
+            at: 0,
+        };
+        assert_eq!(
+            doc.apply(&at),
+            Err(Refusal::Taken(GlyphID::page(0)))
+        );
+        let empty = Tree::leaf(GlyphID::page(2), Body::Page);
+        let insert = |tree, at| Edit::Insert {
+            parent: GlyphID::ROOT,
+            tree,
+            at,
+        };
+        assert!(
+            doc.apply(&insert(empty, 0))
+                .is_err()
+        );
+        ink(&mut doc, 5, 1);
+        let mut late = Tree::leaf(GlyphID::page(7), Body::Page);
+        late.kids.push(Tree::leaf(
+            GlyphID(2),
+            Body::Stroke(stroke(&[(0, 0, 0)])),
+        ));
+        assert!(
+            doc.apply(&insert(late.clone(), 0))
+                .is_err()
+        );
+        assert!(doc.apply(&insert(late, 1)).is_ok());
+    }
+
+    #[test]
+    fn undoing_a_batch_that_made_a_page_is_one_flat_batch() {
+        let mut doc = pdf();
+        let make = |id| Edit::Insert {
+            tree: Tree::leaf(GlyphID(id), Body::Stroke(stroke(&[(0, 0, 0)]))),
+            parent: GlyphID::page(2),
+            at: 0,
+        };
+        let undo = doc
+            .apply(&Edit::Batch(vec![make(1), make(2)]))
+            .unwrap();
+        let redo = doc.apply(&undo).unwrap();
+        assert!(doc.kids(GlyphID::ROOT).is_empty());
+        doc.apply(&redo).unwrap();
+        assert_eq!(doc.kids(GlyphID::page(2)).len(), 2);
+    }
+
+    #[test]
+    fn pdf_trees_round_trip() {
+        let mut doc = pdf();
+        ink(&mut doc, 4, 1);
+        let tree = doc.tree();
+        assert_eq!(open::<Tree>(&seal(&tree)), Ok(tree));
+    }
 
     fn stroke(points: &[(i64, i64, u16)]) -> Stroke {
         let spots: Vec<Spot> = points

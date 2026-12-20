@@ -291,6 +291,7 @@ mod test {
             title: format!("Note {n}"),
             created: Stamp(0),
             opened: Stamp(0),
+            pages: None,
             hidden,
             locked,
         };

@@ -1,7 +1,8 @@
 //! # Preview Module
 //!
-//! A note's thumbnail: its first screen, drawn small with smooth strokes on
-//! a transparent ground, so the thumbnail's own page shows under it.
+//! A document's thumbnail. A note's is its first screen, drawn small with
+//! smooth strokes on a transparent ground, so the thumbnail's own page
+//! shows under it; a PDF's is its first page.
 
 use tiny_skia::Color;
 use tiny_skia::LineCap;
@@ -15,6 +16,7 @@ use tiny_skia::Transform;
 use crate::canvas::ink;
 use crate::canvas::ink::Shape;
 use crate::canvas::note::Note;
+use crate::reader::pdf::Book;
 use crate::ui::scene::Picture;
 use crate::ui::widget::PREVIEW;
 
@@ -35,6 +37,31 @@ pub(crate) fn preview(note: &Note, screen: i32) -> Option<Picture> {
                 .filter(|s| !ink::under(s.paint)),
         )
         .for_each(|shape| draw(&mut pixmap, shape, scale, at));
+    Some(Picture::new(pixmap))
+}
+
+/// The preview of a PDF: its first page, as wide as the thumbnail.
+pub(crate) fn cover(book: &Book) -> Option<Picture> {
+    let (w, h) = PREVIEW;
+    let (width, _) = *book.sizes().first()?;
+    let scale = w as f32 * 65_536.0 / width.0 as f32;
+    let raster = book.render(0, scale)?;
+    let mut pixmap = Pixmap::new(w as u32, h as u32)?;
+    let rows = raster.size.1.min(h) as usize;
+    let cols = raster.size.0.min(w) as usize;
+    let data = pixmap.data_mut();
+    (0..rows).for_each(|y| {
+        let from = &raster.pixels[y * raster.size.0 as usize..][..cols];
+        let to = &mut data[y * w as usize * 4..][..cols * 4];
+        to.as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(from)
+            .for_each(|(px, rgb)| {
+                let [b, g, r, _] = rgb.to_le_bytes();
+                px.copy_from_slice(&[r, g, b, 255]);
+            });
+    });
     Some(Picture::new(pixmap))
 }
 

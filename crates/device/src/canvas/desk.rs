@@ -19,12 +19,18 @@ use std::time::Instant;
 
 use crate::canvas::ink::Nib;
 use crate::canvas::ink::Shape;
+use crate::canvas::layout::Layout;
 use crate::canvas::note::Note;
+use crate::canvas::pages::Pages;
 use crate::canvas::panels;
 use crate::canvas::panels::Kit;
+use crate::canvas::panels::Turn;
+use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
+use crate::canvas::viewport::Viewport;
 use crate::os::clock::day;
 use crate::ports::Ports;
+use crate::reader::pdf::Book;
 use crate::screen::Cmd;
 use crate::store::docs;
 use crate::store::docs::Loaded;
@@ -39,11 +45,13 @@ use crate::ui::scene::Scene;
 /* CONSTANTS */
 
 const QUIET: Duration = Duration::from_secs(60);
+const MARGIN: (i32, i32) = (120, 40);
 
 /* API STRUCTURES */
 
 /// The open note and the instruments.
 pub(crate) struct Desk {
+    pages: Option<Pages>,
     entry: Entry,
     note: Note,
     open: bool,
@@ -70,6 +78,7 @@ impl Desk {
             entry: Entry::blank(),
             note: Note::default(),
             kit: Kit::default(),
+            pages: None,
             open: false,
         }
     }
@@ -78,16 +87,21 @@ impl Desk {
     pub(crate) fn blank(&mut self) {
         self.entry = Entry::blank();
         self.note = Note::default();
+        self.pages = None;
         self.open = true;
     }
 
     /// Puts `doc`, as loaded, on the desk, and returns its catalog entry
-    /// with the time it was opened. Leave the old note first.
+    /// with the time it was opened. A PDF, whose file is `book`, opens with
+    /// its pages fitted to the width of a `width` pixel screen, as in the
+    /// reading design. Leave the old note first.
     pub(crate) fn open(
         &mut self,
         doc: DocID,
         meta: Meta,
         loaded: Loaded,
+        book: Option<Book>,
+        width: i32,
     ) -> Meta {
         let meta = Meta {
             opened: docs::now(),
@@ -100,9 +114,31 @@ impl Desk {
             doc: Some(doc),
             edited: None,
         };
-        self.note = Note::open(loaded.doc);
+        match book {
+            Some(book) => {
+                let layout = Layout::column(&book.sizes());
+                let span = width - 2 * MARGIN.0;
+                let corner = Point::new(MARGIN.0, MARGIN.1);
+                let view = Viewport::fit(layout.width(), span, corner);
+                self.note = Note::open(loaded.doc, Some(layout.clone()));
+                self.note.look(view);
+                self.pages = Some(Pages::new(book, layout));
+            },
+            None => {
+                self.note = Note::open(loaded.doc, None);
+                self.pages = None;
+            },
+        }
         self.open = true;
         meta
+    }
+
+    /// Renders what the open PDF shows in `frame` and is missing.
+    pub(crate) fn prepare(&mut self, frame: Area) {
+        let view = self.note.view();
+        if let Some(pages) = self.pages.as_mut() {
+            pages.prepare(&view, frame);
+        }
     }
 
     /// Tells the screen how to show the note and what the pen does.
@@ -150,13 +186,15 @@ impl Desk {
         }
     }
 
-    /// Applies a tap on the note's panels.
+    /// Applies a tap on the note's panels on a `size` screen.
     pub(crate) fn tap(
         &mut self,
         id: panels::Id,
         ports: &Ports,
+        size: (i32, i32),
     ) -> Option<(Area, Class)> {
         match id {
+            panels::Id::Turn(turn) => self.turn(turn, ports, size),
             panels::Id::Undo | panels::Id::Redo if !self.editable() => None,
             panels::Id::Undo => Some((self.note.undo(), Class::Mark)),
             panels::Id::Redo => Some((self.note.redo(), Class::Mark)),
@@ -225,7 +263,10 @@ impl Desk {
         self.checkpoint(ports);
         self.open = false;
         let doc = self.entry.doc.take()?;
-        let picture = preview(&self.note, width);
+        let picture = match &self.pages {
+            Some(pages) => cover(pages.book()),
+            None => preview(&self.note, width),
+        };
         Some((doc, self.entry.meta.clone(), picture))
     }
 
@@ -234,11 +275,14 @@ impl Desk {
     where
         I: Copy + Eq + Hash + From<panels::Id>,
     {
-        panels::view(scene, size, &self.kit);
+        panels::view(scene, size, &self.kit, self.paging(size));
     }
 
-    /// Stamps the note's strokes.
+    /// Paints the PDF's pages, if any, then stamps the strokes.
     pub(crate) fn paint(&self, px: &mut Pixels) {
+        if let Some(pages) = &self.pages {
+            pages.paint(&self.note.view(), px);
+        }
         self.note.paint(px);
     }
 
@@ -257,6 +301,45 @@ impl Desk {
 /* Utilities for Desk */
 
 impl Desk {
+    /// For a PDF, the page under the middle of a `size` screen, from 1, and
+    /// how many there are.
+    fn paging(&self, size: (i32, i32)) -> Option<(usize, usize)> {
+        let layout = self.pages.as_ref()?.layout();
+        let middle = Point::new(size.0 / 2, size.1 / 2);
+        let page = layout.page(self.note.view().sp(middle));
+        Some((page + 1, layout.len()))
+    }
+
+    /// Shows the page a paging item goes to, at the same zoom, its top at
+    /// the reading margin.
+    fn turn(
+        &mut self,
+        turn: Turn,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        let (current, total) = self.paging(size)?;
+        let n = match turn {
+            Turn::Previous => current.saturating_sub(2),
+            Turn::Next => current.min(total - 1),
+            Turn::Last => total - 1,
+            Turn::First => 0,
+        };
+        let top = self
+            .pages
+            .as_ref()?
+            .layout()
+            .offset(n)
+            .y;
+        let view = self.note.view().top(top, MARGIN.1);
+        if view == self.note.view() {
+            return None;
+        }
+        self.note.look(view);
+        ports.show(Cmd::Viewport(view));
+        Some((Area::sized(0, 0, size.0, size.1), Class::Page))
+    }
+
     fn editable(&self) -> bool {
         self.open && !self.entry.meta.locked
     }
@@ -300,6 +383,7 @@ impl Entry {
             opened: now,
             hidden: false,
             locked: false,
+            pages: None,
         };
         Self {
             edited: None,

@@ -15,6 +15,7 @@ const GREY_55: u8 = 140;
 const GREY_72: u8 = 184;
 const GREY_80: u8 = 204;
 const GREY_88: u8 = 224;
+const GREY_94: u8 = 240;
 const WHITE: u8 = 255;
 
 /// `color/fill/inverse`: the instrument in hand, toggles that are on.
@@ -55,6 +56,9 @@ pub(crate) const FILL_LEVEL: u8 = GREY_28;
 
 /// `color/icon/muted`.
 pub(crate) const ICON_MUTED: u8 = GREY_55;
+
+/// `color/ground`: the ground pages lie on while reading.
+pub(crate) const GROUND: u8 = GREY_94;
 
 /// `color/paper`: surfaces that carry text.
 pub(crate) const PAPER: u8 = WHITE;

@@ -20,8 +20,10 @@ use stepanova_core::codec::REVISION;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::edit::Edit;
+use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::Pdf;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
@@ -82,6 +84,12 @@ pub(crate) enum Task {
     Delete { doc: DocID },
     /// Replaces the device's profile.
     Profile(Profile),
+    /// Reads a file stored for a document, such as a PDF, answering on
+    /// `reply`.
+    Media {
+        reply: Sender<Option<Vec<u8>>>,
+        media: Hash,
+    },
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
 }
@@ -147,6 +155,20 @@ impl Store {
             .collect()
     }
 
+    /// Files the PDF in `bytes` as a new document with catalog entry `meta`,
+    /// and returns its id. The file is stored once, by its hash.
+    pub(crate) fn import(
+        &mut self,
+        bytes: &[u8],
+        meta: &Meta,
+    ) -> Result<DocID> {
+        let media = self.objects.put(bytes)?;
+        let arrange = Arrange::Column;
+        let doc = fresh();
+        self.create(doc, meta, Body::Pdf(Pdf { media, arrange }))?;
+        Ok(doc)
+    }
+
     /// The device's profile, or a fresh one if there is none yet. A profile
     /// this build cannot read is moved aside to `profile.old`, not lost.
     pub(crate) fn profile(&self) -> Profile {
@@ -202,10 +224,14 @@ impl Store {
                 let _ = reply.send(self.load(doc).ok());
                 Ok(())
             },
-            Task::Create { doc, meta } => self.create(doc, &meta),
+            Task::Create { doc, meta } => self.create(doc, &meta, Body::Canvas),
             Task::Delete { doc } => self.delete(doc),
             Task::Meta { doc, meta } => {
                 replace(&self.dir(doc).join("meta"), &seal(&meta))
+            },
+            Task::Media { reply, media } => {
+                let _ = reply.send(self.objects.read(&media).ok());
+                Ok(())
             },
             Task::Profile(profile) => {
                 replace(&self.root.join("profile"), &seal(&profile))
@@ -221,14 +247,14 @@ impl Store {
         }
     }
 
-    fn create(&mut self, doc: DocID, meta: &Meta) -> Result<()> {
+    fn create(&mut self, doc: DocID, meta: &Meta, root: Body) -> Result<()> {
         let dir = self.dir(doc);
         if dir.exists() {
             bail!("Document {doc} already exists.");
         }
         fs::create_dir(&dir)?;
         File::open(self.root.join("docs"))?.sync_all()?;
-        let tree = Doc::new(Body::Canvas).tree();
+        let tree = Doc::new(root).tree();
         let head = self.head(None, &tree, 1)?;
         replace(&dir.join("refs"), &seal(&Refs { head, seq: 0 }))?;
         replace(&dir.join("meta"), &seal(meta))
@@ -338,12 +364,20 @@ impl Store {
                     .join("refs")
                     .exists()
             })
-            .map(|doc| -> Result<[Hash; 2]> {
+            .map(|doc| -> Result<Vec<Hash>> {
                 let head = self.refs(doc)?.head;
                 let tree = open::<Head>(&self.objects.read(&head)?)?.tree;
-                Ok([head, tree])
+                let root = open::<Tree>(&self.objects.read(&tree)?)?.body;
+                let media = match root {
+                    Body::Pdf(pdf) => Some(pdf.media),
+                    _ => None,
+                };
+                Ok([head, tree]
+                    .into_iter()
+                    .chain(media)
+                    .collect())
             })
-            .collect::<Result<Vec<[Hash; 2]>>>()?;
+            .collect::<Result<Vec<Vec<Hash>>>>()?;
         let keep: HashSet<Hash> = live
             .into_iter()
             .flatten()
@@ -480,6 +514,7 @@ mod test {
             opened: Stamp(1),
             hidden: false,
             locked: false,
+            pages: None,
         }
     }
 
@@ -613,6 +648,31 @@ mod test {
         assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
         drop(tasks);
         worker.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_imported_pdf_keeps_its_file_across_sweeps() {
+        let dir = root("import");
+        let mut store = Store::open(&dir).unwrap();
+        let doc = store
+            .import(b"%PDF-1.4 bytes", &meta())
+            .unwrap();
+        drop(store);
+        let mut store = Store::open(&dir).unwrap();
+        let loaded = store.load(doc).unwrap();
+        let Some(Body::Pdf(pdf)) = loaded.doc.body(GlyphID::ROOT) else {
+            panic!("not a PDF");
+        };
+        assert!(store.objects.has(&pdf.media));
+        let (reply, answer) = channel();
+        let media = pdf.media;
+        store.task(Task::Media { reply, media });
+        assert_eq!(
+            answer.recv().unwrap().as_deref(),
+            Some(&b"%PDF-1.4 bytes"[..])
+        );
+        drop(store);
         fs::remove_dir_all(dir).unwrap();
     }
 

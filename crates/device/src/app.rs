@@ -38,6 +38,8 @@ use crate::overlay::quick;
 use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
 use crate::ports::Ports;
+use crate::reader::pdf;
+use crate::reader::pdf::Book;
 use crate::screen::Cmd;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
@@ -322,7 +324,9 @@ impl App {
             Id::Picker(picker::Id::Close) => self.go(self.under),
             Id::Pane(id) => self.adjust(id),
             Id::Picker(picker::Id::Blank) => self.blank(),
-            Id::Canvas(id) => self.desk.tap(id, &self.ports),
+            Id::Canvas(id) => self
+                .desk
+                .tap(id, &self.ports, self.size),
             Id::Grid(grid::Id::Doc(n)) => self.open(n),
             Id::Quick(id) => self.settle(id),
             _ => None,
@@ -446,8 +450,15 @@ impl App {
     fn open(&mut self, n: usize) -> Damage {
         let (doc, meta) = self.shelf.card(n)?;
         let loaded = self.ports.load(doc)?;
+        let book = match pdf::media(&loaded.doc) {
+            Some(media) => Some(Book::open(self.ports.media(media)?)?),
+            None => None,
+        };
         self.leave();
-        let meta = self.desk.open(doc, meta, loaded);
+        let width = self.size.0;
+        let meta = self
+            .desk
+            .open(doc, meta, loaded, book, width);
         self.shelf
             .file(doc, meta.clone(), None);
         self.ports
@@ -470,6 +481,9 @@ impl App {
 
 impl App {
     fn frame(&mut self, content: Vec<(Area, Class)>) {
+        if self.view == View::Note {
+            self.desk.prepare(self.area());
+        }
         let scene = self.view();
         let chrome = scene
             .diff(&self.scene)

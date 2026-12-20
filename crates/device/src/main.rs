@@ -8,12 +8,15 @@
 //! for the disk.
 
 mod app;
-mod screen;
+mod import;
 mod ports;
+mod screen;
 mod canvas {
     pub(crate) mod desk;
     pub(crate) mod ink;
+    pub(crate) mod layout;
     pub(crate) mod note;
+    pub(crate) mod pages;
     pub(crate) mod panels;
     pub(crate) mod preview;
     pub(crate) mod viewport;
@@ -40,6 +43,9 @@ mod os {
 mod overlay {
     pub(crate) mod quick;
 }
+mod reader {
+    pub(crate) mod pdf;
+}
 mod settings {
     pub(crate) mod panes;
     pub(crate) mod sidebar;
@@ -63,6 +69,7 @@ mod ui {
 use anyhow::Result;
 use stepanova_core::VERSION;
 
+use std::env;
 use std::path::Path;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -82,6 +89,10 @@ use store::docs::Store;
 const STORE: &str = "/home/root/.local/share/stepanova";
 
 fn main() -> Result<()> {
+    let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("import") {
+        return import::run(Path::new(STORE), &args[2..]);
+    }
     eprintln!("stepanova {VERSION}");
     let store = Store::open(Path::new(STORE))?;
     let catalog = store.catalog();

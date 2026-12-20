@@ -6,6 +6,7 @@
 //! broken and stops, rather than writing into the void.
 
 use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
 
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
@@ -53,6 +54,15 @@ impl Ports {
         let (reply, answer) = channel();
         self.store
             .send(Task::Load { reply, doc })
+            .ok()?;
+        answer.recv().ok()?
+    }
+
+    /// The stored file `media`, such as a PDF.
+    pub(crate) fn media(&self, media: Hash) -> Option<Vec<u8>> {
+        let (reply, answer) = channel();
+        self.store
+            .send(Task::Media { reply, media })
             .ok()?;
         answer.recv().ok()?
     }

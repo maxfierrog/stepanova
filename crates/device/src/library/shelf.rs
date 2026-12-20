@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use crate::canvas::note::Note;
+use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
 use crate::library::about;
 use crate::library::about::About;
@@ -24,6 +25,8 @@ use crate::library::select;
 use crate::library::select::Selection;
 use crate::os::clock::day;
 use crate::ports::Ports;
+use crate::reader::pdf;
+use crate::reader::pdf::Book;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::scene::Picture;
@@ -97,10 +100,12 @@ impl Shelf {
         missing
             .into_iter()
             .for_each(|doc| {
-                let note = ports
-                    .load(doc)
-                    .map(|l| Note::open(l.doc));
-                let picture = note.and_then(|n| preview(&n, width));
+                let picture = ports.load(doc).and_then(|l| {
+                    let Some(media) = pdf::media(&l.doc) else {
+                        return preview(&Note::open(l.doc, None), width);
+                    };
+                    cover(&Book::open(ports.media(media)?)?)
+                });
                 if let Some(picture) = picture {
                     self.previews.insert(doc, picture);
                 }
@@ -332,6 +337,7 @@ mod test {
             opened: Stamp(1),
             hidden: false,
             locked: false,
+            pages: None,
         };
         let shelf = Shelf::new(vec![(DocID::new([7; 16]), meta)]);
         (shelf, Ports::new(screen, store), tasks)

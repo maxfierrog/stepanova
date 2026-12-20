@@ -6,7 +6,9 @@
 //! separator, and only tapping it again closes them. The edit panel, docked
 //! to the top short of the status corner, holds undo and redo. Tapping a
 //! panel's grip hides it, leaving a small grip that shows the instrument in
-//! hand; tapping that shows the panel again.
+//! hand; tapping that shows the panel again. A PDF also has the reading
+//! panel, docked to the right edge: first, previous, the page item (the
+//! current page over the count), next, and last.
 
 use std::hash::Hash;
 
@@ -34,6 +36,7 @@ const COLORS: [Color; 5] = [
 const WIDTHS: [Width; 3] = [Width::Thin, Width::Medium, Width::Thick];
 const TOOLS: [Tool; 3] = [Tool::Pen, Tool::Highlighter, Tool::Eraser];
 const RULE: (f32, f32) = (58.0, 12.0);
+const PAGE: f32 = 72.0;
 const CORNER: i32 = 102;
 const OUTLINE: i32 = 2;
 const TAB: i32 = 40;
@@ -48,15 +51,28 @@ pub(crate) enum Id {
     Panel(Bar),
     Tool(Tool),
     Grip(Bar),
+    Turn(Turn),
     Undo,
     Redo,
+    /// The page item.
+    Page,
 }
 
 /// The panels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Bar {
+    Reading,
     Markup,
     Edit,
+}
+
+/// Where a paging item goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Turn {
+    Previous,
+    First,
+    Next,
+    Last,
 }
 
 /// The instruments of the markup panel.
@@ -74,6 +90,8 @@ enum Slot {
     Width(Width),
     Color(Color),
     Tool(Tool),
+    Turn(Turn),
+    Page,
     Grip,
     Rule,
     Undo,
@@ -93,6 +111,7 @@ pub(crate) struct Kit {
 /// What the panels show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Panels {
+    pub(crate) reading: bool,
     pub(crate) params: bool,
     pub(crate) markup: bool,
     pub(crate) edit: bool,
@@ -110,6 +129,7 @@ pub(crate) struct Pen {
 impl Default for Panels {
     fn default() -> Self {
         Self {
+            reading: true,
             params: false,
             markup: true,
             edit: true,
@@ -155,18 +175,31 @@ impl Kit {
                 self.panels.edit ^= true;
                 None
             },
+            Id::Grip(Bar::Reading) => {
+                self.panels.reading ^= true;
+                None
+            },
             Id::Panel(_) | Id::Undo | Id::Redo => None,
+            Id::Turn(_) | Id::Page => None,
         }
     }
 }
 
-/// Adds the panels of a note on a `size` screen.
-pub(crate) fn view<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit)
-where
+/// Adds the panels of a note on a `size` screen; a PDF at page `current`
+/// of `total` also gets the reading panel.
+pub(crate) fn view<I>(
+    scene: &mut Scene<I>,
+    size: (i32, i32),
+    kit: &Kit,
+    pages: Option<(usize, usize)>,
+) where
     I: Copy + Eq + Hash + From<Id>,
 {
     markup(scene, size, kit);
     edit(scene, size, kit);
+    if let Some(pages) = pages {
+        reading(scene, size, kit, pages);
+    }
 }
 
 /* Utilities for view */
@@ -197,14 +230,75 @@ impl Width {
     }
 }
 
+impl Turn {
+    fn icon(self) -> Icon {
+        match self {
+            Turn::Previous => Icon::Previous,
+            Turn::First => Icon::First,
+            Turn::Next => Icon::Next,
+            Turn::Last => Icon::Last,
+        }
+    }
+}
+
 impl Slot {
     fn size(self, axis: Axis) -> (f32, f32) {
         match self {
             Slot::Grip => widget::grip_size(axis),
+            Slot::Page => (widget::ITEM, PAGE),
             Slot::Rule => RULE,
             _ => (widget::ITEM, widget::ITEM),
         }
     }
+}
+
+fn reading<I>(
+    scene: &mut Scene<I>,
+    size: (i32, i32),
+    kit: &Kit,
+    pages: (usize, usize),
+) where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let slots = [
+        Slot::Grip,
+        Slot::Turn(Turn::First),
+        Slot::Turn(Turn::Previous),
+        Slot::Page,
+        Slot::Turn(Turn::Next),
+        Slot::Turn(Turn::Last),
+    ];
+    let stack = stack(Axis::Vertical, slots.into_iter());
+    let (w, h) = stack.size;
+    let grip = Id::Grip(Bar::Reading).into();
+    if !kit.panels.reading {
+        let y = (size.1 - h) / 2;
+        let frame = Area::sized(size.0 - TAB, y, TAB + OUTLINE, TAB);
+        widget::tab(scene, grip, frame, Edge::Right, None);
+        return;
+    }
+    let (x, y) = (size.0 - w + OUTLINE, (size.1 - h) / 2);
+    let frame = Area::sized(x, y, w, h);
+    widget::panel(
+        scene,
+        Id::Panel(Bar::Reading).into(),
+        frame,
+        Edge::Right,
+    );
+    slots
+        .iter()
+        .zip(stack.at(x, y).items)
+        .for_each(|(slot, area)| match slot {
+            Slot::Turn(turn) => {
+                let id = Id::Turn(*turn).into();
+                widget::item(scene, id, area, turn.icon(), false);
+            },
+            Slot::Page => {
+                let (current, total) = pages;
+                widget::paging(scene, Id::Page.into(), area, current, total);
+            },
+            _ => widget::grip(scene, grip, area, Axis::Vertical),
+        });
 }
 
 fn markup<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit)
@@ -332,6 +426,7 @@ where
         },
         Slot::Grip => widget::grip(scene, Id::Grip(bar).into(), area, axis),
         Slot::Rule => widget::rule(scene, Id::Panel(bar).into(), area),
+        Slot::Turn(_) | Slot::Page => {},
     }
 }
 
@@ -350,7 +445,7 @@ mod test {
 
     fn scene(kit: &Kit) -> Scene<Id> {
         let mut scene = Scene::new();
-        view(&mut scene, (1620, 2160), kit);
+        view(&mut scene, (1620, 2160), kit, None);
         scene
     }
 

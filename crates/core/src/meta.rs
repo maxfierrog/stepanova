@@ -5,6 +5,7 @@
 
 use crate::codec::Decode;
 use crate::codec::Encode;
+use crate::codec::Error;
 use crate::codec::Ext;
 use crate::codec::Kind;
 use crate::codec::Object;
@@ -17,11 +18,13 @@ use crate::version::Stamp;
 
 const HIDDEN: u16 = 2;
 const LOCKED: u16 = 4;
+const PAGES: u16 = 6;
 
 /* API STRUCTURES */
 
-/// A document's catalog entry. The flags travel as non-critical extension
-/// tags, so entries written before them read as unflagged.
+/// A document's catalog entry. The flags and the page count travel as
+/// non-critical extension tags, so entries written before them read as an
+/// unflagged note.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meta {
     /// When it was created.
@@ -34,6 +37,8 @@ pub struct Meta {
     pub hidden: bool,
     /// Its content cannot change.
     pub locked: bool,
+    /// For a PDF, its number of pages; a note has none.
+    pub pages: Option<u32>,
 }
 
 /* IMPLEMENTATIONS */
@@ -53,7 +58,16 @@ impl Encode for Meta {
             false => ext,
         };
         let ext = flag(Ext::default(), HIDDEN, self.hidden);
-        w.put(&flag(ext, LOCKED, self.locked));
+        let ext = flag(ext, LOCKED, self.locked);
+        let ext = match self.pages {
+            Some(pages) => {
+                let mut count = Writer::new();
+                count.uint(u64::from(pages));
+                ext.with(PAGES, count.finish())
+            },
+            None => ext,
+        };
+        w.put(&ext);
     }
 }
 
@@ -63,9 +77,19 @@ impl Decode for Meta {
         let created: Stamp = r.get()?;
         let opened: Stamp = r.get()?;
         let ext: Ext = r.get()?;
+        let pages = match ext.get(PAGES) {
+            Some(bytes) => {
+                let mut count = Reader::new(bytes);
+                let pages = count.uint()?;
+                count.end()?;
+                Some(u32::try_from(pages).map_err(|_| Error::Range)?)
+            },
+            None => None,
+        };
         Ok(Meta {
             hidden: ext.has(HIDDEN),
             locked: ext.has(LOCKED),
+            pages,
             created,
             opened,
             title,
@@ -88,9 +112,11 @@ mod test {
             opened: Stamp(2),
             hidden: false,
             locked: false,
+            pages: None,
         };
         assert_eq!(open::<Meta>(&seal(&meta)), Ok(meta.clone()));
         let flagged = Meta {
+            pages: Some(608),
             hidden: true,
             locked: true,
             ..meta

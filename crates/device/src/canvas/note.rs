@@ -1,7 +1,10 @@
 //! # Note Module
 //!
-//! A handwritten note: a document whose canvas root holds strokes, and the
-//! undo history of the session as inverse edits. Every change returns the
+//! A document being written on, and the undo history of the session as
+//! inverse edits: a handwritten note, whose canvas root holds strokes, or a
+//! PDF, whose pages hold them in page space. Strokes arrive and are shown in
+//! document space, where a PDF's layout places its pages; one written on a
+//! PDF goes to the page nearest its first point. Every change returns the
 //! area of the panel it touched, for repainting, and logs the edit it
 //! applied, for the journal.
 
@@ -9,6 +12,8 @@ use std::collections::BTreeMap;
 use std::mem;
 
 use stepanova_core::edit::Edit;
+use stepanova_core::geom;
+use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
@@ -17,6 +22,7 @@ use stepanova_core::glyph::Tree;
 
 use crate::canvas::ink;
 use crate::canvas::ink::Shape;
+use crate::canvas::layout::Layout;
 use crate::canvas::viewport::Viewport;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -32,6 +38,7 @@ const REACH: i32 = 22;
 #[derive(Debug)]
 pub(crate) struct Note {
     shapes: BTreeMap<GlyphID, Shape>,
+    layout: Option<Layout>,
     undone: Vec<Edit>,
     done: Vec<Edit>,
     view: Viewport,
@@ -43,28 +50,41 @@ pub(crate) struct Note {
 
 impl Default for Note {
     fn default() -> Self {
-        Self::open(Doc::new(Body::Canvas))
+        Self::open(Doc::new(Body::Canvas), None)
     }
 }
 
 impl Note {
-    /// The note held by `doc`, seen from its origin, with an empty history.
-    pub(crate) fn open(doc: Doc) -> Self {
+    /// The document `doc`, its pages placed by `layout` if it is a PDF, seen
+    /// from its origin, with an empty history.
+    pub(crate) fn open(doc: Doc, layout: Option<Layout>) -> Self {
         let view = Viewport::default();
-        Self {
-            shapes: decode(&doc, &view),
+        let mut note = Self {
+            shapes: BTreeMap::new(),
             undone: Vec::new(),
             done: Vec::new(),
             log: Vec::new(),
+            layout,
             view,
             doc,
-        }
+        };
+        note.look(view);
+        note
     }
 
     /// Looks at the note from `view`.
     pub(crate) fn look(&mut self, view: Viewport) {
-        self.shapes = decode(&self.doc, &view);
         self.view = view;
+        self.shapes = self
+            .order()
+            .into_iter()
+            .filter_map(|(id, frame)| {
+                let Some(Body::Stroke(s)) = self.doc.body(id) else {
+                    return None;
+                };
+                Some((id, Shape::of(s, &view.within(frame))))
+            })
+            .collect();
     }
 
     /// Where the note is seen from.
@@ -77,10 +97,20 @@ impl Note {
     pub(crate) fn add(&mut self, stroke: Stroke) -> Area {
         let settles = ink::settles(stroke.paint);
         let id = GlyphID(self.doc.next());
+        let (parent, stroke) = match &self.layout {
+            Some(layout) => {
+                let first = stroke.spots().next().map(|s| s.at);
+                let n = layout.page(first.unwrap_or_default());
+                let offset = layout.offset(n);
+                let local = shift(&stroke, -offset.x.0, -offset.y.0);
+                (GlyphID::page(n as u32), local.unwrap_or(stroke))
+            },
+            None => (GlyphID::ROOT, stroke),
+        };
         let edit = Edit::Insert {
-            at: self.doc.kids(GlyphID::ROOT).len() as u32,
+            at: self.doc.kids(parent).len() as u32,
             tree: Tree::leaf(id, Body::Stroke(stroke)),
-            parent: GlyphID::ROOT,
+            parent,
         };
         let area = self.record(edit);
         match settles {
@@ -137,10 +167,13 @@ impl Note {
 
     /// The strokes, decoded, in layer order.
     pub(crate) fn shapes(&self) -> impl Iterator<Item = &Shape> + Clone + '_ {
-        self.doc
-            .kids(GlyphID::ROOT)
-            .iter()
-            .filter_map(|id| self.shapes.get(id))
+        let ids: Vec<GlyphID> = self
+            .order()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| self.shapes.get(&id))
     }
 
     /// Takes the edits applied since the last call, in order.
@@ -177,9 +210,42 @@ impl Note {
         Some((self.sync(edit), inverse))
     }
 
+    /// Every glyph that may be a stroke, in layer order, with the origin of
+    /// its frame in document space: a page's for a PDF's, else the root's.
+    fn order(&self) -> Vec<(GlyphID, geom::Point)> {
+        self.doc
+            .kids(GlyphID::ROOT)
+            .iter()
+            .flat_map(|id| match id.number() {
+                Some(n) => {
+                    let frame = self.frame(n);
+                    self.doc
+                        .kids(*id)
+                        .iter()
+                        .map(|kid| (*kid, frame))
+                        .collect()
+                },
+                None => vec![(*id, geom::Point::default())],
+            })
+            .collect()
+    }
+
+    fn frame(&self, page: u32) -> geom::Point {
+        self.layout
+            .as_ref()
+            .map_or(geom::Point::default(), |l| {
+                l.offset(page as usize)
+            })
+    }
+
     fn sync(&mut self, edit: &Edit) -> Area {
         match edit {
-            Edit::Insert { tree, .. } => self.show(tree),
+            Edit::Insert { tree, parent, .. } => {
+                let frame = parent
+                    .number()
+                    .map_or(geom::Point::default(), |n| self.frame(n));
+                self.show(tree, frame)
+            },
             Edit::Remove { id } => self
                 .shapes
                 .remove(id)
@@ -191,25 +257,28 @@ impl Note {
         }
     }
 
-    fn show(&mut self, tree: &Tree) -> Area {
+    fn show(&mut self, tree: &Tree, frame: geom::Point) -> Area {
         let Body::Stroke(stroke) = &tree.body else {
             return Area::default();
         };
-        let shape = Shape::of(stroke, &self.view);
+        let shape = Shape::of(stroke, &self.view.within(frame));
         let bounds = shape.bounds;
         self.shapes.insert(tree.id, shape);
         bounds
     }
 }
 
-fn decode(doc: &Doc, view: &Viewport) -> BTreeMap<GlyphID, Shape> {
-    doc.kids(GlyphID::ROOT)
-        .iter()
-        .filter_map(|id| match doc.body(*id) {
-            Some(Body::Stroke(s)) => Some((*id, Shape::of(s, view))),
-            _ => None,
+/// `stroke` moved by `(dx, dy)`.
+fn shift(stroke: &Stroke, dx: i64, dy: i64) -> Option<Stroke> {
+    let spots: Vec<_> = stroke
+        .spots()
+        .map(|mut spot| {
+            spot.at =
+                geom::Point::new(Sp(spot.at.x.0 + dx), Sp(spot.at.y.0 + dy));
+            spot
         })
-        .collect()
+        .collect();
+    Stroke::new(stroke.brush, stroke.paint, &spots)
 }
 
 #[cfg(test)]

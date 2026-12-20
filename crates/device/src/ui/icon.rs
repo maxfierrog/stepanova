@@ -174,6 +174,16 @@ const PEN: &[&str] = &["M8 24L23 9L26 12L11 27L7 28L8 24Z"];
 /* TYPE ALIASES */
 
 /// One path of an icon and how it is drawn.
+const FIRST: &[&str] = &[
+    "M9.41177 15.0588L16 8.47059L22.5882 15.0588M9.41177 22.5882L16 \
+     16L22.5882 22.5882",
+];
+const PREVIOUS: &[&str] = &["M9.41177 18.8235L16 12.2353L22.5882 18.8235"];
+const NEXT: &[&str] = &["M9.41177 13.1765L16 19.7647L22.5882 13.1765"];
+const LAST: &[&str] = &[
+    "M9.41177 9.41177L16 16L22.5882 9.41177M9.41177 16.9412L16 \
+     23.5294L22.5882 16.9412",
+];
 const DISPLAY: &[&str] = &[
     "M21 16C21 18.7614 18.7614 21 16 21C13.2386 21 11 18.7614 11 16C11 \
      13.2386 13.2386 11 16 11C18.7614 11 21 13.2386 21 16Z",
@@ -259,6 +269,7 @@ pub(crate) enum Part {
 pub(crate) enum Icon {
     Highlighter,
     Parameters,
+    Previous,
     Shutdown,
     Rotation,
     Airplane,
@@ -272,12 +283,15 @@ pub(crate) enum Icon {
     Refresh,
     Server,
     LampOn,
+    First,
     Input,
     Agent,
     Power,
     About,
     Boost,
     Exit,
+    Next,
+    Last,
     Sync,
     /// The pointer of a swipe hint, in a 28 by 56 box.
     Chevron,
@@ -304,6 +318,8 @@ impl Icon {
             Icon::Display | Icon::Library | Icon::Storage => 32.0,
             Icon::Server | Icon::Input | Icon::Agent => 32.0,
             Icon::Power | Icon::About => 32.0,
+            Icon::Previous | Icon::First => 32.0,
+            Icon::Next | Icon::Last => 32.0,
             Icon::Parameters | Icon::Network | Icon::Sync => 32.0,
             Icon::Rotation | Icon::Airplane | Icon::Refresh => 40.0,
             Icon::LampOff | Icon::BoostOn | Icon::LampOn => 40.0,
@@ -326,6 +342,8 @@ impl Icon {
             Icon::Wave(width) => f32::from(width),
             Icon::Network | Icon::Sync => 2.2,
             Icon::Library | Icon::Input => 2.5,
+            Icon::Previous | Icon::First => 2.5,
+            Icon::Next | Icon::Last => 2.5,
             Icon::Exit => 2.20588,
             Icon::Parameters => 2.5,
             Icon::Refresh => 3.125,
@@ -394,6 +412,7 @@ impl Icon {
     fn data(self) -> &'static [&'static str] {
         match self {
             Icon::Highlighter => HIGHLIGHTER,
+            Icon::Previous => PREVIOUS,
             Icon::Shutdown => SHUTDOWN,
             Icon::Display => DISPLAY,
             Icon::Library => LIBRARY,
@@ -401,11 +420,14 @@ impl Icon {
             Icon::Storage => STORAGE,
             Icon::Chevron => CHEVRON,
             Icon::Server => SERVER,
+            Icon::First => FIRST,
             Icon::Input => INPUT,
             Icon::Agent => AGENT,
             Icon::Power => POWER,
             Icon::About => ABOUT,
             Icon::Exit => EXIT,
+            Icon::Next => NEXT,
+            Icon::Last => LAST,
             Icon::Wave(_) => WAVE,
             Icon::Eraser => ERASER,
             Icon::Close => CLOSE,
@@ -456,8 +478,12 @@ mod test {
         [
             Icon::Highlighter,
             Icon::Parameters,
+            Icon::Previous,
             Icon::Shutdown,
             Icon::Display,
+            Icon::First,
+            Icon::Next,
+            Icon::Last,
             Icon::Library,
             Icon::Restart,
             Icon::Storage,

@@ -59,6 +59,47 @@ impl Viewport {
         self.scale().px(sp) as i32
     }
 
+    /// The view that fits `width` into `span` pixels at the largest whole
+    /// zoom, with the document's origin at pixel `at`.
+    pub(crate) fn fit(width: Sp, span: i32, at: Point) -> Self {
+        let full = Scale::zoom(FULL).px(width).max(1);
+        let zoom = (i64::from(span) * i64::from(FULL) / full) as u32;
+        let zoom = zoom.clamp(ZOOM.0, ZOOM.1);
+        let scale = Scale::zoom(zoom);
+        let x = -scale.sp(at.x.into()).0;
+        let y = -scale.sp(at.y.into()).0;
+        Self {
+            origin: geom::Point::new(Sp(x), Sp(y)),
+            zoom,
+        }
+    }
+
+    /// The same view seen from a frame whose origin is `offset` in document
+    /// space, such as a page: points in that frame land on the same pixels.
+    pub(crate) fn within(self, offset: geom::Point) -> Self {
+        let x = self.origin.x.0 - offset.x.0;
+        let y = self.origin.y.0 - offset.y.0;
+        Self {
+            origin: geom::Point::new(Sp(x), Sp(y)),
+            zoom: self.zoom,
+        }
+    }
+
+    /// The view moved up or down so that document height `y` lands on
+    /// pixel row `row`.
+    pub(crate) fn top(self, y: Sp, row: i32) -> Self {
+        let origin = y.0 - self.scale().sp(row.into()).0;
+        Self {
+            origin: geom::Point::new(self.origin.x, Sp(origin)),
+            zoom: self.zoom,
+        }
+    }
+
+    /// The zoom, in percent.
+    pub(crate) fn zoom(&self) -> u32 {
+        self.zoom
+    }
+
     /// The view after two fingers moved from `from` to `to`: the document
     /// point between them stays between them, and the zoom follows their
     /// spread unless it barely changed.
@@ -105,6 +146,24 @@ fn middle(pair: [Point; 2]) -> Point {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn a_fitted_view_puts_the_width_in_its_span() {
+        let letter = Sp(612 * 65_536);
+        let view = Viewport::fit(letter, 1380, Point::new(120, 40));
+        assert_eq!(view.zoom(), 70);
+        let left = view.px(geom::Point::default());
+        assert_eq!(left, Point::new(120, 40));
+        assert!(view.length(letter) <= 1380);
+    }
+
+    #[test]
+    fn a_frame_within_a_view_shifts_its_points() {
+        let view = Viewport::default();
+        let offset = geom::Point::new(Sp(65_536 * 72), Sp(0));
+        let inner = view.within(offset);
+        assert_eq!(inner.px(geom::Point::default()), view.px(offset));
+    }
 
     #[test]
     fn pixels_round_trip_at_any_view() {

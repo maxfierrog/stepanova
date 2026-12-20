@@ -334,6 +334,14 @@ impl Ext {
             .any(|(t, _)| *t == tag)
     }
 
+    /// The value of tag `tag`, if present.
+    pub fn get(&self, tag: u16) -> Option<&[u8]> {
+        self.tags
+            .iter()
+            .find(|(t, _)| *t == tag)
+            .map(|(_, value)| value.as_slice())
+    }
+
     /// The extension with tag `tag` set to `value`, replacing any before.
     pub fn with(mut self, tag: u16, value: Vec<u8>) -> Self {
         self.tags

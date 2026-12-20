@@ -237,8 +237,8 @@ impl App {
                 .take(stop.unwrap_or(usize::MAX))
                 .filter_map(|r| self.report(r))
                 .collect();
-            self.frame(damage);
             self.desk.save(&mut self.ports);
+            self.frame(damage);
             if stop.is_some() {
                 self.after
                     .get_or_insert(After::Return);
@@ -573,6 +573,7 @@ mod test {
     use super::*;
 
     use std::sync::mpsc::channel;
+    use std::thread;
 
     use crate::canvas::ink::Color;
     use crate::canvas::ink::Ink;
@@ -611,8 +612,8 @@ mod test {
 
     fn act(app: &mut App, report: Report) {
         let damage = app.report(report);
-        app.frame(damage.into_iter().collect());
         app.desk.save(&mut app.ports);
+        app.frame(damage.into_iter().collect());
     }
 
     fn note() -> (App, Receiver<Cmd>, Receiver<Task>) {
@@ -748,7 +749,21 @@ mod test {
     fn an_exit_keeps_the_strokes_before_it_in_its_batch() {
         let (tx, _rx) = channel();
         let (store, tasks) = channel();
-        drop(tasks);
+        let keeper = thread::spawn(move || {
+            tasks
+                .iter()
+                .map(|task| match task {
+                    Task::Create { .. } => "create",
+                    Task::Journal { .. } => "journal",
+                    Task::Checkpoint { .. } => "checkpoint",
+                    Task::Flush(done) => {
+                        let _ = done.send(());
+                        "flush"
+                    },
+                    _ => "other",
+                })
+                .collect::<Vec<_>>()
+        });
         let mut app = App::new(
             tx,
             store,
@@ -766,6 +781,8 @@ mod test {
             .send(Event::Power.into())
             .unwrap();
         assert_eq!(app.run(inbox), (After::Return, 1));
+        let kept = ["create", "journal", "checkpoint", "flush"];
+        assert_eq!(keeper.join().unwrap(), kept);
     }
 
     #[test]

@@ -48,6 +48,8 @@ use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
 use std::iter;
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -202,12 +204,21 @@ impl Store {
     }
 
     /// Does tasks in order until every sender is gone, making each batch
-    /// durable before waiting for more.
+    /// durable before waiting for more. A task that panics is logged and
+    /// its journals closed, and the store carries on, so one bad task never
+    /// costs every write after it.
     pub(crate) fn run(mut self, tasks: Receiver<Task>) {
         while let Ok(first) = tasks.recv() {
             iter::once(first)
                 .chain(tasks.try_iter())
-                .for_each(|task| self.task(task));
+                .for_each(|task| {
+                    let done =
+                        catch_unwind(AssertUnwindSafe(|| self.task(task)));
+                    if done.is_err() {
+                        say(format_args!("stepanova: store: a task panicked"));
+                        self.journals.clear();
+                    }
+                });
             self.sync();
         }
     }

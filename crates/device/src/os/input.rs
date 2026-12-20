@@ -302,7 +302,11 @@ impl Touch {
     fn gesture(&self, time: Duration) -> Option<Event> {
         if let (2, Some((slots, from))) = (self.peak, self.pair) {
             let to = [self.point(slots[0]), self.point(slots[1])];
-            return Some(Event::Pinch { from, to });
+            let moved = from
+                .iter()
+                .zip(&to)
+                .any(|(a, b)| a.gap(*b) > SLOP);
+            return moved.then_some(Event::Pinch { from, to });
         }
         let (from, began) = self.start?;
         let here = self.point(self.slot);

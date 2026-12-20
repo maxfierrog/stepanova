@@ -39,7 +39,8 @@ use crate::ui::pixels::WHITE;
 /* CONSTANTS */
 
 const FLUSH: Duration = Duration::from_millis(8);
-const POLL: Duration = Duration::from_millis(4);
+const IDLE: Duration = Duration::from_millis(50);
+const LATENCIES: usize = 100_000;
 const THRESHOLD: i32 = 40;
 
 /* ENUMERATIONS */
@@ -197,7 +198,7 @@ impl Screen {
 
 impl Screen {
     fn read(&mut self, pen: &Receiver<Sample>) -> bool {
-        let first = match pen.recv_timeout(POLL) {
+        let first = match pen.recv_timeout(self.patience()) {
             Err(RecvTimeoutError::Disconnected) => return false,
             Err(RecvTimeoutError::Timeout) => return true,
             Ok(sample) => sample,
@@ -283,6 +284,13 @@ impl Screen {
         }
     }
 
+    fn patience(&self) -> Duration {
+        match self.dirty.empty() {
+            true => IDLE,
+            false => FLUSH.saturating_sub(self.flushed.elapsed()),
+        }
+    }
+
     fn flush(&mut self) {
         if self.dirty.empty() || self.flushed.elapsed() < FLUSH {
             return;
@@ -291,7 +299,8 @@ impl Screen {
         self.display
             .refresh(dirty, Mode::Pen, Content::Mono, false);
         self.flushed = Instant::now();
-        if let Some(oldest) = self.oldest.take() {
+        let room = self.latencies.len() < LATENCIES;
+        if let (true, Some(oldest)) = (room, self.oldest.take()) {
             self.latencies.push(oldest.age());
         }
     }

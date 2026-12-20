@@ -235,15 +235,17 @@ impl App {
             let batch: Vec<Report> = iter::once(first)
                 .chain(reports.try_iter())
                 .collect();
-            if batch.iter().any(exit) {
-                break;
-            }
+            let stop = batch.iter().position(exit);
             let damage = batch
                 .into_iter()
+                .take(stop.unwrap_or(usize::MAX))
                 .filter_map(|r| self.report(r))
                 .collect();
             self.frame(damage);
             self.save();
+            if stop.is_some() {
+                break;
+            }
         }
         self.forget();
         self.leave();
@@ -357,6 +359,9 @@ impl App {
             return None;
         }
         let view = self.note.view().pinch(from, to);
+        if view == self.note.view() {
+            return None;
+        }
         self.note.look(view);
         let _ = self
             .screen
@@ -995,6 +1000,22 @@ mod test {
             |(area, _): (Area, Class)| area.contains(Point::new(600, 510));
         assert!(undone.is_some_and(inside));
         assert_eq!(app.note.len(), 0);
+    }
+
+    #[test]
+    fn an_exit_keeps_the_strokes_before_it_in_its_batch() {
+        let (tx, _rx) = channel();
+        let (store, tasks) = channel();
+        drop(tasks);
+        let app = App::new(tx, store, (1620, 2160), Vec::new());
+        let (reports, inbox) = channel();
+        reports
+            .send(Report::Stroke(1, stroke()))
+            .unwrap();
+        reports
+            .send(Report::Input(Event::Power))
+            .unwrap();
+        assert_eq!(app.run(inbox), 1);
     }
 
     #[test]

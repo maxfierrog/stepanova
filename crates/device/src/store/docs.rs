@@ -37,6 +37,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
 use std::io;
+use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
 use std::iter;
@@ -96,6 +97,7 @@ pub(crate) struct Store {
     objects: Objects,
     device: DeviceID,
     root: PathBuf,
+    _lock: File,
 }
 
 /* IMPLEMENTATIONS */
@@ -105,12 +107,17 @@ impl Store {
     /// another layout or codec revision is refused, never overwritten.
     pub(crate) fn open(root: &Path) -> Result<Self> {
         fs::create_dir_all(root.join("docs"))?;
+        let lock = File::create(root.join("LOCK"))?;
+        if lock.try_lock().is_err() {
+            bail!("Another Stepanova is using {}.", root.display());
+        }
         format(root)?;
         let device = device(root)?;
         let objects = Objects::open(&root.join("objects"))?;
         let store = Self {
             journals: HashMap::new(),
             root: root.to_path_buf(),
+            _lock: lock,
             objects,
             device,
         };
@@ -306,6 +313,11 @@ impl Store {
         let live = docs
             .iter()
             .filter_map(|name| DocID::parse(name.to_str()?))
+            .filter(|doc| {
+                self.dir(*doc)
+                    .join("refs")
+                    .exists()
+            })
             .map(|doc| -> Result<[Hash; 2]> {
                 let head = self.refs(doc)?.head;
                 let tree = open::<Head>(&self.objects.read(&head)?)?.tree;
@@ -350,7 +362,13 @@ fn format(root: &Path) -> Result<()> {
             "Store {} is {found:?}, not {expected:?}.",
             root.display()
         ),
-        Err(_) => replace(&path, expected.as_bytes()),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            replace(&path, expected.as_bytes())
+        },
+        Err(e) => bail!(
+            "Store {} FORMAT is unreadable: {e}.",
+            root.display()
+        ),
     }
 }
 
@@ -574,6 +592,16 @@ mod test {
         assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
         drop(tasks);
         worker.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_store_on_the_same_directory_is_refused() {
+        let dir = root("lock");
+        let first = Store::open(&dir).unwrap();
+        assert!(Store::open(&dir).is_err());
+        drop(first);
+        assert!(Store::open(&dir).is_ok());
         fs::remove_dir_all(dir).unwrap();
     }
 

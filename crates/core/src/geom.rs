@@ -82,6 +82,11 @@ impl Scale {
         let wide = -i128::from(px) * i128::from(self.den);
         Sp(-(wide.div_euclid(i128::from(self.num))) as i64)
     }
+
+    /// Pixels per sp, as a numerator over a denominator.
+    pub fn ratio(&self) -> (i64, i64) {
+        (self.num, self.den)
+    }
 }
 
 impl Encode for Sp {

@@ -101,14 +101,18 @@ impl Book {
     }
 
     /// The window `(x, y, w, h)` of page `n` rendered at `scale` pixels per
-    /// point, `(x, y)` from the page's top left.
+    /// point, `(x, y)` from the page's top left pixel, with the page moved
+    /// by `shift`, a fraction of a pixel, so its pixels fall where strokes
+    /// on it do.
     pub(crate) fn render(
         &self,
         n: usize,
         scale: f32,
         window: (i32, i32, i32, i32),
+        shift: (f32, f32),
     ) -> Option<Bitmap> {
-        catch_unwind(AssertUnwindSafe(|| self.draw(n, scale, window))).ok()?
+        let draw = || self.draw(n, scale, window, shift);
+        catch_unwind(AssertUnwindSafe(draw)).ok()?
     }
 }
 
@@ -120,6 +124,7 @@ impl Book {
         n: usize,
         scale: f32,
         window: (i32, i32, i32, i32),
+        shift: (f32, f32),
     ) -> Option<Bitmap> {
         let page = self.pdf.pages().get(n)?;
         let (x, y, w, h) = window;
@@ -131,7 +136,10 @@ impl Book {
         let (width, height) = (side(w)?, side(h)?);
         let cache = RenderCache::new();
         let mut ctx = RenderContext::new(width, height);
-        let shift = Affine::translate((-f64::from(x), -f64::from(y)));
+        let shift = Affine::translate((
+            f64::from(shift.0) - f64::from(x),
+            f64::from(shift.1) - f64::from(y),
+        ));
         let zoom = Affine::scale(f64::from(scale));
         let transform = shift
             * zoom
@@ -271,7 +279,7 @@ pub(crate) mod test {
             (Sp(612 * 65_536), Sp(792 * 65_536))
         );
         let raster = book
-            .render(0, 1.0, (100, 492, 50, 40))
+            .render(0, 1.0, (100, 492, 50, 40), (0.0, 0.0))
             .unwrap();
         assert_eq!((raster.size, raster.at), ((50, 40), (100, 492)));
         assert_eq!(raster.pixels.len(), 2000);
@@ -281,7 +289,7 @@ pub(crate) mod test {
             .all(|p| p & 0xff_ffff < 0x10_1010);
         assert!(dark, "the square fills that window");
         assert!(
-            book.render(0, 1.0, (0, 0, 0, 10))
+            book.render(0, 1.0, (0, 0, 0, 10), (0.0, 0.0))
                 .is_none()
         );
     }
@@ -290,8 +298,8 @@ pub(crate) mod test {
     fn a_page_too_tall_for_the_engine_never_takes_the_app_down() {
         let bytes = Arc::new(sheets(1, (40, 14_400)));
         let book = Book::open(bytes, Hash::of(b"tall")).unwrap();
-        let deep = book.render(0, 8.6, (0, 120_000, 345, 460));
-        let top = book.render(0, 8.6, (0, 0, 345, 460));
+        let deep = book.render(0, 8.6, (0, 120_000, 345, 460), (0.0, 0.0));
+        let top = book.render(0, 8.6, (0, 0, 345, 460), (0.0, 0.0));
         assert!(top.is_some() || deep.is_none());
     }
 }

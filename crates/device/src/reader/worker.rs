@@ -22,10 +22,11 @@ use crate::reader::pdf::Book;
 /* API STRUCTURES */
 
 /// A page to render: the window `(x, y, w, h)` of page `page` of the file
-/// `media`, whose bytes are `bytes`, at `scale` pixels per point, for a view
-/// at `zoom`.
+/// `media`, whose bytes are `bytes`, at `scale` pixels per point and moved
+/// by `shift`, a fraction of a pixel, for a view at `zoom`.
 pub(crate) struct Job {
     pub(crate) window: (i32, i32, i32, i32),
+    pub(crate) shift: (f32, f32),
     pub(crate) bytes: Arc<Vec<u8>>,
     pub(crate) media: Hash,
     pub(crate) scale: f32,
@@ -93,7 +94,8 @@ fn work<R: From<Done>>(queue: &Receiver<Job>, reply: &Sender<R>) {
             continue;
         };
         let gone = jobs.into_iter().any(|job| {
-            let raster = book.render(job.page, job.scale, job.window);
+            let raster =
+                book.render(job.page, job.scale, job.window, job.shift);
             let Some(raster) = raster else {
                 return false;
             };
@@ -120,6 +122,7 @@ mod test {
             bytes: Arc::new(Vec::new()),
             media: Hash::of(b"pdf"),
             window: (0, y, 10, 10),
+            shift: (0.0, 0.0),
             scale: 1.0,
             page,
             zoom,

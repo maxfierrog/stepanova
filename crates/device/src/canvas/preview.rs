@@ -54,7 +54,7 @@ pub(crate) fn cover(book: &Book, doc: &Doc, page: usize) -> Option<Picture> {
     let (w, h) = PREVIEW;
     let (width, _) = *book.sizes().get(page)?;
     let scale = w as f32 * 65_536.0 / width.0 as f32;
-    let raster = book.render(page, scale, (0, 0, w, h))?;
+    let raster = book.render(page, scale, (0, 0, w, h), (0.0, 0.0))?;
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
     let rows = raster.size.1.min(h) as usize;
     let cols = raster.size.0.min(w) as usize;

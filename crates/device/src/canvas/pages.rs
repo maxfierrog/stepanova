@@ -27,7 +27,6 @@ use crate::ui::token::GROUND;
 /* CONSTANTS */
 
 const WHOLE: i64 = 2 * 1620 * 2160;
-const BP: f32 = 65_536.0;
 
 /* API STRUCTURES */
 
@@ -161,15 +160,16 @@ impl Pages {
         let Some((wx, wy, wx1, wy1)) = want.bounds() else {
             return;
         };
-        let (w, _) = self.layout.size(page);
-        let scale = view.length(w) as f32 / (w.0 as f32 / BP);
+        let (ex, ey) = view.exact(self.layout.offset(page));
+        let shift = ((ex - ex.floor()) as f32, (ey - ey.floor()) as f32);
         self.asked.insert(page, want);
         ports.render(Job {
             window: (wx, wy, wx1 - wx + 1, wy1 - wy + 1),
+            scale: view.density(),
+            shift,
             bytes: self.book.bytes(),
             media: self.media,
             zoom: self.zoom,
-            scale,
             page,
         });
     }

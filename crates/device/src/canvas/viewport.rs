@@ -96,6 +96,23 @@ impl Viewport {
         }
     }
 
+    /// Where document point `at` falls on the panel, to a fraction of a
+    /// pixel: [`Self::px`] is its floor.
+    pub(crate) fn exact(&self, at: geom::Point) -> (f64, f64) {
+        let (num, den) = self.scale().ratio();
+        let f = |v: i64| (i128::from(v) * i128::from(num)) as f64 / den as f64;
+        (
+            f(at.x.0 - self.origin.x.0),
+            f(at.y.0 - self.origin.y.0),
+        )
+    }
+
+    /// Pixels per point at this view, exactly as strokes are placed.
+    pub(crate) fn density(&self) -> f32 {
+        let (num, den) = self.scale().ratio();
+        (num as f64 * 65_536.0 / den as f64) as f32
+    }
+
     /// The zoom, in percent.
     pub(crate) fn zoom(&self) -> u32 {
         self.zoom
@@ -180,6 +197,22 @@ mod test {
         let left = view.px(geom::Point::default());
         assert_eq!(left, Point::new(120, 40));
         assert!(view.length(letter) <= 1380);
+    }
+
+    #[test]
+    fn exact_positions_floor_to_the_pixels_strokes_use() {
+        let view = Viewport::default().pinch(
+            [Point::new(0, 0), Point::new(100, 0)],
+            [Point::new(37, 41), Point::new(183, 41)],
+        );
+        (-20..20).for_each(|n| {
+            let at = geom::Point::new(Sp(n * 123_457), Sp(n * -98_765));
+            let (x, y) = view.exact(at);
+            let px = view.px(at);
+            assert_eq!((x.floor() as i32, y.floor() as i32), (px.x, px.y));
+        });
+        let per = view.density() * 72.0 / 229.0 * 100.0;
+        assert!((per - view.zoom() as f32).abs() < 0.01);
     }
 
     #[test]

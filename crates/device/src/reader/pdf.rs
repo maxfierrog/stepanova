@@ -60,6 +60,7 @@ pub(crate) struct Book {
 /// A window of a page's pixels, row by row: `size` pixels whose top left is
 /// `at` from the page's top left.
 pub(crate) struct Bitmap {
+    pub(crate) shift: (f32, f32),
     pub(crate) pixels: Vec<u32>,
     pub(crate) size: (i32, i32),
     pub(crate) at: (i32, i32),
@@ -172,12 +173,12 @@ impl Book {
         let (width, height) = (side(w)?, side(h)?);
         let cache = RenderCache::new();
         let mut ctx = RenderContext::new(width, height);
-        let shift = Affine::translate((
+        let offset = Affine::translate((
             f64::from(shift.0) - f64::from(x),
             f64::from(shift.1) - f64::from(y),
         ));
         let zoom = Affine::scale(f64::from(scale));
-        let transform = shift
+        let transform = offset
             * zoom
             * page
                 .initial_transform(true)
@@ -211,6 +212,7 @@ impl Book {
         Some(Bitmap {
             at: (x, y),
             pixels,
+            shift,
             size,
         })
     }

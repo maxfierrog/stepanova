@@ -33,6 +33,7 @@ use crate::ui::token::GROUND;
 /* CONSTANTS */
 
 const WHOLE: i64 = 2 * 1620 * 2160;
+const SLACK: f32 = 0.125;
 
 /* API STRUCTURES */
 
@@ -40,7 +41,7 @@ const WHOLE: i64 = 2 * 1620 * 2160;
 pub(crate) struct Pages {
     rasters: HashMap<usize, Bitmap>,
     texts: HashMap<usize, Layer>,
-    asked: HashMap<usize, Area>,
+    asked: HashMap<usize, (Area, (f32, f32))>,
     layout: Layout,
     media: Hash,
     zoom: u32,
@@ -165,7 +166,10 @@ impl Pages {
 
 impl Pages {
     /// Asks for page `page`'s part within the second of `frames`, unless a
-    /// raster or a request already covers its part within the first.
+    /// raster or a request already covers its part within the first, at
+    /// the sub-pixel shift the view puts the page at: a page kept from
+    /// before a turn or a pan is rendered again where the shift changed, so
+    /// its pixels stay where the ink on it lands.
     fn ask(
         &mut self,
         view: &Viewport,
@@ -181,24 +185,33 @@ impl Pages {
             true => Area::sized(0, 0, w, h),
             false => area.clip(frames.1).shift(-x, -y),
         };
+        let (ex, ey) = view.exact(self.layout.offset(page));
+        let shift = ((ex - ex.floor()) as f32, (ey - ey.floor()) as f32);
+        let near = |s: (f32, f32)| {
+            (s.0 - shift.0).abs() < SLACK && (s.1 - shift.1).abs() < SLACK
+        };
+        let covers = |w: &Area, s| w.clip(need) == need && near(s);
         let held = self
             .rasters
             .get(&page)
-            .map(|r| Area::sized(r.at.0, r.at.1, r.size.0, r.size.1));
-        let covers = |w: &Area| w.clip(need) == need;
+            .is_some_and(|r| {
+                covers(
+                    &Area::sized(r.at.0, r.at.1, r.size.0, r.size.1),
+                    r.shift,
+                )
+            });
         let asked = self
             .asked
             .get(&page)
-            .is_some_and(covers);
-        if held.as_ref().is_some_and(covers) || asked {
+            .is_some_and(|(w, s)| covers(w, *s));
+        if held || asked {
             return;
         }
         let Some((wx, wy, wx1, wy1)) = want.bounds() else {
             return;
         };
-        let (ex, ey) = view.exact(self.layout.offset(page));
-        let shift = ((ex - ex.floor()) as f32, (ey - ey.floor()) as f32);
-        self.asked.insert(page, want);
+        self.asked
+            .insert(page, (want, shift));
         ports.render(Job {
             window: (wx, wy, wx1 - wx + 1, wy1 - wy + 1),
             scale: view.density(),
@@ -238,6 +251,45 @@ mod test {
     use crate::reader::pdf::Bytes;
     use crate::reader::pdf::test::letter;
     use crate::ui::geom::Point;
+
+    #[test]
+    fn pages_render_again_when_the_view_moves_by_part_of_a_pixel() {
+        let bytes = Arc::new(Bytes::Held(letter(3)));
+        let book = Book::open(bytes, Hash::of(b"3")).unwrap();
+        let layout = Layout::column(&book.sizes());
+        let mut pages = Pages::new(book, layout);
+        let (jobs, queue) = channel();
+        let ports = Ports::new(channel().0, channel().0, jobs);
+        let frame = Area::sized(0, 0, 1620, 2160);
+        let view = Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
+        pages.prepare(&view, frame, &ports);
+        queue.try_iter().for_each(|job| {
+            let book = pages.book();
+            let raster = book
+                .render(job.page, job.scale, job.window, job.shift)
+                .unwrap();
+            let (media, page, zoom) = (job.media, job.page, job.zoom);
+            pages.accept(Done {
+                raster,
+                media,
+                page,
+                zoom,
+            });
+        });
+        pages.prepare(&view, frame, &ports);
+        assert!(
+            queue.try_recv().is_err(),
+            "held pages are not asked again"
+        );
+        let pixel =
+            view.sp(Point::new(0, 1)).y.0 - view.sp(Point::new(0, 0)).y.0;
+        let nudged = view.within(geom::Point::new(Sp(0), Sp(pixel / 2)));
+        pages.prepare(&nudged, frame, &ports);
+        assert!(
+            queue.try_recv().is_ok(),
+            "a half-pixel move renders again"
+        );
+    }
 
     #[test]
     fn deep_zoom_asks_only_for_windows_near_the_screen() {

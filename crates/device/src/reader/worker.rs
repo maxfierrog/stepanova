@@ -21,6 +21,7 @@ use std::time::Duration;
 use crate::reader::pdf::Bitmap;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
+use crate::reader::pdf::Press;
 
 /* CONSTANTS */
 
@@ -106,8 +107,10 @@ fn next(queue: &Receiver<Job>) -> Option<Vec<Job>> {
 }
 
 /// Renders `jobs`, and those that follow for the same file, with one press,
-/// until jobs for another file arrive, which it returns, none arrive for a
-/// while, when it lets the file and its press go, or the app is gone.
+/// one at a time, taking in newer requests after each so stale ones are
+/// dropped, until jobs for another file arrive, which it returns, none
+/// arrive for a while, when it lets the file and its press go, or the app
+/// is gone.
 fn serve<R: From<Done>>(
     book: &Book,
     mut jobs: Vec<Job>,
@@ -117,39 +120,55 @@ fn serve<R: From<Done>>(
     let press = book.press();
     let media = book.media();
     loop {
-        if jobs
-            .first()
-            .is_some_and(|job| job.media != media)
-        {
-            return Some(jobs);
+        if jobs.is_empty() {
+            jobs = wait(queue)?;
         }
-        let gone = jobs.into_iter().any(|job| {
-            let raster =
-                press.render(job.page, job.scale, job.window, job.shift);
-            let Some(raster) = raster else {
-                return false;
-            };
-            let done = Done {
-                page: job.page,
-                zoom: job.zoom,
-                raster,
-                media,
-            };
-            reply.send(done.into()).is_err()
-        });
-        if gone {
-            return None;
+        match jobs.first() {
+            Some(job) if job.media == media => {},
+            _ => return Some(jobs),
         }
-        jobs = match queue.recv_timeout(IDLE) {
-            Ok(first) => latest(
-                iter::once(first)
-                    .chain(queue.try_iter())
-                    .collect(),
-            ),
-            Err(RecvTimeoutError::Timeout) => return Some(Vec::new()),
-            Err(RecvTimeoutError::Disconnected) => return None,
-        };
+        render(&press, jobs.remove(0), reply)?;
+        let newer: Vec<Job> = queue.try_iter().collect();
+        jobs = latest(
+            jobs.into_iter()
+                .chain(newer)
+                .collect(),
+        );
     }
+}
+
+/// The jobs waiting once one arrives, of them only the latest; none after
+/// a while with none; nothing if the app is gone.
+fn wait(queue: &Receiver<Job>) -> Option<Vec<Job>> {
+    match queue.recv_timeout(IDLE) {
+        Ok(first) => Some(latest(
+            iter::once(first)
+                .chain(queue.try_iter())
+                .collect(),
+        )),
+        Err(RecvTimeoutError::Timeout) => Some(Vec::new()),
+        Err(RecvTimeoutError::Disconnected) => None,
+    }
+}
+
+/// Renders `job` with `press` and sends it back; nothing if the app is
+/// gone.
+fn render<R: From<Done>>(
+    press: &Press,
+    job: Job,
+    reply: &Sender<R>,
+) -> Option<()> {
+    let Some(raster) = press.render(job.page, job.scale, job.window, job.shift)
+    else {
+        return Some(());
+    };
+    let done = Done {
+        media: job.media,
+        page: job.page,
+        zoom: job.zoom,
+        raster,
+    };
+    reply.send(done.into()).ok()
 }
 
 #[cfg(test)]

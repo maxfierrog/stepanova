@@ -9,18 +9,20 @@
 //! closes it on any exit, including `SIGKILL` and aborts, so nothing polls.
 //! That makes ending the process outright a safe last resort: once an exit
 //! is asked for, [`bound`] ends the process if it is still running a few
-//! seconds later, so a stalled thread can never keep the panel.
+//! seconds later, so a stalled thread can never keep the panel. It ends with `_exit`, which
+//! runs no destructors that could hang.
 
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use libc::_exit;
+use signal_hook::consts::SIGHUP;
 use signal_hook::consts::SIGINT;
 use signal_hook::consts::SIGTERM;
 use signal_hook::flag;
 
 use std::fs;
 use std::os::unix::process::CommandExt;
-use std::process;
 use std::process::ChildStdin;
 use std::process::Command;
 use std::process::Stdio;
@@ -53,7 +55,7 @@ impl Takeover {
     /// Stops the stock UI and starts watching for termination signals.
     pub(crate) fn begin() -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
-        [SIGTERM, SIGINT]
+        [SIGTERM, SIGINT, SIGHUP]
             .into_iter()
             .try_for_each(|s| flag::register(s, stop.clone()).map(drop))
             .context("Failed to register signal handlers.")?;
@@ -92,7 +94,7 @@ pub(crate) fn bound(after: Duration) {
         say(format_args!(
             "stepanova: still running {after:?} after exit; ending now"
         ));
-        process::exit(3);
+        unsafe { _exit(3) };
     });
 }
 

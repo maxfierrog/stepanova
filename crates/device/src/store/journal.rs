@@ -52,14 +52,22 @@ impl Journal {
     }
 
     /// Appends record `seq`, opening a new segment if none is open. The
-    /// bytes reach the kernel at once; [`Self::sync`] makes them durable.
+    /// bytes reach the kernel at once; [`Self::sync`] makes them durable. A
+    /// write that fails part way (a full disk) is cut back off, and the
+    /// segment stays open, so no torn record sits between whole ones and
+    /// hides the records after it from replay.
     pub(crate) fn append(&mut self, seq: u64, record: &[u8]) -> io::Result<()> {
         let mut file = match self.file.take() {
             Some(file) => file,
             None => self.segment(seq)?,
         };
-        file.write_all(&frame(seq, record))?;
+        let end = file.metadata()?.len();
+        let written = file.write_all(&frame(seq, record));
+        if written.is_err() {
+            let _ = file.set_len(end);
+        }
         self.file = Some(file);
+        written?;
         self.dirty = true;
         Ok(())
     }

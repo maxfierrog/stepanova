@@ -441,6 +441,7 @@ impl Doc {
     }
 
     fn batch(&mut self, edits: &[Edit]) -> Outcome<Edit> {
+        let next = self.next;
         let mut undo: Vec<Edit> = Vec::new();
         let outcome = edits.iter().try_for_each(|edit| {
             if matches!(edit, Edit::Batch(_)) {
@@ -460,6 +461,7 @@ impl Doc {
         if let Err(refusal) = outcome {
             undo.iter()
                 .for_each(|inverse| drop(self.apply(inverse)));
+            self.next = next;
             return Err(refusal);
         }
         Ok(Edit::Batch(undo))
@@ -770,6 +772,24 @@ mod test {
         assert!(doc.kids(GlyphID::ROOT).is_empty());
         doc.apply(&redo).unwrap();
         assert_eq!(doc.kids(GlyphID::page(2)).len(), 2);
+    }
+
+    #[test]
+    fn a_refused_batch_leaves_the_counter_alone() {
+        let mut doc = Doc::new(Body::Canvas);
+        let stroke =
+            |id| Tree::leaf(GlyphID(id), Body::Stroke(stroke(&[(0, 0, 0)])));
+        let insert = |id| Edit::Insert {
+            parent: GlyphID::ROOT,
+            tree: stroke(id),
+            at: 0,
+        };
+        let refused = Edit::Batch(vec![
+            insert(1000),
+            Edit::Remove { id: GlyphID(5) },
+        ]);
+        assert!(doc.apply(&refused).is_err());
+        assert_eq!(doc.next(), 1);
     }
 
     #[test]

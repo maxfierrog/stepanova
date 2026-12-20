@@ -530,6 +530,7 @@ impl App {
         if matches!(view, View::Library | View::Settings) {
             self.leave(Some(self.settings.thumbs()));
         }
+        self.quick = false;
         match view {
             View::Library => {
                 let thumbs = self.settings.thumbs();

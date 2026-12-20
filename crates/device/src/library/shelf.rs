@@ -5,7 +5,10 @@
 //! Done. Hidden documents stay in the catalog but off the grid, which shows
 //! the newest opened first. Deleting waits until Undo is gone. With one
 //! document selected, the About card can open over the grid, and the bar
-//! hides while it is open.
+//! hides while it is open. The library has screens: search, then the grid.
+//! A floating indicator at the bottom centre shows them, the current one
+//! marked, unless a multiselect, its Undo, the About card or the keyboard
+//! is up.
 
 use stepanova_core::geom::Point;
 use stepanova_core::hash::DocID;
@@ -26,6 +29,8 @@ use crate::library::about;
 use crate::library::about::About;
 use crate::library::grid;
 use crate::library::grid::Card;
+use crate::library::search;
+use crate::library::search::Search;
 use crate::library::select;
 use crate::library::select::Selection;
 use crate::os::clock::day;
@@ -35,8 +40,41 @@ use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
+use crate::ui::icon::Icon;
+use crate::ui::scene::Align;
+use crate::ui::scene::Look;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
+use crate::ui::token::BODY;
+use crate::ui::token::BODY_STRONG;
+use crate::ui::token::ICON_DEFAULT;
+use crate::ui::token::LINE_STRONG;
+use crate::ui::token::PAPER;
+use crate::ui::token::RADIUS_L;
+use crate::ui::token::STROKE_DEFAULT;
+use crate::ui::token::TEXT_PRIMARY;
+use crate::ui::token::TEXT_SECONDARY;
+use crate::ui::widget;
+
+/* CONSTANTS */
+
+/// The library's screens: search, then the grid.
+const SCREENS: usize = 2;
+const INDICATOR: i32 = 88;
+const FOOT: i32 = 28;
+const PAD: i32 = 40;
+const GAP: i32 = 48;
+const MARK: i32 = 30;
+
+/* ENUMERATIONS */
+
+/// The widgets of the screen indicator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Id {
+    /// The screen with this number; search is 0.
+    Screen(usize),
+    Indicator,
+}
 
 /* API STRUCTURES */
 
@@ -49,6 +87,8 @@ pub(crate) struct Shelf {
     spared: HashSet<DocID>,
     about: Option<DocID>,
     undo: Option<Undo>,
+    search: Search,
+    screen: usize,
     skip: usize,
 }
 
@@ -73,8 +113,10 @@ impl Shelf {
             select: None,
             failed: HashSet::new(),
             spared: HashSet::new(),
+            search: Search::default(),
             about: None,
             undo: None,
+            screen: 1,
             skip: 0,
             catalog,
         }
@@ -154,9 +196,43 @@ impl Shelf {
             });
     }
 
+    /// Shows screen `n`, if there is one and no multiselect holds the
+    /// screen; coming to search raises the keyboard. Returns whether it
+    /// changed.
+    pub(crate) fn show(&mut self, n: usize) -> bool {
+        let moved = n < SCREENS && n != self.screen && self.select.is_none();
+        if moved {
+            self.screen = n;
+            match n {
+                0 => self.search.focus(),
+                _ => self.search.rest(),
+            }
+        }
+        moved
+    }
+
+    /// Shows the next screen, or the one before. Returns whether it
+    /// changed.
+    pub(crate) fn turn(&mut self, next: bool) -> bool {
+        let n = match next {
+            true => self.screen + 1,
+            false => self.screen.wrapping_sub(1),
+        };
+        self.show(n)
+    }
+
+    /// Applies a tap on search's `id`. Returns the document to open, if
+    /// any.
+    pub(crate) fn seek(&mut self, id: search::Id) -> Option<DocID> {
+        self.search.tap(id)
+    }
+
     /// Scrolls the grid by `rows` rows of a `size` screen, down if
     /// positive, as far as the last row. Returns whether it moved.
     pub(crate) fn scroll(&mut self, rows: i32, size: (i32, i32)) -> bool {
+        if self.screen == 0 {
+            return false;
+        }
         let (columns, _) = grid::fits(size);
         let before = self.first(size);
         let top = before / columns.max(1);
@@ -255,8 +331,39 @@ impl Shelf {
             });
     }
 
-    /// Adds the grid, the multiselect bar, and Undo on a `size` screen.
+    /// Adds the current screen, then the multiselect bar, Undo, or the
+    /// screen indicator, on a `size` screen.
     pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
+    where
+        I: Copy
+            + Eq
+            + Hash
+            + From<grid::Id>
+            + From<select::Id>
+            + From<about::Id>
+            + From<search::Id>
+            + From<Id>,
+    {
+        match self.screen {
+            0 => self
+                .search
+                .view(scene, size, &self.sorted()),
+            _ => self.grid(scene, size),
+        }
+        let typing = self.screen == 0 && self.search.typing();
+        let busy = typing || self.select.is_some() || self.about.is_some();
+        if let Some(undo) = &self.undo {
+            select::undo(scene, size, &undo.summary);
+        } else if !busy {
+            indicator(scene, size, self.screen);
+        }
+    }
+}
+
+/* Utilities for Shelf */
+
+impl Shelf {
+    fn grid<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
     where
         I: Copy
             + Eq
@@ -277,15 +384,8 @@ impl Shelf {
         } else if let Some(selection) = &self.select {
             select::bar(scene, size, selection);
         }
-        if let Some(undo) = &self.undo {
-            select::undo(scene, size, &undo.summary);
-        }
     }
-}
 
-/* Utilities for Shelf */
-
-impl Shelf {
     fn apply(&mut self, ports: &mut Ports) {
         let Some(selection) = self.select.take() else {
             return;
@@ -354,19 +454,8 @@ impl Shelf {
             .iter()
             .position(|(d, _)| *d == doc)?;
         let (_, meta) = &sorted[n];
-        let dates = format!(
-            "{} {} · Opened {}",
-            made(meta),
-            day(meta.created),
-            day(meta.opened)
-        );
-        let kind = match meta.pages {
-            Some(1) => "PDF · 1 page · On device".to_owned(),
-            Some(n) => format!("PDF · {n} pages · On device"),
-            None => "Note · On device".to_owned(),
-        };
         let about = About {
-            facts: vec![kind, dates],
+            facts: about::facts(meta).to_vec(),
             title: meta.title.clone(),
         };
         Some((
@@ -402,7 +491,7 @@ impl Shelf {
         self.sorted()
             .into_iter()
             .map(|(doc, meta)| Card {
-                date: format!("{} {}", made(&meta), day(meta.created)),
+                date: format!("{} {}", about::made(&meta), day(meta.created)),
                 chosen: self
                     .select
                     .as_ref()
@@ -416,12 +505,73 @@ impl Shelf {
     }
 }
 
-/// How a document came to the library: a note is created, a PDF added.
-fn made(meta: &Meta) -> &'static str {
-    match meta.pages {
-        Some(_) => "Added",
-        None => "Created",
-    }
+/// The screen indicator at the bottom centre of a `size` screen, the
+/// `current` screen marked: search's icon, then the numbers.
+fn indicator<I>(scene: &mut Scene<I>, size: (i32, i32), current: usize)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let kind = |n| if n == current { BODY_STRONG } else { BODY };
+    let ink = |n| if n == current { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    let widths: Vec<i32> = (0..SCREENS)
+        .map(|n| match n {
+            0 => MARK,
+            n => widget::measure(&n.to_string(), kind(n)),
+        })
+        .collect();
+    let inner = widths.iter().sum::<i32>() + GAP * (SCREENS as i32 - 1);
+    let width = inner + 2 * PAD;
+    let (x, y) = ((size.0 - width) / 2, size.1 - FOOT - INDICATOR);
+    let card = Area::sized(x, y, width, INDICATOR);
+    let id = Id::Indicator.into();
+    let fill = Look::Fill {
+        radius: RADIUS_L,
+        color: PAPER,
+    };
+    let ring = Look::Ring {
+        width: STROKE_DEFAULT,
+        color: LINE_STRONG,
+        radius: RADIUS_L,
+    };
+    scene.push(id, card, fill);
+    scene.push(id, card, ring);
+    scene.target(id, card);
+    scene.hole(card);
+    let middle = y + INDICATOR / 2;
+    let lefts = widths
+        .iter()
+        .scan(x + PAD, |left, w| {
+            let at = *left;
+            *left += w + GAP;
+            Some(at)
+        });
+    let marks = lefts
+        .zip(widths.iter())
+        .enumerate();
+    marks.for_each(|(n, (left, w))| {
+        let id = Id::Screen(n).into();
+        let (area, look) = match n {
+            0 => (
+                Area::sized(left, middle - MARK / 2, MARK, MARK),
+                Look::Icon {
+                    color: if n == current { ICON_DEFAULT } else { ink(n) },
+                    icon: Icon::Search,
+                },
+            ),
+            n => (
+                Area::sized(left, middle - 18, *w, 36),
+                Look::Label {
+                    text: n.to_string(),
+                    align: Align::Center,
+                    color: ink(n),
+                    kind: kind(n),
+                },
+            ),
+        };
+        scene.push(id, area, look);
+        let reach = Area::sized(left - GAP / 2, y, w + GAP, INDICATOR);
+        scene.target(id, reach);
+    });
 }
 
 #[cfg(test)]
@@ -441,27 +591,41 @@ mod test {
 
     /// The library's widgets, as the app keys them.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    enum Id {
+    enum Hit {
         Select(select::Id),
+        Search(search::Id),
         About(about::Id),
         Grid(grid::Id),
+        Shelf(Id),
     }
 
-    impl From<select::Id> for Id {
+    impl From<select::Id> for Hit {
         fn from(id: select::Id) -> Self {
-            Id::Select(id)
+            Hit::Select(id)
         }
     }
 
-    impl From<about::Id> for Id {
+    impl From<about::Id> for Hit {
         fn from(id: about::Id) -> Self {
-            Id::About(id)
+            Hit::About(id)
         }
     }
 
-    impl From<grid::Id> for Id {
+    impl From<search::Id> for Hit {
+        fn from(id: search::Id) -> Self {
+            Hit::Search(id)
+        }
+    }
+
+    impl From<Id> for Hit {
+        fn from(id: Id) -> Self {
+            Hit::Shelf(id)
+        }
+    }
+
+    impl From<grid::Id> for Hit {
         fn from(id: grid::Id) -> Self {
-            Id::Grid(id)
+            Hit::Grid(id)
         }
     }
 
@@ -490,13 +654,13 @@ mod test {
             };
             shelf.file(DocID::new([n; 16]), hidden, None);
         });
-        let mut scene: Scene<Id> = Scene::new();
+        let mut scene: Scene<Hit> = Scene::new();
         shelf.view(&mut scene, size);
         let first = DocID::new([0; 16]);
         let shown = scene
             .nodes()
             .iter()
-            .any(|node| node.id == Id::Grid(grid::Id::Doc(first)));
+            .any(|node| node.id == Hit::Grid(grid::Id::Doc(first)));
         assert!(shown, "the first document is back in view");
     }
 

@@ -170,6 +170,29 @@ const CHEVRON: &[&str] = &["M22 6L6 28L22 50"];
 const HIGHLIGHTER: &[&str] = &["M10 22L21 11L26 16L15 27H10V22Z", "M6 29H14"];
 const ERASER: &[&str] = &["M6 21L17 10L25 18L16 27H11L6 21Z", "M12 16L20 24"];
 const PEN: &[&str] = &["M8 24L23 9L26 12L11 27L7 28L8 24Z"];
+const SEARCH: &[&str] = &[
+    "M22 15C22 18.866 18.866 22 15 22C11.134 22 8 18.866 8 15C8 11.134 \
+     11.134 8 15 8C18.866 8 22 11.134 22 15Z",
+    "M20 20L27 27",
+];
+const RECENT: &[&str] = &[
+    "M8.5 13C9.77846 10.9404 11.7615 9.41531 14.0803 8.70845C16.3991 \
+     8.00159 18.8957 8.16109 21.1057 9.15727C23.3157 10.1535 25.0886 \
+     11.9185 26.0945 14.124C27.1005 16.3296 27.2711 18.8255 26.5745 \
+     21.1474C25.8779 23.4693 24.3617 25.4591 22.3078 26.7466C20.2538 \
+     28.0342 17.8021 28.5319 15.4088 28.1471C13.0154 27.7622 10.8432 \
+     26.5211 9.29648 24.6546C7.74971 22.7881 6.93361 20.4232 7 18",
+    "M7 8V13H12",
+    "M17 12V18L21 20",
+];
+const SECTION: &[&str] = &[
+    "M18 7H9C8.46957 7 7.96086 7.21071 7.58579 7.58579C7.21071 7.96086 7 \
+     8.46957 7 9V25C7 25.5304 7.21071 26.0391 7.58579 26.4142C7.96086 \
+     26.7893 8.46957 27 9 27H25C25.5304 27 26.0391 26.7893 26.4142 \
+     26.4142C26.7893 26.0391 27 25.5304 27 25V16",
+    "M7 15H18",
+    "M26 4V12M22 8H30",
+];
 
 const CONTENTS: &[&str] =
     &["M7.52941 9.41177H24.4706M11.2941 16H24.4706M11.2941 22.5882H24.4706"];
@@ -309,6 +332,12 @@ pub(crate) enum Icon {
     Undo,
     Redo,
     Pen,
+    /// A magnifier, for search.
+    Search,
+    /// A clock turning back, for a recent search.
+    Recent,
+    /// A frame with a plus, for saving as a section.
+    Section,
 }
 
 /* IMPLEMENTATIONS */
@@ -440,6 +469,9 @@ impl Icon {
             Icon::Undo => UNDO,
             Icon::Redo => REDO,
             Icon::Pen => PEN,
+            Icon::Search => SEARCH,
+            Icon::Recent => RECENT,
+            Icon::Section => SECTION,
             _ => &[],
         }
     }
@@ -516,6 +548,9 @@ mod test {
             Icon::Undo,
             Icon::Redo,
             Icon::Pen,
+            Icon::Search,
+            Icon::Recent,
+            Icon::Section,
         ]
         .into_iter()
         .for_each(|icon| {

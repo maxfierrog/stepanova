@@ -1,0 +1,303 @@
+//! # Keyboard Module
+//!
+//! The on-screen keyboard of the design system: four rows of keys on paper
+//! under a rule, risen from the bottom of the screen while text is entered.
+//! It draws itself as a view and answers taps as keys; [`Keyboard::press`]
+//! applies a key to a line of text. Shift capitalises the next letter only,
+//! and its key is filled while on, as every toggle is. The digits layout has
+//! no design yet, so its key does nothing.
+
+use std::hash::Hash;
+use std::mem;
+
+use crate::ui::geom::Area;
+use crate::ui::scene::Align;
+use crate::ui::scene::Look;
+use crate::ui::scene::Scene;
+use crate::ui::token::BODY;
+use crate::ui::token::BODY_STRONG;
+use crate::ui::token::FILL_INVERSE;
+use crate::ui::token::LINE_DEFAULT;
+use crate::ui::token::PAPER;
+use crate::ui::token::RADIUS_M;
+use crate::ui::token::STROKE_DEFAULT;
+use crate::ui::token::TEXT_INVERSE;
+use crate::ui::token::TEXT_PRIMARY;
+use crate::ui::token::Type;
+
+/* CONSTANTS */
+
+/// How tall the keyboard is, rule included.
+pub(crate) const HEIGHT: i32 = 514;
+
+const SYMBOL: Type = Type::new(36.0, 400.0);
+const LETTER: Type = Type::new(40.0, 400.0);
+const ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+const ACTION: f32 = 304.8;
+const SPACE: f32 = 859.2;
+const WIDE: f32 = 225.6;
+const KEY: f32 = 146.4;
+const INDENT: f32 = 79.2;
+const TALL: i32 = 104;
+const SIDE: f32 = 24.0;
+const RULE: i32 = 2;
+const TOP: i32 = 28;
+const GAP: f32 = 12.0;
+
+/* ENUMERATIONS */
+
+/// A key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Key {
+    /// Types its character, a letter or a colon.
+    Char(char),
+    /// Capitalises the next letter.
+    Shift,
+    /// Deletes the last character.
+    Back,
+    /// Switches to digits, which have no design yet.
+    Digits,
+    Space,
+    /// The screen's action, such as Search.
+    Action,
+}
+
+/// What a press did to the line of text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Typed {
+    /// The line changed.
+    Changed,
+    /// The action was asked for.
+    Done,
+    /// Nothing changed.
+    Nothing,
+}
+
+/* API STRUCTURES */
+
+/// The keyboard's state: whether the next letter is capitalised.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Keyboard {
+    shift: bool,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Keyboard {
+    /// Applies `key` to `line`.
+    pub(crate) fn press(&mut self, key: Key, line: &mut String) -> Typed {
+        match key {
+            Key::Char(c) => {
+                let shifted = mem::take(&mut self.shift);
+                match shifted {
+                    true => line.extend(c.to_uppercase()),
+                    false => line.push(c),
+                }
+                Typed::Changed
+            },
+            Key::Space => {
+                line.push(' ');
+                Typed::Changed
+            },
+            Key::Back => match line.pop() {
+                Some(_) => Typed::Changed,
+                None => Typed::Nothing,
+            },
+            Key::Shift => {
+                self.shift = !self.shift;
+                Typed::Nothing
+            },
+            Key::Action => Typed::Done,
+            Key::Digits => Typed::Nothing,
+        }
+    }
+
+    /// Adds the keyboard, its action key labelled `action`, at the bottom
+    /// of a `size` screen, each key a widget whose id `wrap` makes.
+    pub(crate) fn view<I>(
+        &self,
+        scene: &mut Scene<I>,
+        size: (i32, i32),
+        action: &str,
+        wrap: fn(Key) -> I,
+    ) where
+        I: Copy + Eq + Hash,
+    {
+        let top = size.1 - HEIGHT;
+        let board = Area::sized(0, top, size.0, HEIGHT);
+        let paper = Look::Fill {
+            radius: 0.0,
+            color: PAPER,
+        };
+        let id = wrap(Key::Space);
+        scene.push(id, board, paper);
+        scene.hole(board);
+        let rule = Look::Fill {
+            radius: 0.0,
+            color: LINE_DEFAULT,
+        };
+        scene.push(id, Area::sized(0, top, size.0, RULE), rule);
+        layout()
+            .into_iter()
+            .for_each(|(key, x, row, width)| {
+                let y = top + RULE + TOP + row * (TALL + GAP as i32);
+                let area = Area::sized(x, y, width, TALL);
+                self.key(scene, wrap(key), key, area, action);
+            });
+    }
+}
+
+/* Utilities for Keyboard */
+
+impl Keyboard {
+    fn key<I>(
+        &self,
+        scene: &mut Scene<I>,
+        id: I,
+        key: Key,
+        area: Area,
+        action: &str,
+    ) where
+        I: Copy + Eq + Hash,
+    {
+        let filled = key == Key::Action || (key == Key::Shift && self.shift);
+        let (fill, ink) = match filled {
+            true => (FILL_INVERSE, TEXT_INVERSE),
+            false => (PAPER, TEXT_PRIMARY),
+        };
+        scene.push(
+            id,
+            area,
+            Look::Fill {
+                radius: RADIUS_M,
+                color: fill,
+            },
+        );
+        if !filled {
+            scene.push(
+                id,
+                area,
+                Look::Ring {
+                    width: STROKE_DEFAULT,
+                    color: LINE_DEFAULT,
+                    radius: RADIUS_M,
+                },
+            );
+        }
+        let (text, kind) = match key {
+            Key::Char(c) if self.shift => (c.to_uppercase().collect(), LETTER),
+            Key::Char(c) => (c.to_string(), LETTER),
+            Key::Shift => ("⇧".to_owned(), SYMBOL),
+            Key::Back => ("⌫".to_owned(), SYMBOL),
+            Key::Digits => ("123".to_owned(), BODY),
+            Key::Space => ("space".to_owned(), BODY),
+            Key::Action => (action.to_owned(), BODY_STRONG),
+        };
+        scene.push(
+            id,
+            area,
+            Look::Label {
+                align: Align::Center,
+                color: ink,
+                text,
+                kind,
+            },
+        );
+        scene.target(id, area);
+    }
+}
+
+/// Every key, with its left edge, its row from the top, and its width.
+fn layout() -> Vec<(Key, i32, i32, i32)> {
+    let letters = |row: usize, start: f32| {
+        ROWS[row]
+            .chars()
+            .enumerate()
+            .map(move |(n, c)| {
+                (Key::Char(c), start + n as f32 * (KEY + GAP), KEY)
+            })
+    };
+    let third = SIDE + WIDE + GAP;
+    let back = third + 7.0 * (KEY + GAP);
+    let rows: [Vec<(Key, f32, f32)>; 4] = [
+        letters(0, SIDE).collect(),
+        letters(1, SIDE + INDENT).collect(),
+        [(Key::Shift, SIDE, WIDE)]
+            .into_iter()
+            .chain(letters(2, third))
+            .chain([(Key::Back, back, WIDE)])
+            .collect(),
+        vec![
+            (Key::Digits, SIDE, WIDE),
+            (Key::Char(':'), third, KEY),
+            (Key::Space, third + KEY + GAP, SPACE),
+            (
+                Key::Action,
+                third + KEY + SPACE + 2.0 * GAP,
+                ACTION,
+            ),
+        ],
+    ];
+    rows.into_iter()
+        .zip(0..)
+        .flat_map(|(keys, row)| {
+            keys.into_iter()
+                .map(move |(key, x, w)| {
+                    (key, x.round() as i32, row, w.round() as i32)
+                })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::ui::geom::Point;
+
+    #[test]
+    fn keys_type_shift_once_and_delete() {
+        let mut keyboard = Keyboard::default();
+        let mut line = String::new();
+        keyboard.press(Key::Shift, &mut line);
+        [
+            Key::Char('m'),
+            Key::Char('e'),
+            Key::Space,
+            Key::Char('a'),
+        ]
+        .into_iter()
+        .for_each(|key| {
+            keyboard.press(key, &mut line);
+        });
+        assert_eq!(line, "Me a");
+        assert_eq!(
+            keyboard.press(Key::Back, &mut line),
+            Typed::Changed
+        );
+        assert_eq!(line, "Me ");
+        assert_eq!(
+            keyboard.press(Key::Action, &mut line),
+            Typed::Done
+        );
+        assert_eq!(
+            keyboard.press(Key::Digits, &mut line),
+            Typed::Nothing
+        );
+    }
+
+    #[test]
+    fn taps_land_on_the_keys_of_the_design() {
+        let mut scene: Scene<Key> = Scene::new();
+        Keyboard::default().view(&mut scene, (1620, 2160), "Search", |k| k);
+        let top = 2160 - HEIGHT;
+        let hit = |x, y| scene.hit(Point::new(x, top + y));
+        assert_eq!(hit(24 + 73, 30 + 52), Some(Key::Char('q')));
+        assert_eq!(hit(1596 - 73, 30 + 52), Some(Key::Char('p')));
+        assert_eq!(hit(103 + 73, 146 + 52), Some(Key::Char('a')));
+        assert_eq!(hit(24 + 100, 262 + 52), Some(Key::Shift));
+        assert_eq!(hit(1596 - 100, 262 + 52), Some(Key::Back));
+        assert_eq!(hit(800, 378 + 52), Some(Key::Space));
+        assert_eq!(hit(1596 - 100, 378 + 52), Some(Key::Action));
+    }
+}

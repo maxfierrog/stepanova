@@ -30,7 +30,9 @@ use crate::canvas::panels;
 use crate::library::about;
 use crate::library::grid;
 use crate::library::picker;
+use crate::library::search;
 use crate::library::select;
+use crate::library::shelf;
 use crate::library::shelf::Shelf;
 use crate::os::battery;
 use crate::os::battery::Charge;
@@ -97,6 +99,8 @@ pub(crate) enum Report {
 enum Id {
     Sidebar(sidebar::Id),
     Outline(outline::Id),
+    Search(search::Id),
+    Shelf(shelf::Id),
     About(about::Id),
     Select(select::Id),
     Picker(picker::Id),
@@ -205,6 +209,18 @@ impl From<panes::Id> for Id {
 impl From<outline::Id> for Id {
     fn from(id: outline::Id) -> Self {
         Id::Outline(id)
+    }
+}
+
+impl From<search::Id> for Id {
+    fn from(id: search::Id) -> Self {
+        Id::Search(id)
+    }
+}
+
+impl From<shelf::Id> for Id {
+    fn from(id: shelf::Id) -> Self {
+        Id::Shelf(id)
     }
 }
 
@@ -389,7 +405,9 @@ impl App {
                 self.shelf.close();
                 None
             },
+            Id::Shelf(shelf::Id::Screen(n)) => self.show(n),
             Id::Picker(picker::Id::Close) => self.go(self.under),
+            Id::Search(id) => self.seek(id),
             Id::Pane(id) => self.adjust(id),
             Id::Picker(picker::Id::Blank) => self.blank(),
             Id::Canvas(id) => self
@@ -433,13 +451,33 @@ impl App {
     /// longer drag, against the finger's direction.
     fn drag(&mut self, from: Point, to: Point) -> Damage {
         let (dx, dy) = (to.x - from.x, to.y - from.y);
-        if self.view != View::Library || dy.abs() <= dx.abs() {
+        if self.view != View::Library {
             return None;
+        }
+        if dy.abs() <= dx.abs() {
+            let moved = self.shelf.turn(dx < 0);
+            return self.turned(moved);
         }
         let rows = ((dy.abs() + grid::ROW / 2) / grid::ROW).max(1);
         let rows = if dy < 0 { rows } else { -rows };
         let moved = self.shelf.scroll(rows, self.size);
         moved.then(|| (self.area(), Class::Page))
+    }
+
+    /// The whole screen, redrawn as a page, if the library `moved` to
+    /// another screen.
+    fn turned(&self, moved: bool) -> Damage {
+        moved.then(|| (self.area(), Class::Page))
+    }
+
+    fn show(&mut self, n: usize) -> Damage {
+        let moved = self.shelf.show(n);
+        self.turned(moved)
+    }
+
+    fn seek(&mut self, id: search::Id) -> Damage {
+        let doc = self.shelf.seek(id)?;
+        self.open(doc)
     }
 
     fn pinch(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
@@ -743,6 +781,7 @@ mod test {
     use crate::canvas::ink::Nib;
     use crate::canvas::ink::Width;
     use crate::canvas::viewport::Viewport;
+    use crate::ui::keyboard::Key;
 
     const THUMB: Point = Point { x: 200, y: 300 };
     const BLANK: Point = Point { x: 200, y: 500 };
@@ -876,10 +915,10 @@ mod test {
         assert_eq!(app.shelf.shown(), 1);
     }
 
-    #[test]
-    fn dragging_up_scrolls_the_library_to_older_documents() {
+    /// The library of `count` notes, "Note 0" opened last, framed once.
+    fn shelved(count: u8) -> App {
         let now = docs::now();
-        let catalog: Vec<(DocID, Meta)> = (0..14u8)
+        let catalog: Vec<(DocID, Meta)> = (0..count)
             .map(|n| {
                 let meta = Meta {
                     opened: Stamp(now.0 - i64::from(n)),
@@ -899,6 +938,75 @@ mod test {
         let mut app =
             App::new(ports, (1620, 2160), catalog, Profile::default());
         app.frame(vec![(app.area(), Class::Page)]);
+        app
+    }
+
+    /// A point that taps `id` on the screen, if one does.
+    fn spot(app: &App, id: Id) -> Option<Point> {
+        let (w, h) = app.size;
+        (0..h)
+            .step_by(8)
+            .flat_map(|y| {
+                (0..w)
+                    .step_by(8)
+                    .map(move |x| Point::new(x, y))
+            })
+            .find(|p| app.scene.hit(*p) == Some(id))
+    }
+
+    #[test]
+    fn search_is_the_screen_left_of_the_grid() {
+        let mut app = shelved(14);
+        let cell = Point::new(600, 1700);
+        let grid = app.scene.hit(cell);
+        let right = Event::Drag {
+            from: Point::new(400, 1000),
+            to: Point::new(1200, 1080),
+        };
+        act(&mut app, right.into());
+        let key = |c| Id::Search(search::Id::Key(Key::Char(c)));
+        assert!(
+            spot(&app, key('q')).is_some(),
+            "the keyboard rises"
+        );
+        let typed = |app: &mut App, text: &str| {
+            text.chars().for_each(|c| {
+                let at = spot(app, key(c)).unwrap();
+                act(app, Report::Tap(at));
+            });
+        };
+        let row = |app: &App, n| {
+            let found = search::Id::Result(DocID::new([n; 16]));
+            spot(app, Id::Search(found)).map(|p| p.y)
+        };
+        typed(&mut app, "nite");
+        assert!(
+            row(&app, 0) < row(&app, 1),
+            "a typo still finds them"
+        );
+        typed(&mut app, "zz");
+        assert!(row(&app, 0).is_none(), "nothing matches nitezz");
+        let done = Id::Search(search::Id::Key(Key::Action));
+        let at = spot(&app, done).unwrap();
+        act(&mut app, Report::Tap(at));
+        let one = spot(&app, Id::Shelf(shelf::Id::Screen(1))).unwrap();
+        act(&mut app, Report::Tap(one));
+        assert_eq!(app.scene.hit(cell), grid, "back on the grid");
+        let left = Event::Drag {
+            from: Point::new(1200, 1000),
+            to: Point::new(400, 1080),
+        };
+        act(&mut app, left.into());
+        assert_eq!(
+            app.scene.hit(cell),
+            grid,
+            "no screen past the last"
+        );
+    }
+
+    #[test]
+    fn dragging_up_scrolls_the_library_to_older_documents() {
+        let mut app = shelved(14);
         let doc = |n| Some(Id::Grid(grid::Id::Doc(DocID::new([n; 16]))));
         let cell = Point::new(600, 1700);
         assert_eq!(app.scene.hit(cell), doc(9));

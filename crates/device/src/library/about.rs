@@ -9,6 +9,10 @@
 
 use std::hash::Hash;
 
+use stepanova_core::meta::Meta;
+
+use crate::os::clock::day;
+
 use crate::ui::geom::Area;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
@@ -125,6 +129,46 @@ fn place(size: (i32, i32), thumb: Area, lines: usize) -> Area {
         false => y0 - HANG - height,
     };
     Area::sized(x, y, WIDTH, height)
+}
+
+/// What the card says of a document: its kind and size, then its dates.
+pub(crate) fn facts(meta: &Meta) -> [String; 2] {
+    let kind = format!("{} · On device", kind(meta));
+    let dates = format!(
+        "{} {} · Opened {}",
+        made(meta),
+        day(meta.created),
+        day(meta.opened)
+    );
+    [kind, dates]
+}
+
+/// A document in one line, for a list: its kind and size, and when it
+/// was made.
+pub(crate) fn summary(meta: &Meta) -> String {
+    format!(
+        "{} · {} {}",
+        kind(meta),
+        made(meta),
+        day(meta.created)
+    )
+}
+
+/// How a document came to be: added, for a file, or created, for a note.
+pub(crate) fn made(meta: &Meta) -> &'static str {
+    match meta.pages {
+        Some(_) => "Added",
+        None => "Created",
+    }
+}
+
+/// A document's kind and size.
+fn kind(meta: &Meta) -> String {
+    match meta.pages {
+        Some(1) => "PDF · 1 page".to_owned(),
+        Some(n) => format!("PDF · {n} pages"),
+        None => "Note".to_owned(),
+    }
 }
 
 #[cfg(test)]

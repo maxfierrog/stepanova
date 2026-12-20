@@ -26,6 +26,8 @@ mod library {
     pub(crate) mod about;
     pub(crate) mod grid;
     pub(crate) mod picker;
+    pub(crate) mod query;
+    pub(crate) mod search;
     pub(crate) mod select;
     pub(crate) mod shelf;
 }
@@ -64,6 +66,7 @@ mod store {
 mod ui {
     pub(crate) mod geom;
     pub(crate) mod icon;
+    pub(crate) mod keyboard;
     pub(crate) mod layout;
     pub(crate) mod paint;
     pub(crate) mod pixels;

@@ -1,0 +1,458 @@
+//! # Query Module
+//!
+//! A library search: free text and tokens, each a field and a value,
+//! matched against catalog entries as they are typed. Matching ignores
+//! case and accents and tolerates a typo: every word of the text must
+//! match a word of the title, which it does if it begins it, or if it is
+//! within one edit of it (two for long words). Tokens narrow by field:
+//! title, type (PDF or note), date, location (all documents are on the
+//! device until there is a server), author, and tag (which no document has
+//! yet). A match reports the title's matched words, as character ranges, to
+//! underline, and what it cost, so the closest matches can come first.
+
+use std::ops::Range;
+
+use stepanova_core::meta::Meta;
+
+use crate::library::about;
+
+/* CONSTANTS */
+
+const LONG: usize = 8;
+const SHORT: usize = 4;
+
+/* ENUMERATIONS */
+
+/// A field a token searches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Field {
+    Location,
+    Author,
+    Title,
+    Type,
+    Date,
+    Tag,
+}
+
+/* API STRUCTURES */
+
+/// A field and the value to find in it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Token {
+    pub(crate) value: String,
+    pub(crate) field: Field,
+}
+
+/// How a document matched: the character ranges of its title to
+/// underline, and how far the match was from exact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Hit {
+    pub(crate) marks: Vec<Range<usize>>,
+    pub(crate) cost: usize,
+}
+
+/// A search: its tokens, then free text. The last token is still being
+/// typed while `open`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Query {
+    pub(crate) tokens: Vec<Token>,
+    pub(crate) text: String,
+    pub(crate) open: bool,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Field {
+    /// Every field, in the order of the facet chips.
+    pub(crate) const ALL: [Field; 6] = [
+        Field::Title,
+        Field::Author,
+        Field::Tag,
+        Field::Type,
+        Field::Date,
+        Field::Location,
+    ];
+
+    /// The field's name, as its chip shows it.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Field::Location => "Location",
+            Field::Author => "Author",
+            Field::Title => "Title",
+            Field::Type => "Type",
+            Field::Date => "Date",
+            Field::Tag => "Tag",
+        }
+    }
+
+    /// The field named `name`, in any case.
+    fn named(name: &str) -> Option<Field> {
+        Field::ALL
+            .into_iter()
+            .find(|field| {
+                field
+                    .label()
+                    .eq_ignore_ascii_case(name)
+            })
+    }
+}
+
+impl Query {
+    /// Whether it has neither tokens nor text.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tokens.is_empty() && self.text.trim().is_empty()
+    }
+
+    /// The line being typed: the open token's value, or the free text.
+    pub(crate) fn line(&mut self) -> &mut String {
+        match (self.open, self.tokens.last_mut()) {
+            (true, Some(token)) => &mut token.value,
+            _ => &mut self.text,
+        }
+    }
+
+    /// Starts a token of `field`, closing any open one.
+    pub(crate) fn start(&mut self, field: Field) {
+        self.close();
+        let value = String::new();
+        self.tokens
+            .push(Token { value, field });
+        self.open = true;
+    }
+
+    /// Takes what was just typed in: a space closes the open token, and
+    /// "field:" typed at the end of the free text starts a token.
+    pub(crate) fn settle(&mut self) {
+        if self.open && self.line().ends_with(' ') {
+            self.line().pop();
+            self.close();
+            return;
+        }
+        let Some(head) = self.text.strip_suffix(':') else {
+            return;
+        };
+        let word = head
+            .rsplit(' ')
+            .next()
+            .unwrap_or(head);
+        let Some(field) = Field::named(word) else {
+            return;
+        };
+        let keep = head.len() - word.len();
+        self.text.truncate(keep);
+        self.start(field);
+    }
+
+    /// Deletes back: from the line being typed, or, when it is empty, the
+    /// last token.
+    pub(crate) fn back(&mut self) {
+        if self.line().pop().is_some() {
+            return;
+        }
+        self.tokens.pop();
+        self.open = false;
+    }
+
+    /// Closes the open token, dropping it if it has no value.
+    pub(crate) fn close(&mut self) {
+        if self.open
+            && self
+                .tokens
+                .last()
+                .is_some_and(|t| t.value.is_empty())
+        {
+            self.tokens.pop();
+        }
+        self.open = false;
+    }
+
+    /// How `meta` matches, if it does: every token narrows to it, and
+    /// every word of the text and title tokens matches a word of its title.
+    pub(crate) fn matches(&self, meta: &Meta) -> Option<Hit> {
+        let narrowed = self
+            .tokens
+            .iter()
+            .filter(|t| t.field != Field::Title)
+            .all(|token| narrows(token, meta));
+        if !narrowed {
+            return None;
+        }
+        let title = words(&fold(&meta.title));
+        let best = |word: &String| {
+            title
+                .iter()
+                .filter_map(|(candidate, range)| {
+                    Some((cost(word, candidate)?, range.clone()))
+                })
+                .min_by_key(|(cost, _)| *cost)
+        };
+        let found: Vec<(usize, Range<usize>)> = self
+            .words()
+            .iter()
+            .map(best)
+            .collect::<Option<_>>()?;
+        let cost = found
+            .iter()
+            .map(|(cost, _)| cost)
+            .sum();
+        let mut marks: Vec<Range<usize>> = found
+            .into_iter()
+            .map(|(_, range)| range)
+            .collect();
+        marks.sort_by_key(|range| range.start);
+        marks.dedup();
+        Some(Hit { marks, cost })
+    }
+}
+
+/* Utilities for Query */
+
+impl Query {
+    /// The folded words to find in titles: the text's and title tokens'.
+    fn words(&self) -> Vec<String> {
+        self.tokens
+            .iter()
+            .filter(|t| t.field == Field::Title)
+            .map(|t| t.value.as_str())
+            .chain([self.text.as_str()])
+            .flat_map(|text| words(&fold(text)))
+            .map(|(word, _)| word)
+            .collect()
+    }
+}
+
+/// Whether `meta` has `token`'s value in its field.
+fn narrows(token: &Token, meta: &Meta) -> bool {
+    let value = fold(token.value.trim());
+    let has = |text: &str| fold(text).contains(&value);
+    match token.field {
+        Field::Type => match meta.pages {
+            Some(_) => has("pdf"),
+            None => has("note"),
+        },
+        Field::Location => has("on device"),
+        Field::Date => about::facts(meta)
+            .iter()
+            .any(|fact| has(fact)),
+        Field::Title => has(&meta.title),
+        Field::Author | Field::Tag => false,
+    }
+}
+
+/// What matching query word `word` to title word `candidate`, both
+/// folded, costs: nothing if they are the same, one if it begins it, and one
+/// more than its edits if it is within an edit of it, two for long words.
+fn cost(word: &str, candidate: &str) -> Option<usize> {
+    if candidate == word {
+        return Some(0);
+    }
+    if candidate.starts_with(word) {
+        return Some(1);
+    }
+    let allowed = match word.chars().count() {
+        n if n >= LONG => 2,
+        n if n >= SHORT => 1,
+        _ => 0,
+    };
+    let edits = distance(word, candidate);
+    (edits <= allowed).then_some(1 + edits)
+}
+
+/// The edits (insertions, deletions, substitutions, and swaps of two
+/// neighbours) that turn `a` into `b`.
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) =
+        (a.chars().collect(), b.chars().collect());
+    let width = b.len() + 1;
+    let mut table: Vec<usize> = (0..=b.len()).collect();
+    let mut before: Vec<usize> = Vec::new();
+    (1..=a.len()).for_each(|i| {
+        let above = table.clone();
+        table[0] = i;
+        (1..width).for_each(|j| {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let best = (above[j] + 1)
+                .min(table[j - 1] + 1)
+                .min(above[j - 1] + cost);
+            let swapped =
+                i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1];
+            table[j] = match swapped {
+                true => best.min(before[j - 2] + 1),
+                false => best,
+            };
+        });
+        before = above;
+    });
+    table[b.len()]
+}
+
+/// The words of `text`, each with its range of characters.
+fn words(text: &str) -> Vec<(String, Range<usize>)> {
+    let chars: Vec<char> = text.chars().collect();
+    let starts = (0..chars.len()).filter(|n| {
+        chars[*n].is_alphanumeric()
+            && (*n == 0 || !chars[n - 1].is_alphanumeric())
+    });
+    starts
+        .map(|start| {
+            let end = (start..chars.len())
+                .find(|n| !chars[*n].is_alphanumeric())
+                .unwrap_or(chars.len());
+            (chars[start..end].iter().collect(), start..end)
+        })
+        .collect()
+}
+
+/// `text` in lower case without accents, one character for each.
+fn fold(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let lower = c
+                .to_lowercase()
+                .next()
+                .unwrap_or(c);
+            plain(lower)
+        })
+        .collect()
+}
+
+/// `c` without its accent, for the Latin letters that have one.
+fn plain(c: char) -> char {
+    const FROM: &str =
+        "àáâãäåāăąçćčďèéêëēėęěìíîïīįñńňòóôõöøōőřśšşţťùúûüūůűųýÿźżž";
+    const TO: &str =
+        "aaaaaaaaacccdeeeeeeeeiiiiiinnnoooooooorsssttuuuuuuuuyyzzz";
+    FROM.chars()
+        .position(|accented| accented == c)
+        .and_then(|n| TO.chars().nth(n))
+        .unwrap_or(c)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_core::codec::Ext;
+    use stepanova_core::version::Stamp;
+
+    fn meta(title: &str, pages: Option<u32>) -> Meta {
+        Meta {
+            title: title.into(),
+            ext: Ext::default(),
+            created: Stamp(0),
+            opened: Stamp(0),
+            hidden: false,
+            locked: false,
+            last: None,
+            pages,
+        }
+    }
+
+    fn query(text: &str) -> Query {
+        Query {
+            text: text.into(),
+            ..Query::default()
+        }
+    }
+
+    #[test]
+    fn every_accented_letter_has_its_plain_one() {
+        let accented =
+            "àáâãäåāăąçćčďèéêëēėęěìíîïīįñńňòóôõöøōőřśšşţťùúûüūůűųýÿźżž";
+        assert!(
+            accented
+                .chars()
+                .all(|c| plain(c).is_ascii_lowercase())
+        );
+    }
+
+    #[test]
+    fn titles_match_ignoring_case_accents_and_a_typo() {
+        let book = meta("Probability and Measure", Some(608));
+        let marks = |q: &str, meta: &Meta| {
+            let hit = query(q).matches(meta)?;
+            let ends = hit
+                .marks
+                .iter()
+                .map(|r| (r.start, r.end));
+            Some(ends.collect::<Vec<_>>())
+        };
+        assert_eq!(marks("measure", &book), Some(vec![(16, 23)]));
+        assert!(
+            query("MEAS")
+                .matches(&book)
+                .is_some(),
+            "a prefix"
+        );
+        assert!(
+            query("meausre")
+                .matches(&book)
+                .is_some(),
+            "a swap"
+        );
+        assert!(
+            query("probabilty measure")
+                .matches(&book)
+                .is_some()
+        );
+        assert!(
+            query("integral")
+                .matches(&book)
+                .is_none()
+        );
+        let french = meta("Théorie de la mesure", None);
+        assert_eq!(marks("theorie", &french), Some(vec![(0, 7)]));
+    }
+
+    #[test]
+    fn closer_matches_cost_less() {
+        let cost = |q: &str, title: &str| {
+            query(q)
+                .matches(&meta(title, None))
+                .map(|hit| hit.cost)
+        };
+        assert_eq!(cost("measure", "Measure"), Some(0));
+        assert_eq!(cost("meas", "Measure"), Some(1));
+        assert_eq!(cost("meausre", "Measure"), Some(2));
+        assert_eq!(
+            cost("mea", "Mae"),
+            None,
+            "short words need exactness"
+        );
+    }
+
+    #[test]
+    fn tokens_narrow_by_field() {
+        let book = meta("Measure Theory", Some(3));
+        let note = meta("Measure notes", None);
+        let mut pdf = query("measure");
+        pdf.start(Field::Type);
+        pdf.line().push_str("pdf");
+        assert!(pdf.matches(&book).is_some());
+        assert!(pdf.matches(&note).is_none());
+        let mut author = query("");
+        author.start(Field::Author);
+        author.line().push_str("halmos");
+        assert!(author.matches(&book).is_none(), "no authors yet");
+    }
+
+    #[test]
+    fn typing_a_field_and_a_colon_starts_a_token_and_space_ends_it() {
+        let mut query = query("measure type:");
+        query.settle();
+        assert_eq!(query.text, "measure ");
+        assert_eq!(query.tokens[0].field, Field::Type);
+        query.line().push_str("pdf ");
+        query.settle();
+        assert!(!query.open);
+        assert_eq!(query.tokens[0].value, "pdf");
+        query.line().push_str("theory");
+        assert_eq!(query.text, "measure theory");
+        query.text.clear();
+        query.back();
+        assert!(
+            query.tokens.is_empty(),
+            "back on nothing drops a token"
+        );
+    }
+}

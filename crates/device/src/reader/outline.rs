@@ -210,7 +210,8 @@ fn within(node: &Dict<'_>, key: &[u8]) -> bool {
 }
 
 /// A PDF text string: UTF-16 or UTF-8 after a byte order mark, else
-/// PDFDocEncoding.
+/// PDFDocEncoding; control characters read as spaces, and runs of spaces
+/// as one.
 fn text(bytes: &[u8]) -> String {
     match bytes {
         [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into(),
@@ -228,8 +229,26 @@ fn text(bytes: &[u8]) -> String {
             .map(|b| doc(*b))
             .collect(),
     }
-    .trim()
-    .to_owned()
+    .chars()
+    .map(|c| if c.is_control() { ' ' } else { c })
+    .flat_map(spelled)
+    .collect::<String>()
+    .split_whitespace()
+    .collect::<Vec<&str>>()
+    .join(" ")
+}
+
+/// A character as a title shows it: ligatures as their letters, which the
+/// interface's faces have.
+fn spelled(c: char) -> Vec<char> {
+    match c {
+        'ﬃ' => vec!['f', 'f', 'i'],
+        'ﬄ' => vec!['f', 'f', 'l'],
+        'ﬀ' => vec!['f', 'f'],
+        'ﬁ' => vec!['f', 'i'],
+        'ﬂ' => vec!['f', 'l'],
+        _ => vec![c],
+    }
 }
 
 /// A PDFDocEncoding byte: Latin-1, but for accents at 0x18 to 0x1f and
@@ -297,8 +316,9 @@ mod test {
         assert_eq!(text(b" Measure \xe9"), "Measure é");
         assert_eq!(
             text(b"\x8dOuter\x8e \x84 \x93rst \x80 \xa0"),
-            "“Outer” — ﬁrst • €"
+            "“Outer” — first • €"
         );
+        assert_eq!(text(b"Chapter\x0a\x091\x07"), "Chapter 1");
     }
 
     #[test]

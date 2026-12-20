@@ -274,21 +274,23 @@ fn grey(level: u8) -> u32 {
     OPAQUE | (u32::from(level) * 0x0001_0101)
 }
 
+/// `text` as one line, cut short with an ellipsis to fit `width`: the
+/// longest cut that fits is found by bisection, so a long title is shaped
+/// a handful of times, not once per character.
 fn fit(text: &str, kind: Type, width: f32) -> Line {
     let whole = Line::new(text, kind.size, kind.weight);
     if whole.width <= width {
         return whole;
     }
     let chars: Vec<char> = text.chars().collect();
-    (1..chars.len())
-        .rev()
-        .map(|n| {
-            let kept: String = chars[..n].iter().collect();
-            let cut = format!("{}{ELLIPSIS}", kept.trim_end());
-            Line::new(&cut, kind.size, kind.weight)
-        })
-        .find(|line| line.width <= width)
-        .unwrap_or(whole)
+    let cut = |n: usize| {
+        let kept: String = chars[..n].iter().collect();
+        let cut = format!("{}{ELLIPSIS}", kept.trim_end());
+        Line::new(&cut, kind.size, kind.weight)
+    };
+    let lengths: Vec<usize> = (0..chars.len()).collect();
+    let fits = lengths.partition_point(|n| cut(*n).width <= width);
+    cut(fits.saturating_sub(1))
 }
 
 fn paint(grey: u8) -> Paint<'static> {
@@ -360,6 +362,19 @@ mod test {
     use super::*;
 
     use crate::ui::pixels::BLACK;
+    use crate::ui::token::BODY;
+
+    #[test]
+    fn long_text_is_cut_to_the_longest_prefix_that_fits() {
+        let text = "Lebesgue measure and integration, a long title";
+        let width =
+            Line::new("Lebesgue measure…", BODY.size, BODY.weight).width;
+        assert!((fit(text, BODY, width).width - width).abs() < 0.01);
+        assert!(
+            fit(text, BODY, 1.0).width
+                <= Line::new("…", BODY.size, BODY.weight).width
+        );
+    }
 
     #[test]
     fn merge_joins_overlaps_and_keeps_far_areas_apart() {

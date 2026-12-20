@@ -123,7 +123,7 @@ Notes:
 ## Display and input
 
 Stepanova stops `xochitl` and drives reMarkable's e-paper engine directly; see
-`crates/device/src/vendor.rs`. It resolves private symbols of the vendor
+`crates/device/src/os/vendor.rs`. It resolves private symbols of the vendor
 engine at runtime, so each firmware release can break it; CI smoke-tests every
 supported version in the emulator. The device binary handles
 the takeover itself. To try it in the emulator:

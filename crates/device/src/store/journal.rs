@@ -1,0 +1,252 @@
+//! # Journal Module
+//!
+//! The edits made to a document since its last checkpoint, appended as
+//! records to segment files named by the sequence number of their first
+//! record. A record is `[len u32 LE][check 8 B][seq varint][edit]`: `len`
+//! counts what follows the check, and the check is the start of its BLAKE3
+//! hash. A crash mid-write leaves a torn record at the end; replay stops at
+//! the first record that does not check out and cuts the segment there.
+
+use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+
+use stepanova_core::codec::Reader;
+use stepanova_core::codec::Writer;
+use stepanova_core::hash::Hash;
+
+/* CONSTANTS */
+
+const CHECK: usize = 8;
+const LEN: usize = 4;
+
+/* TYPE ALIASES */
+
+/// A journal record: its sequence number and its sealed edit.
+pub(crate) type Record = (u64, Vec<u8>);
+
+/* API STRUCTURES */
+
+/// The journal of one document.
+#[derive(Debug)]
+pub(crate) struct Journal {
+    file: Option<File>,
+    dir: PathBuf,
+    dirty: bool,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Journal {
+    /// The journal kept in `dir`.
+    pub(crate) fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            dirty: false,
+            file: None,
+        }
+    }
+
+    /// Appends record `seq`, opening a new segment if none is open. The
+    /// bytes reach the kernel at once; [`Self::sync`] makes them durable.
+    pub(crate) fn append(&mut self, seq: u64, record: &[u8]) -> io::Result<()> {
+        let mut file = match self.file.take() {
+            Some(file) => file,
+            None => self.segment(seq)?,
+        };
+        file.write_all(&frame(seq, record))?;
+        self.file = Some(file);
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Makes every appended record durable.
+    pub(crate) fn sync(&mut self) -> io::Result<()> {
+        if let (true, Some(file)) = (self.dirty, &self.file) {
+            file.sync_data()?;
+        }
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Closes the open segment, so the next record starts a new one.
+    pub(crate) fn roll(&mut self) -> io::Result<()> {
+        self.sync()?;
+        self.file = None;
+        Ok(())
+    }
+
+    /// Deletes every segment. Call it after [`Self::roll`], once a
+    /// checkpoint holds all their records.
+    pub(crate) fn prune(&self) -> io::Result<()> {
+        segments(&self.dir)?
+            .into_iter()
+            .try_for_each(fs::remove_file)
+    }
+
+    /// The records in `dir` numbered after `after`, in order, cutting off a
+    /// torn tail.
+    pub(crate) fn replay(dir: &Path, after: u64) -> io::Result<Vec<Record>> {
+        let mut out = Vec::new();
+        for path in segments(dir)? {
+            let (records, torn) = read(&path)?;
+            out.extend(records);
+            if torn {
+                break;
+            }
+        }
+        out.retain(|(seq, _)| *seq > after);
+        Ok(out)
+    }
+}
+
+/* Utilities for Journal */
+
+impl Journal {
+    fn segment(&self, seq: u64) -> io::Result<File> {
+        fs::create_dir_all(&self.dir)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(format!("{seq:020}")))?;
+        File::open(&self.dir)?.sync_all()?;
+        Ok(file)
+    }
+}
+
+fn segments(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(Vec::new());
+    };
+    let mut paths = entries
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<io::Result<Vec<PathBuf>>>()?;
+    paths.sort();
+    Ok(paths)
+}
+
+fn read(path: &Path) -> io::Result<(Vec<Record>, bool)> {
+    let bytes = fs::read(path)?;
+    let (records, good) = parse(&bytes);
+    let torn = good < bytes.len();
+    if torn {
+        OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_len(good as u64)?;
+    }
+    Ok((records, torn))
+}
+
+fn frame(seq: u64, record: &[u8]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.uint(seq);
+    w.raw(record);
+    let body = w.finish();
+    let len = (body.len() as u32).to_le_bytes();
+    let check = Hash::of(&body);
+    [&len[..], &check.bytes()[..CHECK], &body].concat()
+}
+
+fn parse(bytes: &[u8]) -> (Vec<Record>, usize) {
+    let mut records = Vec::new();
+    let mut at = 0;
+    while let Some((record, used)) = next(&bytes[at..]) {
+        records.push(record);
+        at += used;
+    }
+    (records, at)
+}
+
+fn next(bytes: &[u8]) -> Option<(Record, usize)> {
+    let len = u32::from_le_bytes(bytes.get(..LEN)?.try_into().ok()?) as usize;
+    let check = bytes.get(LEN..LEN + CHECK)?;
+    let body = bytes.get(LEN + CHECK..LEN + CHECK + len)?;
+    if Hash::of(body).bytes()[..CHECK] != *check {
+        return None;
+    }
+    let mut r = Reader::new(body);
+    let seq = r.uint().ok()?;
+    Some(((seq, r.rest().to_vec()), LEN + CHECK + len))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::env;
+    use std::process;
+
+    fn dir(name: &str) -> PathBuf {
+        let dir =
+            env::temp_dir().join(format!("journal-{name}-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn records_replay_in_order_after_a_point() {
+        let dir = dir("order");
+        let mut journal = Journal::new(&dir);
+        (1..=3).for_each(|seq| {
+            journal
+                .append(seq, &[seq as u8; 5])
+                .unwrap()
+        });
+        journal.roll().unwrap();
+        journal.append(4, b"four").unwrap();
+        journal.sync().unwrap();
+        let records = Journal::replay(&dir, 1).unwrap();
+        let seqs: Vec<u64> = records
+            .iter()
+            .map(|(s, _)| *s)
+            .collect();
+        assert_eq!(seqs, vec![2, 3, 4]);
+        assert_eq!(records[2].1, b"four");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_torn_tail_is_cut_off() {
+        let dir = dir("torn");
+        let mut journal = Journal::new(&dir);
+        journal
+            .append(1, b"whole")
+            .unwrap();
+        journal
+            .append(2, b"torn record")
+            .unwrap();
+        journal.sync().unwrap();
+        let path = segments(&dir).unwrap()[0].clone();
+        let size = fs::metadata(&path).unwrap().len();
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(size - 3)
+            .unwrap();
+        let records = Journal::replay(&dir, 0).unwrap();
+        assert_eq!(records, vec![(1, b"whole".to_vec())]);
+        assert!(fs::metadata(&path).unwrap().len() < size - 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pruning_drops_closed_segments() {
+        let dir = dir("prune");
+        let mut journal = Journal::new(&dir);
+        journal.append(1, b"one").unwrap();
+        journal.roll().unwrap();
+        journal.prune().unwrap();
+        assert!(
+            Journal::replay(&dir, 0)
+                .unwrap()
+                .is_empty()
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}

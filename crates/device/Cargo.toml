@@ -15,8 +15,14 @@ path = "src/main.rs"
 [dependencies]
 stepanova-core.workspace = true
 anyhow.workspace = true
+harfrust = "0.16.2"
 libc = "0.2.191"
 signal-hook = "0.4.6"
+skrifa = "0.50.0"
+svgtypes = "0.16.2"
+taffy = { version = "0.17.0", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
+time = { version = "0.3.55", default-features = false, features = ["std"] }
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
 
 [lints]
 workspace = true

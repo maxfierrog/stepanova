@@ -1,0 +1,150 @@
+//! # Viewport Module
+//!
+//! Where a note is seen from: the document point at the screen's top left
+//! pixel, and the zoom. A view maps document sp to panel pixels and back,
+//! exactly: a pixel written at a view maps back to the same pixel. Two
+//! fingers move a view; pinching zooms it about the point between them.
+
+use stepanova_core::geom;
+use stepanova_core::geom::Scale;
+use stepanova_core::geom::Sp;
+
+use crate::ui::geom::Point;
+
+/* CONSTANTS */
+
+const ZOOM: (u32, u32) = (25, 800);
+const STEADY: f64 = 0.06;
+const FULL: u32 = 100;
+
+/* API STRUCTURES */
+
+/// A note's view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Viewport {
+    origin: geom::Point,
+    zoom: u32,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            origin: geom::Point::default(),
+            zoom: FULL,
+        }
+    }
+}
+
+impl Viewport {
+    /// The pixel showing document point `at`.
+    pub(crate) fn px(&self, at: geom::Point) -> Point {
+        let scale = self.scale();
+        let x = scale.px(Sp(at.x.0 - self.origin.x.0));
+        let y = scale.px(Sp(at.y.0 - self.origin.y.0));
+        Point::new(x as i32, y as i32)
+    }
+
+    /// The document point a pixel shows.
+    pub(crate) fn sp(&self, at: Point) -> geom::Point {
+        let scale = self.scale();
+        let x = self.origin.x.0 + scale.sp(at.x.into()).0;
+        let y = self.origin.y.0 + scale.sp(at.y.into()).0;
+        geom::Point::new(Sp(x), Sp(y))
+    }
+
+    /// A document length in pixels.
+    pub(crate) fn length(&self, sp: Sp) -> i32 {
+        self.scale().px(sp) as i32
+    }
+
+    /// The view after two fingers moved from `from` to `to`: the document
+    /// point between them stays between them, and the zoom follows their
+    /// spread unless it barely changed.
+    pub(crate) fn pinch(self, from: [Point; 2], to: [Point; 2]) -> Self {
+        let before = spread(from).max(1.0);
+        let ratio = spread(to) / before;
+        let zoom = match (ratio - 1.0).abs() < STEADY {
+            true => self.zoom,
+            false => {
+                let z = (f64::from(self.zoom) * ratio).round() as u32;
+                z.clamp(ZOOM.0, ZOOM.1)
+            },
+        };
+        let anchor = self.sp(middle(from));
+        let at = middle(to);
+        let scale = Scale::zoom(zoom);
+        let x = anchor.x.0 - scale.sp(at.x.into()).0;
+        let y = anchor.y.0 - scale.sp(at.y.into()).0;
+        Self {
+            origin: geom::Point::new(Sp(x), Sp(y)),
+            zoom,
+        }
+    }
+}
+
+/* Utilities for Viewport */
+
+impl Viewport {
+    fn scale(&self) -> Scale {
+        Scale::zoom(self.zoom)
+    }
+}
+
+fn spread(pair: [Point; 2]) -> f64 {
+    pair[0].gap(pair[1])
+}
+
+fn middle(pair: [Point; 2]) -> Point {
+    let x = (pair[0].x + pair[1].x) / 2;
+    let y = (pair[0].y + pair[1].y) / 2;
+    Point::new(x, y)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn pixels_round_trip_at_any_view() {
+        let views = [
+            Viewport::default(),
+            Viewport::default().pinch(
+                [Point::new(0, 0), Point::new(100, 0)],
+                [Point::new(50, 300), Point::new(350, 300)],
+            ),
+        ];
+        views.iter().for_each(|view| {
+            (-50..50).for_each(|n| {
+                let p = Point::new(n * 37, n * -53);
+                assert_eq!(view.px(view.sp(p)), p);
+            });
+        });
+    }
+
+    #[test]
+    fn a_two_finger_drag_pans_without_zooming() {
+        let view = Viewport::default();
+        let from = [Point::new(100, 100), Point::new(300, 100)];
+        let to = [Point::new(150, 400), Point::new(352, 400)];
+        let moved = view.pinch(from, to);
+        assert_eq!(moved.zoom, FULL);
+        let anchor = view.sp(Point::new(200, 100));
+        assert_eq!(moved.px(anchor), Point::new(251, 400));
+    }
+
+    #[test]
+    fn spreading_fingers_zooms_about_their_middle() {
+        let view = Viewport::default();
+        let from = [Point::new(400, 1000), Point::new(600, 1000)];
+        let to = [Point::new(300, 1000), Point::new(700, 1000)];
+        let zoomed = view.pinch(from, to);
+        assert_eq!(zoomed.zoom, 200);
+        let anchor = view.sp(Point::new(500, 1000));
+        assert_eq!(zoomed.px(anchor), Point::new(500, 1000));
+        let far = [Point::new(0, 0), Point::new(1600, 0)];
+        let near = [Point::new(799, 0), Point::new(801, 0)];
+        assert_eq!(view.pinch(far, near).zoom, ZOOM.0);
+    }
+}

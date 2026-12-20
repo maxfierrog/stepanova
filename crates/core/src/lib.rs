@@ -1,8 +1,20 @@
 //! # Stepanova Core
 //!
 //! Platform-independent functionality shared by the device client and the
-//! server. Nothing in this crate may depend on device hardware, a display, or
-//! a network, so that it builds and tests on any host.
+//! server: the document model, its byte format, and content-addressed
+//! storage. Nothing in this crate may depend on device hardware, a display,
+//! or a network, so that it builds and tests on any host.
+
+#![forbid(unsafe_code)]
+
+pub mod codec;
+pub mod edit;
+pub mod geom;
+pub mod glyph;
+pub mod hash;
+pub mod meta;
+pub mod objects;
+pub mod version;
 
 /* CONSTANTS */
 

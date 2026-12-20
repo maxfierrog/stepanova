@@ -1,0 +1,456 @@
+//! # Docs Module
+//!
+//! The documents on the tablet, kept by one thread that does every write in
+//! the order the app asks for it. A load goes through the same queue, so it
+//! always sees the writes asked for before it. Under the store's directory:
+//!
+//! - `FORMAT`: the layout's generation and the codec's revision
+//! - `device`: the device's identity
+//! - `objects/`: trees and heads, named by hash
+//! - `docs/<doc>/refs`: the latest checkpoint and the journal record it ends at
+//! - `docs/<doc>/meta`: the document's catalog entry
+//! - `docs/<doc>/journal/`: the edits since that checkpoint
+//!
+//! Loading a document opens its checkpoint and replays its journal.
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::bail;
+use stepanova_core::codec::REVISION;
+use stepanova_core::codec::open;
+use stepanova_core::codec::seal;
+use stepanova_core::edit::Edit;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DeviceID;
+use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
+use stepanova_core::meta::Meta;
+use stepanova_core::objects::Objects;
+use stepanova_core::version::Head;
+use stepanova_core::version::Refs;
+use stepanova_core::version::Stamp;
+
+use std::collections::HashMap;
+use std::fs;
+use std::fs::File;
+use std::io::Read;
+use std::io::Write;
+use std::iter;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::Sender;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
+
+use crate::store::journal::Journal;
+
+/* CONSTANTS */
+
+const GENERATION: u32 = 1;
+const RANDOM: &str = "/dev/urandom";
+
+/* ENUMERATIONS */
+
+/// What the app asks of the store.
+pub(crate) enum Task {
+    /// Writes a new, empty note and its catalog entry.
+    Create { doc: DocID, meta: Meta },
+    /// Takes a checkpoint of a document at journal record `seq`.
+    Checkpoint {
+        tree: Tree,
+        doc: DocID,
+        next: u64,
+        seq: u64,
+    },
+    /// Appends edit number `seq` to a document's journal.
+    Journal { edit: Edit, doc: DocID, seq: u64 },
+    /// Loads a document as of every earlier task, answering on `reply`.
+    Load {
+        reply: Sender<Option<Loaded>>,
+        doc: DocID,
+    },
+    /// Replaces a document's catalog entry.
+    Meta { doc: DocID, meta: Meta },
+    /// Makes everything durable, answering on the sender when done.
+    Flush(Sender<()>),
+}
+
+/* API STRUCTURES */
+
+/// A document as loaded, with the number of its last journal record.
+pub(crate) struct Loaded {
+    pub(crate) doc: Doc,
+    pub(crate) seq: u64,
+}
+
+/// The store.
+pub(crate) struct Store {
+    journals: HashMap<DocID, Journal>,
+    objects: Objects,
+    device: DeviceID,
+    root: PathBuf,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Store {
+    /// Opens the store in `root`, creating it if needed. A store written by
+    /// another layout or codec revision is refused, never overwritten.
+    pub(crate) fn open(root: &Path) -> Result<Self> {
+        fs::create_dir_all(root.join("docs"))?;
+        format(root)?;
+        let device = device(root)?;
+        let objects = Objects::open(&root.join("objects"))?;
+        Ok(Self {
+            journals: HashMap::new(),
+            root: root.to_path_buf(),
+            objects,
+            device,
+        })
+    }
+
+    /// Every document with a catalog entry.
+    pub(crate) fn catalog(&self) -> Vec<(DocID, Meta)> {
+        let Ok(entries) = fs::read_dir(self.root.join("docs")) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| {
+                let doc = DocID::parse(entry.file_name().to_str()?)?;
+                let bytes = fs::read(entry.path().join("meta")).ok()?;
+                Some((doc, open::<Meta>(&bytes).ok()?))
+            })
+            .collect()
+    }
+
+    /// Does tasks in order until every sender is gone, making each batch
+    /// durable before waiting for more.
+    pub(crate) fn run(mut self, tasks: Receiver<Task>) {
+        while let Ok(first) = tasks.recv() {
+            iter::once(first)
+                .chain(tasks.try_iter())
+                .for_each(|task| self.task(task));
+            self.sync();
+        }
+    }
+}
+
+/// A fresh document identity.
+pub(crate) fn fresh() -> DocID {
+    DocID::new(random())
+}
+
+/// The current time.
+pub(crate) fn now() -> Stamp {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    Stamp(since.as_millis() as i64)
+}
+
+/* Utilities for Store */
+
+impl Store {
+    fn task(&mut self, task: Task) {
+        let outcome = match task {
+            Task::Checkpoint {
+                tree,
+                doc,
+                next,
+                seq,
+            } => self.checkpoint(doc, seq, tree, next),
+            Task::Journal { edit, doc, seq } => self.journal(doc, seq, &edit),
+            Task::Load { reply, doc } => {
+                let _ = reply.send(self.load(doc).ok());
+                Ok(())
+            },
+            Task::Create { doc, meta } => self.create(doc, &meta),
+            Task::Meta { doc, meta } => {
+                replace(&self.dir(doc).join("meta"), &seal(&meta))
+            },
+            Task::Flush(done) => {
+                self.sync();
+                let _ = done.send(());
+                Ok(())
+            },
+        };
+        if let Err(e) = outcome {
+            eprintln!("stepanova: store: {e:#}");
+        }
+    }
+
+    fn create(&mut self, doc: DocID, meta: &Meta) -> Result<()> {
+        let dir = self.dir(doc);
+        if dir.exists() {
+            bail!("Document {doc} already exists.");
+        }
+        fs::create_dir(&dir)?;
+        File::open(self.root.join("docs"))?.sync_all()?;
+        let tree = Doc::new(Body::Canvas).tree();
+        let head = self.head(None, &tree, 1)?;
+        replace(&dir.join("refs"), &seal(&Refs { head, seq: 0 }))?;
+        replace(&dir.join("meta"), &seal(meta))
+    }
+
+    fn journal(&mut self, doc: DocID, seq: u64, edit: &Edit) -> Result<()> {
+        let dir = self.dir(doc).join("journal");
+        self.journals
+            .entry(doc)
+            .or_insert_with(|| Journal::new(&dir))
+            .append(seq, &seal(edit))?;
+        Ok(())
+    }
+
+    fn checkpoint(
+        &mut self,
+        doc: DocID,
+        seq: u64,
+        tree: Tree,
+        next: u64,
+    ) -> Result<()> {
+        let dir = self.dir(doc);
+        let parent = self.refs(doc)?.head;
+        let head = self.head(Some(parent), &tree, next)?;
+        let journal = self
+            .journals
+            .entry(doc)
+            .or_insert_with(|| Journal::new(&dir.join("journal")));
+        journal.roll()?;
+        replace(&dir.join("refs"), &seal(&Refs { head, seq }))?;
+        journal.prune()?;
+        Ok(())
+    }
+
+    fn load(&mut self, doc: DocID) -> Result<Loaded> {
+        let refs = self.refs(doc)?;
+        let head: Head = open(&self.objects.read(&refs.head)?)?;
+        let tree: Tree = open(&self.objects.read(&head.tree)?)?;
+        let mut loaded = Loaded {
+            doc: Doc::from(tree, head.next)?,
+            seq: refs.seq,
+        };
+        let records =
+            Journal::replay(&self.dir(doc).join("journal"), refs.seq)?;
+        records
+            .into_iter()
+            .try_for_each(|(seq, bytes)| -> Result<()> {
+                loaded
+                    .doc
+                    .apply(&open::<Edit>(&bytes)?)?;
+                loaded.seq = seq;
+                Ok(())
+            })?;
+        Ok(loaded)
+    }
+
+    fn head(
+        &self,
+        parent: Option<Hash>,
+        tree: &Tree,
+        next: u64,
+    ) -> Result<Hash> {
+        let tree = self.objects.put(&seal(tree))?;
+        let head = Head {
+            device: self.device,
+            time: now(),
+            parent,
+            tree,
+            next,
+        };
+        Ok(self.objects.put(&seal(&head))?)
+    }
+
+    fn refs(&self, doc: DocID) -> Result<Refs> {
+        let bytes = fs::read(self.dir(doc).join("refs"))
+            .with_context(|| format!("Document {doc} has no refs."))?;
+        Ok(open(&bytes)?)
+    }
+
+    fn sync(&mut self) {
+        self.journals
+            .values_mut()
+            .filter_map(|journal| journal.sync().err())
+            .for_each(|e| eprintln!("stepanova: store: {e}"));
+    }
+
+    fn dir(&self, doc: DocID) -> PathBuf {
+        self.root
+            .join("docs")
+            .join(doc.to_string())
+    }
+}
+
+fn format(root: &Path) -> Result<()> {
+    let path = root.join("FORMAT");
+    let expected = format!("stepanova-store {GENERATION} {REVISION} blake3\n");
+    match fs::read_to_string(&path) {
+        Ok(found) if found == expected => Ok(()),
+        Ok(found) => bail!(
+            "Store {} is {found:?}, not {expected:?}.",
+            root.display()
+        ),
+        Err(_) => replace(&path, expected.as_bytes()),
+    }
+}
+
+fn device(root: &Path) -> Result<DeviceID> {
+    let path = root.join("device");
+    if let Ok(bytes) = fs::read(&path) {
+        let raw: [u8; 16] = bytes
+            .try_into()
+            .ok()
+            .context("The device file is malformed.")?;
+        return Ok(DeviceID::new(raw));
+    }
+    let raw = random();
+    replace(&path, &raw)?;
+    Ok(DeviceID::new(raw))
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    let mut file = File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&tmp, path)?;
+    let dir = path
+        .parent()
+        .unwrap_or(Path::new("."));
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
+    let read = File::open(RANDOM).and_then(|mut f| f.read_exact(&mut bytes));
+    if read.is_err() {
+        let seed = now().0.to_le_bytes();
+        bytes
+            .iter_mut()
+            .zip(seed.iter().cycle())
+            .for_each(|(b, s)| *b = *s);
+    }
+    bytes
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::env;
+    use std::process;
+    use std::sync::mpsc::channel;
+    use std::thread;
+
+    use stepanova_core::glyph::GlyphID;
+
+    use crate::canvas::ink::Color;
+    use crate::canvas::ink::Ink;
+    use crate::canvas::ink::Mark;
+    use crate::canvas::ink::Width;
+    use crate::canvas::viewport::Viewport;
+    use crate::ui::geom::Point;
+
+    fn root(name: &str) -> PathBuf {
+        let dir =
+            env::temp_dir().join(format!("store-{name}-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn insert(doc: &Doc, x: i32) -> Edit {
+        let mut ink = Ink::new(
+            Mark::ink(Width::Medium, Color::Black),
+            Viewport::default(),
+        );
+        ink.push(Point::new(x, 10), 100);
+        ink.push(Point::new(x + 20, 30), 100);
+        let body = Body::Stroke(ink.glyph().unwrap());
+        Edit::Insert {
+            tree: Tree::leaf(GlyphID(doc.next()), body),
+            at: doc.kids(GlyphID::ROOT).len() as u32,
+            parent: GlyphID::ROOT,
+        }
+    }
+
+    fn meta() -> Meta {
+        Meta {
+            title: "Note, 20 Dec 2026".into(),
+            created: Stamp(1),
+            opened: Stamp(1),
+        }
+    }
+
+    fn load(tasks: &Sender<Task>, doc: DocID) -> Option<Loaded> {
+        let (reply, answer) = channel();
+        tasks
+            .send(Task::Load { reply, doc })
+            .unwrap();
+        answer.recv().unwrap()
+    }
+
+    #[test]
+    fn documents_survive_journal_checkpoint_and_reopening() {
+        let dir = root("survive");
+        let doc = fresh();
+        let (tasks, inbox) = channel();
+        let store = Store::open(&dir).unwrap();
+        let worker = thread::spawn(move || store.run(inbox));
+        tasks
+            .send(Task::Create { meta: meta(), doc })
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        (1..=3).for_each(|seq| {
+            let edit = insert(&live, seq as i32 * 50);
+            live.apply(&edit).unwrap();
+            tasks
+                .send(Task::Journal { edit, doc, seq })
+                .unwrap();
+        });
+        let loaded = load(&tasks, doc).unwrap();
+        assert_eq!(loaded.seq, 3);
+        assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
+        let tree = live.tree();
+        let next = live.next();
+        tasks
+            .send(Task::Checkpoint {
+                tree,
+                doc,
+                next,
+                seq: 3,
+            })
+            .unwrap();
+        let edit = Edit::Remove { id: GlyphID(1) };
+        live.apply(&edit).unwrap();
+        tasks
+            .send(Task::Journal { edit, doc, seq: 4 })
+            .unwrap();
+        drop(tasks);
+        worker.join().unwrap();
+
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(store.catalog(), vec![(doc, meta())]);
+        let (tasks, inbox) = channel();
+        let worker = thread::spawn(move || store.run(inbox));
+        let loaded = load(&tasks, doc).unwrap();
+        assert_eq!(loaded.seq, 4);
+        assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
+        assert!(load(&tasks, fresh()).is_none());
+        drop(tasks);
+        worker.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn other_formats_are_refused() {
+        let dir = root("format");
+        Store::open(&dir).unwrap();
+        fs::write(dir.join("FORMAT"), "stepanova-store 9 1 blake3\n").unwrap();
+        assert!(Store::open(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

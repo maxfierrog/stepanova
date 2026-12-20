@@ -1,6 +1,5 @@
 # Dependency policy, enforced in CI by cargo-deny. Only permissive licenses
-# are allowed, so that Stepanova's own code stays relicensable (see
-# docs/decisions/0001-license-and-cla.md).
+# are allowed, so that Stepanova's own code stays relicensable (see CLA.md).
 
 [graph]
 targets = [

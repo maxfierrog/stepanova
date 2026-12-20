@@ -1,0 +1,75 @@
+//! # Meta Module
+//!
+//! A document's entry in the device's catalog: what the library shows about
+//! it without opening it.
+
+use crate::codec::Decode;
+use crate::codec::Encode;
+use crate::codec::Ext;
+use crate::codec::Kind;
+use crate::codec::Object;
+use crate::codec::Reader;
+use crate::codec::Result;
+use crate::codec::Writer;
+use crate::version::Stamp;
+
+/* API STRUCTURES */
+
+/// A document's catalog entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Meta {
+    /// When it was created.
+    pub created: Stamp,
+    /// When it was last opened.
+    pub opened: Stamp,
+    /// Its title.
+    pub title: String,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Object for Meta {
+    const KIND: Kind = Kind::Meta;
+    const SCHEMA: u8 = 1;
+}
+
+impl Encode for Meta {
+    fn encode(&self, w: &mut Writer) {
+        w.str(&self.title);
+        w.put(&self.created);
+        w.put(&self.opened);
+        w.put(&Ext::default());
+    }
+}
+
+impl Decode for Meta {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let title = r.str()?;
+        let created: Stamp = r.get()?;
+        let opened: Stamp = r.get()?;
+        r.get::<Ext>()?;
+        Ok(Meta {
+            created,
+            opened,
+            title,
+        })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::codec::open;
+    use crate::codec::seal;
+
+    #[test]
+    fn meta_round_trips_with_any_title() {
+        let meta = Meta {
+            title: "Note, 20 Dec 2026 · ✎".into(),
+            created: Stamp(1),
+            opened: Stamp(2),
+        };
+        assert_eq!(open::<Meta>(&seal(&meta)), Ok(meta));
+    }
+}

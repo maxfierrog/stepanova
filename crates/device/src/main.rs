@@ -1,27 +1,89 @@
 //! # Device Client
 //!
-//! Entry point of the Stepanova client that runs on the reMarkable Paper Pro.
-//! It currently runs the scribble latency experiment through the takeover
-//! display path.
+//! Entry point of the Stepanova client for the reMarkable Paper Pro. It takes
+//! over the panel, runs the screen loop on the main thread (where the vendor
+//! engine lives), the app on its own thread, and one reader thread per input
+//! device. The pen's samples go straight to the screen, so ink never waits for
+//! the app, and the store writes on its own thread, so the app never waits
+//! for the disk.
 
-mod display;
-mod input;
-mod scribble;
-mod session;
-mod vendor;
+mod app;
+mod screen;
+mod canvas {
+    pub(crate) mod ink;
+    pub(crate) mod note;
+    pub(crate) mod panels;
+    pub(crate) mod viewport;
+}
+mod library {
+    pub(crate) mod grid;
+    pub(crate) mod picker;
+    pub(crate) mod preview;
+}
+mod os {
+    pub(crate) mod battery;
+    pub(crate) mod display;
+    pub(crate) mod input;
+    pub(crate) mod takeover;
+    mod vendor;
+}
+mod store {
+    pub(crate) mod docs;
+    pub(crate) mod journal;
+}
+mod ui {
+    pub(crate) mod geom;
+    pub(crate) mod icon;
+    pub(crate) mod layout;
+    pub(crate) mod paint;
+    pub(crate) mod pixels;
+    pub(crate) mod scene;
+    pub(crate) mod text;
+    pub(crate) mod token;
+    pub(crate) mod widget;
+}
 
 use anyhow::Result;
+use stepanova_core::VERSION;
 
-use display::Display;
-use scribble::Scribble;
-use session::Session;
+use std::path::Path;
+use std::sync::mpsc::channel;
+use std::thread;
+
+use app::App;
+use app::Report;
+use os::display::Display;
+use os::input::listen;
+use os::takeover::Takeover;
+use screen::Screen;
+use store::docs::Store;
+
+/* CONSTANTS */
+
+const STORE: &str = "/home/root/.local/share/stepanova";
 
 fn main() -> Result<()> {
-    eprintln!("stepanova {}", stepanova_core::VERSION);
-    let session = Session::begin()?;
+    eprintln!("stepanova {VERSION}");
+    let store = Store::open(Path::new(STORE))?;
+    let catalog = store.catalog();
+    let takeover = Takeover::begin()?;
     let display = Display::open()?;
-    let events = input::listen(display.width(), display.height())?;
-    let scribble = Scribble::new(display);
+    let size = (display.width(), display.height());
+    let (pen, samples) = channel();
+    let (reports, inbox) = channel();
+    let (cmds, orders) = channel();
+    let (tasks, queue) = channel();
+    listen(size.0, size.1, pen, reports.clone())?;
+    let keeper = thread::spawn(move || store.run(queue));
+    let app =
+        thread::spawn(move || App::new(cmds, tasks, size, catalog).run(inbox));
+    let screen = Screen::new(display, reports.clone());
     eprintln!("stepanova: ready");
-    scribble.run(&session, events)
+    screen.run(&takeover, samples, orders);
+    let _ = reports.send(Report::Quit);
+    if let Ok(strokes) = app.join() {
+        eprintln!("stepanova: {strokes} strokes");
+    }
+    let _ = keeper.join();
+    Ok(())
 }

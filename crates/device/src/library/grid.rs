@@ -1,0 +1,114 @@
+//! # Grid Module
+//!
+//! The library: the documents on the tablet as thumbnails in a grid under
+//! the section's title, or, while there are none, the empty state with a
+//! page peeking in from the right edge, where new documents come from. The
+//! whole screen is chrome, so the pen only taps here.
+
+use std::hash::Hash;
+
+use crate::ui::geom::Area;
+use crate::ui::scene::Picture;
+use crate::ui::scene::Scene;
+use crate::ui::token::HEADING;
+use crate::ui::widget;
+use crate::ui::widget::THUMB;
+
+/* CONSTANTS */
+
+const MARGIN: i32 = 60;
+const GAP: (i32, i32) = (40, 73);
+const TOP: i32 = 149;
+
+/* ENUMERATIONS */
+
+/// The widgets of the library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Id {
+    /// The document shown at this position.
+    Doc(usize),
+    /// Everything else.
+    Grid,
+}
+
+/* API STRUCTURES */
+
+/// What a thumbnail shows of a document.
+#[derive(Clone, Debug)]
+pub(crate) struct Card {
+    pub(crate) preview: Option<Picture>,
+    pub(crate) title: String,
+    pub(crate) date: String,
+}
+
+/* IMPLEMENTATIONS */
+
+/// Adds the library showing `cards`, in order, on a `size` screen.
+pub(crate) fn view<I>(scene: &mut Scene<I>, size: (i32, i32), cards: &[Card])
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let id = Id::Grid.into();
+    let heading = Area::sized(MARGIN, 61, size.0 / 2, 41);
+    widget::text(scene, id, heading, "All documents", HEADING);
+    if cards.is_empty() {
+        widget::empty(scene, id, size);
+        widget::peek(scene, id, size);
+    }
+    let columns = (size.0 - 2 * MARGIN + GAP.0) / (THUMB.0 + GAP.0);
+    let rows = (size.1 - TOP - THUMB.1) / (THUMB.1 + GAP.1) + 1;
+    cards
+        .iter()
+        .take((columns * rows).max(0) as usize)
+        .enumerate()
+        .for_each(|(n, card)| {
+            let (row, column) = (n as i32 / columns, n as i32 % columns);
+            let x = MARGIN + column * (THUMB.0 + GAP.0);
+            let y = TOP + row * (THUMB.1 + GAP.1);
+            let lines = (card.title.as_str(), card.date.as_str());
+            let preview = card.preview.clone();
+            widget::thumbnail(scene, Id::Doc(n).into(), (x, y), preview, lines);
+        });
+    scene.hole(Area::sized(0, 0, size.0, size.1));
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::ui::geom::Point;
+
+    fn card(title: &str) -> Card {
+        Card {
+            date: "Created 20 Dec 2026".into(),
+            title: title.into(),
+            preview: None,
+        }
+    }
+
+    #[test]
+    fn thumbnails_fill_a_four_column_grid() {
+        let cards: Vec<Card> = (0..14)
+            .map(|n| card(&n.to_string()))
+            .collect();
+        let mut scene: Scene<Id> = Scene::new();
+        view(&mut scene, (1620, 2160), &cards);
+        assert_eq!(scene.hit(Point::new(100, 200)), Some(Id::Doc(0)));
+        assert_eq!(scene.hit(Point::new(1300, 200)), Some(Id::Doc(3)));
+        assert_eq!(scene.hit(Point::new(100, 900)), Some(Id::Doc(4)));
+        assert_eq!(
+            scene.hit(Point::new(1300, 1600)),
+            Some(Id::Doc(11))
+        );
+        assert_eq!(scene.hit(Point::new(420, 200)), None);
+        assert_eq!(scene.holes(), &[Area::sized(0, 0, 1620, 2160)]);
+    }
+
+    #[test]
+    fn an_empty_library_says_so() {
+        let mut scene: Scene<Id> = Scene::new();
+        view(&mut scene, (1620, 2160), &[]);
+        assert!(scene.nodes().len() > 3);
+        assert_eq!(scene.hit(Point::new(800, 1000)), None);
+    }
+}

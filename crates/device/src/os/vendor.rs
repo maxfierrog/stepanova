@@ -13,12 +13,21 @@
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use libc::RTLD_GLOBAL;
+use libc::RTLD_NEXT;
+use libc::RTLD_NOW;
+use libc::dlerror;
+use libc::dlopen;
+use libc::dlsym;
 
 use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_ulong;
 use std::ffi::c_void;
+use std::mem::transmute;
+use std::process::abort;
+use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
@@ -26,9 +35,12 @@ use std::sync::atomic::Ordering;
 
 /* CONSTANTS */
 
-const TYPED: &CStr = c"_ZN13EPFramebuffer11swapBuffersE5QRect13EPContentType12EPScreenMode6QFlagsINS_10UpdateFlagEE";
-const PLAIN: &CStr = c"_ZN13EPFramebuffer11swapBuffersE5QRect12EPScreenMode6QFlagsINS_10UpdateFlagEE";
-const EVENTS: &CStr = c"_ZN16QCoreApplication13processEventsE6QFlagsIN10QEventLoop17ProcessEventsFlagEEi";
+const TYPED: &CStr = c"_ZN13EPFramebuffer11swapBuffersE5QRect\
+    13EPContentType12EPScreenMode6QFlagsINS_10UpdateFlagEE";
+const PLAIN: &CStr = c"_ZN13EPFramebuffer11swapBuffersE5QRect\
+    12EPScreenMode6QFlagsINS_10UpdateFlagEE";
+const EVENTS: &CStr = c"_ZN16QCoreApplication13processEvents\
+    E6QFlagsIN10QEventLoop17ProcessEventsFlagEEi";
 const CTOR: &CStr = c"_ZN6QImageC1EPhiixNS_6FormatEPFvPvES2_";
 const APP: &CStr = c"_ZN16QCoreApplicationC1ERiPPci";
 const INSTANCE: &CStr = c"_ZN13EPFramebuffer8instanceEv";
@@ -133,7 +145,7 @@ pub unsafe extern "C" fn qimage_ctor(
     info: *mut c_void,
 ) {
     let real = *REAL.get_or_init(|| unsafe { next(CTOR) });
-    let ctor: Ctor = unsafe { std::mem::transmute(real) };
+    let ctor: Ctor = unsafe { transmute(real) };
     unsafe {
         ctor(
             this, pixels, width, height, stride, format, cleanup, info,
@@ -161,11 +173,10 @@ impl Engine {
         unsafe {
             application()?;
             let handle = open(LIBRARY)?;
-            let instance: Instance =
-                std::mem::transmute(find(handle, INSTANCE)?);
+            let instance: Instance = transmute(find(handle, INSTANCE)?);
             let swap = resolve(handle)?;
             let core = open(CORE)?;
-            let events: Events = std::mem::transmute(find(core, EVENTS)?);
+            let events: Events = transmute(find(core, EVENTS)?);
             CAPTURE.store(true, Ordering::Release);
             let instance = instance();
             CAPTURE.store(false, Ordering::Release);
@@ -226,11 +237,11 @@ impl Rect {
 
 unsafe fn application() -> Result<()> {
     let core = unsafe { open(CORE)? };
-    let app: App = unsafe { std::mem::transmute(find(core, APP)?) };
+    let app: App = unsafe { transmute(find(core, APP)?) };
     let name = Box::leak(Box::new(*b"stepanova\0"));
     let argv = Box::leak(Box::new([
         name.as_mut_ptr().cast::<c_char>(),
-        std::ptr::null_mut(),
+        null_mut(),
     ]));
     let argc = Box::leak(Box::new(1 as c_int));
     let object = Box::leak(Box::new([0u64; 16]));
@@ -248,19 +259,19 @@ unsafe fn application() -> Result<()> {
 unsafe fn resolve(handle: *mut c_void) -> Result<Swap> {
     if let Ok(f) = unsafe { find(handle, TYPED) } {
         return Ok(Swap::Typed(unsafe {
-            std::mem::transmute::<*mut c_void, Typed>(f)
+            transmute::<*mut c_void, Typed>(f)
         }));
     }
     let f = unsafe { find(handle, PLAIN) }
         .context("No known EPFramebuffer::swapBuffers signature.")?;
     Ok(Swap::Plain(unsafe {
-        std::mem::transmute::<*mut c_void, Plain>(f)
+        transmute::<*mut c_void, Plain>(f)
     }))
 }
 
 unsafe fn open(name: &CStr) -> Result<*mut c_void> {
-    let flags = libc::RTLD_NOW | libc::RTLD_GLOBAL;
-    let handle = unsafe { libc::dlopen(name.as_ptr(), flags) };
+    let flags = RTLD_NOW | RTLD_GLOBAL;
+    let handle = unsafe { dlopen(name.as_ptr(), flags) };
     if handle.is_null() {
         bail!(
             "Failed to load {}: {}.",
@@ -272,7 +283,7 @@ unsafe fn open(name: &CStr) -> Result<*mut c_void> {
 }
 
 unsafe fn find(handle: *mut c_void, name: &CStr) -> Result<*mut c_void> {
-    let symbol = unsafe { libc::dlsym(handle, name.as_ptr()) };
+    let symbol = unsafe { dlsym(handle, name.as_ptr()) };
     if symbol.is_null() {
         bail!("Missing symbol {}.", name.to_string_lossy());
     }
@@ -280,15 +291,15 @@ unsafe fn find(handle: *mut c_void, name: &CStr) -> Result<*mut c_void> {
 }
 
 unsafe fn next(name: &CStr) -> usize {
-    let symbol = unsafe { libc::dlsym(libc::RTLD_NEXT, name.as_ptr()) };
+    let symbol = unsafe { dlsym(RTLD_NEXT, name.as_ptr()) };
     if symbol.is_null() {
-        std::process::abort();
+        abort();
     }
     symbol as usize
 }
 
 unsafe fn error() -> String {
-    let text = unsafe { libc::dlerror() };
+    let text = unsafe { dlerror() };
     if text.is_null() {
         return "unknown error".into();
     }

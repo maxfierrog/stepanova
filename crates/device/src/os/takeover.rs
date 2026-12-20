@@ -1,11 +1,12 @@
-//! # Session Module
+//! # Takeover Module
 //!
-//! Exclusive ownership of the panel. A [`Session`] stops the stock UI
+//! Exclusive ownership of the panel. A [`Takeover`] stops the stock UI
 //! (`xochitl`) and holds a wake lock so the device cannot autosuspend while it
-//! is down; dropping the session restores both. The stock UI must always come
+//! is down; dropping the takeover restores both. The stock UI must always come
 //! back, because it is what unlocks the encrypted disk after a reboot, so a
-//! detached watchdog also restores it if this process dies without unwinding
-//! (for example when the vendor engine aborts, or on `SIGKILL`).
+//! detached watchdog also restores it however this process ends. The watchdog
+//! blocks reading a pipe whose write end only this process holds: the kernel
+//! closes it on any exit, including `SIGKILL` and aborts, so nothing polls.
 
 use anyhow::Context;
 use anyhow::Result;
@@ -16,6 +17,7 @@ use signal_hook::flag;
 
 use std::fs;
 use std::os::unix::process::CommandExt;
+use std::process::ChildStdin;
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -24,21 +26,22 @@ use std::sync::atomic::Ordering;
 
 /* CONSTANTS */
 
-const UNLOCK: &str = "/sys/power/wake_unlock";
 const LOCKFILES: [&str; 2] = ["/tmp/epframebuffer.lock", "/tmp/epd.lock"];
+const UNLOCK: &str = "/sys/power/wake_unlock";
 const LOCK: &str = "/sys/power/wake_lock";
 const NAME: &str = "stepanova";
 
 /* API STRUCTURES */
 
 /// Takeover of the panel, released on drop.
-pub(crate) struct Session {
+pub(crate) struct Takeover {
     stop: Arc<AtomicBool>,
+    _pipe: ChildStdin,
 }
 
 /* IMPLEMENTATIONS */
 
-impl Session {
+impl Takeover {
     /// Stops the stock UI and starts watching for termination signals.
     pub(crate) fn begin() -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
@@ -47,14 +50,14 @@ impl Session {
             .try_for_each(|s| flag::register(s, stop.clone()).map(drop))
             .context("Failed to register signal handlers.")?;
         let _ = fs::write(LOCK, NAME);
-        watchdog().context("Failed to start the xochitl watchdog.")?;
+        let pipe = watchdog().context("Failed to start the watchdog.")?;
         if let Err(e) = systemctl("stop") {
             eprintln!("stepanova: {e:#}");
         }
         LOCKFILES
             .iter()
             .for_each(|f| drop(fs::remove_file(f)));
-        Ok(Self { stop })
+        Ok(Self { _pipe: pipe, stop })
     }
 
     /// Whether a termination signal has been received.
@@ -63,7 +66,7 @@ impl Session {
     }
 }
 
-impl Drop for Session {
+impl Drop for Takeover {
     fn drop(&mut self) {
         if let Err(e) = systemctl("start") {
             eprintln!("stepanova: {e:#}");
@@ -72,22 +75,22 @@ impl Drop for Session {
     }
 }
 
-/* Utilities for Session */
+/* Utilities for Takeover */
 
-fn watchdog() -> Result<()> {
-    let script = format!(
-        "while kill -0 {pid} 2>/dev/null; do sleep 1; done; \
-         systemctl start xochitl; echo {NAME} > {UNLOCK}",
-        pid = std::process::id(),
-    );
-    Command::new("sh")
+fn watchdog() -> Result<ChildStdin> {
+    let script =
+        format!("read _; systemctl start xochitl; echo {NAME} > {UNLOCK}");
+    let mut child = Command::new("sh")
         .args(["-c", &script])
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()?;
-    Ok(())
+    child
+        .stdin
+        .take()
+        .context("The watchdog has no input pipe.")
 }
 
 fn systemctl(action: &str) -> Result<()> {

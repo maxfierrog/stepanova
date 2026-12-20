@@ -1,0 +1,408 @@
+//! # Panels Module
+//!
+//! A note's chrome and the instruments it holds. The markup panel, docked to
+//! the left edge, holds the pen, highlighter, and eraser; tapping the pen
+//! while it is held opens its parameters (width and colour) after a subtle
+//! separator, and only tapping it again closes them. The edit panel, docked
+//! to the top short of the status corner, holds undo and redo. Tapping a
+//! panel's grip hides it, leaving a small grip that shows the instrument in
+//! hand; tapping that shows the panel again.
+
+use std::hash::Hash;
+
+use crate::canvas::ink::Color;
+use crate::canvas::ink::Mark;
+use crate::canvas::ink::Nib;
+use crate::canvas::ink::Width;
+use crate::ui::geom::Area;
+use crate::ui::icon::Icon;
+use crate::ui::layout::Axis;
+use crate::ui::layout::Stack;
+use crate::ui::scene::Scene;
+use crate::ui::widget;
+use crate::ui::widget::Edge;
+
+/* CONSTANTS */
+
+const COLORS: [Color; 5] = [
+    Color::Black,
+    Color::Grey,
+    Color::Blue,
+    Color::Red,
+    Color::Green,
+];
+const WIDTHS: [Width; 3] = [Width::Thin, Width::Medium, Width::Thick];
+const TOOLS: [Tool; 3] = [Tool::Pen, Tool::Highlighter, Tool::Eraser];
+const RULE: (f32, f32) = (58.0, 12.0);
+const CORNER: i32 = 102;
+const OUTLINE: i32 = 2;
+const TAB: i32 = 40;
+
+/* ENUMERATIONS */
+
+/// The widgets of a note's panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Id {
+    Width(Width),
+    Color(Color),
+    Panel(Bar),
+    Tool(Tool),
+    Grip(Bar),
+    Undo,
+    Redo,
+}
+
+/// The panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Bar {
+    Markup,
+    Edit,
+}
+
+/// The instruments of the markup panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Tool {
+    Highlighter,
+    Eraser,
+    #[default]
+    Pen,
+}
+
+/// One place in a panel.
+#[derive(Clone, Copy, Debug)]
+enum Slot {
+    Width(Width),
+    Color(Color),
+    Tool(Tool),
+    Grip,
+    Rule,
+    Undo,
+    Redo,
+}
+
+/* API STRUCTURES */
+
+/// The instruments, their settings, and what the panels show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Kit {
+    pub(crate) panels: Panels,
+    pub(crate) held: Tool,
+    pub(crate) pen: Pen,
+}
+
+/// What the panels show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Panels {
+    pub(crate) params: bool,
+    pub(crate) markup: bool,
+    pub(crate) edit: bool,
+}
+
+/// The pen's settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pen {
+    pub(crate) width: Width,
+    pub(crate) color: Color,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Default for Panels {
+    fn default() -> Self {
+        Self {
+            params: false,
+            markup: true,
+            edit: true,
+        }
+    }
+}
+
+impl Kit {
+    /// What the pen does with the held instrument.
+    pub(crate) fn nib(&self) -> Nib {
+        match self.held {
+            Tool::Pen => Nib::Mark(Mark::ink(self.pen.width, self.pen.color)),
+            Tool::Highlighter => Nib::Mark(Mark::highlight()),
+            Tool::Eraser => Nib::Erase,
+        }
+    }
+
+    /// Applies a tap on a panel widget. Returns the new nib if the pen now
+    /// does something else.
+    pub(crate) fn tap(&mut self, id: Id) -> Option<Nib> {
+        match id {
+            Id::Tool(tool) if tool == self.held => {
+                self.panels.params ^= tool == Tool::Pen;
+                None
+            },
+            Id::Tool(tool) => {
+                self.held = tool;
+                Some(self.nib())
+            },
+            Id::Width(width) => {
+                self.pen.width = width;
+                self.armed()
+            },
+            Id::Color(color) => {
+                self.pen.color = color;
+                self.armed()
+            },
+            Id::Grip(Bar::Markup) => {
+                self.panels.markup ^= true;
+                None
+            },
+            Id::Grip(Bar::Edit) => {
+                self.panels.edit ^= true;
+                None
+            },
+            Id::Panel(_) | Id::Undo | Id::Redo => None,
+        }
+    }
+}
+
+/// Adds the panels of a note on a `size` screen.
+pub(crate) fn view<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    markup(scene, size, kit);
+    edit(scene, size, kit);
+}
+
+/* Utilities for view */
+
+impl Kit {
+    fn armed(&self) -> Option<Nib> {
+        (self.held == Tool::Pen).then(|| self.nib())
+    }
+}
+
+impl Tool {
+    fn icon(self) -> Icon {
+        match self {
+            Tool::Highlighter => Icon::Highlighter,
+            Tool::Eraser => Icon::Eraser,
+            Tool::Pen => Icon::Pen,
+        }
+    }
+}
+
+impl Width {
+    fn icon(self) -> Icon {
+        match self {
+            Width::Medium => Icon::Wave(4),
+            Width::Thick => Icon::Wave(7),
+            Width::Thin => Icon::Wave(2),
+        }
+    }
+}
+
+impl Slot {
+    fn size(self, axis: Axis) -> (f32, f32) {
+        match self {
+            Slot::Grip => widget::grip_size(axis),
+            Slot::Rule => RULE,
+            _ => (widget::ITEM, widget::ITEM),
+        }
+    }
+}
+
+fn markup<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let tools = [Slot::Grip]
+        .into_iter()
+        .chain(TOOLS.map(Slot::Tool));
+    let closed = stack(Axis::Vertical, tools.clone());
+    if !kit.panels.markup {
+        let y = (size.1 - closed.size.1) / 2;
+        let frame = Area::sized(-OUTLINE, y, TAB + OUTLINE, TAB);
+        let icon = Some(kit.held.icon());
+        widget::tab(
+            scene,
+            Id::Grip(Bar::Markup).into(),
+            frame,
+            Edge::Left,
+            icon,
+        );
+        return;
+    }
+    let params = [Slot::Rule]
+        .into_iter()
+        .chain(WIDTHS.map(Slot::Width))
+        .chain([Slot::Rule])
+        .chain(COLORS.map(Slot::Color))
+        .filter(|_| kit.panels.params);
+    let slots: Vec<Slot> = tools.chain(params).collect();
+    let stack = stack(Axis::Vertical, slots.iter().copied());
+    let (w, h) = stack.size;
+    let (x, y) = (-OUTLINE, (size.1 - h) / 2);
+    let frame = Area::sized(x, y, w, h);
+    let panel = Id::Panel(Bar::Markup).into();
+    widget::panel(scene, panel, frame, Edge::Left);
+    let stack = stack.at(x, y);
+    slots
+        .iter()
+        .zip(stack.items)
+        .for_each(|(slot, area)| {
+            place(scene, *slot, area, kit, Axis::Vertical)
+        });
+}
+
+fn edit<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let slots = [Slot::Grip, Slot::Undo, Slot::Redo];
+    let stack = stack(Axis::Horizontal, slots.into_iter());
+    let (w, h) = stack.size;
+    let (x, y) = (size.0 - CORNER - w, -OUTLINE);
+    if !kit.panels.edit {
+        let frame = Area::sized(x, y, TAB, TAB + OUTLINE);
+        widget::tab(
+            scene,
+            Id::Grip(Bar::Edit).into(),
+            frame,
+            Edge::Top,
+            None,
+        );
+        return;
+    }
+    let frame = Area::sized(x, y, w, h);
+    widget::panel(
+        scene,
+        Id::Panel(Bar::Edit).into(),
+        frame,
+        Edge::Top,
+    );
+    let stack = stack.at(x, y);
+    slots
+        .iter()
+        .zip(stack.items)
+        .for_each(|(slot, area)| {
+            place(scene, *slot, area, kit, Axis::Horizontal)
+        });
+}
+
+fn place<I>(scene: &mut Scene<I>, slot: Slot, area: Area, kit: &Kit, axis: Axis)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let bar = match axis {
+        Axis::Horizontal => Bar::Edit,
+        Axis::Vertical => Bar::Markup,
+    };
+    match slot {
+        Slot::Tool(tool) => {
+            let held = tool == kit.held;
+            widget::item(
+                scene,
+                Id::Tool(tool).into(),
+                area,
+                tool.icon(),
+                held,
+            );
+        },
+        Slot::Width(width) => {
+            let chosen = width == kit.pen.width;
+            widget::option(
+                scene,
+                Id::Width(width).into(),
+                area,
+                width.icon(),
+                chosen,
+            );
+        },
+        Slot::Color(color) => {
+            let chosen = color == kit.pen.color;
+            widget::swatch(
+                scene,
+                Id::Color(color).into(),
+                area,
+                color.rgb(),
+                chosen,
+            );
+        },
+        Slot::Undo => {
+            widget::item(scene, Id::Undo.into(), area, Icon::Undo, false)
+        },
+        Slot::Redo => {
+            widget::item(scene, Id::Redo.into(), area, Icon::Redo, false)
+        },
+        Slot::Grip => widget::grip(scene, Id::Grip(bar).into(), area, axis),
+        Slot::Rule => widget::rule(scene, Id::Panel(bar).into(), area),
+    }
+}
+
+fn stack(axis: Axis, slots: impl Iterator<Item = Slot>) -> Stack {
+    let sizes: Vec<(f32, f32)> = slots
+        .map(|slot| slot.size(axis))
+        .collect();
+    Stack::new(axis, widget::PAD, widget::GAP, &sizes)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::ui::geom::Point;
+
+    fn scene(kit: &Kit) -> Scene<Id> {
+        let mut scene = Scene::new();
+        view(&mut scene, (1620, 2160), kit);
+        scene
+    }
+
+    #[test]
+    fn panels_sit_where_figma_puts_them() {
+        let scene = scene(&Kit::default());
+        let pen = scene.hit(Point::new(33, 1033));
+        assert_eq!(pen, Some(Id::Tool(Tool::Pen)));
+        let eraser = scene.hit(Point::new(33, 1157));
+        assert_eq!(eraser, Some(Id::Tool(Tool::Eraser)));
+        assert_eq!(scene.hit(Point::new(1421, 33)), Some(Id::Undo));
+        assert_eq!(scene.hit(Point::new(1483, 33)), Some(Id::Redo));
+        let grip = scene.hit(Point::new(33, 985));
+        assert_eq!(grip, Some(Id::Grip(Bar::Markup)));
+        assert_eq!(scene.hit(Point::new(800, 1000)), None);
+    }
+
+    #[test]
+    fn tapping_the_held_pen_toggles_its_parameters() {
+        let mut kit = Kit::default();
+        assert_eq!(kit.tap(Id::Tool(Tool::Pen)), None);
+        assert!(kit.panels.params);
+        let scene = scene(&kit);
+        let thick = scene.hit(Point::new(33, 1095));
+        assert_eq!(thick, Some(Id::Width(Width::Thick)));
+        let nib = kit.tap(Id::Color(Color::Red));
+        let mark = Mark::ink(Width::Medium, Color::Red);
+        assert_eq!(nib, Some(Nib::Mark(mark)));
+        assert!(
+            kit.tap(Id::Tool(Tool::Eraser))
+                .is_some()
+        );
+        assert!(kit.panels.params);
+        assert_eq!(kit.tap(Id::Width(Width::Thin)), None);
+        kit.tap(Id::Tool(Tool::Pen));
+        kit.tap(Id::Tool(Tool::Pen));
+        assert!(!kit.panels.params);
+    }
+
+    #[test]
+    fn grips_hide_panels_behind_a_tab() {
+        let mut kit = Kit::default();
+        kit.tap(Id::Grip(Bar::Markup));
+        kit.tap(Id::Grip(Bar::Edit));
+        let scene = scene(&kit);
+        assert_eq!(scene.hit(Point::new(33, 1033)), None);
+        let tab = scene.hit(Point::new(15, 985));
+        assert_eq!(tab, Some(Id::Grip(Bar::Markup)));
+        assert_eq!(
+            scene.hit(Point::new(1370, 15)),
+            Some(Id::Grip(Bar::Edit))
+        );
+        assert_eq!(scene.hit(Point::new(1421, 33)), None);
+    }
+}

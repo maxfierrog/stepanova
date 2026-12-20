@@ -1,0 +1,108 @@
+//! # Objects Module
+//!
+//! Content-addressed storage: every object is a read-only file named by the
+//! BLAKE3 hash of its bytes, under `objects/<first byte>/<hash>`. Writes are
+//! atomic and durable (write a temporary file, sync it, rename it into
+//! place, sync the directory), and writing an object twice is harmless.
+//! This is the only file I/O in `core`.
+
+use std::fs;
+use std::fs::File;
+use std::fs::Permissions;
+use std::io;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::path::PathBuf;
+
+use crate::hash::Hash;
+
+/* CONSTANTS */
+
+const READONLY: u32 = 0o444;
+
+/* API STRUCTURES */
+
+/// A directory of objects.
+#[derive(Clone, Debug)]
+pub struct Objects {
+    root: PathBuf,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Objects {
+    /// The objects under `root`, which is created if missing.
+    pub fn open(root: &Path) -> io::Result<Self> {
+        fs::create_dir_all(root.join("tmp"))?;
+        Ok(Self {
+            root: root.to_path_buf(),
+        })
+    }
+
+    /// Stores `bytes` durably and returns their name.
+    pub fn put(&self, bytes: &[u8]) -> io::Result<Hash> {
+        let hash = Hash::of(bytes);
+        let path = self.path(&hash);
+        if path.exists() {
+            return Ok(hash);
+        }
+        let shard = path.parent().unwrap_or(&self.root);
+        fs::create_dir_all(shard)?;
+        let tmp = self
+            .root
+            .join("tmp")
+            .join(hash.to_string());
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.set_permissions(Permissions::from_mode(READONLY))?;
+        file.sync_all()?;
+        fs::rename(&tmp, &path)?;
+        File::open(shard)?.sync_all()?;
+        Ok(hash)
+    }
+
+    /// The bytes of object `hash`.
+    pub fn read(&self, hash: &Hash) -> io::Result<Vec<u8>> {
+        fs::read(self.path(hash))
+    }
+
+    /// Whether object `hash` is stored.
+    pub fn has(&self, hash: &Hash) -> bool {
+        self.path(hash).exists()
+    }
+
+    /// Where object `hash` is stored.
+    pub fn path(&self, hash: &Hash) -> PathBuf {
+        let name = hash.to_string();
+        self.root
+            .join(&name[..2])
+            .join(name)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::env;
+    use std::process;
+
+    #[test]
+    fn objects_are_named_by_content_and_written_once() {
+        let dir = env::temp_dir().join(format!("objects-{}", process::id()));
+        let objects = Objects::open(&dir).unwrap();
+        let hash = objects.put(b"hello").unwrap();
+        assert_eq!(hash, Hash::of(b"hello"));
+        assert_eq!(objects.put(b"hello").unwrap(), hash);
+        assert_eq!(objects.read(&hash).unwrap(), b"hello");
+        assert!(objects.has(&hash));
+        assert!(!objects.has(&Hash::of(b"other")));
+        let mode = fs::metadata(objects.path(&hash))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, READONLY);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

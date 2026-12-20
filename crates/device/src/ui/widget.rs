@@ -1,0 +1,501 @@
+//! # Widget Module
+//!
+//! The design system's components, each a function named after its Figma
+//! component that adds its nodes, tap targets, and holes to a scene. The
+//! rules of the system live here: only an instrument in hand is filled, and
+//! text only ever sits on paper.
+
+use std::hash::Hash;
+
+use crate::ui::geom::Area;
+use crate::ui::icon::Icon;
+use crate::ui::layout::Axis;
+use crate::ui::scene::Align;
+use crate::ui::scene::Look;
+use crate::ui::scene::Picture;
+use crate::ui::scene::Scene;
+use crate::ui::token::BODY;
+use crate::ui::token::BODY_STRONG;
+use crate::ui::token::FILL_INVERSE;
+use crate::ui::token::FILL_LEVEL;
+use crate::ui::token::ICON_DEFAULT;
+use crate::ui::token::ICON_INVERSE;
+use crate::ui::token::ICON_MUTED;
+use crate::ui::token::LINE_DEFAULT;
+use crate::ui::token::LINE_STRONG;
+use crate::ui::token::LINE_SUBTLE;
+use crate::ui::token::PAPER;
+use crate::ui::token::RADIUS_L;
+use crate::ui::token::RADIUS_M;
+use crate::ui::token::RADIUS_S;
+use crate::ui::token::SMALL;
+use crate::ui::token::STROKE_CHOSEN;
+use crate::ui::token::STROKE_DEFAULT;
+use crate::ui::token::STROKE_THIN;
+use crate::ui::token::TEXT_PRIMARY;
+use crate::ui::token::TEXT_SECONDARY;
+use crate::ui::token::Type;
+
+/* CONSTANTS */
+
+/// The size of the status indicator.
+pub(crate) const STATUS: (i32, i32) = (64, 42);
+
+/// The side of a tool item.
+pub(crate) const ITEM: f32 = 58.0;
+
+/// A panel's padding: the layout's four pixels plus the outline's two.
+pub(crate) const PAD: f32 = 6.0;
+
+/// The space between a panel's items.
+pub(crate) const GAP: f32 = 4.0;
+
+/// The size of a document thumbnail, caption included.
+pub(crate) const THUMB: (i32, i32) = (345, 617);
+
+/// The size of a thumbnail's preview.
+pub(crate) const PREVIEW: (i32, i32) = (345, 460);
+
+/// The side of a close button.
+pub(crate) const CLOSE: i32 = 56;
+
+const LEVEL: Type = Type::new(20.0, 600.0);
+const GRIP: (f32, f32) = (58.0, 26.0);
+const OUTLINE: f32 = 2.5;
+const CAPTION: i32 = 476;
+const CORNER: f32 = 12.0;
+const REACH: i32 = 12;
+const GLYPH: i32 = 32;
+const DOT: i32 = 4;
+
+/* ENUMERATIONS */
+
+/// The screen edge a panel is docked to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    Left,
+    Top,
+}
+
+/* IMPLEMENTATIONS */
+
+/// The size of a panel grip on a panel running along `axis`.
+pub(crate) fn grip_size(axis: Axis) -> (f32, f32) {
+    match axis {
+        Axis::Horizontal => (GRIP.1, GRIP.0),
+        Axis::Vertical => GRIP,
+    }
+}
+
+/// Panel: the white frame tool items dock in, outlined on every side but
+/// the screen edge it is docked to. The whole frame is chrome.
+pub(crate) fn panel<I>(scene: &mut Scene<I>, id: I, frame: Area, edge: Edge)
+where
+    I: Copy + Eq + Hash,
+{
+    let (x0, y0, x1, y1) = frame.bounds().unwrap_or_default();
+    let back = match edge {
+        Edge::Left => Area::new(x0 - REACH, y0, x1, y1),
+        Edge::Top => Area::new(x0, y0 - REACH, x1, y1),
+    };
+    let ring = Look::Ring {
+        width: STROKE_DEFAULT,
+        color: LINE_STRONG,
+        radius: CORNER,
+    };
+    let fill = Look::Fill {
+        radius: CORNER,
+        color: PAPER,
+    };
+    scene.push(id, back, fill);
+    scene.push(id, back, ring);
+    scene.target(id, frame);
+    scene.hole(frame);
+}
+
+/// Panel grip: the two rows of dots at the head of a panel running along
+/// `axis`.
+pub(crate) fn grip<I>(scene: &mut Scene<I>, id: I, area: Area, axis: Axis)
+where
+    I: Copy + Eq + Hash,
+{
+    let (x0, y0, _, _) = area.bounds().unwrap_or_default();
+    (0..5)
+        .flat_map(|i| (0..2).map(move |j| (i, j)))
+        .map(|(i, j)| (10.0 + 9.5 * i as f32, 6.0 + 7.0 * j as f32))
+        .map(|(a, b)| match axis {
+            Axis::Horizontal => (b, a),
+            Axis::Vertical => (a, b),
+        })
+        .map(|(cx, cy)| {
+            let x = x0 + (cx - 2.0f32).round() as i32;
+            let y = y0 + (cy - 2.0f32).round() as i32;
+            Area::sized(x, y, DOT, DOT)
+        })
+        .for_each(|dot| scene.push(id, dot, Look::Disc { color: ICON_MUTED }));
+    scene.target(id, area);
+}
+
+/// Tool item: an icon on a tile, filled only while its instrument is held.
+pub(crate) fn item<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    icon: Icon,
+    held: bool,
+) where
+    I: Copy + Eq + Hash,
+{
+    if held {
+        let tile = Look::Fill {
+            color: FILL_INVERSE,
+            radius: RADIUS_S,
+        };
+        scene.push(id, area, tile);
+    }
+    let color = if held { ICON_INVERSE } else { ICON_DEFAULT };
+    let inset = (ITEM as i32 - GLYPH) / 2;
+    scene.push(id, area.grow(-inset), Look::Icon { icon, color });
+    scene.target(id, area);
+}
+
+/// Status indicator: the battery outline with the charge as a bare number.
+/// It opens quick settings, so it is chrome on every screen.
+pub(crate) fn status<I>(scene: &mut Scene<I>, id: I, area: Area, level: u8)
+where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let outline = Area::sized(x + 8, y + 8, 44, 26);
+    let back = Look::Fill {
+        radius: RADIUS_M,
+        color: PAPER,
+    };
+    let ring = Look::Ring {
+        color: LINE_STRONG,
+        width: STROKE_THIN,
+        radius: RADIUS_S,
+    };
+    let label = Look::Label {
+        text: level.to_string(),
+        align: Align::Center,
+        color: TEXT_PRIMARY,
+        kind: LEVEL,
+    };
+    let nub = Look::Fill {
+        color: FILL_LEVEL,
+        radius: 1.5,
+    };
+    scene.push(id, area, back);
+    scene.push(id, outline, ring);
+    scene.push(id, outline, label);
+    scene.push(id, Area::sized(x + 53, y + 17, 3, 8), nub);
+    scene.target(id, area);
+    scene.hole(area);
+}
+
+/// A line of text in `kind`, starting at the left of `area`.
+pub(crate) fn text<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    text: &str,
+    kind: Type,
+) where
+    I: Copy + Eq + Hash,
+{
+    let look = Look::Label {
+        text: text.to_owned(),
+        color: TEXT_PRIMARY,
+        align: Align::Start,
+        kind,
+    };
+    scene.push(id, area, look);
+}
+
+/// Document thumbnail: the preview in an outlined frame, then the title and
+/// the date. `at` is its top left pixel; all of it answers taps.
+pub(crate) fn thumbnail<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    preview: Option<Picture>,
+    lines: (&str, &str),
+) where
+    I: Copy + Eq + Hash,
+{
+    let frame = Area::sized(at.0, at.1, PREVIEW.0, PREVIEW.1);
+    page(scene, id, frame);
+    if let Some(picture) = preview {
+        scene.push(id, frame, Look::Image(picture));
+        scene.push(
+            id,
+            frame,
+            ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_M),
+        );
+    }
+    let title = Area::sized(at.0, at.1 + CAPTION, PREVIEW.0, 36);
+    let date = Area::sized(at.0, at.1 + CAPTION + 40, PREVIEW.0, 31);
+    text(scene, id, title, lines.0, BODY_STRONG);
+    let look = Look::Label {
+        text: lines.1.to_owned(),
+        color: TEXT_SECONDARY,
+        align: Align::Start,
+        kind: SMALL,
+    };
+    scene.push(id, date, look);
+    scene.target(id, Area::sized(at.0, at.1, THUMB.0, THUMB.1));
+}
+
+/// Picker tile: a blank page with a plus, and its label under it.
+pub(crate) fn tile<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), label: &str)
+where
+    I: Copy + Eq + Hash,
+{
+    let frame = Area::sized(at.0, at.1, PREVIEW.0, PREVIEW.1);
+    page(scene, id, frame);
+    let plus = Look::Fill {
+        color: ICON_MUTED,
+        radius: 1.0,
+    };
+    scene.push(
+        id,
+        Area::sized(at.0 + 154, at.1 + 229, 36, 2),
+        plus.clone(),
+    );
+    scene.push(
+        id,
+        Area::sized(at.0 + 171, at.1 + 212, 2, 36),
+        plus,
+    );
+    let caption = Area::sized(at.0, at.1 + CAPTION, PREVIEW.0, 36);
+    text(scene, id, caption, label, BODY_STRONG);
+    scene.target(
+        id,
+        Area::sized(at.0, at.1, PREVIEW.0, CAPTION + 36),
+    );
+}
+
+/// Close button: a cross in a square that answers taps.
+pub(crate) fn close<I>(scene: &mut Scene<I>, id: I, at: (i32, i32))
+where
+    I: Copy + Eq + Hash,
+{
+    let area = Area::sized(at.0, at.1, CLOSE, CLOSE);
+    let icon = Look::Icon {
+        color: ICON_DEFAULT,
+        icon: Icon::Close,
+    };
+    scene.push(id, area, icon);
+    scene.target(id, area);
+}
+
+/// The library's empty state: a faint page over "No documents", centred on
+/// a `size` screen.
+pub(crate) fn empty<I>(scene: &mut Scene<I>, id: I, size: (i32, i32))
+where
+    I: Copy + Eq + Hash,
+{
+    let (x, y) = ((size.0 - 96) / 2, (size.1 - 192) / 2);
+    let outline = ring(LINE_DEFAULT, OUTLINE, RADIUS_M);
+    scene.push(id, Area::sized(x, y, 96, 128), outline);
+    let look = Look::Label {
+        text: "No documents".into(),
+        color: TEXT_SECONDARY,
+        align: Align::Center,
+        kind: BODY,
+    };
+    let x = (size.0 - 208) / 2;
+    scene.push(id, Area::sized(x, y + 156, 208, 36), look);
+}
+
+/// Swipe hint: the edge of a page peeking in from the right of a `size`
+/// screen, with a chevron pointing the way it comes in.
+pub(crate) fn peek<I>(scene: &mut Scene<I>, id: I, size: (i32, i32))
+where
+    I: Copy + Eq + Hash,
+{
+    let y = (size.1 - 400) / 2;
+    let page = Area::sized(size.0 - 56, y, 300, 400);
+    let fill = Look::Fill {
+        radius: RADIUS_L,
+        color: PAPER,
+    };
+    scene.push(id, page, fill);
+    scene.push(id, page, ring(LINE_SUBTLE, OUTLINE, RADIUS_L));
+    let chevron = Area::sized(size.0 - 110, (size.1 - 56) / 2, 28, 56);
+    let icon = Look::Icon {
+        icon: Icon::Chevron,
+        color: LINE_SUBTLE,
+    };
+    scene.push(id, chevron, icon);
+}
+
+/// A parameter option: an icon on a tile, ringed while it is chosen.
+pub(crate) fn option<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    icon: Icon,
+    chosen: bool,
+) where
+    I: Copy + Eq + Hash,
+{
+    if chosen {
+        let fill = Look::Fill {
+            radius: RADIUS_S,
+            color: PAPER,
+        };
+        scene.push(id, area, fill);
+        scene.push(
+            id,
+            area,
+            ring(LINE_STRONG, STROKE_CHOSEN, RADIUS_S),
+        );
+    }
+    let icon = Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
+    scene.push(id, area.grow(-12), icon);
+    scene.target(id, area);
+}
+
+/// A colour option: a disc of the colour, ringed while it is chosen.
+pub(crate) fn swatch<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    rgb: u32,
+    chosen: bool,
+) where
+    I: Copy + Eq + Hash,
+{
+    scene.push(id, area.grow(-18), Look::Swatch { rgb });
+    if chosen {
+        let circle = ring(ICON_DEFAULT, STROKE_CHOSEN, 15.0);
+        scene.push(id, area.grow(-14), circle);
+    }
+    scene.target(id, area);
+}
+
+/// The subtle separator before a tool's parameters in a vertical panel.
+pub(crate) fn rule<I>(scene: &mut Scene<I>, id: I, area: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let line = Look::Fill {
+        color: LINE_SUBTLE,
+        radius: 0.0,
+    };
+    scene.push(id, Area::sized(x + 10, y + 5, 38, 2), line);
+}
+
+/// A hidden panel's grip: a small square peeking from the edge it is docked
+/// to, showing the instrument in hand if there is one, else a few dots. The
+/// visible square is 40 px; `frame` includes the outline's two pixels beyond
+/// the edge.
+pub(crate) fn tab<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    frame: Area,
+    edge: Edge,
+    held: Option<Icon>,
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x0, y0, x1, y1) = frame.bounds().unwrap_or_default();
+    let (back, origin) = match edge {
+        Edge::Left => (Area::new(x0 - REACH, y0, x1, y1), (x0 + 2, y0)),
+        Edge::Top => (Area::new(x0, y0 - REACH, x1, y1), (x0, y0 + 2)),
+    };
+    let fill = Look::Fill {
+        radius: RADIUS_M,
+        color: PAPER,
+    };
+    scene.push(id, back, fill);
+    scene.push(
+        id,
+        back,
+        ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_M),
+    );
+    match held {
+        Some(icon) => {
+            let area = Area::sized(origin.0 + 6, origin.1 + 6, 28, 28);
+            let look = Look::Icon {
+                color: ICON_DEFAULT,
+                icon,
+            };
+            scene.push(id, area, look);
+        },
+        None => [(14, 14), (23, 14), (14, 23), (23, 23)]
+            .into_iter()
+            .map(|(dx, dy)| Area::sized(origin.0 + dx, origin.1 + dy, DOT, DOT))
+            .for_each(|dot| {
+                scene.push(id, dot, Look::Disc { color: ICON_MUTED })
+            }),
+    }
+    scene.target(id, frame);
+    scene.hole(frame);
+}
+
+/* Utilities for widgets */
+
+fn page<I>(scene: &mut Scene<I>, id: I, frame: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    let fill = Look::Fill {
+        radius: RADIUS_M,
+        color: PAPER,
+    };
+    scene.push(id, frame, fill);
+    scene.push(
+        id,
+        frame,
+        ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_M),
+    );
+}
+
+fn ring(color: u8, width: f32, radius: f32) -> Look {
+    Look::Ring {
+        radius,
+        width,
+        color,
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::ui::geom::Point;
+
+    #[test]
+    fn held_items_are_filled_and_tappable_to_their_edge() {
+        let area = Area::sized(0, 0, 58, 58);
+        let mut scene = Scene::new();
+        item(&mut scene, 7, area, Icon::Pen, true);
+        let filled = Look::Fill {
+            color: FILL_INVERSE,
+            radius: RADIUS_S,
+        };
+        assert_eq!(scene.nodes()[0].look, filled);
+        assert_eq!(scene.nodes()[1].area, Area::sized(13, 13, 32, 32));
+        assert_eq!(scene.hit(Point::new(1, 1)), Some(7));
+    }
+
+    #[test]
+    fn grips_have_ten_dots() {
+        let mut scene = Scene::new();
+        grip(
+            &mut scene,
+            0,
+            Area::sized(0, 0, 58, 26),
+            Axis::Vertical,
+        );
+        assert_eq!(scene.nodes().len(), 10);
+        assert_eq!(scene.nodes()[0].area, Area::sized(8, 4, 4, 4));
+    }
+}

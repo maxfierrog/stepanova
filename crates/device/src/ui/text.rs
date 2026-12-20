@@ -1,0 +1,163 @@
+//! # Text Module
+//!
+//! Interface type: Inter (SIL OFL 1.1, bundled with its license in `fonts/`),
+//! at any weight of its variable axis. Text is shaped with harfrust and drawn
+//! as glyph outlines from skrifa, unhinted, as paths for tiny-skia to fill.
+
+use harfrust::Buffer;
+use harfrust::ShapeOptions;
+use harfrust::ShaperFont;
+use harfrust::shape;
+use skrifa::DrawMemory;
+use skrifa::GlyphId;
+use skrifa::ScalerFont;
+use skrifa::font::Font;
+use skrifa::font::glyph::outline::PathSink;
+use tiny_skia::Path;
+use tiny_skia::PathBuilder;
+
+use std::sync::OnceLock;
+
+/* CONSTANTS */
+
+const INTER: &[u8] = include_bytes!("../../fonts/InterVariable.ttf");
+
+/* API STRUCTURES */
+
+/// One line of shaped text, with its baseline at `y = 0` and its pen
+/// starting at `x = 0`.
+pub(crate) struct Line {
+    pub(crate) path: Option<Path>,
+    pub(crate) descent: f32,
+    pub(crate) ascent: f32,
+    pub(crate) width: f32,
+}
+
+/* STRUCTURES */
+
+struct Sink {
+    builder: PathBuilder,
+    x: f32,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Line {
+    /// Shapes `text` in Inter at `size` pixels per em and weight `weight`.
+    pub(crate) fn new(text: &str, size: f32, weight: f32) -> Line {
+        let font = inter()
+            .instance_builder()
+            .variations([("wght", weight)])
+            .build();
+        let units = f32::from(font.units_per_em());
+        let scale = size / units;
+        let (ascent, descent) = extent(&font);
+        let scaler = ScalerFont::unhinted(font.clone(), Some(size));
+        let mut sink = Sink {
+            builder: PathBuilder::new(),
+            x: 0.0,
+        };
+        glyphs(&font, text)
+            .into_iter()
+            .for_each(|(glyph, advance)| {
+                if let Some(outline) = scaler.outline(glyph) {
+                    let _ = outline.draw(DrawMemory::Scratch, &mut sink);
+                }
+                sink.x += advance as f32 * scale;
+            });
+        Line {
+            path: sink.builder.finish(),
+            descent: descent * scale,
+            ascent: ascent * scale,
+            width: sink.x,
+        }
+    }
+}
+
+impl PathSink for Sink {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.builder
+            .move_to(self.x + x, -y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.builder
+            .line_to(self.x + x, -y);
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.builder
+            .quad_to(self.x + cx0, -cy0, self.x + x, -y);
+    }
+
+    fn curve_to(
+        &mut self,
+        cx0: f32,
+        cy0: f32,
+        cx1: f32,
+        cy1: f32,
+        x: f32,
+        y: f32,
+    ) {
+        let o = self.x;
+        self.builder
+            .cubic_to(o + cx0, -cy0, o + cx1, -cy1, o + x, -y);
+    }
+
+    fn close(&mut self) {
+        self.builder.close();
+    }
+}
+
+/* Utilities for Line */
+
+fn inter() -> &'static Font {
+    static FONT: OnceLock<Font> = OnceLock::new();
+    FONT.get_or_init(|| Font::new(INTER, 0).expect("bundled Inter parses"))
+}
+
+fn glyphs(font: &Font, text: &str) -> Vec<(GlyphId, i32)> {
+    let shaper = ShaperFont::new(font);
+    let mut buffer = Buffer::new();
+    buffer.push_str(text);
+    buffer.guess_segment_properties();
+    if shape(&shaper, &mut buffer, ShapeOptions::new()).is_err() {
+        return Vec::new();
+    }
+    buffer
+        .glyph_infos()
+        .iter()
+        .zip(buffer.glyph_positions())
+        .map(|(info, pos)| (GlyphId::new(info.glyph_id), pos.x_advance))
+        .collect()
+}
+
+fn extent(font: &Font) -> (f32, f32) {
+    let metrics = font.metrics();
+    metrics
+        .hhea_line
+        .or(metrics.typo_line)
+        .map_or((0.0, 0.0), |line| {
+            (line.ascender.to_f32(), line.descender.to_f32())
+        })
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn shapes_digits_with_inter_metrics() {
+        let line = Line::new("82", 20.0, 600.0);
+        assert!(line.path.is_some());
+        assert!(line.width > 20.0 && line.width < 30.0);
+        assert!((line.ascent - line.descent - 24.2).abs() < 0.5);
+    }
+
+    #[test]
+    fn heavier_is_wider() {
+        let light = Line::new("Stepanova", 30.0, 400.0);
+        let heavy = Line::new("Stepanova", 30.0, 700.0);
+        assert!(heavy.width > light.width);
+    }
+}

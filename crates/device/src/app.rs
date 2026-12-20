@@ -342,10 +342,7 @@ impl App {
                 self.under = self.view;
                 self.go(View::Picker)
             },
-            (View::Note, Side::Left) => {
-                self.leave();
-                self.go(View::Library)
-            },
+            (View::Note, Side::Left) => self.go(View::Library),
             (View::Settings, Side::Right) => self.go(View::Library),
             (View::Library, Side::Left) => self.go(View::Settings),
             (View::Picker, Side::Left) => self.go(self.under),
@@ -424,6 +421,10 @@ impl App {
 
 impl App {
     fn go(&mut self, view: View) -> Damage {
+        let away = matches!(view, View::Library | View::Settings);
+        if self.view == View::Note && away {
+            self.leave();
+        }
         match view {
             View::Library => self
                 .shelf
@@ -658,6 +659,45 @@ mod test {
     }
 
     #[test]
+    fn ink_that_lands_after_leaving_a_note_is_refused() {
+        let (mut app, _tasks) = library();
+        let (_, tasks) = {
+            let (store, tasks) = channel();
+            app.ports = Ports::new(channel().0, store);
+            ((), tasks)
+        };
+        act(&mut app, Report::Stroke(2, stroke()));
+        act(&mut app, Report::Erase(Point::new(600, 510)));
+        act(&mut app, Event::Swipe(Side::Right).into());
+        assert!(
+            tasks
+                .try_iter()
+                .all(|t| !matches!(t, Task::Create { .. }))
+        );
+    }
+
+    #[test]
+    fn leaving_a_note_through_settings_files_it() {
+        let (mut app, _rx, _tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Tap(Point::new(1575, 31)));
+        act(&mut app, Report::Tap(Point::new(1000, 1280)));
+        assert_eq!(app.view, View::Settings);
+        act(&mut app, Report::Tap(Point::new(1552, 84)));
+        assert_eq!(app.view, View::Library);
+        assert!(app.shelf.card(0).is_some());
+    }
+
+    #[test]
+    fn a_locked_note_takes_no_undo() {
+        let (mut app, _rx, _tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        app.desk.lock();
+        act(&mut app, Report::Tap(UNDO));
+        assert_eq!(app.desk.len(), 1);
+    }
+
+    #[test]
     fn deleting_happens_once_the_next_gesture_lets_go_of_undo() {
         let (mut app, tasks) = library();
         act(&mut app, Event::Press(THUMB).into());
@@ -695,13 +735,15 @@ mod test {
         let (tx, _rx) = channel();
         let (store, tasks) = channel();
         drop(tasks);
-        let app = App::new(
+        let mut app = App::new(
             tx,
             store,
             (1620, 2160),
             Vec::new(),
             Profile::default(),
         );
+        app.desk.blank();
+        app.view = View::Note;
         let (reports, inbox) = channel();
         reports
             .send(Report::Stroke(1, stroke()))

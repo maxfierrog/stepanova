@@ -5,7 +5,9 @@
 //! erasing, undo and redo, and pinches change it. Every edit goes to the
 //! journal as it is made, and the note is checkpointed after a quiet minute
 //! and whenever it is left. A new note reaches the store only with its first
-//! edit; a locked note keeps the pen at rest and refuses ink.
+//! edit. Nothing is written on a locked note, nor on the desk once its note
+//! is left, until another is put on it: the pen rests, and late ink is
+//! wiped.
 
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
@@ -44,6 +46,7 @@ const QUIET: Duration = Duration::from_secs(60);
 pub(crate) struct Desk {
     entry: Entry,
     note: Note,
+    open: bool,
     kit: Kit,
 }
 
@@ -61,12 +64,13 @@ struct Entry {
 /* IMPLEMENTATIONS */
 
 impl Desk {
-    /// A new, empty note with the pen in hand.
+    /// An empty desk with the pen in hand.
     pub(crate) fn new() -> Self {
         Self {
             entry: Entry::blank(),
             note: Note::default(),
             kit: Kit::default(),
+            open: false,
         }
     }
 
@@ -74,6 +78,7 @@ impl Desk {
     pub(crate) fn blank(&mut self) {
         self.entry = Entry::blank();
         self.note = Note::default();
+        self.open = true;
     }
 
     /// Puts `doc`, as loaded, on the desk, and returns its catalog entry
@@ -96,6 +101,7 @@ impl Desk {
             edited: None,
         };
         self.note = Note::open(loaded.doc);
+        self.open = true;
         meta
     }
 
@@ -105,11 +111,12 @@ impl Desk {
         self.arm(ports);
     }
 
-    /// Tells the screen what the pen does: nothing on a locked note.
+    /// Tells the screen what the pen does: nothing unless the note can be
+    /// written on.
     pub(crate) fn arm(&self, ports: &Ports) {
-        let nib = match self.entry.meta.locked {
-            true => Nib::Rest,
-            false => self.kit.nib(),
+        let nib = match self.editable() {
+            true => self.kit.nib(),
+            false => Nib::Rest,
         };
         ports.show(Cmd::Nib(nib));
     }
@@ -123,7 +130,7 @@ impl Desk {
         stroke: Stroke,
         ports: &Ports,
     ) -> (Area, Class) {
-        let refused = self.entry.meta.locked;
+        let refused = !self.editable();
         let damage = match refused {
             true => (
                 Shape::of(&stroke, &self.note.view()).bounds,
@@ -137,7 +144,10 @@ impl Desk {
 
     /// Erases the strokes near `at`.
     pub(crate) fn erase(&mut self, at: Point) -> (Area, Class) {
-        (self.note.erase(at), Class::Mark)
+        match self.editable() {
+            true => (self.note.erase(at), Class::Mark),
+            false => (Area::default(), Class::Mark),
+        }
     }
 
     /// Applies a tap on the note's panels.
@@ -147,6 +157,7 @@ impl Desk {
         ports: &Ports,
     ) -> Option<(Area, Class)> {
         match id {
+            panels::Id::Undo | panels::Id::Redo if !self.editable() => None,
             panels::Id::Undo => Some((self.note.undo(), Class::Mark)),
             panels::Id::Redo => Some((self.note.redo(), Class::Mark)),
             _ => {
@@ -212,6 +223,7 @@ impl Desk {
         width: i32,
     ) -> Option<(DocID, Meta, Option<Picture>)> {
         self.checkpoint(ports);
+        self.open = false;
         let doc = self.entry.doc.take()?;
         let picture = preview(&self.note, width);
         Some((doc, self.entry.meta.clone(), picture))
@@ -230,6 +242,12 @@ impl Desk {
         self.note.paint(px);
     }
 
+    /// Locks the note, as Lock in the library would.
+    #[cfg(test)]
+    pub(crate) fn lock(&mut self) {
+        self.entry.meta.locked = true;
+    }
+
     /// How many strokes the note holds.
     pub(crate) fn len(&self) -> usize {
         self.note.len()
@@ -239,6 +257,10 @@ impl Desk {
 /* Utilities for Desk */
 
 impl Desk {
+    fn editable(&self) -> bool {
+        self.open && !self.entry.meta.locked
+    }
+
     fn created(&mut self, ports: &mut Ports) -> DocID {
         if let Some(doc) = self.entry.doc {
             return doc;
@@ -320,6 +342,7 @@ mod test {
     fn a_note_reaches_the_store_with_its_first_edit() {
         let (mut ports, _cmds, tasks) = ports();
         let mut desk = Desk::new();
+        desk.blank();
         desk.save(&mut ports);
         assert!(tasks.try_recv().is_err());
         desk.retire(1, stroke(), &ports);
@@ -346,6 +369,7 @@ mod test {
     fn leaving_journals_pending_edits_before_the_checkpoint() {
         let (mut ports, _cmds, tasks) = ports();
         let mut desk = Desk::new();
+        desk.blank();
         desk.retire(1, stroke(), &ports);
         desk.leave(&mut ports, 1620);
         let sent: Vec<Task> = tasks.try_iter().collect();
@@ -359,6 +383,7 @@ mod test {
     fn an_untouched_note_is_never_created() {
         let (mut ports, _cmds, tasks) = ports();
         let mut desk = Desk::new();
+        desk.blank();
         assert!(
             desk.leave(&mut ports, 1620)
                 .is_none()
@@ -370,6 +395,7 @@ mod test {
     fn a_locked_note_rests_the_pen_and_refuses_ink() {
         let (ports, cmds, _tasks) = ports();
         let mut desk = Desk::new();
+        desk.blank();
         desk.entry.meta.locked = true;
         desk.show(&ports);
         let sent: Vec<Cmd> = cmds.try_iter().collect();

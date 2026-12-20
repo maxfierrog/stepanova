@@ -172,13 +172,17 @@ impl Desk {
         }
     }
 
-    /// Applies a tap on the outline overlay: an entry goes to its page.
+    /// Applies a tap on the outline overlay: an entry goes to its page and
+    /// closes it, as do Close and a tap outside; the card itself keeps it.
     pub(crate) fn choose(
         &mut self,
         id: outline::Id,
         ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
+        if id == outline::Id::Card {
+            return None;
+        }
         self.outline = false;
         let outline::Id::Entry(n) = id else {
             return None;
@@ -724,6 +728,18 @@ pub(crate) mod test {
             "page 1 is not rendered again: {again:?}"
         );
         assert_eq!(desk.paging(), Some((2, 4)));
+    }
+
+    #[test]
+    fn the_outline_stays_open_for_taps_on_its_card() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let size = (1620, 2160);
+        desk.outline = true;
+        desk.choose(outline::Id::Card, &ports, size);
+        assert!(desk.outline, "a tap on the card keeps it");
+        desk.choose(outline::Id::Outside, &ports, size);
+        assert!(!desk.outline, "a tap outside closes it");
     }
 
     #[test]

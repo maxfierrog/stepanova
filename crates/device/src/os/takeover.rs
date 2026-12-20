@@ -16,6 +16,11 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use libc::_exit;
+use libc::F_GETFL;
+use libc::F_SETFL;
+use libc::O_NONBLOCK;
+use libc::STDERR_FILENO;
+use libc::fcntl;
 use signal_hook::consts::SIGHUP;
 use signal_hook::consts::SIGINT;
 use signal_hook::consts::SIGTERM;
@@ -87,10 +92,15 @@ impl Drop for Takeover {
 
 /// Ends the process if it is still running `after` from now; the watchdog
 /// then restores the stock UI. Data is safe: edits reach the journal before
-/// any checkpoint, and checkpoints replace files atomically.
+/// any checkpoint, and checkpoints replace files atomically. Its last log
+/// line is written without waiting, so a stalled terminal cannot hold it.
 pub(crate) fn bound(after: Duration) {
     thread::spawn(move || {
         thread::sleep(after);
+        unsafe {
+            let flags = fcntl(STDERR_FILENO, F_GETFL);
+            fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK);
+        }
         say(format_args!(
             "stepanova: still running {after:?} after exit; ending now"
         ));

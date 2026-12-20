@@ -458,9 +458,7 @@ impl App {
             let moved = self.shelf.turn(dx < 0);
             return self.turned(moved);
         }
-        let rows = ((dy.abs() + grid::ROW / 2) / grid::ROW).max(1);
-        let rows = if dy < 0 { rows } else { -rows };
-        let moved = self.shelf.scroll(rows, self.size);
+        let moved = self.shelf.scroll(dy, self.size);
         moved.then(|| (self.area(), Class::Page))
     }
 

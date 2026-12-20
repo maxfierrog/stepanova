@@ -246,12 +246,17 @@ impl Shelf {
         self.search.tap(id)
     }
 
-    /// Scrolls the grid by `rows` rows of a `size` screen, down if
-    /// positive, as far as the last row. Returns whether it moved.
-    pub(crate) fn scroll(&mut self, rows: i32, size: (i32, i32)) -> bool {
+    /// Scrolls the current screen of a `size` screen by a drag `dy`
+    /// pixels down, by whole rows, at least one, as far as the last.
+    /// Returns whether it moved.
+    pub(crate) fn scroll(&mut self, dy: i32, size: (i32, i32)) -> bool {
         if self.screen == 0 {
-            return false;
+            let rows = rows(dy, search::RESULT);
+            return self
+                .search
+                .scroll(rows, &self.sorted(), size);
         }
+        let rows = rows(dy, grid::ROW);
         let (columns, _) = grid::fits(size);
         let before = self.first(size);
         let top = before / columns.max(1);
@@ -534,6 +539,13 @@ impl Shelf {
     }
 }
 
+/// The rows of `height` pixels a drag of `dy` pixels down scrolls: as many
+/// as it nearly covers, at least one, down the list if it went up.
+fn rows(dy: i32, height: i32) -> i32 {
+    let rows = ((dy.abs() + height / 2) / height).max(1);
+    if dy < 0 { rows } else { -rows }
+}
+
 /// The screen indicator at the bottom centre of a `size` screen, the
 /// `current` screen marked: search's icon, then the numbers.
 fn indicator<I>(scene: &mut Scene<I>, size: (i32, i32), current: usize)
@@ -675,7 +687,10 @@ mod test {
             .map(|n| (DocID::new([n; 16]), meta(n)))
             .collect();
         let mut shelf = Shelf::new(catalog);
-        assert!(shelf.scroll(10, size));
+        assert!(
+            shelf.scroll(-10 * grid::ROW, size),
+            "ten rows down"
+        );
         (8..16u8).for_each(|n| {
             let hidden = Meta {
                 hidden: true,

@@ -217,7 +217,9 @@ mod test {
     fn a_shrunk_picture_fits_and_keeps_its_ink() {
         let mut pixmap = Pixmap::new(345, 460).unwrap();
         pixmap.fill(Color::BLACK);
-        let mini = Picture::new(pixmap).shrunk(72, 96).unwrap();
+        let mini = Picture::new(pixmap)
+            .shrunk(72, 96)
+            .unwrap();
         let pixels = mini.pixmap();
         assert_eq!((pixels.width(), pixels.height()), (72, 96));
         let middle = pixels.pixel(36, 48).unwrap();

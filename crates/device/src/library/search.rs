@@ -59,9 +59,12 @@ pub(crate) const MINI: (i32, i32) = (72, 96);
 const RECENT: usize = 5;
 const FLOOR: i32 = 140;
 const BELOW: i32 = 61;
+/// The height of a result's row.
+pub(crate) const RESULT: i32 = 144;
+
+const FACETS: i32 = TOP + QUERY + GAP + 2;
 const QUERY: i32 = 112;
 const HEADER: i32 = 123;
-const RESULT: i32 = 144;
 const RECALL: i32 = 91;
 const CHIP: i32 = 54;
 const SIDE: i32 = 58;
@@ -99,6 +102,7 @@ pub(crate) struct Search {
     recent: Vec<Query>,
     query: Query,
     typing: bool,
+    skip: usize,
 }
 
 /* IMPLEMENTATIONS */
@@ -121,6 +125,13 @@ impl Search {
 
     /// Applies a tap on `id`. Returns the document to open, if any.
     pub(crate) fn tap(&mut self, id: Id) -> Option<DocID> {
+        let still = matches!(
+            id,
+            Id::Result(_) | Id::Query | Id::Content | Id::Heading
+        );
+        if !still {
+            self.skip = 0;
+        }
         match id {
             Id::Key(key) => self.press(key),
             Id::Facet(field) => {
@@ -144,6 +155,22 @@ impl Search {
             Id::Content | Id::Heading => {},
         }
         None
+    }
+
+    /// Scrolls the results by `rows`, down if positive, as far as the last
+    /// document of `catalog` the query finds on a `size` screen. Returns
+    /// whether they moved.
+    pub(crate) fn scroll(
+        &mut self,
+        rows: i32,
+        catalog: &[(DocID, Meta)],
+        size: (i32, i32),
+    ) -> bool {
+        let (count, list) = (self.found(catalog).len(), self.list(size));
+        let before = self.first(count, list);
+        self.skip = before.saturating_add_signed(rows as isize);
+        self.skip = self.first(count, list);
+        self.skip != before
     }
 
     /// The documents of `catalog` the query finds, closest first and
@@ -180,14 +207,8 @@ impl Search {
     {
         let width = size.0 - 2 * SIDE - 4;
         self.query_box(scene, Area::sized(SIDE, TOP, width, QUERY));
-        let facets = TOP + QUERY + GAP + 2;
-        facets_row(scene, (SIDE, facets), width);
-        let top = facets + HEADER;
-        let bottom = match self.typing {
-            true => size.1 - keyboard::HEIGHT,
-            false => size.1 - FLOOR,
-        };
-        let list = Area::new(SIDE, top, SIDE + width, bottom);
+        facets_row(scene, (SIDE, FACETS), width);
+        let list = self.list(size);
         match self.query.is_empty() {
             true => self.recents(scene, list),
             false => self.results(scene, list, catalog, minis),
@@ -203,6 +224,26 @@ impl Search {
 /* Utilities for Search */
 
 impl Search {
+    /// Where the list goes on a `size` screen: under the facets, above
+    /// the keyboard or the indicator.
+    fn list(&self, size: (i32, i32)) -> Area {
+        let bottom = match self.typing {
+            true => size.1 - keyboard::HEIGHT,
+            false => size.1 - FLOOR,
+        };
+        let right = size.0 - SIDE - 4;
+        Area::new(SIDE, FACETS + HEADER, right, bottom)
+    }
+
+    /// The first of `count` results shown in `list`, as far as the last
+    /// screenful.
+    fn first(&self, count: usize, list: Area) -> usize {
+        let (_, height) = list.size();
+        let fit = ((height - BELOW) / RESULT).max(0) as usize;
+        self.skip
+            .min(count.saturating_sub(fit))
+    }
+
     fn press(&mut self, key: Key) {
         if key == Key::Back {
             self.query.back();
@@ -413,6 +454,7 @@ impl Search {
         let first = y + BELOW;
         found
             .iter()
+            .skip(self.first(found.len(), list))
             .enumerate()
             .take_while(|(n, _)| first + (*n as i32 + 1) * RESULT <= bottom)
             .for_each(|(n, (doc, meta, hit))| {
@@ -704,6 +746,38 @@ mod test {
         assert!(
             search.query.is_empty(),
             "backing over the value drops the token"
+        );
+    }
+
+    #[test]
+    fn results_scroll_as_far_as_the_last_screenful() {
+        let catalog: Vec<(DocID, Meta)> = (0..30u8)
+            .map(|n| {
+                let (_, meta) = catalog().remove(0);
+                let title = format!("Measure {n}");
+                (DocID::new([n; 16]), Meta { title, ..meta })
+            })
+            .collect();
+        let size = (1620, 2160);
+        let mut search = Search::default();
+        typed(&mut search, "measure");
+        assert!(
+            !search.scroll(-1, &catalog, size),
+            "already at the top"
+        );
+        assert!(search.scroll(100, &catalog, size));
+        assert!(!search.scroll(1, &catalog, size), "no further");
+        let mut scene: Scene<Id> = Scene::new();
+        search.view(&mut scene, size, &catalog, |_| None);
+        let last = Id::Result(DocID::new([29; 16]));
+        let shown = (0..2160)
+            .step_by(8)
+            .any(|y| scene.hit(Point::new(400, y)) == Some(last));
+        assert!(shown, "the last result is on screen");
+        search.tap(Id::Key(Key::Back));
+        assert!(
+            search.scroll(1, &catalog, size),
+            "typing starts at the top"
         );
     }
 

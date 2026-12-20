@@ -19,6 +19,7 @@ mod canvas {
     pub(crate) mod pages;
     pub(crate) mod panels;
     pub(crate) mod preview;
+    pub(crate) mod reading;
     pub(crate) mod viewport;
 }
 mod library {

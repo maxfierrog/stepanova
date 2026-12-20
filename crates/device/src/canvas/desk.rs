@@ -23,19 +23,17 @@ use std::time::Instant;
 use crate::canvas::ink;
 use crate::canvas::ink::Nib;
 use crate::canvas::ink::Shape;
-use crate::canvas::layout::Layout;
 use crate::canvas::note::Note;
-use crate::canvas::pages::Pages;
 use crate::canvas::panels;
 use crate::canvas::panels::Kit;
 use crate::canvas::panels::Paging;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
+use crate::canvas::reading::Reading;
 use crate::canvas::viewport::Viewport;
 use crate::os::clock::day;
 use crate::overlay::outline;
 use crate::ports::Ports;
-use crate::reader::outline::Heading;
 use crate::reader::pdf::Book;
 use crate::reader::worker::Done;
 use crate::screen::Cmd;
@@ -52,16 +50,13 @@ use crate::ui::scene::Scene;
 /* CONSTANTS */
 
 const QUIET: Duration = Duration::from_secs(60);
-const MARGIN: (i32, i32) = (120, 40);
 
 /* API STRUCTURES */
 
 /// The open note and the instruments.
 pub(crate) struct Desk {
-    contents: Vec<Heading>,
-    pages: Option<Pages>,
+    reading: Option<Reading>,
     entry: Entry,
-    outline: bool,
     note: Note,
     open: bool,
     kit: Kit,
@@ -87,9 +82,7 @@ impl Desk {
             entry: Entry::blank(),
             note: Note::default(),
             kit: Kit::default(),
-            contents: Vec::new(),
-            outline: false,
-            pages: None,
+            reading: None,
             open: false,
         }
     }
@@ -98,9 +91,7 @@ impl Desk {
     pub(crate) fn blank(&mut self) {
         self.entry = Entry::blank();
         self.note = Note::default();
-        self.contents = Vec::new();
-        self.outline = false;
-        self.pages = None;
+        self.reading = None;
         self.open = true;
     }
 
@@ -130,36 +121,21 @@ impl Desk {
             doc: Some(doc),
             edited: None,
         };
-        match book {
-            Some(book) => {
-                self.contents = book.outline();
-                let layout = Layout::column(&book.sizes());
-                let span = width - 2 * MARGIN.0;
-                let corner = Point::new(MARGIN.0, MARGIN.1);
-                let view = Viewport::fit(layout.width(), span, corner);
-                self.note = Note::open(loaded.doc, Some(layout.clone()));
-                self.note.look(view);
-                self.pages = Some(Pages::new(book, layout));
+        self.reading = book.map(Reading::new);
+        let layout = self
+            .reading
+            .as_ref()
+            .map(|r| r.layout().clone());
+        self.note = Note::open(loaded.doc, layout);
+        let view = match (&self.reading, open, meta.last) {
+            (Some(reading), Open::Last, Some(last)) => reading.resume(last),
+            (None, Open::Last, Some(last)) => {
+                Viewport::from(last, geom::Point::default())
             },
-            None => {
-                self.note = Note::open(loaded.doc, None);
-                self.contents = Vec::new();
-                self.pages = None;
-            },
-        }
-        if let (Open::Last, Some(last)) = (open, meta.last) {
-            let layout = self
-                .pages
-                .as_ref()
-                .map(Pages::layout);
-            let frame = match (layout, last.page) {
-                (Some(layout), Some(n)) => layout.offset(n as usize),
-                _ => geom::Point::default(),
-            };
-            self.note
-                .look(Viewport::from(last, frame));
-        }
-        self.outline = false;
+            (Some(reading), ..) => reading.fit(width),
+            (None, ..) => Viewport::default(),
+        };
+        self.note.look(view);
         self.open = true;
         meta
     }
@@ -167,8 +143,10 @@ impl Desk {
     /// Asks for the pages the open PDF shows in `frame` and is missing.
     pub(crate) fn prepare(&mut self, frame: Area, ports: &Ports) {
         let view = self.note.view();
-        if let Some(pages) = self.pages.as_mut() {
-            pages.prepare(&view, frame, ports);
+        if let Some(reading) = self.reading.as_mut() {
+            reading
+                .pages_mut()
+                .prepare(&view, frame, ports);
         }
     }
 
@@ -183,22 +161,23 @@ impl Desk {
         if id == outline::Id::Card {
             return None;
         }
-        self.outline = false;
+        let reading = self.reading.as_mut()?;
+        reading.outline = false;
         let outline::Id::Entry(n) = id else {
             return None;
         };
-        let page = self.contents.get(n)?.page?;
-        self.reach(page, ports, size)
+        let page = reading.contents().get(n)?.page?;
+        let view = reading.reach(&self.note.view(), page)?;
+        Some(self.go(view, ports, size))
     }
 
     /// Takes a rendered page; returns where it shows, to repaint.
     pub(crate) fn accept(&mut self, done: Done) -> Option<(Area, Class)> {
-        let page = done.page;
-        let pages = self.pages.as_mut()?;
-        pages.accept(done).then(|| {
-            let area = pages.area(&self.note.view(), page);
-            (area, Class::Page)
-        })
+        let (page, view) = (done.page, self.note.view());
+        let pages = self.reading.as_mut()?.pages_mut();
+        pages
+            .accept(done)
+            .then(|| (pages.area(&view, page), Class::Page))
     }
 
     /// Tells the screen how to show the note and what the pen does.
@@ -242,8 +221,10 @@ impl Desk {
     /// becomes a highlight of that text, repainted over where the wet
     /// stroke was; elsewhere it stays a stroke.
     fn add(&mut self, stroke: Stroke) -> Area {
-        let marks = match (ink::under(stroke.paint), self.pages.as_mut()) {
-            (true, Some(pages)) => pages.highlight(&stroke),
+        let marks = match (ink::under(stroke.paint), self.reading.as_mut()) {
+            (true, Some(reading)) => reading
+                .pages_mut()
+                .highlight(&stroke),
             _ => Vec::new(),
         };
         if marks.is_empty() {
@@ -275,8 +256,9 @@ impl Desk {
     ) -> Option<(Area, Class)> {
         match id {
             panels::Id::Paging(turn) => self.turn(turn, ports, size),
-            panels::Id::Contents if !self.contents.is_empty() => {
-                self.outline = true;
+            panels::Id::Contents => {
+                let reading = self.reading.as_mut()?;
+                reading.outline = !reading.contents().is_empty();
                 None
             },
             panels::Id::Undo | panels::Id::Redo if !self.editable() => None,
@@ -357,33 +339,26 @@ impl Desk {
         self.arm(ports);
         let doc = self.entry.doc.take()?;
         let view = self.note.view();
-        let layout = self
-            .pages
-            .as_ref()
-            .map(Pages::layout);
-        let last = match layout {
-            Some(layout) => {
-                let page = layout.page(view.sp(Point::new(0, MARGIN.1)));
-                view.last(Some(page as u32), layout.offset(page))
-            },
+        let last = match &self.reading {
+            Some(reading) => reading.last(&view),
             None => view.last(None, geom::Point::default()),
         };
         self.entry.meta.last = Some(last);
-        let picture = thumbs.and_then(|thumbs| match (&self.pages, thumbs) {
-            (Some(pages), Open::First) => {
-                cover(pages.book(), self.note.doc(), 0)
+        let content = self.note.doc();
+        let picture = thumbs.and_then(|thumbs| match (&self.reading, thumbs) {
+            (Some(reading), Open::First) => {
+                cover(reading.pages().book(), content, 0)
             },
-            (Some(pages), Open::Last) => {
+            (Some(reading), Open::Last) => {
                 let page = last.page.unwrap_or(0) as usize;
-                cover(pages.book(), self.note.doc(), page)
+                cover(reading.pages().book(), content, page)
             },
             (None, Open::First) => {
                 preview(&self.note, Viewport::default(), size.0)
             },
             (None, Open::Last) => preview(&self.note, view, size.0),
         });
-        self.pages = None;
-        self.contents = Vec::new();
+        self.reading = None;
         Some((doc, self.entry.meta.clone(), picture))
     }
 
@@ -397,18 +372,25 @@ impl Desk {
     where
         I: Copy + Eq + Hash + From<panels::Id> + From<outline::Id>,
     {
-        let paging = self.paging();
-        panels::view(scene, size, &self.kit, paging);
-        if let (true, Some((page, _))) = (self.outline, paging) {
-            let title = &self.entry.meta.title;
-            outline::view(scene, size, title, &self.contents, page - 1);
+        panels::view(scene, size, &self.kit, self.paging());
+        let view = self.note.view();
+        if let Some(reading) = self
+            .reading
+            .as_ref()
+            .filter(|r| r.outline)
+        {
+            let (title, page) =
+                (&self.entry.meta.title, reading.current(&view));
+            outline::view(scene, size, title, reading.contents(), page);
         }
     }
 
     /// Paints the PDF's pages, if any, then stamps the strokes.
     pub(crate) fn paint(&self, px: &mut Pixels) {
-        if let Some(pages) = &self.pages {
-            pages.paint(&self.note.view(), px);
+        if let Some(reading) = &self.reading {
+            reading
+                .pages()
+                .paint(&self.note.view(), px);
         }
         self.note.paint(px);
     }
@@ -428,77 +410,38 @@ impl Desk {
 /* Utilities for Desk */
 
 impl Desk {
-    /// For a PDF, the page being read: the one at the reading margin.
-    fn current(&self) -> Option<usize> {
-        let layout = self.pages.as_ref()?.layout();
-        let row = Point::new(0, MARGIN.1);
-        Some(layout.page(self.note.view().sp(row)))
-    }
-
     /// For a PDF, the page being read, from 1, and how many there are.
     fn paging(&self) -> Option<(usize, usize)> {
-        let total = self.pages.as_ref()?.layout().len();
-        Some((self.current()? + 1, total))
+        let reading = self.reading.as_ref()?;
+        let current = reading.current(&self.note.view());
+        Some((current + 1, reading.layout().len()))
     }
 
-    /// Shows the page a paging item goes to, at the same zoom, its top at
-    /// the reading margin, if that moves the view the item's way: Next on
-    /// the last page, read halfway down, stays put rather than going back.
-    /// Previous goes back to the top of the page being read first.
+    /// Shows the page a paging item goes to, if that moves the view the
+    /// item's way.
     fn turn(
         &mut self,
         turn: Paging,
         ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
-        let current = self.current()?;
-        let layout = self.pages.as_ref()?.layout();
-        let total = layout.len();
         let view = self.note.view();
-        let at = |v: Viewport| v.sp(Point::new(0, 0)).y;
-        let top = |n: usize| at(view.top(layout.offset(n).y, MARGIN.1));
-        let n = match turn {
-            Paging::Previous if top(current) < at(view) => current,
-            Paging::Previous => current.saturating_sub(1),
-            Paging::Next => (current + 1).min(total - 1),
-            Paging::Last => total - 1,
-            Paging::First => 0,
-        };
-        let forward = matches!(turn, Paging::Next | Paging::Last);
-        if (top(n) > at(view)) != forward {
-            return None;
-        }
-        self.reach(n, ports, size)
+        let reading = self.reading.as_ref()?;
+        let n = reading.turn(&view, turn)?;
+        let view = reading.reach(&view, n)?;
+        Some(self.go(view, ports, size))
     }
 
-    /// Shows page `n` at the same zoom, its top at the reading margin, to
-    /// within a pixel: the view moves by whole pixels, so pages rendered
-    /// before the move still sit where their pixels were drawn.
-    fn reach(
+    /// Moves to `view` at once, repainting the whole `size` screen.
+    fn go(
         &mut self,
-        n: usize,
+        view: Viewport,
         ports: &Ports,
         size: (i32, i32),
-    ) -> Option<(Area, Class)> {
-        let top = self
-            .pages
-            .as_ref()?
-            .layout()
-            .offset(n)
-            .y;
-        let view = self.note.view();
-        let rows = view
-            .px(view
-                .top(top, MARGIN.1)
-                .sp(Point::new(0, 0)))
-            .y;
-        if rows == 0 {
-            return None;
-        }
-        let view = view.scroll(rows);
+    ) -> (Area, Class) {
         self.note.look(view);
         ports.show(Cmd::Viewport(view));
-        Some((Area::sized(0, 0, size.0, size.1), Class::Page))
+        (Area::sized(0, 0, size.0, size.1), Class::Page)
     }
 
     fn editable(&self) -> bool {
@@ -760,11 +703,27 @@ pub(crate) mod test {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
         let size = (1620, 2160);
-        desk.outline = true;
+        desk.reading
+            .as_mut()
+            .unwrap()
+            .outline = true;
         desk.choose(outline::Id::Card, &ports, size);
-        assert!(desk.outline, "a tap on the card keeps it");
+        assert!(
+            desk.reading
+                .as_ref()
+                .unwrap()
+                .outline,
+            "a tap on the card keeps it"
+        );
         desk.choose(outline::Id::Outside, &ports, size);
-        assert!(!desk.outline, "a tap outside closes it");
+        assert!(
+            !desk
+                .reading
+                .as_ref()
+                .unwrap()
+                .outline,
+            "a tap outside closes it"
+        );
     }
 
     #[test]

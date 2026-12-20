@@ -7,21 +7,12 @@ use libc::localtime_r;
 use libc::time;
 use libc::time_t;
 use libc::tm;
+use stepanova_core::profile::Clock;
 use stepanova_core::version::Stamp;
 use time::OffsetDateTime;
 
 use std::mem;
 use std::ptr;
-
-/* ENUMERATIONS */
-
-/// How the clock counts hours.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum Hours {
-    #[default]
-    Full,
-    Half,
-}
 
 /* API STRUCTURES */
 
@@ -44,11 +35,11 @@ pub(crate) struct Now {
 
 impl Now {
     /// The time of day, as "14:02" or "2:02 PM".
-    pub(crate) fn time(self, hours: Hours) -> String {
+    pub(crate) fn time(self, clock: Clock) -> String {
         let minute = self.minute;
-        match hours {
-            Hours::Full => format!("{:02}:{minute:02}", self.hour),
-            Hours::Half => {
+        match clock {
+            Clock::Full => format!("{:02}:{minute:02}", self.hour),
+            Clock::Half => {
                 let half = if self.hour < 12 { "AM" } else { "PM" };
                 let hour = (self.hour + 11) % 12 + 1;
                 format!("{hour}:{minute:02} {half}")
@@ -97,10 +88,10 @@ mod test {
             hour: 14,
             ..Now::default()
         };
-        assert_eq!(now.time(Hours::Full), "14:02");
-        assert_eq!(now.time(Hours::Half), "2:02 PM");
+        assert_eq!(now.time(Clock::Full), "14:02");
+        assert_eq!(now.time(Clock::Half), "2:02 PM");
         let midnight = Now::default();
-        assert_eq!(midnight.time(Hours::Half), "12:00 AM");
+        assert_eq!(midnight.time(Clock::Half), "12:00 AM");
     }
 
     #[test]

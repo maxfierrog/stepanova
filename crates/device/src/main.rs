@@ -84,6 +84,7 @@ fn main() -> Result<()> {
     eprintln!("stepanova {VERSION}");
     let store = Store::open(Path::new(STORE))?;
     let catalog = store.catalog();
+    let profile = store.profile();
     let takeover = Takeover::begin()?;
     let display = Display::open()?;
     let size = (display.width(), display.height());
@@ -93,8 +94,9 @@ fn main() -> Result<()> {
     let (tasks, queue) = channel();
     listen(size.0, size.1, pen, reports.clone())?;
     let keeper = thread::spawn(move || store.run(queue));
-    let app =
-        thread::spawn(move || App::new(cmds, tasks, size, catalog).run(inbox));
+    let app = thread::spawn(move || {
+        App::new(cmds, tasks, size, catalog, profile).run(inbox)
+    });
     let screen = Screen::new(display, reports.clone());
     eprintln!("stepanova: ready");
     screen.run(&takeover, samples, orders);

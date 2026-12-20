@@ -11,6 +11,7 @@
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
+use stepanova_core::profile::Profile;
 
 use std::iter;
 use std::sync::mpsc::Receiver;
@@ -179,17 +180,18 @@ impl From<picker::Id> for Id {
 
 impl App {
     /// The library of `catalog` on a `size` panel, shown through `screen`
-    /// and kept in `store`.
+    /// and kept in `store`, with the device as `profile` left it.
     pub(crate) fn new(
         screen: Sender<Cmd>,
         store: Sender<Task>,
         size: (i32, i32),
         catalog: Vec<(DocID, Meta)>,
+        profile: Profile,
     ) -> Self {
         Self {
             ports: Ports::new(screen, store),
             lamp: Lamp::at(light::level()),
-            settings: Settings::new(),
+            settings: Settings::new(profile),
             shelf: Shelf::new(catalog),
             battery: battery::level(),
             charge: battery::charge(),
@@ -356,7 +358,11 @@ impl App {
             },
             panes::Id::Shutdown => self.after = Some(After::Shutdown),
             panes::Id::Restart => self.after = Some(After::Restart),
-            panes::Id::Clock(hours) => self.settings.count(hours),
+            panes::Id::Clock(clock) => {
+                let profile = self.settings.count(clock);
+                self.ports
+                    .keep(Task::Profile(profile));
+            },
             panes::Id::Close => return self.go(View::Library),
             panes::Id::Pane => {},
         }
@@ -503,7 +509,7 @@ impl App {
 
     fn facts(&self) -> Facts {
         Facts {
-            hours: self.settings.hours(),
+            clock: self.settings.clock(),
             battery: self.battery,
             charge: self.charge,
             wifi: network::wifi(),
@@ -556,7 +562,13 @@ mod test {
     fn app() -> (App, Receiver<Cmd>, Receiver<Task>) {
         let (tx, rx) = channel();
         let (store, tasks) = channel();
-        let mut app = App::new(tx, store, (1620, 2160), Vec::new());
+        let mut app = App::new(
+            tx,
+            store,
+            (1620, 2160),
+            Vec::new(),
+            Profile::default(),
+        );
         app.battery = Some(82);
         app.frame(vec![(app.area(), Class::Page)]);
         (app, rx, tasks)
@@ -671,7 +683,13 @@ mod test {
         let (tx, _rx) = channel();
         let (store, tasks) = channel();
         drop(tasks);
-        let app = App::new(tx, store, (1620, 2160), Vec::new());
+        let app = App::new(
+            tx,
+            store,
+            (1620, 2160),
+            Vec::new(),
+            Profile::default(),
+        );
         let (reports, inbox) = channel();
         reports
             .send(Report::Stroke(1, stroke()))

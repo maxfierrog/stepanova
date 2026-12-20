@@ -214,8 +214,9 @@ where
 mod test {
     use super::*;
 
+    use stepanova_core::profile::Clock;
+
     use crate::os::battery::Charge;
-    use crate::os::clock::Hours;
     use crate::os::clock::Now;
     use crate::overlay::quick::Lamp;
     use crate::ui::geom::Point;
@@ -224,7 +225,7 @@ mod test {
         Facts {
             lamp: Lamp::at(Some(0.5)),
             charge: Some(Charge::Draining),
-            hours: Hours::Full,
+            clock: Clock::Full,
             now: Now::default(),
             battery: Some(82),
             wifi: true,

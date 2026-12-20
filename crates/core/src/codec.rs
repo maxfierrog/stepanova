@@ -80,6 +80,8 @@ pub enum Kind {
     Meta = 4,
     /// A document's latest checkpoint on the device.
     Refs = 5,
+    /// The device's own state.
+    Profile = 6,
 }
 
 /* API STRUCTURES */

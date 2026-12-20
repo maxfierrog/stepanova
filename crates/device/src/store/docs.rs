@@ -28,6 +28,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
+use stepanova_core::profile::Profile;
 use stepanova_core::version::Head;
 use stepanova_core::version::Refs;
 use stepanova_core::version::Stamp;
@@ -79,6 +80,8 @@ pub(crate) enum Task {
     Meta { doc: DocID, meta: Meta },
     /// Removes a document; its objects go at the next sweep.
     Delete { doc: DocID },
+    /// Replaces the device's profile.
+    Profile(Profile),
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
 }
@@ -144,6 +147,20 @@ impl Store {
             .collect()
     }
 
+    /// The device's profile, or a fresh one if there is none yet. A profile
+    /// this build cannot read is moved aside to `profile.old`, not lost.
+    pub(crate) fn profile(&self) -> Profile {
+        let path = self.root.join("profile");
+        let Ok(bytes) = fs::read(&path) else {
+            return Profile::default();
+        };
+        open::<Profile>(&bytes).unwrap_or_else(|e| {
+            eprintln!("stepanova: store: unreadable profile ({e}); kept aside");
+            let _ = fs::rename(&path, path.with_extension("old"));
+            Profile::default()
+        })
+    }
+
     /// Does tasks in order until every sender is gone, making each batch
     /// durable before waiting for more.
     pub(crate) fn run(mut self, tasks: Receiver<Task>) {
@@ -189,6 +206,9 @@ impl Store {
             Task::Delete { doc } => self.delete(doc),
             Task::Meta { doc, meta } => {
                 replace(&self.dir(doc).join("meta"), &seal(&meta))
+            },
+            Task::Profile(profile) => {
+                replace(&self.root.join("profile"), &seal(&profile))
             },
             Task::Flush(done) => {
                 self.sync();
@@ -422,6 +442,7 @@ mod test {
     use std::thread;
 
     use stepanova_core::glyph::GlyphID;
+    use stepanova_core::profile::Clock;
 
     use crate::canvas::ink::Color;
     use crate::canvas::ink::Ink;
@@ -592,6 +613,22 @@ mod test {
         assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
         drop(tasks);
         worker.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_profile_persists_and_a_bad_one_is_kept_aside() {
+        let dir = root("profile");
+        let mut store = Store::open(&dir).unwrap();
+        assert_eq!(store.profile(), Profile::default());
+        let mut profile = Profile::default();
+        profile.settings.clock = Clock::Half;
+        store.task(Task::Profile(profile.clone()));
+        assert_eq!(store.profile(), profile);
+        fs::write(dir.join("profile"), b"junk").unwrap();
+        assert_eq!(store.profile(), Profile::default());
+        assert!(dir.join("profile.old").exists());
+        drop(store);
         fs::remove_dir_all(dir).unwrap();
     }
 

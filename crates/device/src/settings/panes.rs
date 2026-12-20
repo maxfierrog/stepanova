@@ -8,13 +8,14 @@
 //! title alone.
 
 use stepanova_core::VERSION;
+use stepanova_core::profile::Clock;
+use stepanova_core::profile::Profile;
 
 use std::hash::Hash;
 use std::net::Ipv4Addr;
 
 use crate::os::battery;
 use crate::os::battery::Charge;
-use crate::os::clock::Hours;
 use crate::os::device;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
@@ -59,7 +60,7 @@ pub(crate) enum Id {
     /// A part of the light row, as in quick settings.
     Light(quick::Id),
     /// A choice of how the clock counts hours.
-    Clock(Hours),
+    Clock(Clock),
     Shutdown,
     Restart,
     Close,
@@ -71,9 +72,9 @@ pub(crate) enum Id {
 
 /// What Settings shows and remembers.
 pub(crate) struct Settings {
+    profile: Profile,
     system: System,
     group: Group,
-    hours: Hours,
 }
 
 /* STRUCTURES */
@@ -91,12 +92,12 @@ struct System {
 /* IMPLEMENTATIONS */
 
 impl Settings {
-    /// Settings on Display, with a 24-hour clock.
-    pub(crate) fn new() -> Self {
+    /// Settings on Display, as `profile` has them.
+    pub(crate) fn new(profile: Profile) -> Self {
         Self {
             system: System::default(),
             group: Group::Display,
-            hours: Hours::Full,
+            profile,
         }
     }
 
@@ -111,13 +112,14 @@ impl Settings {
     }
 
     /// How the clock counts hours.
-    pub(crate) fn hours(&self) -> Hours {
-        self.hours
+    pub(crate) fn clock(&self) -> Clock {
+        self.profile.settings.clock
     }
 
-    /// Counts the clock's hours as `hours`.
-    pub(crate) fn count(&mut self, hours: Hours) {
-        self.hours = hours;
+    /// Counts the clock's hours as `clock`, and returns the profile to keep.
+    pub(crate) fn count(&mut self, clock: Clock) -> Profile {
+        self.profile.settings.clock = clock;
+        self.profile.clone()
     }
 
     /// Adds Settings on a `size` screen.
@@ -177,17 +179,17 @@ where
     light(scene, (right - 532, y + 16), facts.lamp);
     let y = rule(scene, y + 92 + GAP, right);
     label(scene, pane, y, 97, "Clock");
-    let hours = facts.hours;
+    let clock = facts.clock;
     let options = [
         (
-            Id::Clock(Hours::Full).into(),
+            Id::Clock(Clock::Full).into(),
             "24 h",
-            hours == Hours::Full,
+            clock == Clock::Full,
         ),
         (
-            Id::Clock(Hours::Half).into(),
+            Id::Clock(Clock::Half).into(),
             "12 h",
-            hours == Hours::Half,
+            clock == Clock::Half,
         ),
     ];
     widget::choices(scene, (right, y + 16), &options);
@@ -421,7 +423,7 @@ mod test {
         Facts {
             charge: Some(Charge::Charging),
             lamp: Lamp::at(Some(0.48)),
-            hours: Hours::Full,
+            clock: Clock::Full,
             now: Now::default(),
             battery: Some(82),
             wifi: false,
@@ -430,7 +432,7 @@ mod test {
 
     #[test]
     fn display_holds_the_light_row_and_the_clock() {
-        let settings = Settings::new();
+        let settings = Settings::new(Profile::default());
         let mut scene: Scene<Both> = Scene::new();
         settings.view(&mut scene, (1620, 2160), &facts());
         let hit = |x, y| scene.hit(Point::new(x, y));
@@ -439,13 +441,13 @@ mod test {
         assert_eq!(hit(1094, 199), part(quick::Id::Step(1)));
         assert_eq!(hit(1510, 199), part(quick::Id::Boost));
         assert_eq!(hit(1552, 84), Some(Both::Pane(Id::Close)));
-        let half = Some(Both::Pane(Id::Clock(Hours::Half)));
+        let half = Some(Both::Pane(Id::Clock(Clock::Half)));
         assert_eq!(hit(1500, 335), half);
     }
 
     #[test]
     fn power_offers_restart_and_power_off() {
-        let mut settings = Settings::new();
+        let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Power);
         let mut scene: Scene<Both> = Scene::new();
         settings.view(&mut scene, (1620, 2160), &facts());

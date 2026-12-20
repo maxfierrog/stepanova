@@ -7,9 +7,9 @@
 //! While it is open the whole screen is chrome; a tap outside closes it.
 
 use std::hash::Hash;
+use stepanova_core::profile::Clock;
 
 use crate::os::battery::Charge;
-use crate::os::clock::Hours;
 use crate::os::clock::Now;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
@@ -102,7 +102,7 @@ pub(crate) struct Lamp {
 pub(crate) struct Facts {
     pub(crate) battery: Option<u8>,
     pub(crate) charge: Option<Charge>,
-    pub(crate) hours: Hours,
+    pub(crate) clock: Clock,
     pub(crate) wifi: bool,
     pub(crate) lamp: Lamp,
     pub(crate) now: Now,
@@ -164,7 +164,7 @@ where
     let at =
         |dx: i32, dy: i32, w: i32, h: i32| Area::sized(x + dx, y + dy, w, h);
     battery(scene, facts, &at);
-    clock(scene, facts.now, facts.hours, &at);
+    clock(scene, facts.now, facts.clock, &at);
     fill(scene, id, at(30, 157, 580, 2), LINE_SUBTLE, 0.0);
     light(scene, facts.lamp, &at);
     TILES
@@ -258,13 +258,13 @@ where
     );
 }
 
-fn clock<I, F>(scene: &mut Scene<I>, now: Now, hours: Hours, at: &F)
+fn clock<I, F>(scene: &mut Scene<I>, now: Now, clock: Clock, at: &F)
 where
     I: Copy + Eq + Hash + From<Id>,
     F: Fn(i32, i32, i32, i32) -> Area,
 {
     let id = Id::Card.into();
-    let time = now.time(hours);
+    let time = now.time(clock);
     let weekday = WEEKDAYS[usize::from(now.weekday % 7)];
     let month = MONTHS[usize::from(now.month % 12)];
     let date = format!("{weekday} {} {month}", now.day);
@@ -415,7 +415,7 @@ mod test {
         Facts {
             lamp: Lamp::at(Some(0.48)),
             charge: Some(Charge::Charging),
-            hours: Hours::Full,
+            clock: Clock::Full,
             now: Now::default(),
             battery: Some(82),
             wifi: true,

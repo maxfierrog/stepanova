@@ -233,17 +233,28 @@ impl Store {
             doc: Doc::from(tree, head.next)?,
             seq: refs.seq,
         };
-        let records =
-            Journal::replay(&self.dir(doc).join("journal"), refs.seq)?;
-        records
+        let dir = self.dir(doc).join("journal");
+        let records = Journal::replay(&dir, refs.seq)?;
+        let total = records.len();
+        let applied = records
             .into_iter()
-            .try_for_each(|(seq, bytes)| -> Result<()> {
-                loaded
-                    .doc
-                    .apply(&open::<Edit>(&bytes)?)?;
-                loaded.seq = seq;
-                Ok(())
-            })?;
+            .take_while(|(seq, bytes)| {
+                let edit = open::<Edit>(bytes).ok();
+                let fine = edit.is_some_and(|e| loaded.doc.apply(&e).is_ok());
+                if fine {
+                    loaded.seq = *seq;
+                }
+                fine
+            })
+            .count();
+        if applied < total {
+            eprintln!(
+                "stepanova: store: {doc}: kept {applied} of {total} journal \
+                 records; checkpointing"
+            );
+            let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
+            self.checkpoint(doc, loaded.seq, tree, next)?;
+        }
         Ok(loaded)
     }
 
@@ -440,6 +451,37 @@ mod test {
         assert_eq!(loaded.seq, 4);
         assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
         assert!(load(&tasks, fresh()).is_none());
+        drop(tasks);
+        worker.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_refused_record_keeps_what_came_before_it() {
+        let dir = root("refused");
+        let doc = fresh();
+        let (tasks, inbox) = channel();
+        let store = Store::open(&dir).unwrap();
+        let worker = thread::spawn(move || store.run(inbox));
+        tasks
+            .send(Task::Create { meta: meta(), doc })
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        let edit = insert(&live, 50);
+        live.apply(&edit).unwrap();
+        let again = edit.clone();
+        tasks
+            .send(Task::Journal { edit, doc, seq: 1 })
+            .unwrap();
+        let edit = again;
+        tasks
+            .send(Task::Journal { edit, doc, seq: 2 })
+            .unwrap();
+        let loaded = load(&tasks, doc).unwrap();
+        assert_eq!(loaded.seq, 1);
+        assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
+        let reloaded = load(&tasks, doc).unwrap();
+        assert_eq!(reloaded.seq, 1);
         drop(tasks);
         worker.join().unwrap();
         fs::remove_dir_all(dir).unwrap();

@@ -13,6 +13,7 @@ use std::mem;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
+use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -84,6 +85,7 @@ pub(crate) struct Screen {
     flushed: Instant,
     view: Viewport,
     dirty: Area,
+    lost: bool,
     nib: Nib,
     seq: u32,
 }
@@ -109,6 +111,7 @@ impl Screen {
             holes: Vec::new(),
             stroke: None,
             oldest: None,
+            lost: false,
             seq: 0,
             display,
             app,
@@ -134,8 +137,14 @@ impl Screen {
 
 impl Screen {
     fn obey(&mut self, cmds: &Receiver<Cmd>) -> bool {
-        cmds.try_iter()
-            .all(|cmd| self.apply(cmd))
+        let mut next = cmds.try_recv();
+        while let Ok(cmd) = next {
+            if !self.apply(cmd) {
+                return false;
+            }
+            next = cmds.try_recv();
+        }
+        !self.lost && matches!(next, Err(TryRecvError::Empty))
     }
 
     fn apply(&mut self, cmd: Cmd) -> bool {
@@ -213,7 +222,7 @@ impl Screen {
             (true, _) => Contact::Tap,
         };
         if self.contact == Contact::Tap {
-            let _ = self.app.send(Report::Tap(here));
+            self.tell(Report::Tap(here));
             return;
         }
         self.pen(sample);
@@ -239,7 +248,7 @@ impl Screen {
     }
 
     fn erase(&mut self, at: Point) {
-        let _ = self.app.send(Report::Erase(at));
+        self.tell(Report::Erase(at));
     }
 
     fn lift(&mut self) {
@@ -252,9 +261,14 @@ impl Screen {
         };
         self.seq += 1;
         self.pending.push((self.seq, ink));
-        let _ = self
-            .app
-            .send(Report::Stroke(self.seq, glyph));
+        self.tell(Report::Stroke(self.seq, glyph));
+    }
+
+    fn tell(&mut self, report: Report) {
+        if self.app.send(report).is_err() && !self.lost {
+            eprintln!("stepanova: the app stopped; quitting");
+            self.lost = true;
+        }
     }
 
     fn flush(&mut self) {

@@ -106,6 +106,7 @@ pub(crate) struct App {
     scene: Scene<Id>,
     checked: Instant,
     size: (i32, i32),
+    broken: bool,
     entry: Entry,
     under: View,
     view: View,
@@ -165,10 +166,11 @@ impl App {
             checked: Instant::now(),
             entry: Entry::blank(),
             note: Note::default(),
-            scene: Scene::new(),
             under: View::Library,
+            scene: Scene::new(),
             view: View::Library,
             kit: Kit::default(),
+            broken: false,
             catalog,
             screen,
             store,
@@ -183,7 +185,9 @@ impl App {
         self.arm();
         self.refresh();
         self.frame(vec![(self.area(), Class::Page)]);
-        while let Some(first) = self.wait(&reports) {
+        while !self.broken
+            && let Some(first) = self.wait(&reports)
+        {
             let batch: Vec<Report> = iter::once(first)
                 .chain(reports.try_iter())
                 .collect();
@@ -344,9 +348,7 @@ impl App {
         self.note = Note::open(loaded.doc);
         self.list();
         let meta = self.entry.meta.clone();
-        let _ = self
-            .store
-            .send(Task::Meta { meta, doc });
+        self.keep(Task::Meta { meta, doc });
         self.go(View::Note)
     }
 
@@ -481,9 +483,7 @@ impl App {
         edits.into_iter().for_each(|edit| {
             self.entry.seq += 1;
             let seq = self.entry.seq;
-            let _ = self
-                .store
-                .send(Task::Journal { edit, doc, seq });
+            self.keep(Task::Journal { edit, doc, seq });
         });
         self.entry.edited = Some(Instant::now());
     }
@@ -494,21 +494,20 @@ impl App {
         }
         let doc = docs::fresh();
         let meta = self.entry.meta.clone();
-        let _ = self
-            .store
-            .send(Task::Create { meta, doc });
+        self.keep(Task::Create { meta, doc });
         self.entry.doc = Some(doc);
         doc
     }
 
     fn checkpoint(&mut self) {
+        self.save();
         let Some(doc) = self.entry.doc else {
             return;
         };
         if self.entry.seq == self.entry.saved {
             return;
         }
-        let _ = self.store.send(Task::Checkpoint {
+        self.keep(Task::Checkpoint {
             tree: self.note.doc().tree(),
             next: self.note.doc().next(),
             seq: self.entry.seq,
@@ -516,6 +515,13 @@ impl App {
         });
         self.entry.saved = self.entry.seq;
         self.entry.edited = None;
+    }
+
+    fn keep(&mut self, task: Task) {
+        if self.store.send(task).is_err() && !self.broken {
+            eprintln!("stepanova: the store stopped; quitting");
+            self.broken = true;
+        }
     }
 
     fn load(&self, doc: DocID) -> Option<Loaded> {
@@ -665,6 +671,20 @@ mod test {
         assert_eq!(app.catalog.len(), 1);
         assert_eq!(app.cards()[0].title, app.entry.meta.title);
         assert!(app.cards()[0].preview.is_some());
+    }
+
+    #[test]
+    fn leaving_journals_pending_edits_before_the_checkpoint() {
+        let (mut app, _rx, tasks) = note();
+        app.report(Report::Stroke(1, stroke()));
+        app.report(Report::Input(Event::Swipe(Side::Left)));
+        app.save();
+        let sent: Vec<Task> = tasks.try_iter().collect();
+        assert!(matches!(sent[0], Task::Create { .. }));
+        assert!(matches!(sent[1], Task::Journal { seq: 1, .. }));
+        assert!(matches!(sent[2], Task::Checkpoint { seq: 1, .. }));
+        assert_eq!(sent.len(), 3);
+        assert_eq!(app.catalog.len(), 1);
     }
 
     #[test]

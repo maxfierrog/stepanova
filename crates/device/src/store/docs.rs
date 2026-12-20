@@ -51,6 +51,7 @@ use std::sync::mpsc::Sender;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use crate::os::log::say;
 use crate::store::journal::Journal;
 
 /* CONSTANTS */
@@ -134,8 +135,10 @@ impl Store {
         };
         match store.sweep() {
             Ok(0) => {},
-            Ok(n) => eprintln!("stepanova: store: swept {n} old objects"),
-            Err(e) => eprintln!("stepanova: store: no sweep: {e:#}"),
+            Ok(n) => say(format_args!(
+                "stepanova: store: swept {n} old objects"
+            )),
+            Err(e) => say(format_args!("stepanova: store: no sweep: {e:#}")),
         }
         Ok(store)
     }
@@ -177,7 +180,9 @@ impl Store {
             return Profile::default();
         };
         open::<Profile>(&bytes).unwrap_or_else(|e| {
-            eprintln!("stepanova: store: unreadable profile ({e}); kept aside");
+            say(format_args!(
+                "stepanova: store: unreadable profile ({e}); kept aside"
+            ));
             let _ = fs::rename(&path, path.with_extension("old"));
             Profile::default()
         })
@@ -243,7 +248,7 @@ impl Store {
             },
         };
         if let Err(e) = outcome {
-            eprintln!("stepanova: store: {e:#}");
+            say(format_args!("stepanova: store: {e:#}"));
         }
     }
 
@@ -319,10 +324,10 @@ impl Store {
             })
             .count();
         if applied < total {
-            eprintln!(
+            say(format_args!(
                 "stepanova: store: {doc}: kept {applied} of {total} journal \
                  records; checkpointing"
-            );
+            ));
             let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
             self.checkpoint(doc, loaded.seq, tree, next)?;
         }
@@ -397,7 +402,7 @@ impl Store {
         self.journals
             .values_mut()
             .filter_map(|journal| journal.sync().err())
-            .for_each(|e| eprintln!("stepanova: store: {e}"));
+            .for_each(|e| say(format_args!("stepanova: store: {e}")));
     }
 
     fn dir(&self, doc: DocID) -> PathBuf {

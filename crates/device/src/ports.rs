@@ -13,6 +13,7 @@ use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use crate::os::log::say;
 use crate::reader::worker::Job;
 use crate::screen::Cmd;
 use crate::screen::Input;
@@ -63,7 +64,9 @@ impl Ports {
     /// Asks the store for `task`.
     pub(crate) fn keep(&mut self, task: Task) {
         if self.store.send(task).is_err() && !self.broken {
-            eprintln!("stepanova: the store stopped; quitting");
+            say(format_args!(
+                "stepanova: the store stopped; quitting"
+            ));
             self.broken = true;
         }
     }

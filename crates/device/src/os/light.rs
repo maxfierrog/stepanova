@@ -9,6 +9,8 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
+use crate::os::log::say;
+
 /* CONSTANTS */
 
 const LIGHTS: &str = "/sys/class/backlight";
@@ -33,7 +35,7 @@ pub(crate) fn set(fraction: f32) {
     };
     let value = (fraction.clamp(0.0, 1.0) * max as f32).round() as u32;
     if let Err(e) = fs::write(dir.join("brightness"), value.to_string()) {
-        eprintln!("stepanova: light: {e}");
+        say(format_args!("stepanova: light: {e}"));
     }
 }
 

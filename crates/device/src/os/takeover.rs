@@ -30,6 +30,8 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
+use crate::os::log::say;
+
 /* CONSTANTS */
 
 const LOCKFILES: [&str; 2] = ["/tmp/epframebuffer.lock", "/tmp/epd.lock"];
@@ -58,7 +60,7 @@ impl Takeover {
         let _ = fs::write(LOCK, NAME);
         let pipe = watchdog().context("Failed to start the watchdog.")?;
         if let Err(e) = systemctl("stop") {
-            eprintln!("stepanova: {e:#}");
+            say(format_args!("stepanova: {e:#}"));
         }
         LOCKFILES
             .iter()
@@ -75,7 +77,7 @@ impl Takeover {
 impl Drop for Takeover {
     fn drop(&mut self) {
         if let Err(e) = systemctl("start") {
-            eprintln!("stepanova: {e:#}");
+            say(format_args!("stepanova: {e:#}"));
         }
         let _ = fs::write(UNLOCK, NAME);
     }
@@ -87,7 +89,9 @@ impl Drop for Takeover {
 pub(crate) fn bound(after: Duration) {
     thread::spawn(move || {
         thread::sleep(after);
-        eprintln!("stepanova: still running {after:?} after exit; ending now");
+        say(format_args!(
+            "stepanova: still running {after:?} after exit; ending now"
+        ));
         process::exit(3);
     });
 }

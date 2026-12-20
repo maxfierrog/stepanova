@@ -35,6 +35,7 @@ mod os {
     pub(crate) mod display;
     pub(crate) mod input;
     pub(crate) mod light;
+    pub(crate) mod log;
     pub(crate) mod network;
     pub(crate) mod power;
     pub(crate) mod takeover;
@@ -74,6 +75,7 @@ use stepanova_core::VERSION;
 
 use std::env;
 use std::path::Path;
+use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
@@ -83,11 +85,14 @@ use app::App;
 use app::Report;
 use os::display::Display;
 use os::input::listen;
+use os::log::say;
 use os::power;
 use os::takeover;
 use os::takeover::Takeover;
 use ports::Ports;
 use reader::worker;
+use screen::Cmd;
+use screen::Input;
 use screen::Screen;
 use store::docs::Store;
 
@@ -96,12 +101,27 @@ use store::docs::Store;
 const STORE: &str = "/home/root/.local/share/stepanova";
 const ESCAPE: Duration = Duration::from_secs(15);
 
+/* STRUCTURES */
+
+/// Tells the screen to quit when dropped, so the screen stops however the
+/// app thread ends, a panic included; the pen reader alone keeps the
+/// screen's channel open.
+struct Farewell(Sender<Input>);
+
+/* IMPLEMENTATIONS */
+
+impl Drop for Farewell {
+    fn drop(&mut self) {
+        let _ = self.0.send(Cmd::Quit.into());
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(String::as_str) == Some("import") {
         return import::run(Path::new(STORE), &args[2..]);
     }
-    eprintln!("stepanova {VERSION}");
+    say(format_args!("stepanova {VERSION}"));
     let store = Store::open(Path::new(STORE))?;
     let catalog = store.catalog();
     let profile = store.profile();
@@ -114,19 +134,21 @@ fn main() -> Result<()> {
     listen(size.0, size.1, inputs.clone(), reports.clone())?;
     let keeper = thread::spawn(move || store.run(queue));
     let jobs = worker::spawn(reports.clone());
+    let farewell = Farewell(inputs.clone());
     let ports = Ports::new(inputs, tasks, jobs);
     let app = thread::spawn(move || {
+        let _farewell = farewell;
         App::new(ports, size, catalog, profile).run(inbox)
     });
     let screen = Screen::new(display, reports.clone());
-    eprintln!("stepanova: ready");
+    say(format_args!("stepanova: ready"));
     screen.run(&takeover, arrivals);
     takeover::bound(ESCAPE);
     let _ = reports.send(Report::Quit);
     let (after, strokes) = app
         .join()
         .unwrap_or((After::Return, 0));
-    eprintln!("stepanova: {strokes} strokes");
+    say(format_args!("stepanova: {strokes} strokes"));
     let _ = keeper.join();
     drop(takeover);
     match after {

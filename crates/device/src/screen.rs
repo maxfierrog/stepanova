@@ -31,6 +31,7 @@ use crate::os::display::Content;
 use crate::os::display::Display;
 use crate::os::display::Mode;
 use crate::os::input::Sample;
+use crate::os::log::say;
 use crate::os::takeover::Takeover;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -294,7 +295,9 @@ impl Screen {
 
     fn tell(&mut self, report: Report) {
         if self.app.send(report).is_err() && !self.lost {
-            eprintln!("stepanova: the app stopped; quitting");
+            say(format_args!(
+                "stepanova: the app stopped; quitting"
+            ));
             self.lost = true;
         }
     }
@@ -327,14 +330,14 @@ impl Screen {
         self.latencies.sort();
         let at =
             |q: usize| self.latencies[(self.latencies.len() - 1) * q / 100];
-        eprintln!(
+        say(format_args!(
             "stepanova: {} refreshes, event-to-submit \
              p50 {:?} p95 {:?} max {:?}",
             self.latencies.len(),
             at(50),
             at(95),
             at(100),
-        );
+        ));
     }
 }
 

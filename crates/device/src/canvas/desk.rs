@@ -240,6 +240,11 @@ impl Desk {
         }
     }
 
+    /// Ends an eraser contact, closing its undo step.
+    pub(crate) fn lift(&mut self) {
+        self.note.lift();
+    }
+
     /// Applies a tap on the note's panels on a `size` screen.
     pub(crate) fn tap(
         &mut self,

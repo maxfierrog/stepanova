@@ -277,6 +277,9 @@ impl Screen {
     }
 
     fn lift(&mut self) {
+        if self.contact == Contact::Erase {
+            self.tell(Report::Erased);
+        }
         self.contact = Contact::Up;
         let Some(ink) = self.stroke.take() else {
             return;

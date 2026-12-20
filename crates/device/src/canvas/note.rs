@@ -43,6 +43,7 @@ pub(crate) struct Note {
     done: Vec<Edit>,
     view: Viewport,
     log: Vec<Edit>,
+    rubbing: bool,
     doc: Doc,
 }
 
@@ -64,6 +65,7 @@ impl Note {
             undone: Vec::new(),
             done: Vec::new(),
             log: Vec::new(),
+            rubbing: false,
             layout,
             view,
             doc,
@@ -119,7 +121,9 @@ impl Note {
         }
     }
 
-    /// Erases every stroke near `at`. Returns the area to repaint.
+    /// Erases every stroke near `at`. Everything one eraser contact erases
+    /// is undone in one step, until [`Note::lift`]. Returns the area to
+    /// repaint.
     pub(crate) fn erase(&mut self, at: Point) -> Area {
         let gone: Vec<Edit> = self
             .shapes
@@ -130,7 +134,30 @@ impl Note {
         if gone.is_empty() {
             return Area::default();
         }
-        self.record(Edit::Batch(gone))
+        let Some((area, inverse)) = self.run(&Edit::Batch(gone)) else {
+            return Area::default();
+        };
+        self.undone.clear();
+        let step = match (self.rubbing, self.done.pop()) {
+            (true, Some(Edit::Batch(earlier))) => Edit::Batch(
+                flat(inverse)
+                    .chain(earlier)
+                    .collect(),
+            ),
+            (_, Some(top)) => {
+                self.done.push(top);
+                inverse
+            },
+            (_, None) => inverse,
+        };
+        self.done.push(step);
+        self.rubbing = true;
+        area
+    }
+
+    /// Ends an eraser contact: what it erases next is a new undo step.
+    pub(crate) fn lift(&mut self) {
+        self.rubbing = false;
     }
 
     /// Reverts the latest edit. Returns the area to repaint.
@@ -294,6 +321,15 @@ fn shift(stroke: &Stroke, dx: i64, dy: i64) -> Option<Stroke> {
     Stroke::new(stroke.brush, stroke.paint, &spots)
 }
 
+/// The edits of `edit`, a batch's in order.
+fn flat(edit: Edit) -> impl Iterator<Item = Edit> {
+    match edit {
+        Edit::Batch(edits) => edits,
+        edit => vec![edit],
+    }
+    .into_iter()
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -330,6 +366,29 @@ mod test {
             note.erase(Point::new(50, 400))
                 .empty()
         );
+    }
+
+    #[test]
+    fn one_eraser_contact_is_one_undo_step() {
+        let mut note = Note::default();
+        note.add(line(black(), (0, 0), (100, 0)));
+        note.add(line(black(), (0, 50), (100, 50)));
+        note.add(line(black(), (0, 100), (100, 100)));
+        note.erase(Point::new(50, 0));
+        note.erase(Point::new(50, 50));
+        note.erase(Point::new(50, 100));
+        note.lift();
+        assert_eq!(note.len(), 0);
+        note.undo();
+        assert_eq!(note.len(), 3);
+        note.redo();
+        assert_eq!(note.len(), 0);
+        note.undo();
+        note.erase(Point::new(50, 0));
+        note.lift();
+        note.erase(Point::new(50, 50));
+        note.undo();
+        assert_eq!(note.len(), 2, "a new contact is a new step");
     }
 
     #[test]

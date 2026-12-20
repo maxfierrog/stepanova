@@ -79,6 +79,8 @@ pub(crate) enum Report {
     Input(Event),
     /// The eraser touched the page here.
     Erase(Point),
+    /// The eraser left the page.
+    Erased,
     /// The pen tapped chrome here.
     Tap(Point),
     /// The page worker rendered a page.
@@ -339,6 +341,10 @@ impl App {
             Report::Input(Event::Swipe(side)) => self.swipe(side),
             Report::Input(Event::Press(at)) => self.press(at),
             Report::Erase(at) => Some(self.desk.erase(at)),
+            Report::Erased => {
+                self.desk.lift();
+                None
+            },
             Report::Rendered(done) => self.desk.accept(done),
             Report::Input(_) | Report::Quit => None,
         }
@@ -499,8 +505,7 @@ impl Readings {
 
 impl App {
     fn go(&mut self, view: View) -> Damage {
-        let away = matches!(view, View::Library | View::Settings);
-        if self.view == View::Note && away {
+        if matches!(view, View::Library | View::Settings) {
             self.leave();
         }
         match view {
@@ -790,6 +795,18 @@ mod test {
         act(&mut app, Report::Tap(Point::new(1552, 84)));
         assert_eq!(app.view, View::Library);
         assert!(app.shelf.shown() == 1);
+    }
+
+    #[test]
+    fn leaving_a_note_through_the_picker_and_settings_files_it() {
+        let (mut app, _rx, _tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Event::Swipe(Side::Right).into());
+        assert_eq!(app.view, View::Picker);
+        act(&mut app, Report::Tap(Point::new(1575, 31)));
+        act(&mut app, Report::Tap(Point::new(1000, 1280)));
+        assert_eq!(app.view, View::Settings);
+        assert_eq!(app.shelf.shown(), 1);
     }
 
     #[test]

@@ -20,6 +20,12 @@ use std::iter;
 
 /* CONSTANTS */
 
+const PUNCTUATION: [char; 33] = [
+    '•', '†', '‡', '…', '—', '–', 'ƒ', '⁄', '‹', '›', '−', '‰', '„', '“', '”',
+    '‘', '’', '‚', '™', 'ﬁ', 'ﬂ', 'Ł', 'Œ', 'Š', 'Ÿ', 'Ž', 'ı', 'ł', 'œ', 'š',
+    'ž', '\u{fffd}', '€',
+];
+const ACCENTS: [char; 8] = ['˘', 'ˇ', 'ˆ', '˙', '˝', '˛', '˚', '˜'];
 const ENTRIES: usize = 2000;
 const DEPTH: u8 = 8;
 
@@ -134,7 +140,8 @@ impl Reading<'_> {
                     .catalog
                     .get::<Dict>(b"Names")?
                     .get::<Dict>(b"Dests")?;
-                let found = lookup(&tree, name.as_bytes(), 0)?;
+                let mut seen = HashSet::new();
+                let found = lookup(&tree, name.as_bytes(), 0, &mut seen)?;
                 self.page(found, hops + 1)
             },
             _ => None,
@@ -150,9 +157,19 @@ impl Reading<'_> {
     }
 }
 
-/// The value of `key` in the name tree under `node`.
-fn lookup<'a>(node: &Dict<'a>, key: &[u8], depth: u8) -> Option<Object<'a>> {
-    if depth > DEPTH {
+/// The value of `key` in the name tree under `node`. Each node is read at
+/// most once, and kids whose limits exclude the key are skipped, so a tree
+/// that repeats or nests itself cannot stall the reader.
+fn lookup<'a>(
+    node: &Dict<'a>,
+    key: &[u8],
+    depth: u8,
+    seen: &mut HashSet<ObjectIdentifier>,
+) -> Option<Object<'a>> {
+    let fresh = node
+        .obj_id()
+        .is_none_or(|id| seen.insert(id));
+    if depth > DEPTH || !fresh || !within(node, key) {
         return None;
     }
     let names: Vec<Object> = node
@@ -175,13 +192,28 @@ fn lookup<'a>(node: &Dict<'a>, key: &[u8], depth: u8) -> Option<Object<'a>> {
     }
     node.get::<Array>(b"Kids")?
         .iter::<Dict>()
-        .find_map(|kid| lookup(&kid, key, depth + 1))
+        .find_map(|kid| lookup(&kid, key, depth + 1, seen))
 }
 
-/// A PDF text string: UTF-16 after a byte order mark, else
-/// PDFDocEncoding, read as Latin-1, which it matches for printable text.
+/// Whether `key` falls within a name tree node's limits, if it has any.
+fn within(node: &Dict<'_>, key: &[u8]) -> bool {
+    let limits: Vec<object::String> = node
+        .get::<Array>(b"Limits")
+        .map_or(Vec::new(), |l| {
+            l.iter::<object::String>()
+                .collect()
+        });
+    match limits.as_slice() {
+        [low, high] => low.as_bytes() <= key && key <= high.as_bytes(),
+        _ => true,
+    }
+}
+
+/// A PDF text string: UTF-16 or UTF-8 after a byte order mark, else
+/// PDFDocEncoding.
 fn text(bytes: &[u8]) -> String {
     match bytes {
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into(),
         [0xfe, 0xff, rest @ ..] => {
             let units: Vec<u16> = rest
                 .as_chunks::<2>()
@@ -193,11 +225,22 @@ fn text(bytes: &[u8]) -> String {
         },
         _ => bytes
             .iter()
-            .map(|b| char::from(*b))
+            .map(|b| doc(*b))
             .collect(),
     }
     .trim()
     .to_owned()
+}
+
+/// A PDFDocEncoding byte: Latin-1, but for accents at 0x18 to 0x1f and
+/// punctuation, ligatures, and letters at 0x80 to 0xa0.
+fn doc(byte: u8) -> char {
+    match byte {
+        0x18..=0x1f => ACCENTS[usize::from(byte - 0x18)],
+        0x80..=0xa0 => PUNCTUATION[usize::from(byte - 0x80)],
+        0xad => char::REPLACEMENT_CHARACTER,
+        _ => char::from(byte),
+    }
 }
 
 #[cfg(test)]
@@ -245,8 +288,41 @@ mod test {
     }
 
     #[test]
-    fn titles_read_as_utf16_or_latin1() {
+    fn titles_read_as_utf16_utf8_or_pdf_doc_encoding() {
         assert_eq!(text(b"\xfe\xff\x00M\x00\xe9"), "Mé");
+        assert_eq!(
+            text(b"\xef\xbb\xbfMesure \xe2\x80\x94 \xc3\xa9"),
+            "Mesure — é"
+        );
         assert_eq!(text(b" Measure \xe9"), "Measure é");
+        assert_eq!(
+            text(b"\x8dOuter\x8e \x84 \x93rst \x80 \xa0"),
+            "“Outer” — ﬁrst • €"
+        );
+    }
+
+    #[test]
+    fn name_trees_that_repeat_themselves_end_quickly() {
+        let kids = vec!["7 0 R"; 64].join(" ");
+        let repeat = format!("<< /Kids [{kids}] >>");
+        let catalog = "/Outlines 5 0 R /Names << /Dests 7 0 R >>";
+        let extra = [
+            "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>",
+            "<< /Title (Lost) /Parent 5 0 R /Dest (nowhere) >>",
+            repeat.as_str(),
+        ];
+        let bytes = Arc::new(Bytes::Held(document(
+            1,
+            (612, 792),
+            catalog,
+            &extra,
+        )));
+        let book = Book::open(bytes, Hash::of(b"loop")).unwrap();
+        let heading = Heading {
+            title: "Lost".into(),
+            page: None,
+            depth: 0,
+        };
+        assert_eq!(book.outline(), [heading]);
     }
 }

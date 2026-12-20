@@ -246,12 +246,12 @@ impl Desk {
             (true, Some(pages)) => pages.highlight(&stroke),
             _ => None,
         };
-        let Some((page, highlight)) = text else {
+        let Some((page, marks)) = text else {
             return self.note.add(stroke);
         };
         let wet = Shape::of(&stroke, &self.note.view()).bounds;
         self.note
-            .mark(page, highlight)
+            .mark(page, marks)
             .join(wet)
     }
 
@@ -646,6 +646,18 @@ pub(crate) mod test {
         desk
     }
 
+    /// The bodies `edits` insert, batches opened up, in order.
+    fn inserted(edits: Vec<Edit>) -> Vec<Body> {
+        edits
+            .into_iter()
+            .flat_map(|edit| match edit {
+                Edit::Insert { tree, .. } => vec![tree.body],
+                Edit::Batch(edits) => inserted(edits),
+                Edit::Remove { .. } => Vec::new(),
+            })
+            .collect()
+    }
+
     /// The panel row at height `points` down the first page.
     fn row(desk: &Desk, points: f64) -> i32 {
         let y = Sp((points * 65_536.0) as i64);
@@ -797,15 +809,10 @@ pub(crate) mod test {
             Point::new(400, baseline),
         );
         desk.retire(1, stroke, &ports);
-        let quads = desk
-            .note
-            .drain()
+        let quads = inserted(desk.note.drain())
             .into_iter()
-            .find_map(|edit| match edit {
-                Edit::Insert { tree, .. } => match tree.body {
-                    Body::Highlight(mark) => Some(mark.span.quads.len()),
-                    _ => None,
-                },
+            .find_map(|body| match body {
+                Body::Highlight(mark) => Some(mark.span.quads.len()),
                 _ => None,
             });
         assert_eq!(quads, Some(1), "one line, not two");
@@ -822,14 +829,9 @@ pub(crate) mod test {
             Point::new(450, below),
         );
         desk.retire(1, stroke, &ports);
-        let marked = desk
-            .note
-            .drain()
-            .into_iter()
-            .any(|edit| {
-                matches!(edit, Edit::Insert { tree, .. }
-                if matches!(tree.body, Body::Highlight(_)))
-            });
+        let marked = inserted(desk.note.drain())
+            .iter()
+            .any(|body| matches!(body, Body::Highlight(_)));
         assert!(
             marked,
             "the band covers the line, so it highlights it"
@@ -856,15 +858,7 @@ pub(crate) mod test {
         let blank =
             highlighter(&desk, Point::new(300, 900), Point::new(450, 900));
         desk.retire(2, blank, &ports);
-        let bodies: Vec<Body> = desk
-            .note
-            .drain()
-            .into_iter()
-            .filter_map(|edit| match edit {
-                Edit::Insert { tree, .. } => Some(tree.body),
-                _ => None,
-            })
-            .collect();
+        let bodies = inserted(desk.note.drain());
         let [Body::Highlight(mark), Body::Stroke(_)] = bodies.as_slice() else {
             panic!("expected a highlight then a stroke, got {bodies:?}");
         };

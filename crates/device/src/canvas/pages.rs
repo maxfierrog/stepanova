@@ -117,14 +117,14 @@ impl Pages {
     }
 
     /// The highlight a highlighter `stroke` in document space makes, with
-    /// its page: the text of the page it starts on, from the first character
-    /// its band covers to the last: within its radius along the line, and
-    /// half that across, so a stroke on one line never reaches the next.
-    /// None if it covers no text.
+    /// its page: the text of the page it starts on that its band covers,
+    /// within its radius along the line and half that across, so a stroke
+    /// on one line never reaches the next; one highlight for each run of
+    /// lines it touches. None if it covers no text.
     pub(crate) fn highlight(
         &mut self,
         stroke: &Stroke,
-    ) -> Option<(usize, Highlight)> {
+    ) -> Option<(usize, Vec<Highlight>)> {
         let first = stroke.spots().next()?.at;
         let page = self.layout.page(first);
         let offset = self.layout.offset(page);
@@ -156,9 +156,13 @@ impl Pages {
                 .iter()
                 .any(|p| band.holds(*p))
         };
-        let span = layer.span(u32::try_from(page).ok()?, hit)?;
         let paint = stroke.paint;
-        Some((page, Highlight { span, paint }))
+        let marks: Vec<Highlight> = layer
+            .spans(u32::try_from(page).ok()?, hit)
+            .into_iter()
+            .map(|span| Highlight { span, paint })
+            .collect();
+        (!marks.is_empty()).then_some((page, marks))
     }
 
     /// Where the pages sit.

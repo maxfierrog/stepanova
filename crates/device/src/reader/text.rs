@@ -100,17 +100,48 @@ pub(crate) fn read(page: &Page<'_>) -> Layer {
 }
 
 impl Layer {
-    /// The span on page `page` from the first character `hit` accepts to
-    /// the last, white space at either end left out.
-    pub(crate) fn span(
+    /// The spans on page `page` of the characters `hit` accepts, white
+    /// space at either end of each left out: one span for each run of
+    /// lines where every line has a hit, from its first hit to its last, so
+    /// lines drawn between two hit lines but never touched (another column,
+    /// another table cell) are never covered.
+    pub(crate) fn spans(
         &self,
         page: u32,
         hit: impl Fn(&Rect) -> bool,
-    ) -> Option<Span> {
+    ) -> Vec<Span> {
+        let lines: Vec<usize> = self
+            .text
+            .iter()
+            .scan(0, |line, c| {
+                let here = *line;
+                *line += usize::from(*c == '\n');
+                Some(here)
+            })
+            .collect();
         let hits: Vec<usize> = (0..self.text.len())
             .filter(|n| !self.text[*n].is_whitespace() && hit(&self.boxes[*n]))
             .collect();
-        let (from, to) = (*hits.first()?, *hits.last()? + 1);
+        let breaks = hits
+            .windows(2)
+            .filter(|pair| lines[pair[1]] > lines[pair[0]] + 1)
+            .map(|pair| (pair[0], pair[1]));
+        let starts = hits
+            .first()
+            .copied()
+            .into_iter()
+            .chain(breaks.clone().map(|(_, b)| b));
+        let ends = breaks
+            .map(|(a, _)| a)
+            .chain(hits.last().copied());
+        starts
+            .zip(ends)
+            .filter_map(|(from, last)| self.span(page, from, last + 1))
+            .collect()
+    }
+
+    /// The span on page `page` of characters `from` up to `to`.
+    fn span(&self, page: u32, from: usize, to: usize) -> Option<Span> {
         let quads = self
             .lines(from, to)
             .into_iter()
@@ -360,8 +391,9 @@ mod test {
         let layer = layer(content);
         let second = layer.boxes[8];
         let last = layer.boxes[18];
-        let span = layer
-            .span(3, |r| *r == second || *r == last)
+        let [span] = layer
+            .spans(3, |r| *r == second || *r == last)
+            .try_into()
             .unwrap();
         assert_eq!((span.from, span.to), (8, 19));
         assert_eq!(span.quote.exact, "asure is su");
@@ -374,6 +406,35 @@ mod test {
                 .all(|(page, _)| *page == 3)
         );
         assert_eq!(span.extractor, EXTRACTOR);
-        assert!(layer.span(0, |_| false).is_none());
+        assert!(
+            layer
+                .spans(0, |_| false)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn lines_between_two_hit_lines_are_never_covered() {
+        let content = "BT /F1 12 Tf 72 700 Td (left one) Tj ET \
+                       BT /F1 12 Tf 72 686 Td (left two) Tj ET \
+                       BT /F1 12 Tf 320 700 Td (right one) Tj ET \
+                       BT /F1 12 Tf 320 686 Td (right two) Tj ET";
+        let layer = layer(content);
+        let text = text(&layer);
+        let at = |word: &str| text.find(word).unwrap();
+        let (left, right) = (
+            layer.boxes[at("one")],
+            layer.boxes[at("right") + 1],
+        );
+        let spans = layer.spans(0, |r| *r == left || *r == right);
+        let exact: Vec<&str> = spans
+            .iter()
+            .map(|s| s.quote.exact.as_str())
+            .collect();
+        assert_eq!(
+            exact,
+            ["o", "i"],
+            "two runs, nothing between them"
+        );
     }
 }

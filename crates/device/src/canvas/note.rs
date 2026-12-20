@@ -121,17 +121,22 @@ impl Note {
         }
     }
 
-    /// Adds a highlight on page `page` of a PDF. Returns the area to
-    /// repaint, where it settles from the wet stroke that made it.
-    pub(crate) fn mark(&mut self, page: usize, highlight: Highlight) -> Area {
+    /// Adds highlights on page `page` of a PDF, as one step of the history.
+    /// Returns the area to repaint, where they settle from the wet stroke
+    /// that made them.
+    pub(crate) fn mark(&mut self, page: usize, marks: Vec<Highlight>) -> Area {
         let parent = GlyphID::page(page as u32);
-        let body = Body::Highlight(highlight);
-        let edit = Edit::Insert {
-            tree: Tree::leaf(GlyphID(self.doc.next()), body),
-            at: self.doc.kids(parent).len() as u32,
-            parent,
-        };
-        self.record(edit)
+        let (first, at) = (self.doc.next(), self.doc.kids(parent).len());
+        let inserts = marks
+            .into_iter()
+            .zip(0..)
+            .map(|(mark, n)| Edit::Insert {
+                tree: Tree::leaf(GlyphID(first + n), Body::Highlight(mark)),
+                at: (at + n as usize) as u32,
+                parent,
+            })
+            .collect();
+        self.record(Edit::Batch(inserts))
     }
 
     /// Erases every stroke near `at`. Everything one eraser contact erases

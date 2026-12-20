@@ -398,10 +398,14 @@ impl App {
     }
 
     fn press(&mut self, at: Point) -> Damage {
-        if let Some(Id::Grid(grid::Id::Doc(doc))) = self.hit(at) {
-            self.shelf.press(doc);
+        match self.hit(at) {
+            Some(Id::Grid(grid::Id::Doc(doc))) => {
+                self.shelf.press(doc);
+                None
+            },
+            Some(Id::Select(select::Id::Undo)) => self.tap(at),
+            _ => None,
         }
-        None
     }
 
     fn swipe(&mut self, side: Side) -> Damage {
@@ -503,10 +507,12 @@ impl App {
     }
 
     fn moves(&self, report: &Report) -> bool {
-        let undo = Some(Id::Select(select::Id::Undo));
+        let floater = [select::Id::Undo, select::Id::Bar].map(Id::Select);
         match report {
             Report::Input(Event::Tap(at) | Event::Press(at))
-            | Report::Tap(at) => self.hit(*at) != undo,
+            | Report::Tap(at) => !self
+                .hit(*at)
+                .is_some_and(|id| floater.contains(&id)),
             Report::Input(
                 Event::Fingers(_)
                 | Event::Power
@@ -996,7 +1002,21 @@ mod test {
             .and_then(|node| node.area.bounds())
             .map(|(x, y, _, _)| Point::new(x + 10, y + 10))
             .unwrap();
+        let bar = app
+            .scene
+            .nodes()
+            .iter()
+            .find(|node| node.id == Id::Select(select::Id::Bar))
+            .and_then(|node| node.area.bounds())
+            .map(|(x, y, _, _)| Point::new(x + 4, y + 4))
+            .unwrap();
+        act(&mut app, Report::Tap(bar));
+        assert!(
+            app.shelf.undoable(),
+            "a tap on the summary keeps Undo"
+        );
         act(&mut app, Event::Press(pill).into());
+        assert!(!app.shelf.undoable(), "a press on Undo undoes");
         let spread = [Point::new(700, 1000), Point::new(900, 1000)];
         let wider = [Point::new(600, 1000), Point::new(1000, 1000)];
         act(

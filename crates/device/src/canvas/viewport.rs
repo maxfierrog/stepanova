@@ -96,6 +96,16 @@ impl Viewport {
         }
     }
 
+    /// The view moved down by `rows` whole pixel rows (up if negative), so
+    /// everything keeps its place within its pixel.
+    pub(crate) fn scroll(self, rows: i32) -> Self {
+        let y = self.origin.y.0 + self.scale().sp(rows.into()).0;
+        Self {
+            origin: geom::Point::new(self.origin.x, Sp(y)),
+            zoom: self.zoom,
+        }
+    }
+
     /// Where document point `at` falls on the panel, to a fraction of a
     /// pixel: [`Self::px`] is its floor.
     pub(crate) fn exact(&self, at: geom::Point) -> (f64, f64) {

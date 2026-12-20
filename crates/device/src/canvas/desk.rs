@@ -464,7 +464,9 @@ impl Desk {
         self.reach(n, ports, size)
     }
 
-    /// Shows page `n` at the same zoom, its top at the reading margin.
+    /// Shows page `n` at the same zoom, its top at the reading margin, to
+    /// within a pixel: the view moves by whole pixels, so pages rendered
+    /// before the move still sit where their pixels were drawn.
     fn reach(
         &mut self,
         n: usize,
@@ -477,10 +479,16 @@ impl Desk {
             .layout()
             .offset(n)
             .y;
-        let view = self.note.view().top(top, MARGIN.1);
-        if view == self.note.view() {
+        let view = self.note.view();
+        let rows = view
+            .px(view
+                .top(top, MARGIN.1)
+                .sp(Point::new(0, 0)))
+            .y;
+        if rows == 0 {
             return None;
         }
+        let view = view.scroll(rows);
         self.note.look(view);
         ports.show(Cmd::Viewport(view));
         Some((Area::sized(0, 0, size.0, size.1), Class::Page))
@@ -571,7 +579,10 @@ pub(crate) mod test {
     use crate::canvas::viewport::Viewport;
     use crate::reader::pdf::Bytes;
     use crate::reader::pdf::test::document;
+    use crate::reader::pdf::test::letter;
     use crate::reader::pdf::test::page;
+    use crate::reader::worker::Done;
+    use crate::reader::worker::Job;
     use crate::store::docs::Loaded;
 
     /// The commands sent so far.
@@ -668,6 +679,51 @@ pub(crate) mod test {
             reading,
             "back to the top of the same page"
         );
+    }
+
+    #[test]
+    fn a_turn_keeps_the_pages_already_rendered() {
+        let (jobs, queue) = channel();
+        let ports = Ports::new(channel().0, channel().0, jobs);
+        let mut desk = opened(letter(4));
+        let size = (1620, 2160);
+        let frame = Area::sized(0, 0, size.0, size.1);
+        let serve = |desk: &mut Desk| -> Vec<usize> {
+            desk.prepare(frame, &ports);
+            let asked: Vec<Job> = queue.try_iter().collect();
+            asked.iter().for_each(|job| {
+                let bytes = Arc::clone(&job.bytes);
+                let book = Book::open(bytes, job.media).unwrap();
+                let raster = book
+                    .render(job.page, job.scale, job.window, job.shift)
+                    .unwrap();
+                let (media, page, zoom) = (job.media, job.page, job.zoom);
+                desk.accept(Done {
+                    raster,
+                    media,
+                    page,
+                    zoom,
+                });
+            });
+            asked
+                .iter()
+                .map(|job| job.page)
+                .collect()
+        };
+        assert!(
+            serve(&mut desk).contains(&1),
+            "the next page is prefetched"
+        );
+        assert!(
+            desk.turn(Paging::Next, &ports, size)
+                .is_some()
+        );
+        let again = serve(&mut desk);
+        assert!(
+            !again.contains(&1),
+            "page 1 is not rendered again: {again:?}"
+        );
+        assert_eq!(desk.paging(), Some((2, 4)));
     }
 
     #[test]

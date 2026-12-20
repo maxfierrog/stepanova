@@ -29,7 +29,9 @@ use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
 use crate::canvas::viewport::Viewport;
 use crate::os::clock::day;
+use crate::overlay::outline;
 use crate::ports::Ports;
+use crate::reader::outline::Heading;
 use crate::reader::pdf::Book;
 use crate::reader::worker::Done;
 use crate::screen::Cmd;
@@ -52,8 +54,10 @@ const MARGIN: (i32, i32) = (120, 40);
 
 /// The open note and the instruments.
 pub(crate) struct Desk {
+    contents: Vec<Heading>,
     pages: Option<Pages>,
     entry: Entry,
+    outline: bool,
     note: Note,
     open: bool,
     kit: Kit,
@@ -79,6 +83,8 @@ impl Desk {
             entry: Entry::blank(),
             note: Note::default(),
             kit: Kit::default(),
+            contents: Vec::new(),
+            outline: false,
             pages: None,
             open: false,
         }
@@ -88,6 +94,8 @@ impl Desk {
     pub(crate) fn blank(&mut self) {
         self.entry = Entry::blank();
         self.note = Note::default();
+        self.contents = Vec::new();
+        self.outline = false;
         self.pages = None;
         self.open = true;
     }
@@ -117,6 +125,7 @@ impl Desk {
         };
         match book {
             Some(book) => {
+                self.contents = book.outline();
                 let layout = Layout::column(&book.sizes());
                 let span = width - 2 * MARGIN.0;
                 let corner = Point::new(MARGIN.0, MARGIN.1);
@@ -127,9 +136,11 @@ impl Desk {
             },
             None => {
                 self.note = Note::open(loaded.doc, None);
+                self.contents = Vec::new();
                 self.pages = None;
             },
         }
+        self.outline = false;
         self.open = true;
         meta
     }
@@ -140,6 +151,21 @@ impl Desk {
         if let Some(pages) = self.pages.as_mut() {
             pages.prepare(&view, frame, ports);
         }
+    }
+
+    /// Applies a tap on the outline overlay: an entry goes to its page.
+    pub(crate) fn choose(
+        &mut self,
+        id: outline::Id,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        self.outline = false;
+        let outline::Id::Entry(n) = id else {
+            return None;
+        };
+        let page = self.contents.get(n)?.page?;
+        self.reach(page, ports, size)
     }
 
     /// Takes a rendered page; returns where it shows, to repaint.
@@ -206,6 +232,10 @@ impl Desk {
     ) -> Option<(Area, Class)> {
         match id {
             panels::Id::Turn(turn) => self.turn(turn, ports, size),
+            panels::Id::Contents if !self.contents.is_empty() => {
+                self.outline = true;
+                None
+            },
             panels::Id::Undo | panels::Id::Redo if !self.editable() => None,
             panels::Id::Undo => Some((self.note.undo(), Class::Mark)),
             panels::Id::Redo => Some((self.note.redo(), Class::Mark)),
@@ -291,9 +321,14 @@ impl Desk {
     /// Adds the note's panels on a `size` screen.
     pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
     where
-        I: Copy + Eq + Hash + From<panels::Id>,
+        I: Copy + Eq + Hash + From<panels::Id> + From<outline::Id>,
     {
-        panels::view(scene, size, &self.kit, self.paging(size));
+        let paging = self.paging(size);
+        panels::view(scene, size, &self.kit, paging);
+        if let (true, Some((page, _))) = (self.outline, paging) {
+            let title = &self.entry.meta.title;
+            outline::view(scene, size, title, &self.contents, page - 1);
+        }
     }
 
     /// Paints the PDF's pages, if any, then stamps the strokes.
@@ -343,6 +378,16 @@ impl Desk {
             Turn::Last => total - 1,
             Turn::First => 0,
         };
+        self.reach(n, ports, size)
+    }
+
+    /// Shows page `n` at the same zoom, its top at the reading margin.
+    fn reach(
+        &mut self,
+        n: usize,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
         let top = self
             .pages
             .as_ref()?

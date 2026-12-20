@@ -31,6 +31,9 @@ use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
 
+use crate::reader::outline;
+use crate::reader::outline::Heading;
+
 /* CONSTANTS */
 
 const BP: f64 = 65_536.0;
@@ -62,6 +65,12 @@ impl Book {
         let pdf = catch_unwind(move || Pdf::new(data).ok()).ok()??;
         let pages = catch_unwind(AssertUnwindSafe(|| pdf.pages().len()));
         (pages.unwrap_or(0) > 0).then_some(Self { bytes, media, pdf })
+    }
+
+    /// The outline, in reading order, or nothing if it cannot be read.
+    pub(crate) fn outline(&self) -> Vec<Heading> {
+        catch_unwind(AssertUnwindSafe(|| outline::read(&self.pdf)))
+            .unwrap_or_default()
     }
 
     /// The hash the store keeps the file under.
@@ -187,10 +196,22 @@ pub(crate) mod test {
 
     /// A PDF of `pages` pages of `size` points, each with a filled square.
     fn sheets(pages: usize, size: (u32, u32)) -> Vec<u8> {
+        document(pages, size, "", &[])
+    }
+
+    /// A PDF of `pages` pages of `size` points, each with a filled square,
+    /// with `catalog` added to its catalog and `extra` objects numbered
+    /// from just after the pages.
+    pub(crate) fn document(
+        pages: usize,
+        size: (u32, u32),
+        catalog: &str,
+        extra: &[&str],
+    ) -> Vec<u8> {
         let (w, h) = size;
         let content = "0 g 100 100 200 200 re f";
         let mut objects = vec![
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
             String::new(),
             format!(
                 "<< /Length {} >>\nstream\n{content}\nendstream",
@@ -209,6 +230,11 @@ pub(crate) mod test {
         objects[1] = format!(
             "<< /Type /Pages /Kids [{}] /Count {pages} >>",
             kids.join(" ")
+        );
+        objects.extend(
+            extra
+                .iter()
+                .map(|o| (*o).to_owned()),
         );
         let mut body = b"%PDF-1.4\n".to_vec();
         let offsets: Vec<usize> = objects

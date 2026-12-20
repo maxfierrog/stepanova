@@ -8,7 +8,7 @@
 //! panel's grip hides it, leaving a small grip that shows the instrument in
 //! hand; tapping that shows the panel again. A PDF also has the reading
 //! panel, docked to the right edge: first, previous, the page item (the
-//! current page over the count), next, and last.
+//! current page over the count), next, and last, then the outline.
 
 use std::hash::Hash;
 
@@ -52,6 +52,8 @@ pub(crate) enum Id {
     Tool(Tool),
     Grip(Bar),
     Turn(Turn),
+    /// The outline item.
+    Contents,
     Undo,
     Redo,
     /// The page item.
@@ -91,6 +93,7 @@ enum Slot {
     Color(Color),
     Tool(Tool),
     Turn(Turn),
+    Contents,
     Page,
     Grip,
     Rule,
@@ -180,7 +183,7 @@ impl Kit {
                 None
             },
             Id::Panel(_) | Id::Undo | Id::Redo => None,
-            Id::Turn(_) | Id::Page => None,
+            Id::Turn(_) | Id::Page | Id::Contents => None,
         }
     }
 }
@@ -267,6 +270,8 @@ fn reading<I>(
         Slot::Page,
         Slot::Turn(Turn::Next),
         Slot::Turn(Turn::Last),
+        Slot::Rule,
+        Slot::Contents,
     ];
     let stack = stack(Axis::Vertical, slots.into_iter());
     let (w, h) = stack.size;
@@ -296,6 +301,14 @@ fn reading<I>(
             Slot::Page => {
                 let (current, total) = pages;
                 widget::paging(scene, Id::Page.into(), area, current, total);
+            },
+            Slot::Contents => {
+                let id = Id::Contents.into();
+                widget::item(scene, id, area, Icon::Contents, false);
+            },
+            Slot::Rule => {
+                let id = Id::Panel(Bar::Reading).into();
+                widget::rule(scene, id, area);
             },
             _ => widget::grip(scene, grip, area, Axis::Vertical),
         });
@@ -426,7 +439,7 @@ where
         },
         Slot::Grip => widget::grip(scene, Id::Grip(bar).into(), area, axis),
         Slot::Rule => widget::rule(scene, Id::Panel(bar).into(), area),
-        Slot::Turn(_) | Slot::Page => {},
+        Slot::Turn(_) | Slot::Page | Slot::Contents => {},
     }
 }
 

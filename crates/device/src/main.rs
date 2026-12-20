@@ -41,9 +41,11 @@ mod os {
     mod vendor;
 }
 mod overlay {
+    pub(crate) mod outline;
     pub(crate) mod quick;
 }
 mod reader {
+    pub(crate) mod outline;
     pub(crate) mod pdf;
     pub(crate) mod worker;
 }

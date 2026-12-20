@@ -174,6 +174,8 @@ const PEN: &[&str] = &["M8 24L23 9L26 12L11 27L7 28L8 24Z"];
 /* TYPE ALIASES */
 
 /// One path of an icon and how it is drawn.
+const CONTENTS: &[&str] =
+    &["M7.52941 9.41177H24.4706M11.2941 16H24.4706M11.2941 22.5882H24.4706"];
 const FIRST: &[&str] = &[
     "M9.41177 15.0588L16 8.47059L22.5882 15.0588M9.41177 22.5882L16 \
      16L22.5882 22.5882",
@@ -281,6 +283,7 @@ pub(crate) enum Icon {
     BoostOn,
     Network,
     Refresh,
+    Contents,
     Server,
     LampOn,
     First,
@@ -318,7 +321,7 @@ impl Icon {
             Icon::Display | Icon::Library | Icon::Storage => 32.0,
             Icon::Server | Icon::Input | Icon::Agent => 32.0,
             Icon::Power | Icon::About => 32.0,
-            Icon::Previous | Icon::First => 32.0,
+            Icon::Previous | Icon::First | Icon::Contents => 32.0,
             Icon::Next | Icon::Last => 32.0,
             Icon::Parameters | Icon::Network | Icon::Sync => 32.0,
             Icon::Rotation | Icon::Airplane | Icon::Refresh => 40.0,
@@ -342,7 +345,7 @@ impl Icon {
             Icon::Wave(width) => f32::from(width),
             Icon::Network | Icon::Sync => 2.2,
             Icon::Library | Icon::Input => 2.5,
-            Icon::Previous | Icon::First => 2.5,
+            Icon::Previous | Icon::First | Icon::Contents => 2.5,
             Icon::Next | Icon::Last => 2.5,
             Icon::Exit => 2.20588,
             Icon::Parameters => 2.5,
@@ -419,6 +422,7 @@ impl Icon {
             Icon::Restart => RESTART,
             Icon::Storage => STORAGE,
             Icon::Chevron => CHEVRON,
+            Icon::Contents => CONTENTS,
             Icon::Server => SERVER,
             Icon::First => FIRST,
             Icon::Input => INPUT,
@@ -481,6 +485,7 @@ mod test {
             Icon::Previous,
             Icon::Shutdown,
             Icon::Display,
+            Icon::Contents,
             Icon::First,
             Icon::Next,
             Icon::Last,

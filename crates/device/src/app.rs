@@ -38,6 +38,7 @@ use crate::os::input::Event;
 use crate::os::input::Side;
 use crate::os::light;
 use crate::os::network;
+use crate::overlay::outline;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
@@ -90,6 +91,7 @@ pub(crate) enum Report {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Id {
     Sidebar(sidebar::Id),
+    Outline(outline::Id),
     About(about::Id),
     Select(select::Id),
     Picker(picker::Id),
@@ -192,6 +194,12 @@ impl From<sidebar::Id> for Id {
 impl From<panes::Id> for Id {
     fn from(id: panes::Id) -> Self {
         Id::Pane(id)
+    }
+}
+
+impl From<outline::Id> for Id {
+    fn from(id: outline::Id) -> Self {
+        Id::Outline(id)
     }
 }
 
@@ -366,6 +374,9 @@ impl App {
             Id::Canvas(id) => self
                 .desk
                 .tap(id, &self.ports, self.size),
+            Id::Outline(id) => self
+                .desk
+                .choose(id, &self.ports, self.size),
             Id::Grid(grid::Id::Doc(doc)) => self.open(doc),
             Id::Quick(id) => self.settle(id),
             _ => None,

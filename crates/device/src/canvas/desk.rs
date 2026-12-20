@@ -235,16 +235,20 @@ impl Desk {
     }
 
     /// Adds a finished stroke. A highlighter stroke across a PDF's text
-    /// becomes a highlight of that text; elsewhere it stays a stroke.
+    /// becomes a highlight of that text, repainted over where the wet
+    /// stroke was; elsewhere it stays a stroke.
     fn add(&mut self, stroke: Stroke) -> Area {
         let text = match (ink::under(stroke.paint), self.pages.as_mut()) {
             (true, Some(pages)) => pages.highlight(&stroke),
             _ => None,
         };
-        match text {
-            Some((page, highlight)) => self.note.mark(page, highlight),
-            None => self.note.add(stroke),
-        }
+        let Some((page, highlight)) = text else {
+            return self.note.add(stroke);
+        };
+        let wet = Shape::of(&stroke, &self.note.view()).bounds;
+        self.note
+            .mark(page, highlight)
+            .join(wet)
     }
 
     /// Erases the strokes near `at`.
@@ -659,7 +663,13 @@ pub(crate) mod test {
             Point::new(300, line),
             Point::new(450, line),
         );
-        desk.retire(1, across, &ports);
+        let wet = Shape::of(&across, &desk.note.view()).bounds;
+        let (repaint, _) = desk.retire(1, across, &ports);
+        assert_eq!(
+            repaint.join(wet),
+            repaint,
+            "the wet stroke is repainted"
+        );
         let blank =
             highlighter(&desk, Point::new(300, 900), Point::new(450, 900));
         desk.retire(2, blank, &ports);

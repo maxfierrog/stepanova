@@ -263,6 +263,7 @@ impl Store {
                         catch_unwind(AssertUnwindSafe(|| self.task(task)));
                     if done.is_err() {
                         say(format_args!("stepanova: store: a task panicked"));
+                        self.sync();
                         self.journals.clear();
                     }
                 });
@@ -370,11 +371,15 @@ impl Store {
             bail!("Document {doc} needs a checkpoint before more records.");
         }
         let dir = self.dir(doc).join("journal");
-        self.journals
+        let appended = self
+            .journals
             .entry(doc)
             .or_insert_with(|| Journal::new(&dir))
-            .append(seq, &seal(edit))?;
-        Ok(())
+            .append(seq, &seal(edit));
+        if appended.is_err() {
+            self.blocked.insert(doc);
+        }
+        Ok(appended?)
     }
 
     fn checkpoint(
@@ -441,8 +446,9 @@ impl Store {
         Ok(loaded)
     }
 
-    /// Sets the journal of `doc` aside as `aside` and checkpoints what was
-    /// `loaded` in its place.
+    /// Checkpoints what was `loaded` of `doc`, then sets its journal aside
+    /// as `aside`: in that order, so the records kept are never reachable
+    /// only from the journal set aside, which nothing reads.
     fn repair(
         &mut self,
         doc: DocID,
@@ -451,9 +457,13 @@ impl Store {
     ) -> Result<()> {
         self.journals.remove(&doc);
         let dir = self.dir(doc);
-        fs::rename(dir.join("journal"), dir.join(aside))?;
+        let parent = self.refs(doc)?.head;
         let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
-        self.checkpoint(doc, loaded.seq, tree, next)
+        let head = self.head(Some(parent), &tree, next)?;
+        let seq = loaded.seq;
+        replace(&dir.join("refs"), &seal(&Refs { head, seq }))?;
+        fs::rename(dir.join("journal"), dir.join(aside))?;
+        Ok(())
     }
 
     fn head(
@@ -965,6 +975,53 @@ mod test {
             "and stays listed"
         );
         drop(store);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_repair_that_cannot_checkpoint_leaves_the_journal_in_place() {
+        let dir = root("ordered");
+        let doc = fresh();
+        let mut store = Store::open(&dir).unwrap();
+        store
+            .create(doc, &meta(), Body::Canvas)
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        let first = insert(&live, 50);
+        live.apply(&first).unwrap();
+        store
+            .journal(doc, 1, &first)
+            .unwrap();
+        store
+            .journal(doc, 3, &insert(&live, 150))
+            .unwrap();
+        let objects = dir.join("objects");
+        let mode = |m| fs::set_permissions(&objects, Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let loaded = store.load(doc);
+        mode(0o755).unwrap();
+        assert_eq!(loaded.unwrap().seq, 1);
+        let folder = store.dir(doc);
+        assert!(
+            folder.join("journal").exists(),
+            "the kept record stays"
+        );
+        drop(store);
+        let mut store = Store::open(&dir).unwrap();
+        let again = store.load(doc).unwrap();
+        assert_eq!(
+            again.seq, 1,
+            "and loads, then repairs, on the next try"
+        );
+        assert!(!folder.join("journal").exists());
+        let reloaded = store.load(doc).unwrap();
+        assert_eq!(
+            reloaded
+                .doc
+                .kids(GlyphID::ROOT)
+                .len(),
+            1
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

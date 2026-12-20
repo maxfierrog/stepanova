@@ -1,7 +1,8 @@
 //! # Clock Module
 //!
-//! The local time of day and date, in the system's time zone, and the
-//! names of days.
+//! Local times and dates, in the system's time zone, with the one set of
+//! day and month names the interface uses: the time of day, a short date,
+//! and the day of a stored time.
 
 use libc::localtime_r;
 use libc::time;
@@ -9,10 +10,17 @@ use libc::time_t;
 use libc::tm;
 use stepanova_core::profile::Clock;
 use stepanova_core::version::Stamp;
-use time::OffsetDateTime;
 
 use std::mem;
 use std::ptr;
+
+/* CONSTANTS */
+
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
+    "Nov", "Dec",
+];
 
 /* API STRUCTURES */
 
@@ -29,6 +37,8 @@ pub(crate) struct Now {
     pub(crate) hour: u8,
     /// Day of the month, from 1.
     pub(crate) day: u8,
+    /// The year.
+    pub(crate) year: i32,
 }
 
 /* IMPLEMENTATIONS */
@@ -48,10 +58,31 @@ impl Now {
     }
 }
 
+impl Now {
+    /// The date without the year, as "Sun 20 Dec".
+    pub(crate) fn date(self) -> String {
+        let weekday = WEEKDAYS[usize::from(self.weekday % 7)];
+        let month = MONTHS[usize::from(self.month % 12)];
+        format!("{weekday} {} {month}", self.day)
+    }
+}
+
 /// The local time now.
 pub(crate) fn now() -> Now {
-    let mut out: tm = unsafe { mem::zeroed() };
     let seconds: time_t = unsafe { time(ptr::null_mut()) };
+    local(seconds)
+}
+
+/// The local day of `at`, as "20 Dec 2026".
+pub(crate) fn day(at: Stamp) -> String {
+    let moment = local(at.0.div_euclid(1000) as time_t);
+    let month = MONTHS[usize::from(moment.month % 12)];
+    format!("{} {month} {}", moment.day, moment.year)
+}
+
+/// The local time `seconds` after the epoch.
+fn local(seconds: time_t) -> Now {
+    let mut out: tm = unsafe { mem::zeroed() };
     let done = unsafe { localtime_r(&seconds, &mut out) };
     if done.is_null() {
         return Now::default();
@@ -59,22 +90,12 @@ pub(crate) fn now() -> Now {
     let byte = |v: i32| u8::try_from(v).unwrap_or(0);
     Now {
         weekday: byte(out.tm_wday),
+        year: out.tm_year + 1900,
         minute: byte(out.tm_min),
         month: byte(out.tm_mon),
         hour: byte(out.tm_hour),
         day: byte(out.tm_mday),
     }
-}
-
-/// The day of `at`, as "20 Dec 2026".
-pub(crate) fn day(at: Stamp) -> String {
-    let Ok(time) = OffsetDateTime::from_unix_timestamp(at.0 / 1000) else {
-        return String::new();
-    };
-    let date = time.date();
-    let month = date.month().to_string();
-    let short = month.get(..3).unwrap_or(&month);
-    format!("{} {short} {}", date.day(), date.year())
 }
 
 #[cfg(test)]
@@ -95,8 +116,14 @@ mod test {
     }
 
     #[test]
-    fn days_are_named_in_full() {
-        assert_eq!(day(Stamp(1_797_724_800_000)), "20 Dec 2026");
+    fn days_are_named_in_local_time() {
+        let noon = Stamp(1_797_768_000_000);
+        assert_eq!(day(noon), "20 Dec 2026");
+        assert!(
+            local(1_797_768_000)
+                .date()
+                .ends_with(" 20 Dec")
+        );
     }
 
     #[test]

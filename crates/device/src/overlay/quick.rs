@@ -41,11 +41,6 @@ use crate::ui::widget;
 
 /* CONSTANTS */
 
-const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
-    "Nov", "Dec",
-];
 const TILES: [Tile; 6] = [
     Tile::Wifi,
     Tile::Airplane,
@@ -265,9 +260,7 @@ where
 {
     let id = Id::Card.into();
     let time = now.time(clock);
-    let weekday = WEEKDAYS[usize::from(now.weekday % 7)];
-    let month = MONTHS[usize::from(now.month % 12)];
-    let date = format!("{weekday} {} {month}", now.day);
+    let date = now.date();
     let text = TEXT_PRIMARY;
     label(
         scene,

@@ -1,7 +1,7 @@
 //! # Ports Module
 //!
-//! The app thread's lines out: commands to the screen thread and tasks to the
-//! store thread. The product areas act through them, so they never hold the
+//! The app thread's lines out: commands to the screen thread, tasks to the
+//! store thread, and pages to render to the page worker. The product areas act through them, so they never hold the
 //! channels themselves. Once a task cannot reach the store, the app counts as
 //! broken and stops, rather than writing into the void.
 
@@ -12,6 +12,7 @@ use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use crate::reader::worker::Job;
 use crate::screen::Cmd;
 use crate::screen::Input;
 use crate::store::docs::Loaded;
@@ -27,19 +28,30 @@ const PATIENCE: Duration = Duration::from_secs(10);
 pub(crate) struct Ports {
     screen: Sender<Input>,
     store: Sender<Task>,
+    jobs: Sender<Job>,
     broken: bool,
 }
 
 /* IMPLEMENTATIONS */
 
 impl Ports {
-    /// Lines to `screen` and `store`.
-    pub(crate) fn new(screen: Sender<Input>, store: Sender<Task>) -> Self {
+    /// Lines to `screen`, `store`, and the page worker's `jobs`.
+    pub(crate) fn new(
+        screen: Sender<Input>,
+        store: Sender<Task>,
+        jobs: Sender<Job>,
+    ) -> Self {
         Self {
             broken: false,
             screen,
             store,
+            jobs,
         }
+    }
+
+    /// Asks the page worker to render `job`.
+    pub(crate) fn render(&self, job: Job) {
+        let _ = self.jobs.send(job);
     }
 
     /// Tells the screen `cmd`.

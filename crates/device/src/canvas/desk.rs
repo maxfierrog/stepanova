@@ -31,6 +31,7 @@ use crate::canvas::viewport::Viewport;
 use crate::os::clock::day;
 use crate::ports::Ports;
 use crate::reader::pdf::Book;
+use crate::reader::worker::Done;
 use crate::screen::Cmd;
 use crate::store::docs;
 use crate::store::docs::Loaded;
@@ -133,12 +134,22 @@ impl Desk {
         meta
     }
 
-    /// Renders what the open PDF shows in `frame` and is missing.
-    pub(crate) fn prepare(&mut self, frame: Area) {
+    /// Asks for the pages the open PDF shows in `frame` and is missing.
+    pub(crate) fn prepare(&mut self, frame: Area, ports: &Ports) {
         let view = self.note.view();
         if let Some(pages) = self.pages.as_mut() {
-            pages.prepare(&view, frame);
+            pages.prepare(&view, frame, ports);
         }
+    }
+
+    /// Takes a rendered page; returns where it shows, to repaint.
+    pub(crate) fn accept(&mut self, done: Done) -> Option<(Area, Class)> {
+        let page = done.page;
+        let pages = self.pages.as_mut()?;
+        pages.accept(done).then(|| {
+            let area = pages.area(&self.note.view(), page);
+            (area, Class::Page)
+        })
     }
 
     /// Tells the screen how to show the note and what the pen does.
@@ -431,7 +442,11 @@ pub(crate) mod test {
     fn ports() -> (Ports, Receiver<Input>, Receiver<Task>) {
         let (screen, cmds) = channel();
         let (store, tasks) = channel();
-        (Ports::new(screen, store), cmds, tasks)
+        (
+            Ports::new(screen, store, channel().0),
+            cmds,
+            tasks,
+        )
     }
 
     fn stroke() -> Stroke {

@@ -45,6 +45,7 @@ mod overlay {
 }
 mod reader {
     pub(crate) mod pdf;
+    pub(crate) mod worker;
 }
 mod settings {
     pub(crate) mod panes;
@@ -83,6 +84,8 @@ use os::input::listen;
 use os::power;
 use os::takeover;
 use os::takeover::Takeover;
+use ports::Ports;
+use reader::worker;
 use screen::Screen;
 use store::docs::Store;
 
@@ -108,8 +111,10 @@ fn main() -> Result<()> {
     let (tasks, queue) = channel();
     listen(size.0, size.1, inputs.clone(), reports.clone())?;
     let keeper = thread::spawn(move || store.run(queue));
+    let jobs = worker::spawn(reports.clone());
+    let ports = Ports::new(inputs, tasks, jobs);
     let app = thread::spawn(move || {
-        App::new(inputs, tasks, size, catalog, profile).run(inbox)
+        App::new(ports, size, catalog, profile).run(inbox)
     });
     let screen = Screen::new(display, reports.clone());
     eprintln!("stepanova: ready");

@@ -13,6 +13,7 @@ use stepanova_core::meta::Meta;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::sync::Arc;
 
 use crate::canvas::note::Note;
 use crate::canvas::preview::cover;
@@ -107,7 +108,8 @@ impl Shelf {
                     let Some(media) = pdf::media(&l.doc) else {
                         return preview(&Note::open(l.doc, None), width);
                     };
-                    cover(&Book::open(ports.media(media)?)?)
+                    let bytes = Arc::new(ports.media(media)?);
+                    cover(&Book::open(bytes, media)?)
                 });
                 if let Some(picture) = picture {
                     self.previews.insert(doc, picture);
@@ -352,7 +354,11 @@ mod test {
             pages: None,
         };
         let shelf = Shelf::new(vec![(DOC, meta)]);
-        (shelf, Ports::new(screen, store), tasks)
+        (
+            shelf,
+            Ports::new(screen, store, channel().0),
+            tasks,
+        )
     }
 
     #[test]

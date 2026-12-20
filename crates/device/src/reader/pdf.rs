@@ -27,6 +27,8 @@ const BP: f64 = 65_536.0;
 
 /// A PDF file, parsed.
 pub(crate) struct Book {
+    bytes: Arc<Vec<u8>>,
+    media: Hash,
     pdf: Pdf,
 }
 
@@ -39,10 +41,21 @@ pub(crate) struct Raster {
 /* IMPLEMENTATIONS */
 
 impl Book {
-    /// The PDF in `bytes`, unless it cannot be read or has no pages.
-    pub(crate) fn open(bytes: Vec<u8>) -> Option<Self> {
-        let pdf = Pdf::new(Arc::new(bytes)).ok()?;
-        (!pdf.pages().is_empty()).then_some(Self { pdf })
+    /// The PDF in `bytes`, stored as `media`, unless it cannot be read or
+    /// has no pages.
+    pub(crate) fn open(bytes: Arc<Vec<u8>>, media: Hash) -> Option<Self> {
+        let pdf = Pdf::new(Arc::clone(&bytes)).ok()?;
+        (!pdf.pages().is_empty()).then_some(Self { bytes, media, pdf })
+    }
+
+    /// The hash the store keeps the file under.
+    pub(crate) fn media(&self) -> Hash {
+        self.media
+    }
+
+    /// The file's bytes.
+    pub(crate) fn bytes(&self) -> Arc<Vec<u8>> {
+        Arc::clone(&self.bytes)
     }
 
     /// How many pages it has.

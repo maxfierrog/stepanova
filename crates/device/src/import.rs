@@ -7,10 +7,12 @@
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::reader::pdf::Book;
 use crate::store::docs;
@@ -28,7 +30,8 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
         let path = Path::new(path);
         let bytes = fs::read(path)
             .with_context(|| format!("Cannot read {}", path.display()))?;
-        let Some(book) = Book::open(bytes.clone()) else {
+        let media = Hash::of(&bytes);
+        let Some(book) = Book::open(Arc::new(bytes.clone()), media) else {
             bail!(
                 "{} is not a PDF this build can read.",
                 path.display()

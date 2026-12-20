@@ -1,15 +1,22 @@
 //! # Pages Module
 //!
-//! A PDF's pages as the reader shows them: each page in view rendered at the
-//! view's zoom and kept while it stays near, painted on the ground between
-//! and around the pages. A page not rendered yet shows as blank paper.
+//! A PDF's pages as the reader shows them: each page in view, and one more on
+//! each side, asked of the worker at the view's zoom and kept while near,
+//! painted on the ground between and around the pages. A page not rendered
+//! yet shows as blank paper until the worker hands it over.
+
+use stepanova_core::hash::Hash;
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 use crate::canvas::layout::Layout;
 use crate::canvas::viewport::Viewport;
+use crate::ports::Ports;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Raster;
+use crate::reader::worker::Done;
+use crate::reader::worker::Job;
 use crate::ui::geom::Area;
 use crate::ui::pixels::Pixels;
 use crate::ui::pixels::WHITE;
@@ -25,7 +32,9 @@ const NEAR: usize = 1;
 /// The rendered pages of the open PDF.
 pub(crate) struct Pages {
     rasters: HashMap<usize, Raster>,
+    asked: HashSet<usize>,
     layout: Layout,
+    media: Hash,
     zoom: u32,
     book: Book,
 }
@@ -37,36 +46,74 @@ impl Pages {
     pub(crate) fn new(book: Book, layout: Layout) -> Self {
         Self {
             rasters: HashMap::new(),
+            asked: HashSet::new(),
+            media: book.media(),
             zoom: 0,
             layout,
             book,
         }
     }
 
-    /// Renders the pages `view` shows in `frame` that are missing at its
-    /// zoom, and forgets those no longer near.
-    pub(crate) fn prepare(&mut self, view: &Viewport, frame: Area) {
+    /// Asks the worker for the pages near what `view` shows in `frame` that
+    /// are missing at its zoom, shown pages first, and forgets those no
+    /// longer near.
+    pub(crate) fn prepare(
+        &mut self,
+        view: &Viewport,
+        frame: Area,
+        ports: &Ports,
+    ) {
         if view.zoom() != self.zoom {
             self.rasters.clear();
+            self.asked.clear();
             self.zoom = view.zoom();
         }
         let shown = self.shown(view, frame);
-        let (Some(first), Some(last)) = (shown.first(), shown.last()) else {
+        let (Some(&first), Some(&last)) = (shown.first(), shown.last()) else {
             return;
         };
-        let near = first.saturating_sub(NEAR)..=last + NEAR;
+        let end = (last + NEAR).min(self.layout.len().saturating_sub(1));
+        let near = first.saturating_sub(NEAR)..=end;
         self.rasters
             .retain(|n, _| near.contains(n));
-        shown.into_iter().for_each(|n| {
-            if self.rasters.contains_key(&n) {
-                return;
-            }
-            let (w, _) = self.layout.size(n);
-            let scale = view.length(w) as f32 / (w.0 as f32 / BP);
-            if let Some(raster) = self.book.render(n, scale) {
-                self.rasters.insert(n, raster);
-            }
-        });
+        self.asked
+            .retain(|n| near.contains(n));
+        let wanted: Vec<usize> = shown
+            .into_iter()
+            .chain(
+                near.clone()
+                    .filter(|n| *n < first || *n > last),
+            )
+            .filter(|n| !self.rasters.contains_key(n))
+            .collect();
+        wanted
+            .into_iter()
+            .for_each(|page| {
+                if !self.asked.insert(page) {
+                    return;
+                }
+                let (w, _) = self.layout.size(page);
+                let scale = view.length(w) as f32 / (w.0 as f32 / BP);
+                ports.render(Job {
+                    bytes: self.book.bytes(),
+                    media: self.media,
+                    zoom: self.zoom,
+                    scale,
+                    page,
+                });
+            });
+    }
+
+    /// Takes a page from the worker, unless it is for another file or zoom.
+    /// Returns whether it was taken.
+    pub(crate) fn accept(&mut self, done: Done) -> bool {
+        if done.media != self.media || done.zoom != self.zoom {
+            return false;
+        }
+        self.asked.remove(&done.page);
+        self.rasters
+            .insert(done.page, done.raster);
+        true
     }
 
     /// Where the pages sit.
@@ -112,7 +159,7 @@ impl Pages {
     }
 
     /// Where page `n` lands on the panel at `view`.
-    fn area(&self, view: &Viewport, n: usize) -> Area {
+    pub(crate) fn area(&self, view: &Viewport, n: usize) -> Area {
         let at = view.px(self.layout.offset(n));
         let (w, h) = self.layout.size(n);
         Area::sized(at.x, at.y, view.length(w), view.length(h))

@@ -17,9 +17,9 @@ use stepanova_core::meta::Meta;
 use stepanova_core::profile::Profile;
 
 use std::iter;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::mpsc::Sender;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -44,8 +44,8 @@ use crate::overlay::quick::Lamp;
 use crate::ports::Ports;
 use crate::reader::pdf;
 use crate::reader::pdf::Book;
+use crate::reader::worker::Done;
 use crate::screen::Cmd;
-use crate::screen::Input;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
 use crate::settings::sidebar;
@@ -80,6 +80,8 @@ pub(crate) enum Report {
     Erase(Point),
     /// The pen tapped chrome here.
     Tap(Point),
+    /// The page worker rendered a page.
+    Rendered(Done),
     /// The screen has stopped.
     Quit,
 }
@@ -151,6 +153,12 @@ impl From<Event> for Report {
     }
 }
 
+impl From<Done> for Report {
+    fn from(done: Done) -> Self {
+        Report::Rendered(done)
+    }
+}
+
 impl From<panels::Id> for Id {
     fn from(id: panels::Id) -> Self {
         Id::Canvas(id)
@@ -200,17 +208,17 @@ impl From<picker::Id> for Id {
 }
 
 impl App {
-    /// The library of `catalog` on a `size` panel, shown through `screen`
-    /// and kept in `store`, with the device as `profile` left it.
+    /// The library of `catalog` on a `size` panel, reaching the screen, the
+    /// store, and the page worker through `ports`, with the device as
+    /// `profile` left it.
     pub(crate) fn new(
-        screen: Sender<Input>,
-        store: Sender<Task>,
+        ports: Ports,
         size: (i32, i32),
         catalog: Vec<(DocID, Meta)>,
         profile: Profile,
     ) -> Self {
         Self {
-            ports: Ports::new(screen, store),
+            ports,
             lamp: Lamp::at(light::level()),
             settings: Settings::new(profile),
             shelf: Shelf::new(catalog),
@@ -322,6 +330,7 @@ impl App {
             Report::Input(Event::Swipe(side)) => self.swipe(side),
             Report::Input(Event::Press(at)) => self.press(at),
             Report::Erase(at) => Some(self.desk.erase(at)),
+            Report::Rendered(done) => self.desk.accept(done),
             Report::Input(_) | Report::Quit => None,
         }
     }
@@ -445,7 +454,7 @@ impl App {
                 self.scene.hit(*at) != undo
             },
             Report::Input(Event::Fingers(_) | Event::Power) => false,
-            Report::Quit => false,
+            Report::Rendered(_) | Report::Quit => false,
             _ => true,
         }
     }
@@ -496,7 +505,10 @@ impl App {
         let meta = self.shelf.entry(doc)?;
         let loaded = self.ports.load(doc)?;
         let book = match pdf::media(&loaded.doc) {
-            Some(media) => Some(Book::open(self.ports.media(media)?)?),
+            Some(media) => {
+                let bytes = Arc::new(self.ports.media(media)?);
+                Some(Book::open(bytes, media)?)
+            },
             None => None,
         };
         self.leave();
@@ -527,7 +539,8 @@ impl App {
 impl App {
     fn frame(&mut self, content: Vec<(Area, Class)>) {
         if self.view == View::Note {
-            self.desk.prepare(self.area());
+            self.desk
+                .prepare(self.area(), &self.ports);
         }
         let scene = self.view();
         let chrome = scene
@@ -617,6 +630,8 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
+    use crate::screen::Input;
+
     use crate::canvas::desk::test::commands;
 
     use std::sync::mpsc::channel;
@@ -638,8 +653,7 @@ mod test {
         let (tx, rx) = channel();
         let (store, tasks) = channel();
         let mut app = App::new(
-            tx,
-            store,
+            Ports::new(tx, store, channel().0),
             (1620, 2160),
             Vec::new(),
             Profile::default(),
@@ -725,7 +739,7 @@ mod test {
         let (mut app, _tasks) = library();
         let (_, tasks) = {
             let (store, tasks) = channel();
-            app.ports = Ports::new(channel().0, store);
+            app.ports = Ports::new(channel().0, store, channel().0);
             ((), tasks)
         };
         act(&mut app, Report::Stroke(2, stroke()));
@@ -812,8 +826,7 @@ mod test {
                 .collect::<Vec<_>>()
         });
         let mut app = App::new(
-            tx,
-            store,
+            Ports::new(tx, store, channel().0),
             (1620, 2160),
             Vec::new(),
             Profile::default(),

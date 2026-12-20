@@ -1,11 +1,14 @@
 //! # Clock Module
 //!
-//! The local time of day and date, in the system's time zone.
+//! The local time of day and date, in the system's time zone, and the
+//! names of days.
 
 use libc::localtime_r;
 use libc::time;
 use libc::time_t;
 use libc::tm;
+use stepanova_core::version::Stamp;
+use time::OffsetDateTime;
 
 use std::mem;
 use std::ptr;
@@ -47,9 +50,25 @@ pub(crate) fn now() -> Now {
     }
 }
 
+/// The day of `at`, as "20 Dec 2026".
+pub(crate) fn day(at: Stamp) -> String {
+    let Ok(time) = OffsetDateTime::from_unix_timestamp(at.0 / 1000) else {
+        return String::new();
+    };
+    let date = time.date();
+    let month = date.month().to_string();
+    let short = month.get(..3).unwrap_or(&month);
+    format!("{} {short} {}", date.day(), date.year())
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn days_are_named_in_full() {
+        assert_eq!(day(Stamp(1_797_724_800_000)), "20 Dec 2026");
+    }
 
     #[test]
     fn the_local_time_is_in_range() {

@@ -1,42 +1,30 @@
 //! # App Module
 //!
-//! The app thread. It owns what is on screen (the library, the picker, or a
-//! note) and the tool in hand, hears what the screen and the input readers
-//! report, and answers with frames: strips for every area that changed,
-//! found by comparing a fresh scene with the one on the panel and adding the
-//! content the note says it touched. It never touches the panel itself.
-//!
-//! Every edit goes to the store's journal as it is made; a note is
-//! checkpointed after a quiet minute, when it is left, and on exit. A new
-//! note reaches the store only with its first edit.
+//! The app thread. It routes what the screen and the input readers report to
+//! the product area on screen (the library, the picker, or the open note),
+//! keeps the status indicator and quick settings, and answers with frames:
+//! strips for every area that changed, found by comparing a fresh scene with
+//! the one on the panel and adding the content the areas say they touched.
+//! It never touches the panel itself, and the areas reach the screen and the
+//! store only through its ports.
 
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
-use stepanova_core::version::Stamp;
-use time::OffsetDateTime;
 
-use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::iter;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
-use std::sync::mpsc::channel;
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::canvas::ink::Nib;
-use crate::canvas::ink::Shape;
-use crate::canvas::note::Note;
+use crate::canvas::desk::Desk;
 use crate::canvas::panels;
-use crate::canvas::panels::Kit;
 use crate::library::grid;
-use crate::library::grid::Card;
 use crate::library::picker;
-use crate::library::preview::preview;
 use crate::library::select;
-use crate::library::select::Selection;
+use crate::library::shelf::Shelf;
 use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::clock;
@@ -47,22 +35,19 @@ use crate::os::network;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
+use crate::ports::Ports;
 use crate::screen::Cmd;
-use crate::store::docs;
-use crate::store::docs::Loaded;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::paint;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
-use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 use crate::ui::widget;
 
 /* CONSTANTS */
 
-const QUIET: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(5);
 const MARGIN: (i32, i32) = (12, 10);
@@ -111,45 +96,18 @@ enum View {
 
 /// The app's state.
 pub(crate) struct App {
-    previews: HashMap<DocID, Picture>,
-    catalog: Vec<(DocID, Meta)>,
-    select: Option<Selection>,
-    undo: Option<Undo>,
     charge: Option<Charge>,
     battery: Option<u8>,
-    screen: Sender<Cmd>,
-    store: Sender<Task>,
     scene: Scene<Id>,
     checked: Instant,
     size: (i32, i32),
-    broken: bool,
-    entry: Entry,
+    ports: Ports,
+    shelf: Shelf,
     quick: bool,
-    lamp: Lamp,
     under: View,
+    lamp: Lamp,
     view: View,
-    note: Note,
-    kit: Kit,
-}
-
-/* STRUCTURES */
-
-/// What Undo restores after Done: the selection with its toggles, the
-/// entries as they were, and the documents deleted only once Undo is gone.
-struct Undo {
-    before: Vec<(DocID, Meta)>,
-    selection: Selection,
-    deleted: Vec<DocID>,
-    summary: String,
-}
-
-/// Where the open document stands in the store.
-struct Entry {
-    edited: Option<Instant>,
-    doc: Option<DocID>,
-    meta: Meta,
-    saved: u64,
-    seq: u64,
+    desk: Desk,
 }
 
 /* IMPLEMENTATIONS */
@@ -200,24 +158,17 @@ impl App {
         catalog: Vec<(DocID, Meta)>,
     ) -> Self {
         Self {
+            ports: Ports::new(screen, store),
             lamp: Lamp::at(light::level()),
+            shelf: Shelf::new(catalog),
             battery: battery::level(),
             charge: battery::charge(),
-            previews: HashMap::new(),
             checked: Instant::now(),
-            select: None,
-            undo: None,
-            entry: Entry::blank(),
-            note: Note::default(),
             under: View::Library,
             scene: Scene::new(),
             view: View::Library,
-            kit: Kit::default(),
-            broken: false,
+            desk: Desk::new(),
             quick: false,
-            catalog,
-            screen,
-            store,
             size,
         }
     }
@@ -226,10 +177,11 @@ impl App {
     /// Leaves the store durable and tells the screen to quit. Returns how
     /// many strokes the open note held.
     pub(crate) fn run(mut self, reports: Receiver<Report>) -> usize {
-        self.arm();
-        self.refresh();
+        self.desk.arm(&self.ports);
+        self.shelf
+            .fill(&self.ports, self.size.0);
         self.frame(vec![(self.area(), Class::Page)]);
-        while !self.broken
+        while !self.ports.broken()
             && let Some(first) = self.wait(&reports)
         {
             let batch: Vec<Report> = iter::once(first)
@@ -242,16 +194,16 @@ impl App {
                 .filter_map(|r| self.report(r))
                 .collect();
             self.frame(damage);
-            self.save();
+            self.desk.save(&mut self.ports);
             if stop.is_some() {
                 break;
             }
         }
-        self.forget();
+        self.shelf.forget(&mut self.ports);
         self.leave();
-        self.flush();
-        let _ = self.screen.send(Cmd::Quit);
-        self.note.len()
+        self.ports.flush();
+        self.ports.show(Cmd::Quit);
+        self.desk.len()
     }
 }
 
@@ -273,70 +225,58 @@ impl App {
             self.checked = Instant::now();
             self.frame(Vec::new());
         }
-        if self
-            .entry
-            .edited
-            .is_some_and(|t| t.elapsed() >= QUIET)
-        {
-            self.checkpoint();
-        }
+        self.desk.idle(&mut self.ports);
     }
 
     fn report(&mut self, report: Report) -> Damage {
-        if self.undo.is_some() && self.moves(&report) {
-            self.forget();
+        if self.shelf.undoable() && self.moves(&report) {
+            self.shelf.forget(&mut self.ports);
         }
         match report {
+            Report::Stroke(seq, stroke) => Some(self.desk.retire(
+                seq,
+                stroke,
+                &self.ports,
+            )),
             Report::Input(Event::Tap(at)) | Report::Tap(at) => self.tap(at),
-            Report::Input(Event::Press(at)) => self.press(at),
-            Report::Erase(at) => Some((self.note.erase(at), Class::Mark)),
-            Report::Stroke(seq, stroke) => self.retire(seq, stroke),
             Report::Input(Event::Pinch { from, to }) => self.pinch(from, to),
             Report::Input(Event::Swipe(side)) => self.swipe(side),
+            Report::Input(Event::Press(at)) => self.press(at),
+            Report::Erase(at) => Some(self.desk.erase(at)),
             Report::Input(_) | Report::Quit => None,
         }
     }
 
-    fn retire(&mut self, seq: u32, stroke: Stroke) -> Damage {
-        let refused = self.entry.meta.locked;
-        let area = match refused {
-            true => Shape::of(&stroke, &self.note.view()).bounds,
-            false => self.note.add(stroke),
-        };
-        let _ = self.screen.send(Cmd::Retire(seq));
-        Some((
-            area,
-            if refused { Class::Mark } else { Class::Ui },
-        ))
-    }
-
     fn tap(&mut self, at: Point) -> Damage {
         match self.scene.hit(at)? {
-            Id::Canvas(panels::Id::Undo) => {
-                Some((self.note.undo(), Class::Mark))
-            },
-            Id::Canvas(panels::Id::Redo) => {
-                Some((self.note.redo(), Class::Mark))
-            },
-            Id::Picker(picker::Id::Close) => self.go(self.under),
-            Id::Canvas(id) => {
-                if self.kit.tap(id).is_some() {
-                    self.arm();
-                }
+            Id::Grid(grid::Id::Doc(n)) if self.shelf.selecting() => {
+                self.shelf.pick(n);
                 None
             },
-            Id::Select(id) => self.choose(id),
-            Id::Picker(picker::Id::Blank) => self.blank(),
-            Id::Quick(id) => self.settle(id),
+            Id::Select(id) => {
+                self.shelf
+                    .choose(id, &mut self.ports);
+                None
+            },
             Id::Status => {
                 self.quick ^= true;
                 self.charge = battery::charge();
                 None
             },
-            Id::Grid(grid::Id::Doc(n)) if self.select.is_some() => self.pick(n),
+            Id::Picker(picker::Id::Close) => self.go(self.under),
+            Id::Picker(picker::Id::Blank) => self.blank(),
+            Id::Canvas(id) => self.desk.tap(id, &self.ports),
             Id::Grid(grid::Id::Doc(n)) => self.open(n),
+            Id::Quick(id) => self.settle(id),
             _ => None,
         }
+    }
+
+    fn press(&mut self, at: Point) -> Damage {
+        if let Some(Id::Grid(grid::Id::Doc(n))) = self.scene.hit(at) {
+            self.shelf.press(n);
+        }
+        None
     }
 
     fn swipe(&mut self, side: Side) -> Damage {
@@ -345,161 +285,39 @@ impl App {
                 self.under = self.view;
                 self.go(View::Picker)
             },
-            (View::Picker, Side::Left) => self.go(self.under),
             (View::Note, Side::Left) => {
                 self.leave();
                 self.go(View::Library)
             },
+            (View::Picker, Side::Left) => self.go(self.under),
             _ => None,
         }
     }
 
     fn pinch(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
-        if self.view != View::Note {
-            return None;
-        }
-        let view = self.note.view().pinch(from, to);
-        if view == self.note.view() {
-            return None;
-        }
-        self.note.look(view);
-        let _ = self
-            .screen
-            .send(Cmd::Viewport(view));
-        Some((self.area(), Class::Page))
+        let note = self.view == View::Note;
+        let moved = note
+            && self
+                .desk
+                .pinch(from, to, &self.ports);
+        moved.then(|| (self.area(), Class::Page))
     }
 
     fn settle(&mut self, id: quick::Id) -> Damage {
         match id {
-            quick::Id::Tile(quick::Tile::Refresh) => {
-                self.quick = false;
-                self.frame(Vec::new());
-                let _ = self.screen.send(Cmd::Clean);
-            },
-            quick::Id::Outside => self.quick = false,
             quick::Id::Step(_) | quick::Id::Boost | quick::Id::Lamp => {
                 self.lamp.tap(id);
                 light::set(self.lamp.level());
             },
-            quick::Id::Tile(_) | quick::Id::Card => {},
-        }
-        None
-    }
-
-    fn arm(&self) {
-        let nib = match self.entry.meta.locked {
-            true => Nib::Rest,
-            false => self.kit.nib(),
-        };
-        let _ = self.screen.send(Cmd::Nib(nib));
-    }
-}
-
-/* Utilities for App: multiselect */
-
-impl App {
-    fn press(&mut self, at: Point) -> Damage {
-        let Some(Id::Grid(grid::Id::Doc(n))) = self.scene.hit(at) else {
-            return None;
-        };
-        let (doc, _) = self.sorted().get(n).cloned()?;
-        if self.select.is_none() {
-            self.select = Some(Selection::new(doc, &self.catalog));
-        }
-        None
-    }
-
-    fn pick(&mut self, n: usize) -> Damage {
-        let (doc, _) = self.sorted().get(n).cloned()?;
-        let selection = self.select.as_mut()?;
-        selection.flip(doc, &self.catalog);
-        if selection.empty() {
-            self.select = None;
-        }
-        None
-    }
-
-    fn choose(&mut self, id: select::Id) -> Damage {
-        match id {
-            select::Id::Toggle(action) => {
-                if let Some(selection) = self.select.as_mut() {
-                    selection.tap(action);
-                }
+            quick::Id::Tile(quick::Tile::Refresh) => {
+                self.quick = false;
+                self.frame(Vec::new());
+                self.ports.show(Cmd::Clean);
             },
-            select::Id::Done => self.apply(),
-            select::Id::Undo => self.revert(),
-            select::Id::Count | select::Id::Bar => {},
+            quick::Id::Tile(_) | quick::Id::Card => {},
+            quick::Id::Outside => self.quick = false,
         }
         None
-    }
-
-    fn apply(&mut self) {
-        let Some(selection) = self.select.take() else {
-            return;
-        };
-        let batch = selection.batch();
-        let chosen: Vec<DocID> = selection.docs().collect();
-        let before: Vec<(DocID, Meta)> = self
-            .catalog
-            .iter()
-            .filter(|(doc, _)| chosen.contains(doc))
-            .cloned()
-            .collect();
-        let deleted = match batch.delete {
-            true => chosen.clone(),
-            false => Vec::new(),
-        };
-        self.catalog
-            .retain(|(doc, _)| !deleted.contains(doc));
-        let changed: Vec<(DocID, Meta)> = self
-            .catalog
-            .iter_mut()
-            .filter(|(doc, _)| chosen.contains(doc))
-            .map(|(doc, meta)| {
-                meta.hidden = batch.hide.unwrap_or(meta.hidden);
-                meta.locked = batch.lock.unwrap_or(meta.locked);
-                (*doc, meta.clone())
-            })
-            .collect();
-        changed
-            .into_iter()
-            .for_each(|(doc, meta)| self.keep(Task::Meta { meta, doc }));
-        self.undo = Some(Undo {
-            summary: batch.summary(chosen.len()),
-            selection,
-            deleted,
-            before,
-        });
-    }
-
-    fn revert(&mut self) {
-        let Some(undo) = self.undo.take() else {
-            return;
-        };
-        undo.before
-            .into_iter()
-            .for_each(|(doc, meta)| {
-                self.catalog
-                    .retain(|(d, _)| *d != doc);
-                self.catalog
-                    .push((doc, meta.clone()));
-                if !undo.deleted.contains(&doc) {
-                    self.keep(Task::Meta { meta, doc });
-                }
-            });
-        self.select = Some(undo.selection);
-    }
-
-    fn forget(&mut self) {
-        let Some(undo) = self.undo.take() else {
-            return;
-        };
-        undo.deleted
-            .into_iter()
-            .for_each(|doc| {
-                self.previews.remove(&doc);
-                self.keep(Task::Delete { doc });
-            });
     }
 
     fn moves(&self, report: &Report) -> bool {
@@ -520,13 +338,10 @@ impl App {
 impl App {
     fn go(&mut self, view: View) -> Damage {
         match view {
-            View::Note => {
-                let _ = self
-                    .screen
-                    .send(Cmd::Viewport(self.note.view()));
-                self.arm();
-            },
-            View::Library => self.refresh(),
+            View::Library => self
+                .shelf
+                .fill(&self.ports, self.size.0),
+            View::Note => self.desk.show(&self.ports),
             View::Picker => {},
         }
         self.view = view;
@@ -535,99 +350,30 @@ impl App {
 
     fn blank(&mut self) -> Damage {
         self.leave();
-        self.note = Note::default();
-        self.entry = Entry::blank();
+        self.desk.blank();
         self.go(View::Note)
     }
 
     fn open(&mut self, n: usize) -> Damage {
-        let (doc, meta) = self.sorted().get(n).cloned()?;
-        let loaded = self.load(doc)?;
+        let (doc, meta) = self.shelf.card(n)?;
+        let loaded = self.ports.load(doc)?;
         self.leave();
-        let meta = Meta {
-            opened: docs::now(),
-            ..meta
-        };
-        self.entry = Entry {
-            saved: loaded.seq,
-            seq: loaded.seq,
-            doc: Some(doc),
-            edited: None,
-            meta,
-        };
-        self.note = Note::open(loaded.doc);
-        self.list();
-        let meta = self.entry.meta.clone();
-        self.keep(Task::Meta { meta, doc });
+        let meta = self.desk.open(doc, meta, loaded);
+        self.shelf
+            .file(doc, meta.clone(), None);
+        self.ports
+            .keep(Task::Meta { meta, doc });
         self.go(View::Note)
     }
 
     fn leave(&mut self) {
-        self.checkpoint();
-        let Some(doc) = self.entry.doc else {
-            return;
-        };
-        self.list();
-        if let Some(picture) = preview(&self.note, self.size.0) {
-            self.previews.insert(doc, picture);
+        let width = self.size.0;
+        let left = self
+            .desk
+            .leave(&mut self.ports, width);
+        if let Some((doc, meta, picture)) = left {
+            self.shelf.file(doc, meta, picture);
         }
-    }
-
-    fn list(&mut self) {
-        let Some(doc) = self.entry.doc else {
-            return;
-        };
-        self.catalog
-            .retain(|(d, _)| *d != doc);
-        self.catalog
-            .push((doc, self.entry.meta.clone()));
-    }
-
-    fn refresh(&mut self) {
-        let missing: Vec<DocID> = self
-            .catalog
-            .iter()
-            .map(|(doc, _)| *doc)
-            .filter(|doc| !self.previews.contains_key(doc))
-            .collect();
-        missing
-            .into_iter()
-            .for_each(|doc| {
-                let note = self
-                    .load(doc)
-                    .map(|l| Note::open(l.doc));
-                let picture = note.and_then(|n| preview(&n, self.size.0));
-                if let Some(picture) = picture {
-                    self.previews.insert(doc, picture);
-                }
-            });
-    }
-
-    fn sorted(&self) -> Vec<(DocID, Meta)> {
-        let mut sorted: Vec<(DocID, Meta)> = self
-            .catalog
-            .iter()
-            .filter(|(_, meta)| !meta.hidden)
-            .cloned()
-            .collect();
-        sorted.sort_by_key(|(_, meta)| Reverse(meta.opened));
-        sorted
-    }
-
-    fn cards(&self) -> Vec<Card> {
-        self.sorted()
-            .into_iter()
-            .map(|(doc, meta)| Card {
-                date: format!("Created {}", day(meta.created)),
-                chosen: self
-                    .select
-                    .as_ref()
-                    .map(|s| s.has(doc)),
-                preview: self.previews.get(&doc).cloned(),
-                locked: meta.locked,
-                title: meta.title,
-            })
-            .collect()
     }
 }
 
@@ -655,16 +401,19 @@ impl App {
             return;
         }
         let holes = self.scene.holes().to_vec();
-        let _ = self
-            .screen
-            .send(Cmd::Frame { strips, holes });
+        self.ports
+            .show(Cmd::Frame { strips, holes });
     }
 
     fn view(&self) -> Scene<Id> {
         let mut scene = Scene::new();
         match self.view {
-            View::Library => self.library(&mut scene),
-            View::Note => panels::view(&mut scene, self.size, &self.kit),
+            View::Library => self
+                .shelf
+                .view(&mut scene, self.size),
+            View::Note => self
+                .desk
+                .view(&mut scene, self.size),
             View::Picker => picker::view(&mut scene, self.size),
         }
         if let Some(level) = self.battery {
@@ -686,20 +435,10 @@ impl App {
         scene
     }
 
-    fn library(&self, scene: &mut Scene<Id>) {
-        grid::view(scene, self.size, &self.cards());
-        if let Some(selection) = &self.select {
-            select::bar(scene, self.size, selection);
-        }
-        if let Some(undo) = &self.undo {
-            select::undo(scene, self.size, &undo.summary);
-        }
-    }
-
     fn strip(&self, area: Area, class: Class) -> Strip {
         let mut strip = Strip::new(area, class);
         if self.view == View::Note {
-            self.note
+            self.desk
                 .paint(&mut strip.pixels());
         }
         strip.draw(&self.scene);
@@ -709,109 +448,6 @@ impl App {
     fn area(&self) -> Area {
         Area::sized(0, 0, self.size.0, self.size.1)
     }
-}
-
-/* Utilities for App: the store */
-
-impl App {
-    fn save(&mut self) {
-        let edits = self.note.drain();
-        if edits.is_empty() {
-            return;
-        }
-        let doc = self.created();
-        edits.into_iter().for_each(|edit| {
-            self.entry.seq += 1;
-            let seq = self.entry.seq;
-            self.keep(Task::Journal { edit, doc, seq });
-        });
-        self.entry.edited = Some(Instant::now());
-    }
-
-    fn created(&mut self) -> DocID {
-        if let Some(doc) = self.entry.doc {
-            return doc;
-        }
-        let doc = docs::fresh();
-        let meta = self.entry.meta.clone();
-        self.keep(Task::Create { meta, doc });
-        self.entry.doc = Some(doc);
-        doc
-    }
-
-    fn checkpoint(&mut self) {
-        self.save();
-        let Some(doc) = self.entry.doc else {
-            return;
-        };
-        if self.entry.seq == self.entry.saved {
-            return;
-        }
-        self.keep(Task::Checkpoint {
-            tree: self.note.doc().tree(),
-            next: self.note.doc().next(),
-            seq: self.entry.seq,
-            doc,
-        });
-        self.entry.saved = self.entry.seq;
-        self.entry.edited = None;
-    }
-
-    fn keep(&mut self, task: Task) {
-        if self.store.send(task).is_err() && !self.broken {
-            eprintln!("stepanova: the store stopped; quitting");
-            self.broken = true;
-        }
-    }
-
-    fn load(&self, doc: DocID) -> Option<Loaded> {
-        let (reply, answer) = channel();
-        self.store
-            .send(Task::Load { reply, doc })
-            .ok()?;
-        answer.recv().ok()?
-    }
-
-    fn flush(&self) {
-        let (done, wait) = channel();
-        if self
-            .store
-            .send(Task::Flush(done))
-            .is_ok()
-        {
-            let _ = wait.recv();
-        }
-    }
-}
-
-impl Entry {
-    fn blank() -> Self {
-        let now = docs::now();
-        let meta = Meta {
-            title: format!("Note, {}", day(now)),
-            created: now,
-            opened: now,
-            hidden: false,
-            locked: false,
-        };
-        Self {
-            edited: None,
-            doc: None,
-            saved: 0,
-            seq: 0,
-            meta,
-        }
-    }
-}
-
-fn day(at: Stamp) -> String {
-    let Ok(time) = OffsetDateTime::from_unix_timestamp(at.0 / 1000) else {
-        return String::new();
-    };
-    let date = time.date();
-    let month = date.month().to_string();
-    let short = month.get(..3).unwrap_or(&month);
-    format!("{} {short} {}", date.day(), date.year())
 }
 
 fn exit(report: &Report) -> bool {
@@ -826,12 +462,16 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
+    use std::sync::mpsc::channel;
+
     use crate::canvas::ink::Color;
     use crate::canvas::ink::Ink;
     use crate::canvas::ink::Mark;
+    use crate::canvas::ink::Nib;
     use crate::canvas::ink::Width;
     use crate::canvas::viewport::Viewport;
 
+    const THUMB: Point = Point { x: 200, y: 300 };
     const BLANK: Point = Point { x: 200, y: 500 };
     const UNDO: Point = Point { x: 1421, y: 33 };
     const PEN: Point = Point { x: 33, y: 1033 };
@@ -846,123 +486,87 @@ mod test {
     }
 
     fn stroke() -> Stroke {
-        let mut ink = Ink::new(
-            Mark::ink(Width::Medium, Color::Black),
-            Viewport::default(),
-        );
+        let mark = Mark::ink(Width::Medium, Color::Black);
+        let mut ink = Ink::new(mark, Viewport::default());
         ink.push(Point::new(500, 500), 100);
         ink.push(Point::new(700, 520), 100);
         ink.glyph().unwrap()
     }
 
+    fn act(app: &mut App, report: Report) {
+        let damage = app.report(report);
+        app.frame(damage.into_iter().collect());
+        app.desk.save(&mut app.ports);
+    }
+
     fn note() -> (App, Receiver<Cmd>, Receiver<Task>) {
         let (mut app, rx, tasks) = app();
-        app.report(Report::Input(Event::Swipe(Side::Right)));
-        app.frame(Vec::new());
-        app.report(Report::Tap(BLANK));
-        app.frame(Vec::new());
+        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, Report::Tap(BLANK));
         while rx.try_recv().is_ok() {}
         (app, rx, tasks)
     }
 
-    #[test]
-    fn days_are_named_in_full() {
-        assert_eq!(day(Stamp(1_797_724_800_000)), "20 Dec 2026");
+    fn library() -> (App, Receiver<Task>) {
+        let (mut app, _rx, tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Event::Swipe(Side::Left).into());
+        while tasks.try_recv().is_ok() {}
+        (app, tasks)
     }
 
     #[test]
     fn a_blank_note_comes_from_the_picker() {
         let (mut app, _rx, _tasks) = app();
         assert_eq!(app.view, View::Library);
-        app.report(Report::Input(Event::Swipe(Side::Right)));
+        act(&mut app, Event::Swipe(Side::Right).into());
         assert_eq!(app.view, View::Picker);
-        app.frame(Vec::new());
-        app.report(Report::Tap(BLANK));
+        act(&mut app, Report::Tap(BLANK));
         assert_eq!(app.view, View::Note);
-        assert!(app.entry.doc.is_none());
+        assert_eq!(app.desk.len(), 0);
     }
 
     #[test]
-    fn an_untouched_note_is_never_created() {
+    fn an_untouched_note_never_reaches_the_library() {
         let (mut app, _rx, tasks) = note();
-        app.report(Report::Input(Event::Swipe(Side::Left)));
+        act(&mut app, Event::Swipe(Side::Left).into());
         assert_eq!(app.view, View::Library);
-        assert!(app.catalog.is_empty());
+        assert!(app.shelf.card(0).is_none());
         assert!(tasks.try_recv().is_err());
     }
 
     #[test]
-    fn a_note_reaches_the_store_and_the_library_with_its_first_edit() {
-        let (mut app, _rx, tasks) = note();
-        app.report(Report::Stroke(1, stroke()));
-        app.save();
-        assert!(matches!(
-            tasks.try_recv(),
-            Ok(Task::Create { .. })
-        ));
-        assert!(matches!(
-            tasks.try_recv(),
-            Ok(Task::Journal { seq: 1, .. })
-        ));
-        app.report(Report::Input(Event::Swipe(Side::Left)));
-        assert!(matches!(
-            tasks.try_recv(),
-            Ok(Task::Checkpoint { seq: 1, .. })
-        ));
-        assert_eq!(app.catalog.len(), 1);
-        assert_eq!(app.cards()[0].title, app.entry.meta.title);
-        assert!(app.cards()[0].preview.is_some());
+    fn a_left_note_joins_the_library() {
+        let (app, _tasks) = library();
+        assert_eq!(app.view, View::Library);
+        assert!(app.shelf.card(0).is_some());
     }
 
     #[test]
-    fn leaving_journals_pending_edits_before_the_checkpoint() {
-        let (mut app, _rx, tasks) = note();
-        app.report(Report::Stroke(1, stroke()));
-        app.report(Report::Input(Event::Swipe(Side::Left)));
-        app.save();
-        let sent: Vec<Task> = tasks.try_iter().collect();
-        assert!(matches!(sent[0], Task::Create { .. }));
-        assert!(matches!(sent[1], Task::Journal { seq: 1, .. }));
-        assert!(matches!(sent[2], Task::Checkpoint { seq: 1, .. }));
-        assert_eq!(sent.len(), 3);
-        assert_eq!(app.catalog.len(), 1);
-    }
-
-    fn library() -> (App, Receiver<Task>) {
-        let (mut app, _rx, tasks) = note();
-        app.report(Report::Stroke(1, stroke()));
-        app.report(Report::Input(Event::Swipe(Side::Left)));
-        app.frame(Vec::new());
-        while tasks.try_recv().is_ok() {}
-        (app, tasks)
+    fn a_left_note_hidden_in_the_library_stays_hidden() {
+        let (mut app, _tasks) = library();
+        act(&mut app, Event::Press(THUMB).into());
+        let hide = select::Id::Toggle(select::Action::Hide);
+        app.shelf
+            .choose(hide, &mut app.ports);
+        app.shelf
+            .choose(select::Id::Done, &mut app.ports);
+        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, Report::Tap(BLANK));
+        assert!(app.shelf.card(0).is_none());
     }
 
     #[test]
-    fn hiding_from_multiselect_can_be_undone() {
+    fn deleting_happens_once_the_next_gesture_lets_go_of_undo() {
         let (mut app, tasks) = library();
-        let thumb = Point::new(200, 300);
-        app.report(Report::Input(Event::Press(thumb)));
-        assert!(app.select.is_some());
-        app.choose(select::Id::Toggle(select::Action::Hide));
-        app.choose(select::Id::Done);
-        assert!(app.cards().is_empty());
-        let meta = tasks.try_recv();
-        assert!(matches!(meta, Ok(Task::Meta { meta, .. }) if meta.hidden));
-        app.choose(select::Id::Undo);
-        assert_eq!(app.cards().len(), 1);
-        assert!(app.select.is_some());
-    }
-
-    #[test]
-    fn deleting_waits_until_undo_is_gone() {
-        let (mut app, tasks) = library();
-        app.report(Report::Input(Event::Press(Point::new(200, 300))));
-        app.choose(select::Id::Toggle(select::Action::Delete));
-        app.choose(select::Id::Done);
-        app.frame(Vec::new());
-        assert!(app.cards().is_empty());
+        act(&mut app, Event::Press(THUMB).into());
+        let delete = select::Id::Toggle(select::Action::Delete);
+        app.shelf
+            .choose(delete, &mut app.ports);
+        app.shelf
+            .choose(select::Id::Done, &mut app.ports);
         assert!(tasks.try_recv().is_err());
-        app.report(Report::Input(Event::Swipe(Side::Right)));
+        act(&mut app, Event::Swipe(Side::Right).into());
         assert!(matches!(
             tasks.try_recv(),
             Ok(Task::Delete { .. })
@@ -970,27 +574,10 @@ mod test {
     }
 
     #[test]
-    fn a_locked_note_rests_the_pen_and_refuses_ink() {
-        let (mut app, rx, _tasks) = note();
-        app.entry.meta.locked = true;
-        app.go(View::Note);
-        let cmds: Vec<Cmd> = rx.try_iter().collect();
-        assert!(
-            cmds.iter()
-                .any(|c| matches!(c, Cmd::Nib(Nib::Rest)))
-        );
-        let wiped = app.report(Report::Stroke(7, stroke()));
-        assert!(wiped.is_some_and(|(area, _)| !area.empty()));
-        assert_eq!(app.note.len(), 0);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Retire(7))));
-    }
-
-    #[test]
     fn tools_and_undo_work_in_a_note() {
         let (mut app, rx, _tasks) = note();
         let highlighter = Point::new(PEN.x, PEN.y + 62);
-        let damage = app.report(Report::Tap(highlighter));
-        app.frame(damage.into_iter().collect());
+        act(&mut app, Report::Tap(highlighter));
         let cmds: Vec<Cmd> = rx.try_iter().collect();
         let mark = Mark::highlight();
         assert!(matches!(cmds[0], Cmd::Nib(Nib::Mark(m)) if m == mark));
@@ -999,7 +586,7 @@ mod test {
         let inside =
             |(area, _): (Area, Class)| area.contains(Point::new(600, 510));
         assert!(undone.is_some_and(inside));
-        assert_eq!(app.note.len(), 0);
+        assert_eq!(app.desk.len(), 0);
     }
 
     #[test]
@@ -1013,7 +600,7 @@ mod test {
             .send(Report::Stroke(1, stroke()))
             .unwrap();
         reports
-            .send(Report::Input(Event::Power))
+            .send(Event::Power.into())
             .unwrap();
         assert_eq!(app.run(inbox), 1);
     }

@@ -9,17 +9,20 @@
 
 mod app;
 mod screen;
+mod ports;
 mod canvas {
+    pub(crate) mod desk;
     pub(crate) mod ink;
     pub(crate) mod note;
     pub(crate) mod panels;
+    pub(crate) mod preview;
     pub(crate) mod viewport;
 }
 mod library {
     pub(crate) mod grid;
     pub(crate) mod picker;
-    pub(crate) mod preview;
     pub(crate) mod select;
+    pub(crate) mod shelf;
 }
 mod os {
     pub(crate) mod battery;

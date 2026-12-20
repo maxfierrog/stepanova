@@ -1,0 +1,385 @@
+//! # Desk Module
+//!
+//! The open note: its document, where it stands in the store, and the
+//! instruments in hand, which stay when another note is opened. Strokes,
+//! erasing, undo and redo, and pinches change it. Every edit goes to the
+//! journal as it is made, and the note is checkpointed after a quiet minute
+//! and whenever it is left. A new note reaches the store only with its first
+//! edit; a locked note keeps the pen at rest and refuses ink.
+
+use stepanova_core::glyph::Stroke;
+use stepanova_core::hash::DocID;
+use stepanova_core::meta::Meta;
+
+use std::hash::Hash;
+use std::time::Duration;
+use std::time::Instant;
+
+use crate::canvas::ink::Nib;
+use crate::canvas::ink::Shape;
+use crate::canvas::note::Note;
+use crate::canvas::panels;
+use crate::canvas::panels::Kit;
+use crate::canvas::preview::preview;
+use crate::os::clock::day;
+use crate::ports::Ports;
+use crate::screen::Cmd;
+use crate::store::docs;
+use crate::store::docs::Loaded;
+use crate::store::docs::Task;
+use crate::ui::geom::Area;
+use crate::ui::geom::Point;
+use crate::ui::paint::Class;
+use crate::ui::pixels::Pixels;
+use crate::ui::scene::Picture;
+use crate::ui::scene::Scene;
+
+/* CONSTANTS */
+
+const QUIET: Duration = Duration::from_secs(60);
+
+/* API STRUCTURES */
+
+/// The open note and the instruments.
+pub(crate) struct Desk {
+    entry: Entry,
+    note: Note,
+    kit: Kit,
+}
+
+/* STRUCTURES */
+
+/// Where the open note stands in the store.
+struct Entry {
+    edited: Option<Instant>,
+    doc: Option<DocID>,
+    meta: Meta,
+    saved: u64,
+    seq: u64,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Desk {
+    /// A new, empty note with the pen in hand.
+    pub(crate) fn new() -> Self {
+        Self {
+            entry: Entry::blank(),
+            note: Note::default(),
+            kit: Kit::default(),
+        }
+    }
+
+    /// Puts a new, empty note on the desk. Leave the old one first.
+    pub(crate) fn blank(&mut self) {
+        self.entry = Entry::blank();
+        self.note = Note::default();
+    }
+
+    /// Puts `doc`, as loaded, on the desk, and returns its catalog entry
+    /// with the time it was opened. Leave the old note first.
+    pub(crate) fn open(
+        &mut self,
+        doc: DocID,
+        meta: Meta,
+        loaded: Loaded,
+    ) -> Meta {
+        let meta = Meta {
+            opened: docs::now(),
+            ..meta
+        };
+        self.entry = Entry {
+            meta: meta.clone(),
+            saved: loaded.seq,
+            seq: loaded.seq,
+            doc: Some(doc),
+            edited: None,
+        };
+        self.note = Note::open(loaded.doc);
+        meta
+    }
+
+    /// Tells the screen how to show the note and what the pen does.
+    pub(crate) fn show(&self, ports: &Ports) {
+        ports.show(Cmd::Viewport(self.note.view()));
+        self.arm(ports);
+    }
+
+    /// Tells the screen what the pen does: nothing on a locked note.
+    pub(crate) fn arm(&self, ports: &Ports) {
+        let nib = match self.entry.meta.locked {
+            true => Nib::Rest,
+            false => self.kit.nib(),
+        };
+        ports.show(Cmd::Nib(nib));
+    }
+
+    /// Takes a finished stroke from the screen, which stops painting it wet.
+    /// Returns the area to repaint: where a highlight settles, or where a
+    /// refused stroke must be wiped.
+    pub(crate) fn retire(
+        &mut self,
+        seq: u32,
+        stroke: Stroke,
+        ports: &Ports,
+    ) -> (Area, Class) {
+        let refused = self.entry.meta.locked;
+        let damage = match refused {
+            true => (
+                Shape::of(&stroke, &self.note.view()).bounds,
+                Class::Mark,
+            ),
+            false => (self.note.add(stroke), Class::Ui),
+        };
+        ports.show(Cmd::Retire(seq));
+        damage
+    }
+
+    /// Erases the strokes near `at`.
+    pub(crate) fn erase(&mut self, at: Point) -> (Area, Class) {
+        (self.note.erase(at), Class::Mark)
+    }
+
+    /// Applies a tap on the note's panels.
+    pub(crate) fn tap(
+        &mut self,
+        id: panels::Id,
+        ports: &Ports,
+    ) -> Option<(Area, Class)> {
+        match id {
+            panels::Id::Undo => Some((self.note.undo(), Class::Mark)),
+            panels::Id::Redo => Some((self.note.redo(), Class::Mark)),
+            _ => {
+                if self.kit.tap(id).is_some() {
+                    self.arm(ports);
+                }
+                None
+            },
+        }
+    }
+
+    /// Moves the view after a pinch. Returns whether it changed.
+    pub(crate) fn pinch(
+        &mut self,
+        from: [Point; 2],
+        to: [Point; 2],
+        ports: &Ports,
+    ) -> bool {
+        let view = self.note.view().pinch(from, to);
+        if view == self.note.view() {
+            return false;
+        }
+        self.note.look(view);
+        ports.show(Cmd::Viewport(view));
+        true
+    }
+
+    /// Sends the edits made since the last call to the journal, creating the
+    /// note in the store with its first edit.
+    pub(crate) fn save(&mut self, ports: &mut Ports) {
+        let edits = self.note.drain();
+        if edits.is_empty() {
+            return;
+        }
+        let doc = self.created(ports);
+        edits.into_iter().for_each(|edit| {
+            self.entry.seq += 1;
+            let seq = self.entry.seq;
+            ports.keep(Task::Journal { edit, doc, seq });
+        });
+        self.entry.edited = Some(Instant::now());
+    }
+
+    /// Checkpoints the note if it has been quiet for a minute.
+    pub(crate) fn idle(&mut self, ports: &mut Ports) {
+        if self
+            .entry
+            .edited
+            .is_some_and(|t| t.elapsed() >= QUIET)
+        {
+            self.checkpoint(ports);
+        }
+    }
+
+    /// Checkpoints the note and takes it off the books: returns its catalog
+    /// entry and preview at a `width` pixel screen once, and nothing after
+    /// until another note is put on the desk, so an entry the library has
+    /// changed since is never filed again. A note never created returns
+    /// nothing.
+    pub(crate) fn leave(
+        &mut self,
+        ports: &mut Ports,
+        width: i32,
+    ) -> Option<(DocID, Meta, Option<Picture>)> {
+        self.checkpoint(ports);
+        let doc = self.entry.doc.take()?;
+        let picture = preview(&self.note, width);
+        Some((doc, self.entry.meta.clone(), picture))
+    }
+
+    /// Adds the note's panels on a `size` screen.
+    pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
+    where
+        I: Copy + Eq + Hash + From<panels::Id>,
+    {
+        panels::view(scene, size, &self.kit);
+    }
+
+    /// Stamps the note's strokes.
+    pub(crate) fn paint(&self, px: &mut Pixels) {
+        self.note.paint(px);
+    }
+
+    /// How many strokes the note holds.
+    pub(crate) fn len(&self) -> usize {
+        self.note.len()
+    }
+}
+
+/* Utilities for Desk */
+
+impl Desk {
+    fn created(&mut self, ports: &mut Ports) -> DocID {
+        if let Some(doc) = self.entry.doc {
+            return doc;
+        }
+        let doc = docs::fresh();
+        let meta = self.entry.meta.clone();
+        ports.keep(Task::Create { meta, doc });
+        self.entry.doc = Some(doc);
+        doc
+    }
+
+    fn checkpoint(&mut self, ports: &mut Ports) {
+        self.save(ports);
+        let Some(doc) = self.entry.doc else {
+            return;
+        };
+        if self.entry.seq == self.entry.saved {
+            return;
+        }
+        ports.keep(Task::Checkpoint {
+            tree: self.note.doc().tree(),
+            next: self.note.doc().next(),
+            seq: self.entry.seq,
+            doc,
+        });
+        self.entry.saved = self.entry.seq;
+        self.entry.edited = None;
+    }
+}
+
+impl Entry {
+    fn blank() -> Self {
+        let now = docs::now();
+        let meta = Meta {
+            title: format!("Note, {}", day(now)),
+            created: now,
+            opened: now,
+            hidden: false,
+            locked: false,
+        };
+        Self {
+            edited: None,
+            doc: None,
+            saved: 0,
+            seq: 0,
+            meta,
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::sync::mpsc::Receiver;
+    use std::sync::mpsc::channel;
+
+    use crate::canvas::ink::Color;
+    use crate::canvas::ink::Ink;
+    use crate::canvas::ink::Mark;
+    use crate::canvas::ink::Width;
+    use crate::canvas::viewport::Viewport;
+
+    fn ports() -> (Ports, Receiver<Cmd>, Receiver<Task>) {
+        let (screen, cmds) = channel();
+        let (store, tasks) = channel();
+        (Ports::new(screen, store), cmds, tasks)
+    }
+
+    fn stroke() -> Stroke {
+        let mark = Mark::ink(Width::Medium, Color::Black);
+        let mut ink = Ink::new(mark, Viewport::default());
+        ink.push(Point::new(500, 500), 100);
+        ink.push(Point::new(700, 520), 100);
+        ink.glyph().unwrap()
+    }
+
+    #[test]
+    fn a_note_reaches_the_store_with_its_first_edit() {
+        let (mut ports, _cmds, tasks) = ports();
+        let mut desk = Desk::new();
+        desk.save(&mut ports);
+        assert!(tasks.try_recv().is_err());
+        desk.retire(1, stroke(), &ports);
+        desk.save(&mut ports);
+        assert!(matches!(
+            tasks.try_recv(),
+            Ok(Task::Create { .. })
+        ));
+        assert!(matches!(
+            tasks.try_recv(),
+            Ok(Task::Journal { seq: 1, .. })
+        ));
+        let left = desk.leave(&mut ports, 1620);
+        assert!(matches!(
+            tasks.try_recv(),
+            Ok(Task::Checkpoint { seq: 1, .. })
+        ));
+        assert!(left.is_some_and(|(_, _, picture)| picture.is_some()));
+        desk.leave(&mut ports, 1620);
+        assert!(tasks.try_recv().is_err());
+    }
+
+    #[test]
+    fn leaving_journals_pending_edits_before_the_checkpoint() {
+        let (mut ports, _cmds, tasks) = ports();
+        let mut desk = Desk::new();
+        desk.retire(1, stroke(), &ports);
+        desk.leave(&mut ports, 1620);
+        let sent: Vec<Task> = tasks.try_iter().collect();
+        assert!(matches!(sent[0], Task::Create { .. }));
+        assert!(matches!(sent[1], Task::Journal { seq: 1, .. }));
+        assert!(matches!(sent[2], Task::Checkpoint { seq: 1, .. }));
+        assert_eq!(sent.len(), 3);
+    }
+
+    #[test]
+    fn an_untouched_note_is_never_created() {
+        let (mut ports, _cmds, tasks) = ports();
+        let mut desk = Desk::new();
+        assert!(
+            desk.leave(&mut ports, 1620)
+                .is_none()
+        );
+        assert!(tasks.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_locked_note_rests_the_pen_and_refuses_ink() {
+        let (ports, cmds, _tasks) = ports();
+        let mut desk = Desk::new();
+        desk.entry.meta.locked = true;
+        desk.show(&ports);
+        let sent: Vec<Cmd> = cmds.try_iter().collect();
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, Cmd::Nib(Nib::Rest)))
+        );
+        let (area, _) = desk.retire(7, stroke(), &ports);
+        assert!(!area.empty());
+        assert_eq!(desk.len(), 0);
+        assert!(matches!(cmds.try_recv(), Ok(Cmd::Retire(7))));
+    }
+}

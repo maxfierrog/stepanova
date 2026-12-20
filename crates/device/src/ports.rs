@@ -1,0 +1,76 @@
+//! # Ports Module
+//!
+//! The app thread's lines out: commands to the screen thread and tasks to the
+//! store thread. The product areas act through them, so they never hold the
+//! channels themselves. Once a task cannot reach the store, the app counts as
+//! broken and stops, rather than writing into the void.
+
+use stepanova_core::hash::DocID;
+
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::channel;
+
+use crate::screen::Cmd;
+use crate::store::docs::Loaded;
+use crate::store::docs::Task;
+
+/* API STRUCTURES */
+
+/// The app's channels to the screen and the store.
+pub(crate) struct Ports {
+    screen: Sender<Cmd>,
+    store: Sender<Task>,
+    broken: bool,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Ports {
+    /// Lines to `screen` and `store`.
+    pub(crate) fn new(screen: Sender<Cmd>, store: Sender<Task>) -> Self {
+        Self {
+            broken: false,
+            screen,
+            store,
+        }
+    }
+
+    /// Tells the screen `cmd`.
+    pub(crate) fn show(&self, cmd: Cmd) {
+        let _ = self.screen.send(cmd);
+    }
+
+    /// Asks the store for `task`.
+    pub(crate) fn keep(&mut self, task: Task) {
+        if self.store.send(task).is_err() && !self.broken {
+            eprintln!("stepanova: the store stopped; quitting");
+            self.broken = true;
+        }
+    }
+
+    /// Loads `doc` as of every task asked for before.
+    pub(crate) fn load(&self, doc: DocID) -> Option<Loaded> {
+        let (reply, answer) = channel();
+        self.store
+            .send(Task::Load { reply, doc })
+            .ok()?;
+        answer.recv().ok()?
+    }
+
+    /// Waits until the store has made everything durable.
+    pub(crate) fn flush(&self) {
+        let (done, wait) = channel();
+        if self
+            .store
+            .send(Task::Flush(done))
+            .is_ok()
+        {
+            let _ = wait.recv();
+        }
+    }
+
+    /// Whether the store can no longer be reached.
+    pub(crate) fn broken(&self) -> bool {
+        self.broken
+    }
+}

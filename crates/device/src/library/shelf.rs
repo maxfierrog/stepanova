@@ -1,0 +1,325 @@
+//! # Shelf Module
+//!
+//! The library's state: every document's catalog entry, the previews drawn
+//! so far, the multiselect in progress, and what Undo would restore after
+//! Done. Hidden documents stay in the catalog but off the grid, which shows
+//! the newest opened first. Deleting waits until Undo is gone.
+
+use stepanova_core::hash::DocID;
+use stepanova_core::meta::Meta;
+
+use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::hash::Hash;
+
+use crate::canvas::note::Note;
+use crate::canvas::preview::preview;
+use crate::library::grid;
+use crate::library::grid::Card;
+use crate::library::select;
+use crate::library::select::Selection;
+use crate::os::clock::day;
+use crate::ports::Ports;
+use crate::store::docs::Task;
+use crate::ui::scene::Picture;
+use crate::ui::scene::Scene;
+
+/* API STRUCTURES */
+
+/// The documents in the library.
+pub(crate) struct Shelf {
+    previews: HashMap<DocID, Picture>,
+    catalog: Vec<(DocID, Meta)>,
+    select: Option<Selection>,
+    undo: Option<Undo>,
+}
+
+/* STRUCTURES */
+
+/// What Undo restores after Done: the selection with its toggles, the
+/// entries as they were, and the documents deleted only once Undo is gone.
+struct Undo {
+    before: Vec<(DocID, Meta)>,
+    selection: Selection,
+    deleted: Vec<DocID>,
+    summary: String,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Shelf {
+    /// The library of `catalog`, with no previews drawn yet.
+    pub(crate) fn new(catalog: Vec<(DocID, Meta)>) -> Self {
+        Self {
+            previews: HashMap::new(),
+            select: None,
+            undo: None,
+            catalog,
+        }
+    }
+
+    /// The document `n` cards into the grid.
+    pub(crate) fn card(&self, n: usize) -> Option<(DocID, Meta)> {
+        self.sorted().get(n).cloned()
+    }
+
+    /// Files `doc` under `meta`, replacing its old entry, with `picture` as
+    /// its preview if there is one.
+    pub(crate) fn file(
+        &mut self,
+        doc: DocID,
+        meta: Meta,
+        picture: Option<Picture>,
+    ) {
+        self.catalog
+            .retain(|(d, _)| *d != doc);
+        self.catalog.push((doc, meta));
+        if let Some(picture) = picture {
+            self.previews.insert(doc, picture);
+        }
+    }
+
+    /// Draws the previews still missing, at a `width` pixel screen.
+    pub(crate) fn fill(&mut self, ports: &Ports, width: i32) {
+        let missing: Vec<DocID> = self
+            .catalog
+            .iter()
+            .map(|(doc, _)| *doc)
+            .filter(|doc| !self.previews.contains_key(doc))
+            .collect();
+        missing
+            .into_iter()
+            .for_each(|doc| {
+                let note = ports
+                    .load(doc)
+                    .map(|l| Note::open(l.doc));
+                let picture = note.and_then(|n| preview(&n, width));
+                if let Some(picture) = picture {
+                    self.previews.insert(doc, picture);
+                }
+            });
+    }
+
+    /// Whether a multiselect is in progress.
+    pub(crate) fn selecting(&self) -> bool {
+        self.select.is_some()
+    }
+
+    /// Whether Done can still be undone.
+    pub(crate) fn undoable(&self) -> bool {
+        self.undo.is_some()
+    }
+
+    /// Starts a multiselect with card `n`, unless one is in progress.
+    pub(crate) fn press(&mut self, n: usize) {
+        let Some((doc, _)) = self.card(n) else {
+            return;
+        };
+        if self.select.is_none() {
+            self.select = Some(Selection::new(doc, &self.catalog));
+        }
+    }
+
+    /// Selects or deselects card `n`, ending the multiselect once nothing is
+    /// selected.
+    pub(crate) fn pick(&mut self, n: usize) {
+        let Some((doc, _)) = self.card(n) else {
+            return;
+        };
+        let Some(selection) = self.select.as_mut() else {
+            return;
+        };
+        selection.flip(doc, &self.catalog);
+        if selection.empty() {
+            self.select = None;
+        }
+    }
+
+    /// Applies a tap on the multiselect bar or on Undo.
+    pub(crate) fn choose(&mut self, id: select::Id, ports: &mut Ports) {
+        match id {
+            select::Id::Toggle(action) => {
+                if let Some(selection) = self.select.as_mut() {
+                    selection.tap(action);
+                }
+            },
+            select::Id::Done => self.apply(ports),
+            select::Id::Undo => self.revert(ports),
+            select::Id::Count | select::Id::Bar => {},
+        }
+    }
+
+    /// Lets go of Undo, deleting for good what Done deleted.
+    pub(crate) fn forget(&mut self, ports: &mut Ports) {
+        let Some(undo) = self.undo.take() else {
+            return;
+        };
+        undo.deleted
+            .into_iter()
+            .for_each(|doc| {
+                self.previews.remove(&doc);
+                ports.keep(Task::Delete { doc });
+            });
+    }
+
+    /// Adds the grid, the multiselect bar, and Undo on a `size` screen.
+    pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
+    where
+        I: Copy + Eq + Hash + From<grid::Id> + From<select::Id>,
+    {
+        grid::view(scene, size, &self.cards());
+        if let Some(selection) = &self.select {
+            select::bar(scene, size, selection);
+        }
+        if let Some(undo) = &self.undo {
+            select::undo(scene, size, &undo.summary);
+        }
+    }
+}
+
+/* Utilities for Shelf */
+
+impl Shelf {
+    fn apply(&mut self, ports: &mut Ports) {
+        let Some(selection) = self.select.take() else {
+            return;
+        };
+        let batch = selection.batch();
+        let chosen: Vec<DocID> = selection.docs().collect();
+        let before: Vec<(DocID, Meta)> = self
+            .catalog
+            .iter()
+            .filter(|(doc, _)| chosen.contains(doc))
+            .cloned()
+            .collect();
+        let deleted = match batch.delete {
+            true => chosen.clone(),
+            false => Vec::new(),
+        };
+        self.catalog
+            .retain(|(doc, _)| !deleted.contains(doc));
+        self.catalog
+            .iter_mut()
+            .filter(|(doc, _)| chosen.contains(doc))
+            .for_each(|(doc, meta)| {
+                meta.hidden = batch.hide.unwrap_or(meta.hidden);
+                meta.locked = batch.lock.unwrap_or(meta.locked);
+                let meta = meta.clone();
+                ports.keep(Task::Meta { meta, doc: *doc });
+            });
+        self.undo = Some(Undo {
+            summary: batch.summary(chosen.len()),
+            selection,
+            deleted,
+            before,
+        });
+    }
+
+    fn revert(&mut self, ports: &mut Ports) {
+        let Some(undo) = self.undo.take() else {
+            return;
+        };
+        undo.before
+            .into_iter()
+            .for_each(|(doc, meta)| {
+                if !undo.deleted.contains(&doc) {
+                    let meta = meta.clone();
+                    ports.keep(Task::Meta { meta, doc });
+                }
+                self.file(doc, meta, None);
+            });
+        self.select = Some(undo.selection);
+    }
+
+    fn sorted(&self) -> Vec<(DocID, Meta)> {
+        let mut sorted: Vec<(DocID, Meta)> = self
+            .catalog
+            .iter()
+            .filter(|(_, meta)| !meta.hidden)
+            .cloned()
+            .collect();
+        sorted.sort_by_key(|(_, meta)| Reverse(meta.opened));
+        sorted
+    }
+
+    fn cards(&self) -> Vec<Card> {
+        self.sorted()
+            .into_iter()
+            .map(|(doc, meta)| Card {
+                date: format!("Created {}", day(meta.created)),
+                chosen: self
+                    .select
+                    .as_ref()
+                    .map(|s| s.has(doc)),
+                preview: self.previews.get(&doc).cloned(),
+                locked: meta.locked,
+                title: meta.title,
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::sync::mpsc::Receiver;
+    use std::sync::mpsc::channel;
+
+    use stepanova_core::version::Stamp;
+
+    use crate::library::select::Action;
+
+    fn shelf() -> (Shelf, Ports, Receiver<Task>) {
+        let (screen, _cmds) = channel();
+        let (store, tasks) = channel();
+        let meta = Meta {
+            title: "Note".to_owned(),
+            created: Stamp(1),
+            opened: Stamp(1),
+            hidden: false,
+            locked: false,
+        };
+        let shelf = Shelf::new(vec![(DocID::new([7; 16]), meta)]);
+        (shelf, Ports::new(screen, store), tasks)
+    }
+
+    #[test]
+    fn hiding_from_multiselect_can_be_undone() {
+        let (mut shelf, mut ports, tasks) = shelf();
+        shelf.press(0);
+        assert!(shelf.selecting());
+        shelf.choose(select::Id::Toggle(Action::Hide), &mut ports);
+        shelf.choose(select::Id::Done, &mut ports);
+        assert!(shelf.cards().is_empty());
+        let meta = tasks.try_recv();
+        assert!(matches!(meta, Ok(Task::Meta { meta, .. }) if meta.hidden));
+        shelf.choose(select::Id::Undo, &mut ports);
+        assert_eq!(shelf.cards().len(), 1);
+        assert!(shelf.selecting());
+    }
+
+    #[test]
+    fn deleting_waits_until_undo_is_gone() {
+        let (mut shelf, mut ports, tasks) = shelf();
+        shelf.press(0);
+        shelf.choose(select::Id::Toggle(Action::Delete), &mut ports);
+        shelf.choose(select::Id::Done, &mut ports);
+        assert!(shelf.cards().is_empty());
+        assert!(tasks.try_recv().is_err());
+        shelf.forget(&mut ports);
+        assert!(matches!(
+            tasks.try_recv(),
+            Ok(Task::Delete { .. })
+        ));
+        assert!(!shelf.undoable());
+    }
+
+    #[test]
+    fn deselecting_the_last_card_ends_the_multiselect() {
+        let (mut shelf, _ports, _tasks) = shelf();
+        shelf.press(0);
+        shelf.pick(0);
+        assert!(!shelf.selecting());
+    }
+}

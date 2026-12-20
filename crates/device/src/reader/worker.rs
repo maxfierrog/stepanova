@@ -20,9 +20,11 @@ use crate::reader::pdf::Raster;
 
 /* API STRUCTURES */
 
-/// A page to render: page `page` of the file `media`, whose bytes are
-/// `bytes`, at `scale` pixels per point, for a view at `zoom`.
+/// A page to render: the window `(x, y, w, h)` of page `page` of the file
+/// `media`, whose bytes are `bytes`, at `scale` pixels per point, for a view
+/// at `zoom`.
 pub(crate) struct Job {
+    pub(crate) window: (i32, i32, i32, i32),
     pub(crate) bytes: Arc<Vec<u8>>,
     pub(crate) media: Hash,
     pub(crate) scale: f32,
@@ -64,7 +66,9 @@ fn work<R: From<Done>>(queue: &Receiver<Job>, reply: &Sender<R>) {
         };
         let (media, zoom) = (last.media, last.zoom);
         jobs.retain(|job| job.media == media && job.zoom == zoom);
+        jobs.reverse();
         jobs.dedup_by_key(|job| job.page);
+        jobs.reverse();
         let ready = open
             .as_ref()
             .is_some_and(|(m, _)| *m == media);
@@ -76,7 +80,8 @@ fn work<R: From<Done>>(queue: &Receiver<Job>, reply: &Sender<R>) {
             continue;
         };
         let gone = jobs.into_iter().any(|job| {
-            let Some(raster) = book.render(job.page, job.scale) else {
+            let raster = book.render(job.page, job.scale, job.window);
+            let Some(raster) = raster else {
                 return false;
             };
             let done = Done {

@@ -1,14 +1,14 @@
 //! # Pages Module
 //!
-//! A PDF's pages as the reader shows them: each page in view, and one more on
-//! each side, asked of the worker at the view's zoom and kept while near,
-//! painted on the ground between and around the pages. A page not rendered
-//! yet shows as blank paper until the worker hands it over.
+//! A PDF's pages as the reader shows them: the part of each page within half
+//! a screen of the view, asked of the worker at the view's zoom and kept
+//! while near, painted on the ground between and around the pages. Only
+//! windows near the screen are rendered, so memory stays bounded at any
+//! zoom. What is not rendered yet shows as blank paper.
 
 use stepanova_core::hash::Hash;
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 
 use crate::canvas::layout::Layout;
 use crate::canvas::viewport::Viewport;
@@ -25,14 +25,13 @@ use crate::ui::token::GROUND;
 /* CONSTANTS */
 
 const BP: f32 = 65_536.0;
-const NEAR: usize = 1;
 
 /* API STRUCTURES */
 
 /// The rendered pages of the open PDF.
 pub(crate) struct Pages {
     rasters: HashMap<usize, Raster>,
-    asked: HashSet<usize>,
+    asked: HashMap<usize, Area>,
     layout: Layout,
     media: Hash,
     zoom: u32,
@@ -46,7 +45,7 @@ impl Pages {
     pub(crate) fn new(book: Book, layout: Layout) -> Self {
         Self {
             rasters: HashMap::new(),
-            asked: HashSet::new(),
+            asked: HashMap::new(),
             media: book.media(),
             zoom: 0,
             layout,
@@ -54,9 +53,9 @@ impl Pages {
         }
     }
 
-    /// Asks the worker for the pages near what `view` shows in `frame` that
-    /// are missing at its zoom, shown pages first, and forgets those no
-    /// longer near.
+    /// Asks the worker for what is missing near what `view` shows in
+    /// `frame`, at its zoom: each page's part within half a frame of it,
+    /// pages in view first. Forgets the pages no longer near.
     pub(crate) fn prepare(
         &mut self,
         view: &Viewport,
@@ -68,40 +67,17 @@ impl Pages {
             self.asked.clear();
             self.zoom = view.zoom();
         }
-        let shown = self.shown(view, frame);
-        let (Some(&first), Some(&last)) = (shown.first(), shown.last()) else {
-            return;
-        };
-        let end = (last + NEAR).min(self.layout.len().saturating_sub(1));
-        let near = first.saturating_sub(NEAR)..=end;
+        let (x0, y0, x1, y1) = frame.bounds().unwrap_or_default();
+        let reach = (y1 - y0 + 1) / 2;
+        let around = Area::new(x0, y0 - reach, x1, y1 + reach);
+        let mut near = self.shown(view, around);
         self.rasters
             .retain(|n, _| near.contains(n));
         self.asked
-            .retain(|n| near.contains(n));
-        let wanted: Vec<usize> = shown
-            .into_iter()
-            .chain(
-                near.clone()
-                    .filter(|n| *n < first || *n > last),
-            )
-            .filter(|n| !self.rasters.contains_key(n))
-            .collect();
-        wanted
-            .into_iter()
-            .for_each(|page| {
-                if !self.asked.insert(page) {
-                    return;
-                }
-                let (w, _) = self.layout.size(page);
-                let scale = view.length(w) as f32 / (w.0 as f32 / BP);
-                ports.render(Job {
-                    bytes: self.book.bytes(),
-                    media: self.media,
-                    zoom: self.zoom,
-                    scale,
-                    page,
-                });
-            });
+            .retain(|n, _| near.contains(n));
+        near.sort_by_key(|n| !self.area(view, *n).meets(frame));
+        near.into_iter()
+            .for_each(|page| self.ask(view, page, (frame, around), ports));
     }
 
     /// Takes a page from the worker, unless it is for another file or zoom.
@@ -135,15 +111,14 @@ impl Pages {
             .into_iter()
             .for_each(|n| {
                 let area = self.area(view, n);
-                match self.rasters.get(&n) {
-                    Some(raster) => {
-                        let (x, y, _, _) = area.bounds().unwrap_or_default();
-                        let (w, h) = raster.size;
-                        let area = Area::sized(x, y, w, h);
-                        px.blit(area, &raster.pixels);
-                    },
-                    None => px.fill(area, WHITE),
-                }
+                px.fill(area, WHITE);
+                let Some(raster) = self.rasters.get(&n) else {
+                    return;
+                };
+                let (x, y, _, _) = area.bounds().unwrap_or_default();
+                let (w, h) = raster.size;
+                let at = Area::sized(x + raster.at.0, y + raster.at.1, w, h);
+                px.blit(at, &raster.pixels);
             });
     }
 }
@@ -151,6 +126,47 @@ impl Pages {
 /* Utilities for Pages */
 
 impl Pages {
+    /// Asks for page `page`'s part within the second of `frames`, unless a
+    /// raster or a request already covers its part within the first.
+    fn ask(
+        &mut self,
+        view: &Viewport,
+        page: usize,
+        frames: (Area, Area),
+        ports: &Ports,
+    ) {
+        let area = self.area(view, page);
+        let (x, y, _, _) = area.bounds().unwrap_or_default();
+        let need = area.clip(frames.0).shift(-x, -y);
+        let want = area.clip(frames.1).shift(-x, -y);
+        let held = self
+            .rasters
+            .get(&page)
+            .map(|r| Area::sized(r.at.0, r.at.1, r.size.0, r.size.1));
+        let covers = |w: &Area| w.clip(need) == need;
+        let asked = self
+            .asked
+            .get(&page)
+            .is_some_and(covers);
+        if held.as_ref().is_some_and(covers) || asked {
+            return;
+        }
+        let Some((wx, wy, wx1, wy1)) = want.bounds() else {
+            return;
+        };
+        let (w, _) = self.layout.size(page);
+        let scale = view.length(w) as f32 / (w.0 as f32 / BP);
+        self.asked.insert(page, want);
+        ports.render(Job {
+            window: (wx, wy, wx1 - wx + 1, wy1 - wy + 1),
+            bytes: self.book.bytes(),
+            media: self.media,
+            zoom: self.zoom,
+            scale,
+            page,
+        });
+    }
+
     /// The pages that meet `frame` at `view`, in order.
     fn shown(&self, view: &Viewport, frame: Area) -> Vec<usize> {
         (0..self.layout.len())
@@ -163,5 +179,39 @@ impl Pages {
         let at = view.px(self.layout.offset(n));
         let (w, h) = self.layout.size(n);
         Area::sized(at.x, at.y, view.length(w), view.length(h))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::sync::Arc;
+    use std::sync::mpsc::channel;
+
+    use stepanova_core::geom::Sp;
+    use stepanova_core::hash::Hash;
+
+    use crate::reader::pdf::test::letter;
+    use crate::ui::geom::Point;
+
+    #[test]
+    fn deep_zoom_asks_only_for_windows_near_the_screen() {
+        let book = Book::open(Arc::new(letter(3)), Hash::of(b"3")).unwrap();
+        let layout = Layout::column(&book.sizes());
+        let mut pages = Pages::new(book, layout);
+        let (jobs, queue) = channel();
+        let ports = Ports::new(channel().0, channel().0, jobs);
+        let frame = Area::sized(0, 0, 1620, 2160);
+        let wide = Viewport::fit(Sp(612 * 65_536 / 8), 1380, Point::new(0, 0));
+        pages.prepare(&wide, frame, &ports);
+        let asked: Vec<Job> = queue.try_iter().collect();
+        assert!(!asked.is_empty());
+        assert!(asked.iter().all(|job| {
+            let (_, _, w, h) = job.window;
+            w <= 1620 && h <= 2 * 2160
+        }));
+        pages.prepare(&wide, frame, &ports);
+        assert!(queue.try_recv().is_err(), "nothing asked twice");
     }
 }

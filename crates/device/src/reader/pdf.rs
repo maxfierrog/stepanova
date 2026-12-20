@@ -1,15 +1,23 @@
 //! # PDF Module
 //!
 //! PDF files, read with hayro: each page's size in page space (the crop box
-//! after rotation, origin at the top left, y down), and a page rendered at a
-//! scale as opaque pixels on white, ready to copy into a strip.
+//! after rotation, origin at the top left, y down), and a window of a page
+//! rendered at a scale as opaque pixels on white, ready to copy into a
+//! strip. Rendering a window rather than the page keeps memory bounded by
+//! the window, whatever the zoom.
 
-use hayro::PixmapSettings;
 use hayro::RenderCache;
 use hayro::RenderSettings;
 use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::Pdf;
-use hayro::render;
+use hayro::kurbo::Affine;
+use hayro::render_into;
+use hayro::vello_cpu::Pixmap;
+use hayro::vello_cpu::RasterizerSettings;
+use hayro::vello_cpu::RenderContext;
+use hayro::vello_cpu::Resources;
+use hayro::vello_cpu::TargetInit;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
@@ -32,10 +40,12 @@ pub(crate) struct Book {
     pdf: Pdf,
 }
 
-/// A page's pixels, row by row.
+/// A window of a page's pixels, row by row: `size` pixels whose top left is
+/// `at` from the page's top left.
 pub(crate) struct Raster {
     pub(crate) pixels: Vec<u32>,
     pub(crate) size: (i32, i32),
+    pub(crate) at: (i32, i32),
 }
 
 /* IMPLEMENTATIONS */
@@ -75,26 +85,47 @@ impl Book {
             .collect()
     }
 
-    /// Page `n` rendered at `scale` pixels per point.
-    pub(crate) fn render(&self, n: usize, scale: f32) -> Option<Raster> {
+    /// The window `(x, y, w, h)` of page `n` rendered at `scale` pixels per
+    /// point, `(x, y)` from the page's top left.
+    pub(crate) fn render(
+        &self,
+        n: usize,
+        scale: f32,
+        window: (i32, i32, i32, i32),
+    ) -> Option<Raster> {
         let page = self.pdf.pages().get(n)?;
-        let cache = RenderCache::new();
-        let settings = PixmapSettings {
-            bg_color: WHITE,
-            x_scale: scale,
-            y_scale: scale,
+        let (x, y, w, h) = window;
+        let side = |v: i32| {
+            u16::try_from(v)
+                .ok()
+                .filter(|v| *v > 0)
         };
-        let pixmap = render(
+        let (width, height) = (side(w)?, side(h)?);
+        let cache = RenderCache::new();
+        let mut ctx = RenderContext::new(width, height);
+        let shift = Affine::translate((-f64::from(x), -f64::from(y)));
+        let zoom = Affine::scale(f64::from(scale));
+        let transform = shift
+            * zoom
+            * page
+                .initial_transform(true)
+                .to_kurbo();
+        render_into(
             page,
             &cache,
             &InterpreterSettings::default(),
             &RenderSettings::default(),
-            &settings,
+            &mut ctx,
+            transform,
         );
-        let size = (
-            i32::from(pixmap.width()),
-            i32::from(pixmap.height()),
-        );
+        ctx.flush();
+        let mut pixmap = Pixmap::new(width, height);
+        let settings = RasterizerSettings {
+            target_init: TargetInit::Clear(WHITE),
+            ..RasterizerSettings::default()
+        };
+        ctx.render_with(&mut pixmap, &mut Resources::default(), settings);
+        let size = (i32::from(width), i32::from(height));
         let pixels = pixmap
             .data_as_u8_slice()
             .as_chunks::<4>()
@@ -105,7 +136,11 @@ impl Book {
                 0xff00_0000 | rgb(p[0], 16) | rgb(p[1], 8) | rgb(p[2], 0)
             })
             .collect();
-        Some(Raster { pixels, size })
+        Some(Raster {
+            at: (x, y),
+            pixels,
+            size,
+        })
     }
 }
 
@@ -120,4 +155,83 @@ pub(crate) fn media(doc: &Doc) -> Option<Hash> {
 /// A length in points, in sp, rounded half away from zero.
 fn sp(points: f32) -> Sp {
     Sp((f64::from(points) * BP).round() as i64)
+}
+
+#[cfg(test)]
+pub(crate) mod test {
+    use super::*;
+
+    /// A PDF of `pages` Letter pages, each with a filled square.
+    pub(crate) fn letter(pages: usize) -> Vec<u8> {
+        let content = "0 g 100 100 200 200 re f";
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            String::new(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+        ];
+        let kids: Vec<String> = (0..pages)
+            .map(|n| {
+                objects.push(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+                     /Contents 3 0 R >>"
+                        .to_owned(),
+                );
+                format!("{} 0 R", 4 + n)
+            })
+            .collect();
+        objects[1] = format!(
+            "<< /Type /Pages /Kids [{}] /Count {pages} >>",
+            kids.join(" ")
+        );
+        let mut body = b"%PDF-1.4\n".to_vec();
+        let offsets: Vec<usize> = objects
+            .iter()
+            .enumerate()
+            .map(|(n, object)| {
+                let at = body.len();
+                let text = format!("{} 0 obj\n{object}\nendobj\n", n + 1);
+                body.extend(text.as_bytes());
+                at
+            })
+            .collect();
+        let xref = body.len();
+        let count = objects.len() + 1;
+        let mut table = format!("xref\n0 {count}\n0000000000 65535 f \n");
+        offsets
+            .iter()
+            .for_each(|at| table.push_str(&format!("{at:010} 00000 n \n")));
+        table.push_str(&format!(
+            "trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        ));
+        body.extend(table.as_bytes());
+        body
+    }
+
+    #[test]
+    fn a_window_renders_exactly_its_part_of_the_page() {
+        let bytes = Arc::new(letter(2));
+        let book = Book::open(bytes, Hash::of(b"letter")).unwrap();
+        assert_eq!(book.len(), 2);
+        assert_eq!(
+            book.sizes()[1],
+            (Sp(612 * 65_536), Sp(792 * 65_536))
+        );
+        let raster = book
+            .render(0, 1.0, (100, 492, 50, 40))
+            .unwrap();
+        assert_eq!((raster.size, raster.at), ((50, 40), (100, 492)));
+        assert_eq!(raster.pixels.len(), 2000);
+        let dark = raster
+            .pixels
+            .iter()
+            .all(|p| p & 0xff_ffff < 0x10_1010);
+        assert!(dark, "the square fills that window");
+        assert!(
+            book.render(0, 1.0, (0, 0, 0, 10))
+                .is_none()
+        );
+    }
 }

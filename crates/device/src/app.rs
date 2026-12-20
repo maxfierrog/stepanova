@@ -299,8 +299,8 @@ impl App {
 
     fn tap(&mut self, at: Point) -> Damage {
         match self.scene.hit(at)? {
-            Id::Grid(grid::Id::Doc(n)) if self.shelf.selecting() => {
-                self.shelf.pick(n);
+            Id::Grid(grid::Id::Doc(doc)) if self.shelf.selecting() => {
+                self.shelf.pick(doc);
                 None
             },
             Id::Select(id) => {
@@ -328,15 +328,15 @@ impl App {
             Id::Canvas(id) => self
                 .desk
                 .tap(id, &self.ports, self.size),
-            Id::Grid(grid::Id::Doc(n)) => self.open(n),
+            Id::Grid(grid::Id::Doc(doc)) => self.open(doc),
             Id::Quick(id) => self.settle(id),
             _ => None,
         }
     }
 
     fn press(&mut self, at: Point) -> Damage {
-        if let Some(Id::Grid(grid::Id::Doc(n))) = self.scene.hit(at) {
-            self.shelf.press(n);
+        if let Some(Id::Grid(grid::Id::Doc(doc))) = self.scene.hit(at) {
+            self.shelf.press(doc);
         }
         None
     }
@@ -448,8 +448,8 @@ impl App {
         self.go(View::Note)
     }
 
-    fn open(&mut self, n: usize) -> Damage {
-        let (doc, meta) = self.shelf.card(n)?;
+    fn open(&mut self, doc: DocID) -> Damage {
+        let meta = self.shelf.entry(doc)?;
         let loaded = self.ports.load(doc)?;
         let book = match pdf::media(&loaded.doc) {
             Some(media) => Some(Book::open(self.ports.media(media)?)?),
@@ -651,7 +651,7 @@ mod test {
         let (mut app, _rx, tasks) = note();
         act(&mut app, Event::Swipe(Side::Left).into());
         assert_eq!(app.view, View::Library);
-        assert!(app.shelf.card(0).is_none());
+        assert!(app.shelf.shown() == 0);
         assert!(tasks.try_recv().is_err());
     }
 
@@ -659,7 +659,7 @@ mod test {
     fn a_left_note_joins_the_library() {
         let (app, _tasks) = library();
         assert_eq!(app.view, View::Library);
-        assert!(app.shelf.card(0).is_some());
+        assert!(app.shelf.shown() == 1);
     }
 
     #[test]
@@ -673,7 +673,7 @@ mod test {
             .choose(select::Id::Done, &mut app.ports);
         act(&mut app, Event::Swipe(Side::Right).into());
         act(&mut app, Report::Tap(BLANK));
-        assert!(app.shelf.card(0).is_none());
+        assert!(app.shelf.shown() == 0);
     }
 
     #[test]
@@ -703,7 +703,7 @@ mod test {
         assert_eq!(app.view, View::Settings);
         act(&mut app, Report::Tap(Point::new(1552, 84)));
         assert_eq!(app.view, View::Library);
-        assert!(app.shelf.card(0).is_some());
+        assert!(app.shelf.shown() == 1);
     }
 
     #[test]

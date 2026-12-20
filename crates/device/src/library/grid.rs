@@ -5,6 +5,8 @@
 //! page peeking in from the right edge, where new documents come from. The
 //! whole screen is chrome, so the pen only taps here.
 
+use stepanova_core::hash::DocID;
+
 use std::hash::Hash;
 
 use crate::ui::geom::Area;
@@ -26,8 +28,8 @@ const TOP: i32 = 149;
 /// The widgets of the library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Id {
-    /// The document shown at this position.
-    Doc(usize),
+    /// A document's thumbnail.
+    Doc(DocID),
     /// Everything else.
     Grid,
 }
@@ -43,6 +45,7 @@ pub(crate) struct Card {
     pub(crate) title: String,
     pub(crate) date: String,
     pub(crate) locked: bool,
+    pub(crate) doc: DocID,
 }
 
 /* IMPLEMENTATIONS */
@@ -62,12 +65,12 @@ where
     cards
         .iter()
         .enumerate()
-        .filter_map(|(n, card)| Some((n, card, place(n, size)?)))
-        .for_each(|(n, card, area)| {
+        .filter_map(|(n, card)| Some((card, place(n, size)?)))
+        .for_each(|(card, area)| {
             let (x, y, _, _) = area.bounds().unwrap_or_default();
             let lines = (card.title.as_str(), card.date.as_str());
             let preview = card.preview.clone();
-            let id = Id::Doc(n).into();
+            let id = Id::Doc(card.doc).into();
             widget::thumbnail(scene, id, (x, y), preview, lines);
             if card.locked {
                 widget::badge(scene, id, (x + 12, y + 12), Icon::Lock);
@@ -100,30 +103,30 @@ mod test {
 
     use crate::ui::geom::Point;
 
-    fn card(title: &str) -> Card {
+    fn card(n: u8) -> Card {
         Card {
             date: "Created 20 Dec 2026".into(),
-            title: title.into(),
+            doc: DocID::new([n; 16]),
+            title: n.to_string(),
             preview: None,
             locked: false,
             chosen: None,
         }
     }
 
+    fn doc(n: u8) -> Option<Id> {
+        Some(Id::Doc(DocID::new([n; 16])))
+    }
+
     #[test]
     fn thumbnails_fill_a_four_column_grid() {
-        let cards: Vec<Card> = (0..14)
-            .map(|n| card(&n.to_string()))
-            .collect();
+        let cards: Vec<Card> = (0..14).map(card).collect();
         let mut scene: Scene<Id> = Scene::new();
         view(&mut scene, (1620, 2160), &cards);
-        assert_eq!(scene.hit(Point::new(100, 200)), Some(Id::Doc(0)));
-        assert_eq!(scene.hit(Point::new(1300, 200)), Some(Id::Doc(3)));
-        assert_eq!(scene.hit(Point::new(100, 900)), Some(Id::Doc(4)));
-        assert_eq!(
-            scene.hit(Point::new(1300, 1600)),
-            Some(Id::Doc(11))
-        );
+        assert_eq!(scene.hit(Point::new(100, 200)), doc(0));
+        assert_eq!(scene.hit(Point::new(1300, 200)), doc(3));
+        assert_eq!(scene.hit(Point::new(100, 900)), doc(4));
+        assert_eq!(scene.hit(Point::new(1300, 1600)), doc(11));
         assert_eq!(scene.hit(Point::new(420, 200)), None);
         assert_eq!(scene.holes(), &[Area::sized(0, 0, 1620, 2160)]);
     }

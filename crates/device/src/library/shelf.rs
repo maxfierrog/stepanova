@@ -68,9 +68,12 @@ impl Shelf {
         }
     }
 
-    /// The document `n` cards into the grid.
-    pub(crate) fn card(&self, n: usize) -> Option<(DocID, Meta)> {
-        self.sorted().get(n).cloned()
+    /// The catalog entry of `doc`, if the grid shows it.
+    pub(crate) fn entry(&self, doc: DocID) -> Option<Meta> {
+        self.catalog
+            .iter()
+            .find(|(d, meta)| *d == doc && !meta.hidden)
+            .map(|(_, meta)| meta.clone())
     }
 
     /// Files `doc` under `meta`, replacing its old entry, with `picture` as
@@ -122,22 +125,22 @@ impl Shelf {
         self.undo.is_some()
     }
 
-    /// Starts a multiselect with card `n`, unless one is in progress.
-    pub(crate) fn press(&mut self, n: usize) {
-        let Some((doc, _)) = self.card(n) else {
+    /// Starts a multiselect with `doc`, unless one is in progress.
+    pub(crate) fn press(&mut self, doc: DocID) {
+        if self.entry(doc).is_none() {
             return;
-        };
+        }
         if self.select.is_none() {
             self.select = Some(Selection::new(doc, &self.catalog));
         }
     }
 
-    /// Selects or deselects card `n`, ending the multiselect once nothing is
+    /// Selects or deselects `doc`, ending the multiselect once nothing is
     /// selected.
-    pub(crate) fn pick(&mut self, n: usize) {
-        let Some((doc, _)) = self.card(n) else {
+    pub(crate) fn pick(&mut self, doc: DocID) {
+        if self.entry(doc).is_none() {
             return;
-        };
+        }
         let Some(selection) = self.select.as_mut() else {
             return;
         };
@@ -165,6 +168,12 @@ impl Shelf {
     /// Closes the About card, back to multiselect.
     pub(crate) fn close(&mut self) {
         self.about = None;
+    }
+
+    /// How many documents the grid shows.
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> usize {
+        self.sorted().len()
     }
 
     /// Lets go of Undo, deleting for good what Done deleted.
@@ -312,6 +321,7 @@ impl Shelf {
                 preview: self.previews.get(&doc).cloned(),
                 locked: meta.locked,
                 title: meta.title,
+                doc,
             })
             .collect()
     }
@@ -328,6 +338,8 @@ mod test {
 
     use crate::library::select::Action;
 
+    const DOC: DocID = DocID::new([7; 16]);
+
     fn shelf() -> (Shelf, Ports, Receiver<Task>) {
         let (screen, _cmds) = channel();
         let (store, tasks) = channel();
@@ -339,14 +351,14 @@ mod test {
             locked: false,
             pages: None,
         };
-        let shelf = Shelf::new(vec![(DocID::new([7; 16]), meta)]);
+        let shelf = Shelf::new(vec![(DOC, meta)]);
         (shelf, Ports::new(screen, store), tasks)
     }
 
     #[test]
     fn hiding_from_multiselect_can_be_undone() {
         let (mut shelf, mut ports, tasks) = shelf();
-        shelf.press(0);
+        shelf.press(DOC);
         assert!(shelf.selecting());
         shelf.choose(select::Id::Toggle(Action::Hide), &mut ports);
         shelf.choose(select::Id::Done, &mut ports);
@@ -361,7 +373,7 @@ mod test {
     #[test]
     fn deleting_waits_until_undo_is_gone() {
         let (mut shelf, mut ports, tasks) = shelf();
-        shelf.press(0);
+        shelf.press(DOC);
         shelf.choose(select::Id::Toggle(Action::Delete), &mut ports);
         shelf.choose(select::Id::Done, &mut ports);
         assert!(shelf.cards().is_empty());
@@ -377,7 +389,7 @@ mod test {
     #[test]
     fn one_selected_document_opens_its_about_card() {
         let (mut shelf, mut ports, _tasks) = shelf();
-        shelf.press(0);
+        shelf.press(DOC);
         shelf.choose(select::Id::About, &mut ports);
         let (thumb, about) = shelf
             .card_of(shelf.about.unwrap(), (1620, 2160))
@@ -391,8 +403,8 @@ mod test {
     #[test]
     fn deselecting_the_last_card_ends_the_multiselect() {
         let (mut shelf, _ports, _tasks) = shelf();
-        shelf.press(0);
-        shelf.pick(0);
+        shelf.press(DOC);
+        shelf.pick(DOC);
         assert!(!shelf.selecting());
     }
 }

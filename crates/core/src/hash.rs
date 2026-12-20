@@ -48,7 +48,7 @@ impl Hash {
 
 impl DocID {
     /// The identity with these raw bytes.
-    pub fn new(bytes: [u8; 16]) -> Self {
+    pub const fn new(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
 

@@ -329,8 +329,12 @@ impl Doc {
                 .get(&parent)
                 .ok_or(Refusal::Missing(parent))?,
         };
-        if !accepts(&host.body, &tree.body) || at as usize > host.kids.len() {
+        let fits = accepts(&host.body, &tree.body) && nests(tree);
+        if !fits || at as usize > host.kids.len() {
             return Err(Refusal::Rejects(parent));
+        }
+        if tree.body == Body::Page && tree.id.number().is_none() {
+            return Err(Refusal::Taken(tree.id));
         }
         let ids = ids(tree);
         let clash = ids.iter().find(|id| {
@@ -507,6 +511,14 @@ fn accepts(parent: &Body, kid: &Body) -> bool {
     )
 }
 
+/// Whether every glyph below the top of `tree` is a kind its parent
+/// accepts.
+fn nests(tree: &Tree) -> bool {
+    tree.kids
+        .iter()
+        .all(|kid| accepts(&tree.body, &kid.body) && nests(kid))
+}
+
 fn ids(tree: &Tree) -> Vec<GlyphID> {
     iter::once(tree.id)
         .chain(tree.kids.iter().flat_map(ids))
@@ -662,7 +674,7 @@ fn valid(stroke: &Stroke) -> Result<()> {
     };
     let mut first = true;
     while let Some(spot) = step(&mut r, last)? {
-        let far = |sp: Sp| sp.0.abs() >= LIMIT;
+        let far = |sp: Sp| sp.0.unsigned_abs() >= LIMIT.unsigned_abs();
         if far(spot.at.x) || far(spot.at.y) || first && spot.at != stroke.origin
         {
             return Err(Error::Range);
@@ -772,6 +784,42 @@ mod test {
         assert!(doc.kids(GlyphID::ROOT).is_empty());
         doc.apply(&redo).unwrap();
         assert_eq!(doc.kids(GlyphID::page(2)).len(), 2);
+    }
+
+    #[test]
+    fn inserted_trees_are_checked_at_every_level() {
+        let mut doc = Doc::new(Body::Canvas);
+        let mut stroke =
+            Tree::leaf(GlyphID(1), Body::Stroke(stroke(&[(0, 0, 0)])));
+        stroke
+            .kids
+            .push(Tree::leaf(GlyphID(2), Body::Canvas));
+        let insert = Edit::Insert {
+            parent: GlyphID::ROOT,
+            tree: stroke,
+            at: 0,
+        };
+        assert_eq!(
+            doc.apply(&insert),
+            Err(Refusal::Rejects(GlyphID::ROOT))
+        );
+        let mut pdf = pdf();
+        let far = GlyphID::page(0).0 + (1 << 33);
+        let mut page = Tree::leaf(GlyphID(far), Body::Page);
+        page.kids.push(Tree::leaf(
+            GlyphID(3),
+            Body::Stroke(stroke_body()),
+        ));
+        let insert = Edit::Insert {
+            parent: GlyphID::ROOT,
+            tree: page,
+            at: 0,
+        };
+        assert!(pdf.apply(&insert).is_err());
+    }
+
+    fn stroke_body() -> Stroke {
+        stroke(&[(0, 0, 0)])
     }
 
     #[test]

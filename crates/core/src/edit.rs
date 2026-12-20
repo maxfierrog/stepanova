@@ -102,27 +102,47 @@ impl Encode for Edit {
 
 impl Decode for Edit {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let edit = match r.uint()? {
-            INSERT => {
-                let parent = GlyphID(r.uint()?);
-                let at =
-                    u32::try_from(r.uint()?).map_err(|_| Malformed::Range)?;
-                let tree = r.get()?;
-                Edit::Insert { parent, tree, at }
-            },
-            REMOVE => Edit::Remove {
-                id: GlyphID(r.uint()?),
-            },
-            BATCH => {
-                let count = r.count()?;
-                let edits = (0..count)
-                    .map(|_| r.get())
-                    .collect::<Result<Vec<Edit>>>()?;
-                Edit::Batch(edits)
-            },
-            _ => return Err(Malformed::Range),
-        };
-        r.get::<Ext>()?;
-        Ok(edit)
+        edit(r, false)
+    }
+}
+
+/// An edit; a batch's own edits are `nested`, and may not be batches, so a
+/// crafted record cannot nest batches deep enough to overflow the stack.
+fn edit(r: &mut Reader<'_>, nested: bool) -> Result<Edit> {
+    let edit = match r.uint()? {
+        INSERT => {
+            let parent = GlyphID(r.uint()?);
+            let at = u32::try_from(r.uint()?).map_err(|_| Malformed::Range)?;
+            let tree = r.get()?;
+            Edit::Insert { parent, tree, at }
+        },
+        REMOVE => Edit::Remove {
+            id: GlyphID(r.uint()?),
+        },
+        BATCH if !nested => {
+            let count = r.count()?;
+            let edits = (0..count)
+                .map(|_| edit(r, true))
+                .collect::<Result<Vec<Edit>>>()?;
+            Edit::Batch(edits)
+        },
+        _ => return Err(Malformed::Range),
+    };
+    r.get::<Ext>()?;
+    Ok(edit)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::codec::open;
+    use crate::codec::seal;
+
+    #[test]
+    fn a_batch_inside_a_batch_is_refused_when_decoding() {
+        let inner = Edit::Batch(vec![Edit::Remove { id: GlyphID(1) }]);
+        let outer = Edit::Batch(vec![inner]);
+        assert_eq!(open::<Edit>(&seal(&outer)), Err(Malformed::Range));
     }
 }

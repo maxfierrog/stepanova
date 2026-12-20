@@ -98,7 +98,7 @@ impl Encode for Sp {
 impl Decode for Sp {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let value = r.int()?;
-        match value.abs() < LIMIT {
+        match value.unsigned_abs() < LIMIT.unsigned_abs() {
             true => Ok(Sp(value)),
             false => Err(Error::Range),
         }

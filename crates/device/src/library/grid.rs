@@ -83,6 +83,18 @@ where
     scene.hole(Area::sized(0, 0, size.0, size.1));
 }
 
+/// How many thumbnails a row holds, and how many rows a `size` screen
+/// shows.
+pub(crate) fn fits(size: (i32, i32)) -> (usize, usize) {
+    let columns = (size.0 - 2 * MARGIN + GAP.0) / (THUMB.0 + GAP.0);
+    let rows = (size.1 - TOP - THUMB.1) / (THUMB.1 + GAP.1) + 1;
+    let count = |n: i32| usize::try_from(n).unwrap_or(0);
+    (count(columns), count(rows))
+}
+
+/// The height of a row of thumbnails, gap included.
+pub(crate) const ROW: i32 = THUMB.1 + GAP.1;
+
 /// Where the thumbnail at position `n` sits on a `size` screen, if it fits.
 pub(crate) fn place(n: usize, size: (i32, i32)) -> Option<Area> {
     let columns = (size.0 - 2 * MARGIN + GAP.0) / (THUMB.0 + GAP.0);

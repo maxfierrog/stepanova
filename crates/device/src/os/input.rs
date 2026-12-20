@@ -70,6 +70,9 @@ pub(crate) enum Event {
     Pinch { from: [Point; 2], to: [Point; 2] },
     /// One finger came in from a side edge of the screen.
     Swipe(Side),
+    /// One finger travelled from one point to another, not as an edge
+    /// swipe.
+    Drag { from: Point, to: Point },
     /// One finger rested without travelling, then lifted.
     Press(Point),
     /// One finger touched and lifted quickly, without travelling.
@@ -326,6 +329,7 @@ impl Touch {
             },
             (1, _) if near && held <= HOLD => Some(Event::Tap(here)),
             (1, _) if near && held >= PRESS => Some(Event::Press(here)),
+            (1, _) if !near => Some(Event::Drag { from, to: here }),
             _ => None,
         }
     }
@@ -645,13 +649,15 @@ mod test {
     }
 
     #[test]
-    fn a_short_touch_is_a_tap_and_a_drag_is_not() {
+    fn a_short_touch_is_a_tap_and_a_long_one_a_drag() {
         let tap = contact(100, 200, (105, 198));
         assert_eq!(
             tap.last(),
             Some(&Some(Event::Tap(Point::new(105, 198))))
         );
         let drag = contact(100, 200, (300, 200));
-        assert_eq!(drag.last(), Some(&Some(Event::Fingers(0))));
+        let from = Point::new(100, 200);
+        let to = Point::new(300, 200);
+        assert_eq!(drag.last(), Some(&Some(Event::Drag { from, to })));
     }
 }

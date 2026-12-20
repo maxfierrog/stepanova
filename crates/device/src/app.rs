@@ -338,6 +338,7 @@ impl App {
             )),
             Report::Input(Event::Tap(at)) | Report::Tap(at) => self.tap(at),
             Report::Input(Event::Pinch { from, to }) => self.pinch(from, to),
+            Report::Input(Event::Drag { from, to }) => self.drag(from, to),
             Report::Input(Event::Swipe(side)) => self.swipe(side),
             Report::Input(Event::Press(at)) => self.press(at),
             Report::Erase(at) => Some(self.desk.erase(at)),
@@ -409,6 +410,19 @@ impl App {
             (View::Picker, Side::Left) => self.go(self.under),
             _ => None,
         }
+    }
+
+    /// A drag scrolls the library by whole rows: at least one, more for a
+    /// longer drag, against the finger's direction.
+    fn drag(&mut self, from: Point, to: Point) -> Damage {
+        let (dx, dy) = (to.x - from.x, to.y - from.y);
+        if self.view != View::Library || dy.abs() <= dx.abs() {
+            return None;
+        }
+        let rows = ((dy.abs() + grid::ROW / 2) / grid::ROW).max(1);
+        let rows = if dy < 0 { rows } else { -rows };
+        let moved = self.shelf.scroll(rows, self.size);
+        moved.then(|| (self.area(), Class::Page))
     }
 
     fn pinch(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
@@ -663,6 +677,10 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
+    use stepanova_core::version::Stamp;
+
+    use crate::store::docs;
+
     use crate::screen::Input;
 
     use crate::canvas::desk::test::commands;
@@ -807,6 +825,45 @@ mod test {
         act(&mut app, Report::Tap(Point::new(1000, 1280)));
         assert_eq!(app.view, View::Settings);
         assert_eq!(app.shelf.shown(), 1);
+    }
+
+    #[test]
+    fn dragging_up_scrolls_the_library_to_older_documents() {
+        let now = docs::now();
+        let catalog: Vec<(DocID, Meta)> = (0..14u8)
+            .map(|n| {
+                let meta = Meta {
+                    opened: Stamp(now.0 - i64::from(n)),
+                    title: format!("Note {n}"),
+                    hidden: false,
+                    locked: false,
+                    created: now,
+                    pages: None,
+                    last: None,
+                };
+                (DocID::new([n; 16]), meta)
+            })
+            .collect();
+        let (tx, _rx) = channel();
+        let ports = Ports::new(tx, channel().0, channel().0);
+        let mut app =
+            App::new(ports, (1620, 2160), catalog, Profile::default());
+        app.frame(vec![(app.area(), Class::Page)]);
+        let doc = |n| Some(Id::Grid(grid::Id::Doc(DocID::new([n; 16]))));
+        let cell = Point::new(600, 1700);
+        assert_eq!(app.scene.hit(cell), doc(9));
+        let up = Event::Drag {
+            from: Point::new(800, 1500),
+            to: Point::new(800, 700),
+        };
+        act(&mut app, up.into());
+        assert_eq!(app.scene.hit(cell), doc(13));
+        act(&mut app, up.into());
+        assert_eq!(
+            app.scene.hit(cell),
+            doc(13),
+            "no further than the end"
+        );
     }
 
     #[test]

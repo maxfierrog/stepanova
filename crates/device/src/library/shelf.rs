@@ -45,6 +45,7 @@ pub(crate) struct Shelf {
     select: Option<Selection>,
     about: Option<DocID>,
     undo: Option<Undo>,
+    skip: usize,
 }
 
 /* STRUCTURES */
@@ -68,6 +69,7 @@ impl Shelf {
             select: None,
             about: None,
             undo: None,
+            skip: 0,
             catalog,
         }
     }
@@ -135,6 +137,25 @@ impl Shelf {
                     self.previews.insert(doc, picture);
                 }
             });
+    }
+
+    /// Scrolls the grid by `rows` rows of a `size` screen, down if
+    /// positive, as far as the last row. Returns whether it moved.
+    pub(crate) fn scroll(&mut self, rows: i32, size: (i32, i32)) -> bool {
+        let (columns, shown) = grid::fits(size);
+        let total = self
+            .sorted()
+            .len()
+            .div_ceil(columns.max(1));
+        let last = total.saturating_sub(shown);
+        let top = self.skip / columns.max(1);
+        let top = top
+            .saturating_add_signed(rows as isize)
+            .min(last);
+        let skip = top * columns;
+        let moved = skip != self.skip;
+        self.skip = skip;
+        moved
     }
 
     /// Forgets every preview, to draw them afresh.
@@ -226,7 +247,9 @@ impl Shelf {
             + From<select::Id>
             + From<about::Id>,
     {
-        grid::view(scene, size, &self.cards());
+        let cards = self.cards();
+        let skip = self.skip.min(cards.len());
+        grid::view(scene, size, &cards[skip..]);
         if let Some(card) = self
             .about
             .and_then(|doc| self.card_of(doc, size))
@@ -328,7 +351,10 @@ impl Shelf {
             facts: vec![kind, dates],
             title: meta.title.clone(),
         };
-        Some((grid::place(n, size)?, about))
+        Some((
+            grid::place(n.checked_sub(self.skip)?, size)?,
+            about,
+        ))
     }
 
     fn sorted(&self) -> Vec<(DocID, Meta)> {

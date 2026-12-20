@@ -342,6 +342,13 @@ impl Ext {
             .map(|(_, value)| value.as_slice())
     }
 
+    /// The extension without tag `tag`.
+    pub fn without(mut self, tag: u16) -> Self {
+        self.tags
+            .retain(|(t, _)| *t != tag);
+        self
+    }
+
     /// The extension with tag `tag` set to `value`, replacing any before.
     pub fn with(mut self, tag: u16, value: Vec<u8>) -> Self {
         self.tags

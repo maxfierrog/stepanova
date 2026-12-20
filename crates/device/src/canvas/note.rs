@@ -176,6 +176,19 @@ impl Note {
             .filter_map(|id| self.shapes.get(&id))
     }
 
+    /// The strokes as seen from `view`, in layer order.
+    pub(crate) fn shapes_at(&self, view: Viewport) -> Vec<Shape> {
+        self.order()
+            .into_iter()
+            .filter_map(|(id, frame)| match self.doc.body(id) {
+                Some(Body::Stroke(s)) => {
+                    Some(Shape::of(s, &view.within(frame)))
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Takes the edits applied since the last call, in order.
     pub(crate) fn drain(&mut self) -> Vec<Edit> {
         mem::take(&mut self.log)

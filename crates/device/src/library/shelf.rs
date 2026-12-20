@@ -9,15 +9,18 @@
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
+use stepanova_core::profile::Open;
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
+use crate::canvas::layout::Layout;
 use crate::canvas::note::Note;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
+use crate::canvas::viewport::Viewport;
 use crate::library::about;
 use crate::library::about::About;
 use crate::library::grid;
@@ -30,6 +33,7 @@ use crate::reader::pdf;
 use crate::reader::pdf::Book;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
+use crate::ui::geom::Point;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 
@@ -93,28 +97,48 @@ impl Shelf {
         }
     }
 
-    /// Draws the previews still missing, at a `width` pixel screen.
-    pub(crate) fn fill(&mut self, ports: &Ports, width: i32) {
-        let missing: Vec<DocID> = self
+    /// Draws the previews still missing, on a `size` screen, showing what
+    /// `thumbs` says: the first page or screen, or the last one left.
+    pub(crate) fn fill(
+        &mut self,
+        ports: &Ports,
+        size: (i32, i32),
+        thumbs: Open,
+    ) {
+        let missing: Vec<(DocID, Meta)> = self
             .catalog
             .iter()
-            .map(|(doc, _)| *doc)
-            .filter(|doc| !self.previews.contains_key(doc))
+            .filter(|(doc, _)| !self.previews.contains_key(doc))
+            .cloned()
             .collect();
         missing
             .into_iter()
-            .for_each(|doc| {
+            .for_each(|(doc, meta)| {
+                let last = match thumbs {
+                    Open::Last => meta.last.map(Viewport::from),
+                    Open::First => None,
+                };
                 let picture = ports.load(doc).and_then(|l| {
                     let Some(media) = pdf::media(&l.doc) else {
-                        return preview(&Note::open(l.doc, None), width);
+                        let view = last.unwrap_or_default();
+                        return preview(&Note::open(l.doc, None), view, size.0);
                     };
                     let bytes = Arc::new(ports.media(media)?);
-                    cover(&Book::open(bytes, media)?, &l.doc)
+                    let book = Book::open(bytes, media)?;
+                    let middle = Point::new(size.0 / 2, size.1 / 2);
+                    let layout = Layout::column(&book.sizes());
+                    let page = last.map_or(0, |v| layout.page(v.sp(middle)));
+                    cover(&book, &l.doc, page)
                 });
                 if let Some(picture) = picture {
                     self.previews.insert(doc, picture);
                 }
             });
+    }
+
+    /// Forgets every preview, to draw them afresh.
+    pub(crate) fn redraw(&mut self) {
+        self.previews.clear();
     }
 
     /// Whether a multiselect is in progress.
@@ -352,6 +376,7 @@ mod test {
             hidden: false,
             locked: false,
             pages: None,
+            last: None,
         };
         let shelf = Shelf::new(vec![(DOC, meta)]);
         (

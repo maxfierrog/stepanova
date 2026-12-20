@@ -9,6 +9,7 @@
 
 use stepanova_core::VERSION;
 use stepanova_core::profile::Clock;
+use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
 
 use std::hash::Hash;
@@ -61,6 +62,10 @@ pub(crate) enum Id {
     Light(quick::Id),
     /// A choice of how the clock counts hours.
     Clock(Clock),
+    /// A choice of what library thumbnails show.
+    Thumbs(Open),
+    /// A choice of where documents open.
+    Open(Open),
     Shutdown,
     Restart,
     Close,
@@ -116,6 +121,28 @@ impl Settings {
         self.profile.settings.clock
     }
 
+    /// What library thumbnails show.
+    pub(crate) fn thumbs(&self) -> Open {
+        self.profile.settings.thumbs
+    }
+
+    /// Where documents open.
+    pub(crate) fn opens(&self) -> Open {
+        self.profile.settings.open
+    }
+
+    /// Makes thumbnails show `thumbs`, and returns the profile to keep.
+    pub(crate) fn show(&mut self, thumbs: Open) -> Profile {
+        self.profile.settings.thumbs = thumbs;
+        self.profile.clone()
+    }
+
+    /// Makes documents open at `open`, and returns the profile to keep.
+    pub(crate) fn start(&mut self, open: Open) -> Profile {
+        self.profile.settings.open = open;
+        self.profile.clone()
+    }
+
     /// Counts the clock's hours as `clock`, and returns the profile to keep.
     pub(crate) fn count(&mut self, clock: Clock) -> Profile {
         self.profile.settings.clock = clock;
@@ -148,6 +175,10 @@ impl Settings {
         let y = TOP + 85 + GAP;
         match self.group {
             Group::Display => display(scene, y, right, facts),
+            Group::Library => {
+                let choices = (self.thumbs(), self.opens());
+                library(scene, y, right, choices);
+            },
             Group::Power => power(scene, y, right, facts, &self.system),
             Group::About => about(scene, y, right, &self.system),
             _ => {},
@@ -190,6 +221,55 @@ where
             Id::Clock(Clock::Half).into(),
             "12 h",
             clock == Clock::Half,
+        ),
+    ];
+    widget::choices(scene, (right, y + 16), &options);
+}
+
+/// Library: what thumbnails show, and where documents open.
+fn library<I>(scene: &mut Scene<I>, y: i32, right: i32, choices: (Open, Open))
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    pick(
+        scene,
+        (y, right),
+        "Thumbnails",
+        Id::Thumbs,
+        choices.0,
+    );
+    pick(
+        scene,
+        (y + 97, right),
+        "Open at",
+        Id::Open,
+        choices.1,
+    );
+}
+
+/// A row choosing the first page or the last screen, at row `at.0` with
+/// its chips ending at `at.1`.
+fn pick<I>(
+    scene: &mut Scene<I>,
+    at: (i32, i32),
+    name: &str,
+    id: impl Fn(Open) -> Id,
+    chosen: Open,
+) where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let (y, right) = at;
+    label(scene, Id::Pane.into(), y, 97, name);
+    let options = [
+        (
+            id(Open::First).into(),
+            "First page",
+            chosen == Open::First,
+        ),
+        (
+            id(Open::Last).into(),
+            "Last screen",
+            chosen == Open::Last,
         ),
     ];
     widget::choices(scene, (right, y + 16), &options);

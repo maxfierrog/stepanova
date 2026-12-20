@@ -8,6 +8,7 @@
 use stepanova_core::geom;
 use stepanova_core::geom::Scale;
 use stepanova_core::geom::Sp;
+use stepanova_core::meta::Last;
 
 use crate::ui::geom::Point;
 
@@ -98,6 +99,22 @@ impl Viewport {
     /// The zoom, in percent.
     pub(crate) fn zoom(&self) -> u32 {
         self.zoom
+    }
+
+    /// The view as a document's last screen.
+    pub(crate) fn last(&self) -> Last {
+        Last {
+            origin: self.origin,
+            zoom: self.zoom,
+        }
+    }
+
+    /// The view a document's last screen was seen from.
+    pub(crate) fn from(last: Last) -> Self {
+        Self {
+            zoom: last.zoom.clamp(ZOOM.0, ZOOM.1),
+            origin: last.origin,
+        }
     }
 
     /// The view after two fingers moved from `from` to `to`: the document

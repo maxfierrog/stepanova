@@ -292,6 +292,7 @@ mod test {
             created: Stamp(0),
             opened: Stamp(0),
             pages: None,
+            last: None,
             hidden,
             locked,
         };

@@ -12,6 +12,7 @@ use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::geom::Point;
 use crate::version::Stamp;
 
 /* CONSTANTS */
@@ -19,6 +20,7 @@ use crate::version::Stamp;
 const HIDDEN: u16 = 2;
 const LOCKED: u16 = 4;
 const PAGES: u16 = 6;
+const LAST: u16 = 8;
 
 /* API STRUCTURES */
 
@@ -39,6 +41,17 @@ pub struct Meta {
     pub locked: bool,
     /// For a PDF, its number of pages; a note has none.
     pub pages: Option<u32>,
+    /// The screen it was last left at, if it was left since this was kept.
+    pub last: Option<Last>,
+}
+
+/// A screen of a document: the point at its top left, and the zoom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Last {
+    /// The document point at the screen's top left pixel.
+    pub origin: Point,
+    /// The zoom, in percent.
+    pub zoom: u32,
 }
 
 /* IMPLEMENTATIONS */
@@ -67,6 +80,15 @@ impl Encode for Meta {
             },
             None => ext,
         };
+        let ext = match self.last {
+            Some(last) => {
+                let mut view = Writer::new();
+                view.put(&last.origin);
+                view.uint(u64::from(last.zoom));
+                ext.with(LAST, view.finish())
+            },
+            None => ext,
+        };
         w.put(&ext);
     }
 }
@@ -86,10 +108,22 @@ impl Decode for Meta {
             },
             None => None,
         };
+        let last = match ext.get(LAST) {
+            Some(bytes) => {
+                let mut view = Reader::new(bytes);
+                let origin: Point = view.get()?;
+                let zoom =
+                    u32::try_from(view.uint()?).map_err(|_| Error::Range)?;
+                view.end()?;
+                Some(Last { origin, zoom })
+            },
+            None => None,
+        };
         Ok(Meta {
             hidden: ext.has(HIDDEN),
             locked: ext.has(LOCKED),
             pages,
+            last,
             created,
             opened,
             title,
@@ -103,6 +137,7 @@ mod test {
 
     use crate::codec::open;
     use crate::codec::seal;
+    use crate::geom::Sp;
 
     #[test]
     fn meta_round_trips_with_any_title() {
@@ -113,9 +148,12 @@ mod test {
             hidden: false,
             locked: false,
             pages: None,
+            last: None,
         };
         assert_eq!(open::<Meta>(&seal(&meta)), Ok(meta.clone()));
+        let origin = Point::new(Sp(-5), Sp(1 << 40));
         let flagged = Meta {
+            last: Some(Last { origin, zoom: 70 }),
             pages: Some(608),
             hidden: true,
             locked: true,

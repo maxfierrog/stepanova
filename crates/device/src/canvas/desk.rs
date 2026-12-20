@@ -12,6 +12,7 @@
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
+use stepanova_core::profile::Open;
 
 use std::hash::Hash;
 use std::time::Duration;
@@ -101,9 +102,11 @@ impl Desk {
     }
 
     /// Puts `doc`, as loaded, on the desk, and returns its catalog entry
-    /// with the time it was opened. A PDF, whose file is `book`, opens with
-    /// its pages fitted to the width of a `width` pixel screen, as in the
-    /// reading design. Leave the old note first.
+    /// with the time it was opened. It opens at its last screen if `open`
+    /// says so and it has one; otherwise a PDF, whose file is `book`, opens
+    /// with its pages fitted to the width of a `width` pixel screen, as in
+    /// the reading design, and a note at its origin. Leave the old note
+    /// first.
     pub(crate) fn open(
         &mut self,
         doc: DocID,
@@ -111,6 +114,7 @@ impl Desk {
         loaded: Loaded,
         book: Option<Book>,
         width: i32,
+        open: Open,
     ) -> Meta {
         let meta = Meta {
             opened: docs::now(),
@@ -139,6 +143,10 @@ impl Desk {
                 self.contents = Vec::new();
                 self.pages = None;
             },
+        }
+        if let (Open::Last, Some(last)) = (open, meta.last) {
+            self.note
+                .look(Viewport::from(last));
         }
         self.outline = false;
         self.open = true;
@@ -299,21 +307,36 @@ impl Desk {
     }
 
     /// Checkpoints the note and takes it off the books: returns its catalog
-    /// entry and preview at a `width` pixel screen once, and nothing after
-    /// until another note is put on the desk, so an entry the library has
-    /// changed since is never filed again. A note never created returns
-    /// nothing.
+    /// entry, with the screen it was left at, and its preview on a `size`
+    /// screen, showing what `thumbs` says, once, and nothing after until
+    /// another note is put on the desk, so an entry the library has changed
+    /// since is never filed again. A note never created returns nothing.
     pub(crate) fn leave(
         &mut self,
         ports: &mut Ports,
-        width: i32,
+        size: (i32, i32),
+        thumbs: Open,
     ) -> Option<(DocID, Meta, Option<Picture>)> {
         self.checkpoint(ports);
         self.open = false;
         let doc = self.entry.doc.take()?;
-        let picture = match &self.pages {
-            Some(pages) => cover(pages.book(), self.note.doc()),
-            None => preview(&self.note, width),
+        let view = self.note.view();
+        self.entry.meta.last = Some(view.last());
+        let picture = match (&self.pages, thumbs) {
+            (Some(pages), Open::First) => {
+                cover(pages.book(), self.note.doc(), 0)
+            },
+            (Some(pages), Open::Last) => {
+                let middle = Point::new(size.0 / 2, size.1 / 2);
+                let page = pages
+                    .layout()
+                    .page(view.sp(middle));
+                cover(pages.book(), self.note.doc(), page)
+            },
+            (None, Open::First) => {
+                preview(&self.note, Viewport::default(), size.0)
+            },
+            (None, Open::Last) => preview(&self.note, view, size.0),
         };
         Some((doc, self.entry.meta.clone(), picture))
     }
@@ -447,6 +470,7 @@ impl Entry {
             hidden: false,
             locked: false,
             pages: None,
+            last: None,
         };
         Self {
             edited: None,
@@ -519,13 +543,13 @@ pub(crate) mod test {
             tasks.try_recv(),
             Ok(Task::Journal { seq: 1, .. })
         ));
-        let left = desk.leave(&mut ports, 1620);
+        let left = desk.leave(&mut ports, (1620, 2160), Open::First);
         assert!(matches!(
             tasks.try_recv(),
             Ok(Task::Checkpoint { seq: 1, .. })
         ));
         assert!(left.is_some_and(|(_, _, picture)| picture.is_some()));
-        desk.leave(&mut ports, 1620);
+        desk.leave(&mut ports, (1620, 2160), Open::First);
         assert!(tasks.try_recv().is_err());
     }
 
@@ -535,7 +559,7 @@ pub(crate) mod test {
         let mut desk = Desk::new();
         desk.blank();
         desk.retire(1, stroke(), &ports);
-        desk.leave(&mut ports, 1620);
+        desk.leave(&mut ports, (1620, 2160), Open::First);
         let sent: Vec<Task> = tasks.try_iter().collect();
         assert!(matches!(sent[0], Task::Create { .. }));
         assert!(matches!(sent[1], Task::Journal { seq: 1, .. }));
@@ -549,7 +573,7 @@ pub(crate) mod test {
         let mut desk = Desk::new();
         desk.blank();
         assert!(
-            desk.leave(&mut ports, 1620)
+            desk.leave(&mut ports, (1620, 2160), Open::First)
                 .is_none()
         );
         assert!(tasks.try_recv().is_err());

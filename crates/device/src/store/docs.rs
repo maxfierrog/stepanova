@@ -515,6 +515,7 @@ mod test {
             hidden: false,
             locked: false,
             pages: None,
+            last: None,
         }
     }
 

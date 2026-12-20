@@ -32,24 +32,29 @@ const SPAN: i32 = 1380;
 
 /* IMPLEMENTATIONS */
 
-/// The preview of `note`, whose first screen is `screen` pixels wide.
-pub(crate) fn preview(note: &Note, screen: i32) -> Option<Picture> {
+/// The preview of `note`: its screen at `view`, `screen` pixels wide.
+pub(crate) fn preview(
+    note: &Note,
+    view: Viewport,
+    screen: i32,
+) -> Option<Picture> {
     let (w, h) = PREVIEW;
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
     let scale = w as f32 / screen as f32;
     let at = Transform::from_scale(scale, scale);
-    let shapes: Vec<&Shape> = note.shapes().collect();
+    let shapes = note.shapes_at(view);
+    let shapes: Vec<&Shape> = shapes.iter().collect();
     layers(&mut pixmap, &shapes, scale, at);
     Some(Picture::new(pixmap))
 }
 
-/// The preview of a PDF, `book`, written on in `doc`: its first page with
-/// its ink, as wide as the thumbnail.
-pub(crate) fn cover(book: &Book, doc: &Doc) -> Option<Picture> {
+/// The preview of a PDF, `book`, written on in `doc`: page `page` with its
+/// ink, as wide as the thumbnail.
+pub(crate) fn cover(book: &Book, doc: &Doc, page: usize) -> Option<Picture> {
     let (w, h) = PREVIEW;
-    let (width, _) = *book.sizes().first()?;
+    let (width, _) = *book.sizes().get(page)?;
     let scale = w as f32 * 65_536.0 / width.0 as f32;
-    let raster = book.render(0, scale, (0, 0, w, h))?;
+    let raster = book.render(page, scale, (0, 0, w, h))?;
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
     let rows = raster.size.1.min(h) as usize;
     let cols = raster.size.0.min(w) as usize;
@@ -66,7 +71,7 @@ pub(crate) fn cover(book: &Book, doc: &Doc) -> Option<Picture> {
                 px.copy_from_slice(&[r, g, b, 255]);
             });
     });
-    strokes(&mut pixmap, doc, width);
+    strokes(&mut pixmap, doc, page, width);
     Some(Picture::new(pixmap))
 }
 
@@ -85,13 +90,13 @@ fn layers(pixmap: &mut Pixmap, shapes: &[&Shape], scale: f32, at: Transform) {
         .for_each(|shape| draw(pixmap, shape, scale, at));
 }
 
-/// Draws the strokes on a PDF's first page, `width` sp wide, at the
+/// Draws the strokes on a PDF's page `page`, `width` sp wide, at the
 /// thumbnail's width.
-fn strokes(pixmap: &mut Pixmap, doc: &Doc, width: Sp) {
+fn strokes(pixmap: &mut Pixmap, doc: &Doc, page: usize, width: Sp) {
     let view = Viewport::fit(width, SPAN, Point::new(0, 0));
     let scale = PREVIEW.0 as f32 / view.length(width).max(1) as f32;
     let shapes: Vec<Shape> = doc
-        .kids(GlyphID::page(0))
+        .kids(GlyphID::page(page as u32))
         .iter()
         .filter_map(|id| match doc.body(*id) {
             Some(Body::Stroke(stroke)) => Some(Shape::of(stroke, &view)),
@@ -158,7 +163,7 @@ mod test {
         ink.push(Point::new(0, 1000), 4096);
         ink.push(Point::new(1600, 1000), 4096);
         note.add(ink.glyph().unwrap());
-        let picture = preview(&note, 1620).unwrap();
+        let picture = preview(&note, note.view(), 1620).unwrap();
         let pixmap = picture.pixmap();
         let at = |x: u32, y: u32| pixmap.pixel(x, y).unwrap().alpha();
         assert!(at(170, 213) > 0);

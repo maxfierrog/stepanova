@@ -247,8 +247,9 @@ impl App {
     /// open note held.
     pub(crate) fn run(mut self, reports: Receiver<Report>) -> (After, usize) {
         self.desk.arm(&self.ports);
+        let thumbs = self.settings.thumbs();
         self.shelf
-            .fill(&self.ports, self.size.0);
+            .fill(&self.ports, self.size, thumbs);
         self.frame(vec![(self.area(), Class::Page)]);
         while !self.ports.broken()
             && let Some(first) = self.wait(&reports)
@@ -426,6 +427,17 @@ impl App {
                 self.ports
                     .keep(Task::Profile(profile));
             },
+            panes::Id::Thumbs(thumbs) => {
+                let profile = self.settings.show(thumbs);
+                self.ports
+                    .keep(Task::Profile(profile));
+                self.shelf.redraw();
+            },
+            panes::Id::Open(open) => {
+                let profile = self.settings.start(open);
+                self.ports
+                    .keep(Task::Profile(profile));
+            },
             panes::Id::Close => return self.go(View::Library),
             panes::Id::Pane => {},
         }
@@ -492,9 +504,11 @@ impl App {
             self.leave();
         }
         match view {
-            View::Library => self
-                .shelf
-                .fill(&self.ports, self.size.0),
+            View::Library => {
+                let thumbs = self.settings.thumbs();
+                self.shelf
+                    .fill(&self.ports, self.size, thumbs);
+            },
             View::Settings => {
                 self.readings = Readings::take();
                 self.settings.open();
@@ -523,10 +537,10 @@ impl App {
             None => None,
         };
         self.leave();
-        let width = self.size.0;
+        let (width, open) = (self.size.0, self.settings.opens());
         let meta = self
             .desk
-            .open(doc, meta, loaded, book, width);
+            .open(doc, meta, loaded, book, width, open);
         self.shelf
             .file(doc, meta.clone(), None);
         self.ports
@@ -535,12 +549,15 @@ impl App {
     }
 
     fn leave(&mut self) {
-        let width = self.size.0;
+        let thumbs = self.settings.thumbs();
         let left = self
             .desk
-            .leave(&mut self.ports, width);
+            .leave(&mut self.ports, self.size, thumbs);
         if let Some((doc, meta, picture)) = left {
-            self.shelf.file(doc, meta, picture);
+            self.shelf
+                .file(doc, meta.clone(), picture);
+            self.ports
+                .keep(Task::Meta { meta, doc });
         }
     }
 }
@@ -828,6 +845,7 @@ mod test {
                     Task::Create { .. } => "create",
                     Task::Journal { .. } => "journal",
                     Task::Checkpoint { .. } => "checkpoint",
+                    Task::Meta { .. } => "meta",
                     Task::Flush(done) => {
                         let _ = done.send(());
                         "flush"
@@ -852,7 +870,7 @@ mod test {
             .send(Event::Power.into())
             .unwrap();
         assert_eq!(app.run(inbox), (After::Return, 1));
-        let kept = ["create", "journal", "checkpoint", "flush"];
+        let kept = ["create", "journal", "checkpoint", "meta", "flush"];
         assert_eq!(keeper.join().unwrap(), kept);
     }
 

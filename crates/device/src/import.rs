@@ -46,6 +46,7 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
         let now = docs::now();
         let meta = Meta {
             pages: Some(pages),
+            last: None,
             hidden: false,
             locked: false,
             created: now,

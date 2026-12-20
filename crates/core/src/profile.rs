@@ -2,8 +2,9 @@
 //!
 //! The device's own state, kept apart from every document: for now, its
 //! settings. A profile is replaced whole and never merged. Fields added
-//! later travel as extension tags, so a profile written by a newer build
-//! keeps them when an older one rewrites it.
+//! after the first schema travel as non-critical extension tags, read with
+//! their defaults when absent, and tags written by a newer build are kept
+//! when an older one rewrites the profile.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -15,6 +16,11 @@ use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
 
+/* CONSTANTS */
+
+const THUMBS: u16 = 2;
+const OPEN: u16 = 4;
+
 /* ENUMERATIONS */
 
 /// How the clock counts hours.
@@ -25,6 +31,16 @@ pub enum Clock {
     Full,
     /// From 1 to 12, with AM and PM.
     Half,
+}
+
+/// Which screen of a document something uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Open {
+    /// Its first page or screen.
+    #[default]
+    First,
+    /// The screen it was last left at.
+    Last,
 }
 
 /* API STRUCTURES */
@@ -39,13 +55,27 @@ pub struct Profile {
 }
 
 /// The settings.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
+    /// What library thumbnails show.
+    pub thumbs: Open,
+    /// Where documents open.
+    pub open: Open,
     /// How the clock counts hours.
     pub clock: Clock,
 }
 
 /* IMPLEMENTATIONS */
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            thumbs: Open::First,
+            clock: Clock::Full,
+            open: Open::Last,
+        }
+    }
+}
 
 impl Object for Profile {
     const KIND: Kind = Kind::Profile;
@@ -59,7 +89,16 @@ impl Encode for Profile {
             Clock::Half => 1,
         };
         w.uint(clock);
-        w.put(&self.ext);
+        let choice = |open| match open {
+            Open::First => vec![0],
+            Open::Last => vec![1],
+        };
+        let ext = self
+            .ext
+            .clone()
+            .with(THUMBS, choice(self.settings.thumbs))
+            .with(OPEN, choice(self.settings.open));
+        w.put(&ext);
     }
 }
 
@@ -70,9 +109,21 @@ impl Decode for Profile {
             1 => Clock::Half,
             _ => return Err(Error::Range),
         };
+        let ext: Ext = r.get()?;
+        let choice = |tag, default| match ext.get(tag) {
+            Some([0]) => Ok(Open::First),
+            Some([1]) => Ok(Open::Last),
+            Some(_) => Err(Error::Range),
+            None => Ok(default),
+        };
+        let settings = Settings {
+            thumbs: choice(THUMBS, Open::First)?,
+            open: choice(OPEN, Open::Last)?,
+            clock,
+        };
         Ok(Profile {
-            settings: Settings { clock },
-            ext: r.get()?,
+            ext: ext.without(THUMBS).without(OPEN),
+            settings,
         })
     }
 }
@@ -86,9 +137,14 @@ mod test {
 
     #[test]
     fn profiles_round_trip_with_tags_from_newer_builds() {
+        let settings = Settings {
+            thumbs: Open::Last,
+            open: Open::First,
+            clock: Clock::Half,
+        };
         let profile = Profile {
-            settings: Settings { clock: Clock::Half },
             ext: Ext::default().with(8, vec![1, 2, 3]),
+            settings,
         };
         assert_eq!(open::<Profile>(&seal(&profile)), Ok(profile));
     }

@@ -131,11 +131,16 @@ impl Screen {
         }
     }
 
-    /// Inks and presents until the app quits or a signal arrives.
+    /// Inks and presents until the app quits or a signal arrives. A stroke
+    /// still being written then is finished where it stands and handed to
+    /// the app, so stopping never loses it.
     pub(crate) fn run(mut self, takeover: &Takeover, inputs: Receiver<Input>) {
         while !takeover.stopping() && !self.lost && self.next(&inputs) {
             self.flush();
             self.display.pump();
+        }
+        if !self.lost {
+            self.lift();
         }
         self.report();
     }

@@ -30,8 +30,9 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
         let path = Path::new(path);
         let bytes = fs::read(path)
             .with_context(|| format!("Cannot read {}", path.display()))?;
+        let bytes = Arc::new(bytes);
         let media = Hash::of(&bytes);
-        let Some(book) = Book::open(Arc::new(bytes.clone()), media) else {
+        let Some(book) = Book::open(Arc::clone(&bytes), media) else {
             bail!(
                 "{} is not a PDF this build can read.",
                 path.display()

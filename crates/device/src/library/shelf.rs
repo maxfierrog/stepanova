@@ -14,6 +14,7 @@ use stepanova_core::profile::Open;
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -43,6 +44,7 @@ pub(crate) struct Shelf {
     previews: HashMap<DocID, Picture>,
     catalog: Vec<(DocID, Meta)>,
     select: Option<Selection>,
+    failed: HashSet<DocID>,
     about: Option<DocID>,
     undo: Option<Undo>,
     skip: usize,
@@ -67,6 +69,7 @@ impl Shelf {
         Self {
             previews: HashMap::new(),
             select: None,
+            failed: HashSet::new(),
             about: None,
             undo: None,
             skip: 0,
@@ -109,7 +112,10 @@ impl Shelf {
         let missing: Vec<(DocID, Meta)> = self
             .catalog
             .iter()
-            .filter(|(doc, _)| !self.previews.contains_key(doc))
+            .filter(|(doc, meta)| {
+                let drawn = self.previews.contains_key(doc);
+                !meta.hidden && !drawn && !self.failed.contains(doc)
+            })
             .cloned()
             .collect();
         missing
@@ -133,8 +139,9 @@ impl Shelf {
                         .unwrap_or(0);
                     cover(&book, &l.doc, page as usize)
                 });
-                if let Some(picture) = picture {
-                    self.previews.insert(doc, picture);
+                match picture {
+                    Some(picture) => drop(self.previews.insert(doc, picture)),
+                    None => drop(self.failed.insert(doc)),
                 }
             });
     }
@@ -161,6 +168,7 @@ impl Shelf {
     /// Forgets every preview, to draw them afresh.
     pub(crate) fn redraw(&mut self) {
         self.previews.clear();
+        self.failed.clear();
     }
 
     /// Whether a multiselect is in progress.

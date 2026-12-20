@@ -14,6 +14,7 @@
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
+use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
 
 use std::iter;
@@ -249,10 +250,11 @@ impl App {
     /// open note held.
     pub(crate) fn run(mut self, reports: Receiver<Report>) -> (After, usize) {
         self.desk.arm(&self.ports);
+        self.frame(vec![(self.area(), Class::Page)]);
         let thumbs = self.settings.thumbs();
         self.shelf
             .fill(&self.ports, self.size, thumbs);
-        self.frame(vec![(self.area(), Class::Page)]);
+        self.frame(Vec::new());
         while !self.ports.broken()
             && let Some(first) = self.wait(&reports)
         {
@@ -277,7 +279,7 @@ impl App {
             }
         }
         self.shelf.forget(&mut self.ports);
-        self.leave();
+        self.leave(None);
         self.ports.flush();
         self.ports.show(Cmd::Quit);
         let after = self.after.unwrap_or(After::Return);
@@ -520,7 +522,7 @@ impl Readings {
 impl App {
     fn go(&mut self, view: View) -> Damage {
         if matches!(view, View::Library | View::Settings) {
-            self.leave();
+            self.leave(Some(self.settings.thumbs()));
         }
         match view {
             View::Library => {
@@ -540,7 +542,7 @@ impl App {
     }
 
     fn blank(&mut self) -> Damage {
-        self.leave();
+        self.leave(Some(self.settings.thumbs()));
         self.desk.blank();
         self.go(View::Note)
     }
@@ -555,7 +557,7 @@ impl App {
             },
             None => None,
         };
-        self.leave();
+        self.leave(Some(self.settings.thumbs()));
         let (width, open) = (self.size.0, self.settings.opens());
         let meta = self
             .desk
@@ -567,8 +569,9 @@ impl App {
         self.go(View::Note)
     }
 
-    fn leave(&mut self) {
-        let thumbs = self.settings.thumbs();
+    /// Leaves the open note, if any, filing it with a preview showing what
+    /// `thumbs` says, or none.
+    fn leave(&mut self, thumbs: Option<Open>) {
         let left = self
             .desk
             .leave(&mut self.ports, self.size, thumbs);

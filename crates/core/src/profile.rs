@@ -4,11 +4,12 @@
 //! settings. A profile is replaced whole and never merged. Fields added
 //! after the first schema travel as non-critical extension tags, read with
 //! their defaults when absent, and tags written by a newer build are kept
-//! when an older one rewrites the profile.
+//! when an older one rewrites the profile. A setting whose value this build
+//! does not know, which a newer build may write, reads as its default, so
+//! one such value never costs the rest.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
-use crate::codec::Error;
 use crate::codec::Ext;
 use crate::codec::Kind;
 use crate::codec::Object;
@@ -105,20 +106,18 @@ impl Encode for Profile {
 impl Decode for Profile {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let clock = match r.uint()? {
-            0 => Clock::Full,
             1 => Clock::Half,
-            _ => return Err(Error::Range),
+            _ => Clock::Full,
         };
         let ext: Ext = r.get()?;
         let choice = |tag, default| match ext.get(tag) {
-            Some([0]) => Ok(Open::First),
-            Some([1]) => Ok(Open::Last),
-            Some(_) => Err(Error::Range),
-            None => Ok(default),
+            Some([0]) => Open::First,
+            Some([1]) => Open::Last,
+            _ => default,
         };
         let settings = Settings {
-            thumbs: choice(THUMBS, Open::First)?,
-            open: choice(OPEN, Open::Last)?,
+            thumbs: choice(THUMBS, Open::First),
+            open: choice(OPEN, Open::Last),
             clock,
         };
         Ok(Profile {
@@ -150,12 +149,24 @@ mod test {
     }
 
     #[test]
-    fn an_unknown_clock_is_refused() {
+    fn unknown_values_read_as_defaults() {
         let mut w = Writer::new();
         w.uint(Kind::Profile as u64);
         w.uint(1);
         w.uint(7);
-        w.put(&Ext::default());
-        assert_eq!(open::<Profile>(&w.finish()), Err(Error::Range));
+        w.put(
+            &Ext::default()
+                .with(THUMBS, vec![9])
+                .with(OPEN, vec![0]),
+        );
+        let settings = open::<Profile>(&w.finish())
+            .unwrap()
+            .settings;
+        let expected = Settings {
+            thumbs: Open::First,
+            open: Open::First,
+            clock: Clock::Full,
+        };
+        assert_eq!(settings, expected);
     }
 }

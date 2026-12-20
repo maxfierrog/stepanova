@@ -11,7 +11,10 @@
 //! - `docs/<doc>/meta`: the document's catalog entry
 //! - `docs/<doc>/journal/`: the edits since that checkpoint
 //!
-//! Loading a document opens its checkpoint and replays its journal.
+//! Loading a document opens its checkpoint and replays its journal, in
+//! order, up to the first record that does not apply or does not follow the
+//! one before it (a record lost to a failed write leaves such a gap); what
+//! was kept is then checkpointed, so the rest is never replayed again.
 
 use anyhow::Context;
 use anyhow::Result;
@@ -341,7 +344,10 @@ impl Store {
         let applied = records
             .into_iter()
             .take_while(|(seq, bytes)| {
-                let edit = open::<Edit>(bytes).ok();
+                let next = *seq == loaded.seq + 1;
+                let edit = open::<Edit>(bytes)
+                    .ok()
+                    .filter(|_| next);
                 let fine = edit.is_some_and(|e| loaded.doc.apply(&e).is_ok());
                 if fine {
                     loaded.seq = *seq;
@@ -729,6 +735,37 @@ mod test {
                 .is_err()
         );
         assert!(!store.dir(doc).exists());
+    }
+
+    #[test]
+    fn replay_stops_at_a_gap_in_the_records() {
+        let dir = root("gap");
+        let doc = fresh();
+        let mut store = Store::open(&dir).unwrap();
+        store
+            .create(doc, &meta(), Body::Canvas)
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        let first = insert(&live, 50);
+        live.apply(&first).unwrap();
+        let unrelated = insert(&live, 150);
+        store
+            .journal(doc, 1, &first)
+            .unwrap();
+        store
+            .journal(doc, 3, &unrelated)
+            .unwrap();
+        let loaded = store.load(doc).unwrap();
+        assert_eq!(loaded.seq, 1, "record 3 never follows 1");
+        assert_eq!(
+            loaded
+                .doc
+                .kids(GlyphID::ROOT)
+                .len(),
+            1
+        );
+        drop(store);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

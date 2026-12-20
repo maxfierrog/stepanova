@@ -55,7 +55,8 @@ pub(crate) enum Id {
 /* IMPLEMENTATIONS */
 
 /// Adds the overlay for `entries` of the document `title`, read at page
-/// `page`, on a `size` screen; as many entries as fit are shown.
+/// `page`, on a `size` screen. As many entries as fit are shown, from the
+/// first, or from the section being read if it would not fit otherwise.
 pub(crate) fn view<I>(
     scene: &mut Scene<I>,
     size: (i32, i32),
@@ -69,9 +70,11 @@ pub(crate) fn view<I>(
     scene.hole(screen);
     scene.target(Id::Outside.into(), screen);
     let room = size.1 - 2 * MARGIN - HEADER - FOOT;
+    let current = section(entries, page);
     let shown: Vec<(usize, &Heading, i32)> = entries
         .iter()
         .enumerate()
+        .skip(start(entries, current, room))
         .scan(0, |top, (n, entry)| {
             let at = *top;
             *top += height(entry);
@@ -88,7 +91,6 @@ pub(crate) fn view<I>(
     let card = Area::sized(x, y, WIDTH, card_height);
     frame(scene, card);
     header(scene, (x, y), title);
-    let current = section(entries, page);
     shown
         .into_iter()
         .for_each(|(n, entry, top)| {
@@ -107,6 +109,22 @@ fn section(entries: &[Heading], page: usize) -> Option<usize> {
         .filter(|(_, e)| e.depth == 0 && e.page.is_some_and(|p| p <= page))
         .map(|(n, _)| n)
         .next_back()
+}
+
+/// The first entry to show: the first, unless the entries up to the
+/// section being read take more than `room`; then that section.
+fn start(entries: &[Heading], current: Option<usize>, room: i32) -> usize {
+    let Some(current) = current else {
+        return 0;
+    };
+    let before: i32 = entries[..=current]
+        .iter()
+        .map(height)
+        .sum();
+    match before <= room {
+        true => 0,
+        false => current,
+    }
 }
 
 fn height(entry: &Heading) -> i32 {
@@ -238,6 +256,34 @@ mod test {
     fn the_section_being_read_is_the_last_one_begun() {
         assert_eq!(section(&entries(), 3), Some(0));
         assert_eq!(section(&entries(), 160), Some(2));
+    }
+
+    #[test]
+    fn a_section_past_the_first_screenful_is_shown() {
+        let chapters: Vec<Heading> = (0..60)
+            .map(|n| Heading {
+                title: format!("Chapter {n}"),
+                page: Some(n * 10),
+                depth: 0,
+            })
+            .collect();
+        let mut scene: Scene<Id> = Scene::new();
+        view(&mut scene, (1620, 2160), "Long", &chapters, 455);
+        let shown = |n| {
+            scene
+                .nodes()
+                .iter()
+                .any(|node| node.id == Id::Entry(n))
+        };
+        assert!(shown(45) && !shown(0));
+        let mut scene: Scene<Id> = Scene::new();
+        view(&mut scene, (1620, 2160), "Long", &chapters, 5);
+        assert!(
+            scene
+                .nodes()
+                .iter()
+                .any(|node| node.id == Id::Entry(0))
+        );
     }
 
     #[test]

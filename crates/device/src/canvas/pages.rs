@@ -92,12 +92,22 @@ impl Pages {
     }
 
     /// Takes a page from the worker, unless it is for another file or zoom.
+    /// A request stays open until the render it asked for arrives, so an
+    /// older one arriving first does not make the page be asked again.
     /// Returns whether it was taken.
     pub(crate) fn accept(&mut self, done: Done) -> bool {
         if done.media != self.media || done.zoom != self.zoom {
             return false;
         }
-        self.asked.remove(&done.page);
+        let r = &done.raster;
+        let window = Area::sized(r.at.0, r.at.1, r.size.0, r.size.1);
+        let answered = self
+            .asked
+            .get(&done.page)
+            .is_some_and(|(w, s)| *w == window && *s == r.shift);
+        if answered {
+            self.asked.remove(&done.page);
+        }
         self.rasters
             .insert(done.page, done.raster);
         true
@@ -288,6 +298,44 @@ mod test {
         assert!(
             queue.try_recv().is_ok(),
             "a half-pixel move renders again"
+        );
+    }
+
+    #[test]
+    fn an_older_render_leaves_the_newer_request_open() {
+        let bytes = Arc::new(Bytes::Held(letter(1)));
+        let book = Book::open(bytes, Hash::of(b"1")).unwrap();
+        let layout = Layout::column(&book.sizes());
+        let mut pages = Pages::new(book, layout);
+        let (jobs, queue) = channel();
+        let ports = Ports::new(channel().0, channel().0, jobs);
+        let frame = Area::sized(0, 0, 1620, 2160);
+        let view = Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
+        pages.prepare(&view, frame, &ports);
+        let old: Job = queue.recv().unwrap();
+        let pixel =
+            view.sp(Point::new(0, 1)).y.0 - view.sp(Point::new(0, 0)).y.0;
+        let nudged = view.within(geom::Point::new(Sp(0), Sp(pixel / 2)));
+        pages.prepare(&nudged, frame, &ports);
+        assert!(
+            queue.try_recv().is_ok(),
+            "asked again at the new shift"
+        );
+        let raster = pages
+            .book()
+            .render(old.page, old.scale, old.window, old.shift)
+            .unwrap();
+        let (media, page, zoom) = (old.media, old.page, old.zoom);
+        pages.accept(Done {
+            raster,
+            media,
+            page,
+            zoom,
+        });
+        pages.prepare(&nudged, frame, &ports);
+        assert!(
+            queue.try_recv().is_err(),
+            "not asked a third time"
         );
     }
 

@@ -40,6 +40,15 @@ pub struct Point {
     pub y: Sp,
 }
 
+/// A rectangle from `min` up to, but not including, `max`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Rect {
+    /// Its top left corner.
+    pub min: Point,
+    /// Its bottom right corner, just outside it.
+    pub max: Point,
+}
+
 /// A mapping from sp to pixels: `px = floor(sp × num / den)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scale {
@@ -115,6 +124,23 @@ impl Encode for Point {
 impl Decode for Point {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Point::new(r.get()?, r.get()?))
+    }
+}
+
+impl Encode for Rect {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.min);
+        w.put(&self.max);
+    }
+}
+
+impl Decode for Rect {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let (min, max): (Point, Point) = (r.get()?, r.get()?);
+        match min.x <= max.x && min.y <= max.y {
+            true => Ok(Rect { min, max }),
+            false => Err(Error::Range),
+        }
     }
 }
 

@@ -34,6 +34,7 @@ use crate::geom::LIMIT;
 use crate::geom::Point;
 use crate::geom::Sp;
 use crate::hash::Hash;
+use crate::path::Span;
 
 /* CONSTANTS */
 
@@ -42,6 +43,7 @@ pub const PRESSURE: u16 = u16::MAX;
 
 const CANVAS: u64 = 0;
 const STROKE: u64 = 1;
+const HIGHLIGHT: u64 = 4;
 const PAGE: u64 = 3;
 const PDF: u64 = 2;
 const PAGES: u64 = 1 << 63;
@@ -52,6 +54,8 @@ const DEPTH: u8 = 64;
 /// What a glyph is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
+    /// A highlight on a span of a page's text.
+    Highlight(Highlight),
     /// A pen stroke.
     Stroke(Stroke),
     /// The root of a PDF: its pages, as the file has them.
@@ -101,7 +105,16 @@ pub struct Brush {
     pub max: Sp,
 }
 
-/// What a stroke lays down.
+/// A highlight: the text it marks, and how.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Highlight {
+    /// The text.
+    pub span: Span,
+    /// How it is marked.
+    pub paint: Paint,
+}
+
+/// What a stroke or a highlight lays down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Paint {
     /// 0 for ink, 1 for a highlight under ink.
@@ -507,8 +520,19 @@ fn accepts(parent: &Body, kid: &Body) -> bool {
     matches!(
         (parent, kid),
         (Body::Canvas | Body::Page, Body::Stroke(_))
+            | (Body::Page, Body::Highlight(_))
             | (Body::Pdf(_), Body::Page)
     )
+}
+
+/// A paint: its tone, then its colour.
+fn paint(r: &mut Reader<'_>) -> Result<Paint> {
+    let byte =
+        |r: &mut Reader<'_>| u8::try_from(r.uint()?).map_err(|_| Error::Range);
+    Ok(Paint {
+        tone: byte(r)?,
+        color: byte(r)?,
+    })
 }
 
 /// Whether every glyph below the top of `tree` is a kind its parent
@@ -573,6 +597,12 @@ impl Decode for Tree {
 impl Encode for Body {
     fn encode(&self, w: &mut Writer) {
         match self {
+            Body::Highlight(highlight) => {
+                w.uint(HIGHLIGHT);
+                w.put(&highlight.span);
+                w.uint(u64::from(highlight.paint.tone));
+                w.uint(u64::from(highlight.paint.color));
+            },
             Body::Stroke(stroke) => {
                 w.uint(STROKE);
                 w.put(stroke);
@@ -596,6 +626,10 @@ impl Encode for Body {
 impl Decode for Body {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let body = match r.uint()? {
+            HIGHLIGHT => Body::Highlight(Highlight {
+                span: r.get()?,
+                paint: paint(r)?,
+            }),
             STROKE => Body::Stroke(r.get()?),
             PDF => Body::Pdf(Pdf {
                 media: r.hash()?,
@@ -635,11 +669,9 @@ impl Decode for Stroke {
         let version = byte(r)?;
         let min: Sp = r.get()?;
         let max: Sp = r.get()?;
-        let tone = byte(r)?;
-        let color = byte(r)?;
+        let paint = paint(r)?;
         let origin: Point = r.get()?;
         let brush = Brush { version, min, max };
-        let paint = Paint { color, tone };
         let spots: Arc<[u8]> = r.bytes()?.into();
         let stroke = Stroke {
             origin,
@@ -691,6 +723,10 @@ fn valid(stroke: &Stroke) -> Result<()> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use crate::geom::Rect;
+    use crate::path::Extractor;
+    use crate::path::Quote;
 
     use crate::codec::open;
     use crate::codec::seal;
@@ -844,8 +880,36 @@ mod test {
     fn pdf_trees_round_trip() {
         let mut doc = pdf();
         ink(&mut doc, 4, 1);
+        let mark = || Body::Highlight(highlight());
+        let insert = |parent| Edit::Insert {
+            tree: Tree::leaf(GlyphID(2), mark()),
+            at: 0,
+            parent,
+        };
+        doc.apply(&insert(GlyphID::page(4)))
+            .unwrap();
         let tree = doc.tree();
         assert_eq!(open::<Tree>(&seal(&tree)), Ok(tree));
+        let mut note = Doc::new(Body::Canvas);
+        let refused = note.apply(&insert(GlyphID::ROOT));
+        assert_eq!(refused, Err(Refusal::Rejects(GlyphID::ROOT)));
+    }
+
+    fn highlight() -> Highlight {
+        let corner = |x, y| Point::new(Sp(x), Sp(y));
+        let quad = Rect {
+            min: corner(0, 0),
+            max: corner(100, 20),
+        };
+        let span = Span {
+            quads: vec![(4, quad)],
+            extractor: Extractor::default(),
+            quote: Quote::default(),
+            from: 0,
+            to: 7,
+        };
+        let paint = Paint { tone: 1, color: 0 };
+        Highlight { span, paint }
     }
 
     fn stroke(points: &[(i64, i64, u16)]) -> Stroke {

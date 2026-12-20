@@ -14,6 +14,7 @@ pub mod glyph;
 pub mod hash;
 pub mod meta;
 pub mod objects;
+pub mod path;
 pub mod profile;
 pub mod version;
 

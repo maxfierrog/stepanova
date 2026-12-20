@@ -240,11 +240,16 @@ impl Pages {
             .collect()
     }
 
-    /// Where page `n` lands on the panel at `view`.
+    /// Where page `n` lands on the panel at `view`: every pixel it covers,
+    /// even in part.
     pub(crate) fn area(&self, view: &Viewport, n: usize) -> Area {
-        let at = view.px(self.layout.offset(n));
+        let at = self.layout.offset(n);
         let (w, h) = self.layout.size(n);
-        Area::sized(at.x, at.y, view.length(w), view.length(h))
+        let end = geom::Point::new(Sp(at.x.0 + w.0), Sp(at.y.0 + h.0));
+        let ((x0, y0), (x1, y1)) = (view.exact(at), view.exact(end));
+        let (left, top) = (x0.floor() as i32, y0.floor() as i32);
+        let (right, bottom) = (x1.ceil() as i32 - 1, y1.ceil() as i32 - 1);
+        Area::new(left, top, right, bottom)
     }
 }
 

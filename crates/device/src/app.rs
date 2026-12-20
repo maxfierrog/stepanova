@@ -349,7 +349,10 @@ impl App {
                 self.desk.lift();
                 None
             },
-            Report::Rendered(done) => self.desk.accept(done),
+            Report::Rendered(done) => {
+                let shown = self.desk.accept(done);
+                shown.filter(|_| self.view == View::Note)
+            },
             Report::Input(_) | Report::Quit => None,
         }
     }
@@ -693,6 +696,16 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
+    use stepanova_core::glyph::Arrange;
+    use stepanova_core::glyph::Body;
+    use stepanova_core::glyph::Doc;
+    use stepanova_core::glyph::Pdf;
+    use stepanova_core::hash::Hash;
+
+    use crate::reader::pdf::test::letter;
+    use crate::reader::worker::Job;
+    use crate::store::docs::Loaded;
+
     use stepanova_core::codec::Ext;
 
     use stepanova_core::version::Stamp;
@@ -914,6 +927,55 @@ mod test {
         app.desk.lock();
         act(&mut app, Report::Tap(UNDO));
         assert_eq!(app.desk.len(), 1);
+    }
+
+    #[test]
+    fn pages_rendered_off_the_note_repaint_nothing() {
+        let (jobs, queue) = channel();
+        let ports = Ports::new(channel().0, channel().0, jobs);
+        let size = (1620, 2160);
+        let mut app = App::new(ports, size, Vec::new(), Profile::default());
+        let bytes = Arc::new(Bytes::Held(letter(1)));
+        let book = Book::open(bytes, Hash::of(b"off")).unwrap();
+        let (media, arrange) = (book.media(), Arrange::Column);
+        let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
+        let meta = Meta {
+            title: "Off".into(),
+            ext: Ext::default(),
+            created: Stamp(0),
+            opened: Stamp(0),
+            hidden: false,
+            locked: false,
+            pages: Some(1),
+            last: None,
+        };
+        let loaded = Loaded { doc, seq: 0 };
+        let id = DocID::new([5; 16]);
+        app.desk
+            .open(id, meta, loaded, Some(book), 1620, Open::First);
+        app.desk
+            .prepare(app.area(), &app.ports);
+        let job: Job = queue.recv().unwrap();
+        let rendered = || {
+            let book = Book::open(Arc::clone(&job.bytes), job.media).unwrap();
+            let raster = book
+                .render(job.page, job.scale, job.window, job.shift)
+                .unwrap();
+            let (media, page, zoom) = (job.media, job.page, job.zoom);
+            Report::Rendered(Done {
+                raster,
+                media,
+                page,
+                zoom,
+            })
+        };
+        app.view = View::Picker;
+        assert!(
+            app.report(rendered()).is_none(),
+            "the picker stays put"
+        );
+        app.view = View::Note;
+        assert!(app.report(rendered()).is_some());
     }
 
     #[test]

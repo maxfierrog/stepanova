@@ -135,8 +135,8 @@ impl Note {
     }
 
     /// Erases every stroke near `at`. Everything one eraser contact erases
-    /// is undone in one step, until [`Note::lift`]. Returns the area to
-    /// repaint.
+    /// is undone in one step, until [`Note::lift`] or any other change to
+    /// the history. Returns the area to repaint.
     pub(crate) fn erase(&mut self, at: Point) -> Area {
         let gone: Vec<Edit> = self
             .shapes
@@ -175,6 +175,7 @@ impl Note {
 
     /// Reverts the latest edit. Returns the area to repaint.
     pub(crate) fn undo(&mut self) -> Area {
+        self.rubbing = false;
         let Some(inverse) = self.done.pop() else {
             return Area::default();
         };
@@ -187,6 +188,7 @@ impl Note {
 
     /// Reapplies the latest undone edit. Returns the area to repaint.
     pub(crate) fn redo(&mut self) -> Area {
+        self.rubbing = false;
         let Some(edit) = self.undone.pop() else {
             return Area::default();
         };
@@ -246,6 +248,7 @@ impl Note {
 
 impl Note {
     fn record(&mut self, edit: Edit) -> Area {
+        self.rubbing = false;
         let Some((area, inverse)) = self.run(&edit) else {
             return Area::default();
         };
@@ -399,6 +402,27 @@ mod test {
         note.erase(Point::new(50, 50));
         note.undo();
         assert_eq!(note.len(), 2, "a new contact is a new step");
+    }
+
+    #[test]
+    fn an_undo_mid_contact_closes_its_step() {
+        let mut note = Note::default();
+        note.add(line(black(), (0, 0), (100, 0)));
+        note.add(line(black(), (0, 50), (100, 50)));
+        note.add(line(black(), (0, 100), (100, 100)));
+        note.erase(Point::new(50, 0));
+        note.lift();
+        note.erase(Point::new(50, 50));
+        note.undo();
+        assert_eq!(note.len(), 2);
+        note.erase(Point::new(50, 100));
+        note.lift();
+        note.undo();
+        assert_eq!(
+            note.len(),
+            2,
+            "the rest of the contact is its own step"
+        );
     }
 
     #[test]

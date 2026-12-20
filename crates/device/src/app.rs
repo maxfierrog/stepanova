@@ -26,6 +26,8 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::canvas::ink::Nib;
+use crate::canvas::ink::Shape;
 use crate::canvas::note::Note;
 use crate::canvas::panels;
 use crate::canvas::panels::Kit;
@@ -33,6 +35,8 @@ use crate::library::grid;
 use crate::library::grid::Card;
 use crate::library::picker;
 use crate::library::preview::preview;
+use crate::library::select;
+use crate::library::select::Selection;
 use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::clock;
@@ -87,6 +91,7 @@ pub(crate) enum Report {
 /// The widgets of every screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Id {
+    Select(select::Id),
     Picker(picker::Id),
     Quick(quick::Id),
     Canvas(panels::Id),
@@ -108,6 +113,8 @@ enum View {
 pub(crate) struct App {
     previews: HashMap<DocID, Picture>,
     catalog: Vec<(DocID, Meta)>,
+    select: Option<Selection>,
+    undo: Option<Undo>,
     charge: Option<Charge>,
     battery: Option<u8>,
     screen: Sender<Cmd>,
@@ -126,6 +133,15 @@ pub(crate) struct App {
 }
 
 /* STRUCTURES */
+
+/// What Undo restores after Done: the selection with its toggles, the
+/// entries as they were, and the documents deleted only once Undo is gone.
+struct Undo {
+    before: Vec<(DocID, Meta)>,
+    selection: Selection,
+    deleted: Vec<DocID>,
+    summary: String,
+}
 
 /// Where the open document stands in the store.
 struct Entry {
@@ -156,6 +172,12 @@ impl From<grid::Id> for Id {
     }
 }
 
+impl From<select::Id> for Id {
+    fn from(id: select::Id) -> Self {
+        Id::Select(id)
+    }
+}
+
 impl From<quick::Id> for Id {
     fn from(id: quick::Id) -> Self {
         Id::Quick(id)
@@ -183,6 +205,8 @@ impl App {
             charge: battery::charge(),
             previews: HashMap::new(),
             checked: Instant::now(),
+            select: None,
+            undo: None,
             entry: Entry::blank(),
             note: Note::default(),
             under: View::Library,
@@ -221,6 +245,7 @@ impl App {
             self.frame(damage);
             self.save();
         }
+        self.forget();
         self.leave();
         self.flush();
         let _ = self.screen.send(Cmd::Quit);
@@ -256,8 +281,12 @@ impl App {
     }
 
     fn report(&mut self, report: Report) -> Damage {
+        if self.undo.is_some() && self.moves(&report) {
+            self.forget();
+        }
         match report {
             Report::Input(Event::Tap(at)) | Report::Tap(at) => self.tap(at),
+            Report::Input(Event::Press(at)) => self.press(at),
             Report::Erase(at) => Some((self.note.erase(at), Class::Mark)),
             Report::Stroke(seq, stroke) => self.retire(seq, stroke),
             Report::Input(Event::Pinch { from, to }) => self.pinch(from, to),
@@ -267,9 +296,16 @@ impl App {
     }
 
     fn retire(&mut self, seq: u32, stroke: Stroke) -> Damage {
-        let settle = self.note.add(stroke);
+        let refused = self.entry.meta.locked;
+        let area = match refused {
+            true => Shape::of(&stroke, &self.note.view()).bounds,
+            false => self.note.add(stroke),
+        };
         let _ = self.screen.send(Cmd::Retire(seq));
-        Some((settle, Class::Ui))
+        Some((
+            area,
+            if refused { Class::Mark } else { Class::Ui },
+        ))
     }
 
     fn tap(&mut self, at: Point) -> Damage {
@@ -282,11 +318,12 @@ impl App {
             },
             Id::Picker(picker::Id::Close) => self.go(self.under),
             Id::Canvas(id) => {
-                if let Some(nib) = self.kit.tap(id) {
-                    let _ = self.screen.send(Cmd::Nib(nib));
+                if self.kit.tap(id).is_some() {
+                    self.arm();
                 }
                 None
             },
+            Id::Select(id) => self.choose(id),
             Id::Picker(picker::Id::Blank) => self.blank(),
             Id::Quick(id) => self.settle(id),
             Id::Status => {
@@ -294,6 +331,7 @@ impl App {
                 self.charge = battery::charge();
                 None
             },
+            Id::Grid(grid::Id::Doc(n)) if self.select.is_some() => self.pick(n),
             Id::Grid(grid::Id::Doc(n)) => self.open(n),
             _ => None,
         }
@@ -344,9 +382,131 @@ impl App {
     }
 
     fn arm(&self) {
-        let _ = self
-            .screen
-            .send(Cmd::Nib(self.kit.nib()));
+        let nib = match self.entry.meta.locked {
+            true => Nib::Rest,
+            false => self.kit.nib(),
+        };
+        let _ = self.screen.send(Cmd::Nib(nib));
+    }
+}
+
+/* Utilities for App: multiselect */
+
+impl App {
+    fn press(&mut self, at: Point) -> Damage {
+        let Some(Id::Grid(grid::Id::Doc(n))) = self.scene.hit(at) else {
+            return None;
+        };
+        let (doc, _) = self.sorted().get(n).cloned()?;
+        if self.select.is_none() {
+            self.select = Some(Selection::new(doc, &self.catalog));
+        }
+        None
+    }
+
+    fn pick(&mut self, n: usize) -> Damage {
+        let (doc, _) = self.sorted().get(n).cloned()?;
+        let selection = self.select.as_mut()?;
+        selection.flip(doc, &self.catalog);
+        if selection.empty() {
+            self.select = None;
+        }
+        None
+    }
+
+    fn choose(&mut self, id: select::Id) -> Damage {
+        match id {
+            select::Id::Toggle(action) => {
+                if let Some(selection) = self.select.as_mut() {
+                    selection.tap(action);
+                }
+            },
+            select::Id::Done => self.apply(),
+            select::Id::Undo => self.revert(),
+            select::Id::Count | select::Id::Bar => {},
+        }
+        None
+    }
+
+    fn apply(&mut self) {
+        let Some(selection) = self.select.take() else {
+            return;
+        };
+        let batch = selection.batch();
+        let chosen: Vec<DocID> = selection.docs().collect();
+        let before: Vec<(DocID, Meta)> = self
+            .catalog
+            .iter()
+            .filter(|(doc, _)| chosen.contains(doc))
+            .cloned()
+            .collect();
+        let deleted = match batch.delete {
+            true => chosen.clone(),
+            false => Vec::new(),
+        };
+        self.catalog
+            .retain(|(doc, _)| !deleted.contains(doc));
+        let changed: Vec<(DocID, Meta)> = self
+            .catalog
+            .iter_mut()
+            .filter(|(doc, _)| chosen.contains(doc))
+            .map(|(doc, meta)| {
+                meta.hidden = batch.hide.unwrap_or(meta.hidden);
+                meta.locked = batch.lock.unwrap_or(meta.locked);
+                (*doc, meta.clone())
+            })
+            .collect();
+        changed
+            .into_iter()
+            .for_each(|(doc, meta)| self.keep(Task::Meta { meta, doc }));
+        self.undo = Some(Undo {
+            summary: batch.summary(chosen.len()),
+            selection,
+            deleted,
+            before,
+        });
+    }
+
+    fn revert(&mut self) {
+        let Some(undo) = self.undo.take() else {
+            return;
+        };
+        undo.before
+            .into_iter()
+            .for_each(|(doc, meta)| {
+                self.catalog
+                    .retain(|(d, _)| *d != doc);
+                self.catalog
+                    .push((doc, meta.clone()));
+                if !undo.deleted.contains(&doc) {
+                    self.keep(Task::Meta { meta, doc });
+                }
+            });
+        self.select = Some(undo.selection);
+    }
+
+    fn forget(&mut self) {
+        let Some(undo) = self.undo.take() else {
+            return;
+        };
+        undo.deleted
+            .into_iter()
+            .for_each(|doc| {
+                self.previews.remove(&doc);
+                self.keep(Task::Delete { doc });
+            });
+    }
+
+    fn moves(&self, report: &Report) -> bool {
+        let undo = Some(Id::Select(select::Id::Undo));
+        match report {
+            Report::Input(Event::Tap(at)) | Report::Tap(at) => {
+                self.scene.hit(*at) != undo
+            },
+            Report::Input(Event::Fingers(_) | Event::Power) => false,
+            Report::Quit => false,
+            _ => true,
+        }
     }
 }
 
@@ -355,10 +515,12 @@ impl App {
 impl App {
     fn go(&mut self, view: View) -> Damage {
         match view {
-            View::Note => drop(
-                self.screen
-                    .send(Cmd::Viewport(self.note.view())),
-            ),
+            View::Note => {
+                let _ = self
+                    .screen
+                    .send(Cmd::Viewport(self.note.view()));
+                self.arm();
+            },
             View::Library => self.refresh(),
             View::Picker => {},
         }
@@ -437,7 +599,12 @@ impl App {
     }
 
     fn sorted(&self) -> Vec<(DocID, Meta)> {
-        let mut sorted = self.catalog.clone();
+        let mut sorted: Vec<(DocID, Meta)> = self
+            .catalog
+            .iter()
+            .filter(|(_, meta)| !meta.hidden)
+            .cloned()
+            .collect();
         sorted.sort_by_key(|(_, meta)| Reverse(meta.opened));
         sorted
     }
@@ -447,7 +614,12 @@ impl App {
             .into_iter()
             .map(|(doc, meta)| Card {
                 date: format!("Created {}", day(meta.created)),
+                chosen: self
+                    .select
+                    .as_ref()
+                    .map(|s| s.has(doc)),
                 preview: self.previews.get(&doc).cloned(),
+                locked: meta.locked,
                 title: meta.title,
             })
             .collect()
@@ -486,7 +658,7 @@ impl App {
     fn view(&self) -> Scene<Id> {
         let mut scene = Scene::new();
         match self.view {
-            View::Library => grid::view(&mut scene, self.size, &self.cards()),
+            View::Library => self.library(&mut scene),
             View::Note => panels::view(&mut scene, self.size, &self.kit),
             View::Picker => picker::view(&mut scene, self.size),
         }
@@ -507,6 +679,16 @@ impl App {
             quick::view(&mut scene, self.size, &facts);
         }
         scene
+    }
+
+    fn library(&self, scene: &mut Scene<Id>) {
+        grid::view(scene, self.size, &self.cards());
+        if let Some(selection) = &self.select {
+            select::bar(scene, self.size, selection);
+        }
+        if let Some(undo) = &self.undo {
+            select::undo(scene, self.size, &undo.summary);
+        }
     }
 
     fn strip(&self, area: Area, class: Class) -> Strip {
@@ -604,6 +786,8 @@ impl Entry {
             title: format!("Note, {}", day(now)),
             created: now,
             opened: now,
+            hidden: false,
+            locked: false,
         };
         Self {
             edited: None,
@@ -640,7 +824,6 @@ mod test {
     use crate::canvas::ink::Color;
     use crate::canvas::ink::Ink;
     use crate::canvas::ink::Mark;
-    use crate::canvas::ink::Nib;
     use crate::canvas::ink::Width;
     use crate::canvas::viewport::Viewport;
 
@@ -738,6 +921,63 @@ mod test {
         assert!(matches!(sent[2], Task::Checkpoint { seq: 1, .. }));
         assert_eq!(sent.len(), 3);
         assert_eq!(app.catalog.len(), 1);
+    }
+
+    fn library() -> (App, Receiver<Task>) {
+        let (mut app, _rx, tasks) = note();
+        app.report(Report::Stroke(1, stroke()));
+        app.report(Report::Input(Event::Swipe(Side::Left)));
+        app.frame(Vec::new());
+        while tasks.try_recv().is_ok() {}
+        (app, tasks)
+    }
+
+    #[test]
+    fn hiding_from_multiselect_can_be_undone() {
+        let (mut app, tasks) = library();
+        let thumb = Point::new(200, 300);
+        app.report(Report::Input(Event::Press(thumb)));
+        assert!(app.select.is_some());
+        app.choose(select::Id::Toggle(select::Action::Hide));
+        app.choose(select::Id::Done);
+        assert!(app.cards().is_empty());
+        let meta = tasks.try_recv();
+        assert!(matches!(meta, Ok(Task::Meta { meta, .. }) if meta.hidden));
+        app.choose(select::Id::Undo);
+        assert_eq!(app.cards().len(), 1);
+        assert!(app.select.is_some());
+    }
+
+    #[test]
+    fn deleting_waits_until_undo_is_gone() {
+        let (mut app, tasks) = library();
+        app.report(Report::Input(Event::Press(Point::new(200, 300))));
+        app.choose(select::Id::Toggle(select::Action::Delete));
+        app.choose(select::Id::Done);
+        app.frame(Vec::new());
+        assert!(app.cards().is_empty());
+        assert!(tasks.try_recv().is_err());
+        app.report(Report::Input(Event::Swipe(Side::Right)));
+        assert!(matches!(
+            tasks.try_recv(),
+            Ok(Task::Delete { .. })
+        ));
+    }
+
+    #[test]
+    fn a_locked_note_rests_the_pen_and_refuses_ink() {
+        let (mut app, rx, _tasks) = note();
+        app.entry.meta.locked = true;
+        app.go(View::Note);
+        let cmds: Vec<Cmd> = rx.try_iter().collect();
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::Nib(Nib::Rest)))
+        );
+        let wiped = app.report(Report::Stroke(7, stroke()));
+        assert!(wiped.is_some_and(|(area, _)| !area.empty()));
+        assert_eq!(app.note.len(), 0);
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Retire(7))));
     }
 
     #[test]

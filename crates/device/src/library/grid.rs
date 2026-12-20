@@ -8,6 +8,7 @@
 use std::hash::Hash;
 
 use crate::ui::geom::Area;
+use crate::ui::icon::Icon;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 use crate::ui::token::HEADING;
@@ -37,8 +38,11 @@ pub(crate) enum Id {
 #[derive(Clone, Debug)]
 pub(crate) struct Card {
     pub(crate) preview: Option<Picture>,
+    /// In multiselect, whether the document is selected.
+    pub(crate) chosen: Option<bool>,
     pub(crate) title: String,
     pub(crate) date: String,
+    pub(crate) locked: bool,
 }
 
 /* IMPLEMENTATIONS */
@@ -67,7 +71,15 @@ where
             let y = TOP + row * (THUMB.1 + GAP.1);
             let lines = (card.title.as_str(), card.date.as_str());
             let preview = card.preview.clone();
-            widget::thumbnail(scene, Id::Doc(n).into(), (x, y), preview, lines);
+            let id = Id::Doc(n).into();
+            widget::thumbnail(scene, id, (x, y), preview, lines);
+            if card.locked {
+                widget::badge(scene, id, (x + 12, y + 12), Icon::Lock);
+            }
+            if let Some(on) = card.chosen {
+                let tick = Area::sized(x + THUMB.0 - 52, y + 12, 40, 40);
+                widget::checkbox(scene, id, tick, on);
+            }
         });
     scene.hole(Area::sized(0, 0, size.0, size.1));
 }
@@ -83,6 +95,8 @@ mod test {
             date: "Created 20 Dec 2026".into(),
             title: title.into(),
             preview: None,
+            locked: false,
+            chosen: None,
         }
     }
 

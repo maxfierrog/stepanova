@@ -324,6 +324,23 @@ impl<'a> Reader<'a> {
     }
 }
 
+impl Ext {
+    /// Whether tag `tag` is present.
+    pub fn has(&self, tag: u16) -> bool {
+        self.tags
+            .iter()
+            .any(|(t, _)| *t == tag)
+    }
+
+    /// The extension with tag `tag` set to `value`, replacing any before.
+    pub fn with(mut self, tag: u16, value: Vec<u8>) -> Self {
+        self.tags
+            .retain(|(t, _)| *t != tag);
+        self.tags.push((tag, value));
+        self
+    }
+}
+
 impl Encode for Ext {
     fn encode(&self, w: &mut Writer) {
         let mut tags: Vec<(Vec<u8>, &Vec<u8>)> = self

@@ -14,6 +14,7 @@ use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
+use crate::ui::text::Line;
 use crate::ui::token::BODY;
 use crate::ui::token::BODY_STRONG;
 use crate::ui::token::FILL_INVERSE;
@@ -32,6 +33,8 @@ use crate::ui::token::SMALL;
 use crate::ui::token::STROKE_CHOSEN;
 use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::STROKE_THIN;
+use crate::ui::token::TEXT_DISABLED;
+use crate::ui::token::TEXT_INVERSE;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::Type;
@@ -60,6 +63,8 @@ pub(crate) const PREVIEW: (i32, i32) = (345, 460);
 pub(crate) const CLOSE: i32 = 56;
 
 const LEVEL: Type = Type::new(20.0, 600.0);
+const FLOAT_FOOT: i32 = 20;
+const FLOAT_PAD: i32 = 18;
 const GRIP: (f32, f32) = (58.0, 26.0);
 const OUTLINE: f32 = 2.5;
 const CAPTION: i32 = 476;
@@ -69,6 +74,33 @@ const GLYPH: i32 = 32;
 const DOT: i32 = 4;
 
 /* ENUMERATIONS */
+
+/// One place in a floater.
+#[derive(Clone, Debug)]
+pub(crate) enum Slot<I> {
+    /// A word.
+    Word {
+        text: String,
+        kind: Type,
+        mode: Mode,
+        id: I,
+    },
+    /// A thin vertical separator.
+    Rule,
+}
+
+/// How a word in a floater behaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// A toggle, filled while on.
+    Toggle(bool),
+    /// A word that answers taps.
+    Button,
+    /// A toggle that cannot change now.
+    Greyed,
+    /// A word that only informs.
+    Label,
+}
 
 /// The screen edge a panel is docked to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -440,7 +472,153 @@ pub(crate) fn tab<I>(
     scene.hole(frame);
 }
 
+/// Checkbox: a box, filled with a tick while on.
+pub(crate) fn checkbox<I>(scene: &mut Scene<I>, id: I, area: Area, on: bool)
+where
+    I: Copy + Eq + Hash,
+{
+    let fill = Look::Fill {
+        color: if on { FILL_INVERSE } else { PAPER },
+        radius: RADIUS_S,
+    };
+    scene.push(id, area, fill);
+    scene.push(
+        id,
+        area,
+        ring(LINE_STRONG, STROKE_CHOSEN, RADIUS_S),
+    );
+    if on {
+        let tick = Look::Icon {
+            color: ICON_INVERSE,
+            icon: Icon::Check,
+        };
+        scene.push(id, area, tick);
+    }
+}
+
+/// A thumbnail badge: an icon on a small square of paper at `at`.
+pub(crate) fn badge<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), icon: Icon)
+where
+    I: Copy + Eq + Hash,
+{
+    let fill = Look::Fill {
+        radius: RADIUS_M,
+        color: PAPER,
+    };
+    scene.push(id, Area::sized(at.0, at.1, 48, 48), fill);
+    let look = Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
+    scene.push(id, Area::sized(at.0 + 8, at.1 + 8, 32, 32), look);
+}
+
+/// The width `text` takes in `kind`, in whole pixels.
+pub(crate) fn measure(text: &str, kind: Type) -> i32 {
+    Line::new(text, kind.size, kind.weight)
+        .width
+        .ceil() as i32
+}
+
+/// Floater: words and separators in a card at the bottom centre of a `size`
+/// screen, `height` pixels tall. A word filled while on is an active toggle;
+/// a word that is not live is greyed and answers no taps.
+pub(crate) fn floater<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    size: (i32, i32),
+    height: i32,
+    slots: &[Slot<I>],
+) where
+    I: Copy + Eq + Hash,
+{
+    let widths: Vec<i32> = slots
+        .iter()
+        .map(|slot| match slot {
+            Slot::Word { text, kind, .. } => measure(text, *kind) + 40,
+            Slot::Rule => 2,
+        })
+        .collect();
+    let inner: i32 = widths.iter().sum::<i32>() + 12 * (slots.len() as i32 - 1);
+    let width = inner + 2 * FLOAT_PAD;
+    let (x, y) = ((size.0 - width) / 2, size.1 - FLOAT_FOOT - height);
+    let card = Area::sized(x, y, width, height);
+    let fill = Look::Fill {
+        radius: RADIUS_L,
+        color: PAPER,
+    };
+    scene.push(id, card, fill);
+    scene.push(
+        id,
+        card,
+        ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L),
+    );
+    scene.target(id, card);
+    scene.hole(card);
+    let mut left = x + FLOAT_PAD;
+    slots
+        .iter()
+        .zip(widths)
+        .for_each(|(slot, w)| {
+            let mid = y + height / 2;
+            match slot {
+                Slot::Rule => {
+                    let rule = Look::Fill {
+                        color: LINE_SUBTLE,
+                        radius: 0.0,
+                    };
+                    scene.push(id, Area::sized(left, mid - 18, 2, 36), rule);
+                },
+                Slot::Word {
+                    id,
+                    text,
+                    kind,
+                    mode,
+                } => {
+                    let area = Area::sized(left, mid - 30, w, 60);
+                    word(scene, *id, area, text, *kind, *mode);
+                },
+            }
+            left += w + 12;
+        });
+}
+
 /* Utilities for widgets */
+
+fn word<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    text: &str,
+    kind: Type,
+    mode: Mode,
+) where
+    I: Copy + Eq + Hash,
+{
+    let on = mode == Mode::Toggle(true);
+    if on {
+        let fill = Look::Fill {
+            color: FILL_INVERSE,
+            radius: RADIUS_M,
+        };
+        scene.push(id, area, fill);
+    }
+    let color = match mode {
+        Mode::Toggle(true) => TEXT_INVERSE,
+        Mode::Greyed => TEXT_DISABLED,
+        _ => TEXT_PRIMARY,
+    };
+    let look = Look::Label {
+        kind: if on { Type::new(kind.size, 500.0) } else { kind },
+        text: text.to_owned(),
+        align: Align::Center,
+        color,
+    };
+    scene.push(id, area, look);
+    if matches!(mode, Mode::Toggle(_) | Mode::Button) {
+        scene.target(id, area);
+    }
+}
 
 fn page<I>(scene: &mut Scene<I>, id: I, frame: Area)
 where

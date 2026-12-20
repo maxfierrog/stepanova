@@ -155,6 +155,15 @@ const REDO: &[&str] = &[
     "M20 9L25 14L20 19",
 ];
 const CLOSE: &[&str] = &["M20 20L36 36M36 20L20 36"];
+const CHECK: &[&str] = &["M11 20.5L17 26.5L29 14.5"];
+const LOCK: &[&str] = &[
+    "M9.33 14.67H22.67C24.14 14.67 25.33 15.86 25.33 17.33V25.33C25.33 \
+     26.81 24.14 28 22.67 28H9.33C7.86 28 6.67 26.81 6.67 25.33V17.33C6.67 \
+     15.86 7.86 14.67 9.33 14.67Z",
+    "M10.67 14.67V10.67C10.67 9.25 11.23 7.9 12.23 6.9C13.23 5.9 14.59 \
+     5.33 16 5.33C17.41 5.33 18.77 5.9 19.77 6.9C20.77 7.9 21.33 9.25 \
+     21.33 10.67V14.67",
+];
 const WAVE: &[&str] = &["M7 24C13 10 21 24 27 10"];
 const CHEVRON: &[&str] = &["M22 6L6 28L22 50"];
 const HIGHLIGHTER: &[&str] = &["M10 22L21 11L26 16L15 27H10V22Z", "M6 29H14"];
@@ -200,6 +209,9 @@ pub(crate) enum Icon {
     Eraser,
     /// The cross of a close button, in a 56 px square.
     Close,
+    /// The tick of a checkbox, in a 40 px square.
+    Check,
+    Lock,
     Undo,
     Redo,
     Pen,
@@ -217,6 +229,8 @@ impl Icon {
             Icon::Boost => 40.0,
             Icon::Chevron => 28.0,
             Icon::Close => 56.0,
+            Icon::Check => 40.0,
+            Icon::Lock => 32.0,
             _ => VIEW,
         }
     }
@@ -229,6 +243,8 @@ impl Icon {
             Icon::Network | Icon::Sync => 2.75,
             Icon::Refresh => 3.125,
             Icon::Chevron => 4.0,
+            Icon::Check => 3.0,
+            Icon::Lock => 2.67,
             _ => WIDTH,
         }
     }
@@ -278,6 +294,8 @@ impl Icon {
             Icon::Wave(_) => WAVE,
             Icon::Eraser => ERASER,
             Icon::Close => CLOSE,
+            Icon::Check => CHECK,
+            Icon::Lock => LOCK,
             Icon::Undo => UNDO,
             Icon::Redo => REDO,
             Icon::Pen => PEN,
@@ -334,6 +352,8 @@ mod test {
             Icon::LampOn,
             Icon::Eraser,
             Icon::Close,
+            Icon::Check,
+            Icon::Lock,
             Icon::Boost,
             Icon::Sync,
             Icon::Undo,

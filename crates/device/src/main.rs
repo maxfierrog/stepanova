@@ -19,6 +19,7 @@ mod library {
     pub(crate) mod grid;
     pub(crate) mod picker;
     pub(crate) mod preview;
+    pub(crate) mod select;
 }
 mod os {
     pub(crate) mod battery;

@@ -13,9 +13,15 @@ use crate::codec::Result;
 use crate::codec::Writer;
 use crate::version::Stamp;
 
+/* CONSTANTS */
+
+const HIDDEN: u16 = 2;
+const LOCKED: u16 = 4;
+
 /* API STRUCTURES */
 
-/// A document's catalog entry.
+/// A document's catalog entry. The flags travel as non-critical extension
+/// tags, so entries written before them read as unflagged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meta {
     /// When it was created.
@@ -24,6 +30,10 @@ pub struct Meta {
     pub opened: Stamp,
     /// Its title.
     pub title: String,
+    /// Kept out of the library.
+    pub hidden: bool,
+    /// Its content cannot change.
+    pub locked: bool,
 }
 
 /* IMPLEMENTATIONS */
@@ -38,7 +48,12 @@ impl Encode for Meta {
         w.str(&self.title);
         w.put(&self.created);
         w.put(&self.opened);
-        w.put(&Ext::default());
+        let flag = |ext: Ext, tag, on| match on {
+            true => ext.with(tag, Vec::new()),
+            false => ext,
+        };
+        let ext = flag(Ext::default(), HIDDEN, self.hidden);
+        w.put(&flag(ext, LOCKED, self.locked));
     }
 }
 
@@ -47,8 +62,10 @@ impl Decode for Meta {
         let title = r.str()?;
         let created: Stamp = r.get()?;
         let opened: Stamp = r.get()?;
-        r.get::<Ext>()?;
+        let ext: Ext = r.get()?;
         Ok(Meta {
+            hidden: ext.has(HIDDEN),
+            locked: ext.has(LOCKED),
             created,
             opened,
             title,
@@ -69,7 +86,15 @@ mod test {
             title: "Note, 20 Dec 2026 · ✎".into(),
             created: Stamp(1),
             opened: Stamp(2),
+            hidden: false,
+            locked: false,
         };
-        assert_eq!(open::<Meta>(&seal(&meta)), Ok(meta));
+        assert_eq!(open::<Meta>(&seal(&meta)), Ok(meta.clone()));
+        let flagged = Meta {
+            hidden: true,
+            locked: true,
+            ..meta
+        };
+        assert_eq!(open::<Meta>(&seal(&flagged)), Ok(flagged));
     }
 }

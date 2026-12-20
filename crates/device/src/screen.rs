@@ -226,6 +226,7 @@ impl Screen {
             .holes
             .iter()
             .any(|h| h.contains(here));
+        let hole = hole || self.nib == Nib::Rest;
         let erase = sample.eraser || self.nib == Nib::Erase;
         self.contact = match (hole, erase) {
             (false, true) => Contact::Erase,

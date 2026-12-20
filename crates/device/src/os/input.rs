@@ -50,6 +50,7 @@ const SLOTS: usize = 16;
 const NAME: usize = 256;
 const SIZE: usize = 24;
 
+const PRESS: Duration = Duration::from_millis(500);
 const HOLD: Duration = Duration::from_millis(400);
 const TRAVEL: i32 = 160;
 const SLOP: f64 = 24.0;
@@ -67,6 +68,8 @@ pub(crate) enum Event {
     Pinch { from: [Point; 2], to: [Point; 2] },
     /// One finger came in from a side edge of the screen.
     Swipe(Side),
+    /// One finger rested without travelling, then lifted.
+    Press(Point),
     /// One finger touched and lifted quickly, without travelling.
     Tap(Point),
     /// The power button was pressed.
@@ -303,8 +306,8 @@ impl Touch {
         }
         let (from, began) = self.start?;
         let here = self.point(self.slot);
-        let quick = time.saturating_sub(began) <= HOLD;
-        let still = quick && here.gap(from) <= SLOP;
+        let held = time.saturating_sub(began);
+        let near = here.gap(from) <= SLOP;
         let travel = here.x - from.x;
         let far = self.size.0 - 1 - EDGE;
         match (self.peak, from.x) {
@@ -314,7 +317,8 @@ impl Touch {
             (1, x) if x < EDGE && travel >= TRAVEL => {
                 Some(Event::Swipe(Side::Left))
             },
-            (1, _) if still => Some(Event::Tap(here)),
+            (1, _) if near && held <= HOLD => Some(Event::Tap(here)),
+            (1, _) if near && held >= PRESS => Some(Event::Press(here)),
             _ => None,
         }
     }
@@ -581,6 +585,32 @@ mod test {
         let from = [Point::new(400, 1000), Point::new(600, 1000)];
         let to = [Point::new(300, 1000), Point::new(700, 1000)];
         assert_eq!(last, Some(Event::Pinch { from, to }));
+    }
+
+    #[test]
+    fn resting_then_lifting_is_a_press() {
+        let mut touch = Touch {
+            range: (1619, 2159),
+            size: (1620, 2160),
+            ..Touch::default()
+        };
+        let at = |secs: i64, kind, code, value| {
+            let mut bytes = event(kind, code, value);
+            bytes[0..8].copy_from_slice(&secs.to_le_bytes());
+            bytes
+        };
+        let last = [
+            at(5, EV_ABS, ABS_MT_SLOT, 0),
+            at(5, EV_ABS, ABS_MT_TRACKING_ID, 9),
+            at(5, EV_ABS, ABS_MT_POSITION_X, 300),
+            at(5, EV_ABS, ABS_MT_POSITION_Y, 400),
+            at(5, EV_SYN, 0, 0),
+            at(6, EV_ABS, ABS_MT_TRACKING_ID, -1),
+        ]
+        .iter()
+        .filter_map(|f| touch.apply(decode(f)))
+        .last();
+        assert_eq!(last, Some(Event::Press(Point::new(300, 400))));
     }
 
     #[test]

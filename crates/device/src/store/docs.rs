@@ -76,6 +76,8 @@ pub(crate) enum Task {
     },
     /// Replaces a document's catalog entry.
     Meta { doc: DocID, meta: Meta },
+    /// Removes a document; its objects go at the next sweep.
+    Delete { doc: DocID },
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
 }
@@ -177,6 +179,7 @@ impl Store {
                 Ok(())
             },
             Task::Create { doc, meta } => self.create(doc, &meta),
+            Task::Delete { doc } => self.delete(doc),
             Task::Meta { doc, meta } => {
                 replace(&self.dir(doc).join("meta"), &seal(&meta))
             },
@@ -202,6 +205,13 @@ impl Store {
         let head = self.head(None, &tree, 1)?;
         replace(&dir.join("refs"), &seal(&Refs { head, seq: 0 }))?;
         replace(&dir.join("meta"), &seal(meta))
+    }
+
+    fn delete(&mut self, doc: DocID) -> Result<()> {
+        self.journals.remove(&doc);
+        fs::remove_dir_all(self.dir(doc))?;
+        File::open(self.root.join("docs"))?.sync_all()?;
+        Ok(())
     }
 
     fn journal(&mut self, doc: DocID, seq: u64, edit: &Edit) -> Result<()> {
@@ -429,6 +439,8 @@ mod test {
             title: "Note, 20 Dec 2026".into(),
             created: Stamp(1),
             opened: Stamp(1),
+            hidden: false,
+            locked: false,
         }
     }
 

@@ -12,6 +12,7 @@ const GREY_10: u8 = 26;
 const GREY_28: u8 = 71;
 const GREY_45: u8 = 115;
 const GREY_55: u8 = 140;
+const GREY_72: u8 = 184;
 const GREY_80: u8 = 204;
 const GREY_88: u8 = 224;
 const WHITE: u8 = 255;
@@ -27,6 +28,9 @@ pub(crate) const ICON_DEFAULT: u8 = GREY_10;
 
 /// `color/text/primary`.
 pub(crate) const TEXT_PRIMARY: u8 = GREY_10;
+
+/// `color/text/disabled`.
+pub(crate) const TEXT_DISABLED: u8 = GREY_72;
 
 /// `color/line/default`: unchosen chips, fields, buttons, thumbnails.
 pub(crate) const LINE_DEFAULT: u8 = GREY_80;

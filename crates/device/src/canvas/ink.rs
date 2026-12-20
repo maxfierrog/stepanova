@@ -62,6 +62,8 @@ pub(crate) enum Nib {
     Mark(Mark),
     /// Erases whole strokes.
     Erase,
+    /// Does nothing to the page, which cannot change.
+    Rest,
 }
 
 /* API STRUCTURES */

@@ -9,6 +9,7 @@
 use std::hash::Hash;
 
 use crate::os::battery::Charge;
+use crate::os::clock::Hours;
 use crate::os::clock::Now;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
@@ -22,7 +23,6 @@ use crate::ui::token::FILL_INVERSE;
 use crate::ui::token::FILL_LEVEL;
 use crate::ui::token::ICON_DEFAULT;
 use crate::ui::token::ICON_INVERSE;
-use crate::ui::token::LINE_DEFAULT;
 use crate::ui::token::LINE_STRONG;
 use crate::ui::token::LINE_SUBTLE;
 use crate::ui::token::PAPER;
@@ -37,6 +37,7 @@ use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
 use crate::ui::token::Type;
+use crate::ui::widget;
 
 /* CONSTANTS */
 
@@ -54,7 +55,9 @@ const TILES: [Tile; 6] = [
     Tile::Settings,
 ];
 const CARD: (i32, i32) = (640, 637);
-const STEPS: u8 = 10;
+/// The light row's steps.
+pub(crate) const STEPS: u8 = 10;
+
 const NORMAL: f32 = 0.8;
 
 /* ENUMERATIONS */
@@ -99,6 +102,7 @@ pub(crate) struct Lamp {
 pub(crate) struct Facts {
     pub(crate) battery: Option<u8>,
     pub(crate) charge: Option<Charge>,
+    pub(crate) hours: Hours,
     pub(crate) wifi: bool,
     pub(crate) lamp: Lamp,
     pub(crate) now: Now,
@@ -160,7 +164,7 @@ where
     let at =
         |dx: i32, dy: i32, w: i32, h: i32| Area::sized(x + dx, y + dy, w, h);
     battery(scene, facts, &at);
-    clock(scene, facts.now, &at);
+    clock(scene, facts.now, facts.hours, &at);
     fill(scene, id, at(30, 157, 580, 2), LINE_SUBTLE, 0.0);
     light(scene, facts.lamp, &at);
     TILES
@@ -254,13 +258,13 @@ where
     );
 }
 
-fn clock<I, F>(scene: &mut Scene<I>, now: Now, at: &F)
+fn clock<I, F>(scene: &mut Scene<I>, now: Now, hours: Hours, at: &F)
 where
     I: Copy + Eq + Hash + From<Id>,
     F: Fn(i32, i32, i32, i32) -> Area,
 {
     let id = Id::Card.into();
-    let time = format!("{:02}:{:02}", now.hour, now.minute);
+    let time = now.time(hours);
     let weekday = WEEKDAYS[usize::from(now.weekday % 7)];
     let month = MONTHS[usize::from(now.month % 12)];
     let date = format!("{weekday} {} {month}", now.day);
@@ -291,14 +295,11 @@ where
     I: Copy + Eq + Hash + From<Id>,
     F: Fn(i32, i32, i32, i32) -> Area,
 {
-    let (lit, dark) = (Icon::LampOn, Icon::LampOff);
-    switch(
-        scene,
-        Id::Lamp,
-        at(30, 183, 60, 60),
-        lamp.on,
-        (lit, dark),
-    );
+    let (x, y, _, _) = at(30, 183, 60, 60)
+        .bounds()
+        .unwrap_or_default();
+    let lamps = (Icon::LampOn, Icon::LampOff);
+    widget::switch(scene, Id::Lamp.into(), (x, y), lamp.on, lamps);
     (1..=STEPS).for_each(|step| {
         let x = 114 + (f32::from(step - 1) * 42.44).round() as i32;
         let area = at(x, 191, 30, 44);
@@ -310,39 +311,17 @@ where
         fill(scene, id, area, shade, RADIUS_S);
         scene.target(id, area.grow(6));
     });
-    let (lit, dark) = (Icon::BoostOn, Icon::Boost);
-    switch(
+    let (x, y, _, _) = at(550, 183, 60, 60)
+        .bounds()
+        .unwrap_or_default();
+    let boosts = (Icon::BoostOn, Icon::Boost);
+    widget::switch(
         scene,
-        Id::Boost,
-        at(550, 183, 60, 60),
+        Id::Boost.into(),
+        (x, y),
         lamp.boost,
-        (lit, dark),
+        boosts,
     );
-}
-
-fn switch<I>(
-    scene: &mut Scene<I>,
-    id: Id,
-    area: Area,
-    on: bool,
-    icons: (Icon, Icon),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = id.into();
-    let (icon, color) = match on {
-        true => (icons.0, ICON_INVERSE),
-        false => (icons.1, ICON_DEFAULT),
-    };
-    match on {
-        true => fill(scene, id, area, FILL_INVERSE, RADIUS_L),
-        false => {
-            fill(scene, id, area, PAPER, RADIUS_L);
-            ring(scene, id, area, LINE_DEFAULT, STROKE_DEFAULT);
-        },
-    }
-    scene.push(id, area.grow(-10), Look::Icon { icon, color });
-    scene.target(id, area);
 }
 
 fn tile<I>(scene: &mut Scene<I>, tile: Tile, area: Area, on: bool)
@@ -436,6 +415,7 @@ mod test {
         Facts {
             lamp: Lamp::at(Some(0.48)),
             charge: Some(Charge::Charging),
+            hours: Hours::Full,
             now: Now::default(),
             battery: Some(82),
             wifi: true,

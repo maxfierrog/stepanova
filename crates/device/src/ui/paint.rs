@@ -174,7 +174,10 @@ impl Layer {
             .base
             .pre_translate(at.left(), at.top())
             .pre_scale(scale, scale);
-        let width = icon.width() / scale;
+        let width = match icon.scales() {
+            true => icon.width(),
+            false => icon.width() / scale,
+        };
         icon.paths()
             .into_iter()
             .for_each(|(path, part)| {

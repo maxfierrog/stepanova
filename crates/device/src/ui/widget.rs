@@ -62,6 +62,18 @@ pub(crate) const PREVIEW: (i32, i32) = (345, 460);
 /// The side of a close button.
 pub(crate) const CLOSE: i32 = 56;
 
+/// The height of a choice chip.
+pub(crate) const CHIP: i32 = 64;
+
+/// The height of a pill.
+pub(crate) const PILL: i32 = 72;
+
+/// The size of the exit button.
+pub(crate) const EXIT: (i32, i32) = (340, 80);
+
+/// The side of a light or boost switch.
+pub(crate) const SWITCH: i32 = 60;
+
 const LEVEL: Type = Type::new(20.0, 600.0);
 const FLOAT_FOOT: i32 = 20;
 const FLOAT_PAD: i32 = 18;
@@ -411,6 +423,192 @@ pub(crate) fn swatch<I>(
     scene.target(id, area);
 }
 
+/// Settings group: an icon and a one-word name in the Settings column,
+/// marked by a bar while chosen. All of `area`, a 76 px row, answers taps.
+pub(crate) fn group<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    icon: Icon,
+    name: &str,
+    chosen: bool,
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    if chosen {
+        let bar = Look::Fill {
+            color: FILL_INVERSE,
+            radius: 0.0,
+        };
+        scene.push(id, Area::sized(x, y + 16, 5, 44), bar);
+    }
+    let look = Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
+    scene.push(id, Area::sized(x + 65, y + 22, 32, 32), look);
+    let look = Look::Label {
+        kind: if chosen { BODY_STRONG } else { BODY },
+        text: name.to_owned(),
+        color: TEXT_PRIMARY,
+        align: Align::Start,
+    };
+    scene.push(id, Area::sized(x + 121, y + 20, 300, 36), look);
+    scene.target(id, area);
+}
+
+/// Choice chips: options in a row that ends at the top right corner `end`,
+/// twelve pixels apart, the chosen one ringed and set in medium.
+pub(crate) fn choices<I>(
+    scene: &mut Scene<I>,
+    end: (i32, i32),
+    options: &[(I, &str, bool)],
+) where
+    I: Copy + Eq + Hash,
+{
+    let kind = |chosen| if chosen { BODY_STRONG } else { BODY };
+    let widths: Vec<i32> = options
+        .iter()
+        .map(|(_, label, chosen)| measure(label, kind(*chosen)) + 52)
+        .collect();
+    let total = widths.iter().sum::<i32>() + 12 * (widths.len() as i32 - 1);
+    let starts = widths
+        .iter()
+        .scan(end.0 - total, |x, width| {
+            let start = *x;
+            *x += width + 12;
+            Some(start)
+        });
+    options
+        .iter()
+        .zip(starts.zip(&widths))
+        .for_each(|(&(id, label, chosen), (x, width))| {
+            let area = Area::sized(x, end.1, *width, CHIP);
+            let (color, stroke) = match chosen {
+                true => (LINE_STRONG, STROKE_CHOSEN),
+                false => (LINE_DEFAULT, STROKE_DEFAULT),
+            };
+            page_fill(scene, id, area, RADIUS_M);
+            scene.push(id, area, ring(color, stroke, RADIUS_M));
+            let look = Look::Label {
+                text: label.to_owned(),
+                align: Align::Center,
+                color: TEXT_PRIMARY,
+                kind: kind(chosen),
+            };
+            scene.push(id, area, look);
+            scene.target(id, area);
+        });
+}
+
+/// Pill: an outlined button with an icon and a word, its top left at `at`.
+/// Returns its width.
+pub(crate) fn pill<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    icon: Icon,
+    label: &str,
+) -> i32
+where
+    I: Copy + Eq + Hash,
+{
+    let width = measure(label, BODY) + 86;
+    let area = Area::sized(at.0, at.1, width, PILL);
+    page_fill(scene, id, area, RADIUS_M);
+    scene.push(
+        id,
+        area,
+        ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_M),
+    );
+    let look = Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
+    scene.push(
+        id,
+        Area::sized(at.0 + 18, at.1 + 21, 30, 30),
+        look,
+    );
+    let text = Area::sized(at.0 + 60, at.1 + 18, width - 60, 36);
+    label_at(scene, id, text, label, TEXT_PRIMARY);
+    scene.target(id, area);
+    width
+}
+
+/// Exit button: Exit to reMarkable, strongly outlined, its top left at
+/// `at`.
+pub(crate) fn exit<I>(scene: &mut Scene<I>, id: I, at: (i32, i32))
+where
+    I: Copy + Eq + Hash,
+{
+    let area = Area::sized(at.0, at.1, EXIT.0, EXIT.1);
+    let label = "Exit to reMarkable";
+    page_fill(scene, id, area, RADIUS_M);
+    scene.push(
+        id,
+        area,
+        ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_M),
+    );
+    let inner = 30 + 16 + measure(label, BODY);
+    let x = at.0 + (EXIT.0 - inner) / 2;
+    let look = Look::Icon {
+        color: ICON_DEFAULT,
+        icon: Icon::Exit,
+    };
+    scene.push(id, Area::sized(x, at.1 + 25, 30, 30), look);
+    let text = Area::sized(x + 46, at.1 + 22, inner - 46, 36);
+    label_at(scene, id, text, label, TEXT_PRIMARY);
+    scene.target(id, area);
+}
+
+/// Light switch or boost switch: a 60 px square with a lamp, filled while
+/// on, showing the first of `icons` when on and the second when off.
+pub(crate) fn switch<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    on: bool,
+    icons: (Icon, Icon),
+) where
+    I: Copy + Eq + Hash,
+{
+    let area = Area::sized(at.0, at.1, SWITCH, SWITCH);
+    let (icon, color) = match on {
+        true => (icons.0, ICON_INVERSE),
+        false => (icons.1, ICON_DEFAULT),
+    };
+    match on {
+        true => {
+            let fill = Look::Fill {
+                color: FILL_INVERSE,
+                radius: RADIUS_L,
+            };
+            scene.push(id, area, fill);
+        },
+        false => {
+            page_fill(scene, id, area, RADIUS_L);
+            let look = ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_L);
+            scene.push(id, area, look);
+        },
+    }
+    scene.push(id, area.grow(-10), Look::Icon { icon, color });
+    scene.target(id, area);
+}
+
+/// A thin subtle line filling `area`, between groups of rows or columns.
+pub(crate) fn divider<I>(scene: &mut Scene<I>, id: I, area: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    let line = Look::Fill {
+        color: LINE_SUBTLE,
+        radius: 0.0,
+    };
+    scene.push(id, area, line);
+}
+
 /// The subtle separator before a tool's parameters in a vertical panel.
 pub(crate) fn rule<I>(scene: &mut Scene<I>, id: I, area: Area)
 where
@@ -634,6 +832,30 @@ where
         frame,
         ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_M),
     );
+}
+
+fn page_fill<I>(scene: &mut Scene<I>, id: I, area: Area, radius: f32)
+where
+    I: Copy + Eq + Hash,
+{
+    let fill = Look::Fill {
+        color: PAPER,
+        radius,
+    };
+    scene.push(id, area, fill);
+}
+
+fn label_at<I>(scene: &mut Scene<I>, id: I, area: Area, text: &str, color: u8)
+where
+    I: Copy + Eq + Hash,
+{
+    let look = Look::Label {
+        text: text.to_owned(),
+        align: Align::Start,
+        kind: BODY,
+        color,
+    };
+    scene.push(id, area, look);
 }
 
 fn ring(color: u8, width: f32, radius: f32) -> Look {

@@ -13,6 +13,16 @@ use time::OffsetDateTime;
 use std::mem;
 use std::ptr;
 
+/* ENUMERATIONS */
+
+/// How the clock counts hours.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Hours {
+    #[default]
+    Full,
+    Half,
+}
+
 /* API STRUCTURES */
 
 /// A local time, to the minute.
@@ -31,6 +41,21 @@ pub(crate) struct Now {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Now {
+    /// The time of day, as "14:02" or "2:02 PM".
+    pub(crate) fn time(self, hours: Hours) -> String {
+        let minute = self.minute;
+        match hours {
+            Hours::Full => format!("{:02}:{minute:02}", self.hour),
+            Hours::Half => {
+                let half = if self.hour < 12 { "AM" } else { "PM" };
+                let hour = (self.hour + 11) % 12 + 1;
+                format!("{hour}:{minute:02} {half}")
+            },
+        }
+    }
+}
 
 /// The local time now.
 pub(crate) fn now() -> Now {
@@ -64,6 +89,19 @@ pub(crate) fn day(at: Stamp) -> String {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn times_read_in_either_count_of_hours() {
+        let now = Now {
+            minute: 2,
+            hour: 14,
+            ..Now::default()
+        };
+        assert_eq!(now.time(Hours::Full), "14:02");
+        assert_eq!(now.time(Hours::Half), "2:02 PM");
+        let midnight = Now::default();
+        assert_eq!(midnight.time(Hours::Half), "12:00 AM");
+    }
 
     #[test]
     fn days_are_named_in_full() {

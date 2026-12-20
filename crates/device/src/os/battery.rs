@@ -1,8 +1,8 @@
 //! # Battery Module
 //!
 //! The tablet's battery, read from the kernel's power supply class: its
-//! charge and whether it is charging. The pen's own batteries are listed
-//! there too, without a type.
+//! charge, whether it is charging, and its health where the gauge reports
+//! it. The pen's own batteries are listed there too, without a type.
 
 use std::fs;
 use std::path::Path;
@@ -39,6 +39,23 @@ pub(crate) fn charge() -> Option<Charge> {
         "Full" => Some(Charge::Full),
         _ => Some(Charge::Draining),
     }
+}
+
+/// How much of its design capacity the battery still holds, in percent, if
+/// the gauge reports both.
+pub(crate) fn health() -> Option<u8> {
+    let supply = supply()?;
+    let number = |name| {
+        read(&supply.join(name))?
+            .parse::<u64>()
+            .ok()
+    };
+    let (full, design) = (
+        number("charge_full")?,
+        number("charge_full_design")?,
+    );
+    let percent = (full * 100).checked_div(design)?;
+    u8::try_from(percent.min(100)).ok()
 }
 
 /* Utilities for level */

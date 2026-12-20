@@ -37,6 +37,9 @@ use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
 use crate::ports::Ports;
 use crate::screen::Cmd;
+use crate::settings::panes;
+use crate::settings::panes::Settings;
+use crate::settings::sidebar;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -76,17 +79,29 @@ pub(crate) enum Report {
 /// The widgets of every screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Id {
+    Sidebar(sidebar::Id),
     Select(select::Id),
     Picker(picker::Id),
     Quick(quick::Id),
     Canvas(panels::Id),
+    Pane(panes::Id),
     Grid(grid::Id),
     Status,
+}
+
+/// What happens once the app has stopped and given the screen back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum After {
+    /// Return to the stock interface.
+    Return,
+    Shutdown,
+    Restart,
 }
 
 /// What fills the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
+    Settings,
     Library,
     Picker,
     Note,
@@ -96,6 +111,8 @@ enum View {
 
 /// The app's state.
 pub(crate) struct App {
+    after: Option<After>,
+    settings: Settings,
     charge: Option<Charge>,
     battery: Option<u8>,
     scene: Scene<Id>,
@@ -142,6 +159,18 @@ impl From<quick::Id> for Id {
     }
 }
 
+impl From<sidebar::Id> for Id {
+    fn from(id: sidebar::Id) -> Self {
+        Id::Sidebar(id)
+    }
+}
+
+impl From<panes::Id> for Id {
+    fn from(id: panes::Id) -> Self {
+        Id::Pane(id)
+    }
+}
+
 impl From<picker::Id> for Id {
     fn from(id: picker::Id) -> Self {
         Id::Picker(id)
@@ -160,6 +189,7 @@ impl App {
         Self {
             ports: Ports::new(screen, store),
             lamp: Lamp::at(light::level()),
+            settings: Settings::new(),
             shelf: Shelf::new(catalog),
             battery: battery::level(),
             charge: battery::charge(),
@@ -169,14 +199,16 @@ impl App {
             view: View::Library,
             desk: Desk::new(),
             quick: false,
+            after: None,
             size,
         }
     }
 
-    /// Paints the first frame, then handles reports until an exit gesture.
-    /// Leaves the store durable and tells the screen to quit. Returns how
-    /// many strokes the open note held.
-    pub(crate) fn run(mut self, reports: Receiver<Report>) -> usize {
+    /// Paints the first frame, then handles reports until an exit gesture or
+    /// Settings ends the app. Leaves the store durable and tells the screen
+    /// to quit. Returns what should happen next, and how many strokes the
+    /// open note held.
+    pub(crate) fn run(mut self, reports: Receiver<Report>) -> (After, usize) {
         self.desk.arm(&self.ports);
         self.shelf
             .fill(&self.ports, self.size.0);
@@ -196,6 +228,10 @@ impl App {
             self.frame(damage);
             self.desk.save(&mut self.ports);
             if stop.is_some() {
+                self.after
+                    .get_or_insert(After::Return);
+            }
+            if self.after.is_some() {
                 break;
             }
         }
@@ -203,7 +239,8 @@ impl App {
         self.leave();
         self.ports.flush();
         self.ports.show(Cmd::Quit);
-        self.desk.len()
+        let after = self.after.unwrap_or(After::Return);
+        (after, self.desk.len())
     }
 }
 
@@ -263,7 +300,13 @@ impl App {
                 self.charge = battery::charge();
                 None
             },
+            Id::Sidebar(sidebar::Id::Group(group)) => {
+                self.settings.choose(group);
+                None
+            },
+            Id::Sidebar(sidebar::Id::Exit) => self.end(After::Return),
             Id::Picker(picker::Id::Close) => self.go(self.under),
+            Id::Pane(id) => self.adjust(id),
             Id::Picker(picker::Id::Blank) => self.blank(),
             Id::Canvas(id) => self.desk.tap(id, &self.ports),
             Id::Grid(grid::Id::Doc(n)) => self.open(n),
@@ -289,6 +332,8 @@ impl App {
                 self.leave();
                 self.go(View::Library)
             },
+            (View::Settings, Side::Right) => self.go(View::Library),
+            (View::Library, Side::Left) => self.go(View::Settings),
             (View::Picker, Side::Left) => self.go(self.under),
             _ => None,
         }
@@ -303,8 +348,32 @@ impl App {
         moved.then(|| (self.area(), Class::Page))
     }
 
+    fn adjust(&mut self, id: panes::Id) -> Damage {
+        match id {
+            panes::Id::Light(part) => {
+                self.lamp.tap(part);
+                light::set(self.lamp.level());
+            },
+            panes::Id::Shutdown => self.after = Some(After::Shutdown),
+            panes::Id::Restart => self.after = Some(After::Restart),
+            panes::Id::Clock(hours) => self.settings.count(hours),
+            panes::Id::Close => return self.go(View::Library),
+            panes::Id::Pane => {},
+        }
+        None
+    }
+
+    fn end(&mut self, after: After) -> Damage {
+        self.after = Some(after);
+        None
+    }
+
     fn settle(&mut self, id: quick::Id) -> Damage {
         match id {
+            quick::Id::Tile(quick::Tile::Settings) => {
+                self.quick = false;
+                return self.go(View::Settings);
+            },
             quick::Id::Step(_) | quick::Id::Boost | quick::Id::Lamp => {
                 self.lamp.tap(id);
                 light::set(self.lamp.level());
@@ -341,6 +410,7 @@ impl App {
             View::Library => self
                 .shelf
                 .fill(&self.ports, self.size.0),
+            View::Settings => self.settings.open(),
             View::Note => self.desk.show(&self.ports),
             View::Picker => {},
         }
@@ -407,32 +477,39 @@ impl App {
 
     fn view(&self) -> Scene<Id> {
         let mut scene = Scene::new();
+        let size = self.size;
         match self.view {
-            View::Library => self
-                .shelf
-                .view(&mut scene, self.size),
-            View::Note => self
-                .desk
-                .view(&mut scene, self.size),
-            View::Picker => picker::view(&mut scene, self.size),
+            View::Settings => {
+                let facts = self.facts();
+                self.settings
+                    .view(&mut scene, size, &facts);
+            },
+            View::Library => self.shelf.view(&mut scene, size),
+            View::Picker => picker::view(&mut scene, size),
+            View::Note => self.desk.view(&mut scene, size),
         }
-        if let Some(level) = self.battery {
+        let status = self.view != View::Settings;
+        if let (true, Some(level)) = (status, self.battery) {
             let (w, h) = widget::STATUS;
-            let x = self.size.0 - MARGIN.0 - w;
+            let x = size.0 - MARGIN.0 - w;
             let area = Area::sized(x, MARGIN.1, w, h);
             widget::status(&mut scene, Id::Status, area, level);
         }
         if self.quick {
-            let facts = Facts {
-                battery: self.battery,
-                charge: self.charge,
-                wifi: network::wifi(),
-                now: clock::now(),
-                lamp: self.lamp,
-            };
-            quick::view(&mut scene, self.size, &facts);
+            quick::view(&mut scene, size, &self.facts());
         }
         scene
+    }
+
+    fn facts(&self) -> Facts {
+        Facts {
+            hours: self.settings.hours(),
+            battery: self.battery,
+            charge: self.charge,
+            wifi: network::wifi(),
+            now: clock::now(),
+            lamp: self.lamp,
+        }
     }
 
     fn strip(&self, area: Area, class: Class) -> Strip {
@@ -602,7 +679,7 @@ mod test {
         reports
             .send(Event::Power.into())
             .unwrap();
-        assert_eq!(app.run(inbox), 1);
+        assert_eq!(app.run(inbox), (After::Return, 1));
     }
 
     #[test]

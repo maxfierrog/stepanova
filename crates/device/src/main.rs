@@ -27,15 +27,21 @@ mod library {
 mod os {
     pub(crate) mod battery;
     pub(crate) mod clock;
+    pub(crate) mod device;
     pub(crate) mod display;
     pub(crate) mod input;
     pub(crate) mod light;
     pub(crate) mod network;
+    pub(crate) mod power;
     pub(crate) mod takeover;
     mod vendor;
 }
 mod overlay {
     pub(crate) mod quick;
+}
+mod settings {
+    pub(crate) mod panes;
+    pub(crate) mod sidebar;
 }
 mod store {
     pub(crate) mod docs;
@@ -60,10 +66,12 @@ use std::path::Path;
 use std::sync::mpsc::channel;
 use std::thread;
 
+use app::After;
 use app::App;
 use app::Report;
 use os::display::Display;
 use os::input::listen;
+use os::power;
 use os::takeover::Takeover;
 use screen::Screen;
 use store::docs::Store;
@@ -91,9 +99,16 @@ fn main() -> Result<()> {
     eprintln!("stepanova: ready");
     screen.run(&takeover, samples, orders);
     let _ = reports.send(Report::Quit);
-    if let Ok(strokes) = app.join() {
-        eprintln!("stepanova: {strokes} strokes");
-    }
+    let (after, strokes) = app
+        .join()
+        .unwrap_or((After::Return, 0));
+    eprintln!("stepanova: {strokes} strokes");
     let _ = keeper.join();
+    drop(takeover);
+    match after {
+        After::Restart => power::restart()?,
+        After::Shutdown => power::shutdown()?,
+        After::Return => {},
+    }
     Ok(())
 }

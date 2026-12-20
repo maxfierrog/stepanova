@@ -1,0 +1,456 @@
+//! # Panes Module
+//!
+//! Settings: the column of groups, and on the right the chosen group's
+//! title, its rows, and the close button. A row is a label on the left and
+//! its control on the right; groups of rows are separated by thin rules;
+//! read-only facts are plain text, and changes apply at once. Only rows that
+//! work are shown, so a group whose features are still to come shows its
+//! title alone.
+
+use stepanova_core::VERSION;
+
+use std::hash::Hash;
+use std::net::Ipv4Addr;
+
+use crate::os::battery;
+use crate::os::battery::Charge;
+use crate::os::clock::Hours;
+use crate::os::device;
+use crate::overlay::quick;
+use crate::overlay::quick::Facts;
+use crate::overlay::quick::Lamp;
+use crate::settings::sidebar;
+use crate::settings::sidebar::Group;
+use crate::ui::geom::Area;
+use crate::ui::icon::Icon;
+use crate::ui::scene::Align;
+use crate::ui::scene::Look;
+use crate::ui::scene::Scene;
+use crate::ui::token::BODY;
+use crate::ui::token::DISPLAY;
+use crate::ui::token::FILL_EMPTY;
+use crate::ui::token::FILL_INVERSE;
+use crate::ui::token::FILL_LEVEL;
+use crate::ui::token::LINE_STRONG;
+use crate::ui::token::PAPER;
+use crate::ui::token::RADIUS_L;
+use crate::ui::token::RADIUS_S;
+use crate::ui::token::STROKE_CHOSEN;
+use crate::ui::token::TEXT_PRIMARY;
+use crate::ui::token::TEXT_SECONDARY;
+use crate::ui::token::TITLE;
+use crate::ui::token::Type;
+use crate::ui::widget;
+
+/* CONSTANTS */
+
+const COMMIT: &str = env!("STEPANOVA_COMMIT");
+const LICENCE: &str = "AGPL-3.0";
+const MARGIN: i32 = 80;
+const LEFT: i32 = 520;
+const TOP: i32 = 60;
+const GAP: i32 = 8;
+
+/* ENUMERATIONS */
+
+/// The widgets of the panes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Id {
+    /// A part of the light row, as in quick settings.
+    Light(quick::Id),
+    /// A choice of how the clock counts hours.
+    Clock(Hours),
+    Shutdown,
+    Restart,
+    Close,
+    /// Everything that only informs.
+    Pane,
+}
+
+/* API STRUCTURES */
+
+/// What Settings shows and remembers.
+pub(crate) struct Settings {
+    system: System,
+    group: Group,
+    hours: Hours,
+}
+
+/* STRUCTURES */
+
+/// Facts about the tablet, read when Settings opens.
+#[derive(Default)]
+struct System {
+    address: Option<Ipv4Addr>,
+    model: Option<&'static str>,
+    release: Option<String>,
+    health: Option<u8>,
+    ssh: bool,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Settings {
+    /// Settings on Display, with a 24-hour clock.
+    pub(crate) fn new() -> Self {
+        Self {
+            system: System::default(),
+            group: Group::Display,
+            hours: Hours::Full,
+        }
+    }
+
+    /// Reads the tablet's facts afresh, as Settings opens.
+    pub(crate) fn open(&mut self) {
+        self.system = System::read();
+    }
+
+    /// Shows `group`.
+    pub(crate) fn choose(&mut self, group: Group) {
+        self.group = group;
+    }
+
+    /// How the clock counts hours.
+    pub(crate) fn hours(&self) -> Hours {
+        self.hours
+    }
+
+    /// Counts the clock's hours as `hours`.
+    pub(crate) fn count(&mut self, hours: Hours) {
+        self.hours = hours;
+    }
+
+    /// Adds Settings on a `size` screen.
+    pub(crate) fn view<I>(
+        &self,
+        scene: &mut Scene<I>,
+        size: (i32, i32),
+        facts: &Facts,
+    ) where
+        I: Copy + Eq + Hash + From<Id> + From<sidebar::Id>,
+    {
+        sidebar::view(scene, size, self.group, facts);
+        let close = (size.0 - MARGIN - widget::CLOSE + 40, TOP - 4);
+        widget::close(scene, Id::Close.into(), close);
+        let right = size.0 - MARGIN;
+        let pane = Id::Pane.into();
+        let title = Area::sized(LEFT, TOP, right - LEFT - 100, 53);
+        text(
+            scene,
+            pane,
+            title,
+            self.group.name(),
+            TITLE,
+            TEXT_PRIMARY,
+        );
+        let y = TOP + 85 + GAP;
+        match self.group {
+            Group::Display => display(scene, y, right, facts),
+            Group::Power => power(scene, y, right, facts, &self.system),
+            Group::About => about(scene, y, right, &self.system),
+            _ => {},
+        }
+    }
+}
+
+impl System {
+    fn read() -> Self {
+        Self {
+            release: device::release(),
+            address: device::address(),
+            health: battery::health(),
+            model: device::model(),
+            ssh: device::ssh(),
+        }
+    }
+}
+
+/* Utilities for view */
+
+/// Display: the light row, then the clock.
+fn display<I>(scene: &mut Scene<I>, y: i32, right: i32, facts: &Facts)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let pane = Id::Pane.into();
+    label(scene, pane, y, 92, "Light");
+    light(scene, (right - 532, y + 16), facts.lamp);
+    let y = rule(scene, y + 92 + GAP, right);
+    label(scene, pane, y, 97, "Clock");
+    let hours = facts.hours;
+    let options = [
+        (
+            Id::Clock(Hours::Full).into(),
+            "24 h",
+            hours == Hours::Full,
+        ),
+        (
+            Id::Clock(Hours::Half).into(),
+            "12 h",
+            hours == Hours::Half,
+        ),
+    ];
+    widget::choices(scene, (right, y + 16), &options);
+}
+
+/// Power: the battery as a filled glyph with its charge and health, then
+/// Restart and Power off.
+fn power<I>(
+    scene: &mut Scene<I>,
+    y: i32,
+    right: i32,
+    facts: &Facts,
+    system: &System,
+) where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let pane = Id::Pane.into();
+    let level = facts.battery.unwrap_or(0);
+    let glyph = Area::sized(LEFT, y + 31, 150, 70);
+    let paper = Look::Fill {
+        radius: RADIUS_L,
+        color: PAPER,
+    };
+    scene.push(pane, glyph, paper);
+    let ring = Look::Ring {
+        width: STROKE_CHOSEN,
+        color: LINE_STRONG,
+        radius: RADIUS_L,
+    };
+    scene.push(pane, glyph, ring);
+    let width = (132 * i32::from(level) / 100).max(1);
+    let fill = |color| Look::Fill {
+        radius: RADIUS_S,
+        color,
+    };
+    let charge = Area::sized(LEFT + 9, y + 40, width, 52);
+    scene.push(pane, charge, fill(FILL_LEVEL));
+    let nub = Area::sized(LEFT + 151, y + 53, 8, 26);
+    scene.push(pane, nub, fill(FILL_INVERSE));
+    let percent = facts
+        .battery
+        .map_or(String::new(), |l| format!("{l}%"));
+    let at = Area::sized(LEFT + 182, y + 12, 400, 68);
+    text(scene, pane, at, &percent, DISPLAY, TEXT_PRIMARY);
+    let state = match facts.charge {
+        Some(Charge::Charging) => Some("Charging".to_owned()),
+        Some(Charge::Full) => Some("Charged".to_owned()),
+        _ => None,
+    };
+    let health = system
+        .health
+        .map(|h| format!("health {h}%"));
+    let status: Vec<String> = [state, health]
+        .into_iter()
+        .flatten()
+        .collect();
+    let at = Area::sized(LEFT + 182, y + 84, 600, 36);
+    text(
+        scene,
+        pane,
+        at,
+        &status.join(" · "),
+        BODY,
+        TEXT_SECONDARY,
+    );
+    let y = rule(scene, y + 140 + GAP, right) + 16;
+    let restart = Id::Restart.into();
+    let width = widget::pill(
+        scene,
+        restart,
+        (LEFT, y),
+        Icon::Restart,
+        "Restart",
+    );
+    let off = Id::Shutdown.into();
+    let at = (LEFT + width + 16, y);
+    widget::pill(scene, off, at, Icon::Shutdown, "Power off");
+}
+
+/// About: the version and commit, facts about the tablet, and the licence.
+fn about<I>(scene: &mut Scene<I>, y: i32, right: i32, system: &System)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let pane = Id::Pane.into();
+    let name = format!("Stepanova {VERSION}");
+    let at = Area::sized(LEFT, y, 600, 53);
+    text(scene, pane, at, &name, TITLE, TEXT_PRIMARY);
+    let at = Area::sized(LEFT, y + 61, 600, 36);
+    text(scene, pane, at, COMMIT, BODY, TEXT_SECONDARY);
+    let ssh = if system.ssh { "On" } else { "Off" };
+    let facts: Vec<(&str, String)> = [
+        ("reMarkable", system.release.clone()),
+        ("Device", system.model.map(str::to_owned)),
+        (
+            "Address",
+            system
+                .address
+                .map(|a| a.to_string()),
+        ),
+        ("SSH", Some(ssh.to_owned())),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name, value?)))
+    .collect();
+    let top = y + 113 + GAP + 12;
+    facts
+        .iter()
+        .zip((0..).map(|n| top + 48 * n))
+        .for_each(|((name, value), y)| {
+            let at = Area::sized(LEFT, y, 240, 36);
+            text(scene, pane, at, name, BODY, TEXT_SECONDARY);
+            let at = Area::sized(LEFT + 240, y, right - LEFT - 240, 36);
+            text(scene, pane, at, value, BODY, TEXT_PRIMARY);
+        });
+    let rows = facts.len() as i32;
+    let y = rule(scene, top + 48 * rows + GAP, right);
+    label(scene, pane, y, 88, "Licences");
+    let look = Look::Label {
+        text: LICENCE.to_owned(),
+        color: TEXT_SECONDARY,
+        align: Align::End,
+        kind: BODY,
+    };
+    scene.push(
+        pane,
+        Area::sized(right - 400, y + 26, 400, 36),
+        look,
+    );
+}
+
+/// The light row as in quick settings, its top right at `at` plus its
+/// width: the lamp switch, ten equal steps, and boost.
+fn light<I>(scene: &mut Scene<I>, at: (i32, i32), lamp: Lamp)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let id = |part| Id::Light(part).into();
+    let lamps = (Icon::LampOn, Icon::LampOff);
+    widget::switch(scene, id(quick::Id::Lamp), at, lamp.on, lamps);
+    (1..=quick::STEPS).for_each(|step| {
+        let x = at.0 + 72 + 40 * i32::from(step - 1);
+        let area = Area::sized(x, at.1 + 10, 28, 40);
+        let color = match lamp.on && step <= lamp.step {
+            true => FILL_LEVEL,
+            false => FILL_EMPTY,
+        };
+        let look = Look::Fill {
+            radius: RADIUS_S,
+            color,
+        };
+        let step = id(quick::Id::Step(step));
+        scene.push(step, area, look);
+        scene.target(step, area.grow(6));
+    });
+    let boosts = (Icon::BoostOn, Icon::Boost);
+    let boost = (at.0 + 472, at.1);
+    widget::switch(
+        scene,
+        id(quick::Id::Boost),
+        boost,
+        lamp.boost,
+        boosts,
+    );
+}
+
+/// A row's label, centred in a row `height` pixels tall at `y`.
+fn label<I>(scene: &mut Scene<I>, id: I, y: i32, height: i32, name: &str)
+where
+    I: Copy + Eq + Hash,
+{
+    let at = Area::sized(LEFT, y + (height - 36) / 2, 500, 36);
+    text(scene, id, at, name, BODY, TEXT_PRIMARY);
+}
+
+/// A rule between groups of rows at `y`; returns where the next row starts.
+fn rule<I>(scene: &mut Scene<I>, y: i32, right: i32) -> i32
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let area = Area::sized(LEFT, y + 24, right - LEFT, 2);
+    widget::divider(scene, Id::Pane.into(), area);
+    y + 50 + GAP
+}
+
+fn text<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    text: &str,
+    kind: Type,
+    color: u8,
+) where
+    I: Copy + Eq + Hash,
+{
+    let look = Look::Label {
+        text: text.to_owned(),
+        align: Align::Start,
+        color,
+        kind,
+    };
+    scene.push(id, area, look);
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::os::clock::Now;
+    use crate::ui::geom::Point;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Both {
+        Side(sidebar::Id),
+        Pane(Id),
+    }
+
+    impl From<sidebar::Id> for Both {
+        fn from(id: sidebar::Id) -> Self {
+            Both::Side(id)
+        }
+    }
+
+    impl From<Id> for Both {
+        fn from(id: Id) -> Self {
+            Both::Pane(id)
+        }
+    }
+
+    fn facts() -> Facts {
+        Facts {
+            charge: Some(Charge::Charging),
+            lamp: Lamp::at(Some(0.48)),
+            hours: Hours::Full,
+            now: Now::default(),
+            battery: Some(82),
+            wifi: false,
+        }
+    }
+
+    #[test]
+    fn display_holds_the_light_row_and_the_clock() {
+        let settings = Settings::new();
+        let mut scene: Scene<Both> = Scene::new();
+        settings.view(&mut scene, (1620, 2160), &facts());
+        let hit = |x, y| scene.hit(Point::new(x, y));
+        let part = |id| Some(Both::Pane(Id::Light(id)));
+        assert_eq!(hit(1038, 199), part(quick::Id::Lamp));
+        assert_eq!(hit(1094, 199), part(quick::Id::Step(1)));
+        assert_eq!(hit(1510, 199), part(quick::Id::Boost));
+        assert_eq!(hit(1552, 84), Some(Both::Pane(Id::Close)));
+        let half = Some(Both::Pane(Id::Clock(Hours::Half)));
+        assert_eq!(hit(1500, 335), half);
+    }
+
+    #[test]
+    fn power_offers_restart_and_power_off() {
+        let mut settings = Settings::new();
+        settings.choose(Group::Power);
+        let mut scene: Scene<Both> = Scene::new();
+        settings.view(&mut scene, (1620, 2160), &facts());
+        let hit = |x, y| scene.hit(Point::new(x, y));
+        assert_eq!(hit(560, 395), Some(Both::Pane(Id::Restart)));
+        assert_eq!(hit(800, 395), Some(Both::Pane(Id::Shutdown)));
+    }
+}

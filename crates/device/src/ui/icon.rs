@@ -2,9 +2,10 @@
 //!
 //! The icon set, as the path data of the `icon/*` components in Figma and
 //! of the glyphs drawn in controls. Each icon has a view, the width of the
-//! box its paths are drawn in, and a stroke width in pixels kept at any size;
-//! strokes have round caps and joins. Some parts are also filled, with the
-//! icon's colour or with paper.
+//! box its paths are drawn in, and a stroke width. An icon of the Figma set
+//! scales its stroke with its size, as Figma does; a control's glyph keeps
+//! its stroke this many pixels wide at any size. Strokes have round caps and
+//! joins. Some parts are also filled, with the icon's colour or with paper.
 
 use svgtypes::SimplePathSegment;
 use svgtypes::SimplifyingPathParser;
@@ -173,6 +174,71 @@ const PEN: &[&str] = &["M8 24L23 9L26 12L11 27L7 28L8 24Z"];
 /* TYPE ALIASES */
 
 /// One path of an icon and how it is drawn.
+const DISPLAY: &[&str] = &[
+    "M21 16C21 18.7614 18.7614 21 16 21C13.2386 21 11 18.7614 11 16C11 \
+     13.2386 13.2386 11 16 11C18.7614 11 21 13.2386 21 16Z",
+    "M16 4V7M16 25V28M4 16H7M25 16H28M7.5 7.5L9.6 9.6M22.4 22.4L24.5 \
+     24.5M7.5 24.5L9.6 22.4M22.4 9.6L24.5 7.5",
+];
+const INPUT: &[&str] = &[
+    "M7.52941 22.5882L21.6471 8.47059L24.4706 11.2941L10.3529 \
+     25.4118L6.58824 26.3529L7.52941 22.5882Z",
+];
+const LIBRARY: &[&str] = &[
+    "M4.57143 4.57143H13.7143V13.7143H4.57143V4.57143Z",
+    "M18.2857 4.57143H27.4286V13.7143H18.2857V4.57143Z",
+    "M4.57143 18.2857H13.7143V27.4286H4.57143V18.2857Z",
+    "M18.2857 18.2857H27.4286V27.4286H18.2857V18.2857Z",
+];
+const SERVER: &[&str] = &[
+    "M8 6H24C25.1046 6 26 6.89543 26 8V12C26 13.1046 25.1046 14 24 14H8C6.89543 \
+     14 6 13.1046 6 12V8C6 6.89543 6.89543 6 8 6Z",
+    "M8 18H24C25.1046 18 26 18.8954 26 20V24C26 25.1046 25.1046 26 24 \
+     26H8C6.89543 26 6 25.1046 6 24V20C6 18.8954 6.89543 18 8 18Z",
+    "M10 10H10.01M10 22H10.01",
+];
+const AGENT: &[&str] =
+    &["M16 5L18.6 12.4L26 15L18.6 17.6L16 25L13.4 17.6L6 15L13.4 12.4L16 5Z"];
+const POWER: &[&str] = &[
+    "M7 10H23C24.1046 10 25 10.8954 25 12V20C25 21.1046 24.1046 22 23 22H7C5.89543 \
+     22 5 21.1046 5 20V12C5 10.8954 5.89543 10 7 10Z",
+    "M27 14V18",
+    "M15 12L12 17H17L14 22",
+];
+const STORAGE: &[&str] = &[
+    "M25 9C25 10.933 20.9706 12.5 16 12.5C11.0294 12.5 7 10.933 7 9C7 7.067 \
+     11.0294 5.5 16 5.5C20.9706 5.5 25 7.067 25 9Z",
+    "M7 9V23C7 24.9 11 26.5 16 26.5C21 26.5 25 24.9 25 23V9M7 16C7 17.9 11 \
+     19.5 16 19.5C21 19.5 25 17.9 25 16",
+];
+const ABOUT: &[&str] = &[
+    "M27 16C27 22.0751 22.0751 27 16 27C9.92487 27 5 22.0751 5 16C5 9.92487 \
+     9.92487 5 16 5C22.0751 5 27 9.92487 27 16Z",
+    "M16 15V22M16 10.5H16.01",
+];
+const EXIT: &[&str] = &[
+    "M12.3529 6.17647H7.05882V23.8235H12.3529M17.6471 20.2941L22.9412 \
+     15L17.6471 9.70588M22.9412 15H11.4706",
+];
+const RESTART: &[&str] = &[
+    "M23.4375 15C23.4393 16.9322 22.7778 18.8065 21.5636 20.3096C20.3494 \
+     21.8127 18.6561 22.8536 16.7667 23.2582C14.8773 23.6627 12.9063 23.4066 \
+     11.1831 22.5325C9.45986 21.6584 8.08886 20.2193 7.29923 18.4558C6.50959 \
+     16.6923 6.34916 14.7112 6.84476 12.8436C7.34036 10.976 8.46195 9.33506 \
+     10.0221 8.19509C11.5822 7.05511 13.4863 6.48515 15.4162 \
+     6.58047C17.3461 6.67578 19.1848 7.43059 20.625 8.71875",
+    "M23.4375 5.625V10.3125H18.75",
+];
+const SHUTDOWN: &[&str] = &[
+    "M15 4.6875V14.0625",
+    "M8.90625 8.4375C7.60398 9.65928 6.69905 11.2443 6.30891 \
+     12.9868C5.91878 14.7294 6.06145 16.549 6.71842 18.2094C7.37539 19.8698 \
+     8.51631 21.2944 9.99309 22.2983C11.4699 23.3022 13.2143 23.8389 15 \
+     23.8389C16.7857 23.8389 18.5301 23.3022 20.0069 22.2983C21.4837 21.2944 \
+     22.6246 19.8698 23.2816 18.2094C23.9385 16.549 24.0812 14.7294 23.6911 \
+     12.9868C23.3009 11.2443 22.396 9.65928 21.0938 8.4375",
+];
+
 type Piece = (&'static str, Part);
 
 /* ENUMERATIONS */
@@ -193,14 +259,25 @@ pub(crate) enum Part {
 pub(crate) enum Icon {
     Highlighter,
     Parameters,
+    Shutdown,
     Rotation,
     Airplane,
+    Display,
+    Library,
+    Restart,
+    Storage,
     LampOff,
     BoostOn,
     Network,
     Refresh,
+    Server,
     LampOn,
+    Input,
+    Agent,
+    Power,
+    About,
     Boost,
+    Exit,
     Sync,
     /// The pointer of a swipe hint, in a 28 by 56 box.
     Chevron,
@@ -223,6 +300,10 @@ impl Icon {
     /// The width of the box the icon's path is drawn in.
     pub(crate) fn view(self) -> f32 {
         match self {
+            Icon::Shutdown | Icon::Restart | Icon::Exit => 30.0,
+            Icon::Display | Icon::Library | Icon::Storage => 32.0,
+            Icon::Server | Icon::Input | Icon::Agent => 32.0,
+            Icon::Power | Icon::About => 32.0,
             Icon::Parameters | Icon::Network | Icon::Sync => 32.0,
             Icon::Rotation | Icon::Airplane | Icon::Refresh => 40.0,
             Icon::LampOff | Icon::BoostOn | Icon::LampOn => 40.0,
@@ -235,18 +316,41 @@ impl Icon {
         }
     }
 
-    /// The stroke width in pixels.
+    /// The stroke width: in the icon's view if it scales, else in pixels.
     pub(crate) fn width(self) -> f32 {
         match self {
-            Icon::Parameters | Icon::Rotation | Icon::Airplane => 3.125,
+            Icon::Display | Icon::Storage | Icon::Server => 2.2,
+            Icon::Agent | Icon::Power | Icon::About => 2.2,
+            Icon::Rotation | Icon::Airplane => 3.125,
+            Icon::Shutdown | Icon::Restart => 2.0625,
             Icon::Wave(width) => f32::from(width),
-            Icon::Network | Icon::Sync => 2.75,
+            Icon::Network | Icon::Sync => 2.2,
+            Icon::Library | Icon::Input => 2.5,
+            Icon::Exit => 2.20588,
+            Icon::Parameters => 2.5,
             Icon::Refresh => 3.125,
             Icon::Chevron => 4.0,
             Icon::Check => 3.0,
             Icon::Lock => 2.67,
             _ => WIDTH,
         }
+    }
+
+    /// Whether the stroke scales with the icon, as in the Figma icon set,
+    /// rather than staying the same number of pixels wide.
+    pub(crate) fn scales(self) -> bool {
+        !matches!(
+            self,
+            Icon::Highlighter
+                | Icon::Chevron
+                | Icon::Wave(_)
+                | Icon::Eraser
+                | Icon::Close
+                | Icon::Check
+                | Icon::Undo
+                | Icon::Redo
+                | Icon::Pen
+        )
     }
 
     /// The icon's paths in its view, in drawing order, with how each is
@@ -290,7 +394,18 @@ impl Icon {
     fn data(self) -> &'static [&'static str] {
         match self {
             Icon::Highlighter => HIGHLIGHTER,
+            Icon::Shutdown => SHUTDOWN,
+            Icon::Display => DISPLAY,
+            Icon::Library => LIBRARY,
+            Icon::Restart => RESTART,
+            Icon::Storage => STORAGE,
             Icon::Chevron => CHEVRON,
+            Icon::Server => SERVER,
+            Icon::Input => INPUT,
+            Icon::Agent => AGENT,
+            Icon::Power => POWER,
+            Icon::About => ABOUT,
+            Icon::Exit => EXIT,
             Icon::Wave(_) => WAVE,
             Icon::Eraser => ERASER,
             Icon::Close => CLOSE,
@@ -341,6 +456,17 @@ mod test {
         [
             Icon::Highlighter,
             Icon::Parameters,
+            Icon::Shutdown,
+            Icon::Display,
+            Icon::Library,
+            Icon::Restart,
+            Icon::Storage,
+            Icon::Server,
+            Icon::Input,
+            Icon::Agent,
+            Icon::Power,
+            Icon::About,
+            Icon::Exit,
             Icon::Rotation,
             Icon::Airplane,
             Icon::LampOff,

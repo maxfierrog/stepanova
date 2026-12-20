@@ -109,7 +109,7 @@ impl Shelf {
                         return preview(&Note::open(l.doc, None), width);
                     };
                     let bytes = Arc::new(ports.media(media)?);
-                    cover(&Book::open(bytes, media)?)
+                    cover(&Book::open(bytes, media)?, &l.doc)
                 });
                 if let Some(picture) = picture {
                     self.previews.insert(doc, picture);

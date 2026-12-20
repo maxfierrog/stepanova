@@ -2,8 +2,12 @@
 //!
 //! A document's thumbnail. A note's is its first screen, drawn small with
 //! smooth strokes on a transparent ground, so the thumbnail's own page
-//! shows under it; a PDF's is its first page.
+//! shows under it; a PDF's is its first page, with what is written on it.
 
+use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
 use tiny_skia::Color;
 use tiny_skia::LineCap;
 use tiny_skia::LineJoin;
@@ -16,11 +20,15 @@ use tiny_skia::Transform;
 use crate::canvas::ink;
 use crate::canvas::ink::Shape;
 use crate::canvas::note::Note;
+use crate::canvas::viewport::Viewport;
 use crate::reader::pdf::Book;
+use crate::ui::geom::Point;
 use crate::ui::scene::Picture;
 use crate::ui::widget::PREVIEW;
 
 /* CONSTANTS */
+
+const SPAN: i32 = 1380;
 
 /* IMPLEMENTATIONS */
 
@@ -30,18 +38,14 @@ pub(crate) fn preview(note: &Note, screen: i32) -> Option<Picture> {
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
     let scale = w as f32 / screen as f32;
     let at = Transform::from_scale(scale, scale);
-    note.shapes()
-        .filter(|shape| ink::under(shape.paint))
-        .chain(
-            note.shapes()
-                .filter(|s| !ink::under(s.paint)),
-        )
-        .for_each(|shape| draw(&mut pixmap, shape, scale, at));
+    let shapes: Vec<&Shape> = note.shapes().collect();
+    layers(&mut pixmap, &shapes, scale, at);
     Some(Picture::new(pixmap))
 }
 
-/// The preview of a PDF: its first page, as wide as the thumbnail.
-pub(crate) fn cover(book: &Book) -> Option<Picture> {
+/// The preview of a PDF, `book`, written on in `doc`: its first page with
+/// its ink, as wide as the thumbnail.
+pub(crate) fn cover(book: &Book, doc: &Doc) -> Option<Picture> {
     let (w, h) = PREVIEW;
     let (width, _) = *book.sizes().first()?;
     let scale = w as f32 * 65_536.0 / width.0 as f32;
@@ -62,10 +66,46 @@ pub(crate) fn cover(book: &Book) -> Option<Picture> {
                 px.copy_from_slice(&[r, g, b, 255]);
             });
     });
+    strokes(&mut pixmap, doc, width);
     Some(Picture::new(pixmap))
 }
 
 /* Utilities for preview */
+
+/// Draws `shapes`, highlights under the rest, at `scale`.
+fn layers(pixmap: &mut Pixmap, shapes: &[&Shape], scale: f32, at: Transform) {
+    let under = shapes
+        .iter()
+        .filter(|s| ink::under(s.paint));
+    let over = shapes
+        .iter()
+        .filter(|s| !ink::under(s.paint));
+    under
+        .chain(over)
+        .for_each(|shape| draw(pixmap, shape, scale, at));
+}
+
+/// Draws the strokes on a PDF's first page, `width` sp wide, at the
+/// thumbnail's width.
+fn strokes(pixmap: &mut Pixmap, doc: &Doc, width: Sp) {
+    let view = Viewport::fit(width, SPAN, Point::new(0, 0));
+    let scale = PREVIEW.0 as f32 / view.length(width).max(1) as f32;
+    let shapes: Vec<Shape> = doc
+        .kids(GlyphID::page(0))
+        .iter()
+        .filter_map(|id| match doc.body(*id) {
+            Some(Body::Stroke(stroke)) => Some(Shape::of(stroke, &view)),
+            _ => None,
+        })
+        .collect();
+    let shapes: Vec<&Shape> = shapes.iter().collect();
+    layers(
+        pixmap,
+        &shapes,
+        scale,
+        Transform::from_scale(scale, scale),
+    );
+}
 
 fn draw(pixmap: &mut Pixmap, shape: &Shape, scale: f32, at: Transform) {
     let mut builder = PathBuilder::new();

@@ -282,7 +282,7 @@ impl Desk {
         self.open = false;
         let doc = self.entry.doc.take()?;
         let picture = match &self.pages {
-            Some(pages) => cover(pages.book()),
+            Some(pages) => cover(pages.book(), self.note.doc()),
             None => preview(&self.note, width),
         };
         Some((doc, self.entry.meta.clone(), picture))

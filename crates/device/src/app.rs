@@ -34,8 +34,15 @@ use crate::library::grid::Card;
 use crate::library::picker;
 use crate::library::preview::preview;
 use crate::os::battery;
+use crate::os::battery::Charge;
+use crate::os::clock;
 use crate::os::input::Event;
 use crate::os::input::Side;
+use crate::os::light;
+use crate::os::network;
+use crate::overlay::quick;
+use crate::overlay::quick::Facts;
+use crate::overlay::quick::Lamp;
 use crate::screen::Cmd;
 use crate::store::docs;
 use crate::store::docs::Loaded;
@@ -81,6 +88,7 @@ pub(crate) enum Report {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Id {
     Picker(picker::Id),
+    Quick(quick::Id),
     Canvas(panels::Id),
     Grid(grid::Id),
     Status,
@@ -100,6 +108,7 @@ enum View {
 pub(crate) struct App {
     previews: HashMap<DocID, Picture>,
     catalog: Vec<(DocID, Meta)>,
+    charge: Option<Charge>,
     battery: Option<u8>,
     screen: Sender<Cmd>,
     store: Sender<Task>,
@@ -108,6 +117,8 @@ pub(crate) struct App {
     size: (i32, i32),
     broken: bool,
     entry: Entry,
+    quick: bool,
+    lamp: Lamp,
     under: View,
     view: View,
     note: Note,
@@ -145,6 +156,12 @@ impl From<grid::Id> for Id {
     }
 }
 
+impl From<quick::Id> for Id {
+    fn from(id: quick::Id) -> Self {
+        Id::Quick(id)
+    }
+}
+
 impl From<picker::Id> for Id {
     fn from(id: picker::Id) -> Self {
         Id::Picker(id)
@@ -161,7 +178,9 @@ impl App {
         catalog: Vec<(DocID, Meta)>,
     ) -> Self {
         Self {
+            lamp: Lamp::at(light::level()),
             battery: battery::level(),
+            charge: battery::charge(),
             previews: HashMap::new(),
             checked: Instant::now(),
             entry: Entry::blank(),
@@ -171,6 +190,7 @@ impl App {
             view: View::Library,
             kit: Kit::default(),
             broken: false,
+            quick: false,
             catalog,
             screen,
             store,
@@ -268,6 +288,12 @@ impl App {
                 None
             },
             Id::Picker(picker::Id::Blank) => self.blank(),
+            Id::Quick(id) => self.settle(id),
+            Id::Status => {
+                self.quick ^= true;
+                self.charge = battery::charge();
+                None
+            },
             Id::Grid(grid::Id::Doc(n)) => self.open(n),
             _ => None,
         }
@@ -298,6 +324,23 @@ impl App {
             .screen
             .send(Cmd::Viewport(view));
         Some((self.area(), Class::Page))
+    }
+
+    fn settle(&mut self, id: quick::Id) -> Damage {
+        match id {
+            quick::Id::Tile(quick::Tile::Refresh) => {
+                self.quick = false;
+                self.frame(Vec::new());
+                let _ = self.screen.send(Cmd::Clean);
+            },
+            quick::Id::Outside => self.quick = false,
+            quick::Id::Step(_) | quick::Id::Boost | quick::Id::Lamp => {
+                self.lamp.tap(id);
+                light::set(self.lamp.level());
+            },
+            quick::Id::Tile(_) | quick::Id::Card => {},
+        }
+        None
     }
 
     fn arm(&self) {
@@ -452,6 +495,16 @@ impl App {
             let x = self.size.0 - MARGIN.0 - w;
             let area = Area::sized(x, MARGIN.1, w, h);
             widget::status(&mut scene, Id::Status, area, level);
+        }
+        if self.quick {
+            let facts = Facts {
+                battery: self.battery,
+                charge: self.charge,
+                wifi: network::wifi(),
+                now: clock::now(),
+                lamp: self.lamp,
+            };
+            quick::view(&mut scene, self.size, &facts);
         }
         scene
     }

@@ -22,10 +22,16 @@ mod library {
 }
 mod os {
     pub(crate) mod battery;
+    pub(crate) mod clock;
     pub(crate) mod display;
     pub(crate) mod input;
+    pub(crate) mod light;
+    pub(crate) mod network;
     pub(crate) mod takeover;
     mod vendor;
+}
+mod overlay {
+    pub(crate) mod quick;
 }
 mod store {
     pub(crate) mod docs;

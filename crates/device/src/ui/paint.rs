@@ -22,6 +22,7 @@ use std::hash::Hash;
 
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
+use crate::ui::icon::Part;
 use crate::ui::pixels::Pixels;
 use crate::ui::pixels::WHITE;
 use crate::ui::scene::Align;
@@ -30,6 +31,7 @@ use crate::ui::scene::Node;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 use crate::ui::text::Line;
+use crate::ui::token::PAPER;
 use crate::ui::token::Type;
 
 /* CONSTANTS */
@@ -172,7 +174,17 @@ impl Layer {
             .base
             .pre_translate(at.left(), at.top())
             .pre_scale(scale, scale);
-        self.stroke(icon.path(), color, icon.width() / scale, at);
+        let width = icon.width() / scale;
+        icon.paths()
+            .into_iter()
+            .for_each(|(path, part)| {
+                match part {
+                    Part::Solid => self.fill(Some(path.clone()), color, at),
+                    Part::Blank => self.fill(Some(path.clone()), PAPER, at),
+                    Part::Line => {},
+                }
+                self.stroke(Some(path), color, width, at);
+            });
     }
 
     fn label(
@@ -188,6 +200,7 @@ impl Layer {
         let x = match align {
             Align::Center => at.left() + (at.width() - line.width) / 2.0,
             Align::Start => at.left(),
+            Align::End => at.right() - line.width,
         };
         let y = at.top() + (at.height() - height) / 2.0 + line.ascent;
         let at = self.base.pre_translate(x, y);

@@ -57,6 +57,8 @@ pub(crate) enum Cmd {
     Nib(Nib),
     /// Where the page is seen from, for strokes written from now on.
     Viewport(Viewport),
+    /// Refreshes the whole panel with a flash, clearing ghosts.
+    Clean,
     /// Ends the loop.
     Quit,
 }
@@ -154,6 +156,15 @@ impl Screen {
                 .pending
                 .retain(|(s, _)| *s != seq),
             Cmd::Viewport(view) => self.view = view,
+            Cmd::Clean => {
+                let screen = self.display.screen();
+                self.display.refresh(
+                    screen,
+                    Mode::Content,
+                    Content::Gray,
+                    true,
+                );
+            },
             Cmd::Nib(nib) => self.nib = nib,
             Cmd::Quit => return false,
         }

@@ -47,6 +47,7 @@ pub(crate) enum Look {
 pub(crate) enum Align {
     Center,
     Start,
+    End,
 }
 
 /* API STRUCTURES */

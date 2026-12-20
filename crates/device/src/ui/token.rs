@@ -40,6 +40,12 @@ pub(crate) const LINE_SUBTLE: u8 = GREY_88;
 /// `color/icon/inverse`: marks on a fill.
 pub(crate) const ICON_INVERSE: u8 = WHITE;
 
+/// `color/text/inverse`: text on a fill.
+pub(crate) const TEXT_INVERSE: u8 = WHITE;
+
+/// `color/fill/empty`: the empty part of levels and bars.
+pub(crate) const FILL_EMPTY: u8 = GREY_88;
+
 /// `color/fill/level`: the filled part of levels and bars.
 pub(crate) const FILL_LEVEL: u8 = GREY_28;
 
@@ -49,8 +55,14 @@ pub(crate) const ICON_MUTED: u8 = GREY_55;
 /// `color/paper`: surfaces that carry text.
 pub(crate) const PAPER: u8 = WHITE;
 
+/// `Inter/Small Strong`.
+pub(crate) const SMALL_STRONG: Type = Type::new(26.0, 500.0);
+
 /// `Inter/Body Strong`.
 pub(crate) const BODY_STRONG: Type = Type::new(30.0, 500.0);
+
+/// `Inter/Display`.
+pub(crate) const DISPLAY: Type = Type::new(56.0, 500.0);
 
 /// `Inter/Heading`.
 pub(crate) const HEADING: Type = Type::new(34.0, 500.0);
@@ -60,6 +72,9 @@ pub(crate) const TITLE: Type = Type::new(44.0, 500.0);
 
 /// `Inter/Small`.
 pub(crate) const SMALL: Type = Type::new(26.0, 400.0);
+
+/// `Inter/Caption`.
+pub(crate) const CAPTION: Type = Type::new(22.0, 400.0);
 
 /// `Inter/Body`.
 pub(crate) const BODY: Type = Type::new(30.0, 400.0);

@@ -1,0 +1,61 @@
+//! # Clock Module
+//!
+//! The local time of day and date, in the system's time zone.
+
+use libc::localtime_r;
+use libc::time;
+use libc::time_t;
+use libc::tm;
+
+use std::mem;
+use std::ptr;
+
+/* API STRUCTURES */
+
+/// A local time, to the minute.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Now {
+    /// Days since Sunday.
+    pub(crate) weekday: u8,
+    /// Minutes past the hour.
+    pub(crate) minute: u8,
+    /// Months since January.
+    pub(crate) month: u8,
+    /// Hours since midnight.
+    pub(crate) hour: u8,
+    /// Day of the month, from 1.
+    pub(crate) day: u8,
+}
+
+/* IMPLEMENTATIONS */
+
+/// The local time now.
+pub(crate) fn now() -> Now {
+    let mut out: tm = unsafe { mem::zeroed() };
+    let seconds: time_t = unsafe { time(ptr::null_mut()) };
+    let done = unsafe { localtime_r(&seconds, &mut out) };
+    if done.is_null() {
+        return Now::default();
+    }
+    let byte = |v: i32| u8::try_from(v).unwrap_or(0);
+    Now {
+        weekday: byte(out.tm_wday),
+        minute: byte(out.tm_min),
+        month: byte(out.tm_mon),
+        hour: byte(out.tm_hour),
+        day: byte(out.tm_mday),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn the_local_time_is_in_range() {
+        let now = now();
+        assert!(now.weekday < 7 && now.month < 12);
+        assert!(now.hour < 24 && now.minute < 60);
+        assert!((1..=31).contains(&now.day));
+    }
+}

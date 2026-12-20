@@ -67,6 +67,8 @@ use crate::store::journal::Journal;
 /// tags, so their bytes decode unchanged (a converter that does nothing).
 const READS: [u32; 1] = [1];
 const GENERATION: u32 = 1;
+const COVERLESS: &str = "coverless";
+const COVERING: &str = "covering";
 const RANDOM: &str = "/dev/urandom";
 
 /* ENUMERATIONS */
@@ -203,6 +205,49 @@ impl Store {
             let _ = fs::rename(&path, path.with_extension("old"));
             Profile::default()
         })
+    }
+
+    /// Where the app marks the document whose preview it is drawing.
+    pub(crate) fn mark(&self) -> PathBuf {
+        self.root.join(COVERING)
+    }
+
+    /// The documents whose previews are not drawn: those listed in
+    /// `coverless`, and the one a leftover `covering` mark names, whose
+    /// preview stopped the process while being drawn, which joins the list.
+    /// A mark survives the process ending however it ends, so a file that
+    /// crashes the renderer crashes it once, not at every start.
+    pub(crate) fn coverless(&self) -> HashSet<DocID> {
+        let list = self.root.join(COVERLESS);
+        let mark = self.root.join(COVERING);
+        let mut docs: HashSet<DocID> = fs::read_to_string(&list)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(DocID::parse)
+            .collect();
+        let Some(doc) = fs::read_to_string(&mark)
+            .ok()
+            .and_then(|text| DocID::parse(text.trim()))
+        else {
+            return docs;
+        };
+        say(format_args!(
+            "stepanova: store: drawing {doc}'s preview stopped the last \
+             run; its previews are no longer drawn"
+        ));
+        docs.insert(doc);
+        let lines: Vec<String> = docs
+            .iter()
+            .map(DocID::to_string)
+            .collect();
+        let kept = replace(
+            &list,
+            format!("{}\n", lines.join("\n")).as_bytes(),
+        );
+        if kept.is_ok() {
+            let _ = fs::remove_file(mark);
+        }
+        docs
     }
 
     /// Does tasks in order until every sender is gone, making each batch
@@ -898,6 +943,27 @@ mod test {
                 .journal(doc, 2, &next)
                 .is_ok()
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_preview_that_stopped_the_process_is_never_drawn_again() {
+        let dir = root("coverless");
+        let doc = fresh();
+        let store = Store::open(&dir).unwrap();
+        assert!(store.coverless().is_empty());
+        fs::write(store.mark(), doc.to_string()).unwrap();
+        drop(store);
+        let store = Store::open(&dir).unwrap();
+        assert!(store.coverless().contains(&doc));
+        assert!(!store.mark().exists(), "the mark is taken up");
+        drop(store);
+        let store = Store::open(&dir).unwrap();
+        assert!(
+            store.coverless().contains(&doc),
+            "and stays listed"
+        );
+        drop(store);
         fs::remove_dir_all(dir).unwrap();
     }
 

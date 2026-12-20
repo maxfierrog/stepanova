@@ -17,6 +17,7 @@ use stepanova_core::meta::Meta;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
 
+use std::collections::HashSet;
 use std::iter;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -220,6 +221,12 @@ impl From<picker::Id> for Id {
 }
 
 impl App {
+    /// The app, never drawing the previews of `docs`.
+    pub(crate) fn spare(mut self, docs: HashSet<DocID>) -> Self {
+        self.shelf.spare(docs);
+        self
+    }
+
     /// The library of `catalog` on a `size` panel, reaching the screen, the
     /// store, and the page worker through `ports`, with the device as
     /// `profile` left it.
@@ -593,9 +600,15 @@ impl App {
     /// Leaves the open note, if any, filing it with a preview showing what
     /// `thumbs` says, or none.
     fn leave(&mut self, thumbs: Option<Open>) {
+        let doc = self.desk.doc();
+        let spared = doc.is_some_and(|doc| self.shelf.spares(doc));
+        let thumbs = thumbs.filter(|_| !spared);
+        self.ports
+            .covering(doc.filter(|_| thumbs.is_some()));
         let left = self
             .desk
             .leave(&mut self.ports, self.size, thumbs);
+        self.ports.covering(None);
         if let Some((doc, meta, picture)) = left {
             self.shelf
                 .file(doc, meta.clone(), picture);

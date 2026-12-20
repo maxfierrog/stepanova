@@ -46,6 +46,7 @@ pub(crate) struct Shelf {
     catalog: Vec<(DocID, Meta)>,
     select: Option<Selection>,
     failed: HashSet<DocID>,
+    spared: HashSet<DocID>,
     about: Option<DocID>,
     undo: Option<Undo>,
     skip: usize,
@@ -71,6 +72,7 @@ impl Shelf {
             previews: HashMap::new(),
             select: None,
             failed: HashSet::new(),
+            spared: HashSet::new(),
             about: None,
             undo: None,
             skip: 0,
@@ -115,7 +117,9 @@ impl Shelf {
             .iter()
             .filter(|(doc, meta)| {
                 let drawn = self.previews.contains_key(doc);
-                !meta.hidden && !drawn && !self.failed.contains(doc)
+                let skip =
+                    self.failed.contains(doc) || self.spared.contains(doc);
+                !meta.hidden && !drawn && !skip
             })
             .cloned()
             .collect();
@@ -138,7 +142,10 @@ impl Shelf {
                     let page = last
                         .and_then(|v| v.page)
                         .unwrap_or(0);
-                    cover(&book, &l.doc, page as usize)
+                    ports.covering(Some(doc));
+                    let picture = cover(&book, &l.doc, page as usize);
+                    ports.covering(None);
+                    picture
                 });
                 match picture {
                     Some(picture) => drop(self.previews.insert(doc, picture)),
@@ -156,6 +163,16 @@ impl Shelf {
         self.skip = top.saturating_add_signed(rows as isize) * columns;
         self.skip = self.first(size);
         self.skip != before
+    }
+
+    /// Never draws the previews of `docs`.
+    pub(crate) fn spare(&mut self, docs: HashSet<DocID>) {
+        self.spared = docs;
+    }
+
+    /// Whether `doc`'s previews are never drawn.
+    pub(crate) fn spares(&self, doc: DocID) -> bool {
+        self.spared.contains(&doc)
     }
 
     /// Forgets every preview, to draw them afresh.

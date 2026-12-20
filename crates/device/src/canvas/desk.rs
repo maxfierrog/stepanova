@@ -389,6 +389,11 @@ impl Desk {
         Some((doc, self.entry.meta.clone(), picture))
     }
 
+    /// The open document, once it is in the store.
+    pub(crate) fn doc(&self) -> Option<DocID> {
+        self.entry.doc
+    }
+
     /// Adds the note's panels on a `size` screen.
     pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
     where

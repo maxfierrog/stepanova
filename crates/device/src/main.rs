@@ -127,6 +127,8 @@ fn main() -> Result<()> {
     let store = Store::open(Path::new(STORE))?;
     let catalog = store.catalog();
     let profile = store.profile();
+    let coverless = store.coverless();
+    let mark = store.mark();
     let takeover = Takeover::begin()?;
     let display = Display::open()?;
     let size = (display.width(), display.height());
@@ -137,10 +139,12 @@ fn main() -> Result<()> {
     let keeper = thread::spawn(move || store.run(queue));
     let jobs = worker::spawn(reports.clone());
     let farewell = Farewell(inputs.clone());
-    let ports = Ports::new(inputs, tasks, jobs);
+    let ports = Ports::new(inputs, tasks, jobs).marking(mark);
     let app = thread::spawn(move || {
         let _farewell = farewell;
-        App::new(ports, size, catalog, profile).run(inbox)
+        App::new(ports, size, catalog, profile)
+            .spare(coverless)
+            .run(inbox)
     });
     let screen = Screen::new(display, reports.clone());
     say(format_args!("stepanova: ready"));

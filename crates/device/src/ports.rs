@@ -9,6 +9,8 @@
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 
+use std::fs;
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -29,6 +31,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The app's channels to the screen and the store.
 pub(crate) struct Ports {
+    mark: Option<PathBuf>,
     screen: Sender<Input>,
     store: Sender<Task>,
     jobs: Sender<Job>,
@@ -46,6 +49,7 @@ impl Ports {
     ) -> Self {
         Self {
             broken: false,
+            mark: None,
             screen,
             store,
             jobs,
@@ -101,6 +105,26 @@ impl Ports {
         {
             let _ = wait.recv_timeout(PATIENCE);
         }
+    }
+
+    /// Marks `doc` as the document whose preview is being drawn, or clears
+    /// the mark, in the file at `mark` if there is one. The app writes it
+    /// itself, before drawing, so it is down whatever the drawing does to
+    /// the process; it is a few bytes, and needs no sync to outlive one.
+    pub(crate) fn covering(&self, doc: Option<DocID>) {
+        let Some(mark) = &self.mark else {
+            return;
+        };
+        let _ = match doc {
+            Some(doc) => fs::write(mark, doc.to_string()),
+            None => fs::remove_file(mark),
+        };
+    }
+
+    /// The ports, marking previews being drawn in the file at `mark`.
+    pub(crate) fn marking(mut self, mark: PathBuf) -> Self {
+        self.mark = Some(mark);
+        self
     }
 
     /// Whether the store can no longer be reached.

@@ -118,7 +118,7 @@ impl Pages {
 
     /// The highlight a highlighter `stroke` in document space makes, with
     /// its page: the text of the page it starts on, from the first character
-    /// it crosses to the last. None if it crosses no text.
+    /// its band covers to the last. None if it covers no text.
     pub(crate) fn highlight(
         &mut self,
         stroke: &Stroke,
@@ -138,7 +138,22 @@ impl Pages {
             .texts
             .entry(page)
             .or_insert_with(|| book.text(page));
-        let hit = |r: &Rect| spots.iter().any(|p| r.holds(*p));
+        let reach = stroke.brush.max.0;
+        let hit = |r: &Rect| {
+            let band = Rect {
+                min: geom::Point::new(
+                    Sp(r.min.x.0 - reach),
+                    Sp(r.min.y.0 - reach),
+                ),
+                max: geom::Point::new(
+                    Sp(r.max.x.0 + reach),
+                    Sp(r.max.y.0 + reach),
+                ),
+            };
+            spots
+                .iter()
+                .any(|p| band.holds(*p))
+        };
         let span = layer.span(u32::try_from(page).ok()?, hit)?;
         let paint = stroke.paint;
         Some((page, Highlight { span, paint }))

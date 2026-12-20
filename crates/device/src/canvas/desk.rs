@@ -771,6 +771,31 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn a_highlighter_just_below_the_text_still_covers_it() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let below = 40 + 98 * 1380 / 612;
+        let stroke = highlighter(
+            &desk,
+            Point::new(300, below),
+            Point::new(450, below),
+        );
+        desk.retire(1, stroke, &ports);
+        let marked = desk
+            .note
+            .drain()
+            .into_iter()
+            .any(|edit| {
+                matches!(edit, Edit::Insert { tree, .. }
+                if matches!(tree.body, Body::Highlight(_)))
+            });
+        assert!(
+            marked,
+            "the band covers the line, so it highlights it"
+        );
+    }
+
+    #[test]
     fn a_highlighter_across_text_highlights_it_and_elsewhere_marks() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();

@@ -51,7 +51,7 @@ pub(crate) enum Id {
     Panel(Bar),
     Tool(Tool),
     Grip(Bar),
-    Turn(Turn),
+    Paging(Paging),
     /// The outline item.
     Contents,
     Undo,
@@ -70,7 +70,7 @@ pub(crate) enum Bar {
 
 /// Where a paging item goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Turn {
+pub(crate) enum Paging {
     Previous,
     First,
     Next,
@@ -92,7 +92,7 @@ enum Slot {
     Width(Width),
     Color(Color),
     Tool(Tool),
-    Turn(Turn),
+    Paging(Paging),
     Contents,
     Page,
     Grip,
@@ -183,7 +183,7 @@ impl Kit {
                 None
             },
             Id::Panel(_) | Id::Undo | Id::Redo => None,
-            Id::Turn(_) | Id::Page | Id::Contents => None,
+            Id::Paging(_) | Id::Page | Id::Contents => None,
         }
     }
 }
@@ -233,13 +233,13 @@ impl Width {
     }
 }
 
-impl Turn {
+impl Paging {
     fn icon(self) -> Icon {
         match self {
-            Turn::Previous => Icon::Previous,
-            Turn::First => Icon::First,
-            Turn::Next => Icon::Next,
-            Turn::Last => Icon::Last,
+            Paging::Previous => Icon::Previous,
+            Paging::First => Icon::First,
+            Paging::Next => Icon::Next,
+            Paging::Last => Icon::Last,
         }
     }
 }
@@ -265,11 +265,11 @@ fn reading<I>(
 {
     let slots = [
         Slot::Grip,
-        Slot::Turn(Turn::First),
-        Slot::Turn(Turn::Previous),
+        Slot::Paging(Paging::First),
+        Slot::Paging(Paging::Previous),
         Slot::Page,
-        Slot::Turn(Turn::Next),
-        Slot::Turn(Turn::Last),
+        Slot::Paging(Paging::Next),
+        Slot::Paging(Paging::Last),
         Slot::Rule,
         Slot::Contents,
     ];
@@ -294,8 +294,8 @@ fn reading<I>(
         .iter()
         .zip(stack.at(x, y).items)
         .for_each(|(slot, area)| match slot {
-            Slot::Turn(turn) => {
-                let id = Id::Turn(*turn).into();
+            Slot::Paging(turn) => {
+                let id = Id::Paging(*turn).into();
                 widget::item(scene, id, area, turn.icon(), false);
             },
             Slot::Page => {
@@ -439,7 +439,7 @@ where
         },
         Slot::Grip => widget::grip(scene, Id::Grip(bar).into(), area, axis),
         Slot::Rule => widget::rule(scene, Id::Panel(bar).into(), area),
-        Slot::Turn(_) | Slot::Page | Slot::Contents => {},
+        Slot::Paging(_) | Slot::Page | Slot::Contents => {},
     }
 }
 

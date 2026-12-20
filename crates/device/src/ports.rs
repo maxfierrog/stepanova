@@ -1,9 +1,10 @@
 //! # Ports Module
 //!
 //! The app thread's lines out: commands to the screen thread, tasks to the
-//! store thread, and pages to render to the page worker. The product areas act through them, so they never hold the
-//! channels themselves. Once a task cannot reach the store, the app counts as
-//! broken and stops, rather than writing into the void.
+//! store thread, and pages to render to the page worker. The product areas
+//! act through them, so they never hold the channels themselves. Once a task
+//! cannot reach the store, the app counts as broken and stops, rather than
+//! writing into the void.
 
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;

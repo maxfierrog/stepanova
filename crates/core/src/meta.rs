@@ -123,12 +123,26 @@ impl Decode for Meta {
                 let origin: Point = view.get()?;
                 let zoom =
                     u32::try_from(view.uint()?).map_err(|_| Error::Range)?;
-                let page = match view.uint()? {
-                    0 => None,
-                    n => Some(u32::try_from(n - 1).map_err(|_| Error::Range)?),
+                let page = match view.done() {
+                    true => None,
+                    false => Some(view.uint()?),
                 };
                 view.end()?;
-                Some(Last { origin, page, zoom })
+                match page {
+                    Some(0) => Some(Last {
+                        page: None,
+                        origin,
+                        zoom,
+                    }),
+                    Some(n) => Some(Last {
+                        page: Some(
+                            u32::try_from(n - 1).map_err(|_| Error::Range)?,
+                        ),
+                        origin,
+                        zoom,
+                    }),
+                    None => None,
+                }
             },
             None => None,
         };

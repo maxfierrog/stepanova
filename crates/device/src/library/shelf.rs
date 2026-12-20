@@ -314,12 +314,18 @@ impl Shelf {
             .position(|(d, _)| *d == doc)?;
         let (_, meta) = &sorted[n];
         let dates = format!(
-            "Created {} · Opened {}",
+            "{} {} · Opened {}",
+            made(meta),
             day(meta.created),
             day(meta.opened)
         );
+        let kind = match meta.pages {
+            Some(1) => "PDF · 1 page · On device".to_owned(),
+            Some(n) => format!("PDF · {n} pages · On device"),
+            None => "Note · On device".to_owned(),
+        };
         let about = About {
-            facts: vec!["Note · On device".to_owned(), dates],
+            facts: vec![kind, dates],
             title: meta.title.clone(),
         };
         Some((grid::place(n, size)?, about))
@@ -340,7 +346,7 @@ impl Shelf {
         self.sorted()
             .into_iter()
             .map(|(doc, meta)| Card {
-                date: format!("Created {}", day(meta.created)),
+                date: format!("{} {}", made(&meta), day(meta.created)),
                 chosen: self
                     .select
                     .as_ref()
@@ -351,6 +357,14 @@ impl Shelf {
                 doc,
             })
             .collect()
+    }
+}
+
+/// How a document came to the library: a note is created, a PDF added.
+fn made(meta: &Meta) -> &'static str {
+    match meta.pages {
+        Some(_) => "Added",
+        None => "Created",
     }
 }
 

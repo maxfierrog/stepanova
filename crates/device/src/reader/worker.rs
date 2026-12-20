@@ -16,8 +16,8 @@ use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::thread;
 
+use crate::reader::pdf::Bitmap;
 use crate::reader::pdf::Book;
-use crate::reader::pdf::Raster;
 
 /* API STRUCTURES */
 
@@ -35,7 +35,7 @@ pub(crate) struct Job {
 
 /// A rendered page, for the job of the same file, page, and zoom.
 pub(crate) struct Done {
-    pub(crate) raster: Raster,
+    pub(crate) raster: Bitmap,
     pub(crate) media: Hash,
     pub(crate) page: usize,
     pub(crate) zoom: u32,

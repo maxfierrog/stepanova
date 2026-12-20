@@ -49,7 +49,7 @@ pub(crate) struct Book {
 
 /// A window of a page's pixels, row by row: `size` pixels whose top left is
 /// `at` from the page's top left.
-pub(crate) struct Raster {
+pub(crate) struct Bitmap {
     pub(crate) pixels: Vec<u32>,
     pub(crate) size: (i32, i32),
     pub(crate) at: (i32, i32),
@@ -107,7 +107,7 @@ impl Book {
         n: usize,
         scale: f32,
         window: (i32, i32, i32, i32),
-    ) -> Option<Raster> {
+    ) -> Option<Bitmap> {
         catch_unwind(AssertUnwindSafe(|| self.draw(n, scale, window))).ok()?
     }
 }
@@ -120,7 +120,7 @@ impl Book {
         n: usize,
         scale: f32,
         window: (i32, i32, i32, i32),
-    ) -> Option<Raster> {
+    ) -> Option<Bitmap> {
         let page = self.pdf.pages().get(n)?;
         let (x, y, w, h) = window;
         let side = |v: i32| {
@@ -164,7 +164,7 @@ impl Book {
                 0xff00_0000 | rgb(p[0], 16) | rgb(p[1], 8) | rgb(p[2], 0)
             })
             .collect();
-        Some(Raster {
+        Some(Bitmap {
             at: (x, y),
             pixels,
             size,
@@ -253,8 +253,9 @@ pub(crate) mod test {
         offsets
             .iter()
             .for_each(|at| table.push_str(&format!("{at:010} 00000 n \n")));
+        let trailer = format!("<< /Size {count} /Root 1 0 R >>");
         table.push_str(&format!(
-            "trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            "trailer\n{trailer}\nstartxref\n{xref}\n%%EOF\n"
         ));
         body.extend(table.as_bytes());
         body

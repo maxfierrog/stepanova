@@ -26,7 +26,7 @@ use crate::canvas::note::Note;
 use crate::canvas::pages::Pages;
 use crate::canvas::panels;
 use crate::canvas::panels::Kit;
-use crate::canvas::panels::Turn;
+use crate::canvas::panels::Paging;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
 use crate::canvas::viewport::Viewport;
@@ -248,7 +248,7 @@ impl Desk {
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
         match id {
-            panels::Id::Turn(turn) => self.turn(turn, ports, size),
+            panels::Id::Paging(turn) => self.turn(turn, ports, size),
             panels::Id::Contents if !self.contents.is_empty() => {
                 self.outline = true;
                 None
@@ -328,6 +328,7 @@ impl Desk {
     ) -> Option<(DocID, Meta, Option<Picture>)> {
         self.checkpoint(ports);
         self.open = false;
+        self.arm(ports);
         let doc = self.entry.doc.take()?;
         let view = self.note.view();
         let layout = self
@@ -407,16 +408,16 @@ impl Desk {
     /// the reading margin.
     fn turn(
         &mut self,
-        turn: Turn,
+        turn: Paging,
         ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
         let (current, total) = self.paging(size)?;
         let n = match turn {
-            Turn::Previous => current.saturating_sub(2),
-            Turn::Next => current.min(total - 1),
-            Turn::Last => total - 1,
-            Turn::First => 0,
+            Paging::Previous => current.saturating_sub(2),
+            Paging::Next => current.min(total - 1),
+            Paging::Last => total - 1,
+            Paging::First => 0,
         };
         self.reach(n, ports, size)
     }

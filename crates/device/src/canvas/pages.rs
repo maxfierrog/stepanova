@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use crate::canvas::layout::Layout;
 use crate::canvas::viewport::Viewport;
 use crate::ports::Ports;
+use crate::reader::pdf::Bitmap;
 use crate::reader::pdf::Book;
-use crate::reader::pdf::Raster;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
 use crate::ui::geom::Area;
@@ -33,7 +33,7 @@ const BP: f32 = 65_536.0;
 
 /// The rendered pages of the open PDF.
 pub(crate) struct Pages {
-    rasters: HashMap<usize, Raster>,
+    rasters: HashMap<usize, Bitmap>,
     asked: HashMap<usize, Area>,
     layout: Layout,
     media: Hash,

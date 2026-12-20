@@ -427,7 +427,8 @@ impl Desk {
     }
 
     /// Shows the page a paging item goes to, at the same zoom, its top at
-    /// the reading margin.
+    /// the reading margin, if that moves the view the item's way: Next on
+    /// the last page, read halfway down, stays put rather than going back.
     fn turn(
         &mut self,
         turn: Paging,
@@ -441,6 +442,19 @@ impl Desk {
             Paging::Last => total - 1,
             Paging::First => 0,
         };
+        let top = self
+            .pages
+            .as_ref()?
+            .layout()
+            .offset(n)
+            .y;
+        let view = self.note.view();
+        let at = |v: Viewport| v.sp(Point::new(0, 0)).y;
+        let ahead = at(view.top(top, MARGIN.1)) > at(view);
+        let forward = matches!(turn, Paging::Next | Paging::Last);
+        if ahead != forward {
+            return None;
+        }
         self.reach(n, ports, size)
     }
 
@@ -535,6 +549,7 @@ pub(crate) mod test {
     use std::sync::Arc;
 
     use stepanova_core::edit::Edit;
+    use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::Doc;
@@ -604,6 +619,34 @@ pub(crate) mod test {
         ink.push(from, 100);
         ink.push(to, 100);
         ink.glyph().unwrap()
+    }
+
+    #[test]
+    fn next_on_the_last_page_never_goes_back() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let size = (1620, 2160);
+        let down = desk
+            .note
+            .view()
+            .top(Sp(300 * 65_536), 40);
+        desk.note.look(down);
+        assert!(
+            desk.turn(Paging::Next, &ports, size)
+                .is_none()
+        );
+        assert!(
+            desk.turn(Paging::Last, &ports, size)
+                .is_none()
+        );
+        assert!(
+            desk.turn(Paging::First, &ports, size)
+                .is_some()
+        );
+        assert!(
+            desk.turn(Paging::Next, &ports, size)
+                .is_none()
+        );
     }
 
     #[test]

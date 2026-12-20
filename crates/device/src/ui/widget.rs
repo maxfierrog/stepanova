@@ -85,6 +85,7 @@ const CORNER: f32 = 12.0;
 const BELOW: i32 = 476;
 const REACH: i32 = 12;
 const GLYPH: i32 = 32;
+const SPILL: i32 = 6;
 const DOT: i32 = 4;
 
 /* ENUMERATIONS */
@@ -673,7 +674,8 @@ pub(crate) fn tab<I>(
 }
 
 /// Page item: the current page over a short rule and the page count, in a
-/// tool item's width.
+/// tool item's width; numbers too wide for it spill a little into the
+/// panel's padding rather than be cut, which holds four digits.
 pub(crate) fn paging<I>(
     scene: &mut Scene<I>,
     id: I,
@@ -684,7 +686,7 @@ pub(crate) fn paging<I>(
     I: Copy + Eq + Hash,
 {
     let (x, y, _, _) = area.bounds().unwrap_or_default();
-    let width = ITEM as i32;
+    let (x, width) = (x - SPILL, ITEM as i32 + 2 * SPILL);
     let number = Look::Label {
         text: current.to_string(),
         align: Align::Center,
@@ -696,7 +698,11 @@ pub(crate) fn paging<I>(
         color: LINE_SUBTLE,
         radius: 0.0,
     };
-    scene.push(id, Area::sized(x + 16, y + 40, 26, 2), rule);
+    scene.push(
+        id,
+        Area::sized(x + SPILL + 16, y + 40, 26, 2),
+        rule,
+    );
     let count = Look::Label {
         text: total.to_string(),
         color: TEXT_SECONDARY,

@@ -116,17 +116,33 @@ impl Pages {
         true
     }
 
-    /// The highlight a highlighter `stroke` in document space makes, with
-    /// its page: the text of the page it starts on that its band covers,
+    /// The highlights a highlighter `stroke` in document space makes, each
+    /// with its page: on every page it crosses, the text its band covers,
     /// within its radius along the line and half that across, so a stroke
     /// on one line never reaches the next; one highlight for each run of
-    /// lines it touches. None if it covers no text.
+    /// lines it touches. Empty if it covers no text.
     pub(crate) fn highlight(
         &mut self,
         stroke: &Stroke,
-    ) -> Option<(usize, Vec<Highlight>)> {
-        let first = stroke.spots().next()?.at;
-        let page = self.layout.page(first);
+    ) -> Vec<(usize, Highlight)> {
+        let mut pages: Vec<usize> = stroke
+            .spots()
+            .map(|s| self.layout.page(s.at))
+            .collect();
+        pages.sort_unstable();
+        pages.dedup();
+        pages
+            .into_iter()
+            .flat_map(|page| self.marks(stroke, page))
+            .collect()
+    }
+
+    /// The highlights `stroke` makes on page `page`.
+    fn marks(
+        &mut self,
+        stroke: &Stroke,
+        page: usize,
+    ) -> Vec<(usize, Highlight)> {
         let offset = self.layout.offset(page);
         let spots: Vec<geom::Point> = stroke
             .spots()
@@ -157,12 +173,14 @@ impl Pages {
                 .any(|p| band.holds(*p))
         };
         let paint = stroke.paint;
-        let marks: Vec<Highlight> = layer
-            .spans(u32::try_from(page).ok()?, hit)
+        let Ok(number) = u32::try_from(page) else {
+            return Vec::new();
+        };
+        layer
+            .spans(number, hit)
             .into_iter()
-            .map(|span| Highlight { span, paint })
-            .collect();
-        (!marks.is_empty()).then_some((page, marks))
+            .map(|span| (page, Highlight { span, paint }))
+            .collect()
     }
 
     /// Where the pages sit.

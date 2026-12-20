@@ -242,17 +242,15 @@ impl Desk {
     /// becomes a highlight of that text, repainted over where the wet
     /// stroke was; elsewhere it stays a stroke.
     fn add(&mut self, stroke: Stroke) -> Area {
-        let text = match (ink::under(stroke.paint), self.pages.as_mut()) {
+        let marks = match (ink::under(stroke.paint), self.pages.as_mut()) {
             (true, Some(pages)) => pages.highlight(&stroke),
-            _ => None,
+            _ => Vec::new(),
         };
-        let Some((page, marks)) = text else {
+        if marks.is_empty() {
             return self.note.add(stroke);
-        };
+        }
         let wet = Shape::of(&stroke, &self.note.view()).bounds;
-        self.note
-            .mark(page, marks)
-            .join(wet)
+        self.note.mark(marks).join(wet)
     }
 
     /// Erases the strokes near `at`.
@@ -590,6 +588,7 @@ pub(crate) mod test {
     use crate::reader::pdf::test::document;
     use crate::reader::pdf::test::letter;
     use crate::reader::pdf::test::page;
+    use crate::reader::pdf::test::pages;
     use crate::reader::worker::Done;
     use crate::reader::worker::Job;
     use crate::store::docs::Loaded;
@@ -793,6 +792,43 @@ pub(crate) mod test {
         assert!(
             desk.turn(Paging::Next, &ports, size)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn a_highlighter_across_two_pages_highlights_both() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = opened(pages(&[
+            "BT /F1 20 Tf 72 40 Td (bottom of one) Tj ET",
+            "BT /F1 20 Tf 72 740 Td (top of two) Tj ET",
+        ]));
+        let bottom = row(&desk, 792.0 - 45.0);
+        let gap = 18.0 * 65_536.0;
+        let next = desk
+            .note
+            .view()
+            .px(geom::Point::new(
+                Sp(0),
+                Sp((792.0 * 65_536.0 + gap + 47.0 * 65_536.0) as i64),
+            ))
+            .y;
+        let stroke = highlighter(
+            &desk,
+            Point::new(300, bottom),
+            Point::new(300, next),
+        );
+        desk.retire(1, stroke, &ports);
+        let pages: Vec<u32> = inserted(desk.note.drain())
+            .into_iter()
+            .filter_map(|body| match body {
+                Body::Highlight(mark) => Some(mark.span.quads[0].0),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pages,
+            [0, 1],
+            "a highlight on each page it crosses"
         );
     }
 

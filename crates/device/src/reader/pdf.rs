@@ -338,6 +338,38 @@ pub(crate) mod test {
         file(&objects)
     }
 
+    /// A Letter PDF with one page per item of `contents`, each drawn with
+    /// Helvetica as `/F1`.
+    pub(crate) fn pages(contents: &[&str]) -> Vec<u8> {
+        let kids: Vec<String> = (0..contents.len())
+            .map(|n| format!("{} 0 R", 4 + 2 * n))
+            .collect();
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {} >>",
+                kids.join(" "),
+                contents.len()
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        ];
+        contents
+            .iter()
+            .enumerate()
+            .for_each(|(n, content)| {
+                objects.push(format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+                 /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+                    5 + 2 * n
+                ));
+                objects.push(format!(
+                    "<< /Length {} >>\nstream\n{content}\nendstream",
+                    content.len()
+                ));
+            });
+        file(&objects)
+    }
+
     /// A PDF file of `objects`, numbered from 1, the first its catalog.
     fn file(objects: &[String]) -> Vec<u8> {
         let mut body = b"%PDF-1.4\n".to_vec();

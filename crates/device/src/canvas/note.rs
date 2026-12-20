@@ -121,19 +121,24 @@ impl Note {
         }
     }
 
-    /// Adds highlights on page `page` of a PDF, as one step of the history.
+    /// Adds highlights, each on its page of a PDF, as one step of the
+    /// history.
     /// Returns the area to repaint, where they settle from the wet stroke
     /// that made them.
-    pub(crate) fn mark(&mut self, page: usize, marks: Vec<Highlight>) -> Area {
-        let parent = GlyphID::page(page as u32);
-        let (first, at) = (self.doc.next(), self.doc.kids(parent).len());
+    pub(crate) fn mark(&mut self, marks: Vec<(usize, Highlight)>) -> Area {
+        let first = self.doc.next();
+        let mut added: BTreeMap<usize, u32> = BTreeMap::new();
         let inserts = marks
             .into_iter()
             .zip(0..)
-            .map(|(mark, n)| Edit::Insert {
-                tree: Tree::leaf(GlyphID(first + n), Body::Highlight(mark)),
-                at: (at + n as usize) as u32,
-                parent,
+            .map(|((page, mark), n)| {
+                let parent = GlyphID::page(page as u32);
+                let before = added.entry(page).or_insert(0);
+                let at = self.doc.kids(parent).len() as u32 + *before;
+                *before += 1;
+                let tree =
+                    Tree::leaf(GlyphID(first + n), Body::Highlight(mark));
+                Edit::Insert { tree, parent, at }
             })
             .collect();
         self.record(Edit::Batch(inserts))

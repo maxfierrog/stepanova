@@ -12,13 +12,19 @@ use std::collections::HashSet;
 use std::iter;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::thread;
+use std::time::Duration;
 
 use crate::reader::pdf::Bitmap;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
+
+/* CONSTANTS */
+
+const IDLE: Duration = Duration::from_secs(300);
 
 /* API STRUCTURES */
 
@@ -100,8 +106,8 @@ fn next(queue: &Receiver<Job>) -> Option<Vec<Job>> {
 }
 
 /// Renders `jobs`, and those that follow for the same file, with one press,
-/// until jobs for another file arrive, which it returns, or the app is
-/// gone.
+/// until jobs for another file arrive, which it returns, none arrive for a
+/// while, when it lets the file and its press go, or the app is gone.
 fn serve<R: From<Done>>(
     book: &Book,
     mut jobs: Vec<Job>,
@@ -134,7 +140,15 @@ fn serve<R: From<Done>>(
         if gone {
             return None;
         }
-        jobs = next(queue)?;
+        jobs = match queue.recv_timeout(IDLE) {
+            Ok(first) => latest(
+                iter::once(first)
+                    .chain(queue.try_iter())
+                    .collect(),
+            ),
+            Err(RecvTimeoutError::Timeout) => return Some(Vec::new()),
+            Err(RecvTimeoutError::Disconnected) => return None,
+        };
     }
 }
 

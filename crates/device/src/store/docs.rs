@@ -407,7 +407,7 @@ impl Store {
             seq: refs.seq,
         };
         let dir = self.dir(doc).join("journal");
-        let records = Journal::replay(&dir, refs.seq)?;
+        let (records, rest) = Journal::replay(&dir, refs.seq)?;
         let total = records.len();
         let applied = records
             .into_iter()
@@ -423,11 +423,12 @@ impl Store {
                 fine
             })
             .count();
-        if applied < total {
+        if applied < total || rest {
             let aside = format!("journal.{}.{}", loaded.seq, now().0);
             say(format_args!(
                 "stepanova: store: {doc}: kept {applied} of {total} journal \
-                 records; the journal is set aside as {aside}"
+                 records{}; the journal is set aside as {aside}",
+                if rest { " and left a damaged part unread" } else { "" }
             ));
             if let Err(e) = self.repair(doc, &aside, &loaded) {
                 say(format_args!(

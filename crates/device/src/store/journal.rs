@@ -20,6 +20,8 @@ use stepanova_core::codec::Reader;
 use stepanova_core::codec::Writer;
 use stepanova_core::hash::Hash;
 
+use crate::os::log::say;
+
 /* CONSTANTS */
 
 const CHECK: usize = 8;
@@ -29,6 +31,19 @@ const LEN: usize = 4;
 
 /// A journal record: its sequence number and its sealed edit.
 pub(crate) type Record = (u64, Vec<u8>);
+
+/* ENUMERATIONS */
+
+/// How a journal segment ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// With a damaged frame and more bytes after it.
+    Damaged,
+    /// After its last whole frame.
+    Whole,
+    /// With a frame cut short by the end of the file.
+    Torn,
+}
 
 /* API STRUCTURES */
 
@@ -99,17 +114,23 @@ impl Journal {
 
     /// The records in `dir` numbered after `after`, in order, cutting off a
     /// torn tail.
-    pub(crate) fn replay(dir: &Path, after: u64) -> io::Result<Vec<Record>> {
+    pub(crate) fn replay(
+        dir: &Path,
+        after: u64,
+    ) -> io::Result<(Vec<Record>, bool)> {
+        let paths = segments(dir)?;
         let mut out = Vec::new();
-        for path in segments(dir)? {
-            let (records, torn) = read(&path)?;
+        let mut rest = false;
+        for (n, path) in paths.iter().enumerate() {
+            let (records, end) = read(path)?;
             out.extend(records);
-            if torn {
+            if end != End::Whole {
+                rest = end == End::Damaged || n + 1 < paths.len();
                 break;
             }
         }
         out.retain(|(seq, _)| *seq > after);
-        Ok(out)
+        Ok((out, rest))
     }
 }
 
@@ -150,17 +171,43 @@ fn segments(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn read(path: &Path) -> io::Result<(Vec<Record>, bool)> {
+/// The whole records of the segment at `path`, and how it ends. A torn
+/// write, a last frame cut short by the end of the file, is cut off; it
+/// stays if the cut cannot be written, as on a read-only disk. A damaged
+/// frame with more after it is left as it is.
+fn read(path: &Path) -> io::Result<(Vec<Record>, End)> {
     let bytes = fs::read(path)?;
     let (records, good) = parse(&bytes);
-    let torn = good < bytes.len();
-    if torn {
-        OpenOptions::new()
+    let rest = &bytes[good..];
+    let end = match rest {
+        [] => End::Whole,
+        _ if torn(rest) => End::Torn,
+        _ => End::Damaged,
+    };
+    if end == End::Torn {
+        let cut = OpenOptions::new()
             .write(true)
-            .open(path)?
-            .set_len(good as u64)?;
+            .open(path)
+            .and_then(|file| file.set_len(good as u64));
+        if let Err(e) = cut {
+            say(format_args!(
+                "stepanova: journal: torn tail kept: {e}"
+            ));
+        }
     }
-    Ok((records, torn))
+    Ok((records, end))
+}
+
+/// Whether `rest`, all that follows a segment's last whole frame, is a
+/// frame cut short by the end of the file.
+fn torn(rest: &[u8]) -> bool {
+    let Some(len) = rest
+        .get(..LEN)
+        .and_then(|b| b.try_into().ok())
+    else {
+        return true;
+    };
+    LEN + CHECK + u32::from_le_bytes(len) as usize > rest.len()
 }
 
 fn frame(seq: u64, record: &[u8]) -> Vec<u8> {
@@ -221,7 +268,7 @@ mod test {
         journal.roll().unwrap();
         journal.append(4, b"four").unwrap();
         journal.sync().unwrap();
-        let records = Journal::replay(&dir, 1).unwrap();
+        let (records, _) = Journal::replay(&dir, 1).unwrap();
         let seqs: Vec<u64> = records
             .iter()
             .map(|(s, _)| *s)
@@ -250,9 +297,32 @@ mod test {
             .unwrap()
             .set_len(size - 3)
             .unwrap();
-        let records = Journal::replay(&dir, 0).unwrap();
+        let (records, rest) = Journal::replay(&dir, 0).unwrap();
         assert_eq!(records, vec![(1, b"whole".to_vec())]);
+        assert!(!rest, "a cut tail leaves nothing unread");
         assert!(fs::metadata(&path).unwrap().len() < size - 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn damage_mid_segment_is_kept_and_reported() {
+        let dir = dir("damaged");
+        let mut journal = Journal::new(&dir);
+        journal.append(1, b"one").unwrap();
+        journal.append(2, b"two").unwrap();
+        journal
+            .append(3, b"three")
+            .unwrap();
+        journal.sync().unwrap();
+        let path = segments(&dir).unwrap()[0].clone();
+        let mut bytes = fs::read(&path).unwrap();
+        let second = frame(1, b"one").len() + LEN;
+        bytes[second] ^= 0xff;
+        fs::write(&path, &bytes).unwrap();
+        let (records, rest) = Journal::replay(&dir, 0).unwrap();
+        assert_eq!(records, vec![(1, b"one".to_vec())]);
+        assert!(rest, "something is left unread");
+        assert_eq!(fs::read(&path).unwrap(), bytes, "nothing cut");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -266,6 +336,7 @@ mod test {
         assert!(
             Journal::replay(&dir, 0)
                 .unwrap()
+                .0
                 .is_empty()
         );
         let _ = fs::remove_dir_all(dir);

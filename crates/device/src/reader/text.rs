@@ -310,6 +310,8 @@ fn join(a: Rect, b: Rect) -> Rect {
 mod test {
     use super::*;
 
+    use stepanova_core::codec::Writer;
+
     use std::sync::Arc;
 
     use stepanova_core::hash::Hash;
@@ -368,6 +370,36 @@ mod test {
             let area = ((x1 - x0) * (y1 - y0)).max(1) as usize;
             assert!(dark * 10 > area, "{extra}: {dark} of {area} dark");
         });
+    }
+
+    /// What the extractor read from the fixture below, at the version
+    /// pinned beside it: a change to the rules or the engine that changes
+    /// it renumbers stored spans, so it must come with a new version.
+    const READ: (Extractor, &str) = (
+        Extractor {
+            version: 1,
+            engine: 1,
+        },
+        "82b7db64045ca7ec8edaf24ee3a49f157fda22effbf3d9c3b41ff0b063146690",
+    );
+
+    #[test]
+    fn the_extractor_reads_what_its_version_pins() {
+        let content = "BT /F1 20 Tf 72 700 Td (Outer measure, \\(fi\\)) Tj ET \
+                       BT /F1 11 Tf 72 670 Td (is subadditive) Tj 40 0 Td \
+                       (on sets) Tj ET";
+        let layer = layer(content);
+        let mut w = Writer::new();
+        layer
+            .text
+            .iter()
+            .for_each(|c| w.uint(u64::from(*c)));
+        layer
+            .boxes
+            .iter()
+            .for_each(|b| w.put(b));
+        let read = Hash::of(&w.finish()).to_string();
+        assert_eq!((EXTRACTOR, read.as_str()), READ);
     }
 
     #[test]

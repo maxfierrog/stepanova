@@ -266,8 +266,6 @@ fn doc(byte: u8) -> char {
 mod test {
     use super::*;
 
-    use std::sync::Arc;
-
     use stepanova_core::hash::Hash;
 
     use crate::reader::pdf::Book;
@@ -286,12 +284,7 @@ mod test {
             "<< /Title <FEFF0043006800200032> /Parent 7 0 R /Prev 8 0 R \
              /A << /S /GoTo /D (two) >> >>",
         ];
-        let bytes = Arc::new(Bytes::Held(document(
-            3,
-            (612, 792),
-            catalog,
-            &extra,
-        )));
+        let bytes = Bytes::new(document(3, (612, 792), catalog, &extra));
         let book = Book::open(bytes, Hash::of(b"outline")).unwrap();
         let entry = |title: &str, page, depth| Heading {
             title: title.to_owned(),
@@ -331,12 +324,7 @@ mod test {
             "<< /Title (Lost) /Parent 5 0 R /Dest (nowhere) >>",
             repeat.as_str(),
         ];
-        let bytes = Arc::new(Bytes::Held(document(
-            1,
-            (612, 792),
-            catalog,
-            &extra,
-        )));
+        let bytes = Bytes::new(document(1, (612, 792), catalog, &extra));
         let book = Book::open(bytes, Hash::of(b"loop")).unwrap();
         let heading = Heading {
             title: "Lost".into(),

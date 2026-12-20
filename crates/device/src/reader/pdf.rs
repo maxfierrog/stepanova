@@ -29,10 +29,10 @@ use stepanova_core::hash::Hash;
 
 use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
+use std::panic::RefUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
 
-use crate::os::map::Map;
 use crate::reader::outline;
 use crate::reader::outline::Heading;
 use crate::reader::text;
@@ -44,11 +44,10 @@ const BP: f64 = 65_536.0;
 
 /* API STRUCTURES */
 
-/// A file's bytes: mapped from the store, or held in memory.
-pub(crate) enum Bytes {
-    Mapped(Map),
-    Held(Vec<u8>),
-}
+/// A file's bytes, from wherever they are kept: mapped from the store, or
+/// held in memory. They are shared between threads, and stay whole if a
+/// reader panics.
+pub(crate) struct Bytes(Box<dyn AsRef<[u8]> + Send + Sync + RefUnwindSafe>);
 
 /// A PDF file, parsed.
 pub(crate) struct Book {
@@ -75,14 +74,21 @@ pub(crate) struct Bitmap {
 
 /* IMPLEMENTATIONS */
 
+impl Bytes {
+    /// The bytes of `source`, to share between threads.
+    pub(crate) fn new<S>(source: S) -> Arc<Self>
+    where
+        S: AsRef<[u8]> + Send + Sync + RefUnwindSafe + 'static,
+    {
+        Arc::new(Self(Box::new(source)))
+    }
+}
+
 impl Deref for Bytes {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
-        match self {
-            Bytes::Mapped(map) => map.as_ref(),
-            Bytes::Held(held) => held,
-        }
+        (*self.0).as_ref()
     }
 }
 
@@ -399,7 +405,7 @@ pub(crate) mod test {
 
     #[test]
     fn a_window_renders_exactly_its_part_of_the_page() {
-        let bytes = Arc::new(Bytes::Held(letter(2)));
+        let bytes = Bytes::new(letter(2));
         let book = Book::open(bytes, Hash::of(b"letter")).unwrap();
         assert_eq!(book.len(), 2);
         assert_eq!(
@@ -424,7 +430,7 @@ pub(crate) mod test {
 
     #[test]
     fn a_page_too_tall_for_the_engine_never_takes_the_app_down() {
-        let bytes = Arc::new(Bytes::Held(sheets(1, (40, 14_400))));
+        let bytes = Bytes::new(sheets(1, (40, 14_400)));
         let book = Book::open(bytes, Hash::of(b"tall")).unwrap();
         let deep = book.render(0, 8.6, (0, 120_000, 345, 460), (0.0, 0.0));
         let top = book.render(0, 8.6, (0, 0, 345, 460), (0.0, 0.0));

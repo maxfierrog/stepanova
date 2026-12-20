@@ -32,7 +32,7 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
         let path = Path::new(path);
         let bytes = fs::read(path)
             .with_context(|| format!("Cannot read {}", path.display()))?;
-        let bytes = Arc::new(Bytes::Held(bytes));
+        let bytes = Bytes::new(bytes);
         let media = Hash::of(&bytes);
         let Some(book) = Book::open(Arc::clone(&bytes), media) else {
             bail!(

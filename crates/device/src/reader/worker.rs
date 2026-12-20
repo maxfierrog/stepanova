@@ -177,7 +177,7 @@ mod test {
 
     fn job(page: usize, zoom: u32, y: i32) -> Job {
         Job {
-            bytes: Arc::new(Bytes::Held(Vec::new())),
+            bytes: Bytes::new(Vec::new()),
             media: Hash::of(b"pdf"),
             window: (0, y, 10, 10),
             shift: (0.0, 0.0),

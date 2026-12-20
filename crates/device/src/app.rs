@@ -19,7 +19,6 @@ use stepanova_core::profile::Profile;
 
 use std::collections::HashSet;
 use std::iter;
-use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -48,8 +47,6 @@ use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
 use crate::ports::Ports;
 use crate::reader::pdf;
-use crate::reader::pdf::Book;
-use crate::reader::pdf::Bytes;
 use crate::reader::worker::Done;
 use crate::screen::Cmd;
 use crate::settings::panes;
@@ -615,10 +612,7 @@ impl App {
         let meta = self.shelf.entry(doc)?;
         let loaded = self.ports.load(doc)?;
         let book = match pdf::media(&loaded.doc) {
-            Some(media) => {
-                let bytes = Arc::new(Bytes::Mapped(self.ports.media(media)?));
-                Some(Book::open(bytes, media)?)
-            },
+            Some(media) => Some(self.ports.book(media)?),
             None => None,
         };
         self.leave(Some(self.settings.thumbs()));
@@ -756,6 +750,8 @@ mod test {
     use stepanova_core::glyph::Pdf;
     use stepanova_core::hash::Hash;
 
+    use crate::reader::pdf::Book;
+    use crate::reader::pdf::Bytes;
     use crate::reader::pdf::test::letter;
     use crate::reader::worker::Job;
     use crate::store::docs::Loaded;
@@ -770,6 +766,7 @@ mod test {
 
     use crate::canvas::desk::test::commands;
 
+    use std::sync::Arc;
     use std::sync::mpsc::channel;
     use std::thread;
 
@@ -1059,7 +1056,7 @@ mod test {
         let ports = Ports::new(channel().0, channel().0, jobs);
         let size = (1620, 2160);
         let mut app = App::new(ports, size, Vec::new(), Profile::default());
-        let bytes = Arc::new(Bytes::Held(letter(1)));
+        let bytes = Bytes::new(letter(1));
         let book = Book::open(bytes, Hash::of(b"off")).unwrap();
         let (media, arrange) = (book.media(), Arrange::Column);
         let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));

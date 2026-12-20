@@ -141,15 +141,13 @@ impl Reading {
 mod test {
     use super::*;
 
-    use std::sync::Arc;
-
     use stepanova_core::hash::Hash;
 
     use crate::reader::pdf::Bytes;
     use crate::reader::pdf::test::document;
 
     fn slides() -> Reading {
-        let bytes = Arc::new(Bytes::Held(document(6, (960, 540), "", &[])));
+        let bytes = Bytes::new(document(6, (960, 540), "", &[]));
         Reading::new(Book::open(bytes, Hash::of(b"slides")).unwrap())
     }
 

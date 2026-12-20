@@ -299,7 +299,6 @@ impl Pages {
 mod test {
     use super::*;
 
-    use std::sync::Arc;
     use std::sync::mpsc::channel;
 
     use stepanova_core::geom::Sp;
@@ -311,7 +310,7 @@ mod test {
 
     #[test]
     fn pages_render_again_when_the_view_moves_by_part_of_a_pixel() {
-        let bytes = Arc::new(Bytes::Held(letter(3)));
+        let bytes = Bytes::new(letter(3));
         let book = Book::open(bytes, Hash::of(b"3")).unwrap();
         let layout = Layout::column(&book.sizes());
         let mut pages = Pages::new(book, layout);
@@ -350,7 +349,7 @@ mod test {
 
     #[test]
     fn an_older_render_leaves_the_newer_request_open() {
-        let bytes = Arc::new(Bytes::Held(letter(1)));
+        let bytes = Bytes::new(letter(1));
         let book = Book::open(bytes, Hash::of(b"1")).unwrap();
         let layout = Layout::column(&book.sizes());
         let mut pages = Pages::new(book, layout);
@@ -388,8 +387,7 @@ mod test {
 
     #[test]
     fn deep_zoom_asks_only_for_windows_near_the_screen() {
-        let book = Book::open(Arc::new(Bytes::Held(letter(3))), Hash::of(b"3"))
-            .unwrap();
+        let book = Book::open(Bytes::new(letter(3)), Hash::of(b"3")).unwrap();
         let layout = Layout::column(&book.sizes());
         let mut pages = Pages::new(book, layout);
         let (jobs, queue) = channel();
@@ -409,8 +407,7 @@ mod test {
 
     #[test]
     fn at_fit_width_pages_are_asked_for_whole() {
-        let book = Book::open(Arc::new(Bytes::Held(letter(3))), Hash::of(b"3"))
-            .unwrap();
+        let book = Book::open(Bytes::new(letter(3)), Hash::of(b"3")).unwrap();
         let layout = Layout::column(&book.sizes());
         let mut pages = Pages::new(book, layout);
         let (jobs, queue) = channel();

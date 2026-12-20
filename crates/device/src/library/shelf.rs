@@ -19,7 +19,6 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::Hash;
-use std::sync::Arc;
 
 use crate::canvas::note::Note;
 use crate::canvas::preview::cover;
@@ -36,8 +35,6 @@ use crate::library::select::Selection;
 use crate::os::clock::day;
 use crate::ports::Ports;
 use crate::reader::pdf;
-use crate::reader::pdf::Book;
-use crate::reader::pdf::Bytes;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
@@ -195,8 +192,7 @@ impl Shelf {
                         let view = view.unwrap_or_default();
                         return preview(&Note::open(l.doc, None), view, size.0);
                     };
-                    let bytes = Arc::new(Bytes::Mapped(ports.media(media)?));
-                    let book = Book::open(bytes, media)?;
+                    let book = ports.book(media)?;
                     let page = last
                         .and_then(|v| v.page)
                         .unwrap_or(0);

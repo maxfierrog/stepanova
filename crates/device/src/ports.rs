@@ -17,6 +17,8 @@ use std::time::Duration;
 
 use crate::os::log::say;
 use crate::os::map::Map;
+use crate::reader::pdf::Book;
+use crate::reader::pdf::Bytes;
 use crate::reader::worker::Job;
 use crate::screen::Cmd;
 use crate::screen::Input;
@@ -92,6 +94,12 @@ impl Ports {
             .send(Task::Media { reply, media })
             .ok()?;
         answer.recv().ok()?
+    }
+
+    /// The stored PDF `media`, opened, unless it is missing or unreadable.
+    pub(crate) fn book(&self, media: Hash) -> Option<Book> {
+        let bytes = Bytes::new(self.media(media)?);
+        Book::open(bytes, media)
     }
 
     /// Waits until the store has made everything durable, or gives up after

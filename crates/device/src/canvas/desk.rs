@@ -566,7 +566,7 @@ pub(crate) mod test {
 
     /// A desk with the PDF in `file` open at fit width on a Paper Pro.
     fn opened(file: Vec<u8>) -> Desk {
-        let bytes = Arc::new(Bytes::Held(file));
+        let bytes = Bytes::new(file);
         let book = Book::open(bytes, Hash::of(b"outer")).unwrap();
         let media = book.media();
         let arrange = Arrange::Column;

@@ -312,8 +312,6 @@ mod test {
 
     use stepanova_core::codec::Writer;
 
-    use std::sync::Arc;
-
     use stepanova_core::hash::Hash;
 
     use crate::reader::pdf::Book;
@@ -322,7 +320,7 @@ mod test {
     use crate::reader::pdf::test::sheet;
 
     fn layer(content: &str) -> Layer {
-        let bytes = Arc::new(Bytes::Held(page(content)));
+        let bytes = Bytes::new(page(content));
         let book = Book::open(bytes, Hash::of(b"text")).unwrap();
         book.text(0)
     }
@@ -342,7 +340,7 @@ mod test {
             "/UserUnit 2",
         ];
         extras.iter().for_each(|extra| {
-            let bytes = Arc::new(Bytes::Held(sheet(content, extra)));
+            let bytes = Bytes::new(sheet(content, extra));
             let book = Book::open(bytes, Hash::of(extra.as_bytes())).unwrap();
             let (w, h) = book.sizes()[0];
             let px = |sp: Sp| (sp.0 / 65_536) as i32;

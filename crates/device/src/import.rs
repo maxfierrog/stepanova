@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::reader::pdf::Book;
+use crate::reader::pdf::Bytes;
 use crate::store::docs;
 use crate::store::docs::Store;
 
@@ -30,7 +31,7 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
         let path = Path::new(path);
         let bytes = fs::read(path)
             .with_context(|| format!("Cannot read {}", path.display()))?;
-        let bytes = Arc::new(bytes);
+        let bytes = Arc::new(Bytes::Held(bytes));
         let media = Hash::of(&bytes);
         let Some(book) = Book::open(Arc::clone(&bytes), media) else {
             bail!(

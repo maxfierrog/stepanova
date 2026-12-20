@@ -199,12 +199,14 @@ mod test {
     use stepanova_core::geom::Sp;
     use stepanova_core::hash::Hash;
 
+    use crate::reader::pdf::Bytes;
     use crate::reader::pdf::test::letter;
     use crate::ui::geom::Point;
 
     #[test]
     fn deep_zoom_asks_only_for_windows_near_the_screen() {
-        let book = Book::open(Arc::new(letter(3)), Hash::of(b"3")).unwrap();
+        let book = Book::open(Arc::new(Bytes::Held(letter(3))), Hash::of(b"3"))
+            .unwrap();
         let layout = Layout::column(&book.sizes());
         let mut pages = Pages::new(book, layout);
         let (jobs, queue) = channel();
@@ -224,7 +226,8 @@ mod test {
 
     #[test]
     fn at_fit_width_pages_are_asked_for_whole() {
-        let book = Book::open(Arc::new(letter(3)), Hash::of(b"3")).unwrap();
+        let book = Book::open(Arc::new(Bytes::Held(letter(3))), Hash::of(b"3"))
+            .unwrap();
         let layout = Layout::column(&book.sizes());
         let mut pages = Pages::new(book, layout);
         let (jobs, queue) = channel();

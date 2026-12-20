@@ -52,6 +52,7 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use crate::os::log::say;
+use crate::os::map::Map;
 use crate::store::journal::Journal;
 
 /* CONSTANTS */
@@ -88,7 +89,7 @@ pub(crate) enum Task {
     /// Reads a file stored for a document, such as a PDF, answering on
     /// `reply`.
     Media {
-        reply: Sender<Option<Vec<u8>>>,
+        reply: Sender<Option<Map>>,
         media: Hash,
     },
     /// Makes everything durable, answering on the sender when done.
@@ -240,9 +241,9 @@ impl Store {
                 replace(&self.dir(doc).join("meta"), &seal(&meta))
             },
             Task::Media { reply, media } => {
-                let read = self
-                    .objects
-                    .read(&media)
+                let file = self.objects.file(&media);
+                let read = file
+                    .and_then(|f| Map::new(&f))
                     .inspect_err(|e| {
                         say(format_args!(
                             "stepanova: store: media {media}: {e}"
@@ -696,10 +697,8 @@ mod test {
         let (reply, answer) = channel();
         let media = pdf.media;
         store.task(Task::Media { reply, media });
-        assert_eq!(
-            answer.recv().unwrap().as_deref(),
-            Some(&b"%PDF-1.4 bytes"[..])
-        );
+        let map = answer.recv().unwrap().unwrap();
+        assert_eq!(map.as_ref(), b"%PDF-1.4 bytes");
         drop(store);
         fs::remove_dir_all(dir).unwrap();
     }

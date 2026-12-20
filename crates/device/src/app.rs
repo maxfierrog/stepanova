@@ -46,6 +46,7 @@ use crate::overlay::quick::Lamp;
 use crate::ports::Ports;
 use crate::reader::pdf;
 use crate::reader::pdf::Book;
+use crate::reader::pdf::Bytes;
 use crate::reader::worker::Done;
 use crate::screen::Cmd;
 use crate::settings::panes;
@@ -559,7 +560,7 @@ impl App {
         let loaded = self.ports.load(doc)?;
         let book = match pdf::media(&loaded.doc) {
             Some(media) => {
-                let bytes = Arc::new(self.ports.media(media)?);
+                let bytes = Arc::new(Bytes::Mapped(self.ports.media(media)?));
                 Some(Book::open(bytes, media)?)
             },
             None => None,

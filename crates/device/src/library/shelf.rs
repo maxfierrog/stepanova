@@ -32,6 +32,7 @@ use crate::os::clock::day;
 use crate::ports::Ports;
 use crate::reader::pdf;
 use crate::reader::pdf::Book;
+use crate::reader::pdf::Bytes;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::scene::Picture;
@@ -132,7 +133,7 @@ impl Shelf {
                         let view = view.unwrap_or_default();
                         return preview(&Note::open(l.doc, None), view, size.0);
                     };
-                    let bytes = Arc::new(ports.media(media)?);
+                    let bytes = Arc::new(Bytes::Mapped(ports.media(media)?));
                     let book = Book::open(bytes, media)?;
                     let page = last
                         .and_then(|v| v.page)

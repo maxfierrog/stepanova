@@ -27,10 +27,12 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::hash::Hash;
 
+use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
 
+use crate::os::map::Map;
 use crate::reader::outline;
 use crate::reader::outline::Heading;
 
@@ -40,9 +42,15 @@ const BP: f64 = 65_536.0;
 
 /* API STRUCTURES */
 
+/// A file's bytes: mapped from the store, or held in memory.
+pub(crate) enum Bytes {
+    Mapped(Map),
+    Held(Vec<u8>),
+}
+
 /// A PDF file, parsed.
 pub(crate) struct Book {
-    bytes: Arc<Vec<u8>>,
+    bytes: Arc<Bytes>,
     media: Hash,
     pdf: Pdf,
 }
@@ -57,10 +65,27 @@ pub(crate) struct Bitmap {
 
 /* IMPLEMENTATIONS */
 
+impl Deref for Bytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Bytes::Mapped(map) => map.as_ref(),
+            Bytes::Held(held) => held,
+        }
+    }
+}
+
+impl AsRef<[u8]> for Bytes {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
 impl Book {
     /// The PDF in `bytes`, stored as `media`, unless it cannot be read or
     /// has no pages.
-    pub(crate) fn open(bytes: Arc<Vec<u8>>, media: Hash) -> Option<Self> {
+    pub(crate) fn open(bytes: Arc<Bytes>, media: Hash) -> Option<Self> {
         let data = Arc::clone(&bytes);
         let pdf = catch_unwind(move || Pdf::new(data).ok()).ok()??;
         let pages = catch_unwind(AssertUnwindSafe(|| pdf.pages().len()));
@@ -79,7 +104,7 @@ impl Book {
     }
 
     /// The file's bytes.
-    pub(crate) fn bytes(&self) -> Arc<Vec<u8>> {
+    pub(crate) fn bytes(&self) -> Arc<Bytes> {
         Arc::clone(&self.bytes)
     }
 
@@ -271,7 +296,7 @@ pub(crate) mod test {
 
     #[test]
     fn a_window_renders_exactly_its_part_of_the_page() {
-        let bytes = Arc::new(letter(2));
+        let bytes = Arc::new(Bytes::Held(letter(2)));
         let book = Book::open(bytes, Hash::of(b"letter")).unwrap();
         assert_eq!(book.len(), 2);
         assert_eq!(
@@ -296,7 +321,7 @@ pub(crate) mod test {
 
     #[test]
     fn a_page_too_tall_for_the_engine_never_takes_the_app_down() {
-        let bytes = Arc::new(sheets(1, (40, 14_400)));
+        let bytes = Arc::new(Bytes::Held(sheets(1, (40, 14_400))));
         let book = Book::open(bytes, Hash::of(b"tall")).unwrap();
         let deep = book.render(0, 8.6, (0, 120_000, 345, 460), (0.0, 0.0));
         let top = book.render(0, 8.6, (0, 0, 345, 460), (0.0, 0.0));

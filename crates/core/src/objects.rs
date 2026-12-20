@@ -67,6 +67,11 @@ impl Objects {
         Ok(hash)
     }
 
+    /// Object `hash`, opened for reading.
+    pub fn file(&self, hash: &Hash) -> io::Result<File> {
+        File::open(self.path(hash))
+    }
+
     /// The bytes of object `hash`.
     pub fn read(&self, hash: &Hash) -> io::Result<Vec<u8>> {
         fs::read(self.path(hash))

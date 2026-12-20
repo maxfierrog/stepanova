@@ -18,6 +18,7 @@ use std::thread;
 
 use crate::reader::pdf::Bitmap;
 use crate::reader::pdf::Book;
+use crate::reader::pdf::Bytes;
 
 /* API STRUCTURES */
 
@@ -27,7 +28,7 @@ use crate::reader::pdf::Book;
 pub(crate) struct Job {
     pub(crate) window: (i32, i32, i32, i32),
     pub(crate) shift: (f32, f32),
-    pub(crate) bytes: Arc<Vec<u8>>,
+    pub(crate) bytes: Arc<Bytes>,
     pub(crate) media: Hash,
     pub(crate) scale: f32,
     pub(crate) page: usize,
@@ -119,7 +120,7 @@ mod test {
 
     fn job(page: usize, zoom: u32, y: i32) -> Job {
         Job {
-            bytes: Arc::new(Vec::new()),
+            bytes: Arc::new(Bytes::Held(Vec::new())),
             media: Hash::of(b"pdf"),
             window: (0, y, 10, 10),
             shift: (0.0, 0.0),

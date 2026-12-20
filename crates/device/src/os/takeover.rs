@@ -9,8 +9,8 @@
 //! closes it on any exit, including `SIGKILL` and aborts, so nothing polls.
 //! That makes ending the process outright a safe last resort: once an exit
 //! is asked for, [`bound`] ends the process if it is still running a few
-//! seconds later, so a stalled thread can never keep the panel. It ends with `_exit`, which
-//! runs no destructors that could hang.
+//! seconds later, so a stalled thread can never keep the panel. It ends it
+//! with `_exit`, which runs no destructors that could hang.
 
 use anyhow::Context;
 use anyhow::Result;

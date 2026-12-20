@@ -36,6 +36,7 @@ mod os {
     pub(crate) mod input;
     pub(crate) mod light;
     pub(crate) mod log;
+    pub(crate) mod map;
     pub(crate) mod network;
     pub(crate) mod power;
     pub(crate) mod takeover;

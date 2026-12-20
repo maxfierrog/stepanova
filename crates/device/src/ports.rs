@@ -14,6 +14,7 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use crate::os::log::say;
+use crate::os::map::Map;
 use crate::reader::worker::Job;
 use crate::screen::Cmd;
 use crate::screen::Input;
@@ -81,7 +82,7 @@ impl Ports {
     }
 
     /// The stored file `media`, such as a PDF.
-    pub(crate) fn media(&self, media: Hash) -> Option<Vec<u8>> {
+    pub(crate) fn media(&self, media: Hash) -> Option<Map> {
         let (reply, answer) = channel();
         self.store
             .send(Task::Media { reply, media })

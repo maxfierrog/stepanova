@@ -58,7 +58,6 @@ const NAME: usize = 256;
 const SIZE: usize = 24;
 
 const PRESS: Duration = Duration::from_millis(500);
-const HOLD: Duration = Duration::from_millis(400);
 const TRAVEL: i32 = 160;
 const SLOP: f64 = 24.0;
 const EDGE: i32 = 48;
@@ -370,7 +369,7 @@ impl Touch {
             (1, x) if x < EDGE && travel >= TRAVEL => {
                 Some(Event::Swipe(Side::Left))
             },
-            (1, _) if near && held <= HOLD => Some(Event::Tap(here)),
+            (1, _) if near && held < PRESS => Some(Event::Tap(here)),
             (1, _) if near && held >= PRESS => Some(Event::Press(here)),
             (1, _) if !near => Some(Event::Drag { from, to: here }),
             _ => None,
@@ -593,6 +592,33 @@ mod test {
         bytes[18..20].copy_from_slice(&code.to_le_bytes());
         bytes[20..24].copy_from_slice(&value.to_le_bytes());
         bytes
+    }
+
+    #[test]
+    fn a_touch_held_under_half_a_second_is_a_tap() {
+        let mut touch = Touch {
+            range: (1619, 2159),
+            size: (1620, 2160),
+            ..Touch::default()
+        };
+        let timed = |kind, code, value, micros: i64| {
+            let mut frame = event(kind, code, value);
+            frame[8..16].copy_from_slice(&micros.to_le_bytes());
+            frame
+        };
+        let frames = [
+            timed(EV_ABS, ABS_MT_SLOT, 0, 0),
+            timed(EV_ABS, ABS_MT_TRACKING_ID, 7, 0),
+            timed(EV_ABS, ABS_MT_POSITION_X, 300, 0),
+            timed(EV_ABS, ABS_MT_POSITION_Y, 400, 0),
+            timed(EV_SYN, 0, 0, 0),
+            timed(EV_ABS, ABS_MT_TRACKING_ID, -1, 450_000),
+        ];
+        let last = frames
+            .iter()
+            .map(|f| touch.apply(decode(f)))
+            .last();
+        assert_eq!(last, Some(Some(Event::Tap(Point::new(300, 400)))));
     }
 
     #[test]

@@ -286,6 +286,7 @@ mod test {
     use crate::reader::pdf::Book;
     use crate::reader::pdf::Bytes;
     use crate::reader::pdf::test::page;
+    use crate::reader::pdf::test::sheet;
 
     fn layer(content: &str) -> Layer {
         let bytes = Arc::new(Bytes::Held(page(content)));
@@ -295,6 +296,47 @@ mod test {
 
     fn text(layer: &Layer) -> String {
         layer.text.iter().collect()
+    }
+
+    #[test]
+    fn character_boxes_land_on_their_pixels_on_any_page() {
+        let content = "BT /F1 60 Tf 150 500 Td (OOO) Tj ET";
+        let extras = [
+            "",
+            "/Rotate 90",
+            "/Rotate 270 /CropBox [36 36 576 756]",
+            "/CropBox [100 200 500 700]",
+            "/UserUnit 2",
+        ];
+        extras.iter().for_each(|extra| {
+            let bytes = Arc::new(Bytes::Held(sheet(content, extra)));
+            let book = Book::open(bytes, Hash::of(extra.as_bytes())).unwrap();
+            let (w, h) = book.sizes()[0];
+            let px = |sp: Sp| (sp.0 / 65_536) as i32;
+            let window = (0, 0, px(w), px(h));
+            let raster = book
+                .render(0, 1.0, window, (0.0, 0.0))
+                .unwrap();
+            let o = book.text(0).boxes[0];
+            let (x0, y0) = (px(o.min.x), px(o.min.y));
+            let (x1, y1) = (px(o.max.x), px(o.max.y));
+            let inked = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y)));
+            let dark = inked
+                .filter(|(x, y)| {
+                    *x >= 0
+                        && *y >= 0
+                        && *x < raster.size.0
+                        && *y < raster.size.1
+                })
+                .filter(|(x, y)| {
+                    let pixel =
+                        raster.pixels[(*y * raster.size.0 + *x) as usize];
+                    pixel & 0xff < 128
+                })
+                .count();
+            let area = ((x1 - x0) * (y1 - y0)).max(1) as usize;
+            assert!(dark * 10 > area, "{extra}: {dark} of {area} dark");
+        });
     }
 
     #[test]

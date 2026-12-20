@@ -316,12 +316,19 @@ pub(crate) mod test {
 
     /// A one-page Letter PDF drawing `content`, with Helvetica as `/F1`.
     pub(crate) fn page(content: &str) -> Vec<u8> {
+        sheet(content, "")
+    }
+
+    /// As [`page`], with `extra` added to the page's dictionary.
+    pub(crate) fn sheet(content: &str, extra: &str) -> Vec<u8> {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
-             /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
-                .to_owned(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+                 /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R \
+                 {extra} >>"
+            ),
             format!(
                 "<< /Length {} >>\nstream\n{content}\nendstream",
                 content.len()

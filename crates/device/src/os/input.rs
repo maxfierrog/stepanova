@@ -18,11 +18,13 @@ use std::fs;
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::AsRawFd;
+use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
+use crate::os::log::say;
 use crate::os::takeover;
 use crate::ui::geom::Point;
 
@@ -45,10 +47,12 @@ const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 
 const EVIOCGNAME: u64 = (2 << 30) | ((NAME as u64) << 16) | (0x45 << 8) | 0x06;
+const EVIOCGKEY: u64 = (2 << 30) | ((KEYS as u64) << 16) | (0x45 << 8) | 0x18;
 const EVIOCSCLOCKID: u64 = (1 << 30) | (4 << 16) | (0x45 << 8) | 0xa0;
 const PEN_MAX_X: i64 = 11180;
 const PEN_MAX_Y: i64 = 15340;
 const ABSINFO: u64 = 24;
+const KEYS: usize = 96;
 const SLOTS: usize = 16;
 const NAME: usize = 256;
 const SIZE: usize = 24;
@@ -132,6 +136,15 @@ struct Pen {
     y: i64,
 }
 
+/// The pen as the device reports it on demand, after events were dropped.
+struct State {
+    pressure: i32,
+    touching: bool,
+    eraser: bool,
+    x: i64,
+    y: i64,
+}
+
 #[derive(Default)]
 struct Touch {
     pair: Option<([usize; 2], [Point; 2])>,
@@ -205,6 +218,14 @@ impl Pen {
             (EV_ABS, ABS_Y) => self.y = raw.value.into(),
             _ => {},
         }
+    }
+
+    fn settle(&mut self, state: State) {
+        self.pressure = state.pressure;
+        self.touching = state.touching;
+        self.eraser = state.eraser;
+        self.x = state.x;
+        self.y = state.y;
     }
 
     fn sample(&self, time: Duration, width: i32, height: i32) -> Sample {
@@ -383,8 +404,9 @@ where
     P: From<Sample>,
 {
     let mut pen = Pen::new(&file);
+    let fd = file.as_raw_fd();
     stream(file, |raw| {
-        pen_event(&mut pen, raw, size.0, size.1)
+        pen_event(&mut pen, raw, size, || state(fd))
             .is_none_or(|sample| tx.send(sample.into()).is_ok())
     });
 }
@@ -418,17 +440,28 @@ fn stream(mut file: File, mut feed: impl FnMut(Raw) -> bool) {
 /// The sample a pen event completes. Samples come only at reports. After
 /// the kernel reports dropped events, the pen counts as lifted, which ends
 /// any stroke where it was last seen, and the events up to the next report
-/// are ignored, so a half-updated point never becomes a sample.
-fn pen_event(pen: &mut Pen, raw: Raw, w: i32, h: i32) -> Option<Sample> {
+/// are ignored, so a half-updated point never becomes a sample; the pen is
+/// then as `query` reads it from the device, landing again if still down.
+fn pen_event(
+    pen: &mut Pen,
+    raw: Raw,
+    size: (i32, i32),
+    query: impl Fn() -> Option<State>,
+) -> Option<Sample> {
+    let (w, h) = size;
     match (raw.kind, raw.code) {
         (EV_SYN, SYN_DROPPED) => {
+            say(format_args!(
+                "stepanova: input: pen events dropped"
+            ));
             pen.touching = false;
             pen.dropped = true;
             Some(pen.sample(raw.time, w, h))
         },
         (EV_SYN, SYN_REPORT) if pen.dropped => {
             pen.dropped = false;
-            None
+            pen.settle(query()?);
+            Some(pen.sample(raw.time, w, h))
         },
         (EV_SYN, SYN_REPORT) => Some(pen.sample(raw.time, w, h)),
         (EV_SYN, _) => None,
@@ -505,12 +538,35 @@ fn monotonic(file: &File) {
 }
 
 fn maximum(file: &File, axis: u16) -> Option<i64> {
+    let info = absinfo(file.as_raw_fd(), axis)?;
+    (info[2] > 0).then_some(i64::from(info[2]))
+}
+
+/// An axis's value, minimum, maximum, fuzz, flat, and resolution.
+fn absinfo(fd: RawFd, axis: u16) -> Option<[i32; 6]> {
     let request =
         (2 << 30) | (ABSINFO << 16) | (0x45 << 8) | (0x40 + u64::from(axis));
     let mut info = [0i32; 6];
-    let fd = file.as_raw_fd();
     let status = unsafe { ioctl(fd, request as _, info.as_mut_ptr()) };
-    (status >= 0 && info[2] > 0).then_some(i64::from(info[2]))
+    (status >= 0).then_some(info)
+}
+
+/// The pen as the device at `fd` has it now.
+fn state(fd: RawFd) -> Option<State> {
+    let mut keys = [0u8; KEYS];
+    let status = unsafe { ioctl(fd, EVIOCGKEY as _, keys.as_mut_ptr()) };
+    if status < 0 {
+        return None;
+    }
+    let held = |code: u16| keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
+    let value = |axis| absinfo(fd, axis).map(|info| info[0]);
+    Some(State {
+        pressure: value(ABS_PRESSURE)?,
+        touching: held(BTN_TOUCH),
+        eraser: held(BTN_TOOL_RUBBER),
+        x: value(ABS_X)?.into(),
+        y: value(ABS_Y)?.into(),
+    })
 }
 
 fn name(file: &File) -> Option<String> {
@@ -558,7 +614,7 @@ mod test {
         let out: Vec<Sample> = frames
             .iter()
             .map(decode)
-            .filter_map(|raw| pen_event(&mut pen, raw, 1620, 2160))
+            .filter_map(|raw| pen_event(&mut pen, raw, (1620, 2160), || None))
             .collect();
         let touching: Vec<bool> = out
             .iter()
@@ -566,6 +622,46 @@ mod test {
             .collect();
         assert_eq!(touching, [true, false]);
         assert!(out.iter().all(|s| s.y < 100));
+    }
+
+    #[test]
+    fn a_pen_still_down_after_a_drop_lands_again() {
+        let mut pen = Pen {
+            range: (PEN_MAX_X, PEN_MAX_Y),
+            ..Pen::default()
+        };
+        let down = || {
+            Some(State {
+                pressure: 900,
+                touching: true,
+                eraser: false,
+                x: PEN_MAX_X / 2,
+                y: PEN_MAX_Y / 2,
+            })
+        };
+        let frames = [
+            event(EV_KEY, BTN_TOUCH, 1),
+            event(EV_SYN, SYN_REPORT, 0),
+            event(EV_SYN, SYN_DROPPED, 0),
+            event(EV_ABS, ABS_X, 5),
+            event(EV_SYN, SYN_REPORT, 0),
+        ];
+        let out: Vec<Sample> = frames
+            .iter()
+            .map(decode)
+            .filter_map(|raw| pen_event(&mut pen, raw, (1620, 2160), down))
+            .collect();
+        let touching: Vec<bool> = out
+            .iter()
+            .map(|s| s.touching)
+            .collect();
+        assert_eq!(
+            touching,
+            [true, false, true],
+            "lifted, then down again"
+        );
+        let last = out.last().unwrap();
+        assert_eq!((last.x, last.y, last.pressure), (809, 1079, 900));
     }
 
     #[test]
@@ -584,7 +680,7 @@ mod test {
         let out: Vec<Sample> = frames
             .iter()
             .map(decode)
-            .filter_map(|raw| pen_event(&mut pen, raw, 1620, 2160))
+            .filter_map(|raw| pen_event(&mut pen, raw, (1620, 2160), || None))
             .collect();
         let [sample] = out.as_slice() else {
             panic!("expected one pen sample, got {out:?}");

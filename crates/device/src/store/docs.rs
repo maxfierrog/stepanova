@@ -33,8 +33,10 @@ use stepanova_core::version::Refs;
 use stepanova_core::version::Stamp;
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
+use std::io;
 use std::io::Read;
 use std::io::Write;
 use std::iter;
@@ -104,12 +106,18 @@ impl Store {
         format(root)?;
         let device = device(root)?;
         let objects = Objects::open(&root.join("objects"))?;
-        Ok(Self {
+        let store = Self {
             journals: HashMap::new(),
             root: root.to_path_buf(),
             objects,
             device,
-        })
+        };
+        match store.sweep() {
+            Ok(0) => {},
+            Ok(n) => eprintln!("stepanova: store: swept {n} old objects"),
+            Err(e) => eprintln!("stepanova: store: no sweep: {e:#}"),
+        }
+        Ok(store)
     }
 
     /// Every document with a catalog entry.
@@ -279,6 +287,34 @@ impl Store {
         let bytes = fs::read(self.dir(doc).join("refs"))
             .with_context(|| format!("Document {doc} has no refs."))?;
         Ok(open(&bytes)?)
+    }
+
+    fn sweep(&self) -> Result<usize> {
+        let docs = fs::read_dir(self.root.join("docs"))?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<io::Result<Vec<_>>>()?;
+        let live = docs
+            .iter()
+            .filter_map(|name| DocID::parse(name.to_str()?))
+            .map(|doc| -> Result<[Hash; 2]> {
+                let head = self.refs(doc)?.head;
+                let tree = open::<Head>(&self.objects.read(&head)?)?.tree;
+                Ok([head, tree])
+            })
+            .collect::<Result<Vec<[Hash; 2]>>>()?;
+        let keep: HashSet<Hash> = live
+            .into_iter()
+            .flatten()
+            .collect();
+        let gone: Vec<Hash> = self
+            .objects
+            .list()?
+            .into_iter()
+            .filter(|hash| !keep.contains(hash))
+            .collect();
+        gone.iter()
+            .try_for_each(|hash| self.objects.remove(hash))?;
+        Ok(gone.len())
     }
 
     fn sync(&mut self) {
@@ -482,6 +518,48 @@ mod test {
         assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
         let reloaded = load(&tasks, doc).unwrap();
         assert_eq!(reloaded.seq, 1);
+        drop(tasks);
+        worker.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reopening_sweeps_what_no_head_reaches() {
+        let dir = root("sweep");
+        let doc = fresh();
+        let (tasks, inbox) = channel();
+        let store = Store::open(&dir).unwrap();
+        let worker = thread::spawn(move || store.run(inbox));
+        tasks
+            .send(Task::Create { meta: meta(), doc })
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        (1..=3).for_each(|seq| {
+            let edit = insert(&live, seq as i32 * 40);
+            live.apply(&edit).unwrap();
+            tasks
+                .send(Task::Journal { edit, doc, seq })
+                .unwrap();
+            let (tree, next) = (live.tree(), live.next());
+            tasks
+                .send(Task::Checkpoint {
+                    tree,
+                    doc,
+                    next,
+                    seq,
+                })
+                .unwrap();
+        });
+        drop(tasks);
+        worker.join().unwrap();
+        let objects = Objects::open(&dir.join("objects")).unwrap();
+        assert_eq!(objects.list().unwrap().len(), 8);
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(objects.list().unwrap().len(), 2);
+        let (tasks, inbox) = channel();
+        let worker = thread::spawn(move || store.run(inbox));
+        let loaded = load(&tasks, doc).unwrap();
+        assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
         drop(tasks);
         worker.join().unwrap();
         fs::remove_dir_all(dir).unwrap();

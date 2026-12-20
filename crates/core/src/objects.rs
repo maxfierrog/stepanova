@@ -67,6 +67,34 @@ impl Objects {
         fs::read(self.path(hash))
     }
 
+    /// Every stored object.
+    pub fn list(&self) -> io::Result<Vec<Hash>> {
+        let shards = fs::read_dir(&self.root)?
+            .map(|entry| entry.map(|e| e.path()))
+            .collect::<io::Result<Vec<PathBuf>>>()?;
+        let names = shards
+            .iter()
+            .filter(|dir| {
+                dir.file_name()
+                    .is_some_and(|n| n.len() == 2)
+            })
+            .map(fs::read_dir)
+            .collect::<io::Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(names
+            .iter()
+            .filter_map(|name| Hash::parse(name.to_str()?))
+            .collect())
+    }
+
+    /// Deletes object `hash`.
+    pub fn remove(&self, hash: &Hash) -> io::Result<()> {
+        fs::remove_file(self.path(hash))
+    }
+
     /// Whether object `hash` is stored.
     pub fn has(&self, hash: &Hash) -> bool {
         self.path(hash).exists()
@@ -98,6 +126,14 @@ mod test {
         assert_eq!(objects.read(&hash).unwrap(), b"hello");
         assert!(objects.has(&hash));
         assert!(!objects.has(&Hash::of(b"other")));
+        let other = objects.put(b"other").unwrap();
+        let mut all = objects.list().unwrap();
+        all.sort();
+        let mut expected = vec![hash, other];
+        expected.sort();
+        assert_eq!(all, expected);
+        objects.remove(&other).unwrap();
+        assert_eq!(objects.list().unwrap(), vec![hash]);
         let mode = fs::metadata(objects.path(&hash))
             .unwrap()
             .permissions()

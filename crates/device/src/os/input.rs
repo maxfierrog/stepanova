@@ -36,10 +36,11 @@ const ABS_PRESSURE: u16 = 24;
 const ABS_MT_SLOT: u16 = 47;
 const BTN_TOUCH: u16 = 330;
 const KEY_POWER: u16 = 116;
+const SYN_DROPPED: u16 = 3;
+const SYN_REPORT: u16 = 0;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
 const EV_SYN: u16 = 0;
-const SYN_DROPPED: u16 = 3;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 
@@ -125,6 +126,7 @@ struct Pen {
     range: (i64, i64),
     pressure: i32,
     touching: bool,
+    dropped: bool,
     eraser: bool,
     x: i64,
     y: i64,
@@ -413,12 +415,29 @@ fn stream(mut file: File, mut feed: impl FnMut(Raw) -> bool) {
     }
 }
 
+/// The sample a pen event completes. Samples come only at reports. After
+/// the kernel reports dropped events, the pen counts as lifted, which ends
+/// any stroke where it was last seen, and the events up to the next report
+/// are ignored, so a half-updated point never becomes a sample.
 fn pen_event(pen: &mut Pen, raw: Raw, w: i32, h: i32) -> Option<Sample> {
-    if raw.kind == EV_SYN {
-        return Some(pen.sample(raw.time, w, h));
+    match (raw.kind, raw.code) {
+        (EV_SYN, SYN_DROPPED) => {
+            pen.touching = false;
+            pen.dropped = true;
+            Some(pen.sample(raw.time, w, h))
+        },
+        (EV_SYN, SYN_REPORT) if pen.dropped => {
+            pen.dropped = false;
+            None
+        },
+        (EV_SYN, SYN_REPORT) => Some(pen.sample(raw.time, w, h)),
+        (EV_SYN, _) => None,
+        _ if pen.dropped => None,
+        _ => {
+            pen.apply(raw);
+            None
+        },
     }
-    pen.apply(raw);
-    None
 }
 
 /// A press of the power key, which asks to exit. It also bounds the exit,
@@ -518,6 +537,35 @@ mod test {
         bytes[18..20].copy_from_slice(&code.to_le_bytes());
         bytes[20..24].copy_from_slice(&value.to_le_bytes());
         bytes
+    }
+
+    #[test]
+    fn dropped_pen_events_lift_and_never_make_a_sample() {
+        let mut pen = Pen {
+            range: (PEN_MAX_X, PEN_MAX_Y),
+            ..Pen::default()
+        };
+        let frames = [
+            event(EV_KEY, BTN_TOUCH, 1),
+            event(EV_ABS, ABS_X, 100),
+            event(EV_ABS, ABS_Y, 100),
+            event(EV_SYN, SYN_REPORT, 0),
+            event(EV_ABS, ABS_X, 11180),
+            event(EV_SYN, SYN_DROPPED, 0),
+            event(EV_ABS, ABS_Y, 15340),
+            event(EV_SYN, SYN_REPORT, 0),
+        ];
+        let out: Vec<Sample> = frames
+            .iter()
+            .map(decode)
+            .filter_map(|raw| pen_event(&mut pen, raw, 1620, 2160))
+            .collect();
+        let touching: Vec<bool> = out
+            .iter()
+            .map(|s| s.touching)
+            .collect();
+        assert_eq!(touching, [true, false]);
+        assert!(out.iter().all(|s| s.y < 100));
     }
 
     #[test]

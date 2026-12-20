@@ -16,15 +16,18 @@ use crate::edit::Edit;
 use crate::geom::Point;
 use crate::geom::Rect;
 use crate::geom::Sp;
+use crate::glyph::Arrange;
 use crate::glyph::Body;
 use crate::glyph::Brush;
 use crate::glyph::Doc;
 use crate::glyph::GlyphID;
 use crate::glyph::Highlight;
 use crate::glyph::Paint;
+use crate::glyph::Pdf;
 use crate::glyph::Spot;
 use crate::glyph::Stroke;
 use crate::glyph::Tree;
+use crate::hash::Hash;
 use crate::meta::Last;
 use crate::meta::Meta;
 use crate::path::Extractor;
@@ -34,6 +37,8 @@ use crate::profile::Clock;
 use crate::profile::Open;
 use crate::profile::Profile;
 use crate::profile::Settings;
+use crate::version::Head;
+use crate::version::Refs;
 use crate::version::Stamp;
 
 /* CONSTANTS */
@@ -126,6 +131,32 @@ fn edit() -> impl Strategy<Value = Edit> {
     ]
 }
 
+/// Edits of a PDF: marks inserted on its first pages, and removals of
+/// marks or pages.
+fn page_edit() -> impl Strategy<Value = Edit> {
+    let mark = prop_oneof![
+        stroke().prop_map(Body::Stroke),
+        (span(), paint()).prop_map(|(span, paint)| {
+            Body::Highlight(Highlight { span, paint })
+        }),
+    ];
+    let one = prop_oneof![
+        3 => (1..40u64, mark, 0..3u32, 0..3u32).prop_map(
+            |(id, body, at, page)| Edit::Insert {
+                tree: Tree::leaf(GlyphID(id), body),
+                parent: GlyphID::page(page),
+                at,
+            }
+        ),
+        1 => (1..40u64).prop_map(|id| Edit::Remove { id: GlyphID(id) }),
+        1 => (0..3u32).prop_map(|n| Edit::Remove { id: GlyphID::page(n) }),
+    ];
+    prop_oneof![
+        4 => one.clone(),
+        1 => vec(one, 0..4).prop_map(Edit::Batch),
+    ]
+}
+
 fn meta() -> impl Strategy<Value = Meta> {
     let last = (
         point(),
@@ -199,6 +230,8 @@ proptest! {
         let _ = open::<Tree>(&bytes);
         let _ = open::<Meta>(&bytes);
         let _ = open::<Profile>(&bytes);
+        let _ = open::<Head>(&bytes);
+        let _ = open::<Refs>(&bytes);
     }
 
     #[test]
@@ -224,6 +257,34 @@ proptest! {
         prop_assert_eq!(open::<Edit>(&seal(&edit)), Ok(edit));
         prop_assert_eq!(open::<Meta>(&seal(&meta)), Ok(meta));
         prop_assert_eq!(open::<Profile>(&seal(&profile)), Ok(profile));
+    }
+
+    #[test]
+    fn pdf_edits_keep_the_page_arena_whole(edits in vec(page_edit(), 1..24)) {
+        let media = Hash::of(b"pdf");
+        let arrange = Arrange::Column;
+        let mut doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
+        edits.iter().try_for_each(|edit| {
+            let before = doc.tree();
+            let Ok(inverse) = doc.apply(edit) else {
+                let unchanged = doc.tree() == before;
+                prop_assert!(unchanged, "a refusal changes nothing");
+                return Ok(());
+            };
+            let after = doc.tree();
+            let pages: Vec<GlyphID> = after.kids.iter().map(|kid| kid.id).collect();
+            let mut sorted = pages.clone();
+            sorted.sort();
+            prop_assert_eq!(&pages, &sorted, "pages in ascending order");
+            prop_assert!(after.kids.iter().all(|page| !page.kids.is_empty()));
+            let rebuilt = Doc::from(after.clone(), doc.next());
+            prop_assert_eq!(rebuilt.map(|d| d.tree()), Ok(after.clone()));
+            prop_assert!(doc.next() < 1 << 63);
+            doc.apply(&inverse).unwrap();
+            prop_assert_eq!(doc.tree(), before);
+            doc.apply(edit).unwrap();
+            Ok(())
+        })?;
     }
 
     #[test]

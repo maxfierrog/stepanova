@@ -342,7 +342,8 @@ impl Doc {
                 .get(&parent)
                 .ok_or(Refusal::Missing(parent))?,
         };
-        let fits = accepts(&host.body, &tree.body) && nests(tree);
+        let placed = placed(&tree.body, parent);
+        let fits = accepts(&host.body, &tree.body) && nests(tree) && placed;
         if !fits || at as usize > host.kids.len() {
             return Err(Refusal::Rejects(parent));
         }
@@ -533,6 +534,20 @@ fn paint(r: &mut Reader<'_>) -> Result<Paint> {
         tone: byte(r)?,
         color: byte(r)?,
     })
+}
+
+/// Whether `body` belongs where `parent` would hold it: a highlight covers
+/// some text, all of it on the page that holds it.
+fn placed(body: &Body, parent: GlyphID) -> bool {
+    let Body::Highlight(highlight) = body else {
+        return true;
+    };
+    let quads = &highlight.span.quads;
+    let page = parent.number();
+    !quads.is_empty()
+        && quads
+            .iter()
+            .all(|(n, _)| Some(*n) == page)
 }
 
 /// Whether every glyph below the top of `tree` is a kind its parent
@@ -860,6 +875,37 @@ mod test {
 
     fn stroke_body() -> Stroke {
         stroke(&[(0, 0, 0)])
+    }
+
+    #[test]
+    fn a_highlight_must_cover_text_on_its_own_page() {
+        let mut doc = pdf();
+        let insert = |page: u32, on: Vec<u32>| {
+            let mut mark = highlight();
+            mark.span.quads = on
+                .into_iter()
+                .map(|n| (n, mark.span.quads[0].1))
+                .collect();
+            Edit::Insert {
+                tree: Tree::leaf(GlyphID(9), Body::Highlight(mark)),
+                parent: GlyphID::page(page),
+                at: 0,
+            }
+        };
+        assert!(
+            doc.apply(&insert(2, vec![]))
+                .is_err(),
+            "no text"
+        );
+        assert!(
+            doc.apply(&insert(2, vec![2, 3]))
+                .is_err(),
+            "another page"
+        );
+        assert!(
+            doc.apply(&insert(2, vec![2]))
+                .is_ok()
+        );
     }
 
     #[test]

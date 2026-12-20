@@ -297,10 +297,12 @@ impl Store {
             bail!("Document {doc} already exists.");
         }
         fs::create_dir(&dir)?;
-        File::open(self.root.join("docs"))?.sync_all()?;
         let tree = Doc::new(root).tree();
-        let made = self
-            .head(None, &tree, 1)
+        let docs = self.root.join("docs");
+        let made = File::open(docs)
+            .and_then(|folder| folder.sync_all())
+            .map_err(anyhow::Error::from)
+            .and_then(|()| self.head(None, &tree, 1))
             .and_then(|head| {
                 replace(&dir.join("refs"), &seal(&Refs { head, seq: 0 }))?;
                 replace(&dir.join("meta"), &seal(meta))

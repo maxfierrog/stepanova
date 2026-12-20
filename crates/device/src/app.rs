@@ -505,9 +505,8 @@ impl App {
     fn moves(&self, report: &Report) -> bool {
         let undo = Some(Id::Select(select::Id::Undo));
         match report {
-            Report::Input(Event::Tap(at)) | Report::Tap(at) => {
-                self.hit(*at) != undo
-            },
+            Report::Input(Event::Tap(at) | Event::Press(at))
+            | Report::Tap(at) => self.hit(*at) != undo,
             Report::Input(
                 Event::Fingers(_)
                 | Event::Power
@@ -989,6 +988,15 @@ mod test {
             .choose(select::Id::Done, &mut app.ports);
         let (from, to) = (Point::new(800, 1500), Point::new(800, 700));
         act(&mut app, Event::Drag { from, to }.into());
+        let pill = app
+            .scene
+            .nodes()
+            .iter()
+            .find(|node| node.id == Id::Select(select::Id::Undo))
+            .and_then(|node| node.area.bounds())
+            .map(|(x, y, _, _)| Point::new(x + 10, y + 10))
+            .unwrap();
+        act(&mut app, Event::Press(pill).into());
         let spread = [Point::new(700, 1000), Point::new(900, 1000)];
         let wider = [Point::new(600, 1000), Point::new(1000, 1000)];
         act(

@@ -150,20 +150,12 @@ impl Shelf {
     /// Scrolls the grid by `rows` rows of a `size` screen, down if
     /// positive, as far as the last row. Returns whether it moved.
     pub(crate) fn scroll(&mut self, rows: i32, size: (i32, i32)) -> bool {
-        let (columns, shown) = grid::fits(size);
-        let total = self
-            .sorted()
-            .len()
-            .div_ceil(columns.max(1));
-        let last = total.saturating_sub(shown);
-        let top = self.skip / columns.max(1);
-        let top = top
-            .saturating_add_signed(rows as isize)
-            .min(last);
-        let skip = top * columns;
-        let moved = skip != self.skip;
-        self.skip = skip;
-        moved
+        let (columns, _) = grid::fits(size);
+        let before = self.first(size);
+        let top = before / columns.max(1);
+        self.skip = top.saturating_add_signed(rows as isize) * columns;
+        self.skip = self.first(size);
+        self.skip != before
     }
 
     /// Forgets every preview, to draw them afresh.
@@ -257,7 +249,7 @@ impl Shelf {
             + From<about::Id>,
     {
         let cards = self.cards();
-        let skip = self.skip.min(cards.len());
+        let skip = self.first(size).min(cards.len());
         grid::view(scene, size, &cards[skip..]);
         if let Some(card) = self
             .about
@@ -361,9 +353,21 @@ impl Shelf {
             title: meta.title.clone(),
         };
         Some((
-            grid::place(n.checked_sub(self.skip)?, size)?,
+            grid::place(n.checked_sub(self.first(size))?, size)?,
             about,
         ))
+    }
+
+    /// The first card shown on a `size` screen: the scroll, held within the
+    /// last screenful as documents come and go.
+    fn first(&self, size: (i32, i32)) -> usize {
+        let (columns, shown) = grid::fits(size);
+        let rows = self
+            .sorted()
+            .len()
+            .div_ceil(columns.max(1));
+        let last = rows.saturating_sub(shown) * columns;
+        self.skip.min(last)
     }
 
     fn sorted(&self) -> Vec<(DocID, Meta)> {
@@ -417,6 +421,67 @@ mod test {
     use crate::library::select::Action;
 
     const DOC: DocID = DocID::new([7; 16]);
+
+    /// The library's widgets, as the app keys them.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Id {
+        Select(select::Id),
+        About(about::Id),
+        Grid(grid::Id),
+    }
+
+    impl From<select::Id> for Id {
+        fn from(id: select::Id) -> Self {
+            Id::Select(id)
+        }
+    }
+
+    impl From<about::Id> for Id {
+        fn from(id: about::Id) -> Self {
+            Id::About(id)
+        }
+    }
+
+    impl From<grid::Id> for Id {
+        fn from(id: grid::Id) -> Self {
+            Id::Grid(id)
+        }
+    }
+
+    #[test]
+    fn hiding_what_a_scrolled_grid_shows_keeps_the_rest_in_view() {
+        let size = (1620, 2160);
+        let meta = |n: u8| Meta {
+            title: format!("Note {n}"),
+            ext: Ext::default(),
+            created: Stamp(1),
+            opened: Stamp(100 - i64::from(n)),
+            hidden: false,
+            locked: false,
+            pages: None,
+            last: None,
+        };
+        let catalog: Vec<(DocID, Meta)> = (0..16u8)
+            .map(|n| (DocID::new([n; 16]), meta(n)))
+            .collect();
+        let mut shelf = Shelf::new(catalog);
+        assert!(shelf.scroll(10, size));
+        (8..16u8).for_each(|n| {
+            let hidden = Meta {
+                hidden: true,
+                ..meta(n)
+            };
+            shelf.file(DocID::new([n; 16]), hidden, None);
+        });
+        let mut scene: Scene<Id> = Scene::new();
+        shelf.view(&mut scene, size);
+        let first = DocID::new([0; 16]);
+        let shown = scene
+            .nodes()
+            .iter()
+            .any(|node| node.id == Id::Grid(grid::Id::Doc(first)));
+        assert!(shown, "the first document is back in view");
+    }
 
     fn shelf() -> (Shelf, Ports, Receiver<Task>) {
         let (screen, _cmds) = channel();

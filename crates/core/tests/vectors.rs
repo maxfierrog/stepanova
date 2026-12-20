@@ -1,0 +1,265 @@
+//! Pinned encodings: one sample of every object kind, body, and edit, with
+//! the bytes and the BLAKE3 hash this revision writes for it. A change to
+//! any encoder changes a vector, and must also bump `REVISION` (with a
+//! converter, or a store reads list entry, for stores written before it).
+//! Vectors are only ever added, never re-blessed in place.
+
+use stepanova_core::codec::Ext;
+use stepanova_core::codec::REVISION;
+use stepanova_core::codec::open;
+use stepanova_core::codec::seal;
+use stepanova_core::edit::Edit;
+use stepanova_core::geom::Point;
+use stepanova_core::geom::Rect;
+use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Arrange;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Brush;
+use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Highlight;
+use stepanova_core::glyph::Paint;
+use stepanova_core::glyph::Pdf;
+use stepanova_core::glyph::Spot;
+use stepanova_core::glyph::Stroke;
+use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DeviceID;
+use stepanova_core::hash::Hash;
+use stepanova_core::meta::Last;
+use stepanova_core::meta::Meta;
+use stepanova_core::path::Extractor;
+use stepanova_core::path::Quote;
+use stepanova_core::path::Span;
+use stepanova_core::profile::Clock;
+use stepanova_core::profile::Open;
+use stepanova_core::profile::Profile;
+use stepanova_core::profile::Settings;
+use stepanova_core::version::Head;
+use stepanova_core::version::Refs;
+use stepanova_core::version::Stamp;
+
+fn point(x: i64, y: i64) -> Point {
+    Point::new(Sp(x), Sp(y))
+}
+
+fn stroke() -> Stroke {
+    let brush = Brush {
+        min: Sp(65_536),
+        max: Sp(131_072),
+        version: 1,
+    };
+    let spots = [
+        Spot {
+            at: point(0, 0),
+            pressure: 100,
+        },
+        Spot {
+            at: point(655_360, -327_680),
+            pressure: 200,
+        },
+    ];
+    Stroke::new(brush, Paint { tone: 0, color: 0 }, &spots).unwrap()
+}
+
+fn highlight() -> Highlight {
+    let span = Span {
+        quads: vec![(
+            0,
+            Rect {
+                min: point(65_536, 131_072),
+                max: point(655_360, 262_144),
+            },
+        )],
+        extractor: Extractor {
+            version: 1,
+            engine: 1,
+        },
+        quote: Quote {
+            before: "the ".into(),
+            after: " of".into(),
+            exact: "measure".into(),
+        },
+        from: 4,
+        to: 11,
+    };
+    Highlight {
+        paint: Paint { tone: 1, color: 0 },
+        span,
+    }
+}
+
+fn samples() -> Vec<(&'static str, Vec<u8>)> {
+    let note = Tree {
+        kids: vec![Tree::leaf(GlyphID(1), Body::Stroke(stroke()))],
+        id: GlyphID::ROOT,
+        body: Body::Canvas,
+    };
+    let page = Tree {
+        kids: vec![Tree::leaf(
+            GlyphID(2),
+            Body::Highlight(highlight()),
+        )],
+        id: GlyphID::page(0),
+        body: Body::Page,
+    };
+    let pdf = Tree {
+        kids: vec![page],
+        id: GlyphID::ROOT,
+        body: Body::Pdf(Pdf {
+            media: Hash::of(b"pdf"),
+            arrange: Arrange::Column,
+        }),
+    };
+    let insert = Edit::Insert {
+        tree: Tree::leaf(GlyphID(1), Body::Stroke(stroke())),
+        parent: GlyphID::ROOT,
+        at: 0,
+    };
+    let remove = Edit::Remove { id: GlyphID(1) };
+    let batch = Edit::Batch(vec![remove.clone(), insert.clone()]);
+    let ext = Ext::default()
+        .with(256, vec![4])
+        .with(127 * 2, vec![3])
+        .with(128, vec![2])
+        .with(126, vec![1]);
+    let meta = Meta {
+        title: "Note · ✎".into(),
+        created: Stamp(1),
+        opened: Stamp(2),
+        hidden: true,
+        locked: false,
+        pages: Some(3),
+        last: Some(Last {
+            origin: point(-5, 1 << 40),
+            page: Some(2),
+            zoom: 70,
+        }),
+        ext,
+    };
+    let profile = Profile {
+        settings: Settings {
+            thumbs: Open::Last,
+            open: Open::First,
+            clock: Clock::Half,
+        },
+        ext: Ext::default(),
+    };
+    let head = Head {
+        parent: Some(Hash::of(b"parent")),
+        device: DeviceID::new([7; 16]),
+        tree: Hash::of(b"tree"),
+        time: Stamp(1_766_000_000_000),
+        next: 3,
+    };
+    let refs = Refs {
+        head: Hash::of(b"head"),
+        seq: 42,
+    };
+    vec![
+        ("note tree", seal(&note)),
+        ("pdf tree", seal(&pdf)),
+        ("insert", seal(&insert)),
+        ("remove", seal(&remove)),
+        ("batch", seal(&batch)),
+        ("meta", seal(&meta)),
+        ("profile", seal(&profile)),
+        ("head", seal(&head)),
+        ("refs", seal(&refs)),
+    ]
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The revision these vectors were written at.
+const PINNED: u32 = 2;
+
+/// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
+const VECTORS: &str = include_str!("vectors.txt");
+
+fn vectors() -> Vec<(&'static str, &'static str, &'static str)> {
+    VECTORS
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut fields = line.split(" | ");
+            Some((fields.next()?, fields.next()?, fields.next()?))
+        })
+        .collect()
+}
+
+/// The bytes the decoder for `name`'s kind writes back for `bytes`.
+fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    match name {
+        "note tree" | "pdf tree" => open::<Tree>(bytes)
+            .ok()
+            .map(|v| seal(&v)),
+        "insert" | "remove" | "batch" => open::<Edit>(bytes)
+            .ok()
+            .map(|v| seal(&v)),
+        "meta" => open::<Meta>(bytes)
+            .ok()
+            .map(|v| seal(&v)),
+        "profile" => open::<Profile>(bytes)
+            .ok()
+            .map(|v| seal(&v)),
+        "head" => open::<Head>(bytes)
+            .ok()
+            .map(|v| seal(&v)),
+        "refs" => open::<Refs>(bytes)
+            .ok()
+            .map(|v| seal(&v)),
+        _ => None,
+    }
+}
+
+fn bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|n| u8::from_str_radix(&hex[n..n + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn the_revision_is_the_one_the_vectors_pin() {
+    assert_eq!(
+        REVISION, PINNED,
+        "a revision bump adds vectors for it, and READS in the device store"
+    );
+}
+
+#[test]
+fn every_sample_encodes_as_pinned() {
+    let samples = samples();
+    let vectors = vectors();
+    assert_eq!(samples.len(), vectors.len());
+    samples
+        .iter()
+        .zip(vectors)
+        .for_each(|((name, encoded), (pinned, wanted, hash))| {
+            assert_eq!(*name, pinned);
+            assert_eq!(
+                hex(encoded),
+                wanted,
+                "{name}: the encoding changed"
+            );
+            assert_eq!(Hash::of(encoded).to_string(), hash, "{name}");
+        });
+}
+
+#[test]
+fn every_pinned_vector_decodes_and_encodes_back_the_same() {
+    vectors()
+        .iter()
+        .for_each(|(name, wanted, _)| {
+            let pinned = bytes(wanted);
+            assert_eq!(
+                again(name, &pinned),
+                Some(pinned.clone()),
+                "{name}"
+            );
+        });
+}

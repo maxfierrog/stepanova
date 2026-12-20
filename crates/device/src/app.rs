@@ -688,6 +688,8 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
+    use stepanova_core::codec::Ext;
+
     use stepanova_core::version::Stamp;
 
     use crate::store::docs;
@@ -846,6 +848,7 @@ mod test {
                 let meta = Meta {
                     opened: Stamp(now.0 - i64::from(n)),
                     title: format!("Note {n}"),
+                    ext: Ext::default(),
                     hidden: false,
                     locked: false,
                     created: now,

@@ -282,6 +282,8 @@ fn slot(action: Action) -> usize {
 mod test {
     use super::*;
 
+    use stepanova_core::codec::Ext;
+
     use stepanova_core::version::Stamp;
 
     use crate::ui::geom::Point;
@@ -289,6 +291,7 @@ mod test {
     fn entry(n: u8, hidden: bool, locked: bool) -> (DocID, Meta) {
         let meta = Meta {
             title: format!("Note {n}"),
+            ext: Ext::default(),
             created: Stamp(0),
             opened: Stamp(0),
             pages: None,

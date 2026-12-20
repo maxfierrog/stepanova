@@ -5,7 +5,6 @@
 
 use crate::codec::Decode;
 use crate::codec::Encode;
-use crate::codec::Error;
 use crate::codec::Ext;
 use crate::codec::Kind;
 use crate::codec::Object;
@@ -24,9 +23,10 @@ const LAST: u16 = 8;
 
 /* API STRUCTURES */
 
-/// A document's catalog entry. The flags and the page count travel as
-/// non-critical extension tags, so entries written before them read as an
-/// unflagged note.
+/// A document's catalog entry. The flags, the page count, and the last
+/// screen travel as non-critical extension tags: entries written before
+/// them read as an unflagged note, a tag this build cannot read counts as
+/// absent, and tags from newer builds are kept as they were.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meta {
     /// When it was created.
@@ -43,6 +43,8 @@ pub struct Meta {
     pub pages: Option<u32>,
     /// The screen it was last left at, if it was left since this was kept.
     pub last: Option<Last>,
+    /// Tags this build does not know.
+    pub ext: Ext,
 }
 
 /// A screen of a document: the point at its top left, and the zoom. In a
@@ -75,7 +77,7 @@ impl Encode for Meta {
             true => ext.with(tag, Vec::new()),
             false => ext,
         };
-        let ext = flag(Ext::default(), HIDDEN, self.hidden);
+        let ext = flag(self.ext.clone(), HIDDEN, self.hidden);
         let ext = flag(ext, LOCKED, self.locked);
         let ext = match self.pages {
             Some(pages) => {
@@ -108,54 +110,42 @@ impl Decode for Meta {
         let created: Stamp = r.get()?;
         let opened: Stamp = r.get()?;
         let ext: Ext = r.get()?;
-        let pages = match ext.get(PAGES) {
-            Some(bytes) => {
-                let mut count = Reader::new(bytes);
-                let pages = count.uint()?;
-                count.end()?;
-                Some(u32::try_from(pages).map_err(|_| Error::Range)?)
-            },
-            None => None,
-        };
-        let last = match ext.get(LAST) {
-            Some(bytes) => {
-                let mut view = Reader::new(bytes);
-                let origin: Point = view.get()?;
-                let zoom =
-                    u32::try_from(view.uint()?).map_err(|_| Error::Range)?;
-                let page = match view.done() {
-                    true => None,
-                    false => Some(view.uint()?),
-                };
-                view.end()?;
-                match page {
-                    Some(0) => Some(Last {
-                        page: None,
-                        origin,
-                        zoom,
-                    }),
-                    Some(n) => Some(Last {
-                        page: Some(
-                            u32::try_from(n - 1).map_err(|_| Error::Range)?,
-                        ),
-                        origin,
-                        zoom,
-                    }),
-                    None => None,
-                }
-            },
-            None => None,
-        };
         Ok(Meta {
+            pages: ext.get(PAGES).and_then(pages),
+            last: ext.get(LAST).and_then(last),
             hidden: ext.has(HIDDEN),
             locked: ext.has(LOCKED),
-            pages,
-            last,
+            ext: ext
+                .without(HIDDEN)
+                .without(LOCKED)
+                .without(PAGES)
+                .without(LAST),
             created,
             opened,
             title,
         })
     }
+}
+
+/// A page count tag, if it reads as one.
+fn pages(bytes: &[u8]) -> Option<u32> {
+    let mut count = Reader::new(bytes);
+    let pages = u32::try_from(count.uint().ok()?).ok()?;
+    count.end().ok()?;
+    Some(pages)
+}
+
+/// A last screen tag, if it reads as one. A newer build may append fields,
+/// which are ignored; the first shape, without a page, is not read.
+fn last(bytes: &[u8]) -> Option<Last> {
+    let mut view = Reader::new(bytes);
+    let origin: Point = view.get().ok()?;
+    let zoom = u32::try_from(view.uint().ok()?).ok()?;
+    let page = match view.uint().ok()? {
+        0 => None,
+        n => Some(u32::try_from(n - 1).ok()?),
+    };
+    Some(Last { origin, page, zoom })
 }
 
 #[cfg(test)]
@@ -170,6 +160,7 @@ mod test {
     fn meta_round_trips_with_any_title() {
         let meta = Meta {
             title: "Note, 20 Dec 2026 · ✎".into(),
+            ext: Ext::default(),
             created: Stamp(1),
             opened: Stamp(2),
             hidden: false,
@@ -191,5 +182,24 @@ mod test {
             ..meta
         };
         assert_eq!(open::<Meta>(&seal(&flagged)), Ok(flagged));
+    }
+
+    #[test]
+    fn a_tag_unread_counts_as_absent_and_unknown_tags_are_kept() {
+        let ext = Ext::default()
+            .with(PAGES, vec![0xff])
+            .with(10, vec![1, 2]);
+        let mut w = Writer::new();
+        w.uint(Kind::Meta as u64);
+        w.uint(1);
+        w.str("Measure");
+        w.put(&Stamp(1));
+        w.put(&Stamp(2));
+        w.put(&ext.with(HIDDEN, Vec::new()));
+        let meta = open::<Meta>(&w.finish()).unwrap();
+        assert_eq!((meta.pages, meta.hidden), (None, true));
+        assert_eq!(meta.ext.get(10), Some(&[1, 2][..]));
+        let again = open::<Meta>(&seal(&meta)).unwrap();
+        assert_eq!(again.ext.get(10), Some(&[1, 2][..]));
     }
 }

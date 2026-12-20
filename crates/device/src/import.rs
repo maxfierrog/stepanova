@@ -7,6 +7,7 @@
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use stepanova_core::codec::Ext;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
 
@@ -47,6 +48,7 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
             });
         let now = docs::now();
         let meta = Meta {
+            ext: Ext::default(),
             pages: Some(pages),
             last: None,
             hidden: false,

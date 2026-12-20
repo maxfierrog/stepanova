@@ -407,6 +407,8 @@ fn made(meta: &Meta) -> &'static str {
 mod test {
     use super::*;
 
+    use stepanova_core::codec::Ext;
+
     use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
 
@@ -421,6 +423,7 @@ mod test {
         let (store, tasks) = channel();
         let meta = Meta {
             title: "Note".to_owned(),
+            ext: Ext::default(),
             created: Stamp(1),
             opened: Stamp(1),
             hidden: false,

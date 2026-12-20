@@ -9,6 +9,7 @@
 //! is left, until another is put on it: the pen rests, and late ink is
 //! wiped.
 
+use stepanova_core::codec::Ext;
 use stepanova_core::geom;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
@@ -504,6 +505,7 @@ impl Entry {
         let now = docs::now();
         let meta = Meta {
             title: format!("Note, {}", day(now)),
+            ext: Ext::default(),
             created: now,
             opened: now,
             hidden: false,
@@ -582,6 +584,7 @@ pub(crate) mod test {
         let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
         let meta = Meta {
             title: "Measure".into(),
+            ext: Ext::default(),
             created: Stamp(0),
             opened: Stamp(0),
             hidden: false,

@@ -154,7 +154,12 @@ impl Store {
             .filter_map(|entry| {
                 let doc = DocID::parse(entry.file_name().to_str()?)?;
                 let bytes = fs::read(entry.path().join("meta")).ok()?;
-                Some((doc, open::<Meta>(&bytes).ok()?))
+                let meta = open::<Meta>(&bytes).inspect_err(|e| {
+                    say(format_args!(
+                        "stepanova: store: meta {doc}: {e:?}"
+                    ));
+                });
+                Some((doc, meta.ok()?))
             })
             .collect()
     }
@@ -496,6 +501,8 @@ fn random<const N: usize>() -> [u8; N] {
 mod test {
     use super::*;
 
+    use stepanova_core::codec::Ext;
+
     use std::env;
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
@@ -538,6 +545,7 @@ mod test {
     fn meta() -> Meta {
         Meta {
             title: "Note, 20 Dec 2026".into(),
+            ext: Ext::default(),
             created: Stamp(1),
             opened: Stamp(1),
             hidden: false,

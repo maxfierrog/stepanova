@@ -14,7 +14,8 @@
 //! Loading a document opens its checkpoint and replays its journal, in
 //! order, up to the first record that does not apply or does not follow the
 //! one before it (a record lost to a failed write leaves such a gap); what
-//! was kept is then checkpointed, so the rest is never replayed again.
+//! was kept is then checkpointed, and the journal set aside whole as
+//! `journal.<seq>.<time>`, so the rest is never replayed again, nor lost.
 
 use anyhow::Context;
 use anyhow::Result;
@@ -60,6 +61,9 @@ use crate::store::journal::Journal;
 
 /* CONSTANTS */
 
+/// The revisions read as they are: every change since only added kinds and
+/// tags, so their bytes decode unchanged (a converter that does nothing).
+const READS: [u32; 1] = [1];
 const GENERATION: u32 = 1;
 const RANDOM: &str = "/dev/urandom";
 
@@ -356,10 +360,13 @@ impl Store {
             })
             .count();
         if applied < total {
+            let aside = format!("journal.{}.{}", loaded.seq, now().0);
             say(format_args!(
                 "stepanova: store: {doc}: kept {applied} of {total} journal \
-                 records; checkpointing"
+                 records; the journal is set aside as {aside}"
             ));
+            self.journals.remove(&doc);
+            fs::rename(&dir, self.dir(doc).join(aside))?;
             let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
             self.checkpoint(doc, loaded.seq, tree, next)?;
         }
@@ -444,11 +451,24 @@ impl Store {
     }
 }
 
+/// Checks the store's revision. A store from a revision in [`READS`] is
+/// taken as it is and marked with this one, so older builds then refuse it
+/// rather than misread what this one writes; any other is refused.
 fn format(root: &Path) -> Result<()> {
     let path = root.join("FORMAT");
-    let expected = format!("stepanova-store {GENERATION} {REVISION} blake3\n");
+    let line = |revision: u32| {
+        format!("stepanova-store {GENERATION} {revision} blake3\n")
+    };
+    let expected = line(REVISION);
     match fs::read_to_string(&path) {
         Ok(found) if found == expected => Ok(()),
+        Ok(found)
+            if READS
+                .iter()
+                .any(|r| found == line(*r)) =>
+        {
+            replace(&path, expected.as_bytes())
+        },
         Ok(found) => bail!(
             "Store {} is {found:?}, not {expected:?}.",
             root.display()
@@ -649,6 +669,24 @@ mod test {
         assert_eq!(reloaded.seq, 1);
         drop(tasks);
         worker.join().unwrap();
+        let folder = dir
+            .join("docs")
+            .join(doc.to_string());
+        let aside = fs::read_dir(folder)
+            .unwrap()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .find(|path| {
+                path.to_string_lossy()
+                    .contains("journal.1.")
+            })
+            .unwrap();
+        assert!(
+            fs::read_dir(aside)
+                .unwrap()
+                .count()
+                > 0,
+            "nothing lost"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -765,6 +803,21 @@ mod test {
             1
         );
         drop(store);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn older_revisions_open_and_are_marked_newer_ones_are_refused() {
+        let dir = root("revision");
+        Store::open(&dir).unwrap();
+        let line =
+            |r: u32| format!("stepanova-store {GENERATION} {r} blake3\n");
+        fs::write(dir.join("FORMAT"), line(1)).unwrap();
+        drop(Store::open(&dir).unwrap());
+        let found = fs::read_to_string(dir.join("FORMAT")).unwrap();
+        assert_eq!(found, line(REVISION));
+        fs::write(dir.join("FORMAT"), line(REVISION + 1)).unwrap();
+        assert!(Store::open(&dir).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -18,7 +18,8 @@ use crate::hash::Hash;
 /* CONSTANTS */
 
 /// Bumped by every change to any encoder, so stores can tell old bytes.
-pub const REVISION: u32 = 1;
+/// Revision 2 adds highlights (`Body::Highlight`, `Rect`, and `Span`).
+pub const REVISION: u32 = 2;
 
 const CRITICAL: u16 = 1;
 

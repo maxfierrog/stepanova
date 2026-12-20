@@ -149,6 +149,7 @@ struct Touch {
     pair: Option<([usize; 2], [Point; 2])>,
     start: Option<(Point, Duration)>,
     at: [(i32, i32); SLOTS],
+    end: Option<[Point; 2]>,
     active: [bool; SLOTS],
     range: (i64, i64),
     size: (i32, i32),
@@ -310,10 +311,19 @@ impl Touch {
         None
     }
 
+    /// Reads back the slot the device is on, which a drop may have hidden.
+    fn resync(&mut self, fd: RawFd) {
+        if let Some(info) = absinfo(fd, ABS_MT_SLOT) {
+            let slot = usize::try_from(info[0]).unwrap_or(0);
+            self.slot = slot.min(SLOTS - 1);
+        }
+    }
+
     fn lose(&mut self) -> Event {
         self.active = [false; SLOTS];
         self.start = None;
         self.pair = None;
+        self.end = None;
         self.dropped = true;
         self.peak = 0;
         Event::Fingers(0)
@@ -337,19 +347,25 @@ impl Touch {
         self.active[self.slot] = raw.value != -1;
         let count = self.count();
         self.peak = self.peak.max(count);
+        if let (1, Some((slots, _)), None) = (count, self.pair, self.end) {
+            self.end = Some(slots.map(|s| self.point(s)));
+        }
         if count > 0 {
             return Event::Fingers(count);
         }
         let gesture = self.gesture(raw.time);
         self.start = None;
         self.pair = None;
+        self.end = None;
         self.peak = 0;
         gesture.unwrap_or(Event::Fingers(0))
     }
 
     fn gesture(&self, time: Duration) -> Option<Event> {
         if let (2, Some((slots, from))) = (self.peak, self.pair) {
-            let to = [self.point(slots[0]), self.point(slots[1])];
+            let to = self
+                .end
+                .unwrap_or(slots.map(|s| self.point(s)));
             let moved = from
                 .iter()
                 .zip(&to)
@@ -404,6 +420,9 @@ where
 {
     let mut pen = Pen::new(&file);
     let fd = file.as_raw_fd();
+    if let Some(now) = state(fd) {
+        pen.settle(now);
+    }
     stream(file, |raw| {
         pen_event(&mut pen, raw, size, || state(fd))
             .is_none_or(|sample| tx.send(sample.into()).is_ok())
@@ -415,10 +434,14 @@ where
     T: From<Event>,
 {
     let mut touch = Touch::new(&file, size);
+    let fd = file.as_raw_fd();
     stream(file, |raw| {
-        source
-            .event(&mut touch, raw)
-            .is_none_or(|event| tx.send(event.into()).is_ok())
+        let dropped = touch.dropped;
+        let event = source.event(&mut touch, raw);
+        if dropped && !touch.dropped {
+            touch.resync(fd);
+        }
+        event.is_none_or(|event| tx.send(event.into()).is_ok())
     });
 }
 
@@ -592,6 +615,51 @@ mod test {
         bytes[18..20].copy_from_slice(&code.to_le_bytes());
         bytes[20..24].copy_from_slice(&value.to_le_bytes());
         bytes
+    }
+
+    #[test]
+    fn a_pinch_ends_where_both_fingers_were_when_one_lifted() {
+        let mut touch = Touch {
+            range: (1619, 2159),
+            size: (1620, 2160),
+            ..Touch::default()
+        };
+        let frames = [
+            event(EV_ABS, ABS_MT_SLOT, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, 1),
+            event(EV_ABS, ABS_MT_POSITION_X, 400),
+            event(EV_ABS, ABS_MT_POSITION_Y, 1000),
+            event(EV_ABS, ABS_MT_SLOT, 1),
+            event(EV_ABS, ABS_MT_TRACKING_ID, 2),
+            event(EV_ABS, ABS_MT_POSITION_X, 800),
+            event(EV_ABS, ABS_MT_POSITION_Y, 1000),
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_SLOT, 0),
+            event(EV_ABS, ABS_MT_POSITION_X, 300),
+            event(EV_ABS, ABS_MT_SLOT, 1),
+            event(EV_ABS, ABS_MT_POSITION_X, 900),
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_SLOT, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_SLOT, 1),
+            event(EV_ABS, ABS_MT_POSITION_X, 960),
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+        ];
+        let last = frames
+            .iter()
+            .map(|f| touch.apply(decode(f)))
+            .last()
+            .flatten();
+        let to = [Point::new(300, 1000), Point::new(900, 1000)];
+        let Some(Event::Pinch { to: end, .. }) = last else {
+            panic!("expected a pinch, got {last:?}");
+        };
+        assert_eq!(
+            end, to,
+            "the drift of the last finger does not count"
+        );
     }
 
     #[test]

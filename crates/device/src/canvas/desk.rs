@@ -19,6 +19,7 @@ use std::hash::Hash;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::canvas::ink;
 use crate::canvas::ink::Nib;
 use crate::canvas::ink::Shape;
 use crate::canvas::layout::Layout;
@@ -226,10 +227,23 @@ impl Desk {
                 Shape::of(&stroke, &self.note.view()).bounds,
                 Class::Mark,
             ),
-            false => (self.note.add(stroke), Class::Ui),
+            false => (self.add(stroke), Class::Ui),
         };
         ports.show(Cmd::Retire(seq));
         damage
+    }
+
+    /// Adds a finished stroke. A highlighter stroke across a PDF's text
+    /// becomes a highlight of that text; elsewhere it stays a stroke.
+    fn add(&mut self, stroke: Stroke) -> Area {
+        let text = match (ink::under(stroke.paint), self.pages.as_mut()) {
+            (true, Some(pages)) => pages.highlight(&stroke),
+            _ => None,
+        };
+        match text {
+            Some((page, highlight)) => self.note.mark(page, highlight),
+            None => self.note.add(stroke),
+        }
     }
 
     /// Erases the strokes near `at`.
@@ -516,11 +530,25 @@ pub(crate) mod test {
     use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
 
+    use std::sync::Arc;
+
+    use stepanova_core::edit::Edit;
+    use stepanova_core::glyph::Arrange;
+    use stepanova_core::glyph::Body;
+    use stepanova_core::glyph::Doc;
+    use stepanova_core::glyph::Pdf;
+    use stepanova_core::hash::DocID;
+    use stepanova_core::hash::Hash;
+    use stepanova_core::version::Stamp;
+
     use crate::canvas::ink::Color;
     use crate::canvas::ink::Ink;
     use crate::canvas::ink::Mark;
     use crate::canvas::ink::Width;
     use crate::canvas::viewport::Viewport;
+    use crate::reader::pdf::Bytes;
+    use crate::reader::pdf::test::page;
+    use crate::store::docs::Loaded;
 
     /// The commands sent so far.
     pub(crate) fn commands(inputs: &Receiver<Input>) -> Vec<Cmd> {
@@ -541,6 +569,73 @@ pub(crate) mod test {
             cmds,
             tasks,
         )
+    }
+
+    /// A desk with a one-page PDF open, reading "Outer measure" in 20 pt
+    /// Helvetica from (72, 92) pt, at fit width on a Paper Pro.
+    fn reading() -> Desk {
+        let content = "BT /F1 20 Tf 72 700 Td (Outer measure) Tj ET";
+        let bytes = Arc::new(Bytes::Held(page(content)));
+        let book = Book::open(bytes, Hash::of(b"outer")).unwrap();
+        let media = book.media();
+        let arrange = Arrange::Column;
+        let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
+        let meta = Meta {
+            title: "Measure".into(),
+            created: Stamp(0),
+            opened: Stamp(0),
+            hidden: false,
+            locked: false,
+            pages: Some(1),
+            last: None,
+        };
+        let loaded = Loaded { doc, seq: 0 };
+        let mut desk = Desk::new();
+        let id = DocID::new([3; 16]);
+        desk.open(id, meta, loaded, Some(book), 1620, Open::First);
+        desk
+    }
+
+    fn highlighter(desk: &Desk, from: Point, to: Point) -> Stroke {
+        let mut ink = Ink::new(Mark::highlight(), desk.note.view());
+        ink.push(from, 100);
+        ink.push(to, 100);
+        ink.glyph().unwrap()
+    }
+
+    #[test]
+    fn a_highlighter_across_text_highlights_it_and_elsewhere_marks() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let line = 40 + 86 * 1380 / 612;
+        let across = highlighter(
+            &desk,
+            Point::new(300, line),
+            Point::new(450, line),
+        );
+        desk.retire(1, across, &ports);
+        let blank =
+            highlighter(&desk, Point::new(300, 900), Point::new(450, 900));
+        desk.retire(2, blank, &ports);
+        let bodies: Vec<Body> = desk
+            .note
+            .drain()
+            .into_iter()
+            .filter_map(|edit| match edit {
+                Edit::Insert { tree, .. } => Some(tree.body),
+                _ => None,
+            })
+            .collect();
+        let [Body::Highlight(mark), Body::Stroke(_)] = bodies.as_slice() else {
+            panic!("expected a highlight then a stroke, got {bodies:?}");
+        };
+        assert!(
+            mark.span
+                .quote
+                .exact
+                .starts_with("Outer m")
+        );
+        assert_eq!(mark.span.quads.len(), 1);
     }
 
     fn stroke() -> Stroke {

@@ -8,6 +8,11 @@
 //! only near the screen, so memory stays bounded at any zoom. What is not
 //! rendered yet shows as blank paper.
 
+use stepanova_core::geom;
+use stepanova_core::geom::Rect;
+use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Highlight;
+use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::Hash;
 
 use std::collections::HashMap;
@@ -17,6 +22,7 @@ use crate::canvas::viewport::Viewport;
 use crate::ports::Ports;
 use crate::reader::pdf::Bitmap;
 use crate::reader::pdf::Book;
+use crate::reader::text::Layer;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
 use crate::ui::geom::Area;
@@ -33,6 +39,7 @@ const WHOLE: i64 = 2 * 1620 * 2160;
 /// The rendered pages of the open PDF.
 pub(crate) struct Pages {
     rasters: HashMap<usize, Bitmap>,
+    texts: HashMap<usize, Layer>,
     asked: HashMap<usize, Area>,
     layout: Layout,
     media: Hash,
@@ -47,6 +54,7 @@ impl Pages {
     pub(crate) fn new(book: Book, layout: Layout) -> Self {
         Self {
             rasters: HashMap::new(),
+            texts: HashMap::new(),
             asked: HashMap::new(),
             media: book.media(),
             zoom: 0,
@@ -92,6 +100,34 @@ impl Pages {
         self.rasters
             .insert(done.page, done.raster);
         true
+    }
+
+    /// The highlight a highlighter `stroke` in document space makes, with
+    /// its page: the text of the page it starts on, from the first character
+    /// it crosses to the last. None if it crosses no text.
+    pub(crate) fn highlight(
+        &mut self,
+        stroke: &Stroke,
+    ) -> Option<(usize, Highlight)> {
+        let first = stroke.spots().next()?.at;
+        let page = self.layout.page(first);
+        let offset = self.layout.offset(page);
+        let spots: Vec<geom::Point> = stroke
+            .spots()
+            .map(|s| {
+                let (x, y) = (s.at.x.0 - offset.x.0, s.at.y.0 - offset.y.0);
+                geom::Point::new(Sp(x), Sp(y))
+            })
+            .collect();
+        let book = &self.book;
+        let layer = self
+            .texts
+            .entry(page)
+            .or_insert_with(|| book.text(page));
+        let hit = |r: &Rect| spots.iter().any(|p| r.holds(*p));
+        let span = layer.span(u32::try_from(page).ok()?, hit)?;
+        let paint = stroke.paint;
+        Some((page, Highlight { span, paint }))
     }
 
     /// Where the pages sit.

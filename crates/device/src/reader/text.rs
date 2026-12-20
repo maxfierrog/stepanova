@@ -1,0 +1,337 @@
+//! # Text Module
+//!
+//! A page's text layer: its characters in the order the page draws them,
+//! each with the box it sits in, in page space (origin at the top left, y
+//! down). A line ends where a character leaves the line before it, and a
+//! gap between words with no space drawn gets one. Highlights cover and
+//! quote this text, so these rules are versioned: [`EXTRACTOR`] changes
+//! whenever they, or the engine, would read a page differently.
+
+use hayro::hayro_interpret::BlendMode;
+use hayro::hayro_interpret::ClipPath;
+use hayro::hayro_interpret::Context;
+use hayro::hayro_interpret::Device;
+use hayro::hayro_interpret::DrawMode;
+use hayro::hayro_interpret::DrawProps;
+use hayro::hayro_interpret::Image;
+use hayro::hayro_interpret::ImageDrawProps;
+use hayro::hayro_interpret::InterpreterCache;
+use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::SoftMask;
+use hayro::hayro_interpret::font::Glyph;
+use hayro::hayro_interpret::font::GlyphRun;
+use hayro::hayro_interpret::hayro_cmap::BfString;
+use hayro::hayro_interpret::interpret_page;
+use hayro::hayro_interpret::util::TransformExt;
+use hayro::hayro_syntax::page::Page;
+use hayro::kurbo::BezPath;
+use hayro::kurbo::Rect as Frame;
+use stepanova_core::geom::Point;
+use stepanova_core::geom::Rect;
+use stepanova_core::geom::Sp;
+use stepanova_core::path::Extractor;
+use stepanova_core::path::Quote;
+use stepanova_core::path::Span;
+
+/* CONSTANTS */
+
+/// What reads text here: hayro (engine 1), by these rules (version 1).
+pub(crate) const EXTRACTOR: Extractor = Extractor {
+    version: 1,
+    engine: 1,
+};
+
+const CHARS: usize = 200_000;
+const ADVANCE: f64 = 500.0;
+const DESCENT: f64 = -200.0;
+const CONTEXT: usize = 32;
+const ASCENT: f64 = 800.0;
+const SPACE: f64 = 0.15;
+const BP: f64 = 65_536.0;
+
+/* API STRUCTURES */
+
+/// A page's text, with where each character sits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Layer {
+    /// One box per character, in page space; a line break's is empty.
+    pub(crate) boxes: Vec<Rect>,
+    /// The characters, a line break between lines.
+    pub(crate) text: Vec<char>,
+}
+
+/* STRUCTURES */
+
+/// The glyphs a page draws, as characters with boxes, in drawing order.
+struct Reading {
+    glyphs: Vec<(char, Frame)>,
+}
+
+/// A layer being laid out, with the box of the character last added.
+struct Lines {
+    last: Option<Frame>,
+    layer: Layer,
+}
+
+/* IMPLEMENTATIONS */
+
+/// The text of `page`.
+pub(crate) fn read(page: &Page<'_>) -> Layer {
+    let cache = InterpreterCache::new();
+    let (w, h) = page.render_dimensions();
+    let frame = Frame::new(0.0, 0.0, f64::from(w), f64::from(h));
+    let transform = page
+        .initial_transform(true)
+        .to_kurbo();
+    let settings = InterpreterSettings::default();
+    let xref = page.xref();
+    let mut context = Context::new(transform, frame, &cache, xref, settings);
+    let mut reading = Reading { glyphs: Vec::new() };
+    interpret_page(page, &mut context, &mut reading);
+    let mut lines = Lines {
+        layer: Layer::default(),
+        last: None,
+    };
+    reading
+        .glyphs
+        .into_iter()
+        .for_each(|(c, frame)| lines.push(c, frame));
+    lines.layer
+}
+
+impl Layer {
+    /// The span on page `page` from the first character `hit` accepts to
+    /// the last, white space at either end left out.
+    pub(crate) fn span(
+        &self,
+        page: u32,
+        hit: impl Fn(&Rect) -> bool,
+    ) -> Option<Span> {
+        let hits: Vec<usize> = (0..self.text.len())
+            .filter(|n| !self.text[*n].is_whitespace() && hit(&self.boxes[*n]))
+            .collect();
+        let (from, to) = (*hits.first()?, *hits.last()? + 1);
+        let quads = self
+            .lines(from, to)
+            .into_iter()
+            .map(|quad| (page, quad))
+            .collect();
+        let quote = |a: usize, b: usize| -> String {
+            self.text[a..b]
+                .iter()
+                .map(|c| if *c == '\n' { ' ' } else { *c })
+                .collect()
+        };
+        let end = (to + CONTEXT).min(self.text.len());
+        let quote = Quote {
+            before: quote(from.saturating_sub(CONTEXT), from),
+            exact: quote(from, to),
+            after: quote(to, end),
+        };
+        Some(Span {
+            from: u32::try_from(from).ok()?,
+            to: u32::try_from(to).ok()?,
+            extractor: EXTRACTOR,
+            quads,
+            quote,
+        })
+    }
+
+    /// The box around each line's characters from `from` up to `to`.
+    fn lines(&self, from: usize, to: usize) -> Vec<Rect> {
+        let chars: Vec<usize> = (from..to).collect();
+        chars
+            .split(|n| self.text[*n] == '\n')
+            .filter_map(|run| {
+                run.iter()
+                    .map(|n| self.boxes[*n])
+                    .reduce(join)
+            })
+            .collect()
+    }
+}
+
+impl Lines {
+    /// Adds `c`, drawn in `frame`, after a line break or a space if it
+    /// starts a new line or a new word.
+    fn push(&mut self, c: char, frame: Frame) {
+        let after = self.layer.text.last().copied();
+        match self.last {
+            Some(last) if breaks(last, frame) => {
+                self.add('\n', Rect::default());
+            },
+            Some(last)
+                if spaced(last, frame) && c != ' ' && after != Some(' ') =>
+            {
+                let gap = Frame::new(last.x1, last.y0, frame.x0, last.y1);
+                self.add(' ', rect(gap));
+            },
+            _ => {},
+        }
+        self.add(c, rect(frame));
+        self.last = Some(frame);
+    }
+
+    fn add(&mut self, c: char, at: Rect) {
+        self.layer.text.push(c);
+        self.layer.boxes.push(at);
+    }
+}
+
+impl<'a> Device<'a> for Reading {
+    fn draw_glyph_run(
+        &mut self,
+        run: &GlyphRun<'_, 'a>,
+        props: DrawProps<'a>,
+        _: &DrawMode,
+    ) {
+        run.glyphs()
+            .iter()
+            .for_each(|glyph| {
+                let advance = match &**glyph {
+                    Glyph::Outline(o) => o.advance_width(),
+                    Glyph::Type3(t) => t.advance_width(),
+                };
+                let width = advance.map_or(ADVANCE, f64::from);
+                let em = Frame::new(0.0, DESCENT, width, ASCENT);
+                let place = props.transform * glyph.transform();
+                let frame = place.transform_rect_bbox(em);
+                let text = match glyph.as_unicode() {
+                    Some(BfString::Char(c)) => c.to_string(),
+                    Some(BfString::String(s)) => s,
+                    None => String::new(),
+                };
+                self.take(&text, frame);
+            });
+    }
+
+    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
+
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<SoftMask<'a>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
+
+    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
+
+    fn pop_clip(&mut self) {}
+
+    fn pop_transparency_group(&mut self) {}
+}
+
+/* Utilities for Reading */
+
+impl Reading {
+    /// Takes the characters of one glyph drawn in `frame`, sharing its
+    /// width between them, up to the page's limit.
+    fn take(&mut self, text: &str, frame: Frame) {
+        let count = text.chars().count();
+        let room = CHARS.saturating_sub(self.glyphs.len());
+        let share = frame.width() / count.max(1) as f64;
+        let glyphs = text
+            .chars()
+            .take(room)
+            .enumerate()
+            .map(|(n, c)| {
+                let x = frame.x0 + share * n as f64;
+                (c, Frame::new(x, frame.y0, x + share, frame.y1))
+            });
+        self.glyphs.extend(glyphs);
+    }
+}
+
+/// Whether `next` starts a new line after `last`: its middle is off the
+/// last line, or it starts well back to the left.
+fn breaks(last: Frame, next: Frame) -> bool {
+    let height = last.height().min(next.height());
+    let off = (next.center().y - last.center().y).abs() > height / 2.0;
+    off || next.x0 < last.x0 - last.height()
+}
+
+/// Whether the gap from `last` to `next` is wide enough to part two words.
+fn spaced(last: Frame, next: Frame) -> bool {
+    next.x0 - last.x1 > SPACE * last.height()
+}
+
+/// A box in page points, in sp.
+fn rect(frame: Frame) -> Rect {
+    let sp = |v: f64| Sp((v * BP).round() as i64);
+    Rect {
+        min: Point::new(sp(frame.x0), sp(frame.y0)),
+        max: Point::new(sp(frame.x1), sp(frame.y1)),
+    }
+}
+
+fn join(a: Rect, b: Rect) -> Rect {
+    let min = Point::new(a.min.x.min(b.min.x), a.min.y.min(b.min.y));
+    let max = Point::new(a.max.x.max(b.max.x), a.max.y.max(b.max.y));
+    Rect { min, max }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::sync::Arc;
+
+    use stepanova_core::hash::Hash;
+
+    use crate::reader::pdf::Book;
+    use crate::reader::pdf::Bytes;
+    use crate::reader::pdf::test::page;
+
+    fn layer(content: &str) -> Layer {
+        let bytes = Arc::new(Bytes::Held(page(content)));
+        let book = Book::open(bytes, Hash::of(b"text")).unwrap();
+        book.text(0)
+    }
+
+    fn text(layer: &Layer) -> String {
+        layer.text.iter().collect()
+    }
+
+    #[test]
+    fn lines_break_and_words_part_as_drawn() {
+        let content = "BT /F1 20 Tf 72 700 Td (Outer measure) Tj ET \
+                       BT /F1 20 Tf 72 670 Td (is) Tj \
+                       30 0 Td (subadditive) Tj ET";
+        let layer = layer(content);
+        assert_eq!(text(&layer), "Outer measure\nis subadditive");
+        assert_eq!(layer.boxes.len(), layer.text.len());
+        let o = layer.boxes[0];
+        let top = Sp(72 * 65_536);
+        assert!(o.min.x.0.abs_diff(top.0) < 65_536);
+        assert!(o.min.y < Sp((792 - 700) * 65_536) && o.max.y > o.min.y);
+    }
+
+    #[test]
+    fn a_span_runs_from_the_first_hit_to_the_last_across_lines() {
+        let content = "BT /F1 20 Tf 72 700 Td (Outer measure) Tj ET \
+                       BT /F1 20 Tf 72 670 Td (is subadditive) Tj ET";
+        let layer = layer(content);
+        let second = layer.boxes[8];
+        let last = layer.boxes[18];
+        let span = layer
+            .span(3, |r| *r == second || *r == last)
+            .unwrap();
+        assert_eq!((span.from, span.to), (8, 19));
+        assert_eq!(span.quote.exact, "asure is su");
+        assert_eq!(span.quote.before, "Outer me");
+        assert_eq!(span.quote.after, "badditive");
+        assert_eq!(span.quads.len(), 2);
+        assert!(
+            span.quads
+                .iter()
+                .all(|(page, _)| *page == 3)
+        );
+        assert_eq!(span.extractor, EXTRACTOR);
+        assert!(layer.span(0, |_| false).is_none());
+    }
+}

@@ -49,6 +49,7 @@ mod overlay {
 mod reader {
     pub(crate) mod outline;
     pub(crate) mod pdf;
+    pub(crate) mod text;
     pub(crate) mod worker;
 }
 mod settings {

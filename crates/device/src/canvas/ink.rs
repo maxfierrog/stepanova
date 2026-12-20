@@ -9,7 +9,9 @@
 //! their tone afterwards.
 
 use stepanova_core::geom::Scale;
+use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Brush;
+use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::PRESSURE;
 use stepanova_core::glyph::Paint;
 use stepanova_core::glyph::Spot;
@@ -85,12 +87,14 @@ pub(crate) struct Ink {
     mark: Mark,
 }
 
-/// A stored stroke, decoded for drawing and hitting.
+/// A stored stroke or highlight, decoded for drawing and hitting: a line
+/// through its dots, or, `apart`, one band between each pair of them.
 #[derive(Clone, Debug)]
 pub(crate) struct Shape {
     pub(crate) dots: Vec<Dot>,
     pub(crate) bounds: Area,
     pub(crate) paint: Paint,
+    pub(crate) apart: bool,
 }
 
 /* IMPLEMENTATIONS */
@@ -236,7 +240,7 @@ impl Ink {
 
     /// Stamps the stroke so far, wet, except inside `holes`.
     pub(crate) fn paint(&self, px: &mut Pixels, holes: &[Area]) {
-        stamp(&self.dots, self.op(), px, holes);
+        stamp(&self.dots, false, self.op(), px, holes);
     }
 
     /// The stroke as it is stored, unless it has no spots.
@@ -258,6 +262,47 @@ impl Shape {
             .fold(Area::default(), Area::join);
         Self {
             paint: stroke.paint,
+            apart: false,
+            bounds,
+            dots,
+        }
+    }
+
+    /// Decodes a stored stroke or highlight onto the panel, seen at `view`;
+    /// other glyphs have no shape.
+    pub(crate) fn glyph(body: &Body, view: &Viewport) -> Option<Self> {
+        match body {
+            Body::Highlight(highlight) => Some(Self::bands(highlight, view)),
+            Body::Stroke(stroke) => Some(Self::of(stroke, view)),
+            _ => None,
+        }
+    }
+
+    /// Decodes a stored highlight onto the panel, seen at `view`: a band
+    /// with round ends along each line it covers, as tall as the line.
+    pub(crate) fn bands(highlight: &Highlight, view: &Viewport) -> Self {
+        let dots: Vec<Dot> = highlight
+            .span
+            .quads
+            .iter()
+            .flat_map(|(_, quad)| {
+                let (a, b) = (view.px(quad.min), view.px(quad.max));
+                let radius = ((b.y - a.y) / 2).max(1);
+                let (y, left) = ((a.y + b.y) / 2, a.x + radius);
+                let right = (b.x - radius).max(left);
+                [
+                    (Point::new(left, y), radius),
+                    (Point::new(right, y), radius),
+                ]
+            })
+            .collect();
+        let bounds = dots
+            .iter()
+            .map(|(p, r)| Area::around(p.x, p.y, *r))
+            .fold(Area::default(), Area::join);
+        Self {
+            paint: highlight.paint,
+            apart: true,
             bounds,
             dots,
         }
@@ -265,7 +310,8 @@ impl Shape {
 
     /// Stamps the stroke dry.
     pub(crate) fn paint(&self, px: &mut Pixels) {
-        stamp(&self.dots, op(self.paint, false), px, &[]);
+        let op = op(self.paint, false);
+        stamp(&self.dots, self.apart, op, px, &[]);
     }
 
     /// Whether any inked part lies within `reach` of `at`.
@@ -276,7 +322,7 @@ impl Shape {
         self.bounds
             .grow(reach)
             .contains(at)
-            && segments(&self.dots).any(hit)
+            && segments(&self.dots, self.apart).any(hit)
     }
 }
 
@@ -296,18 +342,23 @@ fn dot(brush: &Brush, spot: Spot, view: &Viewport) -> Dot {
     (view.px(spot.at), radius)
 }
 
-fn stamp(dots: &[Dot], op: Op, px: &mut Pixels, holes: &[Area]) {
-    segments(dots).for_each(|(a, b)| {
+fn stamp(dots: &[Dot], apart: bool, op: Op, px: &mut Pixels, holes: &[Area]) {
+    segments(dots, apart).for_each(|(a, b)| {
         px.segment(a, b, op, holes);
     });
 }
 
-fn segments(dots: &[Dot]) -> impl Iterator<Item = (Dot, Dot)> + '_ {
+/// The segments between `dots`: each to the next, or, `apart`, each pair.
+fn segments(
+    dots: &[Dot],
+    apart: bool,
+) -> impl Iterator<Item = (Dot, Dot)> + '_ {
     let lone = match dots {
         [one] => Some((*one, *one)),
         _ => None,
     };
     dots.windows(2)
+        .step_by(if apart { 2 } else { 1 })
         .map(|w| (w[0], w[1]))
         .chain(lone)
 }

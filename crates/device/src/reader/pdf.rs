@@ -35,6 +35,8 @@ use std::sync::Arc;
 use crate::os::map::Map;
 use crate::reader::outline;
 use crate::reader::outline::Heading;
+use crate::reader::text;
+use crate::reader::text::Layer;
 
 /* CONSTANTS */
 
@@ -106,6 +108,15 @@ impl Book {
     /// The file's bytes.
     pub(crate) fn bytes(&self) -> Arc<Bytes> {
         Arc::clone(&self.bytes)
+    }
+
+    /// Page `n`'s text, or none if it cannot be read.
+    pub(crate) fn text(&self, n: usize) -> Layer {
+        let read = || Some(text::read(self.pdf.pages().get(n)?));
+        catch_unwind(AssertUnwindSafe(read))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     /// How many pages it has.
@@ -269,6 +280,28 @@ pub(crate) mod test {
                 .iter()
                 .map(|o| (*o).to_owned()),
         );
+        file(&objects)
+    }
+
+    /// A one-page Letter PDF drawing `content`, with Helvetica as `/F1`.
+    pub(crate) fn page(content: &str) -> Vec<u8> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+             /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+                .to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        ];
+        file(&objects)
+    }
+
+    /// A PDF file of `objects`, numbered from 1, the first its catalog.
+    fn file(objects: &[String]) -> Vec<u8> {
         let mut body = b"%PDF-1.4\n".to_vec();
         let offsets: Vec<usize> = objects
             .iter()

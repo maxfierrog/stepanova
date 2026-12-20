@@ -17,6 +17,7 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 
@@ -81,10 +82,9 @@ impl Note {
             .order()
             .into_iter()
             .filter_map(|(id, frame)| {
-                let Some(Body::Stroke(s)) = self.doc.body(id) else {
-                    return None;
-                };
-                Some((id, Shape::of(s, &view.within(frame))))
+                let shape =
+                    Shape::glyph(self.doc.body(id)?, &view.within(frame));
+                Some((id, shape?))
             })
             .collect();
     }
@@ -119,6 +119,19 @@ impl Note {
             true => area,
             false => Area::default(),
         }
+    }
+
+    /// Adds a highlight on page `page` of a PDF. Returns the area to
+    /// repaint, where it settles from the wet stroke that made it.
+    pub(crate) fn mark(&mut self, page: usize, highlight: Highlight) -> Area {
+        let parent = GlyphID::page(page as u32);
+        let body = Body::Highlight(highlight);
+        let edit = Edit::Insert {
+            tree: Tree::leaf(GlyphID(self.doc.next()), body),
+            at: self.doc.kids(parent).len() as u32,
+            parent,
+        };
+        self.record(edit)
     }
 
     /// Erases every stroke near `at`. Everything one eraser contact erases
@@ -207,11 +220,8 @@ impl Note {
     pub(crate) fn shapes_at(&self, view: Viewport) -> Vec<Shape> {
         self.order()
             .into_iter()
-            .filter_map(|(id, frame)| match self.doc.body(id) {
-                Some(Body::Stroke(s)) => {
-                    Some(Shape::of(s, &view.within(frame)))
-                },
-                _ => None,
+            .filter_map(|(id, frame)| {
+                Shape::glyph(self.doc.body(id)?, &view.within(frame))
             })
             .collect()
     }
@@ -298,10 +308,10 @@ impl Note {
     }
 
     fn show(&mut self, tree: &Tree, frame: geom::Point) -> Area {
-        let Body::Stroke(stroke) = &tree.body else {
+        let Some(shape) = Shape::glyph(&tree.body, &self.view.within(frame))
+        else {
             return Area::default();
         };
-        let shape = Shape::of(stroke, &self.view.within(frame));
         let bounds = shape.bounds;
         self.shapes.insert(tree.id, shape);
         bounds

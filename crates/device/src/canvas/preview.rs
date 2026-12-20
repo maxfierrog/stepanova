@@ -5,9 +5,9 @@
 //! shows under it; a PDF's is its first page, with what is written on it.
 
 use stepanova_core::geom::Sp;
-use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use tiny_skia::BlendMode;
 use tiny_skia::Color;
 use tiny_skia::LineCap;
 use tiny_skia::LineJoin;
@@ -98,10 +98,7 @@ fn strokes(pixmap: &mut Pixmap, doc: &Doc, page: usize, width: Sp) {
     let shapes: Vec<Shape> = doc
         .kids(GlyphID::page(page as u32))
         .iter()
-        .filter_map(|id| match doc.body(*id) {
-            Some(Body::Stroke(stroke)) => Some(Shape::of(stroke, &view)),
-            _ => None,
-        })
+        .filter_map(|id| Shape::glyph(doc.body(*id)?, &view))
         .collect();
     let shapes: Vec<&Shape> = shapes.iter().collect();
     layers(
@@ -114,12 +111,18 @@ fn strokes(pixmap: &mut Pixmap, doc: &Doc, page: usize, width: Sp) {
 
 fn draw(pixmap: &mut Pixmap, shape: &Shape, scale: f32, at: Transform) {
     let mut builder = PathBuilder::new();
-    let points = shape.dots.iter().map(|(p, _)| p);
-    points
-        .clone()
-        .take(1)
-        .for_each(|p| builder.move_to(p.x as f32, p.y as f32));
-    points.for_each(|p| builder.line_to(p.x as f32, p.y as f32));
+    let starts = |n: usize| n == 0 || (shape.apart && n.is_multiple_of(2));
+    shape
+        .dots
+        .iter()
+        .enumerate()
+        .for_each(|(n, (p, _))| {
+            let (x, y) = (p.x as f32, p.y as f32);
+            if starts(n) {
+                builder.move_to(x, y);
+            }
+            builder.line_to(x, y);
+        });
     let Some(path) = builder.finish() else {
         return;
     };
@@ -139,6 +142,9 @@ fn draw(pixmap: &mut Pixmap, shape: &Shape, scale: f32, at: Transform) {
     let mut paint = Paint::default();
     paint.set_color(Color::from_rgba8(r, g, b, 255));
     paint.anti_alias = true;
+    if ink::under(shape.paint) {
+        paint.blend_mode = BlendMode::Darken;
+    }
     pixmap.stroke_path(&path, &paint, &stroke, at, None);
 }
 

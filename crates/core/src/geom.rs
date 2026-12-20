@@ -127,6 +127,14 @@ impl Decode for Point {
     }
 }
 
+impl Rect {
+    /// Whether `p` lies inside.
+    pub fn holds(&self, p: Point) -> bool {
+        let across = self.min.x <= p.x && p.x < self.max.x;
+        across && self.min.y <= p.y && p.y < self.max.y
+    }
+}
+
 impl Encode for Rect {
     fn encode(&self, w: &mut Writer) {
         w.put(&self.min);

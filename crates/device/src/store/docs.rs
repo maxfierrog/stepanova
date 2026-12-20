@@ -116,6 +116,7 @@ pub(crate) struct Loaded {
 /// The store.
 pub(crate) struct Store {
     journals: HashMap<DocID, Journal>,
+    blocked: HashSet<DocID>,
     objects: Objects,
     device: DeviceID,
     root: PathBuf,
@@ -138,6 +139,7 @@ impl Store {
         let objects = Objects::open(&root.join("objects"))?;
         let store = Self {
             journals: HashMap::new(),
+            blocked: HashSet::new(),
             root: root.to_path_buf(),
             _lock: lock,
             objects,
@@ -317,6 +319,9 @@ impl Store {
     }
 
     fn journal(&mut self, doc: DocID, seq: u64, edit: &Edit) -> Result<()> {
+        if self.blocked.contains(&doc) {
+            bail!("Document {doc} needs a checkpoint before more records.");
+        }
         let dir = self.dir(doc).join("journal");
         self.journals
             .entry(doc)
@@ -342,6 +347,7 @@ impl Store {
         journal.roll()?;
         replace(&dir.join("refs"), &seal(&Refs { head, seq }))?;
         journal.prune()?;
+        self.blocked.remove(&doc);
         Ok(())
     }
 
@@ -376,12 +382,30 @@ impl Store {
                 "stepanova: store: {doc}: kept {applied} of {total} journal \
                  records; the journal is set aside as {aside}"
             ));
-            self.journals.remove(&doc);
-            fs::rename(&dir, self.dir(doc).join(aside))?;
-            let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
-            self.checkpoint(doc, loaded.seq, tree, next)?;
+            if let Err(e) = self.repair(doc, &aside, &loaded) {
+                say(format_args!(
+                    "stepanova: store: {doc}: repair failed: {e:#}; no \
+                     journal records until a checkpoint"
+                ));
+                self.blocked.insert(doc);
+            }
         }
         Ok(loaded)
+    }
+
+    /// Sets the journal of `doc` aside as `aside` and checkpoints what was
+    /// `loaded` in its place.
+    fn repair(
+        &mut self,
+        doc: DocID,
+        aside: &str,
+        loaded: &Loaded,
+    ) -> Result<()> {
+        self.journals.remove(&doc);
+        let dir = self.dir(doc);
+        fs::rename(dir.join("journal"), dir.join(aside))?;
+        let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
+        self.checkpoint(doc, loaded.seq, tree, next)
     }
 
     fn head(
@@ -829,6 +853,49 @@ mod test {
         assert_eq!(found, line(REVISION));
         fs::write(dir.join("FORMAT"), line(REVISION + 1)).unwrap();
         assert!(Store::open(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_repair_that_cannot_be_written_still_opens_the_document() {
+        let dir = root("unrepaired");
+        let doc = fresh();
+        let mut store = Store::open(&dir).unwrap();
+        store
+            .create(doc, &meta(), Body::Canvas)
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        let first = insert(&live, 50);
+        live.apply(&first).unwrap();
+        store
+            .journal(doc, 1, &first)
+            .unwrap();
+        store
+            .journal(doc, 3, &insert(&live, 150))
+            .unwrap();
+        let folder = store.dir(doc);
+        let mode = |m| fs::set_permissions(&folder, Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let loaded = store.load(doc);
+        mode(0o755).unwrap();
+        let loaded = loaded.unwrap();
+        assert_eq!(loaded.seq, 1);
+        let next = insert(&live, 200);
+        assert!(
+            store
+                .journal(doc, 2, &next)
+                .is_err(),
+            "nothing behind it"
+        );
+        let (tree, after) = (loaded.doc.tree(), loaded.doc.next());
+        store
+            .checkpoint(doc, 1, tree, after)
+            .unwrap();
+        assert!(
+            store
+                .journal(doc, 2, &next)
+                .is_ok()
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

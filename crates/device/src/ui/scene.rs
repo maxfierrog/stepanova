@@ -5,7 +5,11 @@
 //! scene on the panel yields exactly the areas that changed. A scene also
 //! holds tap targets, and the holes where the pen taps instead of inking.
 
+use tiny_skia::Color;
+use tiny_skia::FilterQuality;
 use tiny_skia::Pixmap;
+use tiny_skia::PixmapPaint;
+use tiny_skia::Transform;
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -165,6 +169,25 @@ impl Picture {
     pub(crate) fn pixmap(&self) -> &Pixmap {
         &self.0
     }
+
+    /// The picture shrunk to fit `width` by `height` pixels, centred on
+    /// paper.
+    pub(crate) fn shrunk(&self, width: u32, height: u32) -> Option<Picture> {
+        let mut pixmap = Pixmap::new(width, height)?;
+        pixmap.fill(Color::WHITE);
+        let (w, h) = (self.0.width() as f32, self.0.height() as f32);
+        let scale = (width as f32 / w).min(height as f32 / h);
+        let dx = (width as f32 - w * scale) / 2.0;
+        let dy = (height as f32 - h * scale) / 2.0;
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..PixmapPaint::default()
+        };
+        let at = Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
+        let source = self.0.as_ref().as_ref();
+        pixmap.draw_pixmap(0, 0, source, &paint, at, None);
+        Some(Picture::new(pixmap))
+    }
 }
 
 impl PartialEq for Picture {
@@ -188,6 +211,17 @@ mod test {
 
     fn fill(color: u8) -> Look {
         Look::Fill { radius: 0.0, color }
+    }
+
+    #[test]
+    fn a_shrunk_picture_fits_and_keeps_its_ink() {
+        let mut pixmap = Pixmap::new(345, 460).unwrap();
+        pixmap.fill(Color::BLACK);
+        let mini = Picture::new(pixmap).shrunk(72, 96).unwrap();
+        let pixels = mini.pixmap();
+        assert_eq!((pixels.width(), pixels.height()), (72, 96));
+        let middle = pixels.pixel(36, 48).unwrap();
+        assert_eq!((middle.red(), middle.alpha()), (0, 255));
     }
 
     #[test]

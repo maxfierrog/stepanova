@@ -27,6 +27,7 @@ use crate::ui::keyboard::Keyboard;
 use crate::ui::keyboard::Typed;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
+use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 use crate::ui::text::Line;
 use crate::ui::token::BODY;
@@ -52,7 +53,12 @@ use crate::ui::widget;
 
 /* CONSTANTS */
 
+/// The size of a result's preview.
+pub(crate) const MINI: (i32, i32) = (72, 96);
+
 const RECENT: usize = 5;
+const FLOOR: i32 = 140;
+const BELOW: i32 = 61;
 const QUERY: i32 = 112;
 const HEADER: i32 = 123;
 const RESULT: i32 = 144;
@@ -80,6 +86,8 @@ pub(crate) enum Id {
     Clear,
     /// The box that would search content too.
     Content,
+    /// The heading over the list, which answers no taps.
+    Heading,
 }
 
 /* API STRUCTURES */
@@ -133,7 +141,7 @@ impl Search {
                 self.typing = true;
             },
             Id::Query => self.typing = true,
-            Id::Content => {},
+            Id::Content | Id::Heading => {},
         }
         None
     }
@@ -158,28 +166,31 @@ impl Search {
         found
     }
 
-    /// Adds the screen for the documents of `catalog` on a `size` screen.
-    pub(crate) fn view<I>(
+    /// Adds the screen for the documents of `catalog` on a `size` screen,
+    /// each result with its preview from `minis`.
+    pub(crate) fn view<I, M>(
         &self,
         scene: &mut Scene<I>,
         size: (i32, i32),
         catalog: &[(DocID, Meta)],
+        minis: M,
     ) where
         I: Copy + Eq + Hash + From<Id>,
+        M: Fn(DocID) -> Option<Picture>,
     {
         let width = size.0 - 2 * SIDE - 4;
         self.query_box(scene, Area::sized(SIDE, TOP, width, QUERY));
         let facets = TOP + QUERY + GAP + 2;
         facets_row(scene, (SIDE, facets), width);
-        let heading = facets + HEADER;
+        let top = facets + HEADER;
         let bottom = match self.typing {
             true => size.1 - keyboard::HEIGHT,
-            false => size.1 - 140,
+            false => size.1 - FLOOR,
         };
-        let room = (heading + 61, bottom);
+        let list = Area::new(SIDE, top, SIDE + width, bottom);
         match self.query.is_empty() {
-            true => self.recents(scene, (SIDE, heading), room),
-            false => self.results(scene, (SIDE, heading), width, room, catalog),
+            true => self.recents(scene, list),
+            false => self.results(scene, list, catalog, minis),
         }
         if self.typing {
             let wrap = |key| Id::Key(key).into();
@@ -305,21 +316,23 @@ impl Search {
         }
     }
 
-    fn recents<I>(&self, scene: &mut Scene<I>, at: (i32, i32), room: (i32, i32))
+    /// The recent searches, under their heading, in `list`.
+    fn recents<I>(&self, scene: &mut Scene<I>, list: Area)
     where
         I: Copy + Eq + Hash + From<Id>,
     {
-        let (x, y) = at;
+        let (x, y, _, bottom) = list.bounds().unwrap_or_default();
+        let id = Id::Heading.into();
         let heading = Area::sized(x, y, 400, 42);
         label(
             scene,
-            Id::Content.into(),
+            id,
             heading,
             "Recent",
             HEADING,
             TEXT_PRIMARY,
         );
-        let (first, bottom) = room;
+        let first = y + BELOW;
         self.recent
             .iter()
             .enumerate()
@@ -352,23 +365,26 @@ impl Search {
             });
     }
 
-    fn results<I>(
+    /// The documents of `catalog` found, under a heading counting them, in
+    /// `list`.
+    fn results<I, M>(
         &self,
         scene: &mut Scene<I>,
-        at: (i32, i32),
-        width: i32,
-        room: (i32, i32),
+        list: Area,
         catalog: &[(DocID, Meta)],
+        minis: M,
     ) where
         I: Copy + Eq + Hash + From<Id>,
+        M: Fn(DocID) -> Option<Picture>,
     {
-        let (x, y) = at;
+        let (x, y, right, bottom) = list.bounds().unwrap_or_default();
+        let width = right - x;
         let found = self.found(catalog);
         let count = match found.len() {
             1 => "1 result".to_owned(),
             n => format!("{n} results"),
         };
-        let header = Id::Content.into();
+        let header = Id::Heading.into();
         label(
             scene,
             header,
@@ -394,21 +410,16 @@ impl Search {
                     },
                 );
             });
-        let (first, bottom) = room;
+        let first = y + BELOW;
         found
             .iter()
             .enumerate()
             .take_while(|(n, _)| first + (*n as i32 + 1) * RESULT <= bottom)
             .for_each(|(n, (doc, meta, hit))| {
-                let top = first + n as i32 * RESULT;
-                row(
-                    scene,
-                    Id::Result(*doc).into(),
-                    (x, top),
-                    width,
-                    meta,
-                    &hit.marks,
-                );
+                let area =
+                    Area::sized(x, first + n as i32 * RESULT, width, RESULT);
+                let id = Id::Result(*doc).into();
+                row(scene, id, area, meta, &hit.marks, minis(*doc));
             });
     }
 }
@@ -489,21 +500,35 @@ where
 fn row<I>(
     scene: &mut Scene<I>,
     id: I,
-    at: (i32, i32),
-    width: i32,
+    area: Area,
     meta: &Meta,
     marks: &[Range<usize>],
+    mini: Option<Picture>,
 ) where
     I: Copy + Eq + Hash,
 {
-    let (x, y) = at;
-    let frame = Area::sized(x, y + 20, 72, 96);
-    outline(scene, id, frame, LINE_DEFAULT);
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let (width, _) = area.size();
+    let frame = Area::sized(x, y + 20, MINI.0, MINI.1);
+    let face = match mini {
+        Some(mini) => Look::Image(mini),
+        None => Look::Fill {
+            radius: RADIUS_S,
+            color: PAPER,
+        },
+    };
+    let ring = Look::Ring {
+        width: STROKE_DEFAULT,
+        color: LINE_DEFAULT,
+        radius: RADIUS_S,
+    };
+    scene.push(id, frame, face);
+    scene.push(id, frame, ring);
     let summary = about::summary(meta);
     let side = widget::measure(&summary, SMALL);
-    let title_x = x + 72 + 32;
-    let title_w = width - 72 - 32 - side - 32;
-    let middle = y + 20 + 48;
+    let title_x = x + MINI.0 + 32;
+    let title_w = width - MINI.0 - 32 - side - 32;
+    let middle = y + 20 + MINI.1 / 2;
     let title = Area::sized(title_x, middle - 18, title_w, 36);
     label(
         scene,
@@ -688,7 +713,7 @@ mod test {
         let mut search = Search::default();
         typed(&mut search, "measure");
         let mut scene: Scene<Id> = Scene::new();
-        search.view(&mut scene, (1620, 2160), &catalog);
+        search.view(&mut scene, (1620, 2160), &catalog, |_| None);
         let row = TOP + QUERY + GAP + 2 + HEADER + 61 + 40;
         let doc = DocID::new([1; 16]);
         assert_eq!(

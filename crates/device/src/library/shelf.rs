@@ -80,7 +80,7 @@ pub(crate) enum Id {
 
 /// The documents in the library.
 pub(crate) struct Shelf {
-    previews: HashMap<DocID, Picture>,
+    previews: HashMap<DocID, Preview>,
     catalog: Vec<(DocID, Meta)>,
     select: Option<Selection>,
     failed: HashSet<DocID>,
@@ -94,6 +94,12 @@ pub(crate) struct Shelf {
 
 /* STRUCTURES */
 
+/// A document's preview, at the grid's size and at a search result's.
+struct Preview {
+    full: Picture,
+    mini: Option<Picture>,
+}
+
 /// What Undo restores after Done: the selection with its toggles, the
 /// entries as they were, and the documents deleted only once Undo is gone.
 struct Undo {
@@ -104,6 +110,15 @@ struct Undo {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Preview {
+    /// The preview `full`, with its copy for search results.
+    fn of(full: Picture) -> Self {
+        let (w, h) = search::MINI;
+        let mini = full.shrunk(w as u32, h as u32);
+        Self { full, mini }
+    }
+}
 
 impl Shelf {
     /// The library of `catalog`, with no previews drawn yet.
@@ -142,7 +157,8 @@ impl Shelf {
             .retain(|(d, _)| *d != doc);
         self.catalog.push((doc, meta));
         if let Some(picture) = picture {
-            self.previews.insert(doc, picture);
+            self.previews
+                .insert(doc, Preview::of(picture));
         }
     }
 
@@ -190,7 +206,10 @@ impl Shelf {
                     picture
                 });
                 match picture {
-                    Some(picture) => drop(self.previews.insert(doc, picture)),
+                    Some(picture) => {
+                        self.previews
+                            .insert(doc, Preview::of(picture));
+                    },
                     None => drop(self.failed.insert(doc)),
                 }
             });
@@ -345,9 +364,16 @@ impl Shelf {
             + From<Id>,
     {
         match self.screen {
-            0 => self
-                .search
-                .view(scene, size, &self.sorted()),
+            0 => {
+                let minis = |doc| {
+                    self.previews
+                        .get(&doc)?
+                        .mini
+                        .clone()
+                };
+                self.search
+                    .view(scene, size, &self.sorted(), minis);
+            },
             _ => self.grid(scene, size),
         }
         let typing = self.screen == 0 && self.search.typing();
@@ -496,7 +522,10 @@ impl Shelf {
                     .select
                     .as_ref()
                     .map(|s| s.has(doc)),
-                preview: self.previews.get(&doc).cloned(),
+                preview: self
+                    .previews
+                    .get(&doc)
+                    .map(|p| p.full.clone()),
                 locked: meta.locked,
                 title: meta.title,
                 doc,

@@ -39,6 +39,7 @@ const KEY_POWER: u16 = 116;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
 const EV_SYN: u16 = 0;
+const SYN_DROPPED: u16 = 3;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 
@@ -137,6 +138,7 @@ struct Touch {
     active: [bool; SLOTS],
     range: (i64, i64),
     size: (i32, i32),
+    dropped: bool,
     slot: usize,
     peak: usize,
 }
@@ -249,8 +251,17 @@ impl Touch {
         }
     }
 
+    /// Applies one event. After the kernel reports dropped events, the
+    /// events up to the next report are ignored and every finger counts as
+    /// lifted, so touch never stays stuck on a release it missed.
     fn apply(&mut self, raw: Raw) -> Option<Event> {
         match (raw.kind, raw.code) {
+            (EV_SYN, SYN_DROPPED) => Some(self.lose()),
+            (EV_SYN, _) if self.dropped => {
+                self.dropped = false;
+                None
+            },
+            _ if self.dropped => None,
             (EV_ABS, ABS_MT_TRACKING_ID) => Some(self.track(raw)),
             (EV_ABS, ABS_MT_POSITION_X) => self.moved(raw, 0),
             (EV_ABS, ABS_MT_POSITION_Y) => self.moved(raw, 1),
@@ -275,6 +286,15 @@ impl Touch {
             _ => at.1 = scale(raw.value, self.range.1, self.size.1),
         }
         None
+    }
+
+    fn lose(&mut self) -> Event {
+        self.active = [false; SLOTS];
+        self.start = None;
+        self.pair = None;
+        self.dropped = true;
+        self.peak = 0;
+        Event::Fingers(0)
     }
 
     fn begin(&mut self, time: Duration) -> Option<Event> {
@@ -562,6 +582,40 @@ mod test {
         .iter()
         .map(|f| touch.apply(decode(f)))
         .collect()
+    }
+
+    #[test]
+    fn touch_recovers_from_dropped_events() {
+        let mut touch = Touch {
+            range: (1619, 2159),
+            size: (1620, 2160),
+            ..Touch::default()
+        };
+        let lost = [
+            event(EV_ABS, ABS_MT_SLOT, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, 7),
+            event(EV_ABS, ABS_MT_POSITION_X, 100),
+            event(EV_SYN, 0, 0),
+            event(EV_SYN, SYN_DROPPED, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+            event(EV_SYN, 0, 0),
+        ];
+        lost.iter().for_each(|f| {
+            let _ = touch.apply(decode(f));
+        });
+        let tap = [
+            event(EV_ABS, ABS_MT_TRACKING_ID, 8),
+            event(EV_ABS, ABS_MT_POSITION_X, 300),
+            event(EV_ABS, ABS_MT_POSITION_Y, 400),
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+        ];
+        let events: Vec<Option<Event>> = tap
+            .iter()
+            .map(|f| touch.apply(decode(f)))
+            .collect();
+        let at = Point::new(300, 400);
+        assert_eq!(events.last(), Some(&Some(Event::Tap(at))));
     }
 
     #[test]

@@ -354,7 +354,7 @@ impl App {
     }
 
     fn tap(&mut self, at: Point) -> Damage {
-        match self.scene.hit(at)? {
+        match self.hit(at)? {
             Id::Grid(grid::Id::Doc(doc)) if self.shelf.selecting() => {
                 self.shelf.pick(doc);
                 None
@@ -394,7 +394,7 @@ impl App {
     }
 
     fn press(&mut self, at: Point) -> Damage {
-        if let Some(Id::Grid(grid::Id::Doc(doc))) = self.scene.hit(at) {
+        if let Some(Id::Grid(grid::Id::Doc(doc))) = self.hit(at) {
             self.shelf.press(doc);
         }
         None
@@ -492,11 +492,17 @@ impl App {
         None
     }
 
+    /// What a tap at `at` lands on, as things stand after the reports
+    /// before it in the batch, not as the last frame showed them.
+    fn hit(&self, at: Point) -> Option<Id> {
+        self.view().hit(at)
+    }
+
     fn moves(&self, report: &Report) -> bool {
         let undo = Some(Id::Select(select::Id::Undo));
         match report {
             Report::Input(Event::Tap(at)) | Report::Tap(at) => {
-                self.scene.hit(*at) != undo
+                self.hit(*at) != undo
             },
             Report::Input(Event::Fingers(_) | Event::Power) => false,
             Report::Rendered(_) | Report::Quit => false,
@@ -866,6 +872,28 @@ mod test {
             app.scene.hit(cell),
             doc(13),
             "no further than the end"
+        );
+    }
+
+    #[test]
+    fn taps_in_one_batch_hit_what_the_one_before_left() {
+        let (mut app, _rx, _tasks) = app();
+        act(&mut app, Event::Swipe(Side::Right).into());
+        assert_eq!(app.view, View::Picker);
+        let close = app
+            .scene
+            .nodes()
+            .iter()
+            .find(|node| node.id == Id::Picker(picker::Id::Close))
+            .and_then(|node| node.area.bounds())
+            .map(|(x, y, _, _)| Point::new(x + 20, y + 20))
+            .unwrap();
+        app.report(Report::Tap(close));
+        app.report(Report::Tap(BLANK));
+        assert_eq!(
+            app.view,
+            View::Library,
+            "the second tap hit the library"
         );
     }
 

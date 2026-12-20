@@ -48,6 +48,10 @@ The output is `target/aarch64-unknown-linux-gnu/release/stepanova`. The alias
 targets glibc 2.35 as a floor, which is older than the device's glibc (2.39)
 and therefore safe. CI also builds this binary and uploads it as an artifact. This works for pure-Rust code and for C code built from source.
 
+For the emulator, `cargo emu` builds the same code with thin
+LTO into `target/aarch64-unknown-linux-gnu/emu/stepanova`: a rebuild takes
+about a minute instead of a quarter of an hour. Ship only the release build.
+
 ### Official SDK (only when linking device libraries)
 
 If Stepanova ever links against libraries that exist only on the device (for

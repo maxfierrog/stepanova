@@ -6,3 +6,4 @@
 # newer (see docs/toolchain.md), and an older floor is always safe.
 [alias]
 device = "zigbuild --release -p stepanova-device --target aarch64-unknown-linux-gnu.2.35"
+emu = "zigbuild --profile emu -p stepanova-device --target aarch64-unknown-linux-gnu.2.35"

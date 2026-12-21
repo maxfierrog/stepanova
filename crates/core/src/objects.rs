@@ -14,12 +14,16 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use crate::hash::Hash;
 
 /* CONSTANTS */
 
 const READONLY: u32 = 0o444;
+/// How many writes the process has begun: each names its temporary file.
+static WRITES: AtomicU64 = AtomicU64::new(0);
 
 /* API STRUCTURES */
 
@@ -46,7 +50,8 @@ impl Objects {
 
     /// Stores `bytes` durably and returns their name. Bytes already stored
     /// are made durable too, in case the write that stored them was cut
-    /// short before it was.
+    /// short before it was. Threads may store at once, even the same bytes:
+    /// each writes its own temporary file.
     pub fn put(&self, bytes: &[u8]) -> io::Result<Hash> {
         let hash = Hash::of(bytes);
         let path = self.path(&hash);
@@ -59,11 +64,11 @@ impl Objects {
             fs::create_dir_all(shard)?;
             File::open(&self.root)?.sync_all()?;
         }
+        let n = WRITES.fetch_add(1, Ordering::Relaxed);
         let tmp = self
             .root
             .join("tmp")
-            .join(hash.to_string());
-        let _ = fs::remove_file(&tmp);
+            .join(format!("{hash}.{n}"));
         let written = write(&tmp, bytes).and_then(|()| fs::rename(&tmp, &path));
         if written.is_err() {
             let _ = fs::remove_file(&tmp);

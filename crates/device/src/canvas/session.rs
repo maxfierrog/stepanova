@@ -106,6 +106,12 @@ const FOOT: i64 = 68;
 /// Where a waiting sheet's grey line sits below its top.
 const LABEL: i64 = 40;
 
+/* TYPE ALIASES */
+
+/// A figure's outline, from its view box's corner, and the view box's
+/// width.
+type Drawing = (Arc<Path>, f32);
+
 /* API STRUCTURES */
 
 /// A session's turns, arranged, with their answers' text laid out and the
@@ -133,10 +139,6 @@ struct Bubble {
     rect: Rect,
     ring: bool,
 }
-
-/// A figure's outline, from its view box's corner, and the view box's
-/// width.
-type Drawing = (Arc<Path>, f32);
 
 /* IMPLEMENTATIONS */
 

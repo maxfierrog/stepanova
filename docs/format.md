@@ -703,7 +703,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `LOCK`                         | empty; locked while the store is open    |
 | `device`                       | `raw 16`: the `DeviceID`                 |
 | `objects/<xx>/<hash>`          | an object, read-only (mode 0444)         |
-| `objects/tmp/<hash>`           | an object being written                  |
+| `objects/tmp/<hash>.<n>`       | an object being written                  |
 | `docs/<doc>/refs`              | sealed `Refs`                            |
 | `docs/<doc>/meta`              | sealed `Meta`                            |
 | `docs/<doc>/journal/<seq>`     | a journal segment                        |
@@ -762,7 +762,9 @@ are replaced whole: written to `<name>.tmp`,
 synced, renamed over the file, and the directory synced. The app writes
 `covering` in place and deletes it when done.
 
-An object is written to `objects/tmp/<hash>`, synced, made read-only,
+An object is written to `objects/tmp/<hash>.<n>`, `<n>` counting the
+process's writes, so that threads writing at once never share a file;
+synced, made read-only,
 renamed into its shard, and the shard synced. `objects/tmp/` is emptied
 when the store opens.
 

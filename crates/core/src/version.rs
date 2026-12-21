@@ -10,7 +10,9 @@
 
 use std::fmt;
 use std::io;
+use std::io::ErrorKind;
 use std::iter;
+use std::result;
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -34,6 +36,11 @@ use crate::objects::Objects;
 
 const BASE: u16 = 2;
 const PRINT: u16 = 2;
+
+/* TYPE ALIASES */
+
+/// What reading a stored version gives, or why it could not.
+pub type Read<T> = result::Result<T, Unread>;
 
 /* ENUMERATIONS */
 
@@ -163,28 +170,37 @@ impl fmt::Display for Semver {
 }
 
 /// The document checkpoint `head` names, as `objects` holds it.
-pub fn doc(objects: &Objects, head: &Hash) -> std::result::Result<Doc, Unread> {
+pub fn doc(objects: &Objects, head: &Hash) -> Read<Doc> {
     let head: Head = open(&objects.read(head)?)?;
     let tree: Tree = open(&objects.read(&head.tree)?)?;
     Ok(Doc::from(tree, head.next)?)
 }
 
 /// Checkpoint `head` and those before it, newest first, each with what it
-/// records, as far as `objects` holds them. One that does not decode ends
-/// the walk with its error.
+/// records, as far as `objects` holds them: a missing one ends the walk,
+/// and one that cannot be read, or does not decode, ends it with its
+/// error, so that no caller takes a failure for the end of the history.
 pub fn ancestry(
     objects: &Objects,
     head: Hash,
-) -> impl Iterator<Item = Result<(Hash, Head)>> + '_ {
+) -> impl Iterator<Item = Read<(Hash, Head)>> + '_ {
     let mut at = Some(head);
     iter::from_fn(move || {
         let hash = at.take()?;
-        let bytes = objects.read(&hash).ok()?;
+        let bytes = match objects.read(&hash) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return None,
+            Err(e) => return Some(Err(Unread::Io(e))),
+            Ok(bytes) => bytes,
+        };
         let checkpoint = open::<Head>(&bytes);
         if let Ok(head) = &checkpoint {
             at = head.parent;
         }
-        Some(checkpoint.map(|head| (hash, head)))
+        Some(
+            checkpoint
+                .map(|head| (hash, head))
+                .map_err(Unread::Codec),
+        )
     })
 }
 
@@ -351,6 +367,7 @@ mod test {
 
     use std::env;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::process;
 
     use crate::codec::seal;
@@ -384,6 +401,17 @@ mod test {
             .map(|step| step.unwrap().0)
             .collect();
         assert_eq!(walked, [second, first], "the lost one ends it");
+        let shard = dir
+            .join(&first.to_string()[..2])
+            .join(first.to_string());
+        let locked = fs::Permissions::from_mode(0o000);
+        fs::set_permissions(&shard, locked).unwrap();
+        let steps: Vec<_> = ancestry(&objects, second).collect();
+        assert!(
+            matches!(steps[..], [Ok(_), Err(Unread::Io(_))]),
+            "a checkpoint that cannot be read is no end of the history"
+        );
+        fs::set_permissions(&shard, fs::Permissions::from_mode(0o444)).unwrap();
         assert!(doc(&objects, &second).is_ok());
         assert!(matches!(doc(&objects, &lost), Err(Unread::Io(_))));
         let bad = objects.put(&seal(&Tree::leaf(GlyphID(1), Body::Canvas)));

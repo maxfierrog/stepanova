@@ -969,11 +969,29 @@ impl Store {
 }
 
 /// Asks `store` for what `task` asks: nothing if that failed, or if the
-/// store took longer than [`ANSWER`] to answer; an error if the store is
-/// gone.
+/// store took longer than [`ANSWER`] to answer, as the app, which keeps
+/// the screen alive, cannot wait longer; an error if the store is gone.
 pub(crate) fn ask<T>(
     store: &Sender<Task>,
     task: impl FnOnce(Reply<T>) -> Task,
+) -> Result<Option<T>> {
+    asked(store, task, Some(ANSWER))
+}
+
+/// Asks `store` for what `task` asks, and waits for the answer however long
+/// the store takes, as the sync thread can: nothing if that failed; an
+/// error if the store is gone.
+pub(crate) fn wait<T>(
+    store: &Sender<Task>,
+    task: impl FnOnce(Reply<T>) -> Task,
+) -> Result<Option<T>> {
+    asked(store, task, None)
+}
+
+fn asked<T>(
+    store: &Sender<Task>,
+    task: impl FnOnce(Reply<T>) -> Task,
+    patience: Option<Duration>,
 ) -> Result<Option<T>> {
     let (reply, answer) = channel();
     if store
@@ -982,7 +1000,13 @@ pub(crate) fn ask<T>(
     {
         bail!("The store is gone.");
     }
-    match answer.recv_timeout(ANSWER) {
+    let answered = match patience {
+        Some(patience) => answer.recv_timeout(patience),
+        None => answer
+            .recv()
+            .map_err(|_| RecvTimeoutError::Disconnected),
+    };
+    match answered {
         Ok(answer) => Ok(answer),
         Err(RecvTimeoutError::Timeout) => {
             say(format_args!(
@@ -1265,6 +1289,33 @@ mod test {
             "nothing to take back"
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_sync_thread_waits_for_a_late_store_where_the_app_gives_up() {
+        let late = || {
+            let (tasks, inbox) = channel::<Task>();
+            thread::spawn(move || {
+                let Ok(Task::Refs { reply, .. }) = inbox.recv() else {
+                    return;
+                };
+                thread::sleep(Duration::from_millis(200));
+                let refs = Refs {
+                    head: Hash::of(b"head"),
+                    base: None,
+                    seq: 0,
+                };
+                let _ = reply.send(Ok(refs));
+            });
+            tasks
+        };
+        let doc = fresh();
+        let ask = |reply| Task::Refs { reply, doc };
+        let patience = Some(Duration::from_millis(20));
+        let hurried = super::asked(&late(), ask, patience);
+        assert_eq!(hurried.unwrap(), None, "the app gives up");
+        let waited = wait(&late(), |reply| Task::Refs { reply, doc });
+        assert!(waited.unwrap().is_some(), "the sync thread waits");
     }
 
     #[test]

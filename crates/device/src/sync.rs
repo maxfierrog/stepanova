@@ -593,9 +593,11 @@ impl Mirror {
         }
     }
 
-    /// Asks the store for `task`, and waits a while for its answer.
+    /// Asks the store for `task`, and waits for its answer however long it
+    /// takes: the sync thread keeps nothing alive meanwhile, and a late
+    /// answer read as none would drop a push or fail a question.
     fn ask<T>(&self, task: impl FnOnce(Reply<T>) -> Task) -> Result<Option<T>> {
-        docs::ask(&self.store, task)
+        docs::wait(&self.store, task)
     }
 }
 
@@ -747,7 +749,9 @@ mod test {
         Tree::leaf(GlyphID::ROOT, Body::Pdf(Pdf { media, arrange }))
     }
 
-    /// Asks the store for `task`, and waits a while for its answer.
+    /// Asks the store for `task`, and waits for its answer however long it
+    /// takes: the sync thread keeps nothing alive meanwhile, and a late
+    /// answer read as none would drop a push or fail a question.
     fn ask<T>(
         store: &Sender<Task>,
         task: impl FnOnce(Reply<T>) -> Task,

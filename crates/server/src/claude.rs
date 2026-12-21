@@ -12,9 +12,10 @@ use std::io::BufReader;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
 
 use anyhow::Result;
-use anyhow::anyhow;
 use anyhow::bail;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -36,6 +37,15 @@ const FALLBACK: &str = "server-side-fallback-2026-07-01";
 const URL: &str = "https://api.anthropic.com/v1/messages";
 const VERSION: &str = "2026-10-21";
 const MAXIMUM: u32 = 64_000;
+/// How long to wait for the API to take the connection.
+const CONNECT: Duration = Duration::from_secs(30);
+/// How long the stream may go quiet before the answer is given up.
+const QUIET: Duration = Duration::from_secs(120);
+/// How many times a request the API turned away for now is made again.
+const RETRIES: u32 = 2;
+/// The longest wait before trying again, whatever the API asks.
+const LONGEST: Duration = Duration::from_secs(60);
+const STEP: Duration = Duration::from_millis(100);
 
 /* API STRUCTURES */
 
@@ -95,11 +105,16 @@ impl Claude {
         let tls = TlsConnector::new()?;
         let agent = AgentBuilder::new()
             .tls_connector(Arc::new(tls))
+            .timeout_connect(CONNECT)
+            .timeout_read(QUIET)
             .build();
         Ok(Self { models, agent, key })
     }
 
     /// The model's answer to `prompt`, read until it ends or `stop` is set.
+    /// A request the API turns away for now (overloaded, rate limited, or
+    /// failing) is made again, up to [`RETRIES`] times, after the wait the
+    /// API asks for, or a growing one.
     pub fn complete(
         &self,
         prompt: &Prompt,
@@ -107,28 +122,41 @@ impl Claude {
     ) -> Result<Completion> {
         let model = self.models.of(prompt.params.tier);
         let fallbacks = !model.contains("haiku");
-        let request = self
-            .agent
-            .post(URL)
-            .set("x-api-key", &self.key)
-            .set("anthropic-version", VERSION)
-            .set("content-type", "application/json");
-        let request = match fallbacks {
-            true => request.set("anthropic-beta", FALLBACK),
-            false => request,
-        };
         let body = body(prompt, model, fallbacks).to_string();
-        let reply = request
-            .send_string(&body)
-            .map_err(|e| match e {
-                ureq::Error::Status(code, reply) => {
+        let mut tries = 0;
+        let reply = loop {
+            let request = self
+                .agent
+                .post(URL)
+                .set("x-api-key", &self.key)
+                .set("anthropic-version", VERSION)
+                .set("content-type", "application/json");
+            let request = match fallbacks {
+                true => request.set("anthropic-beta", FALLBACK),
+                false => request,
+            };
+            match request.send_string(&body) {
+                Ok(reply) => break reply,
+                Err(ureq::Error::Status(code, reply))
+                    if tries < RETRIES && passing(code) =>
+                {
+                    tries += 1;
+                    let asked = reply
+                        .header("retry-after")
+                        .and_then(|secs| secs.parse().ok())
+                        .map(Duration::from_secs);
+                    let wait = asked.unwrap_or(Duration::from_secs(1 << tries));
+                    pause(wait.min(LONGEST), stop)?;
+                },
+                Err(ureq::Error::Status(code, reply)) => {
                     let text = reply
                         .into_string()
                         .unwrap_or_default();
-                    anyhow!("The model's API answered {code}: {text}")
+                    bail!("The model's API answered {code}: {text}")
                 },
-                other => other.into(),
-            })?;
+                Err(other) => return Err(other.into()),
+            }
+        };
         read(BufReader::new(reply.into_reader()), stop)
     }
 }
@@ -193,11 +221,32 @@ fn content(part: &Part) -> Value {
     }
 }
 
+/// Whether a request the API answered with status `code` may pass if made
+/// again: a timeout, a conflict, a rate limit, or a failure on its side.
+fn passing(code: u16) -> bool {
+    matches!(code, 408 | 409 | 429) || code >= 500
+}
+
+/// Waits `wait`, failing at once if `stop` is set meanwhile.
+fn pause(wait: Duration, stop: &AtomicBool) -> Result<()> {
+    let steps = (wait.as_millis() / STEP.as_millis()).max(1);
+    (0..steps).try_for_each(|_| {
+        if stop.load(Ordering::Relaxed) {
+            bail!("Stopped.");
+        }
+        thread::sleep(STEP);
+        Ok(())
+    })
+}
+
 /// The answer the event stream `events` carries, read until it ends, or
-/// until `stop` is set; a declined question or an error event fails.
+/// until `stop` is set. It is an answer only if the stream ends, and the
+/// model ended its turn: a stream that breaks off, an answer cut short at
+/// its length limit, a declined question and an error event all fail.
 fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
     let mut markdown = String::new();
     let mut model = String::new();
+    let mut stopped = false;
     let mut ended = None;
     for line in events.lines() {
         if stop.load(Ordering::Relaxed) {
@@ -230,16 +279,20 @@ fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
                     .as_str()
                     .map(str::to_owned);
             },
+            Some("message_stop") => stopped = true,
             Some("error") => {
                 bail!("The model failed: {}", event["error"]["message"])
             },
             _ => {},
         }
     }
-    if ended.as_deref() == Some("refusal") {
-        bail!("The model declined the question.");
+    match (stopped, ended.as_deref()) {
+        (false, _) => bail!("The answer broke off."),
+        (true, Some("end_turn")) => Ok(Completion { markdown, model }),
+        (true, Some("max_tokens")) => bail!("The answer ran past its length."),
+        (true, Some("refusal")) => bail!("The model declined the question."),
+        (true, other) => bail!("The answer ended early: {other:?}."),
     }
-    Ok(Completion { markdown, model })
 }
 
 #[cfg(test)]
@@ -311,6 +364,25 @@ mod test {
     }
 
     #[test]
+    fn only_what_may_pass_later_is_tried_again() {
+        assert!(
+            [408, 409, 429, 500, 529]
+                .into_iter()
+                .all(passing)
+        );
+        assert!(
+            ![400, 401, 403, 404, 413]
+                .into_iter()
+                .any(passing)
+        );
+        let stop = AtomicBool::new(true);
+        assert!(
+            pause(Duration::from_secs(60), &stop).is_err(),
+            "at once"
+        );
+    }
+
+    #[test]
     fn the_answer_is_read_from_the_stream() {
         let stream = "event: message_start\n\
             data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\"}}\n\n\
@@ -318,13 +390,28 @@ mod test {
             data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\"}}\n\n\
             data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"It is \"}}\n\n\
             data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"$4$.\"}}\n\n\
-            data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
+            data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n\
+            data: {\"type\":\"message_stop\"}\n\n";
         let running = AtomicBool::new(false);
         let answer = read(Cursor::new(stream), &running).unwrap();
         assert_eq!(answer.markdown, "It is $4$.");
         assert_eq!(answer.model, "claude-opus-5-5");
         let refused = stream.replace("end_turn", "refusal");
         assert!(read(Cursor::new(refused), &running).is_err());
+        let long = stream.replace("end_turn", "max_tokens");
+        assert!(
+            read(Cursor::new(long), &running).is_err(),
+            "cut short"
+        );
+        let (broken, _) = stream.split_at(
+            stream
+                .find("data: {\"type\":\"message_stop")
+                .unwrap(),
+        );
+        assert!(
+            read(Cursor::new(broken), &running).is_err(),
+            "broke off"
+        );
         let stopped = AtomicBool::new(true);
         assert!(read(Cursor::new(stream), &stopped).is_err());
     }

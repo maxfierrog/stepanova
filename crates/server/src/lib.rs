@@ -11,6 +11,7 @@
 
 pub mod db;
 pub mod http;
+pub mod ink;
 pub mod reply;
 
 use std::fs;

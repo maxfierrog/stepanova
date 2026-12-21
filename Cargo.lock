@@ -1572,6 +1572,7 @@ dependencies = [
  "pulldown-cmark",
  "rusqlite",
  "stepanova-core",
+ "tiny-skia",
  "tokio",
  "ureq",
 ]

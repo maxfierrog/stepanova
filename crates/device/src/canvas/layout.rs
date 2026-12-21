@@ -6,6 +6,8 @@
 //! its own space; the layout is only how the view arranges frames, so it
 //! is never stored.
 
+use std::collections::HashMap;
+
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::GlyphID;
@@ -21,6 +23,7 @@ const GAP: i64 = 18 * 65_536;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Layout {
     frames: Vec<(GlyphID, Point, (Sp, Sp))>,
+    index: HashMap<GlyphID, usize>,
     width: Sp,
 }
 
@@ -28,14 +31,29 @@ pub(crate) struct Layout {
 
 impl Layout {
     /// The `frames`, each a glyph, the top left corner of its space, and
-    /// its size.
+    /// its size, from the top down.
     pub(crate) fn new(frames: Vec<(GlyphID, Point, (Sp, Sp))>) -> Self {
+        debug_assert!(
+            frames
+                .windows(2)
+                .all(|pair| pair[0].1.y <= pair[1].1.y),
+            "frames from the top down"
+        );
         let width = frames
             .iter()
             .map(|(.., (w, _))| *w)
             .max()
             .unwrap_or_default();
-        Self { frames, width }
+        let index = frames
+            .iter()
+            .enumerate()
+            .map(|(n, (id, ..))| (*id, n))
+            .collect();
+        Self {
+            frames,
+            index,
+            width,
+        }
     }
 
     /// Pages of `sizes`, in order, in a column.
@@ -70,18 +88,18 @@ impl Layout {
     /// The top left corner of frame `id`, which its space starts from, if
     /// it is a frame.
     pub(crate) fn offset(&self, id: GlyphID) -> Option<Point> {
-        self.frames
-            .iter()
-            .find(|(frame, ..)| *frame == id)
-            .map(|(_, at, _)| *at)
+        let (_, at, _) = self
+            .frames
+            .get(*self.index.get(&id)?)?;
+        Some(*at)
     }
 
     /// The size of frame `id`, if it is a frame.
     pub(crate) fn size(&self, id: GlyphID) -> Option<(Sp, Sp)> {
-        self.frames
-            .iter()
-            .find(|(frame, ..)| *frame == id)
-            .map(|(.., size)| *size)
+        let (.., size) = self
+            .frames
+            .get(*self.index.get(&id)?)?;
+        Some(*size)
     }
 
     /// The top left corner of page `n` of a book, whose frames are its

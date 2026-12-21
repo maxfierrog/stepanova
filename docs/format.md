@@ -784,16 +784,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 10:
+revision, `blake3`, and a newline. At revision 12:
 
 ```
-stepanova-store 1 10 blake3
+stepanova-store 1 12 blake3
 ```
 
 | `FORMAT` when the store opens           | Result                        |
 | --------------------------------------- | ----------------------------- |
 | the line for `REVISION`                 | opens                         |
-| the line for a revision in `READS`, 1-9 | rewritten for 10, then opens  |
+| the line for a revision in `READS`, 1-11 | rewritten for 12, then opens |
 | missing                                 | written, then opens           |
 | anything else, or unreadable            | the store is refused          |
 
@@ -888,6 +888,10 @@ The database runs with `journal_mode = WAL` and `synchronous = FULL`.
 |         | `n`    | INTEGER         | position from 0, oldest first      |
 |         | `mint` | BLOB            | `Mint`, unsealed                   |
 |         | `seq`  | INTEGER         | feed sequence of the write         |
+| `jobs`  | `ticket` | BLOB, key     | `Hash`, `raw 32`                   |
+|         | `session` | BLOB         | `DocID`                            |
+|         | `state` | BLOB           | `JobState`, unsealed               |
+|         | `seq`  | INTEGER         | feed sequence of the write         |
 | `feed`  | `seq`  | INTEGER, key    | autoincrement                      |
 |         | `doc`  | BLOB            | `DocID`                            |
 |         | `item` | BLOB            | `Item`, unsealed                   |
@@ -903,6 +907,7 @@ the row's `seq` is the write's sequence.
 | set a card    | `Card`, every field         | upsert into `cards`           |
 | add a version | `Mints`, every version      | insert into `mints`           |
 | delete        | `Deleted`                   | delete from `docs` only       |
+| a job's state | `Job`                       | upsert into `jobs`            |
 
 ### Contexts
 
@@ -962,9 +967,19 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 4   | `Delete` | doc `raw 16`                                       |
 | 5   | `Card`   | doc `raw 16`, fields `uint16`, `Card`              |
 | 6   | `Mint`   | doc `raw 16`, `Mint`                               |
+| 7   | `Ask`    | session `raw 16`, version `hash`, ticket `hash`,   |
+|     |          | turn `uint`                                        |
+| 8   | `Job`    | ticket `hash`                                      |
+| 9   | `Cancel` | ticket `hash`                                      |
 
 In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
+
+`Ask` puts the question turn `turn` of session `session` to the agent, as
+the checkpoint `version` (which the server must hold) has it, under
+`ticket`; the turn must be cut or pending there. Asking again under a
+ticket answers the job's state. `Job` asks for a job's state; `Cancel`
+takes a running job back, and answers its state.
 
 ### Response
 
@@ -976,6 +991,7 @@ holds card field bits.
 | 3   | `Conflict` | has head `bool`, head `hash` if has head    |
 | 4   | `Feed`     | `[Item]`, next `uint`                       |
 | 5   | `Refused`  | reason `str`                                |
+| 6   | `Job`      | `JobState`                                  |
 
 ### Item
 
@@ -985,6 +1001,20 @@ holds card field bits.
 | 1   | `Deleted` | doc `raw 16`                   |
 | 2   | `Card`    | doc `raw 16`, `Card`           |
 | 3   | `Mints`   | doc `raw 16`, `[Mint]`         |
+| 4   | `Job`     | ticket `hash`, `JobState`      |
+
+### JobState
+
+| Tag | State       | Fields after the tag                     |
+| --- | ----------- | ---------------------------------------- |
+| 0   | `Running`   |                                          |
+| 1   | `Done`      | `Answer`: `Reply`, label `str`, context  |
+|     |             | `hash`                                   |
+| 2   | `Failed`    | why `str`                                |
+| 3   | `Cancelled` |                                          |
+
+An `Answer`'s label is the grey line put under the reply, and its context
+names the question as the model read it (Server store, Contexts).
 
 ### Hello
 
@@ -1107,3 +1137,28 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
 - The vectors' header says an encoder change changes a vector, but vectors
   are never re-blessed and every sample must still encode as pinned. The
   code does not say how a change to an existing sample's bytes is pinned.
+
+### Before the format freezes (arch run 8, R-10)
+
+- **Unknown glyph and rich-text kinds.** Any other body tag is `Range`, and
+  both sides speak `Tree` 1, so an older build would refuse whole documents
+  once new kinds arrive. Choose an opaque kept kind (frozen, drawn as
+  nothing, swept conservatively) or a `Tree` schema bump per new kind,
+  server first; add a property test.
+- **Card.** It drops unknown tags, has five fixed field bits, and its fields
+  are duplicated in `Meta`. Before tags arrive: nest `Card` in `Meta` with
+  unchanged bytes, use typed field bits, and keep unknown tags through
+  merges.
+- **Last.** It is anchored to a page number; sessions reflow. Anchor it to
+  the glyph that owns the view (a page or a turn).
+- **Server store.** No schema version and no migrations; values stored
+  unsealed. Add both at the freeze.
+- **Refusals.** `Refused` carries every refusal as text; give it a typed
+  reason.
+- **Figures.** Write down the one-path SVG subset the server stores
+  (`<svg viewBox="0 0 w h"><path d="..."/></svg>`, absolute commands M, L,
+  Q, C, Z), and whether figure sizes are relative to the em.
+- **Residency.** A restore fetches everything; decide on a residency tag
+  and whether a card alone carries the document's kind.
+- **PDF region text for the agent.** Captures hold only rasters; carry the
+  text in the capture, or read the PDF on the server.

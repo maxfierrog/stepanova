@@ -9,6 +9,8 @@
 //! as a reply turn holding the reply's rich text. What each state of a turn
 //! may hold is decided here.
 
+use std::sync::Arc;
+
 use crate::codec::Decode;
 use crate::codec::Encode;
 use crate::codec::Error;
@@ -16,9 +18,15 @@ use crate::codec::Ext;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::edit::Edit;
+use crate::geom::Place;
 use crate::geom::Point;
 use crate::geom::Sp;
 use crate::glyph::Body;
+use crate::glyph::Doc;
+use crate::glyph::GlyphID;
+use crate::glyph::Tree;
+use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::richtext::Block;
 use crate::richtext::blocks_from;
@@ -121,6 +129,18 @@ pub struct Params {
     pub tier: Tier,
 }
 
+/// What the agent answered to a question: its reply, the grey line to put
+/// under it, and the hash of the context it saw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    /// The reply.
+    pub reply: Reply,
+    /// The grey line.
+    pub label: String,
+    /// The context.
+    pub context: Hash,
+}
+
 /// The agent's reply: its rich text, and the Markdown it was made from,
 /// replayed as context in later turns.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +181,150 @@ impl Turn {
             _ => false,
         }
     }
+}
+
+/// The edit that cuts turn `turn` of `doc` along `line`, in the turn's
+/// space, to ask with `params`: it removes every glyph lying wholly below
+/// the line and sets the turn cut, replacing any cut it had. Nothing unless
+/// the turn is a question still being written or cut, and the line has two
+/// points.
+pub fn cutoff(
+    doc: &Doc,
+    turn: GlyphID,
+    line: &[Point],
+    params: Params,
+) -> Option<Edit> {
+    let Some(Body::Turn(asked)) = doc.body(turn) else {
+        return None;
+    };
+    let open = matches!(asked.state, State::Open | State::Cut(_));
+    if asked.role != Role::Ask || !open || line.len() < 2 {
+        return None;
+    }
+    let cut = Cut {
+        line: line.to_vec(),
+        params,
+    };
+    let state = State::Cut(cut);
+    let removed = doc
+        .kids(turn)
+        .iter()
+        .filter(|kid| beneath(doc, **kid, line))
+        .map(|id| Edit::Remove { id: *id });
+    let set = Edit::Set {
+        body: Body::Turn(Box::new(Turn {
+            state,
+            role: Role::Ask,
+        })),
+        id: turn,
+    };
+    Some(Edit::Batch(removed.chain([set]).collect()))
+}
+
+/// The ticket an answer to turn `turn` of session `session` comes under,
+/// asked from version `version` with the record `seq` that sent it, so a
+/// question sent again after a cancel never reuses a ticket.
+pub fn ticket(session: DocID, version: &Hash, turn: GlyphID, seq: u64) -> Hash {
+    let mut w = Writer::new();
+    w.raw(session.bytes());
+    w.hash(version);
+    w.uint(turn.0);
+    w.uint(seq);
+    Hash::of(&w.finish())
+}
+
+/// The edit that sends turn `turn` of `doc` under `ticket`; nothing unless
+/// it is cut.
+pub fn pend(doc: &Doc, turn: GlyphID, ticket: Hash) -> Option<Edit> {
+    let Some(Body::Turn(asked)) = doc.body(turn) else {
+        return None;
+    };
+    let State::Cut(cut) = &asked.state else {
+        return None;
+    };
+    let state = State::Pending {
+        cut: cut.clone(),
+        ticket,
+    };
+    Some(set(turn, state, asked.role.clone()))
+}
+
+/// The edit that takes turn `turn` of `doc` back from the agent, cut as it
+/// was; nothing unless it is pending.
+pub fn cancel(doc: &Doc, turn: GlyphID) -> Option<Edit> {
+    let Some(Body::Turn(asked)) = doc.body(turn) else {
+        return None;
+    };
+    let State::Pending { cut, .. } = &asked.state else {
+        return None;
+    };
+    Some(set(
+        turn,
+        State::Cut(cut.clone()),
+        asked.role.clone(),
+    ))
+}
+
+/// The edit that puts `answer`, which came under `ticket`, into `doc`: it
+/// seals the pending turn with the context the agent saw, adds the reply
+/// below it as a turn of its own, and a new open turn below that. Nothing
+/// unless a turn is pending under that ticket.
+pub fn answer(doc: &Doc, ticket: &Hash, answer: Answer) -> Option<Edit> {
+    let turns = doc.kids(GlyphID::ROOT);
+    let (at, asked, cut) = turns
+        .iter()
+        .enumerate()
+        .find_map(|(at, id)| {
+            let Some(Body::Turn(turn)) = doc.body(*id) else {
+                return None;
+            };
+            match &turn.state {
+                State::Pending { ticket: t, cut } if t == ticket => {
+                    Some((at, *id, cut.clone()))
+                },
+                _ => None,
+            }
+        })?;
+    let Answer {
+        context,
+        reply,
+        label,
+    } = answer;
+    let sealed = State::Sealed {
+        context: Some(context),
+        cut: Some(cut),
+    };
+    let next = doc.next();
+    let reply = Tree {
+        kids: vec![Tree::leaf(
+            GlyphID(next + 1),
+            Body::Reply(Arc::new(reply)),
+        )],
+        ..Tree::leaf(
+            GlyphID(next),
+            Body::Turn(Box::new(Turn {
+                role: Role::Reply { label },
+                state: State::Sealed {
+                    context: None,
+                    cut: None,
+                },
+            })),
+        )
+    };
+    let open = Tree::leaf(
+        GlyphID(next + 2),
+        Body::Turn(Box::new(Turn::open())),
+    );
+    let place = |tree, n| Edit::Insert {
+        parent: GlyphID::ROOT,
+        at: (at + n) as u32,
+        tree,
+    };
+    Some(Edit::Batch(vec![
+        set(asked, sealed, Role::Ask),
+        place(reply, 1),
+        place(open, 2),
+    ]))
 }
 
 impl Encode for Session {
@@ -291,6 +455,100 @@ impl Decode for Reply {
     }
 }
 
+/// The edit that gives turn `id` `state`, as `role`'s.
+fn set(id: GlyphID, state: State, role: Role) -> Edit {
+    Edit::Set {
+        body: Body::Turn(Box::new(Turn { state, role })),
+        id,
+    }
+}
+
+/// Whether glyph `id` of `doc` lies wholly below `line`: every spot of a
+/// stroke, every corner of a portal's frame where it is placed.
+fn beneath(doc: &Doc, id: GlyphID, line: &[Point]) -> bool {
+    let points: Vec<Point> = match doc.body(id) {
+        Some(Body::Stroke(stroke)) => stroke
+            .spots()
+            .map(|spot| spot.at)
+            .collect(),
+        Some(Body::Portal(portal)) => {
+            let place = doc
+                .place(id)
+                .unwrap_or(Place::IDENTITY);
+            portal
+                .frame()
+                .map(|frame| {
+                    let (min, max) = (frame.min, frame.max);
+                    [
+                        min,
+                        Point::new(max.x, min.y),
+                        max,
+                        Point::new(min.x, max.y),
+                    ]
+                    .map(|corner| place.apply(corner))
+                    .to_vec()
+                })
+                .unwrap_or_default()
+        },
+        _ => Vec::new(),
+    };
+    !points.is_empty()
+        && points
+            .iter()
+            .all(|point| below(line, *point))
+}
+
+/// Whether `point` is strictly below `line`: below every segment of it
+/// over its x, the ends extended level to either side. Exact, in integers.
+fn below(line: &[Point], point: Point) -> bool {
+    let xs = line.iter().map(|p| p.x.0);
+    let (left, right) = (xs.clone().min(), xs.max());
+    let (Some(left), Some(right)) = (left, right) else {
+        return false;
+    };
+    let level = |x: i64| {
+        line.iter()
+            .filter(|p| p.x.0 == x)
+            .map(|p| p.y.0)
+            .max()
+    };
+    let x = point.x.0;
+    let end = match (x < left, x > right) {
+        (true, _) => level(left),
+        (_, true) => level(right),
+        _ => None,
+    };
+    if let Some(y) = end {
+        return point.y.0 > y;
+    }
+    line.windows(2)
+        .all(|pair| under(pair[0], pair[1], point))
+}
+
+/// Whether `point` is strictly below the segment from `a` to `b`, or the
+/// segment is not over its x.
+fn under(a: Point, b: Point, point: Point) -> bool {
+    let (x, y) = (i128::from(point.x.0), i128::from(point.y.0));
+    let (x0, y0, x1, y1) = (
+        i128::from(a.x.0),
+        i128::from(a.y.0),
+        i128::from(b.x.0),
+        i128::from(b.y.0),
+    );
+    if x < x0.min(x1) || x > x0.max(x1) {
+        return true;
+    }
+    if x0 == x1 {
+        return y > y0.max(y1);
+    }
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let cross = (y - y0) * dx - dy * (x - x0);
+    match dx > 0 {
+        true => cross > 0,
+        false => cross < 0,
+    }
+}
+
 /// Writes whether `value` is there, then it, if it is.
 fn optional<T>(
     w: &mut Writer,
@@ -307,17 +565,11 @@ fn optional<T>(
 mod test {
     use super::*;
 
-    use std::sync::Arc;
-
-    use crate::edit::Edit;
     use crate::edit::Refusal;
     use crate::glyph::Brush;
-    use crate::glyph::Doc;
-    use crate::glyph::GlyphID;
     use crate::glyph::Paint;
     use crate::glyph::Spot;
     use crate::glyph::Stroke;
-    use crate::glyph::Tree;
     use crate::richtext::Inline;
 
     fn cut() -> Cut {
@@ -424,6 +676,136 @@ mod test {
             Err(Refusal::Rejects(GlyphID(5))),
             "one reply, at the head of its turn"
         );
+    }
+
+    /// A stroke from `a` to `b`.
+    fn ink_from(a: (i64, i64), b: (i64, i64)) -> Body {
+        let spots = [a, b].map(|(x, y)| Spot {
+            at: Point::new(Sp(x), Sp(y)),
+            pressure: 100,
+        });
+        let brush = Brush {
+            version: 1,
+            min: Sp(10),
+            max: Sp(30),
+        };
+        let paint = Paint { tone: 0, color: 0 };
+        Body::Stroke(Stroke::new(brush, paint, &spots).unwrap())
+    }
+
+    fn point(x: i64, y: i64) -> Point {
+        Point::new(Sp(x), Sp(y))
+    }
+
+    #[test]
+    fn below_a_line_is_exact_and_extends_past_its_ends() {
+        let line = [point(0, 100), point(100, 200)];
+        assert!(below(&line, point(50, 151)));
+        assert!(
+            !below(&line, point(50, 150)),
+            "on the line is not below"
+        );
+        assert!(
+            below(&line, point(150, 201)),
+            "level past the right end"
+        );
+        assert!(
+            !below(&line, point(-10, 99)),
+            "level past the left end"
+        );
+        let bent = [point(0, 100), point(50, 300), point(100, 100)];
+        assert!(
+            !below(&bent, point(40, 200)),
+            "above the lowest part"
+        );
+        assert!(below(&bent, point(50, 301)));
+    }
+
+    #[test]
+    fn a_question_is_cut_sent_taken_back_sent_again_and_answered() {
+        let width = Sp(1_000_000);
+        let mut doc = Doc::new(Body::Session(Session { width }));
+        let insert = |parent, id, body, at| Edit::Insert {
+            tree: Tree::leaf(GlyphID(id), body),
+            parent,
+            at,
+        };
+        let open = Body::Turn(Box::new(Turn::open()));
+        doc.apply(&insert(GlyphID::ROOT, 1, open, 0))
+            .unwrap();
+        let strokes = [
+            ((0, 0), (90, 30)),
+            ((0, 50), (90, 150)),
+            ((0, 200), (90, 230)),
+        ];
+        strokes
+            .into_iter()
+            .zip(2..)
+            .for_each(|((a, b), id)| {
+                let at = id as u32 - 2;
+                doc.apply(&insert(GlyphID(1), id, ink_from(a, b), at))
+                    .unwrap();
+            });
+        let line = [point(0, 100), point(100, 120)];
+        let params = cut().params;
+        let cutting = cutoff(&doc, GlyphID(1), &line, params).unwrap();
+        doc.apply(&cutting).unwrap();
+        assert_eq!(
+            doc.kids(GlyphID(1)),
+            &[GlyphID(2), GlyphID(3)],
+            "the stroke across the line stays; the one below it goes"
+        );
+        let session = DocID::new([1; 16]);
+        let first = ticket(session, &Hash::of(b"v"), GlyphID(1), 7);
+        doc.apply(&pend(&doc, GlyphID(1), first).unwrap())
+            .unwrap();
+        assert!(
+            pend(&doc, GlyphID(1), first).is_none(),
+            "sent once"
+        );
+        doc.apply(&cancel(&doc, GlyphID(1)).unwrap())
+            .unwrap();
+        let again = ticket(session, &Hash::of(b"v"), GlyphID(1), 9);
+        assert_ne!(again, first, "a new send, a new ticket");
+        doc.apply(&pend(&doc, GlyphID(1), again).unwrap())
+            .unwrap();
+        let reply = Reply {
+            blocks: vec![Block::Para(vec![Inline::Text("Yes.".into())])],
+            source: "Yes.".into(),
+        };
+        let answered = Answer {
+            context: Hash::of(b"context"),
+            label: "Fast · low".into(),
+            reply,
+        };
+        assert!(
+            answer(&doc, &first, answered.clone()).is_none(),
+            "a stale ticket"
+        );
+        let edit = answer(&doc, &again, answered).unwrap();
+        doc.apply(&edit).unwrap();
+        let turns = doc.kids(GlyphID::ROOT).to_vec();
+        assert_eq!(
+            turns.len(),
+            3,
+            "the question, its reply, a new turn"
+        );
+        let state = |id| match doc.body(id) {
+            Some(Body::Turn(turn)) => turn.state.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(matches!(
+            state(turns[0]),
+            State::Sealed {
+                context: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(state(turns[2]), State::Open);
+        assert!(matches!(
+            doc.body(doc.kids(turns[1])[0]),
+            Some(Body::Reply(_))
+        ));
     }
 
     #[test]

@@ -14,6 +14,7 @@ use std::hash::Hash;
 
 use stepanova_core::hash::DeviceID;
 
+use crate::ports::Reach;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::keyboard::Key;
@@ -92,8 +93,8 @@ pub(crate) enum Pairing {
 /// What the pane shows: the servers to choose from and the one chosen,
 /// the server paired with and its token, if any, or the one Unpair put
 /// down, the code typed, a line saying how pairing goes, whether the
-/// server is in reach, and its identity and when the device last synced
-/// with it, if it has.
+/// server is in reach, or why not, and its identity and when the device
+/// last synced with it, if it has.
 pub(crate) struct Server {
     synced: Option<(DeviceID, String)>,
     paired: Option<(String, String)>,
@@ -102,7 +103,7 @@ pub(crate) struct Server {
     said: Option<String>,
     typing: Typing,
     chosen: usize,
-    online: bool,
+    reach: Reach,
     code: String,
 }
 
@@ -126,7 +127,7 @@ impl Server {
             typing: Typing::default(),
             code: String::new(),
             synced: None,
-            online: false,
+            reach: Reach::Down,
             said: None,
             undo: None,
             chosen: 0,
@@ -136,8 +137,8 @@ impl Server {
     }
 
     /// Takes the server as in reach, or not.
-    pub(crate) fn link(&mut self, online: bool) {
-        self.online = online;
+    pub(crate) fn link(&mut self, reach: Reach) {
+        self.reach = reach;
     }
 
     /// Takes that the device synced with the server whose identity is
@@ -248,7 +249,8 @@ impl Server {
         I: Copy + Eq + Hash + From<Id>,
     {
         let pane = I::from(Id::Code);
-        let state = (self.online, "Not paired", reach(self.online));
+        let up = self.reach == Reach::Up;
+        let state = (up, "Not paired", said(&self.reach));
         let mut y = status(scene, (y, pane), state);
         if self.undo.is_some() {
             button(scene, I::from(Id::Undo), (LEFT, y + 8), "Undo");
@@ -324,11 +326,12 @@ impl Server {
         I: Copy + Eq + Hash + From<Id>,
     {
         let pane = I::from(Id::Code);
-        let line = match (&self.synced, self.online) {
-            (Some((_, time)), true) => format!("Synced {time}"),
-            (_, online) => reach(online).to_owned(),
+        let line = match (&self.synced, &self.reach) {
+            (Some((_, time)), Reach::Up) => format!("Synced {time}"),
+            (_, reach) => said(reach).to_owned(),
         };
-        let state = (self.online, shown(address), line.as_str());
+        let up = self.reach == Reach::Up;
+        let state = (up, shown(address), line.as_str());
         let y = status(scene, (y, pane), state);
         button(
             scene,
@@ -386,9 +389,14 @@ where
     y + 50
 }
 
-/// Whether the server is in reach, as the status says it.
-fn reach(online: bool) -> &'static str {
-    if online { "Online" } else { "Offline" }
+/// Whether the server is in reach, as the status says it, or why not if
+/// it answers.
+fn said(reach: &Reach) -> &str {
+    match reach {
+        Reach::Unheard(why) | Reach::Refused(why) => why,
+        Reach::Down => "Offline",
+        Reach::Up => "Online",
+    }
 }
 
 /// The first eight bytes of the server's identity, as four groups of hex
@@ -434,7 +442,7 @@ where
         false => Look::ring(LINE_STRONG, STROKE_DEFAULT, 8.0),
     };
     scene.push(id, dot, look);
-    let at = Area::sized(LEFT + 120, y + 77, 600, 36);
+    let at = Area::sized(LEFT + 120, y + 77, 900, 36);
     widget::text(scene, id, at, line, BODY, TEXT_SECONDARY);
     y + 133
 }

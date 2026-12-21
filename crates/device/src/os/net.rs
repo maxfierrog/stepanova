@@ -28,6 +28,9 @@ use ureq::Response as Reply;
 
 /* CONSTANTS */
 
+/// Why the server takes nothing from a device it does not know.
+pub(crate) const NOT_PAIRED: &str =
+    "This device is not paired with the server.";
 const CONNECT: Duration = Duration::from_secs(5);
 const READ: Duration = Duration::from_secs(30);
 
@@ -132,7 +135,7 @@ impl error::Error for Refused {}
 fn denied(e: Error) -> anyhow::Error {
     match e {
         Error::Status(401, _) => Refused {
-            why: "This device is not paired with the server.".into(),
+            why: NOT_PAIRED.into(),
             again: Again::Allowed,
         }
         .into(),

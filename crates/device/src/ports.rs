@@ -94,8 +94,8 @@ pub(crate) enum Report {
     /// Whether a question waits for the version it was sent from to reach
     /// the server.
     Backing(Asked, bool),
-    /// The server can be reached, or cannot.
-    Link(bool),
+    /// Whether the server can be reached, and if not, why.
+    Link(Reach),
     /// A pass over the server, which is the one with this identity, ended
     /// well: everything asked of it is done.
     Synced(DeviceID),
@@ -109,6 +109,20 @@ pub(crate) enum Report {
     Tiers(u64, Vec<TierState>),
     /// The screen has stopped.
     Quit,
+}
+
+/// Whether the server can be reached, and if not, why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// It answers, but not as one this build can talk to: why.
+    Unheard(String),
+    /// It answers, but takes nothing from this device: why, as it said.
+    Refused(String),
+    /// It does not answer.
+    Down,
+    /// It said hello as one this build can talk to, and has not refused
+    /// the device since.
+    Up,
 }
 
 /// What reaches the screen: a pen sample or a command from the app.

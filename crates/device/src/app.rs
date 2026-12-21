@@ -61,6 +61,7 @@ use crate::ports::Cmd;
 use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
+use crate::ports::Reach;
 use crate::ports::Report;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
@@ -408,10 +409,11 @@ impl App {
                     .hear((asked.doc, asked.turn), told);
                 None
             },
-            Report::Link(online) => {
-                self.desk.link(online, &self.ports);
-                self.settings.server().link(online);
-                self.shelf.link(online);
+            Report::Link(reach) => {
+                let up = reach == Reach::Up;
+                self.desk.link(up, &self.ports);
+                self.settings.server().link(reach);
+                self.shelf.link(up);
                 None
             },
             Report::Synced(server) => {
@@ -1963,7 +1965,7 @@ mod test {
             .choose(select::Id::Done, &app.ports);
         let server = DeviceID::new([9; 16]);
         let reports = [
-            Report::Link(true),
+            Report::Link(Reach::Up),
             Report::Synced(server),
             Report::Tiers(0, Vec::new()),
             Report::Found("outer".into(), Ok(Vec::new())),
@@ -2102,7 +2104,7 @@ mod test {
     fn in_a_session_a_copy_pastes_into_the_open_turn() {
         let (mut app, dir) = stored("session-copy");
         app.session();
-        act(&mut app, Report::Link(true));
+        act(&mut app, Report::Link(Reach::Up));
         act(&mut app, Report::Stroke(1, line(500)));
         tap(
             &mut app,
@@ -2139,7 +2141,7 @@ mod test {
     fn a_question_sent_is_answered_into_its_session_once_left() {
         let (mut app, dir) = stored("ask");
         app.session();
-        act(&mut app, Report::Link(true));
+        act(&mut app, Report::Link(Reach::Up));
         act(&mut app, Report::Stroke(1, line(500)));
         tap(
             &mut app,

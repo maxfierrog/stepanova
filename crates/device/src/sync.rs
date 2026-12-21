@@ -15,6 +15,7 @@
 //! midway, is tried again whole, ever more slowly, until it can; between
 //! passes, the thread pulls now and then.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::error;
@@ -60,6 +61,7 @@ use crate::os::net::Refused;
 use crate::os::net::Remote;
 use crate::os::net::again;
 use crate::os::net::lost;
+use crate::ports::Reach;
 use crate::ports::Report;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
@@ -82,6 +84,8 @@ const ASKING: Duration = Duration::from_secs(3);
 /// The longest gap before a question is asked again, and the longest wait
 /// after a failed pass while questions are listed.
 const WAITING: Duration = Duration::from_secs(60);
+/// Why a search found nothing when the server did not answer.
+const UNREACHED: &str = "The server cannot be reached.";
 
 /* TYPE ALIASES */
 
@@ -118,6 +122,7 @@ pub(crate) enum Command {
 /// The sync thread's lines: to the server, to the store, and to the app,
 /// and who the device is.
 pub(crate) struct Mirror {
+    linked: RefCell<Option<Reach>>,
     reports: Sender<Report>,
     store: Sender<Task>,
     device: DeviceID,
@@ -159,6 +164,7 @@ impl Mirror {
         device: DeviceID,
     ) -> Self {
         Self {
+            linked: RefCell::new(None),
             reports,
             store,
             device,
@@ -195,7 +201,6 @@ impl Mirror {
         let mut pace = Pace::default();
         let mut backoff = RETRY;
         let mut failed = false;
-        let mut linked = None;
         loop {
             let Ok(listed) = self.ask(Task::Questions) else {
                 return;
@@ -224,21 +229,16 @@ impl Mirror {
             if pulls && passed.is_ok() {
                 pulled = Instant::now();
             }
-            let unheard = |e: &Error| lost(e) || e.is::<Unheard>();
-            let link = !matches!(&passed, Err(e) if unheard(e));
-            if linked.replace(link) != Some(link) {
-                let _ = self
-                    .reports
-                    .send(Report::Link(link));
-            }
             match passed {
                 Ok(()) => {
+                    self.reach(Reach::Up);
                     waiting.clear();
                     (failed, backoff) = (false, RETRY);
                 },
                 Err(e) if e.is::<Gone>() => return,
                 Err(e) => {
                     say(format_args!("stepanova: sync: {e:#}"));
+                    self.fell(&e, &mut waiting);
                     failed = true;
                     backoff = (backoff * 2).min(LONGEST);
                 },
@@ -277,6 +277,7 @@ impl Mirror {
             Err(e) if lost(&e) => return Err(e),
             Err(e) => return Err(Unheard(format!("{e:#}")).into()),
         };
+        self.heard();
         let server = theirs.device;
         let served = self.ask(|reply| Task::Serve { reply, server })?;
         let Some(rebased) = served else {
@@ -310,6 +311,67 @@ impl Mirror {
             .reports
             .send(Report::Synced(server));
         Ok(())
+    }
+
+    /// Tells the app the server said hello as one this build can talk to:
+    /// it is in reach, unless it has refused the device, which only a pass
+    /// going through belies.
+    fn heard(&self) {
+        let refused = matches!(*self.linked.borrow(), Some(Reach::Refused(_)));
+        if !refused {
+            self.reach(Reach::Up);
+        }
+    }
+
+    /// Tells the app what a pass that failed with `e` says: whether the
+    /// server is out of reach, cannot be talked to, or refuses the device;
+    /// and, for each search `waiting`, why it found nothing, so that none
+    /// waits for a pass to go through.
+    fn fell(&self, e: &Error, waiting: &mut BTreeSet<Command>) {
+        let refused = e
+            .downcast_ref::<Refused>()
+            .filter(|refused| refused.again == Again::Allowed);
+        let unheard = e.downcast_ref::<Unheard>();
+        let (reach, why) = match (refused, unheard) {
+            (Some(refused), _) => {
+                let why = refused.why.clone();
+                (Some(Reach::Refused(why.clone())), why)
+            },
+            (_, Some(Unheard(why))) => {
+                (Some(Reach::Unheard(why.clone())), why.clone())
+            },
+            _ if lost(e) => (Some(Reach::Down), UNREACHED.to_owned()),
+            _ => (None, format!("{e:#}")),
+        };
+        if let Some(reach) = reach {
+            self.reach(reach);
+        }
+        let searches: Vec<String> = waiting
+            .iter()
+            .filter_map(|command| match command {
+                Command::Search(query) => Some(query.clone()),
+                _ => None,
+            })
+            .collect();
+        waiting.retain(|command| !matches!(command, Command::Search(_)));
+        searches
+            .into_iter()
+            .for_each(|query| {
+                let found = Report::Found(query, Err(why.clone()));
+                let _ = self.reports.send(found);
+            });
+    }
+
+    /// Tells the app whether the server can be reached, if that changed.
+    fn reach(&self, reach: Reach) {
+        let before = self
+            .linked
+            .replace(Some(reach.clone()));
+        if before.as_ref() != Some(&reach) {
+            let _ = self
+                .reports
+                .send(Report::Link(reach));
+        }
     }
 
     /// Runs `command`, logging why if the server refuses it. Fails only if
@@ -951,6 +1013,8 @@ fn hello(device: DeviceID) -> Hello {
 mod test {
     use super::*;
 
+    use crate::os::net::NOT_PAIRED;
+
     use stepanova_core::meta::Root;
 
     use std::env;
@@ -1414,7 +1478,9 @@ mod test {
         passed(&mirror, &[], &mut cursor).unwrap();
         let early: Vec<Report> = answers
             .try_iter()
-            .filter(|report| !matches!(report, Report::Synced(_)))
+            .filter(|report| {
+                !matches!(report, Report::Synced(_) | Report::Link(_))
+            })
             .collect();
         let waits = |report: &Report| match report {
             Report::Backing(at, waits) => *at == asked && *waits,
@@ -1825,8 +1891,79 @@ mod test {
         let link = heard
             .recv_timeout(Duration::from_secs(10))
             .ok();
-        assert!(matches!(link, Some(Report::Link(false))), "down");
+        assert!(
+            matches!(link, Some(Report::Link(Reach::Unheard(_)))),
+            "cannot be talked to"
+        );
         drop((commands, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_server_refusing_the_device_says_so_and_answers_its_searches() {
+        let dir = scratch("refused");
+        let service = Service::open(&dir.join("server")).unwrap();
+        let (_service, base) = listening(service);
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (reports, heard) = channel();
+        let remote = Remote::new(&base);
+        let mirror = Mirror::new(remote, tasks.clone(), reports, device);
+        let search = Command::Search("outer".into());
+        let mut waiting = BTreeSet::from([Command::Pull, search]);
+        (0..2).for_each(|_| {
+            let failed = mirror.pass(&waiting, &mut 0, &mut Pace::default());
+            mirror.fell(&failed.unwrap_err(), &mut waiting);
+        });
+        let heard: Vec<Report> = heard.try_iter().collect();
+        let links: Vec<&Reach> = heard
+            .iter()
+            .filter_map(|report| match report {
+                Report::Link(reach) => Some(reach),
+                _ => None,
+            })
+            .collect();
+        let refused = Reach::Refused(NOT_PAIRED.into());
+        assert_eq!(links, [&Reach::Up, &refused], "and not up again");
+        let found: Vec<&Report> = heard
+            .iter()
+            .filter(|report| matches!(report, Report::Found(..)))
+            .collect();
+        assert!(
+            matches!(found[..], [Report::Found(query, Err(why))]
+                if query == "outer" && why == NOT_PAIRED),
+            "one answer, the refusal: {} answers",
+            found.len()
+        );
+        assert!(
+            waiting
+                .iter()
+                .all(|command| *command == Command::Pull)
+        );
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_link_is_up_from_the_hello_not_from_the_whole_pass() {
+        let dir = scratch("hello");
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (reports, heard) = channel();
+        let remote = Remote::new(&fleeting());
+        let mirror = Mirror::new(remote, tasks.clone(), reports, device);
+        let mut waiting = BTreeSet::from([Command::Pull]);
+        let failed = mirror.pass(&waiting, &mut 0, &mut Pace::default());
+        mirror.fell(&failed.unwrap_err(), &mut waiting);
+        let links: Vec<Reach> = heard
+            .try_iter()
+            .filter_map(|report| match report {
+                Report::Link(reach) => Some(reach),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(links, [Reach::Up, Reach::Down]);
+        drop((mirror, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
@@ -2097,7 +2234,13 @@ mod test {
         drop(tasks);
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
-        let Ok(Report::Filed(_, meta)) = filed.try_recv() else {
+        let restored = filed
+            .try_iter()
+            .find_map(|report| match report {
+                Report::Filed(_, meta) => Some(meta),
+                _ => None,
+            });
+        let Some(meta) = restored else {
             panic!("nothing restored");
         };
         assert_eq!((meta.mints.len(), meta.pages), (4, Some(3)));
@@ -2302,9 +2445,16 @@ mod test {
         let remote = Remote::new(&base);
         let mirror = Mirror::new(remote, tasks.clone(), reports, other);
         let sync = mirror.spawn(Vec::new(), 0);
-        let Ok(Report::Filed(restored, meta)) =
-            filed.recv_timeout(Duration::from_secs(20))
-        else {
+        let restored = iter::from_fn(|| {
+            filed
+                .recv_timeout(Duration::from_secs(20))
+                .ok()
+        })
+        .find_map(|report| match report {
+            Report::Filed(doc, meta) => Some((doc, meta)),
+            _ => None,
+        });
+        let Some((restored, meta)) = restored else {
             panic!("nothing restored");
         };
         assert_eq!(restored, doc);

@@ -191,6 +191,14 @@ impl Mirror {
                     waiting.retain(|command| !settled.contains(command));
                     (failed, backoff) = (false, RETRY);
                 },
+                Err(_)
+                    if self
+                        .store
+                        .send(Task::Close)
+                        .is_err() =>
+                {
+                    return;
+                },
                 Err(e) => {
                     say(format_args!("stepanova: sync: {e:#}"));
                     failed = true;

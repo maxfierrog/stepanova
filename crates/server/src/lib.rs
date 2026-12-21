@@ -8,6 +8,7 @@
 //! order it took them. A retried commit gets the answer the first got.
 
 pub mod db;
+pub mod http;
 
 use std::fs;
 use std::path::Path;

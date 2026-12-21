@@ -99,8 +99,9 @@ pub struct Link {
 /* IMPLEMENTATIONS */
 
 impl Link {
-    /// The links `doc` holds, in depth-first order, those inside other
-    /// portals included.
+    /// The links `doc` holds, in depth-first order: those inside copies
+    /// and in what is written over links included, those inside a link's
+    /// own content not, as they are only followed (Q-8, default (i)).
     pub fn all(doc: &Doc) -> Vec<Link> {
         held(doc, GlyphID::ROOT)
     }
@@ -199,10 +200,12 @@ fn held(doc: &Doc, id: GlyphID) -> Vec<Link> {
         Some(Body::Portal(portal)) if portal.linked => framed(doc, id, portal),
         _ => None,
     };
+    let frozen = |kid: &&GlyphID| doc.frozen(**kid);
     own.into_iter()
         .chain(
             doc.kids(id)
                 .iter()
+                .filter(|kid| !frozen(kid))
                 .flat_map(|kid| held(doc, *kid)),
         )
         .collect()
@@ -410,6 +413,55 @@ mod test {
             frame.min,
             Point::new(Sp(5), Sp(7)),
             "moved where it sits"
+        );
+    }
+
+    #[test]
+    fn a_link_inside_a_link_is_not_counted() {
+        let inner = Tree {
+            kids: vec![Tree {
+                kids: vec![stroke(13)],
+                ..Tree::leaf(GlyphID(12), Body::Snap)
+            }],
+            ..Tree::leaf(
+                GlyphID(11),
+                Body::Portal(Box::new(portal(true, 2))),
+            )
+        };
+        let outer = |linked| {
+            let snap = Tree {
+                kids: vec![inner.clone()],
+                ..Tree::leaf(GlyphID(2), Body::Snap)
+            };
+            let body = Body::Portal(Box::new(portal(linked, 1)));
+            let tree = Tree {
+                kids: vec![snap],
+                ..Tree::leaf(GlyphID(1), body)
+            };
+            let mut doc = Doc::new(Body::Canvas);
+            let insert = Edit::Insert {
+                parent: GlyphID::ROOT,
+                at: 0,
+                tree,
+            };
+            doc.apply(&insert).unwrap();
+            doc
+        };
+        let whens = |doc: &Doc| {
+            Link::all(doc)
+                .iter()
+                .map(|link| link.when)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            whens(&outer(true)),
+            [Stamp(1)],
+            "the inner only followed"
+        );
+        assert_eq!(
+            whens(&outer(false)),
+            [Stamp(2)],
+            "the inner, in a copy"
         );
     }
 

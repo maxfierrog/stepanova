@@ -9,6 +9,7 @@
 //! applied, for the journal.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::f64::consts::FRAC_PI_2;
@@ -52,7 +53,8 @@ use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 
-const REACH: i32 = 22;
+/// How near the eraser, in pixels, what it erases lies.
+pub(crate) const REACH: i32 = 22;
 const ROUND: i64 = 10;
 const ARC: usize = 4;
 /// How far past the panel an image's scaling reaches, and the grid its
@@ -405,22 +407,28 @@ impl Note {
             .unwrap_or_default()
     }
 
-    /// Erases every stroke and highlight near `at`. Everything one eraser
+    /// Erases every stroke and highlight near `at`, and the highlights
+    /// `marked`, which the paper found there. Everything one eraser
     /// contact erases is undone in one step, until [`Note::lift`] or any
     /// other change to the history. Returns the area to repaint.
-    pub(crate) fn erase(&mut self, at: Point) -> Area {
-        let gone: Vec<Edit> = self
+    pub(crate) fn erase(&mut self, at: Point, marked: &[GlyphID]) -> Area {
+        let near = self
             .shapes
             .iter()
-            .filter(|(id, _)| {
+            .filter(|(_, shape)| shape.near(at, REACH))
+            .map(|(id, _)| *id);
+        let gone: Vec<Edit> = near
+            .chain(marked.iter().copied())
+            .filter(|id| {
                 let ink = matches!(
-                    self.doc.body(**id),
+                    self.doc.body(*id),
                     Some(Body::Stroke(_) | Body::Highlight(_))
                 );
-                ink && !self.doc.frozen(**id)
+                ink && !self.doc.frozen(*id)
             })
-            .filter(|(_, shape)| shape.near(at, REACH))
-            .map(|(id, _)| Edit::Remove { id: *id })
+            .collect::<BTreeSet<GlyphID>>()
+            .into_iter()
+            .map(|id| Edit::Remove { id })
             .collect();
         if gone.is_empty() {
             return Area::default();
@@ -1174,7 +1182,7 @@ mod test {
             3,
             "the stroke, the frame and its copy"
         );
-        note.erase(Point::new(250, 100));
+        note.erase(Point::new(250, 100), &[]);
         assert_eq!(note.len(), 2, "the stroke goes, the link stays");
     }
 
@@ -1224,11 +1232,11 @@ mod test {
         note.add(line(black(), (0, 0), (100, 0)));
         note.add(line(black(), (0, 50), (100, 50)));
         note.add(line(black(), (0, 500), (100, 500)));
-        let area = note.erase(Point::new(50, 2));
+        let area = note.erase(Point::new(50, 2), &[]);
         assert_eq!(note.len(), 2);
         assert!(area.contains(Point::new(50, 0)));
         assert!(
-            note.erase(Point::new(50, 400))
+            note.erase(Point::new(50, 400), &[])
                 .empty()
         );
     }
@@ -1239,9 +1247,9 @@ mod test {
         note.add(line(black(), (0, 0), (100, 0)));
         note.add(line(black(), (0, 50), (100, 50)));
         note.add(line(black(), (0, 100), (100, 100)));
-        note.erase(Point::new(50, 0));
-        note.erase(Point::new(50, 50));
-        note.erase(Point::new(50, 100));
+        note.erase(Point::new(50, 0), &[]);
+        note.erase(Point::new(50, 50), &[]);
+        note.erase(Point::new(50, 100), &[]);
         note.lift();
         assert_eq!(note.len(), 0);
         note.undo();
@@ -1249,9 +1257,9 @@ mod test {
         note.redo();
         assert_eq!(note.len(), 0);
         note.undo();
-        note.erase(Point::new(50, 0));
+        note.erase(Point::new(50, 0), &[]);
         note.lift();
-        note.erase(Point::new(50, 50));
+        note.erase(Point::new(50, 50), &[]);
         note.undo();
         assert_eq!(note.len(), 2, "a new contact is a new step");
     }
@@ -1262,12 +1270,12 @@ mod test {
         note.add(line(black(), (0, 0), (100, 0)));
         note.add(line(black(), (0, 50), (100, 50)));
         note.add(line(black(), (0, 100), (100, 100)));
-        note.erase(Point::new(50, 0));
+        note.erase(Point::new(50, 0), &[]);
         note.lift();
-        note.erase(Point::new(50, 50));
+        note.erase(Point::new(50, 50), &[]);
         note.undo();
         assert_eq!(note.len(), 2);
-        note.erase(Point::new(50, 100));
+        note.erase(Point::new(50, 100), &[]);
         note.lift();
         note.undo();
         assert_eq!(
@@ -1284,7 +1292,7 @@ mod test {
         note.add(line(black(), (0, 0), (100, 0)));
         note.add(line(black(), (0, 50), (100, 50)));
         let both = seal(&note.doc().tree());
-        note.erase(Point::new(50, 0));
+        note.erase(Point::new(50, 0), &[]);
         assert_eq!(note.len(), 1);
         assert!(
             note.undo()
@@ -1305,7 +1313,7 @@ mod test {
     fn every_applied_edit_is_logged_and_replays() {
         let mut note = Note::default();
         note.add(line(black(), (0, 0), (100, 0)));
-        note.erase(Point::new(50, 0));
+        note.erase(Point::new(50, 0), &[]);
         note.undo();
         let edits = note.drain();
         assert_eq!(edits.len(), 3);
@@ -1438,7 +1446,7 @@ mod test {
                 .map(|shape| shape.bounds)
                 .collect()
         };
-        note.erase(Point::new(250, 700));
+        note.erase(Point::new(250, 700), &[]);
         note.lift();
         assert_eq!(note.len(), 1, "the copy's stroke is erased");
         note.undo();

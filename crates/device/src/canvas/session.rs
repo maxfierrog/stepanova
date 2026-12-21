@@ -162,7 +162,7 @@ enum Inside {
     /// An answer's sheet: its text laid out, its grey line, and the
     /// highlights on its text; `id` is its reply turn.
     Answer {
-        marks: Vec<Highlight>,
+        marks: Vec<(GlyphID, Highlight)>,
         label: String,
         id: GlyphID,
         flow: Laid,
@@ -360,7 +360,7 @@ impl Turns {
         let px = &mut strip.pixels();
         seen.iter()
             .flat_map(|bubble| self.bands(bubble))
-            .for_each(|band| Shape::bands(&band, view).paint(px));
+            .for_each(|(_, band)| Shape::bands(&band, view).paint(px));
         seen.iter()
             .flat_map(|bubble| bubble.cut().windows(2))
             .for_each(|pair| {
@@ -467,15 +467,15 @@ impl Turns {
             .collect()
     }
 
-    /// The highlights on the answer `bubble` holds, as bands along its
-    /// lines, each line's box in document space.
-    fn bands(&self, bubble: &Bubble) -> Vec<Highlight> {
+    /// The highlights on the answer `bubble` holds, each as bands along
+    /// its lines, each line's box in document space, with its glyph.
+    fn bands(&self, bubble: &Bubble) -> Vec<(GlyphID, Highlight)> {
         let Inside::Answer { marks, flow, .. } = &bubble.inside else {
             return Vec::new();
         };
         marks
             .iter()
-            .map(|mark| {
+            .map(|(id, mark)| {
                 let (from, to) = (mark.span.from, mark.span.to);
                 let mut lines: Vec<Rect> = Vec::new();
                 self.words(bubble, &flow.0)
@@ -490,14 +490,41 @@ impl Turns {
                     .into_iter()
                     .map(|line| (0, line))
                     .collect();
-                Highlight {
+                let band = Highlight {
                     span: Span {
                         quads,
                         ..mark.span.clone()
                     },
                     paint: mark.paint,
-                }
+                };
+                (*id, band)
             })
+            .collect()
+    }
+
+    /// The highlights on the answers that lie within `reach` pixels of `at`
+    /// on the screen, as `view` shows them: what an eraser there takes.
+    pub(crate) fn marked(
+        &self,
+        at: Point,
+        reach: i32,
+        view: &Viewport,
+    ) -> Vec<GlyphID> {
+        let near = |rect: &Rect| {
+            area(view, *rect)
+                .grow(reach)
+                .contains(at)
+        };
+        self.bubbles
+            .iter()
+            .flat_map(|bubble| self.bands(bubble))
+            .filter(|(_, band)| {
+                band.span
+                    .quads
+                    .iter()
+                    .any(|(_, rect)| near(rect))
+            })
+            .map(|(id, _)| id)
             .collect()
     }
 
@@ -807,12 +834,13 @@ fn boxes(
     }
 }
 
-/// The highlights on the text of reply turn `id` of `doc`.
-fn highlights(doc: &Doc, id: GlyphID) -> Vec<Highlight> {
+/// The highlights on the text of reply turn `id` of `doc`, each with its
+/// glyph.
+fn highlights(doc: &Doc, id: GlyphID) -> Vec<(GlyphID, Highlight)> {
     doc.kids(id)
         .iter()
         .filter_map(|kid| match doc.body(*kid) {
-            Some(Body::Highlight(mark)) => Some(mark.clone()),
+            Some(Body::Highlight(mark)) => Some((*kid, mark.clone())),
             _ => None,
         })
         .collect()
@@ -890,6 +918,8 @@ fn area(view: &Viewport, rect: Rect) -> Area {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use crate::canvas::note::REACH;
 
     use stepanova_core::edit::Edit;
     use stepanova_core::glyph::Brush;
@@ -1203,8 +1233,8 @@ mod test {
             (id, "Cover")
         );
         let at = doc.kids(id).len() as u32;
-        let tree =
-            Tree::leaf(GlyphID(doc.next()), Body::Highlight(mark.clone()));
+        let glyph = GlyphID(doc.next());
+        let tree = Tree::leaf(glyph, Body::Highlight(mark.clone()));
         doc.apply(&Edit::Insert {
             parent: id,
             tree,
@@ -1213,8 +1243,26 @@ mod test {
         .expect("a reply takes it");
         let marked = Turns::new(&doc, None, &Heard::new()).unwrap();
         let bands = marked.bands(&marked.bubbles[1]);
-        assert_eq!(bands[0].span.quads.len(), 1, "one line's band");
+        let [(banded, band)] = &bands[..] else {
+            panic!("one band: {bands:?}");
+        };
+        assert_eq!(*banded, glyph);
+        let [(_, line)] = band.span.quads[..] else {
+            panic!("one line's band");
+        };
         let view = marked.fit(1620);
+        let on = view.px(geom::Point::new(
+            Sp((line.min.x.0 + line.max.x.0) / 2),
+            Sp((line.min.y.0 + line.max.y.0) / 2),
+        ));
+        let erased = marked.marked(on, REACH, &view);
+        assert_eq!(erased, [glyph], "the eraser takes it");
+        let off = Point::new(on.x, on.y + 200);
+        assert!(
+            marked
+                .marked(off, REACH, &view)
+                .is_empty()
+        );
         let (sheet, open) = (&marked.bubbles[1], &marked.bubbles[2]);
         let foot = view.px(open.rect.max).y;
         let below = Area::sized(0, foot + 200, 1620, 100);

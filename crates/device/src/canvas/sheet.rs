@@ -46,6 +46,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::canvas::note::Note;
+use crate::canvas::note::REACH;
 use crate::canvas::panels::Access;
 use crate::canvas::panels::Paging;
 use crate::canvas::paper::Paper;
@@ -832,12 +833,18 @@ impl Sheet {
         Some(self.note.mark(marks).join(wet))
     }
 
-    /// Erases the strokes near `at`, letting go of what is chosen.
+    /// Erases the strokes and highlights near `at`, those on a session's
+    /// answers among them, letting go of what is chosen.
     pub(super) fn erase(&mut self, at: Point) -> (Area, Class) {
         if !self.access().writable() {
             return (Area::default(), Class::Mark);
         }
-        let erased = self.note.erase(at);
+        let view = self.note.view();
+        let marked = match &self.paper {
+            Paper::Session(turns) => turns.marked(at, REACH, &view),
+            Paper::Book(_) | Paper::Note => Vec::new(),
+        };
+        let erased = self.note.erase(at, &marked);
         (erased.join(self.unchoose()), Class::Mark)
     }
 }

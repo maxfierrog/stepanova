@@ -9,6 +9,8 @@
 //! lists on every pass.
 
 use anyhow::Result;
+use std::collections::BTreeSet;
+
 use stepanova_core::edit::Edit;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -43,9 +45,13 @@ pub(crate) struct Questions {
 /* IMPLEMENTATIONS */
 
 impl Questions {
-    /// Whether it lists nothing.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.asking.is_empty() && self.cancelling.is_empty()
+    /// The ticket of every question it lists.
+    pub(crate) fn tickets(&self) -> BTreeSet<Hash> {
+        self.asking
+            .iter()
+            .map(|asked| asked.ticket)
+            .chain(self.cancelling.iter().copied())
+            .collect()
     }
 }
 

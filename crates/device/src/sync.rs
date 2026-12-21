@@ -23,6 +23,7 @@ use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::Error;
 use anyhow::Result;
@@ -74,8 +75,10 @@ const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 const LONGEST: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_secs(15 * 60);
 const RETRY: Duration = Duration::from_secs(5);
+/// The first gap before a question is asked again.
 const ASKING: Duration = Duration::from_secs(3);
-/// The longest wait after a failed pass while questions are listed.
+/// The longest gap before a question is asked again, and the longest wait
+/// after a failed pass while questions are listed.
 const WAITING: Duration = Duration::from_secs(60);
 
 /* TYPE ALIASES */
@@ -111,6 +114,14 @@ pub(crate) struct Mirror {
     store: Sender<Task>,
     device: DeviceID,
     remote: Remote,
+}
+
+/// When each question the store lists is next put to the server: at once
+/// when it is new, then after a gap that grows by half with each asking,
+/// from [`ASKING`] to [`WAITING`].
+#[derive(Default)]
+struct Pace {
+    due: BTreeMap<Hash, (Instant, Duration)>,
 }
 
 /// What the feed says of one document, folded to the latest.
@@ -165,7 +176,9 @@ impl Mirror {
 
 impl Mirror {
     fn run(&self, inbox: &Receiver<Command>, mut cursor: u64) {
+        let mut pulled = Instant::now();
         let mut waiting = BTreeSet::new();
+        let mut pace = Pace::default();
         let mut backoff = RETRY;
         let mut failed = false;
         let mut linked = None;
@@ -173,11 +186,17 @@ impl Mirror {
             let Ok(listed) = self.ask(Task::Questions) else {
                 return;
             };
-            let questions = listed.is_some_and(|listed| !listed.is_empty());
-            let idle = waiting.is_empty() && !questions;
-            match inbox.recv_timeout(wait(failed, backoff, questions)) {
+            let tickets = listed
+                .unwrap_or_default()
+                .tickets();
+            let pull = POLL.saturating_sub(pulled.elapsed());
+            let next = pace
+                .next(&tickets, Instant::now())
+                .min(pull);
+            let questions = !tickets.is_empty();
+            match inbox.recv_timeout(wait(failed, backoff, questions, next)) {
                 Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) if idle => {
+                Err(RecvTimeoutError::Timeout) if pulled.elapsed() >= POLL => {
                     waiting.insert(Command::Pull);
                 },
                 Err(RecvTimeoutError::Timeout) => {},
@@ -186,7 +205,11 @@ impl Mirror {
                 },
             }
             waiting.extend(inbox.try_iter());
-            let passed = self.pass(&waiting, &mut cursor);
+            let pulls = waiting.contains(&Command::Pull);
+            let passed = self.pass(&waiting, &mut cursor, &mut pace);
+            if pulls && passed.is_ok() {
+                pulled = Instant::now();
+            }
             let link = !matches!(&passed, Err(e) if lost(e));
             if linked.replace(link) != Some(link) {
                 let _ = self
@@ -209,15 +232,16 @@ impl Mirror {
     }
 
     /// One pass over the server, in phases: a hello; the pushes among
-    /// `commands`; the questions the store lists, taken back, then asked;
-    /// then the deletes, the pull and the tiers among `commands`. What the
-    /// server refuses is logged and passed over. Fails, for the whole pass
-    /// to be tried again, if the server or the store cannot be reached or
-    /// understood, or stops answering midway.
+    /// `commands`; the questions the store lists that `pace` says are due,
+    /// taken back, then asked; then the deletes, the pull and the tiers
+    /// among `commands`. What the server refuses is logged and passed over.
+    /// Fails, for the whole pass to be tried again, if the server or the
+    /// store cannot be reached or understood, or stops answering midway.
     fn pass(
         &self,
         commands: &BTreeSet<Command>,
         cursor: &mut u64,
+        pace: &mut Pace,
     ) -> Result<()> {
         let ours = hello(self.device);
         let request = Request::Hello(ours.clone());
@@ -245,7 +269,7 @@ impl Mirror {
         };
         pick(|command| matches!(command, Command::Push(_)))
             .try_for_each(|command| self.perform(command, cursor))?;
-        self.questions()?;
+        self.questions(pace)?;
         pick(|command| matches!(command, Command::Delete(_)))
             .chain(pick(|command| matches!(command, Command::Pull)))
             .chain(pick(|command| {
@@ -277,16 +301,19 @@ impl Mirror {
     }
 
     /// Takes back every question the store lists to take back, then asks
-    /// every other question it lists, as [`Mirror::asked`] does. What fails
-    /// is logged and tried again on the next pass; a question the server
-    /// refuses for good is reported failed, saying why.
-    fn questions(&self) -> Result<()> {
+    /// every other question it lists, as [`Mirror::asked`] does: those
+    /// `pace` says are due. What fails is logged and tried again when due;
+    /// a question the server refuses for good is reported failed, saying
+    /// why.
+    fn questions(&self, pace: &mut Pace) -> Result<()> {
         let Some(listed) = self.ask(Task::Questions)? else {
             bail!("The store cannot list its questions.");
         };
+        let due = pace.take(&listed.tickets(), Instant::now());
         listed
             .cancelling
             .iter()
+            .filter(|ticket| due.contains(ticket))
             .try_for_each(|ticket| match self.cancel(*ticket) {
                 Err(e) if fatal(&e) => Err(e),
                 Err(e) => {
@@ -300,6 +327,7 @@ impl Mirror {
         listed
             .asking
             .iter()
+            .filter(|asked| due.contains(&asked.ticket))
             .filter(|asked| {
                 !listed
                     .cancelling
@@ -699,16 +727,64 @@ impl Mirror {
     }
 }
 
+impl Pace {
+    /// Those of `tickets`, every question listed, that are due `now`, noted
+    /// as asked then; every other question is forgotten.
+    fn take(
+        &mut self,
+        tickets: &BTreeSet<Hash>,
+        now: Instant,
+    ) -> BTreeSet<Hash> {
+        self.due
+            .retain(|ticket, _| tickets.contains(ticket));
+        let due: BTreeSet<Hash> = tickets
+            .iter()
+            .filter(|ticket| {
+                self.due
+                    .get(ticket)
+                    .is_none_or(|(at, _)| *at <= now)
+            })
+            .copied()
+            .collect();
+        due.iter().for_each(|ticket| {
+            let gap = self
+                .due
+                .get(ticket)
+                .map_or(ASKING, |(_, gap)| (*gap * 3 / 2).min(WAITING));
+            self.due
+                .insert(*ticket, (now + gap, gap));
+        });
+        due
+    }
+
+    /// How long after `now` the first of `tickets` is due; at once if one
+    /// is new, and [`POLL`] if there are none.
+    fn next(&self, tickets: &BTreeSet<Hash>, now: Instant) -> Duration {
+        tickets
+            .iter()
+            .map(|ticket| match self.due.get(ticket) {
+                Some((at, _)) => at.saturating_duration_since(now),
+                None => Duration::ZERO,
+            })
+            .min()
+            .unwrap_or(POLL)
+    }
+}
+
 /// How long the sync thread waits for a command before its next pass,
 /// `questions` saying whether the store lists any: after a failed pass,
-/// `backoff`, but no more than [`WAITING`] while questions wait; while they
-/// wait, [`ASKING`]; and otherwise [`POLL`].
-fn wait(failed: bool, backoff: Duration, questions: bool) -> Duration {
+/// `backoff`, but no more than [`WAITING`] while questions wait; else until
+/// `next`, when a question or the pull is next due.
+fn wait(
+    failed: bool,
+    backoff: Duration,
+    questions: bool,
+    next: Duration,
+) -> Duration {
     match (failed, questions) {
         (true, true) => backoff.min(WAITING),
-        (false, true) => ASKING,
         (true, false) => backoff,
-        (false, false) => POLL,
+        (false, _) => next,
     }
 }
 
@@ -953,7 +1029,7 @@ mod test {
     ) -> Result<()> {
         let commands = commands.iter().copied().collect();
         mirror
-            .pass(&commands, cursor)
+            .pass(&commands, cursor, &mut Pace::default())
             .map(drop)
     }
 
@@ -1417,13 +1493,72 @@ mod test {
     }
 
     #[test]
+    fn a_question_is_asked_at_once_then_less_and_less_often() {
+        let (one, two) = (Hash::of(b"one"), Hash::of(b"two"));
+        let start = Instant::now();
+        let mut pace = Pace::default();
+        let both = BTreeSet::from([one, two]);
+        assert_eq!(
+            pace.next(&BTreeSet::new(), start),
+            POLL,
+            "nothing due"
+        );
+        assert_eq!(
+            pace.next(&both, start),
+            Duration::ZERO,
+            "new, at once"
+        );
+        assert_eq!(pace.take(&both, start), both);
+        assert_eq!(pace.next(&both, start), ASKING);
+        let soon = start + Duration::from_secs(1);
+        assert!(
+            pace.take(&both, soon).is_empty(),
+            "not again so soon"
+        );
+        let gaps: Vec<Duration> = (0..12)
+            .scan(start + ASKING, |at, _| {
+                pace.take(&BTreeSet::from([one]), *at);
+                let gap = pace.next(&BTreeSet::from([one]), *at);
+                *at += gap;
+                Some(gap)
+            })
+            .collect();
+        assert!(
+            gaps.windows(2)
+                .all(|pair| pair[0] <= pair[1]),
+            "{gaps:?}"
+        );
+        assert_eq!(
+            gaps.last(),
+            Some(&WAITING),
+            "a minute at the most"
+        );
+        let later = start + Duration::from_secs(600);
+        assert_eq!(
+            pace.take(&both, later),
+            BTreeSet::from([one, two]),
+            "both due"
+        );
+        pace.take(&BTreeSet::from([one]), later);
+        assert_eq!(
+            pace.next(&both, later),
+            Duration::ZERO,
+            "a question listed again is new"
+        );
+    }
+
+    #[test]
     fn a_failing_link_is_tried_again_within_a_minute_while_questions_wait() {
         let long = Duration::from_secs(15 * 60);
-        assert_eq!(wait(true, long, true), WAITING);
+        assert_eq!(wait(true, long, true, ASKING), WAITING);
         assert!(WAITING <= Duration::from_secs(60));
-        assert_eq!(wait(true, long, false), long, "nothing waits");
-        assert_eq!(wait(false, long, true), ASKING);
-        assert_eq!(wait(false, RETRY, false), POLL);
+        assert_eq!(
+            wait(true, long, false, POLL),
+            long,
+            "nothing waits"
+        );
+        assert_eq!(wait(false, long, true, ASKING), ASKING);
+        assert_eq!(wait(false, RETRY, false, POLL), POLL);
     }
 
     #[test]

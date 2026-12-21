@@ -584,7 +584,7 @@ impl Doc {
             });
         let takes = match self.lax {
             true => holds(&host.body, at as usize, &tree.body),
-            false => accepts(&host.body, at as usize, &tree.body),
+            false => accepts(&host.body, at as usize, (&tree.body, tree.place)),
         };
         let fits = takes
             && nests(tree)
@@ -777,7 +777,7 @@ impl Doc {
             });
         let takes = match self.lax {
             true => holds(&up.body, at, body),
-            false => accepts(&up.body, at, body),
+            false => accepts(&up.body, at, (body, node.place)),
         };
         if !takes || !held {
             return Err(Refusal::Rejects(id));
@@ -883,13 +883,15 @@ fn holds(parent: &Body, at: usize, kid: &Body) -> bool {
     match (parent, kid) {
         (Body::Opaque(_), _) | (_, Body::Opaque(_)) => true,
         (Body::Turn(turn), kid) => turn.holds(at, kid),
-        _ => accepts(parent, at, kid),
+        _ => accepts(parent, at, (kid, Place::IDENTITY)),
     }
 }
 
-fn accepts(parent: &Body, at: usize, kid: &Body) -> bool {
+/// Whether `parent` takes `kid`, placed at its place, at index `at`, as an
+/// edit puts it there.
+fn accepts(parent: &Body, at: usize, (kid, place): (&Body, Place)) -> bool {
     match (parent, kid) {
-        (Body::Turn(turn), kid) => turn.accepts(at, kid),
+        (Body::Turn(turn), kid) => turn.accepts(at, kid, place),
         (Body::Session(_), Body::Turn(_)) => true,
         (Body::Portal(_), Body::Snap) => at == 0,
         (Body::Portal(_), Body::Stroke(_)) => at > 0,

@@ -502,7 +502,8 @@ anything in it, is held anywhere and taken nowhere.
 | others    | nothing                                    |
 
 A question holds strokes and portals, and takes new ones only while it is
-open or cut, a cut one no stroke lying wholly below its cut (loading does
+open or cut, a cut one no stroke or portal lying wholly below its cut (a
+portal by its frame's corners where it is placed) (loading does
 not check this, so older sessions still load); once it is pending or
 answered, everything below it is frozen: nothing in it is inserted or
 removed. A reply turn holds a `Reply`

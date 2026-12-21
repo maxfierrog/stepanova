@@ -249,6 +249,8 @@ mod test {
     use crate::glyph::Spot;
     use crate::glyph::Stroke;
     use crate::hash::Hash;
+    use crate::session;
+    use crate::session::Params;
     use crate::version::Semver;
 
     fn line(x: i64, y: i64) -> Body {
@@ -425,6 +427,35 @@ mod test {
         into.apply(&edit).unwrap();
         assert_eq!(into.kids(GlyphID::ROOT).len(), 3);
         assert!(take(&doc, &rect(0, 0, 5, 5), false).is_none());
+    }
+
+    #[test]
+    fn a_portal_pasted_wholly_below_a_fresh_cut_is_refused() {
+        let source = note(vec![line(100, 200)]);
+        let entry = take(&source, &rect(90, 190, 300, 300), false).unwrap();
+        let mut doc = session::new(Sp(10_000));
+        let ink = Edit::Insert {
+            tree: Tree::leaf(GlyphID(2), line(0, 0)),
+            parent: GlyphID(1),
+            at: 0,
+        };
+        doc.apply(&ink).unwrap();
+        let level = [
+            Point::new(Sp(0), Sp(100)),
+            Point::new(Sp(10_000), Sp(100)),
+        ];
+        let params = Params::default();
+        let cut = session::cutoff(&doc, GlyphID(1), &level, params).unwrap();
+        doc.apply(&cut).unwrap();
+        let at = |y| Place::new(1, 1, Point::new(Sp(0), Sp(y))).unwrap();
+        let end = doc.kids(GlyphID(1)).len() as u32;
+        let below = paste(&doc, GlyphID(1), end, &entry, at(500));
+        assert!(doc.apply(&below).is_err(), "as ink there is");
+        let across = paste(&doc, GlyphID(1), end, &entry, at(0));
+        assert!(
+            doc.apply(&across).is_ok(),
+            "reaching above the cut"
+        );
     }
 
     #[test]

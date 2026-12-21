@@ -237,15 +237,18 @@ impl Turn {
     }
 
     /// Whether it may take `kid` at index `at`: what it holds, while it
-    /// may still change. A reply takes highlights at any time; a question
-    /// takes ink and portals only while it is written or cut, and once cut
-    /// no ink wholly below its cut, which its question would not ask.
-    pub fn accepts(&self, at: usize, kid: &Body) -> bool {
-        let under = match (self, kid) {
-            (Turn::Ask(Stage::Cut(cut)), Body::Stroke(stroke)) => stroke
-                .spots()
-                .all(|spot| below(&cut.line, spot.at)),
-            _ => false,
+    /// may still change, placed at `place`. A reply takes highlights at any
+    /// time; a question takes ink and portals only while it is written or
+    /// cut, and once cut none lying wholly below its cut, which its question
+    /// would not ask.
+    pub fn accepts(&self, at: usize, kid: &Body, place: Place) -> bool {
+        let under = match self {
+            Turn::Ask(Stage::Cut(cut)) => {
+                let corners = corners(kid, place);
+                let below = |point: &Point| below(&cut.line, *point);
+                !corners.is_empty() && corners.iter().all(below)
+            },
+            Turn::Ask(_) | Turn::Reply { .. } => false,
         };
         !self.frozen() && !under && self.holds(at, kid)
     }
@@ -846,30 +849,36 @@ pub fn beneath(doc: &Doc, id: GlyphID, line: &[Point]) -> bool {
 /// spot of a stroke, every corner of a portal's frame where it is placed;
 /// none for anything else.
 pub fn points(doc: &Doc, id: GlyphID) -> Vec<Point> {
-    match doc.body(id) {
-        Some(Body::Stroke(stroke)) => stroke
+    let place = doc
+        .place(id)
+        .unwrap_or(Place::IDENTITY);
+    doc.body(id)
+        .map(|body| corners(body, place))
+        .unwrap_or_default()
+}
+
+/// The points that bound `body` placed at `place`: a stroke's spots, or a
+/// portal's frame's corners; none for anything else.
+pub fn corners(body: &Body, place: Place) -> Vec<Point> {
+    match body {
+        Body::Stroke(stroke) => stroke
             .spots()
             .map(|spot| spot.at)
             .collect(),
-        Some(Body::Portal(portal)) => {
-            let place = doc
-                .place(id)
-                .unwrap_or(Place::IDENTITY);
-            portal
-                .frame()
-                .map(|frame| {
-                    let (min, max) = (frame.min, frame.max);
-                    [
-                        min,
-                        Point::new(max.x, min.y),
-                        max,
-                        Point::new(min.x, max.y),
-                    ]
-                    .map(|corner| place.apply(corner))
-                    .to_vec()
-                })
-                .unwrap_or_default()
-        },
+        Body::Portal(portal) => portal
+            .frame()
+            .map(|frame| {
+                let (min, max) = (frame.min, frame.max);
+                [
+                    min,
+                    Point::new(max.x, min.y),
+                    max,
+                    Point::new(min.x, max.y),
+                ]
+                .map(|corner| place.apply(corner))
+                .to_vec()
+            })
+            .unwrap_or_default(),
         _ => Vec::new(),
     }
 }

@@ -4,7 +4,10 @@
 //! the left edge, holds the pen, highlighter, and eraser; tapping the pen
 //! while it is held opens its parameters (width and colour) after a subtle
 //! separator, and only tapping it again closes them. The edit panel, docked
-//! to the top short of the status corner, holds undo and redo. Tapping a
+//! to the top short of the status corner, holds undo and redo, then the
+//! version item, which opens the Versions overlay. While a past version is
+//! on view, the instruments, undo and redo are greyed and the version item
+//! is filled. Tapping a
 //! panel's grip hides it, leaving a small grip that shows the instrument in
 //! hand; tapping that shows the panel again. A PDF also has the reading
 //! panel, docked to the right edge: first, previous, the page item (the
@@ -23,6 +26,7 @@ use crate::ui::layout::Stack;
 use crate::ui::scene::Scene;
 use crate::ui::widget;
 use crate::ui::widget::Edge;
+use crate::ui::widget::Mode;
 
 /* CONSTANTS */
 
@@ -54,6 +58,8 @@ pub(crate) enum Id {
     Paging(Paging),
     /// The outline item.
     Contents,
+    /// The version item.
+    Version,
     Undo,
     Redo,
     /// The page item.
@@ -94,6 +100,7 @@ enum Slot {
     Tool(Tool),
     Paging(Paging),
     Contents,
+    Version,
     Page,
     Grip,
     Rule,
@@ -182,7 +189,7 @@ impl Kit {
                 self.panels.reading ^= true;
                 None
             },
-            Id::Panel(_) | Id::Undo | Id::Redo => None,
+            Id::Panel(_) | Id::Undo | Id::Redo | Id::Version => None,
             Id::Paging(_) | Id::Page | Id::Contents => None,
         }
     }
@@ -195,11 +202,12 @@ pub(crate) fn view<I>(
     size: (i32, i32),
     kit: &Kit,
     pages: Option<(usize, usize)>,
+    past: bool,
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
-    markup(scene, size, kit);
-    edit(scene, size, kit);
+    markup(scene, size, kit, past);
+    edit(scene, size, kit, past);
     if let Some(pages) = pages {
         reading(scene, size, kit, pages);
     }
@@ -296,7 +304,7 @@ fn reading<I>(
         .for_each(|(slot, area)| match slot {
             Slot::Paging(turn) => {
                 let id = Id::Paging(*turn).into();
-                widget::item(scene, id, area, turn.icon(), false);
+                widget::item(scene, id, area, turn.icon(), Mode::Button);
             },
             Slot::Page => {
                 let (current, total) = pages;
@@ -304,7 +312,7 @@ fn reading<I>(
             },
             Slot::Contents => {
                 let id = Id::Contents.into();
-                widget::item(scene, id, area, Icon::Contents, false);
+                widget::item(scene, id, area, Icon::Contents, Mode::Button);
             },
             Slot::Rule => {
                 let id = Id::Panel(Bar::Reading).into();
@@ -314,7 +322,7 @@ fn reading<I>(
         });
 }
 
-fn markup<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit)
+fn markup<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit, past: bool)
 where
     I: Copy + Eq + Hash + From<Id>,
 {
@@ -340,7 +348,7 @@ where
         .chain(WIDTHS.map(Slot::Width))
         .chain([Slot::Rule])
         .chain(COLORS.map(Slot::Color))
-        .filter(|_| kit.panels.params);
+        .filter(|_| kit.panels.params && !past);
     let slots: Vec<Slot> = tools.chain(params).collect();
     let stack = stack(Axis::Vertical, slots.iter().copied());
     let (w, h) = stack.size;
@@ -353,15 +361,15 @@ where
         .iter()
         .zip(stack.items)
         .for_each(|(slot, area)| {
-            place(scene, *slot, area, kit, Axis::Vertical)
+            place(scene, *slot, area, kit, Axis::Vertical, past)
         });
 }
 
-fn edit<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit)
+fn edit<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit, past: bool)
 where
     I: Copy + Eq + Hash + From<Id>,
 {
-    let slots = [Slot::Grip, Slot::Undo, Slot::Redo];
+    let slots = [Slot::Grip, Slot::Undo, Slot::Redo, Slot::Version];
     let stack = stack(Axis::Horizontal, slots.into_iter());
     let (w, h) = stack.size;
     let (x, y) = (size.0 - CORNER - w, -OUTLINE);
@@ -388,28 +396,32 @@ where
         .iter()
         .zip(stack.items)
         .for_each(|(slot, area)| {
-            place(scene, *slot, area, kit, Axis::Horizontal)
+            place(scene, *slot, area, kit, Axis::Horizontal, past)
         });
 }
 
-fn place<I>(scene: &mut Scene<I>, slot: Slot, area: Area, kit: &Kit, axis: Axis)
-where
+/// Adds `slot` in `area` of a panel along `axis`, greyed where a past
+/// version on view, if `past`, allows nothing.
+fn place<I>(
+    scene: &mut Scene<I>,
+    slot: Slot,
+    area: Area,
+    kit: &Kit,
+    axis: Axis,
+    past: bool,
+) where
     I: Copy + Eq + Hash + From<Id>,
 {
+    let live = |mode| if past { Mode::Greyed } else { mode };
     let bar = match axis {
         Axis::Horizontal => Bar::Edit,
         Axis::Vertical => Bar::Markup,
     };
     match slot {
         Slot::Tool(tool) => {
-            let held = tool == kit.held;
-            widget::item(
-                scene,
-                Id::Tool(tool).into(),
-                area,
-                tool.icon(),
-                held,
-            );
+            let held = live(Mode::Toggle(tool == kit.held));
+            let id = Id::Tool(tool).into();
+            widget::item(scene, id, area, tool.icon(), held);
         },
         Slot::Width(width) => {
             let chosen = width == kit.pen.width;
@@ -432,10 +444,17 @@ where
             );
         },
         Slot::Undo => {
-            widget::item(scene, Id::Undo.into(), area, Icon::Undo, false)
+            let mode = live(Mode::Button);
+            widget::item(scene, Id::Undo.into(), area, Icon::Undo, mode)
         },
         Slot::Redo => {
-            widget::item(scene, Id::Redo.into(), area, Icon::Redo, false)
+            let mode = live(Mode::Button);
+            widget::item(scene, Id::Redo.into(), area, Icon::Redo, mode)
+        },
+        Slot::Version => {
+            let icon = if past { Icon::Past } else { Icon::Version };
+            let id = Id::Version.into();
+            widget::item(scene, id, area, icon, Mode::Button)
         },
         Slot::Grip => widget::grip(scene, Id::Grip(bar).into(), area, axis),
         Slot::Rule => widget::rule(scene, Id::Panel(bar).into(), area),
@@ -458,7 +477,7 @@ mod test {
 
     fn scene(kit: &Kit) -> Scene<Id> {
         let mut scene = Scene::new();
-        view(&mut scene, (1620, 2160), kit, None);
+        view(&mut scene, (1620, 2160), kit, None, false);
         scene
     }
 
@@ -469,8 +488,9 @@ mod test {
         assert_eq!(pen, Some(Id::Tool(Tool::Pen)));
         let eraser = scene.hit(Point::new(33, 1157));
         assert_eq!(eraser, Some(Id::Tool(Tool::Eraser)));
-        assert_eq!(scene.hit(Point::new(1421, 33)), Some(Id::Undo));
-        assert_eq!(scene.hit(Point::new(1483, 33)), Some(Id::Redo));
+        assert_eq!(scene.hit(Point::new(1359, 33)), Some(Id::Undo));
+        assert_eq!(scene.hit(Point::new(1421, 33)), Some(Id::Redo));
+        assert_eq!(scene.hit(Point::new(1483, 33)), Some(Id::Version));
         let grip = scene.hit(Point::new(33, 985));
         assert_eq!(grip, Some(Id::Grip(Bar::Markup)));
         assert_eq!(scene.hit(Point::new(800, 1000)), None);
@@ -508,7 +528,7 @@ mod test {
         let tab = scene.hit(Point::new(15, 985));
         assert_eq!(tab, Some(Id::Grip(Bar::Markup)));
         assert_eq!(
-            scene.hit(Point::new(1370, 15)),
+            scene.hit(Point::new(1308, 15)),
             Some(Id::Grip(Bar::Edit))
         );
         assert_eq!(scene.hit(Point::new(1421, 33)), None);

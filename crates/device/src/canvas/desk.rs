@@ -5,16 +5,23 @@
 //! erasing, undo and redo, and pinches change it. Every edit goes to the
 //! journal as it is made, and the note is checkpointed after a quiet minute
 //! and whenever it is left. A new note reaches the store only with its first
-//! edit. Nothing is written on a locked note, nor on the desk once its note
-//! is left, until another is put on it: the pen rests, and late ink is
-//! wiped.
+//! edit. Nothing is written on a locked note, on a past version on view,
+//! nor on the desk once its note is left, until another is put on it: the
+//! pen rests, and late ink is wiped. The Versions overlay mints versions of
+//! the note as it stands, shows past ones read-only in its place, and forks
+//! them into new documents.
 
 use stepanova_core::codec::Ext;
 use stepanova_core::geom;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash as Digest;
 use stepanova_core::meta::Meta;
 use stepanova_core::profile::Open;
+use stepanova_core::version;
+use stepanova_core::version::Bump;
+use stepanova_core::version::Mint;
+use stepanova_core::version::Semver;
 
 use std::hash::Hash;
 use std::time::Duration;
@@ -33,6 +40,10 @@ use crate::canvas::reading::Reading;
 use crate::canvas::viewport::Viewport;
 use crate::os::clock::day;
 use crate::overlay::outline;
+use crate::overlay::versions;
+use crate::overlay::versions::Ask;
+use crate::overlay::versions::Timeline;
+use crate::overlay::versions::Versions;
 use crate::ports::Ports;
 use crate::reader::pdf::Book;
 use crate::reader::worker::Done;
@@ -55,18 +66,38 @@ const QUIET: Duration = Duration::from_secs(60);
 
 /// The open note and the instruments.
 pub(crate) struct Desk {
+    versions: Option<Versions>,
     reading: Option<Reading>,
+    past: Option<Past>,
     entry: Entry,
     note: Note,
     open: bool,
     kit: Kit,
 }
 
+/* ENUMERATIONS */
+
+/// What a tap on the Versions overlay did.
+pub(crate) enum Revised {
+    /// It changed what is drawn: repaint this, if anything.
+    Drawn(Option<(Area, Class)>),
+    /// It forked a new document, with this catalog entry, to open.
+    Forked(DocID, Meta),
+}
+
 /* STRUCTURES */
+
+/// A past version on view, read-only, in place of the working copy: the
+/// version at place `n` in the history.
+struct Past {
+    note: Note,
+    n: usize,
+}
 
 /// Where the open note stands in the store.
 struct Entry {
     edited: Option<Instant>,
+    head: Option<Digest>,
     doc: Option<DocID>,
     meta: Meta,
     saved: u64,
@@ -82,7 +113,9 @@ impl Desk {
             entry: Entry::blank(),
             note: Note::default(),
             kit: Kit::default(),
+            versions: None,
             reading: None,
+            past: None,
             open: false,
         }
     }
@@ -91,7 +124,9 @@ impl Desk {
     pub(crate) fn blank(&mut self) {
         self.entry = Entry::blank();
         self.note = Note::default();
+        self.versions = None;
         self.reading = None;
+        self.past = None;
         self.open = true;
     }
 
@@ -120,7 +155,10 @@ impl Desk {
             seq: loaded.seq,
             doc: Some(doc),
             edited: None,
+            head: None,
         };
+        self.versions = None;
+        self.past = None;
         self.reading = book.map(Reading::new);
         let layout = self
             .reading
@@ -284,7 +322,7 @@ impl Desk {
         if view == self.note.view() {
             return false;
         }
-        self.note.look(view);
+        self.look(view);
         ports.show(Cmd::Viewport(view));
         true
     }
@@ -358,7 +396,9 @@ impl Desk {
             },
             (None, Open::Last) => preview(&self.note, view, size.0),
         });
+        self.versions = None;
         self.reading = None;
+        self.past = None;
         Some((doc, self.entry.meta.clone(), picture))
     }
 
@@ -367,12 +407,64 @@ impl Desk {
         self.entry.doc
     }
 
-    /// Adds the note's panels on a `size` screen.
+    /// Opens the Versions overlay, checkpointing first, so the working copy
+    /// can be minted as it stands.
+    pub(crate) fn versions(&mut self, ports: &mut Ports) {
+        self.checkpoint(ports);
+        self.entry.head = self
+            .entry
+            .doc
+            .and_then(|doc| ports.head(doc));
+        self.versions = Some(Versions::default());
+    }
+
+    /// Applies a tap on the Versions overlay, on a `size` screen.
+    pub(crate) fn revise(
+        &mut self,
+        id: versions::Id,
+        ports: &mut Ports,
+        size: (i32, i32),
+    ) -> Revised {
+        let Some(mut overlay) = self.versions.take() else {
+            return Revised::Drawn(None);
+        };
+        let ask = overlay.tap(id, &self.timeline());
+        self.versions = Some(overlay);
+        let drawn = match ask {
+            Ask::Mint(bump, message) => {
+                self.mint(bump, message, ports);
+                None
+            },
+            Ask::Fork => match self.fork(ports) {
+                Some((doc, meta)) => return Revised::Forked(doc, meta),
+                None => None,
+            },
+            Ask::View(n) => self.visit(Some(n), ports, size),
+            Ask::Working => self.visit(None, ports, size),
+            Ask::Close => {
+                self.versions = None;
+                None
+            },
+            Ask::Nothing => None,
+        };
+        Revised::Drawn(drawn)
+    }
+
+    /// Adds the note's panels, and any overlay, on a `size` screen.
     pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
     where
-        I: Copy + Eq + Hash + From<panels::Id> + From<outline::Id>,
+        I: Copy
+            + Eq
+            + Hash
+            + From<panels::Id>
+            + From<outline::Id>
+            + From<versions::Id>,
     {
-        panels::view(scene, size, &self.kit, self.paging());
+        let past = self.past.is_some();
+        panels::view(scene, size, &self.kit, self.paging(), past);
+        if let Some(overlay) = &self.versions {
+            overlay.view(scene, size, &self.timeline());
+        }
         let view = self.note.view();
         if let Some(reading) = self
             .reading
@@ -392,7 +484,7 @@ impl Desk {
                 .pages()
                 .paint(&self.note.view(), px);
         }
-        self.note.paint(px);
+        self.shown().paint(px);
     }
 
     /// Locks the note, as Lock in the library would.
@@ -439,13 +531,133 @@ impl Desk {
         ports: &Ports,
         size: (i32, i32),
     ) -> (Area, Class) {
-        self.note.look(view);
+        self.look(view);
         ports.show(Cmd::Viewport(view));
         (Area::sized(0, 0, size.0, size.1), Class::Page)
     }
 
     fn editable(&self) -> bool {
-        self.open && !self.entry.meta.locked
+        self.open && !self.entry.meta.locked && self.past.is_none()
+    }
+
+    /// Moves the view of the working copy, and of the past version on
+    /// view, if any.
+    fn look(&mut self, view: Viewport) {
+        self.note.look(view);
+        if let Some(past) = &mut self.past {
+            past.note.look(view);
+        }
+    }
+
+    /// The note on view: the past version, or else the working copy.
+    fn shown(&self) -> &Note {
+        self.past
+            .as_ref()
+            .map_or(&self.note, |past| &past.note)
+    }
+
+    /// The document's history, as the Versions overlay shows it.
+    fn timeline(&self) -> Timeline<'_> {
+        let mints = &self.entry.meta.mints;
+        let changed = self
+            .entry
+            .head
+            .is_some_and(|head| !version::fresh(&head, mints));
+        Timeline {
+            past: self
+                .past
+                .as_ref()
+                .map(|past| past.n),
+            title: &self.entry.meta.title,
+            changed,
+            mints,
+        }
+    }
+
+    /// Mints the working copy as it was checkpointed when the overlay
+    /// opened, unless that is the latest version already.
+    fn mint(&mut self, bump: Bump, message: String, ports: &mut Ports) {
+        let (Some(doc), Some(head)) = (self.entry.doc, self.entry.head) else {
+            return;
+        };
+        let mints = &mut self.entry.meta.mints;
+        if version::fresh(&head, mints) {
+            return;
+        }
+        let last = mints
+            .last()
+            .map(|mint| mint.number);
+        mints.push(Mint {
+            number: Semver::next(last, bump),
+            time: docs::now(),
+            message,
+            head,
+        });
+        let meta = self.entry.meta.clone();
+        ports.keep(Task::Meta { meta, doc });
+    }
+
+    /// Shows the version at place `n` in the history read-only, or the
+    /// working copy again if none, repainting the whole `size` screen.
+    fn visit(
+        &mut self,
+        n: Option<usize>,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        let past = match n {
+            Some(n) => {
+                let head = self.entry.meta.mints.get(n)?.head;
+                let layout = self
+                    .reading
+                    .as_ref()
+                    .map(|r| r.layout().clone());
+                let mut note = Note::open(ports.version(head)?, layout);
+                note.look(self.note.view());
+                Some(Past { note, n })
+            },
+            None => None,
+        };
+        if past.is_none() && self.past.is_none() {
+            return None;
+        }
+        self.past = past;
+        self.arm(ports);
+        Some((Area::sized(0, 0, size.0, size.1), Class::Page))
+    }
+
+    /// Forks the version on view, or the working copy as checkpointed,
+    /// into a new document with no history. Returns it and its entry.
+    fn fork(&self, ports: &mut Ports) -> Option<(DocID, Meta)> {
+        let head = match &self.past {
+            Some(past) => {
+                self.entry
+                    .meta
+                    .mints
+                    .get(past.n)?
+                    .head
+            },
+            None => self.entry.head?,
+        };
+        let (source, now) = (&self.entry.meta, docs::now());
+        let meta = Meta {
+            title: format!("{}, {}", source.title, day(now)),
+            pages: source.pages,
+            ext: Ext::default(),
+            mints: Vec::new(),
+            created: now,
+            opened: now,
+            hidden: false,
+            locked: false,
+            last: None,
+        };
+        let doc = docs::fresh();
+        ports.keep(Task::Fork {
+            meta: meta.clone(),
+            head,
+            doc,
+        });
+        Some((doc, meta))
     }
 
     fn created(&mut self, ports: &mut Ports) -> DocID {
@@ -494,6 +706,7 @@ impl Entry {
         };
         Self {
             edited: None,
+            head: None,
             doc: None,
             saved: 0,
             seq: 0,

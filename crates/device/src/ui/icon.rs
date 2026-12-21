@@ -185,6 +185,29 @@ const RECENT: &[&str] = &[
     "M7 8V13H12",
     "M17 12V18L21 20",
 ];
+const VERSION: &[&str] = &[
+    "M3 17H11M23 17H31",
+    "M23 17C23 20.3137 20.3137 23 17 23C13.6863 23 11 20.3137 11 17C11 \
+     13.6863 13.6863 11 17 11C20.3137 11 23 13.6863 23 17Z",
+];
+const FORK: &[&str] = &[
+    "M13.5 7.5C13.5 9.433 11.933 11 10 11C8.067 11 6.5 9.433 6.5 7.5C6.5 \
+     5.567 8.067 4 10 4C11.933 4 13.5 5.567 13.5 7.5Z",
+    "M27.5 7.5C27.5 9.433 25.933 11 24 11C22.067 11 20.5 9.433 20.5 \
+     7.5C20.5 5.567 22.067 4 24 4C25.933 4 27.5 5.567 27.5 7.5Z",
+    "M20.5 26.5C20.5 28.433 18.933 30 17 30C15.067 30 13.5 28.433 13.5 \
+     26.5C13.5 24.567 15.067 23 17 23C18.933 23 20.5 24.567 20.5 26.5Z",
+    "M17 23V19.5M17 19.5C17 15.5 10 15.5 10 11M17 19.5C17 15.5 24 15.5 \
+     24 11",
+];
+const PAST: &[Piece] = &[
+    ("M3 17H11M23 17H31", Part::Line),
+    (
+        "M17 23C20.3137 23 23 20.3137 23 17C23 13.6863 20.3137 11 17 \
+     11C13.6863 11 11 13.6863 11 17C11 20.3137 13.6863 23 17 23Z",
+        Part::Solid,
+    ),
+];
 const SECTION: &[&str] = &[
     "M18 7H9C8.46957 7 7.96086 7.21071 7.58579 7.58579C7.21071 7.96086 7 \
      8.46957 7 9V25C7 25.5304 7.21071 26.0391 7.58579 26.4142C7.96086 \
@@ -338,6 +361,12 @@ pub(crate) enum Icon {
     Recent,
     /// A frame with a plus, for saving as a section.
     Section,
+    /// A node on a line: the document's versions.
+    Version,
+    /// The version node filled: a past version is on view.
+    Past,
+    /// Two branches joining: forking a version into a document.
+    Fork,
 }
 
 /* IMPLEMENTATIONS */
@@ -428,6 +457,7 @@ impl Icon {
             Icon::LampOn => LAMP_ON,
             Icon::Boost => BOOST,
             Icon::Sync => SYNC,
+            Icon::Past => PAST,
             _ => &[],
         };
         let lines = self
@@ -472,6 +502,8 @@ impl Icon {
             Icon::Search => SEARCH,
             Icon::Recent => RECENT,
             Icon::Section => SECTION,
+            Icon::Version => VERSION,
+            Icon::Fork => FORK,
             _ => &[],
         }
     }
@@ -551,6 +583,9 @@ mod test {
             Icon::Search,
             Icon::Recent,
             Icon::Section,
+            Icon::Version,
+            Icon::Past,
+            Icon::Fork,
         ]
         .into_iter()
         .for_each(|icon| {

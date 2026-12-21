@@ -17,11 +17,7 @@ use crate::ui::geom::Area;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::PAPER;
-use crate::ui::token::RADIUS_L;
 use crate::ui::token::SMALL;
-use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
@@ -29,7 +25,6 @@ use crate::ui::widget;
 
 /* CONSTANTS */
 
-const KNOCKOUT: i32 = 14;
 const MARGIN: i32 = 60;
 const WIDTH: i32 = 1060;
 const HANG: i32 = 24;
@@ -75,18 +70,7 @@ pub(crate) fn view<I>(
     let id = Id::Card.into();
     let card = place(size, thumb, about.facts.len());
     let (x, y, _, _) = card.bounds().unwrap_or_default();
-    let knockout = Look::Fill {
-        radius: RADIUS_L + KNOCKOUT as f32,
-        color: PAPER,
-    };
-    scene.push(id, card.grow(KNOCKOUT), knockout);
-    let ring = Look::Ring {
-        width: STROKE_DEFAULT,
-        color: LINE_STRONG,
-        radius: RADIUS_L,
-    };
-    scene.push(id, card, ring);
-    scene.target(id, card);
+    widget::card(scene, id, card);
     let title = Area::sized(x + 40, y + 30, WIDTH - 136, 53);
     let look = Look::Label {
         text: about.title.clone(),

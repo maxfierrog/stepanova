@@ -78,6 +78,7 @@ pub(crate) const SWITCH: i32 = 60;
 
 const LEVEL: Type = Type::new(20.0, 600.0);
 const FLOAT_FOOT: i32 = 20;
+const KNOCKOUT: i32 = 14;
 const FLOAT_PAD: i32 = 18;
 const GRIP: (f32, f32) = (58.0, 26.0);
 const OUTLINE: f32 = 2.5;
@@ -104,7 +105,7 @@ pub(crate) enum Slot<I> {
     Rule,
 }
 
-/// How a word in a floater behaves.
+/// How a control behaves: a word in a floater, or a tool item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     /// A toggle, filled while on.
@@ -185,16 +186,18 @@ where
     scene.target(id, area);
 }
 
-/// Tool item: an icon on a tile, filled only while its instrument is held.
+/// Tool item: an icon on a tile, filled only while its instrument is held
+/// (a toggle that is on). A greyed item answers no taps.
 pub(crate) fn item<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
     icon: Icon,
-    held: bool,
+    mode: Mode,
 ) where
     I: Copy + Eq + Hash,
 {
+    let held = mode == Mode::Toggle(true);
     if held {
         let tile = Look::Fill {
             color: FILL_INVERSE,
@@ -202,9 +205,36 @@ pub(crate) fn item<I>(
         };
         scene.push(id, area, tile);
     }
-    let color = if held { ICON_INVERSE } else { ICON_DEFAULT };
+    let color = match mode {
+        Mode::Toggle(true) => ICON_INVERSE,
+        Mode::Greyed => TEXT_DISABLED,
+        _ => ICON_DEFAULT,
+    };
     let inset = (ITEM as i32 - GLYPH) / 2;
     scene.push(id, area.grow(-inset), Look::Icon { icon, color });
+    if mode != Mode::Greyed {
+        scene.target(id, area);
+    }
+}
+
+/// A floating card: paper ringed in a strong line, with a thin white margin
+/// that stops whatever is beneath short of its border, since there are no
+/// shadows. It answers taps on itself as `id`, so they never fall through.
+pub(crate) fn card<I>(scene: &mut Scene<I>, id: I, area: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    let knockout = Look::Fill {
+        radius: RADIUS_L + KNOCKOUT as f32,
+        color: PAPER,
+    };
+    let ring = Look::Ring {
+        width: STROKE_DEFAULT,
+        color: LINE_STRONG,
+        radius: RADIUS_L,
+    };
+    scene.push(id, area.grow(KNOCKOUT), knockout);
+    scene.push(id, area, ring);
     scene.target(id, area);
 }
 
@@ -919,7 +949,7 @@ mod test {
     fn held_items_are_filled_and_tappable_to_their_edge() {
         let area = Area::sized(0, 0, 58, 58);
         let mut scene = Scene::new();
-        item(&mut scene, 7, area, Icon::Pen, true);
+        item(&mut scene, 7, area, Icon::Pen, Mode::Toggle(true));
         let filled = Look::Fill {
             color: FILL_INVERSE,
             radius: RADIUS_S,

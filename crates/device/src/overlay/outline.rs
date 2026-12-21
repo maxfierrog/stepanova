@@ -17,11 +17,7 @@ use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
 use crate::ui::token::BODY_STRONG;
 use crate::ui::token::FILL_INVERSE;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::PAPER;
-use crate::ui::token::RADIUS_L;
 use crate::ui::token::SMALL;
-use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
@@ -30,7 +26,6 @@ use crate::ui::widget;
 
 /* CONSTANTS */
 
-const KNOCKOUT: i32 = 14;
 const HEADER: i32 = 160;
 const MARGIN: i32 = 120;
 const WIDTH: i32 = 1100;
@@ -143,19 +138,7 @@ fn frame<I>(scene: &mut Scene<I>, card: Area)
 where
     I: Copy + Eq + Hash + From<Id>,
 {
-    let id = Id::Card.into();
-    let knockout = Look::Fill {
-        radius: RADIUS_L + KNOCKOUT as f32,
-        color: PAPER,
-    };
-    scene.push(id, card.grow(KNOCKOUT), knockout);
-    let ring = Look::Ring {
-        width: STROKE_DEFAULT,
-        color: LINE_STRONG,
-        radius: RADIUS_L,
-    };
-    scene.push(id, card, ring);
-    scene.target(id, card);
+    widget::card(scene, Id::Card.into(), card);
 }
 
 fn header<I>(scene: &mut Scene<I>, at: (i32, i32), title: &str)

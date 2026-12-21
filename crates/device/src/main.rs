@@ -47,6 +47,7 @@ mod os {
 }
 mod overlay {
     pub(crate) mod outline;
+    pub(crate) mod versions;
     pub(crate) mod quick;
 }
 mod reader {

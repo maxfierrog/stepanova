@@ -92,6 +92,17 @@ pub(crate) fn day(at: Stamp) -> String {
     format!("{} {month} {}", moment.day, moment.year)
 }
 
+/// The local day of `at`, as "2 Dec", with the year only when it is not
+/// this year's.
+pub(crate) fn brief(at: Stamp) -> String {
+    let moment = local(at.0.div_euclid(1000) as time_t);
+    let month = MONTHS[usize::from(moment.month % 12)];
+    match moment.year == now().year {
+        true => format!("{} {month}", moment.day),
+        false => format!("{} {month} {}", moment.day, moment.year),
+    }
+}
+
 /// The local time `seconds` after the epoch.
 fn local(seconds: time_t) -> Now {
     let mut out: tm = unsafe { mem::zeroed() };

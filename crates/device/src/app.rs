@@ -25,6 +25,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::canvas::desk::Desk;
+use crate::canvas::desk::Revised;
 use crate::canvas::panels;
 use crate::library::about;
 use crate::library::grid;
@@ -45,6 +46,7 @@ use crate::overlay::outline;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
+use crate::overlay::versions;
 use crate::ports::Ports;
 use crate::reader::pdf;
 use crate::reader::worker::Done;
@@ -94,6 +96,7 @@ pub(crate) enum Report {
 /// The widgets of every screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Id {
+    Versions(versions::Id),
     Sidebar(sidebar::Id),
     Outline(outline::Id),
     Search(search::Id),
@@ -206,6 +209,12 @@ impl From<panes::Id> for Id {
 impl From<outline::Id> for Id {
     fn from(id: outline::Id) -> Self {
         Id::Outline(id)
+    }
+}
+
+impl From<versions::Id> for Id {
+    fn from(id: versions::Id) -> Self {
+        Id::Versions(id)
     }
 }
 
@@ -405,6 +414,11 @@ impl App {
             Id::Shelf(shelf::Id::Screen(n)) => self.show(n),
             Id::Picker(picker::Id::Close) => self.go(self.under),
             Id::Search(id) => self.seek(id),
+            Id::Versions(id) => self.revise(id),
+            Id::Canvas(panels::Id::Version) => {
+                self.desk.versions(&mut self.ports);
+                None
+            },
             Id::Pane(id) => self.adjust(id),
             Id::Picker(picker::Id::Blank) => self.blank(),
             Id::Canvas(id) => self
@@ -467,6 +481,19 @@ impl App {
     fn show(&mut self, n: usize) -> Damage {
         let moved = self.shelf.show(n);
         self.turned(moved)
+    }
+
+    fn revise(&mut self, id: versions::Id) -> Damage {
+        match self
+            .desk
+            .revise(id, &mut self.ports, self.size)
+        {
+            Revised::Forked(doc, meta) => {
+                self.shelf.file(doc, meta, None);
+                self.open(doc)
+            },
+            Revised::Drawn(damage) => damage,
+        }
     }
 
     fn seek(&mut self, id: search::Id) -> Damage {
@@ -760,14 +787,21 @@ mod test {
     use stepanova_core::version::Stamp;
 
     use crate::store::docs;
+    use crate::store::docs::Store;
 
     use crate::screen::Input;
 
     use crate::canvas::desk::test::commands;
 
+    use std::env;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process;
     use std::sync::Arc;
     use std::sync::mpsc::channel;
     use std::thread;
+
+    use stepanova_core::version::Bump;
 
     use crate::canvas::ink::Color;
     use crate::canvas::ink::Ink;
@@ -779,7 +813,7 @@ mod test {
 
     const THUMB: Point = Point { x: 200, y: 300 };
     const BLANK: Point = Point { x: 200, y: 500 };
-    const UNDO: Point = Point { x: 1421, y: 33 };
+    const UNDO: Point = Point { x: 1359, y: 33 };
     const PEN: Point = Point { x: 33, y: 1033 };
 
     fn app() -> (App, Receiver<Input>, Receiver<Task>) {
@@ -794,6 +828,24 @@ mod test {
         app.readings.battery = Some(82);
         app.frame(vec![(app.area(), Class::Page)]);
         (app, rx, tasks)
+    }
+
+    /// An app on a real store, in a fresh directory named for `name`.
+    fn stored(name: &str) -> (App, PathBuf) {
+        let dir = env::temp_dir().join(format!("app-{name}-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let (tasks, inbox) = channel();
+        thread::spawn(move || store.run(inbox));
+        let ports = Ports::new(channel().0, tasks, channel().0);
+        let mut app = App::new(
+            ports,
+            (1620, 2160),
+            Vec::new(),
+            Profile::default(),
+        );
+        app.frame(vec![(app.area(), Class::Page)]);
+        (app, dir)
     }
 
     fn stroke() -> Stroke {
@@ -959,6 +1011,50 @@ mod test {
                     .map(move |x| Point::new(x, y))
             })
             .find(|p| app.scene.hit(*p) == Some(id))
+    }
+
+    #[test]
+    fn versions_mint_show_past_ones_read_only_and_fork_them() {
+        let (mut app, dir) = stored("versions");
+        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let note = app.desk.doc().unwrap();
+        let tap = |app: &mut App, id: Id| {
+            let at = spot(app, id).unwrap_or_else(|| panic!("{id:?}"));
+            act(app, Report::Tap(at));
+        };
+        let version = |id| Id::Versions(id);
+        tap(&mut app, Id::Canvas(panels::Id::Version));
+        assert!(spot(&app, version(versions::Id::Working)).is_some());
+        tap(&mut app, version(versions::Id::Bump(Bump::Minor)));
+        assert!(
+            spot(&app, version(versions::Id::Working)).is_none(),
+            "nothing changed since 0.1.0"
+        );
+        tap(&mut app, version(versions::Id::Close));
+        act(&mut app, Report::Stroke(2, stroke()));
+        assert_eq!(app.desk.len(), 2);
+        tap(&mut app, Id::Canvas(panels::Id::Version));
+        tap(&mut app, version(versions::Id::Version(0)));
+        tap(&mut app, version(versions::Id::Close));
+        act(&mut app, Report::Stroke(3, stroke()));
+        assert_eq!(app.desk.len(), 2, "a past version takes no ink");
+        assert!(spot(&app, Id::Canvas(panels::Id::Undo)).is_none());
+        tap(&mut app, Id::Canvas(panels::Id::Version));
+        tap(&mut app, version(versions::Id::Fork));
+        let fork = app.desk.doc().unwrap();
+        assert_ne!(fork, note);
+        assert_eq!(app.desk.len(), 1, "the fork holds version 0.1.0");
+        let entry = app.shelf.entry(note).unwrap();
+        assert_eq!(
+            entry.mints.len(),
+            1,
+            "the version is in the catalog"
+        );
+        assert_eq!(entry.mints[0].number.to_string(), "0.1.0");
+        drop(app);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

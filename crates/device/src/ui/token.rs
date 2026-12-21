@@ -84,6 +84,9 @@ pub(crate) const SMALL: Type = Type::new(26.0, 400.0);
 /// `Inter/Caption`.
 pub(crate) const CAPTION: Type = Type::new(22.0, 400.0);
 
+/// `Inter/Caption Strong`.
+pub(crate) const CAPTION_STRONG: Type = Type::new(22.0, 500.0);
+
 /// `Inter/Body`.
 pub(crate) const BODY: Type = Type::new(30.0, 400.0);
 

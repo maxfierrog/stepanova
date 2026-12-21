@@ -6,6 +6,7 @@
 //! cannot reach the store, the app counts as broken and stops, rather than
 //! writing into the void.
 
+use stepanova_core::glyph::Doc;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 
@@ -80,20 +81,22 @@ impl Ports {
 
     /// Loads `doc` as of every task asked for before.
     pub(crate) fn load(&self, doc: DocID) -> Option<Loaded> {
-        let (reply, answer) = channel();
-        self.store
-            .send(Task::Load { reply, doc })
-            .ok()?;
-        answer.recv().ok()?
+        self.ask(|reply| Task::Load { reply, doc })
     }
 
     /// The stored file `media`, such as a PDF.
     pub(crate) fn media(&self, media: Hash) -> Option<Map> {
-        let (reply, answer) = channel();
-        self.store
-            .send(Task::Media { reply, media })
-            .ok()?;
-        answer.recv().ok()?
+        self.ask(|reply| Task::Media { reply, media })
+    }
+
+    /// The latest checkpoint of `doc`, as of every task asked for before.
+    pub(crate) fn head(&self, doc: DocID) -> Option<Hash> {
+        self.ask(|reply| Task::Head { reply, doc })
+    }
+
+    /// The document checkpoint `head` names.
+    pub(crate) fn version(&self, head: Hash) -> Option<Doc> {
+        self.ask(|reply| Task::Version { reply, head })
     }
 
     /// The stored PDF `media`, opened, unless it is missing or unreadable.
@@ -138,5 +141,19 @@ impl Ports {
     /// Whether the store can no longer be reached.
     pub(crate) fn broken(&self) -> bool {
         self.broken
+    }
+}
+/* Utilities for Ports */
+
+impl Ports {
+    /// Sends the store the task `task` makes of a reply channel, and waits
+    /// for the answer: none if the store is gone or has none.
+    fn ask<T>(
+        &self,
+        task: impl FnOnce(Sender<Option<T>>) -> Task,
+    ) -> Option<T> {
+        let (reply, answer) = channel();
+        self.store.send(task(reply)).ok()?;
+        answer.recv().ok()?
     }
 }

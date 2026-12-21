@@ -54,6 +54,9 @@ pub(crate) const LINK: (i32, i32) = (54, 46);
 /// The space between a link tab's arrow and its count.
 const LINK_GAP: i32 = 8;
 
+/// The room a typed line keeps after its text for the caret.
+const CARET: i32 = 8;
+
 /// The length of a corner bracket's arm.
 const ARM: i32 = 30;
 
@@ -335,10 +338,16 @@ pub(crate) fn line<I>(
         false => (text, TEXT_PRIMARY),
     };
     let start = if text.is_empty() && caret { x + 16 } else { x };
-    let words_area = Area::sized(start, y, area.size().0 - (start - x), h);
-    self::text(scene, id, words_area, words, kind, color);
+    let room = area.size().0 - (start - x);
+    let words = match caret && !text.is_empty() {
+        true => tail(words, kind, room - CARET),
+        false => words.to_owned(),
+    };
+    let words_area = Area::sized(start, y, room, h);
+    self::text(scene, id, words_area, &words, kind, color);
     if caret {
-        let after = x + measure(text, kind) + 4;
+        let shown = if text.is_empty() { "" } else { &words };
+        let after = x + measure(shown, kind) + 4;
         let bar = Look::fill(FILL_INVERSE, 0.0);
         let tall = (kind.size * 1.3) as i32;
         scene.push(
@@ -894,6 +903,23 @@ where
 pub(crate) fn rows(dy: i32, height: i32) -> i32 {
     let rows = ((dy.abs() + height / 2) / height).max(1);
     if dy < 0 { rows } else { -rows }
+}
+
+/// The end of `text` that fits in `room` pixels in `kind`, after an
+/// ellipsis if it is cut, so the end of a line being typed stays in view.
+fn tail(text: &str, kind: Type, room: i32) -> String {
+    if measure(text, kind) <= room {
+        return text.to_owned();
+    }
+    let starts: Vec<usize> = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .collect();
+    let cut = |at: usize| format!("…{}", &text[at..]);
+    let first = starts.partition_point(|at| measure(&cut(*at), kind) > room);
+    starts
+        .get(first)
+        .map_or_else(|| "…".to_owned(), |at| cut(*at))
 }
 
 /// The width `text` takes in `kind`, in whole pixels.

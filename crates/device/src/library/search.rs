@@ -680,6 +680,31 @@ mod test {
     }
 
     #[test]
+    fn the_caret_stays_inside_the_query_box() {
+        let catalog = catalog();
+        let mut search = Search::default();
+        search.focus();
+        let long = "probability and measure theory for the working \
+                    mathematician second edition revised";
+        typed(&mut search, long);
+        let mut scene: Scene<Id> = Scene::new();
+        search.view(&mut scene, (1620, 2160), &catalog, |_| None);
+        let right = SIDE + (1620 - 2 * SIDE - 4) - 1;
+        let caret = scene
+            .nodes()
+            .iter()
+            .filter(|n| n.id == Id::Query)
+            .filter(|n| n.area.size().0 == 3)
+            .map(|n| n.area.bounds().unwrap().0)
+            .next()
+            .unwrap();
+        assert!(
+            caret < right - 60,
+            "caret at x {caret}, box ends at {right}"
+        );
+    }
+
+    #[test]
     fn rows_answer_taps_with_their_documents() {
         let catalog = catalog();
         let mut search = Search::default();

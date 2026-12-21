@@ -48,6 +48,9 @@ use crate::ui::token::Type;
 /// The size of the status indicator.
 pub(crate) const STATUS: (i32, i32) = (64, 42);
 
+/// The size of a buffer entry's miniature.
+pub(crate) const MINI: (i32, i32) = (42, 36);
+
 /// The size of a link's tab without a count.
 pub(crate) const LINK: (i32, i32) = (54, 46);
 
@@ -896,6 +899,40 @@ where
     ]
     .into_iter()
     .for_each(|bar| scene.push(id, bar, Look::fill(LINE_STRONG, 0.0)));
+}
+
+/// A buffer entry in a tool panel: its miniature `mini`, marked if it is
+/// `linked`, outlined if `chosen`.
+pub(crate) fn entry<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    (mini, linked): (Option<&Picture>, bool),
+    chosen: bool,
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    if chosen {
+        scene.push(id, area, Look::fill(PAPER, RADIUS_S));
+        scene.push(
+            id,
+            area,
+            ring(LINE_STRONG, STROKE_CHOSEN, RADIUS_S),
+        );
+    }
+    if let Some(mini) = mini {
+        let at = Area::sized(x + 4, y + 17, MINI.0, MINI.1);
+        scene.push(id, at, Look::Image(mini.clone()));
+    }
+    if linked {
+        let look = Look::Icon {
+            color: ICON_DEFAULT,
+            icon: Icon::Linked,
+        };
+        scene.push(id, Area::sized(x + 39, y + 5, 15, 15), look);
+    }
+    scene.target(id, area);
 }
 
 /// The rows of `height` pixels a drag of `dy` pixels down scrolls a list:

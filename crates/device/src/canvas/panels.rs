@@ -17,6 +17,7 @@ use stepanova_core::hash::Hash as Digest;
 
 use std::hash::Hash;
 
+use crate::canvas::buffer::Entry;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::ink::Color;
@@ -57,6 +58,8 @@ const TAB: i32 = 40;
 /// The widgets of a note's panels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Id {
+    /// A buffer entry, by its place, newest first.
+    Entry(usize),
     Width(Width),
     Color(Color),
     Panel(Bar),
@@ -121,7 +124,8 @@ pub(crate) enum Tool {
 
 /// One place in a panel.
 #[derive(Clone, Copy, Debug)]
-enum Slot {
+enum Slot<'a> {
+    Entry(usize, &'a Entry),
     Width(Width),
     Color(Color),
     Tool(Tool),
@@ -142,6 +146,7 @@ enum Slot {
 pub(crate) struct Kit {
     pub(crate) panels: Panels,
     pub(crate) before: Tool,
+    pub(crate) entry: usize,
     pub(crate) held: Tool,
     pub(crate) pen: Pen,
 }
@@ -208,6 +213,10 @@ impl Kit {
                 self.held = tool;
                 Some(self.nib())
             },
+            Id::Entry(n) => {
+                self.entry = n;
+                None
+            },
             Id::Width(width) => {
                 self.pen.width = width;
                 self.armed()
@@ -240,13 +249,13 @@ pub(crate) fn view<I>(
     scene: &mut Scene<I>,
     size: (i32, i32),
     kit: &Kit,
-    pages: Option<(usize, usize)>,
+    (pages, entries): (Option<(usize, usize)>, &[Entry]),
     access: Access,
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
     let past = matches!(access, Access::Past(_));
-    markup(scene, size, kit, past);
+    markup(scene, size, kit, entries, past);
     edit(scene, size, kit, past);
     if let Some(pages) = pages {
         reading(scene, size, kit, pages);
@@ -308,7 +317,7 @@ impl Paging {
     }
 }
 
-impl Slot {
+impl Slot<'_> {
     fn size(self, axis: Axis) -> (f32, f32) {
         match self {
             Slot::Grip => widget::grip_size(axis),
@@ -378,8 +387,13 @@ fn reading<I>(
         });
 }
 
-fn markup<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit, past: bool)
-where
+fn markup<I>(
+    scene: &mut Scene<I>,
+    size: (i32, i32),
+    kit: &Kit,
+    entries: &[Entry],
+    past: bool,
+) where
     I: Copy + Eq + Hash + From<Id>,
 {
     let tools = [Slot::Grip]
@@ -405,7 +419,20 @@ where
         .chain([Slot::Rule])
         .chain(COLORS.map(Slot::Color))
         .filter(|_| kit.panels.params && !past);
-    let slots: Vec<Slot> = tools.chain(params).collect();
+    let pasting = kit.held.places() && !past && !entries.is_empty();
+    let buffer = [Slot::Rule]
+        .into_iter()
+        .chain(
+            entries
+                .iter()
+                .enumerate()
+                .map(|(n, e)| Slot::Entry(n, e)),
+        )
+        .filter(|_| pasting);
+    let slots: Vec<Slot> = tools
+        .chain(params)
+        .chain(buffer)
+        .collect();
     let stack = stack(Axis::Vertical, slots.iter().copied());
     let (w, h) = stack.size;
     let (x, y) = (-OUTLINE, (size.1 - h) / 2);
@@ -467,7 +494,7 @@ where
 /// version on view, if `past`, allows nothing.
 fn place<I>(
     scene: &mut Scene<I>,
-    slot: Slot,
+    slot: Slot<'_>,
     area: Area,
     kit: &Kit,
     axis: Axis,
@@ -522,11 +549,16 @@ fn place<I>(
         },
         Slot::Grip => widget::grip(scene, Id::Grip(bar).into(), area, axis),
         Slot::Rule => widget::rule(scene, Id::Panel(bar).into(), area),
+        Slot::Entry(n, entry) => {
+            let id = Id::Entry(n).into();
+            let mini = (entry.mini.as_ref(), entry.linked());
+            widget::entry(scene, id, area, mini, n == kit.entry);
+        },
         Slot::Paging(_) | Slot::Page | Slot::Contents => {},
     }
 }
 
-fn stack(axis: Axis, slots: impl Iterator<Item = Slot>) -> Stack {
+fn stack<'a>(axis: Axis, slots: impl Iterator<Item = Slot<'a>>) -> Stack {
     let sizes: Vec<(f32, f32)> = slots
         .map(|slot| slot.size(axis))
         .collect();
@@ -541,7 +573,13 @@ mod test {
 
     fn scene(kit: &Kit) -> Scene<Id> {
         let mut scene = Scene::new();
-        view(&mut scene, (1620, 2160), kit, None, Access::Write);
+        view(
+            &mut scene,
+            (1620, 2160),
+            kit,
+            (None, &[]),
+            Access::Write,
+        );
         scene
     }
 

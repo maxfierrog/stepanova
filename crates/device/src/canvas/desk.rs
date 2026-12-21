@@ -38,6 +38,7 @@ use std::hash::Hash;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::canvas::buffer::Buffer;
 use crate::canvas::note::Note;
 use crate::canvas::panels;
 use crate::canvas::panels::Access;
@@ -80,7 +81,6 @@ use crate::ui::widget;
 /* CONSTANTS */
 
 const QUIET: Duration = Duration::from_secs(60);
-const BUFFER: usize = 6;
 const TAB: (i32, i32) = (10, 23);
 
 /* API STRUCTURES */
@@ -90,7 +90,7 @@ pub(crate) struct Desk {
     arrivals: Vec<(DocID, Link)>,
     chosen: Option<Selection>,
     reading: Option<Reading>,
-    buffer: Vec<Tree>,
+    buffer: Buffer,
     card: Option<Card>,
     past: Option<Past>,
     entry: Entry,
@@ -152,7 +152,7 @@ impl Desk {
             kit: Kit::default(),
             arrivals: Vec::new(),
             reading: None,
-            buffer: Vec::new(),
+            buffer: Buffer::default(),
             chosen: None,
             past: None,
             card: None,
@@ -366,16 +366,20 @@ impl Desk {
         )
     }
 
-    /// Pastes the newest entry of the buffer where `stroke` touched the
-    /// canvas. Returns the area to repaint.
+    /// Pastes the buffer entry chosen, the newest unless another was, where
+    /// `stroke` touched the canvas. Returns the area to repaint.
     fn paste(&mut self, stroke: &Stroke) -> Area {
         let at = stroke
             .spots()
             .next()
             .map(|spot| spot.at);
         let writable = self.access().writable() && self.reading.is_none();
-        match (self.buffer.first(), at, writable) {
-            (Some(entry), Some(at), true) => self.note.paste(entry, at),
+        let entries = self.buffer.entries();
+        let entry = entries
+            .get(self.kit.entry)
+            .or(entries.first());
+        match (entry, at, writable) {
+            (Some(entry), Some(at), true) => self.note.paste(&entry.tree, at),
             _ => Area::default(),
         }
     }
@@ -464,8 +468,8 @@ impl Desk {
             Act::Copy | Act::Link => {
                 let entry = self.capture(&chosen, act == Act::Link, ports);
                 if let Some(entry) = entry {
-                    self.buffer.insert(0, entry);
-                    self.buffer.truncate(BUFFER);
+                    self.buffer.take(entry);
+                    self.kit.entry = 0;
                 }
                 Some((outline, Class::Mark))
             },
@@ -844,7 +848,14 @@ impl Desk {
                 let at = (max.x + TAB.0, min.y - TAB.1);
                 widget::link(scene, id, at, Icon::Forward, Some(links.len()));
             });
-        panels::view(scene, size, &self.kit, self.paging(), access);
+        let entries = self.buffer.entries();
+        panels::view(
+            scene,
+            size,
+            &self.kit,
+            (self.paging(), entries),
+            access,
+        );
         let title = &self.entry.meta.title;
         match (&self.card, &self.reading) {
             (Some(Card::Versions(overlay)), _) => {

@@ -1,0 +1,161 @@
+//! # Buffer Module
+//!
+//! What Copy and Link put aside: the six newest entries, newest first, kept
+//! across documents. Taking the same selection again, in the same mode,
+//! moves its entry to the front instead of adding another. Each entry keeps
+//! a miniature for the paste tool's parameters.
+
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Tree;
+use stepanova_core::portal::Portal;
+
+use crate::canvas::preview;
+use crate::ui::scene::Picture;
+use crate::ui::widget::MINI;
+
+/* CONSTANTS */
+
+const SIZE: usize = 6;
+
+/* API STRUCTURES */
+
+/// The buffer.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Buffer {
+    entries: Vec<Entry>,
+}
+
+/// An entry: a portal, ready to paste.
+#[derive(Clone, Debug)]
+pub(crate) struct Entry {
+    /// What it holds, drawn small.
+    pub(crate) mini: Option<Picture>,
+    /// The portal.
+    pub(crate) tree: Tree,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Buffer {
+    /// Puts `tree`, a portal, first.
+    pub(crate) fn take(&mut self, tree: Tree) {
+        let new = portal(&tree).map(|p| (p.origin.path.clone(), p.linked));
+        self.entries.retain(|entry| {
+            let old = entry
+                .portal()
+                .map(|p| (p.origin.path.clone(), p.linked));
+            old.is_none() || old != new
+        });
+        let mini = preview::miniature(&tree, MINI);
+        self.entries
+            .insert(0, Entry { mini, tree });
+        self.entries.truncate(SIZE);
+    }
+
+    /// The entries, newest first.
+    pub(crate) fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+}
+
+impl Entry {
+    /// The portal it holds.
+    pub(crate) fn portal(&self) -> Option<&Portal> {
+        portal(&self.tree)
+    }
+
+    /// Whether it is a link.
+    pub(crate) fn linked(&self) -> bool {
+        self.portal()
+            .is_some_and(|portal| portal.linked)
+    }
+}
+
+/* Utilities for Buffer */
+
+fn portal(tree: &Tree) -> Option<&Portal> {
+    match &tree.body {
+        Body::Portal(portal) => Some(portal),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_core::capture;
+    use stepanova_core::capture::Source;
+    use stepanova_core::edit::Edit;
+    use stepanova_core::geom::Point;
+    use stepanova_core::geom::Rect;
+    use stepanova_core::geom::Shape;
+    use stepanova_core::geom::Sp;
+    use stepanova_core::glyph::Brush;
+    use stepanova_core::glyph::Doc;
+    use stepanova_core::glyph::GlyphID;
+    use stepanova_core::glyph::Paint;
+    use stepanova_core::glyph::Spot;
+    use stepanova_core::glyph::Stroke;
+    use stepanova_core::hash::DocID;
+    use stepanova_core::hash::Hash;
+    use stepanova_core::portal::Stamped;
+    use stepanova_core::version::Semver;
+    use stepanova_core::version::Stamp;
+
+    /// A portal of a short stroke at `x`, linked if `linked`.
+    fn taken(x: i64, linked: bool) -> Tree {
+        let spot = |x: i64| Spot {
+            at: Point::new(Sp(x), Sp(100)),
+            pressure: 100,
+        };
+        let brush = Brush {
+            version: 1,
+            min: Sp(10_000),
+            max: Sp(40_000),
+        };
+        let paint = Paint { tone: 0, color: 0 };
+        let stroke = Stroke::new(brush, paint, &[spot(x), spot(x + 9_000)]);
+        let mut doc = Doc::new(Body::Canvas);
+        let tree = Tree::leaf(GlyphID(1), Body::Stroke(stroke.unwrap()));
+        let insert = Edit::Insert {
+            parent: GlyphID::ROOT,
+            at: 0,
+            tree,
+        };
+        doc.apply(&insert).unwrap();
+        let shape = Shape::Rect(Rect {
+            min: Point::new(Sp(x - 100), Sp(0)),
+            max: Point::new(Sp(x + 10_000), Sp(200)),
+        });
+        let source = Source {
+            version: Stamped {
+                number: Semver::default(),
+                head: Hash::of(b"head"),
+            },
+            doc: DocID::new([1; 16]),
+            cite: "Note".into(),
+            when: Stamp(0),
+        };
+        capture::capture(&doc, GlyphID::ROOT, &shape, &source, linked).unwrap()
+    }
+
+    #[test]
+    fn the_same_selection_again_moves_to_the_front() {
+        let mut buffer = Buffer::default();
+        buffer.take(taken(0, true));
+        buffer.take(taken(50_000, true));
+        buffer.take(taken(0, false));
+        assert_eq!(
+            buffer.entries().len(),
+            3,
+            "a copy is not the link"
+        );
+        buffer.take(taken(0, true));
+        assert_eq!(buffer.entries().len(), 3);
+        assert!(buffer.entries()[0].linked(), "moved to the front");
+        assert!(buffer.entries()[0].mini.is_some(), "drawn small");
+        (1..=10).for_each(|n| buffer.take(taken(100_000 * n, false)));
+        assert_eq!(buffer.entries().len(), SIZE, "the newest six");
+    }
+}

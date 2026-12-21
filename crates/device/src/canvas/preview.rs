@@ -5,8 +5,10 @@
 //! shows under it; a PDF's is its first page, with what is written on it.
 
 use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Tree;
 use tiny_skia::BlendMode;
 use tiny_skia::Color;
 use tiny_skia::LineCap;
@@ -19,6 +21,7 @@ use tiny_skia::Transform;
 
 use crate::canvas::note::Note;
 use crate::reader::pdf::Book;
+use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::ink;
 use crate::ui::ink::Shape;
@@ -72,6 +75,37 @@ pub(crate) fn cover(book: &Book, doc: &Doc, page: usize) -> Option<Picture> {
             });
     });
     strokes(&mut pixmap, doc, page, width);
+    Some(Picture::new(pixmap))
+}
+
+/// The miniature of `entry`, a portal: what it holds, fitted into a box
+/// of `size` pixels and centred in it.
+pub(crate) fn miniature(entry: &Tree, size: (i32, i32)) -> Option<Picture> {
+    let view = Viewport::default();
+    let bodies = entry
+        .kids
+        .iter()
+        .flat_map(|kid| match kid.body {
+            Body::Snap => kid.kids.iter().collect(),
+            _ => vec![kid],
+        })
+        .map(|tree| &tree.body);
+    let shapes: Vec<Shape> = bodies
+        .filter_map(|body| Shape::glyph(body, &view))
+        .collect();
+    let bounds = shapes
+        .iter()
+        .map(|shape| shape.bounds)
+        .fold(Area::default(), Area::join);
+    let (x0, y0, x1, y1) = bounds.bounds()?;
+    let (w, h) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
+    let scale = (size.0 as f32 / w).min(size.1 as f32 / h);
+    let dx = (size.0 as f32 - w * scale) / 2.0 - x0 as f32 * scale;
+    let dy = (size.1 as f32 - h * scale) / 2.0 - y0 as f32 * scale;
+    let at = Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
+    let mut pixmap = Pixmap::new(size.0 as u32, size.1 as u32)?;
+    let shapes: Vec<&Shape> = shapes.iter().collect();
+    layers(&mut pixmap, &shapes, scale, at);
     Some(Picture::new(pixmap))
 }
 

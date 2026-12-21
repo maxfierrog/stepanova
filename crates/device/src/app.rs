@@ -1158,6 +1158,11 @@ mod test {
             &mut app,
             Id::from(panels::Id::Tool(panels::Tool::Paste)),
         );
+        let entry = Id::from(panels::Id::Entry(0));
+        assert!(
+            find(&app, entry).is_some(),
+            "the paste tool lists the copy"
+        );
         let mut touch = Ink::new(mark, Viewport::default());
         touch.push(Point::new(500, 1200), 100);
         act(

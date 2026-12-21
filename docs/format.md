@@ -1006,15 +1006,23 @@ view of the history stays as it was.
 
 ### Transport
 
-Plain HTTP with no authentication. The device's base URL is the first line
-of its `server` file, with any trailing `/` removed. The server listens on
-`127.0.0.1:7830` unless given `--address`.
+Plain HTTP. The device's base URL is the first line of its `server` file,
+with any trailing `/` removed. The server listens on `127.0.0.1:7830`
+unless given `--address`.
 
-| Method | Route               | Request body        | Answers           |
-| ------ | ------------------- | ------------------- | ----------------- |
-| `POST` | `/v1/message`       | sealed request      | 200, 400          |
-| `GET`  | `/v1/object/<hash>` | none                | 200, 400, 404     |
-| `PUT`  | `/v1/object/<hash>` | the object's bytes  | 204, 400, 422, 500|
+A paired device sends its token, the first line of its `token` file, as
+`Authorization: Bearer <token>` on every request. The server answers a
+device only if the token is one it gave (it keeps each token's BLAKE3
+hash under the device), or if it was started `--open`. To any other, it
+answers `Hello`, `Pair` and `Pairing` alone, refuses every other request
+`Allowed`, and answers 401 on the object routes, which the device reads
+as that refusal.
+
+| Method | Route               | Request body        | Answers                 |
+| ------ | ------------------- | ------------------- | ----------------------- |
+| `POST` | `/v1/message`       | sealed request      | 200, 400                |
+| `GET`  | `/v1/object/<hash>` | none                | 200, 400, 401, 404      |
+| `PUT`  | `/v1/object/<hash>` | the object's bytes  | 204, 400, 401, 422, 500 |
 
 - `<hash>` is 64 lowercase hex digits; any other is 400.
 - `POST`: the body is a sealed `Message::Request`; the 200 body is a
@@ -1055,6 +1063,8 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 9   | `Cancel` | ticket `hash`                                      |
 | 10  | `Tiers`  | since `uint`                                       |
 | 11  | `Search` | the query `str`                                    |
+| 12  | `Pair`   | code `str`, device `raw 16`                        |
+| 13  | `Pairing`| none                                               |
 
 In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
@@ -1074,6 +1084,17 @@ days since 1970 (UTC). `Search` asks for the glyphs whose text holds
 every word of the query as a word begins, whatever its case and accents,
 best first, at most 50.
 
+`Pairing` asks for a code to pair a device with; the server gives one
+(`Code`) only to its own computer, a request from a loopback address or
+from the very address it reached, and refuses it `Never` otherwise.
+`stepanova-server pair <address>` sends it and prints the code in two
+halves. A code is six of `ABCDEFGHJKMNPQRSTUVWXYZ23456789`, holds ten
+minutes, and is spent by its use or five wrong codes; another replaces
+it. `Pair` sends the code as typed (case, spaces and dashes are ignored)
+and the device's id: `Grant`, with a token of 64 hex digits, if the code
+holds, and `Never` otherwise. Pairing a device again replaces its token.
+Both are protocol 3.
+
 ### Response
 
 | Tag | Response   | Fields after the tag                        |
@@ -1087,6 +1108,8 @@ best first, at most 50.
 | 6   | `Job`      | `JobState`                                  |
 | 7   | `Tiers`    | `[TierState]`                               |
 | 8   | `Hits`     | `[Hit]`                                     |
+| 9   | `Grant`    | token `str`                                 |
+| 10  | `Code`     | code `str`, holds `uint` (seconds)          |
 
 A refusal says why, in a sentence the device may show, and when the
 request is worth sending again:
@@ -1165,10 +1188,11 @@ names the question as the model read it (Server store, Contexts).
 
 A schema entry whose kind byte is not a `Kind` this build knows is skipped.
 
-`wire::PROTOCOL` is (2, 2). Its newest protocol is bumped with each new
+`wire::PROTOCOL` is (2, 3). Its newest protocol is bumped with each new
 request, response, item or refusal, and a side sends one only if the
 protocol both speak has it. Protocol 2 framed feed items and typed
-refusals; builds that speak only 1 cannot talk to it. Both the device
+refusals; builds that speak only 1 cannot talk to it. Protocol 3 added
+pairing (`Pair`, `Pairing`, `Grant`, `Code`). Both the device
 and the server list `Tree` 1 and `Head` 1. The server's device id is its identity: 16 random bytes it
 makes the first time it opens its directory and keeps there in a file
 `id`. Two hellos agree

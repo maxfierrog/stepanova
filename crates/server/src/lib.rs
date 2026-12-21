@@ -17,6 +17,7 @@ pub mod http;
 pub mod ink;
 mod jobs;
 pub mod math;
+mod pair;
 pub mod reply;
 mod search;
 
@@ -24,7 +25,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
-use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -61,6 +61,8 @@ use crate::agent::Prompt;
 use crate::claude::Completion;
 use crate::claude::Models;
 use crate::db::Db;
+use crate::pair::Code;
+use crate::pair::random;
 use crate::reply::Formula;
 
 /* CONSTANTS */
@@ -98,11 +100,22 @@ pub struct Agent {
 pub struct Service {
     running: Mutex<HashMap<Hash, Arc<AtomicBool>>>,
     failing: Mutex<HashSet<Tier>>,
+    pairing: Mutex<Option<Code>>,
     agent: Option<Agent>,
     math: Option<Draw>,
     objects: Objects,
     db: Mutex<Db>,
     id: DeviceID,
+    open: bool,
+}
+
+/// Who sent a request, as the network tells: the token it carried, if
+/// any, and whether it came from the server's own computer.
+pub struct Caller {
+    /// The token it carried.
+    pub token: Option<String>,
+    /// Whether it came from the server's own computer.
+    pub local: bool,
 }
 
 /* IMPLEMENTATIONS */
@@ -118,9 +131,11 @@ impl Service {
         let service = Service {
             objects: Objects::open(&dir.join("objects"))?,
             running: Mutex::new(HashMap::new()),
+            pairing: Mutex::new(None),
             db: Mutex::new(db),
             failing: Mutex::default(),
             agent: None,
+            open: false,
             math: None,
             id,
         };
@@ -136,6 +151,11 @@ impl Service {
         }
     }
 
+    /// The same server, answering every device, paired or not.
+    pub fn opened(self) -> Self {
+        Self { open: true, ..self }
+    }
+
     /// The same server, drawing formulas with `math`.
     pub fn drawing(self, math: Draw) -> Self {
         Self {
@@ -144,7 +164,34 @@ impl Service {
         }
     }
 
-    /// Answers `request`.
+    /// Answers `request` from `caller`: a device the server does not
+    /// answer (see [`Service::allows`]) only its hello and its pairing,
+    /// and a code only to the server's own computer.
+    pub fn serve(
+        self: &Arc<Self>,
+        request: Request,
+        caller: &Caller,
+    ) -> Response {
+        let allowed = self.allows(caller.token.as_deref());
+        match (&request, allowed) {
+            (Request::Pairing, _) if !caller.local => Response::refused(
+                Again::Never,
+                "A code is given only on the server's own computer.",
+            ),
+            (
+                Request::Hello(_) | Request::Pair { .. } | Request::Pairing,
+                _,
+            )
+            | (_, Ok(true)) => self.handle(request),
+            (_, Ok(false)) => Response::refused(
+                Again::Allowed,
+                "This device is not paired with the server.",
+            ),
+            (_, Err(e)) => Response::refused(Again::Later, format!("{e:#}")),
+        }
+    }
+
+    /// Answers `request`, as from a device the server answers.
     pub fn handle(self: &Arc<Self>, request: Request) -> Response {
         self.answer(request)
             .unwrap_or_else(|e| {
@@ -184,6 +231,13 @@ impl Service {
 /* Utilities for Service */
 
 impl Service {
+    /// The code given to pair a device with, if any, locked.
+    pub(crate) fn pairing(&self) -> MutexGuard<'_, Option<Code>> {
+        self.pairing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The tables, locked; as a panic left them, if one did, SQLite having
     /// rolled back its own work.
     pub(crate) fn tables(&self) -> MutexGuard<'_, Db> {
@@ -240,6 +294,10 @@ impl Service {
             Request::Ask(_) => unreachable!("asked above"),
             Request::Tiers { since } => self.tiers(&db, since)?,
             Request::Search(text) => self.search(&db, &text)?,
+            Request::Pair { code, device } => {
+                self.pair(&mut db, &code, device)?
+            },
+            Request::Pairing => self.code()?,
             Request::Job(ticket) => match db.job(&ticket)? {
                 Some((state, _)) => Response::Job(state),
                 None => Response::refused(Again::Never, "No such job."),
@@ -352,8 +410,9 @@ fn identity(dir: &Path) -> Result<DeviceID> {
             .map_err(|_| anyhow!("The id file is malformed."))?;
         return Ok(DeviceID::new(raw));
     }
-    let mut raw = [0; 16];
-    File::open("/dev/urandom")?.read_exact(&mut raw)?;
+    let raw: [u8; 16] = random(16)?
+        .try_into()
+        .map_err(|_| anyhow!("Too few random bytes."))?;
     let mut file = File::create(&path)?;
     file.write_all(&raw)?;
     file.sync_all()?;

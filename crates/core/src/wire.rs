@@ -36,7 +36,7 @@ use crate::version::Mint;
 /// The protocols this build speaks, oldest to newest. The newest is bumped
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
-pub const PROTOCOL: (u16, u16) = (2, 2);
+pub const PROTOCOL: (u16, u16) = (2, 3);
 
 /// The route raw objects travel on, followed by an object's hex hash.
 pub const OBJECTS: &str = "/v1/object/";
@@ -125,6 +125,17 @@ pub enum Request {
     },
     /// The glyphs whose text holds every word of a query, best first.
     Search(String),
+    /// Pairs `device` with the server by a code the server gave: a token
+    /// for its requests, if the code holds. Protocol 3.
+    Pair {
+        /// The code, as the server's computer showed it.
+        code: String,
+        /// The device.
+        device: DeviceID,
+    },
+    /// A code to pair a device with: given only to the server's own
+    /// computer. Protocol 3.
+    Pairing,
 }
 
 /// What the server answers.
@@ -164,6 +175,16 @@ pub enum Response {
     Tiers(Vec<TierState>),
     /// What a search found, best first.
     Hits(Vec<Hit>),
+    /// The token a paired device sends with its requests. Protocol 3.
+    Grant(String),
+    /// A code to pair a device with, and how many seconds it holds.
+    /// Protocol 3.
+    Code {
+        /// The code.
+        code: String,
+        /// How many seconds it holds.
+        holds: u64,
+    },
 }
 
 /// One change in the feed. A feed frames each item with its length, and
@@ -393,6 +414,12 @@ impl Encode for Request {
                 w.uint(11);
                 w.str(text);
             },
+            Request::Pair { code, device } => {
+                w.uint(12);
+                w.str(code);
+                w.raw(device.bytes());
+            },
+            Request::Pairing => w.uint(13),
         }
     }
 }
@@ -435,6 +462,11 @@ impl Decode for Request {
             9 => Request::Cancel(r.hash()?),
             10 => Request::Tiers { since: r.uint()? },
             11 => Request::Search(r.str()?),
+            12 => Request::Pair {
+                code: r.str()?,
+                device: device(r)?,
+            },
+            13 => Request::Pairing,
             _ => return Err(Error::Range),
         })
     }
@@ -494,6 +526,15 @@ impl Encode for Response {
                 hits.iter()
                     .for_each(|hit| w.put(hit));
             },
+            Response::Grant(token) => {
+                w.uint(9);
+                w.str(token);
+            },
+            Response::Code { code, holds } => {
+                w.uint(10);
+                w.str(code);
+                w.uint(*holds);
+            },
         }
     }
 }
@@ -541,6 +582,11 @@ impl Decode for Response {
                     .map(|_| r.get::<Hit>())
                     .collect::<Result<Vec<Hit>>>()?;
                 Response::Hits(hits)
+            },
+            9 => Response::Grant(r.str()?),
+            10 => Response::Code {
+                code: r.str()?,
+                holds: r.uint()?,
             },
             _ => return Err(Error::Range),
         })
@@ -800,6 +846,14 @@ fn hashes_from(r: &mut Reader<'_>) -> Result<Vec<Hash>> {
 }
 
 /// Reads a document id.
+fn device(r: &mut Reader<'_>) -> Result<DeviceID> {
+    let raw: [u8; 16] = r
+        .raw(16)?
+        .try_into()
+        .map_err(|_| Error::Range)?;
+    Ok(DeviceID::new(raw))
+}
+
 fn doc(r: &mut Reader<'_>) -> Result<DocID> {
     let raw: [u8; 16] = r
         .raw(16)?
@@ -1005,6 +1059,16 @@ mod test {
                     },
                 ],
                 next: 43,
+            }),
+            Message::Request(Request::Pair {
+                code: "K7Q4MX".into(),
+                device: DeviceID::new([8; 16]),
+            }),
+            Message::Request(Request::Pairing),
+            Message::Response(Response::Grant("token".into())),
+            Message::Response(Response::Code {
+                code: "K7Q4MX".into(),
+                holds: 600,
             }),
             Message::Response(Response::refused(Again::Later, "no")),
             Message::Response(Response::refused(Again::Never, "no")),

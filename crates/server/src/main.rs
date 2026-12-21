@@ -4,10 +4,12 @@
 //! library in a directory and answers devices on an address, and, with an
 //! Anthropic API key in `ANTHROPIC_API_KEY`, puts sessions' questions to
 //! Claude; or, for trying a device without spending API credit, answers
-//! each with the same canned Markdown.
+//! each with the same canned Markdown. `pair`, run on the server's own
+//! computer, asks the running server for a code to pair a device with.
 
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,6 +23,12 @@ use anyhow::bail;
 use clap::Parser;
 use clap::Subcommand;
 use stepanova_core::VERSION;
+use stepanova_core::codec::open;
+use stepanova_core::codec::seal;
+use stepanova_core::wire::MESSAGES;
+use stepanova_core::wire::Message;
+use stepanova_core::wire::Request;
+use stepanova_core::wire::Response;
 use stepanova_server::Agent;
 use stepanova_server::BUDGET;
 use stepanova_server::Service;
@@ -34,6 +42,8 @@ use stepanova_server::math::MathJax;
 /* CONSTANTS */
 
 const KEY: &str = "ANTHROPIC_API_KEY";
+/// The port a server answers on unless told otherwise.
+const PORT: u16 = 7830;
 /// How long a canned answer takes.
 const CANNED: Duration = Duration::from_secs(4);
 const STEP: Duration = Duration::from_millis(100);
@@ -77,6 +87,17 @@ enum Command {
         /// seconds after it is asked, instead of asking a model.
         #[arg(long)]
         canned: Option<PathBuf>,
+        /// Answers every device, paired or not: for trying a device on a
+        /// link no one else is on.
+        #[arg(long)]
+        open: bool,
+    },
+    /// Asks the server at `address`, running on this computer, for a code
+    /// to pair a device with, and prints it.
+    Pair {
+        /// The server's address, as the device shows it, the port 7830 if
+        /// none is given.
+        address: String,
     },
 }
 
@@ -96,6 +117,7 @@ struct Line {
 async fn main() -> Result<()> {
     let Line { command } = Line::parse();
     match command {
+        Command::Pair { address } => pair(&address),
         Command::Serve {
             long_cache,
             strongest,
@@ -105,6 +127,7 @@ async fn main() -> Result<()> {
             canned,
             budget,
             fast,
+            open,
             dir,
         } => {
             let models = Models {
@@ -113,6 +136,10 @@ async fn main() -> Result<()> {
                 fast,
             };
             let service = Service::open(&dir)?;
+            let service = match open {
+                true => service.opened(),
+                false => service,
+            };
             let service = match (canned, env::var(KEY)) {
                 (Some(path), _) => {
                     let markdown = fs::read_to_string(path)?;
@@ -157,6 +184,35 @@ async fn main() -> Result<()> {
             println!("stepanova-server {VERSION} on {address}");
             http::serve(service, listener).await
         },
+    }
+}
+
+/// Asks the server at `address` for a code to pair a device with, and
+/// prints it in two halves, as the device takes it.
+fn pair(address: &str) -> Result<()> {
+    let address = match address.contains(':') {
+        true => address.to_owned(),
+        false => format!("{address}:{PORT}"),
+    };
+    let body = seal(&Message::Request(Request::Pairing));
+    let reply =
+        ureq::post(&format!("http://{address}{MESSAGES}")).send_bytes(&body)?;
+    let mut bytes = Vec::new();
+    reply
+        .into_reader()
+        .read_to_end(&mut bytes)?;
+    match open::<Message>(&bytes)? {
+        Message::Response(Response::Code { code, holds }) => {
+            let (first, last) = code.split_at(code.len() / 2);
+            println!("{first} {last}");
+            println!(
+                "Enter it on the device within {} minutes.",
+                holds / 60
+            );
+            Ok(())
+        },
+        Message::Response(Response::Refused { why, .. }) => bail!("{why}"),
+        _ => bail!("The server did not give a code."),
     }
 }
 

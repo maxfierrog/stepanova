@@ -35,6 +35,7 @@ const READ: Duration = Duration::from_secs(30);
 
 /// The server, at an address such as `http://10.11.99.2:7830`.
 pub(crate) struct Remote {
+    token: Option<String>,
     agent: Agent,
     base: String,
 }
@@ -52,6 +53,7 @@ impl Remote {
     /// The server at `base`.
     pub(crate) fn new(base: &str) -> Self {
         Self {
+            token: None,
             base: base
                 .trim_end_matches('/')
                 .to_owned(),
@@ -62,14 +64,18 @@ impl Remote {
         }
     }
 
+    /// The same server, sending `token`, if any, with every request.
+    pub(crate) fn carrying(self, token: Option<String>) -> Self {
+        Self { token, ..self }
+    }
+
     /// Sends `request` and reads the answer, failing with [`Refused`] if the
     /// server refuses it.
     pub(crate) fn ask(&self, request: Request) -> Result<Response> {
         let body = seal(&Message::Request(request));
         let url = format!("{}{MESSAGES}", self.base);
         let reply = self
-            .agent
-            .post(&url)
+            .bearing(self.agent.post(&url))
             .send_bytes(&body)?;
         match open::<Message>(&read(reply)?)? {
             Message::Response(Response::Refused { why, again }) => {
@@ -83,7 +89,10 @@ impl Remote {
     /// Object `hash`, refused unless its bytes are that object.
     pub(crate) fn get(&self, hash: Hash) -> Result<Vec<u8>> {
         let url = format!("{}{OBJECTS}{hash}", self.base);
-        let bytes = read(self.agent.get(&url).call()?)?;
+        let reply = self
+            .bearing(self.agent.get(&url))
+            .call();
+        let bytes = read(reply.map_err(denied)?)?;
         if Hash::of(&bytes) != hash {
             bail!("The server sent other bytes for {hash}.");
         }
@@ -93,10 +102,20 @@ impl Remote {
     /// Sends object `hash`, whose bytes are `bytes`.
     pub(crate) fn put(&self, hash: Hash, bytes: &[u8]) -> Result<()> {
         let url = format!("{}{OBJECTS}{hash}", self.base);
-        self.agent
-            .put(&url)
-            .send_bytes(bytes)?;
+        self.bearing(self.agent.put(&url))
+            .send_bytes(bytes)
+            .map_err(denied)?;
         Ok(())
+    }
+
+    /// `request` carrying the device's token, if it has one.
+    fn bearing(&self, request: ureq::Request) -> ureq::Request {
+        match &self.token {
+            Some(token) => {
+                request.set("Authorization", &format!("Bearer {token}"))
+            },
+            None => request,
+        }
     }
 }
 
@@ -107,6 +126,19 @@ impl fmt::Display for Refused {
 }
 
 impl error::Error for Refused {}
+
+/// `e`, as a refusal until the device is allowed again if the server
+/// answered 401: it does not answer the device.
+fn denied(e: Error) -> anyhow::Error {
+    match e {
+        Error::Status(401, _) => Refused {
+            why: "This device is not paired with the server.".into(),
+            again: Again::Allowed,
+        }
+        .into(),
+        e => e.into(),
+    }
+}
 
 /// Whether `e` is the server not answering, rather than its answer: a
 /// connection that could not be made, or that broke.

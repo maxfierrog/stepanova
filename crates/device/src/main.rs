@@ -155,6 +155,7 @@ fn main() -> Result<()> {
     let coverless = store.coverless();
     let mark = store.mark();
     let server = store.server();
+    let token = store.token();
     let device = store.device();
     let cursor = store.cursor();
     let pending = store.pending();
@@ -181,7 +182,7 @@ fn main() -> Result<()> {
         .map(Command::Delete);
     let first: Vec<Command> = pushes.chain(deletes).collect();
     let backup = server.map(|address| {
-        let remote = Remote::new(&address);
+        let remote = Remote::new(&address).carrying(token);
         Mirror::new(remote, tasks.clone(), reports.clone(), device)
             .spawn(first, cursor)
     });

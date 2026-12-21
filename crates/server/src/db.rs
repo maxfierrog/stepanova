@@ -22,6 +22,7 @@ use stepanova_core::codec::Encode;
 use stepanova_core::codec::Reader;
 use stepanova_core::codec::Writer;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
@@ -95,6 +96,10 @@ const SCHEMA: &str = "
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         doc BLOB NOT NULL,
         item BLOB NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS devices (
+        device BLOB PRIMARY KEY,
+        token BLOB NOT NULL
     );
 ";
 
@@ -425,6 +430,29 @@ impl Db {
         )?;
         step.commit()?;
         Ok(seq as u64)
+    }
+
+    /// Pairs `device`, with the hash of the token it was given, in place of
+    /// any it had.
+    pub fn pair(&mut self, device: DeviceID, token: Hash) -> Result<()> {
+        self.sql.execute(
+            "INSERT OR REPLACE INTO devices (device, token) VALUES (?1, ?2)",
+            params![
+                device.bytes().as_slice(),
+                token.bytes().as_slice()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Whether a device was given the token whose hash is `token`.
+    pub fn paired(&self, token: Hash) -> Result<bool> {
+        let found: i64 = self.sql.query_row(
+            "SELECT count(*) FROM devices WHERE token = ?1",
+            params![token.bytes().as_slice()],
+            |row| row.get(0),
+        )?;
+        Ok(found > 0)
     }
 
     /// The changes after sequence `since`, oldest first, and the sequence

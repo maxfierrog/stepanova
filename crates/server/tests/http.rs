@@ -1,4 +1,5 @@
-//! The server over real HTTP on loopback: envelopes and raw objects.
+//! The server over real HTTP on loopback: pairing, envelopes and raw
+//! objects.
 
 use std::env;
 use std::fs;
@@ -9,7 +10,9 @@ use std::thread;
 
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
+use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::Hash;
+use stepanova_core::wire::Again;
 use stepanova_core::wire::MESSAGES;
 use stepanova_core::wire::Message;
 use stepanova_core::wire::OBJECTS;
@@ -34,10 +37,11 @@ fn served(name: &str) -> String {
     format!("http://{address}")
 }
 
-/// Sends `request` to the server at `base` and reads its answer.
-fn ask(base: &str, request: Request) -> Response {
+/// Sends `request` to the server at `base`, carrying `token` if any, and
+/// reads its answer.
+fn ask(base: &str, token: Option<&str>, request: Request) -> Response {
     let body = seal(&Message::Request(request));
-    let reply = ureq::post(&format!("{base}{MESSAGES}"))
+    let reply = bearing(ureq::post(&format!("{base}{MESSAGES}")), token)
         .send_bytes(&body)
         .unwrap();
     let mut bytes = Vec::new();
@@ -51,25 +55,58 @@ fn ask(base: &str, request: Request) -> Response {
     }
 }
 
+/// `request`, carrying `token` as a bearer token if there is one.
+fn bearing(request: ureq::Request, token: Option<&str>) -> ureq::Request {
+    match token {
+        Some(token) => request.set("Authorization", &format!("Bearer {token}")),
+        None => request,
+    }
+}
+
 #[test]
-fn objects_and_envelopes_cross_the_link() {
+fn objects_and_envelopes_cross_the_link_once_paired() {
     let base = served("link");
     let bytes = b"an object";
     let hash = Hash::of(bytes);
+    let url = format!("{base}{OBJECTS}{hash}");
+    let refused = ask(&base, None, Request::Have(vec![hash]));
+    assert!(
+        matches!(
+            refused,
+            Response::Refused {
+                again: Again::Allowed,
+                ..
+            }
+        ),
+        "not paired: {refused:?}"
+    );
+    let unpaired = ureq::put(&url).send_bytes(bytes);
+    assert!(matches!(
+        unpaired,
+        Err(ureq::Error::Status(401, _))
+    ));
+    let Response::Code { code, .. } = ask(&base, None, Request::Pairing) else {
+        panic!("a code, on the server's own computer");
+    };
+    let device = DeviceID::new([3; 16]);
+    let pair = Request::Pair { code, device };
+    let Response::Grant(token) = ask(&base, None, pair) else {
+        panic!("a token");
+    };
+    let token = Some(token.as_str());
     assert_eq!(
-        ask(&base, Request::Have(vec![hash])),
+        ask(&base, token, Request::Have(vec![hash])),
         Response::Missing(vec![hash])
     );
-    let url = format!("{base}{OBJECTS}{hash}");
-    ureq::put(&url)
+    bearing(ureq::put(&url), token)
         .send_bytes(bytes)
         .unwrap();
     assert_eq!(
-        ask(&base, Request::Have(vec![hash])),
+        ask(&base, token, Request::Have(vec![hash])),
         Response::Missing(Vec::new())
     );
     let mut back = Vec::new();
-    ureq::get(&url)
+    bearing(ureq::get(&url), token)
         .call()
         .unwrap()
         .into_reader()
@@ -78,11 +115,11 @@ fn objects_and_envelopes_cross_the_link() {
     assert_eq!(back, bytes);
     let large = vec![7; 8 << 20];
     let url = format!("{base}{OBJECTS}{}", Hash::of(&large));
-    ureq::put(&url)
+    bearing(ureq::put(&url), token)
         .send_bytes(&large)
         .expect("a file larger than a request body usually is");
-    let wrong = ureq::put(&format!("{base}{OBJECTS}{}", Hash::of(b"else")))
-        .send_bytes(bytes);
+    let other = format!("{base}{OBJECTS}{}", Hash::of(b"else"));
+    let wrong = bearing(ureq::put(&other), token).send_bytes(bytes);
     assert!(
         wrong.is_err(),
         "bytes that are not the object are refused"

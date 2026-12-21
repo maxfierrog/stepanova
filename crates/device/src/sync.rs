@@ -923,7 +923,7 @@ mod test {
 
     /// `service` served on a free local port, and its address.
     fn serving(service: Service) -> (Arc<Service>, String) {
-        let service = Arc::new(service);
+        let service = Arc::new(service.opened());
         let runtime = Runtime::new().unwrap();
         let listener = runtime
             .block_on(http::bind("127.0.0.1:0".parse().unwrap()))

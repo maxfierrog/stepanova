@@ -102,7 +102,18 @@ impl Store {
     /// The address of the server the library backs up to, if one is set:
     /// the `server` file's first line.
     pub(crate) fn server(&self) -> Option<String> {
-        let text = fs::read_to_string(self.root.join("server")).ok()?;
+        self.line("server")
+    }
+
+    /// The token the server gave the device when it was paired, which it
+    /// sends with every request, if it was.
+    pub(crate) fn token(&self) -> Option<String> {
+        self.line("token")
+    }
+
+    /// The first line of the root file `name`, if it has one.
+    fn line(&self, name: &str) -> Option<String> {
+        let text = fs::read_to_string(self.root.join(name)).ok()?;
         let line = text.lines().next()?.trim();
         (!line.is_empty()).then(|| line.to_owned())
     }

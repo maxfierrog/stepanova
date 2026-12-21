@@ -123,6 +123,25 @@ impl<'a> Pixels<'a> {
 
     /// Copies `src`, the pixels of `area` row by row, and reports the most
     /// that the pixels replaced and the pixels written hold.
+    /// Copies `src`, laid out row by row as `area`, over the pixels it
+    /// covers, leaving those under its clear pixels as they are.
+    pub(crate) fn lay(&mut self, area: Area, src: &[u32]) {
+        let Some((x0, y0, x1, y1)) = area.clip(self.frame).bounds() else {
+            return;
+        };
+        let (ax, ay, _, _) = area.bounds().unwrap_or_default();
+        let (width, _) = area.size();
+        (y0..=y1).for_each(|y| {
+            let start = ((y - ay) * width + x0 - ax) as usize;
+            let from = &src[start..start + (x1 - x0 + 1) as usize];
+            self.span(y, x0, x1)
+                .iter_mut()
+                .zip(from)
+                .filter(|(_, p)| **p & OPAQUE != 0)
+                .for_each(|(to, p)| *to = *p | OPAQUE);
+        });
+    }
+
     pub(crate) fn blit(&mut self, area: Area, src: &[u32]) -> Palette {
         let Some((x0, y0, x1, y1)) = area.clip(self.frame).bounds() else {
             return Palette::Mono;

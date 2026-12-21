@@ -25,6 +25,7 @@ use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
+use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::Hash;
@@ -54,9 +55,9 @@ const ARC: usize = 4;
 /// The open note.
 #[derive(Debug)]
 pub(crate) struct Note {
-    scaled: HashMap<(Hash, (i32, i32)), Vec<u32>>,
+    scaled: HashMap<(GlyphID, (i32, i32)), Vec<u32>>,
     images: HashMap<Hash, Option<Pixmap>>,
-    sunk: Vec<(Hash, Area)>,
+    sunk: Vec<Sunk>,
     shapes: BTreeMap<GlyphID, Shape>,
     layout: Option<Layout>,
     undone: Vec<Edit>,
@@ -65,6 +66,16 @@ pub(crate) struct Note {
     log: Vec<Edit>,
     rubbing: bool,
     doc: Doc,
+}
+
+/// A raster on the note: its glyph, what it shows, where it lands on the
+/// panel, and the shape its portal's mask cuts it to, in its own space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Sunk {
+    pub(crate) mask: Option<geom::Shape>,
+    pub(crate) raster: Raster,
+    pub(crate) id: GlyphID,
+    pub(crate) area: Area,
 }
 
 /* IMPLEMENTATIONS */
@@ -112,7 +123,7 @@ impl Note {
     pub(crate) fn missing(&self) -> HashSet<Hash> {
         self.sunk
             .iter()
-            .map(|(png, _)| *png)
+            .map(|sunk| sunk.raster.png)
             .filter(|png| !self.images.contains_key(png))
             .collect()
     }
@@ -303,18 +314,16 @@ impl Note {
         area
     }
 
-    /// Stamps every stroke that meets the pixels' frame, in layer order.
+    /// Paints the rasters and the strokes in the pixels' frame.
     pub(crate) fn paint(&self, px: &mut Pixels) {
         let frame = px.frame();
         self.sunk
             .iter()
-            .filter(|(_, area)| area.meets(frame))
-            .for_each(|(png, area)| {
-                if let Some(pixels) = self
-                    .scaled
-                    .get(&(*png, area.size()))
-                {
-                    px.blit(*area, pixels);
+            .filter(|sunk| sunk.area.meets(frame))
+            .for_each(|sunk| {
+                let key = (sunk.id, sunk.area.size());
+                if let Some(pixels) = self.scaled.get(&key) {
+                    px.lay(sunk.area, pixels);
                 }
             });
         self.shapes()
@@ -516,12 +525,12 @@ impl Note {
         )
     }
 
-    /// The rasters on the note, under its ink: each one's image and where it
-    /// lands on the panel at `view`.
-    pub(crate) fn rasters(&self, view: &Viewport) -> Vec<(Hash, Area)> {
+    /// The rasters on the note, under its ink, each with where it lands on
+    /// the panel at `view`.
+    pub(crate) fn rasters(&self, view: &Viewport) -> Vec<Sunk> {
         self.order()
             .into_iter()
-            .flat_map(|(id, frame)| self.sunk(id, frame, view))
+            .flat_map(|(id, frame)| self.sunk(id, frame, view, None))
             .collect()
     }
 
@@ -531,13 +540,15 @@ impl Note {
     }
 
     /// The rasters glyph `id` is or holds, its parent's frame at `frame`,
-    /// on the panel at `view`.
+    /// on the panel at `view`; `mask`, in the space of the parent, cuts
+    /// what the parent holds.
     fn sunk(
         &self,
         id: GlyphID,
         frame: geom::Point,
         view: &Viewport,
-    ) -> Vec<(Hash, Area)> {
+        mask: Option<&geom::Shape>,
+    ) -> Vec<Sunk> {
         let at = self.inside(id, frame);
         match self.doc.body(id) {
             Some(Body::Raster(raster)) => {
@@ -546,50 +557,63 @@ impl Note {
                     Sp(at.y.0 + raster.height.0),
                 );
                 let (a, b) = (view.px(at), view.px(end));
-                vec![(raster.png, Area::new(a.x, a.y, b.x - 1, b.y - 1))]
+                let back = geom::Point::new(
+                    Sp(frame.x.0 - at.x.0),
+                    Sp(frame.y.0 - at.y.0),
+                );
+                vec![Sunk {
+                    area: Area::new(a.x, a.y, b.x - 1, b.y - 1),
+                    mask: mask.map(|mask| mask.moved(back)),
+                    raster: *raster,
+                    id,
+                }]
             },
-            Some(Body::Portal(_)) => self
+            Some(Body::Portal(portal)) => self
                 .held(id)
                 .into_iter()
-                .flat_map(|kid| self.sunk(kid, at, view))
+                .flat_map(|kid| self.sunk(kid, at, view, portal.mask.first()))
                 .collect(),
             _ => Vec::new(),
         }
     }
 
     /// Finds where the rasters on the note land at the view and scales
-    /// their images to that, keeping only the scalings in use. Returns
-    /// where a raster appeared or went.
+    /// their images to that, cut to their masks, keeping only the
+    /// scalings in use. Returns where a raster appeared or went.
     fn fit(&mut self) -> Area {
         let sunk = self.rasters(&self.view);
-        let kept = |placed: &&(Hash, Area)| {
+        let kept = |placed: &&Sunk| {
             sunk.contains(placed) && self.sunk.contains(placed)
         };
         let changed = sunk
             .iter()
             .chain(&self.sunk)
             .filter(|placed| !kept(placed))
-            .map(|(_, area)| *area)
+            .map(|placed| placed.area)
             .fold(Area::default(), Area::join);
         self.sunk = sunk;
-        let wanted: Vec<(Hash, (i32, i32))> = self
+        let wanted: Vec<(GlyphID, (i32, i32))> = self
             .sunk
             .iter()
-            .map(|(png, area)| (*png, area.size()))
+            .map(|sunk| (sunk.id, sunk.area.size()))
             .collect();
         self.scaled
             .retain(|key, _| wanted.contains(key));
-        wanted.into_iter().for_each(|key| {
+        let sunk = mem::take(&mut self.sunk);
+        sunk.iter().for_each(|placed| {
+            let key = (placed.id, placed.area.size());
             if self.scaled.contains_key(&key) {
                 return;
             }
-            let Some(Some(image)) = self.images.get(&key.0) else {
+            let Some(Some(image)) = self.images.get(&placed.raster.png) else {
                 return;
             };
-            if let Some(pixels) = preview::fitted(image, key.1) {
+            let cut = (&placed.raster, placed.mask.as_ref());
+            if let Some(pixels) = preview::fitted(image, key.1, cut) {
                 self.scaled.insert(key, pixels);
             }
         });
+        self.sunk = sunk;
         changed
     }
 
@@ -757,6 +781,56 @@ mod test {
         note.paint(&mut Pixels::new(&mut data, 400, frame));
         assert_eq!(data[140 * 400 + 150], BLACK, "inside");
         assert_eq!(data[300 * 400 + 300], WHITE, "outside");
+    }
+
+    #[test]
+    fn a_raster_is_cut_to_its_lasso() {
+        let mut note = Note::default();
+        let view = note.view();
+        let (from, to) = (
+            view.sp(Point::new(100, 100)),
+            view.sp(Point::new(200, 180)),
+        );
+        let png = Hash::of(b"png");
+        let raster = Raster {
+            height: Sp(to.y.0 - from.y.0),
+            width: Sp(to.x.0 - from.x.0),
+            px: (4, 4),
+            png,
+        };
+        let corner = view.sp(Point::new(100, 180));
+        let shape = geom::Shape::Lasso(vec![from, corner, to]);
+        let source = capture::Source {
+            version: Stamped {
+                number: Semver::default(),
+                head: Hash::of(b"head"),
+            },
+            doc: DocID::new([1; 16]),
+            cite: "Book".into(),
+            when: Stamp(0),
+        };
+        let under = (GlyphID::ROOT, Some(Body::Raster(raster)));
+        let entry = capture::capture(note.doc(), under, &shape, &source, false)
+            .unwrap();
+        let shown = note.paste(&entry, from);
+        assert!(
+            shown.contains(Point::new(150, 140)),
+            "its area repaints"
+        );
+        assert_eq!(note.missing(), HashSet::from([png]));
+        let mut image = Pixmap::new(4, 4).unwrap();
+        image.fill(tiny_skia::Color::BLACK);
+        note.adopt(png, Some(image));
+        assert!(note.missing().is_empty());
+        let frame = Area::sized(0, 0, 400, 400);
+        let mut data = vec![WHITE; 400 * 400];
+        note.paint(&mut Pixels::new(&mut data, 400, frame));
+        assert_eq!(data[170 * 400 + 110], BLACK, "inside the lasso");
+        assert_eq!(
+            data[110 * 400 + 190],
+            WHITE,
+            "outside it, in its bounds"
+        );
     }
 
     #[test]

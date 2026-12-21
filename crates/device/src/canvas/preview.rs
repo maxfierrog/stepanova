@@ -9,12 +9,15 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Tree;
 use tiny_skia::BlendMode;
 use tiny_skia::Color;
+use tiny_skia::FillRule;
 use tiny_skia::FilterQuality;
 use tiny_skia::LineCap;
 use tiny_skia::LineJoin;
+use tiny_skia::Mask;
 use tiny_skia::Paint;
 use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
@@ -50,22 +53,22 @@ pub(crate) fn preview(
     let scale = w as f32 / screen as f32;
     let at = Transform::from_scale(scale, scale);
     note.rasters(&view)
-        .into_iter()
-        .filter_map(|(png, area)| Some((note.image(&png)?, area)))
-        .for_each(|(image, area)| {
-            let (x, y, _, _) = area.bounds().unwrap_or_default();
-            let (w, h) = area.size();
+        .iter()
+        .filter_map(|sunk| Some((note.image(&sunk.raster.png)?, sunk)))
+        .for_each(|(image, sunk)| {
+            let (x, y, _, _) = sunk
+                .area
+                .bounds()
+                .unwrap_or_default();
+            let (w, h) = sunk.area.size();
             let fit = at
                 .pre_translate(x as f32, y as f32)
                 .pre_scale(
                     w as f32 / image.width() as f32,
                     h as f32 / image.height() as f32,
                 );
-            let paint = PixmapPaint {
-                quality: FilterQuality::Bilinear,
-                ..PixmapPaint::default()
-            };
-            pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, fit, None);
+            let cut = (&sunk.raster, sunk.mask.as_ref());
+            spread(&mut pixmap, image, cut, fit);
         });
     let shapes = note.shapes_at(view);
     let shapes: Vec<&Shape> = shapes.iter().collect();
@@ -128,12 +131,16 @@ pub(crate) fn miniature(
         .map(|(raster, image)| {
             let corner = geom::Point::new(raster.width, raster.height);
             let end = view.px(corner);
-            (Area::new(0, 0, end.x - 1, end.y - 1), image)
+            (
+                Area::new(0, 0, end.x - 1, end.y - 1),
+                image,
+                raster,
+            )
         });
     let bounds = shapes
         .iter()
         .map(|shape| shape.bounds)
-        .chain(image.map(|(area, _)| area))
+        .chain(image.map(|(area, ..)| area))
         .fold(Area::default(), Area::join);
     let (x0, y0, x1, y1) = bounds.bounds()?;
     let (w, h) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
@@ -142,46 +149,102 @@ pub(crate) fn miniature(
     let dy = (size.1 as f32 - h * scale) / 2.0 - y0 as f32 * scale;
     let at = Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
     let mut pixmap = Pixmap::new(size.0 as u32, size.1 as u32)?;
-    if let Some((area, image)) = image {
+    if let Some((area, image, raster)) = image {
         let (aw, ah) = area.size();
         let sx = aw as f32 / image.width() as f32;
         let sy = ah as f32 / image.height() as f32;
-        let paint = PixmapPaint {
-            quality: FilterQuality::Bilinear,
-            ..PixmapPaint::default()
+        let mask = match &entry.body {
+            Body::Portal(portal) => portal.mask.first(),
+            _ => None,
         };
-        let fit = at.pre_scale(sx, sy);
-        pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, fit, None);
+        spread(
+            &mut pixmap,
+            image,
+            (&raster, mask),
+            at.pre_scale(sx, sy),
+        );
     }
     let shapes: Vec<&Shape> = shapes.iter().collect();
     layers(&mut pixmap, &shapes, scale, at);
     Some(Picture::new(pixmap))
 }
 
-/// `sheet` drawn `size` pixels across and down, as panel pixels, row by
-/// row.
-pub(crate) fn fitted(sheet: &Pixmap, size: (i32, i32)) -> Option<Vec<u32>> {
+/// `sheet`, the image of `raster`, drawn `size` pixels across and down as
+/// panel pixels, row by row, cut to `mask`, in the raster's space, if it
+/// has one: pixels outside it are clear.
+pub(crate) fn fitted(
+    sheet: &Pixmap,
+    size: (i32, i32),
+    (raster, mask): (&Raster, Option<&geom::Shape>),
+) -> Option<Vec<u32>> {
     let (w, h) = (size.0.max(1) as u32, size.1.max(1) as u32);
     let mut out = Pixmap::new(w, h)?;
-    let scale = (
+    let at = Transform::from_scale(
         w as f32 / sheet.width() as f32,
         h as f32 / sheet.height() as f32,
     );
-    let paint = PixmapPaint {
-        quality: FilterQuality::Bilinear,
-        ..PixmapPaint::default()
-    };
-    let at = Transform::from_scale(scale.0, scale.1);
-    out.draw_pixmap(0, 0, sheet.as_ref(), &paint, at, None);
+    spread(&mut out, sheet, (raster, mask), at);
     let pixels = out
         .pixels()
         .iter()
         .map(|p| {
             let c = p.demultiply();
-            u32::from_le_bytes([c.blue(), c.green(), c.red(), 0xff])
+            u32::from_le_bytes([c.blue(), c.green(), c.red(), c.alpha()])
         })
         .collect();
     Some(pixels)
+}
+
+/// Draws `image`, the image of `raster`, onto `pixmap` through `at`, which
+/// takes the image's pixels to the pixmap's, cut to `mask`, in the
+/// raster's space, if there is one.
+fn spread(
+    pixmap: &mut Pixmap,
+    image: &Pixmap,
+    (raster, mask): (&Raster, Option<&geom::Shape>),
+    at: Transform,
+) {
+    let size = (pixmap.width(), pixmap.height());
+    let clip = mask.and_then(|mask| cut(mask, raster, image, size, at));
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, at, clip.as_ref());
+}
+
+/// The mask that cuts `sheet`, the image of `raster`, drawn on a `size`
+/// pixmap through `at`, to `shape`, in the raster's space.
+fn cut(
+    shape: &geom::Shape,
+    raster: &Raster,
+    sheet: &Pixmap,
+    size: (u32, u32),
+    at: Transform,
+) -> Option<Mask> {
+    let sx = sheet.width() as f32 / raster.width.0.max(1) as f32;
+    let sy = sheet.height() as f32 / raster.height.0.max(1) as f32;
+    let point = |p: &geom::Point| (p.x.0 as f32 * sx, p.y.0 as f32 * sy);
+    let corners = match shape {
+        geom::Shape::Lasso(points) => points.iter().map(point).collect(),
+        geom::Shape::Rect(rect) => {
+            let (a, b) = (point(&rect.min), point(&rect.max));
+            vec![a, (b.0, a.1), b, (a.0, b.1)]
+        },
+    };
+    let mut path = PathBuilder::new();
+    corners
+        .iter()
+        .enumerate()
+        .for_each(|(n, (x, y))| match n {
+            0 => path.move_to(*x, *y),
+            _ => path.line_to(*x, *y),
+        });
+    path.close();
+    let path = path.finish()?;
+    let mut mask = Mask::new(size.0, size.1)?;
+    mask.fill_path(&path, FillRule::EvenOdd, true, at);
+    Some(mask)
 }
 
 /* Utilities for preview */

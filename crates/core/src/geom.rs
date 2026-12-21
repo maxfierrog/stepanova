@@ -146,6 +146,15 @@ impl Place {
         })
     }
 
+    /// The same place, moved by `by`.
+    pub fn moved(self, by: Point) -> Place {
+        Place {
+            dx: Sp(self.dx.0 + by.x.0),
+            dy: Sp(self.dy.0 + by.y.0),
+            ..self
+        }
+    }
+
     /// Point `p` of the glyph, in its parent.
     pub fn apply(&self, p: Point) -> Point {
         let along = |v: Sp, d: Sp| {

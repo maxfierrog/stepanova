@@ -2,8 +2,10 @@
 //!
 //! Turning a selection into a portal, and a portal into an edit. A lasso or
 //! rectangle drawn over a surface covers the strokes at least half of whose
-//! spots it holds; other kinds wait for their bounds. Capturing
-//! deep copies what it covers into a new portal's snap, moved so that the
+//! spots it holds, and the portals at least half of whose frame (its
+//! corners and its centre, where it sits) it holds; other kinds wait.
+//! Capturing deep copies what it covers into a new portal's snap, portals
+//! kept whole, so they still lead to their own sources, moved so that the
 //! shape's bounds start at the origin, with the shape as the portal's mask
 //! and the snap's digest as what was taken. Copy and Link make the same
 //! portal but for its linked bit. Pasting gives the portal fresh ids from
@@ -54,10 +56,7 @@ pub fn covers(doc: &Doc, owner: GlyphID, shape: &Shape) -> Vec<GlyphID> {
     doc.kids(owner)
         .iter()
         .copied()
-        .filter(|kid| {
-            doc.body(*kid)
-                .is_some_and(|body| covered(body, shape))
-        })
+        .filter(|kid| covered(doc, *kid, shape))
         .collect()
 }
 
@@ -124,30 +123,66 @@ pub fn paste(
     Edit::Insert { parent, tree, at }
 }
 
-/// Whether `shape` covers a glyph holding `body`.
-fn covered(body: &Body, shape: &Shape) -> bool {
-    match body {
-        Body::Stroke(stroke) => {
-            let (inside, all) =
-                stroke
-                    .spots()
-                    .fold((0, 0), |(inside, all), spot| {
-                        (
-                            inside + usize::from(shape.holds(spot.at)),
-                            all + 1,
-                        )
-                    });
-            all > 0 && 2 * inside >= all
+/// Whether `shape` covers glyph `id` of `doc`.
+fn covered(doc: &Doc, id: GlyphID, shape: &Shape) -> bool {
+    match doc.body(id) {
+        Some(Body::Stroke(stroke)) => {
+            let spots: Vec<Point> = stroke
+                .spots()
+                .map(|spot| spot.at)
+                .collect();
+            mostly(&spots, shape)
+        },
+        Some(Body::Portal(portal)) => {
+            let Some(frame) = portal
+                .mask
+                .iter()
+                .map(Shape::bounds)
+                .reduce(Rect::join)
+            else {
+                return false;
+            };
+            let place = doc
+                .place(id)
+                .unwrap_or(Place::IDENTITY);
+            let (min, max) = (frame.min, frame.max);
+            let mid = Point::new(
+                Sp((min.x.0 + max.x.0) / 2),
+                Sp((min.y.0 + max.y.0) / 2),
+            );
+            let points = [
+                min,
+                Point::new(max.x, min.y),
+                max,
+                Point::new(min.x, max.y),
+                mid,
+            ]
+            .map(|at| place.apply(at));
+            mostly(&points, shape)
         },
         _ => false,
     }
 }
 
-/// `tree` moved by `by`: its strokes moved, and anything else left out.
+/// Whether `shape` holds at least half of `points`, and there are some.
+fn mostly(points: &[Point], shape: &Shape) -> bool {
+    let inside = points
+        .iter()
+        .filter(|at| shape.holds(**at))
+        .count();
+    !points.is_empty() && 2 * inside >= points.len()
+}
+
+/// `tree` moved by `by`: a stroke's spots moved, a portal's place moved,
+/// and anything else left out.
 fn moved(tree: &Tree, by: Point) -> Option<Tree> {
     match &tree.body {
         Body::Stroke(stroke) => Some(Tree {
             body: Body::Stroke(stroke.moved(by)),
+            ..tree.clone()
+        }),
+        Body::Portal(_) => Some(Tree {
+            place: tree.place.moved(by),
             ..tree.clone()
         }),
         _ => None,
@@ -268,6 +303,47 @@ mod test {
         );
         assert!(
             covers(&doc, GlyphID::ROOT, &rect(1000, 0, 2000, 10)).is_empty()
+        );
+    }
+
+    #[test]
+    fn a_portal_is_covered_by_its_frame_and_copied_whole() {
+        let doc = note(vec![line(100, 200)]);
+        let entry = capture(
+            &doc,
+            GlyphID::ROOT,
+            &rect(90, 190, 300, 300),
+            &source(),
+            true,
+        )
+        .unwrap();
+        let mut into = note(vec![line(0, 0)]);
+        let place = Place::new(1, 1, Point::new(Sp(1000), Sp(1000))).unwrap();
+        into.apply(&paste(&into, GlyphID::ROOT, 1, &entry, place))
+            .unwrap();
+        let around = rect(990, 990, 1300, 1200);
+        let covered = covers(&into, GlyphID::ROOT, &around);
+        assert_eq!(covered.len(), 1, "the portal, by its frame");
+        assert!(matches!(
+            into.body(covered[0]),
+            Some(Body::Portal(_))
+        ));
+        let again =
+            capture(&into, GlyphID::ROOT, &around, &source(), false).unwrap();
+        let held = &again.kids[0].kids[0];
+        assert!(
+            matches!(held.body, Body::Portal(_)),
+            "kept a portal"
+        );
+        assert_eq!(
+            held.place.apply(Point::default()),
+            Point::new(Sp(10), Sp(10)),
+            "moved with the rest"
+        );
+        assert!(
+            covers(&into, GlyphID::ROOT, &rect(990, 990, 1050, 1050))
+                .is_empty(),
+            "not by a corner"
         );
     }
 

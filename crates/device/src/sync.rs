@@ -54,6 +54,8 @@ use crate::reader::pdf::Bytes;
 use crate::store::backup::Acked;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
+use crate::store::docs;
+use crate::store::docs::Reply;
 use crate::store::docs::Task;
 
 /* CONSTANTS */
@@ -223,7 +225,7 @@ impl Mirror {
     /// if it refuses something.
     fn push(&self, doc: DocID) -> Result<()> {
         let outbox = self.ask(|reply| Task::Outbox { reply, doc })?;
-        let Some(outbox) = outbox else {
+        let Some(outbox) = outbox.flatten() else {
             return Ok(());
         };
         let mut acked = Acked::default();
@@ -466,20 +468,9 @@ impl Mirror {
         }
     }
 
-    /// Asks the store for `task` and waits for its answer.
-    fn ask<T>(
-        &self,
-        task: impl FnOnce(Sender<Option<T>>) -> Task,
-    ) -> Result<Option<T>> {
-        let (reply, answer) = channel();
-        if self
-            .store
-            .send(task(reply))
-            .is_err()
-        {
-            bail!("The store is gone.");
-        }
-        Ok(answer.recv().ok().flatten())
+    /// Asks the store for `task`, and waits a while for its answer.
+    fn ask<T>(&self, task: impl FnOnce(Reply<T>) -> Task) -> Result<Option<T>> {
+        docs::ask(&self.store, task)
     }
 }
 
@@ -623,14 +614,12 @@ mod test {
         Tree::leaf(GlyphID::ROOT, Body::Pdf(Pdf { media, arrange }))
     }
 
-    /// Asks the store for `task` and waits for its answer.
+    /// Asks the store for `task`, and waits a while for its answer.
     fn ask<T>(
         store: &Sender<Task>,
-        task: impl FnOnce(Sender<Option<T>>) -> Task,
+        task: impl FnOnce(Reply<T>) -> Task,
     ) -> Result<Option<T>> {
-        let (reply, answer) = channel();
-        store.send(task(reply))?;
-        Ok(answer.recv()?)
+        docs::ask(store, task)
     }
 
     /// The document `doc` as the store loads it.
@@ -645,6 +634,7 @@ mod test {
         let deadline = Instant::now() + Duration::from_secs(20);
         while ask(store, |reply| Task::Outbox { reply, doc })
             .unwrap()
+            .flatten()
             .is_some()
         {
             assert!(Instant::now() < deadline, "the push never landed");
@@ -713,7 +703,9 @@ mod test {
 
     /// What the store would push of `doc`.
     fn outbox(store: &Sender<Task>, doc: DocID) -> Option<Outbox> {
-        ask(store, |reply| Task::Outbox { reply, doc }).unwrap()
+        ask(store, |reply| Task::Outbox { reply, doc })
+            .unwrap()
+            .flatten()
     }
 
     /// The head the server `service` holds of `doc`, if any.
@@ -1084,7 +1076,7 @@ mod test {
             });
         assert_eq!(card.as_deref(), Some("Renamed"));
         let latest = ask(&tasks, |reply| Task::Outbox { reply, doc }).unwrap();
-        assert_eq!(latest, None);
+        assert_eq!(latest, Some(None), "nothing left to push");
         let tree = load(&tasks, doc).doc.tree();
         drop((sync, tasks));
         keeper.join().unwrap();
@@ -1117,7 +1109,11 @@ mod test {
             "files and versions"
         );
         let outbox = ask(&tasks, |reply| Task::Outbox { reply, doc });
-        assert_eq!(outbox.unwrap(), None, "nothing to push back");
+        assert_eq!(
+            outbox.unwrap(),
+            Some(None),
+            "nothing to push back"
+        );
         drop((sync, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();

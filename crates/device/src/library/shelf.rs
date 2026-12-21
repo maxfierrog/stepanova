@@ -941,7 +941,7 @@ mod test {
                         let arrange = Arrange::Column;
                         let body = Body::Pdf(Pdf { media, arrange });
                         let doc = Doc::new(body);
-                        let _ = reply.send(Some(Loaded {
+                        let _ = reply.send(Ok(Loaded {
                             doc,
                             kept: 0,
                             seq: 0,
@@ -951,7 +951,7 @@ mod test {
                         let _ = seen.send(watch.exists());
                         let map =
                             Map::new(&File::open(&path).unwrap()).unwrap();
-                        let _ = reply.send(Some(map));
+                        let _ = reply.send(Ok(map));
                     },
                     _ => {},
                 })

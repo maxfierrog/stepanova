@@ -70,6 +70,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
+use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use crate::os::clock::stamp;
@@ -89,6 +90,7 @@ use crate::store::journal::Journal;
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
 const READS: RangeInclusive<u32> = 1..=11;
+const ANSWER: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
@@ -113,17 +115,14 @@ pub(crate) enum Task {
     /// and its catalog entry, answering on `reply` once it is written, or
     /// with nothing if it could not be.
     Fork {
-        reply: Sender<Option<()>>,
+        reply: Reply<()>,
         meta: Meta,
         tree: Tree,
         next: u64,
         doc: DocID,
     },
     /// Loads the document checkpoint `head` names, answering on `reply`.
-    Version {
-        reply: Sender<Option<Doc>>,
-        head: Hash,
-    },
+    Version { reply: Reply<Doc>, head: Hash },
     /// Takes a checkpoint of a document at journal record `seq`.
     Checkpoint {
         tree: Tree,
@@ -134,10 +133,7 @@ pub(crate) enum Task {
     /// Appends edit number `seq` to a document's journal.
     Journal { edit: Edit, doc: DocID, seq: u64 },
     /// Loads a document as of every earlier task, answering on `reply`.
-    Load {
-        reply: Sender<Option<Loaded>>,
-        doc: DocID,
-    },
+    Load { reply: Reply<Loaded>, doc: DocID },
     /// Changes a document's catalog entry as `changes` say, field by field;
     /// its versions only [`Task::Mint`] adds to.
     Entry { doc: DocID, changes: Vec<Change> },
@@ -145,7 +141,7 @@ pub(crate) enum Task {
     /// answers on `reply` with that checkpoint, or nothing if it could not
     /// be written.
     Stamp {
-        reply: Sender<Option<Hash>>,
+        reply: Reply<Hash>,
         tree: Tree,
         next: u64,
         seq: u64,
@@ -155,7 +151,7 @@ pub(crate) enum Task {
     /// answers on `reply` with the document's versions, or nothing if the
     /// version could not be written.
     Mint {
-        reply: Sender<Option<Vec<Mint>>>,
+        reply: Reply<Vec<Mint>>,
         minting: Minting,
         doc: DocID,
     },
@@ -170,23 +166,20 @@ pub(crate) enum Task {
     /// device last synced with: then nothing counts as acknowledged, and
     /// the feed is read from the start.
     Serve {
-        reply: Sender<Option<Option<Vec<DocID>>>>,
+        reply: Reply<Option<Vec<DocID>>>,
         server: DeviceID,
     },
     /// Replaces the device's profile.
     Profile(Profile),
     /// Reads a file stored for a document, such as a PDF, answering on
     /// `reply`.
-    Media {
-        reply: Sender<Option<Map>>,
-        media: Hash,
-    },
+    Media { reply: Reply<Map>, media: Hash },
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
     /// Answers on `reply` with what a push of `doc` carries, or nothing if
     /// it has nothing to push or cannot be read.
     Outbox {
-        reply: Sender<Option<Outbox>>,
+        reply: Reply<Option<Outbox>>,
         doc: DocID,
     },
     /// Records what the server took of a push of `doc`.
@@ -196,13 +189,13 @@ pub(crate) enum Task {
     Buffer(Buffer),
     /// Answers on `reply` with those of `hashes` the store lacks.
     Lacks {
-        reply: Sender<Option<Vec<Hash>>>,
+        reply: Reply<Vec<Hash>>,
         hashes: Vec<Hash>,
     },
     /// Takes what the server holds of `doc`, as `pulled`, answering on
     /// `reply` once it has, with its entry if that changed.
     Pull {
-        reply: Sender<Option<Option<Meta>>>,
+        reply: Reply<Option<Meta>>,
         pulled: Pulled,
         doc: DocID,
     },
@@ -214,10 +207,7 @@ pub(crate) enum Task {
     Close,
     /// Stores `bytes` as a file, held until the next buffer, answering on
     /// `reply` with its hash, or nothing if it could not be written.
-    Put {
-        reply: Sender<Option<Hash>>,
-        bytes: Vec<u8>,
-    },
+    Put { reply: Reply<Hash>, bytes: Vec<u8> },
 }
 
 /* API STRUCTURES */
@@ -254,7 +244,28 @@ pub(crate) struct Store {
     _lock: File,
 }
 
+/// Where the store answers a task: with what was asked for, or with
+/// nothing if that failed.
+pub(crate) struct Reply<T>(Sender<Option<T>>);
+
 /* IMPLEMENTATIONS */
+
+impl<T> Reply<T> {
+    /// Answers with what `result` holds, or nothing, handing back its
+    /// error to be told.
+    pub(crate) fn send(&self, result: Result<T>) -> Result<()> {
+        match result {
+            Ok(value) => {
+                let _ = self.0.send(Some(value));
+                Ok(())
+            },
+            Err(e) => {
+                let _ = self.0.send(None);
+                Err(e)
+            },
+        }
+    }
+}
 
 impl Store {
     /// Opens the store in `root`, creating it if needed. A store written by
@@ -444,13 +455,8 @@ impl Store {
             } => self.checkpoint(doc, seq, tree, next),
             Task::Journal { edit, doc, seq } => self.journal(doc, seq, &edit),
             Task::Load { reply, doc } => {
-                let loaded = self.load(doc).inspect_err(|e| {
-                    say(format_args!(
-                        "stepanova: store: load {doc}: {e:#}"
-                    ));
-                });
-                let _ = reply.send(loaded.ok());
-                Ok(())
+                let loaded = self.load(doc);
+                reply.send(loaded.with_context(|| format!("load {doc}")))
             },
             Task::Create {
                 tree,
@@ -466,21 +472,10 @@ impl Store {
                 tree,
                 next,
                 doc,
-            } => {
-                let forked = self.fork(doc, &meta, tree, next);
-                let _ = reply.send(forked.as_ref().ok().copied());
-                forked
-            },
+            } => reply.send(self.fork(doc, &meta, tree, next)),
             Task::Version { reply, head } => {
-                let version = self
-                    .version(head)
-                    .inspect_err(|e| {
-                        say(format_args!(
-                            "stepanova: store: version {head}: {e:#}"
-                        ));
-                    });
-                let _ = reply.send(version.ok());
-                Ok(())
+                let version = self.version(head);
+                reply.send(version.with_context(|| format!("version {head}")))
             },
             Task::Delete { doc } => {
                 self.untidy = true;
@@ -488,11 +483,7 @@ impl Store {
                     .and_then(|()| self.delete(doc))
             },
             Task::Forget(doc) => self.deleting(doc, false),
-            Task::Serve { reply, server } => {
-                let served = self.serve(server);
-                let _ = reply.send(served.as_ref().ok().cloned());
-                served.map(drop)
-            },
+            Task::Serve { reply, server } => reply.send(self.serve(server)),
             Task::Entry { doc, changes } => self.change(doc, &changes),
             Task::Stamp {
                 reply,
@@ -504,45 +495,23 @@ impl Store {
                 let stamped = self
                     .checkpoint(doc, seq, tree, next)
                     .and_then(|()| Ok(self.refs(doc)?.head));
-                let _ = reply.send(stamped.as_ref().ok().copied());
-                stamped.map(drop)
+                reply.send(stamped)
             },
             Task::Mint {
                 reply,
                 minting,
                 doc,
-            } => {
-                let minted = self.mint(doc, minting);
-                let _ = reply.send(minted.as_ref().ok().cloned());
-                minted.map(drop)
-            },
+            } => reply.send(self.mint(doc, minting)),
             Task::Media { reply, media } => {
                 let file = self.objects.file(&media);
-                let read = file
-                    .and_then(|f| Map::new(&f))
-                    .inspect_err(|e| {
-                        say(format_args!(
-                            "stepanova: store: media {media}: {e}"
-                        ));
-                    });
-                let _ = reply.send(read.ok());
-                Ok(())
+                let read = file.and_then(|f| Map::new(&f));
+                reply.send(read.with_context(|| format!("media {media}")))
             },
             Task::Profile(profile) => {
                 let path = self.root.join("profile");
                 sealed(&profile).and_then(|bytes| replace(&path, &bytes))
             },
-            Task::Outbox { reply, doc } => {
-                let outbox = self.outbox(doc);
-                let _ = reply.send(
-                    outbox
-                        .as_ref()
-                        .ok()
-                        .cloned()
-                        .flatten(),
-                );
-                outbox.map(drop)
-            },
+            Task::Outbox { reply, doc } => reply.send(self.outbox(doc)),
             Task::Pushed { acked, doc } => self.pushed(doc, acked),
             Task::Close => Ok(()),
             Task::Lacks { reply, hashes } => {
@@ -550,13 +519,10 @@ impl Store {
                     .into_iter()
                     .filter(|hash| !self.objects.has(hash))
                     .collect();
-                let _ = reply.send(Some(lacks));
-                Ok(())
+                reply.send(Ok(lacks))
             },
             Task::Pull { reply, pulled, doc } => {
-                let pull = self.pull(doc, pulled);
-                let _ = reply.send(pull.as_ref().ok().cloned());
-                pull.map(drop)
+                reply.send(self.pull(doc, pulled))
             },
             Task::Pulled(next) => self.advance(next),
             Task::Buffer(buffer) => {
@@ -569,8 +535,7 @@ impl Store {
                 if let Ok(hash) = put {
                     self.held.push(Named::File(hash));
                 }
-                let _ = reply.send(put.as_ref().ok().copied());
-                put.map(drop).map_err(Into::into)
+                reply.send(put.map_err(Into::into))
             },
             Task::Flush(done) => {
                 self.sync();
@@ -955,6 +920,32 @@ impl Store {
     }
 }
 
+/// Asks `store` for what `task` asks: nothing if that failed, or if the
+/// store took longer than [`ANSWER`] to answer; an error if the store is
+/// gone.
+pub(crate) fn ask<T>(
+    store: &Sender<Task>,
+    task: impl FnOnce(Reply<T>) -> Task,
+) -> Result<Option<T>> {
+    let (reply, answer) = channel();
+    if store
+        .send(task(Reply(reply)))
+        .is_err()
+    {
+        bail!("The store is gone.");
+    }
+    match answer.recv_timeout(ANSWER) {
+        Ok(answer) => Ok(answer),
+        Err(RecvTimeoutError::Timeout) => {
+            say(format_args!(
+                "stepanova: the store did not answer"
+            ));
+            Ok(None)
+        },
+        Err(RecvTimeoutError::Disconnected) => Ok(None),
+    }
+}
+
 /// Checks the store's revision. A store from a revision in [`READS`] is
 /// taken as it is and marked with this one, so older builds then refuse it
 /// rather than misread what this one writes; any other is refused.
@@ -1129,12 +1120,14 @@ mod test {
         }
     }
 
-    fn load(tasks: &Sender<Task>, doc: DocID) -> Option<Loaded> {
+    /// A reply to hand the store, and where its answer comes.
+    fn asked<T>() -> (Reply<T>, Receiver<Option<T>>) {
         let (reply, answer) = channel();
-        tasks
-            .send(Task::Load { reply, doc })
-            .unwrap();
-        answer.recv().unwrap()
+        (Reply(reply), answer)
+    }
+
+    fn load(tasks: &Sender<Task>, doc: DocID) -> Option<Loaded> {
+        ask(tasks, |reply| Task::Load { reply, doc }).unwrap()
     }
 
     #[test]
@@ -1402,7 +1395,7 @@ mod test {
         );
         let (tasks, inbox) = channel();
         let worker = thread::spawn(move || store.run(inbox));
-        let (reply, answer) = channel();
+        let (reply, answer) = asked();
         tasks
             .send(Task::Version { reply, head })
             .unwrap();
@@ -1412,7 +1405,7 @@ mod test {
             seal(&then),
             "kept by the sweep"
         );
-        let (reply, answer) = channel();
+        let (reply, answer) = asked();
         tasks
             .send(Task::Fork {
                 tree: version.tree(),
@@ -1440,7 +1433,7 @@ mod test {
         seq: u64,
         message: &str,
     ) -> Option<Vec<Mint>> {
-        let (reply, answer) = channel();
+        let (reply, answer) = asked();
         let minting = Minting {
             print: digest(live, GlyphID::ROOT).unwrap(),
             message: message.into(),
@@ -1561,7 +1554,7 @@ mod test {
         let (tasks, inbox) = channel();
         let worker = thread::spawn(move || store.run(inbox));
         let version = |tasks: &Sender<Task>| {
-            let (reply, answer) = channel();
+            let (reply, answer) = asked();
             tasks
                 .send(Task::Version { reply, head })
                 .unwrap();
@@ -1586,11 +1579,15 @@ mod test {
             version(&tasks).is_some(),
             "kept by the checkpoint"
         );
-        let (reply, answer) = channel();
+        let (reply, answer) = asked();
         tasks
             .send(Task::Outbox { reply, doc: note })
             .unwrap();
-        let outbox = answer.recv().unwrap().unwrap();
+        let outbox = answer
+            .recv()
+            .unwrap()
+            .flatten()
+            .unwrap();
         assert!(
             outbox.hashes.contains(&head),
             "and backed up with the note that links it"
@@ -1614,7 +1611,7 @@ mod test {
             panic!("not a PDF");
         };
         assert!(store.objects.has(&pdf.media));
-        let (reply, answer) = channel();
+        let (reply, answer) = asked();
         let media = pdf.media;
         store.task(Task::Media { reply, media });
         let map = answer.recv().unwrap().unwrap();

@@ -28,7 +28,6 @@ use stepanova_core::version::Mint;
 use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -41,6 +40,8 @@ use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
+use crate::store::docs;
+use crate::store::docs::Reply;
 use crate::store::docs::Task;
 use crate::sync::Command;
 use crate::ui::geom::Area;
@@ -56,7 +57,6 @@ pub(crate) use crate::store::docs::Minting;
 /* CONSTANTS */
 
 const PATIENCE: Duration = Duration::from_secs(10);
-const ANSWER: Duration = Duration::from_secs(30);
 
 /* ENUMERATIONS */
 
@@ -433,31 +433,13 @@ impl Ports {
         }
     }
 
-    /// Sends the store the task `task` makes of a reply channel, and waits
-    /// for the answer: none if the store is gone or has none.
-    fn ask<T>(
-        &self,
-        task: impl FnOnce(Sender<Option<T>>) -> Task,
-    ) -> Option<T> {
-        let (reply, answer) = channel();
-        if self
-            .store
-            .send(task(reply))
-            .is_err()
-        {
+    /// Asks the store for `task`, and waits a while for its answer: none if
+    /// it has none, or the store is gone, which breaks the app.
+    fn ask<T>(&self, task: impl FnOnce(Reply<T>) -> Task) -> Option<T> {
+        docs::ask(&self.store, task).unwrap_or_else(|_| {
             self.lost();
-            return None;
-        }
-        match answer.recv_timeout(ANSWER) {
-            Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => {
-                say(format_args!(
-                    "stepanova: the store did not answer"
-                ));
-                None
-            },
-            Err(RecvTimeoutError::Disconnected) => None,
-        }
+            None
+        })
     }
 
     /// Counts the app as broken once the store is gone.

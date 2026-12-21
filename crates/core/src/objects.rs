@@ -52,7 +52,10 @@ impl Objects {
             return Ok(hash);
         }
         let shard = path.parent().unwrap_or(&self.root);
-        fs::create_dir_all(shard)?;
+        if !shard.exists() {
+            fs::create_dir_all(shard)?;
+            File::open(&self.root)?.sync_all()?;
+        }
         let tmp = self
             .root
             .join("tmp")

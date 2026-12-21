@@ -391,6 +391,7 @@ impl Note {
             return Area::default();
         };
         let Some((area, again)) = self.run(&inverse) else {
+            self.wall();
             return Area::default();
         };
         self.undone.push(again);
@@ -404,10 +405,19 @@ impl Note {
             return Area::default();
         };
         let Some((area, inverse)) = self.run(&edit) else {
+            self.wall();
             return Area::default();
         };
         self.done.push(inverse);
         area
+    }
+
+    /// Forgets the history, as when a step of it can no longer be undone
+    /// or redone: the document changed under it in a way its record does
+    /// not allow.
+    fn wall(&mut self) {
+        self.done.clear();
+        self.undone.clear();
     }
 
     /// Paints the rasters and the strokes in the pixels' frame.
@@ -835,6 +845,13 @@ mod test {
     use stepanova_core::hash::DocID;
     use stepanova_core::hash::Hash;
     use stepanova_core::portal::Stamped;
+    use stepanova_core::session::Cut;
+    use stepanova_core::session::Effort;
+    use stepanova_core::session::Params;
+    use stepanova_core::session::Session;
+    use stepanova_core::session::Stage;
+    use stepanova_core::session::Tier;
+    use stepanova_core::session::Turn;
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
 
@@ -855,6 +872,61 @@ mod test {
         ink.push(Point::new(from.0, from.1), 0);
         ink.push(Point::new(to.0, to.1), 0);
         ink.glyph().unwrap()
+    }
+
+    #[test]
+    fn a_step_that_can_no_longer_be_undone_walls_the_history() {
+        let width = Sp(1 << 24);
+        let mut doc = Doc::new(Body::Session(Session { width }));
+        let turn = Tree::leaf(GlyphID(1), Body::Turn(Box::new(Turn::open())));
+        doc.apply(&Edit::Insert {
+            parent: GlyphID::ROOT,
+            tree: turn,
+            at: 0,
+        })
+        .unwrap();
+        let mut note = Note::open(doc, None);
+        let ink = Body::Stroke(line(black(), (10, 10), (90, 40)));
+        note.record(Edit::Insert {
+            tree: Tree::leaf(GlyphID(2), ink),
+            parent: GlyphID(1),
+            at: 0,
+        });
+        assert_eq!(note.done.len(), 1);
+        let cut = Cut {
+            line: vec![
+                geom::Point::new(Sp(0), Sp(1 << 22)),
+                geom::Point::new(Sp(1 << 24), Sp(1 << 22)),
+            ],
+            params: Params {
+                effort: Effort::Low,
+                tier: Tier::Fast,
+            },
+        };
+        let ticket = Hash::of(b"ticket");
+        [
+            Stage::Cut(cut.clone()),
+            Stage::Pending { ticket, cut },
+        ]
+        .into_iter()
+        .for_each(|stage| {
+            let body = Body::Turn(Box::new(Turn::Ask(stage)));
+            note.doc
+                .apply(&Edit::Set {
+                    id: GlyphID(1),
+                    body,
+                })
+                .unwrap();
+        });
+        note.undo();
+        assert!(
+            note.doc.body(GlyphID(2)).is_some(),
+            "the sent ink stays"
+        );
+        assert!(
+            note.done.is_empty() && note.undone.is_empty(),
+            "walled"
+        );
     }
 
     #[test]

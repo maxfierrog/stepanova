@@ -54,6 +54,7 @@ use crate::canvas::panels;
 use crate::canvas::panels::Access;
 use crate::canvas::panels::Kit;
 use crate::canvas::panels::Paging;
+use crate::canvas::panels::Tool;
 use crate::canvas::paper::Paper;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
@@ -823,28 +824,38 @@ impl Desk {
         stroke: Stroke,
         ports: &Ports,
     ) -> (Area, Class) {
-        if self.kit.held.selects() {
-            ports.show(Cmd::Retire(seq));
-            return self.select(&stroke);
+        let retired = |ports: &Ports| ports.show(Cmd::Retire(seq));
+        match self.kit.held {
+            Tool::Highlighter | Tool::Eraser | Tool::Pen => {
+                let damage = self.ink(stroke);
+                retired(ports);
+                damage
+            },
+            Tool::Lasso | Tool::Rect => {
+                retired(ports);
+                self.select(&stroke)
+            },
+            Tool::Paste => {
+                retired(ports);
+                let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
+                let placed = self.paste(&stroke);
+                self.kit.held = self.kit.before;
+                self.arm(ports);
+                (wet.join(placed), Class::Mark)
+            },
         }
-        if self.kit.held.places() {
-            ports.show(Cmd::Retire(seq));
-            let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
-            let placed = self.paste(&stroke);
-            self.kit.held = self.kit.before;
-            self.arm(ports);
-            return (wet.join(placed), Class::Mark);
-        }
-        let refused = !self.access().writable();
-        let damage = match refused {
-            true => (
+    }
+
+    /// Takes `stroke` as ink, unless the note cannot change: then only its
+    /// wet look is cleared.
+    fn ink(&mut self, stroke: Stroke) -> (Area, Class) {
+        match self.access().writable() {
+            false => (
                 Shape::of(&stroke, &self.sheet.note.view()).bounds,
                 Class::Mark,
             ),
-            false => (self.add(stroke), Class::Ui),
-        };
-        ports.show(Cmd::Retire(seq));
-        damage
+            true => (self.add(stroke), Class::Ui),
+        }
     }
 
     /// Adds a finished stroke. A highlighter stroke across a PDF's text

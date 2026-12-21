@@ -283,7 +283,7 @@ mod test {
                 depth: Sp(1),
             })
         };
-        let service = Service::open(&dir, DeviceID::new([9; 16]))
+        let service = Service::open(&dir)
             .unwrap()
             .answering(answerer)
             .drawing(Arc::new(draw));

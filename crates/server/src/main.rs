@@ -15,7 +15,6 @@ use anyhow::Result;
 use clap::Parser;
 use clap::Subcommand;
 use stepanova_core::VERSION;
-use stepanova_core::hash::DeviceID;
 use stepanova_server::Service;
 use stepanova_server::agent::Prompt;
 use stepanova_server::claude::Claude;
@@ -85,7 +84,7 @@ async fn main() -> Result<()> {
                 balanced,
                 fast,
             };
-            let service = Service::open(&dir, DeviceID::new([0; 16]))?;
+            let service = Service::open(&dir)?;
             let service = match env::var(KEY) {
                 Ok(key) => {
                     let claude = Claude::new(key, models)?;

@@ -21,6 +21,9 @@ pub mod reply;
 
 use std::collections::HashMap;
 use std::fs;
+use std::fs::File;
+use std::io::Read;
+use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -84,9 +87,11 @@ pub struct Service {
 
 impl Service {
     /// The server keeping its objects and tables in `dir`, which is created
-    /// if missing, and known as `id`.
-    pub fn open(dir: &Path, id: DeviceID) -> Result<Service> {
+    /// if missing, and known by the identity it keeps there, made at random
+    /// the first time: a device tells servers apart by it.
+    pub fn open(dir: &Path) -> Result<Service> {
         fs::create_dir_all(dir)?;
+        let id = identity(dir)?;
         let mut db = Db::open(&dir.join("server.db"))?;
         let stranded = db.stranded()?;
         stranded
@@ -304,6 +309,23 @@ impl Service {
     }
 }
 
+/// The identity the server keeps in `dir`, made at random the first time.
+fn identity(dir: &Path) -> Result<DeviceID> {
+    let path = dir.join("id");
+    if let Ok(bytes) = fs::read(&path) {
+        let raw: [u8; 16] = bytes
+            .try_into()
+            .map_err(|_| anyhow!("The id file is malformed."))?;
+        return Ok(DeviceID::new(raw));
+    }
+    let mut raw = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut raw)?;
+    let mut file = File::create(&path)?;
+    file.write_all(&raw)?;
+    file.sync_all()?;
+    Ok(DeviceID::new(raw))
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -325,7 +347,7 @@ mod test {
             process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
-        let service = Service::open(&dir, DeviceID::new([9; 16])).unwrap();
+        let service = Service::open(&dir).unwrap();
         (Arc::new(service), dir)
     }
 

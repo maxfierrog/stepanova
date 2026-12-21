@@ -120,17 +120,17 @@ impl Mirror {
         }
     }
 
-    /// Starts the sync thread, which pushes `docs` and then pulls from
-    /// sequence `cursor` first. Returns where to send it commands; it ends
-    /// when every sender is gone.
+    /// Starts the sync thread, which runs `first`, then pulls from sequence
+    /// `cursor`. Returns where to send it commands; it ends when every
+    /// sender is gone.
     pub(crate) fn spawn(
         self,
-        docs: Vec<DocID>,
+        first: Vec<Command>,
         cursor: u64,
     ) -> Sender<Command> {
         let (commands, inbox) = channel();
-        docs.into_iter()
-            .map(Command::Push)
+        first
+            .into_iter()
             .chain([Command::Pull])
             .for_each(|command| {
                 let _ = commands.send(command);
@@ -182,6 +182,17 @@ impl Mirror {
         };
         if ours.agree(&theirs).is_none() {
             bail!("The server speaks no protocol this build does.");
+        }
+        let server = theirs.device;
+        let served = self.ask(|reply| Task::Serve { reply, server })?;
+        let Some(rebased) = served else {
+            bail!("The store cannot record the server.");
+        };
+        if let Some(docs) = rebased {
+            *cursor = 0;
+            docs.into_iter()
+                .map(Command::Push)
+                .try_for_each(|command| self.perform(command, cursor))?;
         }
         commands
             .iter()
@@ -303,7 +314,9 @@ impl Mirror {
         taken(
             self.remote
                 .ask(Request::Delete(doc))?,
-        )
+        )?;
+        let _ = self.store.send(Task::Forget(doc));
+        Ok(())
     }
 
     /// Pulls what changed on the server after sequence `cursor`, then moves
@@ -565,8 +578,7 @@ mod test {
 
     /// A server on a free loopback port, and its address.
     fn served(dir: &Path) -> (Arc<Service>, String) {
-        let service =
-            Arc::new(Service::open(dir, DeviceID::new([9; 16])).unwrap());
+        let service = Arc::new(Service::open(dir).unwrap());
         let runtime = Runtime::new().unwrap();
         let listener = runtime
             .block_on(http::bind("127.0.0.1:0".parse().unwrap()))
@@ -872,7 +884,6 @@ mod test {
     }
 
     #[test]
-    #[ignore = "R-3: a delete waits in memory only; a pull restores the note"]
     fn a_note_deleted_offline_stays_deleted_after_a_restart() {
         let dir = scratch("back");
         let (_service, base) = served(&dir.join("server"));
@@ -890,18 +901,24 @@ mod test {
         drop((mirror, tasks));
         keeper.join().unwrap();
         let store = Store::open(&dir.join("device")).unwrap();
-        let docs = store
+        let docs: Vec<DocID> = store
             .catalog()
             .into_iter()
             .map(|(doc, _)| doc)
             .collect();
         let (device, cursor) = (store.device(), store.cursor());
+        let deletes = store
+            .pending()
+            .into_iter()
+            .map(Command::Delete);
+        let pushes = docs.into_iter().map(Command::Push);
+        let first: Vec<Command> = pushes.chain(deletes).collect();
         let (tasks, inbox) = channel();
         let keeper = thread::spawn(move || store.run(inbox));
         let (reports, filed) = channel();
         let remote = Remote::new(&base);
         let sync = Mirror::new(remote, tasks.clone(), reports, device)
-            .spawn(docs, cursor);
+            .spawn(first, cursor);
         let path = dir.join("device").join("cursor");
         let deadline = Instant::now() + Duration::from_secs(20);
         while fs::read_to_string(&path).unwrap() == cursor.to_string() {
@@ -921,7 +938,6 @@ mod test {
     }
 
     #[test]
-    #[ignore = "R-4: a device cannot tell a new server from the one before"]
     fn a_new_server_takes_every_note_again() {
         let dir = scratch("moved");
         let (_old, first) = served(&dir.join("old"));
@@ -979,7 +995,7 @@ mod test {
         let (reports, _filed) = channel();
         let remote = Remote::new(&base);
         let mirror = Mirror::new(remote, tasks.clone(), reports, device);
-        let sync = mirror.spawn(vec![doc], 0);
+        let sync = mirror.spawn(vec![Command::Push(doc)], 0);
         settled(&tasks, doc);
         assert!(
             service.get(png).is_some(),

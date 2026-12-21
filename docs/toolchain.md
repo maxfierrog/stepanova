@@ -129,7 +129,7 @@ Notes:
 The server keeps the library in a directory and answers on an address:
 
 ```sh
-cargo run -p stepanova-server -- serve --dir ~/stepanova-library --address 0.0.0.0:7830
+cargo run -p stepanova-server -- serve --dir ~/stepanova-library --address 10.11.99.2:7830
 ```
 
 A device backs up to the server named by the first line of the `server`
@@ -142,8 +142,10 @@ itself. It pushes every document at start and after each checkpoint, and
 pulls at start and every fifteen minutes, so a wiped store with only the
 `server` file restores the library at its next start.
 
-The server speaks plain HTTP with no authentication yet: serve it on the USB
-link or loopback only.
+The server speaks plain HTTP with no authentication yet, and with the agent
+set up, anyone who reaches it spends your API credit: serve it on the USB
+link's address or on loopback, and use `0.0.0.0` only for the emulator, on a
+machine no one else's traffic reaches.
 
 The agent answers sessions' questions when `ANTHROPIC_API_KEY` is set for
 `serve`. The tiers' models are `--strongest`, `--balanced` and `--fast`

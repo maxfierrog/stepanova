@@ -9,7 +9,6 @@ use std::thread;
 
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
-use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::Hash;
 use stepanova_core::wire::MESSAGES;
 use stepanova_core::wire::Message;
@@ -25,8 +24,7 @@ fn served(name: &str) -> String {
     let dir = env::temp_dir()
         .join(format!("stepanova-http-{name}-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
-    let service =
-        Arc::new(Service::open(&dir, DeviceID::new([9; 16])).unwrap());
+    let service = Arc::new(Service::open(&dir).unwrap());
     let runtime = Runtime::new().unwrap();
     let listener = runtime
         .block_on(http::bind("127.0.0.1:0".parse().unwrap()))

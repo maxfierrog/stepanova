@@ -695,6 +695,8 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `profile.old`                  | a profile that did not open, moved aside |
 | `cursor`                       | the feed sequence pulled up to           |
 | `server`                       | the server's base URL                    |
+| `served`                       | the identity of the server synced with   |
+| `deleting`                     | documents the server has yet to delete   |
 | `coverless`                    | documents whose previews are not drawn   |
 | `covering`                     | the document whose preview is drawing    |
 | `suspect`                      | the document a `covering` mark named     |
@@ -708,13 +710,21 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   missing or unreadable.
 - `server` is read from its first line, trimmed, as a URL such as
   `http://10.11.99.2:7830`.
+- `served` holds the 16 bytes of the identity the server said in its last
+  hello. When a hello says another, the device counts nothing as
+  acknowledged (every `Refs.base` and `Meta.synced` cleared), sets
+  `cursor` to 0, writes the new identity, and pushes every document.
+- `deleting` holds one `DocID` per line, each line ending in a newline: a
+  document is listed before its folder is removed, and dropped from the
+  list once the server acknowledges its deletion. A pull never restores a
+  document on the list.
 - `coverless` holds one `DocID` per line, each line ending in a newline.
   `covering` and `suspect` each hold one `DocID`, with no newline.
 
 ### Writes
 
 `FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `cursor`,
-`coverless` and `suspect` are replaced whole: written to `<name>.tmp`,
+`served`, `deleting`, `coverless` and `suspect` are replaced whole: written to `<name>.tmp`,
 synced, renamed over the file, and the directory synced. The app writes
 `covering` in place and deletes it when done.
 
@@ -932,7 +942,9 @@ holds card field bits.
 A schema entry whose kind byte is not a `Kind` this build knows is skipped.
 
 `wire::PROTOCOL` is (1, 1). Both the device and the server list `Tree` 1
-and `Head` 1. The server's device id is 16 zero bytes. Two hellos agree
+and `Head` 1. The server's device id is its identity: 16 random bytes it
+makes the first time it opens its directory and keeps there in a file
+`id`. Two hellos agree
 on the highest protocol in both ranges, if any; the device stops when
 there is none. The schema of a kind both read is the lower of the two
 listed, and none if either side does not list it.

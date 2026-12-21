@@ -92,7 +92,9 @@ const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
 const UNTITLED: &str = "Untitled";
+const DELETING: &str = "deleting";
 const CURSOR: &str = "cursor";
+const SERVED: &str = "served";
 const SUSPECT: &str = "suspect";
 
 /* ENUMERATIONS */
@@ -186,8 +188,20 @@ pub(crate) enum Task {
         minting: Minting,
         doc: DocID,
     },
-    /// Removes a document; its objects go at the next sweep.
+    /// Removes a document; its objects go at the next sweep. Until the
+    /// server takes the deletion too, the document is listed as deleting,
+    /// so no pull brings it back.
     Delete { doc: DocID },
+    /// Lists `doc` as deleted on the server too: it is deleting no longer.
+    Forget(DocID),
+    /// Records that the server says it is `server`, answering on `reply`
+    /// with every document to push again if it is not the server the
+    /// device last synced with: then nothing counts as acknowledged, and
+    /// the feed is read from the start.
+    Serve {
+        reply: Sender<Option<Option<Vec<DocID>>>>,
+        server: DeviceID,
+    },
     /// Replaces the device's profile.
     Profile(Profile),
     /// Reads a file stored for a document, such as a PDF, answering on
@@ -372,6 +386,16 @@ impl Store {
         self.device
     }
 
+    /// The documents deleted on the device that the server has yet to take
+    /// as deleted.
+    pub(crate) fn pending(&self) -> Vec<DocID> {
+        fs::read_to_string(self.root.join(DELETING))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(DocID::parse)
+            .collect()
+    }
+
     /// The sequence of the server's feed the device has pulled up to.
     pub(crate) fn cursor(&self) -> u64 {
         fs::read_to_string(self.root.join(CURSOR))
@@ -536,7 +560,14 @@ impl Store {
             },
             Task::Delete { doc } => {
                 self.untidy = true;
-                self.delete(doc)
+                self.deleting(doc, true)
+                    .and_then(|()| self.delete(doc))
+            },
+            Task::Forget(doc) => self.deleting(doc, false),
+            Task::Serve { reply, server } => {
+                let served = self.serve(server);
+                let _ = reply.send(served.as_ref().ok().cloned());
+                served.map(drop)
             },
             Task::Entry { doc, changes } => self.change(doc, &changes),
             Task::Stamp {
@@ -767,6 +798,9 @@ impl Store {
     /// what the server holds of its entry, as `merged` says. Returns the
     /// entry if it changed.
     fn pull(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
+        if self.pending().contains(&doc) {
+            return Ok(None);
+        }
         pulled
             .objects
             .iter()
@@ -800,12 +834,12 @@ impl Store {
         };
         let content = self.version(head)?;
         let mints = mints.unwrap_or_default();
-        let synced = card.clone().map(|card| Synced {
-            mints: mints.len() as u32,
-            card,
-        });
         let card =
             card.unwrap_or_else(|| Meta::new(UNTITLED.into(), stamp()).card());
+        let synced = Some(Synced {
+            mints: mints.len() as u32,
+            card: card.clone(),
+        });
         let meta = Meta {
             links: Link::all(&content),
             synced,
@@ -821,6 +855,56 @@ impl Store {
             })
         })?;
         Ok(Some(meta))
+    }
+
+    /// Lists `doc` as deleting, or not, durably.
+    fn deleting(&self, doc: DocID, listed: bool) -> Result<()> {
+        let mut docs = self.pending();
+        docs.retain(|kept| *kept != doc);
+        if listed {
+            docs.push(doc);
+        }
+        let lines: String = docs
+            .iter()
+            .map(|doc| format!("{doc}\n"))
+            .collect();
+        replace(&self.root.join(DELETING), lines.as_bytes())
+    }
+
+    /// Records `server` as the server the device syncs with. If it is a
+    /// new one, nothing counts as acknowledged any more and the feed is
+    /// read from the start: returns every document to push again.
+    fn serve(&self, server: DeviceID) -> Result<Option<Vec<DocID>>> {
+        let path = self.root.join(SERVED);
+        if fs::read(&path).ok().as_deref() == Some(server.bytes().as_slice()) {
+            return Ok(None);
+        }
+        let docs: Vec<DocID> = self
+            .catalog()
+            .into_iter()
+            .map(|(doc, _)| doc)
+            .collect();
+        docs.iter()
+            .try_for_each(|doc| self.unsynced(*doc))?;
+        replace(&self.root.join(CURSOR), b"0")?;
+        replace(&path, server.bytes())?;
+        Ok(Some(docs))
+    }
+
+    /// Makes nothing of `doc` count as acknowledged by the server.
+    fn unsynced(&self, doc: DocID) -> Result<()> {
+        let refs = Refs {
+            base: None,
+            ..self.refs(doc)?
+        };
+        replace(&self.dir(doc).join("refs"), &sealed(&refs)?)?;
+        let path = self.dir(doc).join("meta");
+        let meta: Meta = open(&fs::read(&path)?)?;
+        let meta = Meta {
+            synced: None,
+            ..meta
+        };
+        replace(&path, &sealed(&meta)?)
     }
 
     fn delete(&mut self, doc: DocID) -> Result<()> {

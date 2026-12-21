@@ -112,6 +112,7 @@ use reader::worker;
 use screen::Screen;
 use store::docs::Store;
 use store::docs::Task;
+use sync::Command;
 use sync::Mirror;
 use ui::geom::PANEL;
 
@@ -150,6 +151,7 @@ fn main() -> Result<()> {
     let server = store.server();
     let device = store.device();
     let cursor = store.cursor();
+    let pending = store.pending();
     let takeover = Takeover::begin()?;
     let display = Display::open()?;
     let size = (display.width(), display.height());
@@ -165,14 +167,17 @@ fn main() -> Result<()> {
     let keeper = thread::spawn(move || store.run(queue));
     let jobs = worker::spawn(reports.clone());
     let farewell = Farewell(inputs.clone());
-    let docs = catalog
+    let pushes = catalog
         .iter()
-        .map(|(doc, _)| *doc)
-        .collect();
+        .map(|(doc, _)| Command::Push(*doc));
+    let deletes = pending
+        .into_iter()
+        .map(Command::Delete);
+    let first: Vec<Command> = pushes.chain(deletes).collect();
     let backup = server.map(|address| {
         let remote = Remote::new(&address);
         Mirror::new(remote, tasks.clone(), reports.clone(), device)
-            .spawn(docs, cursor)
+            .spawn(first, cursor)
     });
     let closing = tasks.clone();
     let ports = Ports::new(inputs, tasks, jobs)

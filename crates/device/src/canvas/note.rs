@@ -200,7 +200,9 @@ impl Note {
             .shapes
             .iter()
             .filter(|(id, _)| {
-                matches!(self.doc.body(**id), Some(Body::Stroke(_)))
+                let stroke =
+                    matches!(self.doc.body(**id), Some(Body::Stroke(_)));
+                stroke && !self.doc.frozen(**id)
             })
             .filter(|(_, shape)| shape.near(at, REACH))
             .map(|(id, _)| Edit::Remove { id: *id })
@@ -550,6 +552,11 @@ mod test {
     use super::*;
 
     use stepanova_core::codec::seal;
+    use stepanova_core::hash::DocID;
+    use stepanova_core::hash::Hash;
+    use stepanova_core::portal::Stamped;
+    use stepanova_core::version::Semver;
+    use stepanova_core::version::Stamp;
 
     use crate::ui::ink::Color;
     use crate::ui::ink::Ink;
@@ -566,6 +573,39 @@ mod test {
         ink.push(Point::new(from.0, from.1), 0);
         ink.push(Point::new(to.0, to.1), 0);
         ink.glyph().unwrap()
+    }
+
+    #[test]
+    fn the_eraser_leaves_a_link_alone_and_takes_the_ink_under_it() {
+        let mut note = Note::default();
+        note.look(Viewport::default());
+        note.add(line(black(), (100, 100), (400, 100)));
+        let view = note.view();
+        let (from, to) = (
+            view.sp(Point::new(50, 50)),
+            view.sp(Point::new(450, 150)),
+        );
+        let shape = geom::Shape::Rect(geom::Rect { min: from, max: to });
+        let source = capture::Source {
+            version: Stamped {
+                number: Semver::default(),
+                head: Hash::of(b"head"),
+            },
+            doc: DocID::new([1; 16]),
+            cite: "Note".into(),
+            when: Stamp(0),
+        };
+        let entry =
+            capture::capture(note.doc(), GlyphID::ROOT, &shape, &source, true)
+                .unwrap();
+        note.paste(&entry, from);
+        assert_eq!(
+            note.len(),
+            3,
+            "the stroke, the frame and its copy"
+        );
+        note.erase(Point::new(250, 100));
+        assert_eq!(note.len(), 2, "the stroke goes, the link stays");
     }
 
     #[test]

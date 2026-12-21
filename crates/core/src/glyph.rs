@@ -525,7 +525,7 @@ impl Doc {
 
     /// Whether glyph `id` is in the snap of a linked portal, or is that
     /// snap: frozen, so nothing in it changes.
-    fn frozen(&self, id: GlyphID) -> bool {
+    pub fn frozen(&self, id: GlyphID) -> bool {
         let mut at = id;
         loop {
             let Some(node) = self.nodes.get(&at) else {

@@ -19,6 +19,7 @@ use stepanova_core::edit::Edit;
 use stepanova_core::geom;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
@@ -28,10 +29,12 @@ use stepanova_core::meta::Meta;
 use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::portal::Link;
+use stepanova_core::portal::Origin;
 use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Open;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
+use stepanova_core::version::Mint;
 
 use std::cmp::Reverse;
 use std::hash::Hash;
@@ -95,6 +98,7 @@ const TAB: (i32, i32) = (10, 23);
 /// The open note and the instruments.
 pub(crate) struct Desk {
     arrivals: Vec<Arrival>,
+    gone: bool,
     chosen: Option<Selection>,
     reading: Option<Reading>,
     buffer: Buffer,
@@ -162,6 +166,7 @@ impl Desk {
             kit: Kit::default(),
             arrivals: Vec::new(),
             reading: None,
+            gone: false,
             buffer: Buffer::default(),
             chosen: None,
             past: None,
@@ -173,6 +178,7 @@ impl Desk {
     /// Puts a new, empty note on the desk. Leave the old one first.
     pub(crate) fn blank(&mut self) {
         self.arrivals = Vec::new();
+        self.gone = false;
         self.entry = Entry::blank();
         self.note = Note::default();
         self.card = None;
@@ -210,6 +216,7 @@ impl Desk {
             print: None,
         };
         self.arrivals = Vec::new();
+        self.gone = false;
         self.card = None;
         self.chosen = None;
         self.past = None;
@@ -343,8 +350,8 @@ impl Desk {
             Id::Outline(id) => Outcome::Drawn(self.choose(id, ports, size)),
             Id::Versions(id) => self.revise(id, ports, size),
             Id::Menu(act) => Outcome::Drawn(self.act(act, ports)),
-            Id::Back(id) => match self.source(id) {
-                Some(source) => Outcome::Open(source, None),
+            Id::Back(id) => match self.origin(id) {
+                Some(origin) => Outcome::Back(Box::new(origin)),
                 None => Outcome::Drawn(None),
             },
             Id::Forward(n) => match self.forwards().get(n) {
@@ -362,22 +369,36 @@ impl Desk {
         }
     }
 
-    /// Where link `id` on view leads back to: the version of its source it
-    /// was taken from, at the region taken.
-    fn source(&self, id: GlyphID) -> Option<Location> {
-        let Some(Body::Portal(portal)) = self.shown().doc().body(id) else {
-            return None;
+    /// Where link `id` on view came from.
+    fn origin(&self, id: GlyphID) -> Option<Origin> {
+        match self.shown().doc().body(id) {
+            Some(Body::Portal(portal)) => Some(portal.origin.clone()),
+            _ => None,
+        }
+    }
+
+    /// Puts on the desk `version`, the version of a document that is gone
+    /// that `origin` names: read-only, titled as `origin` cites it, with
+    /// no working copy to return to. Leave the old note first.
+    pub(crate) fn ghost(&mut self, origin: &Origin, version: Doc) {
+        let mint = Mint {
+            number: origin.version.number,
+            head: origin.version.head,
+            message: String::new(),
+            time: origin.when,
+            print: None,
         };
-        let path = &portal.origin.path;
-        let region = match &path.sel {
-            Selector::Shape(shape) => Some(shape.bounds()),
-            Selector::Whole => None,
+        let meta = Meta::new(origin.cite.clone(), docs::now());
+        self.blank();
+        self.entry.meta = Meta {
+            mints: vec![mint],
+            ..meta
         };
-        Some(Location {
-            version: Some(portal.origin.version.head),
-            doc: path.doc,
-            region,
-        })
+        let mut note = Note::open(version, None);
+        note.look(self.note.view());
+        let head = origin.version.head;
+        self.past = Some(Past { note, head });
+        self.gone = true;
     }
 
     /// Scrolls the note so that `region`, in document space, sits in the
@@ -950,6 +971,11 @@ impl Desk {
 
     /// Locks the note, as Lock in the library would.
     #[cfg(test)]
+    pub(crate) fn mints(&self) -> &[Mint] {
+        &self.entry.meta.mints
+    }
+
+    #[cfg(test)]
     pub(crate) fn lock(&mut self) {
         self.entry.meta.locked = true;
     }
@@ -1040,6 +1066,7 @@ impl Desk {
                         .position(|mint| mint.head == past.head)
                 }),
             title: &self.entry.meta.title,
+            gone: self.gone,
             changed,
             mints,
         }
@@ -1086,7 +1113,7 @@ impl Desk {
             .past
             .as_ref()
             .map(|past| past.head);
-        if head == shown {
+        if head == shown || (head.is_none() && self.gone) {
             return None;
         }
         let past = match head {

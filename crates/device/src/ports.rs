@@ -15,7 +15,9 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
+use stepanova_core::path::Selector;
 use stepanova_core::portal::Link;
+use stepanova_core::portal::Origin;
 use stepanova_core::version::Mint;
 
 use std::cell::Cell;
@@ -99,6 +101,9 @@ pub(crate) enum Outcome {
     /// Go to this location, filing this entry for its document first if it
     /// is new.
     Open(Location, Option<Box<Meta>>),
+    /// Go back to where a portal's content came from: the version taken,
+    /// at the region taken, even if its document is gone.
+    Back(Box<Origin>),
     /// Repaint this, if anything.
     Drawn(Option<(Area, Class)>),
 }
@@ -133,6 +138,21 @@ pub(crate) struct Ports {
 }
 
 /* IMPLEMENTATIONS */
+
+impl From<&Origin> for Location {
+    fn from(origin: &Origin) -> Self {
+        let path = &origin.path;
+        let region = match &path.sel {
+            Selector::Shape(shape) => Some(shape.bounds()),
+            Selector::Whole => None,
+        };
+        Self {
+            version: Some(origin.version.head),
+            doc: path.doc,
+            region,
+        }
+    }
+}
 
 impl From<DocID> for Location {
     fn from(doc: DocID) -> Self {

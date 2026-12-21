@@ -132,6 +132,8 @@ pub(crate) struct Timeline<'a> {
     pub(crate) past: Option<usize>,
     /// Whether the working copy changed since the latest version.
     pub(crate) changed: bool,
+    /// Whether the document is gone, with no working copy to return to.
+    pub(crate) gone: bool,
 }
 
 /* STRUCTURES */
@@ -378,10 +380,18 @@ impl Versions {
     }
 }
 
-/// The timeline's rows, newest first: the working copy if it changed, then
-/// every version.
+/// The timeline's rows, newest first: the working copy if it changed, or
+/// word that there is none if the document is gone, then every version.
 fn rows(timeline: &Timeline) -> Vec<Row> {
     let latest = timeline.mints.len().checked_sub(1);
+    let gone = timeline.gone.then(|| Row {
+        number: "No current version".to_owned(),
+        message: "Deleted".to_owned(),
+        when: String::new(),
+        id: Id::Card,
+        badge: None,
+        on: false,
+    });
     let working = timeline.changed.then(|| {
         let since = timeline.mints.last().map_or_else(
             || "Not yet versioned".to_owned(),
@@ -420,8 +430,8 @@ fn rows(timeline: &Timeline) -> Vec<Row> {
                 badge,
             }
         });
-    working
-        .into_iter()
+    gone.into_iter()
+        .chain(working)
         .chain(minted)
         .collect()
 }
@@ -586,6 +596,7 @@ mod test {
             title: "Lecture notes",
             mints: &mints,
             changed: true,
+            gone: false,
             past: None,
         };
         let mut versions = Versions::default();
@@ -613,6 +624,7 @@ mod test {
             title: "Lecture notes",
             mints: &mints,
             changed: false,
+            gone: false,
             past: None,
         };
         let mut versions = Versions::default();
@@ -651,6 +663,7 @@ mod test {
             title: "Lecture notes",
             mints: &mints,
             changed: true,
+            gone: false,
             past: None,
         };
         let size = (1620, 2160);
@@ -689,6 +702,7 @@ mod test {
             title: "Lecture notes",
             mints: &mints,
             changed: false,
+            gone: false,
             past: Some(1),
         };
         let mut scene: Scene<Id> = Scene::new();

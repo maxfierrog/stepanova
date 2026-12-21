@@ -13,6 +13,7 @@
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
+use stepanova_core::portal::Origin;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
 
@@ -460,6 +461,11 @@ impl App {
                 }
                 self.open(to)
             },
+            Outcome::Back(origin) => {
+                let to = Location::from(&*origin);
+                self.open(to)
+                    .or_else(|| self.ghost(&origin))
+            },
             Outcome::Drawn(damage) => damage,
         }
     }
@@ -615,6 +621,30 @@ impl App {
         Some(damage)
     }
 
+    /// Shows the version `origin` names of a document that is gone, at the
+    /// region it names; nothing if the document is still there or the
+    /// version cannot be read.
+    fn ghost(&mut self, origin: &Origin) -> Damage {
+        if self
+            .shelf
+            .entry(origin.path.doc)
+            .is_some()
+        {
+            return None;
+        }
+        let version = self
+            .ports
+            .version(origin.version.head)?;
+        self.leave(Some(self.settings.thumbs()));
+        self.desk.ghost(origin, version);
+        let damage = self.go(View::Note);
+        if let Some(region) = Location::from(origin).region {
+            self.desk
+                .bring(region, &self.ports, self.size);
+        }
+        damage
+    }
+
     /// Leaves the open note and opens `doc`.
     fn load(&mut self, doc: DocID) -> Damage {
         self.shelf.entry(doc)?;
@@ -754,6 +784,10 @@ fn exit(report: &Report) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use stepanova_core::path::Path;
+    use stepanova_core::path::Selector;
+    use stepanova_core::portal::Stamped;
 
     use stepanova_core::glyph::Stroke;
 
@@ -1315,6 +1349,54 @@ mod test {
             find(&app, row(0)).is_none(),
             "the card closes on going"
         );
+        drop(app);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_link_to_a_document_that_is_gone_opens_its_version() {
+        let (mut app, dir) = stored("gone");
+        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let tap = |app: &mut App, id: Id| {
+            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
+            act(app, Report::Tap(at));
+        };
+        tap(&mut app, Id::from(panels::Id::Version));
+        tap(
+            &mut app,
+            Id::from(versions::Id::Bump(Bump::Minor)),
+        );
+        tap(&mut app, Id::from(versions::Id::Close));
+        let mint = app.desk.mints()[0].clone();
+        let origin = Origin {
+            version: Stamped {
+                number: mint.number,
+                head: mint.head,
+            },
+            path: Path {
+                sel: Selector::Whole,
+                chain: Vec::new(),
+                doc: DocID::new([9; 16]),
+            },
+            cite: "Lecture notes".into(),
+            when: Stamp(0),
+        };
+        app.follow(Outcome::Back(Box::new(origin)));
+        assert_eq!(app.view, View::Note);
+        app.scene = app.view();
+        assert!(
+            find(&app, Id::from(panels::Id::Undo)).is_none(),
+            "read-only"
+        );
+        tap(&mut app, Id::from(panels::Id::Version));
+        tap(&mut app, Id::from(versions::Id::Version(0)));
+        assert!(
+            find(&app, Id::from(panels::Id::Undo)).is_none(),
+            "no working copy to go back to"
+        );
+        assert_eq!(app.desk.len(), 0, "no ink of its own");
         drop(app);
         let _ = fs::remove_dir_all(dir);
     }

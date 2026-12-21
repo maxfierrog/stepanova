@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 stepanova-core = { path = "crates/core" }
 anyhow = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"

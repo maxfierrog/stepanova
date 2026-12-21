@@ -66,7 +66,7 @@ pub(crate) struct Picture(Arc<Pixmap>);
 pub(crate) struct Node<I> {
     pub(crate) look: Look,
     pub(crate) area: Area,
-    pub(crate) part: u8,
+    pub(crate) part: u32,
     pub(crate) id: I,
 }
 
@@ -74,6 +74,7 @@ pub(crate) struct Node<I> {
 #[derive(Clone, Debug)]
 pub(crate) struct Scene<I> {
     targets: Vec<(I, Area)>,
+    parts: HashMap<I, u32>,
     nodes: Vec<Node<I>>,
     holes: Vec<Area>,
 }
@@ -85,6 +86,7 @@ impl<I: Copy + Eq + Hash> Scene<I> {
     pub(crate) fn new() -> Self {
         Self {
             targets: Vec::new(),
+            parts: HashMap::new(),
             nodes: Vec::new(),
             holes: Vec::new(),
         }
@@ -92,11 +94,9 @@ impl<I: Copy + Eq + Hash> Scene<I> {
 
     /// Adds a part of widget `id`, drawn over everything added before it.
     pub(crate) fn push(&mut self, id: I, area: Area, look: Look) {
-        let part = self
-            .nodes
-            .iter()
-            .filter(|n| n.id == id)
-            .count() as u8;
+        let count = self.parts.entry(id).or_default();
+        let part = *count;
+        *count += 1;
         self.nodes.push(Node {
             look,
             area,
@@ -198,7 +198,9 @@ impl PartialEq for Picture {
 
 /* Utilities for Scene */
 
-fn index<I: Copy + Eq + Hash>(nodes: &[Node<I>]) -> HashMap<(I, u8), &Node<I>> {
+fn index<I: Copy + Eq + Hash>(
+    nodes: &[Node<I>],
+) -> HashMap<(I, u32), &Node<I>> {
     nodes
         .iter()
         .map(|n| ((n.id, n.part), n))
@@ -224,6 +226,20 @@ mod test {
         assert_eq!((pixels.width(), pixels.height()), (72, 96));
         let middle = pixels.pixel(36, 48).unwrap();
         assert_eq!((middle.red(), middle.alpha()), (0, 255));
+    }
+
+    #[test]
+    fn a_change_deep_in_a_large_widget_is_found() {
+        let draw = |last: u8| {
+            let mut scene: Scene<u8> = Scene::new();
+            (0..300).for_each(|n| {
+                let color = if n == 299 { last } else { 0 };
+                scene.push(1, Area::sized(n, 0, 1, 1), fill(color));
+            });
+            scene
+        };
+        let changed = draw(9).diff(&draw(0));
+        assert_eq!(changed, vec![Area::sized(299, 0, 1, 1); 2]);
     }
 
     #[test]

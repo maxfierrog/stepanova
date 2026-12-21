@@ -135,7 +135,8 @@ fn said(doc: &Doc, id: GlyphID, image: Images) -> Option<Said> {
             let source = doc
                 .kids(id)
                 .iter()
-                .find_map(reply)?;
+                .find_map(reply)
+                .filter(|source| !source.trim().is_empty())?;
             (Speaker::Agent, vec![Part::Text(source)])
         },
         Turn::Ask(stage) => {

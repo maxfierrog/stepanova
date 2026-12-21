@@ -8,6 +8,8 @@
 //! answer that comes after is dropped. Asking again under a ticket gets the
 //! job's state.
 
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
 use std::sync::Arc;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
@@ -15,8 +17,11 @@ use std::sync::atomic::Ordering;
 use std::thread;
 
 use anyhow::Result;
+use anyhow::bail;
 use serde_json::Value;
 use serde_json::json;
+use stepanova_core::codec::Reader;
+use stepanova_core::codec::Writer;
 use stepanova_core::glyph::Doc;
 use stepanova_core::hash::Hash;
 use stepanova_core::session::Answer;
@@ -101,9 +106,13 @@ impl Service {
         answerer: &Answerer,
         stop: &AtomicBool,
     ) {
-        let state = match self.answered(prompt, answerer, stop) {
-            Err(e) => JobState::Failed(format!("{e:#}")),
-            Ok(answer) => JobState::Done(answer),
+        let answered = catch_unwind(AssertUnwindSafe(|| {
+            self.answered(prompt, answerer, stop)
+        }));
+        let state = match answered {
+            Err(_) => JobState::Failed("The server failed.".into()),
+            Ok(Err(e)) => JobState::Failed(format!("{e:#}")),
+            Ok(Ok(answer)) => JobState::Done(answer),
         };
         self.running
             .lock()
@@ -118,7 +127,10 @@ impl Service {
             Ok(Some((JobState::Running, _)))
         );
         if running && !stop.load(Ordering::Relaxed) {
-            let _ = db.work((ask.ticket, ask.session), state);
+            let recorded = db.work((ask.ticket, ask.session), state);
+            if let Err(e) = recorded {
+                eprintln!("stepanova-server: job {}: {e:#}", ask.ticket);
+            }
         }
     }
 
@@ -136,6 +148,13 @@ impl Service {
             .map_or(&[][..], |said| &said.parts);
         let context = self.keep(asked)?;
         let completion = answerer(prompt, stop)?;
+        if completion
+            .markdown
+            .trim()
+            .is_empty()
+        {
+            bail!("The model answered nothing.");
+        }
         let math = self.math.as_ref();
         let draw =
             |tex: &str, apart: bool| math.and_then(|draw| draw(tex, apart));
@@ -148,6 +167,14 @@ impl Service {
             blocks: converted.blocks,
             source: completion.markdown,
         };
+        let mut w = Writer::new();
+        w.put(&reply);
+        if Reader::new(&w.finish())
+            .get::<Reply>()
+            .is_err()
+        {
+            bail!("The answer nests deeper than a session can hold.");
+        }
         Ok(Answer {
             label: prompt.params.label(),
             context,
@@ -382,6 +409,51 @@ mod test {
         };
         assert_eq!(items.last(), Some(&done));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_answer_a_session_cannot_hold_fails_and_the_feed_goes_on() {
+        let answers = [
+            format!("{}deep", "> ".repeat(20)),
+            "   \n".into(),
+            "panic".into(),
+        ];
+        answers
+            .into_iter()
+            .enumerate()
+            .for_each(|(n, markdown)| {
+                let answerer: Answerer =
+                    Arc::new(move |_: &Prompt, _: &AtomicBool| {
+                        if markdown == "panic" {
+                            panic!("a bug in the job");
+                        }
+                        Ok(Completion {
+                            markdown: markdown.clone(),
+                            model: "claude-opus-5-5".into(),
+                        })
+                    });
+                let (service, dir) = served(&format!("unheld-{n}"), answerer);
+                let ask = Ask {
+                    session: DocID::new([3; 16]),
+                    version: asked(&service),
+                    ticket: Hash::of(&[n as u8]),
+                    turn: GlyphID(1),
+                };
+                service.handle(Request::Ask(ask.clone()));
+                let state = settled(&service, ask.ticket);
+                assert!(
+                    matches!(state, Response::Job(JobState::Failed(_))),
+                    "answer {n}: {state:?}"
+                );
+                let feed = service.handle(Request::Feed {
+                    since: 0,
+                    wait: false,
+                });
+                assert!(matches!(feed, Response::Feed { .. }), "{feed:?}");
+                let again = service.handle(Request::Job(ask.ticket));
+                assert!(matches!(again, Response::Job(_)), "not poisoned");
+                fs::remove_dir_all(dir).unwrap();
+            });
     }
 
     #[test]

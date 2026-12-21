@@ -180,7 +180,9 @@ fn body(prompt: &Prompt, model: &str, fallbacks: bool) -> Value {
 }
 
 /// The conversation as the API takes it: each speaker's turns in a row
-/// merged into one message, so the roles alternate.
+/// merged into one message, so the roles alternate; the last block marked
+/// as a cache breakpoint, so the next question in the session, which
+/// starts with all of this, reads it from the cache.
 fn messages(prompt: &Prompt) -> Vec<Value> {
     let mut said: Vec<(Speaker, Vec<Value>)> = Vec::new();
     prompt
@@ -195,6 +197,11 @@ fn messages(prompt: &Prompt) -> Vec<Value> {
                 _ => said.push((turn.speaker, parts.collect())),
             }
         });
+    if let Some((_, blocks)) = said.last_mut()
+        && let Some(last) = blocks.last_mut()
+    {
+        last["cache_control"] = json!({ "type": "ephemeral" });
+    }
     said.into_iter()
         .map(|(speaker, content)| {
             let role = match speaker {
@@ -357,6 +364,16 @@ mod test {
                 .unwrap()
                 .len(),
             2
+        );
+        let marked: Vec<bool> = messages
+            .iter()
+            .flat_map(|m| m["content"].as_array().unwrap())
+            .map(|block| block["cache_control"]["type"] == "ephemeral")
+            .collect();
+        assert_eq!(
+            marked,
+            [false, false, false, true],
+            "one breakpoint, at the end"
         );
         assert!(
             body(&prompt(), "claude-haiku-5-5", false)["fallbacks"].is_null()

@@ -27,6 +27,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
@@ -169,7 +170,7 @@ impl Service {
         let mut db = self
             .db
             .lock()
-            .map_err(|_| anyhow!("The tables are poisoned."))?;
+            .unwrap_or_else(PoisonError::into_inner);
         Ok(match request {
             Request::Hello(_) => Response::Hello(self.hello()),
             Request::Have(hashes) => Response::Missing(

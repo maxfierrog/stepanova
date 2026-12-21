@@ -1206,10 +1206,10 @@ mod test {
         let mirror =
             Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
         let answered = reported(&mirror, &[Command::Push(doc)], &answers);
-        assert!(
-            matches!(answered, Some((ref found, JobState::Done(_))) if *found == asked),
-            "answered, a checkpoint between swept: {answered:?}"
-        );
+        let Some((found, JobState::Done(_))) = answered else {
+            panic!("answered, a checkpoint between swept: {answered:?}");
+        };
+        assert_eq!(found, asked);
         drop((mirror, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();

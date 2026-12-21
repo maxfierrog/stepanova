@@ -124,6 +124,25 @@ Notes:
   Never disable the `xochitl` service; stopping it temporarily
   (`systemctl stop xochitl`) is fine.
 
+## Backup server
+
+The server keeps the library in a directory and answers on an address:
+
+```sh
+cargo run -p stepanova-server -- serve --dir ~/stepanova-library --address 0.0.0.0:7830
+```
+
+A device backs up to the server named by the first line of the `server`
+file in its store (`/home/root/.local/share/stepanova/server`). Over USB the
+Mac is `http://10.11.99.2:7830`; from the emulator's container it is
+`http://host.docker.internal:7830`. Without the file the device keeps to
+itself. It pushes every document at start and after each checkpoint, and
+pulls at start and every fifteen minutes, so a wiped store with only the
+`server` file restores the library at its next start.
+
+The server speaks plain HTTP with no authentication yet: serve it on the USB
+link or loopback only.
+
 ## Display and input
 
 Stepanova stops `xochitl` and drives reMarkable's e-paper engine directly; see

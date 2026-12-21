@@ -132,20 +132,30 @@ The server keeps the library in a directory and answers on an address:
 cargo run -p stepanova-server -- serve --dir ~/stepanova-library --address 10.11.99.2:7830
 ```
 
-A device backs up to the server named by the first line of the `server`
-file in its store (`/home/root/.local/share/stepanova/server`). Over USB the
-computer has an address on the `10.11.99.*` network (the device is
-`10.11.99.1`; `ifconfig` on the computer shows its own), so the line reads
-like `http://10.11.99.2:7830`; from the emulator's container it is
-`http://host.docker.internal:7830`. Without the file the device keeps to
-itself. It pushes every document at start and after each checkpoint, and
-pulls at start and every fifteen minutes, so a wiped store with only the
-`server` file restores the library at its next start.
+The server answers only the devices paired with it. To pair one, open
+*Settings → Server* on the device, choose the server, run the command it
+shows on the server's computer, and type the code that command prints:
 
-The server speaks plain HTTP with no authentication yet, and with the agent
-set up, anyone who reaches it spends your API credit: serve it on the USB
-link's address or on loopback, and use `0.0.0.0` only for the emulator, on a
-machine no one else's traffic reaches.
+```sh
+cargo run -p stepanova-server -- pair 10.11.99.2
+```
+
+`pair` asks the running server for a code, which it gives only to its own
+computer; a code is six letters, holds ten minutes, and serves once. The
+device keeps the server's address in the `server` file of its store
+(`/home/root/.local/share/stepanova/server`) and the token pairing gave in
+`token`, and backs up from then on. Over USB the computer has an address on
+the `10.11.99.*` network (the device is `10.11.99.1`; `ifconfig` on the
+computer shows its own), so the address reads like `http://10.11.99.2:7830`;
+from the emulator's container it is `http://host.docker.internal:7830`.
+Without a server the device keeps to itself. It pushes every document at
+start and after each checkpoint, and pulls at start and every fifteen
+minutes, so a wiped store paired again restores the library.
+
+`serve --open` answers every device, paired or not: for the emulator, or a
+link no one else is on. The server speaks plain HTTP (TLS comes with Wi-Fi),
+so serve it on the USB link's address or on loopback, and use `0.0.0.0`
+only on a machine no one else's traffic reaches.
 
 The agent answers sessions' questions when `ANTHROPIC_API_KEY` is set for
 `serve`. The tiers' models are `--strongest`, `--balanced` and `--fast`
@@ -156,6 +166,11 @@ replies are drawn by MathJax through Node; without it they show as LaTeX:
 npm install --prefix ~/stepanova-mathjax mathjax-full@3
 cargo run -p stepanova-server -- serve --dir ~/stepanova-library --mathjax ~/stepanova-mathjax
 ```
+
+A question reads its session up to about `--budget` tokens (100,000 unless
+given), its earliest turns left out past that, and `--long-cache` keeps
+what it reads cached an hour rather than five minutes, which pays when a
+session's questions come minutes apart.
 
 To try sessions on a device or the emulator without spending API credit,
 `serve --canned answer.md` answers every question with that file's

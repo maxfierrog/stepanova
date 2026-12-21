@@ -24,6 +24,7 @@ use stepanova_core::codec::Reader;
 use stepanova_core::codec::Writer;
 use stepanova_core::glyph::Doc;
 use stepanova_core::hash::Hash;
+use stepanova_core::portal::Origin;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Reply;
 use stepanova_core::version;
@@ -34,6 +35,8 @@ use tiny_skia::Pixmap;
 
 use crate::Answerer;
 use crate::Service;
+use crate::agent::Fact;
+use crate::agent::Lookups;
 use crate::agent::Part;
 use crate::agent::Prompt;
 use crate::agent::prompt;
@@ -60,7 +63,13 @@ impl Service {
             Pixmap::decode_png(&bytes).ok()
         };
         let stored = |context: &Hash| self.kept(context);
-        let Some(prompt) = prompt(&version, ask.turn, (&image, &stored)) else {
+        let facts = |origin: &Origin| self.fact(origin);
+        let look = Lookups {
+            image: &image,
+            stored: &stored,
+            facts: &facts,
+        };
+        let Some(prompt) = prompt(&version, ask.turn, &look) else {
             return Ok(Response::Refused(
                 "That turn asks nothing.".into(),
             ));
@@ -197,6 +206,21 @@ impl Service {
             .collect::<Result<Vec<Value>>>()?;
         let list = json!({ "parts": listed }).to_string();
         Ok(self.objects.put(list.as_bytes())?)
+    }
+
+    /// What the server knows now of the source `origin` quotes: changed
+    /// since the version quoted, deleted (its card kept, its head gone), or
+    /// as quoted, or unknown to it.
+    fn fact(&self, origin: &Origin) -> Fact {
+        let db = self.tables();
+        let doc = origin.path.doc;
+        match (db.head(doc), db.card(doc)) {
+            (Ok(Some((head, _))), _) if head != origin.version.head => {
+                Fact::Newer
+            },
+            (Ok(None), Ok(Some(_))) => Fact::Deleted,
+            _ => Fact::Same,
+        }
     }
 
     /// The question stored under `context`, if it is, whole.

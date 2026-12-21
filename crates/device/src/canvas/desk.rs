@@ -54,9 +54,9 @@ use crate::canvas::panels;
 use crate::canvas::panels::Access;
 use crate::canvas::panels::Kit;
 use crate::canvas::panels::Paging;
+use crate::canvas::paper::Paper;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
-use crate::canvas::reading::Reading;
 use crate::canvas::selection::Act;
 use crate::canvas::selection::Selection;
 use crate::os::clock::ago;
@@ -79,7 +79,6 @@ use crate::ports::Location;
 use crate::ports::Minting;
 use crate::ports::Outcome;
 use crate::ports::Ports;
-use crate::reader::pdf::Book;
 use crate::reader::worker::Done;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -140,7 +139,7 @@ pub(crate) enum Id {
 struct Sheet {
     arrivals: Vec<Arrival>,
     chosen: Option<Selection>,
-    reading: Option<Reading>,
+    paper: Paper,
     regions: Vec<Region>,
     card: Option<Card>,
     past: Option<Past>,
@@ -216,17 +215,17 @@ impl Desk {
 
     /// Puts `doc`, as loaded, on the desk, and returns its catalog entry
     /// with the time it was opened and the links it holds, counted again in
-    /// case a crash kept the count from the store. It opens at its last screen if `open`
-    /// says so and it has one; otherwise a PDF, whose file is `book`, opens
-    /// with its pages fitted to the width of a `width` pixel screen, as in
-    /// the reading design, and a note at its origin. Leave the old note
-    /// first.
+    /// case a crash kept the count from the store. It opens at its last
+    /// screen if `open` says so and it has one; otherwise a book, as
+    /// `paper` says it is, opens with its pages fitted to the width of a
+    /// `width` pixel screen, as in the reading design, and a note at its
+    /// origin. Leave the old note first.
     pub(crate) fn open(
         &mut self,
         doc: DocID,
         meta: Meta,
         loaded: Loaded,
-        book: Option<Book>,
+        paper: Paper,
         width: i32,
         open: Open,
     ) -> Meta {
@@ -242,12 +241,9 @@ impl Desk {
             doc: Some(doc),
             ..Entry::blank()
         };
-        let reading = book.map(Reading::new);
-        let layout = reading
-            .as_ref()
-            .map(Reading::shared);
+        let layout = paper.layout();
         let mut note = Note::open(loaded.doc, layout);
-        let view = match (&reading, open, meta.last) {
+        let view = match (paper.book(), open, meta.last) {
             (Some(reading), Open::Last, Some(last)) => reading.resume(last),
             (None, Open::Last, Some(last)) => {
                 Viewport::from(last, geom::Point::default())
@@ -258,7 +254,7 @@ impl Desk {
         note.look(view);
         self.sheet = Sheet {
             open: true,
-            reading,
+            paper,
             entry,
             note,
             ..Sheet::default()
@@ -274,7 +270,7 @@ impl Desk {
             None => self.sheet.note.develop(ports),
         }
         let view = self.sheet.note.view();
-        if let Some(reading) = self.sheet.reading.as_mut() {
+        if let Some(reading) = self.sheet.paper.book_mut() {
             reading.prepare(&view, frame, ports);
         }
     }
@@ -452,13 +448,14 @@ impl Desk {
 
     /// Puts on the desk `version`, the version of a document that is gone
     /// that `origin` names: read-only, titled as `origin` cites it, with
-    /// no working copy to return to. A PDF's pages, from `book`, are fitted
-    /// to the width of a `width` pixel screen. Leave the old note first.
+    /// no working copy to return to, of the kind `paper` says. A book's
+    /// pages are fitted to the width of a `width` pixel screen. Leave the
+    /// old note first.
     pub(crate) fn ghost(
         &mut self,
         origin: &Origin,
         version: Doc,
-        (book, width): (Option<Book>, i32),
+        (paper, width): (Paper, i32),
     ) {
         let mint = Mint {
             number: origin.version.number,
@@ -475,11 +472,8 @@ impl Desk {
             },
             ..Entry::blank()
         };
-        let reading = book.map(Reading::new);
-        let layout = reading
-            .as_ref()
-            .map(Reading::shared);
-        let view = match &reading {
+        let layout = paper.layout();
+        let view = match paper.book() {
             Some(reading) => reading.fit(width),
             None => Viewport::default(),
         };
@@ -489,7 +483,7 @@ impl Desk {
             past: Some(Past { note, head }),
             open: true,
             gone: true,
-            reading,
+            paper,
             entry,
             ..Sheet::default()
         };
@@ -499,7 +493,7 @@ impl Desk {
     /// Where the space of glyph `owner` starts in the note's: the origin
     /// for the root, a page's corner for a page.
     fn corner(&self, owner: GlyphID) -> Option<geom::Point> {
-        match (owner.number(), &self.sheet.reading) {
+        match (owner.number(), self.sheet.paper.book()) {
             (Some(n), Some(reading)) => {
                 Some(reading.layout().corner(n as usize))
             },
@@ -546,7 +540,7 @@ impl Desk {
         self.sheet.chosen =
             Selection::drawn(stroke, self.kit.held).and_then(|shape| {
                 let (owner, glyphs) = self.shown().chosen(&shape);
-                let page = self.sheet.reading.is_some();
+                let page = self.sheet.paper.book().is_some();
                 let some = page || !glyphs.is_empty();
                 some.then_some(Selection {
                     glyphs,
@@ -569,7 +563,8 @@ impl Desk {
             .spots()
             .map(|spot| spot.at)
             .collect();
-        let writable = self.access().writable() && self.sheet.reading.is_none();
+        let writable =
+            self.access().writable() && self.sheet.paper.book().is_none();
         let entry = self
             .buffer
             .chosen()
@@ -660,7 +655,7 @@ impl Desk {
         let back = geom::Point::new(Sp(-corner.x.0), Sp(-corner.y.0));
         let shape = chosen.shape.moved(back);
         let (Some(reading), Some(page)) =
-            (&self.sheet.reading, chosen.owner.number())
+            (self.sheet.paper.book(), chosen.owner.number())
         else {
             return Some(Ground {
                 image: None,
@@ -775,7 +770,7 @@ impl Desk {
             return None;
         }
         self.sheet.card = None;
-        let reading = self.sheet.reading.as_ref()?;
+        let reading = self.sheet.paper.book()?;
         let outline::Id::Entry(n) = id else {
             return None;
         };
@@ -794,8 +789,8 @@ impl Desk {
         };
         let pages = self
             .sheet
-            .reading
-            .as_mut()?
+            .paper
+            .book_mut()?
             .pages_mut();
         pages
             .accept(done)
@@ -858,7 +853,7 @@ impl Desk {
     fn add(&mut self, stroke: Stroke) -> Area {
         let marks = match (
             ink::under(stroke.paint),
-            self.sheet.reading.as_mut(),
+            self.sheet.paper.book_mut(),
         ) {
             (true, Some(reading)) => reading
                 .pages_mut()
@@ -903,7 +898,7 @@ impl Desk {
                 None
             },
             panels::Id::Contents => {
-                let reading = self.sheet.reading.as_ref()?;
+                let reading = self.sheet.paper.book()?;
                 if !reading.contents().is_empty() {
                     self.sheet.card = Some(Card::Outline(None));
                 }
@@ -955,7 +950,7 @@ impl Desk {
         dy: i32,
         size: (i32, i32),
     ) -> Option<usize> {
-        let Some(reading) = &self.sheet.reading else {
+        let Some(reading) = self.sheet.paper.book() else {
             return first;
         };
         let page = reading.current(&self.sheet.note.view());
@@ -1044,13 +1039,13 @@ impl Desk {
         self.arm(ports);
         let doc = sheet.entry.doc?;
         let view = sheet.note.view();
-        let last = match &sheet.reading {
+        let last = match sheet.paper.book() {
             Some(reading) => reading.last(&view),
             None => view.last(None, geom::Point::default()),
         };
         let content = sheet.note.doc();
         let picture =
-            thumbs.and_then(|thumbs| match (&sheet.reading, thumbs) {
+            thumbs.and_then(|thumbs| match (sheet.paper.book(), thumbs) {
                 (Some(reading), Open::First) => {
                     cover(reading.pages().book(), content, 0)
                 },
@@ -1175,7 +1170,7 @@ impl Desk {
             access,
         );
         let title = &self.sheet.entry.meta.title;
-        match (&self.sheet.card, &self.sheet.reading) {
+        match (&self.sheet.card, self.sheet.paper.book()) {
             (Some(Card::Versions(overlay)), _) => {
                 overlay.view(scene, size, &self.timeline());
             },
@@ -1205,7 +1200,7 @@ impl Desk {
 
     /// Paints the PDF's pages, if any, then stamps the strokes.
     pub(crate) fn paint(&self, px: &mut Pixels) {
-        if let Some(reading) = &self.sheet.reading {
+        if let Some(reading) = self.sheet.paper.book() {
             reading
                 .pages()
                 .paint(&self.sheet.note.view(), px);
@@ -1243,7 +1238,7 @@ impl Desk {
 impl Desk {
     /// For a PDF, the page being read, from 1, and how many there are.
     fn paging(&self) -> Option<(usize, usize)> {
-        let reading = self.sheet.reading.as_ref()?;
+        let reading = self.sheet.paper.book()?;
         let current = reading.current(&self.sheet.note.view());
         Some((current + 1, reading.layout().len()))
     }
@@ -1257,7 +1252,7 @@ impl Desk {
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
         let view = self.sheet.note.view();
-        let reading = self.sheet.reading.as_ref()?;
+        let reading = self.sheet.paper.book()?;
         let n = reading.turn(&view, turn)?;
         let view = reading.reach(&view, n)?;
         Some(self.go(view, ports, size))
@@ -1391,11 +1386,7 @@ impl Desk {
         if self.shows(head) || (head.is_none() && self.sheet.gone) {
             return None;
         }
-        let layout = self
-            .sheet
-            .reading
-            .as_ref()
-            .map(Reading::shared);
+        let layout = self.sheet.paper.layout();
         let past = version.map(|(head, doc)| {
             let mut note = Note::open(doc, layout);
             note.look(self.sheet.note.view());
@@ -1564,6 +1555,9 @@ fn linked(tree: &Tree) -> bool {
 pub(crate) mod test {
     use super::*;
 
+    use crate::canvas::reading::Reading;
+    use crate::reader::pdf::Book;
+
     use stepanova_core::path::Path;
 
     use crate::store::docs::Task;
@@ -1648,7 +1642,8 @@ pub(crate) mod test {
         };
         let mut desk = Desk::new();
         let id = DocID::new([3; 16]);
-        desk.open(id, meta, loaded, Some(book), 1620, Open::First);
+        let paper = Paper::Book(Box::new(Reading::new(book)));
+        desk.open(id, meta, loaded, paper, 1620, Open::First);
         desk
     }
 
@@ -1822,8 +1817,8 @@ pub(crate) mod test {
         }]);
         let layout = desk
             .sheet
-            .reading
-            .as_ref()
+            .paper
+            .book()
             .unwrap()
             .layout()
             .clone();

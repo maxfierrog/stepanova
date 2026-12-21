@@ -11,6 +11,7 @@
 //! It never touches the panel itself, and the areas reach the screen and the
 //! store only through its ports.
 
+use stepanova_core::glyph::Doc;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
@@ -29,6 +30,8 @@ use std::time::Instant;
 use crate::canvas::desk;
 use crate::canvas::desk::Desk;
 use crate::canvas::panels;
+use crate::canvas::paper::Paper;
+use crate::canvas::reading::Reading;
 use crate::canvas::selection::Act;
 use crate::library::about;
 use crate::library::grid;
@@ -658,12 +661,9 @@ impl App {
         let version = self
             .ports
             .version(origin.version.head)?;
-        let book = match pdf::media(&version) {
-            Some(media) => Some(self.ports.book(media)?),
-            None => None,
-        };
+        let paper = self.paper(&version)?;
         self.leave(Some(self.settings.thumbs()));
-        let pages = (book, self.size.0);
+        let pages = (paper, self.size.0);
         self.desk
             .ghost(origin, version, pages);
         let damage = self.go(View::Note);
@@ -674,21 +674,30 @@ impl App {
         damage
     }
 
+    /// The kind of paper `doc` is, with its book open if it is a PDF;
+    /// nothing if its book cannot be opened.
+    fn paper(&self, doc: &Doc) -> Option<Paper> {
+        match pdf::media(doc) {
+            Some(media) => {
+                let book = self.ports.book(media)?;
+                Some(Paper::Book(Box::new(Reading::new(book))))
+            },
+            None => Some(Paper::Note),
+        }
+    }
+
     /// Leaves the open note and opens `doc`, hidden or not, as links lead
     /// to hidden documents too.
     fn load(&mut self, doc: DocID) -> Damage {
         self.shelf.filed(doc)?;
         let loaded = self.ports.load(doc)?;
-        let book = match pdf::media(&loaded.doc) {
-            Some(media) => Some(self.ports.book(media)?),
-            None => None,
-        };
+        let paper = self.paper(&loaded.doc)?;
         self.leave(Some(self.settings.thumbs()));
         let meta = self.shelf.filed(doc)?;
         let (width, open) = (self.size.0, self.settings.opens());
         let meta = self
             .desk
-            .open(doc, meta, loaded, book, width, open);
+            .open(doc, meta, loaded, paper, width, open);
         self.desk
             .arrive(self.shelf.arrivals(doc));
         let changes = vec![
@@ -1691,8 +1700,9 @@ mod test {
             seq: 0,
         };
         let id = DocID::new([5; 16]);
+        let paper = Paper::Book(Box::new(Reading::new(book)));
         app.desk
-            .open(id, meta, loaded, Some(book), 1620, Open::First);
+            .open(id, meta, loaded, paper, 1620, Open::First);
         app.desk
             .prepare(app.area(), &app.ports);
         let job: Job = queue.recv().unwrap();

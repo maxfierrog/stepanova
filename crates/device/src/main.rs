@@ -17,6 +17,7 @@ mod canvas {
     pub(crate) mod layout;
     pub(crate) mod note;
     pub(crate) mod pages;
+    pub(crate) mod paper;
     pub(crate) mod panels;
     pub(crate) mod preview;
     pub(crate) mod reading;

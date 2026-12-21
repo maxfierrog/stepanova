@@ -9,6 +9,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 
 use crate::codec::Ext;
+use crate::codec::Kind;
 use crate::codec::Object;
 use crate::codec::open;
 use crate::codec::seal;
@@ -31,6 +32,7 @@ use crate::glyph::Raster;
 use crate::glyph::Spot;
 use crate::glyph::Stroke;
 use crate::glyph::Tree;
+use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
@@ -50,11 +52,17 @@ use crate::profile::Clock;
 use crate::profile::Open;
 use crate::profile::Profile;
 use crate::profile::Settings;
+use crate::version::Bump;
 use crate::version::Head;
 use crate::version::Mint;
 use crate::version::Refs;
 use crate::version::Semver;
 use crate::version::Stamp;
+use crate::wire::Hello;
+use crate::wire::Item;
+use crate::wire::Message;
+use crate::wire::Request;
+use crate::wire::Response;
 
 /* CONSTANTS */
 
@@ -350,6 +358,72 @@ fn profile() -> impl Strategy<Value = Profile> {
     })
 }
 
+/// Messages either way, of every kind, carrying entries' cards and versions.
+fn message() -> impl Strategy<Value = Message> {
+    let hashes = vec(any::<[u8; 4]>().prop_map(|b| Hash::of(&b)), 0..4);
+    let numbers = (any::<u64>(), any::<u16>(), 0..12u8);
+    (
+        meta(),
+        hashes,
+        any::<[u8; 16]>(),
+        numbers,
+        "[a-z ]{0,12}",
+    )
+        .prop_map(|(meta, hashes, id, (n, fields, pick), text)| {
+            let doc = DocID::new(id);
+            let first = hashes.first().copied();
+            let head = first.unwrap_or(Hash::of(b"head"));
+            let card = meta.card();
+            let mint = Mint {
+                number: Semver::next(None, Bump::Minor),
+                message: text.clone(),
+                time: Stamp(n as i64),
+                print: None,
+                head,
+            };
+            let hello = Hello {
+                schemas: vec![(Kind::Tree, pick), (Kind::Head, 1)],
+                protocol: (fields, fields.saturating_add(1)),
+                device: DeviceID::new(id),
+                source: text.clone(),
+            };
+            let items = vec![
+                Item::Mints {
+                    mints: meta.mints.clone(),
+                    doc,
+                },
+                Item::Card {
+                    card: card.clone(),
+                    doc,
+                },
+                Item::Head { doc, head },
+                Item::Deleted(doc),
+            ];
+            match pick {
+                0 => Message::Request(Request::Commit {
+                    base: first,
+                    head,
+                    doc,
+                }),
+                1 => Message::Request(Request::Feed {
+                    wait: n % 2 == 0,
+                    since: n,
+                }),
+                2 => Message::Request(Request::Card { fields, card, doc }),
+                3 => Message::Response(Response::Feed { items, next: n }),
+                4 => Message::Response(Response::Conflict { head: first }),
+                5 => Message::Request(Request::Mint { mint, doc }),
+                6 => Message::Response(Response::Missing(hashes)),
+                7 => Message::Request(Request::Hello(hello)),
+                8 => Message::Response(Response::Hello(hello)),
+                9 => Message::Response(Response::Refused(text)),
+                10 => Message::Response(Response::Ack { seq: n }),
+                11 => Message::Request(Request::Delete(doc)),
+                _ => Message::Request(Request::Have(hashes)),
+            }
+        })
+}
+
 /// Arbitrary bytes after a valid header for objects of `T`'s kind, so the
 /// decoder gets past the header and into the body.
 fn bodies<T: Object + 'static>(sample: T) -> impl Strategy<Value = Vec<u8>> {
@@ -369,6 +443,21 @@ proptest! {
         let _ = open::<Profile>(&bytes);
         let _ = open::<Head>(&bytes);
         let _ = open::<Refs>(&bytes);
+        let _ = open::<Message>(&bytes);
+    }
+
+    #[test]
+    fn accepted_messages_are_what_the_encoder_writes(
+        bytes in bodies(Message::Request(Request::Have(Vec::new())))
+    ) {
+        if let Ok(message) = open::<Message>(&bytes) {
+            prop_assert_eq!(seal(&message), bytes);
+        }
+    }
+
+    #[test]
+    fn messages_round_trip(message in message()) {
+        prop_assert_eq!(open::<Message>(&seal(&message)), Ok(message));
     }
 
     #[test]

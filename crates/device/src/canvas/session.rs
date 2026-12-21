@@ -123,11 +123,13 @@ type Drawing = (Arc<Path>, f32);
 
 /* API STRUCTURES */
 
-/// A session's turns, arranged, with their answers' text laid out and the
+/// A session's turns, arranged, with their answers' text laid out, the
+/// heights of their answered questions, which never change, and the
 /// figures read so far.
 #[derive(Clone, Debug)]
 pub(crate) struct Turns {
     figures: HashMap<Hash, Option<Drawing>>,
+    answered: HashMap<GlyphID, i64>,
     flows: HashMap<GlyphID, Arc<Flow>>,
     bubbles: Vec<Bubble>,
     layout: Arc<Layout>,
@@ -185,10 +187,27 @@ impl Turns {
                 Some((*id, flow))
             })
             .collect();
+        let answered: HashMap<GlyphID, i64> = doc
+            .kids(GlyphID::ROOT)
+            .iter()
+            .filter_map(|id| {
+                let Some(Turn::Ask(Stage::Answered { cut, .. })) =
+                    doc.turn(*id)
+                else {
+                    return None;
+                };
+                let kept = before.and_then(|before| before.answered.get(id));
+                let height = match kept {
+                    Some(height) => *height,
+                    None => lowest(doc, *id, &cut.line) + px(BELOW),
+                };
+                Some((*id, height))
+            })
+            .collect();
         let placed: Vec<(Option<GlyphID>, Bubble)> = doc
             .kids(GlyphID::ROOT)
             .iter()
-            .flat_map(|id| boxes(doc, *id, (width, &flows), &px))
+            .flat_map(|id| boxes(doc, *id, (width, &flows, &answered), &px))
             .scan(None, |end: &mut Option<i64>, (frame, bubble)| {
                 let gap = px(if bubble.ring { BEFORE } else { AFTER });
                 let top = end.map_or(0, |end| end + gap);
@@ -213,6 +232,7 @@ impl Turns {
                 .map(|before| before.figures.clone())
                 .unwrap_or_default(),
             layout: Arc::new(Layout::new(frames)),
+            answered,
             flows,
             width,
         })
@@ -658,7 +678,11 @@ pub(crate) fn blank() -> Doc {
 fn boxes(
     doc: &Doc,
     id: GlyphID,
-    (width, flows): (Sp, &HashMap<GlyphID, Arc<Flow>>),
+    (width, flows, answered): (
+        Sp,
+        &HashMap<GlyphID, Arc<Flow>>,
+        &HashMap<GlyphID, i64>,
+    ),
     px: &impl Fn(i64) -> i64,
 ) -> Vec<(Option<GlyphID>, Bubble)> {
     let open = |line: &[geom::Point]| {
@@ -693,7 +717,11 @@ fn boxes(
             ]
         },
         Some(Turn::Ask(Stage::Answered { cut, .. })) => {
-            vec![(Some(id), bubble(sent(&cut.line), &cut.line, true))]
+            let height = answered
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| sent(&cut.line));
+            vec![(Some(id), bubble(height, &cut.line, true))]
         },
         Some(Turn::Ask(Stage::Cut(cut))) => {
             vec![(Some(id), bubble(open(&cut.line), &cut.line, true))]

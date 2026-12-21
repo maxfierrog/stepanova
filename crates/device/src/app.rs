@@ -18,7 +18,6 @@ use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
-use stepanova_core::session;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Params;
 use stepanova_core::wire::JobState;
@@ -414,15 +413,8 @@ impl App {
                 .answered(asked, state, &self.ports);
             return damage.filter(|_| self.view == View::Note);
         }
-        let loaded = self.ports.load(asked.doc)?;
-        let mut content = loaded.doc;
-        let edit = session::settle(&content, asked, state.ended()?)?;
-        content.apply(&edit).ok()?;
-        let seq = loaded.seq + 1;
-        self.ports
-            .journal(asked.doc, seq, edit);
-        self.ports
-            .checkpoint(asked.doc, &content, seq);
+        let meta = self.shelf.filed(asked.doc)?;
+        desk::closed(asked, state.ended()?, meta, &self.ports);
         None
     }
 

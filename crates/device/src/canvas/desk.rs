@@ -40,6 +40,7 @@ use stepanova_core::portal::Origin;
 use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Open;
 use stepanova_core::session;
+use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Params;
 use stepanova_core::session::Stage;
@@ -200,8 +201,8 @@ struct Past {
 
 /// Where the open note stands in the store.
 struct Entry {
+    print: Option<(u64, Print)>,
     edited: Option<Instant>,
-    print: Option<Print>,
     doc: Option<DocID>,
     blank: Doc,
     meta: Meta,
@@ -272,15 +273,9 @@ impl Desk {
             return;
         };
         let note = paper.note(blank.clone(), paper.start(None, width));
-        let entry = Entry::blank();
-        let meta = Meta {
-            root: Root::Session,
-            ..entry.meta
-        };
         let entry = Entry {
-            meta,
             blank,
-            ..entry
+            ..Entry::blank(Root::Session)
         };
         self.sheet = Sheet {
             open: true,
@@ -313,13 +308,7 @@ impl Desk {
             opened: stamp(),
             ..meta
         };
-        let entry = Entry {
-            meta: meta.clone(),
-            saved: loaded.kept,
-            seq: loaded.seq,
-            doc: Some(doc),
-            ..Entry::blank()
-        };
+        let entry = Entry::of(doc, meta.clone(), &loaded);
         let last = meta
             .last
             .filter(|_| matches!(open, Open::Last));
@@ -549,7 +538,7 @@ impl Desk {
                 mints: vec![mint],
                 ..meta
             },
-            ..Entry::blank()
+            ..Entry::default()
         };
         let view = paper.start(None, width);
         let note = paper.note(version, view);
@@ -695,12 +684,11 @@ impl Desk {
             None if linked => self.latest(ports)?,
             None => {
                 self.save(ports);
-                let head = ports.stamp(
-                    doc,
-                    self.sheet.note.doc(),
-                    self.sheet.entry.seq,
-                )?;
-                self.sheet.entry.kept();
+                let content = self.sheet.note.doc();
+                let head = self
+                    .sheet
+                    .entry
+                    .stamp(content, ports)?;
                 let last = self.sheet.entry.meta.mints.last();
                 let number = last
                     .map(|mint| mint.number)
@@ -768,8 +756,11 @@ impl Desk {
     /// The latest version of the working copy, minted first as a patch if
     /// the copy changed since.
     fn latest(&mut self, ports: &Ports) -> Option<Stamped> {
-        self.sheet.entry.print = digest(self.sheet.note.doc(), GlyphID::ROOT);
-        let print = self.sheet.entry.print?;
+        self.save(ports);
+        let print = self
+            .sheet
+            .entry
+            .print(self.sheet.note.doc())?;
         if !version::fresh(&print, &self.sheet.entry.meta.mints) {
             self.mint(Bump::Patch, "Linked".into(), ports);
         }
@@ -1014,9 +1005,11 @@ impl Desk {
     fn send(&mut self, ports: &Ports) -> Option<(Area, Class)> {
         self.save(ports);
         let id = self.sheet.entry.doc?;
+        let head = self
+            .sheet
+            .entry
+            .stamp(self.sheet.note.doc(), ports)?;
         let seq = self.sheet.entry.seq;
-        let head = ports.stamp(id, self.sheet.note.doc(), seq)?;
-        self.sheet.entry.kept();
         let doc = self.sheet.note.doc();
         let params = self.kit.cut;
         let (asked, edit) = session::send(doc, id, head, seq + 1, params)?;
@@ -1288,7 +1281,9 @@ impl Desk {
     /// version.
     fn versions(&mut self, ports: &Ports) {
         self.save(ports);
-        self.sheet.entry.print = digest(self.sheet.note.doc(), GlyphID::ROOT);
+        self.sheet
+            .entry
+            .print(self.sheet.note.doc());
         self.sheet.card = Some(Card::Versions(Versions::default()));
     }
 
@@ -1523,7 +1518,7 @@ impl Desk {
             .sheet
             .entry
             .print
-            .is_some_and(|print| !version::fresh(&print, mints));
+            .is_some_and(|(_, print)| !version::fresh(&print, mints));
         Timeline {
             past: self
                 .sheet
@@ -1546,10 +1541,8 @@ impl Desk {
     fn mint(&mut self, bump: Bump, message: String, ports: &Ports) {
         self.save(ports);
         let content = self.sheet.note.doc();
-        self.sheet.entry.print = digest(content, GlyphID::ROOT);
-        let (Some(doc), Some(print)) =
-            (self.sheet.entry.doc, self.sheet.entry.print)
-        else {
+        let print = self.sheet.entry.print(content);
+        let (Some(doc), Some(print)) = (self.sheet.entry.doc, print) else {
             return;
         };
         if version::fresh(&print, &self.sheet.entry.meta.mints) {
@@ -1652,7 +1645,7 @@ impl Desk {
 
 impl Default for Entry {
     fn default() -> Self {
-        Self::blank()
+        Self::blank(Root::Canvas)
     }
 }
 
@@ -1707,9 +1700,49 @@ impl Entry {
         self.edited = None;
     }
 
-    fn blank() -> Self {
+    /// Checkpoints `content`, the note as journaled, as a version to name,
+    /// everything journaled then counted as kept: the checkpoint; nothing
+    /// if the note is not in the store, or the store could not.
+    fn stamp(&mut self, content: &Doc, ports: &Ports) -> Option<Digest> {
+        let head = ports.stamp(self.doc?, content, self.seq)?;
+        self.kept();
+        Some(head)
+    }
+
+    /// The print of `content`, the note as journaled, worked out again only
+    /// if something was journaled since it last was.
+    fn print(&mut self, content: &Doc) -> Option<Print> {
+        if let Some((_, print)) = self
+            .print
+            .filter(|(seq, _)| *seq == self.seq)
+        {
+            return Some(print);
+        }
+        let print = digest(content, GlyphID::ROOT)?;
+        self.print = Some((self.seq, print));
+        Some(print)
+    }
+
+    /// The entry of `doc`, filed as `meta`, as `loaded` stands in the store.
+    fn of(doc: DocID, meta: Meta, loaded: &Loaded) -> Self {
+        Self {
+            saved: loaded.kept,
+            seq: loaded.seq,
+            doc: Some(doc),
+            meta,
+            ..Self::default()
+        }
+    }
+
+    /// A new document of kind `root`, not yet in the store, titled by its
+    /// kind and the day.
+    fn blank(root: Root) -> Self {
         let now = stamp();
-        let meta = Meta::new(format!("Note, {}", day(now)), now);
+        let title = format!("{}, {}", root.name(), day(now));
+        let meta = Meta {
+            root,
+            ..Meta::new(title, now)
+        };
         Self {
             blank: Doc::new(Body::Canvas),
             edited: None,
@@ -1720,6 +1753,25 @@ impl Entry {
             meta,
         }
     }
+}
+
+/// Ends question `asked` of a session not on the desk, filed as `meta`, as
+/// its job ended, with `answer` or without one: the session loaded through
+/// `ports`, changed, journaled and checkpointed, as an entry of its own.
+pub(crate) fn closed(
+    asked: &Asked,
+    answer: Option<Answer>,
+    meta: Meta,
+    ports: &Ports,
+) -> Option<()> {
+    let loaded = ports.load(asked.doc)?;
+    let mut entry = Entry::of(asked.doc, meta, &loaded);
+    let mut content = loaded.doc;
+    let edit = session::settle(&content, asked, answer)?;
+    content.apply(&edit).ok()?;
+    entry.journal(vec![edit], ports);
+    entry.checkpoint(&content, ports);
+    Some(())
 }
 
 /// `arrival` as a row of the card listing destinations: the title of the

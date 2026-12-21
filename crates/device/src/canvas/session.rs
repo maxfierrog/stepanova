@@ -586,6 +586,29 @@ pub(crate) fn blank() -> Doc {
     session::new(Scale::PANEL.sp(DESIGN))
 }
 
+/// The line a cutoff stroke through `points`, in its turn's space, draws
+/// across a turn `width` wide, left to right; none if it is no line across:
+/// one spanning less than a third of the width, or taller than it is wide,
+/// such as a dot or a word written with the cutoff still in hand.
+pub(crate) fn line(
+    mut points: Vec<geom::Point>,
+    width: Sp,
+) -> Option<Vec<geom::Point>> {
+    if points.first()?.x > points.last()?.x {
+        points.reverse();
+    }
+    let span = |of: fn(&geom::Point) -> Sp| {
+        let values = points.iter().map(of);
+        values
+            .clone()
+            .max()?
+            .0
+            .checked_sub(values.min()?.0)
+    };
+    let (wide, tall) = (span(|p| p.x)?, span(|p| p.y)?);
+    (wide >= width.0 / 3 && tall <= wide).then_some(points)
+}
+
 /// The boxes turn `id` of `doc` shows as, `width` wide and at the top,
 /// each with the frame it is, if any, sized by `px`.
 fn boxes(
@@ -820,6 +843,28 @@ mod test {
         ink.push(Point::new(100, y), 100);
         ink.push(Point::new(300, y + 10), 100);
         ink.glyph().unwrap()
+    }
+
+    #[test]
+    fn a_cutoff_is_a_line_across_a_third_of_the_turn_and_no_taller() {
+        let at = |x: i64, y: i64| geom::Point::new(Sp(x), Sp(y));
+        let width = Sp(900);
+        assert_eq!(line(vec![at(5, 5)], width), None, "a dot");
+        assert_eq!(
+            line(vec![at(0, 0), at(200, 10)], width),
+            None,
+            "short"
+        );
+        assert_eq!(
+            line(vec![at(0, 0), at(400, 500)], width),
+            None,
+            "tall"
+        );
+        assert_eq!(
+            line(vec![at(600, 10), at(0, 0)], width),
+            Some(vec![at(0, 0), at(600, 10)]),
+            "drawn right to left, kept left to right"
+        );
     }
 
     #[test]

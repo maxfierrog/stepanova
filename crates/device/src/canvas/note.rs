@@ -37,6 +37,7 @@ use tiny_skia::Pixmap;
 use crate::canvas::layout::Layout;
 use crate::canvas::preview;
 use crate::canvas::selection::Act;
+use crate::canvas::session::line;
 use crate::ports::Ports;
 use crate::ui::geom::Area;
 use crate::ui::geom::PANEL;
@@ -262,21 +263,15 @@ impl Note {
             tree: Tree::leaf(id, Body::Stroke(stroke)),
             parent,
         };
-        let edits = self.edits;
-        let area = self.record(edit);
-        match (self.edits == edits, settles) {
-            (true, _) => None,
-            (false, true) => Some(area),
-            (false, false) => Some(Area::default()),
-        }
+        let area = self.record(edit)?;
+        Some(if settles { area } else { Area::default() })
     }
 
     /// Draws `stroke` as the cutoff of the session turn under its start,
-    /// asking with `params`: what lies wholly below it goes, in one step of
-    /// the history. Returns the area to repaint; nothing if that turn takes
-    /// no cutoff, or the stroke is no line across it: one spanning less
-    /// than a third of the turn's width, or taller than it is wide, such as
-    /// a dot or a word written with the cutoff still in hand.
+    /// asking with `params`, if it is a line across that turn as
+    /// [`line`] has it: what lies wholly below it goes, in one step of the
+    /// history. Returns the area to repaint; nothing if that turn takes no
+    /// cutoff, or the stroke is no line across it.
     pub(crate) fn cut(
         &mut self,
         stroke: &Stroke,
@@ -288,30 +283,14 @@ impl Note {
         let local = |at: geom::Point| {
             geom::Point::new(Sp(at.x.0 - offset.x.0), Sp(at.y.0 - offset.y.0))
         };
-        let mut line: Vec<geom::Point> = stroke
+        let points = stroke
             .spots()
             .map(|spot| local(spot.at))
             .collect();
-        if line.first()?.x > line.last()?.x {
-            line.reverse();
-        }
-        let span = |of: fn(&geom::Point) -> Sp| {
-            let values = line.iter().map(of);
-            values
-                .clone()
-                .max()?
-                .0
-                .checked_sub(values.min()?.0)
-        };
-        let (wide, tall) = (span(|p| p.x)?, span(|p| p.y)?);
         let (width, _) = layout.size(turn)?;
-        if wide < width.0 / 3 || tall > wide {
-            return None;
-        }
+        let line = line(points, width)?;
         let edit = session::cutoff(&self.doc, turn, &line, params)?;
-        let edits = self.edits;
-        let area = self.record(edit);
-        (self.edits != edits).then_some(area)
+        self.record(edit)
     }
 
     /// Adds highlights, each on its glyph (a PDF's page, or an answer
@@ -333,6 +312,7 @@ impl Note {
             })
             .collect();
         self.record(Edit::Batch(inserts))
+            .unwrap_or_default()
     }
 
     /// What a selection drawn as `shape`, in document space, takes from:
@@ -382,9 +362,7 @@ impl Note {
         };
         let end = self.doc.kids(frame).len() as u32;
         let edit = capture::paste(&self.doc, frame, end, entry, place);
-        let edits = self.edits;
-        let area = self.record(edit);
-        (self.edits != edits).then_some(area)
+        self.record(edit)
     }
 
     /// Removes the glyphs `ids` in one undo step, if there are any. Returns
@@ -398,6 +376,7 @@ impl Note {
             .map(|id| Edit::Remove { id: *id })
             .collect();
         self.record(Edit::Batch(gone))
+            .unwrap_or_default()
     }
 
     /// Moves glyph `id` among its siblings by `act`: one layer forward or
@@ -437,6 +416,7 @@ impl Note {
             },
         ];
         self.record(Edit::Batch(edits))
+            .unwrap_or_default()
     }
 
     /// Erases every stroke and highlight near `at`. Everything one eraser
@@ -590,14 +570,14 @@ impl Note {
 /* Utilities for Note */
 
 impl Note {
-    fn record(&mut self, edit: Edit) -> Area {
+    /// Applies `edit` as one step of the history: the area to repaint;
+    /// nothing if the note refuses it.
+    fn record(&mut self, edit: Edit) -> Option<Area> {
         self.rubbing = false;
-        let Some((area, inverse)) = self.run(&edit) else {
-            return Area::default();
-        };
+        let (area, inverse) = self.run(&edit)?;
         self.done.push(inverse);
         self.undone.clear();
-        area
+        Some(area)
     }
 
     fn run(&mut self, edit: &Edit) -> Option<(Area, Edit)> {

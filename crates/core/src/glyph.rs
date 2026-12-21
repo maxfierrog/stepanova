@@ -62,6 +62,7 @@ const SESSION: u64 = 8;
 const RASTER: u64 = 7;
 const REPLY: u64 = 10;
 const TURN: u64 = 9;
+const OPAQUE: u64 = 11;
 const PAGES: u64 = 1 << 63;
 const DEPTH: u8 = 64;
 const PLACE: u16 = 2;
@@ -94,6 +95,8 @@ pub enum Body {
     Turn(Box<Turn>),
     /// The agent's reply, at the head of its turn.
     Reply(Arc<Reply>),
+    /// A glyph of a kind a newer build writes, kept as it came.
+    Opaque(Box<Opaque>),
 }
 
 /// A stored object a glyph names, which must be kept while the glyph is.
@@ -118,6 +121,20 @@ pub enum Arrange {
 }
 
 /* API STRUCTURES */
+
+/// A glyph of a kind this build does not know, as a newer build wrote it
+/// in the frame kept for kinds added after the format froze: kept as it
+/// came, frozen, drawn as nothing, put in no edit, and loaded wherever it
+/// is; the stored objects it names are kept with it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Opaque {
+    /// The stored objects it names.
+    pub named: Vec<Named>,
+    /// What it holds, as the build that knows its kind writes it.
+    pub bytes: Vec<u8>,
+    /// Its kind, as that build numbers it.
+    pub kind: u64,
+}
 
 /// A glyph's identity within its document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -210,7 +227,9 @@ pub struct Tree {
     pub body: Body,
 }
 
-/// A document: its glyphs, and the next id to hand out.
+/// A document: its glyphs, and the next id to hand out. While it is laid
+/// down as it was (loaded, or a refused batch undone), it is `lax`: what
+/// goes back in is checked by what its parent holds, not what it takes.
 #[derive(Clone, Debug)]
 pub struct Doc {
     nodes: BTreeMap<GlyphID, Node>,
@@ -321,8 +340,9 @@ impl Stroke {
 impl Body {
     /// The stored objects the glyph names: a PDF's file, an image, a
     /// reply's figures, the version a linked portal stamps, kept as long as
-    /// the link exists, or the version a pending question was sent from,
-    /// kept, and backed up, while it waits.
+    /// the link exists, the version a pending question was sent from,
+    /// kept, and backed up, while it waits, or what an opaque glyph says it
+    /// names.
     pub fn named(&self) -> Vec<Named> {
         match self {
             Body::Portal(portal) if portal.linked => {
@@ -342,6 +362,7 @@ impl Body {
                 .collect(),
             Body::Raster(raster) => vec![Named::File(raster.png)],
             Body::Pdf(pdf) => vec![Named::File(pdf.media)],
+            Body::Opaque(opaque) => opaque.named.clone(),
             Body::Portal(_)
             | Body::Highlight(_)
             | Body::Session(_)
@@ -365,6 +386,7 @@ impl Body {
             | Body::Canvas
             | Body::Pdf(_)
             | Body::Page
+            | Body::Opaque(_)
             | Body::Snap => None,
         }
     }
@@ -434,7 +456,8 @@ impl Doc {
         }
     }
 
-    /// The document `tree` describes, handing out ids from `next`.
+    /// The document `tree` describes, handing out ids from `next`: laid
+    /// down by what each glyph holds, as it was when written.
     pub fn from(tree: Tree, next: u64) -> Outcome<Self> {
         if tree.id != GlyphID::ROOT {
             return Err(Refusal::Taken(tree.id));
@@ -444,6 +467,7 @@ impl Doc {
         }
         let mut doc = Self::new(tree.body);
         doc.next = next.max(1);
+        doc.lax = true;
         tree.kids
             .into_iter()
             .enumerate()
@@ -457,6 +481,7 @@ impl Doc {
                 })
                 .map(drop)
             })?;
+        doc.lax = false;
         Ok(doc)
     }
 
@@ -557,7 +582,11 @@ impl Doc {
                     .map(|node| &node.body);
                 body.is_some_and(|body| holds(&host.body, n + 1, body))
             });
-        let fits = accepts(&host.body, at as usize, &tree.body)
+        let takes = match self.lax {
+            true => holds(&host.body, at as usize, &tree.body),
+            false => accepts(&host.body, at as usize, &tree.body),
+        };
+        let fits = takes
             && nests(tree)
             && placed
             && shifted
@@ -642,7 +671,8 @@ impl Doc {
     }
 
     /// Whether glyph `id` is in the snap of a linked portal, or is that
-    /// snap: frozen, so nothing in it changes.
+    /// snap, or is an opaque glyph or in one: frozen, so nothing in it
+    /// changes.
     pub fn frozen(&self, id: GlyphID) -> bool {
         let mut at = id;
         loop {
@@ -656,7 +686,8 @@ impl Doc {
                 );
             let sent = at != id
                 && matches!(&node.body, Body::Turn(turn) if turn.frozen());
-            if linked || (sent && !self.lax) {
+            let opaque = matches!(node.body, Body::Opaque(_));
+            if linked || opaque || (sent && !self.lax) {
                 return true;
             }
             if at == GlyphID::ROOT {
@@ -842,10 +873,12 @@ impl Doc {
 }
 
 /// Whether `parent` may hold `kid` at index `at`, once it is there: what
-/// it takes, and what a turn holds that it no longer takes.
+/// it takes, what a turn holds that it no longer takes, and anything in or
+/// under an opaque glyph, which no edit puts there.
 fn holds(parent: &Body, at: usize, kid: &Body) -> bool {
-    match parent {
-        Body::Turn(turn) => turn.holds(at, kid),
+    match (parent, kid) {
+        (Body::Opaque(_), _) | (_, Body::Opaque(_)) => true,
+        (Body::Turn(turn), kid) => turn.holds(at, kid),
         _ => accepts(parent, at, kid),
     }
 }
@@ -1030,6 +1063,10 @@ impl Encode for Body {
                 w.uint(TURN);
                 w.put(turn.as_ref());
             },
+            Body::Opaque(opaque) => {
+                w.uint(OPAQUE);
+                w.put(opaque.as_ref());
+            },
             Body::Canvas => w.uint(CANVAS),
             Body::Page => w.uint(PAGE),
             Body::Snap => w.uint(SNAP),
@@ -1074,6 +1111,7 @@ impl Decode for Body {
             SESSION => Body::Session(r.get()?),
             REPLY => Body::Reply(Arc::new(r.get()?)),
             TURN => Body::Turn(Box::new(r.get()?)),
+            OPAQUE => Body::Opaque(Box::new(r.get()?)),
             CANVAS => Body::Canvas,
             PAGE => Body::Page,
             SNAP => Body::Snap,
@@ -1081,6 +1119,47 @@ impl Decode for Body {
         };
         r.get::<Ext>()?;
         Ok(body)
+    }
+}
+
+impl Encode for Opaque {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(self.kind);
+        w.uint(self.named.len() as u64);
+        self.named
+            .iter()
+            .for_each(|named| match named {
+                Named::Head(hash) => {
+                    w.uint(0);
+                    w.hash(hash);
+                },
+                Named::File(hash) => {
+                    w.uint(1);
+                    w.hash(hash);
+                },
+            });
+        w.bytes(&self.bytes);
+    }
+}
+
+impl Decode for Opaque {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let kind = r.uint()?;
+        let count = r.count()?;
+        let named = (0..count)
+            .map(|_| {
+                Ok(match r.uint()? {
+                    0 => Named::Head(r.hash()?),
+                    1 => Named::File(r.hash()?),
+                    _ => return Err(Error::Range),
+                })
+            })
+            .collect::<Result<Vec<Named>>>()?;
+        Ok(Opaque {
+            bytes: r.bytes()?.to_vec(),
+            named,
+            kind,
+        })
     }
 }
 
@@ -1293,6 +1372,68 @@ mod test {
         assert!(doc.kids(GlyphID::ROOT).is_empty());
         doc.apply(&redo).unwrap();
         assert_eq!(doc.kids(GlyphID::page(2)).len(), 2);
+    }
+
+    #[test]
+    fn an_opaque_glyph_loads_anywhere_and_no_edit_touches_it() {
+        let kept = Named::File(Hash::of(b"kept"));
+        let foreign = || {
+            Body::Opaque(Box::new(Opaque {
+                named: vec![kept],
+                bytes: vec![1],
+                kind: 99,
+            }))
+        };
+        let tree = Tree {
+            kids: vec![Tree::leaf(GlyphID(1), foreign())],
+            ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+        };
+        assert!(
+            tree.named().contains(&kept),
+            "what it names is kept"
+        );
+        let mut doc = Doc::from(tree, 2).expect("it loads");
+        assert!(doc.frozen(GlyphID(1)));
+        let remove = Edit::Remove { id: GlyphID(1) };
+        assert!(doc.apply(&remove).is_err(), "kept as it came");
+        let set = Edit::Set {
+            id: GlyphID(1),
+            body: Body::Snap,
+        };
+        assert!(doc.apply(&set).is_err());
+        let insert = |parent, tree| Edit::Insert {
+            parent,
+            tree,
+            at: 0,
+        };
+        let another = Tree::leaf(GlyphID(2), foreign());
+        let put = insert(GlyphID::ROOT, another);
+        assert!(doc.apply(&put).is_err(), "put in no edit");
+        let ink = Tree::leaf(GlyphID(3), Body::Stroke(stroke_body()));
+        assert!(
+            doc.apply(&insert(GlyphID(1), ink))
+                .is_err(),
+            "nor in it"
+        );
+        let reply = Turn::Reply {
+            label: "Fast".into(),
+        };
+        let asked = Turn::Ask(Stage::Open);
+        let session = Tree {
+            kids: [asked, reply]
+                .into_iter()
+                .zip([1, 2])
+                .map(|(turn, id)| Tree {
+                    kids: vec![Tree::leaf(GlyphID(10 + id), foreign())],
+                    ..Tree::leaf(GlyphID(id), Body::Turn(Box::new(turn)))
+                })
+                .collect(),
+            ..Tree::leaf(
+                GlyphID::ROOT,
+                Body::Session(Session { width: Sp(1 << 20) }),
+            )
+        };
+        assert!(Doc::from(session, 20).is_ok(), "in any turn");
     }
 
     #[test]

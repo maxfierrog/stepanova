@@ -24,6 +24,8 @@ use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Brush;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
+use stepanova_core::glyph::Named;
+use stepanova_core::glyph::Opaque;
 use stepanova_core::glyph::Paint;
 use stepanova_core::glyph::Pdf;
 use stepanova_core::glyph::Raster;
@@ -56,6 +58,7 @@ use stepanova_core::profile::Settings;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
 use stepanova_core::richtext::Inline;
+use stepanova_core::richtext::Unknown;
 use stepanova_core::richtext::outline;
 use stepanova_core::richtext::svg;
 use stepanova_core::session::Cut;
@@ -245,6 +248,25 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         kids: vec![rastered],
         ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
     };
+    let foreign = Opaque {
+        named: vec![Named::File(Hash::of(b"named"))],
+        bytes: vec![1, 2, 3],
+        kind: 99,
+    };
+    let mut pointed = buffer.entries[0].clone();
+    if let Body::Portal(portal) = &mut pointed.body {
+        portal.origin.path.sel = Selector::Unknown {
+            bytes: vec![4, 5],
+            kind: 7,
+        };
+    }
+    let unknown = Tree {
+        kids: vec![
+            pointed,
+            Tree::leaf(GlyphID(5), Body::Opaque(Box::new(foreign))),
+        ],
+        ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+    };
     let insert = Edit::Insert {
         tree: Tree::leaf(GlyphID(1), Body::Stroke(stroke())),
         parent: GlyphID::ROOT,
@@ -266,6 +288,43 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
     let reply = reply();
     let answered = Turn::Reply {
         label: "Strongest · medium".into(),
+    };
+    let callout = Unknown {
+        figures: vec![Hash::of(b"figure")],
+        plain: "A callout.\n".into(),
+        bytes: vec![6],
+        kind: 12,
+    };
+    let aside = Unknown {
+        plain: "this".into(),
+        figures: Vec::new(),
+        bytes: Vec::new(),
+        kind: 13,
+    };
+    let unread = Reply {
+        blocks: vec![
+            Block::Unknown(callout),
+            Block::Para(vec![
+                Inline::Text("See ".into()),
+                Inline::Unknown(aside),
+            ]),
+        ],
+        source: "> A callout.\n\nSee this".into(),
+    };
+    let unread = Tree {
+        kids: vec![Tree {
+            kids: vec![Tree::leaf(
+                GlyphID(2),
+                Body::Reply(Arc::new(unread)),
+            )],
+            ..Tree::leaf(GlyphID(1), Body::Turn(Box::new(answered.clone())))
+        }],
+        ..Tree::leaf(
+            GlyphID::ROOT,
+            Body::Session(Session {
+                width: Sp(80_000_000),
+            }),
+        )
     };
     let session = Tree {
         kids: vec![
@@ -460,6 +519,8 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             "formula",
             svg("M0 0L4 0Q5 1 4 2C3 3 2 3 1 2Z", (5.0, 3.0)).into_bytes(),
         ),
+        ("unknown tree", seal(&unknown)),
+        ("unread reply tree", seal(&unread)),
     ]
 }
 
@@ -471,7 +532,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 14;
+const PINNED: u32 = 15;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -491,7 +552,8 @@ fn vectors() -> Vec<(&'static str, &'static str, &'static str)> {
 fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     match name {
         "note tree" | "pdf tree" | "placed tree" | "portal tree"
-        | "raster tree" | "session tree" => open::<Tree>(bytes)
+        | "raster tree" | "session tree" | "unknown tree"
+        | "unread reply tree" => open::<Tree>(bytes)
             .ok()
             .map(|v| seal(&v)),
         "insert" | "remove" | "batch" | "set" | "send" => open::<Edit>(bytes)

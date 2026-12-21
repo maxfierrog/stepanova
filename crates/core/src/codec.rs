@@ -28,8 +28,9 @@ use crate::hash::Hash;
 /// what the server last acknowledged of an entry, in the entry; 11,
 /// sessions, their turns and replies, and edits that set a body; 12, the
 /// kind of document an entry is; 13, the profile's model parameters; 14,
-/// the version a pending question was sent from.
-pub const REVISION: u32 = 14;
+/// the version a pending question was sent from; 15, the frames kept for
+/// glyphs, rich text and selectors of kinds added after the format froze.
+pub const REVISION: u32 = 15;
 
 const CRITICAL: u16 = 1;
 

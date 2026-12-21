@@ -316,6 +316,7 @@ impl Shape {
             | Body::Canvas
             | Body::Pdf(_)
             | Body::Page
+            | Body::Opaque(_)
             | Body::Snap => None,
         }
     }

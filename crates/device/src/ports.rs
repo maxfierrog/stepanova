@@ -177,7 +177,7 @@ impl From<&Origin> for Location {
             .unwrap_or(GlyphID::ROOT);
         let region = match &path.sel {
             Selector::Shape(shape) => Some((owner, shape.bounds())),
-            Selector::Whole => None,
+            Selector::Whole | Selector::Unknown { .. } => None,
         };
         Self {
             version: Some(origin.version.head),

@@ -30,6 +30,15 @@ pub enum Selector {
     Shape(Shape),
     /// All of it.
     Whole,
+    /// A selector of a kind a newer build writes, in the frame kept for
+    /// kinds added after the format froze: its kind and what it holds,
+    /// kept as they came; taken to mean all of the glyph.
+    Unknown {
+        /// What it holds, as the build that knows its kind writes it.
+        bytes: Vec<u8>,
+        /// Its kind, as that build numbers it.
+        kind: u64,
+    },
 }
 
 /* API STRUCTURES */
@@ -105,6 +114,11 @@ impl Encode for Selector {
                 w.uint(1);
                 w.put(shape);
             },
+            Selector::Unknown { bytes, kind } => {
+                w.uint(2);
+                w.uint(*kind);
+                w.bytes(bytes);
+            },
         }
     }
 }
@@ -122,6 +136,10 @@ impl Decode for Path {
         let sel = match r.uint()? {
             0 => Selector::Whole,
             1 => Selector::Shape(r.get()?),
+            2 => Selector::Unknown {
+                kind: r.uint()?,
+                bytes: r.bytes()?.to_vec(),
+            },
             _ => return Err(Error::Range),
         };
         r.get::<Ext>()?;

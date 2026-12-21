@@ -29,6 +29,8 @@ use crate::glyph::Brush;
 use crate::glyph::Doc;
 use crate::glyph::GlyphID;
 use crate::glyph::Highlight;
+use crate::glyph::Named;
+use crate::glyph::Opaque;
 use crate::glyph::Paint;
 use crate::glyph::Pdf;
 use crate::glyph::Raster;
@@ -161,6 +163,11 @@ fn body() -> impl Strategy<Value = Body> {
         1 => portal().prop_map(|portal| Body::Portal(Box::new(portal))),
         1 => Just(Body::Turn(Box::new(Turn::open()))),
         1 => Just(Body::Reply(Arc::new(reply()))),
+        1 => (any::<u64>(), vec(any::<u8>(), 0..8), any::<[u8; 32]>())
+            .prop_map(|(kind, bytes, named)| {
+                let named = vec![Named::File(Hash::new(named))];
+                Body::Opaque(Box::new(Opaque { named, bytes, kind }))
+            }),
         1 => (any::<[u8; 32]>(), point(), any::<(u32, u32)>()).prop_map(
             |(png, size, px)| {
                 Body::Raster(Raster {

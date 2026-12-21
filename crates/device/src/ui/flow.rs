@@ -190,6 +190,11 @@ fn one(
             let laid = indented(words(text.trim_end(), style, (at, room)));
             lines(&laid, span, style, marks)
         },
+        Block::Unknown(unknown) => {
+            let room = span.1 - span.0;
+            let text = unknown.plain.trim_end();
+            lines(&words(text, body, (at, room)), span, body, marks)
+        },
         Block::Math(figure) => {
             let (wide, tall) = scaled(figure, size, span.1 - span.0);
             let x = span.0 + (span.1 - span.0 - wide).max(0.0) / 2.0;
@@ -369,6 +374,9 @@ fn pieces(runs: &[Inline], style: Style, at: u32, room: f32) -> Vec<Piece> {
                 },
                 (at, room),
             ),
+            Inline::Unknown(unknown) => {
+                words(&unknown.plain, style, (at, room))
+            },
             Inline::Text(text) => words(text, style, (at, room)),
         })
         .collect()

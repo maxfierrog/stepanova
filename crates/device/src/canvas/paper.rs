@@ -70,6 +70,7 @@ impl Paper {
             | Body::Reply(_)
             | Body::Turn(_)
             | Body::Page
+            | Body::Opaque(_)
             | Body::Snap => None,
         }
     }

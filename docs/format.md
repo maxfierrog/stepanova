@@ -182,7 +182,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 14. It is bumped by every change to any encoder, and
+`codec::REVISION` is 15. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -204,8 +204,10 @@ keep. The store's `FORMAT` line carries it.
 |          | `EFFORT`)                                                   |
 | 14       | the version a pending question was sent from (`Turn` state  |
 |          | 4), which it names                                          |
+| 15       | the frames kept for kinds added after the freeze: `Body`    |
+|          | 11, `Block` 8, `Inline` 5, `Selector` 2                     |
 
-The device store opens revisions 1 to 13 unchanged (`READS` in
+The device store opens revisions 1 to 14 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -300,9 +302,19 @@ A glyph with any other id is refused when inserted.
 | 8   | `Session`   | width `Sp`                                   |
 | 9   | `Turn`      | `Turn`                                       |
 | 10  | `Reply`     | `Reply`                                      |
+| 11  | `Opaque`    | kind `uint`, `[Named]`, `bytes`              |
 
 An `ext` follows the fields; it has no defined tags and is dropped. Any
 other tag is `Range`.
+
+`Opaque` is the frame every kind of glyph added after the freeze is
+written in: its kind, as the build that knows it numbers it, the stored
+objects it names, and its fields, as that build writes them. A build
+that does not know the kind keeps the glyph as it came: it loads it
+wherever it is (see Structure), draws it as nothing, keeps what it names
+through sweeps, and lets no edit put it anywhere, change it, remove it,
+or put anything in it. A `Named` is 0 then a checkpoint's `hash`, or 1
+then a file's `hash`; any other value is `Range`.
 
 `Pdf`: media is the PDF file's object name. Arrange is 0 for `Column`, 1
 for `Row`, 2 for `Spreads`; any other value is `Range`.
@@ -352,14 +364,23 @@ The reply's blocks as `[Block]`, then its Markdown source as `str`.
 | 5   | `Table`   | rows as a count, each a count of cells `[Inline]`  |
 | 6   | `Math`    | `Figure`                                           |
 | 7   | `Image`   | `Figure`                                           |
+| 8   | `Unknown` | `Unknown`                                          |
 
-| Tag | Inline   | Fields after the tag        |
-| --- | -------- | --------------------------- |
-| 0   | `Text`   | `str`                       |
-| 1   | `Emph`   | `[Inline]`                  |
-| 2   | `Strong` | `[Inline]`                  |
-| 3   | `Code`   | `str`                       |
-| 4   | `Math`   | `Figure`, depth `Sp`        |
+| Tag | Inline    | Fields after the tag        |
+| --- | --------- | --------------------------- |
+| 0   | `Text`    | `str`                       |
+| 1   | `Emph`    | `[Inline]`                  |
+| 2   | `Strong`  | `[Inline]`                  |
+| 3   | `Code`    | `str`                       |
+| 4   | `Math`    | `Figure`, depth `Sp`        |
+| 5   | `Unknown` | `Unknown`                   |
+
+`Unknown` is the frame every kind of block or run added after the freeze
+is written in: kind `uint`, its plain text `str`, the objects it names
+as `[hash]`, and its fields as `bytes`. A build that does not know the
+kind sets its plain text in its place (a block as a paragraph), keeps
+what it names, and writes it back as it came. Highlights index into the
+plain text the newer build wrote, so both read the same offsets.
 
 `Figure`: the object `hash` (SVG for a formula, PNG for an image), width
 `Sp`, height `Sp`. Blocks and inlines nest at most 16 deep, counting each
@@ -452,15 +473,21 @@ An origin has no map.
 
 | Tag | Selector | Fields after the tag |
 | --- | -------- | -------------------- |
-| 0   | `Whole`  | none                 |
-| 1   | `Shape`  | `Shape`              |
+| 0   | `Whole`   | none                 |
+| 1   | `Shape`   | `Shape`              |
+| 2   | `Unknown` | kind `uint`, `bytes` |
 
-Any other tag is `Range`.
+Any other tag is `Range`. `Unknown` is the frame every kind of selector
+added after the freeze is written in, kept as it came; a build that does
+not know its kind takes it to mean the whole glyph.
 
 ### Structure
 
 Decoding does not check how glyphs nest. Loading a tree (`Doc::from`) and
-applying an edit do, and refuse a tree that breaks these rules:
+applying an edit do, and refuse a tree that breaks these rules. Loading
+checks each glyph by what its parent holds, as written; an edit checks a
+glyph it puts in by what its parent takes now. An `Opaque` glyph, and
+anything in it, is held anywhere and taken nowhere.
 
 | Parent    | Kids it holds                              |
 | --------- | ------------------------------------------ |
@@ -809,18 +836,18 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 14:
+revision, `blake3`, and a newline. At revision 15:
 
 ```
-stepanova-store 1 14 blake3
+stepanova-store 1 15 blake3
 ```
 
-| `FORMAT` when the store opens           | Result                        |
-| --------------------------------------- | ----------------------------- |
-| the line for `REVISION`                 | opens                         |
-| the line for a revision in `READS`, 1-13 | rewritten for 14, then opens |
-| missing                                 | written, then opens           |
-| anything else, or unreadable            | the store is refused          |
+| `FORMAT` when the store opens            | Result                       |
+| ---------------------------------------- | ---------------------------- |
+| the line for `REVISION`                  | opens                        |
+| the line for a revision in `READS`, 1-14 | rewritten for 15, then opens |
+| missing                                  | written, then opens          |
+| anything else, or unreadable             | the store is refused         |
 
 ### device
 
@@ -1254,19 +1281,11 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
 
 ### Before the format freezes (arch runs 8 and 9)
 
-- **Unknown glyph and rich-text kinds.** Any other body tag is `Range`, and
-  both sides speak `Tree` 1, so an older build would refuse whole documents
-  once new kinds arrive. Choose an opaque kept kind (frozen, drawn as
-  nothing, swept conservatively) or a `Tree` schema bump per new kind,
-  server first; add a property test.
-- **Selectors and structure at load.** `Selector` has two tags and any
-  other is `Range`; a path sits inside a portal's `Origin`, so a selector
-  added later makes older builds, the server's included, refuse the whole
-  document. Loading also checks what each turn holds (`Turn::holds`), so a
-  kind a newer build lets a sent turn or a reply hold refuses the whole
-  session. Both could fall under the unknown-kind policy: loading accepts
-  unknown kinds anywhere, edits refuse them. Whether to reserve a text
-  selector and a passage snap before the freeze is open.
+- **Kinds added after the freeze.** Decided: a new kind of glyph, block,
+  run or selector is written in its enum's frame (`Body` 11, `Block` 8,
+  `Inline` 5, `Selector` 2), which older builds keep as it came. A known
+  kind allowed in a new place still changes what older builds load, and
+  needs a `Tree` schema bump, server first.
 - **Long sessions.** A checkpoint seals one tree holding every reply
   inline, so each checkpoint of a long session rewrites every answer.
   Options: a subtree object per turn, or replies stored by hash. Decide

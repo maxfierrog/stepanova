@@ -124,6 +124,7 @@ fn text(body: &Body) -> Option<String> {
         | Body::Canvas
         | Body::Pdf(_)
         | Body::Page
+        | Body::Opaque(_)
         | Body::Snap => None,
     }
 }

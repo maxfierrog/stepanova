@@ -56,6 +56,8 @@ pub enum Block {
     Quote(Vec<Block>),
     /// A paragraph.
     Para(Vec<Inline>),
+    /// A block of a kind a newer build writes.
+    Unknown(Unknown),
 }
 
 /// A run of rich text within a block.
@@ -76,9 +78,28 @@ pub enum Inline {
     Code(String),
     /// Plain text.
     Text(String),
+    /// A run of a kind a newer build writes.
+    Unknown(Unknown),
 }
 
 /* API STRUCTURES */
+
+/// Rich text of a kind this build does not know, as a newer build wrote it
+/// in the frame kept for kinds added after the format froze: its plain
+/// text, which highlights index into and which shows in its place, the
+/// stored objects it names, kept with it, and what it holds, kept as it
+/// came.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unknown {
+    /// The stored objects it names.
+    pub figures: Vec<Hash>,
+    /// What it holds, as the build that knows its kind writes it.
+    pub bytes: Vec<u8>,
+    /// Its plain text, as that build reads it.
+    pub plain: String,
+    /// Its kind, as that build numbers it.
+    pub kind: u64,
+}
 
 /// A stored picture, a formula's or an image's, and the size it is drawn
 /// at.
@@ -118,6 +139,7 @@ impl Block {
                 .iter()
                 .flat_map(Block::figures)
                 .collect(),
+            Block::Unknown(unknown) => unknown.figures.clone(),
             Block::Code { .. } => Vec::new(),
         }
     }
@@ -144,6 +166,7 @@ impl Block {
                 .map(Block::plain)
                 .collect(),
             Block::Code { text, .. } => format!("{text}\n"),
+            Block::Unknown(unknown) => unknown.plain.clone(),
         }
     }
 }
@@ -157,6 +180,7 @@ impl Inline {
                 .flat_map(Inline::figures)
                 .collect(),
             Inline::Math { figure, .. } => vec![figure.object],
+            Inline::Unknown(unknown) => unknown.figures.clone(),
             Inline::Code(_) | Inline::Text(_) => Vec::new(),
         }
     }
@@ -169,6 +193,7 @@ impl Inline {
                 .map(Inline::plain)
                 .collect(),
             Inline::Code(text) | Inline::Text(text) => text.clone(),
+            Inline::Unknown(unknown) => unknown.plain.clone(),
             Inline::Math { .. } => "\u{fffc}".to_owned(),
         }
     }
@@ -220,6 +245,10 @@ impl Encode for Block {
                 w.uint(7);
                 w.put(figure);
             },
+            Block::Unknown(unknown) => {
+                w.uint(8);
+                w.put(unknown);
+            },
         }
     }
 }
@@ -248,7 +277,40 @@ impl Encode for Inline {
                 w.put(figure);
                 w.put(depth);
             },
+            Inline::Unknown(unknown) => {
+                w.uint(5);
+                w.put(unknown);
+            },
         }
+    }
+}
+
+impl Encode for Unknown {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(self.kind);
+        w.str(&self.plain);
+        w.uint(self.figures.len() as u64);
+        self.figures
+            .iter()
+            .for_each(|figure| w.hash(figure));
+        w.bytes(&self.bytes);
+    }
+}
+
+impl Decode for Unknown {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let kind = r.uint()?;
+        let plain = r.str()?;
+        let count = r.count()?;
+        let figures = (0..count)
+            .map(|_| r.hash())
+            .collect::<Result<Vec<Hash>>>()?;
+        Ok(Unknown {
+            bytes: r.bytes()?.to_vec(),
+            figures,
+            plain,
+            kind,
+        })
     }
 }
 
@@ -333,6 +395,7 @@ fn block(r: &mut Reader<'_>, depth: u8) -> Result<Block> {
         },
         6 => Block::Math(r.get()?),
         7 => Block::Image(r.get()?),
+        8 => Block::Unknown(r.get()?),
         _ => return Err(Error::Range),
     })
 }
@@ -364,6 +427,7 @@ fn run(r: &mut Reader<'_>, depth: u8) -> Result<Inline> {
             figure: r.get()?,
             depth: r.get()?,
         },
+        5 => Inline::Unknown(r.get()?),
         _ => return Err(Error::Range),
     })
 }

@@ -170,6 +170,7 @@ fn covered(doc: &Doc, id: GlyphID, shape: &Shape) -> bool {
             | Body::Canvas
             | Body::Pdf(_)
             | Body::Page
+            | Body::Opaque(_)
             | Body::Snap,
         )
         | None => false,
@@ -206,6 +207,7 @@ fn moved(tree: &Tree, by: Point) -> Option<Tree> {
         | Body::Canvas
         | Body::Pdf(_)
         | Body::Page
+        | Body::Opaque(_)
         | Body::Snap => None,
     }
 }

@@ -8,7 +8,11 @@
 //! been edited since. A linked portal is frozen, a faithful snapshot that
 //! the source counts among its destinations; an unlinked one is a copy that
 //! may be edited and that only remembers its origin. Ink written over a
-//! portal is its annotation, its kids after the snap.
+//! portal is its annotation, its kids after the snap. A document's entry
+//! lists the links it holds, so a source finds its destinations without
+//! opening every document.
+
+use std::iter;
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -18,7 +22,12 @@ use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
 use crate::digest::Print;
+use crate::geom::Point;
+use crate::geom::Rect;
 use crate::geom::Shape;
+use crate::glyph::Body;
+use crate::glyph::Doc;
+use crate::glyph::GlyphID;
 use crate::hash::Hash;
 use crate::path::Path;
 use crate::version::Semver;
@@ -74,7 +83,28 @@ pub struct Stamped {
     pub head: Hash,
 }
 
+/// A link a document holds: what of which source it shows, the frame it
+/// sits in, and when it was taken.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Link {
+    /// What it shows, in which source.
+    pub path: Path,
+    /// The bounds of its mask where it sits, in the space of the document's
+    /// root.
+    pub frame: Rect,
+    /// When it was taken.
+    pub when: Stamp,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Link {
+    /// The links `doc` holds, in depth-first order, those inside other
+    /// portals included.
+    pub fn all(doc: &Doc) -> Vec<Link> {
+        held(doc, GlyphID::ROOT)
+    }
+}
 
 impl Encode for Portal {
     fn encode(&self, w: &mut Writer) {
@@ -144,6 +174,71 @@ impl Decode for Origin {
     }
 }
 
+impl Encode for Link {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.path);
+        w.put(&self.frame);
+        w.put(&self.when);
+        w.put(&Ext::default());
+    }
+}
+
+impl Decode for Link {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let path: Path = r.get()?;
+        let frame: Rect = r.get()?;
+        let when: Stamp = r.get()?;
+        r.get::<Ext>()?;
+        Ok(Link { frame, path, when })
+    }
+}
+
+/// The links glyph `id` of `doc` and what it holds are.
+fn held(doc: &Doc, id: GlyphID) -> Vec<Link> {
+    let own = match doc.body(id) {
+        Some(Body::Portal(portal)) if portal.linked => framed(doc, id, portal),
+        _ => None,
+    };
+    own.into_iter()
+        .chain(
+            doc.kids(id)
+                .iter()
+                .flat_map(|kid| held(doc, *kid)),
+        )
+        .collect()
+}
+
+/// Portal `id` of `doc` as a link.
+fn framed(doc: &Doc, id: GlyphID, portal: &Portal) -> Option<Link> {
+    let bounds = portal
+        .mask
+        .iter()
+        .map(Shape::bounds)
+        .reduce(Rect::join)?;
+    Some(Link {
+        frame: Rect {
+            min: lifted(doc, id, bounds.min),
+            max: lifted(doc, id, bounds.max),
+        },
+        path: portal.origin.path.clone(),
+        when: portal.origin.when,
+    })
+}
+
+/// Point `at`, in the space of glyph `id` of `doc`, in the space of the
+/// root: moved by the place of the glyph and of each one above it.
+fn lifted(doc: &Doc, id: GlyphID, at: Point) -> Point {
+    let up = |below: &GlyphID| {
+        (*below != GlyphID::ROOT)
+            .then(|| doc.up(*below))
+            .flatten()
+    };
+    iter::successors(Some(id), up).fold(at, |at, glyph| {
+        doc.place(glyph)
+            .map_or(at, |place| place.apply(at))
+    })
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -151,13 +246,9 @@ mod test {
     use crate::digest::digest;
     use crate::edit::Edit;
     use crate::edit::Refusal;
-    use crate::geom::Point;
-    use crate::geom::Rect;
+    use crate::geom::Place;
     use crate::geom::Sp;
-    use crate::glyph::Body;
     use crate::glyph::Brush;
-    use crate::glyph::Doc;
-    use crate::glyph::GlyphID;
     use crate::glyph::Paint;
     use crate::glyph::Spot;
     use crate::glyph::Stroke;
@@ -297,6 +388,28 @@ mod test {
             copy.apply(&Edit::Remove { id: GlyphID(3) })
                 .is_ok(),
             "a copy edits"
+        );
+    }
+
+    #[test]
+    fn a_document_lists_its_links_where_they_sit() {
+        let doc = note(true);
+        let links = Link::all(&doc);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].path, portal(true, 1).origin.path);
+        assert!(
+            Link::all(&note(false)).is_empty(),
+            "a copy is no link"
+        );
+        let mut placed = note(true).tree();
+        placed.kids[0].place =
+            Place::new(1, 1, Point::new(Sp(5), Sp(7))).unwrap();
+        let placed = Doc::from(placed, doc.next()).unwrap();
+        let frame = Link::all(&placed)[0].frame;
+        assert_eq!(
+            frame.min,
+            Point::new(Sp(5), Sp(7)),
+            "moved where it sits"
         );
     }
 

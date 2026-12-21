@@ -730,6 +730,7 @@ mod test {
         let meta = |n: u8| Meta {
             title: format!("Note {n}"),
             ext: Ext::default(),
+            links: Vec::new(),
             mints: Vec::new(),
             created: Stamp(1),
             opened: Stamp(100 - i64::from(n)),
@@ -767,6 +768,7 @@ mod test {
         let (screen, _cmds) = channel();
         let (store, tasks) = channel();
         let meta = Meta {
+            links: Vec::new(),
             title: "Note".to_owned(),
             ext: Ext::default(),
             mints: Vec::new(),
@@ -847,6 +849,7 @@ mod test {
         let media = Digest::of(b"object");
         let doc = DocID::new([9; 16]);
         let meta = Meta {
+            links: Vec::new(),
             title: "Bad".to_owned(),
             ext: Ext::default(),
             mints: Vec::new(),

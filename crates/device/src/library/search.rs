@@ -579,6 +579,7 @@ mod test {
         let meta = |title: &str, pages| Meta {
             title: title.into(),
             ext: Ext::default(),
+            links: Vec::new(),
             mints: Vec::new(),
             created: Stamp(0),
             opened: Stamp(0),

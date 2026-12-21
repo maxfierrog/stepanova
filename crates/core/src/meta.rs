@@ -12,6 +12,7 @@ use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
 use crate::geom::Point;
+use crate::portal::Link;
 use crate::version::Mint;
 use crate::version::Stamp;
 
@@ -20,14 +21,16 @@ use crate::version::Stamp;
 const HIDDEN: u16 = 2;
 const LOCKED: u16 = 4;
 const MINTS: u16 = 10;
+const LINKS: u16 = 12;
 const PAGES: u16 = 6;
 const LAST: u16 = 8;
 
 /* API STRUCTURES */
 
 /// A document's catalog entry. The flags, the page count, the last screen,
-/// and the versions travel as non-critical extension tags: entries written
-/// before them read as an unflagged, unversioned note, a tag this build
+/// the versions and the links travel as non-critical extension tags:
+/// entries written before them read as an unflagged, unversioned note
+/// without links, a tag this build
 /// cannot read counts as absent, and tags from newer builds are kept as
 /// they were. Versions this build cannot read are kept too, never lost to
 /// a rewrite.
@@ -49,6 +52,8 @@ pub struct Meta {
     pub last: Option<Last>,
     /// Its versions, oldest first.
     pub mints: Vec<Mint>,
+    /// The links it holds, as the working copy was last saved.
+    pub links: Vec<Link>,
     /// Tags this build does not know.
     pub ext: Ext,
 }
@@ -75,6 +80,7 @@ impl Meta {
     pub fn new(title: String, now: Stamp) -> Meta {
         Meta {
             ext: Ext::default(),
+            links: Vec::new(),
             mints: Vec::new(),
             created: now,
             opened: now,
@@ -138,6 +144,17 @@ impl Encode for Meta {
             },
             true => ext,
         };
+        let ext = match self.links.is_empty() {
+            false => {
+                let mut list = Writer::new();
+                list.uint(self.links.len() as u64);
+                self.links
+                    .iter()
+                    .for_each(|link| list.put(link));
+                ext.with(LINKS, list.finish())
+            },
+            true => ext,
+        };
         let ext = match self.last {
             Some(last) => {
                 let mut view = Writer::new();
@@ -169,10 +186,16 @@ impl Decode for Meta {
             Some(_) => ext.without(MINTS),
             None => ext,
         };
+        let links = ext.get(LINKS).and_then(links);
+        let ext = match links {
+            Some(_) => ext.without(LINKS),
+            None => ext,
+        };
         Ok(Meta {
             pages: ext.get(PAGES).and_then(pages),
             last: ext.get(LAST).and_then(last),
             mints: mints.unwrap_or_default(),
+            links: links.unwrap_or_default(),
             hidden: ext.has(HIDDEN),
             locked: ext.has(LOCKED),
             ext: ext
@@ -207,6 +230,17 @@ fn mints(bytes: &[u8]) -> Option<Vec<Mint>> {
     Some(mints)
 }
 
+/// A link list tag, if it reads as one.
+fn links(bytes: &[u8]) -> Option<Vec<Link>> {
+    let mut list = Reader::new(bytes);
+    let count = list.count().ok()?;
+    let links = (0..count)
+        .map(|_| list.get::<Link>().ok())
+        .collect::<Option<Vec<Link>>>()?;
+    list.end().ok()?;
+    Some(links)
+}
+
 /// A last screen tag, if it reads as one. A newer build may append fields,
 /// which are ignored; the first shape, without a page, is not read.
 fn last(bytes: &[u8]) -> Option<Last> {
@@ -231,6 +265,7 @@ mod test {
     #[test]
     fn meta_round_trips_with_any_title() {
         let meta = Meta {
+            links: Vec::new(),
             title: "Note, 20 Dec 2026 · ✎".into(),
             ext: Ext::default(),
             mints: Vec::new(),
@@ -264,6 +299,7 @@ mod test {
             .for_each(|value| {
                 let ext = Ext::default().with(MINTS, value);
                 let meta = Meta {
+                    links: Vec::new(),
                     title: "Kept".into(),
                     ext: ext.clone(),
                     mints: Vec::new(),

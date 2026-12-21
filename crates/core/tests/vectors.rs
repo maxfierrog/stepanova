@@ -38,6 +38,7 @@ use stepanova_core::path::Quote;
 use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
 use stepanova_core::portal::Form;
+use stepanova_core::portal::Link;
 use stepanova_core::portal::Origin;
 use stepanova_core::portal::Portal;
 use stepanova_core::portal::Stamped;
@@ -202,6 +203,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             zoom: 70,
         }),
         ext,
+        links: Vec::new(),
         mints: Vec::new(),
     };
     let versioned = Meta {
@@ -250,6 +252,18 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         }],
         ..versioned.clone()
     };
+    let linked = Meta {
+        links: vec![Link {
+            path: Path {
+                sel: Selector::Shape(Shape::Rect(rect)),
+                chain: Vec::new(),
+                doc: DocID::new([5; 16]),
+            },
+            frame: rect,
+            when: Stamp(6),
+        }],
+        ..printed.clone()
+    };
     let profile = Profile {
         settings: Settings {
             thumbs: Open::Last,
@@ -283,6 +297,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("printed meta", seal(&printed)),
         ("placed tree", seal(&placed)),
         ("portal tree", seal(&portal)),
+        ("linked meta", seal(&linked)),
     ]
 }
 
@@ -294,7 +309,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 5;
+const PINNED: u32 = 6;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -321,9 +336,11 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         "insert" | "remove" | "batch" => open::<Edit>(bytes)
             .ok()
             .map(|v| seal(&v)),
-        "meta" | "versioned meta" | "printed meta" => open::<Meta>(bytes)
-            .ok()
-            .map(|v| seal(&v)),
+        "meta" | "versioned meta" | "printed meta" | "linked meta" => {
+            open::<Meta>(bytes)
+                .ok()
+                .map(|v| seal(&v))
+        },
         "profile" => open::<Profile>(bytes)
             .ok()
             .map(|v| seal(&v)),

@@ -71,7 +71,7 @@ use crate::store::journal::Journal;
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
-const READS: [u32; 4] = [1, 2, 3, 4];
+const READS: [u32; 5] = [1, 2, 3, 4, 5];
 const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
@@ -835,6 +835,7 @@ mod test {
         Meta {
             title: "Note, 20 Dec 2026".into(),
             ext: Ext::default(),
+            links: Vec::new(),
             mints: Vec::new(),
             created: Stamp(1),
             opened: Stamp(1),

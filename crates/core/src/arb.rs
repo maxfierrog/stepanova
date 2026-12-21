@@ -306,6 +306,7 @@ fn meta() -> impl Strategy<Value = Meta> {
                     title,
                     last,
                     ext,
+                    links: Vec::new(),
                     mints,
                 }
             },

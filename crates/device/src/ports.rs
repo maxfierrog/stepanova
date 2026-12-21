@@ -96,6 +96,9 @@ pub(crate) enum Report {
     Backing(Asked, bool),
     /// The server can be reached, or cannot.
     Link(bool),
+    /// A pass over the server, which is the one with this identity, ended
+    /// well: everything asked of it is done.
+    Synced(DeviceID),
     /// What a search of content for a query found, best first, or why it
     /// found nothing.
     Found(String, Result<Vec<Hit>, String>),
@@ -327,6 +330,13 @@ impl Ports {
     pub(crate) fn pose(&self, doc: DocID) {
         self.back(Command::Push(doc));
         self.back(Command::Asks);
+    }
+
+    /// Backs up `docs` and takes in what changed on the server, now.
+    pub(crate) fn sync(&self, docs: Vec<DocID>) {
+        docs.into_iter()
+            .for_each(|doc| self.back(Command::Push(doc)));
+        self.back(Command::Pull);
     }
 
     /// Searches the content of every document for `query` on the server;

@@ -12,6 +12,8 @@
 
 use std::hash::Hash;
 
+use stepanova_core::hash::DeviceID;
+
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::keyboard::Key;
@@ -58,6 +60,7 @@ pub(crate) enum Id {
     Code,
     Unpair,
     Undo,
+    Sync,
 }
 
 /// What the pane asks of the app.
@@ -80,15 +83,19 @@ pub(crate) enum Pairing {
     },
     /// Stop backing up, and forget the token.
     Unpair,
+    /// Back up, and take in what changed on the server, now.
+    Sync,
 }
 
 /* API STRUCTURES */
 
 /// What the pane shows: the servers to choose from and the one chosen,
 /// the server paired with and its token, if any, or the one Unpair put
-/// down, the code typed, a line saying how pairing goes, and whether the
-/// server is in reach.
+/// down, the code typed, a line saying how pairing goes, whether the
+/// server is in reach, and its identity and when the device last synced
+/// with it, if it has.
 pub(crate) struct Server {
+    synced: Option<(DeviceID, String)>,
     paired: Option<(String, String)>,
     undo: Option<(String, String)>,
     addresses: Vec<String>,
@@ -118,6 +125,7 @@ impl Server {
         Self {
             typing: Typing::default(),
             code: String::new(),
+            synced: None,
             online: false,
             said: None,
             undo: None,
@@ -130,6 +138,12 @@ impl Server {
     /// Takes the server as in reach, or not.
     pub(crate) fn link(&mut self, online: bool) {
         self.online = online;
+    }
+
+    /// Takes that the device synced with the server whose identity is
+    /// `server` at `time`, as the clock reads it.
+    pub(crate) fn synced(&mut self, server: DeviceID, time: String) {
+        self.synced = Some((server, time));
     }
 
     /// Leaves the pane: the keyboard goes down, and Unpair can no longer
@@ -161,6 +175,7 @@ impl Server {
                 self.paired = Some((address.clone(), token.clone()));
                 Some(Pairing::Undo { address, token })
             },
+            Id::Sync => Some(Pairing::Sync),
             Id::Address(_) => None,
         }
     }
@@ -233,7 +248,7 @@ impl Server {
         I: Copy + Eq + Hash + From<Id>,
     {
         let pane = I::from(Id::Code);
-        let state = (self.online, "Not paired");
+        let state = (self.online, "Not paired", reach(self.online));
         let mut y = status(scene, (y, pane), state);
         if self.undo.is_some() {
             button(scene, I::from(Id::Undo), (LEFT, y + 8), "Undo");
@@ -297,7 +312,9 @@ impl Server {
             });
     }
 
-    /// The server paired with, at `address`, from `y` down to `right`.
+    /// The server paired with, at `address`, from `y` down to `right`:
+    /// when the device last synced with it, Sync now, its address and
+    /// fingerprint, and Unpair.
     fn connected<I>(
         &self,
         scene: &mut Scene<I>,
@@ -307,40 +324,83 @@ impl Server {
         I: Copy + Eq + Hash + From<Id>,
     {
         let pane = I::from(Id::Code);
-        let y = status(scene, (y, pane), (self.online, shown(address)));
-        let top = y + 24;
-        let rule = Look::fill(LINE_DEFAULT, 0.0);
-        scene.push(
-            pane,
-            Area::sized(LEFT, top, right - LEFT, 2),
-            rule,
+        let line = match (&self.synced, self.online) {
+            (Some((_, time)), true) => format!("Synced {time}"),
+            (_, online) => reach(online).to_owned(),
+        };
+        let state = (self.online, shown(address), line.as_str());
+        let y = status(scene, (y, pane), state);
+        button(
+            scene,
+            I::from(Id::Sync),
+            (LEFT, y + 8),
+            "Sync now",
         );
-        let at = Area::sized(LEFT, top + 30, 143, 31);
-        widget::text(
+        let top = rule(scene, pane, (y + 103, right));
+        let address = address.trim_start_matches("http://");
+        let print = self
+            .synced
+            .as_ref()
+            .map(|(server, _)| fingerprint(server));
+        let rows = [
+            ("Address", Some(address)),
+            ("Fingerprint", print.as_deref()),
+        ];
+        let rows = rows
+            .into_iter()
+            .filter_map(|(name, value)| Some((name, value?)))
+            .zip(0..);
+        rows.clone()
+            .for_each(|((name, value), n)| {
+                let at = top + 6 + n * 42;
+                let label = Area::sized(LEFT, at, 143, 31);
+                widget::text(scene, pane, label, name, CAPTION, TEXT_SECONDARY);
+                let field = Area::sized(LEFT + 143, at, right - LEFT - 143, 31);
+                widget::text(scene, pane, field, value, CAPTION, TEXT_PRIMARY);
+            });
+        let low = rule(
             scene,
             pane,
-            at,
-            "Address",
-            CAPTION,
-            TEXT_SECONDARY,
-        );
-        let value = Area::sized(LEFT + 143, top + 30, right - LEFT - 143, 31);
-        let address = address.trim_start_matches("http://");
-        widget::text(scene, pane, value, address, CAPTION, TEXT_PRIMARY);
-        let rule = Look::fill(LINE_DEFAULT, 0.0);
-        let low = top + 100;
-        scene.push(
-            pane,
-            Area::sized(LEFT, low, right - LEFT, 2),
-            rule,
+            (top + 6 + 42 * rows.count() as i32, right),
         );
         button(
             scene,
             I::from(Id::Unpair),
-            (LEFT, low + 32),
+            (LEFT, low + 8),
             "Unpair",
         );
     }
+}
+
+/// A rule across the pane at `y`, up to `right`; where what follows starts.
+fn rule<I>(scene: &mut Scene<I>, id: I, (y, right): (i32, i32)) -> i32
+where
+    I: Copy + Eq + Hash,
+{
+    let look = Look::fill(LINE_DEFAULT, 0.0);
+    scene.push(
+        id,
+        Area::sized(LEFT, y + 24, right - LEFT, 2),
+        look,
+    );
+    y + 50
+}
+
+/// Whether the server is in reach, as the status says it.
+fn reach(online: bool) -> &'static str {
+    if online { "Online" } else { "Offline" }
+}
+
+/// The first eight bytes of the server's identity, as four groups of hex
+/// digits, for a person to tell servers apart.
+fn fingerprint(server: &DeviceID) -> String {
+    server
+        .bytes()
+        .chunks(2)
+        .take(4)
+        .map(|pair| format!("{:02x}{:02x}", pair[0], pair[1]))
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 
 /// `address` as a person reads it: no scheme, nor the usual port.
@@ -350,12 +410,13 @@ fn shown(address: &str) -> &str {
         .unwrap_or(host)
 }
 
-/// The server icon, `title` beside it, and under that whether the server
-/// is in reach, from `y` down, as widget `id`; where what follows starts.
+/// The server icon, `title` beside it, and under that `line`, saying
+/// whether the server is in reach, from `y` down, as widget `id`; where
+/// what follows starts.
 fn status<I>(
     scene: &mut Scene<I>,
     (y, id): (i32, I),
-    (online, title): (bool, &str),
+    (online, title, line): (bool, &str, &str),
 ) -> i32
 where
     I: Copy + Eq + Hash,
@@ -373,9 +434,8 @@ where
         false => Look::ring(LINE_STRONG, STROKE_DEFAULT, 8.0),
     };
     scene.push(id, dot, look);
-    let reach = if online { "Online" } else { "Offline" };
-    let line = Area::sized(LEFT + 120, y + 77, 400, 36);
-    widget::text(scene, id, line, reach, BODY, TEXT_SECONDARY);
+    let at = Area::sized(LEFT + 120, y + 77, 600, 36);
+    widget::text(scene, id, at, line, BODY, TEXT_SECONDARY);
     y + 133
 }
 
@@ -505,6 +565,13 @@ mod test {
         server.paired(Ok((USB.to_owned(), "token".to_owned())));
         let paired = hits(&server);
         assert!(paired.find(Id::Unpair).is_some());
+        assert!(paired.find(Id::Sync).is_some());
+        assert_eq!(server.tap(Id::Sync), Some(Pairing::Sync));
         assert_eq!(shown(USB), "10.11.99.2");
+        let id = DeviceID::new([
+            0x3f, 0x9a, 0x71, 0xc0, 0x8e, 0x2d, 0xc2, 0x1e, 0, 0, 0, 0, 0, 0,
+            0, 0,
+        ]);
+        assert_eq!(fingerprint(&id), "3f9a 71c0 8e2d c21e");
     }
 }

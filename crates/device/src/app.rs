@@ -414,6 +414,13 @@ impl App {
                 self.shelf.link(online);
                 None
             },
+            Report::Synced(server) => {
+                let time = clock::now().time(self.settings.clock());
+                self.settings
+                    .server()
+                    .synced(server, time);
+                None
+            },
             Report::Found(query, hits) => {
                 let shown = self.shelf.found(&query, hits);
                 let library = self.view == View::Library;
@@ -650,6 +657,7 @@ impl App {
                 self.ports.unpaired();
                 self.ports.disconnect();
             },
+            Pairing::Sync => self.ports.sync(self.shelf.docs()),
         }
         None
     }
@@ -702,6 +710,7 @@ impl App {
             Report::Rendered(_) | Report::Filed(..) | Report::Quit => false,
             Report::Answered(..) | Report::Backing(..) => false,
             Report::Paired(_) | Report::Found(..) => false,
+            Report::Synced(_) => false,
             Report::Link(_) => false,
             Report::Tiers(..) => false,
             _ => true,

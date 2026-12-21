@@ -250,9 +250,10 @@ impl Mirror {
     /// `commands`; the questions the store lists that `pace` says are due,
     /// taken back, then asked; then the deletes, the pull and the tiers
     /// among `commands`. What the server refuses, and lists of questions
-    /// that cannot be read, are logged and passed over. Fails, for the
-    /// whole pass to be tried again, if the server or the store cannot be
-    /// reached or understood, or stops answering midway.
+    /// that cannot be read, are logged and passed over; once done, it says
+    /// so, with the server's identity. Fails, for the whole pass to be
+    /// tried again, if the server or the store cannot be reached or
+    /// understood, or stops answering midway.
     fn pass(
         &self,
         commands: &BTreeSet<Command>,
@@ -304,7 +305,11 @@ impl Mirror {
             .chain(pick(|command| {
                 matches!(command, Command::Tiers(_) | Command::Search(_))
             }))
-            .try_for_each(|command| self.perform(command, cursor))
+            .try_for_each(|command| self.perform(command, cursor))?;
+        let _ = self
+            .reports
+            .send(Report::Synced(server));
+        Ok(())
     }
 
     /// Runs `command`, logging why if the server refuses it. Fails only if
@@ -1407,7 +1412,10 @@ mod test {
         let mirror =
             Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
         passed(&mirror, &[], &mut cursor).unwrap();
-        let early: Vec<Report> = answers.try_iter().collect();
+        let early: Vec<Report> = answers
+            .try_iter()
+            .filter(|report| !matches!(report, Report::Synced(_)))
+            .collect();
         let waits = |report: &Report| match report {
             Report::Backing(at, waits) => *at == asked && *waits,
             _ => false,
@@ -1796,6 +1804,11 @@ mod test {
             found,
             ("outer measure".to_owned(), Ok(Vec::new()))
         );
+        passed(&mirror, &[], &mut 0).unwrap();
+        let synced = heard
+            .try_iter()
+            .any(|report| matches!(report, Report::Synced(_)));
+        assert!(synced, "a pass done says so");
         drop((mirror, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();

@@ -19,6 +19,7 @@ use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
+use stepanova_core::wire::JobState;
 
 use std::collections::HashSet;
 use std::iter;
@@ -33,6 +34,7 @@ use crate::canvas::panels;
 use crate::canvas::paper::Paper;
 use crate::canvas::reading::Reading;
 use crate::canvas::selection::Act;
+use crate::canvas::session;
 use crate::canvas::session::Turns;
 use crate::library::about;
 use crate::library::grid;
@@ -64,6 +66,7 @@ use crate::reader::pdf;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
 use crate::settings::sidebar;
+use crate::store::backup::Asked;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::paint;
@@ -394,8 +397,36 @@ impl App {
                     (self.area(), Class::Ui)
                 })
             },
+            Report::Answered(asked, state) => self.answered(&asked, state),
+            Report::Link(online) => {
+                self.desk.link(online);
+                (self.view == View::Note).then(|| (self.area(), Class::Ui))
+            },
             Report::Input(_) | Report::Quit => None,
         }
+    }
+
+    /// Ends question `asked` as `state` says its job ended: on the desk if
+    /// its session is open, or else in the store, the session loaded,
+    /// changed, journaled and checkpointed.
+    fn answered(&mut self, asked: &Asked, state: JobState) -> Damage {
+        if self.desk.holds(asked.doc) {
+            let damage = self
+                .desk
+                .answered(asked, state, &self.ports);
+            return damage.filter(|_| self.view == View::Note);
+        }
+        let loaded = self.ports.load(asked.doc)?;
+        let mut content = loaded.doc;
+        let ticket = &asked.ticket;
+        let edit = session::settle(&content, asked.turn, ticket, state)?;
+        content.apply(&edit).ok()?;
+        let seq = loaded.seq + 1;
+        self.ports
+            .journal(asked.doc, seq, edit);
+        self.ports
+            .checkpoint(asked.doc, &content, seq);
+        None
     }
 
     fn tap(&mut self, at: Point) -> Damage {
@@ -579,6 +610,7 @@ impl App {
                 | Event::Pinch { .. },
             ) => false,
             Report::Rendered(_) | Report::Filed(..) | Report::Quit => false,
+            Report::Answered(..) | Report::Link(_) => false,
             _ => true,
         }
     }
@@ -850,6 +882,10 @@ mod test {
     use super::*;
 
     use stepanova_core::meta::Root;
+    use stepanova_core::session;
+    use stepanova_core::session::Answer;
+    use stepanova_core::session::Stage;
+    use stepanova_core::session::Turn;
 
     use crate::store::docs::Task;
 
@@ -1895,6 +1931,62 @@ mod test {
     fn tap(app: &mut App, id: Id) {
         let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
         act(app, Report::Tap(at));
+    }
+
+    #[test]
+    fn a_question_sent_is_answered_into_its_session_once_left() {
+        let (mut app, dir) = stored("ask");
+        app.session();
+        act(&mut app, Report::Link(true));
+        act(&mut app, Report::Stroke(1, line(500)));
+        tap(
+            &mut app,
+            Id::from(panels::Id::Tool(panels::Tool::Cutoff)),
+        );
+        let mark = Mark::ink(Width::Medium, Color::Black);
+        let mut ink = Ink::new(mark, Viewport::default());
+        ink.push(Point::new(150, 900), 100);
+        ink.push(Point::new(1440, 905), 100);
+        act(&mut app, Report::Stroke(2, ink.glyph().unwrap()));
+        tap(&mut app, Id::from(panels::Id::Prompt));
+        let doc = app.desk.doc().unwrap();
+        app.ports.load(doc).unwrap();
+        let listed = fs::read_to_string(dir.join("asking")).unwrap();
+        let words: Vec<&str> = listed.trim().split(' ').collect();
+        assert_eq!(words.len(), 3, "one question awaits: {listed}");
+        let asked = Asked {
+            ticket: Hash::parse(words[2]).unwrap(),
+            turn: GlyphID(words[1].parse().unwrap()),
+            doc,
+        };
+        assert_eq!(words[0], doc.to_string());
+        app.leave(None);
+        app.go(View::Library);
+        let answer = Answer {
+            reply: session::Reply {
+                blocks: Vec::new(),
+                source: "Yes.".into(),
+            },
+            label: "balanced · medium".into(),
+            context: Hash::of(b"context"),
+        };
+        act(
+            &mut app,
+            Report::Answered(asked, JobState::Done(answer)),
+        );
+        let content = app.ports.load(doc).unwrap().doc;
+        let turns = content.kids(GlyphID::ROOT);
+        assert_eq!(turns.len(), 3, "the turn, its answer, a new turn");
+        assert!(matches!(
+            content.turn(asked.turn),
+            Some(Turn::Ask(Stage::Answered { .. }))
+        ));
+        let listed = fs::read_to_string(dir.join("asking")).unwrap();
+        assert!(
+            listed.trim().is_empty(),
+            "nothing awaits: {listed}"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

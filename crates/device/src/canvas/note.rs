@@ -460,6 +460,15 @@ impl Note {
         area
     }
 
+    /// Applies `edit`, made outside the writing, as an answer placed or a
+    /// question sent: journaled, but no step of the history, which it
+    /// walls. Returns the area to repaint; nothing if it was refused.
+    pub(crate) fn apply(&mut self, edit: &Edit) -> Option<Area> {
+        let (area, _) = self.run(edit)?;
+        self.wall();
+        Some(area)
+    }
+
     /// Forgets the history, as when a step of it can no longer be undone
     /// or redone: the document changed under it in a way its record does
     /// not allow.

@@ -56,6 +56,7 @@ use stepanova_core::version::Semver;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::fmt::Display;
 use std::fs;
 use std::fs::File;
 use std::io::ErrorKind;
@@ -202,6 +203,18 @@ pub(crate) enum Task {
     /// Records that the device has pulled the server's feed up to sequence
     /// `next`.
     Pulled(u64),
+    /// Drops a question's ticket from those to take back: the server took
+    /// it back, or had finished with it.
+    Taken(Hash),
+    /// Replies with what document `doc` points at.
+    Refs { reply: Reply<Refs>, doc: DocID },
+    /// Stores `objects`, an answer's figures, held for the question under
+    /// `ticket` until it is answered or taken back.
+    Hold {
+        objects: Vec<Vec<u8>>,
+        reply: Reply<()>,
+        ticket: Hash,
+    },
     /// Ends the store after the batch it arrives in, even while others,
     /// such as the sync thread, still hold a line to it.
     Close,
@@ -238,6 +251,7 @@ pub(crate) struct Store {
     pub(super) objects: Objects,
     device: DeviceID,
     known: Known,
+    pub(super) holds: HashMap<Hash, Vec<Named>>,
     held: Vec<Named>,
     untidy: bool,
     pub(super) root: PathBuf,
@@ -286,6 +300,7 @@ impl Store {
             blocked: HashSet::new(),
             root: root.to_path_buf(),
             untidy: true,
+            holds: HashMap::new(),
             held: Vec::new(),
             known: Known::new(),
             _lock: lock,
@@ -364,7 +379,7 @@ impl Store {
                 .and_then(|text| DocID::parse(text.trim()))
         };
         let mut docs: HashSet<DocID> = self
-            .listed(COVERLESS)
+            .listed(COVERLESS, DocID::parse)
             .into_iter()
             .collect();
         let Some(doc) = named(&mark) else {
@@ -480,8 +495,16 @@ impl Store {
             Task::Delete { doc } => {
                 self.untidy = true;
                 self.deleting(doc, true)
+                    .and_then(|()| self.abandon(doc))
                     .and_then(|()| self.delete(doc))
             },
+            Task::Taken(ticket) => self.taken(ticket),
+            Task::Refs { reply, doc } => reply.send(self.refs(doc)),
+            Task::Hold {
+                objects,
+                reply,
+                ticket,
+            } => reply.send(self.hold(ticket, &objects)),
             Task::Forget(doc) => self.deleting(doc, false),
             Task::Serve { reply, server } => reply.send(self.serve(server)),
             Task::Entry { doc, changes } => self.change(doc, &changes),
@@ -704,7 +727,8 @@ impl Store {
         if appended.is_err() {
             self.blocked.insert(doc);
         }
-        Ok(appended?)
+        appended?;
+        self.track(doc, edit)
     }
 
     fn checkpoint(
@@ -753,6 +777,7 @@ impl Store {
                  as {aside}"
             ));
             self.repair(doc, &aside, &loaded)?;
+            self.reconciled(doc, &loaded.doc);
             return Ok(loaded);
         }
         let dir = self.dir(doc).join("journal");
@@ -787,12 +812,23 @@ impl Store {
                 self.blocked.insert(doc);
             }
         }
+        self.reconciled(doc, &loaded.doc);
         Ok(loaded)
     }
 
     /// Checkpoints what was `loaded` of `doc`, then sets its journal aside
     /// as `aside`: in that order, so the records kept are never reachable
     /// only from the journal set aside, which nothing reads.
+    /// Reconciles the questions of `doc` with `content`, as loaded, saying
+    /// why if it cannot.
+    fn reconciled(&mut self, doc: DocID, content: &Doc) {
+        if let Err(e) = self.reconcile(doc, content) {
+            say(format_args!(
+                "stepanova: store: {doc}: questions: {e:#}"
+            ));
+        }
+    }
+
     fn repair(
         &mut self,
         doc: DocID,
@@ -868,20 +904,29 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// The documents the root file `name` lists, a line each.
-    pub(super) fn listed(&self, name: &str) -> Vec<DocID> {
+    /// What the root file `name` lists, a line each, as `parse` reads the
+    /// lines; one it cannot read is passed over.
+    pub(super) fn listed<T>(
+        &self,
+        name: &str,
+        parse: impl Fn(&str) -> Option<T>,
+    ) -> Vec<T> {
         fs::read_to_string(self.root.join(name))
             .unwrap_or_default()
             .lines()
-            .filter_map(DocID::parse)
+            .filter_map(parse)
             .collect()
     }
 
-    /// Lists `docs` in the root file `name`, durably.
-    pub(super) fn list(&self, name: &str, docs: &[DocID]) -> Result<()> {
-        let lines: String = docs
+    /// Lists `items` in the root file `name`, a line each, durably.
+    pub(super) fn list<T: Display>(
+        &self,
+        name: &str,
+        items: &[T],
+    ) -> Result<()> {
+        let lines: String = items
             .iter()
-            .map(|doc| format!("{doc}\n"))
+            .map(|item| format!("{item}\n"))
             .collect();
         replace(&self.root.join(name), lines.as_bytes())
     }
@@ -893,7 +938,14 @@ impl Store {
             return;
         }
         let known = &mut self.known;
-        match gc::sweep(&self.root, &self.objects, (&self.held, known)) {
+        let held: Vec<Named> = self
+            .holds
+            .values()
+            .flatten()
+            .chain(&self.held)
+            .copied()
+            .collect();
+        match gc::sweep(&self.root, &self.objects, (&held, known)) {
             Ok(0) => {},
             Ok(n) => say(format_args!(
                 "stepanova: store: swept {n} old objects"
@@ -1039,6 +1091,15 @@ mod test {
     use stepanova_core::meta::Card;
     use stepanova_core::meta::Synced;
 
+    use stepanova_core::geom;
+    use stepanova_core::session;
+    use stepanova_core::session::Answer;
+    use stepanova_core::session::Params;
+    use stepanova_core::session::Session;
+    use stepanova_core::session::Turn;
+
+    use crate::store::backup::ASKING;
+    use crate::store::backup::Asked;
     use crate::store::backup::merged;
 
     use stepanova_core::version::Stamp;
@@ -1124,6 +1185,86 @@ mod test {
 
     fn load(tasks: &Sender<Task>, doc: DocID) -> Option<Loaded> {
         ask(tasks, |reply| Task::Load { reply, doc }).unwrap()
+    }
+
+    #[test]
+    fn questions_are_listed_as_their_turns_are_sent_taken_back_and_answered() {
+        let dir = root("asking");
+        let doc = fresh();
+        let mut store = Store::open(&dir).unwrap();
+        let mut live = Doc::new(Body::Session(Session { width: Sp(1 << 20) }));
+        let open = Body::Turn(Box::new(Turn::open()));
+        let first = Edit::Insert {
+            tree: Tree::leaf(GlyphID(1), open),
+            parent: GlyphID::ROOT,
+            at: 0,
+        };
+        live.apply(&first).unwrap();
+        store.task(Task::Create {
+            tree: live.tree(),
+            next: live.next(),
+            meta: meta(),
+            doc,
+        });
+        let line = vec![
+            geom::Point::new(Sp(0), Sp(100)),
+            geom::Point::new(Sp(1 << 20), Sp(100)),
+        ];
+        let params = Params::default();
+        let mut seq = 0;
+        let mut journal = |store: &mut Store, live: &mut Doc, edit: Edit| {
+            live.apply(&edit).unwrap();
+            seq += 1;
+            store.task(Task::Journal { edit, doc, seq });
+        };
+        let (one, two) = (Hash::of(b"one"), Hash::of(b"two"));
+        let turn = GlyphID(1);
+        let edit = session::cutoff(&live, turn, &line, params).unwrap();
+        journal(&mut store, &mut live, edit);
+        assert!(
+            store.asking().is_empty(),
+            "a cut asks nothing yet"
+        );
+        let edit = session::pend(&live, turn, one).unwrap();
+        journal(&mut store, &mut live, edit);
+        let asked = Asked {
+            ticket: one,
+            turn,
+            doc,
+        };
+        assert_eq!(store.asking(), [asked]);
+        let edit = session::cancel(&live, turn).unwrap();
+        journal(&mut store, &mut live, edit);
+        assert!(store.asking().is_empty());
+        assert_eq!(store.cancelling(), [one], "taken back");
+        store.task(Task::Taken(one));
+        assert!(store.cancelling().is_empty());
+        let edit = session::pend(&live, turn, two).unwrap();
+        journal(&mut store, &mut live, edit);
+        fs::remove_file(dir.join(ASKING)).unwrap();
+        assert!(store.asking().is_empty(), "the list was lost");
+        store.load(doc).unwrap();
+        assert_eq!(
+            store.asking().len(),
+            1,
+            "and found again on loading"
+        );
+        let answer = Answer {
+            reply: session::Reply {
+                blocks: Vec::new(),
+                source: String::new(),
+            },
+            context: Hash::of(b"context"),
+            label: "balanced · medium".into(),
+        };
+        let edit = session::answer(&live, &two, answer).unwrap();
+        journal(&mut store, &mut live, edit);
+        assert!(store.asking().is_empty(), "answered");
+        assert!(
+            store.cancelling().is_empty(),
+            "nothing to take back"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

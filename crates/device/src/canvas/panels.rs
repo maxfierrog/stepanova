@@ -147,6 +147,8 @@ pub(crate) enum Prompt {
     Send,
     /// Nothing: there is neither.
     Idle,
+    /// Nothing: the server is out of reach, so the cutoff is greyed too.
+    Offline,
 }
 
 /// One place in a panel.
@@ -336,7 +338,7 @@ impl Tool {
 impl Prompt {
     fn icon(self) -> Icon {
         match self {
-            Prompt::Send | Prompt::Idle => Icon::Prompt,
+            Prompt::Send | Prompt::Idle | Prompt::Offline => Icon::Prompt,
             Prompt::Cancel => Icon::Pending,
         }
     }
@@ -489,7 +491,8 @@ fn agent<I>(
         .iter()
         .zip(stack.items)
         .for_each(|(slot, area)| {
-            place(scene, *slot, area, kit, Bar::Agent, past)
+            let greyed = past || prompt == Prompt::Offline;
+            place(scene, *slot, area, kit, Bar::Agent, greyed)
         });
 }
 
@@ -658,7 +661,7 @@ fn place<I>(
         Slot::Prompt(prompt) => {
             let mode = match prompt {
                 Prompt::Send | Prompt::Cancel => live(Mode::Button),
-                Prompt::Idle => Mode::Greyed,
+                Prompt::Offline | Prompt::Idle => Mode::Greyed,
             };
             let id = Id::Prompt.into();
             widget::item(scene, id, area, prompt.icon(), mode)

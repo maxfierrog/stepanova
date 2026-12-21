@@ -44,6 +44,7 @@ use stepanova_core::session::Turn;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::version::Mint;
+use stepanova_core::wire::JobState;
 use tiny_skia::Pixmap;
 
 use std::hash::Hash;
@@ -87,6 +88,7 @@ use crate::ports::Minting;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::reader::worker::Done;
+use crate::store::backup::Asked;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
@@ -114,6 +116,7 @@ const BOX: i32 = 24;
 /// The open note and the instruments.
 pub(crate) struct Desk {
     buffer: Buffer,
+    online: bool,
     sheet: Sheet,
     kit: Kit,
 }
@@ -212,7 +215,34 @@ impl Desk {
             buffer: Buffer::default(),
             sheet: Sheet::default(),
             kit: Kit::default(),
+            online: false,
         }
+    }
+
+    /// Takes the server as reachable, or not: the agent needs it.
+    pub(crate) fn link(&mut self, online: bool) {
+        self.online = online;
+    }
+
+    /// Whether `doc` is the note on the desk.
+    pub(crate) fn holds(&self, doc: DocID) -> bool {
+        self.sheet.open && self.sheet.entry.doc == Some(doc)
+    }
+
+    /// Ends question `asked` of the session on the desk as `state` says
+    /// its job ended, journaled: its answer placed, or its turn returned
+    /// to its cutoff. Returns the area to repaint, if anything changed.
+    pub(crate) fn answered(
+        &mut self,
+        asked: &Asked,
+        state: JobState,
+        ports: &Ports,
+    ) -> Option<(Area, Class)> {
+        let doc = self.sheet.note.doc();
+        let edit = session::settle(doc, asked.turn, &asked.ticket, state)?;
+        let area = self.sheet.note.apply(&edit)?;
+        self.save(ports);
+        Some((area, Class::Ui))
     }
 
     /// Puts a new, empty note on the desk. Leave the old one first.
@@ -900,7 +930,7 @@ impl Desk {
     /// none: the stroke's wet look gives way to the cut, or is cleared.
     fn cut(&mut self, stroke: &Stroke) -> (Area, Class) {
         let wet = Shape::of(stroke, &self.sheet.note.view()).bounds;
-        let cut = match self.access().writable() {
+        let cut = match self.access().writable() && self.online {
             true => self
                 .sheet
                 .note
@@ -915,10 +945,13 @@ impl Desk {
 
     /// What the prompt item does, if a session is on the desk: sends the
     /// question above its fresh cutoff, or takes back the one waiting for
-    /// its answer, if the session may change.
+    /// its answer, if the session may change and the server is reachable.
     fn prompt(&self) -> Option<Prompt> {
         if !matches!(self.sheet.paper, Paper::Session(_)) {
             return None;
+        }
+        if !self.online {
+            return Some(Prompt::Offline);
         }
         let doc = self.sheet.note.doc();
         let last = doc
@@ -931,6 +964,33 @@ impl Desk {
             _ => Prompt::Idle,
         };
         Some(prompt)
+    }
+
+    /// Sends the question above the session's fresh cutoff: checkpoints
+    /// the session, marks the turn waiting under a ticket of that version
+    /// and the record marking it, and poses the question.
+    fn send(&mut self, ports: &Ports) -> Option<(Area, Class)> {
+        self.save(ports);
+        let id = self.sheet.entry.doc?;
+        let seq = self.sheet.entry.seq;
+        let head = ports.stamp(id, self.sheet.note.doc(), seq)?;
+        self.sheet.entry.kept();
+        let doc = self.sheet.note.doc();
+        let (asked, edit) = session::sent(doc, id, &head, seq + 1)?;
+        let area = self.sheet.note.apply(&edit)?;
+        self.save(ports);
+        ports.pose(asked);
+        Some((area, Class::Ui))
+    }
+
+    /// Takes back the session's question waiting for its answer, its turn
+    /// returned to its cutoff.
+    fn retract(&mut self, ports: &Ports) -> Option<(Area, Class)> {
+        let (ticket, edit) = session::withdrawn(self.sheet.note.doc())?;
+        let area = self.sheet.note.apply(&edit)?;
+        self.save(ports);
+        ports.retract(ticket);
+        Some((area, Class::Ui))
     }
 
     /// Arranges a session's turns anew if its note changed since they were
@@ -1019,6 +1079,11 @@ impl Desk {
                 if !self.access().writable() =>
             {
                 None
+            },
+            panels::Id::Prompt => match self.prompt()? {
+                Prompt::Cancel => self.retract(ports),
+                Prompt::Send => self.send(ports),
+                Prompt::Offline | Prompt::Idle => None,
             },
             panels::Id::Undo => {
                 let undone = self.sheet.note.undo();
@@ -2349,6 +2414,7 @@ pub(crate) mod test {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = Desk::new();
         desk.session(1620);
+        desk.link(true);
         let line = |desk: &Desk, y: i32| {
             let mark = Mark::ink(Width::Medium, Color::Black);
             let mut ink = Ink::new(mark, desk.sheet.note.view());

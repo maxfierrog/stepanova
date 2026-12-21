@@ -716,6 +716,8 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `server`                       | the server's base URL                    |
 | `served`                       | the identity of the server synced with   |
 | `deleting`                     | documents the server has yet to delete   |
+| `asking`                       | questions awaiting their answers         |
+| `cancelling`                   | questions to take back from the server   |
 | `coverless`                    | documents whose previews are not drawn   |
 | `covering`                     | the document whose preview is drawing    |
 | `suspect`                      | the document a `covering` mark named     |
@@ -737,13 +739,26 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   document is listed before its folder is removed, and dropped from the
   list once the server acknowledges its deletion. A pull never restores a
   document on the list.
+- `asking` holds one question per line, each line ending in a newline:
+  the session's `DocID`, the turn's `GlyphID` in decimal, and the ticket's
+  hash, separated by single spaces. `cancelling` holds one ticket hash per
+  line. Both follow the journal: a record setting a session's turn
+  `Pending` lists it in `asking`; one setting it to anything else drops
+  it, and lists its ticket in `cancelling` unless the turn is now
+  `Answered`. Loading a session lists its pending turns again, in case a
+  list was not written; deleting it moves its questions to `cancelling`.
+  The sync thread asks the server for each listed question until its job
+  ends, and drops a ticket from `cancelling` once the server took it back
+  or had finished with it. A question's figures fetched with its answer
+  are kept from sweeps, in memory, until it leaves `asking`.
 - `coverless` holds one `DocID` per line, each line ending in a newline.
   `covering` and `suspect` each hold one `DocID`, with no newline.
 
 ### Writes
 
 `FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `cursor`,
-`served`, `deleting`, `coverless` and `suspect` are replaced whole: written to `<name>.tmp`,
+`served`, `deleting`, `asking`, `cancelling`, `coverless` and `suspect`
+are replaced whole: written to `<name>.tmp`,
 synced, renamed over the file, and the directory synced. The app writes
 `covering` in place and deletes it when done.
 

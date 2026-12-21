@@ -24,6 +24,7 @@ use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
 use stepanova_core::version::Mint;
+use stepanova_core::wire::JobState;
 
 use std::cell::Cell;
 use std::fs;
@@ -40,6 +41,7 @@ use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
+use crate::store::backup::Asked;
 use crate::store::docs;
 use crate::store::docs::Reply;
 use crate::store::docs::Task;
@@ -77,6 +79,10 @@ pub(crate) enum Report {
     /// The server restored a document, or changed its entry, which is now
     /// this.
     Filed(DocID, Box<Meta>),
+    /// The agent is done with a question: where its job ended.
+    Answered(Asked, JobState),
+    /// The server can be reached, or cannot.
+    Link(bool),
     /// The screen has stopped.
     Quit,
 }
@@ -273,6 +279,18 @@ impl Ports {
         if shared {
             self.back(Command::Push(doc));
         }
+    }
+
+    /// Puts question `asked` to the agent: pushes its session, then asks,
+    /// until the agent is done with it.
+    pub(crate) fn pose(&self, asked: Asked) {
+        self.back(Command::Push(asked.doc));
+        self.back(Command::Ask(asked));
+    }
+
+    /// Takes back the question under `ticket`.
+    pub(crate) fn retract(&self, ticket: Hash) {
+        self.back(Command::Cancel(ticket));
     }
 
     /// Deletes `doc` for good.

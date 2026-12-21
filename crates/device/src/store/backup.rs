@@ -4,12 +4,19 @@
 //! of a document carries and what the server took of it, what the server
 //! holds that the device lacks or changed, and the device-root files that
 //! track the backup: the documents deleting, the feed's cursor, the server
-//! served, and its address.
+//! served, and its address, and the questions put to the agent: those
+//! awaiting their answers, and those to take back. Both lists follow the
+//! edits journaled: a session's turn set pending under a ticket is
+//! awaiting; set to anything but answered, its ticket is taken back.
 
 use anyhow::Result;
 use anyhow::bail;
 use stepanova_core::codec::open;
+use stepanova_core::edit::Edit;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
@@ -19,12 +26,15 @@ use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
+use stepanova_core::session::Stage;
+use stepanova_core::session::Turn;
 use stepanova_core::version;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
 
 use std::collections::HashSet;
+use std::fmt;
 use std::fs;
 use std::iter;
 
@@ -38,6 +48,8 @@ const UNTITLED: &str = "Untitled";
 const DELETING: &str = "deleting";
 const CURSOR: &str = "cursor";
 const SERVED: &str = "served";
+pub(super) const ASKING: &str = "asking";
+const CANCELLING: &str = "cancelling";
 
 /* API STRUCTURES */
 
@@ -76,9 +88,171 @@ pub(crate) struct Pulled {
     pub(crate) head: Option<Hash>,
 }
 
+/// A question awaiting its answer: the turn of session `doc` that asks it,
+/// under `ticket`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Asked {
+    pub(crate) ticket: Hash,
+    pub(crate) turn: GlyphID,
+    pub(crate) doc: DocID,
+}
+
 /* IMPLEMENTATIONS */
 
+impl Asked {
+    /// The question a line of `asking` names.
+    fn parse(line: &str) -> Option<Self> {
+        let mut words = line.split(' ');
+        let doc = DocID::parse(words.next()?)?;
+        let turn = GlyphID(words.next()?.parse().ok()?);
+        let ticket = Hash::parse(words.next()?)?;
+        Some(Asked { ticket, turn, doc })
+    }
+}
+
+impl fmt::Display for Asked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} {}", self.doc, self.turn.0, self.ticket)
+    }
+}
+
 impl Store {
+    /// The questions awaiting their answers.
+    pub(crate) fn asking(&self) -> Vec<Asked> {
+        self.listed(ASKING, Asked::parse)
+    }
+
+    /// The tickets of questions to take back from the server.
+    pub(crate) fn cancelling(&self) -> Vec<Hash> {
+        self.listed(CANCELLING, Hash::parse)
+    }
+
+    /// Keeps the questions as `edits`, journaled to `doc`, change them: a
+    /// turn set pending is listed as awaiting; one set to anything but
+    /// answered while awaiting is listed to take back.
+    pub(super) fn track(&mut self, doc: DocID, edit: &Edit) -> Result<()> {
+        let sets = sets(edit);
+        if sets.is_empty() {
+            return Ok(());
+        }
+        let turns: Vec<(GlyphID, Option<&Turn>)> = sets
+            .into_iter()
+            .map(|(id, body)| match body {
+                Body::Turn(turn) => (id, Some(&**turn)),
+                _ => (id, None),
+            })
+            .collect();
+        self.settle_asks(doc, &turns)
+    }
+
+    /// Keeps the questions as session `doc`, as loaded, holds them, in
+    /// case a list was not written as its edits were.
+    pub(super) fn reconcile(
+        &mut self,
+        doc: DocID,
+        content: &Doc,
+    ) -> Result<()> {
+        let listed: Vec<GlyphID> = self
+            .asking()
+            .into_iter()
+            .filter(|asked| asked.doc == doc)
+            .map(|asked| asked.turn)
+            .collect();
+        let turns: Vec<(GlyphID, Option<&Turn>)> = content
+            .kids(GlyphID::ROOT)
+            .iter()
+            .chain(&listed)
+            .map(|id| (*id, content.turn(*id)))
+            .collect();
+        self.settle_asks(doc, &turns)
+    }
+
+    /// Takes back every question of `doc`, as when it is deleted.
+    pub(super) fn abandon(&mut self, doc: DocID) -> Result<()> {
+        let turns: Vec<(GlyphID, Option<&Turn>)> = self
+            .asking()
+            .into_iter()
+            .filter(|asked| asked.doc == doc)
+            .map(|asked| (asked.turn, None))
+            .collect();
+        self.settle_asks(doc, &turns)
+    }
+
+    /// Stores `objects`, held for the question under `ticket` while it
+    /// awaits its answer.
+    pub(super) fn hold(
+        &mut self,
+        ticket: Hash,
+        objects: &[Vec<u8>],
+    ) -> Result<()> {
+        let names = objects
+            .iter()
+            .map(|bytes| Ok(Named::File(self.objects.put(bytes)?)))
+            .collect::<Result<Vec<Named>>>()?;
+        self.holds
+            .entry(ticket)
+            .or_default()
+            .extend(names);
+        Ok(())
+    }
+
+    /// Drops `ticket` from the questions to take back: the server took it
+    /// back, or had finished with it.
+    pub(super) fn taken(&self, ticket: Hash) -> Result<()> {
+        let mut cancelling = self.cancelling();
+        cancelling.retain(|kept| *kept != ticket);
+        self.list(CANCELLING, &cancelling)
+    }
+
+    /// Lists each of `turns` of session `doc` as it now stands: awaiting
+    /// if pending, taken back if it was awaiting and is not answered, and
+    /// otherwise not at all. Writes the lists only if they changed.
+    fn settle_asks(
+        &mut self,
+        doc: DocID,
+        turns: &[(GlyphID, Option<&Turn>)],
+    ) -> Result<()> {
+        let (asking, cancelling) = (self.asking(), self.cancelling());
+        let (mut awaiting, mut back) = (asking.clone(), cancelling.clone());
+        turns
+            .iter()
+            .for_each(|(turn, now)| {
+                let was = awaiting
+                    .iter()
+                    .position(|asked| asked.doc == doc && asked.turn == *turn)
+                    .map(|n| awaiting.remove(n));
+                match (now, was) {
+                    (Some(Turn::Ask(Stage::Pending { ticket, .. })), _) => {
+                        let (turn, ticket) = (*turn, *ticket);
+                        awaiting.push(Asked { ticket, turn, doc });
+                        back.extend(
+                            was.map(|was| was.ticket)
+                                .filter(|t| *t != ticket),
+                        );
+                    },
+                    (Some(Turn::Ask(Stage::Answered { .. })), _)
+                    | (_, None) => {},
+                    (_, Some(was)) => back.push(was.ticket),
+                }
+            });
+        let same = |a: &[Asked], b: &[Asked]| {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|asked| b.contains(asked))
+        };
+        if !same(&awaiting, &asking) {
+            self.list(ASKING, &awaiting)?;
+        }
+        if back != cancelling {
+            self.list(CANCELLING, &back)?;
+        }
+        self.holds.retain(|ticket, _| {
+            awaiting
+                .iter()
+                .any(|a| a.ticket == *ticket)
+        });
+        Ok(())
+    }
     /// Records that the server's feed was pulled up to sequence `next`.
     pub(super) fn advance(&self, next: u64) -> Result<()> {
         let next = next.to_string();
@@ -88,7 +262,7 @@ impl Store {
     /// The documents deleted on the device that the server has yet to take
     /// as deleted.
     pub(crate) fn pending(&self) -> Vec<DocID> {
-        self.listed(DELETING)
+        self.listed(DELETING, DocID::parse)
     }
 
     /// The sequence of the server's feed the device has pulled up to.
@@ -351,6 +525,18 @@ impl Store {
 /// The versions of `meta` once the server holds `theirs`, and how many of
 /// them the server holds: theirs if they extend the device's, or else the
 /// device's own, of which the server holds as many as it shares.
+/// The turns `edit` sets, and what to: a batch's in order.
+fn sets(edit: &Edit) -> Vec<(GlyphID, &Body)> {
+    match edit {
+        Edit::Batch(edits) => edits
+            .iter()
+            .flat_map(sets)
+            .collect(),
+        Edit::Set { id, body } => vec![(*id, body)],
+        Edit::Insert { .. } | Edit::Remove { .. } => Vec::new(),
+    }
+}
+
 fn versions(meta: &Meta, theirs: Vec<Mint>, count: u32) -> (Vec<Mint>, u32) {
     let ahead = !meta.unread() && theirs.starts_with(&meta.mints);
     let behind = meta.mints.starts_with(&theirs);

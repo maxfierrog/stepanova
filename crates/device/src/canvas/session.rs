@@ -21,12 +21,16 @@ use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
 use stepanova_core::session;
 use stepanova_core::session::Session;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
+use stepanova_core::wire::JobState;
 
 use crate::canvas::layout::Layout;
+use crate::store::backup::Asked;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::paint::Strip;
@@ -212,6 +216,61 @@ impl Bubble {
     }
 }
 
+/// The question the last turn of session `doc` asks above its fresh
+/// cutoff, sent from version `head` of document `id` by journal record
+/// `seq`: the question, and the edit marking its turn waiting for it.
+pub(crate) fn sent(
+    doc: &Doc,
+    id: DocID,
+    head: &Hash,
+    seq: u64,
+) -> Option<(Asked, Edit)> {
+    let turn = *doc.kids(GlyphID::ROOT).last()?;
+    let ticket = session::ticket(id, head, turn, seq);
+    let edit = session::pend(doc, turn, ticket)?;
+    Some((
+        Asked {
+            ticket,
+            turn,
+            doc: id,
+        },
+        edit,
+    ))
+}
+
+/// The question the last turn of session `doc` waits on, taken back: its
+/// ticket, and the edit returning the turn to its cutoff.
+pub(crate) fn withdrawn(doc: &Doc) -> Option<(Hash, Edit)> {
+    let turn = *doc.kids(GlyphID::ROOT).last()?;
+    let Some(Turn::Ask(Stage::Pending { ticket, .. })) = doc.turn(turn) else {
+        return None;
+    };
+    Some((*ticket, session::cancel(doc, turn)?))
+}
+
+/// What ends the question turn `turn` of `doc` asked under `ticket`, as
+/// `state` says its job ended: its answer placed under it; or, if it failed
+/// or was taken back, the turn returned to its fresh cutoff, unless it
+/// waits on another ticket by then.
+pub(crate) fn settle(
+    doc: &Doc,
+    turn: GlyphID,
+    ticket: &Hash,
+    state: JobState,
+) -> Option<Edit> {
+    let waits = matches!(
+        doc.turn(turn),
+        Some(Turn::Ask(Stage::Pending { ticket: t, .. })) if t == ticket
+    );
+    match state {
+        JobState::Done(answer) => session::answer(doc, ticket, answer),
+        JobState::Failed(_) | JobState::Cancelled if waits => {
+            session::cancel(doc, turn)
+        },
+        JobState::Failed(_) | JobState::Cancelled | JobState::Running => None,
+    }
+}
+
 /// A new session: one turn, open to writing.
 pub(crate) fn blank() -> Doc {
     let width = Scale::PANEL.sp(DESIGN);
@@ -295,7 +354,6 @@ fn area(view: &Viewport, rect: Rect) -> Area {
 mod test {
     use super::*;
 
-    use stepanova_core::hash::Hash;
     use stepanova_core::session::Cut;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Params;

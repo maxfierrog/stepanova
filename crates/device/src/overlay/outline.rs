@@ -4,8 +4,8 @@
 //! reading panel, listing the PDF's outline with each entry's page. Top-level
 //! entries are full rows, and the section being read is marked by a bar and
 //! set in medium; nested entries are indented under a dash, in grey. Tapping
-//! an entry goes to its page; the close button or a tap outside closes the
-//! card. A thin white margin stops the page beneath short of its border.
+//! an entry goes to its page; a drag scrolls the entries by whole rows; the
+//! close button or a tap outside closes the card. A thin white margin stops the page beneath short of its border.
 
 use std::hash::Hash;
 
@@ -48,23 +48,26 @@ pub(crate) enum Id {
 /* IMPLEMENTATIONS */
 
 /// Adds the overlay for `entries` of the document `title`, read at page
-/// `page`, on a `size` screen. As many entries as fit are shown, from the
-/// first, or from the section being read if it would not fit otherwise.
+/// `page`, on a `size` screen. As many entries as fit are shown, from
+/// `first`, if the card was scrolled, or else from the first, or from the
+/// section being read if it would not fit otherwise.
 pub(crate) fn view<I>(
     scene: &mut Scene<I>,
     size: (i32, i32),
     title: &str,
-    entries: &[Heading],
-    page: usize,
+    (entries, page, first): (&[Heading], usize, Option<usize>),
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
-    let room = size.1 - 2 * MARGIN - HEADER - FOOT;
+    let room = room(size);
     let current = section(entries, page);
+    let from = first
+        .unwrap_or_else(|| start(entries, current, room))
+        .min(full(entries, room));
     let shown: Vec<(usize, &Heading, i32)> = entries
         .iter()
         .enumerate()
-        .skip(start(entries, current, room))
+        .skip(from)
         .scan(0, |top, (n, entry)| {
             let at = *top;
             *top += height(entry);
@@ -98,7 +101,43 @@ pub(crate) fn view<I>(
         });
 }
 
+/// The first entry shown after a drag of `dy` pixels down, from `first`,
+/// or from where the card opens if it was not scrolled, for `entries` read
+/// at page `page` on a `size` screen: in whole rows, never before the
+/// first entry, nor past where the card is full to the end.
+pub(crate) fn scrolled(
+    (entries, page): (&[Heading], usize),
+    size: (i32, i32),
+    (first, dy): (Option<usize>, i32),
+) -> usize {
+    let room = room(size);
+    let from = first.unwrap_or_else(|| {
+        let current = section(entries, page);
+        start(entries, current, room)
+    });
+    let to = from as i64 - i64::from(dy / ROW);
+    to.clamp(0, full(entries, room) as i64) as usize
+}
+
 /* Utilities for view */
+
+/// The height the entries have on a `size` screen.
+fn room(size: (i32, i32)) -> i32 {
+    size.1 - 2 * MARGIN - HEADER - FOOT
+}
+
+/// The latest first entry that keeps a card of `room` full to the end.
+fn full(entries: &[Heading], room: i32) -> usize {
+    (0..entries.len())
+        .find(|s| {
+            entries[*s..]
+                .iter()
+                .map(height)
+                .sum::<i32>()
+                <= room
+        })
+        .unwrap_or(0)
+}
 
 /// The top-level entry of the section that page `page` is in.
 fn section(entries: &[Heading], page: usize) -> Option<usize> {
@@ -125,10 +164,7 @@ fn start(entries: &[Heading], current: Option<usize>, room: i32) -> usize {
     let centred = (0..=current)
         .find(|s| span(*s, current + 1) <= room / 2)
         .unwrap_or(current);
-    let full = (0..entries.len())
-        .find(|s| span(*s, entries.len()) <= room)
-        .unwrap_or(0);
-    centred.min(full)
+    centred.min(full(entries, room))
 }
 
 fn height(entry: &Heading) -> i32 {
@@ -190,6 +226,29 @@ mod test {
 
     use crate::ui::geom::Point;
 
+    #[test]
+    fn a_drag_scrolls_the_outline_by_rows_within_its_ends() {
+        let entries: Vec<Heading> = (0..60)
+            .map(|n| Heading {
+                title: format!("Chapter {n}"),
+                page: Some(n),
+                depth: 0,
+            })
+            .collect();
+        let size = (1620, 2160);
+        let shown = room(size) / ROW;
+        let at = |first, dy| scrolled((&entries, 0), size, (first, dy));
+        assert_eq!(
+            at(None, -10 * ROW),
+            10,
+            "up the list from the top"
+        );
+        assert_eq!(at(Some(10), 5 * ROW), 5);
+        assert_eq!(at(Some(2), 5 * ROW), 0, "never before the first");
+        let last = (60 - shown) as usize;
+        assert_eq!(at(Some(30), -100 * ROW), last, "never past full");
+    }
+
     fn entries() -> Vec<Heading> {
         let entry = |title: &str, page, depth| Heading {
             title: title.to_owned(),
@@ -220,7 +279,12 @@ mod test {
             })
             .collect();
         let mut scene: Scene<Id> = Scene::new();
-        view(&mut scene, (1620, 2160), "Long", &chapters, 455);
+        view(
+            &mut scene,
+            (1620, 2160),
+            "Long",
+            (&chapters, 455, None),
+        );
         let shown = |n| {
             scene
                 .nodes()
@@ -229,7 +293,12 @@ mod test {
         };
         assert!(shown(45) && !shown(0));
         let mut scene: Scene<Id> = Scene::new();
-        view(&mut scene, (1620, 2160), "Long", &chapters, 5);
+        view(
+            &mut scene,
+            (1620, 2160),
+            "Long",
+            (&chapters, 5, None),
+        );
         assert!(
             scene
                 .nodes()
@@ -254,7 +323,12 @@ mod test {
             .chain(chapters)
             .collect();
         let mut scene: Scene<Id> = Scene::new();
-        view(&mut scene, (1620, 2160), "Book", &entries, 455);
+        view(
+            &mut scene,
+            (1620, 2160),
+            "Book",
+            (&entries, 455, None),
+        );
         let shown = |n| {
             scene
                 .nodes()
@@ -280,7 +354,12 @@ mod test {
             })
             .collect();
         let mut scene: Scene<Id> = Scene::new();
-        view(&mut scene, (1620, 2160), "Long", &chapters, 595);
+        view(
+            &mut scene,
+            (1620, 2160),
+            "Long",
+            (&chapters, 595, None),
+        );
         let count = (0..60)
             .filter(|n| {
                 scene
@@ -295,7 +374,12 @@ mod test {
     #[test]
     fn entries_answer_taps_and_outside_closes() {
         let mut scene: Scene<Id> = Scene::new();
-        view(&mut scene, (1620, 2160), "Measure", &entries(), 3);
+        view(
+            &mut scene,
+            (1620, 2160),
+            "Measure",
+            (&entries(), 3, None),
+        );
         let card = HEADER + 2 * ROW + 2 * NESTED + FOOT;
         let top = (2160 - card) / 2 + HEADER;
         let hit = |y| scene.hit(Point::new(400, y));

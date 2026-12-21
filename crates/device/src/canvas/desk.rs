@@ -172,7 +172,8 @@ struct Ground {
 enum Card {
     Destinations(Destinations),
     Versions(Versions),
-    Outline,
+    /// The outline, from its first entry shown, once scrolled.
+    Outline(Option<usize>),
 }
 
 /// A past version on view, read-only, in place of the working copy: what
@@ -904,7 +905,7 @@ impl Desk {
             panels::Id::Contents => {
                 let reading = self.sheet.reading.as_ref()?;
                 if !reading.contents().is_empty() {
-                    self.sheet.card = Some(Card::Outline);
+                    self.sheet.card = Some(Card::Outline(None));
                 }
                 None
             },
@@ -933,11 +934,33 @@ impl Desk {
     /// pixels down on a `size` screen; the note itself moves with two
     /// fingers.
     pub(crate) fn drag(&mut self, dy: i32, size: (i32, i32)) {
-        let Some(Card::Versions(mut versions)) = self.sheet.card.take() else {
-            return;
+        let card = match self.sheet.card.take() {
+            Some(Card::Versions(mut versions)) => {
+                versions.drag(dy, size, &self.timeline());
+                Some(Card::Versions(versions))
+            },
+            Some(Card::Outline(first)) => {
+                Some(Card::Outline(self.scrolled(first, dy, size)))
+            },
+            other => other,
         };
-        versions.drag(dy, size, &self.timeline());
-        self.sheet.card = Some(Card::Versions(versions));
+        self.sheet.card = card;
+    }
+
+    /// The outline's first entry shown after a drag of `dy` pixels down on
+    /// a `size` screen, from `first`.
+    fn scrolled(
+        &self,
+        first: Option<usize>,
+        dy: i32,
+        size: (i32, i32),
+    ) -> Option<usize> {
+        let Some(reading) = &self.sheet.reading else {
+            return first;
+        };
+        let page = reading.current(&self.sheet.note.view());
+        let read = (reading.contents(), page);
+        Some(outline::scrolled(read, size, (first, dy)))
     }
 
     /// Moves the view after a pinch, unless a card is over the note.
@@ -1156,9 +1179,10 @@ impl Desk {
             (Some(Card::Versions(overlay)), _) => {
                 overlay.view(scene, size, &self.timeline());
             },
-            (Some(Card::Outline), Some(reading)) => {
+            (Some(Card::Outline(first)), Some(reading)) => {
                 let page = reading.current(&self.sheet.note.view());
-                outline::view(scene, size, title, reading.contents(), page);
+                let entries = reading.contents();
+                outline::view(scene, size, title, (entries, page, *first));
             },
             (Some(Card::Destinations(card)), _) => {
                 if let Some(region) = self.region(card.key) {
@@ -1763,7 +1787,7 @@ pub(crate) mod test {
                 .map(|(_, c)| c)
         };
         assert_eq!(class(&mut desk, &jobs[0]), Some(Class::Page));
-        desk.sheet.card = Some(Card::Outline);
+        desk.sheet.card = Some(Card::Outline(None));
         assert_eq!(
             class(&mut desk, &jobs[1]),
             Some(Class::Ui),
@@ -1829,9 +1853,10 @@ pub(crate) mod test {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
         let size = (1620, 2160);
-        desk.sheet.card = Some(Card::Outline);
+        desk.sheet.card = Some(Card::Outline(None));
         desk.tap(Id::Outline(outline::Id::Card), &ports, size);
-        let open = |desk: &Desk| matches!(desk.sheet.card, Some(Card::Outline));
+        let open =
+            |desk: &Desk| matches!(desk.sheet.card, Some(Card::Outline(_)));
         assert!(open(&desk), "a tap on the card keeps it");
         desk.tap(Id::Outline(outline::Id::Outside), &ports, size);
         assert!(!open(&desk), "a tap outside closes it");

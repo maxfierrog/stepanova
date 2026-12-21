@@ -13,16 +13,11 @@ use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Shape;
 use stepanova_core::glyph::GlyphID;
-use stepanova_core::glyph::PRESSURE;
-use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
 
 use crate::canvas::panels::Tool;
 use crate::ui::geom::Area;
 use crate::ui::ink;
-use crate::ui::ink::Color;
-use crate::ui::ink::Mark;
-use crate::ui::ink::Width;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY_STRONG;
 use crate::ui::viewport::Viewport;
@@ -98,17 +93,7 @@ impl Selection {
                 Point::new(rect.min.x, rect.max.y),
             ],
         };
-        let spots: Vec<Spot> = corners
-            .iter()
-            .chain(corners.first())
-            .map(|at| Spot {
-                pressure: PRESSURE,
-                at: *at,
-            })
-            .collect();
-        let mark = Mark::ink(Width::Thin, Color::Black);
-        let stroke = Stroke::new(mark.brush, mark.paint, &spots)?;
-        Some(ink::Shape::of(&stroke, view))
+        ink::outline(&corners, view)
     }
 
     /// Adds the menu by the selection, seen at `view`, on a `size` screen;

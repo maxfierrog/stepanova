@@ -191,6 +191,12 @@ const LASSO: &[&str] = &[
     "M9 19C9 23 12 25 12 29",
 ];
 const RECT: &[&str] = &["M6 11V6H11M23 6H28V11M28 23V28H23M11 28H6V23"];
+const PASTE: &[&str] = &[
+    "M10 9H24C25.1046 9 26 9.89543 26 11V27C26 28.1046 25.1046 29 24 \
+     29H10C8.89543 29 8 28.1046 8 27V11C8 9.89543 8.89543 9 10 9Z",
+    "M13 9V6H21V9",
+    "M12 17H22M12 22H19",
+];
 const VERSION: &[&str] = &[
     "M3 17H11M23 17H31",
     "M23 17C23 20.3137 20.3137 23 17 23C13.6863 23 11 20.3137 11 17C11 \
@@ -377,6 +383,8 @@ pub(crate) enum Icon {
     Lasso,
     /// Four corners: the rectangle selection.
     Rect,
+    /// A clipboard: the paste tool.
+    Paste,
 }
 
 /* IMPLEMENTATIONS */
@@ -516,6 +524,7 @@ impl Icon {
             Icon::Fork => FORK,
             Icon::Lasso => LASSO,
             Icon::Rect => RECT,
+            Icon::Paste => PASTE,
             _ => &[],
         }
     }
@@ -600,6 +609,7 @@ mod test {
             Icon::Fork,
             Icon::Lasso,
             Icon::Rect,
+            Icon::Paste,
         ]
         .into_iter()
         .for_each(|icon| {

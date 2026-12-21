@@ -40,7 +40,12 @@ const COLORS: [Color; 5] = [
     Color::Green,
 ];
 const WIDTHS: [Width; 3] = [Width::Thin, Width::Medium, Width::Thick];
-const TOOLS: [Tool; 3] = [Tool::Pen, Tool::Highlighter, Tool::Eraser];
+const TOOLS: [Tool; 4] = [
+    Tool::Pen,
+    Tool::Highlighter,
+    Tool::Eraser,
+    Tool::Paste,
+];
 const RULE: (f32, f32) = (58.0, 12.0);
 const PAGE: f32 = 72.0;
 const CORNER: i32 = 102;
@@ -107,6 +112,9 @@ pub(crate) enum Tool {
     Eraser,
     /// Selects what a drawn rectangle encloses.
     Rect,
+    /// Places the newest copy or link where the pen touches, then gives
+    /// the pen back to the instrument held before.
+    Paste,
     #[default]
     Pen,
 }
@@ -133,6 +141,7 @@ enum Slot {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Kit {
     pub(crate) panels: Panels,
+    pub(crate) before: Tool,
     pub(crate) held: Tool,
     pub(crate) pen: Pen,
 }
@@ -178,7 +187,7 @@ impl Kit {
     pub(crate) fn nib(&self) -> Nib {
         match self.held {
             Tool::Pen => Nib::Mark(Mark::ink(self.pen.width, self.pen.color)),
-            Tool::Lasso | Tool::Rect => {
+            Tool::Lasso | Tool::Rect | Tool::Paste => {
                 Nib::Mark(Mark::ink(Width::Thin, Color::Black))
             },
             Tool::Highlighter => Nib::Mark(Mark::highlight()),
@@ -195,6 +204,7 @@ impl Kit {
                 None
             },
             Id::Tool(tool) => {
+                self.before = self.held;
                 self.held = tool;
                 Some(self.nib())
             },
@@ -258,6 +268,7 @@ impl Tool {
             Tool::Eraser => Icon::Eraser,
             Tool::Lasso => Icon::Lasso,
             Tool::Rect => Icon::Rect,
+            Tool::Paste => Icon::Paste,
             Tool::Pen => Icon::Pen,
         }
     }
@@ -268,6 +279,11 @@ impl Tool {
     /// note, even one that cannot change.
     pub(crate) fn selects(self) -> bool {
         matches!(self, Tool::Lasso | Tool::Rect)
+    }
+
+    /// Whether the instrument places something rather than marks.
+    pub(crate) fn places(self) -> bool {
+        self == Tool::Paste
     }
 }
 
@@ -532,9 +548,11 @@ mod test {
     #[test]
     fn panels_sit_where_figma_puts_them() {
         let scene = scene(&Kit::default());
-        let pen = scene.hit(Point::new(33, 1033));
+        let pen = scene.hit(Point::new(33, 1002));
         assert_eq!(pen, Some(Id::Tool(Tool::Pen)));
-        let eraser = scene.hit(Point::new(33, 1157));
+        let eraser = scene.hit(Point::new(33, 1126));
+        let paste = scene.hit(Point::new(33, 1188));
+        assert_eq!(paste, Some(Id::Tool(Tool::Paste)));
         assert_eq!(eraser, Some(Id::Tool(Tool::Eraser)));
         assert_eq!(scene.hit(Point::new(1235, 33)), Some(Id::Undo));
         assert_eq!(scene.hit(Point::new(1297, 33)), Some(Id::Redo));
@@ -543,7 +561,7 @@ mod test {
         let rect = scene.hit(Point::new(1421, 33));
         assert_eq!(rect, Some(Id::Tool(Tool::Rect)));
         assert_eq!(scene.hit(Point::new(1483, 33)), Some(Id::Version));
-        let grip = scene.hit(Point::new(33, 985));
+        let grip = scene.hit(Point::new(33, 954));
         assert_eq!(grip, Some(Id::Grip(Bar::Markup)));
         assert_eq!(scene.hit(Point::new(800, 1000)), None);
     }
@@ -554,7 +572,7 @@ mod test {
         assert_eq!(kit.tap(Id::Tool(Tool::Pen)), None);
         assert!(kit.panels.params);
         let scene = scene(&kit);
-        let thick = scene.hit(Point::new(33, 1095));
+        let thick = scene.hit(Point::new(33, 1126));
         assert_eq!(thick, Some(Id::Width(Width::Thick)));
         let nib = kit.tap(Id::Color(Color::Red));
         let mark = Mark::ink(Width::Medium, Color::Red);
@@ -576,8 +594,8 @@ mod test {
         kit.tap(Id::Grip(Bar::Markup));
         kit.tap(Id::Grip(Bar::Edit));
         let scene = scene(&kit);
-        assert_eq!(scene.hit(Point::new(33, 1033)), None);
-        let tab = scene.hit(Point::new(15, 985));
+        assert_eq!(scene.hit(Point::new(33, 1002)), None);
+        let tab = scene.hit(Point::new(15, 954));
         assert_eq!(tab, Some(Id::Grip(Bar::Markup)));
         assert_eq!(
             scene.hit(Point::new(1184, 15)),

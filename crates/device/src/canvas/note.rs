@@ -9,11 +9,13 @@
 //! applied, for the journal.
 
 use std::collections::BTreeMap;
+use std::iter;
 use std::mem;
 
 use stepanova_core::capture;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom;
+use stepanova_core::geom::Place;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -82,11 +84,7 @@ impl Note {
         self.shapes = self
             .order()
             .into_iter()
-            .filter_map(|(id, frame)| {
-                let shape =
-                    Shape::glyph(self.doc.body(id)?, &view.within(frame));
-                Some((id, shape?))
-            })
+            .flat_map(|(id, frame)| self.shaped(id, frame, &view))
             .collect();
     }
 
@@ -166,6 +164,17 @@ impl Note {
             .collect()
     }
 
+    /// Pastes `entry` on the canvas with its top left at `at`, in
+    /// document space. Returns the area to repaint.
+    pub(crate) fn paste(&mut self, entry: &Tree, at: geom::Point) -> Area {
+        let Some(place) = Place::new(1, 1, at) else {
+            return Area::default();
+        };
+        let end = self.doc.kids(GlyphID::ROOT).len() as u32;
+        let edit = capture::paste(&self.doc, GlyphID::ROOT, end, entry, place);
+        self.record(edit)
+    }
+
     /// Removes the glyphs `ids` in one undo step. Returns the area to
     /// repaint.
     pub(crate) fn remove(&mut self, ids: &[GlyphID]) -> Area {
@@ -183,6 +192,9 @@ impl Note {
         let gone: Vec<Edit> = self
             .shapes
             .iter()
+            .filter(|(id, _)| {
+                matches!(self.doc.body(**id), Some(Body::Stroke(_)))
+            })
             .filter(|(_, shape)| shape.near(at, REACH))
             .map(|(id, _)| Edit::Remove { id: *id })
             .collect();
@@ -254,7 +266,7 @@ impl Note {
         let ids: Vec<GlyphID> = self
             .order()
             .into_iter()
-            .map(|(id, _)| id)
+            .flat_map(|(id, _)| self.layers(id))
             .collect();
         ids.into_iter()
             .filter_map(|id| self.shapes.get(&id))
@@ -264,9 +276,8 @@ impl Note {
     pub(crate) fn shapes_at(&self, view: Viewport) -> Vec<Shape> {
         self.order()
             .into_iter()
-            .filter_map(|(id, frame)| {
-                Shape::glyph(self.doc.body(id)?, &view.within(frame))
-            })
+            .flat_map(|(id, frame)| self.shaped(id, frame, &view))
+            .map(|(_, shape)| shape)
             .collect()
     }
 
@@ -341,10 +352,22 @@ impl Note {
                     .map_or(geom::Point::default(), |n| self.frame(n));
                 self.show(tree, frame)
             },
-            Edit::Remove { id } => self
-                .shapes
-                .remove(id)
-                .map_or(Area::default(), |s| s.bounds),
+            Edit::Remove { id } => {
+                let gone = self
+                    .shapes
+                    .remove(id)
+                    .map_or(Area::default(), |s| s.bounds);
+                let doc = &self.doc;
+                let mut area = gone;
+                self.shapes.retain(|kept, shape| {
+                    let here = doc.body(*kept).is_some();
+                    if !here {
+                        area = area.join(shape.bounds);
+                    }
+                    here
+                });
+                area
+            },
             Edit::Batch(edits) => edits
                 .iter()
                 .map(|e| self.sync(e))
@@ -353,13 +376,99 @@ impl Note {
     }
 
     fn show(&mut self, tree: &Tree, frame: geom::Point) -> Area {
-        let Some(shape) = Shape::glyph(&tree.body, &self.view.within(frame))
-        else {
-            return Area::default();
-        };
-        let bounds = shape.bounds;
-        self.shapes.insert(tree.id, shape);
+        let view = self.view;
+        let shaped = self.shaped(tree.id, frame, &view);
+        let bounds = shaped
+            .iter()
+            .map(|(_, shape)| shape.bounds)
+            .fold(Area::default(), Area::join);
+        self.shapes.extend(shaped);
         bounds
+    }
+
+    /// The shapes of glyph `id`, its frame's origin at `frame` in document
+    /// space, seen at `view`: a stroke's own, or a portal's frame and then
+    /// what it holds, moved to where the portal sits.
+    fn shaped(
+        &self,
+        id: GlyphID,
+        frame: geom::Point,
+        view: &Viewport,
+    ) -> Vec<(GlyphID, Shape)> {
+        let Some(body) = self.doc.body(id) else {
+            return Vec::new();
+        };
+        let Body::Portal(portal) = body else {
+            let shape = Shape::glyph(body, &view.within(frame));
+            return shape
+                .map(|shape| (id, shape))
+                .into_iter()
+                .collect();
+        };
+        let place = self
+            .doc
+            .place(id)
+            .unwrap_or(Place::IDENTITY);
+        let corner = place.apply(geom::Point::default());
+        let origin = geom::Point::new(
+            Sp(frame.x.0 + corner.x.0),
+            Sp(frame.y.0 + corner.y.0),
+        );
+        let outline = portal
+            .mask
+            .iter()
+            .map(geom::Shape::bounds)
+            .reduce(|a, b| geom::Rect {
+                min: geom::Point::new(
+                    a.min.x.min(b.min.x),
+                    a.min.y.min(b.min.y),
+                ),
+                max: geom::Point::new(
+                    a.max.x.max(b.max.x),
+                    a.max.y.max(b.max.y),
+                ),
+            })
+            .and_then(|bounds| {
+                ink::outline(&corners(bounds), &view.within(origin))
+            });
+        let inner: Vec<(GlyphID, Shape)> = self
+            .held(id)
+            .into_iter()
+            .flat_map(|kid| self.shaped(kid, origin, view))
+            .collect();
+        outline
+            .map(|shape| (id, shape))
+            .into_iter()
+            .chain(inner)
+            .collect()
+    }
+
+    /// What portal `id` holds, in z-order: its snap's glyphs, then its
+    /// annotations.
+    fn held(&self, id: GlyphID) -> Vec<GlyphID> {
+        self.doc
+            .kids(id)
+            .iter()
+            .flat_map(|kid| match self.doc.body(*kid) {
+                Some(Body::Snap) => self.doc.kids(*kid).to_vec(),
+                _ => vec![*kid],
+            })
+            .collect()
+    }
+
+    /// Glyph `id` and what it holds, in the order they are painted.
+    fn layers(&self, id: GlyphID) -> Vec<GlyphID> {
+        let inner = match self.doc.body(id) {
+            Some(Body::Portal(_)) => self.held(id),
+            _ => Vec::new(),
+        };
+        iter::once(id)
+            .chain(
+                inner
+                    .into_iter()
+                    .flat_map(|kid| self.layers(kid)),
+            )
+            .collect()
     }
 }
 
@@ -383,6 +492,16 @@ fn flat(edit: Edit) -> impl Iterator<Item = Edit> {
         edit => vec![edit],
     }
     .into_iter()
+}
+
+/// The corners of `rect`, around from its top left.
+fn corners(rect: geom::Rect) -> [geom::Point; 4] {
+    [
+        rect.min,
+        geom::Point::new(rect.max.x, rect.min.y),
+        rect.max,
+        geom::Point::new(rect.min.x, rect.max.y),
+    ]
 }
 
 /// `shape`, drawn in document space, in the space of a frame whose origin

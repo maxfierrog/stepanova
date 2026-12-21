@@ -8,6 +8,7 @@
 //! and coloured ink and highlights are dithered while wet and settle to
 //! their tone afterwards.
 
+use stepanova_core::geom;
 use stepanova_core::geom::Scale;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Brush;
@@ -247,6 +248,25 @@ impl Ink {
     pub(crate) fn glyph(&self) -> Option<Stroke> {
         Stroke::new(self.mark.brush, self.mark.paint, &self.spots)
     }
+}
+
+/// A thin line along the closed outline through `corners`, in document
+/// space, as the panel shows it at `view`; none without corners.
+pub(crate) fn outline(
+    corners: &[geom::Point],
+    view: &Viewport,
+) -> Option<Shape> {
+    let spots: Vec<Spot> = corners
+        .iter()
+        .chain(corners.first())
+        .map(|at| Spot {
+            pressure: PRESSURE,
+            at: *at,
+        })
+        .collect();
+    let mark = Mark::ink(Width::Thin, Color::Black);
+    let stroke = Stroke::new(mark.brush, mark.paint, &spots)?;
+    Some(Shape::of(&stroke, view))
 }
 
 impl Shape {

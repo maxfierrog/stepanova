@@ -179,6 +179,24 @@ impl Ports {
         self.ask(|reply| Task::Media { reply, media })
     }
 
+    /// Checkpoints `doc` as `content` stands at journal record `seq`; the
+    /// checkpoint, or nothing if it could not be written.
+    pub(crate) fn stamp(
+        &self,
+        doc: DocID,
+        content: &Doc,
+        seq: u64,
+    ) -> Option<Hash> {
+        let (tree, next) = (content.tree(), content.next());
+        self.ask(|reply| Task::Stamp {
+            reply,
+            tree,
+            next,
+            seq,
+            doc,
+        })
+    }
+
     /// Mints `doc` as `minting` has it; its versions after, or nothing if
     /// the version could not be written.
     pub(crate) fn mint(

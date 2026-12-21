@@ -754,12 +754,13 @@ mod test {
     use crate::ui::ink::Nib;
     use crate::ui::ink::Width;
     use crate::ui::keyboard::Key;
+    use crate::ui::scene::Look;
     use crate::ui::viewport::Viewport;
 
     const THUMB: Point = Point { x: 200, y: 300 };
     const BLANK: Point = Point { x: 200, y: 500 };
     const UNDO: Point = Point { x: 1235, y: 33 };
-    const PEN: Point = Point { x: 33, y: 1033 };
+    const PEN: Point = Point { x: 33, y: 1002 };
 
     fn app() -> (App, Receiver<Input>, Receiver<Task>) {
         let (tx, rx) = channel();
@@ -1075,6 +1076,66 @@ mod test {
         assert!(find(&app, Id::from(Act::Delete)).is_none());
         tap(&mut app, Id::from(panels::Id::Undo));
         assert_eq!(app.desk.len(), 1, "and undone in one step");
+    }
+
+    #[test]
+    fn a_copy_pastes_as_a_portal_and_the_pen_goes_back() {
+        let (mut app, dir) = stored("paste");
+        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let tap = |app: &mut App, id: Id| {
+            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
+            act(app, Report::Tap(at));
+        };
+        tap(
+            &mut app,
+            Id::from(panels::Id::Tool(panels::Tool::Lasso)),
+        );
+        let mark = Mark::ink(Width::Thin, Color::Black);
+        let mut lasso = Ink::new(mark, Viewport::default());
+        [
+            (450, 450),
+            (760, 450),
+            (760, 580),
+            (450, 580),
+            (450, 460),
+        ]
+        .into_iter()
+        .for_each(|(x, y)| {
+            lasso.push(Point::new(x, y), 100);
+        });
+        act(
+            &mut app,
+            Report::Stroke(2, lasso.glyph().unwrap()),
+        );
+        tap(&mut app, Id::from(Act::Copy));
+        tap(
+            &mut app,
+            Id::from(panels::Id::Tool(panels::Tool::Paste)),
+        );
+        let mut touch = Ink::new(mark, Viewport::default());
+        touch.push(Point::new(500, 1200), 100);
+        act(
+            &mut app,
+            Report::Stroke(3, touch.glyph().unwrap()),
+        );
+        assert_eq!(
+            app.desk.len(),
+            3,
+            "the stroke, and the portal's frame and copy"
+        );
+        let lasso = Id::from(panels::Id::Tool(panels::Tool::Lasso));
+        let held = app
+            .scene
+            .nodes()
+            .iter()
+            .any(|node| {
+                node.id == lasso && matches!(node.look, Look::Fill { .. })
+            });
+        assert!(held, "the pen goes back to the lasso");
+        drop(app);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

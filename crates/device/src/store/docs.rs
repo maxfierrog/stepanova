@@ -114,6 +114,16 @@ pub(crate) enum Task {
     /// Replaces a document's catalog entry, all but its versions, which
     /// only [`Task::Mint`] adds to.
     Meta { doc: DocID, meta: Meta },
+    /// Checkpoints a document as it stands, at journal record `seq`, and
+    /// answers on `reply` with that checkpoint, or nothing if it could not
+    /// be written.
+    Stamp {
+        reply: Sender<Option<Hash>>,
+        tree: Tree,
+        next: u64,
+        seq: u64,
+        doc: DocID,
+    },
     /// Checkpoints a document as it stands, mints that checkpoint, and
     /// answers on `reply` with the document's versions, or nothing if the
     /// version could not be written.
@@ -382,6 +392,19 @@ impl Store {
                 self.delete(doc)
             },
             Task::Meta { doc, meta } => self.file(doc, meta),
+            Task::Stamp {
+                reply,
+                tree,
+                next,
+                seq,
+                doc,
+            } => {
+                let stamped = self
+                    .checkpoint(doc, seq, tree, next)
+                    .and_then(|()| Ok(self.refs(doc)?.head));
+                let _ = reply.send(stamped.as_ref().ok().copied());
+                stamped.map(drop)
+            },
             Task::Mint {
                 reply,
                 minting,

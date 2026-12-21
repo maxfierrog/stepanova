@@ -11,14 +11,18 @@
 //! the note as it stands, shows past ones read-only in its place, and forks
 //! them into new documents.
 
+use stepanova_core::capture;
+use stepanova_core::capture::Source;
 use stepanova_core::digest::Print;
 use stepanova_core::digest::digest;
 use stepanova_core::geom;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
+use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash as Digest;
 use stepanova_core::meta::Meta;
+use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Open;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
@@ -66,6 +70,7 @@ use crate::ui::viewport::Viewport;
 /* CONSTANTS */
 
 const QUIET: Duration = Duration::from_secs(60);
+const BUFFER: usize = 6;
 
 /* API STRUCTURES */
 
@@ -73,6 +78,7 @@ const QUIET: Duration = Duration::from_secs(60);
 pub(crate) struct Desk {
     chosen: Option<Selection>,
     reading: Option<Reading>,
+    buffer: Vec<Tree>,
     card: Option<Card>,
     past: Option<Past>,
     entry: Entry,
@@ -129,6 +135,7 @@ impl Desk {
             note: Note::default(),
             kit: Kit::default(),
             reading: None,
+            buffer: Vec::new(),
             chosen: None,
             past: None,
             card: None,
@@ -219,7 +226,7 @@ impl Desk {
             Id::Panel(id) => Outcome::Drawn(self.panel(id, ports, size)),
             Id::Outline(id) => Outcome::Drawn(self.choose(id, ports, size)),
             Id::Versions(id) => self.revise(id, ports, size),
-            Id::Menu(act) => Outcome::Drawn(self.act(act)),
+            Id::Menu(act) => Outcome::Drawn(self.act(act, ports)),
         }
     }
 
@@ -241,8 +248,88 @@ impl Desk {
         )
     }
 
+    /// Pastes the newest entry of the buffer where `stroke` touched the
+    /// canvas. Returns the area to repaint.
+    fn paste(&mut self, stroke: &Stroke) -> Area {
+        let at = stroke
+            .spots()
+            .next()
+            .map(|spot| spot.at);
+        let writable = self.access().writable() && self.reading.is_none();
+        match (self.buffer.first(), at, writable) {
+            (Some(entry), Some(at), true) => self.note.paste(entry, at),
+            _ => Area::default(),
+        }
+    }
+
+    /// A portal of what is chosen, linked if `linked`, stamped with the
+    /// version it comes from: the past version on view; for a link, the
+    /// latest version, minted first if the note changed since; for a copy,
+    /// a checkpoint taken now under the latest version's number.
+    fn capture(
+        &mut self,
+        chosen: &Selection,
+        linked: bool,
+        ports: &mut Ports,
+    ) -> Option<Tree> {
+        let doc = self.entry.doc?;
+        let mints = &self.entry.meta.mints;
+        let version = match &self.past {
+            Some(past) => {
+                let mint = mints
+                    .iter()
+                    .find(|mint| mint.head == past.head)?;
+                Stamped {
+                    number: mint.number,
+                    head: past.head,
+                }
+            },
+            None if linked => self.latest(ports)?,
+            None => {
+                self.save(ports);
+                let head = ports.stamp(doc, self.note.doc(), self.entry.seq)?;
+                self.entry.saved = self.entry.seq;
+                let last = self.entry.meta.mints.last();
+                let number = last
+                    .map(|mint| mint.number)
+                    .unwrap_or_default();
+                Stamped { number, head }
+            },
+        };
+        let source = Source {
+            cite: self.entry.meta.title.clone(),
+            when: docs::now(),
+            version,
+            doc,
+        };
+        let content = self.shown().doc();
+        capture::capture(
+            content,
+            GlyphID::ROOT,
+            &chosen.shape,
+            &source,
+            linked,
+        )
+    }
+
+    /// The latest version of the working copy, minted first as a patch if
+    /// the copy changed since.
+    fn latest(&mut self, ports: &mut Ports) -> Option<Stamped> {
+        self.entry.print = digest(self.note.doc(), GlyphID::ROOT);
+        let print = self.entry.print?;
+        if !version::fresh(&print, &self.entry.meta.mints) {
+            self.mint(Bump::Patch, "Linked".into(), ports);
+        }
+        let mint = self.entry.meta.mints.last()?;
+        let current = version::fresh(&print, &self.entry.meta.mints);
+        current.then_some(Stamped {
+            number: mint.number,
+            head: mint.head,
+        })
+    }
+
     /// Does `act` to what is chosen. Returns the area to repaint.
-    fn act(&mut self, act: Act) -> Option<(Area, Class)> {
+    fn act(&mut self, act: Act, ports: &mut Ports) -> Option<(Area, Class)> {
         let chosen = self.chosen.take()?;
         let outline = chosen
             .outline(&self.note.view())
@@ -256,7 +343,15 @@ impl Desk {
                 self.chosen = Some(chosen);
                 None
             },
-            Act::Copy | Act::Link | Act::Delete => Some((outline, Class::Mark)),
+            Act::Copy | Act::Link => {
+                let entry = self.capture(&chosen, act == Act::Link, ports);
+                if let Some(entry) = entry {
+                    self.buffer.insert(0, entry);
+                    self.buffer.truncate(BUFFER);
+                }
+                Some((outline, Class::Mark))
+            },
+            Act::Delete => Some((outline, Class::Mark)),
         }
     }
 
@@ -327,6 +422,14 @@ impl Desk {
         if self.kit.held.selects() {
             ports.show(Cmd::Retire(seq));
             return self.select(&stroke);
+        }
+        if self.kit.held.places() {
+            ports.show(Cmd::Retire(seq));
+            let wet = Shape::of(&stroke, &self.note.view()).bounds;
+            let placed = self.paste(&stroke);
+            self.kit.held = self.kit.before;
+            self.arm(ports);
+            return (wet.join(placed), Class::Mark);
         }
         let refused = !self.access().writable();
         let damage = match refused {

@@ -583,8 +583,12 @@ impl Store {
             .or_insert_with(|| Journal::new(&dir.join("journal")));
         journal.roll()?;
         replace(&dir.join("refs"), &seal(&Refs { head, seq }))?;
-        journal.prune()?;
         self.blocked.remove(&doc);
+        if let Err(e) = journal.prune() {
+            say(format_args!(
+                "store: {doc} kept old journal files: {e}"
+            ));
+        }
         Ok(())
     }
 
@@ -757,10 +761,16 @@ fn device(root: &Path) -> Result<DeviceID> {
 
 fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
-    let mut file = File::create(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(&tmp, path)?;
+    let written = File::create(&tmp)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written?;
     let dir = path
         .parent()
         .unwrap_or(Path::new("."));

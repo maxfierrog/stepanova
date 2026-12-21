@@ -44,14 +44,17 @@ impl Objects {
         })
     }
 
-    /// Stores `bytes` durably and returns their name.
+    /// Stores `bytes` durably and returns their name. Bytes already stored
+    /// are made durable too, in case the write that stored them was cut
+    /// short before it was.
     pub fn put(&self, bytes: &[u8]) -> io::Result<Hash> {
         let hash = Hash::of(bytes);
         let path = self.path(&hash);
+        let shard = path.parent().unwrap_or(&self.root);
         if path.exists() {
+            File::open(shard)?.sync_all()?;
             return Ok(hash);
         }
-        let shard = path.parent().unwrap_or(&self.root);
         if !shard.exists() {
             fs::create_dir_all(shard)?;
             File::open(&self.root)?.sync_all()?;

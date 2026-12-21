@@ -17,8 +17,10 @@ use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
 use stepanova_core::version::Mint;
 
+use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -44,6 +46,7 @@ use crate::ui::viewport::Viewport;
 /* CONSTANTS */
 
 const PATIENCE: Duration = Duration::from_secs(10);
+const ANSWER: Duration = Duration::from_secs(30);
 
 /* ENUMERATIONS */
 
@@ -114,9 +117,9 @@ pub(crate) struct Location {
 pub(crate) struct Ports {
     mark: Option<PathBuf>,
     screen: Sender<Input>,
+    broken: Cell<bool>,
     store: Sender<Task>,
     jobs: Sender<Job>,
-    broken: bool,
 }
 
 /* IMPLEMENTATIONS */
@@ -163,7 +166,7 @@ impl Ports {
         jobs: Sender<Job>,
     ) -> Self {
         Self {
-            broken: false,
+            broken: Cell::new(false),
             mark: None,
             screen,
             store,
@@ -182,12 +185,9 @@ impl Ports {
     }
 
     /// Asks the store for `task`.
-    pub(crate) fn keep(&mut self, task: Task) {
-        if self.store.send(task).is_err() && !self.broken {
-            say(format_args!(
-                "stepanova: the store stopped; quitting"
-            ));
-            self.broken = true;
+    pub(crate) fn keep(&self, task: Task) {
+        if self.store.send(task).is_err() {
+            self.lost();
         }
     }
 
@@ -297,7 +297,7 @@ impl Ports {
 
     /// Whether the store can no longer be reached.
     pub(crate) fn broken(&self) -> bool {
-        self.broken
+        self.broken.get()
     }
 }
 /* Utilities for Ports */
@@ -310,7 +310,32 @@ impl Ports {
         task: impl FnOnce(Sender<Option<T>>) -> Task,
     ) -> Option<T> {
         let (reply, answer) = channel();
-        self.store.send(task(reply)).ok()?;
-        answer.recv().ok()?
+        if self
+            .store
+            .send(task(reply))
+            .is_err()
+        {
+            self.lost();
+            return None;
+        }
+        match answer.recv_timeout(ANSWER) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Timeout) => {
+                say(format_args!(
+                    "stepanova: the store did not answer"
+                ));
+                None
+            },
+            Err(RecvTimeoutError::Disconnected) => None,
+        }
+    }
+
+    /// Counts the app as broken once the store is gone.
+    fn lost(&self) {
+        if !self.broken.replace(true) {
+            say(format_args!(
+                "stepanova: the store stopped; quitting"
+            ));
+        }
     }
 }

@@ -3,8 +3,10 @@
 //! Type: Inter for the interface, and Literata, upright and italic, for
 //! reading (both SIL OFL 1.1, bundled with their licenses in `fonts/`), at
 //! any weight of their variable axes; Literata's optical size follows the
-//! type's size on the panel. Text is shaped with harfrust and drawn as glyph
-//! outlines from skrifa, unhinted, as paths for tiny-skia to fill.
+//! type's size on the panel. A character Literata lacks and Inter has, such
+//! as an arrow or a check mark, is set in Inter in its place. Text is shaped
+//! with harfrust and drawn as glyph outlines from skrifa, unhinted, as paths
+//! for tiny-skia to fill.
 
 use harfrust::Buffer;
 use harfrust::ShapeOptions;
@@ -68,33 +70,23 @@ impl Line {
     }
 
     /// Shapes `text` in `face` at `size` pixels per em and weight
-    /// `weight`.
+    /// `weight`, the characters `face` lacks and Inter has in Inter.
     pub(crate) fn set(face: Face, text: &str, size: f32, weight: f32) -> Line {
-        let optical = ("opsz", size * POINT);
-        let axes = match face {
-            Face::Italic | Face::Serif => vec![("wght", weight), optical],
-            Face::Inter => vec![("wght", weight)],
-        };
-        let font = face
-            .font()
-            .instance_builder()
-            .variations(axes)
-            .build();
-        let units = f32::from(font.units_per_em());
-        let scale = size / units;
+        let font = face.instance(size, weight);
+        let scale = size / f32::from(font.units_per_em());
         let (ascent, descent) = extent(&font);
-        let scaler = ScalerFont::unhinted(font.clone(), Some(size));
         let mut sink = Sink {
             builder: PathBuilder::new(),
             x: 0.0,
         };
-        glyphs(&font, text)
+        face.runs(text)
             .into_iter()
-            .for_each(|(glyph, advance)| {
-                if let Some(outline) = scaler.outline(glyph) {
-                    let _ = outline.draw(DrawMemory::Scratch, &mut sink);
-                }
-                sink.x += advance as f32 * scale;
+            .for_each(|(run, borrowed)| match borrowed {
+                true => {
+                    let inter = Face::Inter.instance(size, weight);
+                    draw(&inter, run, size, &mut sink);
+                },
+                false => draw(&font, run, size, &mut sink),
             });
         Line {
             path: sink.builder.finish(),
@@ -143,6 +135,55 @@ impl PathSink for Sink {
 /* Utilities for Line */
 
 impl Face {
+    /// The face at `size` pixels per em and weight `weight`: Literata's
+    /// optical size follows the size.
+    fn instance(self, size: f32, weight: f32) -> Font {
+        let optical = ("opsz", size * POINT);
+        let axes = match self {
+            Face::Italic | Face::Serif => vec![("wght", weight), optical],
+            Face::Inter => vec![("wght", weight)],
+        };
+        self.font()
+            .instance_builder()
+            .variations(axes)
+            .build()
+    }
+
+    /// `text` in runs, each with whether Inter sets it in this face's
+    /// place: the runs of characters this face lacks and Inter has.
+    fn runs(self, text: &str) -> Vec<(&str, bool)> {
+        if self == Face::Inter {
+            return vec![(text, false)];
+        }
+        let (own, inter) = (
+            self.font().charmap(),
+            Face::Inter.font().charmap(),
+        );
+        let lacks = |ch: char| {
+            own.map_unicode(ch).is_none() && inter.map_unicode(ch).is_some()
+        };
+        let marks: Vec<(usize, bool)> = text
+            .char_indices()
+            .map(|(at, ch)| (at, lacks(ch)))
+            .collect();
+        let starts: Vec<(usize, bool)> = marks
+            .iter()
+            .enumerate()
+            .filter(|(n, mark)| *n == 0 || marks[n - 1].1 != mark.1)
+            .map(|(_, mark)| *mark)
+            .collect();
+        starts
+            .iter()
+            .enumerate()
+            .map(|(n, (at, borrowed))| {
+                let end = starts
+                    .get(n + 1)
+                    .map_or(text.len(), |next| next.0);
+                (&text[*at..end], *borrowed)
+            })
+            .collect()
+    }
+
     fn font(self) -> &'static Font {
         static INTERS: OnceLock<Font> = OnceLock::new();
         static SERIFS: OnceLock<Font> = OnceLock::new();
@@ -154,6 +195,21 @@ impl Face {
         };
         cell.get_or_init(|| Font::new(bytes, 0).expect("a bundled font parses"))
     }
+}
+
+/// Shapes `text` in `font` at `size` pixels per em, drawing its outlines
+/// into `sink` from where its pen stands, and moving the pen past them.
+fn draw(font: &Font, text: &str, size: f32, sink: &mut Sink) {
+    let scale = size / f32::from(font.units_per_em());
+    let scaler = ScalerFont::unhinted(font.clone(), Some(size));
+    glyphs(font, text)
+        .into_iter()
+        .for_each(|(glyph, advance)| {
+            if let Some(outline) = scaler.outline(glyph) {
+                let _ = outline.draw(DrawMemory::Scratch, &mut *sink);
+            }
+            sink.x += advance as f32 * scale;
+        });
 }
 
 fn glyphs(font: &Font, text: &str) -> Vec<(GlyphId, i32)> {
@@ -205,6 +261,31 @@ mod test {
             italic.width < upright.width,
             "italics run narrower"
         );
+    }
+
+    #[test]
+    fn what_literata_lacks_inter_sets_in_its_place() {
+        let set = |face, text| Line::set(face, text, 30.0, 400.0).width;
+        assert_eq!(
+            set(Face::Serif, "⇒✓✗★"),
+            set(Face::Inter, "⇒✓✗★"),
+            "symbols Literata lacks and Inter has"
+        );
+        assert_ne!(
+            set(Face::Serif, "a"),
+            set(Face::Inter, "a"),
+            "its own"
+        );
+        let mixed = set(Face::Serif, "x ⇒ A");
+        let parts = set(Face::Serif, "x ")
+            + set(Face::Inter, "⇒")
+            + set(Face::Serif, " A");
+        assert!(
+            (mixed - parts).abs() < 0.5,
+            "{mixed} against {parts}"
+        );
+        assert_eq!(Face::Serif.runs("a⇒b").len(), 3);
+        assert_eq!(Face::Inter.runs("a⇒b").len(), 1);
     }
 
     #[test]

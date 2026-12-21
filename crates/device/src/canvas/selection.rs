@@ -81,16 +81,16 @@ pub(crate) struct Selection {
 impl Selection {
     /// The shape `stroke` drew with `tool`: its loop for the lasso, the
     /// rectangle across its ends for the rectangle. None for a stroke too
-    /// small to choose anything.
+    /// small to choose anything, such as a lasso that thins to a line.
     pub(crate) fn drawn(stroke: &Stroke, tool: Tool) -> Option<Shape> {
         let points: Vec<Point> = stroke
             .spots()
             .map(|spot| spot.at)
             .collect();
         match tool {
-            Tool::Lasso if points.len() >= 3 => {
+            Tool::Lasso => {
                 let points = geom::simplified(&points, Scale::PANEL.sp(1));
-                Some(Shape::Lasso(points))
+                (points.len() >= 3).then_some(Shape::Lasso(points))
             },
             Tool::Rect => {
                 let (a, b) = (points.first()?, points.last()?);
@@ -194,5 +194,55 @@ impl Selection {
         let bounds = self.shape.bounds();
         let (a, b) = (view.px(bounds.min), view.px(bounds.max));
         Area::new(a.x, a.y, b.x, b.y)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_core::geom::Sp;
+    use stepanova_core::glyph::Brush;
+    use stepanova_core::glyph::Paint;
+    use stepanova_core::glyph::Spot;
+
+    fn trace(at: &[(i64, i64)]) -> Stroke {
+        let spots: Vec<Spot> = at
+            .iter()
+            .map(|(x, y)| Spot {
+                at: Point::new(Sp(*x), Sp(*y)),
+                pressure: 100,
+            })
+            .collect();
+        let brush = Brush {
+            version: 1,
+            min: Sp(100),
+            max: Sp(400),
+        };
+        let paint = Paint { tone: 0, color: 0 };
+        Stroke::new(brush, paint, &spots).unwrap()
+    }
+
+    #[test]
+    fn a_lasso_that_thins_to_a_line_chooses_nothing() {
+        let y = 5_000_000;
+        let flick = [(5_000_000, y), (5_200_000, y), (5_400_000, y)];
+        let tap = [
+            (5_000_000, y),
+            (5_000_100, y + 100),
+            (5_000_000, y),
+        ];
+        assert_eq!(
+            Selection::drawn(&trace(&flick), Tool::Lasso),
+            None
+        );
+        assert_eq!(Selection::drawn(&trace(&tap), Tool::Lasso), None);
+        let around = [(0, 0), (900_000, 0), (900_000, 900_000), (0, 10)];
+        let Some(Shape::Lasso(kept)) =
+            Selection::drawn(&trace(&around), Tool::Lasso)
+        else {
+            panic!("a loop is a lasso");
+        };
+        assert!(kept.len() >= 3);
     }
 }

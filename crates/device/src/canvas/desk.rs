@@ -509,7 +509,7 @@ impl Desk {
 
     /// Scrolls the note so that `region`, in the space of the glyph it lies
     /// in, sits in the middle of a `size` screen, or at its top if it is
-    /// taller.
+    /// taller; sideways too, if it is not already across the screen.
     pub(crate) fn bring(
         &mut self,
         (owner, region): (GlyphID, geom::Rect),
@@ -521,9 +521,18 @@ impl Desk {
         };
         let region = region.moved(corner);
         let view = self.sheet.note.view();
-        let tall = view.length(Sp(region.max.y.0 - region.min.y.0));
+        let (wide, tall) = (
+            view.length(Sp(region.max.x.0 - region.min.x.0)),
+            view.length(Sp(region.max.y.0 - region.min.y.0)),
+        );
         let row = ((size.1 - tall) / 2).max(0);
-        self.go(view.top(region.min.y, row), ports, size);
+        let view = view.top(region.min.y, row);
+        let (from, to) = (view.px(region.min).x, view.px(region.max).x);
+        let view = match from >= 0 && to < size.0 {
+            true => view,
+            false => view.left(region.min.x, ((size.0 - wide) / 2).max(0)),
+        };
+        self.go(view, ports, size);
     }
 
     /// Chooses what `stroke`, drawn with the selecting instrument in hand,
@@ -2023,6 +2032,60 @@ pub(crate) mod test {
                 .starts_with("Outer m")
         );
         assert_eq!(mark.span.quads.len(), 1);
+    }
+
+    #[test]
+    fn the_eraser_takes_a_highlight_and_undo_brings_it_back() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let line = 40 + 86 * 1380 / 612;
+        let across = highlighter(
+            &desk,
+            Point::new(300, line),
+            Point::new(450, line),
+        );
+        desk.retire(1, across, &ports);
+        assert_eq!(desk.len(), 1, "the highlight");
+        let (erased, _) = desk.erase(Point::new(375, line));
+        desk.lift();
+        assert!(!erased.empty(), "its band repaints");
+        assert_eq!(desk.len(), 0, "the eraser takes it");
+        desk.sheet.note.undo();
+        assert_eq!(desk.len(), 1, "undo brings it back");
+    }
+
+    #[test]
+    fn a_region_brought_into_view_is_on_the_screen() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = Desk::new();
+        desk.blank();
+        let view = desk.sheet.note.view();
+        let region = geom::Rect {
+            min: view.sp(Point::new(3000, 900)),
+            max: view.sp(Point::new(3200, 1000)),
+        };
+        desk.bring((GlyphID::ROOT, region), &ports, (1620, 2160));
+        let view = desk.sheet.note.view();
+        let (from, to) = (view.px(region.min), view.px(region.max));
+        assert!(
+            from.x >= 0 && to.x < 1620,
+            "across the screen: {from:?} to {to:?}"
+        );
+        assert!(
+            from.y >= 0 && to.y < 2160,
+            "down the screen: {from:?} to {to:?}"
+        );
+        let near = view.sp(Point::new(400, 300));
+        let region = geom::Rect {
+            min: near,
+            max: view.sp(Point::new(600, 400)),
+        };
+        desk.bring((GlyphID::ROOT, region), &ports, (1620, 2160));
+        let at = desk.sheet.note.view().px(near);
+        assert_eq!(
+            at.x, 400,
+            "a region across the screen stays put across"
+        );
     }
 
     fn stroke() -> Stroke {

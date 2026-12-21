@@ -108,7 +108,8 @@ impl Destinations {
     }
 
     /// Adds the card listing `rows` on a `size` screen, its top right
-    /// under the tab whose bottom right is at `tab`.
+    /// under the tab whose bottom right is at `tab`, raised as far as it
+    /// must be to stay on the screen.
     pub(crate) fn view<I>(
         &self,
         scene: &mut Scene<I>,
@@ -142,7 +143,9 @@ impl Destinations {
         let count = shown.len() as i32;
         let height = 2 * PAD + count * ROW + (count - 1).max(0) * RULE + foot;
         let x = (tab.0 - width).clamp(GAP, (size.0 - width - GAP).max(GAP));
-        let y = tab.1 + GAP;
+        let y = (tab.1 + GAP)
+            .min(size.1 - height - GAP)
+            .max(GAP);
         let card = Area::sized(x, y, width, height);
         widget::modal(
             scene,
@@ -286,5 +289,26 @@ mod test {
         assert!(scene.find(Id::Next).is_none(), "nothing after");
         assert_eq!(card.tap(Id::Row(6), rows.len()), Ask::Go(6));
         assert_eq!(card.tap(Id::Outside, rows.len()), Ask::Close);
+    }
+
+    #[test]
+    fn the_card_of_a_tab_low_on_the_screen_stays_on_it() {
+        let key = Key {
+            sel: Hash::of(b"sel"),
+            doc: DocID::new([1; 16]),
+            leaf: GlyphID::ROOT,
+        };
+        let card = Destinations::new(key);
+        let rows = rows(7);
+        let mut scene: Scene<Id> = Scene::new();
+        card.view(&mut scene, (1620, 2160), (1200, 1900), &rows);
+        let last = scene
+            .find(Id::Row(4))
+            .expect("the fifth row");
+        let next = scene
+            .find(Id::Next)
+            .expect("the pager");
+        assert!(last.y < 2160, "the fifth row is at y {}", last.y);
+        assert!(next.y < 2160, "the pager is at y {}", next.y);
     }
 }

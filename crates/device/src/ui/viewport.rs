@@ -118,6 +118,16 @@ impl Viewport {
         }
     }
 
+    /// The view moved left or right so that document width `x` lands on
+    /// pixel column `column`.
+    pub(crate) fn left(self, x: Sp, column: i32) -> Self {
+        let origin = x.0 - self.scale().sp(column.into()).0;
+        Self {
+            origin: geom::Point::new(Sp(origin), self.origin.y),
+            zoom: self.zoom,
+        }
+    }
+
     /// The view moved down by `rows` whole pixel rows (up if negative), so
     /// everything keeps its place within its pixel.
     pub(crate) fn scroll(self, rows: i32) -> Self {

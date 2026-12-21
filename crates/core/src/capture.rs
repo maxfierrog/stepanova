@@ -62,8 +62,9 @@ pub fn covers(doc: &Doc, owner: GlyphID, shape: &Shape) -> Vec<GlyphID> {
 /// A portal holding `kids`, the glyphs of `owner` of `doc` that `shape`
 /// covers, over `under` if there is something under them, such as an image
 /// of the page it was drawn on, filling the shape's bounds; taken from
-/// `source`, linked if `linked`; none if it holds nothing. Its ids start
-/// from 1, for [`paste`] to replace.
+/// `source`, linked if `linked`; none if it holds nothing, or if `shape`
+/// is a lasso of fewer than three points, which no reader would take. Its
+/// ids start from 1, for [`paste`] to replace.
 pub fn capture(
     doc: &Doc,
     (owner, under): (GlyphID, Option<Body>),
@@ -71,7 +72,8 @@ pub fn capture(
     source: &Source,
     linked: bool,
 ) -> Option<Tree> {
-    if kids.is_empty() && under.is_none() {
+    let thin = matches!(shape, Shape::Lasso(points) if points.len() < 3);
+    if thin || (kids.is_empty() && under.is_none()) {
         return None;
     }
     let bounds = shape.bounds();
@@ -235,6 +237,7 @@ mod test {
 
     use crate::glyph::Brush;
     use crate::glyph::Paint;
+    use crate::glyph::Raster;
     use crate::glyph::Spot;
     use crate::glyph::Stroke;
     use crate::hash::Hash;
@@ -374,5 +377,26 @@ mod test {
         into.apply(&edit).unwrap();
         assert_eq!(into.kids(GlyphID::ROOT).len(), 3);
         assert!(take(&doc, &rect(0, 0, 5, 5), false).is_none());
+    }
+
+    #[test]
+    fn a_lasso_too_thin_to_read_back_captures_nothing() {
+        let doc = Doc::new(Body::Canvas);
+        let ends = Shape::Lasso(vec![
+            Point::new(Sp(0), Sp(0)),
+            Point::new(Sp(600_000), Sp(0)),
+        ]);
+        let page = Raster {
+            height: Sp(1),
+            width: Sp(600_000),
+            px: (1, 1),
+            png: Hash::of(b"png"),
+        };
+        let under = (GlyphID::ROOT, Some(Body::Raster(page)));
+        let taken = capture(&doc, under, (&ends, &[]), &source(), false);
+        assert!(
+            taken.is_none(),
+            "no portal its reader would refuse"
+        );
     }
 }

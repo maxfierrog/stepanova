@@ -298,17 +298,19 @@ impl Note {
         self.record(Edit::Batch(edits))
     }
 
-    /// Erases every stroke near `at`. Everything one eraser contact erases
-    /// is undone in one step, until [`Note::lift`] or any other change to
-    /// the history. Returns the area to repaint.
+    /// Erases every stroke and highlight near `at`. Everything one eraser
+    /// contact erases is undone in one step, until [`Note::lift`] or any
+    /// other change to the history. Returns the area to repaint.
     pub(crate) fn erase(&mut self, at: Point) -> Area {
         let gone: Vec<Edit> = self
             .shapes
             .iter()
             .filter(|(id, _)| {
-                let stroke =
-                    matches!(self.doc.body(**id), Some(Body::Stroke(_)));
-                stroke && !self.doc.frozen(**id)
+                let ink = matches!(
+                    self.doc.body(**id),
+                    Some(Body::Stroke(_) | Body::Highlight(_))
+                );
+                ink && !self.doc.frozen(**id)
             })
             .filter(|(_, shape)| shape.near(at, REACH))
             .map(|(id, _)| Edit::Remove { id: *id })
@@ -475,11 +477,9 @@ impl Note {
 
     fn sync(&mut self, edit: &Edit) -> Area {
         match edit {
-            Edit::Insert { tree, parent, .. } => {
-                let frame = parent
-                    .number()
-                    .map_or(geom::Point::default(), |n| self.frame(n));
-                self.show(tree, frame)
+            Edit::Insert { tree, .. } => {
+                let (top, frame) = self.top(tree.id);
+                self.show(top, frame)
             },
             Edit::Remove { id } => {
                 let gone = self
@@ -510,23 +510,61 @@ impl Note {
         }
     }
 
-    /// Draws `tree`, just inserted, its parent's frame at `frame`. Returns
-    /// the area to repaint.
-    fn show(&mut self, tree: &Tree, frame: geom::Point) -> Area {
+    /// The glyph among the canvas's or a page's kids that is glyph `id` or
+    /// holds it, with the origin of its parent's frame in document space.
+    fn top(&self, id: GlyphID) -> (GlyphID, geom::Point) {
+        let holder = |at: &GlyphID| {
+            self.doc
+                .up(*at)
+                .filter(|up| *up != GlyphID::ROOT && up.number().is_none())
+        };
+        let top = iter::successors(Some(id), holder)
+            .last()
+            .unwrap_or(id);
+        let frame = self
+            .doc
+            .up(top)
+            .and_then(GlyphID::number)
+            .map_or(geom::Point::default(), |n| self.frame(n));
+        (top, frame)
+    }
+
+    /// Draws glyph `id`, which holds what was just inserted or is it, its
+    /// parent's frame at `frame`. Returns the area to repaint.
+    fn show(&mut self, id: GlyphID, frame: geom::Point) -> Area {
         let view = self.view;
-        let (inks, images) = split(self.drawn(tree.id, frame, &view, None));
+        let (inks, images) = split(self.drawn(id, frame, &view, None));
         let bounds = inks
             .iter()
             .map(|(_, shape)| shape.bounds)
             .fold(Area::default(), Area::join);
         self.shapes.extend(inks);
-        let sunk = self
+        if images.is_empty() {
+            return bounds;
+        }
+        let fresh: HashSet<GlyphID> = images
+            .iter()
+            .map(|placed| placed.id)
+            .collect();
+        let kept = self
             .sunk
             .iter()
-            .cloned()
-            .chain(images)
-            .collect();
+            .filter(|placed| !fresh.contains(&placed.id))
+            .cloned();
+        let sunk = self.stacked(kept.chain(images).collect());
         bounds.join(self.fit(sunk))
+    }
+
+    /// `sunk` in the order the note paints its glyphs.
+    fn stacked(&self, mut sunk: Vec<Sunk>) -> Vec<Sunk> {
+        let rank: HashMap<GlyphID, usize> = self
+            .order()
+            .into_iter()
+            .flat_map(|(id, _)| self.layers(id))
+            .zip(0..)
+            .collect();
+        sunk.sort_by_key(|placed| rank.get(&placed.id).copied());
+        sunk
     }
 
     /// What glyph `id` draws, its parent's frame at `frame` in document
@@ -1060,6 +1098,184 @@ mod test {
         assert!(
             note.add(line(black(), (0, 0), (1, 1)))
                 .empty()
+        );
+    }
+
+    fn source(cite: &str) -> capture::Source {
+        capture::Source {
+            version: Stamped {
+                number: Semver::default(),
+                head: Hash::of(b"head"),
+            },
+            doc: DocID::new([1; 16]),
+            cite: cite.into(),
+            when: Stamp(0),
+        }
+    }
+
+    /// Pastes a capture of a page image, `png`, spanning panel pixels
+    /// `from` to `to` at the default view, scaled by `num / den`, and gives
+    /// the note that image in grey `level`. Returns the portal's id.
+    fn image(
+        note: &mut Note,
+        (from, to): ((i32, i32), (i32, i32)),
+        (png, level): (Hash, u8),
+        (num, den): (u32, u32),
+    ) -> GlyphID {
+        let view = Viewport::default();
+        let (from, to) = (
+            view.sp(Point::new(from.0, from.1)),
+            view.sp(Point::new(to.0, to.1)),
+        );
+        let raster = Raster {
+            height: Sp(to.y.0 - from.y.0),
+            width: Sp(to.x.0 - from.x.0),
+            px: (4, 4),
+            png,
+        };
+        let shape = geom::Shape::Rect(geom::Rect { min: from, max: to });
+        let under = (GlyphID::ROOT, Some(Body::Raster(raster)));
+        let taken = (&shape, &[][..]);
+        let entry =
+            capture::capture(note.doc(), under, taken, &source("Book"), false)
+                .unwrap();
+        note.paste(&entry, Place::new(num, den, from).unwrap());
+        let mut pixmap = Pixmap::new(4, 4).unwrap();
+        pixmap.fill(tiny_skia::Color::from_rgba8(
+            level, level, level, 255,
+        ));
+        note.adopt(png, Some(pixmap));
+        *note
+            .doc()
+            .kids(GlyphID::ROOT)
+            .last()
+            .unwrap()
+    }
+
+    #[test]
+    fn an_image_sent_to_the_back_is_painted_behind() {
+        let mut note = Note::default();
+        let (a, b) = (Hash::of(b"a"), Hash::of(b"b"));
+        image(
+            &mut note,
+            ((100, 100), (200, 180)),
+            (a, 0),
+            (1, 1),
+        );
+        let b = image(
+            &mut note,
+            ((150, 140), (250, 220)),
+            (b, 128),
+            (1, 1),
+        );
+        let overlap = |note: &Note| {
+            let frame = Area::sized(0, 0, 400, 400);
+            let mut data = vec![WHITE; 400 * 400];
+            note.paint(&mut Pixels::new(&mut data, 400, frame));
+            data[160 * 400 + 175] & 0xff
+        };
+        assert_eq!(overlap(&note), 128, "b, pasted last, is on top");
+        note.restack(b, Act::Bottom);
+        assert_eq!(overlap(&note), 0, "a now covers b");
+        note.undo();
+        assert_eq!(overlap(&note), 128, "undo puts b back on top");
+    }
+
+    #[test]
+    fn undoing_an_erase_inside_a_copy_shows_the_stroke_where_it_sits() {
+        let mut note = Note::default();
+        note.add(line(black(), (100, 100), (400, 100)));
+        let view = note.view();
+        let (from, to) = (
+            view.sp(Point::new(50, 50)),
+            view.sp(Point::new(450, 150)),
+        );
+        let shape = geom::Shape::Rect(geom::Rect { min: from, max: to });
+        let kids = note.chosen(&shape).1;
+        let owner = (GlyphID::ROOT, None);
+        let taken = (&shape, kids.as_slice());
+        let entry =
+            capture::capture(note.doc(), owner, taken, &source("Note"), false)
+                .unwrap();
+        let below = view.sp(Point::new(50, 650));
+        note.paste(&entry, Place::new(1, 1, below).unwrap());
+        let shown = |note: &Note| -> Vec<Area> {
+            note.shapes()
+                .map(|shape| shape.bounds)
+                .collect()
+        };
+        let walked = |note: &Note| -> Vec<Area> {
+            note.shapes_at(note.view())
+                .iter()
+                .map(|shape| shape.bounds)
+                .collect()
+        };
+        note.erase(Point::new(250, 700));
+        note.lift();
+        assert_eq!(note.len(), 1, "the copy's stroke is erased");
+        note.undo();
+        assert_eq!(note.len(), 2, "and back");
+        assert_eq!(
+            shown(&note),
+            walked(&note),
+            "where a fresh walk puts it"
+        );
+    }
+
+    /// The view from the origin at `zoom` %.
+    fn zoomed(zoom: u32) -> Viewport {
+        let last = stepanova_core::meta::Last {
+            origin: geom::Point::default(),
+            page: None,
+            zoom,
+        };
+        Viewport::from(last, geom::Point::default())
+    }
+
+    #[test]
+    #[ignore = "R-2: fit scales every raster to its whole area on the panel"]
+    fn images_are_scaled_no_larger_than_the_screen() {
+        let mut note = Note::default();
+        let page = (Hash::of(b"page"), 0);
+        image(&mut note, ((100, 100), (737, 737)), page, (1, 1));
+        note.look(zoomed(800));
+        let held: usize = note
+            .scaled
+            .values()
+            .map(Vec::len)
+            .sum();
+        assert!(
+            held <= 1620 * 2160,
+            "{held} pixels held for one image, the screen has {}",
+            1620 * 2160
+        );
+    }
+
+    #[test]
+    #[ignore = "R-8: a placed view floors its zoom to a whole percent"]
+    fn a_scaled_paste_keeps_its_size_at_every_zoom() {
+        let mut note = Note::default();
+        let shrunk = (Hash::of(b"shrunk"), 0);
+        image(
+            &mut note,
+            ((0, 0), (1000, 1000)),
+            shrunk,
+            (102, 1024),
+        );
+        let sizes: Vec<(u32, f64, f64)> = [25, 100, 200, 400]
+            .into_iter()
+            .map(|zoom| {
+                note.look(zoomed(zoom));
+                let got = f64::from(note.sunk[0].area.size().0);
+                let want = 1000.0 * 102.0 / 1024.0 * f64::from(zoom) / 100.0;
+                (zoom, got, want)
+            })
+            .collect();
+        assert!(
+            sizes
+                .iter()
+                .all(|(_, got, want)| (got - want).abs() <= 1.0),
+            "widths drawn (zoom, got, want): {sizes:?}"
         );
     }
 }

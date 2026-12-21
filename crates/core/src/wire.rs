@@ -1,0 +1,497 @@
+//! # Wire Module
+//!
+//! What the device and the server say to each other, each message one
+//! sealed envelope. Every exchange starts with a hello in each direction:
+//! the range of protocols each speaks, and the newest schema of each kind
+//! of object each writes, so neither ever sends what the other cannot read.
+//! Objects travel apart, on a raw route of their own. A device offers the
+//! hashes of what it would send and is told which are missing; it commits a
+//! document's head by compare-and-swap against the head it last saw, which
+//! a retry gets the same answer to; and it reads a feed of what changed on
+//! the server since a sequence number. Every write is idempotent.
+
+use crate::codec::Decode;
+use crate::codec::Encode;
+use crate::codec::Error;
+use crate::codec::Ext;
+use crate::codec::Kind;
+use crate::codec::Object;
+use crate::codec::Reader;
+use crate::codec::Result;
+use crate::codec::Writer;
+use crate::hash::DeviceID;
+use crate::hash::DocID;
+use crate::hash::Hash;
+
+/* CONSTANTS */
+
+/// The protocols this build speaks, oldest to newest.
+pub const PROTOCOL: (u16, u16) = (1, 1);
+
+/// The route raw objects travel on, followed by an object's hex hash.
+pub const OBJECTS: &str = "/v1/object/";
+
+/// The route envelopes travel on.
+pub const MESSAGES: &str = "/v1/message";
+
+/* ENUMERATIONS */
+
+/// What one side sends the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Message {
+    /// A device asking.
+    Request(Request),
+    /// The server answering.
+    Response(Response),
+}
+
+/// What a device asks of the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Who the device is and what it speaks.
+    Hello(Hello),
+    /// Which of these objects the server lacks.
+    Have(Vec<Hash>),
+    /// Makes `head` the head of `doc`, if the server's head is `base`
+    /// (none for a new document) and `head` descends from it.
+    Commit {
+        /// The head the device last saw, if any.
+        base: Option<Hash>,
+        /// The new head.
+        head: Hash,
+        /// The document.
+        doc: DocID,
+    },
+    /// What changed since sequence `since`, waiting a while for something
+    /// to if `wait` and nothing has.
+    Feed {
+        /// The sequence to read from.
+        since: u64,
+        /// Whether to wait for something to change.
+        wait: bool,
+    },
+    /// Deletes `doc`.
+    Delete(DocID),
+}
+
+/// What the server answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Response {
+    /// Who the server is and what it speaks.
+    Hello(Hello),
+    /// The objects asked about that the server lacks.
+    Missing(Vec<Hash>),
+    /// The write is durable, as of sequence `seq`.
+    Ack {
+        /// The server's sequence after the write.
+        seq: u64,
+    },
+    /// The commit was refused: the server's head is `head`.
+    Conflict {
+        /// The server's head, if it has one.
+        head: Option<Hash>,
+    },
+    /// What changed, and the sequence to ask from next.
+    Feed {
+        /// The changes, oldest first.
+        items: Vec<Item>,
+        /// The sequence to ask from next.
+        next: u64,
+    },
+    /// The request was refused, and why.
+    Refused(String),
+}
+
+/// One change in the feed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    /// `doc` has a new head.
+    Head {
+        /// The document.
+        doc: DocID,
+        /// Its new head.
+        head: Hash,
+    },
+    /// `doc` was deleted.
+    Deleted(DocID),
+}
+
+/* API STRUCTURES */
+
+/// One side's introduction: who it is, the protocols it speaks, the newest
+/// schema it writes of each kind, and where its source is (the AGPL's
+/// offer).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hello {
+    /// The newest schema of each kind it writes.
+    pub schemas: Vec<(Kind, u8)>,
+    /// The protocols it speaks, oldest to newest.
+    pub protocol: (u16, u16),
+    /// Where its source is.
+    pub source: String,
+    /// Who it is.
+    pub device: DeviceID,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Hello {
+    /// The newest protocol both this and `other` speak, if any.
+    pub fn agree(&self, other: &Hello) -> Option<u16> {
+        let low = self
+            .protocol
+            .0
+            .max(other.protocol.0);
+        let high = self
+            .protocol
+            .1
+            .min(other.protocol.1);
+        (low <= high).then_some(high)
+    }
+
+    /// The schema of `kind` that both sides read: the older of the two
+    /// they write, or none if `other` does not know the kind.
+    pub fn schema(&self, other: &Hello, kind: Kind) -> Option<u8> {
+        let of = |hello: &Hello| {
+            hello
+                .schemas
+                .iter()
+                .find(|(at, _)| *at == kind)
+                .map(|(_, schema)| *schema)
+        };
+        Some(of(self)?.min(of(other)?))
+    }
+}
+
+impl Object for Message {
+    const KIND: Kind = Kind::Message;
+    const SCHEMA: u8 = 1;
+}
+
+impl Encode for Message {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            Message::Request(request) => {
+                w.uint(0);
+                request.encode(w);
+            },
+            Message::Response(response) => {
+                w.uint(1);
+                response.encode(w);
+            },
+        }
+        w.put(&Ext::default());
+    }
+}
+
+impl Decode for Message {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let message = match r.uint()? {
+            0 => Message::Request(r.get()?),
+            1 => Message::Response(r.get()?),
+            _ => return Err(Error::Range),
+        };
+        r.get::<Ext>()?;
+        Ok(message)
+    }
+}
+
+impl Encode for Request {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            Request::Hello(hello) => {
+                w.uint(0);
+                w.put(hello);
+            },
+            Request::Have(hashes) => {
+                w.uint(1);
+                hashes_to(w, hashes);
+            },
+            Request::Commit { base, head, doc } => {
+                w.uint(2);
+                w.raw(doc.bytes());
+                w.bool(base.is_some());
+                if let Some(base) = base {
+                    w.hash(base);
+                }
+                w.hash(head);
+            },
+            Request::Feed { since, wait } => {
+                w.uint(3);
+                w.uint(*since);
+                w.bool(*wait);
+            },
+            Request::Delete(doc) => {
+                w.uint(4);
+                w.raw(doc.bytes());
+            },
+        }
+    }
+}
+
+impl Decode for Request {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(match r.uint()? {
+            0 => Request::Hello(r.get()?),
+            1 => Request::Have(hashes_from(r)?),
+            2 => {
+                let doc = doc(r)?;
+                let base = match r.bool()? {
+                    true => Some(r.hash()?),
+                    false => None,
+                };
+                let head = r.hash()?;
+                Request::Commit { base, head, doc }
+            },
+            3 => Request::Feed {
+                since: r.uint()?,
+                wait: r.bool()?,
+            },
+            4 => Request::Delete(doc(r)?),
+            _ => return Err(Error::Range),
+        })
+    }
+}
+
+impl Encode for Response {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            Response::Hello(hello) => {
+                w.uint(0);
+                w.put(hello);
+            },
+            Response::Missing(hashes) => {
+                w.uint(1);
+                hashes_to(w, hashes);
+            },
+            Response::Ack { seq } => {
+                w.uint(2);
+                w.uint(*seq);
+            },
+            Response::Conflict { head } => {
+                w.uint(3);
+                w.bool(head.is_some());
+                if let Some(head) = head {
+                    w.hash(head);
+                }
+            },
+            Response::Feed { items, next } => {
+                w.uint(4);
+                w.uint(items.len() as u64);
+                items
+                    .iter()
+                    .for_each(|item| w.put(item));
+                w.uint(*next);
+            },
+            Response::Refused(why) => {
+                w.uint(5);
+                w.str(why);
+            },
+        }
+    }
+}
+
+impl Decode for Response {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(match r.uint()? {
+            0 => Response::Hello(r.get()?),
+            1 => Response::Missing(hashes_from(r)?),
+            2 => Response::Ack { seq: r.uint()? },
+            3 => Response::Conflict {
+                head: match r.bool()? {
+                    true => Some(r.hash()?),
+                    false => None,
+                },
+            },
+            4 => {
+                let count = r.count()?;
+                let items = (0..count)
+                    .map(|_| r.get::<Item>())
+                    .collect::<Result<Vec<Item>>>()?;
+                Response::Feed {
+                    next: r.uint()?,
+                    items,
+                }
+            },
+            5 => Response::Refused(r.str()?),
+            _ => return Err(Error::Range),
+        })
+    }
+}
+
+impl Encode for Item {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            Item::Head { doc, head } => {
+                w.uint(0);
+                w.raw(doc.bytes());
+                w.hash(head);
+            },
+            Item::Deleted(doc) => {
+                w.uint(1);
+                w.raw(doc.bytes());
+            },
+        }
+    }
+}
+
+impl Decode for Item {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(match r.uint()? {
+            0 => Item::Head {
+                doc: doc(r)?,
+                head: r.hash()?,
+            },
+            1 => Item::Deleted(doc(r)?),
+            _ => return Err(Error::Range),
+        })
+    }
+}
+
+impl Encode for Hello {
+    fn encode(&self, w: &mut Writer) {
+        w.raw(self.device.bytes());
+        w.uint(u64::from(self.protocol.0));
+        w.uint(u64::from(self.protocol.1));
+        w.uint(self.schemas.len() as u64);
+        self.schemas
+            .iter()
+            .for_each(|(kind, schema)| {
+                w.uint(*kind as u64);
+                w.uint(u64::from(*schema));
+            });
+        w.str(&self.source);
+        w.put(&Ext::default());
+    }
+}
+
+impl Decode for Hello {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let raw: [u8; 16] = r
+            .raw(16)?
+            .try_into()
+            .map_err(|_| Error::Range)?;
+        let short = |r: &mut Reader<'_>| {
+            u16::try_from(r.uint()?).map_err(|_| Error::Range)
+        };
+        let protocol = (short(r)?, short(r)?);
+        let count = r.count()?;
+        let schemas = (0..count)
+            .map(|_| {
+                let kind = Kind::from_byte(byte(r)?).ok_or(Error::Range)?;
+                Ok((kind, byte(r)?))
+            })
+            .collect::<Result<Vec<(Kind, u8)>>>()?;
+        let source = r.str()?;
+        r.get::<Ext>()?;
+        Ok(Hello {
+            device: DeviceID::new(raw),
+            protocol,
+            schemas,
+            source,
+        })
+    }
+}
+
+/// Writes `hashes`, counted.
+fn hashes_to(w: &mut Writer, hashes: &[Hash]) {
+    w.uint(hashes.len() as u64);
+    hashes
+        .iter()
+        .for_each(|hash| w.hash(hash));
+}
+
+/// Reads counted hashes.
+fn hashes_from(r: &mut Reader<'_>) -> Result<Vec<Hash>> {
+    let count = r.count()?;
+    (0..count)
+        .map(|_| r.hash())
+        .collect()
+}
+
+/// Reads a document id.
+fn doc(r: &mut Reader<'_>) -> Result<DocID> {
+    let raw: [u8; 16] = r
+        .raw(16)?
+        .try_into()
+        .map_err(|_| Error::Range)?;
+    Ok(DocID::new(raw))
+}
+
+/// Reads a byte written as an unsigned number.
+fn byte(r: &mut Reader<'_>) -> Result<u8> {
+    u8::try_from(r.uint()?).map_err(|_| Error::Range)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::codec::open;
+    use crate::codec::seal;
+
+    fn hello(protocol: (u16, u16), schemas: Vec<(Kind, u8)>) -> Hello {
+        Hello {
+            device: DeviceID::new([7; 16]),
+            source: "https://example.org/source".into(),
+            protocol,
+            schemas,
+        }
+    }
+
+    #[test]
+    fn both_sides_agree_on_the_newest_protocol_and_the_older_schema() {
+        let device = hello((1, 3), vec![(Kind::Tree, 2), (Kind::Head, 1)]);
+        let server = hello((2, 5), vec![(Kind::Tree, 1)]);
+        assert_eq!(device.agree(&server), Some(3));
+        assert_eq!(device.schema(&server, Kind::Tree), Some(1));
+        assert_eq!(
+            device.schema(&server, Kind::Head),
+            None,
+            "unknown there"
+        );
+        assert_eq!(device.agree(&hello((4, 5), Vec::new())), None);
+    }
+
+    #[test]
+    fn every_message_round_trips() {
+        let doc = DocID::new([3; 16]);
+        let (a, b) = (Hash::of(b"a"), Hash::of(b"b"));
+        let messages = [
+            Message::Request(Request::Hello(hello(
+                PROTOCOL,
+                vec![(Kind::Tree, 1)],
+            ))),
+            Message::Request(Request::Have(vec![a, b])),
+            Message::Request(Request::Commit {
+                base: Some(a),
+                head: b,
+                doc,
+            }),
+            Message::Request(Request::Commit {
+                base: None,
+                head: b,
+                doc,
+            }),
+            Message::Request(Request::Feed {
+                since: 41,
+                wait: true,
+            }),
+            Message::Request(Request::Delete(doc)),
+            Message::Response(Response::Missing(vec![b])),
+            Message::Response(Response::Ack { seq: 42 }),
+            Message::Response(Response::Conflict { head: None }),
+            Message::Response(Response::Feed {
+                items: vec![Item::Head { doc, head: a }, Item::Deleted(doc)],
+                next: 43,
+            }),
+            Message::Response(Response::Refused("no".into())),
+        ];
+        messages
+            .iter()
+            .for_each(|message| {
+                let again = open::<Message>(&seal(message)).unwrap();
+                assert_eq!(&again, message);
+            });
+    }
+}

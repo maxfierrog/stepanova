@@ -90,6 +90,8 @@ pub enum Kind {
     Profile = 6,
     /// The selection buffer on the device.
     Buffer = 7,
+    /// A message between the device and the server.
+    Message = 8,
 }
 
 /* API STRUCTURES */
@@ -160,6 +162,24 @@ pub fn open<T: Object>(bytes: &[u8]) -> Result<T> {
     let value = T::decode(&mut r)?;
     r.end()?;
     Ok(value)
+}
+
+impl Kind {
+    /// The kind written as `byte`, if there is one.
+    pub fn from_byte(byte: u8) -> Option<Kind> {
+        [
+            Kind::Tree,
+            Kind::Head,
+            Kind::Record,
+            Kind::Meta,
+            Kind::Refs,
+            Kind::Profile,
+            Kind::Buffer,
+            Kind::Message,
+        ]
+        .into_iter()
+        .find(|kind| *kind as u8 == byte)
+    }
 }
 
 impl Writer {

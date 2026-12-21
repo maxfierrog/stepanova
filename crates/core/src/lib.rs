@@ -23,6 +23,7 @@ pub mod path;
 pub mod portal;
 pub mod profile;
 pub mod version;
+pub mod wire;
 
 /* CONSTANTS */
 

@@ -36,6 +36,7 @@ use stepanova_core::profile::Open;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::version::Mint;
+use tiny_skia::Pixmap;
 
 use std::cmp::Reverse;
 use std::hash::Hash;
@@ -131,6 +132,16 @@ pub(crate) enum Id {
 }
 
 /* STRUCTURES */
+
+/// What a capture is taken from: the glyph owning what it covers, the
+/// shape in that glyph's space, and what lies under it, if anything: a
+/// page's raster, with its image.
+struct Ground {
+    image: Option<Pixmap>,
+    under: Option<Body>,
+    shape: geom::Shape,
+    owner: GlyphID,
+}
 
 /// The card open over the note, if any: one at a time, each closed by its
 /// close button, a tap outside it, or leaving the note.
@@ -243,8 +254,21 @@ impl Desk {
         meta
     }
 
-    /// Asks for the pages the open PDF shows in `frame` and is missing.
+    /// Fetches the images the note on view's rasters show and it lacks, and
+    /// asks for the pages the open PDF shows in `frame` and is missing.
     pub(crate) fn prepare(&mut self, frame: Area, ports: &Ports) {
+        let note = match &mut self.past {
+            Some(past) => &mut past.note,
+            None => &mut self.note,
+        };
+        note.missing()
+            .into_iter()
+            .for_each(|png| {
+                let image = ports
+                    .media(png)
+                    .and_then(|map| Pixmap::decode_png(map.as_ref()).ok());
+                note.adopt(png, image);
+            });
         let view = self.note.view();
         if let Some(reading) = self.reading.as_mut() {
             reading.prepare(&view, frame, ports);
@@ -428,7 +452,8 @@ impl Desk {
     }
 
     /// Chooses what `stroke`, drawn with the selecting instrument in hand,
-    /// encloses; the stroke itself is wiped. Returns the area to repaint.
+    /// encloses, which on a PDF's page is never nothing, as the page itself
+    /// is there to take; the stroke itself is wiped. Returns the area to repaint.
     fn select(&mut self, stroke: &Stroke) -> (Area, Class) {
         let view = self.note.view();
         let wet = Shape::of(stroke, &view).bounds;
@@ -436,7 +461,9 @@ impl Desk {
         self.chosen =
             Selection::drawn(stroke, self.kit.held).and_then(|shape| {
                 let glyphs = self.shown().chosen(&shape);
-                (!glyphs.is_empty()).then_some(Selection { glyphs, shape })
+                let page = self.reading.is_some();
+                let some = page || !glyphs.is_empty();
+                some.then_some(Selection { glyphs, shape })
             });
         (
             wet.join(before)
@@ -466,13 +493,14 @@ impl Desk {
     /// A portal of what is chosen, linked if `linked`, stamped with the
     /// version it comes from: the past version on view; for a link, the
     /// latest version, minted first if the note changed since; for a copy,
-    /// a checkpoint taken now under the latest version's number.
+    /// a checkpoint taken now under the latest version's number. With it,
+    /// the image of the page it holds, if it was taken from one.
     fn capture(
         &mut self,
         chosen: &Selection,
         linked: bool,
         ports: &mut Ports,
-    ) -> Option<Tree> {
+    ) -> Option<(Tree, Option<Pixmap>)> {
         let doc = self.entry.doc?;
         let mints = &self.entry.meta.mints;
         let version = match &self.past {
@@ -503,22 +531,26 @@ impl Desk {
             version,
             doc,
         };
-        let (owner, shape) = self.owner(&chosen.shape, ports)?;
+        let ground = self.owner(&chosen.shape, ports)?;
         let content = self.shown().doc();
-        capture::capture(content, owner, &shape, &source, linked)
+        let owner = (ground.owner, ground.under);
+        let entry =
+            capture::capture(content, owner, &ground.shape, &source, linked)?;
+        Some((entry, ground.image))
     }
 
     /// What a capture of `shape`, drawn in document space, is taken from:
     /// the note's root; or the page under the shape's middle, with an
     /// image of what the page shows within it put in the store, and the
     /// shape in the page's space.
-    fn owner(
-        &self,
-        shape: &geom::Shape,
-        ports: &Ports,
-    ) -> Option<((GlyphID, Option<Body>), geom::Shape)> {
+    fn owner(&self, shape: &geom::Shape, ports: &Ports) -> Option<Ground> {
         let Some(reading) = &self.reading else {
-            return Some(((GlyphID::ROOT, None), shape.clone()));
+            return Some(Ground {
+                shape: shape.clone(),
+                owner: GlyphID::ROOT,
+                image: None,
+                under: None,
+            });
         };
         let bounds = shape.bounds();
         let middle = geom::Point::new(
@@ -534,14 +566,19 @@ impl Desk {
         let scale = DPI.max(self.note.view().density());
         let book = reading.pages().book();
         let (png, px) = book.png(page, region, scale)?;
+        let image = Pixmap::decode_png(&png).ok();
         let raster = Raster {
             height: Sp(region.max.y.0 - region.min.y.0),
             width: Sp(region.max.x.0 - region.min.x.0),
             png: ports.put(png)?,
             px,
         };
-        let owner = GlyphID::page(page as u32);
-        Some(((owner, Some(Body::Raster(raster))), shape))
+        Some(Ground {
+            under: Some(Body::Raster(raster)),
+            owner: GlyphID::page(page as u32),
+            image,
+            shape,
+        })
     }
 
     /// The latest version of the working copy, minted first as a patch if
@@ -577,8 +614,9 @@ impl Desk {
             },
             Act::Copy | Act::Link => {
                 let entry = self.capture(&chosen, act == Act::Link, ports);
-                if let Some(entry) = entry {
-                    self.buffer.take(entry);
+                if let Some((entry, image)) = entry {
+                    self.buffer
+                        .take(entry, image.as_ref());
                     self.kit.entry = 0;
                     ports.keep(Task::Hold(self.buffer.named()));
                 }

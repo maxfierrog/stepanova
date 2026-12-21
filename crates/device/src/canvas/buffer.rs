@@ -11,6 +11,7 @@ use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::portal::Portal;
+use tiny_skia::Pixmap;
 
 use crate::canvas::preview;
 use crate::ui::scene::Picture;
@@ -40,8 +41,9 @@ pub(crate) struct Entry {
 /* IMPLEMENTATIONS */
 
 impl Buffer {
-    /// Puts `tree`, a portal, first.
-    pub(crate) fn take(&mut self, tree: Tree) {
+    /// Puts `tree`, a portal, first; `under` is the image its raster shows,
+    /// if it has one, for its miniature.
+    pub(crate) fn take(&mut self, tree: Tree, under: Option<&Pixmap>) {
         let new = portal(&tree).map(|p| (p.origin.path.clone(), p.linked));
         self.entries.retain(|entry| {
             let old = entry
@@ -49,7 +51,7 @@ impl Buffer {
                 .map(|p| (p.origin.path.clone(), p.linked));
             old.is_none() || old != new
         });
-        let mini = preview::miniature(&tree, MINI);
+        let mini = preview::miniature(&tree, MINI, under);
         self.entries
             .insert(0, Entry { mini, tree });
         self.entries.truncate(SIZE);
@@ -173,19 +175,19 @@ mod test {
     #[test]
     fn the_same_selection_again_moves_to_the_front() {
         let mut buffer = Buffer::default();
-        buffer.take(taken(0, true));
-        buffer.take(taken(50_000, true));
-        buffer.take(taken(0, false));
+        buffer.take(taken(0, true), None);
+        buffer.take(taken(50_000, true), None);
+        buffer.take(taken(0, false), None);
         assert_eq!(
             buffer.entries().len(),
             3,
             "a copy is not the link"
         );
-        buffer.take(taken(0, true));
+        buffer.take(taken(0, true), None);
         assert_eq!(buffer.entries().len(), 3);
         assert!(buffer.entries()[0].linked(), "moved to the front");
         assert!(buffer.entries()[0].mini.is_some(), "drawn small");
-        (1..=10).for_each(|n| buffer.take(taken(100_000 * n, false)));
+        (1..=10).for_each(|n| buffer.take(taken(100_000 * n, false), None));
         assert_eq!(buffer.entries().len(), SIZE, "the newest six");
         buffer.forget(&[DocID::new([2; 16])]);
         assert_eq!(buffer.entries().len(), SIZE, "from elsewhere");

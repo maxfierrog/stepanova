@@ -9,6 +9,8 @@
 //! applied, for the journal.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::f64::consts::FRAC_PI_2;
 use std::iter;
 use std::mem;
@@ -25,8 +27,11 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
+use stepanova_core::hash::Hash;
+use tiny_skia::Pixmap;
 
 use crate::canvas::layout::Layout;
+use crate::canvas::preview;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::ink;
@@ -48,6 +53,9 @@ const ARC: usize = 4;
 /// The open note.
 #[derive(Debug)]
 pub(crate) struct Note {
+    scaled: HashMap<(Hash, (i32, i32)), Vec<u32>>,
+    images: HashMap<Hash, Option<Pixmap>>,
+    sunk: Vec<(Hash, Area)>,
     shapes: BTreeMap<GlyphID, Shape>,
     layout: Option<Layout>,
     undone: Vec<Edit>,
@@ -72,6 +80,9 @@ impl Note {
     pub(crate) fn open(doc: Doc, layout: Option<Layout>) -> Self {
         let view = Viewport::default();
         let mut note = Self {
+            scaled: HashMap::new(),
+            images: HashMap::new(),
+            sunk: Vec::new(),
             shapes: BTreeMap::new(),
             undone: Vec::new(),
             done: Vec::new(),
@@ -93,6 +104,23 @@ impl Note {
             .into_iter()
             .flat_map(|(id, frame)| self.shaped(id, frame, &view))
             .collect();
+        self.fit();
+    }
+
+    /// The images the note's rasters show that it has not been given yet.
+    pub(crate) fn missing(&self) -> HashSet<Hash> {
+        self.sunk
+            .iter()
+            .map(|(png, _)| *png)
+            .filter(|png| !self.images.contains_key(png))
+            .collect()
+    }
+
+    /// Takes `image` as the decoded PNG `png`, or nothing if it could not
+    /// be read, so it is not asked for again.
+    pub(crate) fn adopt(&mut self, png: Hash, image: Option<Pixmap>) {
+        self.images.insert(png, image);
+        self.fit();
     }
 
     /// Where the note is seen from.
@@ -265,6 +293,17 @@ impl Note {
     /// Stamps every stroke that meets the pixels' frame, in layer order.
     pub(crate) fn paint(&self, px: &mut Pixels) {
         let frame = px.frame();
+        self.sunk
+            .iter()
+            .filter(|(_, area)| area.meets(frame))
+            .for_each(|(png, area)| {
+                if let Some(pixels) = self
+                    .scaled
+                    .get(&(*png, area.size()))
+                {
+                    px.blit(*area, pixels);
+                }
+            });
         self.shapes()
             .filter(|shape| shape.bounds.meets(frame))
             .for_each(|shape| shape.paint(px));
@@ -359,7 +398,8 @@ impl Note {
                 let frame = parent
                     .number()
                     .map_or(geom::Point::default(), |n| self.frame(n));
-                self.show(tree, frame)
+                let shown = self.show(tree, frame);
+                shown.join(self.fit())
             },
             Edit::Remove { id } => {
                 let gone = self
@@ -375,7 +415,7 @@ impl Note {
                     }
                     here
                 });
-                area
+                area.join(self.fit())
             },
             Edit::Batch(edits) => edits
                 .iter()
@@ -414,15 +454,7 @@ impl Note {
                 .into_iter()
                 .collect();
         };
-        let place = self
-            .doc
-            .place(id)
-            .unwrap_or(Place::IDENTITY);
-        let corner = place.apply(geom::Point::default());
-        let origin = geom::Point::new(
-            Sp(frame.x.0 + corner.x.0),
-            Sp(frame.y.0 + corner.y.0),
-        );
+        let origin = self.inside(id, frame);
         let outline = portal
             .mask
             .iter()
@@ -455,6 +487,97 @@ impl Note {
             })
             .map(|(id, shape)| (*id, shape.bounds))
             .collect()
+    }
+
+    /// Where glyph `id`, its parent's frame at `frame` in document space,
+    /// puts what it holds: its frame moved by its place.
+    fn inside(&self, id: GlyphID, frame: geom::Point) -> geom::Point {
+        let place = self
+            .doc
+            .place(id)
+            .unwrap_or(Place::IDENTITY);
+        let corner = place.apply(geom::Point::default());
+        geom::Point::new(
+            Sp(frame.x.0 + corner.x.0),
+            Sp(frame.y.0 + corner.y.0),
+        )
+    }
+
+    /// The rasters on the note, under its ink: each one's image and where it
+    /// lands on the panel at `view`.
+    pub(crate) fn rasters(&self, view: &Viewport) -> Vec<(Hash, Area)> {
+        self.order()
+            .into_iter()
+            .flat_map(|(id, frame)| self.sunk(id, frame, view))
+            .collect()
+    }
+
+    /// The decoded image `png`, if the note was given it.
+    pub(crate) fn image(&self, png: &Hash) -> Option<&Pixmap> {
+        self.images.get(png)?.as_ref()
+    }
+
+    /// The rasters glyph `id` is or holds, its parent's frame at `frame`,
+    /// on the panel at `view`.
+    fn sunk(
+        &self,
+        id: GlyphID,
+        frame: geom::Point,
+        view: &Viewport,
+    ) -> Vec<(Hash, Area)> {
+        let at = self.inside(id, frame);
+        match self.doc.body(id) {
+            Some(Body::Raster(raster)) => {
+                let end = geom::Point::new(
+                    Sp(at.x.0 + raster.width.0),
+                    Sp(at.y.0 + raster.height.0),
+                );
+                let (a, b) = (view.px(at), view.px(end));
+                vec![(raster.png, Area::new(a.x, a.y, b.x - 1, b.y - 1))]
+            },
+            Some(Body::Portal(_)) => self
+                .held(id)
+                .into_iter()
+                .flat_map(|kid| self.sunk(kid, at, view))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Finds where the rasters on the note land at the view and scales
+    /// their images to that, keeping only the scalings in use. Returns
+    /// where a raster appeared or went.
+    fn fit(&mut self) -> Area {
+        let sunk = self.rasters(&self.view);
+        let kept = |placed: &&(Hash, Area)| {
+            sunk.contains(placed) && self.sunk.contains(placed)
+        };
+        let changed = sunk
+            .iter()
+            .chain(&self.sunk)
+            .filter(|placed| !kept(placed))
+            .map(|(_, area)| *area)
+            .fold(Area::default(), Area::join);
+        self.sunk = sunk;
+        let wanted: Vec<(Hash, (i32, i32))> = self
+            .sunk
+            .iter()
+            .map(|(png, area)| (*png, area.size()))
+            .collect();
+        self.scaled
+            .retain(|key, _| wanted.contains(key));
+        wanted.into_iter().for_each(|key| {
+            if self.scaled.contains_key(&key) {
+                return;
+            }
+            let Some(Some(image)) = self.images.get(&key.0) else {
+                return;
+            };
+            if let Some(pixels) = preview::fitted(image, key.1) {
+                self.scaled.insert(key, pixels);
+            }
+        });
+        changed
     }
 
     /// What portal `id` holds, in z-order: its snap's glyphs, then its
@@ -552,6 +675,7 @@ mod test {
     use super::*;
 
     use stepanova_core::codec::seal;
+    use stepanova_core::glyph::Raster;
     use stepanova_core::hash::DocID;
     use stepanova_core::hash::Hash;
     use stepanova_core::portal::Stamped;
@@ -562,6 +686,8 @@ mod test {
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
+    use crate::ui::pixels::BLACK;
+    use crate::ui::pixels::WHITE;
     use crate::ui::viewport::Viewport;
 
     fn black() -> Mark {
@@ -573,6 +699,51 @@ mod test {
         ink.push(Point::new(from.0, from.1), 0);
         ink.push(Point::new(to.0, to.1), 0);
         ink.glyph().unwrap()
+    }
+
+    #[test]
+    fn a_raster_paints_its_image_where_it_sits() {
+        let mut note = Note::default();
+        let view = note.view();
+        let (from, to) = (
+            view.sp(Point::new(100, 100)),
+            view.sp(Point::new(200, 180)),
+        );
+        let png = Hash::of(b"png");
+        let raster = Raster {
+            height: Sp(to.y.0 - from.y.0),
+            width: Sp(to.x.0 - from.x.0),
+            px: (4, 4),
+            png,
+        };
+        let shape = geom::Shape::Rect(geom::Rect { min: from, max: to });
+        let source = capture::Source {
+            version: Stamped {
+                number: Semver::default(),
+                head: Hash::of(b"head"),
+            },
+            doc: DocID::new([1; 16]),
+            cite: "Book".into(),
+            when: Stamp(0),
+        };
+        let under = (GlyphID::ROOT, Some(Body::Raster(raster)));
+        let entry = capture::capture(note.doc(), under, &shape, &source, false)
+            .unwrap();
+        let shown = note.paste(&entry, from);
+        assert!(
+            shown.contains(Point::new(150, 140)),
+            "its area repaints"
+        );
+        assert_eq!(note.missing(), HashSet::from([png]));
+        let mut image = Pixmap::new(4, 4).unwrap();
+        image.fill(tiny_skia::Color::BLACK);
+        note.adopt(png, Some(image));
+        assert!(note.missing().is_empty());
+        let frame = Area::sized(0, 0, 400, 400);
+        let mut data = vec![WHITE; 400 * 400];
+        note.paint(&mut Pixels::new(&mut data, 400, frame));
+        assert_eq!(data[140 * 400 + 150], BLACK, "inside");
+        assert_eq!(data[300 * 400 + 300], WHITE, "outside");
     }
 
     #[test]

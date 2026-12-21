@@ -4,6 +4,7 @@
 //! smooth strokes on a transparent ground, so the thumbnail's own page
 //! shows under it; a PDF's is its first page, with what is written on it.
 
+use stepanova_core::geom;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -11,6 +12,7 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Tree;
 use tiny_skia::BlendMode;
 use tiny_skia::Color;
+use tiny_skia::FilterQuality;
 use tiny_skia::LineCap;
 use tiny_skia::LineJoin;
 use tiny_skia::Paint;
@@ -36,7 +38,8 @@ const SPAN: i32 = 1380;
 
 /* IMPLEMENTATIONS */
 
-/// The preview of `note`: its screen at `view`, `screen` pixels wide.
+/// The preview of `note`: its screen at `view`, `screen` pixels wide, its
+/// rasters under its ink.
 pub(crate) fn preview(
     note: &Note,
     view: Viewport,
@@ -46,6 +49,24 @@ pub(crate) fn preview(
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
     let scale = w as f32 / screen as f32;
     let at = Transform::from_scale(scale, scale);
+    note.rasters(&view)
+        .into_iter()
+        .filter_map(|(png, area)| Some((note.image(&png)?, area)))
+        .for_each(|(image, area)| {
+            let (x, y, _, _) = area.bounds().unwrap_or_default();
+            let (w, h) = area.size();
+            let fit = at
+                .pre_translate(x as f32, y as f32)
+                .pre_scale(
+                    w as f32 / image.width() as f32,
+                    h as f32 / image.height() as f32,
+                );
+            let paint = PixmapPaint {
+                quality: FilterQuality::Bilinear,
+                ..PixmapPaint::default()
+            };
+            pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, fit, None);
+        });
     let shapes = note.shapes_at(view);
     let shapes: Vec<&Shape> = shapes.iter().collect();
     layers(&mut pixmap, &shapes, scale, at);
@@ -74,24 +95,45 @@ pub(crate) fn cover(book: &Book, doc: &Doc, page: usize) -> Option<Picture> {
     Some(Picture::new(pixmap))
 }
 
-/// The miniature of `entry`, a portal: what it holds, fitted into a box
-/// of `size` pixels and centred in it.
-pub(crate) fn miniature(entry: &Tree, size: (i32, i32)) -> Option<Picture> {
+/// The miniature of `entry`, a portal: what it holds, over `under`, the
+/// image its raster shows if it has one, fitted into a box of `size` pixels
+/// and centred in it.
+pub(crate) fn miniature(
+    entry: &Tree,
+    size: (i32, i32),
+    under: Option<&Pixmap>,
+) -> Option<Picture> {
     let view = Viewport::default();
-    let bodies = entry
+    let held: Vec<&Body> = entry
         .kids
         .iter()
         .flat_map(|kid| match kid.body {
             Body::Snap => kid.kids.iter().collect(),
             _ => vec![kid],
         })
-        .map(|tree| &tree.body);
-    let shapes: Vec<Shape> = bodies
+        .map(|tree| &tree.body)
+        .collect();
+    let shapes: Vec<Shape> = held
+        .iter()
         .filter_map(|body| Shape::glyph(body, &view))
         .collect();
+    let raster = held
+        .iter()
+        .find_map(|body| match body {
+            Body::Raster(raster) => Some(*raster),
+            _ => None,
+        });
+    let image = raster
+        .zip(under)
+        .map(|(raster, image)| {
+            let corner = geom::Point::new(raster.width, raster.height);
+            let end = view.px(corner);
+            (Area::new(0, 0, end.x - 1, end.y - 1), image)
+        });
     let bounds = shapes
         .iter()
         .map(|shape| shape.bounds)
+        .chain(image.map(|(area, _)| area))
         .fold(Area::default(), Area::join);
     let (x0, y0, x1, y1) = bounds.bounds()?;
     let (w, h) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
@@ -100,9 +142,46 @@ pub(crate) fn miniature(entry: &Tree, size: (i32, i32)) -> Option<Picture> {
     let dy = (size.1 as f32 - h * scale) / 2.0 - y0 as f32 * scale;
     let at = Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
     let mut pixmap = Pixmap::new(size.0 as u32, size.1 as u32)?;
+    if let Some((area, image)) = image {
+        let (aw, ah) = area.size();
+        let sx = aw as f32 / image.width() as f32;
+        let sy = ah as f32 / image.height() as f32;
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        };
+        let fit = at.pre_scale(sx, sy);
+        pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, fit, None);
+    }
     let shapes: Vec<&Shape> = shapes.iter().collect();
     layers(&mut pixmap, &shapes, scale, at);
     Some(Picture::new(pixmap))
+}
+
+/// `sheet` drawn `size` pixels across and down, as panel pixels, row by
+/// row.
+pub(crate) fn fitted(sheet: &Pixmap, size: (i32, i32)) -> Option<Vec<u32>> {
+    let (w, h) = (size.0.max(1) as u32, size.1.max(1) as u32);
+    let mut out = Pixmap::new(w, h)?;
+    let scale = (
+        w as f32 / sheet.width() as f32,
+        h as f32 / sheet.height() as f32,
+    );
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    let at = Transform::from_scale(scale.0, scale.1);
+    out.draw_pixmap(0, 0, sheet.as_ref(), &paint, at, None);
+    let pixels = out
+        .pixels()
+        .iter()
+        .map(|p| {
+            let c = p.demultiply();
+            u32::from_le_bytes([c.blue(), c.green(), c.red(), 0xff])
+        })
+        .collect();
+    Some(pixels)
 }
 
 /* Utilities for preview */

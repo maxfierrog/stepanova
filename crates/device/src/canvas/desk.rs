@@ -220,9 +220,13 @@ impl Desk {
         }
     }
 
-    /// Takes the server as reachable, or not: the agent needs it.
-    pub(crate) fn link(&mut self, online: bool) {
+    /// Takes the server as reachable, or not: the agent needs it, so the
+    /// cutoff is put down while it is out of reach.
+    pub(crate) fn link(&mut self, online: bool, ports: &Ports) {
         self.online = online;
+        let session = matches!(self.sheet.paper, Paper::Session(_));
+        self.kit.suit(online && session);
+        self.arm(ports);
     }
 
     /// Whether `doc` is the note on the desk.
@@ -252,6 +256,7 @@ impl Desk {
             open: true,
             ..Sheet::default()
         };
+        self.kit.suit(false);
     }
 
     /// Puts a new AI session on the desk, its first turn open to writing
@@ -263,6 +268,7 @@ impl Desk {
         };
         let mut note = Note::open(blank.clone(), Some(turns.shared()));
         note.look(turns.fit(width));
+        self.kit.suit(self.online);
         let entry = Entry::blank();
         let meta = Meta {
             root: Root::Session,
@@ -317,6 +323,8 @@ impl Desk {
             .filter(|_| matches!(open, Open::Last));
         let view = paper.start(last, width);
         note.look(view);
+        let asking = session::asking(note.doc());
+        let session = matches!(paper, Paper::Session(_));
         self.sheet = Sheet {
             open: true,
             paper,
@@ -324,6 +332,11 @@ impl Desk {
             note,
             ..Sheet::default()
         };
+        self.kit
+            .suit(session && self.online);
+        if let Some(params) = asking {
+            self.kit.cut = params;
+        }
         meta
     }
 
@@ -551,6 +564,7 @@ impl Desk {
             entry,
             ..Sheet::default()
         };
+        self.kit.suit(false);
         self.look(view);
     }
 
@@ -957,13 +971,12 @@ impl Desk {
             return Some(Prompt::Offline);
         }
         let doc = self.sheet.note.doc();
-        let last = doc
-            .kids(GlyphID::ROOT)
-            .last()
-            .and_then(|id| doc.turn(*id));
+        let turn = doc.kids(GlyphID::ROOT).last();
+        let last = turn.and_then(|id| doc.turn(*id));
+        let asks = turn.is_some_and(|id| !doc.kids(*id).is_empty());
         let prompt = match (last, self.access().writable()) {
             (Some(Turn::Ask(Stage::Pending { .. })), true) => Prompt::Cancel,
-            (Some(Turn::Ask(Stage::Cut(_))), true) => Prompt::Send,
+            (Some(Turn::Ask(Stage::Cut(_))), true) if asks => Prompt::Send,
             _ => Prompt::Idle,
         };
         Some(prompt)
@@ -979,7 +992,8 @@ impl Desk {
         let head = ports.stamp(id, self.sheet.note.doc(), seq)?;
         self.sheet.entry.kept();
         let doc = self.sheet.note.doc();
-        let (asked, edit) = session::sent(doc, id, &head, seq + 1)?;
+        let shown = (seq + 1, self.kit.cut);
+        let (asked, edit) = session::sent(doc, (id, &head), shown)?;
         let area = self.sheet.note.apply(&edit)?;
         self.save(ports);
         ports.pose(asked);
@@ -2454,12 +2468,89 @@ pub(crate) mod test {
         assert_eq!(middle.red(), 255, "inside the white turn");
     }
 
+    /// A stroke from `(x0, y0)` to `(x1, y1)`, as `desk` shows its note.
+    fn drawn(
+        desk: &Desk,
+        (x0, y0): (i32, i32),
+        (x1, y1): (i32, i32),
+    ) -> Stroke {
+        let mark = Mark::ink(Width::Medium, Color::Black);
+        let mut ink = Ink::new(mark, desk.sheet.note.view());
+        ink.push(Point::new(x0, y0), 100);
+        ink.push(Point::new(x1, y1), 100);
+        ink.glyph().unwrap()
+    }
+
+    #[test]
+    fn the_cutoff_is_put_down_where_it_cannot_cut() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = Desk::new();
+        desk.session(1620);
+        desk.link(true, &ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.link(false, &ports);
+        assert_eq!(desk.kit.held, Tool::Pen, "out of reach");
+        desk.link(true, &ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.blank();
+        assert_eq!(desk.kit.held, Tool::Pen, "on a note");
+        desk.retire(1, drawn(&desk, (300, 500), (900, 520)), &ports);
+        assert_eq!(desk.len(), 1, "which takes the ink");
+    }
+
+    #[test]
+    fn a_dot_cuts_nothing_and_an_empty_turn_offers_no_send() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = Desk::new();
+        desk.session(1620);
+        desk.link(true, &ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.retire(1, drawn(&desk, (300, 600), (301, 600)), &ports);
+        let doc = desk.sheet.note.doc();
+        assert_eq!(doc.turn(GlyphID(1)), Some(&Turn::open()), "a dot");
+        desk.retire(2, drawn(&desk, (150, 600), (1400, 610)), &ports);
+        assert_eq!(
+            desk.prompt(),
+            Some(Prompt::Idle),
+            "nothing above it"
+        );
+    }
+
+    #[test]
+    fn the_tier_shown_is_the_one_sent() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = Desk::new();
+        desk.session(1620);
+        desk.link(true, &ports);
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.retire(2, drawn(&desk, (150, 600), (1400, 610)), &ports);
+        desk.kit
+            .tap(panels::Id::Tier(Tier::Strongest));
+        let doc = desk.sheet.note.doc();
+        let id = DocID::new([2; 16]);
+        let shown = (1, desk.kit.cut);
+        let (_, edit) =
+            session::sent(doc, (id, &Hash::of(b"v")), shown).unwrap();
+        let mut sent = doc.clone();
+        sent.apply(&edit).unwrap();
+        let Some(Turn::Ask(Stage::Pending { cut, .. })) = sent.turn(GlyphID(1))
+        else {
+            panic!("sent");
+        };
+        assert_eq!(cut.params.tier, Tier::Strongest);
+    }
+
     #[test]
     fn a_cutoff_takes_the_writing_below_it_and_readies_the_prompt() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = Desk::new();
         desk.session(1620);
-        desk.link(true);
+        desk.link(true, &ports);
         let line = |desk: &Desk, y: i32| {
             let mark = Mark::ink(Width::Medium, Color::Black);
             let mut ink = Ink::new(mark, desk.sheet.note.view());

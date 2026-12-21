@@ -224,6 +224,14 @@ impl Access {
 }
 
 impl Kit {
+    /// Puts the cutoff down for the pen unless it can cut: only in a
+    /// session that may be sent, with the server in reach.
+    pub(crate) fn suit(&mut self, cuts: bool) {
+        if self.held == Tool::Cutoff && !cuts {
+            self.held = Tool::Pen;
+        }
+    }
+
     /// What the pen does with the held instrument.
     pub(crate) fn nib(&self) -> Nib {
         match self.held {

@@ -1225,7 +1225,7 @@ mod test {
             store.asking().is_empty(),
             "a cut asks nothing yet"
         );
-        let edit = session::pend(&live, turn, one).unwrap();
+        let edit = session::pend(&live, turn, (one, params)).unwrap();
         journal(&mut store, &mut live, edit);
         let asked = Asked {
             ticket: one,
@@ -1239,7 +1239,7 @@ mod test {
         assert_eq!(store.cancelling(), [one], "taken back");
         store.task(Task::Taken(one));
         assert!(store.cancelling().is_empty());
-        let edit = session::pend(&live, turn, two).unwrap();
+        let edit = session::pend(&live, turn, (two, params)).unwrap();
         journal(&mut store, &mut live, edit);
         fs::remove_file(dir.join(ASKING)).unwrap();
         assert!(store.asking().is_empty(), "the list was lost");

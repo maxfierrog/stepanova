@@ -31,6 +31,7 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::session;
+use stepanova_core::session::Params;
 use stepanova_core::session::Reply;
 use stepanova_core::session::Session;
 use stepanova_core::session::Stage;
@@ -431,17 +432,17 @@ impl Bubble {
 }
 
 /// The question the last turn of session `doc` asks above its fresh
-/// cutoff, sent from version `head` of document `id` by journal record
-/// `seq`: the question, and the edit marking its turn waiting for it.
+/// cutoff, with `params`, sent from version `head` of document `id` by
+/// journal record `seq`: the question, and the edit marking its turn
+/// waiting for it.
 pub(crate) fn sent(
     doc: &Doc,
-    id: DocID,
-    head: &Hash,
-    seq: u64,
+    (id, head): (DocID, &Hash),
+    (seq, params): (u64, Params),
 ) -> Option<(Asked, Edit)> {
     let turn = *doc.kids(GlyphID::ROOT).last()?;
     let ticket = session::ticket(id, head, turn, seq);
-    let edit = session::pend(doc, turn, ticket)?;
+    let edit = session::pend(doc, turn, (ticket, params))?;
     Some((
         Asked {
             ticket,
@@ -450,6 +451,19 @@ pub(crate) fn sent(
         },
         edit,
     ))
+}
+
+/// The model parameters the last turn of session `doc` was cut or sent
+/// with, if it is cut or sent and not yet answered.
+pub(crate) fn asking(doc: &Doc) -> Option<Params> {
+    let turn = *doc.kids(GlyphID::ROOT).last()?;
+    match doc.turn(turn)? {
+        Turn::Ask(Stage::Cut(cut) | Stage::Pending { cut, .. }) => {
+            Some(cut.params)
+        },
+        Turn::Ask(Stage::Open | Stage::Answered { .. }) => None,
+        Turn::Reply { .. } => None,
+    }
 }
 
 /// The question the last turn of session `doc` waits on, taken back: its
@@ -629,7 +643,6 @@ mod test {
 
     use stepanova_core::session::Cut;
     use stepanova_core::session::Effort;
-    use stepanova_core::session::Params;
     use stepanova_core::session::Tier;
 
     use crate::canvas::note::Note;

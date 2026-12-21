@@ -328,13 +328,21 @@ pub fn ticket(session: DocID, version: &Hash, turn: GlyphID, seq: u64) -> Hash {
     Hash::of(&w.finish())
 }
 
-/// The edit that sends turn `turn` of `doc` under `ticket`; nothing unless
+/// The edit that sends turn `turn` of `doc` under `ticket`, asking with
+/// `params`, which may have changed since the cut was drawn; nothing unless
 /// it is cut.
-pub fn pend(doc: &Doc, turn: GlyphID, ticket: Hash) -> Option<Edit> {
+pub fn pend(
+    doc: &Doc,
+    turn: GlyphID,
+    (ticket, params): (Hash, Params),
+) -> Option<Edit> {
     let Some(Turn::Ask(Stage::Cut(cut))) = doc.turn(turn) else {
         return None;
     };
-    let cut = cut.clone();
+    let cut = Cut {
+        line: cut.line.clone(),
+        params,
+    };
     Some(set(
         turn,
         Turn::Ask(Stage::Pending { ticket, cut }),
@@ -891,17 +899,17 @@ mod test {
         );
         let session = DocID::new([1; 16]);
         let first = ticket(session, &Hash::of(b"v"), GlyphID(1), 7);
-        doc.apply(&pend(&doc, GlyphID(1), first).unwrap())
+        doc.apply(&pend(&doc, GlyphID(1), (first, cut().params)).unwrap())
             .unwrap();
         assert!(
-            pend(&doc, GlyphID(1), first).is_none(),
+            pend(&doc, GlyphID(1), (first, cut().params)).is_none(),
             "sent once"
         );
         doc.apply(&cancel(&doc, GlyphID(1)).unwrap())
             .unwrap();
         let again = ticket(session, &Hash::of(b"v"), GlyphID(1), 9);
         assert_ne!(again, first, "a new send, a new ticket");
-        doc.apply(&pend(&doc, GlyphID(1), again).unwrap())
+        doc.apply(&pend(&doc, GlyphID(1), (again, cut().params)).unwrap())
             .unwrap();
         let reply = Reply {
             blocks: vec![Block::Para(vec![Inline::Text("Yes.".into())])],

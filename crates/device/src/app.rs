@@ -399,7 +399,7 @@ impl App {
             },
             Report::Answered(asked, state) => self.answered(&asked, state),
             Report::Link(online) => {
-                self.desk.link(online);
+                self.desk.link(online, &self.ports);
                 (self.view == View::Note).then(|| (self.area(), Class::Ui))
             },
             Report::Input(_) | Report::Quit => None,

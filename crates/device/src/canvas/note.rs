@@ -248,7 +248,9 @@ impl Note {
     /// Draws `stroke` as the cutoff of the session turn under its start,
     /// asking with `params`: what lies wholly below it goes, in one step of
     /// the history. Returns the area to repaint; nothing if that turn takes
-    /// no cutoff.
+    /// no cutoff, or the stroke is no line across it: one spanning less
+    /// than a third of the turn's width, or taller than it is wide, such as
+    /// a dot or a word written with the cutoff still in hand.
     pub(crate) fn cut(
         &mut self,
         stroke: &Stroke,
@@ -266,6 +268,19 @@ impl Note {
             .collect();
         if line.first()?.x > line.last()?.x {
             line.reverse();
+        }
+        let span = |of: fn(&geom::Point) -> Sp| {
+            let values = line.iter().map(of);
+            values
+                .clone()
+                .max()?
+                .0
+                .checked_sub(values.min()?.0)
+        };
+        let (wide, tall) = (span(|p| p.x)?, span(|p| p.y)?);
+        let (width, _) = layout.size(turn)?;
+        if wide < width.0 / 3 || tall > wide {
+            return None;
         }
         let edit = session::cutoff(&self.doc, turn, &line, params)?;
         let edits = self.edits;

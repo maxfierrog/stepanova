@@ -971,7 +971,8 @@ mod test {
         .unwrap()
         .unwrap();
         let ticket = session::ticket(doc, &head, turn, 2);
-        let pend = session::pend(&live, turn, ticket).unwrap();
+        let pend =
+            session::pend(&live, turn, (ticket, Params::default())).unwrap();
         tasks
             .send(Task::Journal {
                 edit: pend,

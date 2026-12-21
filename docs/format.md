@@ -485,8 +485,9 @@ not know its kind takes it to mean the whole glyph.
 
 Decoding does not check how glyphs nest. Loading a tree (`Doc::from`) and
 applying an edit do, and refuse a tree that breaks these rules. Loading
-checks each glyph by what its parent holds, as written; an edit checks a
-glyph it puts in by what its parent takes now. An `Opaque` glyph, and
+checks each glyph by what its parent holds, as written, and so does
+undoing a refused batch; an edit checks a glyph it puts in by what its
+parent takes now. An `Opaque` glyph, and
 anything in it, is held anywhere and taken nowhere.
 
 | Parent    | Kids it holds                              |
@@ -512,7 +513,10 @@ turn that is closed, a reply or an answered question, so at most one
 question is open, cut or pending, and it is last. No turn is ever removed.
 A `Set` of a turn may only move a question from open to cut, from cut to
 open, cut, or pending, and from pending to cut or answered; a reply never
-changes.
+changes. A question sent with no cutoff drawn is cut a fiftieth of the
+session's width under its lowest writing, across the session; taken back,
+or failed, it returns to that cut and then to open (one batch of two
+`Set`s), so it is written in again.
 
 - The root has id 0 and the identity place.
 - Every portal has a `Snap` as kid 0.

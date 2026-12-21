@@ -775,7 +775,11 @@ impl Doc {
                     .get(kid)
                     .is_some_and(|k| holds(body, n, &k.body))
             });
-        if !accepts(&up.body, at, body) || !held {
+        let takes = match self.lax {
+            true => holds(&up.body, at, body),
+            false => accepts(&up.body, at, body),
+        };
+        if !takes || !held {
             return Err(Refusal::Rejects(id));
         }
         let node = self

@@ -436,6 +436,25 @@ pub fn close(doc: &Doc, params: Params) -> Option<Edit> {
     let (turn, Turn::Ask(Stage::Open)) = last(doc)? else {
         return None;
     };
+    let line = closing(doc, turn)?;
+    cutoff(doc, turn, &line, params)
+}
+
+/// The edit that opens the last turn of `doc` to writing again if it is
+/// cut as [`close`] cut it, as when a question so cut could not be sent;
+/// nothing otherwise.
+pub fn reopen(doc: &Doc) -> Option<Edit> {
+    let (turn, Turn::Ask(Stage::Cut(cut))) = last(doc)? else {
+        return None;
+    };
+    let closed = closing(doc, turn)? == cut.line[..];
+    closed.then(|| set(turn, Turn::Ask(Stage::Open)))
+}
+
+/// The line [`close`] cuts turn `turn` of `doc` with: across the session,
+/// a fiftieth of its width under the turn's lowest writing; nothing if the
+/// turn holds no writing.
+fn closing(doc: &Doc, turn: GlyphID) -> Option<[Point; 2]> {
     let Some(Body::Session(Session { width })) = doc.body(GlyphID::ROOT) else {
         return None;
     };
@@ -446,11 +465,10 @@ pub fn close(doc: &Doc, params: Params) -> Option<Edit> {
         .map(|point| point.y)
         .max()?;
     let under = lowest + Sp(width.0 / 50);
-    let line = [
+    Some([
         Point::new(Sp(0), under),
         Point::new(*width, under),
-    ];
-    cutoff(doc, turn, &line, params)
+    ])
 }
 
 /// The edit that has the last turn of `doc`, cut, ask with `params`
@@ -498,7 +516,8 @@ pub fn send(
 }
 
 /// The question the last turn of `doc` waits on, taken back: its ticket,
-/// and the edit returning the turn to its cutoff.
+/// and the edit returning the turn to its cutoff, or, if it was sent with
+/// none, to being written.
 pub fn withdraw(doc: &Doc) -> Option<(Hash, Edit)> {
     let (turn, Turn::Ask(Stage::Pending { ticket, .. })) = last(doc)? else {
         return None;
@@ -508,8 +527,8 @@ pub fn withdraw(doc: &Doc) -> Option<(Hash, Edit)> {
 
 /// What ends question `asked` of `doc` once its job ended with `answer`,
 /// or with none, as when it failed or was taken back: the answer placed
-/// under it; or the turn returned to its cutoff, unless it waits on
-/// another ticket by then.
+/// under it; or the turn returned to its cutoff, or to being written if it
+/// was sent with none, unless it waits on another ticket by then.
 pub fn settle(
     doc: &Doc,
     asked: &Asked,
@@ -543,13 +562,19 @@ pub fn asked(session: DocID, id: GlyphID, turn: &Turn) -> Option<Asked> {
     })
 }
 
-/// The edit that takes turn `turn` of `doc` back from the agent, cut as it
-/// was; nothing unless it is pending.
+/// The edit that takes turn `turn` of `doc` back from the agent: cut as it
+/// was, if a cutoff was drawn across it, or else, as [`close`] cut it to
+/// send it, open to writing again; nothing unless it is pending.
 fn cancel(doc: &Doc, turn: GlyphID) -> Option<Edit> {
     let Some(Turn::Ask(Stage::Pending { cut, .. })) = doc.turn(turn) else {
         return None;
     };
-    Some(set(turn, Turn::Ask(Stage::Cut(cut.clone()))))
+    let back = set(turn, Turn::Ask(Stage::Cut(cut.clone())));
+    let closed = closing(doc, turn).is_some_and(|line| cut.line == line);
+    Some(match closed {
+        true => Edit::Batch(vec![back, set(turn, Turn::Ask(Stage::Open))]),
+        false => back,
+    })
 }
 
 /// The edit that puts `answer`, which came under `ticket`, into `doc`: it
@@ -1118,10 +1143,81 @@ mod test {
                 .iter()
                 .all(|point| point.y > Sp(80))
         );
+        let written = Some(&Turn::open());
+        let mut unsent = doc.clone();
+        unsent
+            .apply(&reopen(&doc).unwrap())
+            .unwrap();
+        assert_eq!(
+            unsent.turn(GlyphID(1)),
+            written,
+            "not sent, written"
+        );
+        let mut sent = doc.clone();
+        let session = DocID::new([1; 16]);
+        let (asked, sending) = send(&sent, session, Hash::of(b"v"), 3).unwrap();
+        sent.apply(&sending).unwrap();
+        let mut failed = sent.clone();
+        let (_, withdrawing) = withdraw(&sent).unwrap();
+        sent.apply(&withdrawing).unwrap();
+        assert_eq!(
+            sent.turn(GlyphID(1)),
+            written,
+            "taken back, written"
+        );
+        failed
+            .apply(&settle(&failed, &asked, None).unwrap())
+            .unwrap();
+        assert_eq!(
+            failed.turn(GlyphID(1)),
+            written,
+            "failed, likewise"
+        );
         let below = insert(4, ink_from((0, 200), (90, 210)), 2);
         assert!(doc.apply(&below).is_err(), "wholly below the cut");
         let across = insert(5, ink_from((0, 40), (90, 200)), 2);
         assert!(doc.apply(&across).is_ok(), "reaching above it");
+    }
+
+    #[test]
+    fn a_refused_batch_puts_back_ink_lying_below_an_older_cut() {
+        let line = vec![point(0, 100), point(1000, 100)];
+        let cut = Cut {
+            params: cut().params,
+            line,
+        };
+        let turn = Body::Turn(Box::new(Turn::Ask(Stage::Cut(cut))));
+        let old = Tree {
+            kids: vec![Tree {
+                kids: vec![
+                    Tree::leaf(GlyphID(2), ink_from((0, 0), (90, 30))),
+                    Tree::leaf(GlyphID(3), ink_from((0, 200), (90, 230))),
+                ],
+                ..Tree::leaf(GlyphID(1), turn)
+            }],
+            ..new(Sp(1_000)).tree()
+        };
+        let mut doc = Doc::from(old, 4).expect("loads as written");
+        let before = doc.tree();
+        let restack = Edit::Batch(vec![
+            Edit::Remove { id: GlyphID(3) },
+            Edit::Insert {
+                tree: Tree::leaf(GlyphID(3), ink_from((0, 200), (90, 230))),
+                parent: GlyphID(1),
+                at: 0,
+            },
+        ]);
+        assert!(doc.apply(&restack).is_err());
+        assert_eq!(doc.tree(), before, "put back as it was");
+        let lifted = Edit::Batch(vec![
+            Edit::Set {
+                body: ink_from((0, 20), (90, 50)),
+                id: GlyphID(3),
+            },
+            Edit::Remove { id: GlyphID(9) },
+        ]);
+        assert!(doc.apply(&lifted).is_err());
+        assert_eq!(doc.tree(), before, "set back as it was");
     }
 
     #[test]

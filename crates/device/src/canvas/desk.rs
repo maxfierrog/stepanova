@@ -543,9 +543,10 @@ impl Desk {
     }
 
     /// Sends the last turn's question: above its cutoff, or all of it if no
-    /// cutoff was drawn, cut under its writing first. Checkpoints the
-    /// session, marks the turn waiting under a ticket of that version and
-    /// the record marking it, and poses the question.
+    /// cutoff was drawn, cut under its writing first, and open to writing
+    /// again if the version cannot be stamped. Checkpoints the session,
+    /// marks the turn waiting under a ticket of that version and the record
+    /// marking it, forgets what was told of it, and poses the question.
     fn send(&mut self, ports: &Ports) -> Option<(Area, Class)> {
         let doc = self.sheet.note.doc();
         let closed = session::close(doc, self.kit.cut);
@@ -555,16 +556,26 @@ impl Desk {
         }
         self.sheet.save(ports);
         let id = self.sheet.entry.doc?;
-        let head = self
+        let stamped = self
             .sheet
             .entry
-            .stamp(self.sheet.note.doc(), ports)?;
+            .stamp(self.sheet.note.doc(), ports);
+        let Some(head) = stamped else {
+            let reopened = session::reopen(self.sheet.note.doc());
+            return reopened.and_then(|edit| {
+                self.sheet
+                    .note
+                    .apply(&edit)
+                    .map(|area| (area, Class::Ui))
+            });
+        };
         let seq = self.sheet.entry.seq;
         let doc = self.sheet.note.doc();
         let (asked, edit) = session::send(doc, id, head, seq + 1)?;
         let area = self.sheet.note.apply(&edit)?;
         self.sheet.save(ports);
         ports.pose(asked.doc);
+        self.hear((asked.doc, asked.turn), None);
         Some((area, Class::Ui))
     }
 
@@ -1916,6 +1927,112 @@ pub(crate) mod test {
             "told"
         );
         assert!(desk.arrange().is_some(), "and shown under it");
+    }
+
+    /// Answers every stamp `tasks` asks for with version "v".
+    fn stamping(tasks: Receiver<Task>) {
+        thread::spawn(move || {
+            tasks.iter().for_each(|task| {
+                if let Task::Stamp { reply, .. } = task {
+                    let _ = reply.send(Ok(Digest::of(b"v")));
+                }
+            });
+        });
+    }
+
+    /// The question the session on `desk` waits on, in its first turn.
+    fn waiting(desk: &Desk) -> Asked {
+        let Some(Turn::Ask(Stage::Pending { ticket, .. })) = desk
+            .sheet
+            .note
+            .doc()
+            .turn(GlyphID(1))
+        else {
+            panic!("waiting");
+        };
+        Asked {
+            doc: desk.sheet.entry.doc.unwrap(),
+            version: Digest::of(b"v"),
+            turn: GlyphID(1),
+            ticket: *ticket,
+        }
+    }
+
+    #[test]
+    fn an_uncut_question_taken_back_or_failed_is_written_in_again() {
+        let (ports, _cmds, tasks) = ports();
+        stamping(tasks);
+        let prompt = |desk: &mut Desk| {
+            desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
+            desk.arrange();
+        };
+        let written = |desk: &mut Desk, seq, y| {
+            let kids = |desk: &Desk| {
+                desk.sheet
+                    .note
+                    .doc()
+                    .kids(GlyphID(1))
+                    .len()
+            };
+            let before = kids(desk);
+            desk.retire(seq, drawn(desk, (300, y), (900, y + 20)), &ports);
+            desk.arrange();
+            kids(desk) == before + 1
+        };
+        let mut desk = Desk::new(Params::default());
+        desk.session(1620, &ports);
+        desk.link(true, &ports);
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.arrange();
+        prompt(&mut desk);
+        prompt(&mut desk);
+        assert!(
+            written(&mut desk, 2, 600),
+            "taken back, written under"
+        );
+        prompt(&mut desk);
+        let asked = waiting(&desk);
+        let why = JobState::Failed("Overloaded.".into());
+        desk.answered(&asked, why, &ports);
+        desk.arrange();
+        let shown = match &desk.sheet.paper {
+            Paper::Session(turns) => format!("{turns:?}"),
+            Paper::Book(_) | Paper::Note => String::new(),
+        };
+        assert!(shown.contains("Overloaded."), "why, under it");
+        assert!(
+            written(&mut desk, 3, 800),
+            "failed, written under"
+        );
+    }
+
+    #[test]
+    fn a_failure_is_not_told_again_once_sent_again_and_taken_back() {
+        let (ports, _cmds, tasks) = ports();
+        stamping(tasks);
+        let mut desk = Desk::new(Params::default());
+        desk.session(1620, &ports);
+        desk.link(true, &ports);
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.retire(2, drawn(&desk, (150, 700), (1400, 710)), &ports);
+        desk.arrange();
+        desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
+        let first = waiting(&desk);
+        let why = JobState::Failed("Overloaded.".into());
+        desk.answered(&first, why, &ports);
+        desk.arrange();
+        desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
+        desk.arrange();
+        assert_ne!(waiting(&desk).ticket, first.ticket, "sent again");
+        desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
+        desk.arrange();
+        let doc = desk.sheet.note.doc();
+        let told = desk.heard[&first.doc]
+            .get(&first.turn)
+            .is_some_and(|told| told.holds(doc, first.turn));
+        assert!(!told, "taken back, nothing failed");
     }
 
     #[test]

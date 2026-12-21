@@ -205,9 +205,11 @@ impl Shelf {
     }
 
     /// Forgets the preview of `doc`, whose content changed away from the
-    /// desk, for the next fill to draw it again.
+    /// desk, and that it could not be drawn, for the next fill to draw it
+    /// again.
     pub(crate) fn stale(&mut self, doc: DocID) {
         self.previews.remove(&doc);
+        self.failed.remove(&doc);
     }
 
     /// Draws the previews still missing, on a `size` screen, showing what
@@ -826,6 +828,16 @@ mod test {
             Ports::new(screen, store, channel().0),
             tasks,
         )
+    }
+
+    #[test]
+    fn a_tile_that_could_not_be_drawn_is_tried_again_once_it_changes() {
+        let (mut shelf, ports, tasks) = shelf();
+        drop(tasks);
+        shelf.fill(&ports, (1620, 2160), Open::First);
+        assert!(shelf.failed.contains(&DOC), "the store is gone");
+        shelf.stale(DOC);
+        assert!(!shelf.failed.contains(&DOC), "tried again");
     }
 
     #[test]

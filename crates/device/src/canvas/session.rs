@@ -785,6 +785,13 @@ fn boxes(
         let cut = cut.to_vec();
         sized(height, Inside::Question { cut })
     };
+    let failed = match told {
+        Some(Told::Failed { why, .. }) => {
+            let why = why.clone();
+            Some((None, sized(px(WAITING), Inside::Failed { why })))
+        },
+        Some(Told::Unbacked(_)) | None => None,
+    };
     match doc.turn(id) {
         Some(Turn::Ask(Stage::Pending { cut, .. })) => {
             let label = match told {
@@ -802,19 +809,14 @@ fn boxes(
             ]
         },
         Some(Turn::Ask(Stage::Answered { cut, .. } | Stage::Cut(cut))) => {
-            let failed = match told {
-                Some(Told::Failed { why, .. }) => {
-                    let why = why.clone();
-                    Some((None, sized(px(WAITING), Inside::Failed { why })))
-                },
-                Some(Told::Unbacked(_)) | None => None,
-            };
             iter::once((Some(id), question(sent(&cut.line), &cut.line)))
                 .chain(failed)
                 .collect()
         },
         Some(Turn::Ask(Stage::Open)) => {
-            vec![(Some(id), question(open(&[]), &[]))]
+            iter::once((Some(id), question(open(&[]), &[])))
+                .chain(failed)
+                .collect()
         },
         Some(Turn::Reply { label }) => {
             let flow = answer(doc, id)

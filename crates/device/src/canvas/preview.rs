@@ -4,11 +4,14 @@
 //! smooth strokes on a transparent ground, so the thumbnail's own page
 //! shows under it; a PDF's is its first page, with what is written on it.
 
+use stepanova_core::capture;
 use stepanova_core::geom;
+use stepanova_core::geom::Place;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Tree;
 use tiny_skia::BlendMode;
@@ -51,28 +54,12 @@ pub(crate) fn preview(
     let (w, h) = PREVIEW;
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
     let scale = w as f32 / screen as f32;
-    let at = Transform::from_scale(scale, scale);
-    note.rasters(&view)
-        .iter()
-        .filter_map(|sunk| Some((note.image(&sunk.raster.png)?, sunk)))
-        .for_each(|(image, sunk)| {
-            let (x, y, _, _) = sunk
-                .area
-                .bounds()
-                .unwrap_or_default();
-            let (w, h) = sunk.area.size();
-            let fit = at
-                .pre_translate(x as f32, y as f32)
-                .pre_scale(
-                    w as f32 / image.width() as f32,
-                    h as f32 / image.height() as f32,
-                );
-            let cut = (&sunk.raster, sunk.mask.as_ref());
-            spread(&mut pixmap, image, cut, fit);
-        });
-    let shapes = note.shapes_at(view);
-    let shapes: Vec<&Shape> = shapes.iter().collect();
-    layers(&mut pixmap, &shapes, scale, at);
+    show(
+        &mut pixmap,
+        note,
+        &view,
+        (Transform::from_scale(scale, scale), scale),
+    );
     Some(Picture::new(pixmap))
 }
 
@@ -98,49 +85,39 @@ pub(crate) fn cover(book: &Book, doc: &Doc, page: usize) -> Option<Picture> {
     Some(Picture::new(pixmap))
 }
 
-/// The miniature of `entry`, a portal: what it holds, over `under`, the
-/// image its raster shows if it has one, fitted into a box of `size` pixels
-/// and centred in it.
+/// The miniature of `entry`, a portal: what it holds, as a note would show
+/// it, with `under` as the image of its raster if it has one, fitted into
+/// a box of `size` pixels and centred in it.
 pub(crate) fn miniature(
     entry: &Tree,
     size: (i32, i32),
     under: Option<&Pixmap>,
 ) -> Option<Picture> {
+    let doc = Doc::new(Body::Canvas);
+    let edit = capture::paste(&doc, GlyphID::ROOT, 0, entry, Place::IDENTITY);
+    let mut doc = doc;
+    doc.apply(&edit).ok()?;
+    let mut note = Note::open(doc, None);
+    let png = entry
+        .named()
+        .into_iter()
+        .find_map(|named| match named {
+            Named::File(png) => Some(png),
+            Named::Head(_) => None,
+        });
+    if let (Some(png), Some(image)) = (png, under) {
+        note.adopt(png, Some(image.clone()));
+    }
     let view = Viewport::default();
-    let held: Vec<&Body> = entry
-        .kids
-        .iter()
-        .flat_map(|kid| match kid.body {
-            Body::Snap => kid.kids.iter().collect(),
-            _ => vec![kid],
-        })
-        .map(|tree| &tree.body)
-        .collect();
-    let shapes: Vec<Shape> = held
-        .iter()
-        .filter_map(|body| Shape::glyph(body, &view))
-        .collect();
-    let raster = held
-        .iter()
-        .find_map(|body| match body {
-            Body::Raster(raster) => Some(*raster),
-            _ => None,
-        });
-    let image = raster
-        .zip(under)
-        .map(|(raster, image)| {
-            let corner = geom::Point::new(raster.width, raster.height);
-            let end = view.px(corner);
-            (
-                Area::new(0, 0, end.x - 1, end.y - 1),
-                image,
-                raster,
-            )
-        });
-    let bounds = shapes
+    let bounds = note
+        .shapes_at(view)
         .iter()
         .map(|shape| shape.bounds)
-        .chain(image.map(|(area, ..)| area))
+        .chain(
+            note.rasters(&view)
+                .iter()
+                .map(|sunk| sunk.area),
+        )
         .fold(Area::default(), Area::join);
     let (x0, y0, x1, y1) = bounds.bounds()?;
     let (w, h) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
@@ -149,24 +126,40 @@ pub(crate) fn miniature(
     let dy = (size.1 as f32 - h * scale) / 2.0 - y0 as f32 * scale;
     let at = Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
     let mut pixmap = Pixmap::new(size.0 as u32, size.1 as u32)?;
-    if let Some((area, image, raster)) = image {
-        let (aw, ah) = area.size();
-        let sx = aw as f32 / image.width() as f32;
-        let sy = ah as f32 / image.height() as f32;
-        let mask = match &entry.body {
-            Body::Portal(portal) => portal.mask.first(),
-            _ => None,
-        };
-        spread(
-            &mut pixmap,
-            image,
-            (&raster, mask),
-            at.pre_scale(sx, sy),
-        );
-    }
-    let shapes: Vec<&Shape> = shapes.iter().collect();
-    layers(&mut pixmap, &shapes, scale, at);
+    show(&mut pixmap, &note, &view, (at, scale));
     Some(Picture::new(pixmap))
+}
+
+/// Draws `note` as seen from `view` onto `pixmap` through `at`, which
+/// takes panel pixels to the pixmap's at `scale`: its rasters' images that
+/// it has, cut to their masks, then its ink, highlights under the rest.
+fn show(
+    pixmap: &mut Pixmap,
+    note: &Note,
+    view: &Viewport,
+    (at, scale): (Transform, f32),
+) {
+    note.rasters(view)
+        .iter()
+        .filter_map(|sunk| Some((note.image(&sunk.raster.png)?, sunk)))
+        .for_each(|(image, sunk)| {
+            let (x, y, _, _) = sunk
+                .area
+                .bounds()
+                .unwrap_or_default();
+            let (w, h) = sunk.area.size();
+            let fit = at
+                .pre_translate(x as f32, y as f32)
+                .pre_scale(
+                    w as f32 / image.width() as f32,
+                    h as f32 / image.height() as f32,
+                );
+            let cut = (&sunk.raster, sunk.mask.as_ref());
+            spread(pixmap, image, cut, fit);
+        });
+    let shapes = note.shapes_at(*view);
+    let shapes: Vec<&Shape> = shapes.iter().collect();
+    layers(pixmap, &shapes, scale, at);
 }
 
 /// `sheet`, the image of `raster`, drawn `size` pixels across and down as

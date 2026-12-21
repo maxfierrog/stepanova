@@ -12,6 +12,7 @@
 //! store only through its ports.
 
 use stepanova_core::hash::DocID;
+use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
@@ -680,9 +681,12 @@ impl App {
             .open(doc, meta, loaded, book, width, open);
         self.desk
             .arrive(self.shelf.arrivals(doc));
-        self.shelf
-            .file(doc, meta.clone(), None);
-        self.ports.file(doc, meta);
+        let changes = vec![
+            Change::Opened(meta.opened),
+            Change::Links(meta.links.clone()),
+        ];
+        self.shelf.file(doc, meta, None);
+        self.ports.change(doc, changes);
         self.go(View::Note)
     }
 
@@ -707,9 +711,14 @@ impl App {
             .leave(&self.ports, self.size, thumbs);
         self.ports.covering(None);
         if let Some((doc, meta, picture)) = left {
-            self.shelf
-                .file(doc, meta.clone(), picture);
-            self.ports.file(doc, meta);
+            let changes = meta
+                .last
+                .map(Change::Left)
+                .into_iter()
+                .chain([Change::Links(meta.links.clone())])
+                .collect();
+            self.shelf.file(doc, meta, picture);
+            self.ports.change(doc, changes);
         }
     }
 }
@@ -1737,7 +1746,7 @@ mod test {
                     Task::Create { .. } => "create",
                     Task::Journal { .. } => "journal",
                     Task::Checkpoint { .. } => "checkpoint",
-                    Task::Meta { .. } => "meta",
+                    Task::Entry { .. } => "entry",
                     Task::Flush(done) => {
                         let _ = done.send(());
                         "flush"
@@ -1762,7 +1771,13 @@ mod test {
             .send(Event::Power.into())
             .unwrap();
         assert_eq!(app.run(inbox), (After::Return, 1));
-        let kept = ["create", "journal", "checkpoint", "meta", "flush"];
+        let kept = [
+            "create",
+            "journal",
+            "checkpoint",
+            "entry",
+            "flush",
+        ];
         assert_eq!(keeper.join().unwrap(), kept);
     }
 

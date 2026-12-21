@@ -12,6 +12,7 @@
 
 use stepanova_core::geom::Point;
 use stepanova_core::hash::DocID;
+use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::profile::Open;
 
@@ -562,8 +563,8 @@ impl Shelf {
             .for_each(|doc| self.catalog.remove(*doc));
         chosen
             .iter()
-            .filter_map(|doc| Some((*doc, self.catalog.get(*doc)?.clone())))
-            .for_each(|(doc, meta)| ports.file(doc, meta));
+            .filter_map(|doc| Some((*doc, self.catalog.get(*doc)?)))
+            .for_each(|(doc, meta)| ports.change(doc, flags(meta)));
         self.undo = Some(Undo {
             summary: batch.summary(chosen.len()),
             selection,
@@ -580,8 +581,7 @@ impl Shelf {
             .into_iter()
             .for_each(|(doc, meta)| {
                 if !undo.deleted.contains(&doc) {
-                    let meta = meta.clone();
-                    ports.file(doc, meta);
+                    ports.change(doc, flags(&meta));
                 }
                 self.file(doc, meta, None);
             });
@@ -707,6 +707,15 @@ where
     });
 }
 
+/// The changes that give an entry the flags `meta` has: the only fields a
+/// multiselect changes.
+fn flags(meta: &Meta) -> Vec<Change> {
+    vec![
+        Change::Hidden(meta.hidden),
+        Change::Locked(meta.locked),
+    ]
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -811,7 +820,10 @@ mod test {
         shelf.choose(select::Id::Done, &ports);
         assert!(shelf.cards().is_empty());
         let meta = tasks.try_recv();
-        assert!(matches!(meta, Ok(Task::Meta { meta, .. }) if meta.hidden));
+        let hidden = Change::Hidden(true);
+        assert!(
+            matches!(meta, Ok(Task::Entry { changes, .. }) if changes.contains(&hidden))
+        );
         shelf.choose(select::Id::Undo, &ports);
         assert_eq!(shelf.cards().len(), 1);
         assert!(shelf.selecting());

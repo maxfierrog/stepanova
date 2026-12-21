@@ -31,6 +31,7 @@ use stepanova_core::hash::Hash as Digest;
 use stepanova_core::link;
 use stepanova_core::link::Key;
 use stepanova_core::link::Link;
+use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::path::Selector;
 use stepanova_core::portal;
@@ -967,16 +968,20 @@ impl Desk {
             .meta
             .links
             .is_empty();
-        if edits
+        let relinked = edits
             .iter()
-            .any(|edit| relinks(edit, held))
-        {
+            .any(|edit| relinks(edit, held));
+        if relinked {
             self.sheet.entry.meta.links = Link::all(self.sheet.note.doc());
             self.regroup();
         }
         self.sheet
             .entry
             .journal(edits, ports);
+        if let (true, Some(doc)) = (relinked, self.sheet.entry.doc) {
+            let links = self.sheet.entry.meta.links.clone();
+            ports.change(doc, vec![Change::Links(links)]);
+        }
     }
 
     /// When the note will have been quiet long enough to checkpoint.

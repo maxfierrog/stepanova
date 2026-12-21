@@ -25,6 +25,27 @@ const LINKS: u16 = 12;
 const PAGES: u16 = 6;
 const LAST: u16 = 8;
 
+/* ENUMERATIONS */
+
+/// One change to a catalog entry, as its writers make them: a writer sends
+/// only what it changed, so changes to other fields, from elsewhere, are
+/// never undone by an old copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// The links the document holds.
+    Links(Vec<Link>),
+    /// Its title.
+    Title(String),
+    /// Kept out of the library, or not.
+    Hidden(bool),
+    /// Its content cannot change, or can.
+    Locked(bool),
+    /// When it was last opened.
+    Opened(Stamp),
+    /// The screen it was last left at.
+    Left(Last),
+}
+
 /* API STRUCTURES */
 
 /// A document's catalog entry. The flags, the page count, the last screen,
@@ -96,6 +117,18 @@ impl Meta {
     /// keeps and nothing may add to.
     pub fn unread(&self) -> bool {
         self.ext.has(MINTS)
+    }
+
+    /// Applies `change`.
+    pub fn apply(&mut self, change: &Change) {
+        match change {
+            Change::Links(links) => self.links = links.clone(),
+            Change::Title(title) => self.title = title.clone(),
+            Change::Hidden(hidden) => self.hidden = *hidden,
+            Change::Locked(locked) => self.locked = *locked,
+            Change::Opened(opened) => self.opened = *opened,
+            Change::Left(last) => self.last = Some(*last),
+        }
     }
 
     /// The entry of a copy of this document titled `title`, made at
@@ -261,6 +294,24 @@ mod test {
     use crate::codec::open;
     use crate::codec::seal;
     use crate::geom::Sp;
+
+    #[test]
+    fn a_change_touches_its_own_field_and_nothing_else() {
+        let before = Meta::new("Note".into(), Stamp(1));
+        let mut meta = before.clone();
+        meta.apply(&Change::Hidden(true));
+        assert!(meta.hidden);
+        assert_eq!(
+            Meta {
+                hidden: false,
+                ..meta.clone()
+            },
+            before
+        );
+        meta.apply(&Change::Opened(Stamp(9)));
+        assert_eq!(meta.opened, Stamp(9));
+        assert!(meta.hidden, "an earlier change stays");
+    }
 
     #[test]
     fn meta_round_trips_with_any_title() {

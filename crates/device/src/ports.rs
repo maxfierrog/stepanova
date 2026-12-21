@@ -17,6 +17,7 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::link::Link;
+use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::path::Selector;
 use stepanova_core::portal::Buffer;
@@ -246,10 +247,9 @@ impl Ports {
         });
     }
 
-    /// Files `meta` as the catalog entry of `doc`, its versions as the
-    /// store has them.
-    pub(crate) fn file(&self, doc: DocID, meta: Meta) {
-        self.keep(Task::Meta { meta, doc });
+    /// Changes the catalog entry of `doc` as `changes` say.
+    pub(crate) fn change(&self, doc: DocID, changes: Vec<Change>) {
+        self.keep(Task::Entry { doc, changes });
     }
 
     /// Deletes `doc` for good.

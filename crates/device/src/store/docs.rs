@@ -34,6 +34,7 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
 use stepanova_core::portal::Buffer;
@@ -117,9 +118,9 @@ pub(crate) enum Task {
         reply: Sender<Option<Loaded>>,
         doc: DocID,
     },
-    /// Replaces a document's catalog entry, all but its versions, which
-    /// only [`Task::Mint`] adds to.
-    Meta { doc: DocID, meta: Meta },
+    /// Changes a document's catalog entry as `changes` say, field by field;
+    /// its versions only [`Task::Mint`] adds to.
+    Entry { doc: DocID, changes: Vec<Change> },
     /// Checkpoints a document as it stands, at journal record `seq`, and
     /// answers on `reply` with that checkpoint, or nothing if it could not
     /// be written.
@@ -437,7 +438,7 @@ impl Store {
                 self.untidy = true;
                 self.delete(doc)
             },
-            Task::Meta { doc, meta } => self.file(doc, meta),
+            Task::Entry { doc, changes } => self.change(doc, &changes),
             Task::Stamp {
                 reply,
                 tree,
@@ -498,15 +499,15 @@ impl Store {
         }
     }
 
-    /// Writes `meta` as `doc`'s entry, keeping the versions stored.
-    fn file(&self, doc: DocID, meta: Meta) -> Result<()> {
+    /// Applies `changes` to `doc`'s stored entry. An entry missing or
+    /// unreadable is left alone, never written over.
+    fn change(&self, doc: DocID, changes: &[Change]) -> Result<()> {
         let path = self.dir(doc).join("meta");
-        let mints = match fs::read(&path) {
-            Ok(bytes) => open::<Meta>(&bytes)?.mints,
-            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e.into()),
-        };
-        replace(&path, &seal(&Meta { mints, ..meta }))
+        let mut meta: Meta = open(&fs::read(&path)?)?;
+        changes
+            .iter()
+            .for_each(|change| meta.apply(change));
+        replace(&path, &seal(&meta))
     }
 
     /// Adds `mint` to `doc`'s entry, after its versions, if it is newer.
@@ -1146,7 +1147,10 @@ mod test {
                 .unwrap();
         });
         tasks
-            .send(Task::Meta { meta: meta(), doc })
+            .send(Task::Entry {
+                changes: vec![Change::Hidden(true)],
+                doc,
+            })
             .unwrap();
         drop(tasks);
         worker.join().unwrap();
@@ -1224,7 +1228,10 @@ mod test {
         store.task(Task::Create { meta: meta(), doc });
         let path = store.dir(doc).join("meta");
         fs::write(&path, b"damaged").unwrap();
-        store.task(Task::Meta { meta: meta(), doc });
+        store.task(Task::Entry {
+            changes: vec![Change::Hidden(true)],
+            doc,
+        });
         assert_eq!(
             fs::read(&path).unwrap(),
             b"damaged",

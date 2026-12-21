@@ -378,10 +378,10 @@ impl Store {
                 .ok()
                 .and_then(|text| DocID::parse(text.trim()))
         };
-        let mut docs: HashSet<DocID> = self
-            .listed(COVERLESS, DocID::parse)
-            .into_iter()
-            .collect();
+        let Ok(listed) = self.listed(COVERLESS, DocID::parse) else {
+            return HashSet::new();
+        };
+        let mut docs: HashSet<DocID> = listed.into_iter().collect();
         let Some(doc) = named(&mark) else {
             let _ = fs::remove_file(&suspect);
             return docs;
@@ -905,17 +905,36 @@ impl Store {
     }
 
     /// What the root file `name` lists, a line each, as `parse` reads the
-    /// lines; one it cannot read is passed over.
+    /// lines, a line it cannot read passed over; nothing if there is no
+    /// such file. A file that cannot be read fails, so that no list is
+    /// written back without what could not be read.
     pub(super) fn listed<T>(
         &self,
         name: &str,
         parse: impl Fn(&str) -> Option<T>,
-    ) -> Vec<T> {
-        fs::read_to_string(self.root.join(name))
-            .unwrap_or_default()
+    ) -> Result<Vec<T>> {
+        let text = match fs::read_to_string(self.root.join(name)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+            read => read?,
+        };
+        Ok(text
             .lines()
             .filter_map(parse)
-            .collect()
+            .collect())
+    }
+
+    /// What the root file `name` lists, as [`Store::listed`] reads it, or
+    /// nothing, saying why, if it cannot be read.
+    pub(super) fn told<T>(
+        &self,
+        name: &str,
+        parse: impl Fn(&str) -> Option<T>,
+    ) -> Vec<T> {
+        self.listed(name, parse)
+            .unwrap_or_else(|e| {
+                say(format_args!("stepanova: store: {name}: {e:#}"));
+                Vec::new()
+            })
     }
 
     /// Lists `items` in the root file `name`, a line each, durably.
@@ -1316,6 +1335,24 @@ mod test {
         assert_eq!(hurried.unwrap(), None, "the app gives up");
         let waited = wait(&late(), |reply| Task::Refs { reply, doc });
         assert!(waited.unwrap().is_some(), "the sync thread waits");
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_never_written_back_short() {
+        let dir = root("unread-list");
+        let store = Store::open(&dir).unwrap();
+        let (one, two) = (fresh(), fresh());
+        store.deleting(one, true).unwrap();
+        let path = dir.join("deleting");
+        let locked = fs::Permissions::from_mode(0o000);
+        fs::set_permissions(&path, locked).unwrap();
+        assert!(
+            store.deleting(two, true).is_err(),
+            "not read, not written"
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(store.pending(), [one], "still listed");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

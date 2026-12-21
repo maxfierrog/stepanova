@@ -119,12 +119,12 @@ impl fmt::Display for Asked {
 impl Store {
     /// The questions awaiting their answers.
     pub(crate) fn asking(&self) -> Vec<Asked> {
-        self.listed(ASKING, Asked::parse)
+        self.told(ASKING, Asked::parse)
     }
 
     /// The tickets of questions to take back from the server.
     pub(crate) fn cancelling(&self) -> Vec<Hash> {
-        self.listed(CANCELLING, Hash::parse)
+        self.told(CANCELLING, Hash::parse)
     }
 
     /// Keeps the questions as `edits`, journaled to `doc`, change them: a
@@ -199,7 +199,7 @@ impl Store {
     /// Drops `ticket` from the questions to take back: the server took it
     /// back, or had finished with it.
     pub(super) fn taken(&self, ticket: Hash) -> Result<()> {
-        let mut cancelling = self.cancelling();
+        let mut cancelling = self.listed(CANCELLING, Hash::parse)?;
         cancelling.retain(|kept| *kept != ticket);
         self.list(CANCELLING, &cancelling)
     }
@@ -212,7 +212,8 @@ impl Store {
         doc: DocID,
         turns: &[(GlyphID, Option<&Turn>)],
     ) -> Result<()> {
-        let (asking, cancelling) = (self.asking(), self.cancelling());
+        let asking = self.listed(ASKING, Asked::parse)?;
+        let cancelling = self.listed(CANCELLING, Hash::parse)?;
         let (mut awaiting, mut back) = (asking.clone(), cancelling.clone());
         turns
             .iter()
@@ -262,7 +263,7 @@ impl Store {
     /// The documents deleted on the device that the server has yet to take
     /// as deleted.
     pub(crate) fn pending(&self) -> Vec<DocID> {
-        self.listed(DELETING, DocID::parse)
+        self.told(DELETING, DocID::parse)
     }
 
     /// The sequence of the server's feed the device has pulled up to.
@@ -290,7 +291,10 @@ impl Store {
         doc: DocID,
         pulled: Pulled,
     ) -> Result<Option<Meta>> {
-        if self.pending().contains(&doc) {
+        if self
+            .listed(DELETING, DocID::parse)?
+            .contains(&doc)
+        {
             return Ok(None);
         }
         pulled
@@ -355,7 +359,7 @@ impl Store {
 
     /// Lists `doc` as deleting, or not, durably.
     pub(super) fn deleting(&self, doc: DocID, listed: bool) -> Result<()> {
-        let mut docs = self.pending();
+        let mut docs = self.listed(DELETING, DocID::parse)?;
         docs.retain(|kept| *kept != doc);
         if listed {
             docs.push(doc);

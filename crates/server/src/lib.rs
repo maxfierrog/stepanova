@@ -9,6 +9,7 @@
 //! adds versions only in order, each naming a checkpoint it holds. A
 //! retried write gets the answer the first got.
 
+pub mod agent;
 pub mod db;
 pub mod http;
 pub mod ink;

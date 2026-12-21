@@ -827,8 +827,8 @@ fn unplaced(tree: &Tree) -> bool {
     (!page || tree.place == Place::IDENTITY) && tree.kids.iter().all(unplaced)
 }
 
-/// Whether every glyph below the top of `tree` is a kind its parent
-/// accepts where it stands, and every portal holds its snap.
+/// Whether every glyph below the top of `tree` is a kind its parent holds
+/// where it stands, and every portal holds its snap.
 fn nests(tree: &Tree) -> bool {
     let portal = matches!(tree.body, Body::Portal(_));
     let snapped = tree
@@ -840,7 +840,7 @@ fn nests(tree: &Tree) -> bool {
             .kids
             .iter()
             .enumerate()
-            .all(|(at, kid)| accepts(&tree.body, at, &kid.body) && nests(kid))
+            .all(|(at, kid)| holds(&tree.body, at, &kid.body) && nests(kid))
 }
 
 fn ids(tree: &Tree) -> Vec<GlyphID> {

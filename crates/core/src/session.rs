@@ -827,6 +827,38 @@ mod test {
     }
 
     #[test]
+    fn a_session_with_sealed_questions_loads() {
+        let sealed = Turn {
+            state: State::Sealed {
+                context: Some(Hash::of(b"context")),
+                cut: Some(cut()),
+            },
+            role: Role::Ask,
+        };
+        let tree = Tree {
+            kids: vec![Tree {
+                kids: vec![Tree::leaf(GlyphID(2), ink())],
+                ..Tree::leaf(GlyphID(1), Body::Turn(Box::new(sealed)))
+            }],
+            ..Tree::leaf(
+                GlyphID::ROOT,
+                Body::Session(Session { width: Sp(1 << 20) }),
+            )
+        };
+        let doc = Doc::from(tree, 3).unwrap();
+        assert_eq!(doc.kids(GlyphID(1)), &[GlyphID(2)]);
+        let more = Edit::Insert {
+            tree: Tree::leaf(GlyphID(3), ink()),
+            parent: GlyphID(1),
+            at: 1,
+        };
+        assert!(
+            doc.clone().apply(&more).is_err(),
+            "but takes nothing more"
+        );
+    }
+
+    #[test]
     fn turns_round_trip_in_every_state() {
         let states = [
             State::Open,

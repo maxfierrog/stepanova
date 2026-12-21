@@ -69,6 +69,34 @@ pub struct Last {
 
 /* IMPLEMENTATIONS */
 
+impl Meta {
+    /// The entry of a new document titled `title`, made and opened at
+    /// `now`: a note, unflagged, unversioned, never left.
+    pub fn new(title: String, now: Stamp) -> Meta {
+        Meta {
+            ext: Ext::default(),
+            mints: Vec::new(),
+            created: now,
+            opened: now,
+            hidden: false,
+            locked: false,
+            pages: None,
+            last: None,
+            title,
+        }
+    }
+
+    /// The entry of a copy of this document titled `title`, made at
+    /// `now`: it keeps what the document is (its page count), and nothing
+    /// of its history or flags.
+    pub fn copy(&self, title: String, now: Stamp) -> Meta {
+        Meta {
+            pages: self.pages,
+            ..Meta::new(title, now)
+        }
+    }
+}
+
 impl Object for Meta {
     const KIND: Kind = Kind::Meta;
     const SCHEMA: u8 = 1;

@@ -15,7 +15,6 @@ use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
 use stepanova_core::profile::Open;
 
-use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -25,6 +24,7 @@ use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
 use crate::library::about;
 use crate::library::about::About;
+use crate::library::catalog::Catalog;
 use crate::library::grid;
 use crate::library::grid::Card;
 use crate::library::search;
@@ -78,7 +78,7 @@ pub(crate) enum Id {
 /// The documents in the library.
 pub(crate) struct Shelf {
     previews: HashMap<DocID, Preview>,
-    catalog: Vec<(DocID, Meta)>,
+    catalog: Catalog,
     select: Option<Selection>,
     failed: HashSet<DocID>,
     spared: HashSet<DocID>,
@@ -129,17 +129,17 @@ impl Shelf {
             about: None,
             undo: None,
             screen: 1,
+            catalog: Catalog::new(catalog),
             skip: 0,
-            catalog,
         }
     }
 
     /// The catalog entry of `doc`, if the grid shows it.
     pub(crate) fn entry(&self, doc: DocID) -> Option<Meta> {
         self.catalog
-            .iter()
-            .find(|(d, meta)| *d == doc && !meta.hidden)
-            .map(|(_, meta)| meta.clone())
+            .get(doc)
+            .filter(|meta| !meta.hidden)
+            .cloned()
     }
 
     /// Files `doc` under `meta`, replacing its old entry, with `picture` as
@@ -150,9 +150,7 @@ impl Shelf {
         meta: Meta,
         picture: Option<Picture>,
     ) {
-        self.catalog
-            .retain(|(d, _)| *d != doc);
-        self.catalog.push((doc, meta));
+        self.catalog.put(doc, meta);
         if let Some(picture) = picture {
             self.previews
                 .insert(doc, Preview::of(picture));
@@ -169,12 +167,13 @@ impl Shelf {
     ) {
         let missing: Vec<(DocID, Meta)> = self
             .catalog
+            .recent()
             .iter()
-            .filter(|(doc, meta)| {
+            .filter(|(doc, _)| {
                 let drawn = self.previews.contains_key(doc);
                 let skip =
                     self.failed.contains(doc) || self.spared.contains(doc);
-                !meta.hidden && !drawn && !skip
+                !drawn && !skip
             })
             .cloned()
             .collect();
@@ -251,7 +250,7 @@ impl Shelf {
             let rows = rows(dy, search::RESULT);
             return self
                 .search
-                .scroll(rows, &self.sorted(), size);
+                .scroll(rows, self.catalog.recent(), size);
         }
         let rows = rows(dy, grid::ROW);
         let (columns, _) = grid::fits(size);
@@ -336,7 +335,7 @@ impl Shelf {
     /// How many documents the grid shows.
     #[cfg(test)]
     pub(crate) fn shown(&self) -> usize {
-        self.sorted().len()
+        self.catalog.recent().len()
     }
 
     /// Lets go of Undo, deleting for good what Done deleted.
@@ -374,7 +373,7 @@ impl Shelf {
                         .clone()
                 };
                 self.search
-                    .view(scene, size, &self.sorted(), minis);
+                    .view(scene, size, self.catalog.recent(), minis);
             },
             _ => self.grid(scene, size),
         }
@@ -421,27 +420,23 @@ impl Shelf {
         self.about = None;
         let batch = selection.batch();
         let chosen: Vec<DocID> = selection.docs().collect();
-        let before: Vec<(DocID, Meta)> = self
+        let before = self
             .catalog
-            .iter()
-            .filter(|(doc, _)| chosen.contains(doc))
-            .cloned()
-            .collect();
+            .change(&chosen, |meta| {
+                meta.hidden = batch.hide.unwrap_or(meta.hidden);
+                meta.locked = batch.lock.unwrap_or(meta.locked);
+            });
         let deleted = match batch.delete {
             true => chosen.clone(),
             false => Vec::new(),
         };
-        self.catalog
-            .retain(|(doc, _)| !deleted.contains(doc));
-        self.catalog
-            .iter_mut()
-            .filter(|(doc, _)| chosen.contains(doc))
-            .for_each(|(doc, meta)| {
-                meta.hidden = batch.hide.unwrap_or(meta.hidden);
-                meta.locked = batch.lock.unwrap_or(meta.locked);
-                let meta = meta.clone();
-                ports.keep(Task::Meta { meta, doc: *doc });
-            });
+        deleted
+            .iter()
+            .for_each(|doc| self.catalog.remove(*doc));
+        chosen
+            .iter()
+            .filter_map(|doc| Some((*doc, self.catalog.get(*doc)?.clone())))
+            .for_each(|(doc, meta)| ports.keep(Task::Meta { meta, doc }));
         self.undo = Some(Undo {
             summary: batch.summary(chosen.len()),
             selection,
@@ -477,7 +472,7 @@ impl Shelf {
     /// The thumbnail `doc` hangs from on a `size` screen, and what its About
     /// card says.
     fn card_of(&self, doc: DocID, size: (i32, i32)) -> Option<(Area, About)> {
-        let sorted = self.sorted();
+        let sorted = self.catalog.recent();
         let n = sorted
             .iter()
             .position(|(d, _)| *d == doc)?;
@@ -497,29 +492,21 @@ impl Shelf {
     fn first(&self, size: (i32, i32)) -> usize {
         let (columns, shown) = grid::fits(size);
         let rows = self
-            .sorted()
+            .catalog
+            .recent()
             .len()
             .div_ceil(columns.max(1));
         let last = rows.saturating_sub(shown) * columns;
         self.skip.min(last)
     }
 
-    fn sorted(&self) -> Vec<(DocID, Meta)> {
-        let mut sorted: Vec<(DocID, Meta)> = self
-            .catalog
-            .iter()
-            .filter(|(_, meta)| !meta.hidden)
-            .cloned()
-            .collect();
-        sorted.sort_by_key(|(_, meta)| Reverse(meta.opened));
-        sorted
-    }
-
     fn cards(&self) -> Vec<Card> {
-        self.sorted()
-            .into_iter()
+        self.catalog
+            .recent()
+            .iter()
+            .map(|(doc, meta)| (*doc, meta))
             .map(|(doc, meta)| Card {
-                date: format!("{} {}", about::made(&meta), day(meta.created)),
+                date: format!("{} {}", about::made(meta), day(meta.created)),
                 chosen: self
                     .select
                     .as_ref()
@@ -528,8 +515,8 @@ impl Shelf {
                     .previews
                     .get(&doc)
                     .map(|p| p.full.clone()),
+                title: meta.title.clone(),
                 locked: meta.locked,
-                title: meta.title,
                 doc,
             })
             .collect()

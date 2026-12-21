@@ -11,7 +11,6 @@
 //! the note as it stands, shows past ones read-only in its place, and forks
 //! them into new documents.
 
-use stepanova_core::codec::Ext;
 use stepanova_core::digest::Print;
 use stepanova_core::digest::digest;
 use stepanova_core::geom;
@@ -669,17 +668,7 @@ impl Desk {
             None => self.entry.head?.0,
         };
         let (source, now) = (&self.entry.meta, docs::now());
-        let meta = Meta {
-            title: format!("{}, {}", source.title, day(now)),
-            pages: source.pages,
-            ext: Ext::default(),
-            mints: Vec::new(),
-            created: now,
-            opened: now,
-            hidden: false,
-            locked: false,
-            last: None,
-        };
+        let meta = source.copy(format!("{}, {}", source.title, day(now)), now);
         let doc = docs::fresh();
         ports.keep(Task::Fork {
             meta: meta.clone(),
@@ -722,17 +711,7 @@ impl Desk {
 impl Entry {
     fn blank() -> Self {
         let now = docs::now();
-        let meta = Meta {
-            title: format!("Note, {}", day(now)),
-            ext: Ext::default(),
-            mints: Vec::new(),
-            created: now,
-            opened: now,
-            hidden: false,
-            locked: false,
-            pages: None,
-            last: None,
-        };
+        let meta = Meta::new(format!("Note, {}", day(now)), now);
         Self {
             edited: None,
             head: None,
@@ -818,15 +797,8 @@ pub(crate) mod test {
         let arrange = Arrange::Column;
         let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
         let meta = Meta {
-            title: "Measure".into(),
-            ext: Ext::default(),
-            mints: Vec::new(),
-            created: Stamp(0),
-            opened: Stamp(0),
-            hidden: false,
-            locked: false,
             pages: Some(1),
-            last: None,
+            ..Meta::new("Measure".into(), Stamp(0))
         };
         let loaded = Loaded { doc, seq: 0 };
         let mut desk = Desk::new();

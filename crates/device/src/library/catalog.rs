@@ -1,0 +1,129 @@
+//! # Catalog Module
+//!
+//! Every document's catalog entry, by id, hidden ones included, and the
+//! entries the library shows: the visible ones, newest opened first, kept
+//! in order as entries change rather than sorted for every frame.
+
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
+use stepanova_core::hash::DocID;
+use stepanova_core::meta::Meta;
+
+/* API STRUCTURES */
+
+/// The catalog.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Catalog {
+    entries: BTreeMap<DocID, Meta>,
+    recent: Vec<(DocID, Meta)>,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Catalog {
+    /// The catalog of `entries`.
+    pub(crate) fn new(entries: Vec<(DocID, Meta)>) -> Self {
+        let mut catalog = Self {
+            entries: entries.into_iter().collect(),
+            recent: Vec::new(),
+        };
+        catalog.order();
+        catalog
+    }
+
+    /// The entry of `doc`, hidden or not.
+    pub(crate) fn get(&self, doc: DocID) -> Option<&Meta> {
+        self.entries.get(&doc)
+    }
+
+    /// The visible entries, newest opened first.
+    pub(crate) fn recent(&self) -> &[(DocID, Meta)] {
+        &self.recent
+    }
+
+    /// Files `meta` as the entry of `doc`, replacing any before.
+    pub(crate) fn put(&mut self, doc: DocID, meta: Meta) {
+        self.entries.insert(doc, meta);
+        self.order();
+    }
+
+    /// Takes the entry of `doc` out.
+    pub(crate) fn remove(&mut self, doc: DocID) {
+        self.entries.remove(&doc);
+        self.order();
+    }
+
+    /// Applies `change` to the entries of `docs`, and returns them as
+    /// they were before.
+    pub(crate) fn change<F>(
+        &mut self,
+        docs: &[DocID],
+        change: F,
+    ) -> Vec<(DocID, Meta)>
+    where
+        F: Fn(&mut Meta),
+    {
+        let before: Vec<(DocID, Meta)> = docs
+            .iter()
+            .filter_map(|doc| Some((*doc, self.entries.get(doc)?.clone())))
+            .collect();
+        docs.iter().for_each(|doc| {
+            if let Some(meta) = self.entries.get_mut(doc) {
+                change(meta);
+            }
+        });
+        self.order();
+        before
+    }
+}
+
+/* Utilities for Catalog */
+
+impl Catalog {
+    fn order(&mut self) {
+        self.recent = self
+            .entries
+            .iter()
+            .filter(|(_, meta)| !meta.hidden)
+            .map(|(doc, meta)| (*doc, meta.clone()))
+            .collect();
+        self.recent
+            .sort_by_key(|(_, meta)| Reverse(meta.opened));
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_core::version::Stamp;
+
+    #[test]
+    fn the_visible_entries_stay_newest_first_and_hidden_ones_are_kept() {
+        let meta = |opened| Meta::new("Note".into(), Stamp(opened));
+        let doc = |n| DocID::new([n; 16]);
+        let mut catalog =
+            Catalog::new(vec![(doc(1), meta(1)), (doc(2), meta(2))]);
+        let order = |c: &Catalog| {
+            c.recent()
+                .iter()
+                .map(|(d, _)| *d)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&catalog), [doc(2), doc(1)]);
+        catalog.put(doc(1), meta(3));
+        assert_eq!(order(&catalog), [doc(1), doc(2)]);
+        let before = catalog.change(&[doc(1)], |meta| meta.hidden = true);
+        assert!(!before[0].1.hidden);
+        assert_eq!(order(&catalog), [doc(2)]);
+        assert!(
+            catalog
+                .get(doc(1))
+                .is_some_and(|m| m.hidden),
+            "kept"
+        );
+        catalog.remove(doc(1));
+        assert!(catalog.get(doc(1)).is_none());
+    }
+}

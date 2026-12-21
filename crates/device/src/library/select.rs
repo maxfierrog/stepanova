@@ -14,6 +14,7 @@ use stepanova_core::meta::Meta;
 use std::collections::BTreeSet;
 use std::hash::Hash;
 
+use crate::library::catalog::Catalog;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
 use crate::ui::token::BODY_STRONG;
@@ -79,7 +80,7 @@ struct Toggle {
 
 impl Selection {
     /// A selection of `doc`, its toggles starting in its state.
-    pub(crate) fn new(doc: DocID, catalog: &[(DocID, Meta)]) -> Self {
+    pub(crate) fn new(doc: DocID, catalog: &Catalog) -> Self {
         let mut selection = Self {
             toggles: [Toggle::default(); 3],
             docs: BTreeSet::from([doc]),
@@ -104,7 +105,7 @@ impl Selection {
     }
 
     /// Selects `doc`, or deselects it if it was selected.
-    pub(crate) fn flip(&mut self, doc: DocID, catalog: &[(DocID, Meta)]) {
+    pub(crate) fn flip(&mut self, doc: DocID, catalog: &Catalog) {
         if !self.docs.remove(&doc) {
             self.docs.insert(doc);
         }
@@ -240,13 +241,11 @@ impl Selection {
         action == Action::Delete || !self.toggles[slot(Action::Delete)].on
     }
 
-    fn refresh(&mut self, catalog: &[(DocID, Meta)]) {
+    fn refresh(&mut self, catalog: &Catalog) {
         let all = |flag: fn(&Meta) -> bool| {
-            self.docs.iter().all(|doc| {
-                catalog
-                    .iter()
-                    .any(|(d, meta)| d == doc && flag(meta))
-            })
+            self.docs
+                .iter()
+                .all(|doc| catalog.get(*doc).is_some_and(flag))
         };
         let starts = [all(|m| m.hidden), all(|m| m.locked), false];
         self.toggles
@@ -305,8 +304,9 @@ mod test {
 
     #[test]
     fn toggles_start_in_the_state_every_selected_document_shares() {
-        let catalog = [entry(1, false, true), entry(2, false, false)];
-        let mut sel = Selection::new(catalog[0].0, &catalog);
+        let entries = [entry(1, false, true), entry(2, false, false)];
+        let catalog = Catalog::new(entries.to_vec());
+        let mut sel = Selection::new(entries[0].0, &catalog);
         assert_eq!(
             sel.batch(),
             Batch {
@@ -317,7 +317,7 @@ mod test {
         );
         assert!(sel.toggles[slot(Action::Lock)].on);
         sel.tap(Action::Hide);
-        sel.flip(catalog[1].0, &catalog);
+        sel.flip(entries[1].0, &catalog);
         assert!(!sel.toggles[slot(Action::Lock)].on);
         assert_eq!(sel.batch().hide, Some(true));
         assert_eq!(sel.batch().lock, None);
@@ -325,8 +325,9 @@ mod test {
 
     #[test]
     fn delete_greys_out_the_rest() {
-        let catalog = [entry(1, false, false)];
-        let mut sel = Selection::new(catalog[0].0, &catalog);
+        let entries = [entry(1, false, false)];
+        let catalog = Catalog::new(entries.to_vec());
+        let mut sel = Selection::new(entries[0].0, &catalog);
         sel.tap(Action::Delete);
         sel.tap(Action::Lock);
         let batch = sel.batch();
@@ -346,8 +347,9 @@ mod test {
 
     #[test]
     fn the_bar_floats_at_the_bottom_centre() {
-        let catalog = [entry(1, false, false)];
-        let sel = Selection::new(catalog[0].0, &catalog);
+        let entries = [entry(1, false, false)];
+        let catalog = Catalog::new(entries.to_vec());
+        let sel = Selection::new(entries[0].0, &catalog);
         let mut scene: Scene<Id> = Scene::new();
         bar(&mut scene, (1620, 2160), &sel);
         assert_eq!(scene.hit(Point::new(810, 2050)), Some(Id::Bar));

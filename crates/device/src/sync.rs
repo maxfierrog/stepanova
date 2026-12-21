@@ -321,7 +321,8 @@ impl Mirror {
     /// alone knows it, whatever history the device keeps), and reports
     /// its answer, its figures stored first, once the job is no longer
     /// running. Until then the question waits, asked again on the next
-    /// pass.
+    /// pass; so does an answer whose figures could not be held, which is
+    /// paid for and fetched again rather than given up.
     fn asked(&self, asked: Asked) -> Result<()> {
         let Asked { version, doc, .. } = asked;
         let lacks = match self
@@ -351,8 +352,20 @@ impl Mirror {
         if state == JobState::Running {
             return Ok(());
         }
-        if let JobState::Done(answer) = &state {
-            self.hold(asked.ticket, answer)?;
+        let held = match &state {
+            JobState::Done(answer) => self.hold(asked.ticket, answer),
+            JobState::Failed(_) | JobState::Cancelled => Ok(()),
+            JobState::Running => Ok(()),
+        };
+        match held {
+            Err(e) if fatal(&e) => return Err(e),
+            Err(e) => {
+                say(format_args!(
+                    "stepanova: sync: hold {asked}: {e:#}"
+                ));
+                return Ok(());
+            },
+            Ok(()) => {},
         }
         let _ = self
             .reports
@@ -1210,6 +1223,59 @@ mod test {
             panic!("answered, a checkpoint between swept: {answered:?}");
         };
         assert_eq!(found, asked);
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_answer_whose_figures_cannot_be_fetched_waits() {
+        let dir = scratch("figureless");
+        let (service, base) = agent(&dir, answering("It is $x$."));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, mut live) = opened(&tasks);
+        let params = Params::default();
+        let head = recut(&tasks, doc, &mut live, 100, params, 1);
+        let asked = sent(&tasks, doc, &mut live, head, 2);
+        let (reports, answers) = channel();
+        let mirror =
+            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
+        let mut cursor = 0;
+        passed(&mirror, &[Command::Push(doc)], &mut cursor).unwrap();
+        let job = || service.handle(Request::Job(asked.ticket));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let answer = loop {
+            if let Response::Job(JobState::Done(answer)) = job() {
+                break answer;
+            }
+            assert!(Instant::now() < deadline, "never done");
+            thread::sleep(Duration::from_millis(20));
+        };
+        let objects = dir.join("server").join("objects");
+        answer
+            .reply
+            .blocks
+            .iter()
+            .flat_map(Block::figures)
+            .for_each(|figure| {
+                let name = figure.to_string();
+                fs::remove_file(
+                    objects
+                        .join(&name[..2])
+                        .join(&name),
+                )
+                .unwrap();
+            });
+        let _ = answers.try_iter().count();
+        passed(&mirror, &[], &mut cursor).unwrap();
+        let told = answers
+            .try_iter()
+            .any(|report| matches!(report, Report::Answered(..)));
+        assert!(
+            !told,
+            "neither failed nor answered without its figures"
+        );
+        assert!(matches!(job(), Response::Job(JobState::Done(_))));
         drop((mirror, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();

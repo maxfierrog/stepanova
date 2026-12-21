@@ -241,8 +241,12 @@ impl Service {
                 .map_or(0, |unanswered| unanswered.tokens),
             Ok(completion) => completion.tokens,
         };
-        self.tables()
-            .used(today(), tier, tokens)?;
+        let counted = self
+            .tables()
+            .used(today(), tier, tokens);
+        if let Err(e) = counted {
+            eprintln!("stepanova-server: usage of {tier:?}: {e:#}");
+        }
         if !stop.load(Ordering::Relaxed) {
             self.note(tier, completion.is_ok());
         }

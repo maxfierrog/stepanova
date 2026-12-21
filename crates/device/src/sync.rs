@@ -264,7 +264,15 @@ impl Mirror {
             Command::Pull => self.pull(cursor).map(|()| true),
         };
         match done {
-            Err(e) if lost(&e) => Err(e),
+            Err(e)
+                if lost(&e)
+                    || self
+                        .store
+                        .send(Task::Close)
+                        .is_err() =>
+            {
+                Err(e)
+            },
             Err(e) => {
                 say(format_args!(
                     "stepanova: sync: {command:?}: {e:#}"

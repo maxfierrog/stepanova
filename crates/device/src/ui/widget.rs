@@ -149,15 +149,8 @@ where
         Edge::Left => Area::new(x0 - REACH, y0, x1, y1),
         Edge::Top => Area::new(x0, y0 - REACH, x1, y1),
     };
-    let ring = Look::Ring {
-        width: STROKE_DEFAULT,
-        color: LINE_STRONG,
-        radius: CORNER,
-    };
-    let fill = Look::Fill {
-        radius: CORNER,
-        color: PAPER,
-    };
+    let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, CORNER);
+    let fill = Look::fill(PAPER, CORNER);
     scene.push(id, back, fill);
     scene.push(id, back, ring);
     scene.target(id, frame);
@@ -200,10 +193,7 @@ pub(crate) fn item<I>(
 {
     let held = mode == Mode::Toggle(true);
     if held {
-        let tile = Look::Fill {
-            color: FILL_INVERSE,
-            radius: RADIUS_S,
-        };
+        let tile = Look::fill(FILL_INVERSE, RADIUS_S);
         scene.push(id, area, tile);
     }
     let color = match mode {
@@ -249,12 +239,8 @@ pub(crate) fn header<I>(
     let (x, y) = at;
     let (title, name) = words;
     let wide = right - x - 2 * CLOSE;
-    let label = |text: &str, kind, color| Look::Label {
-        text: text.to_owned(),
-        align: Align::Start,
-        color,
-        kind,
-    };
+    let label =
+        |text: &str, kind, color| Look::label(text, kind, color, Align::Start);
     let heading = Area::sized(x, y, wide, 53);
     scene.push(id, heading, label(title, TITLE, TEXT_PRIMARY));
     let below = Area::sized(x, y + 61, wide, 31);
@@ -269,15 +255,8 @@ pub(crate) fn card<I>(scene: &mut Scene<I>, id: I, area: Area)
 where
     I: Copy + Eq + Hash,
 {
-    let knockout = Look::Fill {
-        radius: RADIUS_L + KNOCKOUT as f32,
-        color: PAPER,
-    };
-    let ring = Look::Ring {
-        width: STROKE_DEFAULT,
-        color: LINE_STRONG,
-        radius: RADIUS_L,
-    };
+    let knockout = Look::fill(PAPER, RADIUS_L + KNOCKOUT as f32);
+    let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L);
     scene.push(id, area.grow(KNOCKOUT), knockout);
     scene.push(id, area, ring);
     scene.target(id, area);
@@ -291,25 +270,15 @@ where
 {
     let (x, y, _, _) = area.bounds().unwrap_or_default();
     let outline = Area::sized(x + 8, y + 8, 44, 26);
-    let back = Look::Fill {
-        radius: RADIUS_M,
-        color: PAPER,
-    };
-    let ring = Look::Ring {
-        color: LINE_STRONG,
-        width: STROKE_THIN,
-        radius: RADIUS_S,
-    };
-    let label = Look::Label {
-        text: level.to_string(),
-        align: Align::Center,
-        color: TEXT_PRIMARY,
-        kind: LEVEL,
-    };
-    let nub = Look::Fill {
-        color: FILL_LEVEL,
-        radius: 1.5,
-    };
+    let back = Look::fill(PAPER, RADIUS_M);
+    let ring = Look::ring(LINE_STRONG, STROKE_THIN, RADIUS_S);
+    let label = Look::label(
+        &level.to_string(),
+        LEVEL,
+        TEXT_PRIMARY,
+        Align::Center,
+    );
+    let nub = Look::fill(FILL_LEVEL, 1.5);
     scene.push(id, area, back);
     scene.push(id, outline, ring);
     scene.push(id, outline, label);
@@ -330,12 +299,7 @@ pub(crate) fn text<I>(
 ) where
     I: Copy + Eq + Hash,
 {
-    let look = Look::Label {
-        text: text.to_owned(),
-        align: Align::Start,
-        color,
-        kind,
-    };
+    let look = Look::label(text, kind, color, Align::Start);
     scene.push(id, area, look);
 }
 
@@ -362,10 +326,7 @@ pub(crate) fn line<I>(
     self::text(scene, id, words_area, words, kind, color);
     if caret {
         let after = x + measure(text, kind) + 4;
-        let bar = Look::Fill {
-            color: FILL_INVERSE,
-            radius: 0.0,
-        };
+        let bar = Look::fill(FILL_INVERSE, 0.0);
         let tall = (kind.size * 1.3) as i32;
         scene.push(
             id,
@@ -381,10 +342,7 @@ pub(crate) fn boxed<I>(scene: &mut Scene<I>, id: I, area: Area, color: u8)
 where
     I: Copy + Eq + Hash,
 {
-    let fill = Look::Fill {
-        radius: RADIUS_M,
-        color: PAPER,
-    };
+    let fill = Look::fill(PAPER, RADIUS_M);
     scene.push(id, area, fill);
     scene.push(id, area, ring(color, STROKE_DEFAULT, RADIUS_M));
 }
@@ -420,12 +378,7 @@ pub(crate) fn thumbnail<I>(
         BODY_STRONG,
         TEXT_PRIMARY,
     );
-    let look = Look::Label {
-        text: lines.1.to_owned(),
-        color: TEXT_SECONDARY,
-        align: Align::Start,
-        kind: SMALL,
-    };
+    let look = Look::label(lines.1, SMALL, TEXT_SECONDARY, Align::Start);
     scene.push(id, date, look);
     scene.target(id, Area::sized(at.0, at.1, THUMB.0, THUMB.1));
 }
@@ -437,10 +390,7 @@ where
 {
     let frame = Area::sized(at.0, at.1, PREVIEW.0, PREVIEW.1);
     page(scene, id, frame);
-    let plus = Look::Fill {
-        color: ICON_MUTED,
-        radius: 1.0,
-    };
+    let plus = Look::fill(ICON_MUTED, 1.0);
     scene.push(
         id,
         Area::sized(at.0 + 154, at.1 + 229, 36, 2),
@@ -486,12 +436,12 @@ where
     let (x, y) = ((size.0 - 96) / 2, (size.1 - 192) / 2);
     let outline = ring(LINE_DEFAULT, OUTLINE, RADIUS_M);
     scene.push(id, Area::sized(x, y, 96, 128), outline);
-    let look = Look::Label {
-        text: "No documents".into(),
-        color: TEXT_SECONDARY,
-        align: Align::Center,
-        kind: BODY,
-    };
+    let look = Look::label(
+        "No documents",
+        BODY,
+        TEXT_SECONDARY,
+        Align::Center,
+    );
     let x = (size.0 - 208) / 2;
     scene.push(id, Area::sized(x, y + 156, 208, 36), look);
 }
@@ -504,10 +454,7 @@ where
 {
     let y = (size.1 - 400) / 2;
     let page = Area::sized(size.0 - 56, y, 300, 400);
-    let fill = Look::Fill {
-        radius: RADIUS_L,
-        color: PAPER,
-    };
+    let fill = Look::fill(PAPER, RADIUS_L);
     scene.push(id, page, fill);
     scene.push(id, page, ring(LINE_SUBTLE, OUTLINE, RADIUS_L));
     let chevron = Area::sized(size.0 - 110, (size.1 - 56) / 2, 28, 56);
@@ -529,10 +476,7 @@ pub(crate) fn option<I>(
     I: Copy + Eq + Hash,
 {
     if chosen {
-        let fill = Look::Fill {
-            radius: RADIUS_S,
-            color: PAPER,
-        };
+        let fill = Look::fill(PAPER, RADIUS_S);
         scene.push(id, area, fill);
         scene.push(
             id,
@@ -580,10 +524,7 @@ pub(crate) fn group<I>(
 {
     let (x, y, _, _) = area.bounds().unwrap_or_default();
     if chosen {
-        let bar = Look::Fill {
-            color: FILL_INVERSE,
-            radius: 0.0,
-        };
+        let bar = Look::fill(FILL_INVERSE, 0.0);
         scene.push(id, Area::sized(x, y + 16, 5, 44), bar);
     }
     let look = Look::Icon {
@@ -634,12 +575,8 @@ pub(crate) fn choices<I>(
             };
             page_fill(scene, id, area, RADIUS_M);
             scene.push(id, area, ring(color, stroke, RADIUS_M));
-            let look = Look::Label {
-                text: label.to_owned(),
-                align: Align::Center,
-                color: TEXT_PRIMARY,
-                kind: kind(chosen),
-            };
+            let look =
+                Look::label(label, kind(chosen), TEXT_PRIMARY, Align::Center);
             scene.push(id, area, look);
             scene.target(id, area);
         });
@@ -724,10 +661,7 @@ pub(crate) fn switch<I>(
     };
     match on {
         true => {
-            let fill = Look::Fill {
-                color: FILL_INVERSE,
-                radius: RADIUS_L,
-            };
+            let fill = Look::fill(FILL_INVERSE, RADIUS_L);
             scene.push(id, area, fill);
         },
         false => {
@@ -745,10 +679,7 @@ pub(crate) fn divider<I>(scene: &mut Scene<I>, id: I, area: Area)
 where
     I: Copy + Eq + Hash,
 {
-    let line = Look::Fill {
-        color: LINE_SUBTLE,
-        radius: 0.0,
-    };
+    let line = Look::fill(LINE_SUBTLE, 0.0);
     scene.push(id, area, line);
 }
 
@@ -758,10 +689,7 @@ where
     I: Copy + Eq + Hash,
 {
     let (x, y, _, _) = area.bounds().unwrap_or_default();
-    let line = Look::Fill {
-        color: LINE_SUBTLE,
-        radius: 0.0,
-    };
+    let line = Look::fill(LINE_SUBTLE, 0.0);
     scene.push(id, Area::sized(x + 10, y + 5, 38, 2), line);
 }
 
@@ -784,10 +712,7 @@ pub(crate) fn tab<I>(
         Edge::Left => (Area::new(x0 - REACH, y0, x1, y1), (x0 + 2, y0)),
         Edge::Top => (Area::new(x0, y0 - REACH, x1, y1), (x0, y0 + 2)),
     };
-    let fill = Look::Fill {
-        radius: RADIUS_M,
-        color: PAPER,
-    };
+    let fill = Look::fill(PAPER, RADIUS_M);
     scene.push(id, back, fill);
     scene.push(
         id,
@@ -828,28 +753,25 @@ pub(crate) fn paging<I>(
 {
     let (x, y, _, _) = area.bounds().unwrap_or_default();
     let (x, width) = (x - SPILL, ITEM as i32 + 2 * SPILL);
-    let number = Look::Label {
-        text: current.to_string(),
-        align: Align::Center,
-        color: TEXT_PRIMARY,
-        kind: SMALL_STRONG,
-    };
+    let number = Look::label(
+        &current.to_string(),
+        SMALL_STRONG,
+        TEXT_PRIMARY,
+        Align::Center,
+    );
     scene.push(id, Area::sized(x, y + 8, width, 31), number);
-    let rule = Look::Fill {
-        color: LINE_SUBTLE,
-        radius: 0.0,
-    };
+    let rule = Look::fill(LINE_SUBTLE, 0.0);
     scene.push(
         id,
         Area::sized(x + SPILL + 16, y + 40, 26, 2),
         rule,
     );
-    let count = Look::Label {
-        text: total.to_string(),
-        color: TEXT_SECONDARY,
-        align: Align::Center,
-        kind: CAPTION,
-    };
+    let count = Look::label(
+        &total.to_string(),
+        CAPTION,
+        TEXT_SECONDARY,
+        Align::Center,
+    );
     scene.push(id, Area::sized(x, y + 44, width, 27), count);
     scene.target(id, area);
 }
@@ -883,10 +805,7 @@ pub(crate) fn badge<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), icon: Icon)
 where
     I: Copy + Eq + Hash,
 {
-    let fill = Look::Fill {
-        radius: RADIUS_M,
-        color: PAPER,
-    };
+    let fill = Look::fill(PAPER, RADIUS_M);
     scene.push(id, Area::sized(at.0, at.1, 48, 48), fill);
     let look = Look::Icon {
         color: ICON_DEFAULT,
@@ -925,10 +844,7 @@ pub(crate) fn floater<I>(
     let width = inner + 2 * FLOAT_PAD;
     let (x, y) = ((size.0 - width) / 2, size.1 - FLOAT_FOOT - height);
     let card = Area::sized(x, y, width, height);
-    let fill = Look::Fill {
-        radius: RADIUS_L,
-        color: PAPER,
-    };
+    let fill = Look::fill(PAPER, RADIUS_L);
     scene.push(id, card, fill);
     scene.push(
         id,
@@ -945,10 +861,7 @@ pub(crate) fn floater<I>(
             let mid = y + height / 2;
             match slot {
                 Slot::Rule => {
-                    let rule = Look::Fill {
-                        color: LINE_SUBTLE,
-                        radius: 0.0,
-                    };
+                    let rule = Look::fill(LINE_SUBTLE, 0.0);
                     scene.push(id, Area::sized(left, mid - 18, 2, 36), rule);
                 },
                 Slot::Word {
@@ -979,10 +892,7 @@ fn word<I>(
 {
     let on = mode == Mode::Toggle(true);
     if on {
-        let fill = Look::Fill {
-            color: FILL_INVERSE,
-            radius: RADIUS_M,
-        };
+        let fill = Look::fill(FILL_INVERSE, RADIUS_M);
         scene.push(id, area, fill);
     }
     let color = match mode {
@@ -1006,10 +916,7 @@ fn page<I>(scene: &mut Scene<I>, id: I, frame: Area)
 where
     I: Copy + Eq + Hash,
 {
-    let fill = Look::Fill {
-        radius: RADIUS_M,
-        color: PAPER,
-    };
+    let fill = Look::fill(PAPER, RADIUS_M);
     scene.push(id, frame, fill);
     scene.push(
         id,
@@ -1022,10 +929,7 @@ fn page_fill<I>(scene: &mut Scene<I>, id: I, area: Area, radius: f32)
 where
     I: Copy + Eq + Hash,
 {
-    let fill = Look::Fill {
-        color: PAPER,
-        radius,
-    };
+    let fill = Look::fill(PAPER, radius);
     scene.push(id, area, fill);
 }
 
@@ -1033,21 +937,12 @@ fn label_at<I>(scene: &mut Scene<I>, id: I, area: Area, text: &str, color: u8)
 where
     I: Copy + Eq + Hash,
 {
-    let look = Look::Label {
-        text: text.to_owned(),
-        align: Align::Start,
-        kind: BODY,
-        color,
-    };
+    let look = Look::label(text, BODY, color, Align::Start);
     scene.push(id, area, look);
 }
 
 fn ring(color: u8, width: f32, radius: f32) -> Look {
-    Look::Ring {
-        radius,
-        width,
-        color,
-    }
+    Look::ring(color, width, radius)
 }
 
 #[cfg(test)]
@@ -1061,10 +956,7 @@ mod test {
         let area = Area::sized(0, 0, 58, 58);
         let mut scene = Scene::new();
         item(&mut scene, 7, area, Icon::Pen, Mode::Toggle(true));
-        let filled = Look::Fill {
-            color: FILL_INVERSE,
-            radius: RADIUS_S,
-        };
+        let filled = Look::fill(FILL_INVERSE, RADIUS_S);
         assert_eq!(scene.nodes()[0].look, filled);
         assert_eq!(scene.nodes()[1].area, Area::sized(13, 13, 32, 32));
         assert_eq!(scene.hit(Point::new(1, 1)), Some(7));

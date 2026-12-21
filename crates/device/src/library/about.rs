@@ -68,12 +68,12 @@ pub(crate) fn view<I>(
     let (x, y, _, _) = card.bounds().unwrap_or_default();
     widget::modal(scene, size, (Id::Outside.into(), id), card);
     let title = Area::sized(x + 40, y + 30, WIDTH - 136, 53);
-    let look = Look::Label {
-        text: about.title.clone(),
-        color: TEXT_PRIMARY,
-        align: Align::Start,
-        kind: TITLE,
-    };
+    let look = Look::label(
+        &about.title.clone(),
+        TITLE,
+        TEXT_PRIMARY,
+        Align::Start,
+    );
     scene.push(id, title, look);
     let close = (x + WIDTH - 24 - widget::CLOSE, y + 28);
     widget::close(scene, Id::Close.into(), close);
@@ -84,12 +84,7 @@ pub(crate) fn view<I>(
         .iter()
         .zip((0..).map(|n| y + 150 + 39 * n))
         .for_each(|(line, top)| {
-            let look = Look::Label {
-                color: TEXT_SECONDARY,
-                text: line.clone(),
-                align: Align::Start,
-                kind: SMALL,
-            };
+            let look = Look::label(line, SMALL, TEXT_SECONDARY, Align::Start);
             scene.push(id, Area::sized(x + 40, top, WIDTH - 64, 31), look);
         });
 }

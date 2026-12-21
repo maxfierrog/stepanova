@@ -562,15 +562,8 @@ where
     let (x, y) = ((size.0 - width) / 2, size.1 - FOOT - INDICATOR);
     let card = Area::sized(x, y, width, INDICATOR);
     let id = Id::Indicator.into();
-    let fill = Look::Fill {
-        radius: RADIUS_L,
-        color: PAPER,
-    };
-    let ring = Look::Ring {
-        width: STROKE_DEFAULT,
-        color: LINE_STRONG,
-        radius: RADIUS_L,
-    };
+    let fill = Look::fill(PAPER, RADIUS_L);
+    let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L);
     scene.push(id, card, fill);
     scene.push(id, card, ring);
     scene.target(id, card);
@@ -598,12 +591,7 @@ where
             ),
             n => (
                 Area::sized(left, middle - 18, *w, 36),
-                Look::Label {
-                    text: n.to_string(),
-                    align: Align::Center,
-                    color: ink(n),
-                    kind: kind(n),
-                },
+                Look::label(&n.to_string(), kind(n), ink(n), Align::Center),
             ),
         };
         scene.push(id, area, look);

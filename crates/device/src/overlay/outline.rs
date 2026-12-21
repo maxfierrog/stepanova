@@ -151,7 +151,7 @@ fn row<I>(
     let id = Id::Entry(n).into();
     let height = height(entry);
     let middle = y + height / 2;
-    let fill = |color| Look::Fill { radius: 0.0, color };
+    let fill = |color| Look::fill(color, 0.0);
     if on {
         let bar = Area::sized(x + 2, middle - 20, 5, 40);
         scene.push(id, bar, fill(FILL_INVERSE));
@@ -169,12 +169,12 @@ fn row<I>(
     let title = Area::sized(x + left, middle - 18, right - x - left - 100, 36);
     widget::text(scene, id, title, &entry.title, kind, color);
     if let Some(page) = entry.page {
-        let look = Look::Label {
-            text: (page + 1).to_string(),
-            color: TEXT_SECONDARY,
-            align: Align::End,
-            kind: number,
-        };
+        let look = Look::label(
+            &(page + 1).to_string(),
+            number,
+            TEXT_SECONDARY,
+            Align::End,
+        );
         scene.push(
             id,
             Area::sized(right - 100, middle - 18, 100, 36),

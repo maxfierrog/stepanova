@@ -365,12 +365,7 @@ fn label<I>(
     if text.is_empty() {
         return;
     }
-    let look = Look::Label {
-        text: text.to_owned(),
-        align,
-        kind,
-        color,
-    };
+    let look = Look::label(text, kind, color, align);
     scene.push(id, area, look);
 }
 
@@ -378,18 +373,14 @@ fn fill<I>(scene: &mut Scene<I>, id: I, area: Area, color: u8, radius: f32)
 where
     I: Copy + Eq + Hash,
 {
-    scene.push(id, area, Look::Fill { radius, color });
+    scene.push(id, area, Look::fill(color, radius));
 }
 
 fn ring<I>(scene: &mut Scene<I>, id: I, area: Area, color: u8, width: f32)
 where
     I: Copy + Eq + Hash,
 {
-    let look = Look::Ring {
-        radius: RADIUS_L,
-        width,
-        color,
-    };
+    let look = Look::ring(color, width, RADIUS_L);
     scene.push(id, area, look);
 }
 

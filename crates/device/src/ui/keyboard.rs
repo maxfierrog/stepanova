@@ -134,17 +134,11 @@ impl Keyboard {
     {
         let top = size.1 - HEIGHT;
         let board = Area::sized(0, top, size.0, HEIGHT);
-        let paper = Look::Fill {
-            radius: 0.0,
-            color: PAPER,
-        };
+        let paper = Look::fill(PAPER, 0.0);
         let id = wrap(Key::Space);
         scene.push(id, board, paper);
         scene.hole(board);
-        let rule = Look::Fill {
-            radius: 0.0,
-            color: LINE_DEFAULT,
-        };
+        let rule = Look::fill(LINE_DEFAULT, 0.0);
         scene.push(id, Area::sized(0, top, size.0, RULE), rule);
         layout()
             .into_iter()
@@ -225,23 +219,12 @@ impl Keyboard {
             true => (FILL_INVERSE, TEXT_INVERSE),
             false => (PAPER, TEXT_PRIMARY),
         };
-        scene.push(
-            id,
-            area,
-            Look::Fill {
-                radius: RADIUS_M,
-                color: fill,
-            },
-        );
+        scene.push(id, area, Look::fill(fill, RADIUS_M));
         if !filled {
             scene.push(
                 id,
                 area,
-                Look::Ring {
-                    width: STROKE_DEFAULT,
-                    color: LINE_DEFAULT,
-                    radius: RADIUS_M,
-                },
+                Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_M),
             );
         }
         let (text, kind) = match key {
@@ -256,12 +239,7 @@ impl Keyboard {
         scene.push(
             id,
             area,
-            Look::Label {
-                align: Align::Center,
-                color: ink,
-                text,
-                kind,
-            },
+            Look::label(&text, kind, ink, Align::Center),
         );
         scene.target(id, area);
     }

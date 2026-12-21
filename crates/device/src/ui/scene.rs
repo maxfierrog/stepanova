@@ -81,6 +81,39 @@ pub(crate) struct Scene<I> {
 
 /* IMPLEMENTATIONS */
 
+impl Look {
+    /// A line of `text` in `kind` and grey `color`, placed by `align`.
+    pub(crate) fn label(
+        text: &str,
+        kind: Type,
+        color: u8,
+        align: Align,
+    ) -> Look {
+        Look::Label {
+            text: text.to_owned(),
+            align,
+            color,
+            kind,
+        }
+    }
+
+    /// The area's rounded rectangle, corners of `radius`, filled in grey
+    /// `color`.
+    pub(crate) fn fill(color: u8, radius: f32) -> Look {
+        Look::Fill { radius, color }
+    }
+
+    /// A line `width` wide in grey `color` along the inside of the area's
+    /// rounded rectangle, corners of `radius`.
+    pub(crate) fn ring(color: u8, width: f32, radius: f32) -> Look {
+        Look::Ring {
+            radius,
+            width,
+            color,
+        }
+    }
+}
+
 impl<I: Copy + Eq + Hash> Scene<I> {
     /// A scene showing nothing.
     pub(crate) fn new() -> Self {

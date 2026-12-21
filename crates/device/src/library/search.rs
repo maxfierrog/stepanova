@@ -272,22 +272,11 @@ impl Search {
         let id = Id::Query.into();
         let (x, y, _, _) = area.bounds().unwrap_or_default();
         let (w, h) = area.size();
+        scene.push(id, area, Look::fill(PAPER, RADIUS_L));
         scene.push(
             id,
             area,
-            Look::Fill {
-                radius: RADIUS_L,
-                color: PAPER,
-            },
-        );
-        scene.push(
-            id,
-            area,
-            Look::Ring {
-                width: STROKE_DEFAULT,
-                color: LINE_STRONG,
-                radius: RADIUS_L,
-            },
+            Look::ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L),
         );
         scene.target(id, area);
         let middle = y + h / 2;
@@ -470,11 +459,7 @@ where
     scene.push(
         id,
         box_area,
-        Look::Ring {
-            width: STROKE_CHOSEN,
-            color: LINE_DEFAULT,
-            radius: RADIUS_S,
-        },
+        Look::ring(LINE_DEFAULT, STROKE_CHOSEN, RADIUS_S),
     );
     let text = Area::sized(right - wide, y + 9, wide, 36);
     widget::text(scene, id, text, words, BODY, TEXT_DISABLED);
@@ -524,16 +509,9 @@ fn row<I>(
     let frame = Area::sized(x, y + 20, MINI.0, MINI.1);
     let face = match mini {
         Some(mini) => Look::Image(mini),
-        None => Look::Fill {
-            radius: RADIUS_S,
-            color: PAPER,
-        },
+        None => Look::fill(PAPER, RADIUS_S),
     };
-    let ring = Look::Ring {
-        width: STROKE_DEFAULT,
-        color: LINE_DEFAULT,
-        radius: RADIUS_S,
-    };
+    let ring = Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_S);
     scene.push(id, frame, face);
     scene.push(id, frame, ring);
     let summary = about::summary(meta);
@@ -584,14 +562,7 @@ fn underline<I>(
             let left = x + width(0..mark.start);
             let wide = width(mark.clone());
             let rule = Area::sized(left, baseline as i32 + 4, wide, 2);
-            scene.push(
-                id,
-                rule,
-                Look::Fill {
-                    color: TEXT_PRIMARY,
-                    radius: 0.0,
-                },
-            );
+            scene.push(id, rule, Look::fill(TEXT_PRIMARY, 0.0));
         });
 }
 

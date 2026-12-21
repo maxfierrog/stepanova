@@ -121,12 +121,7 @@ pub(crate) fn view<I>(
 {
     scene.hole(Area::sized(0, 0, size.0, size.1));
     let title = Id::Title.into();
-    let look = Look::Label {
-        text: "Settings".to_owned(),
-        color: TEXT_PRIMARY,
-        align: Align::Start,
-        kind: TITLE,
-    };
+    let look = Look::label("Settings", TITLE, TEXT_PRIMARY, Align::Start);
     scene.push(title, Area::sized(MARGIN, MARGIN, 300, 53), look);
     readouts(scene, facts);
     let tops = GROUPS
@@ -194,12 +189,7 @@ where
         false => 36 + widget::measure(text, SMALL),
     };
     if !text.is_empty() {
-        let look = Look::Label {
-            text: text.to_owned(),
-            color: TEXT_SECONDARY,
-            align: Align::Start,
-            kind: SMALL,
-        };
+        let look = Look::label(text, SMALL, TEXT_SECONDARY, Align::Start);
         let area = Area::sized(x + 36, READOUT, width - 36, 31);
         scene.push(id, area, look);
     }

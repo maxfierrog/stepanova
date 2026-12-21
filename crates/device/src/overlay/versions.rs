@@ -369,10 +369,7 @@ where
     scene.push(
         Id::Card.into(),
         rule,
-        Look::Fill {
-            color: LINE_SUBTLE,
-            radius: 0.0,
-        },
+        Look::fill(LINE_SUBTLE, 0.0),
     );
 }
 
@@ -385,22 +382,11 @@ where
     let middle = y + ROW / 2;
     let node = Area::sized(x + LEFT, middle - NODE / 2, NODE, NODE);
     let fill = if row.on { FILL_INVERSE } else { PAPER };
+    scene.push(id, node, Look::fill(fill, NODE as f32 / 2.0));
     scene.push(
         id,
         node,
-        Look::Fill {
-            radius: NODE as f32 / 2.0,
-            color: fill,
-        },
-    );
-    scene.push(
-        id,
-        node,
-        Look::Ring {
-            radius: NODE as f32 / 2.0,
-            width: STROKE_CHOSEN,
-            color: LINE_STRONG,
-        },
+        Look::ring(LINE_STRONG, STROKE_CHOSEN, NODE as f32 / 2.0),
     );
     let working = row.id == Id::Working;
     let strong = |on| if on { BODY_STRONG } else { BODY };
@@ -439,12 +425,12 @@ where
     scene.push(
         id,
         Area::sized(right - date, middle - 16, date, 32),
-        Look::Label {
-            text: row.when.clone(),
-            color: TEXT_SECONDARY,
-            align: Align::End,
-            kind: SMALL,
-        },
+        Look::label(
+            &row.when.clone(),
+            SMALL,
+            TEXT_SECONDARY,
+            Align::End,
+        ),
     );
     scene.target(id, Area::sized(x, y, WIDTH, ROW));
 }
@@ -460,11 +446,7 @@ where
     scene.push(
         id,
         area,
-        Look::Ring {
-            width: STROKE_THIN,
-            color: LINE_DEFAULT,
-            radius: RADIUS_S,
-        },
+        Look::ring(LINE_DEFAULT, STROKE_THIN, RADIUS_S),
     );
     let inside = Area::sized(x + 12, middle - 14, wide - 24, 28);
     widget::text(

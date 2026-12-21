@@ -288,22 +288,12 @@ fn power<I>(
     let pane = Id::Pane.into();
     let level = facts.battery.unwrap_or(0);
     let glyph = Area::sized(LEFT, y + 31, 150, 70);
-    let paper = Look::Fill {
-        radius: RADIUS_L,
-        color: PAPER,
-    };
+    let paper = Look::fill(PAPER, RADIUS_L);
     scene.push(pane, glyph, paper);
-    let ring = Look::Ring {
-        width: STROKE_CHOSEN,
-        color: LINE_STRONG,
-        radius: RADIUS_L,
-    };
+    let ring = Look::ring(LINE_STRONG, STROKE_CHOSEN, RADIUS_L);
     scene.push(pane, glyph, ring);
     let width = (132 * i32::from(level) / 100).max(1);
-    let fill = |color| Look::Fill {
-        radius: RADIUS_S,
-        color,
-    };
+    let fill = |color| Look::fill(color, RADIUS_S);
     let charge = Area::sized(LEFT + 9, y + 40, width, 52);
     scene.push(pane, charge, fill(FILL_LEVEL));
     let nub = Area::sized(LEFT + 151, y + 53, 8, 26);
@@ -387,12 +377,7 @@ where
     let rows = facts.len() as i32;
     let y = rule(scene, top + 48 * rows + GAP, right);
     label(scene, pane, y, 88, "Licences");
-    let look = Look::Label {
-        text: LICENCE.to_owned(),
-        color: TEXT_SECONDARY,
-        align: Align::End,
-        kind: BODY,
-    };
+    let look = Look::label(LICENCE, BODY, TEXT_SECONDARY, Align::End);
     scene.push(
         pane,
         Area::sized(right - 400, y + 26, 400, 36),
@@ -416,10 +401,7 @@ where
             true => FILL_LEVEL,
             false => FILL_EMPTY,
         };
-        let look = Look::Fill {
-            radius: RADIUS_S,
-            color,
-        };
+        let look = Look::fill(color, RADIUS_S);
         let step = id(quick::Id::Step(step));
         scene.push(step, area, look);
         scene.target(step, area.grow(6));

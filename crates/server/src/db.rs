@@ -2,10 +2,11 @@
 //!
 //! The server's tables, in SQLite with a write-ahead log and full syncs, so
 //! a write is durable before it is acknowledged. Each document has one head,
-//! one card, and its versions in order; each question asked, its job; every change to any of them is a
-//! row of the feed, numbered in the order the server took it, which devices
-//! read from wherever they left off. A change and its feed row are written
-//! as one step.
+//! one card, and its versions in order; each question asked, its job. Every
+//! change to any of them is a row of the feed, numbered in the order the
+//! server took it, which devices read from wherever they left off. A change
+//! and its feed row are written as one step. Apart from them, the tokens
+//! each tier cost are counted by day, unfed.
 
 use std::path::Path;
 
@@ -244,7 +245,8 @@ impl Db {
         let bytes = bytes(&state);
         let seq = record(&step, session, &Item::Job { state, ticket })?;
         step.execute(
-            "INSERT INTO jobs (ticket, session, state, seq) VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO jobs (ticket, session, state, seq)
+             VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (ticket) DO UPDATE SET state = ?3, seq = ?4",
             params![
                 ticket.bytes().as_slice(),
@@ -316,7 +318,10 @@ impl Db {
             .filter_map(|(seq, item)| {
                 value(item)
                     .inspect_err(|e| {
-                        eprintln!("stepanova-server: feed row {seq}: {e:#}; passed over");
+                        eprintln!(
+                            "stepanova-server: feed row {seq}: {e:#}; \
+                             passed over"
+                        );
                     })
                     .ok()
             })

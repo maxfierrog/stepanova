@@ -238,9 +238,16 @@ impl Turn {
 
     /// Whether it may take `kid` at index `at`: what it holds, while it
     /// may still change. A reply takes highlights at any time; a question
-    /// takes ink and portals only while it is written or cut.
+    /// takes ink and portals only while it is written or cut, and once cut
+    /// no ink wholly below its cut, which its question would not ask.
     pub fn accepts(&self, at: usize, kid: &Body) -> bool {
-        !self.frozen() && self.holds(at, kid)
+        let under = match (self, kid) {
+            (Turn::Ask(Stage::Cut(cut)), Body::Stroke(stroke)) => stroke
+                .spots()
+                .all(|spot| below(&cut.line, spot.at)),
+            _ => false,
+        };
+        !self.frozen() && !under && self.holds(at, kid)
     }
 
     /// Whether it may hold `kid` at index `at`, at any stage: a reply holds
@@ -419,6 +426,31 @@ pub fn asking(doc: &Doc) -> Option<Params> {
         Turn::Ask(Stage::Open | Stage::Answered { .. }) => None,
         Turn::Reply { .. } => None,
     }
+}
+
+/// The edit that cuts the last turn of `doc`, being written, a little under
+/// its lowest writing (a fiftieth of its width), to ask with `params`, as
+/// sending a question no cutoff was drawn across does: it asks all of it.
+/// Nothing unless the last turn is open and holds writing.
+pub fn close(doc: &Doc, params: Params) -> Option<Edit> {
+    let (turn, Turn::Ask(Stage::Open)) = last(doc)? else {
+        return None;
+    };
+    let Some(Body::Session(Session { width })) = doc.body(GlyphID::ROOT) else {
+        return None;
+    };
+    let lowest = doc
+        .kids(turn)
+        .iter()
+        .flat_map(|kid| points(doc, *kid))
+        .map(|point| point.y)
+        .max()?;
+    let under = lowest + Sp(width.0 / 50);
+    let line = [
+        Point::new(Sp(0), under),
+        Point::new(*width, under),
+    ];
+    cutoff(doc, turn, &line, params)
 }
 
 /// The edit that has the last turn of `doc`, cut, ask with `params`
@@ -1058,6 +1090,38 @@ mod test {
             "above the lowest part"
         );
         assert!(below(&bent, point(50, 301)));
+    }
+
+    #[test]
+    fn a_cut_question_takes_no_ink_below_its_cut_and_an_uncut_one_closes() {
+        let width = Sp(1_000);
+        let mut doc = new(width);
+        let insert = |id, body, at| Edit::Insert {
+            tree: Tree::leaf(GlyphID(id), body),
+            parent: GlyphID(1),
+            at,
+        };
+        assert_eq!(close(&doc, cut().params), None, "nothing written");
+        doc.apply(&insert(2, ink_from((0, 0), (90, 30)), 0))
+            .unwrap();
+        doc.apply(&insert(3, ink_from((0, 60), (90, 80)), 1))
+            .unwrap();
+        let closing = close(&doc, cut().params).unwrap();
+        doc.apply(&closing).unwrap();
+        let Some(Turn::Ask(Stage::Cut(closed))) = doc.turn(GlyphID(1)) else {
+            panic!("cut");
+        };
+        assert_eq!(doc.kids(GlyphID(1)).len(), 2, "all of it kept");
+        assert!(
+            closed
+                .line
+                .iter()
+                .all(|point| point.y > Sp(80))
+        );
+        let below = insert(4, ink_from((0, 200), (90, 210)), 2);
+        assert!(doc.apply(&below).is_err(), "wholly below the cut");
+        let across = insert(5, ink_from((0, 40), (90, 200)), 2);
+        assert!(doc.apply(&across).is_ok(), "reaching above it");
     }
 
     #[test]

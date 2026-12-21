@@ -968,9 +968,10 @@ impl Desk {
 
     /// What the agent panel offers, if the paper on the desk is one the
     /// agent works on: while the session may change and the server is in
-    /// reach, the cutoff cuts, and the prompt sends the question above a
-    /// fresh cutoff, if it asks anything, or takes back the one waiting for
-    /// its answer; otherwise nothing does.
+    /// reach, the cutoff cuts, and the prompt sends the last turn's
+    /// question, if it asks anything (above its cutoff, or all of it if no
+    /// cutoff was drawn), or takes back the one waiting for its answer;
+    /// otherwise nothing does.
     fn agent(&self) -> Option<Agent> {
         if !self.sheet.paper.agent() {
             return None;
@@ -981,7 +982,7 @@ impl Desk {
             (Some((_, Turn::Ask(Stage::Pending { .. }))), true) => {
                 Prompt::Cancel
             },
-            (Some((id, Turn::Ask(Stage::Cut(_)))), true)
+            (Some((id, Turn::Ask(Stage::Cut(_) | Stage::Open))), true)
                 if !doc.kids(id).is_empty() =>
             {
                 Prompt::Send
@@ -998,12 +999,15 @@ impl Desk {
         session::asking(self.sheet.note.doc()).unwrap_or(self.asks)
     }
 
-    /// Sends the question above the session's fresh cutoff: checkpoints
-    /// the session, marks the turn waiting under a ticket of that version
-    /// and the record marking it, and poses the question.
+    /// Sends the last turn's question: above its cutoff, or all of it if no
+    /// cutoff was drawn, cut under its writing first. Checkpoints the
+    /// session, marks the turn waiting under a ticket of that version and
+    /// the record marking it, and poses the question.
     fn send(&mut self, ports: &Ports) -> Option<(Area, Class)> {
-        let retuned = session::retune(self.sheet.note.doc(), self.kit.cut);
-        if let Some(edit) = retuned {
+        let doc = self.sheet.note.doc();
+        let closed = session::close(doc, self.kit.cut);
+        let retuned = session::retune(doc, self.kit.cut);
+        if let Some(edit) = closed.or(retuned) {
             self.sheet.note.apply(&edit)?;
         }
         self.save(ports);
@@ -2685,6 +2689,44 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn a_question_sent_uncut_asks_all_its_writing() {
+        let (ports, _cmds, tasks) = ports();
+        let stamped = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&stamped);
+        thread::spawn(move || {
+            tasks.iter().for_each(|task| {
+                if let Task::Stamp { reply, tree, .. } = task {
+                    *kept.lock().unwrap() = Some(tree);
+                    let _ = reply.send(Ok(Digest::of(b"v")));
+                }
+            });
+        });
+        let mut desk = Desk::new(Params::default());
+        desk.session(1620, &ports);
+        desk.link(true, &ports);
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.retire(2, drawn(&desk, (300, 700), (900, 720)), &ports);
+        desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
+        let tree = stamped
+            .lock()
+            .unwrap()
+            .take()
+            .expect("a version");
+        let Body::Turn(turn) = &tree.kids[0].body else {
+            panic!("a turn");
+        };
+        let Turn::Ask(Stage::Cut(_)) = &**turn else {
+            panic!("cut under the writing: {turn:?}");
+        };
+        assert_eq!(tree.kids[0].kids.len(), 2, "both lines asked");
+        let doc = desk.sheet.note.doc();
+        assert!(matches!(
+            doc.turn(GlyphID(1)),
+            Some(Turn::Ask(Stage::Pending { .. }))
+        ));
+    }
+
+    #[test]
     fn a_fork_of_a_waiting_session_waits_on_nothing() {
         let (ports, _cmds, tasks) = ports();
         let forked = Arc::new(Mutex::new(None));
@@ -2791,8 +2833,8 @@ pub(crate) mod test {
         assert_eq!(
             desk.agent()
                 .map(|agent| agent.prompt),
-            Some(Prompt::Idle),
-            "no cutoff yet"
+            Some(Prompt::Send),
+            "uncut, it asks all of it"
         );
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));

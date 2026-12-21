@@ -660,7 +660,7 @@ fn boxes(
             vec![(Some(id), bubble(height, &cut.line, true))]
         },
         Some(Turn::Ask(Stage::Cut(cut))) => {
-            vec![(Some(id), bubble(open(&cut.line), &cut.line, true))]
+            vec![(Some(id), bubble(sent(&cut.line), &cut.line, true))]
         },
         Some(Turn::Ask(Stage::Open)) => {
             vec![(Some(id), bubble(open(&[]), &[], true))]

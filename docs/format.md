@@ -474,8 +474,10 @@ applying an edit do, and refuse a tree that breaks these rules:
 | others    | nothing                                    |
 
 A question holds strokes and portals, and takes new ones only while it is
-open or cut; once it is pending or answered, everything below it is
-frozen: nothing in it is inserted or removed. A reply turn holds a `Reply`
+open or cut, a cut one no stroke lying wholly below its cut (loading does
+not check this, so older sessions still load); once it is pending or
+answered, everything below it is frozen: nothing in it is inserted or
+removed. A reply turn holds a `Reply`
 as kid 0 only, then highlights, and takes them at any time.
 
 A session takes a turn only at the end of its column, and only after a

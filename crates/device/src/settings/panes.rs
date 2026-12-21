@@ -169,18 +169,19 @@ impl Settings {
     pub(crate) fn asking(&mut self) -> Option<u64> {
         let agent = self.group == Group::Agent;
         agent.then(|| {
-            self.since = self
-                .period
-                .since(clock::today(), clock::now().day);
+            self.since = self.period.since(clock::today());
             self.since
         })
     }
 
-    /// Takes what each tier is, and what it cost from day `since` on; its
-    /// usage is shown only while the pane still asks from that day.
+    /// Takes what each tier is, and what it cost from day `since` on, if
+    /// the pane still asks from that day; its usage is shown until the pane
+    /// asks from another.
     pub(crate) fn tiers(&mut self, since: u64, tiers: Vec<TierState>) {
-        self.counted = since;
-        self.tiers = tiers;
+        if since == self.since {
+            self.counted = since;
+            self.tiers = tiers;
+        }
     }
 
     /// Reads the tablet's facts afresh, as Settings opens.
@@ -278,11 +279,11 @@ impl Settings {
 }
 
 impl Period {
-    /// The first day it counts, `today` being the `day`th of its month,
-    /// both in days since 1970.
-    fn since(self, today: u64, day: u8) -> u64 {
+    /// The first day it counts, from `today`, both in days since 1970 (UTC),
+    /// as the server counts usage.
+    fn since(self, today: u64) -> u64 {
         match self {
-            Period::Month => today.saturating_sub(u64::from(day.max(1)) - 1),
+            Period::Month => today - u64::from(clock::civil(today).2 - 1),
             Period::Week => today.saturating_sub(6),
             Period::Today => today,
         }
@@ -847,10 +848,10 @@ mod test {
 
     #[test]
     fn usage_counts_from_the_start_of_its_period() {
-        assert_eq!(Period::Today.since(20_000, 14), 20_000);
-        assert_eq!(Period::Week.since(20_000, 14), 19_994);
-        assert_eq!(Period::Month.since(20_000, 14), 19_987, "the 1st");
-        assert_eq!(Period::Month.since(20_000, 1), 20_000);
+        assert_eq!(Period::Today.since(20_000), 20_000);
+        assert_eq!(Period::Week.since(20_000), 19_994);
+        assert_eq!(Period::Month.since(20_000), 19_997, "1 Oct 2024");
+        assert_eq!(Period::Month.since(20_454), 20_454, "1 Jan 2026");
         assert_eq!(amount(1_234_567), "1.2 M");
         assert_eq!(amount(400_000), "0.4 M");
         assert_eq!(amount(40_500), "40 k");
@@ -887,14 +888,23 @@ mod test {
             })
             .collect();
         settings.tiers(since - 1, tiers.clone());
-        let (periods, stale) = drawn(&settings);
-        assert!(
-            periods && stale > bare,
-            "the tiers, and the chips"
+        assert_eq!(
+            drawn(&settings),
+            (false, bare),
+            "another period's"
         );
-        settings.tiers(since, tiers);
-        let (_, counted) = drawn(&settings);
-        assert!(counted > stale, "and the bars, counted as asked");
+        settings.tiers(since, tiers.clone());
+        let (periods, counted) = drawn(&settings);
+        assert!(
+            periods && counted > bare,
+            "the tiers, chips and bars"
+        );
+        settings.tiers(since + 1, Vec::new());
+        assert_eq!(drawn(&settings), (true, counted), "kept");
+        settings.over(Period::Today);
+        assert_eq!(settings.asking(), Some(since + 6));
+        let (_, waiting) = drawn(&settings);
+        assert!(waiting < counted, "no bars until told");
     }
 
     #[test]

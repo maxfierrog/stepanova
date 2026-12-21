@@ -87,6 +87,20 @@ pub(crate) fn today() -> u64 {
     since.as_secs() / DAY as u64
 }
 
+/// The year, the month from 1, and the day of the month from 1, of day
+/// `days` since 1970 (UTC), in the Gregorian calendar.
+pub(crate) fn civil(days: u64) -> (u64, u8, u8) {
+    let since = days + 719_468;
+    let (era, of) = (since / 146_097, since % 146_097);
+    let year = (of - of / 1460 + of / 36_524 - of / 146_096) / 365;
+    let into = of - (365 * year + year / 4 - year / 100);
+    let march = (5 * into + 2) / 153;
+    let day = into - (153 * march + 2) / 5 + 1;
+    let month = if march < 10 { march + 3 } else { march - 9 };
+    let year = year + era * 400 + u64::from(month <= 2);
+    (year, month as u8, day as u8)
+}
+
 /// The local time now.
 pub(crate) fn now() -> Now {
     let seconds: time_t = unsafe { time(ptr::null_mut()) };
@@ -169,6 +183,15 @@ mod test {
         assert_eq!(now.time(Clock::Half), "2:02 PM");
         let midnight = Now::default();
         assert_eq!(midnight.time(Clock::Half), "12:00 AM");
+    }
+
+    #[test]
+    fn day_numbers_read_as_dates() {
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(59), (1970, 3, 1));
+        assert_eq!(civil(11_016), (2000, 2, 29));
+        assert_eq!(civil(20_484), (2026, 1, 31));
+        assert_eq!(civil(21_173), (2027, 12, 21));
     }
 
     #[test]

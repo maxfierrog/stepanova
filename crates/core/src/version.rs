@@ -25,6 +25,7 @@ use crate::hash::Hash;
 
 /* CONSTANTS */
 
+const BASE: u16 = 2;
 const PRINT: u16 = 2;
 
 /* ENUMERATIONS */
@@ -93,6 +94,9 @@ pub struct Head {
 /// sequence number of the last journal record that checkpoint includes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refs {
+    /// The checkpoint the server last acknowledged, if any: the base the
+    /// next push commits against, and where the chain still to push starts.
+    pub base: Option<Hash>,
     /// The latest checkpoint.
     pub head: Hash,
     /// The last journal record it includes.
@@ -218,7 +222,11 @@ impl Encode for Refs {
     fn encode(&self, w: &mut Writer) {
         w.hash(&self.head);
         w.uint(self.seq);
-        w.put(&Ext::default());
+        let ext = match &self.base {
+            Some(base) => Ext::default().with(BASE, base.bytes().to_vec()),
+            None => Ext::default(),
+        };
+        w.put(&ext);
     }
 }
 
@@ -226,8 +234,11 @@ impl Decode for Refs {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let head = r.hash()?;
         let seq = r.uint()?;
-        r.get::<Ext>()?;
-        Ok(Refs { head, seq })
+        let ext: Ext = r.get()?;
+        let base = ext
+            .get(BASE)
+            .and_then(|bytes| Some(Hash::new(bytes.try_into().ok()?)));
+        Ok(Refs { base, head, seq })
     }
 }
 
@@ -309,6 +320,7 @@ mod test {
         };
         assert_eq!(open::<Head>(&seal(&head)), Ok(head));
         let refs = Refs {
+            base: Some(Hash::of(b"base")),
             head: Hash::of(b"head"),
             seq: 300,
         };

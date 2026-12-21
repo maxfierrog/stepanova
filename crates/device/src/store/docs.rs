@@ -76,7 +76,7 @@ use crate::store::journal::Journal;
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
-const READS: [u32; 7] = [1, 2, 3, 4, 5, 6, 7];
+const READS: [u32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
@@ -586,7 +586,12 @@ impl Store {
             .map_err(anyhow::Error::from)
             .and_then(|()| self.head(None, &tree, next))
             .and_then(|head| {
-                replace(&dir.join("refs"), &seal(&Refs { head, seq: 0 }))?;
+                let refs = Refs {
+                    base: None,
+                    seq: 0,
+                    head,
+                };
+                replace(&dir.join("refs"), &seal(&refs))?;
                 replace(&dir.join("meta"), &seal(meta))
             });
         if made.is_err() {
@@ -627,14 +632,19 @@ impl Store {
         next: u64,
     ) -> Result<()> {
         let dir = self.dir(doc);
-        let parent = self.refs(doc)?.head;
+        let Refs {
+            head: parent, base, ..
+        } = self.refs(doc)?;
         let head = self.head(Some(parent), &tree, next)?;
         let journal = self
             .journals
             .entry(doc)
             .or_insert_with(|| Journal::new(&dir.join("journal")));
         journal.roll()?;
-        replace(&dir.join("refs"), &seal(&Refs { head, seq }))?;
+        replace(
+            &dir.join("refs"),
+            &seal(&Refs { base, head, seq }),
+        )?;
         self.blocked.remove(&doc);
         if let Err(e) = journal.prune() {
             say(format_args!(
@@ -699,11 +709,16 @@ impl Store {
     ) -> Result<()> {
         self.journals.remove(&doc);
         let dir = self.dir(doc);
-        let parent = self.refs(doc)?.head;
+        let Refs {
+            head: parent, base, ..
+        } = self.refs(doc)?;
         let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
         let head = self.head(Some(parent), &tree, next)?;
         let seq = loaded.seq;
-        replace(&dir.join("refs"), &seal(&Refs { head, seq }))?;
+        replace(
+            &dir.join("refs"),
+            &seal(&Refs { base, head, seq }),
+        )?;
         fs::rename(dir.join("journal"), dir.join(aside))?;
         Ok(())
     }
@@ -1107,8 +1122,10 @@ mod test {
         worker.join().unwrap();
         assert_eq!(
             objects.list().unwrap().len(),
-            2,
-            "after the first batch, even with a half-made entry"
+            5,
+            "after the first batch, even with a half-made entry: the latest \
+             head and tree, and the three heads before it, not yet pushed, \
+             without their trees"
         );
         fs::remove_dir_all(dir).unwrap();
     }

@@ -6,7 +6,10 @@
 //! name; a checkpoint reaches its tree, and a tree whatever its glyphs name:
 //! a PDF's file, or the version a linked portal stamps, which reaches that
 //! version's tree in turn, so a link keeps its version after its source is
-//! deleted. What the app holds outside any document, such as the buffer's
+//! deleted. The checkpoints a document has not yet pushed to the server,
+//! back to the one it last acknowledged, are kept by their heads, so a push
+//! can prove its head descends from that one. What the app holds outside
+//! any document, such as the buffer's
 //! entries, is kept too. A sweep removes the rest. It removes nothing while
 //! anything it would follow cannot be read, rather than guess. Trees never
 //! change, so what each names is remembered between sweeps.
@@ -17,6 +20,7 @@ use std::fs;
 use std::io;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::path::PathBuf;
 
 use anyhow::Result;
 use anyhow::bail;
@@ -52,18 +56,23 @@ pub(crate) fn sweep(
     let docs = fs::read_dir(root.join("docs"))?
         .map(|entry| entry.map(|e| e.file_name()))
         .collect::<io::Result<Vec<_>>>()?;
-    let roots = docs
+    let dirs: Vec<PathBuf> = docs
         .iter()
         .filter_map(|name| DocID::parse(name.to_str()?))
         .map(|doc| {
-            reached(
-                &root
-                    .join("docs")
-                    .join(doc.to_string()),
-            )
+            root.join("docs")
+                .join(doc.to_string())
         })
+        .collect();
+    let roots = dirs
+        .iter()
+        .map(|dir| reached(dir))
         .collect::<Result<Vec<Vec<Named>>>>()?;
-    let keep = follow(
+    let chains = dirs
+        .iter()
+        .map(|dir| unpushed(dir, objects))
+        .collect::<Result<Vec<Vec<Hash>>>>()?;
+    let mut keep = follow(
         (objects, known),
         roots
             .into_iter()
@@ -71,6 +80,7 @@ pub(crate) fn sweep(
             .chain(held.iter().copied())
             .collect(),
     )?;
+    keep.extend(chains.into_iter().flatten());
     let gone: Vec<Hash> = objects
         .list()?
         .into_iter()
@@ -117,6 +127,25 @@ fn reached(dir: &Path) -> Result<Vec<Named>> {
         .chain([Named::Head(refs.head)])
         .chain(journaled)
         .collect())
+}
+
+/// The checkpoints of the document in `dir` that its latest one follows,
+/// back to the one the server last acknowledged: the chain a push still has
+/// to send, kept by their heads alone, not their trees.
+fn unpushed(dir: &Path, objects: &Objects) -> Result<Vec<Hash>> {
+    let refs = match fs::read(dir.join("refs")) {
+        Ok(bytes) => open::<Refs>(&bytes)?,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut chain = Vec::new();
+    let mut at =
+        read::<Head>(objects, &refs.head)?.and_then(|head| head.parent);
+    while let Some(hash) = at.filter(|hash| Some(*hash) != refs.base) {
+        chain.push(hash);
+        at = read::<Head>(objects, &hash)?.and_then(|head| head.parent);
+    }
+    Ok(chain)
 }
 
 /// Every object `roots` reach in `objects`, following checkpoints to their

@@ -303,7 +303,12 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
     };
     let refs = Refs {
         head: Hash::of(b"head"),
+        base: None,
         seq: 42,
+    };
+    let based = Refs {
+        base: Some(Hash::of(b"base")),
+        ..refs
     };
     vec![
         ("note tree", seal(&note)),
@@ -322,6 +327,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("linked meta", seal(&linked)),
         ("raster tree", seal(&rastered)),
         ("buffer", seal(&buffer)),
+        ("based refs", seal(&based)),
     ]
 }
 
@@ -333,7 +339,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 8;
+const PINNED: u32 = 9;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -373,7 +379,7 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         "head" => open::<Head>(bytes)
             .ok()
             .map(|v| seal(&v)),
-        "refs" => open::<Refs>(bytes)
+        "refs" | "based refs" => open::<Refs>(bytes)
             .ok()
             .map(|v| seal(&v)),
         _ => None,

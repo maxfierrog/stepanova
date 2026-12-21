@@ -138,9 +138,20 @@ impl Service {
     }
 
     /// Whether checkpoint `head` reaches `base` through the parents of
-    /// checkpoints the server holds, trees included, or reaches the start if
-    /// `base` is none.
+    /// checkpoints the server holds, or reaches the start if `base` is none;
+    /// the server must hold `head`'s own tree too, as only the checkpoints
+    /// before it may have lost theirs.
     fn descends(&self, head: Hash, base: Option<Hash>) -> Result<bool> {
+        let tree = self
+            .objects
+            .read(&head)
+            .ok()
+            .map(|bytes| open::<Head>(&bytes))
+            .transpose()?
+            .map(|checkpoint| checkpoint.tree);
+        if !tree.is_some_and(|tree| self.objects.has(&tree)) {
+            return Ok(false);
+        }
         let mut at = Some(head);
         while let Some(hash) = at {
             if Some(hash) == base {
@@ -149,11 +160,7 @@ impl Service {
             let Ok(bytes) = self.objects.read(&hash) else {
                 return Ok(false);
             };
-            let checkpoint: Head = open(&bytes)?;
-            if !self.objects.has(&checkpoint.tree) {
-                return Ok(false);
-            }
-            at = checkpoint.parent;
+            at = open::<Head>(&bytes)?.parent;
         }
         Ok(base.is_none())
     }

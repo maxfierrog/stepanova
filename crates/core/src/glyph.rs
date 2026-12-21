@@ -51,6 +51,7 @@ const PORTAL: u64 = 5;
 const PAGE: u64 = 3;
 const SNAP: u64 = 6;
 const PDF: u64 = 2;
+const RASTER: u64 = 7;
 const PAGES: u64 = 1 << 63;
 const DEPTH: u8 = 64;
 const PLACE: u16 = 2;
@@ -75,6 +76,8 @@ pub enum Body {
     Page,
     /// What a portal holds: the glyphs copied, frozen while it is linked.
     Snap,
+    /// An image of what a region of a page showed, in a portal's snap.
+    Raster(Raster),
 }
 
 /// A stored object a glyph names, which must be kept while the glyph is.
@@ -111,6 +114,20 @@ pub struct Pdf {
     pub media: Hash,
     /// How its pages are laid out.
     pub arrange: Arrange,
+}
+
+/// An image of what a region of a page showed: a stored PNG, `px` pixels
+/// across and down, shown `width` by `height` from its glyph's origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Raster {
+    /// How tall it shows.
+    pub height: Sp,
+    /// How wide it shows.
+    pub width: Sp,
+    /// Its pixels across and down.
+    pub px: (u32, u32),
+    /// The PNG.
+    pub png: Hash,
 }
 
 /// How a stroke's radius follows pressure, from `min` at none to `max` at
@@ -293,6 +310,7 @@ impl Body {
                 Some(Named::Head(portal.origin.version.head))
             },
             Body::Pdf(pdf) => Some(Named::File(pdf.media)),
+            Body::Raster(raster) => Some(Named::File(raster.png)),
             _ => None,
         }
     }
@@ -655,6 +673,7 @@ fn accepts(parent: &Body, at: usize, kid: &Body) -> bool {
         (Body::Portal(_), Body::Stroke(_)) => at > 0,
         (Body::Canvas | Body::Page | Body::Snap, Body::Portal(_)) => true,
         (Body::Canvas | Body::Page | Body::Snap, Body::Stroke(_)) => true,
+        (Body::Snap, Body::Raster(_)) => true,
         (Body::Page, Body::Highlight(_)) | (Body::Pdf(_), Body::Page) => true,
         _ => false,
     }
@@ -801,6 +820,14 @@ impl Encode for Body {
                 w.uint(PORTAL);
                 w.put(portal.as_ref());
             },
+            Body::Raster(raster) => {
+                w.uint(RASTER);
+                w.hash(&raster.png);
+                w.put(&raster.width);
+                w.put(&raster.height);
+                w.uint(u64::from(raster.px.0));
+                w.uint(u64::from(raster.px.1));
+            },
             Body::Canvas => w.uint(CANVAS),
             Body::Page => w.uint(PAGE),
             Body::Snap => w.uint(SNAP),
@@ -827,6 +854,21 @@ impl Decode for Body {
                 },
             }),
             PORTAL => Body::Portal(Box::new(r.get()?)),
+            RASTER => {
+                let png = r.hash()?;
+                let width: Sp = r.get()?;
+                let height: Sp = r.get()?;
+                let pixels = |r: &mut Reader<'_>| {
+                    u32::try_from(r.uint()?).map_err(|_| Error::Range)
+                };
+                let px = (pixels(r)?, pixels(r)?);
+                Body::Raster(Raster {
+                    height,
+                    width,
+                    png,
+                    px,
+                })
+            },
             CANVAS => Body::Canvas,
             PAGE => Body::Page,
             SNAP => Body::Snap,

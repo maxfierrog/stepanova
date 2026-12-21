@@ -24,6 +24,7 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Paint;
 use stepanova_core::glyph::Pdf;
+use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
@@ -172,10 +173,27 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             snapped,
             Tree::leaf(GlyphID(4), Body::Stroke(stroke())),
         ],
-        ..Tree::leaf(GlyphID(1), Body::Portal(Box::new(linked)))
+        ..Tree::leaf(GlyphID(1), Body::Portal(Box::new(linked.clone())))
     };
     let portal = Tree {
         kids: vec![portal],
+        ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+    };
+    let raster = Raster {
+        png: Hash::of(b"png"),
+        height: Sp(200 * 65_536),
+        width: Sp(300 * 65_536),
+        px: (600, 400),
+    };
+    let rastered = Tree {
+        kids: vec![Tree {
+            kids: vec![Tree::leaf(GlyphID(3), Body::Raster(raster))],
+            ..Tree::leaf(GlyphID(2), Body::Snap)
+        }],
+        ..Tree::leaf(GlyphID(1), Body::Portal(Box::new(linked)))
+    };
+    let rastered = Tree {
+        kids: vec![rastered],
         ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
     };
     let insert = Edit::Insert {
@@ -298,6 +316,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("placed tree", seal(&placed)),
         ("portal tree", seal(&portal)),
         ("linked meta", seal(&linked)),
+        ("raster tree", seal(&rastered)),
     ]
 }
 
@@ -309,7 +328,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 6;
+const PINNED: u32 = 7;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -328,11 +347,10 @@ fn vectors() -> Vec<(&'static str, &'static str, &'static str)> {
 /// The bytes the decoder for `name`'s kind writes back for `bytes`.
 fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     match name {
-        "note tree" | "pdf tree" | "placed tree" | "portal tree" => {
-            open::<Tree>(bytes)
-                .ok()
-                .map(|v| seal(&v))
-        },
+        "note tree" | "pdf tree" | "placed tree" | "portal tree"
+        | "raster tree" => open::<Tree>(bytes)
+            .ok()
+            .map(|v| seal(&v)),
         "insert" | "remove" | "batch" => open::<Edit>(bytes)
             .ok()
             .map(|v| seal(&v)),

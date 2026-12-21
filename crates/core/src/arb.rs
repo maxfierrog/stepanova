@@ -27,6 +27,7 @@ use crate::glyph::GlyphID;
 use crate::glyph::Highlight;
 use crate::glyph::Paint;
 use crate::glyph::Pdf;
+use crate::glyph::Raster;
 use crate::glyph::Spot;
 use crate::glyph::Stroke;
 use crate::glyph::Tree;
@@ -133,6 +134,16 @@ fn body() -> impl Strategy<Value = Body> {
         1 => Just(Body::Canvas),
         1 => Just(Body::Snap),
         1 => portal().prop_map(|portal| Body::Portal(Box::new(portal))),
+        1 => (any::<[u8; 32]>(), point(), any::<(u32, u32)>()).prop_map(
+            |(png, size, px)| {
+                Body::Raster(Raster {
+                    png: Hash::new(png),
+                    height: size.y,
+                    width: size.x,
+                    px,
+                })
+            }
+        ),
     ]
 }
 

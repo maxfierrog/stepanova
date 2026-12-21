@@ -612,15 +612,20 @@ impl App {
 
     /// Goes to `to`: opens its document unless it is open, shows the
     /// version it names, if any, read-only, and brings its region into
-    /// view.
+    /// view. What it needs is gathered first: if the version cannot be
+    /// read, the reader stays where they are.
     fn open(&mut self, to: Location) -> Damage {
+        let version = match to.version {
+            Some(head) => Some((head, self.ports.version(head)?)),
+            None => None,
+        };
         let here = self.view == View::Note && self.desk.doc() == Some(to.doc);
         let damage = match here {
             true => (self.area(), Class::Page),
             false => self.load(to.doc)?,
         };
         self.desk
-            .visit(to.version, &self.ports, self.size);
+            .recall(version, &self.ports, self.size);
         if let Some(region) = to.region {
             self.desk
                 .bring(region, &self.ports, self.size);
@@ -1453,6 +1458,34 @@ mod test {
         app.follow(Outcome::Open(doc.into(), None));
         assert_eq!(app.view, View::Note);
         assert_eq!(app.desk.doc(), Some(doc));
+        drop(app);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_version_that_cannot_be_read_leaves_the_reader_where_they_are() {
+        let (mut app, dir) = stored("unread");
+        let write = |app: &mut App| {
+            act(app, Event::Swipe(Side::Right).into());
+            act(app, Event::Tap(BLANK).into());
+            act(app, Report::Stroke(1, stroke()));
+            app.desk.doc().unwrap()
+        };
+        let first = write(&mut app);
+        act(&mut app, Event::Swipe(Side::Left).into());
+        let second = write(&mut app);
+        let to = Location {
+            version: Some(Hash::of(b"missing")),
+            region: None,
+            doc: first,
+        };
+        app.follow(Outcome::Open(to, None));
+        assert_eq!(
+            app.desk.doc(),
+            Some(second),
+            "still on the second note"
+        );
+        assert_eq!(app.view, View::Note);
         drop(app);
         let _ = fs::remove_dir_all(dir);
     }

@@ -1293,42 +1293,61 @@ impl Desk {
         self.sheet.entry.kept();
     }
 
-    /// Shows what checkpoint `head` holds read-only, or the working copy
-    /// again if none, repainting the whole `size` screen.
+    /// Fetches version `head` and puts it on view, read-only, or the working
+    /// copy if none. Returns the area to repaint, if the view changed.
     pub(crate) fn visit(
         &mut self,
         head: Option<Digest>,
         ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
-        let shown = self
-            .sheet
-            .past
-            .as_ref()
-            .map(|past| past.head);
-        if head == shown || (head.is_none() && self.sheet.gone) {
-            return None;
-        }
-        let past = match head {
-            Some(head) => {
-                let layout = self
-                    .sheet
-                    .reading
-                    .as_ref()
-                    .map(|r| r.layout().clone());
-                let mut note = Note::open(ports.version(head)?, layout);
-                note.look(self.sheet.note.view());
-                Some(Past { note, head })
-            },
+        let version = match head {
+            Some(head) if self.shows(Some(head)) => return None,
+            Some(head) => Some((head, ports.version(head)?)),
             None => None,
         };
-        if past.is_none() && self.sheet.past.is_none() {
+        self.recall(version, ports, size)
+    }
+
+    /// Puts `version`, a version of the note and its checkpoint, on view,
+    /// read-only, or the working copy if none. Returns the area to
+    /// repaint, if the view changed.
+    pub(crate) fn recall(
+        &mut self,
+        version: Option<(Digest, Doc)>,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        let head = version
+            .as_ref()
+            .map(|(head, _)| *head);
+        if self.shows(head) || (head.is_none() && self.sheet.gone) {
             return None;
         }
+        let layout = self
+            .sheet
+            .reading
+            .as_ref()
+            .map(|r| r.layout().clone());
+        let past = version.map(|(head, doc)| {
+            let mut note = Note::open(doc, layout);
+            note.look(self.sheet.note.view());
+            Past { note, head }
+        });
         self.sheet.past = past;
         self.sheet.chosen = None;
         self.arm(ports);
         Some((Area::sized(0, 0, size.0, size.1), Class::Page))
+    }
+
+    /// Whether `head` is the version on view, or the working copy is if
+    /// none.
+    fn shows(&self, head: Option<Digest>) -> bool {
+        self.sheet
+            .past
+            .as_ref()
+            .map(|past| past.head)
+            == head
     }
 
     /// Forks the note on view, the version or the working copy as it

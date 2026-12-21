@@ -645,8 +645,14 @@ impl App {
         let version = self
             .ports
             .version(origin.version.head)?;
+        let book = match pdf::media(&version) {
+            Some(media) => Some(self.ports.book(media)?),
+            None => None,
+        };
         self.leave(Some(self.settings.thumbs()));
-        self.desk.ghost(origin, version);
+        let pages = (book, self.size.0);
+        self.desk
+            .ghost(origin, version, pages);
         let damage = self.go(View::Note);
         if let Some(region) = Location::from(origin).region {
             self.desk

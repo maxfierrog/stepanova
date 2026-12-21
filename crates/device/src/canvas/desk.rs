@@ -439,8 +439,14 @@ impl Desk {
 
     /// Puts on the desk `version`, the version of a document that is gone
     /// that `origin` names: read-only, titled as `origin` cites it, with
-    /// no working copy to return to. Leave the old note first.
-    pub(crate) fn ghost(&mut self, origin: &Origin, version: Doc) {
+    /// no working copy to return to. A PDF's pages, from `book`, are fitted
+    /// to the width of a `width` pixel screen. Leave the old note first.
+    pub(crate) fn ghost(
+        &mut self,
+        origin: &Origin,
+        version: Doc,
+        (book, width): (Option<Book>, i32),
+    ) {
         let mint = Mint {
             number: origin.version.number,
             head: origin.version.head,
@@ -454,11 +460,20 @@ impl Desk {
             mints: vec![mint],
             ..meta
         };
-        let mut note = Note::open(version, None);
-        note.look(self.note.view());
+        self.reading = book.map(Reading::new);
+        let layout = self
+            .reading
+            .as_ref()
+            .map(|r| r.layout().clone());
+        let view = match &self.reading {
+            Some(reading) => reading.fit(width),
+            None => Viewport::default(),
+        };
+        let note = Note::open(version, layout);
         let head = origin.version.head;
         self.past = Some(Past { note, head });
         self.gone = true;
+        self.look(view);
     }
 
     /// Where the space of glyph `owner` starts in the note's: the origin

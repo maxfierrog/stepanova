@@ -945,31 +945,19 @@ impl Desk {
             self.sheet.entry.meta.links = Link::all(self.sheet.note.doc());
             self.regroup();
         }
-        let doc = self.created(ports);
-        edits.into_iter().for_each(|edit| {
-            self.sheet.entry.seq += 1;
-            let seq = self.sheet.entry.seq;
-            ports.journal(doc, seq, edit);
-        });
-        self.sheet.entry.edited = Some(Instant::now());
+        self.sheet
+            .entry
+            .journal(edits, ports);
     }
 
     /// When the note will have been quiet long enough to checkpoint.
     pub(crate) fn due(&self) -> Option<Instant> {
-        self.sheet
-            .entry
-            .edited
-            .map(|t| t + QUIET)
+        self.sheet.entry.due()
     }
 
     /// Checkpoints the note if it has been quiet for a minute.
     pub(crate) fn idle(&mut self, ports: &Ports) {
-        if self
-            .sheet
-            .entry
-            .edited
-            .is_some_and(|t| t.elapsed() >= QUIET)
-        {
+        if self.sheet.entry.quiet() {
             self.checkpoint(ports);
         }
     }
@@ -1358,28 +1346,12 @@ impl Desk {
         Some((doc, meta))
     }
 
-    fn created(&mut self, ports: &Ports) -> DocID {
-        if let Some(doc) = self.sheet.entry.doc {
-            return doc;
-        }
-        let doc = fresh();
-        let meta = self.sheet.entry.meta.clone();
-        ports.create(doc, meta);
-        self.sheet.entry.doc = Some(doc);
-        doc
-    }
-
     fn checkpoint(&mut self, ports: &Ports) {
         self.save(ports);
-        let Some(doc) = self.sheet.entry.doc else {
-            return;
-        };
-        if self.sheet.entry.seq == self.sheet.entry.saved {
-            self.sheet.entry.kept();
-            return;
-        }
-        ports.checkpoint(doc, self.sheet.note.doc(), self.sheet.entry.seq);
-        self.sheet.entry.kept();
+        let sheet = &mut self.sheet;
+        sheet
+            .entry
+            .checkpoint(sheet.note.doc(), ports);
     }
 }
 
@@ -1390,6 +1362,48 @@ impl Default for Entry {
 }
 
 impl Entry {
+    /// Journals `edits`, the note's newest, creating the note in the store
+    /// with the first it ever has.
+    fn journal(&mut self, edits: Vec<Edit>, ports: &Ports) {
+        let doc = self.created(ports);
+        edits.into_iter().for_each(|edit| {
+            self.seq += 1;
+            ports.journal(doc, self.seq, edit);
+        });
+        self.edited = Some(Instant::now());
+    }
+
+    /// The note in the store, created now with this entry if it is not.
+    fn created(&mut self, ports: &Ports) -> DocID {
+        if let Some(doc) = self.doc {
+            return doc;
+        }
+        let doc = fresh();
+        ports.create(doc, self.meta.clone());
+        self.doc = Some(doc);
+        doc
+    }
+
+    /// Checkpoints `content`, the note as journaled, unless nothing was
+    /// journaled since the last checkpoint.
+    fn checkpoint(&mut self, content: &Doc, ports: &Ports) {
+        if let (Some(doc), true) = (self.doc, self.seq != self.saved) {
+            ports.checkpoint(doc, content, self.seq);
+        }
+        self.kept();
+    }
+
+    /// When the note will have been quiet long enough to checkpoint.
+    fn due(&self) -> Option<Instant> {
+        self.edited.map(|t| t + QUIET)
+    }
+
+    /// Whether the note has been quiet long enough to checkpoint.
+    fn quiet(&self) -> bool {
+        self.edited
+            .is_some_and(|t| t.elapsed() >= QUIET)
+    }
+
     /// Counts everything journaled as checkpointed, nothing left to wait
     /// for.
     fn kept(&mut self) {

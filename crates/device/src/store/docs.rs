@@ -80,7 +80,7 @@ use crate::store::journal::Journal;
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
-const READS: [u32; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+const READS: [u32; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";

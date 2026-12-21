@@ -1543,6 +1543,7 @@ fn fitted(
 /// whether it holds any.
 fn relinks(edit: &Edit, held: bool) -> bool {
     match edit {
+        Edit::Set { body, .. } => held || body.portal().is_some(),
         Edit::Insert { tree, .. } => linked(tree),
         Edit::Batch(edits) => edits
             .iter()
@@ -1656,7 +1657,7 @@ pub(crate) mod test {
             .flat_map(|edit| match edit {
                 Edit::Insert { tree, .. } => vec![tree.body],
                 Edit::Batch(edits) => inserted(edits),
-                Edit::Remove { .. } => Vec::new(),
+                Edit::Remove { .. } | Edit::Set { .. } => Vec::new(),
             })
             .collect()
     }

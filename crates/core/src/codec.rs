@@ -25,8 +25,9 @@ use crate::hash::Hash;
 /// 4 adds a glyph's place in its parent; revision 5 adds portals and their
 /// snaps; 6, the links in catalog entries; 7, rasters; 8, the selection
 /// buffer; 9, the checkpoint the server last acknowledged, in refs; 10,
-/// what the server last acknowledged of an entry, in the entry.
-pub const REVISION: u32 = 10;
+/// what the server last acknowledged of an entry, in the entry; 11,
+/// sessions, their turns and replies, and edits that set a body.
+pub const REVISION: u32 = 11;
 
 const CRITICAL: u16 = 1;
 

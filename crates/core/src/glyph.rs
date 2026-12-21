@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::iter;
+use std::mem;
 use std::sync::Arc;
 
 use crate::codec::Decode;
@@ -38,6 +39,10 @@ use crate::geom::Sp;
 use crate::hash::Hash;
 use crate::path::Span;
 use crate::portal::Portal;
+use crate::richtext::Block;
+use crate::session::Reply;
+use crate::session::Session;
+use crate::session::Turn;
 
 /* CONSTANTS */
 
@@ -51,7 +56,10 @@ const PORTAL: u64 = 5;
 const PAGE: u64 = 3;
 const SNAP: u64 = 6;
 const PDF: u64 = 2;
+const SESSION: u64 = 8;
 const RASTER: u64 = 7;
+const REPLY: u64 = 10;
+const TURN: u64 = 9;
 const PAGES: u64 = 1 << 63;
 const DEPTH: u8 = 64;
 const PLACE: u16 = 2;
@@ -78,6 +86,12 @@ pub enum Body {
     Snap,
     /// An image of what a region of a page showed, in a portal's snap.
     Raster(Raster),
+    /// The root of a conversation with the agent: a column of turns.
+    Session(Session),
+    /// A turn of a session.
+    Turn(Box<Turn>),
+    /// The agent's reply, at the head of its turn.
+    Reply(Arc<Reply>),
 }
 
 /// A stored object a glyph names, which must be kept while the glyph is.
@@ -302,21 +316,30 @@ impl Stroke {
 }
 
 impl Body {
-    /// The stored object the glyph names, if any: a PDF's file, or the
-    /// version a linked portal stamps, kept as long as the link exists.
-    pub fn named(&self) -> Option<Named> {
+    /// The stored objects the glyph names: a PDF's file, an image, a
+    /// reply's figures, or the version a linked portal stamps, kept as long
+    /// as the link exists.
+    pub fn named(&self) -> Vec<Named> {
         match self {
             Body::Portal(portal) if portal.linked => {
-                Some(Named::Head(portal.origin.version.head))
+                vec![Named::Head(portal.origin.version.head)]
             },
-            Body::Pdf(pdf) => Some(Named::File(pdf.media)),
-            Body::Raster(raster) => Some(Named::File(raster.png)),
+            Body::Reply(reply) => reply
+                .blocks
+                .iter()
+                .flat_map(Block::figures)
+                .map(Named::File)
+                .collect(),
+            Body::Raster(raster) => vec![Named::File(raster.png)],
+            Body::Pdf(pdf) => vec![Named::File(pdf.media)],
             Body::Portal(_)
             | Body::Highlight(_)
+            | Body::Session(_)
             | Body::Stroke(_)
+            | Body::Turn(_)
             | Body::Canvas
             | Body::Page
-            | Body::Snap => None,
+            | Body::Snap => Vec::new(),
         }
     }
 
@@ -325,8 +348,11 @@ impl Body {
         match self {
             Body::Portal(portal) => Some(portal),
             Body::Highlight(_)
+            | Body::Session(_)
             | Body::Raster(_)
             | Body::Stroke(_)
+            | Body::Reply(_)
+            | Body::Turn(_)
             | Body::Canvas
             | Body::Pdf(_)
             | Body::Page
@@ -464,6 +490,7 @@ impl Doc {
             Edit::Insert { parent, tree, at } => {
                 self.insert(*parent, *at, tree)
             },
+            Edit::Set { body, id } => self.set(*id, body),
             Edit::Remove { id } => self.remove(*id),
             Edit::Batch(edits) => self.batch(edits),
         }
@@ -628,6 +655,50 @@ impl Doc {
         Ok(Edit::Insert { parent, tree, at })
     }
 
+    /// Gives glyph `id` `body`, of the kind it has, if its parent still
+    /// takes it where it is and it still takes every kid it has. Refused for
+    /// the root and anything frozen.
+    fn set(&mut self, id: GlyphID, body: &Body) -> Outcome<Edit> {
+        let node = self
+            .nodes
+            .get(&id)
+            .ok_or(Refusal::Missing(id))?;
+        let kind = mem::discriminant(&node.body) == mem::discriminant(body);
+        if id == GlyphID::ROOT || !kind {
+            return Err(Refusal::Rejects(id));
+        }
+        if self.frozen(id) {
+            return Err(Refusal::Frozen(id));
+        }
+        let up = self
+            .nodes
+            .get(&node.up)
+            .ok_or(Refusal::Missing(node.up))?;
+        let at = up
+            .kids
+            .iter()
+            .position(|kid| *kid == id)
+            .unwrap_or(0);
+        let held = node
+            .kids
+            .iter()
+            .enumerate()
+            .all(|(n, kid)| {
+                self.nodes
+                    .get(kid)
+                    .is_some_and(|k| holds(body, n, &k.body))
+            });
+        if !accepts(&up.body, at, body) || !held {
+            return Err(Refusal::Rejects(id));
+        }
+        let node = self
+            .nodes
+            .get_mut(&id)
+            .ok_or(Refusal::Missing(id))?;
+        let body = mem::replace(&mut node.body, body.clone());
+        Ok(Edit::Set { body, id })
+    }
+
     /// Removes an empty page's node.
     fn close(&mut self, page: GlyphID) {
         self.nodes.remove(&page);
@@ -697,8 +768,19 @@ impl Doc {
     }
 }
 
+/// Whether `parent` may hold `kid` at index `at`, once it is there: what
+/// it takes, and what a turn holds that it no longer takes.
+fn holds(parent: &Body, at: usize, kid: &Body) -> bool {
+    match parent {
+        Body::Turn(turn) => turn.holds(at, kid),
+        _ => accepts(parent, at, kid),
+    }
+}
+
 fn accepts(parent: &Body, at: usize, kid: &Body) -> bool {
     match (parent, kid) {
+        (Body::Turn(turn), kid) => turn.accepts(at, kid),
+        (Body::Session(_), Body::Turn(_)) => true,
         (Body::Portal(_), Body::Snap) => at == 0,
         (Body::Portal(_), Body::Stroke(_)) => at > 0,
         (Body::Canvas | Body::Page | Body::Snap, Body::Portal(_)) => true,
@@ -858,6 +940,18 @@ impl Encode for Body {
                 w.uint(u64::from(raster.px.0));
                 w.uint(u64::from(raster.px.1));
             },
+            Body::Session(session) => {
+                w.uint(SESSION);
+                w.put(session);
+            },
+            Body::Reply(reply) => {
+                w.uint(REPLY);
+                w.put(reply.as_ref());
+            },
+            Body::Turn(turn) => {
+                w.uint(TURN);
+                w.put(turn.as_ref());
+            },
             Body::Canvas => w.uint(CANVAS),
             Body::Page => w.uint(PAGE),
             Body::Snap => w.uint(SNAP),
@@ -899,6 +993,9 @@ impl Decode for Body {
                     px,
                 })
             },
+            SESSION => Body::Session(r.get()?),
+            REPLY => Body::Reply(Arc::new(r.get()?)),
+            TURN => Body::Turn(Box::new(r.get()?)),
             CANVAS => Body::Canvas,
             PAGE => Body::Page,
             SNAP => Body::Snap,

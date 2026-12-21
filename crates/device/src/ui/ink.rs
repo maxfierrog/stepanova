@@ -309,7 +309,10 @@ impl Shape {
             Body::Highlight(highlight) => Some(Self::bands(highlight, view)),
             Body::Stroke(stroke) => Some(Self::of(stroke, view)),
             Body::Portal(_)
+            | Body::Session(_)
             | Body::Raster(_)
+            | Body::Reply(_)
+            | Body::Turn(_)
             | Body::Canvas
             | Body::Pdf(_)
             | Body::Page

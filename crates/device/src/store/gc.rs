@@ -191,10 +191,11 @@ fn read<T: Object>(objects: &Objects, hash: &Hash) -> Result<Option<T>> {
     }
 }
 
-/// What the trees an edit inserts name.
+/// What the trees an edit inserts, and the bodies it sets, name.
 fn named(edit: &Edit) -> Vec<Named> {
     match edit {
         Edit::Insert { tree, .. } => tree.named(),
+        Edit::Set { body, .. } => body.named(),
         Edit::Batch(edits) => edits
             .iter()
             .flat_map(named)

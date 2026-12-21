@@ -509,6 +509,10 @@ impl Note {
                 let (top, frame) = self.top(tree.id);
                 self.show(top, frame)
             },
+            Edit::Set { id, .. } => {
+                let (top, frame) = self.top(*id);
+                self.show(top, frame)
+            },
             Edit::Remove { id } => {
                 let gone = self
                     .shapes

@@ -163,7 +163,10 @@ fn covered(doc: &Doc, id: GlyphID, shape: &Shape) -> bool {
         },
         Some(
             Body::Highlight(_)
+            | Body::Session(_)
             | Body::Raster(_)
+            | Body::Reply(_)
+            | Body::Turn(_)
             | Body::Canvas
             | Body::Pdf(_)
             | Body::Page
@@ -196,7 +199,10 @@ fn moved(tree: &Tree, by: Point) -> Option<Tree> {
             ..tree.clone()
         }),
         Body::Highlight(_)
+        | Body::Session(_)
         | Body::Raster(_)
+        | Body::Reply(_)
+        | Body::Turn(_)
         | Body::Canvas
         | Body::Pdf(_)
         | Body::Page

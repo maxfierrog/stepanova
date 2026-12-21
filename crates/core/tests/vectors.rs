@@ -6,6 +6,8 @@
 //! not keep, even when the bytes are unchanged. Vectors are only ever
 //! added, never re-blessed in place.
 
+use std::sync::Arc;
+
 use stepanova_core::codec::Ext;
 use stepanova_core::codec::REVISION;
 use stepanova_core::codec::open;
@@ -50,6 +52,18 @@ use stepanova_core::profile::Clock;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings;
+use stepanova_core::richtext::Block;
+use stepanova_core::richtext::Figure;
+use stepanova_core::richtext::Inline;
+use stepanova_core::session::Cut;
+use stepanova_core::session::Effort;
+use stepanova_core::session::Params;
+use stepanova_core::session::Reply;
+use stepanova_core::session::Role;
+use stepanova_core::session::Session;
+use stepanova_core::session::State;
+use stepanova_core::session::Tier;
+use stepanova_core::session::Turn;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
@@ -209,6 +223,79 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
     };
     let remove = Edit::Remove { id: GlyphID(1) };
     let batch = Edit::Batch(vec![remove.clone(), insert.clone()]);
+    let cut = Cut {
+        line: vec![point(0, 900), point(1000, 1200)],
+        params: Params {
+            effort: Effort::Medium,
+            tier: Tier::Strongest,
+        },
+    };
+    let asked = Turn {
+        state: State::Sealed {
+            context: Some(Hash::of(b"context")),
+            cut: Some(cut.clone()),
+        },
+        role: Role::Ask,
+    };
+    let figure = Figure {
+        object: Hash::of(b"svg"),
+        height: Sp(40),
+        width: Sp(90),
+    };
+    let reply = Reply {
+        blocks: vec![
+            Block::Heading {
+                text: vec![Inline::Text("Answer".into())],
+                level: 2,
+            },
+            Block::Para(vec![
+                Inline::Text("It is ".into()),
+                Inline::Math {
+                    depth: Sp(8),
+                    figure,
+                },
+                Inline::Emph(vec![Inline::Text(", roughly.".into())]),
+            ]),
+        ],
+        source: "## Answer\n\nIt is $x$*, roughly.*".into(),
+    };
+    let answered = Turn {
+        state: State::Sealed {
+            context: None,
+            cut: None,
+        },
+        role: Role::Reply {
+            label: "Strongest · medium".into(),
+        },
+    };
+    let session = Tree {
+        kids: vec![
+            Tree {
+                kids: vec![Tree::leaf(GlyphID(2), Body::Stroke(stroke()))],
+                ..Tree::leaf(GlyphID(1), Body::Turn(Box::new(asked)))
+            },
+            Tree {
+                kids: vec![Tree::leaf(
+                    GlyphID(4),
+                    Body::Reply(Arc::new(reply)),
+                )],
+                ..Tree::leaf(GlyphID(3), Body::Turn(Box::new(answered)))
+            },
+        ],
+        ..Tree::leaf(
+            GlyphID::ROOT,
+            Body::Session(Session {
+                width: Sp(80_000_000),
+            }),
+        )
+    };
+    let cutting = Edit::Set {
+        body: Body::Turn(Box::new(Turn {
+            state: State::Cut(cut),
+            role: Role::Ask,
+        })),
+        id: GlyphID(1),
+    };
     let ext = Ext::default()
         .with(256, vec![4])
         .with(127 * 2, vec![3])
@@ -342,6 +429,8 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("buffer", seal(&buffer)),
         ("based refs", seal(&based)),
         ("synced meta", seal(&synced)),
+        ("session tree", seal(&session)),
+        ("set", seal(&cutting)),
     ]
 }
 
@@ -353,7 +442,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 10;
+const PINNED: u32 = 11;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -373,10 +462,10 @@ fn vectors() -> Vec<(&'static str, &'static str, &'static str)> {
 fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     match name {
         "note tree" | "pdf tree" | "placed tree" | "portal tree"
-        | "raster tree" => open::<Tree>(bytes)
+        | "raster tree" | "session tree" => open::<Tree>(bytes)
             .ok()
             .map(|v| seal(&v)),
-        "insert" | "remove" | "batch" => open::<Edit>(bytes)
+        "insert" | "remove" | "batch" | "set" => open::<Edit>(bytes)
             .ok()
             .map(|v| seal(&v)),
         "meta" | "versioned meta" | "printed meta" | "linked meta"

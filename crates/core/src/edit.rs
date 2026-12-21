@@ -15,6 +15,7 @@ use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::glyph::Body;
 use crate::glyph::GlyphID;
 use crate::glyph::Tree;
 
@@ -23,6 +24,7 @@ use crate::glyph::Tree;
 const INSERT: u64 = 0;
 const REMOVE: u64 = 1;
 const BATCH: u64 = 2;
+const SET: u64 = 3;
 
 /* TYPE ALIASES */
 
@@ -51,6 +53,14 @@ pub enum Edit {
     },
     /// Several edits applied as one, in order, never nested.
     Batch(Vec<Edit>),
+    /// Gives a glyph a new body of the same kind, keeping its kids and its
+    /// place: a session's turn changing state.
+    Set {
+        /// The new body.
+        body: Body,
+        /// The glyph.
+        id: GlyphID,
+    },
 }
 
 /// Why a document refused an edit.
@@ -98,6 +108,11 @@ impl Encode for Edit {
                 w.uint(edits.len() as u64);
                 edits.iter().for_each(|e| w.put(e));
             },
+            Edit::Set { body, id } => {
+                w.uint(SET);
+                w.uint(id.0);
+                w.put(body);
+            },
         }
         w.put(&Ext::default());
     }
@@ -121,6 +136,10 @@ fn edit(r: &mut Reader<'_>, nested: bool) -> Result<Edit> {
         },
         REMOVE => Edit::Remove {
             id: GlyphID(r.uint()?),
+        },
+        SET => Edit::Set {
+            id: GlyphID(r.uint()?),
+            body: r.get()?,
         },
         BATCH if !nested => {
             let count = r.count()?;

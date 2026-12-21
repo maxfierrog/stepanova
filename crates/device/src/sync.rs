@@ -94,6 +94,8 @@ pub(crate) enum Command {
     Delete(DocID),
     /// Pulls what changed on the server.
     Pull,
+    /// Asks what each tier is, and what it cost from a day on.
+    Tiers(u64),
 }
 
 /* API STRUCTURES */
@@ -252,6 +254,7 @@ impl Mirror {
     fn perform(&self, command: Command, cursor: &mut u64) -> Result<bool> {
         let done = match command {
             Command::Cancel(ticket) => self.cancel(ticket),
+            Command::Tiers(since) => self.tiers(since).map(|()| true),
             Command::Delete(doc) => self.remove(doc).map(|()| true),
             Command::Push(doc) => self.push(doc).map(|()| true),
             Command::Ask(asked) => self.asked(asked),
@@ -330,6 +333,22 @@ impl Mirror {
             ticket,
         })?
         .ok_or_else(|| anyhow!("The store cannot hold the answer's figures."))
+    }
+
+    /// Asks what each tier is, and what it cost from day `since` on, and
+    /// reports it.
+    fn tiers(&self, since: u64) -> Result<()> {
+        let tiers = match self
+            .remote
+            .ask(Request::Tiers { since })?
+        {
+            Response::Tiers(tiers) => tiers,
+            other => bail!("Unexpected answer: {other:?}"),
+        };
+        let _ = self
+            .reports
+            .send(Report::Tiers(since, tiers));
+        Ok(())
     }
 
     /// Takes back the question under `ticket`: settled once the server
@@ -695,6 +714,7 @@ mod test {
     use stepanova_core::session;
     use stepanova_core::session::Params;
     use stepanova_core::session::Session;
+    use stepanova_core::session::Tier;
     use stepanova_core::session::Turn;
     use stepanova_core::version::Bump;
     use stepanova_core::version::Stamp;
@@ -1030,6 +1050,17 @@ mod test {
             Some(Vec::new()),
             "its figure is kept"
         );
+        passed(&mirror, &[Command::Tiers(0)], &mut cursor).unwrap();
+        let told = answers
+            .try_iter()
+            .find_map(|report| match report {
+                Report::Tiers(since, tiers) => Some((since, tiers)),
+                _ => None,
+            });
+        let (since, tiers) = told.expect("the tiers, told");
+        assert_eq!((since, tiers.len()), (0, 3));
+        assert_eq!(tiers[2].tier, Tier::Strongest);
+        assert_eq!(tiers[2].model, "model");
         drop((mirror, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();

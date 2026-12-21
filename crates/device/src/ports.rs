@@ -25,6 +25,7 @@ use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::JobState;
+use stepanova_core::wire::TierState;
 
 use std::cell::Cell;
 use std::fs;
@@ -83,6 +84,8 @@ pub(crate) enum Report {
     Answered(Asked, JobState),
     /// The server can be reached, or cannot.
     Link(bool),
+    /// What each tier is, and what it cost from a day on.
+    Tiers(u64, Vec<TierState>),
     /// The screen has stopped.
     Quit,
 }
@@ -291,6 +294,12 @@ impl Ports {
     /// Takes back the question under `ticket`.
     pub(crate) fn retract(&self, ticket: Hash) {
         self.back(Command::Cancel(ticket));
+    }
+
+    /// Asks the server what each tier is, and what it cost from day
+    /// `since` on.
+    pub(crate) fn tiers(&self, since: u64) {
+        self.back(Command::Tiers(since));
     }
 
     /// Deletes `doc` for good.

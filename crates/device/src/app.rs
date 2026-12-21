@@ -399,6 +399,11 @@ impl App {
                 self.desk.link(online, &self.ports);
                 (self.view == View::Note).then(|| (self.area(), Class::Ui))
             },
+            Report::Tiers(since, tiers) => {
+                self.settings.tiers(since, tiers);
+                let shown = self.view == View::Settings;
+                shown.then(|| (self.area(), Class::Ui))
+            },
             Report::Input(_) | Report::Quit => None,
         }
     }
@@ -435,6 +440,7 @@ impl App {
             },
             Id::Sidebar(sidebar::Id::Group(group)) => {
                 self.settings.choose(group);
+                self.usage();
                 None
             },
             Id::Sidebar(sidebar::Id::Exit) => self.end(After::Return),
@@ -573,6 +579,10 @@ impl App {
                     .profile(self.settings.ask(asks));
                 self.desk.ask(asks);
             },
+            panes::Id::Period(period) => {
+                self.settings.over(period);
+                self.usage();
+            },
             panes::Id::Close => return self.go(View::Library),
             panes::Id::Pane => {},
         }
@@ -626,6 +636,7 @@ impl App {
             ) => false,
             Report::Rendered(_) | Report::Filed(..) | Report::Quit => false,
             Report::Answered(..) | Report::Link(_) => false,
+            Report::Tiers(..) => false,
             _ => true,
         }
     }
@@ -646,6 +657,14 @@ impl Readings {
 /* Utilities for App: navigation */
 
 impl App {
+    /// Asks the server for the usage the shown settings pane counts, if
+    /// it counts any.
+    fn usage(&mut self) {
+        if let Some(since) = self.settings.asking() {
+            self.ports.tiers(since);
+        }
+    }
+
     fn go(&mut self, view: View) -> Damage {
         if matches!(view, View::Library | View::Settings) {
             self.leave(Some(self.settings.thumbs()));
@@ -660,6 +679,7 @@ impl App {
             View::Settings => {
                 self.readings = Readings::take();
                 self.settings.open();
+                self.usage();
             },
             View::Note => self.desk.show(&self.ports),
             View::Picker => {},

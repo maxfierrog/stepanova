@@ -5,7 +5,8 @@
 //! its control on the right; groups of rows are separated by thin rules;
 //! read-only facts are plain text, and changes apply at once. Only rows that
 //! work are shown, so a group whose features are still to come shows its
-//! title alone.
+//! title alone, and the Agent pane shows the server's tiers and their usage
+//! only once the server has told them.
 
 use stepanova_core::VERSION;
 use stepanova_core::profile::Clock;
@@ -14,12 +15,14 @@ use stepanova_core::profile::Profile;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
 use stepanova_core::session::Tier;
+use stepanova_core::wire::TierState;
 
 use std::hash::Hash;
 use std::net::Ipv4Addr;
 
 use crate::os::battery;
 use crate::os::battery::Charge;
+use crate::os::clock;
 use crate::os::device;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
@@ -54,8 +57,22 @@ const MARGIN: i32 = 80;
 const LEFT: i32 = 520;
 const TOP: i32 = 60;
 const GAP: i32 = 8;
+/// The width of a usage bar at its fullest.
+const TRACK: i32 = 600;
 
 /* ENUMERATIONS */
+
+/// How far back the Agent pane counts usage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Period {
+    /// Today.
+    Today,
+    /// The last seven days, today among them.
+    #[default]
+    Week,
+    /// This month.
+    Month,
+}
 
 /// The widgets of the panes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -72,6 +89,8 @@ pub(crate) enum Id {
     Tier(Tier),
     /// A choice of the effort new questions start with.
     Effort(Effort),
+    /// A choice of how far back usage is counted.
+    Period(Period),
     Shutdown,
     Restart,
     Close,
@@ -81,11 +100,16 @@ pub(crate) enum Id {
 
 /* API STRUCTURES */
 
-/// What Settings shows and remembers.
+/// What Settings shows and remembers: with the server's tiers, the day
+/// their usage was asked from, and the day it was counted from.
 pub(crate) struct Settings {
+    tiers: Vec<TierState>,
     profile: Profile,
+    period: Period,
+    counted: u64,
     system: System,
     group: Group,
+    since: u64,
 }
 
 /* STRUCTURES */
@@ -107,9 +131,37 @@ impl Settings {
     pub(crate) fn new(profile: Profile) -> Self {
         Self {
             system: System::default(),
+            period: Period::default(),
             group: Group::Display,
+            tiers: Vec::new(),
+            counted: 0,
+            since: 0,
             profile,
         }
+    }
+
+    /// Counts usage over `period`.
+    pub(crate) fn over(&mut self, period: Period) {
+        self.period = period;
+    }
+
+    /// The first day the shown pane needs usage counted from, if it shows
+    /// usage: the Agent pane, from the start of its period.
+    pub(crate) fn asking(&mut self) -> Option<u64> {
+        let agent = self.group == Group::Agent;
+        agent.then(|| {
+            self.since = self
+                .period
+                .since(clock::today(), clock::now().day);
+            self.since
+        })
+    }
+
+    /// Takes what each tier is, and what it cost from day `since` on; its
+    /// usage is shown only while the pane still asks from that day.
+    pub(crate) fn tiers(&mut self, since: u64, tiers: Vec<TierState>) {
+        self.counted = since;
+        self.tiers = tiers;
     }
 
     /// Reads the tablet's facts afresh, as Settings opens.
@@ -197,9 +249,21 @@ impl Settings {
                 library(scene, y, right, choices);
             },
             Group::Power => power(scene, y, right, facts, &self.system),
-            Group::Agent => agent(scene, y, right, self.asks()),
+            Group::Agent => agent(scene, y, right, self),
             Group::About => about(scene, y, right, &self.system),
             _ => {},
+        }
+    }
+}
+
+impl Period {
+    /// The first day it counts, `today` being the `day`th of its month,
+    /// both in days since 1970.
+    fn since(self, today: u64, day: u8) -> u64 {
+        match self {
+            Period::Month => today.saturating_sub(u64::from(day.max(1)) - 1),
+            Period::Week => today.saturating_sub(6),
+            Period::Today => today,
         }
     }
 }
@@ -266,33 +330,112 @@ where
 }
 
 /// Agent, as in the design (6f): the tier and the effort new questions
-/// start with.
-fn agent<I>(scene: &mut Scene<I>, y: i32, right: i32, asks: Params)
+/// start with; then, once the server has told them, its tiers, each with
+/// a dot filled while it answers, and their usage over a chosen period.
+fn agent<I>(scene: &mut Scene<I>, y: i32, right: i32, settings: &Settings)
 where
     I: Copy + Eq + Hash + From<Id>,
 {
-    let tiers = [
-        (Tier::Fast, "Fast"),
-        (Tier::Balanced, "Balanced"),
-        (Tier::Strongest, "Strongest"),
-    ]
-    .map(|(tier, name)| (Id::Tier(tier).into(), name, tier == asks.tier));
-    label(scene, Id::Pane.into(), y, 97, "Tier");
-    widget::choices(scene, (right, y + 16), &tiers);
-    let efforts = [
-        (Effort::Low, "Low"),
-        (Effort::Medium, "Medium"),
-        (Effort::High, "High"),
-    ]
-    .map(|(effort, name)| {
-        (
-            Id::Effort(effort).into(),
-            name,
-            effort == asks.effort,
-        )
+    let pane = Id::Pane.into();
+    let asks = settings.asks();
+    let tiers = Tier::ALL.map(|tier| {
+        let chosen = tier == asks.tier;
+        (Id::Tier(tier).into(), tier.name(), chosen)
     });
-    label(scene, Id::Pane.into(), y + 105, 97, "Effort");
+    label(scene, pane, y, 97, "Tier");
+    widget::choices(scene, (right, y + 16), &tiers);
+    let efforts = Effort::ALL.map(|effort| {
+        let chosen = effort == asks.effort;
+        (Id::Effort(effort).into(), effort.name(), chosen)
+    });
+    label(scene, pane, y + 105, 97, "Effort");
     widget::choices(scene, (right, y + 121), &efforts);
+    if settings.tiers.is_empty() {
+        return;
+    }
+    let top = rule(scene, y + 202 + GAP, right);
+    let rows = (0..).map(|n| top + 68 * n);
+    settings
+        .tiers
+        .iter()
+        .zip(rows)
+        .for_each(|(tier, y)| {
+            let dot = Area::sized(LEFT, y + 26, 16, 16);
+            let look = match tier.up {
+                true => Look::fill(FILL_INVERSE, 8.0),
+                false => Look::ring(LINE_STRONG, STROKE_CHOSEN, 8.0),
+            };
+            scene.push(pane, dot, look);
+            let at = Area::sized(LEFT + 32, y + 16, 400, 36);
+            let name = tier.tier.name();
+            widget::text(scene, pane, at, name, BODY, TEXT_PRIMARY);
+            let model = &tier.model;
+            let look = Look::label(model, BODY, TEXT_SECONDARY, Align::End);
+            scene.push(
+                pane,
+                Area::sized(right - 500, y + 16, 500, 36),
+                look,
+            );
+        });
+    let count = settings.tiers.len() as i32;
+    let y = rule(scene, top + 68 * count + GAP, right);
+    let periods = [
+        (Period::Today, "Today"),
+        (Period::Week, "7 days"),
+        (Period::Month, "Month"),
+    ]
+    .map(|(period, name)| {
+        let chosen = period == settings.period;
+        (Id::Period(period).into(), name, chosen)
+    });
+    label(scene, pane, y, 97, "Usage");
+    widget::choices(scene, (right, y + 16), &periods);
+    if settings.counted == settings.since {
+        usage(scene, y + 97 + GAP + 12, &settings.tiers);
+    }
+}
+
+/// A bar for each of `tiers` from `y` down, as long as its usage is to
+/// the most any of them used, with the tokens after it.
+fn usage<I>(scene: &mut Scene<I>, y: i32, tiers: &[TierState])
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let pane = Id::Pane.into();
+    let most = tiers
+        .iter()
+        .map(|tier| tier.tokens)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let rows = (0..).map(|n| y + 52 * n);
+    tiers
+        .iter()
+        .zip(rows)
+        .for_each(|(tier, y)| {
+            let at = Area::sized(LEFT, y, 200, 36);
+            let name = tier.tier.name();
+            widget::text(scene, pane, at, name, BODY, TEXT_PRIMARY);
+            let track = Area::sized(LEFT + 224, y + 7, TRACK, 22);
+            scene.push(pane, track, Look::fill(FILL_EMPTY, 11.0));
+            let width = (TRACK as u64 * tier.tokens / most) as i32;
+            if tier.tokens > 0 {
+                let bar = Area::sized(LEFT + 224, y + 7, width.max(22), 22);
+                scene.push(pane, bar, Look::fill(FILL_LEVEL, 11.0));
+            }
+            let at = Area::sized(LEFT + 848, y, 200, 36);
+            let tokens = &amount(tier.tokens);
+            widget::text(scene, pane, at, tokens, BODY, TEXT_SECONDARY);
+        });
+}
+
+/// `tokens` as the usage bars label them: "1.2 M", "40 k", or "900".
+fn amount(tokens: u64) -> String {
+    match tokens {
+        100_000.. => format!("{:.1} M", tokens as f64 / 1e6),
+        1_000.. => format!("{} k", tokens / 1_000),
+        _ => tokens.to_string(),
+    }
 }
 
 /// A row choosing the first page or the last screen, at row `at.0` with
@@ -545,6 +688,58 @@ mod test {
         let hit = |x, y| scene.hit(Point::new(x, y));
         assert_eq!(hit(560, 395), Some(Both::Pane(Id::Restart)));
         assert_eq!(hit(800, 395), Some(Both::Pane(Id::Shutdown)));
+    }
+
+    #[test]
+    fn usage_counts_from_the_start_of_its_period() {
+        assert_eq!(Period::Today.since(20_000, 14), 20_000);
+        assert_eq!(Period::Week.since(20_000, 14), 19_994);
+        assert_eq!(Period::Month.since(20_000, 14), 19_987, "the 1st");
+        assert_eq!(Period::Month.since(20_000, 1), 20_000);
+        assert_eq!(amount(1_234_567), "1.2 M");
+        assert_eq!(amount(400_000), "0.4 M");
+        assert_eq!(amount(40_500), "40 k");
+        assert_eq!(amount(900), "900");
+    }
+
+    #[test]
+    fn the_agent_pane_shows_tiers_and_usage_once_the_server_tells() {
+        let mut settings = Settings::new(Profile::default());
+        assert_eq!(settings.asking(), None, "Display counts no usage");
+        settings.choose(Group::Agent);
+        let since = settings.asking().unwrap();
+        let drawn = |settings: &Settings| {
+            let mut scene: Scene<Both> = Scene::new();
+            settings.view(&mut scene, (1620, 2160), &facts());
+            let month = Both::Pane(Id::Period(Period::Month));
+            let nodes = scene.nodes();
+            (
+                nodes
+                    .iter()
+                    .any(|node| node.id == month),
+                nodes.len(),
+            )
+        };
+        let (periods, bare) = drawn(&settings);
+        assert!(!periods, "nothing told yet");
+        let tiers: Vec<TierState> = Tier::ALL
+            .into_iter()
+            .map(|tier| TierState {
+                model: format!("model-{}", tier.name()),
+                tokens: 1000 * tier.byte(),
+                up: tier != Tier::Fast,
+                tier,
+            })
+            .collect();
+        settings.tiers(since - 1, tiers.clone());
+        let (periods, stale) = drawn(&settings);
+        assert!(
+            periods && stale > bare,
+            "the tiers, and the chips"
+        );
+        settings.tiers(since, tiers);
+        let (_, counted) = drawn(&settings);
+        assert!(counted > stale, "and the bars, counted as asked");
     }
 
     #[test]

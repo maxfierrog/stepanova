@@ -79,6 +79,14 @@ pub(crate) fn stamp() -> Stamp {
     Stamp(since.as_millis() as i64)
 }
 
+/// Today, in days since 1970 (UTC), as the server counts usage.
+pub(crate) fn today() -> u64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    since.as_secs() / DAY as u64
+}
+
 /// The local time now.
 pub(crate) fn now() -> Now {
     let seconds: time_t = unsafe { time(ptr::null_mut()) };

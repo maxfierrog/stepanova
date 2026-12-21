@@ -1003,6 +1003,10 @@ impl Desk {
     /// the session, marks the turn waiting under a ticket of that version
     /// and the record marking it, and poses the question.
     fn send(&mut self, ports: &Ports) -> Option<(Area, Class)> {
+        let retuned = session::retune(self.sheet.note.doc(), self.kit.cut);
+        if let Some(edit) = retuned {
+            self.sheet.note.apply(&edit)?;
+        }
         self.save(ports);
         let id = self.sheet.entry.doc?;
         let head = self
@@ -1011,8 +1015,7 @@ impl Desk {
             .stamp(self.sheet.note.doc(), ports)?;
         let seq = self.sheet.entry.seq;
         let doc = self.sheet.note.doc();
-        let params = self.kit.cut;
-        let (asked, edit) = session::send(doc, id, head, seq + 1, params)?;
+        let (asked, edit) = session::send(doc, id, head, seq + 1)?;
         let area = self.sheet.note.apply(&edit)?;
         self.save(ports);
         ports.pose(asked.doc);
@@ -1848,6 +1851,8 @@ pub(crate) mod test {
     use std::sync::mpsc::channel;
 
     use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::thread;
 
     use stepanova_core::codec::open;
     use stepanova_core::codec::seal;
@@ -2594,8 +2599,7 @@ pub(crate) mod test {
         assert_eq!(offered(&desk), Some((true, Prompt::Send)), "cut");
         let doc = desk.sheet.note.doc();
         let (id, version) = (DocID::new([1; 16]), Hash::of(b"v"));
-        let params = Params::default();
-        let sent = session::send(doc, id, version, 3, params).unwrap();
+        let sent = session::send(doc, id, version, 3).unwrap();
         desk.sheet
             .note
             .apply(&sent.1)
@@ -2654,8 +2658,18 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn the_tier_shown_is_the_one_sent() {
-        let (ports, _cmds, _tasks) = ports();
+    fn the_version_a_question_is_sent_from_holds_the_tier_shown() {
+        let (ports, _cmds, tasks) = ports();
+        let stamped = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&stamped);
+        thread::spawn(move || {
+            tasks.iter().for_each(|task| {
+                if let Task::Stamp { reply, tree, .. } = task {
+                    *kept.lock().unwrap() = Some(tree);
+                    let _ = reply.send(Ok(Digest::of(b"v")));
+                }
+            });
+        });
         let mut desk = Desk::new(Params::default());
         desk.session(1620, &ports);
         desk.link(true, &ports);
@@ -2665,14 +2679,25 @@ pub(crate) mod test {
         desk.retire(2, drawn(&desk, (150, 600), (1400, 610)), &ports);
         desk.kit
             .tap(panels::Id::Tier(Tier::Strongest));
+        desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
+        let tree = stamped
+            .lock()
+            .unwrap()
+            .take()
+            .expect("a version");
+        let Body::Turn(turn) = &tree.kids[0].body else {
+            panic!("a turn");
+        };
+        let Turn::Ask(Stage::Cut(cut)) = &**turn else {
+            panic!("cut, in the version: {turn:?}");
+        };
+        assert_eq!(
+            cut.params.tier,
+            Tier::Strongest,
+            "as the panel shows"
+        );
         let doc = desk.sheet.note.doc();
-        let id = DocID::new([2; 16]);
-        let params = desk.kit.cut;
-        let (_, edit) =
-            session::send(doc, id, Hash::of(b"v"), 1, params).unwrap();
-        let mut sent = doc.clone();
-        sent.apply(&edit).unwrap();
-        let Some(Turn::Ask(Stage::Pending { cut, .. })) = sent.turn(GlyphID(1))
+        let Some(Turn::Ask(Stage::Pending { cut, .. })) = doc.turn(GlyphID(1))
         else {
             panic!("sent");
         };

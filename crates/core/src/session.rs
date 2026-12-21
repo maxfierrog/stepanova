@@ -421,30 +421,40 @@ pub fn asking(doc: &Doc) -> Option<Params> {
     }
 }
 
+/// The edit that has the last turn of `doc`, cut, ask with `params`
+/// instead, as chosen since its cut was drawn; nothing unless it is cut
+/// with other parameters. A question is sent with its cut's parameters,
+/// which the version it is sent from must hold: retune it first.
+pub fn retune(doc: &Doc, params: Params) -> Option<Edit> {
+    let (turn, Turn::Ask(Stage::Cut(cut))) = last(doc)? else {
+        return None;
+    };
+    let cut = Cut {
+        line: cut.line.clone(),
+        params,
+    };
+    let changed = Turn::Ask(Stage::Cut(cut));
+    (doc.turn(turn) != Some(&changed)).then(|| set(turn, changed))
+}
+
 /// The question the last turn of session `doc`, whose id is `session`,
-/// asks above its cutoff, sent from version `version` by journal record
-/// `seq` with `params`, which may have changed since the cut was drawn:
-/// the question, and the edit making its turn wait for the answer.
-/// Nothing unless the last turn is cut.
+/// asks above its cutoff, with its cut's parameters, sent from version
+/// `version` by journal record `seq`: the question, and the edit making
+/// its turn wait for the answer. Nothing unless the last turn is cut.
 pub fn send(
     doc: &Doc,
     session: DocID,
     version: Hash,
     seq: u64,
-    params: Params,
 ) -> Option<(Asked, Edit)> {
     let (turn, Turn::Ask(Stage::Cut(cut))) = last(doc)? else {
         return None;
     };
     let ticket = ticket(session, &version, turn, seq);
-    let cut = Cut {
-        line: cut.line.clone(),
-        params,
-    };
     let pending = Stage::Pending {
+        cut: cut.clone(),
         version,
         ticket,
-        cut,
     };
     let asked = Asked {
         doc: session,
@@ -1087,14 +1097,29 @@ mod test {
         let session = DocID::new([1; 16]);
         let version = Hash::of(b"v");
         let params = cut().params;
-        let (first, sending) = send(&doc, session, version, 7, params).unwrap();
+        assert_eq!(
+            retune(&doc, params),
+            None,
+            "cut with these already"
+        );
+        let strongest = Params {
+            tier: Tier::Strongest,
+            ..params
+        };
+        let retuning = retune(&doc, strongest).unwrap();
+        doc.apply(&retuning).unwrap();
+        let (first, sending) = send(&doc, session, version, 7).unwrap();
+        let Some(Turn::Ask(Stage::Cut(cut))) = doc.turn(GlyphID(1)) else {
+            panic!("cut");
+        };
+        assert_eq!(cut.params, strongest, "sent as retuned");
         assert_eq!(
             first.ticket,
             ticket(session, &version, GlyphID(1), 7)
         );
         doc.apply(&sending).unwrap();
         assert!(
-            send(&doc, session, version, 8, params).is_none(),
+            send(&doc, session, version, 8).is_none(),
             "sent once"
         );
         let turn = doc.turn(GlyphID(1)).unwrap();
@@ -1102,7 +1127,7 @@ mod test {
         let (taken, withdrawing) = withdraw(&doc).unwrap();
         assert_eq!(taken, first.ticket);
         doc.apply(&withdrawing).unwrap();
-        let (again, sending) = send(&doc, session, version, 9, params).unwrap();
+        let (again, sending) = send(&doc, session, version, 9).unwrap();
         assert_ne!(
             again.ticket, first.ticket,
             "a new send, a new ticket"

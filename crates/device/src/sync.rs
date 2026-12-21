@@ -1003,18 +1003,15 @@ mod test {
     }
 
     /// Sends the question above the cut of session `doc`, held in `store`
-    /// as `live`, from `version` with `params`, journaled as record `seq`:
-    /// the question.
+    /// as `live`, from `version`, journaled as record `seq`: the question.
     fn sent(
         store: &Sender<Task>,
         doc: DocID,
         live: &mut Doc,
         version: Hash,
-        params: Params,
         seq: u64,
     ) -> Asked {
-        let (asked, edit) =
-            session::send(live, doc, version, seq, params).unwrap();
+        let (asked, edit) = session::send(live, doc, version, seq).unwrap();
         live.apply(&edit).unwrap();
         store
             .send(Task::Journal { edit, doc, seq })
@@ -1142,7 +1139,7 @@ mod test {
             tier: Tier::Strongest,
         };
         let v2 = recut(&tasks, doc, &mut live, 200, second, 2);
-        let asked = sent(&tasks, doc, &mut live, v2, second, 3);
+        let asked = sent(&tasks, doc, &mut live, v2, 3);
         let (reports, answers) = channel();
         let mirror =
             Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
@@ -1189,7 +1186,7 @@ mod test {
         let (doc, mut live) = opened(&tasks);
         let params = Params::default();
         let head = recut(&tasks, doc, &mut live, 100, params, 1);
-        let asked = sent(&tasks, doc, &mut live, head, params, 2);
+        let asked = sent(&tasks, doc, &mut live, head, 2);
         let (reports, answers) = channel();
         let mirror =
             Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
@@ -1231,7 +1228,7 @@ mod test {
         let (doc, mut live) = opened(&one);
         let params = Params::default();
         let head = recut(&one, doc, &mut live, 100, params, 1);
-        let asked = sent(&one, doc, &mut live, head, params, 2);
+        let asked = sent(&one, doc, &mut live, head, 2);
         let (tree, next) = (live.tree(), live.next());
         ask(&one, |reply| Task::Stamp {
             reply,
@@ -1281,7 +1278,7 @@ mod test {
         let (doc, mut live) = opened(&tasks);
         let params = Params::default();
         let head = recut(&tasks, doc, &mut live, 100, params, 1);
-        let asked = sent(&tasks, doc, &mut live, head, params, 2);
+        let asked = sent(&tasks, doc, &mut live, head, 2);
         let (reports, answers) = channel();
         let mirror =
             Mirror::new(Remote::new(&base), tasks.clone(), reports, device);

@@ -1337,8 +1337,7 @@ mod test {
             store.asking().is_empty(),
             "a cut asks nothing yet"
         );
-        let (one, edit) =
-            session::send(&live, doc, version, 2, params).unwrap();
+        let (one, edit) = session::send(&live, doc, version, 2).unwrap();
         journal(&mut store, &mut live, edit);
         assert_eq!(store.asking(), [one]);
         let (_, edit) = session::withdraw(&live).unwrap();
@@ -1353,8 +1352,7 @@ mod test {
         assert_eq!(cancelling(&store), [one.ticket], "taken back");
         store.task(Task::Taken(one.ticket));
         assert!(cancelling(&store).is_empty());
-        let (two, edit) =
-            session::send(&live, doc, version, 4, params).unwrap();
+        let (two, edit) = session::send(&live, doc, version, 4).unwrap();
         journal(&mut store, &mut live, edit);
         fs::remove_file(dir.join(ASKING)).unwrap();
         assert!(store.asking().is_empty(), "the list was lost");

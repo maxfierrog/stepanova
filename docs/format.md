@@ -1,0 +1,1039 @@
+# Storage and wire format
+
+The bytes Stepanova stores and sends: the codec primitives, extension maps,
+the sealed envelope, every object kind, the device store, the server's
+tables, and the wire. The code is the authority. The sources are
+`crates/core/src/`, `crates/device/src/store/`, `crates/device/src/os/net.rs`
+and `crates/server/src/`.
+
+## Notation
+
+Field tables list fields in the order they are written. Encodings:
+
+| Encoding | Bytes                                                  |
+| -------- | ------------------------------------------------------ |
+| `uint`   | unsigned varint                                        |
+| `uintN`  | `uint` whose value must fit in N bits, else `Range`    |
+| `int`    | zigzag signed varint                                   |
+| `bool`   | one byte, 0 or 1                                       |
+| `bytes`  | `uint` length, then that many bytes                    |
+| `str`    | `bytes` holding UTF-8                                  |
+| `raw N`  | exactly N bytes, no length                             |
+| `hash`   | `raw 32`, a BLAKE3 hash                                |
+| `[T]`    | `uint` count, then that many `T`                       |
+| `[T, U]` | `uint` count, then that many pairs of `T` then `U`     |
+| `ext`    | an extension map                                       |
+| `T`      | the encoding of type `T`, given in its own section     |
+
+Error names (`Range`, `Truncated`, and so on) are the variants of
+`codec::Error`. Byte examples are hex.
+
+## Primitives
+
+### uint
+
+Unsigned LEB128 of a `u64`: seven bits per byte, least significant group
+first, bit 7 set on every byte but the last.
+
+| Value        | Bytes          |
+| ------------ | -------------- |
+| 0            | `00`           |
+| 127          | `7f`           |
+| 128          | `80 01`        |
+| 300          | `ac 02`        |
+| `u64::MAX`   | `ff` × 9, `01` |
+
+Decoding refuses:
+
+- a last byte of `00` after at least one other byte (`Overlong`);
+- a tenth byte whose low seven bits exceed 1, or an eleventh byte
+  (`Overlong`);
+- bytes that end inside the value (`Truncated`).
+
+`uint8`, `uint16` and `uint32` are written as `uint`. Decoding refuses a
+value that does not fit (`Range`).
+
+### int
+
+Zigzag, then `uint`: `(v << 1) ^ (v >> 63)`. So 0 is `00`, -1 is `01`, 1
+is `02`, -2 is `03`. Decoding is `(u >> 1) ^ -(u & 1)`.
+
+### bool
+
+One raw byte: `00` is false, `01` is true. Any other byte is `Range`.
+
+### bytes and str
+
+A `uint` length, then the bytes. A length beyond the bytes left is
+`Truncated`. A `str` must be valid UTF-8 (`Utf8`). Strings are stored as
+given, without normalization.
+
+### Fixed-size values
+
+| Type       | Encoding | Text form                       |
+| ---------- | -------- | ------------------------------- |
+| `Hash`     | `raw 32` | 64 lowercase hex digits         |
+| `DocID`    | `raw 16` | 32 lowercase hex digits         |
+| `DeviceID` | `raw 16` | none                            |
+| `Print`    | `raw 32` | none                            |
+
+Hex parsing refuses uppercase digits and odd lengths.
+
+### Counts
+
+Every item count is read with `Reader::count`: a `uint` that must not
+exceed the number of bytes left (`Truncated`). This covers extension maps,
+kids, batch edits, lasso points, path chains, span quads, portal masks,
+buffer entries, hash lists, feed items, version and link lists, and hello
+schemas.
+
+### Limits
+
+| Limit                         | Value                         | Error       |
+| ----------------------------- | ----------------------------- | ----------- |
+| `Sp` coordinate or length     | absolute value below 2^62     | `Range`     |
+| Stroke spot coordinate        | absolute value below 2^62     | `Range`     |
+| Stroke spot pressure          | 0 to 65535                    | `Range`     |
+| Tree depth                    | 64 levels (0 to 63)           | `Range`     |
+| Batch inside a batch          | refused                       | `Range`     |
+| Lasso                         | at least 3 points             | `Range`     |
+| Item count                    | at most the bytes left        | `Truncated` |
+| Extension tag                 | `uint16`                      | `Range`     |
+| Journal frame body            | length is a `u32`             | none        |
+
+The codec has no limit on the size of a string, an object, or a file.
+
+## Extension maps
+
+Every record ends with an extension map (`Ext`): tags with opaque values.
+
+| Field   | Encoding                     | Notes                         |
+| ------- | ---------------------------- | ----------------------------- |
+| count   | `uint`                       | number of entries             |
+| entries | per entry: `uint16`, `bytes` | tag, then value; sorted       |
+
+An empty map is the single byte `00`.
+
+Order. Entries are sorted by the bytes of the tag's `uint` encoding,
+compared lexicographically, and strictly increasing: no tag repeats.
+Tags below 128 sort numerically and before every tag from 128 up. From 128
+up the order is not numeric: 128 (`80 01`) sorts before 256 (`80 02`),
+which sorts before 254 (`fe 01`). The encoder sorts. The decoder refuses
+entries out of order (`Order`).
+
+Critical bit. Bit 0 of the tag marks it critical. The decoder refuses every
+odd tag (`Critical`). Every defined tag is even.
+
+Unknown tags. The decoder keeps every even tag as an opaque value. Whether
+a rewrite keeps unknown tags depends on the record: `Meta` and `Profile`
+keep them; every other record takes the tags it knows and drops the rest.
+
+Defined tags:
+
+| Record    | Tag | Name     | Value                              |
+| --------- | --- | -------- | ---------------------------------- |
+| `Tree`    | 2   | `PLACE`  | `Place`                            |
+| `Refs`    | 2   | `BASE`   | `raw 32`, a hash                   |
+| `Mint`    | 2   | `PRINT`  | `raw 32`, a `Print`                |
+| `Meta`    | 2   | `HIDDEN` | empty                              |
+| `Meta`    | 4   | `LOCKED` | empty                              |
+| `Meta`    | 6   | `PAGES`  | `uint32`                           |
+| `Meta`    | 8   | `LAST`   | `Last`                             |
+| `Meta`    | 10  | `MINTS`  | `[Mint]`                           |
+| `Meta`    | 12  | `LINKS`  | `[Link]`                           |
+| `Meta`    | 14  | `SYNCED` | `Card`, then `uint32`              |
+| `Profile` | 2   | `THUMBS` | one raw byte                       |
+| `Profile` | 4   | `OPEN`   | one raw byte                       |
+
+`Body`, `Edit`, `Head`, `Card`, `Link`, `Path`, `Portal`, `Buffer`,
+`Message` and `Hello` end with a map that has no defined tags.
+
+## Envelope
+
+Stored objects and wire messages are sealed (`codec::seal`):
+
+| Field  | Encoding | Notes                       |
+| ------ | -------- | --------------------------- |
+| kind   | `uint8`  | the `Kind` byte             |
+| schema | `uint8`  | the kind's schema           |
+| body   | `T`      | the value                   |
+
+`codec::open` reads the kind and refuses another (`Kind`), reads the schema
+and refuses any but the one this build writes (`Schema`), decodes the body,
+and refuses bytes left after it (`Trailing`).
+
+| Kind      | Byte | Schema | Type               | Kept in            |
+| --------- | ---- | ------ | ------------------ | ------------------ |
+| `Tree`    | 1    | 1      | `glyph::Tree`      | `objects/`         |
+| `Head`    | 2    | 1      | `version::Head`    | `objects/`         |
+| `Record`  | 3    | 1      | `edit::Edit`       | journal frames     |
+| `Meta`    | 4    | 1      | `meta::Meta`       | `docs/<doc>/meta`  |
+| `Refs`    | 5    | 1      | `version::Refs`    | `docs/<doc>/refs`  |
+| `Profile` | 6    | 1      | `profile::Profile` | `profile`          |
+| `Buffer`  | 7    | 1      | `portal::Buffer`   | `buffer`           |
+| `Message` | 8    | 1      | `wire::Message`    | HTTP bodies        |
+
+An object's name is the BLAKE3 hash of its stored bytes: the sealed bytes
+of a sealed object, or the bytes of a file. Files (PDFs, PNGs) are stored
+as they are, unsealed.
+
+## Revision
+
+`codec::REVISION` is 11. It is bumped by every change to any encoder, and
+by every new reference to stored objects that an older build would not
+keep. The store's `FORMAT` line carries it.
+
+| Revision | Adds                                                        |
+| -------- | ----------------------------------------------------------- |
+| 1        | the first format                                            |
+| 2        | highlights: `Body::Highlight`, `Rect`, `Span`               |
+| 3        | versions in catalog entries (`Meta` tag `MINTS`)            |
+| 4        | a glyph's place in its parent (`Tree` tag `PLACE`)          |
+| 5        | portals and their snaps (`Body` 5 and 6)                    |
+| 6        | links in catalog entries (`Meta` tag `LINKS`)               |
+| 7        | rasters (`Body` 7)                                          |
+| 8        | the selection buffer (`Kind::Buffer`)                       |
+| 9        | the checkpoint the server last acknowledged (`Refs` `BASE`) |
+| 10       | what the server last acknowledged of an entry (`SYNCED`)    |
+| 11       | sessions, turns and replies (`Body` 8 to 10); `Edit::Set`   |
+
+The device store opens revisions 1 to 10 unchanged (`READS` in
+`crates/device/src/store/docs.rs`).
+
+## Geometry
+
+### Sp
+
+`int`. One sp is 1/65536 of a PostScript point; one inch is 72 × 65536
+sp. Its absolute value must be below 2^62 (`Range`).
+
+### Point
+
+| Field | Encoding | Notes              |
+| ----- | -------- | ------------------ |
+| x     | `Sp`     |                    |
+| y     | `Sp`     | grows downward     |
+
+### Rect
+
+| Field | Encoding | Notes                            |
+| ----- | -------- | -------------------------------- |
+| min   | `Point`  | top left, inside                 |
+| max   | `Point`  | bottom right, just outside       |
+
+`min.x <= max.x` and `min.y <= max.y`, else `Range`.
+
+### Place
+
+Where a glyph sits in its parent: point `p` maps to
+`floor(p × num / den) + d`, per axis.
+
+| Field | Encoding | Notes                |
+| ----- | -------- | -------------------- |
+| num   | `uint32` | above 0              |
+| den   | `uint32` | above 0              |
+| dx    | `Sp`     |                      |
+| dy    | `Sp`     |                      |
+
+`num` and `den` must be above 0 and coprime, else `Range`. The identity is
+1, 1, 0, 0.
+
+### Shape
+
+| Tag | Shape   | Fields after the tag                       |
+| --- | ------- | ------------------------------------------ |
+| 0   | `Lasso` | `[Point]`, at least 3, closed to the first |
+| 1   | `Rect`  | `Rect`                                     |
+
+Any other tag is `Range`.
+
+## Glyph trees (kind 1)
+
+### Tree
+
+| Field | Encoding | Notes                       |
+| ----- | -------- | --------------------------- |
+| id    | `uint`   | the `GlyphID`               |
+| body  | `Body`   |                             |
+| kids  | `[Tree]` | in order                    |
+| ext   | `ext`    | tag `PLACE`                 |
+
+`PLACE` is written only when the place is not the identity; absent, the
+place is the identity. Its value must be exactly one `Place`; anything else
+refuses the whole tree. A `PLACE` holding the identity is `Range`. Other
+tags are dropped.
+
+Depth counts from 0 at the tree being decoded; a tree at depth 64 is
+`Range`. Each decode of a `Tree` counts afresh: the tree of an insert and
+each buffer entry start at 0.
+
+### GlyphID
+
+| Id                     | Glyph                                         |
+| ---------------------- | --------------------------------------------- |
+| 0                      | the root                                      |
+| 1 to 2^63 − 1          | counted ids, handed out from `Head.next` up   |
+| 2^63 + n, n below 2^32 | page n of a PDF, from 0                       |
+
+A glyph with any other id is refused when inserted.
+
+### Body
+
+| Tag | Body        | Fields after the tag                         |
+| --- | ----------- | -------------------------------------------- |
+| 0   | `Canvas`    | none                                         |
+| 1   | `Stroke`    | `Stroke`                                     |
+| 2   | `Pdf`       | media `hash`, arrange `uint`                 |
+| 3   | `Page`      | none                                         |
+| 4   | `Highlight` | `Span`, tone `uint8`, color `uint8`          |
+| 5   | `Portal`    | `Portal`                                     |
+| 6   | `Snap`      | none                                         |
+| 7   | `Raster`    | `Raster`                                     |
+| 8   | `Session`   | width `Sp`                                   |
+| 9   | `Turn`      | `Turn`                                       |
+| 10  | `Reply`     | `Reply`                                      |
+
+An `ext` follows the fields; it has no defined tags and is dropped. Any
+other tag is `Range`.
+
+`Pdf`: media is the PDF file's object name. Arrange is 0 for `Column`, 1
+for `Row`, 2 for `Spreads`; any other value is `Range`.
+
+`Highlight`: tone and color as in a stroke.
+
+### Turn
+
+| Field | Encoding                                                  |
+| ----- | --------------------------------------------------------- |
+| role  | `uint`: 0 `Ask`; 1 `Reply`, then its label `str`          |
+| state | `uint`: 0 `Open`; 1 `Cut`, then `Cut`; 2 `Pending`, then  |
+|       | ticket `hash` and `Cut`; 3 `Sealed`, then the context as  |
+|       | `bool` and `hash` if true, then the cut as `bool` and     |
+|       | `Cut` if true                                             |
+
+Any other role or state number is `Range`.
+
+`Cut`: the line as `[Point]` (at least 2 points, else `Range`), the tier
+`uint` (0 `Fast`, 1 `Balanced`, 2 `Strongest`), the effort `uint` (0
+`Low`, 1 `Medium`, 2 `High`), then an `ext` with no defined tags, dropped.
+
+### Reply
+
+The reply's blocks as `[Block]`, then its Markdown source as `str`.
+
+| Tag | Block     | Fields after the tag                               |
+| --- | --------- | -------------------------------------------------- |
+| 0   | `Heading` | level `uint` (1 to 6, else `Range`), `[Inline]`    |
+| 1   | `Para`    | `[Inline]`                                         |
+| 2   | `List`    | ordered `bool`, items as a count, each `[Block]`   |
+| 3   | `Quote`   | `[Block]`                                          |
+| 4   | `Code`    | lang `str`, text `str`                             |
+| 5   | `Table`   | rows as a count, each a count of cells `[Inline]`  |
+| 6   | `Math`    | `Figure`                                           |
+| 7   | `Image`   | `Figure`                                           |
+
+| Tag | Inline   | Fields after the tag        |
+| --- | -------- | --------------------------- |
+| 0   | `Text`   | `str`                       |
+| 1   | `Emph`   | `[Inline]`                  |
+| 2   | `Strong` | `[Inline]`                  |
+| 3   | `Code`   | `str`                       |
+| 4   | `Math`   | `Figure`, depth `Sp`        |
+
+`Figure`: the object `hash` (SVG for a formula, PNG for an image), width
+`Sp`, height `Sp`. Blocks and inlines nest at most 16 deep, counting each
+list, quote, table and run of runs; deeper is `Range`. A reply names every
+figure's object, so sweeps keep them.
+
+### Stroke
+
+| Field  | Encoding | Notes                                   |
+| ------ | -------- | --------------------------------------- |
+| brush  | `uint8`  | the brush version, pinning its curve    |
+| min    | `Sp`     | radius at no pressure                   |
+| max    | `Sp`     | radius at full pressure                 |
+| tone   | `uint8`  | 0 ink, 1 highlight under ink            |
+| color  | `uint8`  | 0 black                                 |
+| origin | `Point`  | where the first spot is                 |
+| spots  | `bytes`  | spot deltas                             |
+
+A stroke has no map of its own; the body's map follows it.
+
+The spots value holds one triple per spot, back to back, each an `int`:
+dx, dy, dp. Each is the change from the spot before; the first spot's is
+from the origin at pressure 0. Full pressure is 65535. Decoding refuses:
+
+- no spots (`Truncated`), or a partial triple (`Truncated`);
+- a first spot away from the origin (`Range`);
+- an absolute coordinate of 2^62 or more, a pressure outside 0 to 65535,
+  or a sum that overflows `i64` (`Range`).
+
+### Raster
+
+| Field  | Encoding | Notes                       |
+| ------ | -------- | --------------------------- |
+| png    | `hash`   | the PNG file's object name  |
+| width  | `Sp`     | width shown                 |
+| height | `Sp`     | height shown                |
+| across | `uint32` | pixels across               |
+| down   | `uint32` | pixels down                 |
+
+### Span
+
+| Field   | Encoding                 | Notes                         |
+| ------- | ------------------------ | ----------------------------- |
+| from    | `uint32`                 | first character               |
+| to      | `uint32`                 | just past the last            |
+| quads   | `[uint32, Rect]`         | page from 0, one box per line |
+| before  | `str`                    | text just before              |
+| exact   | `str`                    | the text                      |
+| after   | `str`                    | text just after               |
+| engine  | `uint8`                  | the text extractor            |
+| version | `uint32`                 | the extractor's version       |
+
+`from <= to`, else `Range`. A span has no map.
+
+### Portal
+
+| Field  | Encoding  | Notes                           |
+| ------ | --------- | ------------------------------- |
+| origin | `Origin`  |                                 |
+| mask   | `[Shape]` | in the snap's space             |
+| taken  | `raw 32`  | the `Print` of the snap taken   |
+| form   | `uint`    | 0 `Region`, 1 `Passage`         |
+| linked | `bool`    |                                 |
+| ext    | `ext`     | no defined tags; dropped        |
+
+Any other form is `Range`.
+
+### Origin
+
+| Field  | Encoding | Notes                                 |
+| ------ | -------- | ------------------------------------- |
+| path   | `Path`   | what was selected                     |
+| cite   | `str`    | a line naming the source              |
+| number | `Semver` | the source version taken from         |
+| head   | `hash`   | that version's checkpoint             |
+| when   | `Stamp`  | when it was taken                     |
+
+An origin has no map.
+
+### Path
+
+| Field | Encoding   | Notes                                       |
+| ----- | ---------- | ------------------------------------------- |
+| doc   | `raw 16`   | the `DocID`                                 |
+| chain | `[uint]`   | ids from the root's kid down; empty: root   |
+| sel   | `Selector` |                                             |
+| ext   | `ext`      | no defined tags; dropped                    |
+
+### Selector
+
+| Tag | Selector | Fields after the tag |
+| --- | -------- | -------------------- |
+| 0   | `Whole`  | none                 |
+| 1   | `Shape`  | `Shape`              |
+
+Any other tag is `Range`.
+
+### Structure
+
+Decoding does not check how glyphs nest. Loading a tree (`Doc::from`) and
+applying an edit do, and refuse a tree that breaks these rules:
+
+| Parent    | Kids it holds                              |
+| --------- | ------------------------------------------ |
+| `Canvas`  | `Stroke`, `Portal`                         |
+| `Page`    | `Stroke`, `Portal`, `Highlight`            |
+| `Snap`    | `Stroke`, `Portal`, `Raster`               |
+| `Pdf`     | `Page`                                     |
+| `Portal`  | `Snap` as kid 0 only, `Stroke` after it    |
+| `Session` | `Turn`                                     |
+| `Turn`    | see below                                  |
+| others    | nothing                                    |
+
+An asked turn holds strokes and portals, and takes new ones only while it
+is `Open` or `Cut`. A reply turn holds a `Reply` as kid 0 only, then
+highlights, and takes them in any state.
+
+- The root has id 0 and the identity place.
+- Every portal has a `Snap` as kid 0.
+- A `Page` has a page id, the identity place, and at least one kid. The
+  root's pages are in ascending id order. A page without kids has no node.
+- Every glyph other than the root and the pages has a counted id. Ids are
+  unique in the document.
+- A highlight has at least one quad. Every quad is on the page that holds
+  it, with coordinates below 2^62 in absolute value.
+- A `Snap` is never inserted or removed by itself. Nothing in a linked
+  portal's snap is inserted or removed.
+
+## Edits (kind 3)
+
+An edit is the body of a `Record`.
+
+| Tag | Edit     | Fields after the tag                         |
+| --- | -------- | -------------------------------------------- |
+| 0   | `Insert` | parent `uint`, at `uint32`, tree `Tree`      |
+| 1   | `Remove` | id `uint`                                    |
+| 2   | `Batch`  | `[Edit]`                                     |
+| 3   | `Set`    | id `uint`, body `Body`                       |
+
+`Set` gives a glyph a new body of the same kind, keeping its kids and
+place; it is refused for the root, for a frozen glyph, and when the
+parent would no longer hold it or it would no longer hold its kids. Its
+inverse is the `Set` of the old body.
+
+An `ext` follows; it has no defined tags and is dropped. Each edit in a
+batch is a whole `Edit` with its own map. A batch inside a batch is
+`Range`. Any other tag is `Range`.
+
+## Checkpoints
+
+### Head (kind 2)
+
+| Field      | Encoding | Notes                                 |
+| ---------- | -------- | ------------------------------------- |
+| has parent | `bool`   |                                       |
+| parent     | `hash`   | present only if has parent            |
+| tree       | `hash`   | the `Tree` object                     |
+| next       | `uint`   | the next counted glyph id             |
+| device     | `raw 16` | the `DeviceID` that wrote it          |
+| time       | `Stamp`  |                                       |
+| ext        | `ext`    | no defined tags; dropped              |
+
+### Refs (kind 5)
+
+| Field | Encoding | Notes                                         |
+| ----- | -------- | --------------------------------------------- |
+| head  | `hash`   | the latest checkpoint                         |
+| seq   | `uint`   | the last journal record it includes           |
+| ext   | `ext`    | tag `BASE`                                    |
+
+`BASE` holds the 32 bytes of the checkpoint the server last acknowledged.
+A value of any other length reads as absent. Other tags are dropped.
+
+## Versions
+
+### Stamp
+
+`int`: milliseconds since the Unix epoch.
+
+### Semver
+
+| Field | Encoding |
+| ----- | -------- |
+| major | `uint32` |
+| minor | `uint32` |
+| patch | `uint32` |
+
+### Mint
+
+A version. It is not sealed; it appears in `Meta` tag `MINTS`, in the
+wire's `Request::Mint` and `Item::Mints`, and in the server's `mints`
+table.
+
+| Field   | Encoding | Notes                           |
+| ------- | -------- | ------------------------------- |
+| number  | `Semver` |                                 |
+| head    | `hash`   | the checkpoint it names         |
+| message | `str`    | may be empty                    |
+| time    | `Stamp`  | when it was minted              |
+| ext     | `ext`    | tag `PRINT`                     |
+
+`PRINT` holds exactly one `Print`, the digest of the document the version
+names. Any other value reads as absent; absent, the version has no digest.
+Other tags are dropped.
+
+## Catalog entries (kind 4)
+
+### Meta
+
+| Field   | Encoding | Notes                    |
+| ------- | -------- | ------------------------ |
+| title   | `str`    |                          |
+| created | `Stamp`  |                          |
+| opened  | `Stamp`  | when last opened         |
+| ext     | `ext`    | tags below               |
+
+| Tag | Name     | Written when                  | Value                      |
+| --- | -------- | ----------------------------- | -------------------------- |
+| 2   | `HIDDEN` | hidden                        | empty                      |
+| 4   | `LOCKED` | locked                        | empty                      |
+| 6   | `PAGES`  | a PDF                         | page count, `uint32`       |
+| 8   | `LAST`   | left at a screen              | `Last`                     |
+| 10  | `MINTS`  | it has versions               | `[Mint]`, oldest first     |
+| 12  | `LINKS`  | it holds links                | `[Link]`                   |
+| 14  | `SYNCED` | the server acknowledged it    | `Card`, version count      |
+
+The `SYNCED` version count is a `uint32`: how many of the versions, oldest
+first, the server holds.
+
+Reading:
+
+- `HIDDEN` and `LOCKED` are set when present, whatever their value.
+- `PAGES`, `MINTS` and `LINKS` must read with no bytes left over. `LAST`
+  and `SYNCED` ignore bytes after their value.
+- A `PAGES` or `LAST` value that does not read counts as absent, and the
+  tag is dropped on rewrite.
+- A `MINTS`, `LINKS` or `SYNCED` value that does not read counts as
+  absent, and the tag is kept on rewrite as an unknown tag.
+- A `MINTS` list of no versions does not read.
+- While a `MINTS` tag is kept unread, the device adds no version to the
+  entry, pushes none of its versions, and its store sweep removes nothing.
+- Every other tag is kept as it was.
+
+### Last
+
+| Field  | Encoding | Notes                                       |
+| ------ | -------- | ------------------------------------------- |
+| origin | `Point`  | the point at the screen's top left pixel    |
+| zoom   | `uint32` | percent                                     |
+| page   | `uint`   | 0: none; n + 1: in the space of page n      |
+
+Page n must fit a `uint32`, else `Range`.
+
+### Card
+
+What of an entry the device and the server share.
+
+| Field    | Encoding | Notes                        |
+| -------- | -------- | ---------------------------- |
+| title    | `str`    |                              |
+| created  | `Stamp`  |                              |
+| hidden   | `bool`   |                              |
+| locked   | `bool`   |                              |
+| has last | `bool`   |                              |
+| last     | `Last`   | present only if has last     |
+| ext      | `ext`    | no defined tags; dropped     |
+
+Card fields are named by bits of a `uint16`, which are not extension tags:
+
+| Bit | Field     |
+| --- | --------- |
+| 1   | `TITLE`   |
+| 2   | `HIDDEN`  |
+| 4   | `LOCKED`  |
+| 8   | `LAST`    |
+| 16  | `CREATED` |
+| 31  | `ALL`     |
+
+### Link
+
+| Field | Encoding | Notes                                          |
+| ----- | -------- | ---------------------------------------------- |
+| path  | `Path`   | what the link shows, in which source           |
+| frame | `Rect`   | its mask's bounds, in the space of the root    |
+| when  | `Stamp`  | when it was taken                              |
+| ext   | `ext`    | no defined tags; dropped                       |
+
+## Selection buffer (kind 7)
+
+| Field   | Encoding | Notes                                |
+| ------- | -------- | ------------------------------------ |
+| entries | `[Tree]` | newest first; each a portal          |
+| ext     | `ext`    | no defined tags; dropped             |
+
+## Profile (kind 6)
+
+| Field | Encoding | Notes                                          |
+| ----- | -------- | ---------------------------------------------- |
+| clock | `uint`   | 0 hours 0 to 23, 1 hours 1 to 12; else 0       |
+| ext   | `ext`    | tags `THUMBS` and `OPEN`                       |
+
+`THUMBS` (what library thumbnails show) and `OPEN` (where documents open)
+each hold one raw byte: 0 for the first screen, 1 for the last. Both are
+always written. A missing tag or any other value reads as the default,
+first for `THUMBS` and last for `OPEN`, and is rewritten as the default.
+Unknown tags are kept.
+
+## Content digests
+
+A `Print` is BLAKE3 in derive-key mode, with the context string
+`stepanova 2026-12 content digest`, over these bytes:
+
+| Field  | Encoding          | Notes                                 |
+| ------ | ----------------- | ------------------------------------- |
+| scheme | `uint`            | `digest::SCHEME`, 2                   |
+| body   | see below         |                                       |
+| kids   | `uint`            | number of kids                        |
+| kid    | `Place`, `raw 32` | per kid: its place, then its `Print`  |
+
+The body is the glyph's `Body` encoding, map included, unless the glyph is
+a portal. A portal's body is:
+
+| Field  | Encoding  | Notes                        |
+| ------ | --------- | ---------------------------- |
+| tag    | `uint`    | `u64::MAX`                   |
+| path   | `Path`    | the origin's path            |
+| cite   | `str`     | the origin's citation        |
+| mask   | `[Shape]` |                              |
+| region | `bool`    | true if the form is `Region` |
+| linked | `bool`    |                              |
+
+No glyph ids are digested. A kid's place is written even when it is the
+identity. Digests are stored as `Portal.taken` and in `Mint` tag `PRINT`.
+
+## Device store
+
+The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
+`crates/device/src/main.rs`).
+
+| Path                           | Content                                  |
+| ------------------------------ | ---------------------------------------- |
+| `FORMAT`                       | one line of text, below                  |
+| `LOCK`                         | empty; locked while the store is open    |
+| `device`                       | `raw 16`: the `DeviceID`                 |
+| `objects/<xx>/<hash>`          | an object, read-only (mode 0444)         |
+| `objects/tmp/<hash>`           | an object being written                  |
+| `docs/<doc>/refs`              | sealed `Refs`                            |
+| `docs/<doc>/meta`              | sealed `Meta`                            |
+| `docs/<doc>/journal/<seq>`     | a journal segment                        |
+| `docs/<doc>/journal.<s>.<ms>/` | a journal set aside                      |
+| `buffer`                       | sealed `Buffer`                          |
+| `buffer.old`                   | a buffer that did not open, moved aside  |
+| `profile`                      | sealed `Profile`                         |
+| `profile.old`                  | a profile that did not open, moved aside |
+| `cursor`                       | the feed sequence pulled up to           |
+| `server`                       | the server's base URL                    |
+| `coverless`                    | documents whose previews are not drawn   |
+| `covering`                     | the document whose preview is drawing    |
+| `suspect`                      | the document a `covering` mark named     |
+
+- `<hash>` is 64 lowercase hex digits, and `<xx>` its first two. Only
+  two-character directories under `objects/` are shards.
+- `<doc>` is a `DocID` in 32 lowercase hex digits. Entries under `docs/`
+  whose names do not parse as one are skipped.
+- `objects/` holds trees, heads, and files (PDFs and PNGs).
+- `cursor` is a decimal `u64` with no newline; read trimmed, and 0 when
+  missing or unreadable.
+- `server` is read from its first line, trimmed, as a URL such as
+  `http://10.11.99.2:7830`.
+- `coverless` holds one `DocID` per line, each line ending in a newline.
+  `covering` and `suspect` each hold one `DocID`, with no newline.
+
+### Writes
+
+`FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `cursor`,
+`coverless` and `suspect` are replaced whole: written to `<name>.tmp`,
+synced, renamed over the file, and the directory synced. The app writes
+`covering` in place and deletes it when done.
+
+An object is written to `objects/tmp/<hash>`, synced, made read-only,
+renamed into its shard, and the shard synced. `objects/tmp/` is emptied
+when the store opens.
+
+The store writes a sealed value only after the sealed bytes open again.
+
+### FORMAT
+
+One line: `stepanova-store`, the layout generation (1), the codec
+revision, `blake3`, and a newline. At revision 10:
+
+```
+stepanova-store 1 10 blake3
+```
+
+| `FORMAT` when the store opens           | Result                        |
+| --------------------------------------- | ----------------------------- |
+| the line for `REVISION`                 | opens                         |
+| the line for a revision in `READS`, 1-9 | rewritten for 10, then opens  |
+| missing                                 | written, then opens           |
+| anything else, or unreadable            | the store is refused          |
+
+### device
+
+Exactly 16 bytes; any other length refuses the store. When missing, 16
+random bytes are written.
+
+### Journal
+
+A document's journal holds its edits since its latest checkpoint. Records
+are numbered from `refs.seq + 1` up, by one. A new document's `refs.seq`
+is 0.
+
+Segments are files in `docs/<doc>/journal/`, each named by the number of
+its first record as 20 zero-padded decimal digits. Records are appended to
+the open segment. A checkpoint syncs and closes it, writes `refs`, and
+deletes every segment; the next record opens a new segment.
+
+A record is one frame:
+
+| Field | Encoding    | Notes                                  |
+| ----- | ----------- | -------------------------------------- |
+| len   | `raw 4`     | `u32`, little-endian: body length      |
+| check | `raw 8`     | the first 8 bytes of BLAKE3(body)      |
+| body  | `raw len`   | number `uint`, then a sealed `Record`  |
+
+A frame is whole if its body is all there, its check matches, and its
+number is a valid `uint`. Replay:
+
+1. Reads segments in name order, each from its start up to its first
+   frame that is not whole.
+2. Where the rest of a segment is torn (too short to hold its length, or
+   its length runs past the end of the file, and no whole frame starts
+   anywhere in it), cuts the file back to its last whole frame.
+3. Stops after the first segment that does not end with a whole frame.
+4. Drops records numbered `refs.seq` or lower.
+
+Loading applies records in order while each is numbered one past the last
+applied, opens as an `Edit`, and applies. If a record is left unapplied,
+a segment ended damaged rather than torn, or a segment that did not end
+whole was followed by another, the document is checkpointed as loaded
+and `journal/` is renamed `journal.<s>.<ms>`: `<s>` is the last record
+applied and `<ms>` the time as a `Stamp`. The same happens when the latest
+checkpoint does not open: the document loads from the newest ancestor
+checkpoint, along `Head.parent`, that does.
+
+### Sweep
+
+The sweep (`crates/device/src/store/gc.rs`) removes every object not kept.
+It keeps:
+
+- for each `docs/<doc>/` with `refs`: `refs.head`, the head of every
+  version in `meta`, and what the trees inserted by journal records after
+  `refs.seq` name;
+- the checkpoints from the parent of `refs.head` back to, not including,
+  `refs.base` (to the first checkpoint when there is no base), as heads
+  alone;
+- what the selection buffer's entries name, and the files the app stored
+  outside any document since the buffer was last replaced or the store
+  opened.
+
+From what it keeps it follows: a head keeps its tree; a tree keeps what
+its glyphs name: a `Pdf`'s media, a `Raster`'s PNG, and a linked portal's
+origin head, followed in turn. A missing object keeps nothing. The sweep
+removes nothing if a `refs`, `meta`, head or tree it reads does not open,
+or if a `meta` holds an unread `MINTS` tag. It does not read journals set
+aside or `.old` files.
+
+## Server store
+
+`serve --dir <dir>` keeps:
+
+| Path         | Content                                         |
+| ------------ | ----------------------------------------------- |
+| `objects/`   | objects, laid out as in the device store        |
+| `server.db`  | SQLite tables, with its write-ahead log files   |
+
+The database runs with `journal_mode = WAL` and `synchronous = FULL`.
+
+### Tables
+
+| Table   | Column | SQL type        | Bytes                              |
+| ------- | ------ | --------------- | ---------------------------------- |
+| `docs`  | `doc`  | BLOB, key       | `DocID`, `raw 16`                  |
+|         | `head` | BLOB            | `Hash`, `raw 32`                   |
+|         | `seq`  | INTEGER         | feed sequence of the write         |
+| `cards` | `doc`  | BLOB, key       | `DocID`                            |
+|         | `card` | BLOB            | `Card`, unsealed                   |
+|         | `seq`  | INTEGER         | feed sequence of the write         |
+| `mints` | `doc`  | BLOB            | `DocID`; key with `n`              |
+|         | `n`    | INTEGER         | position from 0, oldest first      |
+|         | `mint` | BLOB            | `Mint`, unsealed                   |
+|         | `seq`  | INTEGER         | feed sequence of the write         |
+| `feed`  | `seq`  | INTEGER, key    | autoincrement                      |
+|         | `doc`  | BLOB            | `DocID`                            |
+|         | `item` | BLOB            | `Item`, unsealed                   |
+
+A stored `Card`, `Mint` or `Item` must decode with no bytes left over.
+
+Every write adds one `feed` row and changes one table in one transaction;
+the row's `seq` is the write's sequence.
+
+| Write         | Feed item                   | Table change                  |
+| ------------- | --------------------------- | ----------------------------- |
+| set a head    | `Head`                      | upsert into `docs`            |
+| set a card    | `Card`, every field         | upsert into `cards`           |
+| add a version | `Mints`, every version      | insert into `mints`           |
+| delete        | `Deleted`                   | delete from `docs` only       |
+
+## Wire
+
+### Transport
+
+Plain HTTP with no authentication. The device's base URL is the first line
+of its `server` file, with any trailing `/` removed. The server listens on
+`127.0.0.1:7830` unless given `--address`.
+
+| Method | Route               | Request body        | Answers           |
+| ------ | ------------------- | ------------------- | ----------------- |
+| `POST` | `/v1/message`       | sealed request      | 200, 400          |
+| `GET`  | `/v1/object/<hash>` | none                | 200, 400, 404     |
+| `PUT`  | `/v1/object/<hash>` | the object's bytes  | 204, 400, 422, 500|
+
+- `<hash>` is 64 lowercase hex digits; any other is 400.
+- `POST`: the body is a sealed `Message::Request`; the 200 body is a
+  sealed `Message::Response`. A body that does not open as a request gets
+  400 with an empty body.
+- `GET`: 200 with the object's bytes, or 404. The device refuses bytes
+  whose hash is not the name.
+- `PUT`: 204 once stored; 422 if the bytes' hash is not the name or the
+  write fails; 500 if the server's task fails.
+
+The routes are `wire::MESSAGES` and `wire::OBJECTS`.
+
+### Message (kind 8)
+
+| Field     | Encoding                | Notes                       |
+| --------- | ----------------------- | --------------------------- |
+| direction | `uint`                  | 0 request, 1 response       |
+| payload   | `Request` or `Response` |                             |
+| ext       | `ext`                   | no defined tags; dropped    |
+
+Any other direction is `Range`. Requests, responses and items have no map
+of their own. Every tag below is a `uint`; any other is `Range`.
+
+### Request
+
+| Tag | Request  | Fields after the tag                               |
+| --- | -------- | -------------------------------------------------- |
+| 0   | `Hello`  | `Hello`                                            |
+| 1   | `Have`   | `[hash]`                                           |
+| 2   | `Commit` | doc `raw 16`, has base `bool`, base, head `hash`   |
+| 3   | `Feed`   | since `uint`, wait `bool`                          |
+| 4   | `Delete` | doc `raw 16`                                       |
+| 5   | `Card`   | doc `raw 16`, fields `uint16`, `Card`              |
+| 6   | `Mint`   | doc `raw 16`, `Mint`                               |
+
+In `Commit`, base is a `hash` present only if has base. In `Card`, fields
+holds card field bits.
+
+### Response
+
+| Tag | Response   | Fields after the tag                        |
+| --- | ---------- | ------------------------------------------- |
+| 0   | `Hello`    | `Hello`                                     |
+| 1   | `Missing`  | `[hash]`                                    |
+| 2   | `Ack`      | seq `uint`                                  |
+| 3   | `Conflict` | has head `bool`, head `hash` if has head    |
+| 4   | `Feed`     | `[Item]`, next `uint`                       |
+| 5   | `Refused`  | reason `str`                                |
+
+### Item
+
+| Tag | Item      | Fields after the tag           |
+| --- | --------- | ------------------------------ |
+| 0   | `Head`    | doc `raw 16`, head `hash`      |
+| 1   | `Deleted` | doc `raw 16`                   |
+| 2   | `Card`    | doc `raw 16`, `Card`           |
+| 3   | `Mints`   | doc `raw 16`, `[Mint]`         |
+
+### Hello
+
+| Field   | Encoding             | Notes                          |
+| ------- | -------------------- | ------------------------------ |
+| device  | `raw 16`             | the sender's `DeviceID`        |
+| low     | `uint16`             | oldest protocol spoken         |
+| high    | `uint16`             | newest protocol spoken         |
+| schemas | `[uint8, uint8]`     | kind byte, newest schema       |
+| source  | `str`                | where the sender's source is   |
+| ext     | `ext`                | no defined tags; dropped       |
+
+A schema entry whose kind byte is not a `Kind` this build knows is skipped.
+
+`wire::PROTOCOL` is (1, 1). Both the device and the server list `Tree` 1
+and `Head` 1. The server's device id is 16 zero bytes. Two hellos agree
+on the highest protocol in both ranges, if any; the device stops when
+there is none. The schema of a kind both read is the lower of the two
+listed, and none if either side does not list it.
+
+### Exchanges
+
+Each device pass starts with `Hello`. Then, per command:
+
+- push: `Have` with the hashes the server may need; `PUT` of each missing
+  object; `Commit` if the base is not the head; `Card` with the changed
+  fields, if any; then `Mint` for each version not yet sent, in order;
+- delete: `Delete`;
+- pull: `Feed` with wait false; then `GET` of each object the device
+  lacks.
+
+The server answers:
+
+| Request  | Response                                                  |
+| -------- | --------------------------------------------------------- |
+| `Hello`  | `Hello`, its own                                          |
+| `Have`   | `Missing`, the hashes it does not hold                    |
+| `Commit` | `Ack`, `Conflict` or `Refused`, below                     |
+| `Feed`   | `Feed`: items after `since`, oldest first                 |
+| `Delete` | `Ack`                                                     |
+| `Card`   | `Ack`, or `Refused` if the document has no head           |
+| `Mint`   | `Ack` or `Refused`, below                                 |
+
+Any error is `Refused` with its message.
+
+- `Commit`: `Ack` with the head's sequence if the head is already the
+  server's; else `Conflict` with the server's head (none if it has none)
+  if that is not the base; else `Refused` unless the head descends from
+  the base; else `Ack` with the new sequence. The head descends if the
+  server holds it and its tree, and, with a base, following
+  `Head.parent` through heads it holds reaches the base.
+- `Feed`: `next` is the sequence of the last item, or `since` if there
+  are none.
+- `Card`: the server's card takes the fields the bits name, or the whole
+  card if it has none. `Ack` carries the new sequence, or the card's
+  sequence if nothing changed.
+- `Mint`: a version whose number the server holds is `Ack` with its
+  sequence if the head matches, else `Refused`. A new version is `Ack`ed
+  only if its number follows the latest by one major, minor or patch bump
+  (0.1.0 for the first), the document has a head, the server holds the
+  version's head and its tree, and that head is not the latest version's.
+
+## Test vectors
+
+`crates/core/tests/vectors.txt` pins one sealed sample per line as
+`name | hex | blake3 hash`. Lines starting with `#` are comments.
+`crates/core/tests/vectors.rs` builds the samples, in the same order.
+
+- Vectors are appended, never re-blessed in place.
+- `PINNED`, the revision the vectors are written at, must equal
+  `REVISION`. A revision bump adds vectors for it and an entry in the
+  device store's `READS`.
+- A change to any encoder changes a vector and bumps `REVISION`, with a
+  converter or a `READS` entry. So does a new reference to stored objects
+  that an older build would not keep, even with unchanged bytes.
+- The tests check that the samples and vectors match in number and order,
+  that each sample encodes to its pinned hex and hash, and that each
+  pinned vector opens and seals back to the same bytes.
+
+The pinned samples: note tree, pdf tree, insert, remove, batch, meta,
+profile, head, refs, versioned meta, printed meta, placed tree, portal
+tree, linked meta, raster tree, buffer, based refs, synced meta.
+
+Three of them, byte by byte:
+
+```
+remove   03 01 01 01 00
+         kind 3, schema 1, Remove, id 1, empty map
+
+profile  06 01 01 02 02 01 01 04 01 00
+         kind 6, schema 1, clock 1, map of 2 entries:
+         THUMBS (2) length 1 value 1, OPEN (4) length 1 value 0
+
+meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
+         80 02 01 04 fe 01 01 03
+         the map of 7 entries, in order 2, 6, 8, 126, 128, 256, 254
+```
+
+## Open points
+
+- `Ext`'s doc comment says unknown tags round-trip, but only `Meta` and
+  `Profile` keep them; every other record drops tags it does not know.
+- `Error::Critical` reads "unknown critical extension", but the decoder
+  refuses every odd tag. There is no list of known critical tags.
+- Tag values are read with different strictness: a bad `PLACE` refuses the
+  whole tree, while bad `BASE`, `PRINT` and `Meta` values read as absent.
+  `LAST` and `SYNCED` ignore trailing bytes; `PLACE`, `PRINT`, `PAGES`,
+  `MINTS` and `LINKS` do not.
+- `Meta`'s doc comment says tags from newer builds are kept, but a `PAGES`
+  or `LAST` value this build cannot read is dropped on rewrite, and a
+  non-empty `HIDDEN` or `LOCKED` value is rewritten empty.
+- The `REVISION` history does not name `Mint` tag `PRINT`, nor the earlier
+  `LAST` value without a page, which `meta.rs` says is not read.
+- `Request::Feed` carries `wait`, documented as waiting for a change; the
+  server ignores it and answers at once.
+- The vectors' header says there is one sample of every object kind;
+  `Message` (kind 8) has none.
+- The vectors' header says an encoder change changes a vector, but vectors
+  are never re-blessed and every sample must still encode as pinned. The
+  code does not say how a change to an existing sample's bytes is pinned.

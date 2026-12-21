@@ -5,11 +5,17 @@
 //! always sees the writes asked for before it. Under the store's directory:
 //!
 //! - `FORMAT`: the layout's generation and the codec's revision
+//! - `LOCK`: held while a build has the store open
 //! - `device`: the device's identity
-//! - `objects/`: trees and heads, named by hash
-//! - `docs/<doc>/refs`: the latest checkpoint and the journal record it ends at
+//! - `objects/`: trees, heads and files (PDFs, images), named by hash
+//! - `docs/<doc>/refs`: the latest checkpoint, the journal record it ends
+//!   at, and the checkpoint the server last acknowledged
 //! - `docs/<doc>/meta`: the document's catalog entry
 //! - `docs/<doc>/journal/`: the edits since that checkpoint
+//! - `buffer` and `profile`: the selection buffer and the device's settings
+//! - `server` and `cursor`: the server to back up to, and how far its feed
+//!   was pulled
+//! - `coverless`, `covering`, `suspect`: previews that stopped the app
 //!
 //! Loading a document opens its checkpoint and replays its journal, in
 //! order, up to the first record that does not apply or does not follow the

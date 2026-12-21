@@ -455,12 +455,13 @@ impl Decode for Hello {
         };
         let protocol = (short(r)?, short(r)?);
         let count = r.count()?;
-        let schemas = (0..count)
-            .map(|_| {
-                let kind = Kind::from_byte(byte(r)?).ok_or(Error::Range)?;
-                Ok((kind, byte(r)?))
-            })
-            .collect::<Result<Vec<(Kind, u8)>>>()?;
+        let listed = (0..count)
+            .map(|_| Ok((byte(r)?, byte(r)?)))
+            .collect::<Result<Vec<(u8, u8)>>>()?;
+        let schemas = listed
+            .into_iter()
+            .filter_map(|(kind, schema)| Some((Kind::from_byte(kind)?, schema)))
+            .collect();
         let source = r.str()?;
         r.get::<Ext>()?;
         Ok(Hello {
@@ -537,6 +538,28 @@ mod test {
             "unknown there"
         );
         assert_eq!(device.agree(&hello((4, 5), Vec::new())), None);
+    }
+
+    #[test]
+    fn a_hello_naming_kinds_this_build_does_not_know_still_reads() {
+        let mut w = Writer::new();
+        w.raw(&[7; 16]);
+        [1, 2, 2]
+            .into_iter()
+            .for_each(|n| w.uint(n));
+        [(Kind::Tree as u64, 2), (200, 1)]
+            .into_iter()
+            .for_each(|(kind, schema)| {
+                w.uint(kind);
+                w.uint(schema);
+            });
+        w.str("https://example.org/source");
+        w.put(&Ext::default());
+        let bytes = w.finish();
+        let read = Reader::new(&bytes)
+            .get::<Hello>()
+            .unwrap();
+        assert_eq!(read.schemas, vec![(Kind::Tree, 2)]);
     }
 
     #[test]

@@ -411,7 +411,13 @@ impl App {
             Report::Link(online) => {
                 self.desk.link(online, &self.ports);
                 self.settings.server().link(online);
+                self.shelf.link(online);
                 None
+            },
+            Report::Found(query, hits) => {
+                let shown = self.shelf.found(&query, hits);
+                let library = self.view == View::Library;
+                (shown && library).then(|| (self.area(), Class::Ui))
             },
             Report::Paired(paired) => {
                 if let Ok((address, token)) = &paired {
@@ -695,7 +701,7 @@ impl App {
             ) => false,
             Report::Rendered(_) | Report::Filed(..) | Report::Quit => false,
             Report::Answered(..) | Report::Backing(..) => false,
-            Report::Paired(_) => false,
+            Report::Paired(_) | Report::Found(..) => false,
             Report::Link(_) => false,
             Report::Tiers(..) => false,
             _ => true,

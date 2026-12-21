@@ -23,15 +23,18 @@ use crate::canvas::paper::Paper;
 use crate::library::about;
 use crate::library::about::About;
 use crate::library::catalog::Catalog;
+use crate::library::content::Hits;
 use crate::library::grid;
 use crate::library::grid::Card;
 use crate::library::search;
+use crate::library::search::Chosen;
 use crate::library::search::Search;
 use crate::library::select;
 use crate::library::select::Batch;
 use crate::library::select::Selection;
 use crate::os::clock::day;
 use crate::ports::Arrival;
+use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::ui::geom::Area;
@@ -146,6 +149,17 @@ impl Preview {
 }
 
 impl Shelf {
+    /// Takes the server as in reach, or not.
+    pub(crate) fn link(&mut self, online: bool) {
+        self.search.link(online);
+    }
+
+    /// Takes what a search of content for `query` found; whether it is the
+    /// one shown.
+    pub(crate) fn found(&mut self, query: &str, hits: Hits) -> bool {
+        self.search.found(query, hits) && self.screen == 0
+    }
+
     /// Every document in the catalog, hidden or not.
     pub(crate) fn docs(&self) -> Vec<DocID> {
         self.catalog
@@ -290,7 +304,15 @@ impl Shelf {
                 Outcome::Drawn(None)
             },
             Id::Search(id) => match self.search.tap(id) {
-                Some(doc) => Outcome::Open(doc.into(), None),
+                Some(Chosen::Doc(doc)) => Outcome::Open(doc.into(), None),
+                Some(Chosen::Place(path)) => {
+                    let to = Location::from(&path);
+                    Outcome::Open(to, None)
+                },
+                Some(Chosen::Content(query)) => {
+                    ports.search(query);
+                    Outcome::Drawn(None)
+                },
                 None => Outcome::Drawn(None),
             },
             Id::Screen(n) => {

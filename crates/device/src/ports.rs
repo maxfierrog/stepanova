@@ -21,12 +21,14 @@ use stepanova_core::link::Link;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
+use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Mint;
+use stepanova_core::wire::Hit;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::TierState;
 
@@ -94,6 +96,9 @@ pub(crate) enum Report {
     Backing(Asked, bool),
     /// The server can be reached, or cannot.
     Link(bool),
+    /// What a search of content for a query found, best first, or why it
+    /// found nothing.
+    Found(String, Result<Vec<Hit>, String>),
     /// The device was paired with the server at an address, which gave it
     /// a token; or why it was not.
     Paired(Result<(String, String), String>),
@@ -177,8 +182,20 @@ pub(crate) struct Ports {
 /* IMPLEMENTATIONS */
 
 impl From<&Origin> for Location {
+    /// Where `origin` leads: where its path does, in the version it names.
     fn from(origin: &Origin) -> Self {
-        let path = &origin.path;
+        Self {
+            version: Some(origin.version.head),
+            ..Location::from(&origin.path)
+        }
+    }
+}
+
+impl From<&Path> for Location {
+    /// Where `path` leads, in the working copy: to the region its shape
+    /// selects of its glyph, or, for all of a glyph, to the corner of the
+    /// glyph at its top, a page or a turn.
+    fn from(path: &Path) -> Self {
         let owner = path
             .chain
             .last()
@@ -186,11 +203,14 @@ impl From<&Origin> for Location {
             .unwrap_or(GlyphID::ROOT);
         let region = match &path.sel {
             Selector::Shape(shape) => Some((owner, shape.bounds())),
-            Selector::Whole | Selector::Unknown { .. } => None,
+            Selector::Whole | Selector::Unknown { .. } => path
+                .chain
+                .first()
+                .map(|top| (*top, Rect::default())),
         };
         Self {
-            version: Some(origin.version.head),
             doc: path.doc,
+            version: None,
             region,
         }
     }
@@ -307,6 +327,12 @@ impl Ports {
     pub(crate) fn pose(&self, doc: DocID) {
         self.back(Command::Push(doc));
         self.back(Command::Asks);
+    }
+
+    /// Searches the content of every document for `query` on the server;
+    /// the app hears what it found ([`Report::Found`]).
+    pub(crate) fn search(&self, query: String) {
+        self.back(Command::Search(query));
     }
 
     /// Takes back what the store lists to take back.

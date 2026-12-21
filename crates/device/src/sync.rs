@@ -97,7 +97,7 @@ type Listed = (Hash, bool);
 /// What the sync thread is asked to do. A pass runs them in the phases
 /// [`Mirror::pass`] lists, whatever order they came in. Questions are not
 /// commands: the store lists them, and every pass reads the lists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Command {
     /// Pushes what the server lacks of a document.
     Push(DocID),
@@ -109,6 +109,8 @@ pub(crate) enum Command {
     Tiers(u64),
     /// Wakes the thread to the questions the store lists.
     Asks,
+    /// Searches the content of every document for a query.
+    Search(String),
 }
 
 /* API STRUCTURES */
@@ -287,8 +289,8 @@ impl Mirror {
         let pick = |kind: fn(&Command) -> bool| {
             commands
                 .iter()
-                .copied()
-                .filter(kind)
+                .filter(move |command| kind(command))
+                .cloned()
         };
         pick(|command| matches!(command, Command::Push(_)))
             .try_for_each(|command| self.perform(command, cursor))?;
@@ -300,7 +302,7 @@ impl Mirror {
         pick(|command| matches!(command, Command::Delete(_)))
             .chain(pick(|command| matches!(command, Command::Pull)))
             .chain(pick(|command| {
-                matches!(command, Command::Tiers(_))
+                matches!(command, Command::Tiers(_) | Command::Search(_))
             }))
             .try_for_each(|command| self.perform(command, cursor))
     }
@@ -308,10 +310,11 @@ impl Mirror {
     /// Runs `command`, logging why if the server refuses it. Fails only if
     /// the server or the store is lost.
     fn perform(&self, command: Command, cursor: &mut u64) -> Result<()> {
-        let done = match command {
-            Command::Tiers(since) => self.tiers(since),
-            Command::Delete(doc) => self.remove(doc),
-            Command::Push(doc) => self.push(doc),
+        let done = match &command {
+            Command::Search(query) => self.search(query.clone()),
+            Command::Tiers(since) => self.tiers(*since),
+            Command::Delete(doc) => self.remove(*doc),
+            Command::Push(doc) => self.push(*doc),
             Command::Pull => self.pull(cursor),
             Command::Asks => Ok(()),
         };
@@ -500,6 +503,24 @@ impl Mirror {
         let _ = self
             .reports
             .send(Report::Tiers(since, tiers));
+        Ok(())
+    }
+
+    /// Searches the content of every document for `query`, and reports
+    /// what the server found, or why it found nothing.
+    fn search(&self, query: String) -> Result<()> {
+        let found = match self
+            .remote
+            .ask(Request::Search(query.clone()))
+        {
+            Ok(Response::Hits(hits)) => Ok(hits),
+            Ok(other) => Err(format!("Unexpected answer: {other:?}")),
+            Err(e) if fatal(&e) => return Err(e),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        let _ = self
+            .reports
+            .send(Report::Found(query, found));
         Ok(())
     }
 
@@ -1113,7 +1134,7 @@ mod test {
         commands: &[Command],
         cursor: &mut u64,
     ) -> Result<()> {
-        let commands = commands.iter().copied().collect();
+        let commands = commands.iter().cloned().collect();
         mirror
             .pass(&commands, cursor, &mut Pace::default())
             .map(drop)
@@ -1752,6 +1773,32 @@ mod test {
         );
         assert_eq!(wait(false, long, true, ASKING), ASKING);
         assert_eq!(wait(false, RETRY, false, POLL), POLL);
+    }
+
+    #[test]
+    fn a_search_of_content_reports_what_the_server_found() {
+        let dir = scratch("searched");
+        let (_service, base) = served(&dir);
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (reports, heard) = channel();
+        let mirror =
+            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
+        let search = Command::Search("outer measure".into());
+        passed(&mirror, &[search], &mut 0).unwrap();
+        let found = heard
+            .try_iter()
+            .find_map(|report| match report {
+                Report::Found(query, hits) => Some((query, hits)),
+                _ => None,
+            });
+        let found = found.expect("told");
+        assert_eq!(
+            found,
+            ("outer measure".to_owned(), Ok(Vec::new()))
+        );
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

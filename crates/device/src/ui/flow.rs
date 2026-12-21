@@ -513,7 +513,8 @@ fn lines(
 /// Adds `unit`, pieces with no break between them, to the last of `rows`,
 /// which reaches `x`, or to a new row if it is a break or would pass
 /// `room`; a unit wider than the room on its own is added a piece at a
-/// time. A gap that would start a row, or pass the room, is dropped.
+/// time. A gap that would start a row, or pass the room, is dropped, and
+/// so is an indent left alone on its row.
 /// Returns how far the last row reaches.
 fn add<'a>(
     rows: &mut Vec<Vec<&'a Piece>>,
@@ -537,6 +538,12 @@ fn add<'a>(
     let full = x + wide > room && !start;
     if matches!(unit, [Piece::Space(_)]) && (full || start) {
         return x;
+    }
+    let lone = rows
+        .last()
+        .is_some_and(|row| matches!(row[..], [Piece::Indent(_)]));
+    if full && lone {
+        rows.pop();
     }
     if full {
         rows.push(Vec::new());
@@ -788,6 +795,20 @@ mod test {
         let sunk = area.bottom() - 24.0;
         assert!(fit < 0.25, "scaled to fit: {fit}");
         assert!((sunk - 30.0 * fit).abs() < 1.0, "sinks {sunk}");
+    }
+
+    #[test]
+    fn an_indent_is_dropped_rather_than_left_alone_on_a_row() {
+        let code = format!("        {}", "x".repeat(66));
+        let blocks = vec![Block::Code {
+            lang: String::new(),
+            text: code,
+        }];
+        let laid = flow(&blocks, 1220.0, 30.0);
+        let xs = texts(&laid);
+        assert_eq!(xs.len(), 1, "one word: {xs:?}");
+        assert!(xs[0].0 < 5.0, "at the start of its row");
+        assert!(laid.height < 50.0, "one row: {}", laid.height);
     }
 
     #[test]

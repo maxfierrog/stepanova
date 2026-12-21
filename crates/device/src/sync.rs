@@ -17,6 +17,8 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::error;
+use std::fmt;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
@@ -129,6 +131,11 @@ struct Pace {
     due: BTreeMap<Listed, (Instant, Duration)>,
 }
 
+/// Why a pass ended at its hello though the server answered: not as one
+/// this build can talk to. The link counts as down.
+#[derive(Debug)]
+struct Unheard(String);
+
 /// What the feed says of one document, folded to the latest.
 #[derive(Default)]
 struct Latest {
@@ -215,7 +222,8 @@ impl Mirror {
             if pulls && passed.is_ok() {
                 pulled = Instant::now();
             }
-            let link = !matches!(&passed, Err(e) if lost(e));
+            let unheard = |e: &Error| lost(e) || e.is::<Unheard>();
+            let link = !matches!(&passed, Err(e) if unheard(e));
             if linked.replace(link) != Some(link) {
                 let _ = self
                     .reports
@@ -251,12 +259,21 @@ impl Mirror {
     ) -> Result<()> {
         let ours = hello(self.device);
         let request = Request::Hello(ours.clone());
-        let Response::Hello(theirs) = self.remote.ask(request)? else {
-            bail!("The server did not say hello.");
+        let theirs = match self.remote.ask(request) {
+            Ok(Response::Hello(theirs)) if ours.agree(&theirs).is_some() => {
+                theirs
+            },
+            Ok(Response::Hello(_)) => {
+                let why = "The server speaks no protocol this build does.";
+                return Err(Unheard(why.to_owned()).into());
+            },
+            Ok(other) => {
+                let why = format!("The server did not say hello: {other:?}");
+                return Err(Unheard(why).into());
+            },
+            Err(e) if lost(&e) => return Err(e),
+            Err(e) => return Err(Unheard(format!("{e:#}")).into()),
         };
-        if ours.agree(&theirs).is_none() {
-            bail!("The server speaks no protocol this build does.");
-        }
         let server = theirs.device;
         let served = self.ask(|reply| Task::Serve { reply, server })?;
         let Some(rebased) = served else {
@@ -758,6 +775,14 @@ impl Mirror {
         docs::wait(&self.store, task)
     }
 }
+
+impl fmt::Display for Unheard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl error::Error for Unheard {}
 
 impl Pace {
     /// Those of `listed`, every question listed, that are due `now`; every
@@ -1277,6 +1302,28 @@ mod test {
         format!("http://{address}")
     }
 
+    /// A server that says hello to everything, speaking only a protocol
+    /// no build speaks; its address.
+    fn foreign() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            listener
+                .incoming()
+                .map_while(Result::ok)
+                .for_each(|stream| {
+                    let ours = hello(DeviceID::new([9; 16]));
+                    let theirs = Hello {
+                        protocol: (99, 99),
+                        ..ours
+                    };
+                    let hello = Response::Hello(theirs);
+                    answer(&stream, &seal(&Message::Response(hello)));
+                });
+        });
+        format!("http://{address}")
+    }
+
     /// Reads one request from `stream`, then answers it with `body` and
     /// closes the connection.
     fn answer(mut stream: &TcpStream, body: &[u8]) {
@@ -1705,6 +1752,23 @@ mod test {
         );
         assert_eq!(wait(false, long, true, ASKING), ASKING);
         assert_eq!(wait(false, RETRY, false, POLL), POLL);
+    }
+
+    #[test]
+    fn a_server_this_build_cannot_talk_to_shows_the_link_down() {
+        let dir = scratch("foreign");
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (reports, heard) = channel();
+        let remote = Remote::new(&foreign());
+        let mirror = Mirror::new(remote, tasks.clone(), reports, device);
+        let commands = mirror.spawn(Vec::new(), 0);
+        let link = heard
+            .recv_timeout(Duration::from_secs(10))
+            .ok();
+        assert!(matches!(link, Some(Report::Link(false))), "down");
+        drop((commands, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

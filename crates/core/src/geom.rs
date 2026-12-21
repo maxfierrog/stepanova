@@ -6,6 +6,10 @@
 //! stored as sp always maps back to the same pixel. A [`Place`] is where a
 //! glyph sits in its parent: an exact scale, then a move.
 
+use std::ops::Add;
+use std::ops::Neg;
+use std::ops::Sub;
+
 use crate::codec::Decode;
 use crate::codec::Encode;
 use crate::codec::Error;
@@ -235,6 +239,54 @@ impl Decode for Point {
     }
 }
 
+impl Add for Sp {
+    type Output = Sp;
+
+    fn add(self, other: Sp) -> Sp {
+        Sp(self.0 + other.0)
+    }
+}
+
+impl Sub for Sp {
+    type Output = Sp;
+
+    fn sub(self, other: Sp) -> Sp {
+        Sp(self.0 - other.0)
+    }
+}
+
+impl Neg for Sp {
+    type Output = Sp;
+
+    fn neg(self) -> Sp {
+        Sp(-self.0)
+    }
+}
+
+impl Add for Point {
+    type Output = Point;
+
+    fn add(self, other: Point) -> Point {
+        Point::new(self.x + other.x, self.y + other.y)
+    }
+}
+
+impl Sub for Point {
+    type Output = Point;
+
+    fn sub(self, other: Point) -> Point {
+        Point::new(self.x - other.x, self.y - other.y)
+    }
+}
+
+impl Neg for Point {
+    type Output = Point;
+
+    fn neg(self) -> Point {
+        Point::new(-self.x, -self.y)
+    }
+}
+
 impl Rect {
     /// Whether `p` lies inside.
     pub fn holds(&self, p: Point) -> bool {
@@ -244,11 +296,16 @@ impl Rect {
 
     /// The rectangle moved by `by`.
     pub fn moved(self, by: Point) -> Rect {
-        let at = |p: Point| Point::new(Sp(p.x.0 + by.x.0), Sp(p.y.0 + by.y.0));
         Rect {
-            min: at(self.min),
-            max: at(self.max),
+            min: self.min + by,
+            max: self.max + by,
         }
+    }
+
+    /// Its width and height.
+    pub fn size(&self) -> (Sp, Sp) {
+        let size = self.max - self.min;
+        (size.x, size.y)
     }
 
     /// The smallest rectangle holding both.
@@ -269,7 +326,7 @@ impl Rect {
 impl Shape {
     /// The shape moved by `by`.
     pub fn moved(&self, by: Point) -> Shape {
-        let at = |p: &Point| Point::new(Sp(p.x.0 + by.x.0), Sp(p.y.0 + by.y.0));
+        let at = |p: &Point| *p + by;
         match self {
             Shape::Lasso(points) => {
                 Shape::Lasso(points.iter().map(at).collect())
@@ -278,6 +335,20 @@ impl Shape {
                 min: at(&rect.min),
                 max: at(&rect.max),
             }),
+        }
+    }
+
+    /// The points along its edge, in order: a rectangle's four corners
+    /// from its least, or a lasso's points.
+    pub fn corners(&self) -> Vec<Point> {
+        match self {
+            Shape::Rect(rect) => vec![
+                rect.min,
+                Point::new(rect.max.x, rect.min.y),
+                rect.max,
+                Point::new(rect.min.x, rect.max.y),
+            ],
+            Shape::Lasso(points) => points.clone(),
         }
     }
 

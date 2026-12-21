@@ -77,7 +77,7 @@ pub fn capture(
         return None;
     }
     let bounds = shape.bounds();
-    let back = Point::new(Sp(-bounds.min.x.0), Sp(-bounds.min.y.0));
+    let back = -bounds.min;
     let copies = under
         .map(|body| Tree::leaf(GlyphID(0), body))
         .into_iter()

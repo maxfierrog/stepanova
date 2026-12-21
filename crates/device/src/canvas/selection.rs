@@ -107,15 +107,7 @@ impl Selection {
     /// The outline as the panel shows it at `view`: a thin line along the
     /// shape, closed.
     pub(crate) fn outline(&self, view: &Viewport) -> Option<ink::Shape> {
-        let corners: Vec<Point> = match &self.shape {
-            Shape::Lasso(points) => points.clone(),
-            Shape::Rect(rect) => vec![
-                rect.min,
-                Point::new(rect.max.x, rect.min.y),
-                rect.max,
-                Point::new(rect.min.x, rect.max.y),
-            ],
-        };
+        let corners = self.shape.corners();
         let mark = ink::Mark::ink(ink::Width::Thin, ink::Color::Black);
         ink::outline(&corners, mark, view)
     }

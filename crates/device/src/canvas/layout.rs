@@ -94,6 +94,12 @@ impl Layout {
         Some(*at)
     }
 
+    /// The frame under `at`, as [`Layout::at`] has it, and where it starts.
+    pub(crate) fn under(&self, at: Point) -> Option<(GlyphID, Point)> {
+        let frame = self.at(at)?;
+        Some((frame, self.offset(frame)?))
+    }
+
     /// The size of frame `id`, if it is a frame.
     pub(crate) fn size(&self, id: GlyphID) -> Option<(Sp, Sp)> {
         let (.., size) = self

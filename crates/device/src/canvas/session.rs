@@ -4,16 +4,16 @@
 //! column of boxes on the ground. A question's box is outlined; while it
 //! takes writing it reaches well below the writing, growing a screen at a
 //! time, and once sent it closes just under its cut, or under its writing
-//! if any is lower. An answer's box, and
-//! the sheet a sent question waits on, have no outline; the sheet shows
-//! the grey line naming the model tier and effort asked, over a progress
-//! mark. An answer is set on its sheet as rich text, in the reply
-//! typography, its grey line under it; its formulas are drawn from their
-//! stored figures once they are read. A question's cut is drawn where it
-//! was drawn, as a black line. Everything scales with the view. Each turn
-//! is a
-//! frame whose writing is in its own space. Sizes follow the session's
-//! width, so a session looks the same whatever width it was made at.
+//! if any is lower. An answer's box, and the sheet a sent question waits
+//! on, have no outline; the sheet shows the grey line naming the model
+//! tier and effort asked, over a progress mark. An answer is set on its
+//! sheet as rich text, in the reply typography, its grey line under it;
+//! its formulas are drawn from their stored figures once they are read. A
+//! question's cut is drawn where it was drawn, as a black line; what makes
+//! a stroke a cut, rather than writing, is decided here too. Everything
+//! scales with the view. Each turn is a frame whose writing is in its own
+//! space. Sizes follow the session's width, so a session looks the same
+//! whatever width it was made at.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -214,7 +214,7 @@ impl Turns {
             .iter()
             .filter_map(|(frame, bubble)| {
                 let (min, max) = (bubble.rect.min, bubble.rect.max);
-                Some(((*frame)?, min, (width, Sp(max.y.0 - min.y.0))))
+                Some(((*frame)?, min, (width, max.y - min.y)))
             })
             .collect();
         Some(Self {
@@ -338,7 +338,7 @@ impl Turns {
         if let Some(line) = &bubble.line {
             let kind =
                 Type::new(CAPTION.size * scale(1000) as f32 / 1000.0, 400.0);
-            let w = view.length(Sp(bubble.rect.max.x.0 - bubble.rect.min.x.0));
+            let w = view.length(bubble.rect.max.x - bubble.rect.min.x);
             let area = Area::sized(
                 x,
                 y + scale(below),
@@ -754,8 +754,8 @@ fn lowest(doc: &Doc, id: GlyphID, line: &[geom::Point]) -> i64 {
 /// Where `view` shows `rect`, in document space, on the screen.
 fn area(view: &Viewport, rect: Rect) -> Area {
     let corner = view.px(rect.min);
-    let w = view.length(Sp(rect.max.x.0 - rect.min.x.0));
-    let h = view.length(Sp(rect.max.y.0 - rect.min.y.0));
+    let w = view.length(rect.max.x - rect.min.x);
+    let h = view.length(rect.max.y - rect.min.y);
     Area::sized(corner.x, corner.y, w, h)
 }
 

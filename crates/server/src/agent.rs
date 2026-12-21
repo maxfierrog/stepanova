@@ -290,7 +290,8 @@ fn mark(
                 max: through(corner, &outer),
             };
             let mask = mask.map(|shape| {
-                corners(shape)
+                shape
+                    .corners()
                     .into_iter()
                     .map(|point| through(point, chain))
                     .collect()
@@ -309,19 +310,6 @@ fn mark(
     }
 }
 
-/// The outline of `shape`: a lasso's points, or a rectangle's corners.
-fn corners(shape: &Shape) -> Vec<Point> {
-    match shape {
-        Shape::Rect(rect) => vec![
-            rect.min,
-            Point::new(rect.max.x, rect.min.y),
-            rect.max,
-            Point::new(rect.min.x, rect.max.y),
-        ],
-        Shape::Lasso(points) => points.clone(),
-    }
-}
-
 /// The spots of `stroke`, taken out through `chain`, each with the width
 /// its pressure gives it there: twice the radius the brush gives it.
 fn dabs(stroke: &Stroke, chain: &[Place]) -> Vec<Dab> {
@@ -331,12 +319,13 @@ fn dabs(stroke: &Stroke, chain: &[Place]) -> Vec<Dab> {
         .fold((1i128, 1i128), |(n, d), (num, den)| {
             (n * i128::from(num), d * i128::from(den))
         });
-    let (min, max) = (stroke.brush.min.0, stroke.brush.max.0);
     stroke
         .spots()
         .map(|spot| {
-            let radius = min + (max - min) * i64::from(spot.pressure) / 65_535;
-            let pressed = 2 * radius;
+            let pressed = 2 * stroke
+                .brush
+                .radius(spot.pressure)
+                .0;
             let width = (i128::from(pressed) * num / den.max(1)) as i64;
             (through(spot.at, chain), Sp(width))
         })

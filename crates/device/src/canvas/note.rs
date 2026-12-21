@@ -247,15 +247,9 @@ impl Note {
         let framed = self
             .layout
             .as_ref()
-            .and_then(|layout| {
-                let frame = layout.at(first.unwrap_or_default())?;
-                Some((frame, layout.offset(frame)?))
-            });
+            .and_then(|layout| layout.under(first.unwrap_or_default()));
         let (parent, stroke) = match framed {
-            Some((frame, offset)) => {
-                let back = geom::Point::new(Sp(-offset.x.0), Sp(-offset.y.0));
-                (frame, stroke.moved(back))
-            },
+            Some((frame, offset)) => (frame, stroke.moved(-offset)),
             None => (GlyphID::ROOT, stroke),
         };
         let edit = Edit::Insert {
@@ -278,14 +272,10 @@ impl Note {
         params: Params,
     ) -> Option<Area> {
         let layout = self.layout.as_ref()?;
-        let turn = layout.at(stroke.spots().next()?.at)?;
-        let offset = layout.offset(turn)?;
-        let local = |at: geom::Point| {
-            geom::Point::new(Sp(at.x.0 - offset.x.0), Sp(at.y.0 - offset.y.0))
-        };
+        let (turn, offset) = layout.under(stroke.spots().next()?.at)?;
         let points = stroke
             .spots()
-            .map(|spot| local(spot.at))
+            .map(|spot| spot.at - offset)
             .collect();
         let (width, _) = layout.size(turn)?;
         let line = line(points, width)?;
@@ -327,10 +317,9 @@ impl Note {
             Sp((bounds.min.x.0 + bounds.max.x.0) / 2),
             Sp((bounds.min.y.0 + bounds.max.y.0) / 2),
         );
-        let framed = layout
-            .at(middle)
-            .and_then(|frame| Some((frame, layout.offset(frame)?)));
-        framed.unwrap_or((GlyphID::ROOT, geom::Point::default()))
+        layout
+            .under(middle)
+            .unwrap_or((GlyphID::ROOT, geom::Point::default()))
     }
 
     /// The glyphs `shape`, drawn in document space, covers on what it takes
@@ -340,8 +329,7 @@ impl Note {
         shape: &geom::Shape,
     ) -> (GlyphID, Vec<GlyphID>) {
         let (owner, corner) = self.owner(shape);
-        let back = geom::Point::new(Sp(-corner.x.0), Sp(-corner.y.0));
-        let local = shape.moved(back);
+        let local = shape.moved(-corner);
         (owner, capture::covers(&self.doc, owner, &local))
     }
 
@@ -353,10 +341,8 @@ impl Note {
         let at = place.apply(geom::Point::default());
         let (frame, place) = match &self.layout {
             Some(layout) => {
-                let frame = layout.at(at)?;
-                let offset = layout.offset(frame)?;
-                let back = geom::Point::new(Sp(-offset.x.0), Sp(-offset.y.0));
-                (frame, place.moved(back))
+                let (frame, offset) = layout.under(at)?;
+                (frame, place.moved(-offset))
             },
             None => (GlyphID::ROOT, place),
         };
@@ -730,10 +716,7 @@ impl Note {
                     Sp(at.y.0 + raster.height.0),
                 );
                 let (a, b) = (view.px(at), view.px(end));
-                let back = geom::Point::new(
-                    Sp(frame.x.0 - at.x.0),
-                    Sp(frame.y.0 - at.y.0),
-                );
+                let back = frame - at;
                 let sunk = Sunk {
                     area: Area::new(a.x, a.y, b.x - 1, b.y - 1),
                     mask: mask.map(|mask| mask.moved(back)),
@@ -794,10 +777,7 @@ impl Note {
             .place(id)
             .unwrap_or(Place::IDENTITY);
         let corner = place.apply(geom::Point::default());
-        geom::Point::new(
-            Sp(frame.x.0 + corner.x.0),
-            Sp(frame.y.0 + corner.y.0),
-        )
+        frame + corner
     }
 
     /// The rasters on the note, under its ink, each with where it lands on
@@ -1069,8 +1049,8 @@ mod test {
         );
         let png = Hash::of(b"png");
         let raster = Raster {
-            height: Sp(to.y.0 - from.y.0),
-            width: Sp(to.x.0 - from.x.0),
+            height: to.y - from.y,
+            width: to.x - from.x,
             px: (4, 4),
             png,
         };
@@ -1117,8 +1097,8 @@ mod test {
         );
         let png = Hash::of(b"png");
         let raster = Raster {
-            height: Sp(to.y.0 - from.y.0),
-            width: Sp(to.x.0 - from.x.0),
+            height: to.y - from.y,
+            width: to.x - from.x,
             px: (4, 4),
             png,
         };
@@ -1376,8 +1356,8 @@ mod test {
             view.sp(Point::new(to.0, to.1)),
         );
         let raster = Raster {
-            height: Sp(to.y.0 - from.y.0),
-            width: Sp(to.x.0 - from.x.0),
+            height: to.y - from.y,
+            width: to.x - from.x,
             px: (4, 4),
             png,
         };

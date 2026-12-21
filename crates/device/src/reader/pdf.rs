@@ -197,8 +197,8 @@ impl Book {
         scale: f32,
     ) -> Option<(Vec<u8>, Sheet)> {
         let points = |sp: Sp| sp.0 as f32 / BP as f32;
-        let wide = points(Sp(region.max.x.0 - region.min.x.0));
-        let tall = points(Sp(region.max.y.0 - region.min.y.0));
+        let wide = points(region.max.x - region.min.x);
+        let tall = points(region.max.y - region.min.y);
         let scale = scale.min(EDGE / wide.max(tall).max(1.0));
         let px = |v: f32| (v * scale).round() as i32;
         let (x, y) = (px(points(region.min.x)), px(points(region.min.y)));

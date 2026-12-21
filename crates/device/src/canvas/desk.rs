@@ -18,7 +18,6 @@ use stepanova_core::digest::digest;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom;
 use stepanova_core::geom::Place;
-use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
@@ -584,8 +583,8 @@ impl Desk {
         let region = region.moved(corner);
         let view = self.sheet.note.view();
         let (wide, tall) = (
-            view.length(Sp(region.max.x.0 - region.min.x.0)),
-            view.length(Sp(region.max.y.0 - region.min.y.0)),
+            view.length(region.max.x - region.min.x),
+            view.length(region.max.y - region.min.y),
         );
         let row = ((size.1 - tall) / 2).max(0);
         let view = view.top(region.min.y, row);
@@ -725,7 +724,7 @@ impl Desk {
     /// shows within it, put in the store.
     fn ground(&self, chosen: &Selection, ports: &Ports) -> Option<Ground> {
         let corner = self.corner(chosen.owner)?;
-        let back = geom::Point::new(Sp(-corner.x.0), Sp(-corner.y.0));
+        let back = -corner;
         let shape = chosen.shape.moved(back);
         let (Some(reading), Some(page)) =
             (self.sheet.paper.book(), chosen.owner.number())
@@ -741,8 +740,8 @@ impl Desk {
         let book = reading.pages().book();
         let (png, image) = book.png(page as usize, region, scale)?;
         let raster = Raster {
-            height: Sp(region.max.y.0 - region.min.y.0),
-            width: Sp(region.max.x.0 - region.min.x.0),
+            height: region.max.y - region.min.y,
+            width: region.max.x - region.min.x,
             px: (image.width(), image.height()),
             png: ports.put(png)?,
         };
@@ -1429,12 +1428,13 @@ impl Desk {
         }
     }
 
-    /// Locks the note, as Lock in the library would.
+    /// The note's versions, oldest first.
     #[cfg(test)]
     pub(crate) fn mints(&self) -> &[Mint] {
         &self.sheet.entry.meta.mints
     }
 
+    /// Locks the note, as Lock in the library would.
     #[cfg(test)]
     pub(crate) fn lock(&mut self) {
         self.sheet.entry.meta.locked = true;

@@ -42,8 +42,8 @@ impl Viewport {
     /// The pixel showing document point `at`.
     pub(crate) fn px(&self, at: geom::Point) -> Point {
         let scale = self.scale();
-        let x = scale.px(Sp(at.x.0 - self.origin.x.0));
-        let y = scale.px(Sp(at.y.0 - self.origin.y.0));
+        let x = scale.px(at.x - self.origin.x);
+        let y = scale.px(at.y - self.origin.y);
         Point::new(x as i32, y as i32)
     }
 

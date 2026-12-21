@@ -17,6 +17,7 @@ use stepanova_core::hash::Hash;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::canvas::layout::Layout;
 use crate::ports::Ports;
@@ -44,7 +45,7 @@ pub(crate) struct Pages {
     rasters: HashMap<usize, Bitmap>,
     texts: HashMap<usize, Layer>,
     asked: HashMap<usize, Request>,
-    layout: Layout,
+    layout: Arc<Layout>,
     media: Hash,
     zoom: u32,
     book: Book,
@@ -72,7 +73,7 @@ impl Pages {
             asked: HashMap::new(),
             media: book.media(),
             zoom: 0,
-            layout,
+            layout: Arc::new(layout),
             book,
         }
     }
@@ -175,7 +176,7 @@ impl Pages {
         stroke: &Stroke,
         page: usize,
     ) -> Vec<(usize, Highlight)> {
-        let offset = self.layout.offset(page);
+        let offset = self.layout.corner(page);
         let spots: Vec<geom::Point> = stroke
             .spots()
             .map(|s| {
@@ -247,6 +248,11 @@ impl Pages {
         &self.layout
     }
 
+    /// Where the pages sit, shared with whatever else draws them.
+    pub(crate) fn shared(&self) -> Arc<Layout> {
+        Arc::clone(&self.layout)
+    }
+
     /// The PDF.
     pub(crate) fn book(&self) -> &Book {
         &self.book
@@ -300,7 +306,7 @@ impl Pages {
             true => Area::sized(0, 0, w, h),
             false => area.clip(frames.1).shift(-x, -y),
         };
-        let (ex, ey) = view.exact(self.layout.offset(page));
+        let (ex, ey) = view.exact(self.layout.corner(page));
         let shift = ((ex - ex.floor()) as f32, (ey - ey.floor()) as f32);
         let near = |s: (f32, f32)| {
             (s.0 - shift.0).abs() < SLACK && (s.1 - shift.1).abs() < SLACK
@@ -355,8 +361,8 @@ impl Pages {
     /// Where page `n` lands on the panel at `view`: every pixel it covers,
     /// even in part.
     pub(crate) fn area(&self, view: &Viewport, n: usize) -> Area {
-        let at = self.layout.offset(n);
-        let (w, h) = self.layout.size(n);
+        let at = self.layout.corner(n);
+        let (w, h) = self.layout.extent(n);
         let end = geom::Point::new(Sp(at.x.0 + w.0), Sp(at.y.0 + h.0));
         let ((x0, y0), (x1, y1)) = (view.exact(at), view.exact(end));
         let (left, top) = (x0.floor() as i32, y0.floor() as i32);
@@ -427,7 +433,7 @@ mod test {
         let ports = Ports::new(channel().0, channel().0, jobs);
         let frame = Area::sized(0, 0, 1620, 2160);
         let view = Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
-        let down = view.top(pages.layout().offset(2).y, 40);
+        let down = view.top(pages.layout().corner(2).y, 40);
         pages.prepare(&view, frame, &[(2, down)], &ports);
         let first: Vec<usize> = queue
             .try_iter()

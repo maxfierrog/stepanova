@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::f64::consts::FRAC_PI_2;
 use std::iter;
 use std::mem;
+use std::sync::Arc;
 
 use stepanova_core::capture;
 use stepanova_core::edit::Edit;
@@ -69,7 +70,7 @@ pub(crate) struct Note {
     images: HashMap<Hash, Option<Pixmap>>,
     sunk: Vec<Sunk>,
     shapes: BTreeMap<GlyphID, Shape>,
-    layout: Option<Layout>,
+    layout: Option<Arc<Layout>>,
     undone: Vec<Edit>,
     done: Vec<Edit>,
     view: Viewport,
@@ -127,7 +128,7 @@ impl Default for Note {
 impl Note {
     /// The document `doc`, its pages placed by `layout` if it is a PDF, seen
     /// from its origin, with an empty history.
-    pub(crate) fn open(doc: Doc, layout: Option<Layout>) -> Self {
+    pub(crate) fn open(doc: Doc, layout: Option<Arc<Layout>>) -> Self {
         let view = Viewport::default();
         let mut note = Self {
             scaled: HashMap::new(),
@@ -197,13 +198,18 @@ impl Note {
     pub(crate) fn add(&mut self, stroke: Stroke) -> Area {
         let settles = ink::settles(stroke.paint);
         let id = GlyphID(self.doc.next());
-        let (parent, stroke) = match &self.layout {
-            Some(layout) => {
-                let first = stroke.spots().next().map(|s| s.at);
-                let n = layout.page(first.unwrap_or_default());
-                let offset = layout.offset(n);
+        let first = stroke.spots().next().map(|s| s.at);
+        let framed = self
+            .layout
+            .as_ref()
+            .and_then(|layout| {
+                let frame = layout.at(first.unwrap_or_default())?;
+                Some((frame, layout.offset(frame)?))
+            });
+        let (parent, stroke) = match framed {
+            Some((frame, offset)) => {
                 let back = geom::Point::new(Sp(-offset.x.0), Sp(-offset.y.0));
-                (GlyphID::page(n as u32), stroke.moved(back))
+                (frame, stroke.moved(back))
             },
             None => (GlyphID::ROOT, stroke),
         };
@@ -254,8 +260,10 @@ impl Note {
             Sp((bounds.min.x.0 + bounds.max.x.0) / 2),
             Sp((bounds.min.y.0 + bounds.max.y.0) / 2),
         );
-        let page = layout.page(middle);
-        (GlyphID::page(page as u32), layout.offset(page))
+        let framed = layout
+            .at(middle)
+            .and_then(|frame| Some((frame, layout.offset(frame)?)));
+        framed.unwrap_or((GlyphID::ROOT, geom::Point::default()))
     }
 
     /// The glyphs `shape`, drawn in document space, covers on what it takes
@@ -484,26 +492,22 @@ impl Note {
         self.doc
             .kids(GlyphID::ROOT)
             .iter()
-            .flat_map(|id| match id.number() {
-                Some(n) => {
-                    let frame = self.frame(n);
-                    self.doc
-                        .kids(*id)
-                        .iter()
-                        .map(|kid| (*kid, frame))
-                        .collect()
-                },
+            .flat_map(|id| match self.frame(*id) {
+                Some(frame) => self
+                    .doc
+                    .kids(*id)
+                    .iter()
+                    .map(|kid| (*kid, frame))
+                    .collect(),
                 None => vec![(*id, geom::Point::default())],
             })
             .collect()
     }
 
-    fn frame(&self, page: u32) -> geom::Point {
-        self.layout
-            .as_ref()
-            .map_or(geom::Point::default(), |l| {
-                l.offset(page as usize)
-            })
+    /// Where frame `id`'s space starts in document space, if it is one of
+    /// the layout's frames.
+    fn frame(&self, id: GlyphID) -> Option<geom::Point> {
+        self.layout.as_ref()?.offset(id)
     }
 
     fn sync(&mut self, edit: &Edit) -> Area {
@@ -551,7 +555,7 @@ impl Note {
         let holder = |at: &GlyphID| {
             self.doc
                 .up(*at)
-                .filter(|up| *up != GlyphID::ROOT && up.number().is_none())
+                .filter(|up| *up != GlyphID::ROOT && self.frame(*up).is_none())
         };
         let top = iter::successors(Some(id), holder)
             .last()
@@ -559,8 +563,8 @@ impl Note {
         let frame = self
             .doc
             .up(top)
-            .and_then(GlyphID::number)
-            .map_or(geom::Point::default(), |n| self.frame(n));
+            .and_then(|up| self.frame(up))
+            .unwrap_or_default();
         (top, frame)
     }
 

@@ -6,6 +6,8 @@
 //! the same zoom goes through [`Reading::reach`], which moves the view by
 //! whole pixels, so the pages already rendered keep their pixels.
 
+use std::sync::Arc;
+
 use stepanova_core::geom;
 use stepanova_core::meta::Last;
 
@@ -50,6 +52,11 @@ impl Reading {
         self.pages.layout()
     }
 
+    /// Where the pages sit, shared with the note drawn over them.
+    pub(crate) fn shared(&self) -> Arc<Layout> {
+        self.pages.shared()
+    }
+
     /// The rendered pages.
     pub(crate) fn pages(&self) -> &Pages {
         &self.pages
@@ -76,7 +83,7 @@ impl Reading {
     /// The view at `last`, a screen left before.
     pub(crate) fn resume(&self, last: Last) -> Viewport {
         let frame = match last.page {
-            Some(n) => self.layout().offset(n as usize),
+            Some(n) => self.layout().corner(n as usize),
             None => geom::Point::default(),
         };
         Viewport::from(last, frame)
@@ -85,7 +92,7 @@ impl Reading {
     /// The screen `view` shows, kept relative to the page being read.
     pub(crate) fn last(&self, view: &Viewport) -> Last {
         let page = self.current(view);
-        view.last(Some(page as u32), self.layout().offset(page))
+        view.last(Some(page as u32), self.layout().corner(page))
     }
 
     /// Asks for the pages `view` shows in `frame`, then for the tops of the
@@ -150,7 +157,7 @@ impl Reading {
     /// How many whole pixel rows `view` moves down to put page `n`'s top at
     /// the reading margin; negative to move up.
     fn rows(&self, view: &Viewport, n: usize) -> i32 {
-        let top = self.layout().offset(n).y;
+        let top = self.layout().corner(n).y;
         view.px(view
             .top(top, MARGIN.1)
             .sp(Point::new(0, 0)))

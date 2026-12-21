@@ -245,7 +245,7 @@ impl Desk {
         let reading = book.map(Reading::new);
         let layout = reading
             .as_ref()
-            .map(|r| r.layout().clone());
+            .map(Reading::shared);
         let mut note = Note::open(loaded.doc, layout);
         let view = match (&reading, open, meta.last) {
             (Some(reading), Open::Last, Some(last)) => reading.resume(last),
@@ -478,7 +478,7 @@ impl Desk {
         let reading = book.map(Reading::new);
         let layout = reading
             .as_ref()
-            .map(|r| r.layout().clone());
+            .map(Reading::shared);
         let view = match &reading {
             Some(reading) => reading.fit(width),
             None => Viewport::default(),
@@ -501,7 +501,7 @@ impl Desk {
     fn corner(&self, owner: GlyphID) -> Option<geom::Point> {
         match (owner.number(), &self.sheet.reading) {
             (Some(n), Some(reading)) => {
-                Some(reading.layout().offset(n as usize))
+                Some(reading.layout().corner(n as usize))
             },
             (None, _) if owner == GlyphID::ROOT => Some(geom::Point::default()),
             _ => None,
@@ -1395,7 +1395,7 @@ impl Desk {
             .sheet
             .reading
             .as_ref()
-            .map(|r| r.layout().clone());
+            .map(Reading::shared);
         let past = version.map(|(head, doc)| {
             let mut note = Note::open(doc, layout);
             note.look(self.sheet.note.view());
@@ -1830,7 +1830,7 @@ pub(crate) mod test {
         assert_eq!(desk.sheet.regions.len(), 1);
         assert_eq!(
             desk.sheet.regions[0].rect.min,
-            layout.offset(1),
+            layout.corner(1),
             "on page 2"
         );
     }

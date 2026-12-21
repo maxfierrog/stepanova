@@ -1061,6 +1061,7 @@ mod test {
                     opened: Stamp(now.0 - i64::from(n)),
                     title: format!("Note {n}"),
                     ext: Ext::default(),
+                    synced: None,
                     links: Vec::new(),
                     mints: Vec::new(),
                     hidden: false,
@@ -1611,6 +1612,7 @@ mod test {
         let (media, arrange) = (book.media(), Arrange::Column);
         let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
         let meta = Meta {
+            synced: None,
             links: Vec::new(),
             title: "Off".into(),
             ext: Ext::default(),

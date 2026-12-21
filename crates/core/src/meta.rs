@@ -24,6 +24,7 @@ const LOCKED: u16 = 4;
 const MINTS: u16 = 10;
 const LINKS: u16 = 12;
 const PAGES: u16 = 6;
+const SYNCED: u16 = 14;
 const LAST: u16 = 8;
 
 /* ENUMERATIONS */
@@ -74,10 +75,23 @@ pub struct Meta {
     pub last: Option<Last>,
     /// Its versions, oldest first.
     pub mints: Vec<Mint>,
+    /// What the server last acknowledged of it, if it ever did.
+    pub synced: Option<Synced>,
     /// The links it holds, as the working copy was last saved.
     pub links: Vec<Link>,
     /// Tags this build does not know.
     pub ext: Ext,
+}
+
+/// What the server last acknowledged of a document's entry: its card, and
+/// how many of its versions, oldest first. What differs from it has yet to
+/// be sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Synced {
+    /// The card.
+    pub card: Card,
+    /// How many versions.
+    pub mints: u32,
 }
 
 /// A screen of a document: the point at its top left, and the zoom. In a
@@ -162,6 +176,7 @@ impl Meta {
             ext: Ext::default(),
             links: Vec::new(),
             mints: Vec::new(),
+            synced: None,
             created: now,
             opened: now,
             hidden: false,
@@ -278,6 +293,15 @@ impl Encode for Meta {
             },
             None => ext,
         };
+        let ext = match &self.synced {
+            Some(synced) => {
+                let mut state = Writer::new();
+                state.put(&synced.card);
+                state.uint(u64::from(synced.mints));
+                ext.with(SYNCED, state.finish())
+            },
+            None => ext,
+        };
         w.put(&ext);
     }
 }
@@ -301,8 +325,14 @@ impl Decode for Meta {
             Some(_) => ext.without(LINKS),
             None => ext,
         };
+        let synced = ext.get(SYNCED).and_then(synced);
+        let ext = match synced {
+            Some(_) => ext.without(SYNCED),
+            None => ext,
+        };
         Ok(Meta {
             pages: ext.get(PAGES).and_then(pages),
+            synced,
             last: ext.get(LAST).and_then(last),
             mints: mints.unwrap_or_default(),
             links: links.unwrap_or_default(),
@@ -415,6 +445,13 @@ fn last(bytes: &[u8]) -> Option<Last> {
     Reader::new(bytes).get().ok()
 }
 
+fn synced(bytes: &[u8]) -> Option<Synced> {
+    let mut state = Reader::new(bytes);
+    let card = state.get().ok()?;
+    let mints = u32::try_from(state.uint().ok()?).ok()?;
+    Some(Synced { card, mints })
+}
+
 /// `theirs` if `take`, else `ours`.
 fn pick<T>(take: bool, ours: T, theirs: T) -> T {
     match take {
@@ -470,6 +507,7 @@ mod test {
     fn meta_round_trips_with_any_title() {
         let meta = Meta {
             links: Vec::new(),
+            synced: None,
             title: "Note, 20 Dec 2026 · ✎".into(),
             ext: Ext::default(),
             mints: Vec::new(),
@@ -504,6 +542,7 @@ mod test {
                 let ext = Ext::default().with(MINTS, value);
                 let meta = Meta {
                     links: Vec::new(),
+                    synced: None,
                     title: "Kept".into(),
                     ext: ext.clone(),
                     mints: Vec::new(),

@@ -291,6 +291,7 @@ mod test {
         let meta = Meta {
             title: format!("Note {n}"),
             ext: Ext::default(),
+            synced: None,
             links: Vec::new(),
             mints: Vec::new(),
             created: Stamp(0),

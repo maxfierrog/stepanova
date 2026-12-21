@@ -6,8 +6,8 @@
 //! head it holds is the one the device last saw and the new head descends
 //! from it through checkpoints it holds, and feeds every change back in the
 //! order it took them. It merges a document's card field by field, and
-//! adds versions only in order, each naming a checkpoint in the document's
-//! history. A retried write gets the answer the first got.
+//! adds versions only in order, each naming a checkpoint it holds. A
+//! retried write gets the answer the first got.
 
 pub mod db;
 pub mod http;
@@ -173,10 +173,10 @@ impl Service {
         })
     }
 
-    /// Adds version `mint` to `doc`, if its number follows the latest
-    /// version's by one bump, its checkpoint is in the document's history
-    /// and differs from the latest version's. A version already added is
-    /// acknowledged again.
+    /// Adds version `mint` to `doc`, once the document has a head, if its
+    /// number follows the latest version's by one bump, and the server holds
+    /// its checkpoint and that checkpoint's tree, which differs from the
+    /// latest version's. A version already added is acknowledged again.
     fn mint(&self, db: &mut Db, doc: DocID, mint: Mint) -> Result<Response> {
         let mints = db.mints(doc)?;
         if let Some((held, seq)) = mints
@@ -197,11 +197,7 @@ impl Service {
         let follows = [Bump::Major, Bump::Minor, Bump::Patch]
             .into_iter()
             .any(|bump| Semver::next(number, bump) == mint.number);
-        let head = db.head(doc)?.map(|(head, _)| head);
-        let held = match head {
-            Some(head) => self.reaches(head, Some(mint.head))?,
-            None => false,
-        };
+        let held = db.head(doc)?.is_some() && self.shows(mint.head)?;
         let same = latest.is_some_and(|latest| latest.head == mint.head);
         Ok(match (follows, held, same) {
             (true, true, false) => Response::Ack {
@@ -214,10 +210,28 @@ impl Service {
     }
 
     /// Whether checkpoint `head` reaches `base` through the parents of
-    /// checkpoints the server holds, or reaches the start if `base` is none;
-    /// the server must hold `head`'s own tree too, as only the checkpoints
-    /// before it may have lost theirs.
+    /// checkpoints the server holds; a new document, with no base, has
+    /// nothing to descend from. The server must hold `head`'s tree too, as
+    /// only the checkpoints before it may have lost theirs.
     fn descends(&self, head: Hash, base: Option<Hash>) -> Result<bool> {
+        if !self.shows(head)? {
+            return Ok(false);
+        }
+        let Some(base) = base else {
+            return Ok(true);
+        };
+        let mut at = Some(head);
+        while let Some(hash) = at.filter(|hash| *hash != base) {
+            let Ok(bytes) = self.objects.read(&hash) else {
+                return Ok(false);
+            };
+            at = open::<Head>(&bytes)?.parent;
+        }
+        Ok(at.is_some())
+    }
+
+    /// Whether the server holds checkpoint `head` and its tree.
+    fn shows(&self, head: Hash) -> Result<bool> {
         let tree = self
             .objects
             .read(&head)
@@ -225,27 +239,7 @@ impl Service {
             .map(|bytes| open::<Head>(&bytes))
             .transpose()?
             .map(|checkpoint| checkpoint.tree);
-        if !tree.is_some_and(|tree| self.objects.has(&tree)) {
-            return Ok(false);
-        }
-        self.reaches(head, base)
-    }
-
-    /// Whether checkpoint `from` is `to`, or reaches it through the parents
-    /// of checkpoints the server holds; or, if `to` is none, reaches the
-    /// start.
-    fn reaches(&self, from: Hash, to: Option<Hash>) -> Result<bool> {
-        let mut at = Some(from);
-        while let Some(hash) = at {
-            if Some(hash) == to {
-                return Ok(true);
-            }
-            let Ok(bytes) = self.objects.read(&hash) else {
-                return Ok(false);
-            };
-            at = open::<Head>(&bytes)?.parent;
-        }
-        Ok(to.is_none())
+        Ok(tree.is_some_and(|tree| self.objects.has(&tree)))
     }
 }
 
@@ -402,11 +396,8 @@ mod test {
             refused(add(mint(skip, second))),
             "a skipped number"
         );
-        let stray = checkpoint(&service, None, 3);
-        assert!(
-            refused(add(mint(patch, stray))),
-            "not in its history"
-        );
+        let absent = Hash::of(b"absent");
+        assert!(refused(add(mint(patch, absent))), "not held");
         assert!(matches!(
             add(mint(patch, second)),
             Response::Ack { .. }

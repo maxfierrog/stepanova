@@ -4,10 +4,11 @@
 //! in passes: each takes every push asked for so far, says hello once, then
 //! pushes each document. A push offers the hashes of what the server may
 //! need, sends the objects it lacks, commits the latest checkpoint against
-//! the one the server last acknowledged, and records the acknowledgement as
-//! the next push's base. A failed push is logged and left for the next one;
-//! nothing on the device changes. A pass that cannot reach the server is
-//! tried again, ever more slowly, until it can.
+//! the one the server last acknowledged, sets the card's changed fields,
+//! and adds the versions the server lacks, recording each acknowledgement
+//! so the next push starts from there. A failed push is logged and left
+//! for the next one; nothing on the device changes. A pass that cannot
+//! reach the server is tried again, ever more slowly, until it can.
 
 use std::collections::BTreeSet;
 use std::sync::mpsc::Receiver;
@@ -32,6 +33,7 @@ use stepanova_core::wire::Response;
 
 use crate::os::log::say;
 use crate::os::net::Remote;
+use crate::store::docs::Acked;
 use crate::store::docs::Outbox;
 use crate::store::docs::Task;
 
@@ -43,10 +45,13 @@ const RETRY: Duration = Duration::from_secs(5);
 
 /* ENUMERATIONS */
 
-/// What the sync thread is asked to do.
+/// What the sync thread is asked to do, in this order within a pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Command {
-    /// Pushes a document's latest checkpoint.
+    /// Pushes what the server lacks of a document.
     Push(DocID),
+    /// Deletes a document on the server.
+    Delete(DocID),
 }
 
 /* IMPLEMENTATIONS */
@@ -63,7 +68,10 @@ pub(crate) fn spawn(
 ) -> Sender<Command> {
     let (commands, inbox) = channel();
     docs.into_iter()
-        .for_each(|doc| drop(commands.send(Command::Push(doc))));
+        .map(Command::Push)
+        .for_each(|command| {
+            let _ = commands.send(command);
+        });
     thread::spawn(move || run(&remote, &store, device, &inbox));
     commands
 }
@@ -78,18 +86,14 @@ fn run(
     let mut backoff = RETRY;
     while let Some(asked) = next(inbox, !waiting.is_empty(), backoff) {
         waiting.extend(asked);
-        waiting.extend(
-            inbox
-                .try_iter()
-                .map(|Command::Push(doc)| doc),
-        );
-        match pass(remote, store, device, &waiting) {
-            Ok(()) => (waiting.clear(), backoff = RETRY).1,
-            Err(e) => {
-                say(format_args!("stepanova: sync: {e:#}"));
-                backoff = (backoff * 2).min(LONGEST);
-            },
-        }
+        waiting.extend(inbox.try_iter());
+        let Err(e) = pass(remote, store, device, &waiting) else {
+            waiting.clear();
+            backoff = RETRY;
+            continue;
+        };
+        say(format_args!("stepanova: sync: {e:#}"));
+        backoff = (backoff * 2).min(LONGEST);
     }
 }
 
@@ -100,7 +104,7 @@ fn next(
     inbox: &Receiver<Command>,
     waiting: bool,
     backoff: Duration,
-) -> Option<Option<DocID>> {
+) -> Option<Option<Command>> {
     let asked = match waiting {
         true => inbox.recv_timeout(backoff),
         false => inbox
@@ -108,20 +112,20 @@ fn next(
             .map_err(|_| RecvTimeoutError::Disconnected),
     };
     match asked {
-        Ok(Command::Push(doc)) => Some(Some(doc)),
+        Ok(command) => Some(Some(command)),
         Err(RecvTimeoutError::Timeout) => Some(None),
         Err(RecvTimeoutError::Disconnected) => None,
     }
 }
 
-/// One pass over the server: a hello, then a push of each of `docs`, each
-/// logged and left for the next push if it fails. Fails, for the whole pass
-/// to be tried again, only if the server cannot be reached or understood.
+/// One pass over the server: a hello, then each of `commands`, each logged
+/// and left for a later one if it fails. Fails, for the whole pass to be
+/// tried again, only if the server cannot be reached or understood.
 fn pass(
     remote: &Remote,
     store: &Sender<Task>,
     device: DeviceID,
-    docs: &BTreeSet<DocID>,
+    commands: &BTreeSet<Command>,
 ) -> Result<()> {
     let ours = hello(device);
     let Response::Hello(theirs) = remote.ask(Request::Hello(ours.clone()))?
@@ -131,20 +135,46 @@ fn pass(
     if ours.agree(&theirs).is_none() {
         bail!("The server speaks no protocol this build does.");
     }
-    docs.iter()
-        .filter_map(|&doc| Some((doc, push(remote, store, doc).err()?)))
-        .for_each(|(doc, e)| {
-            say(format_args!("stepanova: sync: {doc}: {e:#}"))
+    commands
+        .iter()
+        .filter_map(|&command| {
+            let done = match command {
+                Command::Delete(doc) => remove(remote, doc),
+                Command::Push(doc) => push(remote, store, doc),
+            };
+            Some((command, done.err()?))
+        })
+        .for_each(|(command, e)| {
+            say(format_args!(
+                "stepanova: sync: {command:?}: {e:#}"
+            ))
         });
     Ok(())
 }
 
-/// Pushes `doc`'s latest checkpoint, if the server lacks it.
+/// Pushes what the server lacks of `doc`, recording what it took even if
+/// it refuses something.
 fn push(remote: &Remote, store: &Sender<Task>, doc: DocID) -> Result<()> {
     let Some(outbox) = ask(store, |reply| Task::Outbox { reply, doc })? else {
         return Ok(());
     };
-    let Outbox { base, head, hashes } = outbox;
+    let mut acked = Acked::default();
+    let sent = send(remote, store, (doc, &outbox), &mut acked);
+    let _ = store.send(Task::Pushed { acked, doc });
+    sent
+}
+
+/// Sends the objects the server lacks, then commits the latest checkpoint,
+/// sets the card's changed fields and adds each version, in that order,
+/// noting in `acked` what the server took and stopping at what it does
+/// not.
+fn send(
+    remote: &Remote,
+    store: &Sender<Task>,
+    (doc, outbox): (DocID, &Outbox),
+    acked: &mut Acked,
+) -> Result<()> {
+    let hashes = outbox.hashes.clone();
     let Response::Missing(missing) = remote.ask(Request::Have(hashes))? else {
         bail!("The server did not say what it lacks.");
     };
@@ -158,13 +188,42 @@ fn push(remote: &Remote, store: &Sender<Task>, doc: DocID) -> Result<()> {
             };
             remote.put(hash, bytes.as_ref())
         })?;
-    match remote.ask(Request::Commit { base, head, doc })? {
-        Response::Ack { .. } => {
-            let _ = store.send(Task::Pushed { head, doc });
+    let (base, head) = (outbox.base, outbox.head);
+    if base != Some(head) {
+        taken(remote.ask(Request::Commit { base, head, doc })?)?;
+        acked.head = Some(head);
+    }
+    if let Some((card, fields)) = outbox.card.clone() {
+        let request = Request::Card {
+            card: card.clone(),
+            fields,
+            doc,
+        };
+        taken(remote.ask(request)?)?;
+        acked.card = Some(card);
+    }
+    outbox
+        .mints
+        .iter()
+        .try_for_each(|mint| {
+            let mint = mint.clone();
+            taken(remote.ask(Request::Mint { mint, doc })?)?;
+            acked.mints += 1;
             Ok(())
-        },
+        })
+}
+
+/// Deletes `doc` on the server.
+fn remove(remote: &Remote, doc: DocID) -> Result<()> {
+    taken(remote.ask(Request::Delete(doc))?)
+}
+
+/// Fails unless `response` says the server took what it was sent.
+fn taken(response: Response) -> Result<()> {
+    match response {
         Response::Conflict { head } => bail!("The server holds {head:?}."),
         Response::Refused(why) => bail!("Refused: {why}"),
+        Response::Ack { .. } => Ok(()),
         other => bail!("Unexpected answer: {other:?}"),
     }
 }
@@ -207,12 +266,15 @@ mod test {
     use std::time::Instant;
 
     use stepanova_core::codec::Ext;
+    use stepanova_core::digest::Print;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::glyph::Raster;
     use stepanova_core::hash::Hash;
+    use stepanova_core::meta::Change;
     use stepanova_core::meta::Meta;
+    use stepanova_core::version::Bump;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
     use stepanova_server::Service;
@@ -220,6 +282,7 @@ mod test {
     use tokio::runtime::Runtime;
 
     use crate::os::random::fresh;
+    use crate::store::docs::Minting;
     use crate::store::docs::Store;
 
     /// A server on a free loopback port, and its address.
@@ -283,6 +346,7 @@ mod test {
         let meta = Meta {
             title: "Synced".into(),
             ext: Ext::default(),
+            synced: None,
             links: Vec::new(),
             mints: Vec::new(),
             created: Stamp(1),
@@ -314,6 +378,26 @@ mod test {
             "the file went with its tree"
         );
         draw(&tasks, doc, (2, png));
+        let minting = Minting {
+            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+            print: Print::new([1; 32]),
+            message: "First".into(),
+            bump: Bump::Minor,
+            next: 1,
+            seq: 2,
+        };
+        let mints = ask(&tasks, |reply| Task::Mint {
+            reply,
+            minting,
+            doc,
+        })
+        .unwrap()
+        .unwrap();
+        let title = Change::Title("Renamed".into());
+        let changes = vec![title];
+        tasks
+            .send(Task::Entry { changes, doc })
+            .unwrap();
         sync.send(Command::Push(doc))
             .unwrap();
         settled(&tasks, doc);
@@ -324,13 +408,27 @@ mod test {
             panic!("a feed");
         };
         let heads: Vec<Hash> = items
-            .into_iter()
+            .iter()
             .filter_map(|item| match item {
-                Item::Head { head, .. } => Some(head),
+                Item::Head { head, .. } => Some(*head),
                 _ => None,
             })
             .collect();
-        assert_eq!(heads.len(), 2, "one commit per checkpoint pushed");
+        assert_eq!(
+            heads.last(),
+            Some(&mints[0].head),
+            "one commit per push, the latest checkpoint: the version's"
+        );
+        assert_eq!(heads.len(), 2);
+        assert!(items.contains(&Item::Mints { mints, doc }));
+        let card = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                Item::Card { card, .. } => Some(card.title.clone()),
+                _ => None,
+            });
+        assert_eq!(card.as_deref(), Some("Renamed"));
         let latest = ask(&tasks, |reply| Task::Outbox { reply, doc }).unwrap();
         assert_eq!(latest, None);
         drop((sync, tasks));

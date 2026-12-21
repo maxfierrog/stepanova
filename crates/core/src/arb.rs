@@ -33,8 +33,10 @@ use crate::glyph::Stroke;
 use crate::glyph::Tree;
 use crate::hash::DocID;
 use crate::hash::Hash;
+use crate::meta::Card;
 use crate::meta::Last;
 use crate::meta::Meta;
+use crate::meta::Synced;
 use crate::path::Extractor;
 use crate::path::Path;
 use crate::path::Quote;
@@ -304,13 +306,24 @@ fn meta() -> impl Strategy<Value = Meta> {
             |(title, a, b, (hidden, locked), (last, pages, mints), tags)| {
                 let ext = tags
                     .into_iter()
-                    .filter(|(tag, _)| tag % 2 == 0)
+                    .filter(|(tag, _)| tag % 2 == 0 && *tag != 14)
                     .fold(Ext::default(), |ext, (tag, value)| {
                         ext.with(tag, value)
                     });
+                let synced = pages.map(|mints| Synced {
+                    card: Card {
+                        title: title.chars().rev().collect(),
+                        created: Stamp(b),
+                        hidden: !hidden,
+                        locked,
+                        last,
+                    },
+                    mints,
+                });
                 Meta {
                     created: Stamp(a),
                     opened: Stamp(b),
+                    synced,
                     hidden,
                     locked,
                     pages,

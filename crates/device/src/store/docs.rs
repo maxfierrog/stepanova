@@ -34,8 +34,10 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Card;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Synced;
 use stepanova_core::objects::Objects;
 use stepanova_core::portal::Buffer;
 use stepanova_core::profile::Profile;
@@ -76,7 +78,7 @@ use crate::store::journal::Journal;
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
-const READS: [u32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+const READS: [u32; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
@@ -86,13 +88,25 @@ const SUSPECT: &str = "suspect";
 /* ENUMERATIONS */
 
 /// What a push of a document carries: the base the server last
-/// acknowledged, the latest checkpoint to commit, and the objects the
-/// server may need, by hash.
+/// acknowledged and the latest checkpoint to commit, the card's changed
+/// fields, the versions to add, and the objects the server may need, by
+/// hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Outbox {
+    pub(crate) card: Option<(Card, u16)>,
     pub(crate) base: Option<Hash>,
     pub(crate) hashes: Vec<Hash>,
+    pub(crate) mints: Vec<Mint>,
     pub(crate) head: Hash,
+}
+
+/// What the server took of a push: its new head, the card it now holds,
+/// and how many of the push's versions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Acked {
+    pub(crate) card: Option<Card>,
+    pub(crate) head: Option<Hash>,
+    pub(crate) mints: u32,
 }
 
 /// What the app asks of the store.
@@ -167,9 +181,8 @@ pub(crate) enum Task {
         reply: Sender<Option<Outbox>>,
         doc: DocID,
     },
-    /// Records that the server acknowledged `head` as the head of `doc`:
-    /// the base the next push commits against.
-    Pushed { head: Hash, doc: DocID },
+    /// Records what the server took of a push of `doc`.
+    Pushed { acked: Acked, doc: DocID },
     /// Keeps `buffer` as the selection buffer, and what it names through
     /// sweeps, in place of what was kept before.
     Buffer(Buffer),
@@ -528,7 +541,7 @@ impl Store {
                 );
                 outbox.map(drop)
             },
-            Task::Pushed { head, doc } => self.pushed(doc, head),
+            Task::Pushed { acked, doc } => self.pushed(doc, acked),
             Task::Close => Ok(()),
             Task::Buffer(buffer) => {
                 self.held = named(&buffer);
@@ -795,47 +808,112 @@ impl Store {
     }
 
     /// What a push of `doc` carries: the base the server last
-    /// acknowledged, the latest checkpoint, and every object the server
-    /// needs to take it: the checkpoints back to the base, the latest
-    /// one's tree, and the files that tree names. Nothing if the server
-    /// has the latest checkpoint already.
+    /// acknowledged and the latest checkpoint, the card's fields that
+    /// changed since the server last took it, the versions it has yet to
+    /// take, and every object the server may need for them: the
+    /// checkpoints back to the base, as far as they are kept, and the
+    /// latest and every unsent version's checkpoint, tree, and the files
+    /// that tree names. Nothing if the server has everything.
     fn outbox(&self, doc: DocID) -> Result<Option<Outbox>> {
         let refs = self.refs(doc)?;
-        if refs.base == Some(refs.head) {
+        let meta: Meta = open(&fs::read(self.dir(doc).join("meta"))?)?;
+        let card = meta.card();
+        let synced = meta.synced.as_ref();
+        let fields =
+            synced.map_or(Card::ALL, |synced| synced.card.differs(&card));
+        let sent = synced.map_or(0, |synced| synced.mints as usize);
+        let mints = match meta.unread() {
+            false => meta
+                .mints
+                .get(sent..)
+                .unwrap_or_default()
+                .to_vec(),
+            true => Vec::new(),
+        };
+        if refs.base == Some(refs.head) && fields == 0 && mints.is_empty() {
             return Ok(None);
         }
-        let mut hashes = Vec::new();
-        let mut at = Some(refs.head);
-        while let Some(hash) = at.filter(|hash| Some(*hash) != refs.base) {
-            let head: Head = open(&self.objects.read(&hash)?)?;
-            hashes.push(hash);
-            at = head.parent;
-        }
-        let latest: Head = open(&self.objects.read(&refs.head)?)?;
-        let tree: Tree = open(&self.objects.read(&latest.tree)?)?;
-        hashes.push(latest.tree);
-        hashes.extend(
-            tree.named()
-                .into_iter()
-                .filter_map(|named| match named {
-                    Named::File(hash) => Some(hash),
-                    Named::Head(_) => None,
-                }),
-        );
+        let mut hashes = self.chain(&refs)?;
+        iter::once(refs.head)
+            .chain(mints.iter().map(|mint| mint.head))
+            .try_for_each(|head| {
+                hashes.extend(self.shown(head)?);
+                anyhow::Ok(())
+            })?;
+        hashes.sort();
+        hashes.dedup();
         Ok(Some(Outbox {
+            card: (fields != 0).then_some((card, fields)),
             base: refs.base,
             head: refs.head,
             hashes,
+            mints,
         }))
     }
 
-    /// Records `head` as the base of `doc`, which the server acknowledged.
-    fn pushed(&self, doc: DocID, head: Hash) -> Result<()> {
-        let refs = Refs {
-            base: Some(head),
-            ..self.refs(doc)?
+    /// The checkpoints from the latest back to the base, as far as they
+    /// are kept.
+    fn chain(&self, refs: &Refs) -> Result<Vec<Hash>> {
+        let mut chain = Vec::new();
+        let mut at = Some(refs.head);
+        while let Some(hash) = at.filter(|hash| Some(*hash) != refs.base) {
+            let Ok(bytes) = self.objects.read(&hash) else {
+                break;
+            };
+            chain.push(hash);
+            at = open::<Head>(&bytes)?.parent;
+        }
+        Ok(chain)
+    }
+
+    /// Checkpoint `head`, its tree, and the files the tree names.
+    fn shown(&self, head: Hash) -> Result<Vec<Hash>> {
+        let checkpoint: Head = open(&self.objects.read(&head)?)?;
+        let tree: Tree = open(
+            &self
+                .objects
+                .read(&checkpoint.tree)?,
+        )?;
+        let files = tree
+            .named()
+            .into_iter()
+            .filter_map(|named| match named {
+                Named::File(hash) => Some(hash),
+                Named::Head(_) => None,
+            });
+        Ok([head, checkpoint.tree]
+            .into_iter()
+            .chain(files)
+            .collect())
+    }
+
+    /// Records what the server took of a push of `doc`: its new base, and
+    /// the card and versions it now holds.
+    fn pushed(&self, doc: DocID, acked: Acked) -> Result<()> {
+        if let Some(head) = acked.head {
+            let refs = Refs {
+                base: Some(head),
+                ..self.refs(doc)?
+            };
+            replace(&self.dir(doc).join("refs"), &seal(&refs))?;
+        }
+        let path = self.dir(doc).join("meta");
+        let mut meta: Meta = open(&fs::read(&path)?)?;
+        let synced = meta.synced.take();
+        let mints = synced
+            .as_ref()
+            .map_or(0, |synced| synced.mints);
+        let card = acked
+            .card
+            .or(synced.map(|synced| synced.card));
+        let Some(card) = card else {
+            return Ok(());
         };
-        replace(&self.dir(doc).join("refs"), &seal(&refs))
+        meta.synced = Some(Synced {
+            mints: mints + acked.mints,
+            card,
+        });
+        replace(&path, &seal(&meta))
     }
 
     fn refs(&self, doc: DocID) -> Result<Refs> {
@@ -1014,6 +1092,7 @@ mod test {
         Meta {
             title: "Note, 20 Dec 2026".into(),
             ext: Ext::default(),
+            synced: None,
             links: Vec::new(),
             mints: Vec::new(),
             created: Stamp(1),

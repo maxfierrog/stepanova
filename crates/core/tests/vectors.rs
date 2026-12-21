@@ -32,8 +32,10 @@ use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::link::Link;
+use stepanova_core::meta::Card;
 use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Synced;
 use stepanova_core::path::Extractor;
 use stepanova_core::path::Path;
 use stepanova_core::path::Quote;
@@ -227,6 +229,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ext,
         links: Vec::new(),
         mints: Vec::new(),
+        synced: None,
     };
     let versioned = Meta {
         mints: vec![
@@ -286,6 +289,16 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         }],
         ..printed.clone()
     };
+    let synced = Meta {
+        synced: Some(Synced {
+            card: Card {
+                title: "Synced".into(),
+                ..linked.card()
+            },
+            mints: 1,
+        }),
+        ..linked.clone()
+    };
     let profile = Profile {
         settings: Settings {
             thumbs: Open::Last,
@@ -328,6 +341,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("raster tree", seal(&rastered)),
         ("buffer", seal(&buffer)),
         ("based refs", seal(&based)),
+        ("synced meta", seal(&synced)),
     ]
 }
 
@@ -339,7 +353,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 9;
+const PINNED: u32 = 10;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -365,11 +379,10 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         "insert" | "remove" | "batch" => open::<Edit>(bytes)
             .ok()
             .map(|v| seal(&v)),
-        "meta" | "versioned meta" | "printed meta" | "linked meta" => {
-            open::<Meta>(bytes)
-                .ok()
-                .map(|v| seal(&v))
-        },
+        "meta" | "versioned meta" | "printed meta" | "linked meta"
+        | "synced meta" => open::<Meta>(bytes)
+            .ok()
+            .map(|v| seal(&v)),
         "profile" => open::<Profile>(bytes)
             .ok()
             .map(|v| seal(&v)),

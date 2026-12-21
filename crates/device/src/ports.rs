@@ -248,17 +248,24 @@ impl Ports {
             seq,
             doc,
         });
-        self.push(doc);
+        self.back(Command::Push(doc));
     }
 
     /// Changes the catalog entry of `doc` as `changes` say.
     pub(crate) fn change(&self, doc: DocID, changes: Vec<Change>) {
+        let shared = changes.iter().any(|change| {
+            !matches!(change, Change::Opened(_) | Change::Links(_))
+        });
         self.keep(Task::Entry { doc, changes });
+        if shared {
+            self.back(Command::Push(doc));
+        }
     }
 
     /// Deletes `doc` for good.
     pub(crate) fn delete(&self, doc: DocID) {
         self.keep(Task::Delete { doc });
+        self.back(Command::Delete(doc));
     }
 
     /// Keeps `profile` as the device's.
@@ -269,14 +276,6 @@ impl Ports {
     /// Keeps `buffer` as the selection buffer.
     pub(crate) fn buffer(&self, buffer: Buffer) {
         self.keep(Task::Buffer(buffer));
-    }
-
-    /// Backs `doc` up to the server, if there is one, once the store has
-    /// done what it was asked before.
-    pub(crate) fn push(&self, doc: DocID) {
-        if let Some(sync) = &self.sync {
-            let _ = sync.send(Command::Push(doc));
-        }
     }
 
     /// The same ports, backing documents up through `sync`, if any.
@@ -332,11 +331,13 @@ impl Ports {
         doc: DocID,
         minting: Minting,
     ) -> Option<Vec<Mint>> {
-        self.ask(|reply| Task::Mint {
+        let mints = self.ask(|reply| Task::Mint {
             minting,
             reply,
             doc,
-        })
+        })?;
+        self.back(Command::Push(doc));
+        Some(mints)
     }
 
     /// Writes a new document `doc`, filed as `meta`, holding `tree` and
@@ -354,7 +355,9 @@ impl Ports {
             tree,
             next,
             doc,
-        })
+        })?;
+        self.back(Command::Push(doc));
+        Some(())
     }
 
     /// The document checkpoint `head` names.
@@ -409,6 +412,14 @@ impl Ports {
 /* Utilities for Ports */
 
 impl Ports {
+    /// Asks the sync thread, if there is one, for `command`, once the store
+    /// has done what it was asked before.
+    fn back(&self, command: Command) {
+        if let Some(sync) = &self.sync {
+            let _ = sync.send(command);
+        }
+    }
+
     /// Sends the store the task `task` makes of a reply channel, and waits
     /// for the answer: none if the store is gone or has none.
     fn ask<T>(

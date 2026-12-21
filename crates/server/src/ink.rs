@@ -4,8 +4,9 @@
 //! sent as an image, never transcribed. Strokes are drawn black on white,
 //! each segment as wide as its spots' pressure makes it, and images are
 //! laid where they sit; the picture is cut to what it shows, with a
-//! margin, at about a hundred dots per inch, its long side never past what
-//! the model reads well.
+//! margin, at about a hundred dots per inch, its width never past what the
+//! model reads well. A taller picture is cut into pages that high, top
+//! first, so every turn reaches the model at the same density.
 
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
@@ -24,7 +25,7 @@ use tiny_skia::Transform;
 
 /// Pixels per point: about 108 dots per inch.
 const DENSITY: f64 = 1.5;
-/// The longest side a picture has, in pixels.
+/// The longest side a picture, or a page of one, has, in pixels.
 const LONGEST: f64 = 1568.0;
 /// The blank around what a picture shows, in pixels.
 const MARGIN: f64 = 16.0;
@@ -54,22 +55,45 @@ pub enum Mark {
 
 /* IMPLEMENTATIONS */
 
-/// A PNG of `marks`, or nothing if they show nothing.
-pub fn picture(marks: &[Mark]) -> Option<Vec<u8>> {
-    let bounds = marks
+/// PNGs of `marks`, a page each, top first; none if they show nothing.
+pub fn pictures(marks: &[Mark]) -> Vec<Vec<u8>> {
+    let Some(bounds) = marks
         .iter()
         .filter_map(bounds)
-        .reduce(Rect::join)?;
+        .reduce(Rect::join)
+    else {
+        return Vec::new();
+    };
     let wide = (bounds.max.x.0 - bounds.min.x.0) as f64 / POINT;
     let tall = (bounds.max.y.0 - bounds.min.y.0) as f64 / POINT;
-    let scale = DENSITY.min((LONGEST - 2.0 * MARGIN) / wide.max(tall).max(1.0));
+    let scale = DENSITY.min((LONGEST - 2.0 * MARGIN) / wide.max(1.0));
     let size = |extent: f64| (extent * scale + 2.0 * MARGIN).ceil() as u32;
-    let mut out = Pixmap::new(size(wide), size(tall))?;
+    let (width, height) = (size(wide), size(tall));
+    let page = LONGEST as u32;
+    (0..height.div_ceil(page))
+        .filter_map(|n| {
+            let top = n * page;
+            let rows = page.min(height - top);
+            page_of(marks, (bounds, scale), (width, rows), top)
+        })
+        .collect()
+}
+
+/// The PNG of the page of `marks` `top` pixels down the picture, `size`
+/// pixels wide and tall, the picture showing `bounds` at `scale` pixels to
+/// the point.
+fn page_of(
+    marks: &[Mark],
+    (bounds, scale): (Rect, f64),
+    (width, rows): (u32, u32),
+    top: u32,
+) -> Option<Vec<u8>> {
+    let mut out = Pixmap::new(width, rows)?;
     out.fill(Color::WHITE);
     let at = |p: Point| {
         let x = (p.x.0 - bounds.min.x.0) as f64 / POINT * scale + MARGIN;
         let y = (p.y.0 - bounds.min.y.0) as f64 / POINT * scale + MARGIN;
-        (x as f32, y as f32)
+        (x as f32, y as f32 - top as f32)
     };
     marks
         .iter()
@@ -164,8 +188,9 @@ mod test {
         let width = Sp(4 * 65_536);
         let stroke =
             Mark::Ink(vec![(pt(100, 100), width), (pt(300, 200), width)]);
-        let png = picture(&[stroke]).unwrap();
-        let pixels = Pixmap::decode_png(&png).unwrap();
+        let pages = pictures(&[stroke]);
+        assert_eq!(pages.len(), 1);
+        let pixels = Pixmap::decode_png(&pages[0]).unwrap();
         let expect = |extent: f64| (extent * DENSITY + 2.0 * MARGIN) as u32;
         assert!(
             pixels
@@ -187,14 +212,42 @@ mod test {
             .filter(|p| p.red() < 64)
             .count();
         assert!(dark > 300, "{dark} dark pixels");
-        assert!(picture(&[]).is_none(), "nothing to show");
+        assert!(pictures(&[]).is_empty(), "nothing to show");
     }
 
     #[test]
-    fn a_large_picture_keeps_its_long_side_within_bounds() {
+    fn a_wide_picture_keeps_its_width_within_bounds() {
         let width = Sp(65_536);
         let stroke = Mark::Ink(vec![(pt(0, 0), width), (pt(5000, 100), width)]);
-        let pixels = Pixmap::decode_png(&picture(&[stroke]).unwrap()).unwrap();
+        let pages = pictures(&[stroke]);
+        let pixels = Pixmap::decode_png(&pages[0]).unwrap();
         assert!(pixels.width() as f64 <= LONGEST + 1.0);
+    }
+
+    #[test]
+    fn a_tall_turn_is_cut_into_pages_at_the_same_density() {
+        let width = Sp(4 * 65_536);
+        let stroke = Mark::Ink(vec![(pt(0, 0), width), (pt(300, 2500), width)]);
+        let pages = pictures(&[stroke]);
+        let tall = (2504.0 * DENSITY + 2.0 * MARGIN).ceil();
+        assert_eq!(pages.len(), (tall / LONGEST).ceil() as usize);
+        let first = Pixmap::decode_png(&pages[0]).unwrap();
+        assert_eq!(f64::from(first.height()), LONGEST, "a full page");
+        let expect = (304.0 * DENSITY + 2.0 * MARGIN) as u32;
+        assert!(first.width().abs_diff(expect) <= 1, "not shrunk");
+        let dark = |png: &[u8]| {
+            let pixels = Pixmap::decode_png(png).unwrap();
+            pixels
+                .pixels()
+                .iter()
+                .filter(|p| p.red() < 64)
+                .count()
+        };
+        assert!(
+            pages
+                .iter()
+                .all(|page| dark(page) > 0),
+            "ink on each"
+        );
     }
 }

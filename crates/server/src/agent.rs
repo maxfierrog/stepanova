@@ -23,7 +23,7 @@ use tiny_skia::Pixmap;
 
 use crate::ink::Dab;
 use crate::ink::Mark;
-use crate::ink::picture;
+use crate::ink::pictures;
 
 /* CONSTANTS */
 
@@ -129,24 +129,27 @@ fn said(doc: &Doc, id: GlyphID, image: Images) -> Option<Said> {
         Some(Body::Reply(reply)) => Some(reply.source.clone()),
         _ => None,
     };
-    let (speaker, part) = match doc.turn(id)? {
+    let (speaker, parts) = match doc.turn(id)? {
         Turn::Reply { .. } => {
             let source = doc
                 .kids(id)
                 .iter()
                 .find_map(reply)?;
-            (Speaker::Agent, Part::Text(source))
+            (Speaker::Agent, vec![Part::Text(source)])
         },
         Turn::Ask(stage) => {
             let marks = asked(doc, (id, stage), image);
-            let drawn = picture(&marks).map(Part::Image);
-            (
-                Speaker::User,
-                drawn.unwrap_or(Part::Text(BLANK.into())),
-            )
+            let drawn: Vec<Part> = pictures(&marks)
+                .into_iter()
+                .map(Part::Image)
+                .collect();
+            let parts = match drawn.is_empty() {
+                true => vec![Part::Text(BLANK.into())],
+                false => drawn,
+            };
+            (Speaker::User, parts)
         },
     };
-    let parts = vec![part];
     Some(Said { parts, speaker })
 }
 

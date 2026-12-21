@@ -616,7 +616,10 @@ impl Mirror {
         let Some(outbox) = outbox.flatten() else {
             return Ok(());
         };
-        let mut acked = Acked::default();
+        let mut acked = Acked {
+            mints: outbox.sent,
+            ..Acked::default()
+        };
         let sent = self.send((doc, &outbox), &mut acked);
         let _ = self
             .store
@@ -2159,6 +2162,47 @@ mod test {
             left, None,
             "every push after it conflicts, for good"
         );
+    }
+
+    #[test]
+    fn an_acknowledgement_told_twice_skips_no_version() {
+        let dir = scratch("twice");
+        let (_service, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, png) = written(&tasks, "Twice", letter(1));
+        let mint = |n: u8| {
+            let minting = Minting {
+                print: Print::new([n; 32]),
+                message: format!("Version {n}"),
+                tree: holding(png),
+                bump: Bump::Minor,
+                seq: 1 + u64::from(n),
+                next: 3,
+            };
+            ask(&tasks, |reply| Task::Mint {
+                reply,
+                minting,
+                doc,
+            })
+            .unwrap()
+            .unwrap();
+        };
+        mint(1);
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        let acked = Acked {
+            mints: 1,
+            ..Acked::default()
+        };
+        tasks
+            .send(Task::Pushed { acked, doc })
+            .unwrap();
+        mint(2);
+        let left = outbox(&tasks, doc).expect("the second version");
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!((left.sent, left.mints.len()), (1, 1));
     }
 
     #[test]

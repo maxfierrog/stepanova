@@ -44,8 +44,8 @@ const SERVED: &str = "served";
 
 /// What a push of a document carries: the base the server last
 /// acknowledged and the latest checkpoint to commit, the card's changed
-/// fields, the versions to add, and the objects the server may need, by
-/// hash.
+/// fields, the versions to add after the ones it was sent before, and the
+/// objects the server may need, by hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Outbox {
     pub(crate) card: Option<(Card, u16)>,
@@ -53,10 +53,11 @@ pub(crate) struct Outbox {
     pub(crate) hashes: Vec<Hash>,
     pub(crate) mints: Vec<Mint>,
     pub(crate) head: Hash,
+    pub(crate) sent: u32,
 }
 
 /// What the server took of a push: its new head, the card it now holds,
-/// and how many of the push's versions.
+/// and how many of the document's versions it now holds, in all.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Acked {
     pub(crate) card: Option<Card>,
@@ -298,6 +299,7 @@ impl Store {
         Ok(Some(Outbox {
             card: (fields != 0).then_some((card, fields)),
             base: refs.base,
+            sent: sent as u32,
             head: refs.head,
             hashes,
             mints,
@@ -378,7 +380,7 @@ impl Store {
             return Ok(());
         };
         meta.synced = Some(Synced {
-            mints: mints + acked.mints,
+            mints: mints.max(acked.mints),
             card,
         });
         self.file(doc, &meta)

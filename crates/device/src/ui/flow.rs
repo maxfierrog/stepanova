@@ -22,6 +22,8 @@ use tiny_skia::Path;
 use tiny_skia::Rect;
 use tiny_skia::Transform;
 
+use std::iter;
+use std::mem;
 use std::sync::Arc;
 
 use crate::ui::text::Face;
@@ -171,7 +173,8 @@ fn one(
                 weight: HEADING,
                 ..body
             };
-            lines(&pieces(text, style, at), span, style, marks)
+            let room = span.1 - span.0;
+            lines(&pieces(text, style, at, room), span, style, marks)
         },
         Block::List { items, ordered } => {
             list(items, *ordered, span, (size, at), marks)
@@ -179,7 +182,13 @@ fn one(
         Block::Code { text, .. } => {
             let style = Style { tone: GREY, ..body };
             let words = vec![Inline::Text(text.trim_end().to_owned())];
-            lines(&pieces(&words, style, at), span, style, marks)
+            let room = span.1 - span.0;
+            lines(
+                &pieces(&words, style, at, room),
+                span,
+                style,
+                marks,
+            )
         },
         Block::Math(figure) => {
             let (wide, tall) = scaled(figure, size, span.1 - span.0);
@@ -201,7 +210,10 @@ fn one(
             marks.extend(bar.map(|area| Mark::Bar { area, tone: 160 }));
             tall
         },
-        Block::Para(text) => lines(&pieces(text, body, at), span, body, marks),
+        Block::Para(text) => {
+            let room = span.1 - span.0;
+            lines(&pieces(text, body, at, room), span, body, marks)
+        },
     }
 }
 
@@ -295,7 +307,7 @@ fn table(
                     .fold(0.0f32, |tall, (c, cell)| {
                         let x = left + c as f32 * (wide + gap);
                         let at = start.next().unwrap_or(at);
-                        let pieces = pieces(cell, head, at);
+                        let pieces = pieces(cell, head, at, wide);
                         tall.max(lines(
                             &pieces,
                             (x, x + wide),
@@ -316,8 +328,9 @@ fn table(
 }
 
 /// `runs` as pieces, set in `style`, emphasis and strength nested, their
-/// characters counted in the plain text from `at`.
-fn pieces(runs: &[Inline], style: Style, at: u32) -> Vec<Piece> {
+/// characters counted in the plain text from `at`, for lines `room` wide:
+/// a word or a formula wider than that is cut or scaled to fit.
+fn pieces(runs: &[Inline], style: Style, at: u32, room: f32) -> Vec<Piece> {
     runs.iter()
         .scan(at, |at, run| {
             let start = *at;
@@ -326,7 +339,7 @@ fn pieces(runs: &[Inline], style: Style, at: u32) -> Vec<Piece> {
         })
         .flat_map(|(at, run)| match run {
             Inline::Math { figure, depth } => {
-                let size = scaled(figure, style.size, f32::MAX);
+                let size = scaled(figure, style.size, room);
                 let depth = depth.0 as f32 / MEASURE * style.size;
                 vec![Piece::Figure {
                     figure: *figure,
@@ -339,14 +352,14 @@ fn pieces(runs: &[Inline], style: Style, at: u32) -> Vec<Piece> {
                     weight: HEAVY,
                     ..style
                 };
-                pieces(runs, heavy, at)
+                pieces(runs, heavy, at, room)
             },
             Inline::Emph(runs) => {
                 let face = match style.face {
                     Face::Serif | Face::Italic => Face::Italic,
                     Face::Inter => Face::Inter,
                 };
-                pieces(runs, Style { face, ..style }, at)
+                pieces(runs, Style { face, ..style }, at, room)
             },
             Inline::Code(text) => words(
                 text,
@@ -354,16 +367,16 @@ fn pieces(runs: &[Inline], style: Style, at: u32) -> Vec<Piece> {
                     tone: GREY,
                     ..style
                 },
-                at,
+                (at, room),
             ),
-            Inline::Text(text) => words(text, style, at),
+            Inline::Text(text) => words(text, style, (at, room)),
         })
         .collect()
 }
 
 /// `text` as words and the spaces and breaks between them, its characters
-/// counted in the plain text from `at`.
-fn words(text: &str, style: Style, at: u32) -> Vec<Piece> {
+/// counted in the plain text from `at`, a word wider than `room` cut.
+fn words(text: &str, style: Style, (at, room): (u32, f32)) -> Vec<Piece> {
     let set =
         |text: &str| Line::set(style.face, text, style.size, style.weight);
     let space = set(" ").width;
@@ -378,11 +391,15 @@ fn words(text: &str, style: Style, at: u32) -> Vec<Piece> {
                 .enumerate()
                 .flat_map(move |(k, (at, word))| {
                     let gap = (k > 0).then_some(Piece::Space(space));
-                    let shaped = (!word.is_empty()).then(|| Piece::Word {
-                        chars: (at, at + chars(word)),
-                        line: set(word),
-                        tone: style.tone,
-                    });
+                    let shaped = cut(word, room, &set)
+                        .into_iter()
+                        .scan(at, move |at, (part, line)| {
+                            let start = *at;
+                            *at += chars(part);
+                            let tone = style.tone;
+                            let chars = (start, *at);
+                            Some(Piece::Word { chars, line, tone })
+                        });
                     gap.into_iter().chain(shaped)
                 });
             broken
@@ -391,6 +408,36 @@ fn words(text: &str, style: Style, at: u32) -> Vec<Piece> {
                 .collect::<Vec<Piece>>()
         })
         .collect()
+}
+
+/// `word` shaped by `set`, in parts no wider than `room` where it must be
+/// cut: as many characters to each part as fit, one at the least. None if
+/// it is empty.
+fn cut<'a, F>(word: &'a str, room: f32, set: &F) -> Vec<(&'a str, Line)>
+where
+    F: Fn(&str) -> Line,
+{
+    let mut rest = word;
+    iter::from_fn(|| {
+        if rest.is_empty() {
+            return None;
+        }
+        let whole = set(rest);
+        if whole.width <= room {
+            return Some((mem::take(&mut rest), whole));
+        }
+        let ends: Vec<usize> = rest
+            .char_indices()
+            .map(|(i, c)| i + c.len_utf8())
+            .collect();
+        let fits = ends
+            .partition_point(|end| set(&rest[..*end]).width <= room)
+            .max(1);
+        let (part, tail) = rest.split_at(ends[fits - 1]);
+        rest = tail;
+        Some((part, set(part)))
+    })
+    .collect()
 }
 
 /// Places `pieces` in lines between `left` and `right`, from the top,
@@ -701,6 +748,45 @@ mod test {
                 .all(|(x, _)| *x < 150.0)
         );
         assert!(narrow.height > wide.height);
+    }
+
+    #[test]
+    fn a_word_wider_than_the_column_is_cut_to_fit() {
+        let url = format!("https://example.org/{}", "segment/".repeat(30));
+        let said = format!("see {url} here");
+        let flow = flow(&[Block::Para(vec![text(&said)])], 300.0, 20.0);
+        let rights: Vec<f32> = flow
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Text { at, path, .. } => {
+                    Some(at.0 + path.bounds().right())
+                },
+                _ => None,
+            })
+            .collect();
+        assert!(rights.len() > 3, "the address in parts");
+        assert!(
+            rights
+                .iter()
+                .all(|right| *right <= 300.5),
+            "{rights:?}"
+        );
+        let plain: Vec<char> = said.chars().collect();
+        let read: String = flow
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Text { chars, .. } => *chars,
+                _ => None,
+            })
+            .flat_map(|(from, to)| plain[from as usize..to as usize].to_vec())
+            .collect();
+        assert_eq!(
+            read,
+            format!("see{url}here"),
+            "every character, once"
+        );
     }
 
     #[test]

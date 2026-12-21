@@ -43,6 +43,7 @@ mod os {
     pub(crate) mod map;
     pub(crate) mod network;
     pub(crate) mod power;
+    pub(crate) mod random;
     pub(crate) mod takeover;
     mod vendor;
 }

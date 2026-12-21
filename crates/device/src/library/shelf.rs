@@ -36,7 +36,6 @@ use crate::ports::Arrival;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::reader::pdf;
-use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::paint::Class;
@@ -260,7 +259,7 @@ impl Shelf {
     pub(crate) fn tap(
         &mut self,
         id: Id,
-        ports: &mut Ports,
+        ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
         match id {
@@ -294,7 +293,7 @@ impl Shelf {
     pub(crate) fn hold(
         &mut self,
         id: Id,
-        ports: &mut Ports,
+        ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
         match id {
@@ -312,7 +311,7 @@ impl Shelf {
     pub(crate) fn drag(
         &mut self,
         (dx, dy): (i32, i32),
-        ports: &mut Ports,
+        ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
         if self.about.is_some() {
@@ -424,7 +423,7 @@ impl Shelf {
     }
 
     /// Applies a tap on the multiselect bar or on Undo.
-    pub(crate) fn choose(&mut self, id: select::Id, ports: &mut Ports) {
+    pub(crate) fn choose(&mut self, id: select::Id, ports: &Ports) {
         match id {
             select::Id::Toggle(action) => {
                 if let Some(selection) = self.select.as_mut() {
@@ -451,7 +450,7 @@ impl Shelf {
 
     /// Lets go of Undo, deleting for good what Done deleted.
     /// Returns the documents deleted.
-    pub(crate) fn forget(&mut self, ports: &mut Ports) -> Vec<DocID> {
+    pub(crate) fn forget(&mut self, ports: &Ports) -> Vec<DocID> {
         let Some(undo) = self.undo.take() else {
             return Vec::new();
         };
@@ -459,7 +458,7 @@ impl Shelf {
             .iter()
             .for_each(|doc| {
                 self.previews.remove(doc);
-                ports.keep(Task::Delete { doc: *doc });
+                ports.delete(*doc);
             });
         undo.deleted
     }
@@ -508,7 +507,7 @@ impl Shelf {
     fn turned(
         &mut self,
         moved: bool,
-        ports: &mut Ports,
+        ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
         if moved {
@@ -541,7 +540,7 @@ impl Shelf {
         }
     }
 
-    fn apply(&mut self, ports: &mut Ports) {
+    fn apply(&mut self, ports: &Ports) {
         let Some(selection) = self.select.take() else {
             return;
         };
@@ -564,7 +563,7 @@ impl Shelf {
         chosen
             .iter()
             .filter_map(|doc| Some((*doc, self.catalog.get(*doc)?.clone())))
-            .for_each(|(doc, meta)| ports.keep(Task::Meta { meta, doc }));
+            .for_each(|(doc, meta)| ports.file(doc, meta));
         self.undo = Some(Undo {
             summary: batch.summary(chosen.len()),
             selection,
@@ -573,7 +572,7 @@ impl Shelf {
         });
     }
 
-    fn revert(&mut self, ports: &mut Ports) {
+    fn revert(&mut self, ports: &Ports) {
         let Some(undo) = self.undo.take() else {
             return;
         };
@@ -582,7 +581,7 @@ impl Shelf {
             .for_each(|(doc, meta)| {
                 if !undo.deleted.contains(&doc) {
                     let meta = meta.clone();
-                    ports.keep(Task::Meta { meta, doc });
+                    ports.file(doc, meta);
                 }
                 self.file(doc, meta, None);
             });
@@ -712,6 +711,8 @@ where
 mod test {
     use super::*;
 
+    use crate::store::docs::Task;
+
     use stepanova_core::codec::Ext;
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Body;
@@ -803,28 +804,28 @@ mod test {
 
     #[test]
     fn hiding_from_multiselect_can_be_undone() {
-        let (mut shelf, mut ports, tasks) = shelf();
+        let (mut shelf, ports, tasks) = shelf();
         shelf.press(DOC);
         assert!(shelf.selecting());
-        shelf.choose(select::Id::Toggle(Action::Hide), &mut ports);
-        shelf.choose(select::Id::Done, &mut ports);
+        shelf.choose(select::Id::Toggle(Action::Hide), &ports);
+        shelf.choose(select::Id::Done, &ports);
         assert!(shelf.cards().is_empty());
         let meta = tasks.try_recv();
         assert!(matches!(meta, Ok(Task::Meta { meta, .. }) if meta.hidden));
-        shelf.choose(select::Id::Undo, &mut ports);
+        shelf.choose(select::Id::Undo, &ports);
         assert_eq!(shelf.cards().len(), 1);
         assert!(shelf.selecting());
     }
 
     #[test]
     fn deleting_waits_until_undo_is_gone() {
-        let (mut shelf, mut ports, tasks) = shelf();
+        let (mut shelf, ports, tasks) = shelf();
         shelf.press(DOC);
-        shelf.choose(select::Id::Toggle(Action::Delete), &mut ports);
-        shelf.choose(select::Id::Done, &mut ports);
+        shelf.choose(select::Id::Toggle(Action::Delete), &ports);
+        shelf.choose(select::Id::Done, &ports);
         assert!(shelf.cards().is_empty());
         assert!(tasks.try_recv().is_err());
-        shelf.forget(&mut ports);
+        shelf.forget(&ports);
         assert!(matches!(
             tasks.try_recv(),
             Ok(Task::Delete { .. })
@@ -834,9 +835,9 @@ mod test {
 
     #[test]
     fn one_selected_document_opens_its_about_card() {
-        let (mut shelf, mut ports, _tasks) = shelf();
+        let (mut shelf, ports, _tasks) = shelf();
         shelf.press(DOC);
-        shelf.choose(select::Id::About, &mut ports);
+        shelf.choose(select::Id::About, &ports);
         let (thumb, about) = shelf
             .card_of(shelf.about.unwrap(), (1620, 2160))
             .unwrap();

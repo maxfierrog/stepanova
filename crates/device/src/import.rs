@@ -14,9 +14,9 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::os::clock::stamp;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
-use crate::store::docs;
 use crate::store::docs::Store;
 
 /* IMPLEMENTATIONS */
@@ -45,7 +45,7 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
             .map_or("Untitled".into(), |s| {
                 s.to_string_lossy().into_owned()
             });
-        let now = docs::now();
+        let now = stamp();
         let meta = Meta {
             pages: Some(pages),
             ..Meta::new(title, now)

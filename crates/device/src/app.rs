@@ -59,7 +59,6 @@ use crate::reader::pdf;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
 use crate::settings::sidebar;
-use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::paint;
@@ -291,7 +290,7 @@ impl App {
                 .take(stop.unwrap_or(usize::MAX))
                 .filter_map(|r| self.report(r))
                 .collect();
-            self.desk.save(&mut self.ports);
+            self.desk.save(&self.ports);
             self.frame(damage);
             self.due();
             if stop.is_some() {
@@ -349,7 +348,7 @@ impl App {
             self.readings = Readings::take();
             self.frame(Vec::new());
         }
-        self.desk.idle(&mut self.ports);
+        self.desk.idle(&self.ports);
     }
 
     fn report(&mut self, report: Report) -> Damage {
@@ -400,13 +399,13 @@ impl App {
             Id::Canvas(id) => {
                 let outcome = self
                     .desk
-                    .tap(id, &mut self.ports, self.size);
+                    .tap(id, &self.ports, self.size);
                 self.follow(outcome)
             },
             Id::Library(id) => {
                 let outcome = self
                     .shelf
-                    .tap(id, &mut self.ports, self.size);
+                    .tap(id, &self.ports, self.size);
                 self.follow(outcome)
             },
             Id::Quick(id) => self.settle(id),
@@ -419,7 +418,7 @@ impl App {
             Some(Id::Library(id)) => {
                 let outcome = self
                     .shelf
-                    .hold(id, &mut self.ports, self.size);
+                    .hold(id, &self.ports, self.size);
                 self.follow(outcome)
             },
             _ => self.tap(at),
@@ -448,9 +447,9 @@ impl App {
         match (self.view, self.quick) {
             (_, true) => None,
             (View::Library, _) => {
-                let outcome =
-                    self.shelf
-                        .drag((dx, dy), &mut self.ports, self.size);
+                let outcome = self
+                    .shelf
+                    .drag((dx, dy), &self.ports, self.size);
                 self.follow(outcome)
             },
             (View::Note, _) => {
@@ -499,19 +498,16 @@ impl App {
             panes::Id::Restart => self.after = Some(After::Restart),
             panes::Id::Clock(clock) => {
                 let profile = self.settings.count(clock);
-                self.ports
-                    .keep(Task::Profile(profile));
+                self.ports.profile(profile);
             },
             panes::Id::Thumbs(thumbs) => {
                 let profile = self.settings.show(thumbs);
-                self.ports
-                    .keep(Task::Profile(profile));
+                self.ports.profile(profile);
                 self.shelf.redraw();
             },
             panes::Id::Open(open) => {
                 let profile = self.settings.start(open);
-                self.ports
-                    .keep(Task::Profile(profile));
+                self.ports.profile(profile);
             },
             panes::Id::Close => return self.go(View::Library),
             panes::Id::Pane => {},
@@ -680,15 +676,14 @@ impl App {
             .arrive(self.shelf.arrivals(doc));
         self.shelf
             .file(doc, meta.clone(), None);
-        self.ports
-            .keep(Task::Meta { meta, doc });
+        self.ports.file(doc, meta);
         self.go(View::Note)
     }
 
     /// Deletes for good what the library deleted, and lets go of what the
     /// buffer took from it.
     fn forget(&mut self) {
-        let gone = self.shelf.forget(&mut self.ports);
+        let gone = self.shelf.forget(&self.ports);
         self.desk
             .forget(&gone, &self.ports);
     }
@@ -703,13 +698,12 @@ impl App {
             .covering(doc.filter(|_| thumbs.is_some()));
         let left = self
             .desk
-            .leave(&mut self.ports, self.size, thumbs);
+            .leave(&self.ports, self.size, thumbs);
         self.ports.covering(None);
         if let Some((doc, meta, picture)) = left {
             self.shelf
                 .file(doc, meta.clone(), picture);
-            self.ports
-                .keep(Task::Meta { meta, doc });
+            self.ports.file(doc, meta);
         }
     }
 }
@@ -810,6 +804,8 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
+    use crate::store::docs::Task;
+
     use stepanova_core::path::Path;
     use stepanova_core::path::Selector;
     use stepanova_core::portal::Stamped;
@@ -834,7 +830,7 @@ mod test {
 
     use stepanova_core::version::Stamp;
 
-    use crate::store::docs;
+    use crate::os::clock::stamp;
     use crate::store::docs::Store;
 
     use crate::ports::Input;
@@ -917,7 +913,7 @@ mod test {
 
     fn act(app: &mut App, report: Report) {
         let damage = app.report(report);
-        app.desk.save(&mut app.ports);
+        app.desk.save(&app.ports);
         app.frame(damage.into_iter().collect());
     }
 
@@ -981,10 +977,9 @@ mod test {
         let (mut app, _tasks) = library();
         act(&mut app, Event::Press(THUMB).into());
         let hide = select::Id::Toggle(select::Action::Hide);
+        app.shelf.choose(hide, &app.ports);
         app.shelf
-            .choose(hide, &mut app.ports);
-        app.shelf
-            .choose(select::Id::Done, &mut app.ports);
+            .choose(select::Id::Done, &app.ports);
         act(&mut app, Event::Swipe(Side::Right).into());
         act(&mut app, Report::Tap(BLANK));
         assert!(app.shelf.shown() == 0);
@@ -1034,7 +1029,7 @@ mod test {
 
     /// The library of `count` notes, "Note 0" opened last, framed once.
     fn shelved(count: u8) -> App {
-        let now = docs::now();
+        let now = stamp();
         let catalog: Vec<(DocID, Meta)> = (0..count)
             .map(|n| {
                 let meta = Meta {
@@ -1612,9 +1607,9 @@ mod test {
         act(&mut app, Event::Press(THUMB).into());
         let delete = select::Id::Toggle(select::Action::Delete);
         app.shelf
-            .choose(delete, &mut app.ports);
+            .choose(delete, &app.ports);
         app.shelf
-            .choose(select::Id::Done, &mut app.ports);
+            .choose(select::Id::Done, &app.ports);
         let (from, to) = (Point::new(800, 1500), Point::new(800, 700));
         act(&mut app, Event::Drag { from, to }.into());
         let pill = app
@@ -1659,9 +1654,9 @@ mod test {
         act(&mut app, Event::Press(THUMB).into());
         let delete = select::Id::Toggle(select::Action::Delete);
         app.shelf
-            .choose(delete, &mut app.ports);
+            .choose(delete, &app.ports);
         app.shelf
-            .choose(select::Id::Done, &mut app.ports);
+            .choose(select::Id::Done, &app.ports);
         assert!(tasks.try_recv().is_err());
         act(&mut app, Event::Swipe(Side::Right).into());
         assert!(matches!(

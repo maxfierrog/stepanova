@@ -8,6 +8,7 @@
 //! cannot reach the store, the app counts as broken and stops, rather than
 //! writing into the void.
 
+use stepanova_core::edit::Edit;
 use stepanova_core::geom::Rect;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
@@ -17,8 +18,10 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
 use stepanova_core::path::Selector;
+use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Link;
 use stepanova_core::portal::Origin;
+use stepanova_core::profile::Profile;
 use stepanova_core::version::Mint;
 
 use std::cell::Cell;
@@ -37,8 +40,6 @@ use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
-use crate::store::docs::Loaded;
-use crate::store::docs::Minting;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -46,6 +47,9 @@ use crate::ui::ink::Nib;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::viewport::Viewport;
+
+pub(crate) use crate::store::docs::Loaded;
+pub(crate) use crate::store::docs::Minting;
 
 /* CONSTANTS */
 
@@ -221,8 +225,50 @@ impl Ports {
         let _ = self.screen.send(cmd.into());
     }
 
-    /// Asks the store for `task`.
-    pub(crate) fn keep(&self, task: Task) {
+    /// Journals `edit` as record `seq` of `doc`.
+    pub(crate) fn journal(&self, doc: DocID, seq: u64, edit: Edit) {
+        self.keep(Task::Journal { edit, doc, seq });
+    }
+
+    /// Writes a new, empty note `doc`, filed as `meta`.
+    pub(crate) fn create(&self, doc: DocID, meta: Meta) {
+        self.keep(Task::Create { meta, doc });
+    }
+
+    /// Checkpoints `doc` as `content` stands at journal record `seq`.
+    pub(crate) fn checkpoint(&self, doc: DocID, content: &Doc, seq: u64) {
+        let (tree, next) = (content.tree(), content.next());
+        self.keep(Task::Checkpoint {
+            tree,
+            next,
+            seq,
+            doc,
+        });
+    }
+
+    /// Files `meta` as the catalog entry of `doc`, its versions as the
+    /// store has them.
+    pub(crate) fn file(&self, doc: DocID, meta: Meta) {
+        self.keep(Task::Meta { meta, doc });
+    }
+
+    /// Deletes `doc` for good.
+    pub(crate) fn delete(&self, doc: DocID) {
+        self.keep(Task::Delete { doc });
+    }
+
+    /// Keeps `profile` as the device's.
+    pub(crate) fn profile(&self, profile: Profile) {
+        self.keep(Task::Profile(profile));
+    }
+
+    /// Keeps `buffer` as the selection buffer.
+    pub(crate) fn buffer(&self, buffer: Buffer) {
+        self.keep(Task::Buffer(buffer));
+    }
+
+    /// Sends the store `task`, counting the app as broken if it is gone.
+    fn keep(&self, task: Task) {
         if self.store.send(task).is_err() {
             self.lost();
         }

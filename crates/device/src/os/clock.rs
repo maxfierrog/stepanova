@@ -71,6 +71,14 @@ impl Now {
     }
 }
 
+/// The time now, as documents record it: milliseconds since the epoch.
+pub(crate) fn stamp() -> Stamp {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    Stamp(since.as_millis() as i64)
+}
+
 /// The local time now.
 pub(crate) fn now() -> Now {
     let seconds: time_t = unsafe { time(ptr::null_mut()) };

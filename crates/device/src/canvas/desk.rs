@@ -58,6 +58,8 @@ use crate::canvas::selection::Act;
 use crate::canvas::selection::Selection;
 use crate::os::clock::ago;
 use crate::os::clock::day;
+use crate::os::clock::stamp;
+use crate::os::random::fresh;
 use crate::overlay::destinations;
 use crate::overlay::destinations::Ask as Lead;
 use crate::overlay::destinations::Destinations;
@@ -69,15 +71,13 @@ use crate::overlay::versions::Timeline;
 use crate::overlay::versions::Versions;
 use crate::ports::Arrival;
 use crate::ports::Cmd;
+use crate::ports::Loaded;
 use crate::ports::Location;
+use crate::ports::Minting;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::reader::pdf::Book;
 use crate::reader::worker::Done;
-use crate::store::docs;
-use crate::store::docs::Loaded;
-use crate::store::docs::Minting;
-use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
@@ -220,7 +220,7 @@ impl Desk {
     ) -> Meta {
         let meta = Meta {
             links: Link::all(&loaded.doc),
-            opened: docs::now(),
+            opened: stamp(),
             ..meta
         };
         self.entry = Entry {
@@ -294,7 +294,7 @@ impl Desk {
     pub(crate) fn forget(&mut self, docs: &[DocID], ports: &Ports) {
         if self.buffer.forget(docs) {
             self.kit.entry = 0;
-            ports.keep(Task::Buffer(self.buffer.kept()));
+            ports.buffer(self.buffer.kept());
         }
     }
 
@@ -398,7 +398,7 @@ impl Desk {
     pub(crate) fn tap(
         &mut self,
         id: Id,
-        ports: &mut Ports,
+        ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
         match id {
@@ -454,7 +454,7 @@ impl Desk {
             time: origin.when,
             print: None,
         };
-        let meta = Meta::new(origin.cite.clone(), docs::now());
+        let meta = Meta::new(origin.cite.clone(), stamp());
         self.blank();
         self.entry.meta = Meta {
             mints: vec![mint],
@@ -559,7 +559,7 @@ impl Desk {
         &mut self,
         chosen: &Selection,
         linked: bool,
-        ports: &mut Ports,
+        ports: &Ports,
     ) -> Option<(Tree, Option<Pixmap>)> {
         let doc = self.entry.doc?;
         let mints = &self.entry.meta.mints;
@@ -587,7 +587,7 @@ impl Desk {
         };
         let source = Source {
             cite: self.entry.meta.title.clone(),
-            when: docs::now(),
+            when: stamp(),
             version,
             doc,
         };
@@ -634,7 +634,7 @@ impl Desk {
 
     /// The latest version of the working copy, minted first as a patch if
     /// the copy changed since.
-    fn latest(&mut self, ports: &mut Ports) -> Option<Stamped> {
+    fn latest(&mut self, ports: &Ports) -> Option<Stamped> {
         self.entry.print = digest(self.note.doc(), GlyphID::ROOT);
         let print = self.entry.print?;
         if !version::fresh(&print, &self.entry.meta.mints) {
@@ -649,7 +649,7 @@ impl Desk {
     }
 
     /// Does `act` to what is chosen. Returns the area to repaint.
-    fn act(&mut self, act: Act, ports: &mut Ports) -> Option<(Area, Class)> {
+    fn act(&mut self, act: Act, ports: &Ports) -> Option<(Area, Class)> {
         let chosen = self.chosen.take()?;
         let outline = chosen
             .outline(&self.note.view())
@@ -669,7 +669,7 @@ impl Desk {
                     self.buffer
                         .take(entry, image.as_ref());
                     self.kit.entry = 0;
-                    ports.keep(Task::Buffer(self.buffer.kept()));
+                    ports.buffer(self.buffer.kept());
                 }
                 Some((outline, Class::Mark))
             },
@@ -879,7 +879,7 @@ impl Desk {
 
     /// Sends the edits made since the last call to the journal, creating the
     /// note in the store with its first edit.
-    pub(crate) fn save(&mut self, ports: &mut Ports) {
+    pub(crate) fn save(&mut self, ports: &Ports) {
         let edits = self.note.drain();
         if edits.is_empty() {
             return;
@@ -895,7 +895,7 @@ impl Desk {
         edits.into_iter().for_each(|edit| {
             self.entry.seq += 1;
             let seq = self.entry.seq;
-            ports.keep(Task::Journal { edit, doc, seq });
+            ports.journal(doc, seq, edit);
         });
         self.entry.edited = Some(Instant::now());
     }
@@ -908,7 +908,7 @@ impl Desk {
     }
 
     /// Checkpoints the note if it has been quiet for a minute.
-    pub(crate) fn idle(&mut self, ports: &mut Ports) {
+    pub(crate) fn idle(&mut self, ports: &Ports) {
         if self
             .entry
             .edited
@@ -925,7 +925,7 @@ impl Desk {
     /// since is never filed again. A note never created returns nothing.
     pub(crate) fn leave(
         &mut self,
-        ports: &mut Ports,
+        ports: &Ports,
         size: (i32, i32),
         thumbs: Option<Open>,
     ) -> Option<(DocID, Meta, Option<Picture>)> {
@@ -968,7 +968,7 @@ impl Desk {
     /// Opens the Versions overlay, journaling first, and digests the
     /// working copy so it shows whether that changed since the latest
     /// version.
-    fn versions(&mut self, ports: &mut Ports) {
+    fn versions(&mut self, ports: &Ports) {
         self.save(ports);
         self.entry.print = digest(self.note.doc(), GlyphID::ROOT);
         self.card = Some(Card::Versions(Versions::default()));
@@ -978,7 +978,7 @@ impl Desk {
     fn revise(
         &mut self,
         id: versions::Id,
-        ports: &mut Ports,
+        ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
         let Some(Card::Versions(mut overlay)) = self.card.take() else {
@@ -1212,7 +1212,7 @@ impl Desk {
 
     /// Mints the working copy as it stands, unless that is the latest
     /// version already.
-    fn mint(&mut self, bump: Bump, message: String, ports: &mut Ports) {
+    fn mint(&mut self, bump: Bump, message: String, ports: &Ports) {
         self.save(ports);
         let content = self.note.doc();
         self.entry.print = digest(content, GlyphID::ROOT);
@@ -1279,28 +1279,28 @@ impl Desk {
     /// entry, or nothing if the store could not write it.
     fn fork(&self, ports: &Ports) -> Option<(DocID, Meta)> {
         let content = self.shown().doc();
-        let (source, now) = (&self.entry.meta, docs::now());
+        let (source, now) = (&self.entry.meta, stamp());
         let meta = Meta {
             links: Link::all(content),
             ..source.copy(format!("{}, {}", source.title, day(now)), now)
         };
-        let doc = docs::fresh();
+        let doc = fresh();
         ports.fork(doc, meta.clone(), content.tree(), content.next())?;
         Some((doc, meta))
     }
 
-    fn created(&mut self, ports: &mut Ports) -> DocID {
+    fn created(&mut self, ports: &Ports) -> DocID {
         if let Some(doc) = self.entry.doc {
             return doc;
         }
-        let doc = docs::fresh();
+        let doc = fresh();
         let meta = self.entry.meta.clone();
-        ports.keep(Task::Create { meta, doc });
+        ports.create(doc, meta);
         self.entry.doc = Some(doc);
         doc
     }
 
-    fn checkpoint(&mut self, ports: &mut Ports) {
+    fn checkpoint(&mut self, ports: &Ports) {
         self.save(ports);
         let Some(doc) = self.entry.doc else {
             return;
@@ -1309,12 +1309,7 @@ impl Desk {
             self.entry.kept();
             return;
         }
-        ports.keep(Task::Checkpoint {
-            tree: self.note.doc().tree(),
-            next: self.note.doc().next(),
-            seq: self.entry.seq,
-            doc,
-        });
+        ports.checkpoint(doc, self.note.doc(), self.entry.seq);
         self.entry.kept();
     }
 }
@@ -1328,7 +1323,7 @@ impl Entry {
     }
 
     fn blank() -> Self {
-        let now = docs::now();
+        let now = stamp();
         let meta = Meta::new(format!("Note, {}", day(now)), now);
         Self {
             edited: None,
@@ -1371,6 +1366,8 @@ fn linked(tree: &Tree) -> bool {
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
+
+    use crate::store::docs::Task;
 
     use crate::ports::Input;
 
@@ -1635,18 +1632,14 @@ pub(crate) mod test {
 
     #[test]
     fn the_outline_stays_open_for_taps_on_its_card() {
-        let (mut ports, _cmds, _tasks) = ports();
+        let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
         let size = (1620, 2160);
         desk.card = Some(Card::Outline);
-        desk.tap(Id::Outline(outline::Id::Card), &mut ports, size);
+        desk.tap(Id::Outline(outline::Id::Card), &ports, size);
         let open = |desk: &Desk| matches!(desk.card, Some(Card::Outline));
         assert!(open(&desk), "a tap on the card keeps it");
-        desk.tap(
-            Id::Outline(outline::Id::Outside),
-            &mut ports,
-            size,
-        );
+        desk.tap(Id::Outline(outline::Id::Outside), &ports, size);
         assert!(!open(&desk), "a tap outside closes it");
     }
 
@@ -1855,13 +1848,13 @@ pub(crate) mod test {
 
     #[test]
     fn a_note_reaches_the_store_with_its_first_edit() {
-        let (mut ports, _cmds, tasks) = ports();
+        let (ports, _cmds, tasks) = ports();
         let mut desk = Desk::new();
         desk.blank();
-        desk.save(&mut ports);
+        desk.save(&ports);
         assert!(tasks.try_recv().is_err());
         desk.retire(1, stroke(), &ports);
-        desk.save(&mut ports);
+        desk.save(&ports);
         assert!(matches!(
             tasks.try_recv(),
             Ok(Task::Create { .. })
@@ -1870,23 +1863,23 @@ pub(crate) mod test {
             tasks.try_recv(),
             Ok(Task::Journal { seq: 1, .. })
         ));
-        let left = desk.leave(&mut ports, (1620, 2160), Some(Open::First));
+        let left = desk.leave(&ports, (1620, 2160), Some(Open::First));
         assert!(matches!(
             tasks.try_recv(),
             Ok(Task::Checkpoint { seq: 1, .. })
         ));
         assert!(left.is_some_and(|(_, _, picture)| picture.is_some()));
-        desk.leave(&mut ports, (1620, 2160), Some(Open::First));
+        desk.leave(&ports, (1620, 2160), Some(Open::First));
         assert!(tasks.try_recv().is_err());
     }
 
     #[test]
     fn leaving_journals_pending_edits_before_the_checkpoint() {
-        let (mut ports, _cmds, tasks) = ports();
+        let (ports, _cmds, tasks) = ports();
         let mut desk = Desk::new();
         desk.blank();
         desk.retire(1, stroke(), &ports);
-        desk.leave(&mut ports, (1620, 2160), Some(Open::First));
+        desk.leave(&ports, (1620, 2160), Some(Open::First));
         let sent: Vec<Task> = tasks.try_iter().collect();
         assert!(matches!(sent[0], Task::Create { .. }));
         assert!(matches!(sent[1], Task::Journal { seq: 1, .. }));
@@ -1896,11 +1889,11 @@ pub(crate) mod test {
 
     #[test]
     fn an_untouched_note_is_never_created() {
-        let (mut ports, _cmds, tasks) = ports();
+        let (ports, _cmds, tasks) = ports();
         let mut desk = Desk::new();
         desk.blank();
         assert!(
-            desk.leave(&mut ports, (1620, 2160), Some(Open::First))
+            desk.leave(&ports, (1620, 2160), Some(Open::First))
                 .is_none()
         );
         assert!(tasks.try_recv().is_err());

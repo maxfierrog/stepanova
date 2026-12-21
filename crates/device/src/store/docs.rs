@@ -44,14 +44,12 @@ use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
 use stepanova_core::version::Semver;
-use stepanova_core::version::Stamp;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
 use std::io::ErrorKind;
-use std::io::Read;
 use std::io::Write;
 use std::iter;
 use std::mem;
@@ -61,11 +59,12 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
+use crate::os::clock::stamp;
 use crate::os::log::say;
 use crate::os::map::Map;
+use crate::os::random;
+use crate::os::random::fresh;
 use crate::store::gc;
 use crate::store::journal::Journal;
 
@@ -78,7 +77,6 @@ const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
 const SUSPECT: &str = "suspect";
-const RANDOM: &str = "/dev/urandom";
 
 /* ENUMERATIONS */
 
@@ -368,19 +366,6 @@ impl Store {
     }
 }
 
-/// A fresh document identity.
-pub(crate) fn fresh() -> DocID {
-    DocID::new(random())
-}
-
-/// The current time.
-pub(crate) fn now() -> Stamp {
-    let since = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    Stamp(since.as_millis() as i64)
-}
-
 /* Utilities for Store */
 
 impl Store {
@@ -531,7 +516,7 @@ impl Store {
         }
         meta.mints.push(Mint {
             print: Some(print),
-            time: now(),
+            time: stamp(),
             message,
             number,
             head,
@@ -662,7 +647,7 @@ impl Store {
             })
             .count();
         if applied < total || rest {
-            let aside = format!("journal.{}.{}", loaded.seq, now().0);
+            let aside = format!("journal.{}.{}", loaded.seq, stamp().0);
             say(format_args!(
                 "stepanova: store: {doc}: kept {applied} of {total} journal \
                  records{}; the journal is set aside as {aside}",
@@ -708,7 +693,7 @@ impl Store {
         let tree = self.objects.put(&seal(tree))?;
         let head = Head {
             device: self.device,
-            time: now(),
+            time: stamp(),
             parent,
             tree,
             next,
@@ -797,7 +782,7 @@ fn device(root: &Path) -> Result<DeviceID> {
             .context("The device file is malformed.")?;
         return Ok(DeviceID::new(raw));
     }
-    let raw = random();
+    let raw = random::bytes();
     replace(&path, &raw)?;
     Ok(DeviceID::new(raw))
 }
@@ -830,22 +815,11 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn random<const N: usize>() -> [u8; N] {
-    let mut bytes = [0u8; N];
-    let read = File::open(RANDOM).and_then(|mut f| f.read_exact(&mut bytes));
-    if read.is_err() {
-        let seed = now().0.to_le_bytes();
-        bytes
-            .iter_mut()
-            .zip(seed.iter().cycle())
-            .for_each(|(b, s)| *b = *s);
-    }
-    bytes
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use stepanova_core::version::Stamp;
 
     use stepanova_core::digest::digest;
 

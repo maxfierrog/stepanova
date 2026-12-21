@@ -926,6 +926,12 @@ newer layout is refused.
 |         |        |                 | `tier`                             |
 |         | `tier` | INTEGER         | 0 fast, 1 balanced, 2 strongest    |
 |         | `tokens` | INTEGER       | tokens read and written that day   |
+| `words` | `text` | TEXT, FTS5      | what one glyph says                |
+|         | `doc`  | BLOB, unindexed | `DocID`                            |
+|         | `chain` | BLOB, unindexed | count `uint`, then each `GlyphID` |
+|         |        |                 | `uint`, from the root's kid        |
+| `indexed` | `doc` | BLOB, key      | `DocID`                            |
+|         | `head` | BLOB            | the head `words` holds of it       |
 | `feed`  | `seq`  | INTEGER, key    | autoincrement                      |
 |         | `doc`  | BLOB            | `DocID`                            |
 |         | `item` | BLOB            | `Item`, unsealed                   |
@@ -940,6 +946,14 @@ adds its tokens to its day's and tier's row, as the API counted them
 (input, cache writes and reads, and output). A job recorded as running
 when the server starts is started again when it is next asked for, up to
 two starts in all (`TRIES` in `crates/server/src/jobs.rs`); then it fails.
+
+`words` is an FTS5 table (tokenizer `unicode61 remove_diacritics 2`) of
+what documents say, never their ink: a row for each reply, its plain
+text, and for each highlight, the text it quotes, with the glyph's chain.
+Setting a head indexes its version in place of what `words` held of the
+document, and records the head in `indexed`; the server indexes every
+document whose head `indexed` does not hold when it starts, and deleting
+a document drops its rows. Neither is fed.
 
 | Write         | Feed item                   | Table change                  |
 | ------------- | --------------------------- | ----------------------------- |
@@ -1011,6 +1025,7 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 8   | `Job`    | ticket `hash`                                      |
 | 9   | `Cancel` | ticket `hash`                                      |
 | 10  | `Tiers`  | since `uint`                                       |
+| 11  | `Search` | the query `str`                                    |
 
 In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
@@ -1021,7 +1036,9 @@ the checkpoint `version` (which the server must hold) has it, under
 ticket answers the job's state. `Job` asks for a job's state; `Cancel`
 takes a running job back, and answers its state. `Tiers` asks what each
 of the agent's tiers is, and what it cost from day since on, counted in
-days since 1970 (UTC).
+days since 1970 (UTC). `Search` asks for the glyphs whose text holds
+every word of the query as a word begins, whatever its case and accents,
+best first, at most 50.
 
 ### Response
 
@@ -1035,6 +1052,7 @@ days since 1970 (UTC).
 | 5   | `Refused`  | reason `str`                                |
 | 6   | `Job`      | `JobState`                                  |
 | 7   | `Tiers`    | `[TierState]`                               |
+| 8   | `Hits`     | `[Hit]`                                     |
 
 ### Item
 
@@ -1045,6 +1063,15 @@ days since 1970 (UTC).
 | 2   | `Card`    | doc `raw 16`, `Card`           |
 | 3   | `Mints`   | doc `raw 16`, `[Mint]`         |
 | 4   | reserved  | a job's state, fed by layout 0 |
+
+### Hit
+
+| Field   | Type     | Meaning                                         |
+| ------- | -------- | ----------------------------------------------- |
+| path    | `Path`   | the glyph found (its selector is `Whole`)       |
+| snippet | `str`    | a part of its text, up to 16 words              |
+| marks   | `[mark]` | the matched words: from and to, each a `uint`,  |
+|         |          | as character positions in the snippet           |
 
 ### TierState
 

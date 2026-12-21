@@ -1,0 +1,175 @@
+//! # Search Module
+//!
+//! What documents say, as the server indexes it for content search: the
+//! text of their glyphs, never their ink: each reply's plain text, and the
+//! text each highlight quotes. A document's latest head is indexed when it
+//! is set, and the index is brought up to the latest heads when the server
+//! starts. A search finds the glyphs whose text holds every word asked, as
+//! a word begins, whatever its case and accents, best first: each a hit
+//! with the path to its glyph, a snippet of its text, and the snippet's
+//! matched words.
+
+use anyhow::Result;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
+use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
+use stepanova_core::path::Path;
+use stepanova_core::path::Selector;
+use stepanova_core::version;
+use stepanova_core::wire::Hit;
+use stepanova_core::wire::Response;
+
+use crate::Service;
+use crate::db::Db;
+
+/* CONSTANTS */
+
+/// The most hits a search gives.
+const HITS: usize = 50;
+/// What starts a matched word in a snippet the tables give.
+pub(crate) const OPEN: char = '\u{2}';
+/// What ends it.
+pub(crate) const CLOSE: char = '\u{3}';
+
+/* Utilities for Service */
+
+impl Service {
+    /// Indexes `head`, the latest of `doc`, saying why not if its version
+    /// cannot be read.
+    pub(crate) fn index(&self, db: &mut Db, doc: DocID, head: Hash) {
+        let indexed = version::doc(&self.objects, &head)
+            .map_err(anyhow::Error::from)
+            .and_then(|version| db.index(doc, head, &said(&version)));
+        if let Err(e) = indexed {
+            eprintln!("stepanova-server: index {doc}: {e:#}");
+        }
+    }
+
+    /// Brings the index up to every document's latest head, as when the
+    /// server starts.
+    pub(crate) fn reindex(&self) -> Result<()> {
+        let mut db = self.tables();
+        db.stale()?
+            .into_iter()
+            .for_each(|(doc, head)| self.index(&mut db, doc, head));
+        Ok(())
+    }
+
+    /// What a search for `text` finds in `db`'s index: the glyphs whose
+    /// text holds each of its words as a word begins, best first.
+    pub(crate) fn search(&self, db: &Db, text: &str) -> Result<Response> {
+        let Some(query) = query(text) else {
+            return Ok(Response::Hits(Vec::new()));
+        };
+        let hits = db
+            .search(&query, HITS)?
+            .into_iter()
+            .map(|(doc, chain, snippet)| {
+                let (snippet, marks) = marked(&snippet);
+                let path = Path {
+                    sel: Selector::Whole,
+                    chain,
+                    doc,
+                };
+                Hit {
+                    snippet,
+                    marks,
+                    path,
+                }
+            })
+            .collect();
+        Ok(Response::Hits(hits))
+    }
+}
+
+/// What the glyphs of `doc` say, never its ink, each with the chain from
+/// the root's kid down to it.
+fn said(doc: &Doc) -> Vec<(Vec<GlyphID>, String)> {
+    within(doc, GlyphID::ROOT, &[])
+}
+
+/// What the glyphs under `id` of `doc` say, `chain` leading to `id`.
+fn within(
+    doc: &Doc,
+    id: GlyphID,
+    chain: &[GlyphID],
+) -> Vec<(Vec<GlyphID>, String)> {
+    doc.kids(id)
+        .iter()
+        .flat_map(|kid| {
+            let chain = [chain, &[*kid]].concat();
+            let own = doc
+                .body(*kid)
+                .and_then(text)
+                .map(|text| (chain.clone(), text));
+            own.into_iter()
+                .chain(within(doc, *kid, &chain))
+        })
+        .collect()
+}
+
+/// What `body` says, if it says anything: a reply's plain text, or the
+/// text a highlight quotes.
+fn text(body: &Body) -> Option<String> {
+    match body {
+        Body::Highlight(highlight) => Some(highlight.span.quote.exact.clone()),
+        Body::Reply(reply) => Some(reply.plain()),
+        Body::Session(_)
+        | Body::Portal(_)
+        | Body::Raster(_)
+        | Body::Stroke(_)
+        | Body::Turn(_)
+        | Body::Canvas
+        | Body::Pdf(_)
+        | Body::Page
+        | Body::Snap => None,
+    }
+}
+
+/// `text` as a query of the index: every word, quoted, matched as a word
+/// begins; none if it has no words.
+fn query(text: &str) -> Option<String> {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|word| word.replace('"', ""))
+        .filter(|word| !word.is_empty())
+        .map(|word| format!("\"{word}\"*"))
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// `snippet`, its matched words between [`OPEN`] and [`CLOSE`], as the
+/// snippet without them and the ranges of its characters they marked.
+fn marked(snippet: &str) -> (String, Vec<(u32, u32)>) {
+    let mut text = String::new();
+    let mut marks = Vec::new();
+    let mut start = None;
+    snippet.chars().for_each(|ch| {
+        let at = text.chars().count() as u32;
+        match ch {
+            OPEN => start = Some(at),
+            CLOSE => marks.extend(start.take().map(|from| (from, at))),
+            _ => text.push(ch),
+        }
+    });
+    (text, marks)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn snippets_give_their_matches_as_character_ranges() {
+        let (text, marks) = marked("an \u{2}outer\u{3} mésure \u{2}x\u{3}");
+        assert_eq!(text, "an outer mésure x");
+        assert_eq!(marks, [(3, 8), (16, 17)]);
+        assert_eq!(
+            query("  outer \"measure "),
+            Some("\"outer\"* \"measure\"*".into())
+        );
+        assert_eq!(query(" \" "), None);
+    }
+}

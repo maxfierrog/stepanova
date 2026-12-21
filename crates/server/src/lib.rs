@@ -18,6 +18,7 @@ pub mod ink;
 mod jobs;
 pub mod math;
 pub mod reply;
+mod search;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -107,7 +108,7 @@ impl Service {
         fs::create_dir_all(dir)?;
         let id = identity(dir)?;
         let db = Db::open(&dir.join("server.db"))?;
-        Ok(Service {
+        let service = Service {
             objects: Objects::open(&dir.join("objects"))?,
             running: Mutex::new(HashMap::new()),
             db: Mutex::new(db),
@@ -115,7 +116,9 @@ impl Service {
             agent: None,
             math: None,
             id,
-        })
+        };
+        service.reindex()?;
+        Ok(service)
     }
 
     /// The same server, with `agent` answering questions.
@@ -205,8 +208,10 @@ impl Service {
                     _ if !self.descends(head, base)? => Response::Refused(
                         "The head does not descend from its base.".into(),
                     ),
-                    _ => Response::Ack {
-                        seq: db.set(doc, head)?,
+                    _ => {
+                        let seq = db.set(doc, head)?;
+                        self.index(&mut db, doc, head);
+                        Response::Ack { seq }
                     },
                 }
             },
@@ -224,6 +229,7 @@ impl Service {
             Request::Cancel(ticket) => self.cancel(&mut db, ticket)?,
             Request::Ask(_) => unreachable!("asked above"),
             Request::Tiers { since } => self.tiers(&db, since)?,
+            Request::Search(text) => self.search(&db, &text)?,
             Request::Job(ticket) => match db.job(&ticket)? {
                 Some((state, _)) => Response::Job(state),
                 None => Response::Refused("No such job.".into()),
@@ -347,9 +353,17 @@ mod test {
     use std::process;
 
     use stepanova_core::codec::seal;
+    use stepanova_core::geom::Point;
+    use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::meta::Meta;
+    use stepanova_core::richtext::Block;
+    use stepanova_core::richtext::Inline;
+    use stepanova_core::session;
+    use stepanova_core::session::Answer;
+    use stepanova_core::session::Params;
+    use stepanova_core::session::Reply;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
 
@@ -382,6 +396,93 @@ mod test {
             .put(Hash::of(&head), &head)
             .unwrap();
         Hash::of(&head)
+    }
+
+    #[test]
+    fn what_a_session_answered_is_found_by_its_words() {
+        let (service, dir) = service("search");
+        let mut session = session::new(Sp(1 << 20));
+        let line = [
+            Point::new(Sp(0), Sp(10)),
+            Point::new(Sp(900), Sp(10)),
+        ];
+        let cut =
+            session::cutoff(&session, GlyphID(1), &line, Params::default());
+        session
+            .apply(&cut.unwrap())
+            .unwrap();
+        let doc = DocID::new([6; 16]);
+        let (asked, sending) =
+            session::send(&session, doc, Hash::of(b"v"), 1).unwrap();
+        session.apply(&sending).unwrap();
+        let said = "Carathéodory's condition sorts the measurable sets.";
+        let answer = Answer {
+            reply: Reply {
+                blocks: vec![Block::Para(vec![Inline::Text(said.into())])],
+                source: said.into(),
+            },
+            label: "balanced · medium".into(),
+            context: Hash::of(b"context"),
+        };
+        let answering = session::settle(&session, &asked, Some(answer));
+        session
+            .apply(&answering.unwrap())
+            .unwrap();
+        let tree = seal(&session.tree());
+        service
+            .put(Hash::of(&tree), &tree)
+            .unwrap();
+        let head = seal(&Head {
+            device: DeviceID::new([1; 16]),
+            tree: Hash::of(&tree),
+            next: session.next(),
+            time: Stamp(1),
+            parent: None,
+        });
+        service
+            .put(Hash::of(&head), &head)
+            .unwrap();
+        let commit = Request::Commit {
+            head: Hash::of(&head),
+            base: None,
+            doc,
+        };
+        assert!(matches!(
+            service.handle(commit),
+            Response::Ack { .. }
+        ));
+        let search =
+            |text: &str| match service.handle(Request::Search(text.into())) {
+                Response::Hits(hits) => hits,
+                other => panic!("hits: {other:?}"),
+            };
+        let hits = search("caratheodory measur");
+        let [hit] = &hits[..] else {
+            panic!("one reply: {hits:?}");
+        };
+        let reply = session.kids(GlyphID::ROOT)[1];
+        let glyph = session.kids(reply)[0];
+        assert_eq!(hit.path.doc, doc);
+        assert_eq!(hit.path.chain, [reply, glyph]);
+        let marked: Vec<String> = hit
+            .marks
+            .iter()
+            .map(|(from, to)| {
+                hit.snippet
+                    .chars()
+                    .skip(*from as usize)
+                    .take((to - from) as usize)
+                    .collect()
+            })
+            .collect();
+        assert_eq!(marked, ["Carathéodory", "measurable"]);
+        assert!(search("ink").is_empty(), "words no glyph says");
+        service.handle(Request::Delete(doc));
+        assert!(
+            search("caratheodory").is_empty(),
+            "nothing of a deleted one"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -21,6 +21,7 @@ use stepanova_core::codec::Decode;
 use stepanova_core::codec::Encode;
 use stepanova_core::codec::Reader;
 use stepanova_core::codec::Writer;
+use stepanova_core::glyph::GlyphID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
@@ -28,6 +29,9 @@ use stepanova_core::session::Tier;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::Item;
 use stepanova_core::wire::JobState;
+
+use crate::search::CLOSE;
+use crate::search::OPEN;
 
 /* CONSTANTS */
 
@@ -76,6 +80,16 @@ const SCHEMA: &str = "
         tier INTEGER NOT NULL,
         tokens INTEGER NOT NULL,
         PRIMARY KEY (day, tier)
+    );
+    CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(
+        text,
+        doc UNINDEXED,
+        chain UNINDEXED,
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+    CREATE TABLE IF NOT EXISTS indexed (
+        doc BLOB PRIMARY KEY,
+        head BLOB NOT NULL
     );
     CREATE TABLE IF NOT EXISTS feed (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -305,11 +319,106 @@ impl Db {
         Ok(tries as u64)
     }
 
-    /// Deletes `doc`'s head; its card and versions stay. Returns the feed
-    /// sequence.
+    /// The documents whose latest head the index does not hold, with that
+    /// head.
+    pub fn stale(&self) -> Result<Vec<(DocID, Hash)>> {
+        let mut rows = self.sql.prepare(
+            "SELECT docs.doc, docs.head FROM docs
+             LEFT JOIN indexed ON docs.doc = indexed.doc
+             WHERE indexed.head IS NULL OR indexed.head != docs.head",
+        )?;
+        let rows = rows
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(doc, head)| {
+                Some((DocID::new(doc.try_into().ok()?), hash(&head)?))
+            })
+            .collect())
+    }
+
+    /// Indexes head `head` of `doc` as saying `said`, each glyph's chain
+    /// and text, in place of what the index held of it.
+    pub fn index(
+        &mut self,
+        doc: DocID,
+        head: Hash,
+        said: &[(Vec<GlyphID>, String)],
+    ) -> Result<()> {
+        let key = doc.bytes();
+        let step = self.sql.transaction()?;
+        step.execute(
+            "DELETE FROM words WHERE doc = ?1",
+            params![key.as_slice()],
+        )?;
+        said.iter()
+            .try_for_each(|(chain, text)| {
+                step.execute(
+                    "INSERT INTO words (text, doc, chain) VALUES (?1, ?2, ?3)",
+                    params![text, key.as_slice(), chained(chain)],
+                )
+                .map(drop)
+            })?;
+        step.execute(
+            "INSERT INTO indexed (doc, head) VALUES (?1, ?2)
+             ON CONFLICT (doc) DO UPDATE SET head = ?2",
+            params![key.as_slice(), head.bytes().as_slice()],
+        )?;
+        step.commit()?;
+        Ok(())
+    }
+
+    /// The glyphs whose text matches `query`, best first, at most `limit`:
+    /// each one's document and chain, and a snippet of its text with the
+    /// matched words between [`OPEN`] and [`CLOSE`].
+    pub fn search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<(DocID, Vec<GlyphID>, String)>> {
+        let mut rows = self.sql.prepare(
+            "SELECT doc, chain, snippet(words, 0, ?2, ?3, '…', 16)
+             FROM words WHERE words MATCH ?1 ORDER BY rank LIMIT ?4",
+        )?;
+        let (open, close) = (OPEN.to_string(), CLOSE.to_string());
+        let rows = rows
+            .query_map(params![query, open, close, limit as i64], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(doc, chain, snippet)| {
+                let doc = DocID::new(doc.try_into().ok()?);
+                Some((doc, unchained(&chain)?, snippet))
+            })
+            .collect())
+    }
+
+    /// Deletes `doc`'s head, and what the index holds of it; its card and
+    /// versions stay. Returns the feed sequence.
     pub fn delete(&mut self, doc: DocID) -> Result<u64> {
         let step = self.sql.transaction()?;
         let seq = record(&step, doc, &Item::Deleted(doc))?;
+        let key = doc.bytes();
+        step.execute(
+            "DELETE FROM words WHERE doc = ?1",
+            params![key.as_slice()],
+        )?;
+        step.execute(
+            "DELETE FROM indexed WHERE doc = ?1",
+            params![key.as_slice()],
+        )?;
         step.execute(
             "DELETE FROM docs WHERE doc = ?1",
             params![doc.bytes().as_slice()],
@@ -375,6 +484,25 @@ fn value<T: Decode>(bytes: &[u8]) -> Result<T> {
     Ok(value)
 }
 
+/// `chain` as the index stores it: its count, then each id.
+fn chained(chain: &[GlyphID]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.uint(chain.len() as u64);
+    chain
+        .iter()
+        .for_each(|id| w.uint(id.0));
+    w.finish()
+}
+
+/// The chain `bytes` hold, as [`chained`] writes it.
+fn unchained(bytes: &[u8]) -> Option<Vec<GlyphID>> {
+    let mut r = Reader::new(bytes);
+    let count = r.count().ok()?;
+    (0..count)
+        .map(|_| r.uint().ok().map(GlyphID))
+        .collect()
+}
+
 /// The hash stored as `bytes`, if they hold one.
 fn hash(bytes: &[u8]) -> Option<Hash> {
     Some(Hash::new(bytes.try_into().ok()?))
@@ -427,6 +555,27 @@ mod test {
         assert!(
             Db::open(&path).is_ok(),
             "and opens again as it is"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_head_is_stale_until_indexed() {
+        let dir = env::temp_dir().join(format!("stale-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut db = Db::open(&dir.join("server.db")).unwrap();
+        let (doc, head) = (DocID::new([1; 16]), Hash::of(b"head"));
+        db.set(doc, head).unwrap();
+        assert_eq!(db.stale().unwrap(), [(doc, head)]);
+        db.index(doc, head, &[(vec![GlyphID(1)], "words".into())])
+            .unwrap();
+        assert!(db.stale().unwrap().is_empty());
+        let found = db.search("\"word\"*", 5).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].0, &found[0].1),
+            (doc, &vec![GlyphID(1)])
         );
         fs::remove_dir_all(dir).unwrap();
     }

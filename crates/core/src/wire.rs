@@ -26,6 +26,7 @@ use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
+use crate::path::Path;
 use crate::session::Answer;
 use crate::session::Tier;
 use crate::version::Mint;
@@ -107,6 +108,8 @@ pub enum Request {
         /// The first day counted.
         since: u64,
     },
+    /// The glyphs whose text holds every word of a query, best first.
+    Search(String),
 }
 
 /// What the server answers.
@@ -139,6 +142,8 @@ pub enum Response {
     Job(JobState),
     /// The agent's tiers, fastest first; none if the server has no agent.
     Tiers(Vec<TierState>),
+    /// What a search found, best first.
+    Hits(Vec<Hit>),
 }
 
 /// One change in the feed. Tag 4 is reserved: earlier servers fed a job's
@@ -198,6 +203,18 @@ pub struct Ask {
     pub ticket: Hash,
     /// The turn asked.
     pub turn: GlyphID,
+}
+
+/// A glyph a search found: where it is, a snippet of its text, and the
+/// words of the snippet that matched, as ranges of its characters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    /// The matched words.
+    pub marks: Vec<(u32, u32)>,
+    /// The snippet.
+    pub snippet: String,
+    /// Where the glyph is.
+    pub path: Path,
 }
 
 /// What a tier is: its model, the tokens it cost over the period asked
@@ -351,6 +368,10 @@ impl Encode for Request {
                 w.uint(10);
                 w.uint(*since);
             },
+            Request::Search(text) => {
+                w.uint(11);
+                w.str(text);
+            },
         }
     }
 }
@@ -392,6 +413,7 @@ impl Decode for Request {
             8 => Request::Job(r.hash()?),
             9 => Request::Cancel(r.hash()?),
             10 => Request::Tiers { since: r.uint()? },
+            11 => Request::Search(r.str()?),
             _ => return Err(Error::Range),
         })
     }
@@ -442,6 +464,12 @@ impl Encode for Response {
                     .iter()
                     .for_each(|tier| w.put(tier));
             },
+            Response::Hits(hits) => {
+                w.uint(8);
+                w.uint(hits.len() as u64);
+                hits.iter()
+                    .for_each(|hit| w.put(hit));
+            },
         }
     }
 }
@@ -476,6 +504,13 @@ impl Decode for Response {
                     .map(|_| r.get::<TierState>())
                     .collect::<Result<Vec<TierState>>>()?;
                 Response::Tiers(tiers)
+            },
+            8 => {
+                let count = r.count()?;
+                let hits = (0..count)
+                    .map(|_| r.get::<Hit>())
+                    .collect::<Result<Vec<Hit>>>()?;
+                Response::Hits(hits)
             },
             _ => return Err(Error::Range),
         })
@@ -573,6 +608,41 @@ impl Decode for JobState {
             2 => JobState::Failed(r.str()?),
             3 => JobState::Cancelled,
             _ => return Err(Error::Range),
+        })
+    }
+}
+
+impl Encode for Hit {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.path);
+        w.str(&self.snippet);
+        w.uint(self.marks.len() as u64);
+        self.marks
+            .iter()
+            .for_each(|(from, to)| {
+                w.uint(u64::from(*from));
+                w.uint(u64::from(*to));
+            });
+    }
+}
+
+impl Decode for Hit {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let path = r.get()?;
+        let snippet = r.str()?;
+        let count = r.count()?;
+        let marks = (0..count)
+            .map(|_| {
+                let from =
+                    u32::try_from(r.uint()?).map_err(|_| Error::Range)?;
+                let to = u32::try_from(r.uint()?).map_err(|_| Error::Range)?;
+                Ok((from, to))
+            })
+            .collect::<Result<Vec<(u32, u32)>>>()?;
+        Ok(Hit {
+            snippet,
+            marks,
+            path,
         })
     }
 }
@@ -680,6 +750,8 @@ fn byte(r: &mut Reader<'_>) -> Result<u8> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use crate::path::Selector;
 
     use crate::codec::open;
     use crate::codec::seal;
@@ -806,6 +878,16 @@ mod test {
             }))),
             Message::Response(Response::Job(JobState::Failed("no".into()))),
             Message::Request(Request::Tiers { since: 20_000 }),
+            Message::Request(Request::Search("outer measure".into())),
+            Message::Response(Response::Hits(vec![Hit {
+                marks: vec![(0, 5), (6, 13)],
+                snippet: "outer measure, informally".into(),
+                path: Path {
+                    chain: vec![GlyphID(4), GlyphID(5)],
+                    sel: Selector::Whole,
+                    doc,
+                },
+            }])),
             Message::Response(Response::Tiers(vec![TierState {
                 model: "claude-haiku-5-5".into(),
                 tokens: 1_200_000,

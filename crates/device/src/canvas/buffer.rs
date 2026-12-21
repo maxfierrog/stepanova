@@ -55,14 +55,16 @@ impl Buffer {
         self.entries.truncate(SIZE);
     }
 
-    /// Lets go of the entries taken from `docs`.
-    pub(crate) fn forget(&mut self, docs: &[DocID]) {
+    /// Lets go of the entries taken from `docs`. Returns whether any were.
+    pub(crate) fn forget(&mut self, docs: &[DocID]) -> bool {
+        let before = self.entries.len();
         self.entries.retain(|entry| {
             let from = entry
                 .portal()
                 .map(|portal| portal.origin.path.doc);
             !from.is_some_and(|doc| docs.contains(&doc))
         });
+        self.entries.len() != before
     }
 
     /// Every stored object the entries name, for the store to keep.

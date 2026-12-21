@@ -251,9 +251,10 @@ impl Desk {
 
     /// Lets go of the buffer entries taken from `docs`, which are gone.
     pub(crate) fn forget(&mut self, docs: &[DocID], ports: &Ports) {
-        self.buffer.forget(docs);
-        self.kit.entry = 0;
-        ports.keep(Task::Hold(self.buffer.named()));
+        if self.buffer.forget(docs) {
+            self.kit.entry = 0;
+            ports.keep(Task::Hold(self.buffer.named()));
+        }
     }
 
     /// Takes `arrivals` as the links other documents hold to this one,

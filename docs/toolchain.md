@@ -134,7 +134,9 @@ cargo run -p stepanova-server -- serve --dir ~/stepanova-library --address 0.0.0
 
 A device backs up to the server named by the first line of the `server`
 file in its store (`/home/root/.local/share/stepanova/server`). Over USB the
-Mac is `http://10.11.99.2:7830`; from the emulator's container it is
+computer has an address on the `10.11.99.*` network (the device is
+`10.11.99.1`; `ifconfig` on the computer shows its own), so the line reads
+like `http://10.11.99.2:7830`; from the emulator's container it is
 `http://host.docker.internal:7830`. Without the file the device keeps to
 itself. It pushes every document at start and after each checkpoint, and
 pulls at start and every fifteen minutes, so a wiped store with only the

@@ -203,7 +203,7 @@ keep. The store's `FORMAT` line carries it.
 | 13       | the parameters new questions start with (`Profile` `TIER`,  |
 |          | `EFFORT`)                                                   |
 | 14       | the version a pending question was sent from (`Turn` state  |
-|          | 4)                                                          |
+|          | 4), which it names                                          |
 
 The device store opens revisions 1 to 13 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
@@ -776,11 +776,14 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   line. Both follow the journal: a record setting a session's turn
   `Pending` lists it in `asking`; one setting it to anything else drops
   it, and lists its ticket in `cancelling` unless the turn is now
-  `Answered`. Loading a session lists its pending turns again, in case a
-  list was not written; deleting it moves its questions to `cancelling`.
-  The sync thread asks the server for each listed question until its job
-  ends, and drops a ticket from `cancelling` once the server took it back
-  or had finished with it. A question's figures fetched with its answer
+  `Answered`. Loading or restoring a session lists its pending turns
+  again, in case a list was not written; deleting it moves its questions
+  to `cancelling`. The lists are all the sync thread knows of questions:
+  each pass reads them, after its pushes, takes back every ticket in
+  `cancelling`, dropping it once the server took it back or had finished
+  with it, then asks every other question in `asking` from the version it
+  names, once the server holds that version (its acknowledged base is it
+  or descends from it), until its job ends. A question's figures fetched with its answer
   are kept from sweeps, in memory, until it leaves `asking`.
 - `coverless` holds one `DocID` per line, each line ending in a newline.
   `covering` and `suspect` each hold one `DocID`, with no newline.
@@ -868,7 +871,7 @@ It keeps:
 
 - for each `docs/<doc>/` with `refs`: `refs.head`, the head of every
   version in `meta`, and what the trees inserted by journal records after
-  `refs.seq` name;
+  `refs.seq`, and the bodies set by them, name;
 - the checkpoints from the parent of `refs.head` back to, not including,
   `refs.base` (to the first checkpoint when there is no base), as heads
   alone;
@@ -877,8 +880,10 @@ It keeps:
   opened.
 
 From what it keeps it follows: a head keeps its tree; a tree keeps what
-its glyphs name: a `Pdf`'s media, a `Raster`'s PNG, and a linked portal's
-origin head, followed in turn. A missing object keeps nothing. The sweep
+its glyphs name: a `Pdf`'s media, a `Raster`'s PNG, a reply's figures, a
+linked portal's origin head, and a pending question's version, followed
+in turn. A push sends what the latest checkpoint names the same way, so a
+pending question's version reaches the server with any later checkpoint. A missing object keeps nothing. The sweep
 removes nothing if a `refs`, `meta`, head or tree it reads does not open,
 or if a `meta` holds an unread `MINTS` tag. It does not read journals set
 aside or `.old` files.

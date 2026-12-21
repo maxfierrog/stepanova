@@ -156,8 +156,6 @@ fn main() -> Result<()> {
     let device = store.device();
     let cursor = store.cursor();
     let pending = store.pending();
-    let asking = store.asking();
-    let cancelling = store.cancelling();
     let takeover = Takeover::begin()?;
     let display = Display::open()?;
     let size = (display.width(), display.height());
@@ -179,17 +177,7 @@ fn main() -> Result<()> {
     let deletes = pending
         .into_iter()
         .map(Command::Delete);
-    let asks = asking
-        .into_iter()
-        .map(Command::Ask);
-    let cancels = cancelling
-        .into_iter()
-        .map(Command::Cancel);
-    let first: Vec<Command> = pushes
-        .chain(asks)
-        .chain(cancels)
-        .chain(deletes)
-        .collect();
+    let first: Vec<Command> = pushes.chain(deletes).collect();
     let backup = server.map(|address| {
         let remote = Remote::new(&address);
         Mirror::new(remote, tasks.clone(), reports.clone(), device)

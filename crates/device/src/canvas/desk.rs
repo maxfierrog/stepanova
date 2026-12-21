@@ -1022,17 +1022,17 @@ impl Desk {
         let (asked, edit) = session::send(doc, id, head, seq + 1, params)?;
         let area = self.sheet.note.apply(&edit)?;
         self.save(ports);
-        ports.pose(asked);
+        ports.pose(asked.doc);
         Some((area, Class::Ui))
     }
 
     /// Takes back the session's question waiting for its answer, its turn
     /// returned to its cutoff.
     fn retract(&mut self, ports: &Ports) -> Option<(Area, Class)> {
-        let (ticket, edit) = session::withdraw(self.sheet.note.doc())?;
+        let (_, edit) = session::withdraw(self.sheet.note.doc())?;
         let area = self.sheet.note.apply(&edit)?;
         self.save(ports);
-        ports.retract(ticket);
+        ports.retract();
         Some((area, Class::Ui))
     }
 

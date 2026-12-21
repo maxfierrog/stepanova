@@ -24,6 +24,7 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
 
+use anyhow::Error;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
@@ -71,6 +72,8 @@ const LONGEST: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_secs(15 * 60);
 const RETRY: Duration = Duration::from_secs(5);
 const ASKING: Duration = Duration::from_secs(3);
+/// The longest wait after a failed pass while questions are listed.
+const WAITING: Duration = Duration::from_secs(60);
 
 /* TYPE ALIASES */
 
@@ -79,23 +82,21 @@ type Fetched = BTreeMap<Hash, Vec<u8>>;
 
 /* ENUMERATIONS */
 
-/// What the sync thread is asked to do, in this order within a pass. A
-/// question, and taking one back, last until the server is done with it.
+/// What the sync thread is asked to do. A pass runs them in the phases
+/// [`Mirror::pass`] lists, whatever order they came in. Questions are not
+/// commands: the store lists them, and every pass reads the lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Command {
     /// Pushes what the server lacks of a document.
     Push(DocID),
-    /// Puts a session's question to the server, naming the latest head it
-    /// holds of the session, until its job is no longer running.
-    Ask(Asked),
-    /// Takes back the question under a ticket.
-    Cancel(Hash),
     /// Deletes a document on the server.
     Delete(DocID),
     /// Pulls what changed on the server.
     Pull,
     /// Asks what each tier is, and what it cost from a day on.
     Tiers(u64),
+    /// Wakes the thread to the questions the store lists.
+    Asks,
 }
 
 /* API STRUCTURES */
@@ -166,14 +167,14 @@ impl Mirror {
         let mut failed = false;
         let mut linked = None;
         loop {
-            let wait = match (failed, waiting.is_empty()) {
-                (true, _) => backoff,
-                (false, false) => ASKING,
-                (false, true) => POLL,
+            let Ok(listed) = self.ask(Task::Questions) else {
+                return;
             };
-            match inbox.recv_timeout(wait) {
+            let questions = listed.is_some_and(|listed| !listed.is_empty());
+            let idle = waiting.is_empty() && !questions;
+            match inbox.recv_timeout(wait(failed, backoff, questions)) {
                 Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) if waiting.is_empty() => {
+                Err(RecvTimeoutError::Timeout) if idle => {
                     waiting.insert(Command::Pull);
                 },
                 Err(RecvTimeoutError::Timeout) => {},
@@ -190,8 +191,8 @@ impl Mirror {
                     .send(Report::Link(link));
             }
             match passed {
-                Ok(settled) => {
-                    waiting.retain(|command| !settled.contains(command));
+                Ok(()) => {
+                    waiting.clear();
                     (failed, backoff) = (false, RETRY);
                 },
                 Err(e) if e.is::<Gone>() => return,
@@ -204,16 +205,17 @@ impl Mirror {
         }
     }
 
-    /// One pass over the server: a hello, then each of `commands`, each
-    /// logged if the server refuses it. Returns those settled: all but the
-    /// questions, and the takings back, the server is not done with. Fails,
-    /// for the whole pass to be tried again, if the server cannot be
-    /// reached or understood, or stops answering midway.
+    /// One pass over the server, in phases: a hello; the pushes among
+    /// `commands`; the questions the store lists, taken back, then asked;
+    /// then the deletes, the pull and the tiers among `commands`. What the
+    /// server refuses is logged and passed over. Fails, for the whole pass
+    /// to be tried again, if the server or the store cannot be reached or
+    /// understood, or stops answering midway.
     fn pass(
         &self,
         commands: &BTreeSet<Command>,
         cursor: &mut u64,
-    ) -> Result<BTreeSet<Command>> {
+    ) -> Result<()> {
         let ours = hello(self.device);
         let request = Request::Hello(ours.clone());
         let Response::Hello(theirs) = self.remote.ask(request)? else {
@@ -230,63 +232,104 @@ impl Mirror {
         if let Some(docs) = rebased {
             *cursor = 0;
             docs.into_iter()
-                .map(Command::Push)
-                .try_for_each(|command| {
-                    self.perform(command, cursor)
-                        .map(drop)
-                })?;
+                .try_for_each(|doc| self.perform(Command::Push(doc), cursor))?;
         }
-        let mut settled = BTreeSet::new();
-        commands
-            .iter()
-            .try_for_each(|&command| {
-                if self.perform(command, cursor)? {
-                    settled.insert(command);
-                }
-                anyhow::Ok(())
-            })?;
-        Ok(settled)
+        let pick = |kind: fn(&Command) -> bool| {
+            commands
+                .iter()
+                .copied()
+                .filter(kind)
+        };
+        pick(|command| matches!(command, Command::Push(_)))
+            .try_for_each(|command| self.perform(command, cursor))?;
+        self.questions()?;
+        pick(|command| matches!(command, Command::Delete(_)))
+            .chain(pick(|command| matches!(command, Command::Pull)))
+            .chain(pick(|command| {
+                matches!(command, Command::Tiers(_))
+            }))
+            .try_for_each(|command| self.perform(command, cursor))
     }
 
-    /// Runs `command`, logging why if the server refuses it: whether it is
-    /// settled. A question refused is settled as failed. Fails only if the
-    /// server stops answering.
-    fn perform(&self, command: Command, cursor: &mut u64) -> Result<bool> {
+    /// Runs `command`, logging why if the server refuses it. Fails only if
+    /// the server or the store is lost.
+    fn perform(&self, command: Command, cursor: &mut u64) -> Result<()> {
         let done = match command {
-            Command::Cancel(ticket) => self.cancel(ticket),
-            Command::Tiers(since) => self.tiers(since).map(|()| true),
-            Command::Delete(doc) => self.remove(doc).map(|()| true),
-            Command::Push(doc) => self.push(doc).map(|()| true),
-            Command::Ask(asked) => self.asked(asked),
-            Command::Pull => self.pull(cursor).map(|()| true),
+            Command::Tiers(since) => self.tiers(since),
+            Command::Delete(doc) => self.remove(doc),
+            Command::Push(doc) => self.push(doc),
+            Command::Pull => self.pull(cursor),
+            Command::Asks => Ok(()),
         };
         match done {
-            Err(e) if lost(&e) || e.is::<Gone>() => Err(e),
+            Err(e) if fatal(&e) => Err(e),
             Err(e) => {
                 say(format_args!(
                     "stepanova: sync: {command:?}: {e:#}"
                 ));
-                if let Command::Ask(asked) = command {
-                    let failed = JobState::Failed(format!("{e:#}"));
-                    let _ = self
-                        .reports
-                        .send(Report::Answered(asked, failed));
-                }
-                Ok(true)
+                Ok(())
             },
-            Ok(settled) => Ok(settled),
+            Ok(()) => Ok(()),
         }
     }
 
-    /// Puts question `asked` to the server, naming the latest head it holds
-    /// of the session, and reports its answer, its figures stored first,
-    /// once the job is no longer running: whether it is not.
-    fn asked(&self, asked: Asked) -> Result<bool> {
-        let doc = asked.doc;
-        let refs = self.ask(|reply| Task::Refs { reply, doc })?;
-        let Some(version) = refs.and_then(|refs| refs.base) else {
-            bail!("Session {doc} is not backed up.");
+    /// Takes back every question the store lists to take back, then asks
+    /// every other question it lists, as [`Mirror::asked`] does. What the
+    /// server refuses is logged; a question it refuses is reported failed.
+    fn questions(&self) -> Result<()> {
+        let Some(listed) = self.ask(Task::Questions)? else {
+            bail!("The store cannot list its questions.");
         };
+        listed
+            .cancelling
+            .iter()
+            .try_for_each(|ticket| match self.cancel(*ticket) {
+                Err(e) if fatal(&e) => Err(e),
+                Err(e) => {
+                    say(format_args!(
+                        "stepanova: sync: cancel {ticket}: {e:#}"
+                    ));
+                    Ok(())
+                },
+                Ok(()) => Ok(()),
+            })?;
+        listed
+            .asking
+            .iter()
+            .filter(|asked| {
+                !listed
+                    .cancelling
+                    .contains(&asked.ticket)
+            })
+            .try_for_each(|asked| match self.asked(*asked) {
+                Err(e) if fatal(&e) => Err(e),
+                Err(e) => {
+                    say(format_args!(
+                        "stepanova: sync: ask {asked}: {e:#}"
+                    ));
+                    let failed = JobState::Failed(format!("{e:#}"));
+                    let report = Report::Answered(*asked, failed);
+                    let _ = self.reports.send(report);
+                    Ok(())
+                },
+                Ok(()) => Ok(()),
+            })
+    }
+
+    /// Puts question `asked` to the server, from the version it was sent
+    /// from, once the server holds that version, and reports its answer,
+    /// its figures stored first, once the job is no longer running. Until
+    /// then the question waits, asked again on the next pass.
+    fn asked(&self, asked: Asked) -> Result<()> {
+        let Asked { version, doc, .. } = asked;
+        let backed = self.ask(|reply| Task::Backed {
+            version,
+            reply,
+            doc,
+        })?;
+        if backed != Some(true) {
+            return Ok(());
+        }
         let ask = Ask {
             ticket: asked.ticket,
             turn: asked.turn,
@@ -302,7 +345,7 @@ impl Mirror {
             other => bail!("Unexpected answer: {other:?}"),
         };
         if state == JobState::Running {
-            return Ok(false);
+            return Ok(());
         }
         if let JobState::Done(answer) = &state {
             self.hold(asked.ticket, answer)?;
@@ -310,7 +353,7 @@ impl Mirror {
         let _ = self
             .reports
             .send(Report::Answered(asked, state));
-        Ok(true)
+        Ok(())
     }
 
     /// Stores the figures of `answer`, to `ticket`, that the device lacks,
@@ -351,9 +394,9 @@ impl Mirror {
         Ok(())
     }
 
-    /// Takes back the question under `ticket`: settled once the server
-    /// says where its job is, or knows of none.
-    fn cancel(&self, ticket: Hash) -> Result<bool> {
+    /// Takes back the question under `ticket`, dropping it from the store's
+    /// list once the server says where its job is, or knows of none.
+    fn cancel(&self, ticket: Hash) -> Result<()> {
         match self
             .remote
             .ask(Request::Cancel(ticket))?
@@ -364,7 +407,7 @@ impl Mirror {
         let _ = self
             .store
             .send(Task::Taken(ticket));
-        Ok(true)
+        Ok(())
     }
 
     /// Pushes what the server lacks of `doc`, recording what it took even
@@ -622,6 +665,24 @@ impl Mirror {
     }
 }
 
+/// How long the sync thread waits for a command before its next pass,
+/// `questions` saying whether the store lists any: after a failed pass,
+/// `backoff`, but no more than [`WAITING`] while questions wait; while they
+/// wait, [`ASKING`]; and otherwise [`POLL`].
+fn wait(failed: bool, backoff: Duration, questions: bool) -> Duration {
+    match (failed, questions) {
+        (true, true) => backoff.min(WAITING),
+        (false, true) => ASKING,
+        (true, false) => backoff,
+        (false, false) => POLL,
+    }
+}
+
+/// Whether `e` ends a pass: the server or the store is lost.
+fn fatal(e: &Error) -> bool {
+    lost(e) || e.is::<Gone>()
+}
+
 /// What `items` say of each document, folded to the latest.
 fn latest(items: Vec<Item>) -> BTreeMap<DocID, Latest> {
     let mut docs: BTreeMap<DocID, Latest> = BTreeMap::new();
@@ -700,7 +761,6 @@ mod test {
     use stepanova_core::codec::Ext;
     use stepanova_core::codec::seal;
     use stepanova_core::digest::Print;
-    use stepanova_core::edit::Edit;
     use stepanova_core::geom;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Arrange;
@@ -712,10 +772,9 @@ mod test {
     use stepanova_core::meta::Change;
     use stepanova_core::meta::Meta;
     use stepanova_core::session;
+    use stepanova_core::session::Effort;
     use stepanova_core::session::Params;
-    use stepanova_core::session::Session;
     use stepanova_core::session::Tier;
-    use stepanova_core::session::Turn;
     use stepanova_core::version::Bump;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
@@ -864,6 +923,131 @@ mod test {
             .map(drop)
     }
 
+    /// A server in `dir` whose agent answers with `answerer`, drawing each
+    /// formula as its LaTeX: the server, and its base URL.
+    fn agent(dir: &Path, answerer: Answerer) -> (Arc<Service>, String) {
+        let draw = |tex: &str, _: bool| {
+            Some(Formula {
+                svg: tex.as_bytes().to_vec(),
+                height: Sp(5),
+                width: Sp(9),
+                depth: Sp(1),
+            })
+        };
+        let agent = Agent {
+            models: Models::all("model"),
+            answerer,
+        };
+        let service = Service::open(&dir.join("server"))
+            .unwrap()
+            .answering(agent)
+            .drawing(Arc::new(draw));
+        serving(service)
+    }
+
+    /// An agent answering `markdown` at once, labelled as asked.
+    fn answering(markdown: &'static str) -> Answerer {
+        Arc::new(move |_: &Prompt, _: &AtomicBool| {
+            Ok(Completion {
+                markdown: markdown.into(),
+                model: "model".into(),
+                tokens: 0,
+            })
+        })
+    }
+
+    /// A new session in `store`, its one turn open: the session, and what
+    /// it holds.
+    fn opened(store: &Sender<Task>) -> (DocID, Doc) {
+        let doc = fresh();
+        let width = Sp(1 << 24);
+        let live = session::new(width);
+        store
+            .send(Task::Create {
+                meta: Meta::new("Session".into(), Stamp(1)),
+                tree: live.tree(),
+                next: live.next(),
+                doc,
+            })
+            .unwrap();
+        (doc, live)
+    }
+
+    /// Cuts the turn of session `doc`, held in `store` as `live`, at height
+    /// `y` with `params`, journaled as record `seq` and checkpointed: the
+    /// version.
+    fn recut(
+        store: &Sender<Task>,
+        doc: DocID,
+        live: &mut Doc,
+        y: i64,
+        params: Params,
+        seq: u64,
+    ) -> Hash {
+        let line =
+            [(0, y), (1 << 24, y)].map(|(x, y)| geom::Point::new(Sp(x), Sp(y)));
+        let edit = session::cutoff(live, GlyphID(1), &line, params).unwrap();
+        live.apply(&edit).unwrap();
+        store
+            .send(Task::Journal { edit, doc, seq })
+            .unwrap();
+        let (tree, next) = (live.tree(), live.next());
+        ask(store, |reply| Task::Stamp {
+            reply,
+            tree,
+            next,
+            seq,
+            doc,
+        })
+        .unwrap()
+        .unwrap()
+    }
+
+    /// Sends the question above the cut of session `doc`, held in `store`
+    /// as `live`, from `version` with `params`, journaled as record `seq`:
+    /// the question.
+    fn sent(
+        store: &Sender<Task>,
+        doc: DocID,
+        live: &mut Doc,
+        version: Hash,
+        params: Params,
+        seq: u64,
+    ) -> Asked {
+        let (asked, edit) =
+            session::send(live, doc, version, seq, params).unwrap();
+        live.apply(&edit).unwrap();
+        store
+            .send(Task::Journal { edit, doc, seq })
+            .unwrap();
+        asked
+    }
+
+    /// Passes of `mirror`, the first over `commands`, until it reports an
+    /// answer or a while passes: the answer reported, if any.
+    fn reported(
+        mirror: &Mirror,
+        commands: &[Command],
+        answers: &Receiver<Report>,
+    ) -> Option<(Asked, JobState)> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut cursor = 0;
+        passed(mirror, commands, &mut cursor).unwrap();
+        loop {
+            let reported = answers
+                .try_iter()
+                .find_map(|report| match report {
+                    Report::Answered(asked, state) => Some((asked, state)),
+                    _ => None,
+                });
+            if reported.is_some() || Instant::now() > deadline {
+                return reported;
+            }
+            thread::sleep(Duration::from_millis(20));
+            passed(mirror, &[], &mut cursor).unwrap();
+        }
+    }
+
     /// What the store would push of `doc`.
     fn outbox(store: &Sender<Task>, doc: DocID) -> Option<Outbox> {
         ask(store, |reply| Task::Outbox { reply, doc })
@@ -936,101 +1120,178 @@ mod test {
     }
 
     #[test]
-    fn a_question_is_answered_through_the_server_its_figures_kept() {
-        let dir = scratch("ask");
-        let answerer: Answerer = Arc::new(|_: &Prompt, _: &AtomicBool| {
+    fn a_recut_question_waits_for_its_version_and_is_answered_as_sent() {
+        let dir = scratch("recut");
+        let (service, base) = agent(&dir, answering("Yes."));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, mut live) = opened(&tasks);
+        let first = Params {
+            effort: Effort::Low,
+            tier: Tier::Fast,
+        };
+        let v1 = recut(&tasks, doc, &mut live, 100, first, 1);
+        let quiet = mirrored(&base, &tasks, device);
+        let mut cursor = 0;
+        passed(&quiet, &[Command::Push(doc)], &mut cursor).unwrap();
+        assert_eq!(
+            held(&service, doc),
+            Some(v1),
+            "the first cut backed up"
+        );
+        let second = Params {
+            effort: Effort::High,
+            tier: Tier::Strongest,
+        };
+        let v2 = recut(&tasks, doc, &mut live, 200, second, 2);
+        let asked = sent(&tasks, doc, &mut live, v2, second, 3);
+        let (reports, answers) = channel();
+        let mirror =
+            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
+        passed(&mirror, &[], &mut cursor).unwrap();
+        passed(&mirror, &[], &mut cursor).unwrap();
+        let early = answers
+            .try_iter()
+            .any(|report| matches!(report, Report::Answered(..)));
+        assert!(
+            !early,
+            "nothing asked from the first cut's version"
+        );
+        let job = service.handle(Request::Job(asked.ticket));
+        assert_eq!(job, Response::Refused("No such job.".into()));
+        let answered = reported(&mirror, &[Command::Push(doc)], &answers);
+        let Some((_, JobState::Done(answer))) = answered else {
+            panic!("an answer: {answered:?}");
+        };
+        assert_eq!(
+            answer.label, "strongest · high",
+            "the answer is to the question the turn shows"
+        );
+        drop((quiet, mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_sessions_running_question_is_taken_back() {
+        let dir = scratch("abandon");
+        let answerer: Answerer = Arc::new(|_: &Prompt, stop: &AtomicBool| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !stop.load(Ordering::Relaxed) && Instant::now() < until {
+                thread::sleep(Duration::from_millis(5));
+            }
             Ok(Completion {
+                markdown: "Paid for, unread.".into(),
+                model: "model".into(),
                 tokens: 0,
-                markdown: "It is $x$.".into(),
-                model: "claude-opus-5-5".into(),
             })
         });
-        let draw = |tex: &str, _: bool| {
-            Some(Formula {
-                svg: tex.as_bytes().to_vec(),
-                height: Sp(5),
-                width: Sp(9),
-                depth: Sp(1),
-            })
-        };
-        let agent = Agent {
-            models: Models::all("model"),
-            answerer,
-        };
-        let service = Service::open(&dir.join("server"))
-            .unwrap()
-            .answering(agent)
-            .drawing(Arc::new(draw));
-        let (_service, base) = serving(service);
+        let (service, base) = agent(&dir, answerer);
         let (tasks, device, keeper) = kept(&dir.join("device"));
-        let doc = fresh();
-        let mut live = Doc::new(Body::Session(Session { width: Sp(1 << 24) }));
-        let open = Body::Turn(Box::new(Turn::open()));
-        live.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), open),
-            parent: GlyphID::ROOT,
-            at: 0,
-        })
-        .unwrap();
-        tasks
-            .send(Task::Create {
-                tree: live.tree(),
-                next: live.next(),
-                meta: Meta::new("Session".into(), Stamp(1)),
-                doc,
-            })
-            .unwrap();
-        let line = [(0, 100), (1 << 24, 100)]
-            .map(|(x, y)| geom::Point::new(Sp(x), Sp(y)));
-        let turn = GlyphID(1);
-        let cut = session::cutoff(&live, turn, &line, Params::default());
-        let cut = cut.unwrap();
-        live.apply(&cut).unwrap();
-        tasks
-            .send(Task::Journal {
-                edit: cut,
-                doc,
-                seq: 1,
-            })
-            .unwrap();
-        let (tree, next) = (live.tree(), live.next());
-        let head = ask(&tasks, |reply| Task::Stamp {
-            reply,
-            tree,
-            next,
-            seq: 1,
-            doc,
-        })
-        .unwrap()
-        .unwrap();
+        let (doc, mut live) = opened(&tasks);
         let params = Params::default();
-        let (asked, pend) = session::send(&live, doc, head, 2, params).unwrap();
-        tasks
-            .send(Task::Journal {
-                edit: pend,
-                doc,
-                seq: 2,
-            })
-            .unwrap();
+        let head = recut(&tasks, doc, &mut live, 100, params, 1);
+        let asked = sent(&tasks, doc, &mut live, head, params, 2);
         let (reports, answers) = channel();
         let mirror =
             Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
         let mut cursor = 0;
-        let mut commands = vec![Command::Push(doc), Command::Ask(asked)];
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let state = loop {
-            passed(&mirror, &commands, &mut cursor).unwrap();
-            if let Ok(Report::Answered(answered, state)) = answers.try_recv() {
-                assert_eq!(answered, asked);
-                break state;
-            }
-            assert!(Instant::now() < deadline, "no answer came");
-            commands = vec![Command::Ask(asked)];
-            thread::sleep(Duration::from_millis(20));
+        passed(&mirror, &[Command::Push(doc)], &mut cursor).unwrap();
+        let job = || service.handle(Request::Job(asked.ticket));
+        assert_eq!(
+            job(),
+            Response::Job(JobState::Running),
+            "pushed, then asked, in one pass"
+        );
+        tasks
+            .send(Task::Delete { doc })
+            .unwrap();
+        passed(&mirror, &[Command::Delete(doc)], &mut cursor).unwrap();
+        assert_eq!(
+            job(),
+            Response::Job(JobState::Cancelled),
+            "taken back"
+        );
+        passed(&mirror, &[], &mut cursor).unwrap();
+        let told = answers
+            .try_iter()
+            .any(|report| matches!(report, Report::Answered(..)));
+        assert!(
+            !told,
+            "nothing reported of a session that is gone"
+        );
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_restored_sessions_question_is_asked_without_a_restart() {
+        let dir = scratch("restored");
+        let (_service, base) = agent(&dir, answering("Yes."));
+        let (one, first, keeper) = kept(&dir.join("one"));
+        let (doc, mut live) = opened(&one);
+        let params = Params::default();
+        let head = recut(&one, doc, &mut live, 100, params, 1);
+        let asked = sent(&one, doc, &mut live, head, params, 2);
+        let (tree, next) = (live.tree(), live.next());
+        ask(&one, |reply| Task::Stamp {
+            reply,
+            tree,
+            next,
+            seq: 2,
+            doc,
+        })
+        .unwrap()
+        .unwrap();
+        let mut cursor = 0;
+        let pushing = mirrored(&base, &one, first);
+        passed(&pushing, &[Command::Push(doc)], &mut cursor).unwrap();
+        let (two, second, other) = kept(&dir.join("two"));
+        let (reports, answers) = channel();
+        let mirror =
+            Mirror::new(Remote::new(&base), two.clone(), reports, second);
+        let answered = reported(&mirror, &[Command::Pull], &answers);
+        let Some((restored, JobState::Done(_))) = answered else {
+            panic!("an answer: {answered:?}");
         };
-        let JobState::Done(answer) = state else {
-            panic!("an answer: {state:?}");
+        assert_eq!(
+            restored, asked,
+            "the question restored, then asked"
+        );
+        drop((pushing, mirror, one, two));
+        keeper.join().unwrap();
+        other.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failing_link_is_tried_again_within_a_minute_while_questions_wait() {
+        let long = Duration::from_secs(15 * 60);
+        assert_eq!(wait(true, long, true), WAITING);
+        assert!(WAITING <= Duration::from_secs(60));
+        assert_eq!(wait(true, long, false), long, "nothing waits");
+        assert_eq!(wait(false, long, true), ASKING);
+        assert_eq!(wait(false, RETRY, false), POLL);
+    }
+
+    #[test]
+    fn a_question_is_answered_through_the_server_its_figures_kept() {
+        let dir = scratch("ask");
+        let (_service, base) = agent(&dir, answering("It is $x$."));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, mut live) = opened(&tasks);
+        let params = Params::default();
+        let head = recut(&tasks, doc, &mut live, 100, params, 1);
+        let asked = sent(&tasks, doc, &mut live, head, params, 2);
+        let (reports, answers) = channel();
+        let mirror =
+            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
+        let pushed = [Command::Push(doc)];
+        let answered = reported(&mirror, &pushed, &answers);
+        let Some((answered, JobState::Done(answer))) = answered else {
+            panic!("an answer: {answered:?}");
         };
+        assert_eq!(answered, asked);
         assert_eq!(answer.reply.source, "It is $x$.");
         let figures: Vec<Hash> = answer
             .reply
@@ -1048,6 +1309,7 @@ mod test {
             Some(Vec::new()),
             "its figure is kept"
         );
+        let mut cursor = 0;
         passed(&mirror, &[Command::Tiers(0)], &mut cursor).unwrap();
         let told = answers
             .try_iter()

@@ -43,6 +43,7 @@ use crate::richtext::Block;
 use crate::session::PLAIN;
 use crate::session::Reply;
 use crate::session::Session;
+use crate::session::Stage;
 use crate::session::Turn;
 
 /* CONSTANTS */
@@ -319,12 +320,19 @@ impl Stroke {
 
 impl Body {
     /// The stored objects the glyph names: a PDF's file, an image, a
-    /// reply's figures, or the version a linked portal stamps, kept as long
-    /// as the link exists.
+    /// reply's figures, the version a linked portal stamps, kept as long as
+    /// the link exists, or the version a pending question was sent from,
+    /// kept, and backed up, while it waits.
     pub fn named(&self) -> Vec<Named> {
         match self {
             Body::Portal(portal) if portal.linked => {
                 vec![Named::Head(portal.origin.version.head)]
+            },
+            Body::Turn(turn) => match &**turn {
+                Turn::Ask(Stage::Pending { version, .. }) => {
+                    vec![Named::Head(*version)]
+                },
+                Turn::Ask(_) | Turn::Reply { .. } => Vec::new(),
             },
             Body::Reply(reply) => reply
                 .blocks
@@ -338,7 +346,6 @@ impl Body {
             | Body::Highlight(_)
             | Body::Session(_)
             | Body::Stroke(_)
-            | Body::Turn(_)
             | Body::Canvas
             | Body::Page
             | Body::Snap => Vec::new(),
@@ -388,7 +395,8 @@ impl Tree {
             .collect()
     }
 
-    /// Every version the links of the tree stamp.
+    /// Every version the tree names: those its links stamp, and those its
+    /// pending questions were sent from.
     pub fn heads(&self) -> Vec<Hash> {
         self.named()
             .into_iter()

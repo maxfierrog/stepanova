@@ -285,16 +285,17 @@ impl Ports {
         }
     }
 
-    /// Puts question `asked` to the agent: pushes its session, then asks,
-    /// until the agent is done with it.
-    pub(crate) fn pose(&self, asked: Asked) {
-        self.back(Command::Push(asked.doc));
-        self.back(Command::Ask(asked));
+    /// Puts the question just sent from session `doc` to the agent: pushes
+    /// the session, then asks what the store lists, until the agent is
+    /// done with it.
+    pub(crate) fn pose(&self, doc: DocID) {
+        self.back(Command::Push(doc));
+        self.back(Command::Asks);
     }
 
-    /// Takes back the question under `ticket`.
-    pub(crate) fn retract(&self, ticket: Hash) {
-        self.back(Command::Cancel(ticket));
+    /// Takes back what the store lists to take back.
+    pub(crate) fn retract(&self) {
+        self.back(Command::Asks);
     }
 
     /// Asks the server what each tier is, and what it cost from day

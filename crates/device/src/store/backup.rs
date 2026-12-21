@@ -89,7 +89,24 @@ pub(crate) struct Pulled {
     pub(crate) head: Option<Hash>,
 }
 
+/// The questions the store lists: those awaiting their answers, and the
+/// tickets of those to take back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Questions {
+    /// Those awaiting their answers.
+    pub(crate) asking: Vec<Asked>,
+    /// The tickets of those to take back.
+    pub(crate) cancelling: Vec<Hash>,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Questions {
+    /// Whether it lists nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.asking.is_empty() && self.cancelling.is_empty()
+    }
+}
 
 impl Store {
     /// The questions awaiting their answers.
@@ -97,9 +114,24 @@ impl Store {
         self.told(ASKING, Asked::parse)
     }
 
-    /// The tickets of questions to take back from the server.
-    pub(crate) fn cancelling(&self) -> Vec<Hash> {
-        self.told(CANCELLING, Hash::parse)
+    /// The questions listed, to ask and to take back.
+    pub(super) fn questions(&self) -> Result<Questions> {
+        Ok(Questions {
+            cancelling: self.listed(CANCELLING, Hash::parse)?,
+            asking: self.listed(ASKING, Asked::parse)?,
+        })
+    }
+
+    /// Whether the server holds version `version` of `doc`: the checkpoint
+    /// it last acknowledged is that version, or descends from it.
+    pub(super) fn backed(&self, doc: DocID, version: Hash) -> Result<bool> {
+        let Some(base) = self.refs(doc)?.base else {
+            return Ok(false);
+        };
+        let found = version::ancestry(&self.objects, base)
+            .map(|step| step.map(|(hash, _)| hash == version))
+            .find(|step| !matches!(step, Ok(false)));
+        Ok(found.transpose()?.unwrap_or(false))
     }
 
     /// Keeps the questions as `edits`, journaled to `doc`, change them: a
@@ -291,7 +323,8 @@ impl Store {
 
     /// Writes document `doc`, which the device lacks, as the server holds
     /// it: its latest checkpoint, stored already, as both its head and its
-    /// base, and an entry made of its card and versions, all acknowledged.
+    /// base, and an entry made of its card and versions, all acknowledged;
+    /// a question it waits on is listed.
     fn restore(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
         let Pulled {
             mints,
@@ -330,6 +363,7 @@ impl Store {
                 head,
             })
         })?;
+        self.reconciled(doc, &content);
         Ok(Some(meta))
     }
 

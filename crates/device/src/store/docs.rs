@@ -86,6 +86,7 @@ use crate::os::random::fresh;
 use crate::store::backup::Acked;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
+use crate::store::backup::Questions;
 use crate::store::gc;
 use crate::store::gc::Known;
 use crate::store::journal::Journal;
@@ -194,6 +195,15 @@ pub(crate) enum Task {
     Buffer(Buffer),
     /// Answers on `reply` with what the store takes of its disk.
     Footprint(Reply<Footprint>),
+    /// Answers on `reply` with the questions listed.
+    Questions(Reply<Questions>),
+    /// Answers on `reply` with whether the server holds version `version`
+    /// of `doc`.
+    Backed {
+        reply: Reply<bool>,
+        version: Hash,
+        doc: DocID,
+    },
     /// Answers on `reply` with those of `hashes` the store lacks.
     Lacks {
         reply: Reply<Vec<Hash>>,
@@ -212,8 +222,6 @@ pub(crate) enum Task {
     /// Drops a question's ticket from those to take back: the server took
     /// it back, or had finished with it.
     Taken(Hash),
-    /// Replies with what document `doc` points at.
-    Refs { reply: Reply<Refs>, doc: DocID },
     /// Stores `objects`, an answer's figures, held for the question under
     /// `ticket` until it is answered or taken back.
     Hold {
@@ -539,7 +547,6 @@ impl Store {
                     .and_then(|()| self.delete(doc))
             },
             Task::Taken(ticket) => self.taken(ticket),
-            Task::Refs { reply, doc } => reply.send(self.refs(doc)),
             Task::Hold {
                 objects,
                 reply,
@@ -576,7 +583,13 @@ impl Store {
             },
             Task::Outbox { reply, doc } => reply.send(self.outbox(doc)),
             Task::Pushed { acked, doc } => self.pushed(doc, acked),
+            Task::Backed {
+                reply,
+                version,
+                doc,
+            } => reply.send(self.backed(doc, version)),
             Task::Footprint(reply) => reply.send(self.footprint()),
+            Task::Questions(reply) => reply.send(self.questions()),
             Task::Close => Ok(()),
             Task::Lacks { reply, hashes } => {
                 let lacks = hashes
@@ -857,12 +870,9 @@ impl Store {
         Ok(loaded)
     }
 
-    /// Checkpoints what was `loaded` of `doc`, then sets its journal aside
-    /// as `aside`: in that order, so the records kept are never reachable
-    /// only from the journal set aside, which nothing reads.
-    /// Reconciles the questions of `doc` with `content`, as loaded, saying
-    /// why if it cannot.
-    fn reconciled(&mut self, doc: DocID, content: &Doc) {
+    /// Reconciles the questions of `doc` with `content`, as loaded or
+    /// restored, saying why if it cannot.
+    pub(super) fn reconciled(&mut self, doc: DocID, content: &Doc) {
         if let Err(e) = self.reconcile(doc, content) {
             say(format_args!(
                 "stepanova: store: {doc}: questions: {e:#}"
@@ -870,6 +880,9 @@ impl Store {
         }
     }
 
+    /// Checkpoints what was `loaded` of `doc`, then sets its journal aside
+    /// as `aside`: in that order, so the records kept are never reachable
+    /// only from the journal set aside, which nothing reads.
     fn repair(
         &mut self,
         doc: DocID,
@@ -1331,9 +1344,15 @@ mod test {
         let (_, edit) = session::withdraw(&live).unwrap();
         journal(&mut store, &mut live, edit);
         assert!(store.asking().is_empty());
-        assert_eq!(store.cancelling(), [one.ticket], "taken back");
+        let cancelling = |store: &Store| {
+            store
+                .questions()
+                .unwrap()
+                .cancelling
+        };
+        assert_eq!(cancelling(&store), [one.ticket], "taken back");
         store.task(Task::Taken(one.ticket));
-        assert!(store.cancelling().is_empty());
+        assert!(cancelling(&store).is_empty());
         let (two, edit) =
             session::send(&live, doc, version, 4, params).unwrap();
         journal(&mut store, &mut live, edit);
@@ -1357,7 +1376,7 @@ mod test {
         journal(&mut store, &mut live, edit);
         assert!(store.asking().is_empty(), "answered");
         assert!(
-            store.cancelling().is_empty(),
+            cancelling(&store).is_empty(),
             "nothing to take back"
         );
         fs::remove_dir_all(dir).unwrap();
@@ -1368,25 +1387,18 @@ mod test {
         let late = || {
             let (tasks, inbox) = channel::<Task>();
             thread::spawn(move || {
-                let Ok(Task::Refs { reply, .. }) = inbox.recv() else {
+                let Ok(Task::Questions(reply)) = inbox.recv() else {
                     return;
                 };
                 thread::sleep(Duration::from_millis(200));
-                let refs = Refs {
-                    head: Hash::of(b"head"),
-                    base: None,
-                    seq: 0,
-                };
-                let _ = reply.send(Ok(refs));
+                let _ = reply.send(Ok(Questions::default()));
             });
             tasks
         };
-        let doc = fresh();
-        let ask = |reply| Task::Refs { reply, doc };
         let patience = Some(Duration::from_millis(20));
-        let hurried = super::asked(&late(), ask, patience);
+        let hurried = super::asked(&late(), Task::Questions, patience);
         assert_eq!(hurried.unwrap(), None, "the app gives up");
-        let waited = wait(&late(), |reply| Task::Refs { reply, doc });
+        let waited = wait(&late(), Task::Questions);
         assert!(waited.unwrap().is_some(), "the sync thread waits");
     }
 

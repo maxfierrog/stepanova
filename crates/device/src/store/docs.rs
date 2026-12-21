@@ -83,10 +83,10 @@ use crate::os::log::say;
 use crate::os::map::Map;
 use crate::os::random;
 use crate::os::random::fresh;
+use crate::store::asks::Questions;
 use crate::store::backup::Acked;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
-use crate::store::backup::Questions;
 use crate::store::gc;
 use crate::store::gc::Known;
 use crate::store::journal::Journal;
@@ -1211,7 +1211,7 @@ mod test {
     use stepanova_core::session::Session;
     use stepanova_core::session::Turn;
 
-    use crate::store::backup::ASKING;
+    use crate::store::asks::ASKING;
     use crate::store::backup::merged;
 
     use stepanova_core::version::Stamp;

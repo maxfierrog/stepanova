@@ -68,6 +68,7 @@ mod settings {
 }
 mod sync;
 mod store {
+    pub(crate) mod asks;
     pub(crate) mod backup;
     pub(crate) mod docs;
     mod gc;

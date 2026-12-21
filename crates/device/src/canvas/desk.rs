@@ -249,6 +249,12 @@ impl Desk {
         }
     }
 
+    /// Lets go of the buffer entries taken from `docs`, which are gone.
+    pub(crate) fn forget(&mut self, docs: &[DocID]) {
+        self.buffer.forget(docs);
+        self.kit.entry = 0;
+    }
+
     /// Takes `arrivals` as the links other documents hold to this one,
     /// each with the document holding it.
     pub(crate) fn arrive(&mut self, arrivals: Vec<Arrival>) {

@@ -2,11 +2,13 @@
 //!
 //! What Copy and Link put aside: the six newest entries, newest first, kept
 //! across documents. Taking the same selection again, in the same mode,
-//! moves its entry to the front instead of adding another. Each entry keeps
-//! a miniature for the paste tool's parameters.
+//! moves its entry to the front instead of adding another, and entries
+//! taken from a document that is deleted drop out. Each entry keeps a
+//! miniature for the paste tool's parameters.
 
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DocID;
 use stepanova_core::portal::Portal;
 
 use crate::canvas::preview;
@@ -50,6 +52,16 @@ impl Buffer {
         self.entries
             .insert(0, Entry { mini, tree });
         self.entries.truncate(SIZE);
+    }
+
+    /// Lets go of the entries taken from `docs`.
+    pub(crate) fn forget(&mut self, docs: &[DocID]) {
+        self.entries.retain(|entry| {
+            let from = entry
+                .portal()
+                .map(|portal| portal.origin.path.doc);
+            !from.is_some_and(|doc| docs.contains(&doc))
+        });
     }
 
     /// The entries, newest first.
@@ -157,5 +169,12 @@ mod test {
         assert!(buffer.entries()[0].mini.is_some(), "drawn small");
         (1..=10).for_each(|n| buffer.take(taken(100_000 * n, false)));
         assert_eq!(buffer.entries().len(), SIZE, "the newest six");
+        buffer.forget(&[DocID::new([2; 16])]);
+        assert_eq!(buffer.entries().len(), SIZE, "from elsewhere");
+        buffer.forget(&[DocID::new([1; 16])]);
+        assert!(
+            buffer.entries().is_empty(),
+            "all from the deleted one"
+        );
     }
 }

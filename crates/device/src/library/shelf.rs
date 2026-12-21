@@ -443,16 +443,18 @@ impl Shelf {
     }
 
     /// Lets go of Undo, deleting for good what Done deleted.
-    pub(crate) fn forget(&mut self, ports: &mut Ports) {
+    /// Returns the documents deleted.
+    pub(crate) fn forget(&mut self, ports: &mut Ports) -> Vec<DocID> {
         let Some(undo) = self.undo.take() else {
-            return;
+            return Vec::new();
         };
         undo.deleted
-            .into_iter()
+            .iter()
             .for_each(|doc| {
-                self.previews.remove(&doc);
-                ports.keep(Task::Delete { doc });
+                self.previews.remove(doc);
+                ports.keep(Task::Delete { doc: *doc });
             });
+        undo.deleted
     }
 
     /// Adds the current screen, then the multiselect bar, Undo, or the

@@ -294,7 +294,7 @@ impl App {
                 break;
             }
         }
-        self.shelf.forget(&mut self.ports);
+        self.forget();
         self.leave(None);
         self.ports.flush();
         self.ports.show(Cmd::Quit);
@@ -346,7 +346,7 @@ impl App {
 
     fn report(&mut self, report: Report) -> Damage {
         if self.shelf.undoable() && self.moves(&report) {
-            self.shelf.forget(&mut self.ports);
+            self.forget();
         }
         match report {
             Report::Stroke(seq, stroke) => Some(self.desk.retire(
@@ -666,6 +666,13 @@ impl App {
         self.ports
             .keep(Task::Meta { meta, doc });
         self.go(View::Note)
+    }
+
+    /// Deletes for good what the library deleted, and lets go of what the
+    /// buffer took from it.
+    fn forget(&mut self) {
+        let gone = self.shelf.forget(&mut self.ports);
+        self.desk.forget(&gone);
     }
 
     /// Leaves the open note, if any, filing it with a preview showing what

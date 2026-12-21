@@ -14,6 +14,7 @@ use crate::ui::icon::Icon;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 use crate::ui::token::HEADING;
+use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::widget;
 use crate::ui::widget::THUMB;
 
@@ -57,7 +58,14 @@ where
 {
     let id = Id::Grid.into();
     let heading = Area::sized(MARGIN, 61, size.0 / 2, 41);
-    widget::text(scene, id, heading, "All documents", HEADING);
+    widget::text(
+        scene,
+        id,
+        heading,
+        "All documents",
+        HEADING,
+        TEXT_PRIMARY,
+    );
     if cards.is_empty() {
         widget::empty(scene, id, size);
         widget::peek(scene, id, size);

@@ -5,7 +5,9 @@
 //! It draws itself as a view and answers taps as keys; [`Keyboard::press`]
 //! applies a key to a line of text. Shift capitalises the next letter only,
 //! and its key is filled while on, as every toggle is. The digits layout has
-//! no design yet, so its key does nothing.
+//! no design yet, so its key does nothing. [`Typing`] is what every field
+//! that types shares: the keyboard, whether it is up, and the room it
+//! leaves.
 
 use std::hash::Hash;
 use std::mem;
@@ -81,6 +83,13 @@ pub(crate) struct Keyboard {
     shift: bool,
 }
 
+/// Typing into a line of text: the keyboard, and whether it is up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Typing {
+    keyboard: Keyboard,
+    up: bool,
+}
+
 /* IMPLEMENTATIONS */
 
 impl Keyboard {
@@ -144,6 +153,57 @@ impl Keyboard {
                 let area = Area::sized(x, y, width, TALL);
                 self.key(scene, wrap(key), key, area, action);
             });
+    }
+}
+
+impl Typing {
+    /// Raises the keyboard.
+    pub(crate) fn focus(&mut self) {
+        self.up = true;
+    }
+
+    /// Puts the keyboard away.
+    pub(crate) fn rest(&mut self) {
+        self.up = false;
+    }
+
+    /// Whether the keyboard is up.
+    pub(crate) fn up(&self) -> bool {
+        self.up
+    }
+
+    /// Applies `key` to `line`; the action key puts the keyboard away.
+    pub(crate) fn press(&mut self, key: Key, line: &mut String) -> Typed {
+        let typed = self.keyboard.press(key, line);
+        if typed == Typed::Done {
+            self.up = false;
+        }
+        typed
+    }
+
+    /// How far down a `size` screen content may reach: to above the
+    /// keyboard while it is up, else to `floor`.
+    pub(crate) fn bottom(&self, size: (i32, i32), floor: i32) -> i32 {
+        match self.up {
+            true => size.1 - HEIGHT,
+            false => floor,
+        }
+    }
+
+    /// Adds the keyboard while it is up, as [`Keyboard::view`] does.
+    pub(crate) fn view<I>(
+        &self,
+        scene: &mut Scene<I>,
+        size: (i32, i32),
+        action: &str,
+        wrap: fn(Key) -> I,
+    ) where
+        I: Copy + Eq + Hash,
+    {
+        if self.up {
+            self.keyboard
+                .view(scene, size, action, wrap);
+        }
     }
 }
 

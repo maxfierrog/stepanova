@@ -21,25 +21,21 @@ use crate::library::query::Query;
 use crate::library::query::Token;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
-use crate::ui::keyboard;
 use crate::ui::keyboard::Key;
-use crate::ui::keyboard::Keyboard;
 use crate::ui::keyboard::Typed;
-use crate::ui::scene::Align;
+use crate::ui::keyboard::Typing;
 use crate::ui::scene::Look;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 use crate::ui::text::Line;
 use crate::ui::token::BODY;
 use crate::ui::token::BODY_STRONG;
-use crate::ui::token::FILL_INVERSE;
 use crate::ui::token::HEADING;
 use crate::ui::token::ICON_DEFAULT;
 use crate::ui::token::LINE_DEFAULT;
 use crate::ui::token::LINE_STRONG;
 use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_L;
-use crate::ui::token::RADIUS_M;
 use crate::ui::token::RADIUS_S;
 use crate::ui::token::SMALL;
 use crate::ui::token::SMALL_STRONG;
@@ -48,7 +44,6 @@ use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_DISABLED;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::Type;
 use crate::ui::widget;
 
 /* CONSTANTS */
@@ -98,10 +93,9 @@ pub(crate) enum Id {
 /// The search screen's state.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Search {
-    keyboard: Keyboard,
     recent: Vec<Query>,
     query: Query,
-    typing: bool,
+    typing: Typing,
     skip: usize,
 }
 
@@ -110,17 +104,17 @@ pub(crate) struct Search {
 impl Search {
     /// Starts typing, as on coming to the screen.
     pub(crate) fn focus(&mut self) {
-        self.typing = true;
+        self.typing.focus();
     }
 
     /// Puts the keyboard away, as on leaving the screen.
     pub(crate) fn rest(&mut self) {
-        self.typing = false;
+        self.typing.rest();
     }
 
     /// Whether the keyboard is up.
     pub(crate) fn typing(&self) -> bool {
-        self.typing
+        self.typing.up()
     }
 
     /// Applies a tap on `id`. Returns the document to open, if any.
@@ -136,12 +130,12 @@ impl Search {
             Id::Key(key) => self.press(key),
             Id::Facet(field) => {
                 self.query.start(field);
-                self.typing = true;
+                self.typing.focus();
             },
             Id::Recent(n) => {
                 self.query = self.recent.get(n)?.clone();
                 self.keep();
-                self.typing = false;
+                self.typing.rest();
             },
             Id::Result(doc) => {
                 self.keep();
@@ -149,9 +143,9 @@ impl Search {
             },
             Id::Clear => {
                 self.query = Query::default();
-                self.typing = true;
+                self.typing.focus();
             },
-            Id::Query => self.typing = true,
+            Id::Query => self.typing.focus(),
             Id::Content | Id::Heading => {},
         }
         None
@@ -213,11 +207,9 @@ impl Search {
             true => self.recents(scene, list),
             false => self.results(scene, list, catalog, minis),
         }
-        if self.typing {
-            let wrap = |key| Id::Key(key).into();
-            self.keyboard
-                .view(scene, size, "Search", wrap);
-        }
+        let wrap = |key| Id::Key(key).into();
+        self.typing
+            .view(scene, size, "Search", wrap);
     }
 }
 
@@ -227,10 +219,9 @@ impl Search {
     /// Where the list goes on a `size` screen: under the facets, above
     /// the keyboard or the indicator.
     fn list(&self, size: (i32, i32)) -> Area {
-        let bottom = match self.typing {
-            true => size.1 - keyboard::HEIGHT,
-            false => size.1 - FLOOR,
-        };
+        let bottom = self
+            .typing
+            .bottom(size, size.1 - FLOOR);
         let right = size.0 - SIDE - 4;
         Area::new(SIDE, FACETS + HEADER, right, bottom)
     }
@@ -250,13 +241,12 @@ impl Search {
             return;
         }
         match self
-            .keyboard
+            .typing
             .press(key, self.query.line())
         {
             Typed::Done => {
                 self.query.close();
                 self.keep();
-                self.typing = false;
             },
             Typed::Changed => self.query.settle(),
             Typed::Nothing => {},
@@ -318,31 +308,11 @@ impl Search {
                 at += chip(scene, id, (at, middle - CHIP / 2), token) + GAP;
             });
         let empty = self.query.is_empty();
-        let caret = |scene: &mut Scene<I>, at: i32| {
-            let bar = Area::sized(at, middle - 22, 3, 44);
-            scene.push(
-                id,
-                bar,
-                Look::Fill {
-                    radius: 0.0,
-                    color: FILL_INVERSE,
-                },
-            );
-        };
-        if empty {
-            if self.typing {
-                caret(scene, at);
-            }
-            let hint = Area::sized(at + GAP, middle - 21, 300, 42);
-            label(scene, id, hint, "Search", HEADING, TEXT_SECONDARY);
-        } else {
-            let text = &self.query.text;
-            let wide = widget::measure(text, HEADING);
-            let line = Area::sized(at, middle - 21, wide + 4, 42);
-            label(scene, id, line, text, HEADING, TEXT_PRIMARY);
-            if self.typing {
-                caret(scene, at + wide + 4);
-            }
+        let hint = if empty { "Search" } else { "" };
+        let line = Area::sized(at, middle - 21, x + w - 80 - at, 42);
+        let words = (self.query.text.as_str(), hint);
+        widget::line(scene, id, line, words, HEADING, self.typing.up());
+        if !empty {
             let clear = Area::sized(x + w - 20 - 40, middle - 20, 40, 40);
             let clear_id = Id::Clear.into();
             scene.push(
@@ -365,7 +335,7 @@ impl Search {
         let (x, y, _, bottom) = list.bounds().unwrap_or_default();
         let id = Id::Heading.into();
         let heading = Area::sized(x, y, 400, 42);
-        label(
+        widget::text(
             scene,
             id,
             heading,
@@ -401,7 +371,7 @@ impl Search {
                                 + GAP;
                     });
                 let text = Area::sized(left, middle - 18, 900, 36);
-                label(scene, id, text, &query.text, BODY, TEXT_PRIMARY);
+                widget::text(scene, id, text, &query.text, BODY, TEXT_PRIMARY);
                 scene.target(id, Area::sized(x, top, 1000, RECALL));
             });
     }
@@ -426,7 +396,7 @@ impl Search {
             n => format!("{n} results"),
         };
         let header = Id::Heading.into();
-        label(
+        widget::text(
             scene,
             header,
             Area::sized(x, y, 600, 42),
@@ -479,9 +449,9 @@ where
             let id = Id::Facet(field).into();
             let wide = widget::measure(field.label(), SMALL) + 40 + 4;
             let area = Area::sized(left, y, wide, CHIP);
-            outline(scene, id, area, LINE_DEFAULT);
+            widget::boxed(scene, id, area, LINE_DEFAULT);
             let words = Area::sized(left + 22, y, wide - 44, CHIP);
-            label(
+            widget::text(
                 scene,
                 id,
                 words,
@@ -507,7 +477,7 @@ where
         },
     );
     let text = Area::sized(right - wide, y + 9, wide, 36);
-    label(scene, id, text, words, BODY, TEXT_DISABLED);
+    widget::text(scene, id, text, words, BODY, TEXT_DISABLED);
 }
 
 /// A token's chip at `at`, its field then its value. Returns its width.
@@ -522,11 +492,11 @@ where
     );
     let wide = 16 + a + 8 + b + 16 + 4;
     let area = Area::sized(at.0, at.1, wide, CHIP);
-    outline(scene, id, area, LINE_DEFAULT);
+    widget::boxed(scene, id, area, LINE_DEFAULT);
     let words = Area::sized(at.0 + 18, at.1 + 9, a, 36);
-    label(scene, id, words, field, SMALL, TEXT_SECONDARY);
+    widget::text(scene, id, words, field, SMALL, TEXT_SECONDARY);
     let value = Area::sized(at.0 + 18 + a + 8, at.1 + 9, b + 2, 36);
-    label(
+    widget::text(
         scene,
         id,
         value,
@@ -572,7 +542,7 @@ fn row<I>(
     let title_w = width - MINI.0 - 32 - side - 32;
     let middle = y + 20 + MINI.1 / 2;
     let title = Area::sized(title_x, middle - 18, title_w, 36);
-    label(
+    widget::text(
         scene,
         id,
         title,
@@ -582,7 +552,7 @@ fn row<I>(
     );
     underline(scene, id, title, &meta.title, marks);
     let facts = Area::sized(x + width - side, middle - 16, side, 32);
-    label(scene, id, facts, &summary, SMALL, TEXT_SECONDARY);
+    widget::text(scene, id, facts, &summary, SMALL, TEXT_SECONDARY);
     scene.target(id, Area::sized(x, y, width, RESULT - 8));
 }
 
@@ -623,51 +593,6 @@ fn underline<I>(
                 },
             );
         });
-}
-
-fn outline<I>(scene: &mut Scene<I>, id: I, area: Area, color: u8)
-where
-    I: Copy + Eq + Hash,
-{
-    scene.push(
-        id,
-        area,
-        Look::Fill {
-            radius: RADIUS_M,
-            color: PAPER,
-        },
-    );
-    scene.push(
-        id,
-        area,
-        Look::Ring {
-            width: STROKE_DEFAULT,
-            radius: RADIUS_M,
-            color,
-        },
-    );
-}
-
-fn label<I>(
-    scene: &mut Scene<I>,
-    id: I,
-    area: Area,
-    text: &str,
-    kind: Type,
-    color: u8,
-) where
-    I: Copy + Eq + Hash,
-{
-    scene.push(
-        id,
-        area,
-        Look::Label {
-            text: text.to_owned(),
-            align: Align::Start,
-            color,
-            kind,
-        },
-    );
 }
 
 #[cfg(test)]

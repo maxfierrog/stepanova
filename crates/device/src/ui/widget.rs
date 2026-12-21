@@ -318,23 +318,75 @@ where
     scene.hole(area);
 }
 
-/// A line of text in `kind`, starting at the left of `area`.
+/// A line of text in `kind` and grey `color`, starting at the left of
+/// `area`.
 pub(crate) fn text<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
     text: &str,
     kind: Type,
+    color: u8,
 ) where
     I: Copy + Eq + Hash,
 {
     let look = Look::Label {
         text: text.to_owned(),
-        color: TEXT_PRIMARY,
         align: Align::Start,
+        color,
         kind,
     };
     scene.push(id, area, look);
+}
+
+/// A line being typed into `area`, as `kind`: its text, or `hint` in grey
+/// while it is empty, with the caret after the text while `caret`.
+pub(crate) fn line<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    (text, hint): (&str, &str),
+    kind: Type,
+    caret: bool,
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let (_, h) = area.size();
+    let (words, color) = match text.is_empty() {
+        true => (hint, TEXT_SECONDARY),
+        false => (text, TEXT_PRIMARY),
+    };
+    let start = if text.is_empty() && caret { x + 16 } else { x };
+    let words_area = Area::sized(start, y, area.size().0 - (start - x), h);
+    self::text(scene, id, words_area, words, kind, color);
+    if caret {
+        let after = x + measure(text, kind) + 4;
+        let bar = Look::Fill {
+            color: FILL_INVERSE,
+            radius: 0.0,
+        };
+        let tall = (kind.size * 1.3) as i32;
+        scene.push(
+            id,
+            Area::sized(after, y + (h - tall) / 2, 3, tall),
+            bar,
+        );
+    }
+}
+
+/// A box: paper with rounded corners, ringed in grey `color`, as fields,
+/// chips and buttons are.
+pub(crate) fn boxed<I>(scene: &mut Scene<I>, id: I, area: Area, color: u8)
+where
+    I: Copy + Eq + Hash,
+{
+    let fill = Look::Fill {
+        radius: RADIUS_M,
+        color: PAPER,
+    };
+    scene.push(id, area, fill);
+    scene.push(id, area, ring(color, STROKE_DEFAULT, RADIUS_M));
 }
 
 /// Document thumbnail: the preview in an outlined frame, then the title and
@@ -360,7 +412,14 @@ pub(crate) fn thumbnail<I>(
     }
     let title = Area::sized(at.0, at.1 + BELOW, PREVIEW.0, 36);
     let date = Area::sized(at.0, at.1 + BELOW + 40, PREVIEW.0, 31);
-    text(scene, id, title, lines.0, BODY_STRONG);
+    text(
+        scene,
+        id,
+        title,
+        lines.0,
+        BODY_STRONG,
+        TEXT_PRIMARY,
+    );
     let look = Look::Label {
         text: lines.1.to_owned(),
         color: TEXT_SECONDARY,
@@ -393,7 +452,14 @@ where
         plus,
     );
     let caption = Area::sized(at.0, at.1 + BELOW, PREVIEW.0, 36);
-    text(scene, id, caption, label, BODY_STRONG);
+    text(
+        scene,
+        id,
+        caption,
+        label,
+        BODY_STRONG,
+        TEXT_PRIMARY,
+    );
     scene.target(id, Area::sized(at.0, at.1, PREVIEW.0, BELOW + 36));
 }
 

@@ -8,6 +8,7 @@ use std::hash::Hash;
 use crate::ui::geom::Area;
 use crate::ui::scene::Scene;
 use crate::ui::token::HEADING;
+use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TITLE;
 use crate::ui::widget;
 use crate::ui::widget::CLOSE;
@@ -38,14 +39,14 @@ where
 {
     let id = Id::Page.into();
     let title = Area::sized(MARGIN, 60, size.0 / 2, 53);
-    widget::text(scene, id, title, "New", TITLE);
+    widget::text(scene, id, title, "New", TITLE, TEXT_PRIMARY);
     widget::close(
         scene,
         Id::Close.into(),
         (size.0 - MARGIN - CLOSE + 20, 56),
     );
     let band = Area::sized(MARGIN, 185, size.0 / 2, 41);
-    widget::text(scene, id, band, "Note", HEADING);
+    widget::text(scene, id, band, "Note", HEADING, TEXT_PRIMARY);
     widget::tile(scene, Id::Blank.into(), (MARGIN, 269), "Blank");
     scene.hole(Area::sized(0, 0, size.0, size.1));
 }

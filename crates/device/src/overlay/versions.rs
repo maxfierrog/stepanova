@@ -22,10 +22,8 @@ use stepanova_core::version::Semver;
 use crate::os::clock::brief;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
-use crate::ui::keyboard;
 use crate::ui::keyboard::Key;
-use crate::ui::keyboard::Keyboard;
-use crate::ui::keyboard::Typed;
+use crate::ui::keyboard::Typing;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
@@ -39,15 +37,12 @@ use crate::ui::token::LINE_DEFAULT;
 use crate::ui::token::LINE_STRONG;
 use crate::ui::token::LINE_SUBTLE;
 use crate::ui::token::PAPER;
-use crate::ui::token::RADIUS_M;
 use crate::ui::token::RADIUS_S;
 use crate::ui::token::SMALL;
 use crate::ui::token::STROKE_CHOSEN;
-use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::STROKE_THIN;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::Type;
 use crate::ui::widget;
 
 /* CONSTANTS */
@@ -114,9 +109,8 @@ pub(crate) enum Ask {
 /// The overlay's own state: the message being typed for the next version.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Versions {
-    keyboard: Keyboard,
     message: String,
-    typing: bool,
+    typing: Typing,
 }
 
 /// A document's history as the overlay shows it.
@@ -153,7 +147,7 @@ impl Versions {
         match id {
             Id::Key(key) => self.press(key),
             Id::Bump(bump) => {
-                self.typing = false;
+                self.typing.rest();
                 Ask::Mint(bump, mem::take(&mut self.message))
             },
             Id::Version(n)
@@ -163,14 +157,14 @@ impl Versions {
             },
             Id::Version(n) => Ask::View(n),
             Id::Message => {
-                self.typing = true;
+                self.typing.focus();
                 Ask::Nothing
             },
             Id::Outside | Id::Close => Ask::Close,
             Id::Working => Ask::Working,
             Id::Fork => Ask::Fork,
             Id::Card => {
-                self.typing = false;
+                self.typing.rest();
                 Ask::Nothing
             },
         }
@@ -187,10 +181,10 @@ impl Versions {
     {
         let acts = timeline.changed && timeline.past.is_none();
         let actions = if acts { ACTIONS } else { 0 };
-        let bottom = match self.typing {
-            true => size.1 - keyboard::HEIGHT - MARGIN / 2,
-            false => size.1 - MARGIN,
-        };
+        let bottom = self
+            .typing
+            .bottom(size, size.1 - MARGIN / 2)
+            - MARGIN / 2;
         let room = (bottom - MARGIN - HEADER - actions - 2 * TOP).max(ROW);
         let rows: Vec<Row> = rows(timeline)
             .into_iter()
@@ -228,11 +222,9 @@ impl Versions {
                 .map(|m| m.number);
             self.actions(scene, (x, top + ROW), last);
         }
-        if self.typing {
-            let wrap = |key| Id::Key(key).into();
-            self.keyboard
-                .view(scene, size, "Done", wrap);
-        }
+        let wrap = |key| Id::Key(key).into();
+        self.typing
+            .view(scene, size, "Done", wrap);
     }
 }
 
@@ -240,13 +232,8 @@ impl Versions {
 
 impl Versions {
     fn press(&mut self, key: Key) -> Ask {
-        if self
-            .keyboard
-            .press(key, &mut self.message)
-            == Typed::Done
-        {
-            self.typing = false;
-        }
+        self.typing
+            .press(key, &mut self.message);
         Ask::Nothing
     }
 
@@ -265,14 +252,11 @@ impl Versions {
         let width = x + WIDTH - RIGHT - left;
         let field = Area::sized(left, y + 8, width, FIELD);
         let id = Id::Message.into();
-        let color = if self.typing { LINE_STRONG } else { LINE_DEFAULT };
-        outline(scene, id, field, color);
-        let (words, ink) = match self.message.is_empty() {
-            true => ("Message (optional)", TEXT_SECONDARY),
-            false => (self.message.as_str(), TEXT_PRIMARY),
-        };
+        let color = if self.typing.up() { LINE_STRONG } else { LINE_DEFAULT };
+        widget::boxed(scene, id, field, color);
         let inside = Area::sized(left + 24, y + 8 + 16, width - 48, 36);
-        text(scene, id, inside, words, BODY, ink);
+        let words = (self.message.as_str(), "Message (optional)");
+        widget::line(scene, id, inside, words, BODY, self.typing.up());
         scene.target(id, field);
         let top = y + 8 + FIELD + 20;
         let wide = (width - 2 * 16) / 3;
@@ -287,13 +271,13 @@ impl Versions {
                     wide,
                     BUTTON,
                 );
-                outline(scene, id, area, LINE_STRONG);
+                widget::boxed(scene, id, area, LINE_STRONG);
                 let (ax, ay, _, _) = area.bounds().unwrap_or_default();
                 let label = Area::sized(ax + 20, ay + 16, wide - 40, 31);
-                text(scene, id, label, name, SMALL, TEXT_SECONDARY);
+                widget::text(scene, id, label, name, SMALL, TEXT_SECONDARY);
                 let next = Semver::next(last, bump).to_string();
                 let number = Area::sized(ax + 20, ay + 51, wide - 40, 41);
-                text(scene, id, number, &next, HEADING, TEXT_PRIMARY);
+                widget::text(scene, id, number, &next, HEADING, TEXT_PRIMARY);
                 scene.target(id, area);
             });
     }
@@ -422,7 +406,7 @@ where
     let strong = |on| if on { BODY_STRONG } else { BODY };
     let left = x + LEFT + NODE + GAP;
     let number = Area::sized(left, middle - 18, NUMBER, 36);
-    text(
+    widget::text(
         scene,
         id,
         number,
@@ -444,7 +428,7 @@ where
         36,
     );
     let ink = if working { TEXT_SECONDARY } else { TEXT_PRIMARY };
-    text(
+    widget::text(
         scene,
         id,
         words,
@@ -483,7 +467,7 @@ where
         },
     );
     let inside = Area::sized(x + 12, middle - 14, wide - 24, 28);
-    text(
+    widget::text(
         scene,
         id,
         inside,
@@ -493,59 +477,12 @@ where
     );
 }
 
-fn outline<I>(scene: &mut Scene<I>, id: I, area: Area, color: u8)
-where
-    I: Copy + Eq + Hash,
-{
-    scene.push(
-        id,
-        area,
-        Look::Fill {
-            radius: RADIUS_M,
-            color: PAPER,
-        },
-    );
-    scene.push(
-        id,
-        area,
-        Look::Ring {
-            width: STROKE_DEFAULT,
-            radius: RADIUS_M,
-            color,
-        },
-    );
-}
-
-fn text<I>(
-    scene: &mut Scene<I>,
-    id: I,
-    area: Area,
-    text: &str,
-    kind: Type,
-    color: u8,
-) where
-    I: Copy + Eq + Hash,
-{
-    scene.push(
-        id,
-        area,
-        Look::Label {
-            text: text.to_owned(),
-            align: Align::Start,
-            color,
-            kind,
-        },
-    );
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
 
     use stepanova_core::hash::Hash as Digest;
     use stepanova_core::version::Stamp;
-
-    use crate::ui::geom::Point;
 
     fn mints(count: u32) -> Vec<Mint> {
         (0..count)
@@ -563,17 +500,6 @@ mod test {
             .collect()
     }
 
-    fn spot(scene: &Scene<Id>, id: Id) -> Option<Point> {
-        (0..2160)
-            .step_by(8)
-            .flat_map(|y| {
-                (0..1620)
-                    .step_by(8)
-                    .map(move |x| Point::new(x, y))
-            })
-            .find(|p| scene.hit(*p) == Some(id))
-    }
-
     #[test]
     fn a_changed_working_copy_offers_the_next_numbers_and_mints() {
         let mints = mints(2);
@@ -586,8 +512,12 @@ mod test {
         let mut versions = Versions::default();
         let mut scene: Scene<Id> = Scene::new();
         versions.view(&mut scene, (1620, 2160), &timeline);
-        assert!(spot(&scene, Id::Bump(Bump::Patch)).is_some());
-        assert!(spot(&scene, Id::Working).is_some());
+        assert!(
+            scene
+                .find(Id::Bump(Bump::Patch))
+                .is_some()
+        );
+        assert!(scene.find(Id::Working).is_some());
         versions.tap(Id::Message, &timeline);
         "draft".chars().for_each(|c| {
             versions.tap(Id::Key(Key::Char(c)), &timeline);
@@ -610,10 +540,12 @@ mod test {
         let mut scene: Scene<Id> = Scene::new();
         versions.view(&mut scene, (1620, 2160), &timeline);
         assert!(
-            spot(&scene, Id::Bump(Bump::Patch)).is_none(),
+            scene
+                .find(Id::Bump(Bump::Patch))
+                .is_none(),
             "nothing to mint"
         );
-        assert!(spot(&scene, Id::Working).is_none());
+        assert!(scene.find(Id::Working).is_none());
         assert_eq!(
             versions.tap(Id::Version(0), &timeline),
             Ask::View(0)
@@ -641,7 +573,11 @@ mod test {
         };
         let mut scene: Scene<Id> = Scene::new();
         Versions::default().view(&mut scene, (1620, 2160), &timeline);
-        let y = |n| spot(&scene, Id::Version(n)).map(|p| p.y);
+        let y = |n| {
+            scene
+                .find(Id::Version(n))
+                .map(|p| p.y)
+        };
         assert!(y(2) < y(1) && y(1) < y(0));
     }
 }

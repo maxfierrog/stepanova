@@ -124,6 +124,27 @@ impl<I: Copy + Eq + Hash> Scene<I> {
             .map(|(id, _)| *id)
     }
 
+    /// A point where a tap lands on widget `id`, if one does: tried at
+    /// the centre and around it in each of its targets, topmost first.
+    #[cfg(test)]
+    pub(crate) fn find(&self, id: I) -> Option<Point> {
+        let points = |area: &Area| {
+            let (x0, y0, x1, y1) = area.bounds().unwrap_or_default();
+            let (w, h) = ((x1 - x0).max(1), (y1 - y0).max(1));
+            let steps = [2, 1, 3, 0, 4];
+            steps
+                .into_iter()
+                .flat_map(move |i| steps.map(move |j| (i, j)))
+                .map(move |(i, j)| Point::new(x0 + w * i / 4, y0 + h * j / 4))
+        };
+        self.targets
+            .iter()
+            .rev()
+            .filter(|(target, _)| *target == id)
+            .flat_map(|(_, area)| points(area))
+            .find(|p| self.hit(*p) == Some(id))
+    }
+
     /// The nodes, in paint order.
     pub(crate) fn nodes(&self) -> &[Node<I>] {
         &self.nodes

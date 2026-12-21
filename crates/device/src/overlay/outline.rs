@@ -20,7 +20,6 @@ use crate::ui::token::FILL_INVERSE;
 use crate::ui::token::SMALL;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::Type;
 use crate::ui::widget;
 
 /* CONSTANTS */
@@ -168,7 +167,7 @@ fn row<I>(
     }
     let right = x + WIDTH - 58;
     let title = Area::sized(x + left, middle - 18, right - x - left - 100, 36);
-    text(scene, id, title, &entry.title, kind, color);
+    widget::text(scene, id, title, &entry.title, kind, color);
     if let Some(page) = entry.page {
         let look = Look::Label {
             text: (page + 1).to_string(),
@@ -183,25 +182,6 @@ fn row<I>(
         );
         scene.target(id, Area::sized(x, y, WIDTH, height));
     }
-}
-
-fn text<I>(
-    scene: &mut Scene<I>,
-    id: I,
-    area: Area,
-    text: &str,
-    kind: Type,
-    color: u8,
-) where
-    I: Copy + Eq + Hash,
-{
-    let look = Look::Label {
-        text: text.to_owned(),
-        align: Align::Start,
-        color,
-        kind,
-    };
-    scene.push(id, area, look);
 }
 
 #[cfg(test)]

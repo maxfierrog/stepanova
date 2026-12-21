@@ -807,6 +807,10 @@ mod test {
         (app, rx, tasks)
     }
 
+    fn find(app: &App, id: Id) -> Option<Point> {
+        app.scene.find(id)
+    }
+
     /// An app on a real store, in a fresh directory named for `name`.
     fn stored(name: &str) -> (App, PathBuf) {
         let dir = env::temp_dir().join(format!("app-{name}-{}", process::id()));
@@ -977,19 +981,6 @@ mod test {
         app
     }
 
-    /// A point that taps `id` on the screen, if one does.
-    fn spot(app: &App, id: Id) -> Option<Point> {
-        let (w, h) = app.size;
-        (0..h)
-            .step_by(8)
-            .flat_map(|y| {
-                (0..w)
-                    .step_by(8)
-                    .map(move |x| Point::new(x, y))
-            })
-            .find(|p| app.scene.hit(*p) == Some(id))
-    }
-
     #[test]
     fn versions_mint_show_past_ones_read_only_and_fork_them() {
         let (mut app, dir) = stored("versions");
@@ -998,15 +989,15 @@ mod test {
         act(&mut app, Report::Stroke(1, stroke()));
         let note = app.desk.doc().unwrap();
         let tap = |app: &mut App, id: Id| {
-            let at = spot(app, id).unwrap_or_else(|| panic!("{id:?}"));
+            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
             act(app, Report::Tap(at));
         };
         let version = |id| Id::Versions(id);
         tap(&mut app, Id::Canvas(panels::Id::Version));
-        assert!(spot(&app, version(versions::Id::Working)).is_some());
+        assert!(find(&app, version(versions::Id::Working)).is_some());
         tap(&mut app, version(versions::Id::Bump(Bump::Minor)));
         assert!(
-            spot(&app, version(versions::Id::Working)).is_none(),
+            find(&app, version(versions::Id::Working)).is_none(),
             "nothing changed since 0.1.0"
         );
         tap(&mut app, version(versions::Id::Close));
@@ -1014,7 +1005,7 @@ mod test {
         tap(&mut app, Id::Canvas(panels::Id::Undo));
         tap(&mut app, Id::Canvas(panels::Id::Version));
         assert!(
-            spot(&app, version(versions::Id::Working)).is_none(),
+            find(&app, version(versions::Id::Working)).is_none(),
             "an edit undone changes nothing"
         );
         tap(&mut app, version(versions::Id::Close));
@@ -1025,7 +1016,7 @@ mod test {
         tap(&mut app, version(versions::Id::Close));
         act(&mut app, Report::Stroke(4, stroke()));
         assert_eq!(app.desk.len(), 2, "a past version takes no ink");
-        assert!(spot(&app, Id::Canvas(panels::Id::Undo)).is_none());
+        assert!(find(&app, Id::Canvas(panels::Id::Undo)).is_none());
         tap(&mut app, Id::Canvas(panels::Id::Version));
         tap(&mut app, version(versions::Id::Fork));
         let fork = app.desk.doc().unwrap();
@@ -1046,7 +1037,7 @@ mod test {
     fn turning_screens_lets_go_of_undo() {
         let mut app = shelved(3);
         let tap = |app: &mut App, id: Id, held: bool| {
-            let at = spot(app, id).unwrap_or_else(|| panic!("{id:?}"));
+            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
             let report = match held {
                 true => Event::Press(at).into(),
                 false => Report::Tap(at),
@@ -1067,7 +1058,7 @@ mod test {
         assert!(!app.shelf.undoable(), "Undo is let go");
         let undo = Id::Select(select::Id::Undo);
         assert!(
-            spot(&app, undo).is_none(),
+            find(&app, undo).is_none(),
             "and nothing covers the keys"
         );
         let left = Event::Drag {
@@ -1076,7 +1067,7 @@ mod test {
         };
         act(&mut app, left.into());
         let second = Id::Grid(grid::Id::Doc(DocID::new([1; 16])));
-        assert!(spot(&app, second).is_some(), "back on the grid");
+        assert!(find(&app, second).is_some(), "back on the grid");
     }
 
     #[test]
@@ -1091,18 +1082,18 @@ mod test {
         act(&mut app, right.into());
         let key = |c| Id::Search(search::Id::Key(Key::Char(c)));
         assert!(
-            spot(&app, key('q')).is_some(),
+            find(&app, key('q')).is_some(),
             "the keyboard rises"
         );
         let typed = |app: &mut App, text: &str| {
             text.chars().for_each(|c| {
-                let at = spot(app, key(c)).unwrap();
+                let at = find(app, key(c)).unwrap();
                 act(app, Report::Tap(at));
             });
         };
         let row = |app: &App, n| {
             let found = search::Id::Result(DocID::new([n; 16]));
-            spot(app, Id::Search(found)).map(|p| p.y)
+            find(app, Id::Search(found)).map(|p| p.y)
         };
         typed(&mut app, "nite");
         assert!(
@@ -1112,9 +1103,9 @@ mod test {
         typed(&mut app, "zz");
         assert!(row(&app, 0).is_none(), "nothing matches nitezz");
         let done = Id::Search(search::Id::Key(Key::Action));
-        let at = spot(&app, done).unwrap();
+        let at = find(&app, done).unwrap();
         act(&mut app, Report::Tap(at));
-        let one = spot(&app, Id::Shelf(shelf::Id::Screen(1))).unwrap();
+        let one = find(&app, Id::Shelf(shelf::Id::Screen(1))).unwrap();
         act(&mut app, Report::Tap(one));
         assert_eq!(app.scene.hit(cell), grid, "back on the grid");
         let left = Event::Drag {

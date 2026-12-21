@@ -41,7 +41,6 @@ use crate::ui::token::STROKE_CHOSEN;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
-use crate::ui::token::Type;
 use crate::ui::widget;
 
 /* CONSTANTS */
@@ -164,7 +163,7 @@ impl Settings {
         let right = size.0 - MARGIN;
         let pane = Id::Pane.into();
         let title = Area::sized(LEFT, TOP, right - LEFT - 100, 53);
-        text(
+        widget::text(
             scene,
             pane,
             title,
@@ -313,7 +312,7 @@ fn power<I>(
         .battery
         .map_or(String::new(), |l| format!("{l}%"));
     let at = Area::sized(LEFT + 182, y + 12, 400, 68);
-    text(scene, pane, at, &percent, DISPLAY, TEXT_PRIMARY);
+    widget::text(scene, pane, at, &percent, DISPLAY, TEXT_PRIMARY);
     let state = match facts.charge {
         Some(Charge::Charging) => Some("Charging".to_owned()),
         Some(Charge::Full) => Some("Charged".to_owned()),
@@ -327,7 +326,7 @@ fn power<I>(
         .flatten()
         .collect();
     let at = Area::sized(LEFT + 182, y + 84, 600, 36);
-    text(
+    widget::text(
         scene,
         pane,
         at,
@@ -357,9 +356,9 @@ where
     let pane = Id::Pane.into();
     let name = format!("Stepanova {VERSION}");
     let at = Area::sized(LEFT, y, 600, 53);
-    text(scene, pane, at, &name, TITLE, TEXT_PRIMARY);
+    widget::text(scene, pane, at, &name, TITLE, TEXT_PRIMARY);
     let at = Area::sized(LEFT, y + 61, 600, 36);
-    text(scene, pane, at, COMMIT, BODY, TEXT_SECONDARY);
+    widget::text(scene, pane, at, COMMIT, BODY, TEXT_SECONDARY);
     let ssh = if system.ssh { "On" } else { "Off" };
     let facts: Vec<(&str, String)> = [
         ("reMarkable", system.release.clone()),
@@ -381,9 +380,9 @@ where
         .zip((0..).map(|n| top + 48 * n))
         .for_each(|((name, value), y)| {
             let at = Area::sized(LEFT, y, 240, 36);
-            text(scene, pane, at, name, BODY, TEXT_SECONDARY);
+            widget::text(scene, pane, at, name, BODY, TEXT_SECONDARY);
             let at = Area::sized(LEFT + 240, y, right - LEFT - 240, 36);
-            text(scene, pane, at, value, BODY, TEXT_PRIMARY);
+            widget::text(scene, pane, at, value, BODY, TEXT_PRIMARY);
         });
     let rows = facts.len() as i32;
     let y = rule(scene, top + 48 * rows + GAP, right);
@@ -442,7 +441,7 @@ where
     I: Copy + Eq + Hash,
 {
     let at = Area::sized(LEFT, y + (height - 36) / 2, 500, 36);
-    text(scene, id, at, name, BODY, TEXT_PRIMARY);
+    widget::text(scene, id, at, name, BODY, TEXT_PRIMARY);
 }
 
 /// A rule between groups of rows at `y`; returns where the next row starts.
@@ -453,25 +452,6 @@ where
     let area = Area::sized(LEFT, y + 24, right - LEFT, 2);
     widget::divider(scene, Id::Pane.into(), area);
     y + 50 + GAP
-}
-
-fn text<I>(
-    scene: &mut Scene<I>,
-    id: I,
-    area: Area,
-    text: &str,
-    kind: Type,
-    color: u8,
-) where
-    I: Copy + Eq + Hash,
-{
-    let look = Look::Label {
-        text: text.to_owned(),
-        align: Align::Start,
-        color,
-        kind,
-    };
-    scene.push(id, area, look);
 }
 
 #[cfg(test)]

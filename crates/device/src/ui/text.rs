@@ -1,8 +1,10 @@
 //! # Text Module
 //!
-//! Interface type: Inter (SIL OFL 1.1, bundled with its license in `fonts/`),
-//! at any weight of its variable axis. Text is shaped with harfrust and drawn
-//! as glyph outlines from skrifa, unhinted, as paths for tiny-skia to fill.
+//! Type: Inter for the interface, and Literata, upright and italic, for
+//! reading (both SIL OFL 1.1, bundled with their licenses in `fonts/`), at
+//! any weight of their variable axes; Literata's optical size follows the
+//! type's size on the panel. Text is shaped with harfrust and drawn as glyph
+//! outlines from skrifa, unhinted, as paths for tiny-skia to fill.
 
 use harfrust::Buffer;
 use harfrust::ShapeOptions;
@@ -21,6 +23,23 @@ use std::sync::OnceLock;
 /* CONSTANTS */
 
 const INTER: &[u8] = include_bytes!("../../fonts/InterVariable.ttf");
+const LITERATA: &[u8] = include_bytes!("../../fonts/Literata.ttf");
+const ITALIC: &[u8] = include_bytes!("../../fonts/Literata-Italic.ttf");
+/// Points per pixel on the panel: optical sizes are in points.
+const POINT: f32 = 72.0 / 229.0;
+
+/* ENUMERATIONS */
+
+/// A typeface text is set in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Face {
+    /// Literata Italic, for emphasis in reading.
+    Italic,
+    /// Literata, for reading.
+    Serif,
+    /// Inter, the interface's.
+    Inter,
+}
 
 /* API STRUCTURES */
 
@@ -45,9 +64,21 @@ struct Sink {
 impl Line {
     /// Shapes `text` in Inter at `size` pixels per em and weight `weight`.
     pub(crate) fn new(text: &str, size: f32, weight: f32) -> Line {
-        let font = inter()
+        Line::set(Face::Inter, text, size, weight)
+    }
+
+    /// Shapes `text` in `face` at `size` pixels per em and weight
+    /// `weight`.
+    pub(crate) fn set(face: Face, text: &str, size: f32, weight: f32) -> Line {
+        let optical = ("opsz", size * POINT);
+        let axes = match face {
+            Face::Italic | Face::Serif => vec![("wght", weight), optical],
+            Face::Inter => vec![("wght", weight)],
+        };
+        let font = face
+            .font()
             .instance_builder()
-            .variations([("wght", weight)])
+            .variations(axes)
             .build();
         let units = f32::from(font.units_per_em());
         let scale = size / units;
@@ -111,9 +142,18 @@ impl PathSink for Sink {
 
 /* Utilities for Line */
 
-fn inter() -> &'static Font {
-    static FONT: OnceLock<Font> = OnceLock::new();
-    FONT.get_or_init(|| Font::new(INTER, 0).expect("bundled Inter parses"))
+impl Face {
+    fn font(self) -> &'static Font {
+        static INTERS: OnceLock<Font> = OnceLock::new();
+        static SERIFS: OnceLock<Font> = OnceLock::new();
+        static ITALICS: OnceLock<Font> = OnceLock::new();
+        let (cell, bytes) = match self {
+            Face::Italic => (&ITALICS, ITALIC),
+            Face::Serif => (&SERIFS, LITERATA),
+            Face::Inter => (&INTERS, INTER),
+        };
+        cell.get_or_init(|| Font::new(bytes, 0).expect("a bundled font parses"))
+    }
 }
 
 fn glyphs(font: &Font, text: &str) -> Vec<(GlyphId, i32)> {
@@ -152,6 +192,19 @@ mod test {
         assert!(line.path.is_some());
         assert!(line.width > 20.0 && line.width < 30.0);
         assert!((line.ascent - line.descent - 24.2).abs() < 0.5);
+    }
+
+    #[test]
+    fn literata_sets_reading_type_upright_and_italic() {
+        let upright = Line::set(Face::Serif, "measure", 30.0, 400.0);
+        let italic = Line::set(Face::Italic, "measure", 30.0, 400.0);
+        let inter = Line::new("measure", 30.0, 400.0);
+        assert!(upright.path.is_some() && italic.path.is_some());
+        assert!(upright.width != inter.width, "another face");
+        assert!(
+            italic.width < upright.width,
+            "italics run narrower"
+        );
     }
 
     #[test]

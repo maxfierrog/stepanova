@@ -7,6 +7,7 @@
 
 use tiny_skia::Color;
 use tiny_skia::FilterQuality;
+use tiny_skia::Path;
 use tiny_skia::Pixmap;
 use tiny_skia::PixmapPaint;
 use tiny_skia::Transform;
@@ -44,6 +45,12 @@ pub(crate) enum Look {
     Swatch { rgb: u32 },
     /// Pixels drawn beforehand, placed at the area's corner.
     Image(Picture),
+    /// A path from the area's corner, `scale` times its size, filled.
+    Path {
+        path: Arc<Path>,
+        scale: f32,
+        color: u8,
+    },
 }
 
 /// Where a label sits across its area.

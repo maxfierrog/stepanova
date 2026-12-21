@@ -74,6 +74,7 @@ mod store {
     pub(crate) mod journal;
 }
 mod ui {
+    pub(crate) mod flow;
     pub(crate) mod geom;
     pub(crate) mod icon;
     pub(crate) mod ink;

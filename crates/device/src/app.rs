@@ -723,7 +723,7 @@ impl App {
             let book = self.ports.book(media)?;
             return Some(Paper::Book(Box::new(Reading::new(book))));
         }
-        let paper = match Turns::new(doc) {
+        let paper = match Turns::new(doc, None) {
             Some(turns) => Paper::Session(turns),
             None => Paper::Note,
         };

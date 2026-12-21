@@ -7,11 +7,16 @@
 //! if any is lower. An answer's box, and
 //! the sheet a sent question waits on, have no outline; the sheet shows
 //! the grey line naming the model tier and effort asked, over a progress
-//! mark. A question's cut is drawn where it was drawn, as a black line.
-//! Everything scales with the view. Each turn is a
+//! mark. An answer is set on its sheet as rich text, in the reply
+//! typography, its grey line under it; its formulas are drawn from their
+//! stored figures once they are read. A question's cut is drawn where it
+//! was drawn, as a black line. Everything scales with the view. Each turn
+//! is a
 //! frame whose writing is in its own space. Sizes follow the session's
 //! width, so a session looks the same whatever width it was made at.
 
+use std::collections::HashMap;
+use std::str;
 use std::sync::Arc;
 
 use stepanova_core::edit::Edit;
@@ -26,15 +31,22 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::session;
+use stepanova_core::session::Reply;
 use stepanova_core::session::Session;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use stepanova_core::wire::JobState;
+use tiny_skia::Path;
 
 use crate::canvas::layout::Layout;
+use crate::ports::Ports;
 use crate::store::backup::Asked;
+use crate::ui::flow::Flow;
+use crate::ui::flow::Mark;
+use crate::ui::flow::flow;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
+use crate::ui::icon;
 use crate::ui::paint::Strip;
 use crate::ui::pixels::BLACK;
 use crate::ui::pixels::Op;
@@ -81,12 +93,27 @@ const CUT: i32 = 1;
 const INSET: i64 = 60;
 /// The progress mark's dots, darkest first; the last is no token's grey.
 const DOTS: [u8; 3] = [ICON_DEFAULT, ICON_MUTED, 199];
+/// The size of an answer's text, in pixels to the em.
+const TEXT: f32 = 30.0;
+/// The room above an answer's text.
+const ABOVE: i64 = 48;
+/// The gap between an answer's text and its grey line.
+const SPACE: i64 = 24;
+/// The height of a grey line.
+const LINE: i64 = 27;
+/// The room under an answer's grey line.
+const FOOT: i64 = 68;
+/// Where a waiting sheet's grey line sits below its top.
+const LABEL: i64 = 40;
 
 /* API STRUCTURES */
 
-/// A session's turns, arranged.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A session's turns, arranged, with their answers' text laid out and the
+/// figures read so far.
+#[derive(Clone, Debug)]
 pub(crate) struct Turns {
+    figures: HashMap<Hash, Option<Drawing>>,
+    flows: HashMap<GlyphID, Arc<Flow>>,
     bubbles: Vec<Bubble>,
     layout: Arc<Layout>,
     width: Sp,
@@ -96,9 +123,10 @@ pub(crate) struct Turns {
 
 /// A box on the ground, in document space: outlined if it is a
 /// question's, with its cut, if any, and its grey line, over a progress
-/// mark if it waits.
+/// mark if it waits, or under the text of the answer it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Bubble {
+    answer: Option<GlyphID>,
     line: Option<String>,
     cut: Vec<geom::Point>,
     waits: bool,
@@ -106,21 +134,48 @@ struct Bubble {
     ring: bool,
 }
 
+/// A figure's outline, from its view box's corner, and the view box's
+/// width.
+type Drawing = (Arc<Path>, f32);
+
 /* IMPLEMENTATIONS */
 
+impl PartialEq for Turns {
+    /// Whether the turns are arranged alike: what they have read and laid
+    /// out follows from the document.
+    fn eq(&self, other: &Self) -> bool {
+        self.bubbles == other.bubbles
+            && self.layout == other.layout
+            && self.width == other.width
+    }
+}
+
 impl Turns {
-    /// The turns of `doc`, arranged, if it is a session.
-    pub(crate) fn new(doc: &Doc) -> Option<Self> {
+    /// The turns of `doc`, arranged, if it is a session, reusing what
+    /// `before`, the turns as arranged before, laid out and read.
+    pub(crate) fn new(doc: &Doc, before: Option<&Turns>) -> Option<Self> {
         let Some(Body::Session(Session { width })) = doc.body(GlyphID::ROOT)
         else {
             return None;
         };
         let width = *width;
         let px = |n: i64| n * width.0 / DESIGN;
+        let flows: HashMap<GlyphID, Arc<Flow>> = doc
+            .kids(GlyphID::ROOT)
+            .iter()
+            .filter_map(|id| {
+                let kept = before.and_then(|before| before.flows.get(id));
+                let flow = match kept {
+                    Some(flow) => Arc::clone(flow),
+                    None => Arc::new(set(answer(doc, *id)?)),
+                };
+                Some((*id, flow))
+            })
+            .collect();
         let placed: Vec<(Option<GlyphID>, Bubble)> = doc
             .kids(GlyphID::ROOT)
             .iter()
-            .flat_map(|id| boxes(doc, *id, width, &px))
+            .flat_map(|id| boxes(doc, *id, (width, &flows), &px))
             .scan(None, |end: &mut Option<i64>, (frame, bubble)| {
                 let gap = px(if bubble.ring { BEFORE } else { AFTER });
                 let top = end.map_or(0, |end| end + gap);
@@ -141,9 +196,33 @@ impl Turns {
                 .into_iter()
                 .map(|(_, bubble)| bubble)
                 .collect(),
+            figures: before
+                .map(|before| before.figures.clone())
+                .unwrap_or_default(),
             layout: Arc::new(Layout::new(frames)),
+            flows,
             width,
         })
+    }
+
+    /// Reads the figures of the answers' formulas not read yet.
+    pub(crate) fn develop(&mut self, ports: &Ports) {
+        let missing: Vec<Hash> = self
+            .flows
+            .values()
+            .flat_map(|flow| &flow.marks)
+            .filter_map(|mark| match mark {
+                Mark::Figure { object, .. } => Some(*object),
+                Mark::Text { .. } | Mark::Bar { .. } => None,
+            })
+            .filter(|object| !self.figures.contains_key(object))
+            .collect();
+        missing.iter().for_each(|object| {
+            let read = ports.media(*object);
+            let drawing = read.and_then(|map| drawing(map.as_ref()));
+            self.figures
+                .insert(*object, drawing);
+        });
     }
 
     /// Where the turns' frames sit, shared with the note.
@@ -192,6 +271,14 @@ impl Turns {
         self.bubbles
             .iter()
             .for_each(|bubble| self.mark(bubble, view, &mut scene));
+        self.bubbles
+            .iter()
+            .filter(|bubble| {
+                bubble
+                    .shown(view)
+                    .meets(strip.area)
+            })
+            .for_each(|bubble| self.text(bubble, view, &mut scene));
         strip.draw(&scene);
         let px = &mut strip.pixels();
         self.bubbles
@@ -213,12 +300,23 @@ impl Turns {
             let corner = view.px(bubble.rect.min);
             (corner.x + scale(INSET), corner.y)
         };
+        let below = match bubble
+            .answer
+            .and_then(|id| self.flows.get(&id))
+        {
+            Some(flow) => ABOVE + flow.height.ceil() as i64 + SPACE,
+            None => LABEL,
+        };
         if let Some(line) = &bubble.line {
             let kind =
                 Type::new(CAPTION.size * scale(1000) as f32 / 1000.0, 400.0);
             let w = view.length(Sp(bubble.rect.max.x.0 - bubble.rect.min.x.0));
-            let area =
-                Area::sized(x, y + scale(40), w - 2 * scale(INSET), scale(27));
+            let area = Area::sized(
+                x,
+                y + scale(below),
+                w - 2 * scale(INSET),
+                scale(LINE),
+            );
             let look = Look::label(line, kind, TEXT_SECONDARY, Align::Start);
             scene.push((), area, look);
         }
@@ -230,6 +328,72 @@ impl Turns {
                 let at = (x + scale(4) + n * gap, y + scale(104));
                 let area = Area::sized(at.0, at.1, 2 * r, 2 * r);
                 scene.push((), area, Look::Disc { color: *color });
+            });
+    }
+}
+
+impl Turns {
+    /// Adds the text of the answer `bubble` holds, if any, as `view` shows
+    /// it: set in from the sheet's corner, scaled with the view.
+    fn text(&self, bubble: &Bubble, view: &Viewport, scene: &mut Scene<()>) {
+        let Some(flow) = bubble
+            .answer
+            .and_then(|id| self.flows.get(&id))
+        else {
+            return;
+        };
+        let length = |n: i64| view.length(Sp(n * self.width.0 / DESIGN));
+        let scale = length(10_000) as f32 / 10_000.0;
+        let corner = view.px(bubble.rect.min);
+        let origin = (
+            (corner.x + length(INSET)) as f32,
+            (corner.y + length(ABOVE)) as f32,
+        );
+        let area = |at: (f32, f32), size: (f32, f32)| {
+            let x = origin.0 + at.0 * scale;
+            let y = origin.1 + at.1 * scale;
+            let (w, h) = (size.0 * scale, size.1 * scale);
+            Area::sized(
+                x as i32,
+                y as i32,
+                w.ceil() as i32 + 1,
+                h.ceil() as i32 + 1,
+            )
+        };
+        flow.marks
+            .iter()
+            .for_each(|mark| match mark {
+                Mark::Text { path, at, tone } => {
+                    let bounds = path.bounds();
+                    let size = (bounds.width(), bounds.height());
+                    let path = Arc::clone(path);
+                    let look = Look::Path {
+                        path,
+                        scale,
+                        color: *tone,
+                    };
+                    scene.push((), area(*at, size), look);
+                },
+                Mark::Figure { area: rect, object } => {
+                    let Some(Some((path, wide))) = self.figures.get(object)
+                    else {
+                        return;
+                    };
+                    let scale = scale * rect.width() / wide.max(1.0);
+                    let path = Arc::clone(path);
+                    let look = Look::Path {
+                        path,
+                        scale,
+                        color: 0,
+                    };
+                    let size = (rect.width(), rect.height());
+                    scene.push((), area((rect.x(), rect.y()), size), look);
+                },
+                Mark::Bar { area: rect, tone } => {
+                    let size = (rect.width(), rect.height());
+                    let look = Look::fill(*tone, 0.0);
+                    scene.push((), area((rect.x(), rect.y()), size), look);
+                },
             });
     }
 }
@@ -339,7 +503,7 @@ pub(crate) fn blank() -> Doc {
 fn boxes(
     doc: &Doc,
     id: GlyphID,
-    width: Sp,
+    (width, flows): (Sp, &HashMap<GlyphID, Arc<Flow>>),
     px: &impl Fn(i64) -> i64,
 ) -> Vec<(Option<GlyphID>, Bubble)> {
     let open = |line: &[geom::Point]| {
@@ -355,6 +519,7 @@ fn boxes(
             min: geom::Point::default(),
         },
         cut: cut.to_vec(),
+        answer: None,
         waits: false,
         line: None,
         ring,
@@ -381,14 +546,55 @@ fn boxes(
             vec![(Some(id), bubble(open(&[]), &[], true))]
         },
         Some(Turn::Reply { label }) => {
+            let text = flows
+                .get(&id)
+                .map_or(0, |flow| flow.height.ceil() as i64);
+            let height = px(ABOVE + text + SPACE + LINE + FOOT);
             let reply = Bubble {
                 line: Some(label.clone()),
-                ..bubble(px(WAITING), &[], false)
+                answer: Some(id),
+                ..bubble(height, &[], false)
             };
             vec![(Some(id), reply)]
         },
         None => Vec::new(),
     }
+}
+
+/// The answer reply turn `id` of `doc` holds, if it is one.
+fn answer(doc: &Doc, id: GlyphID) -> Option<&Reply> {
+    doc.turn(id)
+        .filter(|turn| matches!(turn, Turn::Reply { .. }))?;
+    doc.kids(id)
+        .iter()
+        .find_map(|kid| match doc.body(*kid) {
+            Some(Body::Reply(reply)) => Some(&**reply),
+            _ => None,
+        })
+}
+
+/// `reply` laid out as the session design sets an answer, in pixels at
+/// fit width.
+fn set(reply: &Reply) -> Flow {
+    flow(&reply.blocks, (DESIGN - 2 * INSET) as f32, TEXT)
+}
+
+/// The outline and view box width of a figure's SVG, as the server writes
+/// one: a single path in a plain view box.
+fn drawing(bytes: &[u8]) -> Option<Drawing> {
+    let svg = str::from_utf8(bytes).ok()?;
+    let attribute = |name: &str| {
+        let key = format!("{name}=\"");
+        let start = svg.find(&key)? + key.len();
+        let end = start + svg[start..].find('"')?;
+        Some(&svg[start..end])
+    };
+    let wide = attribute("viewBox")?
+        .split(' ')
+        .nth(2)?
+        .parse()
+        .ok()?;
+    Some((Arc::new(icon::path(attribute("d")?)?), wide))
 }
 
 /// The lowest point of `line` and of the writing in turn `id` of `doc`, in
@@ -414,6 +620,10 @@ fn area(view: &Viewport, rect: Rect) -> Area {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use stepanova_core::richtext::Block;
+    use stepanova_core::richtext::Inline;
+    use stepanova_core::session::Answer;
 
     use stepanova_core::session::Cut;
     use stepanova_core::session::Effort;
@@ -489,7 +699,7 @@ mod test {
 
     #[test]
     fn a_new_session_is_one_open_turn_reaching_past_the_screen() {
-        let turns = Turns::new(&blank()).unwrap();
+        let turns = Turns::new(&blank(), None).unwrap();
         assert_eq!(
             shown(&turns),
             [(60, 2180, true)],
@@ -515,7 +725,7 @@ mod test {
             at: 0,
         })
         .unwrap();
-        let turns = Turns::new(&doc).unwrap();
+        let turns = Turns::new(&doc, None).unwrap();
         assert_eq!(
             shown(&turns),
             [(60, 60 + OPEN as i32 + ROOM as i32, true)]
@@ -532,7 +742,7 @@ mod test {
                 ticket,
             },
         ]);
-        let turns = Turns::new(&pending).unwrap();
+        let turns = Turns::new(&pending, None).unwrap();
         assert_eq!(
             shown(&turns),
             [(60, 671, true), (687, 847, false)],
@@ -552,9 +762,65 @@ mod test {
     }
 
     #[test]
+    fn an_answer_is_set_on_a_sheet_as_tall_as_its_text() {
+        let ticket = Hash::of(b"ticket");
+        let pending = staged(vec![
+            Stage::Cut(cut(556)),
+            Stage::Pending {
+                cut: cut(556),
+                ticket,
+            },
+        ]);
+        let words = "Cover the set with countably many intervals and add up \
+                     their lengths, again and again and again and again.";
+        let blocks = vec![Block::Para(vec![Inline::Text(words.into())])];
+        let answer = Answer {
+            reply: Reply {
+                source: words.into(),
+                blocks,
+            },
+            label: "balanced · medium".into(),
+            context: Hash::of(b"context"),
+        };
+        let mut doc = pending;
+        let edit = session::answer(&doc, &ticket, answer).unwrap();
+        doc.apply(&edit).unwrap();
+        let turns = Turns::new(&doc, None).unwrap();
+        let sheet = &turns.bubbles[1];
+        assert!(sheet.answer.is_some() && !sheet.ring);
+        let tall = turns
+            .flows
+            .values()
+            .next()
+            .unwrap()
+            .height;
+        assert!(
+            tall > 2.0 * 45.0 - 1.0,
+            "two lines at least: {tall}"
+        );
+        let height = sheet.rect.max.y.0 - sheet.rect.min.y.0;
+        let margins = ABOVE + SPACE + LINE + FOOT + tall.ceil() as i64;
+        assert_eq!(height, margins * px(DESIGN).0 / DESIGN);
+        let again = Turns::new(&doc, Some(&turns)).unwrap();
+        let (a, b) = (&turns.flows, &again.flows);
+        let id = sheet.answer.unwrap();
+        assert!(Arc::ptr_eq(&a[&id], &b[&id]), "laid out once");
+    }
+
+    #[test]
+    fn a_figure_is_read_from_the_svg_the_server_writes() {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 \
+                   1200 500\"><path d=\"M0 0L1200 0L1200 500Z\"/></svg>";
+        let (path, wide) = drawing(svg.as_bytes()).unwrap();
+        assert_eq!(wide, 1200.0);
+        assert_eq!(path.bounds().height(), 500.0);
+        assert!(drawing(b"<svg/>").is_none());
+    }
+
+    #[test]
     fn an_open_turn_takes_writing_in_its_own_space() {
         let doc = blank();
-        let turns = Turns::new(&doc).unwrap();
+        let turns = Turns::new(&doc, None).unwrap();
         let mut note = Note::open(doc, Some(turns.shared()));
         assert!(note.add(stroke(200)).is_some());
         assert_eq!(note.doc().kids(GlyphID(1)).len(), 1);

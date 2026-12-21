@@ -257,7 +257,7 @@ impl Desk {
     /// and fitted to a `width` pixel screen. Leave the old note first.
     pub(crate) fn session(&mut self, width: i32) {
         let blank = session::blank();
-        let Some(turns) = Turns::new(&blank) else {
+        let Some(turns) = Turns::new(&blank, None) else {
             return;
         };
         let mut note = Note::open(blank.clone(), Some(turns.shared()));
@@ -334,8 +334,10 @@ impl Desk {
             None => self.sheet.note.develop(ports),
         }
         let view = self.sheet.note.view();
-        if let Some(reading) = self.sheet.paper.book_mut() {
-            reading.prepare(&view, frame, ports);
+        match &mut self.sheet.paper {
+            Paper::Book(reading) => reading.prepare(&view, frame, ports),
+            Paper::Session(turns) => turns.develop(ports),
+            Paper::Note => {},
         }
     }
 
@@ -1004,7 +1006,7 @@ impl Desk {
             return None;
         }
         self.sheet.arranged = edits;
-        let fresh = Turns::new(self.sheet.note.doc())?;
+        let fresh = Turns::new(self.sheet.note.doc(), Some(&*turns))?;
         if fresh == *turns {
             return None;
         }

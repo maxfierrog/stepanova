@@ -649,7 +649,8 @@ impl Icon {
     }
 }
 
-fn path(d: &str) -> Option<Path> {
+/// The path SVG path data `d` describes.
+pub(crate) fn path(d: &str) -> Option<Path> {
     let mut builder = PathBuilder::new();
     SimplifyingPathParser::from(d)
         .map_while(Result::ok)

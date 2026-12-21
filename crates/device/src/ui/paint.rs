@@ -153,6 +153,20 @@ impl Layer {
             Look::Disc { color } => self.disc(at, grey(*color)),
             Look::Swatch { rgb } => self.disc(at, *rgb),
             Look::Image(picture) => self.image(picture, at),
+            Look::Path { path, scale, color } => {
+                let at = self
+                    .base
+                    .pre_translate(at.x(), at.y())
+                    .pre_scale(*scale, *scale);
+                let paint = paint(*color);
+                self.pixmap.fill_path(
+                    path,
+                    &paint,
+                    FillRule::Winding,
+                    at,
+                    None,
+                );
+            },
         }
     }
 

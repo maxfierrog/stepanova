@@ -1,12 +1,13 @@
 //! # Text Module
 //!
 //! Type: Inter for the interface, and Literata, upright and italic, for
-//! reading (both SIL OFL 1.1, bundled with their licenses in `fonts/`), at
-//! any weight of their variable axes; Literata's optical size follows the
-//! type's size on the panel. A character Literata lacks and Inter has, such
-//! as an arrow or a check mark, is set in Inter in its place. Text is shaped
-//! with harfrust and drawn as glyph outlines from skrifa, unhinted, as paths
-//! for tiny-skia to fill.
+//! reading, at any weight of their variable axes; Literata's optical size
+//! follows the type's size on the panel. A character Literata lacks and
+//! Inter has, such as an arrow or a check mark, is set in Inter in its
+//! place, and one neither has, such as ∈ or ℝ, in Noto Sans Math. All
+//! three are SIL OFL 1.1, bundled with their licenses in `fonts/`. Text is
+//! shaped with harfrust and drawn as glyph outlines from skrifa, unhinted,
+//! as paths for tiny-skia to fill.
 
 use harfrust::Buffer;
 use harfrust::ShapeOptions;
@@ -20,6 +21,7 @@ use skrifa::font::glyph::outline::PathSink;
 use tiny_skia::Path;
 use tiny_skia::PathBuilder;
 
+use std::iter;
 use std::sync::OnceLock;
 
 /* CONSTANTS */
@@ -27,6 +29,7 @@ use std::sync::OnceLock;
 const INTER: &[u8] = include_bytes!("../../fonts/InterVariable.ttf");
 const LITERATA: &[u8] = include_bytes!("../../fonts/Literata.ttf");
 const ITALIC: &[u8] = include_bytes!("../../fonts/Literata-Italic.ttf");
+const MATH: &[u8] = include_bytes!("../../fonts/NotoSansMath-Regular.ttf");
 /// Points per pixel on the panel: optical sizes are in points.
 const POINT: f32 = 72.0 / 229.0;
 
@@ -41,6 +44,8 @@ pub(crate) enum Face {
     Serif,
     /// Inter, the interface's.
     Inter,
+    /// Noto Sans Math, for the symbols the others lack.
+    Math,
 }
 
 /* API STRUCTURES */
@@ -70,7 +75,8 @@ impl Line {
     }
 
     /// Shapes `text` in `face` at `size` pixels per em and weight
-    /// `weight`, the characters `face` lacks and Inter has in Inter.
+    /// `weight`, the characters `face` lacks in the first face after it
+    /// that has them (see [`Face::runs`]).
     pub(crate) fn set(face: Face, text: &str, size: f32, weight: f32) -> Line {
         let font = face.instance(size, weight);
         let scale = size / f32::from(font.units_per_em());
@@ -81,12 +87,9 @@ impl Line {
         };
         face.runs(text)
             .into_iter()
-            .for_each(|(run, borrowed)| match borrowed {
-                true => {
-                    let inter = Face::Inter.instance(size, weight);
-                    draw(&inter, run, size, &mut sink);
-                },
-                false => draw(&font, run, size, &mut sink),
+            .for_each(|(run, by)| match by == face {
+                false => draw(&by.instance(size, weight), run, size, &mut sink),
+                true => draw(&font, run, size, &mut sink),
             });
         Line {
             path: sink.builder.finish(),
@@ -142,6 +145,7 @@ impl Face {
         let axes = match self {
             Face::Italic | Face::Serif => vec![("wght", weight), optical],
             Face::Inter => vec![("wght", weight)],
+            Face::Math => Vec::new(),
         };
         self.font()
             .instance_builder()
@@ -149,37 +153,33 @@ impl Face {
             .build()
     }
 
-    /// `text` in runs, each with whether Inter sets it in this face's
-    /// place: the runs of characters this face lacks and Inter has.
-    fn runs(self, text: &str) -> Vec<(&str, bool)> {
-        if self == Face::Inter {
-            return vec![(text, false)];
-        }
-        let (own, inter) = (
-            self.font().charmap(),
-            Face::Inter.font().charmap(),
-        );
-        let lacks = |ch: char| {
-            own.map_unicode(ch).is_none() && inter.map_unicode(ch).is_some()
+    /// `text` in runs, each with the face that sets it: this face, where
+    /// it has the characters; else the first after it that has them,
+    /// Inter then Noto Sans Math; else this face, which draws its box.
+    fn runs(self, text: &str) -> Vec<(&str, Face)> {
+        let after: &[Face] = match self {
+            Face::Italic | Face::Serif => &[Face::Inter, Face::Math],
+            Face::Inter => &[Face::Math],
+            Face::Math => &[],
         };
-        let marks: Vec<(usize, bool)> = text
+        let maps: Vec<(Face, _)> = iter::once(self)
+            .chain(after.iter().copied())
+            .map(|face| (face, face.font().charmap()))
+            .collect();
+        let by = |ch: char| {
+            maps.iter()
+                .find(|(_, map)| map.map_unicode(ch).is_some())
+                .map_or(self, |(face, _)| *face)
+        };
+        let marks: Vec<(usize, usize, Face)> = text
             .char_indices()
-            .map(|(at, ch)| (at, lacks(ch)))
+            .map(|(at, ch)| (at, at + ch.len_utf8(), by(ch)))
             .collect();
-        let starts: Vec<(usize, bool)> = marks
-            .iter()
-            .enumerate()
-            .filter(|(n, mark)| *n == 0 || marks[n - 1].1 != mark.1)
-            .map(|(_, mark)| *mark)
-            .collect();
-        starts
-            .iter()
-            .enumerate()
-            .map(|(n, (at, borrowed))| {
-                let end = starts
-                    .get(n + 1)
-                    .map_or(text.len(), |next| next.0);
-                (&text[*at..end], *borrowed)
+        marks
+            .chunk_by(|a, b| a.2 == b.2)
+            .filter_map(|run| {
+                let ((from, _, face), (_, to, _)) = (run.first()?, run.last()?);
+                Some((&text[*from..*to], *face))
             })
             .collect()
     }
@@ -188,10 +188,12 @@ impl Face {
         static INTERS: OnceLock<Font> = OnceLock::new();
         static SERIFS: OnceLock<Font> = OnceLock::new();
         static ITALICS: OnceLock<Font> = OnceLock::new();
+        static MATHS: OnceLock<Font> = OnceLock::new();
         let (cell, bytes) = match self {
             Face::Italic => (&ITALICS, ITALIC),
             Face::Serif => (&SERIFS, LITERATA),
             Face::Inter => (&INTERS, INTER),
+            Face::Math => (&MATHS, MATH),
         };
         cell.get_or_init(|| Font::new(bytes, 0).expect("a bundled font parses"))
     }
@@ -286,6 +288,24 @@ mod test {
         );
         assert_eq!(Face::Serif.runs("a⇒b").len(), 3);
         assert_eq!(Face::Inter.runs("a⇒b").len(), 1);
+    }
+
+    #[test]
+    fn what_neither_reading_face_has_noto_sans_math_sets() {
+        let symbols = "∈∀∃ℝℕ";
+        let runs = Face::Serif.runs(symbols);
+        assert_eq!(runs, [(symbols, Face::Math)]);
+        assert_eq!(Face::Inter.runs(symbols), [(symbols, Face::Math)]);
+        let said = Face::Italic.runs("x ∈ A");
+        let faces: Vec<Face> = said
+            .iter()
+            .map(|(_, face)| *face)
+            .collect();
+        assert_eq!(faces, [Face::Italic, Face::Math, Face::Italic]);
+        let boxed = "中";
+        assert_eq!(Face::Serif.runs(boxed), [(boxed, Face::Serif)]);
+        let line = Line::set(Face::Serif, symbols, 30.0, 400.0);
+        assert!(line.path.is_some() && line.width > 5.0 * 10.0);
     }
 
     #[test]

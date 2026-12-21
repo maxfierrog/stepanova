@@ -357,7 +357,7 @@ fn pieces(runs: &[Inline], style: Style, at: u32, room: f32) -> Vec<Piece> {
             Inline::Emph(runs) => {
                 let face = match style.face {
                     Face::Serif | Face::Italic => Face::Italic,
-                    Face::Inter => Face::Inter,
+                    face @ (Face::Inter | Face::Math) => face,
                 };
                 pieces(runs, Style { face, ..style }, at, room)
             },

@@ -21,6 +21,7 @@ use stepanova_server::agent::Prompt;
 use stepanova_server::claude::Claude;
 use stepanova_server::claude::Models;
 use stepanova_server::http;
+use stepanova_server::math::MathJax;
 
 /* CONSTANTS */
 
@@ -48,6 +49,10 @@ enum Command {
         /// The model behind the fast tier.
         #[arg(long, default_value = "claude-haiku-5-5")]
         fast: String,
+        /// Where MathJax is installed (the directory holding
+        /// `node_modules/mathjax-full`), to draw the agent's formulas.
+        #[arg(long)]
+        mathjax: Option<PathBuf>,
     },
 }
 
@@ -70,6 +75,7 @@ async fn main() -> Result<()> {
         Command::Serve {
             strongest,
             balanced,
+            mathjax,
             address,
             fast,
             dir,
@@ -92,6 +98,14 @@ async fn main() -> Result<()> {
                     println!("stepanova-server: {KEY} is not set; no agent");
                     service
                 },
+            };
+            let service = match mathjax.map(MathJax::new) {
+                Some(math) => {
+                    let draw =
+                        move |tex: &str, display| math.draw(tex, display);
+                    service.drawing(Arc::new(draw))
+                },
+                None => service,
             };
             let service = Arc::new(service);
             let listener = http::bind(address).await?;

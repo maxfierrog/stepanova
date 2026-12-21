@@ -145,6 +145,19 @@ pulls at start and every fifteen minutes, so a wiped store with only the
 The server speaks plain HTTP with no authentication yet: serve it on the USB
 link or loopback only.
 
+The agent answers sessions' questions when `ANTHROPIC_API_KEY` is set for
+`serve`. The tiers' models are `--strongest`, `--balanced` and `--fast`
+(Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5 unless given). Formulas in its
+replies are drawn by MathJax through Node; without it they show as LaTeX:
+
+```sh
+npm install --prefix ~/stepanova-mathjax mathjax-full@3
+cargo run -p stepanova-server -- serve --dir ~/stepanova-library --mathjax ~/stepanova-mathjax
+```
+
+`STEPANOVA_MATHJAX=~/stepanova-mathjax cargo test -p stepanova-server` also
+runs the test that draws formulas with it.
+
 ## Display and input
 
 Stepanova stops `xochitl` and drives reMarkable's e-paper engine directly; see

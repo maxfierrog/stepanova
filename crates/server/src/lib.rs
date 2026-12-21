@@ -16,6 +16,7 @@ pub mod db;
 pub mod http;
 pub mod ink;
 mod jobs;
+pub mod math;
 pub mod reply;
 
 use std::collections::HashMap;

@@ -77,6 +77,19 @@ const RANDOM: &str = "/dev/urandom";
 pub(crate) enum Task {
     /// Writes a new, empty note and its catalog entry.
     Create { doc: DocID, meta: Meta },
+    /// Writes a new document holding what checkpoint `head` names, and its
+    /// catalog entry.
+    Fork { meta: Meta, head: Hash, doc: DocID },
+    /// Answers on `reply` with a document's latest checkpoint.
+    Head {
+        reply: Sender<Option<Hash>>,
+        doc: DocID,
+    },
+    /// Loads the document checkpoint `head` names, answering on `reply`.
+    Version {
+        reply: Sender<Option<Doc>>,
+        head: Hash,
+    },
     /// Takes a checkpoint of a document at journal record `seq`.
     Checkpoint {
         tree: Tree,
@@ -307,6 +320,25 @@ impl Store {
                 Ok(())
             },
             Task::Create { doc, meta } => self.create(doc, &meta, Body::Canvas),
+            Task::Fork { meta, head, doc } => self.fork(doc, &meta, head),
+            Task::Head { reply, doc } => {
+                let head = self
+                    .refs(doc)
+                    .map(|refs| refs.head);
+                let _ = reply.send(head.ok());
+                Ok(())
+            },
+            Task::Version { reply, head } => {
+                let version = self
+                    .version(head)
+                    .inspect_err(|e| {
+                        say(format_args!(
+                            "stepanova: store: version {head}: {e:#}"
+                        ));
+                    });
+                let _ = reply.send(version.ok());
+                Ok(())
+            },
             Task::Delete { doc } => self.delete(doc),
             Task::Meta { doc, meta } => {
                 replace(&self.dir(doc).join("meta"), &seal(&meta))
@@ -338,17 +370,35 @@ impl Store {
     }
 
     fn create(&mut self, doc: DocID, meta: &Meta, root: Body) -> Result<()> {
+        self.found(doc, meta, &Doc::new(root))
+    }
+
+    fn fork(&mut self, doc: DocID, meta: &Meta, head: Hash) -> Result<()> {
+        let version = self.version(head)?;
+        self.found(doc, meta, &version)
+    }
+
+    /// The document checkpoint `head` names.
+    fn version(&self, head: Hash) -> Result<Doc> {
+        let head: Head = open(&self.objects.read(&head)?)?;
+        let tree: Tree = open(&self.objects.read(&head.tree)?)?;
+        Ok(Doc::from(tree, head.next)?)
+    }
+
+    /// Writes document `doc` holding `content`, with no history, and its
+    /// catalog entry `meta`.
+    fn found(&mut self, doc: DocID, meta: &Meta, content: &Doc) -> Result<()> {
         let dir = self.dir(doc);
         if dir.exists() {
             bail!("Document {doc} already exists.");
         }
         fs::create_dir(&dir)?;
-        let tree = Doc::new(root).tree();
+        let (tree, next) = (content.tree(), content.next());
         let docs = self.root.join("docs");
         let made = File::open(docs)
             .and_then(|folder| folder.sync_all())
             .map_err(anyhow::Error::from)
-            .and_then(|()| self.head(None, &tree, 1))
+            .and_then(|()| self.head(None, &tree, next))
             .and_then(|head| {
                 replace(&dir.join("refs"), &seal(&Refs { head, seq: 0 }))?;
                 replace(&dir.join("meta"), &seal(meta))
@@ -503,15 +553,19 @@ impl Store {
             })
             .map(|doc| -> Result<Vec<Hash>> {
                 let head = self.refs(doc)?.head;
-                let tree = open::<Head>(&self.objects.read(&head)?)?.tree;
-                let root = open::<Tree>(&self.objects.read(&tree)?)?.body;
-                let media = match root {
-                    Body::Pdf(pdf) => Some(pdf.media),
-                    _ => None,
-                };
-                Ok([head, tree]
+                let entry = fs::read(self.dir(doc).join("meta"))?;
+                let minted = open::<Meta>(&entry)?
+                    .mints
                     .into_iter()
-                    .chain(media)
+                    .map(|mint| mint.head);
+                let heads: HashSet<Hash> = minted.chain([head]).collect();
+                let kept = heads
+                    .into_iter()
+                    .map(|head| self.kept(head))
+                    .collect::<Result<Vec<Vec<Hash>>>>()?;
+                Ok(kept
+                    .into_iter()
+                    .flatten()
                     .collect())
             })
             .collect::<Result<Vec<Vec<Hash>>>>()?;
@@ -528,6 +582,20 @@ impl Store {
         gone.iter()
             .try_for_each(|hash| self.objects.remove(hash))?;
         Ok(gone.len())
+    }
+
+    /// The objects checkpoint `head` needs: itself, its tree, and its file.
+    fn kept(&self, head: Hash) -> Result<Vec<Hash>> {
+        let tree = open::<Head>(&self.objects.read(&head)?)?.tree;
+        let root = open::<Tree>(&self.objects.read(&tree)?)?.body;
+        let media = match root {
+            Body::Pdf(pdf) => Some(pdf.media),
+            _ => None,
+        };
+        Ok([head, tree]
+            .into_iter()
+            .chain(media)
+            .collect())
     }
 
     fn sync(&mut self) {
@@ -631,6 +699,9 @@ mod test {
 
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::profile::Clock;
+    use stepanova_core::version::Bump;
+    use stepanova_core::version::Mint;
+    use stepanova_core::version::Semver;
 
     use crate::canvas::ink::Color;
     use crate::canvas::ink::Ink;
@@ -821,6 +892,87 @@ mod test {
         let worker = thread::spawn(move || store.run(inbox));
         let loaded = load(&tasks, doc).unwrap();
         assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
+        drop(tasks);
+        worker.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_minted_version_outlives_sweeps_and_forks_into_a_new_document() {
+        let dir = root("mint");
+        let (doc, copy) = (fresh(), fresh());
+        let (tasks, inbox) = channel();
+        let store = Store::open(&dir).unwrap();
+        let worker = thread::spawn(move || store.run(inbox));
+        tasks
+            .send(Task::Create { meta: meta(), doc })
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        let mut minted = None;
+        (1..=3).for_each(|seq| {
+            let edit = insert(&live, seq as i32 * 40);
+            live.apply(&edit).unwrap();
+            let (tree, next) = (live.tree(), live.next());
+            tasks
+                .send(Task::Checkpoint {
+                    tree,
+                    doc,
+                    next,
+                    seq,
+                })
+                .unwrap();
+            if seq == 1 {
+                let (reply, answer) = channel();
+                tasks
+                    .send(Task::Head { reply, doc })
+                    .unwrap();
+                minted = Some((answer.recv().unwrap().unwrap(), live.tree()));
+            }
+        });
+        let (head, then) = minted.unwrap();
+        let mint = Mint {
+            message: "First".into(),
+            number: Semver::next(None, Bump::Minor),
+            time: Stamp(5),
+            head,
+        };
+        let versioned = Meta {
+            mints: vec![mint],
+            ..meta()
+        };
+        tasks
+            .send(Task::Meta {
+                meta: versioned,
+                doc,
+            })
+            .unwrap();
+        drop(tasks);
+        worker.join().unwrap();
+        let store = Store::open(&dir).unwrap();
+        let (tasks, inbox) = channel();
+        let worker = thread::spawn(move || store.run(inbox));
+        let (reply, answer) = channel();
+        tasks
+            .send(Task::Version { reply, head })
+            .unwrap();
+        let version = answer.recv().unwrap().unwrap();
+        assert_eq!(
+            seal(&version.tree()),
+            seal(&then),
+            "kept by the sweep"
+        );
+        tasks
+            .send(Task::Fork {
+                meta: meta(),
+                doc: copy,
+                head,
+            })
+            .unwrap();
+        let forked = load(&tasks, copy).unwrap();
+        assert_eq!(seal(&forked.doc.tree()), seal(&then));
+        assert_eq!(forked.doc.next(), version.next());
+        let latest = load(&tasks, doc).unwrap();
+        assert_eq!(seal(&latest.doc.tree()), seal(&live.tree()));
         drop(tasks);
         worker.join().unwrap();
         fs::remove_dir_all(dir).unwrap();

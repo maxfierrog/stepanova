@@ -94,6 +94,8 @@ const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
 const SUSPECT: &str = "suspect";
+const META: &str = "meta";
+const REFS: &str = "refs";
 
 /* ENUMERATIONS */
 
@@ -317,44 +319,22 @@ impl Store {
         Ok(doc)
     }
 
-    /// The selection buffer as kept, or an empty one. A buffer this build
-    /// cannot read is moved aside to `buffer.old`.
+    /// The selection buffer as kept, or an empty one.
     pub(crate) fn buffer(&self) -> Buffer {
-        let path = self.root.join("buffer");
-        let Ok(bytes) = fs::read(&path) else {
-            return Buffer::default();
-        };
-        open::<Buffer>(&bytes).unwrap_or_else(|e| {
-            say(format_args!(
-                "stepanova: store: unreadable buffer ({e}); kept aside"
-            ));
-            let _ = fs::rename(&path, path.with_extension("old"));
-            Buffer::default()
-        })
+        self.kept("buffer")
     }
 
-    /// The device's profile, or a fresh one if there is none yet. A profile
-    /// this build cannot read is moved aside to `profile.old`, not lost.
+    /// The device's profile, or a fresh one if there is none yet.
     pub(crate) fn profile(&self) -> Profile {
-        let path = self.root.join("profile");
-        let Ok(bytes) = fs::read(&path) else {
-            return Profile::default();
-        };
-        open::<Profile>(&bytes).unwrap_or_else(|e| {
-            say(format_args!(
-                "stepanova: store: unreadable profile ({e}); kept aside"
-            ));
-            let _ = fs::rename(&path, path.with_extension("old"));
-            Profile::default()
-        })
+        self.kept("profile")
     }
 
-    /// Where the app marks the document whose preview it is drawing.
     /// The device's identity.
     pub(crate) fn device(&self) -> DeviceID {
         self.device
     }
 
+    /// Where the app marks the document whose preview it is drawing.
     pub(crate) fn mark(&self) -> PathBuf {
         self.root.join(COVERING)
     }
@@ -365,7 +345,6 @@ impl Store {
     /// A mark survives the process ending however it ends, so a file that
     /// crashes the renderer crashes it once, not at every start.
     pub(crate) fn coverless(&self) -> HashSet<DocID> {
-        let list = self.root.join(COVERLESS);
         let mark = self.root.join(COVERING);
         let suspect = self.root.join(SUSPECT);
         let named = |path: &Path| {
@@ -373,10 +352,9 @@ impl Store {
                 .ok()
                 .and_then(|text| DocID::parse(text.trim()))
         };
-        let mut docs: HashSet<DocID> = fs::read_to_string(&list)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(DocID::parse)
+        let mut docs: HashSet<DocID> = self
+            .listed(COVERLESS)
+            .into_iter()
             .collect();
         let Some(doc) = named(&mark) else {
             let _ = fs::remove_file(&suspect);
@@ -397,15 +375,11 @@ impl Store {
              runs; its previews are no longer drawn"
         ));
         docs.insert(doc);
-        let lines: Vec<String> = docs
-            .iter()
-            .map(DocID::to_string)
-            .collect();
-        let kept = replace(
-            &list,
-            format!("{}\n", lines.join("\n")).as_bytes(),
-        );
-        if kept.is_ok() {
+        let listed: Vec<DocID> = docs.iter().copied().collect();
+        if self
+            .list(COVERLESS, &listed)
+            .is_ok()
+        {
             let _ = fs::remove_file(mark);
             let _ = fs::remove_file(suspect);
         }
@@ -612,18 +586,16 @@ impl Store {
     /// Applies `changes` to `doc`'s stored entry. An entry missing or
     /// unreadable is left alone, never written over.
     fn change(&self, doc: DocID, changes: &[Change]) -> Result<()> {
-        let path = self.dir(doc).join("meta");
-        let mut meta: Meta = open(&fs::read(&path)?)?;
+        let mut meta = self.entry(doc)?;
         changes
             .iter()
             .for_each(|change| meta.apply(change));
-        replace(&path, &sealed(&meta)?)
+        self.file(doc, &meta)
     }
 
     /// Adds `mint` to `doc`'s entry, after its versions, if it is newer.
     fn mint(&mut self, doc: DocID, minting: Minting) -> Result<Vec<Mint>> {
-        let path = self.dir(doc).join("meta");
-        let mut meta: Meta = open(&fs::read(&path)?)?;
+        let mut meta = self.entry(doc)?;
         if meta.unread() {
             bail!("Document {doc} has versions this build cannot read.");
         }
@@ -655,7 +627,7 @@ impl Store {
             number,
             head,
         });
-        replace(&path, &sealed(&meta)?)?;
+        self.file(doc, &meta)?;
         Ok(meta.mints)
     }
 
@@ -740,8 +712,8 @@ impl Store {
             .map_err(anyhow::Error::from)
             .and_then(|()| refs(self))
             .and_then(|refs| {
-                replace(&dir.join("refs"), &sealed(&refs)?)?;
-                replace(&dir.join("meta"), &sealed(meta)?)
+                self.point(doc, &refs)?;
+                self.file(doc, meta)
             });
         if made.is_err() {
             let _ = fs::remove_dir_all(&dir);
@@ -786,17 +758,17 @@ impl Store {
             head: parent, base, ..
         } = self.refs(doc)?;
         let head = self.head(Some(parent), &tree, next)?;
-        let journal = self
-            .journals
+        self.journals
             .entry(doc)
-            .or_insert_with(|| Journal::new(&dir.join("journal")));
-        journal.roll()?;
-        replace(
-            &dir.join("refs"),
-            &sealed(&Refs { base, head, seq })?,
-        )?;
+            .or_insert_with(|| Journal::new(&dir.join("journal")))
+            .roll()?;
+        self.point(doc, &Refs { base, head, seq })?;
         self.blocked.remove(&doc);
-        if let Err(e) = journal.prune() {
+        let pruned = self
+            .journals
+            .get(&doc)
+            .map(Journal::prune);
+        if let Some(Err(e)) = pruned {
             say(format_args!(
                 "store: {doc} kept old journal files: {e}"
             ));
@@ -874,10 +846,7 @@ impl Store {
         let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
         let head = self.head(Some(parent), &tree, next)?;
         let seq = loaded.seq;
-        replace(
-            &dir.join("refs"),
-            &sealed(&Refs { base, head, seq })?,
-        )?;
+        self.point(doc, &Refs { base, head, seq })?;
         match fs::rename(dir.join("journal"), dir.join(aside)) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             moved => Ok(moved?),
@@ -902,9 +871,58 @@ impl Store {
     }
 
     pub(super) fn refs(&self, doc: DocID) -> Result<Refs> {
-        let bytes = fs::read(self.dir(doc).join("refs"))
-            .with_context(|| format!("Document {doc} has no refs."))?;
-        Ok(open(&bytes)?)
+        stored(&self.dir(doc).join(REFS))?
+            .with_context(|| format!("Document {doc} has no refs."))
+    }
+
+    /// Points `doc` at `refs`, durably.
+    pub(super) fn point(&self, doc: DocID, refs: &Refs) -> Result<()> {
+        replace(&self.dir(doc).join(REFS), &sealed(refs)?)
+    }
+
+    /// The catalog entry of `doc`, as stored.
+    pub(super) fn entry(&self, doc: DocID) -> Result<Meta> {
+        stored(&self.dir(doc).join(META))?
+            .with_context(|| format!("Document {doc} has no entry."))
+    }
+
+    /// Files `meta` as the catalog entry of `doc`, durably.
+    pub(super) fn file(&self, doc: DocID, meta: &Meta) -> Result<()> {
+        replace(&self.dir(doc).join(META), &sealed(meta)?)
+    }
+
+    /// The root file `name`, sealed, as kept, or the default if there is
+    /// none. One this build cannot read is moved aside to `<name>.old`, not
+    /// lost.
+    fn kept<T: Object + Default>(&self, name: &str) -> T {
+        let path = self.root.join(name);
+        stored(&path)
+            .unwrap_or_else(|e| {
+                say(format_args!(
+                    "stepanova: store: unreadable {name} ({e}); kept aside"
+                ));
+                let _ = fs::rename(&path, path.with_extension("old"));
+                None
+            })
+            .unwrap_or_default()
+    }
+
+    /// The documents the root file `name` lists, a line each.
+    pub(super) fn listed(&self, name: &str) -> Vec<DocID> {
+        fs::read_to_string(self.root.join(name))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(DocID::parse)
+            .collect()
+    }
+
+    /// Lists `docs` in the root file `name`, durably.
+    pub(super) fn list(&self, name: &str, docs: &[DocID]) -> Result<()> {
+        let lines: String = docs
+            .iter()
+            .map(|doc| format!("{doc}\n"))
+            .collect();
+        replace(&self.root.join(name), lines.as_bytes())
     }
 
     /// Sweeps if anything may have come loose since the last sweep, saying
@@ -970,6 +988,15 @@ fn format(root: &Path) -> Result<()> {
 }
 /// The sealed bytes of `value`, refused unless they open again: the store
 /// never writes what it could not read back.
+/// The sealed file at `path`, if there is one.
+pub(super) fn stored<T: Object>(path: &Path) -> Result<Option<T>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(open(&bytes)?)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub(super) fn sealed<T: Object>(value: &T) -> Result<Vec<u8>> {
     let bytes = seal(value);
     open::<T>(&bytes).context("It would not read back")?;

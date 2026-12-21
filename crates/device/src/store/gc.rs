@@ -36,6 +36,7 @@ use stepanova_core::objects::Objects;
 use stepanova_core::version::Head;
 use stepanova_core::version::Refs;
 
+use crate::store::docs::stored;
 use crate::store::journal::Journal;
 
 /* TYPE ALIASES */
@@ -97,25 +98,22 @@ pub(crate) fn sweep(
 /// without refs is no document yet, and one without an entry has minted
 /// nothing.
 fn reached(dir: &Path) -> Result<Vec<Named>> {
-    let refs = match fs::read(dir.join("refs")) {
-        Ok(bytes) => open::<Refs>(&bytes)?,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
+    let Some(refs) = stored::<Refs>(&dir.join("refs"))? else {
+        return Ok(Vec::new());
     };
-    let mints = match fs::read(dir.join("meta")) {
-        Ok(entry) => {
-            let meta = open::<Meta>(&entry)?;
-            if meta.unread() {
-                bail!(
-                    "{} has versions this build cannot read.",
-                    dir.display()
-                );
-            }
-            meta.mints
-        },
-        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let meta = stored::<Meta>(&dir.join("meta"))?;
+    if meta
+        .as_ref()
+        .is_some_and(Meta::unread)
+    {
+        bail!(
+            "{} has versions this build cannot read.",
+            dir.display()
+        );
+    }
+    let mints = meta
+        .map(|meta| meta.mints)
+        .unwrap_or_default();
     let (records, _) = Journal::replay(&dir.join("journal"), refs.seq)?;
     let journaled = records
         .iter()
@@ -135,10 +133,8 @@ fn reached(dir: &Path) -> Result<Vec<Named>> {
 /// server never acknowledged needs none, since its first push sends only
 /// its latest checkpoint.
 fn unpushed(dir: &Path, objects: &Objects) -> Result<Vec<Hash>> {
-    let refs = match fs::read(dir.join("refs")) {
-        Ok(bytes) => open::<Refs>(&bytes)?,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
+    let Some(refs) = stored::<Refs>(&dir.join("refs"))? else {
+        return Ok(Vec::new());
     };
     if refs.base.is_none() {
         return Ok(Vec::new());

@@ -30,7 +30,6 @@ use std::iter;
 use crate::os::clock::stamp;
 use crate::store::docs::Store;
 use crate::store::docs::replace;
-use crate::store::docs::sealed;
 
 /* CONSTANTS */
 
@@ -88,11 +87,7 @@ impl Store {
     /// The documents deleted on the device that the server has yet to take
     /// as deleted.
     pub(crate) fn pending(&self) -> Vec<DocID> {
-        fs::read_to_string(self.root.join(DELETING))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(DocID::parse)
-            .collect()
+        self.listed(DELETING)
     }
 
     /// The sequence of the server's feed the device has pulled up to.
@@ -127,16 +122,15 @@ impl Store {
             .objects
             .iter()
             .try_for_each(|bytes| self.objects.put(bytes).map(drop))?;
-        let path = self.dir(doc).join("meta");
-        if !path.exists() {
+        if !self.dir(doc).join("meta").exists() {
             return self.restore(doc, pulled);
         }
-        let meta: Meta = open(&fs::read(&path)?)?;
+        let meta = self.entry(doc)?;
         let merged = merged(meta.clone(), pulled.card, pulled.mints);
         if merged == meta {
             return Ok(None);
         }
-        replace(&path, &sealed(&merged)?)?;
+        self.file(doc, &merged)?;
         Ok(Some(merged))
     }
 
@@ -191,11 +185,7 @@ impl Store {
         if listed {
             docs.push(doc);
         }
-        let lines: String = docs
-            .iter()
-            .map(|doc| format!("{doc}\n"))
-            .collect();
-        replace(&self.root.join(DELETING), lines.as_bytes())
+        self.list(DELETING, &docs)
     }
 
     /// Records `server` as the server the device syncs with. If it is a
@@ -224,14 +214,12 @@ impl Store {
             base: None,
             ..self.refs(doc)?
         };
-        replace(&self.dir(doc).join("refs"), &sealed(&refs)?)?;
-        let path = self.dir(doc).join("meta");
-        let meta: Meta = open(&fs::read(&path)?)?;
+        self.point(doc, &refs)?;
         let meta = Meta {
             synced: None,
-            ..meta
+            ..self.entry(doc)?
         };
-        replace(&path, &sealed(&meta)?)
+        self.file(doc, &meta)
     }
 
     /// What a push of `doc` carries: the base the server last
@@ -243,7 +231,7 @@ impl Store {
     /// that tree names. Nothing if the server has everything.
     pub(super) fn outbox(&self, doc: DocID) -> Result<Option<Outbox>> {
         let refs = self.refs(doc)?;
-        let meta: Meta = open(&fs::read(self.dir(doc).join("meta"))?)?;
+        let meta = self.entry(doc)?;
         let card = meta.card();
         let synced = meta.synced.as_ref();
         let fields =
@@ -342,10 +330,9 @@ impl Store {
                 base: Some(head),
                 ..self.refs(doc)?
             };
-            replace(&self.dir(doc).join("refs"), &sealed(&refs)?)?;
+            self.point(doc, &refs)?;
         }
-        let path = self.dir(doc).join("meta");
-        let mut meta: Meta = open(&fs::read(&path)?)?;
+        let mut meta = self.entry(doc)?;
         let synced = meta.synced.take();
         let mints = synced
             .as_ref()
@@ -360,7 +347,7 @@ impl Store {
             mints: mints + acked.mints,
             card,
         });
-        replace(&path, &sealed(&meta)?)
+        self.file(doc, &meta)
     }
 }
 

@@ -131,13 +131,18 @@ fn reached(dir: &Path) -> Result<Vec<Named>> {
 
 /// The checkpoints of the document in `dir` that its latest one follows,
 /// back to the one the server last acknowledged: the chain a push still has
-/// to send, kept by their heads alone, not their trees.
+/// to send, kept by their heads alone, not their trees. A document the
+/// server never acknowledged needs none, since its first push sends only
+/// its latest checkpoint.
 fn unpushed(dir: &Path, objects: &Objects) -> Result<Vec<Hash>> {
     let refs = match fs::read(dir.join("refs")) {
         Ok(bytes) => open::<Refs>(&bytes)?,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
+    if refs.base.is_none() {
+        return Ok(Vec::new());
+    }
     let mut chain = Vec::new();
     let mut at =
         read::<Head>(objects, &refs.head)?.and_then(|head| head.parent);

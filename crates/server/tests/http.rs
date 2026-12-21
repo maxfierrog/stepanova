@@ -78,6 +78,11 @@ fn objects_and_envelopes_cross_the_link() {
         .read_to_end(&mut back)
         .unwrap();
     assert_eq!(back, bytes);
+    let large = vec![7; 8 << 20];
+    let url = format!("{base}{OBJECTS}{}", Hash::of(&large));
+    ureq::put(&url)
+        .send_bytes(&large)
+        .expect("a file larger than a request body usually is");
     let wrong = ureq::put(&format!("{base}{OBJECTS}{}", Hash::of(b"else")))
         .send_bytes(bytes);
     assert!(

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use axum::Router;
 use axum::body::Bytes;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::Path;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -37,6 +38,7 @@ pub async fn serve(service: Arc<Service>, listener: TcpListener) -> Result<()> {
     let routes = Router::new()
         .route(MESSAGES, post(message))
         .route(&objects, get(fetch).put(store))
+        .layer(DefaultBodyLimit::disable())
         .with_state(service);
     answer(listener, routes).await?;
     Ok(())

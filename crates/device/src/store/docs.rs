@@ -1505,10 +1505,10 @@ mod test {
         worker.join().unwrap();
         assert_eq!(
             objects.list().unwrap().len(),
-            5,
+            2,
             "after the first batch, even with a half-made entry: the latest \
-             head and tree, and the three heads before it, not yet pushed, \
-             without their trees"
+             head and tree; the heads before it are not kept, as the server \
+             never had the note"
         );
         fs::remove_dir_all(dir).unwrap();
     }

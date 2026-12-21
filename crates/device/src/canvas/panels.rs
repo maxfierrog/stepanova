@@ -13,6 +13,8 @@
 //! panel, docked to the right edge: first, previous, the page item (the
 //! current page over the count), next, and last, then the outline.
 
+use stepanova_core::hash::Hash as Digest;
+
 use std::hash::Hash;
 
 use crate::ui::geom::Area;
@@ -64,6 +66,19 @@ pub(crate) enum Id {
     Redo,
     /// The page item.
     Page,
+}
+
+/// What may be done to the note on view, or why nothing may.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// A past version is on view, read-only: the one this checkpoint holds.
+    Past(Digest),
+    /// The note is locked.
+    Locked,
+    /// No note is on the desk.
+    Closed,
+    /// The note may be written.
+    Write,
 }
 
 /// The panels.
@@ -147,6 +162,13 @@ impl Default for Panels {
     }
 }
 
+impl Access {
+    /// Whether the note may be written.
+    pub(crate) fn writable(self) -> bool {
+        self == Access::Write
+    }
+}
+
 impl Kit {
     /// What the pen does with the held instrument.
     pub(crate) fn nib(&self) -> Nib {
@@ -202,10 +224,11 @@ pub(crate) fn view<I>(
     size: (i32, i32),
     kit: &Kit,
     pages: Option<(usize, usize)>,
-    past: bool,
+    access: Access,
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
+    let past = matches!(access, Access::Past(_));
     markup(scene, size, kit, past);
     edit(scene, size, kit, past);
     if let Some(pages) = pages {
@@ -477,7 +500,7 @@ mod test {
 
     fn scene(kit: &Kit) -> Scene<Id> {
         let mut scene = Scene::new();
-        view(&mut scene, (1620, 2160), kit, None, false);
+        view(&mut scene, (1620, 2160), kit, None, Access::Write);
         scene
     }
 

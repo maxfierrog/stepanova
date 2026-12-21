@@ -32,6 +32,7 @@ use std::time::Instant;
 
 use crate::canvas::note::Note;
 use crate::canvas::panels;
+use crate::canvas::panels::Access;
 use crate::canvas::panels::Kit;
 use crate::canvas::panels::Paging;
 use crate::canvas::preview::cover;
@@ -97,11 +98,11 @@ enum Card {
     Outline,
 }
 
-/// A past version on view, read-only, in place of the working copy: the
-/// version at place `n` in the history.
+/// A past version on view, read-only, in place of the working copy: what
+/// checkpoint `head` holds.
 struct Past {
+    head: Digest,
     note: Note,
-    n: usize,
 }
 
 /// Where the open note stands in the store.
@@ -235,7 +236,7 @@ impl Desk {
     /// Tells the screen what the pen does: nothing unless the note can be
     /// written on.
     pub(crate) fn arm(&self, ports: &Ports) {
-        let nib = match self.editable() {
+        let nib = match self.access().writable() {
             true => self.kit.nib(),
             false => Nib::Rest,
         };
@@ -251,7 +252,7 @@ impl Desk {
         stroke: Stroke,
         ports: &Ports,
     ) -> (Area, Class) {
-        let refused = !self.editable();
+        let refused = !self.access().writable();
         let damage = match refused {
             true => (
                 Shape::of(&stroke, &self.note.view()).bounds,
@@ -282,7 +283,7 @@ impl Desk {
 
     /// Erases the strokes near `at`.
     pub(crate) fn erase(&mut self, at: Point) -> (Area, Class) {
-        match self.editable() {
+        match self.access().writable() {
             true => (self.note.erase(at), Class::Mark),
             false => (Area::default(), Class::Mark),
         }
@@ -309,7 +310,11 @@ impl Desk {
                 }
                 None
             },
-            panels::Id::Undo | panels::Id::Redo if !self.editable() => None,
+            panels::Id::Undo | panels::Id::Redo
+                if !self.access().writable() =>
+            {
+                None
+            },
             panels::Id::Undo => Some((self.note.undo(), Class::Mark)),
             panels::Id::Redo => Some((self.note.redo(), Class::Mark)),
             _ => {
@@ -451,7 +456,15 @@ impl Desk {
                 Some((doc, meta)) => return Revised::Forked(doc, meta),
                 None => None,
             },
-            Ask::View(n) => self.visit(Some(n), ports, size),
+            Ask::View(n) => {
+                let head = self
+                    .entry
+                    .meta
+                    .mints
+                    .get(n)
+                    .map(|m| m.head);
+                head.and_then(|head| self.visit(Some(head), ports, size))
+            },
             Ask::Working => self.visit(None, ports, size),
             Ask::Close => {
                 self.card = None;
@@ -472,8 +485,8 @@ impl Desk {
             + From<outline::Id>
             + From<versions::Id>,
     {
-        let past = self.past.is_some();
-        panels::view(scene, size, &self.kit, self.paging(), past);
+        let access = self.access();
+        panels::view(scene, size, &self.kit, self.paging(), access);
         let title = &self.entry.meta.title;
         match (&self.card, &self.reading) {
             (Some(Card::Versions(overlay)), _) => {
@@ -546,8 +559,14 @@ impl Desk {
         (Area::sized(0, 0, size.0, size.1), Class::Page)
     }
 
-    fn editable(&self) -> bool {
-        self.open && !self.entry.meta.locked && self.past.is_none()
+    /// What may be done to the note on view.
+    fn access(&self) -> Access {
+        match (&self.past, self.open, self.entry.meta.locked) {
+            (Some(past), ..) => Access::Past(past.head),
+            (None, false, _) => Access::Closed,
+            (None, true, true) => Access::Locked,
+            (None, true, false) => Access::Write,
+        }
     }
 
     /// Moves the view of the working copy, and of the past version on
@@ -577,7 +596,11 @@ impl Desk {
             past: self
                 .past
                 .as_ref()
-                .map(|past| past.n),
+                .and_then(|past| {
+                    mints
+                        .iter()
+                        .position(|mint| mint.head == past.head)
+                }),
             title: &self.entry.meta.title,
             changed,
             mints,
@@ -610,24 +633,23 @@ impl Desk {
         ports.keep(Task::Mint { mint, doc });
     }
 
-    /// Shows the version at place `n` in the history read-only, or the
-    /// working copy again if none, repainting the whole `size` screen.
+    /// Shows what checkpoint `head` holds read-only, or the working copy
+    /// again if none, repainting the whole `size` screen.
     fn visit(
         &mut self,
-        n: Option<usize>,
+        head: Option<Digest>,
         ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
-        let past = match n {
-            Some(n) => {
-                let head = self.entry.meta.mints.get(n)?.head;
+        let past = match head {
+            Some(head) => {
                 let layout = self
                     .reading
                     .as_ref()
                     .map(|r| r.layout().clone());
                 let mut note = Note::open(ports.version(head)?, layout);
                 note.look(self.note.view());
-                Some(Past { note, n })
+                Some(Past { note, head })
             },
             None => None,
         };
@@ -643,13 +665,7 @@ impl Desk {
     /// into a new document with no history. Returns it and its entry.
     fn fork(&self, ports: &mut Ports) -> Option<(DocID, Meta)> {
         let head = match &self.past {
-            Some(past) => {
-                self.entry
-                    .meta
-                    .mints
-                    .get(past.n)?
-                    .head
-            },
+            Some(past) => past.head,
             None => self.entry.head?.0,
         };
         let (source, now) = (&self.entry.meta, docs::now());

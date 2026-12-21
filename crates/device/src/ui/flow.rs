@@ -9,7 +9,9 @@
 //! sized with the text: its figure is measured for text at 12 points; one
 //! set apart is centred. List items hang from their markers; quotes are
 //! indented, with a bar beside them; a table's cells share its width
-//! equally. Positions are in pixels, from the flow's top left.
+//! equally. Positions are in pixels, from the flow's top left. Each word
+//! knows its characters in the text's plain text, as highlights count
+//! them, and the band of its line.
 
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
@@ -54,9 +56,12 @@ const GREY: u8 = 96;
 #[derive(Debug)]
 pub(crate) enum Mark {
     /// A shaped word, its outline's top left corner at `at`, from which
-    /// its path is drawn.
+    /// its path is drawn; its characters in the plain text, if it is part
+    /// of it (a list's marker is not), and the top and foot of its line.
     Text {
+        chars: Option<(u32, u32)>,
         path: Arc<Path>,
+        line: (f32, f32),
         at: (f32, f32),
         tone: u8,
     },
@@ -68,8 +73,12 @@ pub(crate) enum Mark {
 
 /// A piece of a paragraph, before it is placed.
 enum Piece {
-    /// A word, shaped.
-    Word { line: Line, tone: u8 },
+    /// A word, shaped, and its characters in the plain text.
+    Word {
+        chars: (u32, u32),
+        line: Line,
+        tone: u8,
+    },
     /// A figure, its size and depth in pixels.
     Figure {
         figure: Figure,
@@ -106,32 +115,34 @@ struct Style {
 /// em.
 pub(crate) fn flow(blocks: &[Block], width: f32, size: f32) -> Flow {
     let mut marks = Vec::new();
-    let height = stack(blocks, (0.0, width), size, &mut marks);
+    let height = stack(blocks, (0.0, width), (size, 0), &mut marks);
     Flow { marks, height }
 }
 
 /// Lays `blocks` out between `left` and `right`, from the top, adding
-/// their marks to `marks`. Returns their height.
+/// their marks to `marks`, the text `size` pixels to the em and starting
+/// at character `at` of the plain text. Returns their height.
 fn stack(
     blocks: &[Block],
     (left, right): (f32, f32),
-    size: f32,
+    (size, at): (f32, u32),
     marks: &mut Vec<Mark>,
 ) -> f32 {
     blocks
         .iter()
         .enumerate()
-        .fold(0.0, |top, (n, block)| {
+        .fold((0.0, at), |(top, at), (n, block)| {
             let gap = if n == 0 { 0.0 } else { GAP * size };
             let mut placed = Vec::new();
-            let tall = one(block, (left, right), size, &mut placed);
+            let tall = one(block, (left, right), (size, at), &mut placed);
             marks.extend(
                 placed
                     .into_iter()
                     .map(|mark| moved(mark, top + gap)),
             );
-            top + gap + tall
+            (top + gap + tall, at + chars(&block.plain()))
         })
+        .0
 }
 
 /// Lays `block` out between `left` and `right`, from the top. Returns its
@@ -139,7 +150,7 @@ fn stack(
 fn one(
     block: &Block,
     span: (f32, f32),
-    size: f32,
+    (size, at): (f32, u32),
     marks: &mut Vec<Mark>,
 ) -> f32 {
     let body = Style {
@@ -160,15 +171,15 @@ fn one(
                 weight: HEADING,
                 ..body
             };
-            lines(&pieces(text, style), span, style, marks)
+            lines(&pieces(text, style, at), span, style, marks)
         },
         Block::List { items, ordered } => {
-            list(items, *ordered, span, size, marks)
+            list(items, *ordered, span, (size, at), marks)
         },
         Block::Code { text, .. } => {
             let style = Style { tone: GREY, ..body };
             let words = vec![Inline::Text(text.trim_end().to_owned())];
-            lines(&pieces(&words, style), span, style, marks)
+            lines(&pieces(&words, style, at), span, style, marks)
         },
         Block::Math(figure) => {
             let (wide, tall) = scaled(figure, size, span.1 - span.0);
@@ -181,59 +192,71 @@ fn one(
             push_figure(marks, figure.object, (span.0, 0.0, wide, tall));
             tall
         },
-        Block::Table(rows) => table(rows, span, body, marks),
+        Block::Table(rows) => table(rows, span, (body, at), marks),
         Block::Quote(blocks) => {
             let inner = (span.0 + INDENT * size, span.1);
-            let tall = stack(blocks, inner, size, marks);
+            let tall = stack(blocks, inner, (size, at), marks);
             let bar =
                 Rect::from_xywh(span.0 + 0.3 * size, 0.0, 0.15 * size, tall);
             marks.extend(bar.map(|area| Mark::Bar { area, tone: 160 }));
             tall
         },
-        Block::Para(text) => lines(&pieces(text, body), span, body, marks),
+        Block::Para(text) => lines(&pieces(text, body, at), span, body, marks),
     }
 }
 
 /// Lays out list `items`, numbered if `ordered`, between `left` and
-/// `right`. Returns its height.
+/// `right`, starting at character `at` of the plain text. Returns its
+/// height.
 fn list(
     items: &[Vec<Block>],
     ordered: bool,
     (left, right): (f32, f32),
-    size: f32,
+    (size, at): (f32, u32),
     marks: &mut Vec<Mark>,
 ) -> f32 {
     let inner = (left + HANG * size, right);
     items
         .iter()
         .enumerate()
-        .fold(0.0, |top, (n, item)| {
+        .fold((0.0, at), |(top, at), (n, item)| {
             let gap = if n == 0 { 0.0 } else { ITEMS * size };
             let mut placed = Vec::new();
-            let tall = stack(item, inner, size, &mut placed);
+            let tall = stack(item, inner, (size, at), &mut placed);
             let marker = match ordered {
                 true => format!("{}.", n + 1),
                 false => "•".to_owned(),
             };
             let line = Line::set(Face::Serif, &marker, size, REGULAR);
             if let Some(path) = line.path {
-                placed.extend(word(path, (left, line.ascent), 0));
+                let band = (0.0, line.ascent - line.descent);
+                placed.extend(word(
+                    path,
+                    ((left, line.ascent), band),
+                    (0, None),
+                ));
             }
             marks.extend(
                 placed
                     .into_iter()
                     .map(|mark| moved(mark, top + gap)),
             );
-            top + gap + tall
+            let item: u32 = item
+                .iter()
+                .map(|block| chars(&block.plain()))
+                .sum();
+            (top + gap + tall, at + item)
         })
+        .0
 }
 
 /// Lays out table `rows` between `left` and `right`, its cells sharing
-/// the width, a rule under each row. Returns its height.
+/// the width, a rule under each row, starting at character `at` of the
+/// plain text. Returns its height.
 fn table(
     rows: &[Vec<Vec<Inline>>],
     (left, right): (f32, f32),
-    style: Style,
+    (style, at): (Style, u32),
     marks: &mut Vec<Mark>,
 ) -> f32 {
     let columns = rows
@@ -244,6 +267,20 @@ fn table(
         .max(1);
     let gap = 0.8 * style.size;
     let wide = (right - left - gap * (columns - 1) as f32) / columns as f32;
+    let starts: Vec<u32> = rows
+        .iter()
+        .flatten()
+        .scan(at, |at, cell| {
+            let start = *at;
+            *at += cell
+                .iter()
+                .map(|run| chars(&run.plain()))
+                .sum::<u32>()
+                + 1;
+            Some(start)
+        })
+        .collect();
+    let mut start = starts.into_iter();
     rows.iter()
         .enumerate()
         .fold(0.0, |top, (n, row)| {
@@ -257,8 +294,10 @@ fn table(
                     .enumerate()
                     .fold(0.0f32, |tall, (c, cell)| {
                         let x = left + c as f32 * (wide + gap);
+                        let at = start.next().unwrap_or(at);
+                        let pieces = pieces(cell, head, at);
                         tall.max(lines(
-                            &pieces(cell, head),
+                            &pieces,
                             (x, x + wide),
                             head,
                             &mut placed,
@@ -276,10 +315,16 @@ fn table(
         })
 }
 
-/// `runs` as pieces, set in `style`, emphasis and strength nested.
-fn pieces(runs: &[Inline], style: Style) -> Vec<Piece> {
+/// `runs` as pieces, set in `style`, emphasis and strength nested, their
+/// characters counted in the plain text from `at`.
+fn pieces(runs: &[Inline], style: Style, at: u32) -> Vec<Piece> {
     runs.iter()
-        .flat_map(|run| match run {
+        .scan(at, |at, run| {
+            let start = *at;
+            *at += chars(&run.plain());
+            Some((start, run))
+        })
+        .flat_map(|(at, run)| match run {
             Inline::Math { figure, depth } => {
                 let size = scaled(figure, style.size, f32::MAX);
                 let depth = depth.0 as f32 / MEASURE * style.size;
@@ -289,50 +334,52 @@ fn pieces(runs: &[Inline], style: Style) -> Vec<Piece> {
                     size,
                 }]
             },
-            Inline::Strong(runs) => pieces(
-                runs,
-                Style {
+            Inline::Strong(runs) => {
+                let heavy = Style {
                     weight: HEAVY,
                     ..style
-                },
-            ),
-            Inline::Emph(runs) => pieces(
-                runs,
-                Style {
-                    face: match style.face {
-                        Face::Serif | Face::Italic => Face::Italic,
-                        Face::Inter => Face::Inter,
-                    },
-                    ..style
-                },
-            ),
+                };
+                pieces(runs, heavy, at)
+            },
+            Inline::Emph(runs) => {
+                let face = match style.face {
+                    Face::Serif | Face::Italic => Face::Italic,
+                    Face::Inter => Face::Inter,
+                };
+                pieces(runs, Style { face, ..style }, at)
+            },
             Inline::Code(text) => words(
                 text,
                 Style {
                     tone: GREY,
                     ..style
                 },
+                at,
             ),
-            Inline::Text(text) => words(text, style),
+            Inline::Text(text) => words(text, style, at),
         })
         .collect()
 }
 
-/// `text` as words and the spaces and breaks between them.
-fn words(text: &str, style: Style) -> Vec<Piece> {
+/// `text` as words and the spaces and breaks between them, its characters
+/// counted in the plain text from `at`.
+fn words(text: &str, style: Style, at: u32) -> Vec<Piece> {
     let set =
         |text: &str| Line::set(style.face, text, style.size, style.weight);
     let space = set(" ").width;
     text.split('\n')
+        .scan(at, counted)
         .enumerate()
-        .flat_map(|(n, line)| {
+        .flat_map(|(n, (at, line))| {
             let broken = (n > 0).then_some(Piece::Break);
             let parts = line
                 .split(' ')
+                .scan(at, counted)
                 .enumerate()
-                .flat_map(move |(k, word)| {
+                .flat_map(move |(k, (at, word))| {
                     let gap = (k > 0).then_some(Piece::Space(space));
                     let shaped = (!word.is_empty()).then(|| Piece::Word {
+                        chars: (at, at + chars(word)),
                         line: set(word),
                         tone: style.tone,
                     });
@@ -370,7 +417,8 @@ fn lines(
                 } else {
                     leading - fall
                 });
-            place(row, left, baseline, marks);
+            let band = (baseline - rise, baseline + fall);
+            place(row, (left, baseline), band, marks);
             baseline + fall.max(0.3 * style.size)
         })
 }
@@ -405,13 +453,20 @@ fn add<'a>(
     if full { wide } else { x + wide }
 }
 
-/// Places the pieces of `row` from `left` along `baseline`.
-fn place(row: &[&Piece], left: f32, baseline: f32, marks: &mut Vec<Mark>) {
+/// Places the pieces of `row` from `left` along `baseline`, the line
+/// spanning `band` from its top to its foot.
+fn place(
+    row: &[&Piece],
+    (left, baseline): (f32, f32),
+    band: (f32, f32),
+    marks: &mut Vec<Mark>,
+) {
     row.iter().fold(left, |x, piece| {
         match piece {
-            Piece::Word { line, tone } => {
+            Piece::Word { line, tone, chars } => {
                 if let Some(path) = line.path.clone() {
-                    marks.extend(word(path, (x, baseline), *tone));
+                    let set = ((x, baseline), band);
+                    marks.extend(word(path, set, (*tone, Some(*chars))));
                 }
             },
             Piece::Figure {
@@ -464,13 +519,37 @@ fn scaled(figure: &Figure, size: f32, room: f32) -> (f32, f32) {
 }
 
 /// The word whose outline is `path`, from its baseline's left end, set
-/// there at `at`, in `tone`: its path moved to start at its top left.
-fn word(path: Path, at: (f32, f32), tone: u8) -> Option<Mark> {
+/// there at `at` on a line spanning `line`, in `tone`, being `chars` of
+/// the plain text: its path moved to start at its top left.
+fn word(
+    path: Path,
+    (at, line): ((f32, f32), (f32, f32)),
+    (tone, chars): (u8, Option<(u32, u32)>),
+) -> Option<Mark> {
     let bounds = path.bounds();
     let back = Transform::from_translate(-bounds.left(), -bounds.top());
     let path = Arc::new(path.transform(back)?);
     let at = (at.0 + bounds.left(), at.1 + bounds.top());
-    Some(Mark::Text { path, at, tone })
+    Some(Mark::Text {
+        chars,
+        path,
+        line,
+        at,
+        tone,
+    })
+}
+
+/// `part`, which the plain text has from character `at`, with where it
+/// starts; `at` moved past it and the one character that ends it.
+fn counted<'a>(at: &mut u32, part: &'a str) -> Option<(u32, &'a str)> {
+    let start = *at;
+    *at += chars(part) + 1;
+    Some((start, part))
+}
+
+/// How many characters `text` has, as the plain text counts them.
+fn chars(text: &str) -> u32 {
+    text.chars().count() as u32
 }
 
 fn push_figure(
@@ -495,8 +574,16 @@ fn moved(mark: Mark, dy: f32) -> Mark {
         .unwrap_or(area)
     };
     match mark {
-        Mark::Text { at, path, tone } => Mark::Text {
+        Mark::Text {
+            chars,
+            path,
+            line,
+            at,
+            tone,
+        } => Mark::Text {
+            line: (line.0 + dy, line.1 + dy),
             at: (at.0, at.1 + dy),
+            chars,
             path,
             tone,
         },
@@ -529,6 +616,63 @@ mod test {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn each_word_knows_its_characters_in_the_plain_text() {
+        let figure = Figure {
+            object: Hash::of(b"svg"),
+            height: Sp(40),
+            width: Sp(90),
+        };
+        let blocks = vec![
+            Block::Heading {
+                text: vec![text("Answer")],
+                level: 2,
+            },
+            Block::Para(vec![
+                text("It is "),
+                Inline::Math {
+                    depth: Sp(8),
+                    figure,
+                },
+                Inline::Emph(vec![text(", roughly.")]),
+            ]),
+            Block::List {
+                items: vec![
+                    vec![Block::Para(vec![text("one")])],
+                    vec![Block::Para(vec![text("two")])],
+                ],
+                ordered: false,
+            },
+        ];
+        let plain: Vec<char> = blocks
+            .iter()
+            .map(Block::plain)
+            .collect::<String>()
+            .chars()
+            .collect();
+        let laid = flow(&blocks, 800.0, 30.0);
+        let words: Vec<String> = laid
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Text { chars, .. } => *chars,
+                _ => None,
+            })
+            .map(|(from, to)| {
+                plain[from as usize..to as usize]
+                    .iter()
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            words,
+            [
+                "Answer", "It", "is", ",", "roughly.", "one", "two"
+            ],
+            "each word reads back from the plain text"
+        );
     }
 
     #[test]

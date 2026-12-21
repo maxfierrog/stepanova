@@ -1054,13 +1054,15 @@ impl Desk {
     /// becomes a highlight of that text, repainted over where the wet
     /// stroke was; elsewhere it stays a stroke.
     fn add(&mut self, stroke: Stroke) -> Option<Area> {
-        let marks = match (
-            ink::under(stroke.paint),
-            self.sheet.paper.book_mut(),
-        ) {
-            (true, Some(reading)) => reading
+        let doc = self.sheet.note.doc();
+        let marks = match (ink::under(stroke.paint), &mut self.sheet.paper) {
+            (true, Paper::Book(reading)) => reading
                 .pages_mut()
-                .highlight(&stroke),
+                .highlight(&stroke)
+                .into_iter()
+                .map(|(page, mark)| (GlyphID::page(page as u32), mark))
+                .collect(),
+            (true, Paper::Session(turns)) => turns.highlight(&stroke, doc),
             _ => Vec::new(),
         };
         if marks.is_empty() {

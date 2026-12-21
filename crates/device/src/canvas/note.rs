@@ -293,19 +293,17 @@ impl Note {
         (self.edits != edits).then_some(area)
     }
 
-    /// Adds highlights, each on its page of a PDF, as one step of the
-    /// history.
-    /// Returns the area to repaint, where they settle from the wet stroke
-    /// that made them.
-    pub(crate) fn mark(&mut self, marks: Vec<(usize, Highlight)>) -> Area {
+    /// Adds highlights, each on its glyph (a PDF's page, or an answer
+    /// whose text it marks), as one step of the history. Returns the area
+    /// to repaint, where they settle from the wet stroke that made them.
+    pub(crate) fn mark(&mut self, marks: Vec<(GlyphID, Highlight)>) -> Area {
         let first = self.doc.next();
-        let mut added: BTreeMap<usize, u32> = BTreeMap::new();
+        let mut added: BTreeMap<GlyphID, u32> = BTreeMap::new();
         let inserts = marks
             .into_iter()
             .zip(0..)
-            .map(|((page, mark), n)| {
-                let parent = GlyphID::page(page as u32);
-                let before = added.entry(page).or_insert(0);
+            .map(|((parent, mark), n)| {
+                let before = added.entry(parent).or_insert(0);
                 let at = self.doc.kids(parent).len() as u32 + *before;
                 *before += 1;
                 let tree =

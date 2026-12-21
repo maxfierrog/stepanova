@@ -27,10 +27,15 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Highlight;
+use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::path::Quote;
+use stepanova_core::path::Span;
 use stepanova_core::session;
+use stepanova_core::session::PLAIN;
 use stepanova_core::session::Params;
 use stepanova_core::session::Reply;
 use stepanova_core::session::Session;
@@ -48,6 +53,7 @@ use crate::ui::flow::flow;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::icon;
+use crate::ui::ink::Shape;
 use crate::ui::paint::Strip;
 use crate::ui::pixels::BLACK;
 use crate::ui::pixels::Op;
@@ -106,6 +112,8 @@ const LINE: i64 = 27;
 const FOOT: i64 = 68;
 /// Where a waiting sheet's grey line sits below its top.
 const LABEL: i64 = 40;
+/// How many characters a highlight quotes on either side of its text.
+const CONTEXT: usize = 32;
 
 /* TYPE ALIASES */
 
@@ -130,9 +138,11 @@ pub(crate) struct Turns {
 
 /// A box on the ground, in document space: outlined if it is a
 /// question's, with its cut, if any, and its grey line, over a progress
-/// mark if it waits, or under the text of the answer it holds.
+/// mark if it waits, or under the text of the answer it holds, with the
+/// highlights on that text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Bubble {
+    marks: Vec<Highlight>,
     answer: Option<GlyphID>,
     line: Option<String>,
     cut: Vec<geom::Point>,
@@ -286,6 +296,10 @@ impl Turns {
         let px = &mut strip.pixels();
         self.bubbles
             .iter()
+            .flat_map(|bubble| self.bands(bubble))
+            .for_each(|band| Shape::bands(&band, view).paint(px));
+        self.bubbles
+            .iter()
             .flat_map(|bubble| bubble.cut.windows(2))
             .for_each(|pair| {
                 let (a, b) = (view.px(pair[0]), view.px(pair[1]));
@@ -336,6 +350,131 @@ impl Turns {
 }
 
 impl Turns {
+    /// The highlights a highlighter `stroke` makes across the answers'
+    /// text: on each answer it crosses, the run of its plain text from the
+    /// first word under the stroke to the last, quoted from `doc`.
+    pub(crate) fn highlight(
+        &self,
+        stroke: &Stroke,
+        doc: &Doc,
+    ) -> Vec<(GlyphID, Highlight)> {
+        let spots: Vec<geom::Point> = stroke
+            .spots()
+            .map(|spot| spot.at)
+            .collect();
+        self.bubbles
+            .iter()
+            .filter_map(|bubble| {
+                let id = bubble.answer?;
+                let flow = self.flows.get(&id)?;
+                let hit = |rect: &Rect| {
+                    spots
+                        .iter()
+                        .any(|at| rect.holds(*at))
+                };
+                let hits: Vec<(u32, u32)> = self
+                    .words(bubble, flow)
+                    .filter(|(rect, _)| hit(rect))
+                    .map(|(_, chars)| chars)
+                    .collect();
+                let from = hits
+                    .iter()
+                    .map(|chars| chars.0)
+                    .min()?;
+                let to = hits
+                    .iter()
+                    .map(|chars| chars.1)
+                    .max()?;
+                let plain: Vec<char> = answer(doc, id)?
+                    .plain()
+                    .chars()
+                    .collect();
+                let span = span(&plain, (from, to));
+                let paint = stroke.paint;
+                Some((id, Highlight { span, paint }))
+            })
+            .collect()
+    }
+
+    /// The highlights on the answer `bubble` holds, as bands along its
+    /// lines, each line's box in document space.
+    fn bands(&self, bubble: &Bubble) -> Vec<Highlight> {
+        let Some(flow) = bubble
+            .answer
+            .and_then(|id| self.flows.get(&id))
+        else {
+            return Vec::new();
+        };
+        bubble
+            .marks
+            .iter()
+            .map(|mark| {
+                let (from, to) = (mark.span.from, mark.span.to);
+                let mut lines: Vec<Rect> = Vec::new();
+                self.words(bubble, flow)
+                    .filter(|(_, chars)| chars.0 < to && chars.1 > from)
+                    .for_each(|(rect, _)| match lines.last_mut() {
+                        Some(line) if line.min.y == rect.min.y => {
+                            *line = line.join(rect);
+                        },
+                        _ => lines.push(rect),
+                    });
+                let quads = lines
+                    .into_iter()
+                    .map(|line| (0, line))
+                    .collect();
+                Highlight {
+                    span: Span {
+                        quads,
+                        ..mark.span.clone()
+                    },
+                    paint: mark.paint,
+                }
+            })
+            .collect()
+    }
+
+    /// The words of `flow`, set on the answer `bubble` holds: each one's
+    /// box in document space, as tall as its line, and its characters in
+    /// the answer's plain text.
+    fn words<'a>(
+        &self,
+        bubble: &Bubble,
+        flow: &'a Flow,
+    ) -> impl Iterator<Item = (Rect, (u32, u32))> + 'a {
+        let k = self.width.0 as f64 / DESIGN as f64;
+        let origin = bubble.rect.min;
+        let sp = move |base: Sp, px: f32, inset: i64| {
+            Sp(base.0 + ((inset as f64 + f64::from(px)) * k) as i64)
+        };
+        flow.marks
+            .iter()
+            .filter_map(move |mark| {
+                let Mark::Text {
+                    chars,
+                    path,
+                    line,
+                    at,
+                    ..
+                } = mark
+                else {
+                    return None;
+                };
+                let wide = path.bounds().width();
+                let rect = Rect {
+                    min: geom::Point::new(
+                        sp(origin.x, at.0, INSET),
+                        sp(origin.y, line.0, ABOVE),
+                    ),
+                    max: geom::Point::new(
+                        sp(origin.x, at.0 + wide, INSET),
+                        sp(origin.y, line.1, ABOVE),
+                    ),
+                };
+                Some((rect, (*chars)?))
+            })
+    }
+
     /// Adds the text of the answer `bubble` holds, if any, as `view` shows
     /// it: set in from the sheet's corner, scaled with the view.
     fn text(&self, bubble: &Bubble, view: &Viewport, scene: &mut Scene<()>) {
@@ -366,7 +505,7 @@ impl Turns {
         flow.marks
             .iter()
             .for_each(|mark| match mark {
-                Mark::Text { path, at, tone } => {
+                Mark::Text { path, at, tone, .. } => {
                     let bounds = path.bounds();
                     let size = (bounds.width(), bounds.height());
                     let path = Arc::clone(path);
@@ -535,6 +674,7 @@ fn boxes(
             min: geom::Point::default(),
         },
         cut: cut.to_vec(),
+        marks: Vec::new(),
         answer: None,
         waits: false,
         line: None,
@@ -566,9 +706,18 @@ fn boxes(
                 .get(&id)
                 .map_or(0, |flow| flow.height.ceil() as i64);
             let height = px(ABOVE + text + SPACE + LINE + FOOT);
+            let marks = doc
+                .kids(id)
+                .iter()
+                .filter_map(|kid| match doc.body(*kid) {
+                    Some(Body::Highlight(mark)) => Some(mark.clone()),
+                    _ => None,
+                })
+                .collect();
             let reply = Bubble {
                 line: Some(label.clone()),
                 answer: Some(id),
+                marks,
                 ..bubble(height, &[], false)
             };
             vec![(Some(id), reply)]
@@ -593,6 +742,30 @@ fn answer(doc: &Doc, id: GlyphID) -> Option<&Reply> {
 /// fit width.
 fn set(reply: &Reply) -> Flow {
     flow(&reply.blocks, (DESIGN - 2 * INSET) as f32, TEXT)
+}
+
+/// The span of characters `from` up to `to` of `plain`, an answer's plain
+/// text, quoted with a little of the text around it, lines run together.
+fn span(plain: &[char], (from, to): (u32, u32)) -> Span {
+    let quote = |a: usize, b: usize| -> String {
+        plain[a.min(plain.len())..b.min(plain.len())]
+            .iter()
+            .map(|c| if *c == '\n' { ' ' } else { *c })
+            .collect()
+    };
+    let (a, b) = (from as usize, to as usize);
+    let quote = Quote {
+        before: quote(a.saturating_sub(CONTEXT), a),
+        after: quote(b, b + CONTEXT),
+        exact: quote(a, b),
+    };
+    Span {
+        quads: Vec::new(),
+        extractor: PLAIN,
+        quote,
+        from,
+        to,
+    }
 }
 
 /// The outline and view box width of a figure's SVG, as the server writes
@@ -636,6 +809,10 @@ fn area(view: &Viewport, rect: Rect) -> Area {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use stepanova_core::glyph::Brush;
+    use stepanova_core::glyph::Paint;
+    use stepanova_core::glyph::Spot;
 
     use stepanova_core::richtext::Block;
     use stepanova_core::richtext::Inline;
@@ -820,6 +997,70 @@ mod test {
         let (a, b) = (&turns.flows, &again.flows);
         let id = sheet.answer.unwrap();
         assert!(Arc::ptr_eq(&a[&id], &b[&id]), "laid out once");
+    }
+
+    #[test]
+    fn a_highlighter_across_an_answer_marks_its_words() {
+        let ticket = Hash::of(b"ticket");
+        let mut doc = staged(vec![
+            Stage::Cut(cut(556)),
+            Stage::Pending {
+                cut: cut(556),
+                ticket,
+            },
+        ]);
+        let words = "Cover the set with intervals.";
+        let blocks = vec![Block::Para(vec![Inline::Text(words.into())])];
+        let answer = Answer {
+            reply: Reply {
+                source: words.into(),
+                blocks,
+            },
+            label: "balanced · medium".into(),
+            context: Hash::of(b"context"),
+        };
+        doc.apply(&session::answer(&doc, &ticket, answer).unwrap())
+            .unwrap();
+        let turns = Turns::new(&doc, None).unwrap();
+        let sheet = &turns.bubbles[1];
+        let id = sheet.answer.unwrap();
+        let flow = &turns.flows[&id];
+        let (first, _) = turns
+            .words(sheet, flow)
+            .next()
+            .unwrap();
+        let middle = Sp((first.min.y.0 + first.max.y.0) / 2);
+        let across = [first.min.x, first.max.x].map(|x| Spot {
+            at: geom::Point::new(x, middle),
+            pressure: 30_000,
+        });
+        let brush = Brush {
+            version: 1,
+            min: Sp(1 << 16),
+            max: Sp(2 << 16),
+        };
+        let paint = Paint { tone: 1, color: 0 };
+        let stroke = Stroke::new(brush, paint, &across).unwrap();
+        let marks = turns.highlight(&stroke, &doc);
+        let [(parent, mark)] = &marks[..] else {
+            panic!("one highlight: {marks:?}");
+        };
+        assert_eq!(
+            (*parent, mark.span.quote.exact.as_str()),
+            (id, "Cover")
+        );
+        let at = doc.kids(id).len() as u32;
+        let tree =
+            Tree::leaf(GlyphID(doc.next()), Body::Highlight(mark.clone()));
+        doc.apply(&Edit::Insert {
+            parent: id,
+            tree,
+            at,
+        })
+        .expect("a reply takes it");
+        let marked = Turns::new(&doc, None).unwrap();
+        let bands = marked.bands(&marked.bubbles[1]);
+        assert_eq!(bands[0].span.quads.len(), 1, "one line's band");
     }
 
     #[test]

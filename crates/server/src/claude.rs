@@ -91,6 +91,15 @@ impl Default for Models {
 }
 
 impl Models {
+    /// Every tier backed by `model`.
+    pub fn all(model: &str) -> Self {
+        Self {
+            strongest: model.into(),
+            balanced: model.into(),
+            fast: model.into(),
+        }
+    }
+
     /// The model behind `tier`.
     pub fn of(&self, tier: Tier) -> &str {
         match tier {

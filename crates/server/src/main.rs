@@ -21,6 +21,7 @@ use anyhow::bail;
 use clap::Parser;
 use clap::Subcommand;
 use stepanova_core::VERSION;
+use stepanova_server::Agent;
 use stepanova_server::Service;
 use stepanova_server::agent::Prompt;
 use stepanova_server::claude::Claude;
@@ -106,14 +107,17 @@ async fn main() -> Result<()> {
                     let answerer = move |_: &Prompt, stop: &AtomicBool| {
                         can(&markdown, stop)
                     };
-                    service.answering(Arc::new(answerer))
+                    let answerer = Arc::new(answerer);
+                    let models = Models::all("canned");
+                    service.answering(Agent { answerer, models })
                 },
                 (None, Ok(key)) => {
-                    let claude = Claude::new(key, models)?;
+                    let claude = Claude::new(key, models.clone())?;
                     let answerer = move |prompt: &Prompt, stop: &AtomicBool| {
                         claude.complete(prompt, stop)
                     };
-                    service.answering(Arc::new(answerer))
+                    let answerer = Arc::new(answerer);
+                    service.answering(Agent { answerer, models })
                 },
                 (None, Err(_)) => {
                     println!("stepanova-server: {KEY} is not set; no agent");

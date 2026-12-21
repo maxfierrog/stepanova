@@ -207,29 +207,25 @@ impl Db {
 
     /// Adds `tokens` to what tier `tier` cost on `day`, counted in days
     /// since 1970 (UTC).
-    pub fn used(
-        &mut self,
-        (day, tier): (i64, Tier),
-        tokens: u64,
-    ) -> Result<()> {
+    pub fn used(&mut self, day: u64, tier: Tier, tokens: u64) -> Result<()> {
         self.sql.execute(
             "INSERT INTO usage (day, tier, tokens) VALUES (?1, ?2, ?3)
              ON CONFLICT (day, tier) DO UPDATE SET tokens = tokens + ?3",
-            params![day, level(tier), tokens as i64],
+            params![day as i64, tier.byte() as i64, tokens as i64],
         )?;
         Ok(())
     }
 
     /// What each tier cost from day `since` on, in tokens, every tier
     /// listed.
-    pub fn usage(&self, since: i64) -> Result<Vec<(Tier, u64)>> {
+    pub fn usage(&self, since: u64) -> Result<Vec<(Tier, u64)>> {
         Tier::ALL
             .into_iter()
             .map(|tier| {
                 let tokens: i64 = self.sql.query_row(
                     "SELECT COALESCE(SUM(tokens), 0) FROM usage
                      WHERE day >= ?1 AND tier = ?2",
-                    params![since, level(tier)],
+                    params![since as i64, tier.byte() as i64],
                     |row| row.get(0),
                 )?;
                 Ok((tier, tokens as u64))
@@ -347,14 +343,6 @@ fn bytes(value: &impl Encode) -> Vec<u8> {
 }
 
 /// The value `bytes` hold.
-/// Tier `tier`'s number in the tables: as `Cut` numbers it.
-fn level(tier: Tier) -> i64 {
-    Tier::ALL
-        .iter()
-        .position(|kept| *kept == tier)
-        .unwrap_or(0) as i64
-}
-
 fn value<T: Decode>(bytes: &[u8]) -> Result<T> {
     let mut r = Reader::new(bytes);
     let value = r.get()?;
@@ -381,13 +369,12 @@ mod test {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let mut db = Db::open(&dir.join("server.db")).unwrap();
-        db.used((10, Tier::Fast), 100)
+        db.used(10, Tier::Fast, 100)
             .unwrap();
-        db.used((12, Tier::Fast), 20)
+        db.used(12, Tier::Fast, 20)
             .unwrap();
-        db.used((12, Tier::Fast), 3)
-            .unwrap();
-        db.used((12, Tier::Strongest), 7)
+        db.used(12, Tier::Fast, 3).unwrap();
+        db.used(12, Tier::Strongest, 7)
             .unwrap();
         let since = |day| db.usage(day).unwrap();
         assert_eq!(

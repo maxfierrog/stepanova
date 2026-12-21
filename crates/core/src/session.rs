@@ -246,7 +246,8 @@ impl Tier {
         }
     }
 
-    pub(crate) fn byte(self) -> u64 {
+    /// Its number, as the format writes it.
+    pub fn byte(self) -> u64 {
         match self {
             Tier::Strongest => 2,
             Tier::Balanced => 1,
@@ -468,8 +469,8 @@ impl Encode for Cut {
         self.line
             .iter()
             .for_each(|point| w.put(point));
-        w.uint(self.params.tier.byte());
-        w.uint(self.params.effort.byte());
+        w.put(&self.params.tier);
+        w.put(&self.params.effort);
         w.put(&Ext::default());
     }
 }
@@ -483,19 +484,43 @@ impl Decode for Cut {
         if line.len() < 2 {
             return Err(Error::Range);
         }
-        let tier = r.uint()?;
-        let tier = Tier::ALL
-            .into_iter()
-            .find(|t| t.byte() == tier)
-            .ok_or(Error::Range)?;
-        let effort = r.uint()?;
-        let effort = Effort::ALL
-            .into_iter()
-            .find(|e| e.byte() == effort)
-            .ok_or(Error::Range)?;
+        let tier = r.get()?;
+        let effort = r.get()?;
         r.get::<Ext>()?;
         let params = Params { effort, tier };
         Ok(Cut { line, params })
+    }
+}
+
+impl Encode for Tier {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(self.byte());
+    }
+}
+
+impl Decode for Tier {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let byte = r.uint()?;
+        Tier::ALL
+            .into_iter()
+            .find(|tier| tier.byte() == byte)
+            .ok_or(Error::Range)
+    }
+}
+
+impl Encode for Effort {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(self.byte());
+    }
+}
+
+impl Decode for Effort {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let byte = r.uint()?;
+        Effort::ALL
+            .into_iter()
+            .find(|effort| effort.byte() == byte)
+            .ok_or(Error::Range)
     }
 }
 

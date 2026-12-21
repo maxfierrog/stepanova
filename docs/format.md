@@ -986,6 +986,7 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 |     |          | turn `uint`                                        |
 | 8   | `Job`    | ticket `hash`                                      |
 | 9   | `Cancel` | ticket `hash`                                      |
+| 10  | `Tiers`  | since `uint`                                       |
 
 In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
@@ -994,7 +995,9 @@ holds card field bits.
 the checkpoint `version` (which the server must hold) has it, under
 `ticket`; the turn must be cut or pending there. Asking again under a
 ticket answers the job's state. `Job` asks for a job's state; `Cancel`
-takes a running job back, and answers its state.
+takes a running job back, and answers its state. `Tiers` asks what each
+of the agent's tiers is, and what it cost from day since on, counted in
+days since 1970 (UTC).
 
 ### Response
 
@@ -1007,6 +1010,7 @@ takes a running job back, and answers its state.
 | 4   | `Feed`     | `[Item]`, next `uint`                       |
 | 5   | `Refused`  | reason `str`                                |
 | 6   | `Job`      | `JobState`                                  |
+| 7   | `Tiers`    | `[TierState]`                               |
 
 ### Item
 
@@ -1017,6 +1021,19 @@ takes a running job back, and answers its state.
 | 2   | `Card`    | doc `raw 16`, `Card`           |
 | 3   | `Mints`   | doc `raw 16`, `[Mint]`         |
 | 4   | `Job`     | ticket `hash`, `JobState`      |
+
+### TierState
+
+| Field  | Type   | Meaning                                         |
+| ------ | ------ | ----------------------------------------------- |
+| tier   | `uint` | 0 fast, 1 balanced, 2 strongest                 |
+| model  | `str`  | the model behind it                             |
+| tokens | `uint` | tokens read and written over the period asked   |
+| up     | `bool` | whether its last answer came (true if none yet) |
+
+`Tiers` lists every tier, fastest first, or none if the server has no
+agent. Whether a tier is up is kept in memory, and is true again after a
+restart.
 
 ### JobState
 

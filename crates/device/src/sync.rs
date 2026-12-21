@@ -714,10 +714,12 @@ mod test {
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
     use stepanova_core::wire::Message;
+    use stepanova_server::Agent;
     use stepanova_server::Answerer;
     use stepanova_server::Service;
     use stepanova_server::agent::Prompt;
     use stepanova_server::claude::Completion;
+    use stepanova_server::claude::Models;
     use stepanova_server::http;
     use stepanova_server::reply::Formula;
     use tokio::runtime::Runtime;
@@ -945,9 +947,13 @@ mod test {
                 depth: Sp(1),
             })
         };
+        let agent = Agent {
+            models: Models::all("model"),
+            answerer,
+        };
         let service = Service::open(&dir.join("server"))
             .unwrap()
-            .answering(answerer)
+            .answering(agent)
             .drawing(Arc::new(draw));
         let (_service, base) = serving(service);
         let (tasks, device, keeper) = kept(&dir.join("device"));

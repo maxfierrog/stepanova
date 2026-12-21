@@ -27,6 +27,7 @@ use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
 use crate::session::Answer;
+use crate::session::Tier;
 use crate::version::Mint;
 
 /* CONSTANTS */
@@ -100,6 +101,12 @@ pub enum Request {
     Job(Hash),
     /// Stops the job under a ticket.
     Cancel(Hash),
+    /// What each tier is, and what it cost from day `since` on, counted
+    /// in days since 1970 (UTC).
+    Tiers {
+        /// The first day counted.
+        since: u64,
+    },
 }
 
 /// What the server answers.
@@ -130,6 +137,8 @@ pub enum Response {
     Refused(String),
     /// A job's state.
     Job(JobState),
+    /// The agent's tiers, fastest first; none if the server has no agent.
+    Tiers(Vec<TierState>),
 }
 
 /// One change in the feed.
@@ -195,6 +204,20 @@ pub struct Ask {
     pub ticket: Hash,
     /// The turn asked.
     pub turn: GlyphID,
+}
+
+/// What a tier is: its model, the tokens it cost over the period asked
+/// about, and whether its last answer came (or none was asked of it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TierState {
+    /// The model behind it.
+    pub model: String,
+    /// The tokens it read and wrote.
+    pub tokens: u64,
+    /// Which tier.
+    pub tier: Tier,
+    /// Whether its last answer came.
+    pub up: bool,
 }
 
 /// One side's introduction: who it is, the protocols it speaks, the newest
@@ -330,6 +353,10 @@ impl Encode for Request {
                 w.uint(9);
                 w.hash(ticket);
             },
+            Request::Tiers { since } => {
+                w.uint(10);
+                w.uint(*since);
+            },
         }
     }
 }
@@ -370,6 +397,7 @@ impl Decode for Request {
             }),
             8 => Request::Job(r.hash()?),
             9 => Request::Cancel(r.hash()?),
+            10 => Request::Tiers { since: r.uint()? },
             _ => return Err(Error::Range),
         })
     }
@@ -413,6 +441,13 @@ impl Encode for Response {
                 w.uint(6);
                 w.put(state);
             },
+            Response::Tiers(tiers) => {
+                w.uint(7);
+                w.uint(tiers.len() as u64);
+                tiers
+                    .iter()
+                    .for_each(|tier| w.put(tier));
+            },
         }
     }
 }
@@ -441,6 +476,13 @@ impl Decode for Response {
             },
             5 => Response::Refused(r.str()?),
             6 => Response::Job(r.get()?),
+            7 => {
+                let count = r.count()?;
+                let tiers = (0..count)
+                    .map(|_| r.get::<TierState>())
+                    .collect::<Result<Vec<TierState>>>()?;
+                Response::Tiers(tiers)
+            },
             _ => return Err(Error::Range),
         })
     }
@@ -534,6 +576,30 @@ impl Decode for JobState {
             2 => JobState::Failed(r.str()?),
             3 => JobState::Cancelled,
             _ => return Err(Error::Range),
+        })
+    }
+}
+
+impl Encode for TierState {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.tier);
+        w.str(&self.model);
+        w.uint(self.tokens);
+        w.bool(self.up);
+    }
+}
+
+impl Decode for TierState {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let tier = r.get()?;
+        let model = r.str()?;
+        let tokens = r.uint()?;
+        let up = r.bool()?;
+        Ok(TierState {
+            model,
+            tokens,
+            tier,
+            up,
         })
     }
 }
@@ -733,6 +799,13 @@ mod test {
             Message::Request(Request::Cancel(b)),
             Message::Response(Response::Job(JobState::Running)),
             Message::Response(Response::Job(JobState::Failed("no".into()))),
+            Message::Request(Request::Tiers { since: 20_000 }),
+            Message::Response(Response::Tiers(vec![TierState {
+                model: "claude-haiku-5-5".into(),
+                tokens: 1_200_000,
+                tier: Tier::Fast,
+                up: false,
+            }])),
             Message::Response(Response::Missing(vec![b])),
             Message::Response(Response::Ack { seq: 42 }),
             Message::Response(Response::Conflict { head: None }),

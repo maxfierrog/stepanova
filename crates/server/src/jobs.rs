@@ -29,10 +29,12 @@ use stepanova_core::hash::Hash;
 use stepanova_core::portal::Origin;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Reply;
+use stepanova_core::session::Tier;
 use stepanova_core::version;
 use stepanova_core::wire::Ask;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
+use stepanova_core::wire::TierState;
 use tiny_skia::Pixmap;
 
 use crate::Answerer;
@@ -56,7 +58,7 @@ impl Service {
         if let Some((state, _)) = self.tables().job(&ask.ticket)? {
             return Ok(Response::Job(state));
         }
-        let Some(answerer) = self.answerer.clone() else {
+        let Some(agent) = &self.agent else {
             return Ok(Response::Refused("No model is set up.".into()));
         };
         let version = self.version(ask.version)?;
@@ -87,8 +89,45 @@ impl Service {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(ask.ticket, Arc::clone(&stop));
         let service = Arc::clone(self);
+        let answerer = Arc::clone(&agent.answerer);
         thread::spawn(move || service.run(&ask, &prompt, &answerer, &stop));
         Ok(Response::Job(JobState::Running))
+    }
+
+    /// What each tier is, and what it cost from day `since` on; none if
+    /// the server has no agent.
+    pub(crate) fn tiers(&self, db: &Db, since: u64) -> Result<Response> {
+        let Some(agent) = &self.agent else {
+            return Ok(Response::Tiers(Vec::new()));
+        };
+        let failing = self
+            .failing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let tiers = db
+            .usage(since)?
+            .into_iter()
+            .map(|(tier, tokens)| TierState {
+                model: agent.models.of(tier).to_owned(),
+                up: !failing.contains(&tier),
+                tokens,
+                tier,
+            })
+            .collect();
+        Ok(Response::Tiers(tiers))
+    }
+
+    /// Notes whether tier `tier`'s last answer came.
+    fn note(&self, tier: Tier, came: bool) {
+        let mut failing = self
+            .failing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if came {
+            failing.remove(&tier);
+        } else {
+            failing.insert(tier);
+        }
     }
 
     /// Stops the job under `ticket`, if it is running: the job's state.
@@ -158,10 +197,14 @@ impl Service {
             .last()
             .map_or(&[][..], |said| &said.parts);
         let context = self.keep(asked)?;
-        let completion = answerer(prompt, stop)?;
-        let spent = (today(), prompt.params.tier);
+        let tier = prompt.params.tier;
+        let completion = answerer(prompt, stop);
+        if !stop.load(Ordering::Relaxed) {
+            self.note(tier, completion.is_ok());
+        }
+        let completion = completion?;
         self.tables()
-            .used(spent, completion.tokens)?;
+            .used(today(), tier, completion.tokens)?;
         if completion
             .markdown
             .trim()
@@ -252,11 +295,11 @@ impl Service {
 }
 
 /// Today, in days since 1970 (UTC).
-fn today() -> i64 {
+fn today() -> u64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    (now.as_secs() / 86_400) as i64
+    now.as_secs() / 86_400
 }
 
 #[cfg(test)]
@@ -264,12 +307,12 @@ mod test {
     use super::*;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Params;
-    use stepanova_core::session::Tier;
 
     use std::env;
     use std::fs;
     use std::path::PathBuf;
     use std::process;
+    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
     use std::time::Instant;
 
@@ -293,6 +336,9 @@ mod test {
     use stepanova_core::session::Turn;
     use stepanova_core::version::Head;
     use stepanova_core::version::Stamp;
+
+    use crate::Agent;
+    use crate::claude::Models;
     use stepanova_core::wire::Item;
     use stepanova_core::wire::Request;
 
@@ -364,9 +410,10 @@ mod test {
                 depth: Sp(1),
             })
         };
+        let models = Models::all("model");
         let service = Service::open(&dir)
             .unwrap()
-            .answering(answerer)
+            .answering(Agent { answerer, models })
             .drawing(Arc::new(draw));
         (Arc::new(service), dir)
     }
@@ -384,6 +431,67 @@ mod test {
             }
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn each_tier_tells_its_model_its_cost_and_whether_it_answers() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let answerer: Answerer = Arc::new(move |_: &Prompt, _: &AtomicBool| {
+            match counted.fetch_add(1, Ordering::Relaxed) {
+                0 => Ok(Completion {
+                    markdown: "Yes.".into(),
+                    model: "model".into(),
+                    tokens: 42,
+                }),
+                _ => Err(anyhow::anyhow!("Overloaded.")),
+            }
+        });
+        let (service, dir) = served("tiers", answerer);
+        let version = asked(&service);
+        let ask = |ticket: &[u8]| Ask {
+            session: DocID::new([3; 16]),
+            ticket: Hash::of(ticket),
+            turn: GlyphID(1),
+            version,
+        };
+        let tiers = |service: &Arc<Service>| match service
+            .handle(Request::Tiers { since: 0 })
+        {
+            Response::Tiers(tiers) => tiers,
+            other => panic!("tiers: {other:?}"),
+        };
+        let fresh = tiers(&service);
+        assert_eq!(fresh.len(), 3, "every tier, before any answer");
+        assert!(
+            fresh
+                .iter()
+                .all(|tier| tier.up && tier.tokens == 0)
+        );
+        service.handle(Request::Ask(ask(b"first")));
+        settled(&service, Hash::of(b"first"));
+        let strongest = |service| tiers(service)[2].clone();
+        assert_eq!(
+            strongest(&service),
+            TierState {
+                model: "model".into(),
+                tier: Tier::Strongest,
+                tokens: 42,
+                up: true,
+            }
+        );
+        service.handle(Request::Ask(ask(b"second")));
+        settled(&service, Hash::of(b"second"));
+        assert!(!strongest(&service).up, "its last answer failed");
+        let later = Request::Tiers { since: today() + 1 };
+        let Response::Tiers(later) = service.handle(later) else {
+            panic!("tiers");
+        };
+        assert_eq!(
+            later[2].tokens, 0,
+            "nothing counted from tomorrow"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

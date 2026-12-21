@@ -20,6 +20,7 @@ pub mod math;
 pub mod reply;
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
 use std::io::Read;
@@ -43,6 +44,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::objects::Objects;
+use stepanova_core::session::Tier;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::version::Head;
@@ -56,14 +58,13 @@ use stepanova_core::wire::Response;
 
 use crate::agent::Prompt;
 use crate::claude::Completion;
+use crate::claude::Models;
 use crate::db::Db;
 use crate::reply::Formula;
 
 /* CONSTANTS */
 
 const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
-
-/* API STRUCTURES */
 
 /* TYPE ALIASES */
 
@@ -76,10 +77,21 @@ pub type Answerer =
 /// picture, if it can.
 pub type Draw = Arc<dyn Fn(&str, bool) -> Option<Formula> + Send + Sync>;
 
+/* API STRUCTURES */
+
+/// The agent: what answers its questions, and the model behind each tier.
+pub struct Agent {
+    /// What answers.
+    pub answerer: Answerer,
+    /// The model behind each tier.
+    pub models: Models,
+}
+
 /// The server.
 pub struct Service {
     running: Mutex<HashMap<Hash, Arc<AtomicBool>>>,
-    answerer: Option<Answerer>,
+    failing: Mutex<HashSet<Tier>>,
+    agent: Option<Agent>,
     math: Option<Draw>,
     objects: Objects,
     db: Mutex<Db>,
@@ -107,16 +119,17 @@ impl Service {
             objects: Objects::open(&dir.join("objects"))?,
             running: Mutex::new(HashMap::new()),
             db: Mutex::new(db),
-            answerer: None,
+            failing: Mutex::default(),
+            agent: None,
             math: None,
             id,
         })
     }
 
-    /// The same server, answering the agent's questions with `answerer`.
-    pub fn answering(self, answerer: Answerer) -> Self {
+    /// The same server, with `agent` answering questions.
+    pub fn answering(self, agent: Agent) -> Self {
         Self {
-            answerer: Some(answerer),
+            agent: Some(agent),
             ..self
         }
     }
@@ -218,6 +231,7 @@ impl Service {
             Request::Mint { mint, doc } => self.mint(&mut db, doc, mint)?,
             Request::Cancel(ticket) => self.cancel(&mut db, ticket)?,
             Request::Ask(_) => unreachable!("asked above"),
+            Request::Tiers { since } => self.tiers(&db, since)?,
             Request::Job(ticket) => match db.job(&ticket)? {
                 Some((state, _)) => Response::Job(state),
                 None => Response::Refused("No such job.".into()),

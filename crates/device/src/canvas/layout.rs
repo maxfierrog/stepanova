@@ -2,8 +2,9 @@
 //!
 //! Where a document's frames sit in document space: a PDF's pages, read
 //! in a column, one under the other, centred on the widest, a small gap
-//! apart. A frame keeps its own space; the layout is only how the view
-//! arranges frames, so it is never stored.
+//! apart; or a session's turns, as the session arranges them. A frame keeps
+//! its own space; the layout is only how the view arranges frames, so it
+//! is never stored.
 
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Sp;
@@ -26,6 +27,17 @@ pub(crate) struct Layout {
 /* IMPLEMENTATIONS */
 
 impl Layout {
+    /// The `frames`, each a glyph, the top left corner of its space, and
+    /// its size.
+    pub(crate) fn new(frames: Vec<(GlyphID, Point, (Sp, Sp))>) -> Self {
+        let width = frames
+            .iter()
+            .map(|(.., (w, _))| *w)
+            .max()
+            .unwrap_or_default();
+        Self { frames, width }
+    }
+
     /// Pages of `sizes`, in order, in a column.
     pub(crate) fn column(sizes: &[(Sp, Sp)]) -> Self {
         let width = sizes
@@ -42,10 +54,7 @@ impl Layout {
                 Some((GlyphID::page(n), at, (w, h)))
             })
             .collect();
-        Self {
-            width: Sp(width),
-            frames,
-        }
+        Self::new(frames)
     }
 
     /// How many frames there are.

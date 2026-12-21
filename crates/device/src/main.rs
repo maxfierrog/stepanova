@@ -22,6 +22,7 @@ mod canvas {
     pub(crate) mod preview;
     pub(crate) mod reading;
     pub(crate) mod selection;
+    pub(crate) mod session;
 }
 mod library {
     pub(crate) mod about;

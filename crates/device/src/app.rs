@@ -33,6 +33,7 @@ use crate::canvas::panels;
 use crate::canvas::paper::Paper;
 use crate::canvas::reading::Reading;
 use crate::canvas::selection::Act;
+use crate::canvas::session::Turns;
 use crate::library::about;
 use crate::library::grid;
 use crate::library::picker;
@@ -289,11 +290,12 @@ impl App {
                 .chain(reports.try_iter())
                 .collect();
             let stop = batch.iter().position(exit);
-            let damage = batch
+            let mut damage: Vec<(Area, Class)> = batch
                 .into_iter()
                 .take(stop.unwrap_or(usize::MAX))
                 .filter_map(|r| self.report(r))
                 .collect();
+            damage.extend(self.desk.arrange());
             self.desk.save(&self.ports);
             self.frame(damage);
             self.due();
@@ -410,6 +412,7 @@ impl App {
             Id::Sidebar(sidebar::Id::Exit) => self.end(After::Return),
             Id::Picker(picker::Id::Close) => self.go(self.under),
             Id::Pane(id) => self.adjust(id),
+            Id::Picker(picker::Id::Session) => self.session(),
             Id::Picker(picker::Id::Blank) => self.blank(),
             Id::Canvas(id) => {
                 let outcome = self
@@ -624,6 +627,12 @@ impl App {
         self.go(View::Note)
     }
 
+    fn session(&mut self) -> Damage {
+        self.leave(Some(self.settings.thumbs()));
+        self.desk.session(self.size.0);
+        self.go(View::Note)
+    }
+
     /// Goes to `to`: opens its document unless it is open, shows the
     /// version it names, if any, read-only, and brings its region into
     /// view. What it needs is gathered first: if the version cannot be
@@ -674,16 +683,19 @@ impl App {
         damage
     }
 
-    /// The kind of paper `doc` is, with its book open if it is a PDF;
-    /// nothing if its book cannot be opened.
+    /// The kind of paper `doc` is, with its book open if it is a PDF and
+    /// its turns arranged if it is a session; nothing if its book cannot be
+    /// opened.
     fn paper(&self, doc: &Doc) -> Option<Paper> {
-        match pdf::media(doc) {
-            Some(media) => {
-                let book = self.ports.book(media)?;
-                Some(Paper::Book(Box::new(Reading::new(book))))
-            },
-            None => Some(Paper::Note),
+        if let Some(media) = pdf::media(doc) {
+            let book = self.ports.book(media)?;
+            return Some(Paper::Book(Box::new(Reading::new(book))));
         }
+        let paper = match Turns::new(doc) {
+            Some(turns) => Paper::Session(turns),
+            None => Paper::Note,
+        };
+        Some(paper)
     }
 
     /// Leaves the open note and opens `doc`, hidden or not, as links lead
@@ -814,8 +826,7 @@ impl App {
     fn strip(&self, area: Area, class: Class) -> Strip {
         let mut strip = Strip::new(area, class);
         if self.view == View::Note {
-            self.desk
-                .paint(&mut strip.pixels());
+            self.desk.paint(&mut strip);
         }
         strip.draw(&self.scene);
         strip

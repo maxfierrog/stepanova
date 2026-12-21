@@ -33,6 +33,7 @@ use stepanova_core::link::Key;
 use stepanova_core::link::Link;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
 use stepanova_core::path::Selector;
 use stepanova_core::portal;
 use stepanova_core::portal::Origin;
@@ -60,6 +61,8 @@ use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
 use crate::canvas::selection::Act;
 use crate::canvas::selection::Selection;
+use crate::canvas::session;
+use crate::canvas::session::Turns;
 use crate::os::clock::ago;
 use crate::os::clock::day;
 use crate::os::clock::stamp;
@@ -88,7 +91,7 @@ use crate::ui::ink;
 use crate::ui::ink::Nib;
 use crate::ui::ink::Shape;
 use crate::ui::paint::Class;
-use crate::ui::pixels::Pixels;
+use crate::ui::paint::Strip;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 use crate::ui::viewport::Viewport;
@@ -134,8 +137,10 @@ pub(crate) enum Id {
 
 /// What the desk holds of the note on it, all of it put down together when
 /// the note is left: the note and its entry, the past version on view, the
-/// PDF it reads, the card over it, what is chosen on it, the links that
-/// lead to it, and whether it is open at all, or gone with no working copy.
+/// kind of paper it is, the card over it, what is chosen on it, the links
+/// that lead to it, how many of its edits a session's turns were last
+/// arranged after, and whether it is open at all, or gone with no working
+/// copy.
 #[derive(Default)]
 struct Sheet {
     arrivals: Vec<Arrival>,
@@ -144,6 +149,7 @@ struct Sheet {
     regions: Vec<Region>,
     card: Option<Card>,
     past: Option<Past>,
+    arranged: u64,
     entry: Entry,
     note: Note,
     open: bool,
@@ -188,7 +194,7 @@ struct Entry {
     edited: Option<Instant>,
     print: Option<Print>,
     doc: Option<DocID>,
-    blank: Tree,
+    blank: Doc,
     meta: Meta,
     saved: u64,
     seq: u64,
@@ -210,6 +216,34 @@ impl Desk {
     pub(crate) fn blank(&mut self) {
         self.sheet = Sheet {
             open: true,
+            ..Sheet::default()
+        };
+    }
+
+    /// Puts a new AI session on the desk, its first turn open to writing
+    /// and fitted to a `width` pixel screen. Leave the old note first.
+    pub(crate) fn session(&mut self, width: i32) {
+        let blank = session::blank();
+        let Some(turns) = Turns::new(&blank) else {
+            return;
+        };
+        let mut note = Note::open(blank.clone(), Some(turns.shared()));
+        note.look(turns.fit(width));
+        let entry = Entry::blank();
+        let meta = Meta {
+            root: Root::Session,
+            ..entry.meta
+        };
+        let entry = Entry {
+            meta,
+            blank,
+            ..entry
+        };
+        self.sheet = Sheet {
+            paper: Paper::Session(turns),
+            open: true,
+            entry,
+            note,
             ..Sheet::default()
         };
     }
@@ -244,14 +278,10 @@ impl Desk {
         };
         let layout = paper.layout();
         let mut note = Note::open(loaded.doc, layout);
-        let view = match (paper.book(), open, meta.last) {
-            (Some(reading), Open::Last, Some(last)) => reading.resume(last),
-            (None, Open::Last, Some(last)) => {
-                Viewport::from(last, geom::Point::default())
-            },
-            (Some(reading), ..) => reading.fit(width),
-            (None, ..) => Viewport::default(),
-        };
+        let last = meta
+            .last
+            .filter(|_| matches!(open, Open::Last));
+        let view = paper.start(last, width);
         note.look(view);
         self.sheet = Sheet {
             open: true,
@@ -474,10 +504,7 @@ impl Desk {
             ..Entry::blank()
         };
         let layout = paper.layout();
-        let view = match paper.book() {
-            Some(reading) => reading.fit(width),
-            None => Viewport::default(),
-        };
+        let view = paper.start(None, width);
         let note = Note::open(version, layout);
         let head = origin.version.head;
         self.sheet = Sheet {
@@ -846,22 +873,47 @@ impl Desk {
         }
     }
 
-    /// Takes `stroke` as ink, unless the note cannot change: then only its
-    /// wet look is cleared.
+    /// Takes `stroke` as ink, unless the note, or the part of it under the
+    /// stroke, cannot change: then only its wet look is cleared.
     fn ink(&mut self, stroke: Stroke) -> (Area, Class) {
-        match self.access().writable() {
-            false => (
-                Shape::of(&stroke, &self.sheet.note.view()).bounds,
-                Class::Mark,
-            ),
-            true => (self.add(stroke), Class::Ui),
+        let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
+        let added = match self.access().writable() {
+            true => self.add(stroke),
+            false => None,
+        };
+        match added {
+            Some(area) => (area, Class::Ui),
+            None => (wet, Class::Mark),
         }
+    }
+
+    /// Arranges a session's turns anew if its note changed since they were
+    /// last arranged: the area to repaint, if any box moved or grew.
+    pub(crate) fn arrange(&mut self) -> Option<(Area, Class)> {
+        let edits = self.sheet.note.edits();
+        let Paper::Session(turns) = &mut self.sheet.paper else {
+            return None;
+        };
+        if self.sheet.arranged == edits {
+            return None;
+        }
+        self.sheet.arranged = edits;
+        let fresh = Turns::new(self.sheet.note.doc())?;
+        if fresh == *turns {
+            return None;
+        }
+        let area = turns.change(&fresh, &self.sheet.note.view());
+        self.sheet
+            .note
+            .arrange(fresh.shared());
+        *turns = fresh;
+        Some((area, Class::Ui))
     }
 
     /// Adds a finished stroke. A highlighter stroke across a PDF's text
     /// becomes a highlight of that text, repainted over where the wet
     /// stroke was; elsewhere it stays a stroke.
-    fn add(&mut self, stroke: Stroke) -> Area {
+    fn add(&mut self, stroke: Stroke) -> Option<Area> {
         let marks = match (
             ink::under(stroke.paint),
             self.sheet.paper.book_mut(),
@@ -875,10 +927,12 @@ impl Desk {
             return self.sheet.note.add(stroke);
         }
         let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
-        self.sheet
-            .note
-            .mark(marks)
-            .join(wet)
+        Some(
+            self.sheet
+                .note
+                .mark(marks)
+                .join(wet),
+        )
     }
 
     /// Erases the strokes near `at`, letting go of what is chosen.
@@ -1209,19 +1263,26 @@ impl Desk {
         }
     }
 
-    /// Paints the PDF's pages, if any, then stamps the strokes.
-    pub(crate) fn paint(&self, px: &mut Pixels) {
-        if let Some(reading) = self.sheet.paper.book() {
-            reading
-                .pages()
-                .paint(&self.sheet.note.view(), px);
+    /// Paints over the strip a book's pages, or a session's ground and
+    /// boxes, then stamps the strokes.
+    pub(crate) fn paint(&self, strip: &mut Strip) {
+        let view = self.sheet.note.view();
+        match &self.sheet.paper {
+            Paper::Book(reading) => {
+                reading
+                    .pages()
+                    .paint(&view, &mut strip.pixels());
+            },
+            Paper::Session(turns) => turns.paint(&view, strip),
+            Paper::Note => {},
         }
+        let px = &mut strip.pixels();
         self.shown().paint(px);
         if let Some(outline) = self
             .sheet
             .chosen
             .as_ref()
-            .and_then(|chosen| chosen.outline(&self.sheet.note.view()))
+            .and_then(|chosen| chosen.outline(&view))
         {
             outline.paint(px);
         }
@@ -1467,7 +1528,7 @@ impl Entry {
             return doc;
         }
         let doc = fresh();
-        let blank = (self.blank.clone(), 1);
+        let blank = (self.blank.tree(), self.blank.next());
         ports.create(doc, self.meta.clone(), blank);
         self.doc = Some(doc);
         doc
@@ -1504,7 +1565,7 @@ impl Entry {
         let now = stamp();
         let meta = Meta::new(format!("Note, {}", day(now)), now);
         Self {
-            blank: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+            blank: Doc::new(Body::Canvas),
             edited: None,
             print: None,
             doc: None,
@@ -2192,6 +2253,47 @@ pub(crate) mod test {
         assert!(left.is_some_and(|(_, _, picture)| picture.is_some()));
         desk.leave(&ports, (1620, 2160), Some(Open::First));
         assert!(tasks.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_session_reaches_the_store_as_one_and_grows_under_low_writing() {
+        let (ports, _cmds, tasks) = ports();
+        let mut desk = Desk::new();
+        desk.session(1620);
+        assert_eq!(desk.arrange(), None, "nothing written yet");
+        let mark = Mark::ink(Width::Medium, Color::Black);
+        let mut ink = Ink::new(mark, desk.sheet.note.view());
+        ink.push(Point::new(500, 1900), 100);
+        ink.push(Point::new(700, 1920), 100);
+        desk.retire(1, ink.glyph().unwrap(), &ports);
+        let grown = desk.arrange();
+        assert!(
+            grown.is_some_and(|(area, _)| !area.empty()),
+            "it grew"
+        );
+        assert_eq!(desk.arrange(), None, "once");
+        desk.save(&ports);
+        let Ok(Task::Create {
+            tree, meta, next, ..
+        }) = tasks.try_recv()
+        else {
+            panic!("a session created");
+        };
+        assert_eq!(meta.root, Root::Session);
+        assert!(matches!(tree.body, Body::Session(_)));
+        assert_eq!((tree.kids.len(), next), (1, 2), "one open turn");
+        assert!(matches!(
+            tasks.try_recv(),
+            Ok(Task::Journal { seq: 1, .. })
+        ));
+        assert_eq!(
+            desk.sheet
+                .note
+                .doc()
+                .kids(GlyphID(1))
+                .len(),
+            1
+        );
     }
 
     #[test]

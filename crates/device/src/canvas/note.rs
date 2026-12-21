@@ -76,6 +76,7 @@ pub(crate) struct Note {
     view: Viewport,
     log: Vec<Edit>,
     rubbing: bool,
+    edits: u64,
     doc: Doc,
 }
 
@@ -139,12 +140,26 @@ impl Note {
             done: Vec::new(),
             log: Vec::new(),
             rubbing: false,
+            edits: 0,
             layout,
             view,
             doc,
         };
         note.look(view);
         note
+    }
+
+    /// How many edits the note has taken since it opened, undoing and
+    /// redoing included.
+    pub(crate) fn edits(&self) -> u64 {
+        self.edits
+    }
+
+    /// Takes `layout` as where its frames sit, as when a session's turns
+    /// are arranged anew.
+    pub(crate) fn arrange(&mut self, layout: Arc<Layout>) {
+        self.layout = Some(layout);
+        self.look(self.view);
     }
 
     /// Looks at the note from `view`.
@@ -193,9 +208,10 @@ impl Note {
         self.view
     }
 
-    /// Appends a finished stroke. Returns the area to repaint, which is
-    /// empty unless the stroke must settle from its wet look.
-    pub(crate) fn add(&mut self, stroke: Stroke) -> Area {
+    /// Appends a finished stroke, unless the frame under it takes no
+    /// writing. Returns the area to repaint, which is empty unless the
+    /// stroke must settle from its wet look; nothing if it was refused.
+    pub(crate) fn add(&mut self, stroke: Stroke) -> Option<Area> {
         let settles = ink::settles(stroke.paint);
         let id = GlyphID(self.doc.next());
         let first = stroke.spots().next().map(|s| s.at);
@@ -218,10 +234,12 @@ impl Note {
             tree: Tree::leaf(id, Body::Stroke(stroke)),
             parent,
         };
+        let edits = self.edits;
         let area = self.record(edit);
-        match settles {
-            true => area,
-            false => Area::default(),
+        match (self.edits == edits, settles) {
+            (true, _) => None,
+            (false, true) => Some(area),
+            (false, false) => Some(Area::default()),
         }
     }
 
@@ -492,6 +510,7 @@ impl Note {
 
     fn run(&mut self, edit: &Edit) -> Option<(Area, Edit)> {
         let inverse = self.doc.apply(edit).ok()?;
+        self.edits += 1;
         self.log.push(edit.clone());
         Some((self.sync(edit), inverse))
     }
@@ -1207,9 +1226,10 @@ mod test {
     fn only_highlights_settle() {
         let mut note = Note::default();
         let mark = line(Mark::highlight(), (10, 10), (20, 10));
-        assert!(!note.add(mark).empty());
+        assert!(!note.add(mark).unwrap().empty());
         assert!(
             note.add(line(black(), (0, 0), (1, 1)))
+                .unwrap()
                 .empty()
         );
     }

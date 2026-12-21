@@ -1,7 +1,8 @@
 //! # Picker Module
 //!
 //! The document picker: a full screen headed "New", with a close button and
-//! one band per kind of document. Each band starts with its Blank tile.
+//! one band per kind of document, notes then AI sessions, a line between.
+//! Each band starts with its Blank tile.
 
 use std::hash::Hash;
 
@@ -22,6 +23,8 @@ const MARGIN: i32 = 60;
 /// The widgets of the picker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Id {
+    /// A new AI session.
+    Session,
     /// A new blank note.
     Blank,
     /// The close button.
@@ -48,6 +51,17 @@ where
     let band = Area::sized(MARGIN, 185, size.0 / 2, 41);
     widget::text(scene, id, band, "Note", HEADING, TEXT_PRIMARY);
     widget::tile(scene, Id::Blank.into(), (MARGIN, 269), "Blank");
+    widget::divider(scene, id, Area::sized(0, 1147, size.0, 2));
+    let band = Area::sized(MARGIN, 1201, size.0 / 2, 41);
+    widget::text(
+        scene,
+        id,
+        band,
+        "AI session",
+        HEADING,
+        TEXT_PRIMARY,
+    );
+    widget::tile(scene, Id::Session.into(), (MARGIN, 1285), "Blank");
     scene.hole(Area::sized(0, 0, size.0, size.1));
 }
 
@@ -62,7 +76,11 @@ mod test {
         let mut scene: Scene<Id> = Scene::new();
         view(&mut scene, (1620, 2160));
         assert_eq!(scene.hit(Point::new(200, 500)), Some(Id::Blank));
+        assert_eq!(
+            scene.hit(Point::new(200, 1500)),
+            Some(Id::Session)
+        );
         assert_eq!(scene.hit(Point::new(1552, 84)), Some(Id::Close));
-        assert_eq!(scene.hit(Point::new(800, 1500)), None);
+        assert_eq!(scene.hit(Point::new(800, 900)), None);
     }
 }

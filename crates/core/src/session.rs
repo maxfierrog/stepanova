@@ -547,10 +547,21 @@ fn sealed(r: &mut Reader<'_>) -> Result<Option<Stage>> {
     }
 }
 
-/// Whether glyph `id` of `doc` lies wholly below `line`: every spot of a
-/// stroke, every corner of a portal's frame where it is placed.
+/// Whether glyph `id` of `doc` lies wholly below `line`: all its
+/// `points`.
 pub fn beneath(doc: &Doc, id: GlyphID, line: &[Point]) -> bool {
-    let points: Vec<Point> = match doc.body(id) {
+    let points = points(doc, id);
+    !points.is_empty()
+        && points
+            .iter()
+            .all(|point| below(line, *point))
+}
+
+/// The points that place glyph `id` of `doc` in its parent's space: every
+/// spot of a stroke, every corner of a portal's frame where it is placed;
+/// none for anything else.
+pub fn points(doc: &Doc, id: GlyphID) -> Vec<Point> {
+    match doc.body(id) {
         Some(Body::Stroke(stroke)) => stroke
             .spots()
             .map(|spot| spot.at)
@@ -575,11 +586,7 @@ pub fn beneath(doc: &Doc, id: GlyphID, line: &[Point]) -> bool {
                 .unwrap_or_default()
         },
         _ => Vec::new(),
-    };
-    !points.is_empty()
-        && points
-            .iter()
-            .all(|point| below(line, *point))
+    }
 }
 
 /// Whether `point` is strictly below `line`: below every segment of it

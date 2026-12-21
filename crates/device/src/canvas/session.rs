@@ -1,0 +1,393 @@
+//! # Session Module
+//!
+//! An AI session on the desk, as in the session design: its turns in a
+//! column of boxes on the ground. A question's box is outlined; while it
+//! takes writing it reaches well below the writing, growing a screen at a
+//! time, and once sent it closes just under its cut, or under its writing
+//! if any is lower. An answer's box, and
+//! the sheet a sent question waits on, have no outline. Each turn is a
+//! frame whose writing is in its own space. Sizes follow the session's
+//! width, so a session looks the same whatever width it was made at.
+
+use std::sync::Arc;
+
+use stepanova_core::edit::Edit;
+use stepanova_core::geom;
+use stepanova_core::geom::Rect;
+use stepanova_core::geom::Scale;
+use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Tree;
+use stepanova_core::session;
+use stepanova_core::session::Session;
+use stepanova_core::session::Stage;
+use stepanova_core::session::Turn;
+
+use crate::canvas::layout::Layout;
+use crate::ui::geom::Area;
+use crate::ui::geom::Point;
+use crate::ui::paint::Strip;
+use crate::ui::scene::Look;
+use crate::ui::scene::Scene;
+use crate::ui::token::GROUND;
+use crate::ui::token::LINE_DEFAULT;
+use crate::ui::token::PAPER;
+use crate::ui::token::RADIUS_L;
+use crate::ui::token::STROKE_DEFAULT;
+use crate::ui::viewport::Viewport;
+
+/* CONSTANTS */
+
+/// Where the first turn's corner sits on the screen at fit width.
+const CORNER: (i32, i32) = (110, 60);
+/// The width of a turn, in pixels at fit width, at which the sizes below
+/// are given; a new session's turns are as wide at 100 % zoom.
+const DESIGN: i64 = 1340;
+/// The least height of a question's box while it takes writing.
+const OPEN: i64 = 2120;
+/// The screen's width not covered by turns at fit width.
+const BESIDE: i32 = 280;
+/// The room kept under the lowest writing in a question's box while it
+/// takes writing, and how much the box grows by at a time.
+const ROOM: i64 = 1080;
+/// The height of the sheet an answer waits on.
+const WAITING: i64 = 160;
+/// The gap before a question's box.
+const BEFORE: i64 = 40;
+/// The room under a sent question's cut.
+const BELOW: i64 = 55;
+/// The gap before an answer's box, or the sheet waiting for it.
+const AFTER: i64 = 16;
+
+/* API STRUCTURES */
+
+/// A session's turns, arranged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Turns {
+    bubbles: Vec<Bubble>,
+    layout: Arc<Layout>,
+    width: Sp,
+}
+
+/* STRUCTURES */
+
+/// A box on the ground, in document space: outlined if it is a
+/// question's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Bubble {
+    rect: Rect,
+    ring: bool,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Turns {
+    /// The turns of `doc`, arranged, if it is a session.
+    pub(crate) fn new(doc: &Doc) -> Option<Self> {
+        let Some(Body::Session(Session { width })) = doc.body(GlyphID::ROOT)
+        else {
+            return None;
+        };
+        let width = *width;
+        let px = |n: i64| n * width.0 / DESIGN;
+        let placed: Vec<(Option<GlyphID>, Bubble)> = doc
+            .kids(GlyphID::ROOT)
+            .iter()
+            .flat_map(|id| boxes(doc, *id, &px))
+            .scan(
+                None,
+                |end: &mut Option<i64>, (frame, height, ring)| {
+                    let gap = px(if ring { BEFORE } else { AFTER });
+                    let top = end.map_or(0, |end| end + gap);
+                    *end = Some(top + height);
+                    let rect = Rect {
+                        min: geom::Point::new(Sp(0), Sp(top)),
+                        max: geom::Point::new(width, Sp(top + height)),
+                    };
+                    Some((frame, Bubble { rect, ring }))
+                },
+            )
+            .collect();
+        let frames = placed
+            .iter()
+            .filter_map(|(frame, bubble)| {
+                let (min, max) = (bubble.rect.min, bubble.rect.max);
+                Some(((*frame)?, min, (width, Sp(max.y.0 - min.y.0))))
+            })
+            .collect();
+        Some(Self {
+            bubbles: placed
+                .into_iter()
+                .map(|(_, bubble)| bubble)
+                .collect(),
+            layout: Arc::new(Layout::new(frames)),
+            width,
+        })
+    }
+
+    /// Where the turns' frames sit, shared with the note.
+    pub(crate) fn shared(&self) -> Arc<Layout> {
+        Arc::clone(&self.layout)
+    }
+
+    /// The view that fits the turns to a `width` pixel screen, the first
+    /// at the top.
+    pub(crate) fn fit(&self, width: i32) -> Viewport {
+        let corner = Point::new(CORNER.0, CORNER.1);
+        Viewport::fit(self.width, width - BESIDE, corner)
+    }
+
+    /// Where `view` shows these turns and `other` differently.
+    pub(crate) fn change(&self, other: &Turns, view: &Viewport) -> Area {
+        let apart = |a: &Turns, b: &Turns| {
+            a.bubbles
+                .iter()
+                .filter(|bubble| !b.bubbles.contains(bubble))
+                .map(|bubble| area(view, bubble.rect))
+                .collect::<Vec<Area>>()
+        };
+        apart(self, other)
+            .into_iter()
+            .chain(apart(other, self))
+            .fold(Area::default(), Area::join)
+    }
+
+    /// Paints the ground, and the boxes on it, over the strip as `view`
+    /// shows them.
+    pub(crate) fn paint(&self, view: &Viewport, strip: &mut Strip) {
+        let mut scene = Scene::new();
+        scene.push((), strip.area, Look::fill(GROUND, 0.0));
+        self.bubbles
+            .iter()
+            .for_each(|bubble| {
+                let area = area(view, bubble.rect);
+                scene.push((), area, Look::fill(PAPER, RADIUS_L));
+                if bubble.ring {
+                    let ring =
+                        Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_L);
+                    scene.push((), area, ring);
+                }
+            });
+        strip.draw(&scene);
+    }
+}
+
+/// A new session: one turn, open to writing.
+pub(crate) fn blank() -> Doc {
+    let width = Scale::PANEL.sp(DESIGN);
+    let mut doc = Doc::new(Body::Session(Session { width }));
+    let turn = Body::Turn(Box::new(Turn::open()));
+    let first = Edit::Insert {
+        tree: Tree::leaf(GlyphID(1), turn),
+        parent: GlyphID::ROOT,
+        at: 0,
+    };
+    doc.apply(&first)
+        .expect("a new session takes its first turn");
+    doc
+}
+
+/// The boxes turn `id` of `doc` shows as, each with the frame it is, if
+/// any, its height, and whether it is a question's, sized by `px`.
+fn boxes(
+    doc: &Doc,
+    id: GlyphID,
+    px: &impl Fn(i64) -> i64,
+) -> Vec<(Option<GlyphID>, i64, bool)> {
+    let open = |line: &[geom::Point]| {
+        let need = lowest(doc, id, line) + px(ROOM);
+        let step = px(ROOM).max(1);
+        let steps = ((need - px(OPEN)).max(0) + step - 1) / step;
+        px(OPEN) + steps * px(ROOM)
+    };
+    let sent = |line: &[geom::Point]| lowest(doc, id, line) + px(BELOW);
+    match doc.turn(id) {
+        Some(Turn::Ask(Stage::Pending { cut, .. })) => vec![
+            (Some(id), sent(&cut.line), true),
+            (None, px(WAITING), false),
+        ],
+        Some(Turn::Ask(Stage::Answered { cut, .. })) => {
+            vec![(Some(id), sent(&cut.line), true)]
+        },
+        Some(Turn::Ask(Stage::Cut(cut))) => {
+            vec![(Some(id), open(&cut.line), true)]
+        },
+        Some(Turn::Ask(Stage::Open)) => vec![(Some(id), open(&[]), true)],
+        Some(Turn::Reply { .. }) => vec![(Some(id), px(WAITING), false)],
+        None => Vec::new(),
+    }
+}
+
+/// The lowest point of `line` and of the writing in turn `id` of `doc`, in
+/// the turn's space; the top if there is neither.
+fn lowest(doc: &Doc, id: GlyphID, line: &[geom::Point]) -> i64 {
+    doc.kids(id)
+        .iter()
+        .flat_map(|kid| session::points(doc, *kid))
+        .chain(line.iter().copied())
+        .map(|point| point.y.0)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Where `view` shows `rect`, in document space, on the screen.
+fn area(view: &Viewport, rect: Rect) -> Area {
+    let corner = view.px(rect.min);
+    let w = view.length(Sp(rect.max.x.0 - rect.min.x.0));
+    let h = view.length(Sp(rect.max.y.0 - rect.min.y.0));
+    Area::sized(corner.x, corner.y, w, h)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_core::hash::Hash;
+    use stepanova_core::session::Cut;
+    use stepanova_core::session::Effort;
+    use stepanova_core::session::Params;
+    use stepanova_core::session::Tier;
+
+    use crate::canvas::note::Note;
+    use crate::ui::ink::Color;
+    use crate::ui::ink::Ink;
+    use crate::ui::ink::Mark;
+    use crate::ui::ink::Width;
+
+    /// `n` pixels at 100 % zoom, in sp.
+    fn px(n: i64) -> Sp {
+        Scale::PANEL.sp(n)
+    }
+
+    /// A blank session with its first turn moved through `stages`.
+    fn staged(stages: Vec<Stage>) -> Doc {
+        let mut doc = blank();
+        stages
+            .into_iter()
+            .for_each(|stage| {
+                let body = Body::Turn(Box::new(Turn::Ask(stage)));
+                doc.apply(&Edit::Set {
+                    id: GlyphID(1),
+                    body,
+                })
+                .unwrap();
+            });
+        doc
+    }
+
+    /// Where `turns`' boxes sit on a Paper Pro's screen at fit width: the
+    /// top and foot of each, and whether it is outlined.
+    fn shown(turns: &Turns) -> Vec<(i32, i32, bool)> {
+        let view = turns.fit(1620);
+        turns
+            .bubbles
+            .iter()
+            .map(|b| {
+                (
+                    view.px(b.rect.min).y,
+                    view.px(b.rect.max).y,
+                    b.ring,
+                )
+            })
+            .collect()
+    }
+
+    /// A cut level at `y` pixels across a turn.
+    fn cut(y: i64) -> Cut {
+        Cut {
+            line: vec![
+                geom::Point::new(Sp(0), px(y)),
+                geom::Point::new(px(DESIGN), px(y)),
+            ],
+            params: Params {
+                effort: Effort::Medium,
+                tier: Tier::Balanced,
+            },
+        }
+    }
+
+    /// A stroke across a turn's space at `y` pixels.
+    fn stroke(y: i32) -> stepanova_core::glyph::Stroke {
+        let mark = Mark::ink(Width::Medium, Color::Black);
+        let mut ink = Ink::new(mark, Viewport::default());
+        ink.push(Point::new(100, y), 100);
+        ink.push(Point::new(300, y + 10), 100);
+        ink.glyph().unwrap()
+    }
+
+    #[test]
+    fn a_new_session_is_one_open_turn_reaching_past_the_screen() {
+        let turns = Turns::new(&blank()).unwrap();
+        assert_eq!(
+            shown(&turns),
+            [(60, 2180, true)],
+            "as in the design"
+        );
+        let corner = geom::Point::default();
+        assert_eq!(turns.layout.offset(GlyphID(1)), Some(corner));
+        let view = turns.fit(1620);
+        assert_eq!(view.px(corner), Point::new(110, 60));
+        let right = view
+            .px(turns.bubbles[0].rect.max)
+            .x;
+        assert_eq!(right, 1450, "as in the design");
+    }
+
+    #[test]
+    fn a_turn_grows_a_screen_at_a_time_as_writing_nears_its_foot() {
+        let mut doc = blank();
+        let low = Tree::leaf(GlyphID(2), Body::Stroke(stroke(1100)));
+        doc.apply(&Edit::Insert {
+            parent: GlyphID(1),
+            tree: low,
+            at: 0,
+        })
+        .unwrap();
+        let turns = Turns::new(&doc).unwrap();
+        assert_eq!(
+            shown(&turns),
+            [(60, 60 + OPEN as i32 + ROOM as i32, true)]
+        );
+    }
+
+    #[test]
+    fn a_sent_turn_closes_under_its_cut_over_the_sheet_awaiting_its_answer() {
+        let ticket = Hash::of(b"ticket");
+        let pending = staged(vec![
+            Stage::Cut(cut(556)),
+            Stage::Pending {
+                cut: cut(556),
+                ticket,
+            },
+        ]);
+        let turns = Turns::new(&pending).unwrap();
+        assert_eq!(
+            shown(&turns),
+            [(60, 671, true), (687, 847, false)],
+            "as in the design"
+        );
+        assert_eq!(
+            turns.layout.len(),
+            1,
+            "the sheet holds no writing"
+        );
+        let mut note = Note::open(pending, Some(turns.shared()));
+        assert_eq!(
+            note.add(stroke(200)),
+            None,
+            "a sent turn takes none"
+        );
+    }
+
+    #[test]
+    fn an_open_turn_takes_writing_in_its_own_space() {
+        let doc = blank();
+        let turns = Turns::new(&doc).unwrap();
+        let mut note = Note::open(doc, Some(turns.shared()));
+        assert!(note.add(stroke(200)).is_some());
+        assert_eq!(note.doc().kids(GlyphID(1)).len(), 1);
+        assert_eq!(note.edits(), 1);
+    }
+}

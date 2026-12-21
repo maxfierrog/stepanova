@@ -1,114 +1,87 @@
 //! # Desk Module
 //!
-//! The open note: its document, where it stands in the store, and the
-//! instruments in hand, which stay when another note is opened. Strokes,
-//! erasing, undo and redo, and pinches change it. Every edit goes to the
-//! journal as it is made, and the note is checkpointed after a quiet minute
-//! and whenever it is left. A new note reaches the store only with its first
-//! edit. Nothing is written on a locked note, on a past version on view,
-//! nor on the desk once its note is left, until another is put on it: the
-//! pen rests, and late ink is wiped. The Versions overlay mints versions of
-//! the note as it stands, shows past ones read-only in its place, and forks
-//! them into new documents.
+//! The desk: the note on it, as a sheet (see the sheet module), and the
+//! instruments in hand, which stay when another note is opened: the kit of
+//! tools and panels, the selection buffer, the link to the server, and the
+//! parameters new questions start with. The desk puts notes on and takes
+//! them off, and routes what the pen and taps do through the instrument in
+//! hand: strokes, cuts and selections, the panels and cards, and the
+//! agent's prompt. Nothing is written on a locked note, on a past version
+//! on view, nor on the desk once its note is left, until another is put on
+//! it: the pen rests, and late ink is wiped.
 
-use stepanova_core::capture;
-use stepanova_core::capture::Source;
-use stepanova_core::digest::Print;
-use stepanova_core::digest::digest;
-use stepanova_core::edit::Edit;
 use stepanova_core::geom;
 use stepanova_core::geom::Place;
-use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Named;
-use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Stroke;
-use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash as Digest;
-use stepanova_core::link;
 use stepanova_core::link::Key;
 use stepanova_core::link::Link;
-use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
-use stepanova_core::path::Selector;
 use stepanova_core::portal;
 use stepanova_core::portal::Origin;
-use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Open;
 use stepanova_core::session;
-use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Params;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
-use stepanova_core::version;
-use stepanova_core::version::Bump;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::JobState;
 use tiny_skia::Pixmap;
 
 use std::hash::Hash;
 use std::mem;
-use std::time::Duration;
 use std::time::Instant;
 
 use crate::canvas::buffer::Buffer;
-use crate::canvas::note::Note;
 use crate::canvas::panels;
-use crate::canvas::panels::Access;
 use crate::canvas::panels::Agent;
 use crate::canvas::panels::Kit;
-use crate::canvas::panels::Paging;
 use crate::canvas::panels::Prompt;
 use crate::canvas::panels::Tool;
 use crate::canvas::paper::Paper;
 use crate::canvas::selection::Act;
 use crate::canvas::selection::Selection;
-use crate::canvas::session::Turns;
 use crate::canvas::session::blank;
+use crate::canvas::sheet::Card;
+use crate::canvas::sheet::Entry;
+use crate::canvas::sheet::Past;
+use crate::canvas::sheet::Sheet;
+use crate::canvas::sheet::reach;
 use crate::os::clock::ago;
-use crate::os::clock::day;
 use crate::os::clock::stamp;
-use crate::os::random::fresh;
 use crate::overlay::destinations;
-use crate::overlay::destinations::Ask as Lead;
 use crate::overlay::destinations::Destinations;
 use crate::overlay::destinations::Row;
 use crate::overlay::outline;
 use crate::overlay::versions;
 use crate::overlay::versions::Ask;
-use crate::overlay::versions::Timeline;
-use crate::overlay::versions::Versions;
 use crate::ports::Arrival;
 use crate::ports::Cmd;
 use crate::ports::Loaded;
-use crate::ports::Location;
-use crate::ports::Minting;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::reader::worker::Done;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
-use crate::ui::ink;
 use crate::ui::ink::Nib;
 use crate::ui::ink::Shape;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
-use crate::ui::viewport::Viewport;
 use crate::ui::widget;
 use crate::ui::widget::LINK;
 
 /* CONSTANTS */
 
-const QUIET: Duration = Duration::from_secs(60);
 const TAB: (i32, i32) = (10, 23);
-const DPI: f32 = 229.0 / 72.0;
 const STEPS: u32 = 1024;
 const BOX: i32 = 24;
 
@@ -143,72 +116,6 @@ pub(crate) enum Id {
 
 /* STRUCTURES */
 
-/// What the desk holds of the note on it, all of it put down together when
-/// the note is left: the note and its entry, the past version on view, the
-/// kind of paper it is, the card over it, what is chosen on it, the links
-/// that lead to it, how many of its edits a session's turns were last
-/// arranged after, and whether it is open at all, or gone with no working
-/// copy.
-#[derive(Default)]
-struct Sheet {
-    arrivals: Vec<Arrival>,
-    chosen: Option<Selection>,
-    paper: Paper,
-    regions: Vec<Region>,
-    card: Option<Card>,
-    past: Option<Past>,
-    arranged: u64,
-    entry: Entry,
-    note: Note,
-    open: bool,
-    gone: bool,
-}
-
-/// A region of the note that links lead to: their shared key, where the
-/// region lies in document space, and the links, newest first.
-struct Region {
-    arrivals: Vec<Arrival>,
-    rect: geom::Rect,
-    key: Key,
-}
-
-/// What a capture is taken over: the shape in the space of what it was
-/// chosen from, and what lies under it, if anything: a page's raster, with
-/// its image.
-struct Ground {
-    image: Option<Pixmap>,
-    under: Option<Body>,
-    shape: geom::Shape,
-}
-
-/// The card open over the note, if any: one at a time, each closed by its
-/// close button, a tap outside it, or leaving the note.
-enum Card {
-    Destinations(Destinations),
-    Versions(Versions),
-    /// The outline, from its first entry shown, once scrolled.
-    Outline(Option<usize>),
-}
-
-/// A past version on view, read-only, in place of the working copy: what
-/// checkpoint `head` holds.
-struct Past {
-    paper: Option<Paper>,
-    head: Digest,
-    note: Note,
-}
-
-/// Where the open note stands in the store.
-struct Entry {
-    print: Option<(u64, Print)>,
-    edited: Option<Instant>,
-    doc: Option<DocID>,
-    blank: Doc,
-    meta: Meta,
-    saved: u64,
-    seq: u64,
-}
-
 /* IMPLEMENTATIONS */
 
 impl Desk {
@@ -233,27 +140,6 @@ impl Desk {
     pub(crate) fn link(&mut self, online: bool, ports: &Ports) {
         self.online = online;
         self.arm(ports);
-    }
-
-    /// Whether `doc` is the note on the desk.
-    pub(crate) fn holds(&self, doc: DocID) -> bool {
-        self.sheet.open && self.sheet.entry.doc == Some(doc)
-    }
-
-    /// Ends question `asked` of the session on the desk as `state` says
-    /// its job ended, journaled: its answer placed, or its turn returned
-    /// to its cutoff. Returns the area to repaint, if anything changed.
-    pub(crate) fn answered(
-        &mut self,
-        asked: &Asked,
-        state: JobState,
-        ports: &Ports,
-    ) -> Option<(Area, Class)> {
-        let doc = self.sheet.note.doc();
-        let edit = session::settle(doc, asked, state.ended()?)?;
-        let area = self.sheet.note.apply(&edit)?;
-        self.save(ports);
-        Some((area, Class::Ui))
     }
 
     /// Puts a new, empty note on the desk. Leave the old one first.
@@ -323,23 +209,6 @@ impl Desk {
         meta
     }
 
-    /// Fetches the images the note on view's rasters show and it lacks, and
-    /// asks for the pages the open PDF shows in `frame` and is missing.
-    pub(crate) fn prepare(&mut self, frame: Area, ports: &Ports) {
-        match &mut self.sheet.past {
-            Some(past) => past.note.develop(ports),
-            None => self.sheet.note.develop(ports),
-        }
-        let view = self.sheet.note.view();
-        self.sheet
-            .paper
-            .prepare(&view, frame, ports);
-        let past = self.sheet.past.as_mut();
-        if let Some(paper) = past.and_then(|past| past.paper.as_mut()) {
-            paper.prepare(&view, frame, ports);
-        }
-    }
-
     /// Takes back the buffer the store kept, newest first, fetching the
     /// images its entries' rasters show for their miniatures.
     pub(crate) fn restore(&mut self, kept: portal::Buffer, ports: &Ports) {
@@ -369,107 +238,6 @@ impl Desk {
         }
     }
 
-    /// Takes `arrivals` as the links other documents hold to this one,
-    /// each with the document holding it.
-    pub(crate) fn arrive(&mut self, arrivals: Vec<Arrival>) {
-        self.sheet.arrivals = arrivals;
-        self.regroup();
-    }
-
-    /// Gathers the links that lead to the note, from other documents and
-    /// from this one, by the region they lead to, newest first, each
-    /// region placed in document space.
-    fn regroup(&mut self) {
-        let Some(doc) = self.sheet.entry.doc else {
-            self.sheet.regions = Vec::new();
-            return;
-        };
-        let meta = &self.sheet.entry.meta;
-        let (title, root) = (&meta.title, meta.root);
-        let own = self
-            .sheet
-            .entry
-            .meta
-            .links
-            .iter()
-            .filter(|link| link.path.doc == doc)
-            .map(|link| Arrival {
-                title: title.clone(),
-                link: link.clone(),
-                from: doc,
-                root,
-            });
-        let all: Vec<Arrival> = self
-            .sheet
-            .arrivals
-            .iter()
-            .cloned()
-            .chain(own)
-            .collect();
-        self.sheet.regions = link::groups(all, |arrival| &arrival.link)
-            .into_iter()
-            .filter_map(|(key, arrivals)| {
-                let path = &arrivals.first()?.link.path;
-                let Selector::Shape(shape) = &path.sel else {
-                    return None;
-                };
-                let rect = shape
-                    .bounds()
-                    .moved(self.corner(key.leaf)?);
-                Some(Region {
-                    arrivals,
-                    rect,
-                    key,
-                })
-            })
-            .collect();
-    }
-
-    /// The region links lead to under `key`, if the note has one.
-    fn region(&self, key: Key) -> Option<&Region> {
-        self.sheet
-            .regions
-            .iter()
-            .find(|region| region.key == key)
-    }
-
-    /// Goes to `arrival`: the frame its link sits in, on the working copy
-    /// of the document holding it.
-    fn reach(arrival: &Arrival) -> Outcome {
-        let to = Location {
-            region: Some((GlyphID::ROOT, arrival.link.frame)),
-            version: None,
-            doc: arrival.from,
-        };
-        Outcome::Open(to, None)
-    }
-
-    /// Applies a tap on the card of a region's destinations.
-    fn lead(&mut self, id: destinations::Id) -> Outcome {
-        let Some(Card::Destinations(card)) = &mut self.sheet.card else {
-            return Outcome::Drawn(None);
-        };
-        let key = card.key;
-        let arrivals = self
-            .sheet
-            .regions
-            .iter()
-            .find(|region| region.key == key)
-            .map_or(&[][..], |region| &region.arrivals);
-        match card.tap(id, arrivals.len()) {
-            Lead::Go(n) => {
-                let to = arrivals.get(n).map(Desk::reach);
-                self.sheet.card = None;
-                to.unwrap_or(Outcome::Drawn(None))
-            },
-            Lead::Close => {
-                self.sheet.card = None;
-                Outcome::Drawn(None)
-            },
-            Lead::Nothing => Outcome::Drawn(None),
-        }
-    }
-
     /// Applies a tap on the note's widgets, on a `size` screen.
     pub(crate) fn tap(
         &mut self,
@@ -479,20 +247,22 @@ impl Desk {
     ) -> Outcome {
         match id {
             Id::Panel(panels::Id::Version) => {
-                self.versions(ports);
+                self.sheet.versions(ports);
                 Outcome::Drawn(None)
             },
             Id::Panel(id) => Outcome::Drawn(self.panel(id, ports, size)),
-            Id::Outline(id) => Outcome::Drawn(self.choose(id, ports, size)),
+            Id::Outline(id) => {
+                Outcome::Drawn(self.sheet.choose(id, ports, size))
+            },
             Id::Versions(id) => self.revise(id, ports, size),
             Id::Menu(act) => Outcome::Drawn(self.act(act, ports)),
-            Id::Back(id) => match self.origin(id) {
+            Id::Back(id) => match self.sheet.origin(id) {
                 Some(origin) => Outcome::Back(Box::new(origin)),
                 None => Outcome::Drawn(None),
             },
-            Id::Forward(key) => match self.region(key) {
+            Id::Forward(key) => match self.sheet.region(key) {
                 Some(region) if region.arrivals.len() == 1 => {
-                    Desk::reach(&region.arrivals[0])
+                    reach(&region.arrivals[0])
                 },
                 Some(_) => {
                     let card = Destinations::new(key);
@@ -501,15 +271,7 @@ impl Desk {
                 },
                 None => Outcome::Drawn(None),
             },
-            Id::Destinations(id) => self.lead(id),
-        }
-    }
-
-    /// Where link `id` on view came from.
-    fn origin(&self, id: GlyphID) -> Option<Origin> {
-        match self.shown().doc().body(id) {
-            Some(Body::Portal(portal)) => Some(portal.origin.clone()),
-            _ => None,
+            Id::Destinations(id) => self.sheet.lead(id),
         }
     }
 
@@ -554,46 +316,7 @@ impl Desk {
             entry,
             ..Sheet::default()
         };
-        self.look(view);
-    }
-
-    /// Where the space of glyph `owner` starts in the note's: the origin
-    /// for the root, a page's corner for a page.
-    fn corner(&self, owner: GlyphID) -> Option<geom::Point> {
-        if owner == GlyphID::ROOT {
-            return Some(geom::Point::default());
-        }
-        self.shown()
-            .layout()?
-            .offset(owner)
-    }
-
-    /// Scrolls the note so that `region`, in the space of the glyph it lies
-    /// in, sits in the middle of a `size` screen, or at its top if it is
-    /// taller; sideways too, if it is not already across the screen.
-    pub(crate) fn bring(
-        &mut self,
-        (owner, region): (GlyphID, geom::Rect),
-        ports: &Ports,
-        size: (i32, i32),
-    ) {
-        let Some(corner) = self.corner(owner) else {
-            return;
-        };
-        let region = region.moved(corner);
-        let view = self.sheet.note.view();
-        let (wide, tall) = (
-            view.length(region.max.x - region.min.x),
-            view.length(region.max.y - region.min.y),
-        );
-        let row = ((size.1 - tall) / 2).max(0);
-        let view = view.top(region.min.y, row);
-        let (from, to) = (view.px(region.min).x, view.px(region.max).x);
-        let view = match from >= 0 && to < size.0 {
-            true => view,
-            false => view.left(region.min.x, ((size.0 - wide) / 2).max(0)),
-        };
-        self.go(view, ports, size);
+        self.sheet.look(view);
     }
 
     /// Chooses what `stroke`, drawn with the selecting instrument in hand,
@@ -603,10 +326,10 @@ impl Desk {
     fn select(&mut self, stroke: &Stroke) -> (Area, Class) {
         let view = self.sheet.note.view();
         let wet = Shape::of(stroke, &view).bounds;
-        let before = self.outlined();
+        let before = self.sheet.outlined();
         self.sheet.chosen =
             Selection::drawn(stroke, self.kit.held).and_then(|shape| {
-                let (owner, glyphs) = self.shown().chosen(&shape);
+                let (owner, glyphs) = self.sheet.shown().chosen(&shape);
                 let page = self.sheet.paper.whole();
                 let some = page || !glyphs.is_empty();
                 some.then_some(Selection {
@@ -617,7 +340,7 @@ impl Desk {
             });
         (
             wet.join(before)
-                .join(self.outlined()),
+                .join(self.sheet.outlined()),
             Class::Mark,
         )
     }
@@ -630,7 +353,8 @@ impl Desk {
             .spots()
             .map(|spot| spot.at)
             .collect();
-        let writable = self.access().writable() && !self.sheet.paper.whole();
+        let writable =
+            self.sheet.access().writable() && !self.sheet.paper.whole();
         let entry = self
             .buffer
             .chosen()
@@ -656,126 +380,6 @@ impl Desk {
             .paste(&entry, place?)
     }
 
-    /// A portal of what is chosen, linked if `linked`, stamped with the
-    /// version it comes from: the past version on view; for a link, the
-    /// latest version, minted first if the note changed since; for a copy,
-    /// a checkpoint taken now under the latest version's number. With it,
-    /// the image of the page it holds, if it was taken from one.
-    fn capture(
-        &mut self,
-        chosen: &Selection,
-        linked: bool,
-        ports: &Ports,
-    ) -> Option<(Tree, Option<Pixmap>)> {
-        let doc = self.sheet.entry.doc?;
-        let ground = self.ground(chosen, ports)?;
-        let mints = &self.sheet.entry.meta.mints;
-        let version = match &self.sheet.past {
-            Some(past) => {
-                let mint = mints
-                    .iter()
-                    .find(|mint| mint.head == past.head)?;
-                Stamped {
-                    number: mint.number,
-                    head: past.head,
-                }
-            },
-            None if linked => self.latest(ports)?,
-            None => {
-                self.save(ports);
-                let content = self.sheet.note.doc();
-                let head = self
-                    .sheet
-                    .entry
-                    .stamp(content, ports)?;
-                let last = self.sheet.entry.meta.mints.last();
-                let number = last
-                    .map(|mint| mint.number)
-                    .unwrap_or_default();
-                Stamped { number, head }
-            },
-        };
-        let source = Source {
-            cite: self.sheet.entry.meta.title.clone(),
-            when: stamp(),
-            version,
-            doc,
-        };
-        let content = self.shown().doc();
-        let owner = (chosen.owner, ground.under);
-        let taken = (&ground.shape, chosen.glyphs.as_slice());
-        let entry = capture::capture(content, owner, taken, &source, linked)?;
-        Some((entry, ground.image))
-    }
-
-    /// Whether what is chosen may change: the note may, and nothing chosen
-    /// is frozen, as a sent question is.
-    fn changes(&self, chosen: &Selection) -> bool {
-        let doc = self.sheet.note.doc();
-        let thawed = chosen
-            .glyphs
-            .iter()
-            .all(|id| !doc.frozen(*id));
-        self.access().writable() && thawed
-    }
-
-    /// What a capture of `chosen` is taken over: its shape in the space of
-    /// what it was chosen from, and on a page, an image of what the page
-    /// shows within it, put in the store.
-    fn ground(&self, chosen: &Selection, ports: &Ports) -> Option<Ground> {
-        let corner = self.corner(chosen.owner)?;
-        let back = -corner;
-        let shape = chosen.shape.moved(back);
-        let (Some(reading), Some(page)) =
-            (self.sheet.paper.book(), chosen.owner.number())
-        else {
-            return Some(Ground {
-                image: None,
-                under: None,
-                shape,
-            });
-        };
-        let region = shape.bounds();
-        let scale = DPI.max(self.sheet.note.view().density());
-        let book = reading.pages().book();
-        let (png, image) = book.png(page as usize, region, scale)?;
-        let raster = Raster {
-            height: region.max.y - region.min.y,
-            width: region.max.x - region.min.x,
-            px: (image.width(), image.height()),
-            png: ports.put(png)?,
-        };
-        Some(Ground {
-            under: Some(Body::Raster(raster)),
-            image: Some(image),
-            shape,
-        })
-    }
-
-    /// The latest version of the working copy, minted first as a patch if
-    /// the copy changed since.
-    fn latest(&mut self, ports: &Ports) -> Option<Stamped> {
-        self.save(ports);
-        let print = self
-            .sheet
-            .entry
-            .print(self.sheet.note.doc())?;
-        if !version::fresh(&print, &self.sheet.entry.meta.mints) {
-            self.mint(Bump::Patch, "Linked".into(), ports);
-        }
-        let mint = self
-            .sheet
-            .entry
-            .meta
-            .mints
-            .last()?;
-        let current = version::fresh(&print, &self.sheet.entry.meta.mints);
-        current.then_some(Stamped {
-            number: mint.number,
-            head: mint.head,
-        })
-    }
-
     /// Does `act` to what is chosen. Returns the area to repaint.
     fn act(&mut self, act: Act, ports: &Ports) -> Option<(Area, Class)> {
         let chosen = self.sheet.chosen.take()?;
@@ -783,7 +387,7 @@ impl Desk {
             .outline(&self.sheet.note.view())
             .map_or(Area::default(), |shape| shape.bounds);
         match act {
-            Act::Delete if self.access().writable() => {
+            Act::Delete if self.sheet.access().writable() => {
                 let gone = self
                     .sheet
                     .note
@@ -795,7 +399,9 @@ impl Desk {
                 None
             },
             Act::Copy | Act::Link => {
-                let entry = self.capture(&chosen, act == Act::Link, ports);
+                let entry =
+                    self.sheet
+                        .capture(&chosen, act == Act::Link, ports);
                 if let Some((entry, image)) = entry {
                     self.buffer
                         .take(entry, image.as_ref());
@@ -805,7 +411,7 @@ impl Desk {
             },
             Act::Delete => Some((outline, Class::Mark)),
             Act::Raise | Act::Lower | Act::Top | Act::Bottom => {
-                let writable = self.changes(&chosen);
+                let writable = self.sheet.changes(&chosen);
                 let moved = match (writable, chosen.glyphs.as_slice()) {
                     (true, [id]) => self.sheet.note.restack(*id, act),
                     _ => Area::default(),
@@ -814,62 +420,6 @@ impl Desk {
                 Some((moved.join(outline), Class::Mark))
             },
         }
-    }
-
-    /// Lets go of what is chosen, as an edit, another instrument, or
-    /// another note on view does. Returns where its outline showed.
-    fn unchoose(&mut self) -> Area {
-        let outline = self.outlined();
-        self.sheet.chosen = None;
-        outline
-    }
-
-    /// Where the selection's outline shows, if anything is chosen.
-    fn outlined(&self) -> Area {
-        self.sheet
-            .chosen
-            .as_ref()
-            .and_then(|chosen| chosen.outline(&self.sheet.note.view()))
-            .map_or(Area::default(), |shape| shape.bounds)
-    }
-
-    /// Applies a tap on the outline overlay: an entry goes to its page and
-    /// closes it, as do Close and a tap outside; the card itself keeps it.
-    fn choose(
-        &mut self,
-        id: outline::Id,
-        ports: &Ports,
-        size: (i32, i32),
-    ) -> Option<(Area, Class)> {
-        if id == outline::Id::Card {
-            return None;
-        }
-        self.sheet.card = None;
-        let reading = self.sheet.paper.book()?;
-        let outline::Id::Entry(n) = id else {
-            return None;
-        };
-        let page = reading.contents().get(n)?.page?;
-        let view = reading.reach(&self.sheet.note.view(), page)?;
-        Some(self.go(view, ports, size))
-    }
-
-    /// Takes a rendered page; returns where it shows, to repaint, as
-    /// interface while a card is over the note so the card does not flash.
-    pub(crate) fn accept(&mut self, done: Done) -> Option<(Area, Class)> {
-        let (page, view) = (done.page, self.sheet.note.view());
-        let class = match self.sheet.card {
-            Some(_) => Class::Ui,
-            None => Class::Page,
-        };
-        let pages = self
-            .sheet
-            .paper
-            .book_mut()?
-            .pages_mut();
-        pages
-            .accept(done)
-            .then(|| (pages.area(&view, page), class))
     }
 
     /// Tells the screen how to show the note and what the pen does.
@@ -885,7 +435,7 @@ impl Desk {
             .agent()
             .is_some_and(|agent| agent.cuts);
         self.kit.suit(cuts);
-        let live = self.access().writable() || self.kit.held.selects();
+        let live = self.sheet.access().writable() || self.kit.held.selects();
         let nib = match live && self.sheet.open {
             true => self.kit.nib(),
             false => Nib::Rest,
@@ -905,7 +455,7 @@ impl Desk {
         let retired = |ports: &Ports| ports.show(Cmd::Retire(seq));
         match self.kit.held {
             Tool::Highlighter | Tool::Eraser | Tool::Pen => {
-                let damage = self.ink(stroke);
+                let damage = self.sheet.ink(stroke);
                 retired(ports);
                 damage
             },
@@ -928,20 +478,6 @@ impl Desk {
                 self.arm(ports);
                 (wet.join(placed), Class::Mark)
             },
-        }
-    }
-
-    /// Takes `stroke` as ink, unless the note, or the part of it under the
-    /// stroke, cannot change: then only its wet look is cleared.
-    fn ink(&mut self, stroke: Stroke) -> (Area, Class) {
-        let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
-        let added = match self.access().writable() {
-            true => self.add(stroke),
-            false => None,
-        };
-        match added {
-            Some(area) => (area, Class::Ui),
-            None => (wet, Class::Mark),
         }
     }
 
@@ -976,7 +512,7 @@ impl Desk {
         if !self.sheet.paper.agent() {
             return None;
         }
-        let cuts = self.access().writable() && self.online;
+        let cuts = self.sheet.access().writable() && self.online;
         let doc = self.sheet.note.doc();
         let prompt = match (session::last(doc), cuts) {
             (Some((_, Turn::Ask(Stage::Pending { .. }))), true) => {
@@ -1010,7 +546,7 @@ impl Desk {
         if let Some(edit) = closed.or(retuned) {
             self.sheet.note.apply(&edit)?;
         }
-        self.save(ports);
+        self.sheet.save(ports);
         let id = self.sheet.entry.doc?;
         let head = self
             .sheet
@@ -1020,80 +556,9 @@ impl Desk {
         let doc = self.sheet.note.doc();
         let (asked, edit) = session::send(doc, id, head, seq + 1)?;
         let area = self.sheet.note.apply(&edit)?;
-        self.save(ports);
+        self.sheet.save(ports);
         ports.pose(asked.doc);
         Some((area, Class::Ui))
-    }
-
-    /// Takes back the session's question waiting for its answer, its turn
-    /// returned to its cutoff.
-    fn retract(&mut self, ports: &Ports) -> Option<(Area, Class)> {
-        let (_, edit) = session::withdraw(self.sheet.note.doc())?;
-        let area = self.sheet.note.apply(&edit)?;
-        self.save(ports);
-        ports.retract();
-        Some((area, Class::Ui))
-    }
-
-    /// Arranges a session's turns anew if its note changed since they were
-    /// last arranged: the area to repaint, if any box moved or grew.
-    pub(crate) fn arrange(&mut self) -> Option<(Area, Class)> {
-        let edits = self.sheet.note.edits();
-        let Paper::Session(turns) = &mut self.sheet.paper else {
-            return None;
-        };
-        if self.sheet.arranged == edits {
-            return None;
-        }
-        self.sheet.arranged = edits;
-        let fresh = Turns::new(self.sheet.note.doc(), Some(&*turns))?;
-        if fresh == *turns {
-            return None;
-        }
-        let area = turns.change(&fresh, &self.sheet.note.view());
-        self.sheet
-            .note
-            .arrange(fresh.shared());
-        *turns = fresh;
-        Some((area, Class::Ui))
-    }
-
-    /// Adds a finished stroke. A highlighter stroke across a PDF's text
-    /// becomes a highlight of that text, repainted over where the wet
-    /// stroke was; elsewhere it stays a stroke.
-    fn add(&mut self, stroke: Stroke) -> Option<Area> {
-        let doc = self.sheet.note.doc();
-        let marks = match ink::under(stroke.paint) {
-            true => self
-                .sheet
-                .paper
-                .highlight(&stroke, doc),
-            false => Vec::new(),
-        };
-        if marks.is_empty() {
-            return self.sheet.note.add(stroke);
-        }
-        let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
-        Some(
-            self.sheet
-                .note
-                .mark(marks)
-                .join(wet),
-        )
-    }
-
-    /// Erases the strokes near `at`, letting go of what is chosen.
-    pub(crate) fn erase(&mut self, at: Point) -> (Area, Class) {
-        if !self.access().writable() {
-            return (Area::default(), Class::Mark);
-        }
-        let erased = self.sheet.note.erase(at);
-        (erased.join(self.unchoose()), Class::Mark)
-    }
-
-    /// Ends an eraser contact, closing its undo step.
-    pub(crate) fn lift(&mut self) {
-        self.sheet.note.lift();
     }
 
     /// Applies a tap on the note's panels on a `size` screen.
@@ -1104,7 +569,7 @@ impl Desk {
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
         match id {
-            panels::Id::Paging(turn) => self.turn(turn, ports, size),
+            panels::Id::Paging(turn) => self.sheet.turn(turn, ports, size),
             panels::Id::Entry(n) => {
                 self.buffer.choose(n);
                 None
@@ -1117,126 +582,28 @@ impl Desk {
                 None
             },
             panels::Id::Undo | panels::Id::Redo
-                if !self.access().writable() =>
+                if !self.sheet.access().writable() =>
             {
                 None
             },
             panels::Id::Prompt => match self.agent()?.prompt {
-                Prompt::Cancel => self.retract(ports),
+                Prompt::Cancel => self.sheet.retract(ports),
                 Prompt::Send => self.send(ports),
                 Prompt::Idle => None,
             },
             panels::Id::Undo => {
                 let undone = self.sheet.note.undo();
-                Some((undone.join(self.unchoose()), Class::Mark))
+                Some((undone.join(self.sheet.unchoose()), Class::Mark))
             },
             panels::Id::Redo => {
                 let redone = self.sheet.note.redo();
-                Some((redone.join(self.unchoose()), Class::Mark))
+                Some((redone.join(self.sheet.unchoose()), Class::Mark))
             },
             _ => {
                 self.kit.tap(id)?;
                 self.arm(ports);
-                Some((self.unchoose(), Class::Mark))
+                Some((self.sheet.unchoose(), Class::Mark))
             },
-        }
-    }
-
-    /// Scrolls the card over the note, if it scrolls, after a drag of `dy`
-    /// pixels down on a `size` screen; the note itself moves with two
-    /// fingers.
-    pub(crate) fn drag(&mut self, dy: i32, size: (i32, i32)) {
-        let card = match self.sheet.card.take() {
-            Some(Card::Versions(mut versions)) => {
-                versions.drag(dy, size, &self.timeline());
-                Some(Card::Versions(versions))
-            },
-            Some(Card::Outline(first)) => {
-                Some(Card::Outline(self.scrolled(first, dy, size)))
-            },
-            other => other,
-        };
-        self.sheet.card = card;
-    }
-
-    /// The outline's first entry shown after a drag of `dy` pixels down on
-    /// a `size` screen, from `first`.
-    fn scrolled(
-        &self,
-        first: Option<usize>,
-        dy: i32,
-        size: (i32, i32),
-    ) -> Option<usize> {
-        let Some(reading) = self.sheet.paper.book() else {
-            return first;
-        };
-        let page = reading.current(&self.sheet.note.view());
-        let read = (reading.contents(), page);
-        Some(outline::scrolled(read, size, (first, dy)))
-    }
-
-    /// Moves the view after a pinch, unless a card is over the note.
-    /// Returns whether it changed.
-    pub(crate) fn pinch(
-        &mut self,
-        from: [Point; 2],
-        to: [Point; 2],
-        ports: &Ports,
-    ) -> bool {
-        if self.sheet.card.is_some() {
-            return false;
-        }
-        let view = self
-            .sheet
-            .note
-            .view()
-            .pinch(from, to);
-        if view == self.sheet.note.view() {
-            return false;
-        }
-        self.look(view);
-        ports.show(Cmd::Viewport(view));
-        true
-    }
-
-    /// Sends the edits made since the last call to the journal, creating the
-    /// note in the store with its first edit.
-    pub(crate) fn save(&mut self, ports: &Ports) {
-        let edits = self.sheet.note.drain();
-        if edits.is_empty() {
-            return;
-        }
-        let held = !self
-            .sheet
-            .entry
-            .meta
-            .links
-            .is_empty();
-        let relinked = edits
-            .iter()
-            .any(|edit| relinks(edit, held));
-        if relinked {
-            self.sheet.entry.meta.links = Link::all(self.sheet.note.doc());
-            self.regroup();
-        }
-        self.sheet
-            .entry
-            .journal(edits, ports);
-        if let (true, Some(doc)) = (relinked, self.sheet.entry.doc) {
-            let links = self.sheet.entry.meta.links.clone();
-            ports.change(doc, vec![Change::Links(links)]);
-        }
-    }
-
-    /// When the note will have been quiet long enough to checkpoint.
-    pub(crate) fn due(&self) -> Option<Instant> {
-        self.sheet.entry.due()
-    }
-
-    /// Checkpoints the note if it has been quiet for a minute.
-    pub(crate) fn idle(&mut self, ports: &Ports) {
-        if self.sheet.entry.quiet() {
-            self.checkpoint(ports);
         }
     }
 
@@ -1251,7 +618,7 @@ impl Desk {
         size: (i32, i32),
         thumbs: Option<Open>,
     ) -> Option<(DocID, Meta, Option<Picture>)> {
-        self.checkpoint(ports);
+        self.sheet.checkpoint(ports);
         let mut sheet = mem::take(&mut self.sheet);
         self.arm(ports);
         let doc = sheet.entry.doc?;
@@ -1277,22 +644,6 @@ impl Desk {
         Some((doc, meta, picture))
     }
 
-    /// The open document, once it is in the store.
-    pub(crate) fn doc(&self) -> Option<DocID> {
-        self.sheet.entry.doc
-    }
-
-    /// Opens the Versions overlay, journaling first, and digests the
-    /// working copy so it shows whether that changed since the latest
-    /// version.
-    fn versions(&mut self, ports: &Ports) {
-        self.save(ports);
-        self.sheet
-            .entry
-            .print(self.sheet.note.doc());
-        self.sheet.card = Some(Card::Versions(Versions::default()));
-    }
-
     /// Applies a tap on the Versions overlay, on a `size` screen.
     fn revise(
         &mut self,
@@ -1303,14 +654,15 @@ impl Desk {
         let Some(Card::Versions(mut overlay)) = self.sheet.card.take() else {
             return Outcome::Drawn(None);
         };
-        let ask = overlay.tap(id, size, &self.timeline());
+        let ask = overlay.tap(id, size, &self.sheet.timeline());
         self.sheet.card = Some(Card::Versions(overlay));
         let drawn = match ask {
             Ask::Mint(bump, message) => {
-                self.mint(bump, message, ports);
+                self.sheet
+                    .mint(bump, message, ports);
                 None
             },
-            Ask::Fork => match self.fork(ports) {
+            Ask::Fork => match self.sheet.fork(ports) {
                 Some((doc, meta)) => {
                     return Outcome::Open(doc.into(), Some(Box::new(meta)));
                 },
@@ -1349,8 +701,9 @@ impl Desk {
             + From<Act>
             + From<Id>,
     {
-        let access = self.access();
-        self.shown()
+        let access = self.sheet.access();
+        self.sheet
+            .shown()
             .links()
             .into_iter()
             .filter_map(|(id, area)| Some((id, area.bounds()?)))
@@ -1380,13 +733,13 @@ impl Desk {
             scene,
             size,
             &self.kit,
-            (self.paging(), &self.buffer),
+            (self.sheet.paging(), &self.buffer),
             (access, self.agent()),
         );
         let title = &self.sheet.entry.meta.title;
         match (&self.sheet.card, self.sheet.paper.book()) {
             (Some(Card::Versions(overlay)), _) => {
-                overlay.view(scene, size, &self.timeline());
+                overlay.view(scene, size, &self.sheet.timeline());
             },
             (Some(Card::Outline(first)), Some(reading)) => {
                 let page = reading.current(&self.sheet.note.view());
@@ -1394,7 +747,7 @@ impl Desk {
                 outline::view(scene, size, title, (entries, page, *first));
             },
             (Some(Card::Destinations(card)), _) => {
-                if let Some(region) = self.region(card.key) {
+                if let Some(region) = self.sheet.region(card.key) {
                     let (region, arrivals) = (region.rect, &region.arrivals);
                     let view = self.sheet.note.view();
                     let corner = geom::Point::new(region.max.x, region.min.y);
@@ -1407,28 +760,9 @@ impl Desk {
             _ => {},
         }
         if let (Some(chosen), None) = (&self.sheet.chosen, &self.sheet.card) {
-            let deletable = self.changes(chosen) && !chosen.glyphs.is_empty();
+            let deletable =
+                self.sheet.changes(chosen) && !chosen.glyphs.is_empty();
             chosen.menu(scene, size, &self.sheet.note.view(), deletable);
-        }
-    }
-
-    /// Paints over the strip a book's pages, or a session's ground and
-    /// boxes, then stamps the strokes.
-    pub(crate) fn paint(&self, strip: &mut Strip) {
-        let view = self.sheet.note.view();
-        let past = self.sheet.past.as_ref();
-        past.and_then(|past| past.paper.as_ref())
-            .unwrap_or(&self.sheet.paper)
-            .paint(&view, strip);
-        let px = &mut strip.pixels();
-        self.shown().paint(px);
-        if let Some(outline) = self
-            .sheet
-            .chosen
-            .as_ref()
-            .and_then(|chosen| chosen.outline(&view))
-        {
-            outline.paint(px);
         }
     }
 
@@ -1448,128 +782,108 @@ impl Desk {
     pub(crate) fn len(&self) -> usize {
         self.sheet.note.len()
     }
+
+    /// As [`Sheet::holds`].
+    pub(crate) fn holds(&self, doc: DocID) -> bool {
+        self.sheet.holds(doc)
+    }
+
+    /// As [`Sheet::answered`].
+    pub(crate) fn answered(
+        &mut self,
+        asked: &Asked,
+        state: JobState,
+        ports: &Ports,
+    ) -> Option<(Area, Class)> {
+        self.sheet
+            .answered(asked, state, ports)
+    }
+
+    /// As [`Sheet::prepare`].
+    pub(crate) fn prepare(&mut self, frame: Area, ports: &Ports) {
+        self.sheet.prepare(frame, ports)
+    }
+
+    /// As [`Sheet::arrive`].
+    pub(crate) fn arrive(&mut self, arrivals: Vec<Arrival>) {
+        self.sheet.arrive(arrivals)
+    }
+
+    /// As [`Sheet::bring`].
+    pub(crate) fn bring(
+        &mut self,
+        (owner, region): (GlyphID, geom::Rect),
+        ports: &Ports,
+        size: (i32, i32),
+    ) {
+        self.sheet
+            .bring((owner, region), ports, size)
+    }
+
+    /// As [`Sheet::accept`].
+    pub(crate) fn accept(&mut self, done: Done) -> Option<(Area, Class)> {
+        self.sheet.accept(done)
+    }
+
+    /// As [`Sheet::arrange`].
+    pub(crate) fn arrange(&mut self) -> Option<(Area, Class)> {
+        self.sheet.arrange()
+    }
+
+    /// As [`Sheet::erase`].
+    pub(crate) fn erase(&mut self, at: Point) -> (Area, Class) {
+        self.sheet.erase(at)
+    }
+
+    /// As [`Sheet::lift`].
+    pub(crate) fn lift(&mut self) {
+        self.sheet.lift()
+    }
+
+    /// As [`Sheet::drag`].
+    pub(crate) fn drag(&mut self, dy: i32, size: (i32, i32)) {
+        self.sheet.drag(dy, size)
+    }
+
+    /// As [`Sheet::pinch`].
+    pub(crate) fn pinch(
+        &mut self,
+        from: [Point; 2],
+        to: [Point; 2],
+        ports: &Ports,
+    ) -> bool {
+        self.sheet.pinch(from, to, ports)
+    }
+
+    /// As [`Sheet::save`].
+    pub(crate) fn save(&mut self, ports: &Ports) {
+        self.sheet.save(ports)
+    }
+
+    /// As [`Sheet::due`].
+    pub(crate) fn due(&self) -> Option<Instant> {
+        self.sheet.due()
+    }
+
+    /// As [`Sheet::idle`].
+    pub(crate) fn idle(&mut self, ports: &Ports) {
+        self.sheet.idle(ports)
+    }
+
+    /// As [`Sheet::doc`].
+    pub(crate) fn doc(&self) -> Option<DocID> {
+        self.sheet.doc()
+    }
+
+    /// As [`Sheet::paint`].
+    pub(crate) fn paint(&self, strip: &mut Strip) {
+        self.sheet.paint(strip)
+    }
 }
 
 /* Utilities for Desk */
 
 impl Desk {
-    /// For a PDF, the page being read, from 1, and how many there are.
-    fn paging(&self) -> Option<(usize, usize)> {
-        let reading = self.sheet.paper.book()?;
-        let current = reading.current(&self.sheet.note.view());
-        Some((current + 1, reading.layout().len()))
-    }
-
-    /// Shows the page a paging item goes to, if that moves the view the
-    /// item's way.
-    fn turn(
-        &mut self,
-        turn: Paging,
-        ports: &Ports,
-        size: (i32, i32),
-    ) -> Option<(Area, Class)> {
-        let view = self.sheet.note.view();
-        let reading = self.sheet.paper.book()?;
-        let n = reading.turn(&view, turn)?;
-        let view = reading.reach(&view, n)?;
-        Some(self.go(view, ports, size))
-    }
-
-    /// Moves to `view` at once, repainting the whole `size` screen.
-    fn go(
-        &mut self,
-        view: Viewport,
-        ports: &Ports,
-        size: (i32, i32),
-    ) -> (Area, Class) {
-        self.look(view);
-        ports.show(Cmd::Viewport(view));
-        (Area::sized(0, 0, size.0, size.1), Class::Page)
-    }
-
-    /// What may be done to the note on view.
-    fn access(&self) -> Access {
-        match (
-            &self.sheet.past,
-            self.sheet.open,
-            self.sheet.entry.meta.locked,
-        ) {
-            (Some(past), ..) => Access::Past(past.head),
-            (None, false, _) => Access::Closed,
-            (None, true, true) => Access::Locked,
-            (None, true, false) => Access::Write,
-        }
-    }
-
-    /// Moves the view of the working copy, and of the past version on
-    /// view, if any.
-    fn look(&mut self, view: Viewport) {
-        self.sheet.note.look(view);
-        if let Some(past) = &mut self.sheet.past {
-            past.note.look(view);
-        }
-    }
-
-    /// The note on view: the past version, or else the working copy.
-    fn shown(&self) -> &Note {
-        self.sheet
-            .past
-            .as_ref()
-            .map_or(&self.sheet.note, |past| &past.note)
-    }
-
-    /// The document's history, as the Versions overlay shows it.
-    fn timeline(&self) -> Timeline<'_> {
-        let mints = &self.sheet.entry.meta.mints;
-        let changed = self
-            .sheet
-            .entry
-            .print
-            .is_some_and(|(_, print)| !version::fresh(&print, mints));
-        Timeline {
-            past: self
-                .sheet
-                .past
-                .as_ref()
-                .and_then(|past| {
-                    mints
-                        .iter()
-                        .position(|mint| mint.head == past.head)
-                }),
-            title: &self.sheet.entry.meta.title,
-            gone: self.sheet.gone,
-            changed,
-            mints,
-        }
-    }
-
-    /// Mints the working copy as it stands, unless that is the latest
-    /// version already.
-    fn mint(&mut self, bump: Bump, message: String, ports: &Ports) {
-        self.save(ports);
-        let content = self.sheet.note.doc();
-        let print = self.sheet.entry.print(content);
-        let (Some(doc), Some(print)) = (self.sheet.entry.doc, print) else {
-            return;
-        };
-        if version::fresh(&print, &self.sheet.entry.meta.mints) {
-            return;
-        }
-        let minting = Minting {
-            tree: content.tree(),
-            next: content.next(),
-            seq: self.sheet.entry.seq,
-            message,
-            print,
-            bump,
-        };
-        let Some(mints) = ports.mint(doc, minting) else {
-            return;
-        };
-        self.sheet.entry.meta.mints = mints;
-        self.sheet.entry.kept();
-    }
-
     /// Fetches version `head` and puts it on view, read-only, or the working
     /// copy if none. Returns the area to repaint, if the view changed.
     pub(crate) fn visit(
@@ -1579,7 +893,7 @@ impl Desk {
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
         let version = match head {
-            Some(head) if self.shows(Some(head)) => return None,
+            Some(head) if self.sheet.shows(Some(head)) => return None,
             Some(head) => Some((head, ports.version(head)?)),
             None => None,
         };
@@ -1598,7 +912,7 @@ impl Desk {
         let head = version
             .as_ref()
             .map(|(head, _)| *head);
-        if self.shows(head) || (head.is_none() && self.sheet.gone) {
+        if self.sheet.shows(head) || (head.is_none() && self.sheet.gone) {
             return None;
         }
         let past = version.map(|(head, doc)| {
@@ -1615,175 +929,6 @@ impl Desk {
         self.arm(ports);
         Some((Area::sized(0, 0, size.0, size.1), Class::Page))
     }
-
-    /// Whether `head` is the version on view, or the working copy is if
-    /// none.
-    fn shows(&self, head: Option<Digest>) -> bool {
-        self.sheet
-            .past
-            .as_ref()
-            .map(|past| past.head)
-            == head
-    }
-
-    /// Forks the note on view, the version or the working copy as it
-    /// stands, into a new document with no history; a question waiting in
-    /// it returns to its cut in the copy, which asks nothing of its own.
-    /// Returns it and its entry, or nothing if the store could not write it.
-    fn fork(&self, ports: &Ports) -> Option<(DocID, Meta)> {
-        let mut copy = self.shown().doc().clone();
-        if let Some((_, waiting)) = session::withdraw(&copy) {
-            copy.apply(&waiting).ok()?;
-        }
-        let content = &copy;
-        let (source, now) = (&self.sheet.entry.meta, stamp());
-        let meta = Meta {
-            links: Link::all(content),
-            ..source.copy(format!("{}, {}", source.title, day(now)), now)
-        };
-        let doc = fresh();
-        ports.fork(doc, meta.clone(), content.tree(), content.next())?;
-        Some((doc, meta))
-    }
-
-    fn checkpoint(&mut self, ports: &Ports) {
-        self.save(ports);
-        let sheet = &mut self.sheet;
-        sheet
-            .entry
-            .checkpoint(sheet.note.doc(), ports);
-    }
-}
-
-impl Default for Entry {
-    fn default() -> Self {
-        Self::blank(Root::Canvas)
-    }
-}
-
-impl Entry {
-    /// Journals `edits`, the note's newest, creating the note in the store
-    /// with the first it ever has.
-    fn journal(&mut self, edits: Vec<Edit>, ports: &Ports) {
-        let doc = self.created(ports);
-        edits.into_iter().for_each(|edit| {
-            self.seq += 1;
-            ports.journal(doc, self.seq, edit);
-        });
-        self.edited = Some(Instant::now());
-    }
-
-    /// The note in the store, created now with this entry if it is not.
-    fn created(&mut self, ports: &Ports) -> DocID {
-        if let Some(doc) = self.doc {
-            return doc;
-        }
-        let doc = fresh();
-        let blank = (self.blank.tree(), self.blank.next());
-        ports.create(doc, self.meta.clone(), blank);
-        self.doc = Some(doc);
-        doc
-    }
-
-    /// Checkpoints `content`, the note as journaled, unless nothing was
-    /// journaled since the last checkpoint.
-    fn checkpoint(&mut self, content: &Doc, ports: &Ports) {
-        if let (Some(doc), true) = (self.doc, self.seq != self.saved) {
-            ports.checkpoint(doc, content, self.seq);
-        }
-        self.kept();
-    }
-
-    /// When the note will have been quiet long enough to checkpoint.
-    fn due(&self) -> Option<Instant> {
-        self.edited.map(|t| t + QUIET)
-    }
-
-    /// Whether the note has been quiet long enough to checkpoint.
-    fn quiet(&self) -> bool {
-        self.edited
-            .is_some_and(|t| t.elapsed() >= QUIET)
-    }
-
-    /// Counts everything journaled as checkpointed, nothing left to wait
-    /// for.
-    fn kept(&mut self) {
-        self.saved = self.seq;
-        self.edited = None;
-    }
-
-    /// Checkpoints `content`, the note as journaled, as a version to name,
-    /// everything journaled then counted as kept: the checkpoint; nothing
-    /// if the note is not in the store, or the store could not.
-    fn stamp(&mut self, content: &Doc, ports: &Ports) -> Option<Digest> {
-        let head = ports.stamp(self.doc?, content, self.seq)?;
-        self.kept();
-        Some(head)
-    }
-
-    /// The print of `content`, the note as journaled, worked out again only
-    /// if something was journaled since it last was.
-    fn print(&mut self, content: &Doc) -> Option<Print> {
-        if let Some((_, print)) = self
-            .print
-            .filter(|(seq, _)| *seq == self.seq)
-        {
-            return Some(print);
-        }
-        let print = digest(content, GlyphID::ROOT)?;
-        self.print = Some((self.seq, print));
-        Some(print)
-    }
-
-    /// The entry of `doc`, filed as `meta`, as `loaded` stands in the store.
-    fn of(doc: DocID, meta: Meta, loaded: &Loaded) -> Self {
-        Self {
-            saved: loaded.kept,
-            seq: loaded.seq,
-            doc: Some(doc),
-            meta,
-            ..Self::default()
-        }
-    }
-
-    /// A new document of kind `root`, not yet in the store, titled by its
-    /// kind and the day.
-    fn blank(root: Root) -> Self {
-        let now = stamp();
-        let title = format!("{}, {}", root.name(), day(now));
-        let meta = Meta {
-            root,
-            ..Meta::new(title, now)
-        };
-        Self {
-            blank: Doc::new(Body::Canvas),
-            edited: None,
-            print: None,
-            doc: None,
-            saved: 0,
-            seq: 0,
-            meta,
-        }
-    }
-}
-
-/// Ends question `asked` of a session not on the desk, filed as `meta`, as
-/// its job ended, with `answer` or without one: the session loaded through
-/// `ports`, changed, journaled and checkpointed, as an entry of its own.
-pub(crate) fn closed(
-    asked: &Asked,
-    answer: Option<Answer>,
-    meta: Meta,
-    ports: &Ports,
-) -> Option<()> {
-    let loaded = ports.load(asked.doc)?;
-    let mut entry = Entry::of(asked.doc, meta, &loaded);
-    let mut content = loaded.doc;
-    let edit = session::settle(&content, asked, answer)?;
-    content.apply(&edit).ok()?;
-    entry.journal(vec![edit], ports);
-    entry.checkpoint(&content, ports);
-    Some(())
 }
 
 /// `arrival` as a row of the card listing destinations: the title of the
@@ -1818,28 +963,13 @@ fn fitted(
     Place::new(num, STEPS, corner)
 }
 
-/// Whether `edit` may change the links a note holds, `held` saying
-/// whether it holds any.
-fn relinks(edit: &Edit, held: bool) -> bool {
-    match edit {
-        Edit::Set { body, .. } => held || body.portal().is_some(),
-        Edit::Insert { tree, .. } => linked(tree),
-        Edit::Batch(edits) => edits
-            .iter()
-            .any(|edit| relinks(edit, held)),
-        Edit::Remove { .. } => held,
-    }
-}
-
-/// Whether `tree` holds a link.
-fn linked(tree: &Tree) -> bool {
-    let own = matches!(&tree.body, Body::Portal(portal) if portal.linked);
-    own || tree.kids.iter().any(linked)
-}
-
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
+
+    use stepanova_core::path::Selector;
+
+    use crate::canvas::panels::Paging;
 
     use crate::ui::pixels::BLACK;
 
@@ -1977,33 +1107,36 @@ pub(crate) mod test {
         let mut desk = opened(document(6, (960, 540), "", &[]));
         let size = (1620, 2160);
         assert_eq!(
-            desk.paging(),
+            desk.sheet.paging(),
             Some((1, 6)),
             "slides fit two to a screen"
         );
         assert!(
-            desk.turn(Paging::Next, &ports, size)
+            desk.sheet
+                .turn(Paging::Next, &ports, size)
                 .is_some()
         );
-        assert_eq!(desk.paging(), Some((2, 6)));
+        assert_eq!(desk.sheet.paging(), Some((2, 6)));
         assert!(
-            desk.turn(Paging::Previous, &ports, size)
+            desk.sheet
+                .turn(Paging::Previous, &ports, size)
                 .is_some()
         );
-        assert_eq!(desk.paging(), Some((1, 6)));
+        assert_eq!(desk.sheet.paging(), Some((1, 6)));
         let down = desk
             .sheet
             .note
             .view()
             .top(Sp(700 * 65_536), 40);
         desk.sheet.note.look(down);
-        let reading = desk.paging();
+        let reading = desk.sheet.paging();
         assert!(
-            desk.turn(Paging::Previous, &ports, size)
+            desk.sheet
+                .turn(Paging::Previous, &ports, size)
                 .is_some()
         );
         assert_eq!(
-            desk.paging(),
+            desk.sheet.paging(),
             reading,
             "back to the top of the same page"
         );
@@ -2043,7 +1176,8 @@ pub(crate) mod test {
             "the next page is prefetched"
         );
         assert!(
-            desk.turn(Paging::Next, &ports, size)
+            desk.sheet
+                .turn(Paging::Next, &ports, size)
                 .is_some()
         );
         let again = serve(&mut desk);
@@ -2051,7 +1185,7 @@ pub(crate) mod test {
             !again.contains(&1),
             "page 1 is not rendered again: {again:?}"
         );
-        assert_eq!(desk.paging(), Some((2, 4)));
+        assert_eq!(desk.sheet.paging(), Some((2, 4)));
     }
 
     #[test]
@@ -2168,19 +1302,23 @@ pub(crate) mod test {
             .top(Sp(300 * 65_536), 40);
         desk.sheet.note.look(down);
         assert!(
-            desk.turn(Paging::Next, &ports, size)
+            desk.sheet
+                .turn(Paging::Next, &ports, size)
                 .is_none()
         );
         assert!(
-            desk.turn(Paging::Last, &ports, size)
+            desk.sheet
+                .turn(Paging::Last, &ports, size)
                 .is_none()
         );
         assert!(
-            desk.turn(Paging::First, &ports, size)
+            desk.sheet
+                .turn(Paging::First, &ports, size)
                 .is_some()
         );
         assert!(
-            desk.turn(Paging::Next, &ports, size)
+            desk.sheet
+                .turn(Paging::Next, &ports, size)
                 .is_none()
         );
     }
@@ -2753,7 +1891,9 @@ pub(crate) mod test {
             .note
             .apply(&sending)
             .unwrap();
-        desk.fork(&ports).expect("forked");
+        desk.sheet
+            .fork(&ports)
+            .expect("forked");
         let tree = forked
             .lock()
             .unwrap()

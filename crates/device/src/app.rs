@@ -34,6 +34,7 @@ use crate::canvas::desk::Desk;
 use crate::canvas::panels;
 use crate::canvas::paper::Paper;
 use crate::canvas::selection::Act;
+use crate::canvas::sheet;
 use crate::library::about;
 use crate::library::grid;
 use crate::library::picker;
@@ -407,7 +408,7 @@ impl App {
             return damage.filter(|_| self.view == View::Note);
         }
         let meta = self.shelf.filed(asked.doc)?;
-        desk::closed(asked, state.ended()?, meta, &self.ports)?;
+        sheet::closed(asked, state.ended()?, meta, &self.ports)?;
         self.refile(asked.doc)
     }
 

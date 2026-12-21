@@ -58,7 +58,9 @@ use std::panic::catch_unwind;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 use crate::os::clock::stamp;
 use crate::os::log::say;
@@ -66,6 +68,7 @@ use crate::os::map::Map;
 use crate::os::random;
 use crate::os::random::fresh;
 use crate::store::gc;
+use crate::store::gc::Known;
 use crate::store::journal::Journal;
 
 /* CONSTANTS */
@@ -73,6 +76,7 @@ use crate::store::journal::Journal;
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
 const READS: [u32; 7] = [1, 2, 3, 4, 5, 6, 7];
+const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
@@ -184,6 +188,7 @@ pub(crate) struct Store {
     blocked: HashSet<DocID>,
     objects: Objects,
     device: DeviceID,
+    known: Known,
     held: Vec<Named>,
     untidy: bool,
     root: PathBuf,
@@ -212,6 +217,7 @@ impl Store {
             root: root.to_path_buf(),
             untidy: true,
             held: Vec::new(),
+            known: Known::new(),
             _lock: lock,
             objects,
             device,
@@ -347,9 +353,25 @@ impl Store {
     /// Does tasks in order until every sender is gone, making each batch
     /// durable before waiting for more. A task that panics is logged and
     /// its journals closed, and the store carries on, so one bad task never
-    /// costs every write after it.
+    /// costs every write after it. Once anything may have come loose, it
+    /// sweeps when no task has come for a moment, or as it stops, so a
+    /// sweep never holds up the tasks queued behind it.
     pub(crate) fn run(mut self, tasks: Receiver<Task>) {
-        while let Ok(first) = tasks.recv() {
+        loop {
+            let next = match self.untidy {
+                true => tasks.recv_timeout(PAUSE),
+                false => tasks
+                    .recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            let first = match next {
+                Ok(first) => first,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.tidy();
+                    continue;
+                },
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
             iter::once(first)
                 .chain(tasks.try_iter())
                 .for_each(|task| {
@@ -361,8 +383,9 @@ impl Store {
                         self.journals.clear();
                     }
                 });
-            self.settle();
+            self.sync();
         }
+        self.tidy();
     }
 }
 
@@ -707,18 +730,14 @@ impl Store {
         Ok(open(&bytes)?)
     }
 
-    /// Ends a batch of tasks: makes everything durable, then sweeps once
-    /// if any deleted a document.
-    fn settle(&mut self) {
-        self.sync();
-        if mem::take(&mut self.untidy) {
-            self.tidy();
+    /// Sweeps if anything may have come loose since the last sweep, saying
+    /// what it swept or why it could not.
+    fn tidy(&mut self) {
+        if !mem::take(&mut self.untidy) {
+            return;
         }
-    }
-
-    /// Sweeps, saying what it swept or why it could not.
-    fn tidy(&self) {
-        match gc::sweep(&self.root, &self.objects, &self.held) {
+        let known = &mut self.known;
+        match gc::sweep(&self.root, &self.objects, (&self.held, known)) {
             Ok(0) => {},
             Ok(n) => say(format_args!(
                 "stepanova: store: swept {n} old objects"
@@ -1337,10 +1356,10 @@ mod test {
         assert_eq!(map.as_ref(), b"%PDF-1.4 bytes");
         drop(map);
         store.task(Task::Delete { doc });
-        store.settle();
+        store.tidy();
         assert!(
             !store.objects.has(&pdf.media),
-            "freed with the batch"
+            "freed by the next sweep"
         );
         drop(store);
         fs::remove_dir_all(dir).unwrap();

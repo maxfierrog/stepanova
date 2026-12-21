@@ -35,19 +35,15 @@ use stepanova_core::edit::Edit;
 use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
-use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Pdf;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
-use stepanova_core::link::Link;
-use stepanova_core::meta::Card;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
-use stepanova_core::meta::Synced;
 use stepanova_core::objects::Objects;
 use stepanova_core::portal::Buffer;
 use stepanova_core::profile::Profile;
@@ -81,6 +77,9 @@ use crate::os::log::say;
 use crate::os::map::Map;
 use crate::os::random;
 use crate::os::random::fresh;
+use crate::store::backup::Acked;
+use crate::store::backup::Outbox;
+use crate::store::backup::Pulled;
 use crate::store::gc;
 use crate::store::gc::Known;
 use crate::store::journal::Journal;
@@ -94,48 +93,9 @@ const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
-const UNTITLED: &str = "Untitled";
-const DELETING: &str = "deleting";
-const CURSOR: &str = "cursor";
-const SERVED: &str = "served";
 const SUSPECT: &str = "suspect";
 
 /* ENUMERATIONS */
-
-/// What a push of a document carries: the base the server last
-/// acknowledged and the latest checkpoint to commit, the card's changed
-/// fields, the versions to add, and the objects the server may need, by
-/// hash.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Outbox {
-    pub(crate) card: Option<(Card, u16)>,
-    pub(crate) base: Option<Hash>,
-    pub(crate) hashes: Vec<Hash>,
-    pub(crate) mints: Vec<Mint>,
-    pub(crate) head: Hash,
-}
-
-/// What the server took of a push: its new head, the card it now holds,
-/// and how many of the push's versions.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Acked {
-    pub(crate) card: Option<Card>,
-    pub(crate) head: Option<Hash>,
-    pub(crate) mints: u32,
-}
-
-/// What the server holds of a document, as a pull brings it: its latest
-/// checkpoint, card and versions, each if it has one, the objects the
-/// device lacked for them, and, for a book the device lacked, its page
-/// count, read from its file.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Pulled {
-    pub(crate) objects: Vec<Vec<u8>>,
-    pub(crate) mints: Option<Vec<Mint>>,
-    pub(crate) pages: Option<u32>,
-    pub(crate) card: Option<Card>,
-    pub(crate) head: Option<Hash>,
-}
 
 /// What the app asks of the store.
 pub(crate) enum Task {
@@ -283,12 +243,12 @@ pub(crate) struct Minting {
 pub(crate) struct Store {
     journals: HashMap<DocID, Journal>,
     blocked: HashSet<DocID>,
-    objects: Objects,
+    pub(super) objects: Objects,
     device: DeviceID,
     known: Known,
     held: Vec<Named>,
     untidy: bool,
-    root: PathBuf,
+    pub(super) root: PathBuf,
     _lock: File,
 }
 
@@ -393,32 +353,6 @@ impl Store {
     /// The device's identity.
     pub(crate) fn device(&self) -> DeviceID {
         self.device
-    }
-
-    /// The documents deleted on the device that the server has yet to take
-    /// as deleted.
-    pub(crate) fn pending(&self) -> Vec<DocID> {
-        fs::read_to_string(self.root.join(DELETING))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(DocID::parse)
-            .collect()
-    }
-
-    /// The sequence of the server's feed the device has pulled up to.
-    pub(crate) fn cursor(&self) -> u64 {
-        fs::read_to_string(self.root.join(CURSOR))
-            .ok()
-            .and_then(|text| text.trim().parse().ok())
-            .unwrap_or(0)
-    }
-
-    /// The address of the server the library backs up to, if one is set:
-    /// the `server` file's first line.
-    pub(crate) fn server(&self) -> Option<String> {
-        let text = fs::read_to_string(self.root.join("server")).ok()?;
-        let line = text.lines().next()?.trim();
-        (!line.is_empty()).then(|| line.to_owned())
     }
 
     pub(crate) fn mark(&self) -> PathBuf {
@@ -650,10 +584,7 @@ impl Store {
                 let _ = reply.send(pull.as_ref().ok().cloned());
                 pull.map(drop)
             },
-            Task::Pulled(next) => {
-                let next = next.to_string();
-                replace(&self.root.join(CURSOR), next.as_bytes())
-            },
+            Task::Pulled(next) => self.advance(next),
             Task::Buffer(buffer) => {
                 self.held = named(&buffer);
                 let path = self.root.join("buffer");
@@ -761,7 +692,7 @@ impl Store {
     }
 
     /// The document checkpoint `head` names.
-    fn version(&self, head: Hash) -> Result<Doc> {
+    pub(super) fn version(&self, head: Hash) -> Result<Doc> {
         let head: Head = open(&self.objects.read(&head)?)?;
         let tree: Tree = open(&self.objects.read(&head.tree)?)?;
         Ok(Doc::from(tree, head.next)?)
@@ -789,7 +720,7 @@ impl Store {
     /// only half made, without an entry: its refs, as `refs` makes them once
     /// the folder is durable, and its catalog entry `meta`. Nothing is left
     /// of it if any of that fails.
-    fn settle(
+    pub(super) fn settle(
         &mut self,
         doc: DocID,
         meta: &Meta,
@@ -816,125 +747,6 @@ impl Store {
             let _ = fs::remove_dir_all(&dir);
         }
         made
-    }
-
-    /// Takes what the server holds of `doc`: stores the objects pulled for
-    /// it, then restores the document if the device lacks it, or else takes
-    /// what the server holds of its entry, as `merged` says. Returns the
-    /// entry if it changed.
-    fn pull(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
-        if self.pending().contains(&doc) {
-            return Ok(None);
-        }
-        pulled
-            .objects
-            .iter()
-            .try_for_each(|bytes| self.objects.put(bytes).map(drop))?;
-        let path = self.dir(doc).join("meta");
-        if !path.exists() {
-            return self.restore(doc, pulled);
-        }
-        let meta: Meta = open(&fs::read(&path)?)?;
-        let merged = merged(meta.clone(), pulled.card, pulled.mints);
-        if merged == meta {
-            return Ok(None);
-        }
-        replace(&path, &sealed(&merged)?)?;
-        Ok(Some(merged))
-    }
-
-    /// Writes document `doc`, which the device lacks, as the server holds
-    /// it: its latest checkpoint, stored already, as both its head and its
-    /// base, and an entry made of its card and versions, all acknowledged.
-    fn restore(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
-        let Pulled {
-            mints,
-            pages,
-            card,
-            head,
-            ..
-        } = pulled;
-        let Some(head) = head else {
-            return Ok(None);
-        };
-        let content = self.version(head)?;
-        let mints = mints.unwrap_or_default();
-        let card =
-            card.unwrap_or_else(|| Meta::new(UNTITLED.into(), stamp()).card());
-        let synced = Some(Synced {
-            mints: mints.len() as u32,
-            card: card.clone(),
-        });
-        let root = content
-            .body(GlyphID::ROOT)
-            .and_then(Root::of)
-            .unwrap_or(Root::Canvas);
-        let meta = Meta {
-            links: Link::all(&content),
-            synced,
-            pages,
-            mints,
-            root,
-            ..Meta::new(String::new(), card.created).carded(card)
-        };
-        self.settle(doc, &meta, |_| {
-            Ok(Refs {
-                base: Some(head),
-                seq: 0,
-                head,
-            })
-        })?;
-        Ok(Some(meta))
-    }
-
-    /// Lists `doc` as deleting, or not, durably.
-    fn deleting(&self, doc: DocID, listed: bool) -> Result<()> {
-        let mut docs = self.pending();
-        docs.retain(|kept| *kept != doc);
-        if listed {
-            docs.push(doc);
-        }
-        let lines: String = docs
-            .iter()
-            .map(|doc| format!("{doc}\n"))
-            .collect();
-        replace(&self.root.join(DELETING), lines.as_bytes())
-    }
-
-    /// Records `server` as the server the device syncs with. If it is a
-    /// new one, nothing counts as acknowledged any more and the feed is
-    /// read from the start: returns every document to push again.
-    fn serve(&self, server: DeviceID) -> Result<Option<Vec<DocID>>> {
-        let path = self.root.join(SERVED);
-        if fs::read(&path).ok().as_deref() == Some(server.bytes().as_slice()) {
-            return Ok(None);
-        }
-        let docs: Vec<DocID> = self
-            .catalog()
-            .into_iter()
-            .map(|(doc, _)| doc)
-            .collect();
-        docs.iter()
-            .try_for_each(|doc| self.unsynced(*doc))?;
-        replace(&self.root.join(CURSOR), b"0")?;
-        replace(&path, server.bytes())?;
-        Ok(Some(docs))
-    }
-
-    /// Makes nothing of `doc` count as acknowledged by the server.
-    fn unsynced(&self, doc: DocID) -> Result<()> {
-        let refs = Refs {
-            base: None,
-            ..self.refs(doc)?
-        };
-        replace(&self.dir(doc).join("refs"), &sealed(&refs)?)?;
-        let path = self.dir(doc).join("meta");
-        let meta: Meta = open(&fs::read(&path)?)?;
-        let meta = Meta {
-            synced: None,
-            ..meta
-        };
-        replace(&path, &sealed(&meta)?)
     }
 
     fn delete(&mut self, doc: DocID) -> Result<()> {
@@ -1089,136 +901,7 @@ impl Store {
         Ok(self.objects.put(&sealed(&head)?)?)
     }
 
-    /// What a push of `doc` carries: the base the server last
-    /// acknowledged and the latest checkpoint, the card's fields that
-    /// changed since the server last took it, the versions it has yet to
-    /// take, and every object the server may need for them: the
-    /// checkpoints back to the base, as far as they are kept, and the
-    /// latest and every unsent version's checkpoint, tree, and the files
-    /// that tree names. Nothing if the server has everything.
-    fn outbox(&self, doc: DocID) -> Result<Option<Outbox>> {
-        let refs = self.refs(doc)?;
-        let meta: Meta = open(&fs::read(self.dir(doc).join("meta"))?)?;
-        let card = meta.card();
-        let synced = meta.synced.as_ref();
-        let fields =
-            synced.map_or(Card::ALL, |synced| synced.card.differs(&card));
-        let sent = synced.map_or(0, |synced| synced.mints as usize);
-        let mints = match meta.unread() {
-            false => meta
-                .mints
-                .get(sent..)
-                .unwrap_or_default()
-                .to_vec(),
-            true => Vec::new(),
-        };
-        if refs.base == Some(refs.head) && fields == 0 && mints.is_empty() {
-            return Ok(None);
-        }
-        let mut hashes = self.chain(&refs)?;
-        iter::once(refs.head)
-            .chain(mints.iter().map(|mint| mint.head))
-            .try_for_each(|head| {
-                hashes.extend(self.shown(head)?);
-                anyhow::Ok(())
-            })?;
-        hashes.sort();
-        hashes.dedup();
-        Ok(Some(Outbox {
-            card: (fields != 0).then_some((card, fields)),
-            base: refs.base,
-            head: refs.head,
-            hashes,
-            mints,
-        }))
-    }
-
-    /// The checkpoints from the latest back to the base, as far as they
-    /// are kept.
-    fn chain(&self, refs: &Refs) -> Result<Vec<Hash>> {
-        let mut chain = Vec::new();
-        let mut at = Some(refs.head);
-        while let Some(hash) = at.filter(|hash| Some(*hash) != refs.base) {
-            let Ok(bytes) = self.objects.read(&hash) else {
-                break;
-            };
-            chain.push(hash);
-            at = open::<Head>(&bytes)?.parent;
-        }
-        Ok(chain)
-    }
-
-    /// Checkpoint `head`, its tree, the files the tree names, and the same
-    /// of every version its links stamp, and theirs in turn, as far as the
-    /// store holds them.
-    fn shown(&self, head: Hash) -> Result<Vec<Hash>> {
-        let mut seen = HashSet::new();
-        let mut work = vec![head];
-        let mut shown = Vec::new();
-        while let Some(head) = work.pop() {
-            if !seen.insert(head) {
-                continue;
-            }
-            let Some((name, tree)) = self.checkpointed(head) else {
-                continue;
-            };
-            shown.extend(
-                [head, name]
-                    .into_iter()
-                    .chain(tree.files()),
-            );
-            work.extend(tree.heads());
-        }
-        if !seen.is_empty() && shown.is_empty() {
-            bail!("Checkpoint {head} cannot be read.");
-        }
-        Ok(shown)
-    }
-
-    /// The name of checkpoint `head`'s tree, and the tree, if the store
-    /// holds them and they read.
-    fn checkpointed(&self, head: Hash) -> Option<(Hash, Tree)> {
-        let checkpoint: Head = open(&self.objects.read(&head).ok()?).ok()?;
-        let tree = open(
-            &self
-                .objects
-                .read(&checkpoint.tree)
-                .ok()?,
-        )
-        .ok()?;
-        Some((checkpoint.tree, tree))
-    }
-
-    /// Records what the server took of a push of `doc`: its new base, and
-    /// the card and versions it now holds.
-    fn pushed(&self, doc: DocID, acked: Acked) -> Result<()> {
-        if let Some(head) = acked.head {
-            let refs = Refs {
-                base: Some(head),
-                ..self.refs(doc)?
-            };
-            replace(&self.dir(doc).join("refs"), &sealed(&refs)?)?;
-        }
-        let path = self.dir(doc).join("meta");
-        let mut meta: Meta = open(&fs::read(&path)?)?;
-        let synced = meta.synced.take();
-        let mints = synced
-            .as_ref()
-            .map_or(0, |synced| synced.mints);
-        let card = acked
-            .card
-            .or(synced.map(|synced| synced.card));
-        let Some(card) = card else {
-            return Ok(());
-        };
-        meta.synced = Some(Synced {
-            mints: mints + acked.mints,
-            card,
-        });
-        replace(&path, &sealed(&meta)?)
-    }
-
-    fn refs(&self, doc: DocID) -> Result<Refs> {
+    pub(super) fn refs(&self, doc: DocID) -> Result<Refs> {
         let bytes = fs::read(self.dir(doc).join("refs"))
             .with_context(|| format!("Document {doc} has no refs."))?;
         Ok(open(&bytes)?)
@@ -1247,7 +930,7 @@ impl Store {
             .for_each(|e| say(format_args!("stepanova: store: {e}")));
     }
 
-    fn dir(&self, doc: DocID) -> PathBuf {
+    pub(super) fn dir(&self, doc: DocID) -> PathBuf {
         self.root
             .join("docs")
             .join(doc.to_string())
@@ -1285,55 +968,12 @@ fn format(root: &Path) -> Result<()> {
         ),
     }
 }
-/// The versions of `meta` once the server holds `theirs`, and how many of
-/// them the server holds: theirs if they extend the device's, or else the
-/// device's own, of which the server holds as many as it shares.
-fn versions(meta: &Meta, theirs: Vec<Mint>, count: u32) -> (Vec<Mint>, u32) {
-    let ahead = !meta.unread() && theirs.starts_with(&meta.mints);
-    let behind = meta.mints.starts_with(&theirs);
-    let held = theirs.len() as u32;
-    match (ahead, behind) {
-        (false, true) => (meta.mints.clone(), held),
-        (false, false) => (meta.mints.clone(), count),
-        (true, _) => (theirs, held),
-    }
-}
-
 /// The sealed bytes of `value`, refused unless they open again: the store
 /// never writes what it could not read back.
-fn sealed<T: Object>(value: &T) -> Result<Vec<u8>> {
+pub(super) fn sealed<T: Object>(value: &T) -> Result<Vec<u8>> {
     let bytes = seal(value);
     open::<T>(&bytes).context("It would not read back")?;
     Ok(bytes)
-}
-
-/// `meta` with what the server holds of it: each field of `card` the
-/// device has not changed since the server last had it, and `mints` if
-/// they extend the device's versions. What the server holds becomes what it
-/// last acknowledged.
-fn merged(meta: Meta, card: Option<Card>, mints: Option<Vec<Mint>>) -> Meta {
-    let ours = meta.card();
-    let synced = meta.synced.clone();
-    let dirty = synced
-        .as_ref()
-        .map_or(Card::ALL, |synced| synced.card.differs(&ours));
-    let count = synced
-        .as_ref()
-        .map_or(0, |synced| synced.mints);
-    let shared = card.or(synced.map(|synced| synced.card));
-    let (mints, count) = match mints {
-        Some(theirs) => versions(&meta, theirs, count),
-        None => (meta.mints.clone(), count),
-    };
-    let meta = match &shared {
-        Some(theirs) => meta.carded(theirs.clone().with(&ours, dirty)),
-        None => meta,
-    };
-    Meta {
-        synced: shared.map(|card| Synced { mints: count, card }),
-        mints,
-        ..meta
-    }
 }
 
 fn device(root: &Path) -> Result<DeviceID> {
@@ -1359,7 +999,7 @@ fn named(buffer: &Buffer) -> Vec<Named> {
         .collect()
 }
 
-fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
     let written = File::create(&tmp)
         .and_then(|mut file| {
@@ -1381,6 +1021,11 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use stepanova_core::meta::Card;
+    use stepanova_core::meta::Synced;
+
+    use crate::store::backup::merged;
 
     use stepanova_core::version::Stamp;
 

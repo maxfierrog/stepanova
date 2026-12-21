@@ -51,9 +51,9 @@ use crate::os::net::lost;
 use crate::ports::Report;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
-use crate::store::docs::Acked;
-use crate::store::docs::Outbox;
-use crate::store::docs::Pulled;
+use crate::store::backup::Acked;
+use crate::store::backup::Outbox;
+use crate::store::backup::Pulled;
 use crate::store::docs::Task;
 
 /* CONSTANTS */

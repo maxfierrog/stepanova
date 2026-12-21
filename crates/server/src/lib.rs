@@ -146,6 +146,9 @@ impl Service {
                 self.card(&mut db, doc, (card, fields))?
             },
             Request::Mint { mint, doc } => self.mint(&mut db, doc, mint)?,
+            Request::Ask(_) | Request::Job(_) | Request::Cancel(_) => {
+                Response::Refused("The agent is not set up yet.".into())
+            },
         })
     }
 

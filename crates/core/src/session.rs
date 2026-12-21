@@ -439,6 +439,24 @@ impl Decode for Cut {
     }
 }
 
+impl Encode for Answer {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.reply);
+        w.str(&self.label);
+        w.hash(&self.context);
+    }
+}
+
+impl Decode for Answer {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Answer {
+            reply: r.get()?,
+            label: r.str()?,
+            context: r.hash()?,
+        })
+    }
+}
+
 impl Encode for Reply {
     fn encode(&self, w: &mut Writer) {
         blocks_to(w, &self.blocks);

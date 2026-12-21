@@ -118,7 +118,7 @@ impl Db {
     /// Makes `head` the head of `doc`. Returns the feed sequence.
     pub fn set(&mut self, doc: DocID, head: Hash) -> Result<u64> {
         let step = self.sql.transaction()?;
-        let seq = record(&step, &Item::Head { doc, head })?;
+        let seq = record(&step, doc, &Item::Head { doc, head })?;
         step.execute(
             "INSERT INTO docs (doc, head, seq) VALUES (?1, ?2, ?3)
              ON CONFLICT (doc) DO UPDATE SET head = ?2, seq = ?3",
@@ -136,7 +136,7 @@ impl Db {
     pub fn carded(&mut self, doc: DocID, card: Card) -> Result<u64> {
         let step = self.sql.transaction()?;
         let bytes = bytes(&card);
-        let seq = record(&step, &Item::Card { card, doc })?;
+        let seq = record(&step, doc, &Item::Card { card, doc })?;
         step.execute(
             "INSERT INTO cards (doc, card, seq) VALUES (?1, ?2, ?3)
              ON CONFLICT (doc) DO UPDATE SET card = ?2, seq = ?3",
@@ -156,7 +156,7 @@ impl Db {
         let (n, bytes) = (mints.len() as i64, bytes(&mint));
         mints.push(mint);
         let step = self.sql.transaction()?;
-        let seq = record(&step, &Item::Mints { mints, doc })?;
+        let seq = record(&step, doc, &Item::Mints { mints, doc })?;
         step.execute(
             "INSERT INTO mints (doc, n, mint, seq) VALUES (?1, ?2, ?3, ?4)",
             params![doc.bytes().as_slice(), n, bytes, seq],
@@ -169,7 +169,7 @@ impl Db {
     /// sequence.
     pub fn delete(&mut self, doc: DocID) -> Result<u64> {
         let step = self.sql.transaction()?;
-        let seq = record(&step, &Item::Deleted(doc))?;
+        let seq = record(&step, doc, &Item::Deleted(doc))?;
         step.execute(
             "DELETE FROM docs WHERE doc = ?1",
             params![doc.bytes().as_slice()],
@@ -200,12 +200,9 @@ impl Db {
     }
 }
 
-/// Adds `item` to the feed within `step`. Returns its sequence.
-fn record(step: &Transaction<'_>, item: &Item) -> Result<i64> {
-    let doc = match item {
-        Item::Head { doc, .. } | Item::Card { doc, .. } => doc,
-        Item::Mints { doc, .. } | Item::Deleted(doc) => doc,
-    };
+/// Adds `item`, about `doc`, to the feed within `step`. Returns its
+/// sequence.
+fn record(step: &Transaction<'_>, doc: DocID, item: &Item) -> Result<i64> {
     step.execute(
         "INSERT INTO feed (doc, item) VALUES (?1, ?2)",
         params![doc.bytes().as_slice(), bytes(item)],

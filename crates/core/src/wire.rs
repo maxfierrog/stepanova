@@ -21,10 +21,12 @@ use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::glyph::GlyphID;
 use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
+use crate::session::Answer;
 use crate::version::Mint;
 
 /* CONSTANTS */
@@ -92,6 +94,12 @@ pub enum Request {
         /// The document.
         doc: DocID,
     },
+    /// Asks the agent a session's question.
+    Ask(Ask),
+    /// The state of the job under a ticket.
+    Job(Hash),
+    /// Stops the job under a ticket.
+    Cancel(Hash),
 }
 
 /// What the server answers.
@@ -120,6 +128,8 @@ pub enum Response {
     },
     /// The request was refused, and why.
     Refused(String),
+    /// A job's state.
+    Job(JobState),
 }
 
 /// One change in the feed.
@@ -148,9 +158,44 @@ pub enum Item {
         /// The document.
         doc: DocID,
     },
+    /// The job under `ticket` changed state.
+    Job {
+        /// Its new state.
+        state: JobState,
+        /// Its ticket.
+        ticket: Hash,
+    },
+}
+
+/// Where an agent's job is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JobState {
+    /// Answered.
+    Done(Answer),
+    /// It could not be answered, and why.
+    Failed(String),
+    /// Stopped before it was answered.
+    Cancelled,
+    /// Being answered.
+    Running,
 }
 
 /* API STRUCTURES */
+
+/// A question for the agent: turn `turn` of session `session`, as version
+/// `version` holds it, answered under `ticket`. The cut in that version
+/// carries the model parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    /// The session.
+    pub session: DocID,
+    /// The version asked from, which the server must hold.
+    pub version: Hash,
+    /// What the answer comes under.
+    pub ticket: Hash,
+    /// The turn asked.
+    pub turn: GlyphID,
+}
 
 /// One side's introduction: who it is, the protocols it speaks, the newest
 /// schema it writes of each kind, and where its source is (the AGPL's
@@ -270,6 +315,21 @@ impl Encode for Request {
                 w.raw(doc.bytes());
                 w.put(mint);
             },
+            Request::Ask(ask) => {
+                w.uint(7);
+                w.raw(ask.session.bytes());
+                w.hash(&ask.version);
+                w.hash(&ask.ticket);
+                w.uint(ask.turn.0);
+            },
+            Request::Job(ticket) => {
+                w.uint(8);
+                w.hash(ticket);
+            },
+            Request::Cancel(ticket) => {
+                w.uint(9);
+                w.hash(ticket);
+            },
         }
     }
 }
@@ -302,6 +362,14 @@ impl Decode for Request {
                 doc: doc(r)?,
                 mint: r.get()?,
             },
+            7 => Request::Ask(Ask {
+                session: doc(r)?,
+                version: r.hash()?,
+                ticket: r.hash()?,
+                turn: GlyphID(r.uint()?),
+            }),
+            8 => Request::Job(r.hash()?),
+            9 => Request::Cancel(r.hash()?),
             _ => return Err(Error::Range),
         })
     }
@@ -341,6 +409,10 @@ impl Encode for Response {
                 w.uint(5);
                 w.str(why);
             },
+            Response::Job(state) => {
+                w.uint(6);
+                w.put(state);
+            },
         }
     }
 }
@@ -368,6 +440,7 @@ impl Decode for Response {
                 }
             },
             5 => Response::Refused(r.str()?),
+            6 => Response::Job(r.get()?),
             _ => return Err(Error::Range),
         })
     }
@@ -389,6 +462,11 @@ impl Encode for Item {
                 w.uint(2);
                 w.raw(doc.bytes());
                 w.put(card);
+            },
+            Item::Job { state, ticket } => {
+                w.uint(4);
+                w.hash(ticket);
+                w.put(state);
             },
             Item::Mints { mints, doc } => {
                 w.uint(3);
@@ -422,6 +500,39 @@ impl Decode for Item {
                     .collect::<Result<Vec<Mint>>>()?;
                 Item::Mints { mints, doc }
             },
+            4 => Item::Job {
+                ticket: r.hash()?,
+                state: r.get()?,
+            },
+            _ => return Err(Error::Range),
+        })
+    }
+}
+
+impl Encode for JobState {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            JobState::Running => w.uint(0),
+            JobState::Done(answer) => {
+                w.uint(1);
+                w.put(answer);
+            },
+            JobState::Failed(why) => {
+                w.uint(2);
+                w.str(why);
+            },
+            JobState::Cancelled => w.uint(3),
+        }
+    }
+}
+
+impl Decode for JobState {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(match r.uint()? {
+            0 => JobState::Running,
+            1 => JobState::Done(r.get()?),
+            2 => JobState::Failed(r.str()?),
+            3 => JobState::Cancelled,
             _ => return Err(Error::Range),
         })
     }
@@ -513,6 +624,7 @@ mod test {
     use crate::geom::Sp;
     use crate::meta::Last;
     use crate::meta::Meta;
+    use crate::session::Reply;
     use crate::version::Bump;
     use crate::version::Semver;
     use crate::version::Stamp;
@@ -611,6 +723,16 @@ mod test {
                 mint: mint.clone(),
                 doc,
             }),
+            Message::Request(Request::Ask(Ask {
+                session: doc,
+                version: a,
+                ticket: b,
+                turn: GlyphID(4),
+            })),
+            Message::Request(Request::Job(a)),
+            Message::Request(Request::Cancel(b)),
+            Message::Response(Response::Job(JobState::Running)),
+            Message::Response(Response::Job(JobState::Failed("no".into()))),
             Message::Response(Response::Missing(vec![b])),
             Message::Response(Response::Ack { seq: 42 }),
             Message::Response(Response::Conflict { head: None }),
@@ -622,6 +744,21 @@ mod test {
                     Item::Mints {
                         mints: vec![mint.clone(), mint],
                         doc,
+                    },
+                    Item::Job {
+                        state: JobState::Done(Answer {
+                            reply: Reply {
+                                blocks: Vec::new(),
+                                source: "Yes.".into(),
+                            },
+                            label: "Fast".into(),
+                            context: b,
+                        }),
+                        ticket: a,
+                    },
+                    Item::Job {
+                        state: JobState::Cancelled,
+                        ticket: b,
                     },
                 ],
                 next: 43,

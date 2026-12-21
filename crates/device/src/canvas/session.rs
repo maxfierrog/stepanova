@@ -286,40 +286,29 @@ impl Turns {
     }
 
     /// Paints the ground, and the boxes on it with their cuts, over the
-    /// strip as `view` shows them.
+    /// strip as `view` shows them: only the boxes the strip meets.
     pub(crate) fn paint(&self, view: &Viewport, strip: &mut Strip) {
         let mut scene = Scene::new();
         scene.push((), strip.area, Look::fill(GROUND, 0.0));
-        self.bubbles
-            .iter()
-            .for_each(|bubble| {
-                let area = area(view, bubble.rect);
-                scene.push((), area, Look::fill(PAPER, RADIUS_L));
-                if bubble.ring {
-                    let ring =
-                        Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_L);
-                    scene.push((), area, ring);
-                }
-            });
-        self.bubbles
-            .iter()
+        let seen = self.seen(view, strip.area);
+        seen.iter().for_each(|bubble| {
+            let area = area(view, bubble.rect);
+            scene.push((), area, Look::fill(PAPER, RADIUS_L));
+            if bubble.ring {
+                let ring = Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_L);
+                scene.push((), area, ring);
+            }
+        });
+        seen.iter()
             .for_each(|bubble| self.mark(bubble, view, &mut scene));
-        self.bubbles
-            .iter()
-            .filter(|bubble| {
-                bubble
-                    .shown(view)
-                    .meets(strip.area)
-            })
+        seen.iter()
             .for_each(|bubble| self.text(bubble, view, &mut scene));
         strip.draw(&scene);
         let px = &mut strip.pixels();
-        self.bubbles
-            .iter()
+        seen.iter()
             .flat_map(|bubble| self.bands(bubble))
             .for_each(|band| Shape::bands(&band, view).paint(px));
-        self.bubbles
-            .iter()
+        seen.iter()
             .flat_map(|bubble| bubble.cut.windows(2))
             .for_each(|pair| {
                 let (a, b) = (view.px(pair[0]), view.px(pair[1]));
@@ -329,6 +318,14 @@ impl Turns {
 }
 
 impl Turns {
+    /// The boxes `view` shows meeting `area`, with their cuts.
+    fn seen(&self, view: &Viewport, area: Area) -> Vec<&Bubble> {
+        self.bubbles
+            .iter()
+            .filter(|bubble| bubble.shown(view).meets(area))
+            .collect()
+    }
+
     /// Adds the grey line of `bubble`, and its progress mark if it waits,
     /// as `view` shows them, as in the design: set in from its corner.
     fn mark(&self, bubble: &Bubble, view: &Viewport, scene: &mut Scene<()>) {
@@ -1089,6 +1086,24 @@ mod test {
         let marked = Turns::new(&doc, None).unwrap();
         let bands = marked.bands(&marked.bubbles[1]);
         assert_eq!(bands[0].span.quads.len(), 1, "one line's band");
+        let view = marked.fit(1620);
+        let (sheet, open) = (&marked.bubbles[1], &marked.bubbles[2]);
+        let foot = view.px(open.rect.max).y;
+        let below = Area::sized(0, foot + 200, 1620, 100);
+        assert!(
+            marked
+                .seen(&view, below)
+                .is_empty(),
+            "nothing below"
+        );
+        let middle =
+            (view.px(sheet.rect.min).y + view.px(sheet.rect.max).y) / 2;
+        let across = Area::sized(0, middle, 1620, 4);
+        let seen = marked.seen(&view, across);
+        assert!(
+            seen.len() == 1 && seen[0].answer == Some(id),
+            "only the answer's sheet"
+        );
     }
 
     #[test]

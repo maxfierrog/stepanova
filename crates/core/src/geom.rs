@@ -390,11 +390,66 @@ fn clamp(v: i128) -> i64 {
     v.clamp(-limit, limit) as i64
 }
 
+/// `points`, a traced outline, with the points dropped that lie within
+/// `tolerance` of the line its neighbours left standing draw (Ramer,
+/// Douglas and Peucker), so a long trace tests as fast as its shape needs.
+pub fn simplified(points: &[Point], tolerance: Sp) -> Vec<Point> {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return Vec::new();
+    };
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let far = |p: &Point| {
+        let (dx, dy) = (
+            (last.x.0 - first.x.0) as f64,
+            (last.y.0 - first.y.0) as f64,
+        );
+        let (px, py) = (
+            (p.x.0 - first.x.0) as f64,
+            (p.y.0 - first.y.0) as f64,
+        );
+        let length = dx.hypot(dy);
+        match length > 0.0 {
+            true => (dx * py - dy * px).abs() / length,
+            false => px.hypot(py),
+        }
+    };
+    let (at, distance) = points[1..points.len() - 1]
+        .iter()
+        .enumerate()
+        .map(|(n, p)| (n + 1, far(p)))
+        .fold((0, 0.0), |best, next| {
+            if next.1 > best.1 { next } else { best }
+        });
+    if distance <= tolerance.0 as f64 {
+        return vec![*first, *last];
+    }
+    let mut kept = simplified(&points[..=at], tolerance);
+    kept.pop();
+    kept.extend(simplified(&points[at..], tolerance));
+    kept
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
 
     use crate::codec::Reader;
+
+    #[test]
+    fn a_trace_keeps_its_corners_and_drops_what_lies_on_its_lines() {
+        let at = |x: i64, y: i64| Point::new(Sp(x), Sp(y));
+        let trace: Vec<Point> = (0..=100)
+            .map(|n| at(n, 0))
+            .chain((1..=100).map(|n| at(100, n)))
+            .chain([at(100, 101), at(99, 100)])
+            .collect();
+        let kept = simplified(&trace, Sp(2));
+        assert_eq!(kept.first(), Some(&at(0, 0)));
+        assert!(kept.contains(&at(100, 0)), "the corner");
+        assert!(kept.len() <= 6, "{} points", kept.len());
+    }
 
     #[test]
     fn places_scale_by_floor_and_local_undoes_them_within_an_sp() {

@@ -9,8 +9,10 @@
 
 use std::hash::Hash;
 
+use stepanova_core::geom;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
+use stepanova_core::geom::Scale;
 use stepanova_core::geom::Shape;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
@@ -54,6 +56,8 @@ pub(crate) struct Selection {
     pub(crate) glyphs: Vec<GlyphID>,
     /// The shape drawn, in document space.
     pub(crate) shape: Shape,
+    /// What the glyphs are kids of: the canvas, or a page.
+    pub(crate) owner: GlyphID,
 }
 
 /* IMPLEMENTATIONS */
@@ -68,7 +72,10 @@ impl Selection {
             .map(|spot| spot.at)
             .collect();
         match tool {
-            Tool::Lasso if points.len() >= 3 => Some(Shape::Lasso(points)),
+            Tool::Lasso if points.len() >= 3 => {
+                let points = geom::simplified(&points, Scale::PANEL.sp(1));
+                Some(Shape::Lasso(points))
+            },
             Tool::Rect => {
                 let (a, b) = (points.first()?, points.last()?);
                 let rect = Rect {

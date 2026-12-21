@@ -135,14 +135,13 @@ pub(crate) enum Id {
 
 /* STRUCTURES */
 
-/// What a capture is taken from: the glyph owning what it covers, the
-/// shape in that glyph's space, and what lies under it, if anything: a
-/// page's raster, with its image.
+/// What a capture is taken over: the shape in the space of what it was
+/// chosen from, and what lies under it, if anything: a page's raster, with
+/// its image.
 struct Ground {
     image: Option<Pixmap>,
     under: Option<Body>,
     shape: geom::Shape,
-    owner: GlyphID,
 }
 
 /// The card open over the note, if any: one at a time, each closed by its
@@ -502,10 +501,14 @@ impl Desk {
         let before = self.outlined();
         self.chosen =
             Selection::drawn(stroke, self.kit.held).and_then(|shape| {
-                let glyphs = self.shown().chosen(&shape);
+                let (owner, glyphs) = self.shown().chosen(&shape);
                 let page = self.reading.is_some();
                 let some = page || !glyphs.is_empty();
-                some.then_some(Selection { glyphs, shape })
+                some.then_some(Selection {
+                    glyphs,
+                    shape,
+                    owner,
+                })
             });
         (
             wet.join(before)
@@ -573,52 +576,43 @@ impl Desk {
             version,
             doc,
         };
-        let ground = self.owner(&chosen.shape, ports)?;
+        let ground = self.ground(chosen, ports)?;
         let content = self.shown().doc();
-        let owner = (ground.owner, ground.under);
-        let entry =
-            capture::capture(content, owner, &ground.shape, &source, linked)?;
+        let owner = (chosen.owner, ground.under);
+        let taken = (&ground.shape, chosen.glyphs.as_slice());
+        let entry = capture::capture(content, owner, taken, &source, linked)?;
         Some((entry, ground.image))
     }
 
-    /// What a capture of `shape`, drawn in document space, is taken from:
-    /// the note's root; or the page under the shape's middle, with an
-    /// image of what the page shows within it put in the store, and the
-    /// shape in the page's space.
-    fn owner(&self, shape: &geom::Shape, ports: &Ports) -> Option<Ground> {
-        let Some(reading) = &self.reading else {
+    /// What a capture of `chosen` is taken over: its shape in the space of
+    /// what it was chosen from, and on a page, an image of what the page
+    /// shows within it, put in the store.
+    fn ground(&self, chosen: &Selection, ports: &Ports) -> Option<Ground> {
+        let corner = self.corner(chosen.owner)?;
+        let back = geom::Point::new(Sp(-corner.x.0), Sp(-corner.y.0));
+        let shape = chosen.shape.moved(back);
+        let (Some(reading), Some(page)) =
+            (&self.reading, chosen.owner.number())
+        else {
             return Some(Ground {
-                shape: shape.clone(),
-                owner: GlyphID::ROOT,
                 image: None,
                 under: None,
+                shape,
             });
         };
-        let bounds = shape.bounds();
-        let middle = geom::Point::new(
-            Sp((bounds.min.x.0 + bounds.max.x.0) / 2),
-            Sp((bounds.min.y.0 + bounds.max.y.0) / 2),
-        );
-        let layout = reading.layout();
-        let page = layout.page(middle);
-        let corner = layout.offset(page);
-        let back = geom::Point::new(Sp(-corner.x.0), Sp(-corner.y.0));
-        let shape = shape.moved(back);
         let region = shape.bounds();
         let scale = DPI.max(self.note.view().density());
         let book = reading.pages().book();
-        let (png, px) = book.png(page, region, scale)?;
-        let image = Pixmap::decode_png(&png).ok();
+        let (png, image) = book.png(page as usize, region, scale)?;
         let raster = Raster {
             height: Sp(region.max.y.0 - region.min.y.0),
             width: Sp(region.max.x.0 - region.min.x.0),
+            px: (image.width(), image.height()),
             png: ports.put(png)?,
-            px,
         };
         Some(Ground {
             under: Some(Body::Raster(raster)),
-            owner: GlyphID::page(page as u32),
-            image,
+            image: Some(image),
             shape,
         })
     }

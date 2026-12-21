@@ -202,25 +202,32 @@ impl Note {
         self.record(Edit::Batch(inserts))
     }
 
-    /// The glyphs `shape`, drawn in document space, covers: on the canvas,
-    /// or on the pages of a PDF, each in its own space.
-    pub(crate) fn chosen(&self, shape: &geom::Shape) -> Vec<GlyphID> {
-        let owners: Vec<(GlyphID, geom::Point)> = match self.layout {
-            Some(_) => self
-                .doc
-                .kids(GlyphID::ROOT)
-                .iter()
-                .filter_map(|id| Some((*id, self.frame(id.number()?))))
-                .collect(),
-            None => vec![(GlyphID::ROOT, geom::Point::default())],
+    /// What a selection drawn as `shape`, in document space, takes from:
+    /// the canvas, or the page under its middle; and where that one's space
+    /// starts in document space.
+    pub(crate) fn owner(&self, shape: &geom::Shape) -> (GlyphID, geom::Point) {
+        let Some(layout) = &self.layout else {
+            return (GlyphID::ROOT, geom::Point::default());
         };
-        owners
-            .into_iter()
-            .flat_map(|(owner, frame)| {
-                let local = within(shape, frame);
-                capture::covers(&self.doc, owner, &local)
-            })
-            .collect()
+        let bounds = shape.bounds();
+        let middle = geom::Point::new(
+            Sp((bounds.min.x.0 + bounds.max.x.0) / 2),
+            Sp((bounds.min.y.0 + bounds.max.y.0) / 2),
+        );
+        let page = layout.page(middle);
+        (GlyphID::page(page as u32), layout.offset(page))
+    }
+
+    /// The glyphs `shape`, drawn in document space, covers on what it takes
+    /// from, with that.
+    pub(crate) fn chosen(
+        &self,
+        shape: &geom::Shape,
+    ) -> (GlyphID, Vec<GlyphID>) {
+        let (owner, corner) = self.owner(shape);
+        let back = geom::Point::new(Sp(-corner.x.0), Sp(-corner.y.0));
+        let local = shape.moved(back);
+        (owner, capture::covers(&self.doc, owner, &local))
     }
 
     /// Pastes `entry` on the canvas with its top left at `at`, in
@@ -690,23 +697,6 @@ fn rounded(rect: geom::Rect) -> Vec<geom::Point> {
         .collect()
 }
 
-/// `shape`, drawn in document space, in the space of a frame whose origin
-/// is at `frame`.
-fn within(shape: &geom::Shape, frame: geom::Point) -> geom::Shape {
-    let at = |p: &geom::Point| {
-        geom::Point::new(Sp(p.x.0 - frame.x.0), Sp(p.y.0 - frame.y.0))
-    };
-    match shape {
-        geom::Shape::Lasso(points) => {
-            geom::Shape::Lasso(points.iter().map(at).collect())
-        },
-        geom::Shape::Rect(rect) => geom::Shape::Rect(geom::Rect {
-            min: at(&rect.min),
-            max: at(&rect.max),
-        }),
-    }
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
@@ -764,8 +754,9 @@ mod test {
             when: Stamp(0),
         };
         let under = (GlyphID::ROOT, Some(Body::Raster(raster)));
-        let entry = capture::capture(note.doc(), under, &shape, &source, false)
-            .unwrap();
+        let entry =
+            capture::capture(note.doc(), under, (&shape, &[]), &source, false)
+                .unwrap();
         let shown = note.paste(&entry, from);
         assert!(
             shown.contains(Point::new(150, 140)),
@@ -810,8 +801,9 @@ mod test {
             when: Stamp(0),
         };
         let under = (GlyphID::ROOT, Some(Body::Raster(raster)));
-        let entry = capture::capture(note.doc(), under, &shape, &source, false)
-            .unwrap();
+        let entry =
+            capture::capture(note.doc(), under, (&shape, &[]), &source, false)
+                .unwrap();
         let shown = note.paste(&entry, from);
         assert!(
             shown.contains(Point::new(150, 140)),
@@ -856,7 +848,7 @@ mod test {
         let entry = capture::capture(
             note.doc(),
             (GlyphID::ROOT, None),
-            &shape,
+            (&shape, &note.chosen(&shape).1),
             &source,
             true,
         )

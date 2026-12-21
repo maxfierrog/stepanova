@@ -60,19 +60,18 @@ pub fn covers(doc: &Doc, owner: GlyphID, shape: &Shape) -> Vec<GlyphID> {
         .collect()
 }
 
-/// A portal holding what `shape` covers on `owner` of `doc`, over `under`
-/// if there is something under it, such as an image of the page it was
-/// drawn on, filling the shape's bounds; taken from `source`, linked if
-/// `linked`; none if it holds nothing. Its ids start from 1, for [`paste`]
-/// to replace.
+/// A portal holding `kids`, the glyphs of `owner` of `doc` that `shape`
+/// covers, over `under` if there is something under them, such as an image
+/// of the page it was drawn on, filling the shape's bounds; taken from
+/// `source`, linked if `linked`; none if it holds nothing. Its ids start
+/// from 1, for [`paste`] to replace.
 pub fn capture(
     doc: &Doc,
     (owner, under): (GlyphID, Option<Body>),
-    shape: &Shape,
+    (shape, kids): (&Shape, &[GlyphID]),
     source: &Source,
     linked: bool,
 ) -> Option<Tree> {
-    let kids = covers(doc, owner, shape);
     if kids.is_empty() && under.is_none() {
         return None;
     }
@@ -172,9 +171,10 @@ fn covered(doc: &Doc, id: GlyphID, shape: &Shape) -> bool {
 
 /// Whether `shape` holds at least half of `points`, and there are some.
 fn mostly(points: &[Point], shape: &Shape) -> bool {
+    let bounds = shape.bounds();
     let inside = points
         .iter()
-        .filter(|at| shape.holds(**at))
+        .filter(|at| bounds.holds(**at) && shape.holds(**at))
         .count();
     !points.is_empty() && 2 * inside >= points.len()
 }
@@ -279,6 +279,13 @@ mod test {
         }
     }
 
+    /// A capture of what `shape` covers on the root of `doc`.
+    fn take(doc: &Doc, shape: &Shape, linked: bool) -> Option<Tree> {
+        let kids = covers(doc, GlyphID::ROOT, shape);
+        let owner = (GlyphID::ROOT, None);
+        capture(doc, owner, (shape, &kids), &source(), linked)
+    }
+
     fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Shape {
         Shape::Rect(Rect {
             min: Point::new(Sp(x0), Sp(y0)),
@@ -303,14 +310,7 @@ mod test {
     #[test]
     fn a_portal_is_covered_by_its_frame_and_copied_whole() {
         let doc = note(vec![line(100, 200)]);
-        let entry = capture(
-            &doc,
-            (GlyphID::ROOT, None),
-            &rect(90, 190, 300, 300),
-            &source(),
-            true,
-        )
-        .unwrap();
+        let entry = take(&doc, &rect(90, 190, 300, 300), true).unwrap();
         let mut into = note(vec![line(0, 0)]);
         let place = Place::new(1, 1, Point::new(Sp(1000), Sp(1000))).unwrap();
         into.apply(&paste(&into, GlyphID::ROOT, 1, &entry, place))
@@ -322,14 +322,7 @@ mod test {
             into.body(covered[0]),
             Some(Body::Portal(_))
         ));
-        let again = capture(
-            &into,
-            (GlyphID::ROOT, None),
-            &around,
-            &source(),
-            false,
-        )
-        .unwrap();
+        let again = take(&into, &around, false).unwrap();
         let held = &again.kids[0].kids[0];
         assert!(
             matches!(held.body, Body::Portal(_)),
@@ -351,14 +344,7 @@ mod test {
     fn a_capture_copies_to_the_origin_and_pastes_with_fresh_ids() {
         let doc = note(vec![line(100, 200)]);
         let shape = rect(90, 190, 300, 300);
-        let entry = capture(
-            &doc,
-            (GlyphID::ROOT, None),
-            &shape,
-            &source(),
-            true,
-        )
-        .unwrap();
+        let entry = take(&doc, &shape, true).unwrap();
         let Body::Portal(portal) = &entry.body else {
             panic!("a portal");
         };
@@ -378,15 +364,6 @@ mod test {
         let edit = paste(&into, GlyphID::ROOT, 2, &entry, place);
         into.apply(&edit).unwrap();
         assert_eq!(into.kids(GlyphID::ROOT).len(), 3);
-        assert!(
-            capture(
-                &doc,
-                (GlyphID::ROOT, None),
-                &rect(0, 0, 5, 5),
-                &source(),
-                false
-            )
-            .is_none()
-        );
+        assert!(take(&doc, &rect(0, 0, 5, 5), false).is_none());
     }
 }

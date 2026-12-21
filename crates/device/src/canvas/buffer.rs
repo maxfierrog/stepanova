@@ -166,14 +166,9 @@ mod test {
             cite: "Note".into(),
             when: Stamp(0),
         };
-        capture::capture(
-            &doc,
-            (GlyphID::ROOT, None),
-            &shape,
-            &source,
-            linked,
-        )
-        .unwrap()
+        let kids = capture::covers(&doc, GlyphID::ROOT, &shape);
+        let owner = (GlyphID::ROOT, None);
+        capture::capture(&doc, owner, (&shape, &kids), &source, linked).unwrap()
     }
 
     #[test]

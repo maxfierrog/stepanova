@@ -27,6 +27,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 
@@ -166,11 +167,19 @@ impl Service {
 /* Utilities for Service */
 
 impl Service {
-    fn answer(self: &Arc<Self>, request: Request) -> Result<Response> {
-        let mut db = self
-            .db
+    /// The tables, locked; as a panic left them, if one did, SQLite having
+    /// rolled back its own work.
+    pub(crate) fn tables(&self) -> MutexGuard<'_, Db> {
+        self.db
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn answer(self: &Arc<Self>, request: Request) -> Result<Response> {
+        if let Request::Ask(ask) = request {
+            return self.ask(ask);
+        }
+        let mut db = self.tables();
         Ok(match request {
             Request::Hello(_) => Response::Hello(self.hello()),
             Request::Have(hashes) => Response::Missing(
@@ -208,7 +217,7 @@ impl Service {
             },
             Request::Mint { mint, doc } => self.mint(&mut db, doc, mint)?,
             Request::Cancel(ticket) => self.cancel(&mut db, ticket)?,
-            Request::Ask(ask) => self.ask(&mut db, ask)?,
+            Request::Ask(_) => unreachable!("asked above"),
             Request::Job(ticket) => match db.job(&ticket)? {
                 Some((state, _)) => Response::Job(state),
                 None => Response::Refused("No such job.".into()),

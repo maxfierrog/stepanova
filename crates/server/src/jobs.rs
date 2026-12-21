@@ -44,12 +44,11 @@ use crate::reply::convert;
 
 impl Service {
     /// Takes `ask` as a job, unless it is one already: the job's state.
-    pub(crate) fn ask(
-        self: &Arc<Self>,
-        db: &mut Db,
-        ask: Ask,
-    ) -> Result<Response> {
-        if let Some((state, _)) = db.job(&ask.ticket)? {
+    /// The question is read and drawn without the tables, which other
+    /// requests go on using meanwhile; they are checked again before the
+    /// job is recorded, in case the same question came twice.
+    pub(crate) fn ask(self: &Arc<Self>, ask: Ask) -> Result<Response> {
+        if let Some((state, _)) = self.tables().job(&ask.ticket)? {
             return Ok(Response::Job(state));
         }
         let Some(answerer) = self.answerer.clone() else {
@@ -66,6 +65,10 @@ impl Service {
                 "That turn asks nothing.".into(),
             ));
         };
+        let mut db = self.tables();
+        if let Some((state, _)) = db.job(&ask.ticket)? {
+            return Ok(Response::Job(state));
+        }
         db.work((ask.ticket, ask.session), JobState::Running)?;
         let stop = Arc::new(AtomicBool::new(false));
         self.running
@@ -118,10 +121,7 @@ impl Service {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&ask.ticket);
-        let mut db = self
-            .db
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut db = self.tables();
         let running = matches!(
             db.job(&ask.ticket),
             Ok(Some((JobState::Running, _)))

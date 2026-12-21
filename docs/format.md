@@ -1194,26 +1194,45 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   are never re-blessed and every sample must still encode as pinned. The
   code does not say how a change to an existing sample's bytes is pinned.
 
-### Before the format freezes (arch run 8, R-10)
+### Before the format freezes (arch runs 8 and 9)
 
 - **Unknown glyph and rich-text kinds.** Any other body tag is `Range`, and
   both sides speak `Tree` 1, so an older build would refuse whole documents
   once new kinds arrive. Choose an opaque kept kind (frozen, drawn as
   nothing, swept conservatively) or a `Tree` schema bump per new kind,
   server first; add a property test.
+- **Selectors and structure at load.** `Selector` has two tags and any
+  other is `Range`; a path sits inside a portal's `Origin`, so a selector
+  added later makes older builds, the server's included, refuse the whole
+  document. Loading also checks what each turn holds (`Turn::holds`), so a
+  kind a newer build lets a sent turn or a reply hold refuses the whole
+  session. Both could fall under the unknown-kind policy: loading accepts
+  unknown kinds anywhere, edits refuse them. Whether to reserve a text
+  selector and a passage snap before the freeze is open.
+- **Feed items and requests.** `Item` has no length, so an unknown tag
+  fails the whole `Feed` and the pull never advances; `PROTOCOL` stayed
+  (1, 1) when `Tiers` was added. Options: length-prefixed items skipped
+  when unknown, or the agreed protocol carried in `Feed`; either way,
+  `PROTOCOL` is bumped with each new request or item.
+- **Long sessions.** A checkpoint seals one tree holding every reply
+  inline, so each checkpoint of a long session rewrites every answer.
+  Options: a subtree object per turn, or replies stored by hash. Decide
+  after measuring a session on the device.
 - **Card.** It drops unknown tags, has five fixed field bits, and its fields
   are duplicated in `Meta`. Before tags arrive: nest `Card` in `Meta` with
   unchanged bytes, use typed field bits, and keep unknown tags through
   merges.
 - **Last.** It is anchored to a page number; sessions reflow. Anchor it to
   the glyph that owns the view (a page or a turn).
-- **Server store.** No schema version and no migrations; values stored
-  unsealed. Add both at the freeze.
+- **Server store.** The tables carry a layout (`PRAGMA user_version`) and
+  migrate from older ones; values are still stored unsealed.
 - **Refusals.** `Refused` carries every refusal as text; give it a typed
-  reason.
-- **Figures.** Write down the one-path SVG subset the server stores
-  (`<svg viewBox="0 0 w h"><path d="..."/></svg>`, absolute commands M, L,
-  Q, C, Z), and whether figure sizes are relative to the em.
+  reason, naming the outcomes the sync loop needs: try again later, never,
+  and not allowed (HTTP 401 and 403 are a status, not a lost link).
+- **Figures.** A formula's picture is the one-path SVG `richtext::svg`
+  writes and `richtext::outline` reads (vector `formula`), with absolute
+  commands M, L, Q, C and Z. Whether figure sizes are relative to the em
+  is open.
 - **Residency.** A restore fetches everything; decide on a residency tag
   and whether a card alone carries the document's kind.
 - **PDF region text for the agent.** Captures hold only rasters; carry the

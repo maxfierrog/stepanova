@@ -16,7 +16,6 @@
 //! width, so a session looks the same whatever width it was made at.
 
 use std::collections::HashMap;
-use std::str;
 use std::sync::Arc;
 
 use stepanova_core::geom;
@@ -31,6 +30,7 @@ use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
+use stepanova_core::richtext::outline;
 use stepanova_core::session;
 use stepanova_core::session::PLAIN;
 use stepanova_core::session::Reply;
@@ -712,19 +712,8 @@ fn span(plain: &[char], (from, to): (u32, u32)) -> Span {
 /// The outline and view box width of a figure's SVG, as the server writes
 /// one: a single path in a plain view box.
 fn drawing(bytes: &[u8]) -> Option<Drawing> {
-    let svg = str::from_utf8(bytes).ok()?;
-    let attribute = |name: &str| {
-        let key = format!("{name}=\"");
-        let start = svg.find(&key)? + key.len();
-        let end = start + svg[start..].find('"')?;
-        Some(&svg[start..end])
-    };
-    let wide = attribute("viewBox")?
-        .split(' ')
-        .nth(2)?
-        .parse()
-        .ok()?;
-    Some((Arc::new(icon::path(attribute("d")?)?), wide))
+    let (d, (wide, _)) = outline(bytes)?;
+    Some((Arc::new(icon::path(d)?), wide))
 }
 
 /// The lowest point of `line` and of the writing in turn `id` of `doc`, in

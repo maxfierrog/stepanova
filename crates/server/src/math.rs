@@ -33,6 +33,7 @@ use anyhow::bail;
 use serde_json::Value;
 use serde_json::json;
 use stepanova_core::geom::Sp;
+use stepanova_core::richtext::svg;
 use usvg::Group;
 use usvg::Node;
 use usvg::Options;
@@ -178,19 +179,16 @@ fn drawn(answer: &Value) -> Option<Formula> {
     })
 }
 
-/// `svg` as one path in a plain SVG, every shape in it taken out through
+/// `drawn` as one path in a plain SVG, every shape in it taken out through
 /// its transforms, in a view box as large as the picture: all a device
 /// needs to draw a formula.
-fn flat(svg: &str) -> Option<String> {
+fn flat(drawn: &str) -> Option<String> {
     let resolvers = Resolvers::default();
-    let tree = Tree::from_str(svg, &Options::default(), &resolvers).ok()?;
+    let tree = Tree::from_str(drawn, &Options::default(), &resolvers).ok()?;
     let mut d = String::new();
     paths(tree.root(), &mut d);
     let size = tree.size();
-    let (w, h) = (size.width(), size.height());
-    Some(format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\"><path d=\"{d}\"/></svg>"
-    ))
+    Some(svg(&d, (size.width(), size.height())))
 }
 
 /// Writes the paths under `group` to `d`, where they land.

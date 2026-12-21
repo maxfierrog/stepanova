@@ -56,6 +56,8 @@ use stepanova_core::profile::Settings;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
 use stepanova_core::richtext::Inline;
+use stepanova_core::richtext::outline;
+use stepanova_core::richtext::svg;
 use stepanova_core::session::Cut;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
@@ -454,6 +456,10 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("session meta", seal(&kinded)),
         ("asking profile", seal(&asking)),
         ("send", seal(&sending)),
+        (
+            "formula",
+            svg("M0 0L4 0Q5 1 4 2C3 3 2 3 1 2Z", (5.0, 3.0)).into_bytes(),
+        ),
     ]
 }
 
@@ -507,6 +513,7 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         "refs" | "based refs" => open::<Refs>(bytes)
             .ok()
             .map(|v| seal(&v)),
+        "formula" => outline(bytes).map(|(d, size)| svg(d, size).into_bytes()),
         _ => None,
     }
 }

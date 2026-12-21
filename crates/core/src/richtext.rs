@@ -377,6 +377,34 @@ fn line(runs: &[Inline]) -> String {
     format!("{text}\n")
 }
 
+/// A formula's picture as it is stored: one path, `d`, in absolute
+/// commands (M, L, Q, C and Z), in a view box `size` wide and tall, as an
+/// SVG document.
+pub fn svg(d: &str, (wide, tall): (f32, f32)) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {wide} \
+         {tall}\"><path d=\"{d}\"/></svg>"
+    )
+}
+
+/// The path of a formula's picture as [`svg`] writes it, and its view
+/// box's size; nothing if `bytes` are not such a picture.
+pub fn outline(bytes: &[u8]) -> Option<(&str, (f32, f32))> {
+    let svg = str::from_utf8(bytes).ok()?;
+    let attribute = |name: &str| {
+        let key = format!("{name}=\"");
+        let start = svg.find(&key)? + key.len();
+        let end = start + svg[start..].find('"')?;
+        Some(&svg[start..end])
+    };
+    let mut view = attribute("viewBox")?
+        .split(' ')
+        .skip(2)
+        .map(|n| n.parse::<f32>().ok());
+    let size = (view.next()??, view.next()??);
+    Some((attribute("d")?, size))
+}
+
 #[cfg(test)]
 mod test {
     use super::*;

@@ -327,7 +327,7 @@ mod test {
             .into_iter()
             .filter_map(|item| match item {
                 Item::Head { head, .. } => Some(head),
-                Item::Deleted(_) => None,
+                _ => None,
             })
             .collect();
         assert_eq!(heads.len(), 2, "one commit per checkpoint pushed");

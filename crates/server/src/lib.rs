@@ -5,7 +5,9 @@
 //! it says which objects it lacks, takes a document's new head only if the
 //! head it holds is the one the device last saw and the new head descends
 //! from it through checkpoints it holds, and feeds every change back in the
-//! order it took them. A retried commit gets the answer the first got.
+//! order it took them. It merges a document's card field by field, and
+//! adds versions only in order, each naming a checkpoint in the document's
+//! history. A retried write gets the answer the first got.
 
 pub mod db;
 pub mod http;
@@ -22,9 +24,14 @@ use stepanova_core::codec::Object;
 use stepanova_core::codec::open;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
+use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Card;
 use stepanova_core::objects::Objects;
+use stepanova_core::version::Bump;
 use stepanova_core::version::Head;
+use stepanova_core::version::Mint;
+use stepanova_core::version::Semver;
 use stepanova_core::wire::Hello;
 use stepanova_core::wire::PROTOCOL;
 use stepanova_core::wire::Request;
@@ -134,6 +141,75 @@ impl Service {
             Request::Delete(doc) => Response::Ack {
                 seq: db.delete(doc)?,
             },
+            Request::Card { fields, card, doc } => {
+                self.card(&mut db, doc, (card, fields))?
+            },
+            Request::Mint { mint, doc } => self.mint(&mut db, doc, mint)?,
+        })
+    }
+
+    /// Sets the `fields` of `doc`'s card to those of `card`. A document
+    /// needs a head first; a card that changes nothing is acknowledged as
+    /// it stands.
+    fn card(
+        &self,
+        db: &mut Db,
+        doc: DocID,
+        (card, fields): (Card, u16),
+    ) -> Result<Response> {
+        if db.head(doc)?.is_none() {
+            return Ok(Response::Refused(format!("{doc} has no head.")));
+        }
+        let Some((held, seq)) = db.card(doc)? else {
+            let seq = db.carded(doc, card)?;
+            return Ok(Response::Ack { seq });
+        };
+        let merged = held.clone().with(&card, fields);
+        Ok(Response::Ack {
+            seq: match merged == held {
+                false => db.carded(doc, merged)?,
+                true => seq,
+            },
+        })
+    }
+
+    /// Adds version `mint` to `doc`, if its number follows the latest
+    /// version's by one bump, its checkpoint is in the document's history
+    /// and differs from the latest version's. A version already added is
+    /// acknowledged again.
+    fn mint(&self, db: &mut Db, doc: DocID, mint: Mint) -> Result<Response> {
+        let mints = db.mints(doc)?;
+        if let Some((held, seq)) = mints
+            .iter()
+            .find(|(held, _)| held.number == mint.number)
+        {
+            return Ok(match held.head == mint.head {
+                true => Response::Ack { seq: *seq },
+                false => {
+                    Response::Refused(format!("{} is taken.", mint.number))
+                },
+            });
+        }
+        let latest = mints
+            .last()
+            .map(|(latest, _)| latest);
+        let number = latest.map(|latest| latest.number);
+        let follows = [Bump::Major, Bump::Minor, Bump::Patch]
+            .into_iter()
+            .any(|bump| Semver::next(number, bump) == mint.number);
+        let head = db.head(doc)?.map(|(head, _)| head);
+        let held = match head {
+            Some(head) => self.reaches(head, Some(mint.head))?,
+            None => false,
+        };
+        let same = latest.is_some_and(|latest| latest.head == mint.head);
+        Ok(match (follows, held, same) {
+            (true, true, false) => Response::Ack {
+                seq: db.minted(doc, mint)?,
+            },
+            (false, ..) => Response::Refused("The number skips.".into()),
+            (_, false, _) => Response::Refused("No such checkpoint.".into()),
+            (.., true) => Response::Refused("Nothing new to mint.".into()),
         })
     }
 
@@ -152,9 +228,16 @@ impl Service {
         if !tree.is_some_and(|tree| self.objects.has(&tree)) {
             return Ok(false);
         }
-        let mut at = Some(head);
+        self.reaches(head, base)
+    }
+
+    /// Whether checkpoint `from` is `to`, or reaches it through the parents
+    /// of checkpoints the server holds; or, if `to` is none, reaches the
+    /// start.
+    fn reaches(&self, from: Hash, to: Option<Hash>) -> Result<bool> {
+        let mut at = Some(from);
         while let Some(hash) = at {
-            if Some(hash) == base {
+            if Some(hash) == to {
                 return Ok(true);
             }
             let Ok(bytes) = self.objects.read(&hash) else {
@@ -162,7 +245,7 @@ impl Service {
             };
             at = open::<Head>(&bytes)?.parent;
         }
-        Ok(base.is_none())
+        Ok(to.is_none())
     }
 }
 
@@ -177,7 +260,7 @@ mod test {
     use stepanova_core::codec::seal;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::GlyphID;
-    use stepanova_core::hash::DocID;
+    use stepanova_core::meta::Meta;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
 
@@ -254,6 +337,96 @@ mod test {
                 items: vec![Item::Head { doc, head: second }],
                 next: later,
             }
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cards_merge_field_by_field_and_versions_follow_in_order() {
+        let (service, dir) = service("cards");
+        let doc = DocID::new([2; 16]);
+        let card = Meta::new("Title".into(), Stamp(1)).card();
+        let set = |card: &Card, fields| {
+            let card = card.clone();
+            service.handle(Request::Card { fields, card, doc })
+        };
+        assert!(
+            matches!(set(&card, Card::ALL), Response::Refused(_)),
+            "no head yet"
+        );
+        let first = checkpoint(&service, None, 1);
+        let commit = |base, head| Request::Commit { base, head, doc };
+        service.handle(commit(None, first));
+        let Response::Ack { seq } = set(&card, Card::ALL) else {
+            panic!("a first card");
+        };
+        assert_eq!(
+            set(&card, Card::ALL),
+            Response::Ack { seq },
+            "a retry"
+        );
+        let renamed = Card {
+            title: "Renamed".into(),
+            hidden: true,
+            ..card.clone()
+        };
+        set(&renamed, Card::TITLE);
+        let expected = Card {
+            title: "Renamed".into(),
+            ..card
+        };
+        let mint = |number, head| Mint {
+            message: String::new(),
+            time: Stamp(1),
+            print: None,
+            number,
+            head,
+        };
+        let add = |mint| service.handle(Request::Mint { mint, doc });
+        let one = Semver::next(None, Bump::Minor);
+        let Response::Ack { seq } = add(mint(one, first)) else {
+            panic!("a first version");
+        };
+        assert_eq!(
+            add(mint(one, first)),
+            Response::Ack { seq },
+            "a retry"
+        );
+        let patch = Semver::next(Some(one), Bump::Patch);
+        let refused = |response| matches!(response, Response::Refused(_));
+        assert!(refused(add(mint(patch, first))), "nothing new");
+        let second = checkpoint(&service, Some(first), 2);
+        service.handle(commit(Some(first), second));
+        let skip = Semver::next(Some(patch), Bump::Patch);
+        assert!(
+            refused(add(mint(skip, second))),
+            "a skipped number"
+        );
+        let stray = checkpoint(&service, None, 3);
+        assert!(
+            refused(add(mint(patch, stray))),
+            "not in its history"
+        );
+        assert!(matches!(
+            add(mint(patch, second)),
+            Response::Ack { .. }
+        ));
+        let Response::Feed { items, .. } = service.handle(Request::Feed {
+            since: 0,
+            wait: false,
+        }) else {
+            panic!("a feed");
+        };
+        assert!(items.contains(&Item::Card {
+            card: expected,
+            doc
+        }));
+        assert_eq!(
+            items.last(),
+            Some(&Item::Mints {
+                mints: vec![mint(one, first), mint(patch, second)],
+                doc,
+            })
         );
         fs::remove_dir_all(dir).unwrap();
     }

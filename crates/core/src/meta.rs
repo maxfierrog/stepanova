@@ -5,6 +5,7 @@
 
 use crate::codec::Decode;
 use crate::codec::Encode;
+use crate::codec::Error;
 use crate::codec::Ext;
 use crate::codec::Kind;
 use crate::codec::Object;
@@ -93,7 +94,65 @@ pub struct Last {
     pub zoom: u32,
 }
 
+/// What of a document's entry the device and the server share. Each field
+/// is last-writer-wins on its own: a writer names the fields it changed,
+/// and the server takes them in the order they arrive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    /// The screen it was last left at.
+    pub last: Option<Last>,
+    /// Its title.
+    pub title: String,
+    /// When it was created.
+    pub created: Stamp,
+    /// Kept out of the library.
+    pub hidden: bool,
+    /// Its content cannot change.
+    pub locked: bool,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Card {
+    /// Its creation time.
+    pub const CREATED: u16 = 16;
+    /// Its hidden flag.
+    pub const HIDDEN: u16 = 2;
+    /// Its locked flag.
+    pub const LOCKED: u16 = 4;
+    /// Its title.
+    pub const TITLE: u16 = 1;
+    /// Its last screen.
+    pub const LAST: u16 = 8;
+    /// Every field.
+    pub const ALL: u16 = 31;
+
+    /// The fields in which it and `other` differ.
+    pub fn differs(&self, other: &Card) -> u16 {
+        [
+            (Card::CREATED, self.created != other.created),
+            (Card::HIDDEN, self.hidden != other.hidden),
+            (Card::LOCKED, self.locked != other.locked),
+            (Card::TITLE, self.title != other.title),
+            (Card::LAST, self.last != other.last),
+        ]
+        .into_iter()
+        .filter(|(_, differ)| *differ)
+        .fold(0, |fields, (field, _)| fields | field)
+    }
+
+    /// The card with the `fields` of `other` in place of its own.
+    pub fn with(self, other: &Card, fields: u16) -> Card {
+        let take = |field: u16| fields & field != 0;
+        Card {
+            created: pick(take(Card::CREATED), self.created, other.created),
+            hidden: pick(take(Card::HIDDEN), self.hidden, other.hidden),
+            locked: pick(take(Card::LOCKED), self.locked, other.locked),
+            title: pick(take(Card::TITLE), self.title, other.title.clone()),
+            last: pick(take(Card::LAST), self.last, other.last),
+        }
+    }
+}
 
 impl Meta {
     /// The entry of a new document titled `title`, made and opened at
@@ -110,6 +169,29 @@ impl Meta {
             pages: None,
             last: None,
             title,
+        }
+    }
+
+    /// What of it the device and the server share.
+    pub fn card(&self) -> Card {
+        Card {
+            title: self.title.clone(),
+            created: self.created,
+            hidden: self.hidden,
+            locked: self.locked,
+            last: self.last,
+        }
+    }
+
+    /// The entry with `card` in place of what it shares.
+    pub fn carded(self, card: Card) -> Meta {
+        Meta {
+            created: card.created,
+            hidden: card.hidden,
+            locked: card.locked,
+            title: card.title,
+            last: card.last,
+            ..self
         }
     }
 
@@ -191,12 +273,7 @@ impl Encode for Meta {
         let ext = match self.last {
             Some(last) => {
                 let mut view = Writer::new();
-                view.put(&last.origin);
-                view.uint(u64::from(last.zoom));
-                view.uint(
-                    last.page
-                        .map_or(0, |n| u64::from(n) + 1),
-                );
+                view.put(&last);
                 ext.with(LAST, view.finish())
             },
             None => ext,
@@ -243,6 +320,64 @@ impl Decode for Meta {
     }
 }
 
+impl Encode for Last {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.origin);
+        w.uint(u64::from(self.zoom));
+        w.uint(
+            self.page
+                .map_or(0, |n| u64::from(n) + 1),
+        );
+    }
+}
+
+impl Decode for Last {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let origin: Point = r.get()?;
+        let zoom = u32::try_from(r.uint()?).map_err(|_| Error::Range)?;
+        let page = match r.uint()? {
+            0 => None,
+            n => Some(u32::try_from(n - 1).map_err(|_| Error::Range)?),
+        };
+        Ok(Last { origin, page, zoom })
+    }
+}
+
+impl Encode for Card {
+    fn encode(&self, w: &mut Writer) {
+        w.str(&self.title);
+        w.put(&self.created);
+        w.bool(self.hidden);
+        w.bool(self.locked);
+        w.bool(self.last.is_some());
+        if let Some(last) = &self.last {
+            w.put(last);
+        }
+        w.put(&Ext::default());
+    }
+}
+
+impl Decode for Card {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let title = r.str()?;
+        let created = r.get()?;
+        let hidden = r.bool()?;
+        let locked = r.bool()?;
+        let last = match r.bool()? {
+            true => Some(r.get()?),
+            false => None,
+        };
+        r.get::<Ext>()?;
+        Ok(Card {
+            created,
+            hidden,
+            locked,
+            title,
+            last,
+        })
+    }
+}
+
 /// A page count tag, if it reads as one.
 fn pages(bytes: &[u8]) -> Option<u32> {
     let mut count = Reader::new(bytes);
@@ -277,14 +412,15 @@ fn links(bytes: &[u8]) -> Option<Vec<Link>> {
 /// A last screen tag, if it reads as one. A newer build may append fields,
 /// which are ignored; the first shape, without a page, is not read.
 fn last(bytes: &[u8]) -> Option<Last> {
-    let mut view = Reader::new(bytes);
-    let origin: Point = view.get().ok()?;
-    let zoom = u32::try_from(view.uint().ok()?).ok()?;
-    let page = match view.uint().ok()? {
-        0 => None,
-        n => Some(u32::try_from(n - 1).ok()?),
-    };
-    Some(Last { origin, page, zoom })
+    Reader::new(bytes).get().ok()
+}
+
+/// `theirs` if `take`, else `ours`.
+fn pick<T>(take: bool, ours: T, theirs: T) -> T {
+    match take {
+        true => theirs,
+        false => ours,
+    }
 }
 
 #[cfg(test)]
@@ -294,6 +430,23 @@ mod test {
     use crate::codec::open;
     use crate::codec::seal;
     use crate::geom::Sp;
+
+    #[test]
+    fn a_card_takes_only_the_fields_it_is_told_to() {
+        let meta = Meta::new("Ours".into(), Stamp(1));
+        let ours = meta.card();
+        let theirs = Card {
+            title: "Theirs".into(),
+            hidden: true,
+            ..ours.clone()
+        };
+        assert_eq!(ours.differs(&theirs), Card::TITLE | Card::HIDDEN);
+        let merged = ours.with(&theirs, Card::TITLE);
+        assert_eq!(merged.title, "Theirs");
+        assert!(!merged.hidden, "a field not named stays");
+        assert_eq!(merged.with(&theirs, Card::ALL), theirs);
+        assert_eq!(meta.clone().carded(meta.card()), meta);
+    }
 
     #[test]
     fn a_change_touches_its_own_field_and_nothing_else() {

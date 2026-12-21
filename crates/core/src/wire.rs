@@ -8,7 +8,9 @@
 //! hashes of what it would send and is told which are missing; it commits a
 //! document's head by compare-and-swap against the head it last saw, which
 //! a retry gets the same answer to; and it reads a feed of what changed on
-//! the server since a sequence number. Every write is idempotent.
+//! the server since a sequence number. A document's card travels apart from
+//! its heads, field by field, and its versions one at a time. Every write
+//! is idempotent.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -22,6 +24,8 @@ use crate::codec::Writer;
 use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
+use crate::meta::Card;
+use crate::version::Mint;
 
 /* CONSTANTS */
 
@@ -72,6 +76,22 @@ pub enum Request {
     },
     /// Deletes `doc`.
     Delete(DocID),
+    /// Sets the `fields` of `doc`'s card to those of `card`.
+    Card {
+        /// The fields to set, as `Card`'s field bits.
+        fields: u16,
+        /// Their values.
+        card: Card,
+        /// The document.
+        doc: DocID,
+    },
+    /// Adds version `mint` to `doc`'s versions.
+    Mint {
+        /// The version.
+        mint: Mint,
+        /// The document.
+        doc: DocID,
+    },
 }
 
 /// What the server answers.
@@ -114,6 +134,20 @@ pub enum Item {
     },
     /// `doc` was deleted.
     Deleted(DocID),
+    /// `doc` has a changed card.
+    Card {
+        /// Its card, every field.
+        card: Card,
+        /// The document.
+        doc: DocID,
+    },
+    /// `doc` has changed versions.
+    Mints {
+        /// Its versions, oldest first.
+        mints: Vec<Mint>,
+        /// The document.
+        doc: DocID,
+    },
 }
 
 /* API STRUCTURES */
@@ -225,6 +259,17 @@ impl Encode for Request {
                 w.uint(4);
                 w.raw(doc.bytes());
             },
+            Request::Card { fields, card, doc } => {
+                w.uint(5);
+                w.raw(doc.bytes());
+                w.uint(u64::from(*fields));
+                w.put(card);
+            },
+            Request::Mint { mint, doc } => {
+                w.uint(6);
+                w.raw(doc.bytes());
+                w.put(mint);
+            },
         }
     }
 }
@@ -248,6 +293,15 @@ impl Decode for Request {
                 wait: r.bool()?,
             },
             4 => Request::Delete(doc(r)?),
+            5 => Request::Card {
+                doc: doc(r)?,
+                fields: u16::try_from(r.uint()?).map_err(|_| Error::Range)?,
+                card: r.get()?,
+            },
+            6 => Request::Mint {
+                doc: doc(r)?,
+                mint: r.get()?,
+            },
             _ => return Err(Error::Range),
         })
     }
@@ -331,6 +385,19 @@ impl Encode for Item {
                 w.uint(1);
                 w.raw(doc.bytes());
             },
+            Item::Card { card, doc } => {
+                w.uint(2);
+                w.raw(doc.bytes());
+                w.put(card);
+            },
+            Item::Mints { mints, doc } => {
+                w.uint(3);
+                w.raw(doc.bytes());
+                w.uint(mints.len() as u64);
+                mints
+                    .iter()
+                    .for_each(|mint| w.put(mint));
+            },
         }
     }
 }
@@ -343,6 +410,18 @@ impl Decode for Item {
                 head: r.hash()?,
             },
             1 => Item::Deleted(doc(r)?),
+            2 => Item::Card {
+                doc: doc(r)?,
+                card: r.get()?,
+            },
+            3 => {
+                let doc = doc(r)?;
+                let count = r.count()?;
+                let mints = (0..count)
+                    .map(|_| r.get::<Mint>())
+                    .collect::<Result<Vec<Mint>>>()?;
+                Item::Mints { mints, doc }
+            },
             _ => return Err(Error::Range),
         })
     }
@@ -429,6 +508,13 @@ mod test {
 
     use crate::codec::open;
     use crate::codec::seal;
+    use crate::geom::Point;
+    use crate::geom::Sp;
+    use crate::meta::Last;
+    use crate::meta::Meta;
+    use crate::version::Bump;
+    use crate::version::Semver;
+    use crate::version::Stamp;
 
     fn hello(protocol: (u16, u16), schemas: Vec<(Kind, u8)>) -> Hello {
         Hello {
@@ -457,6 +543,21 @@ mod test {
     fn every_message_round_trips() {
         let doc = DocID::new([3; 16]);
         let (a, b) = (Hash::of(b"a"), Hash::of(b"b"));
+        let card = Card {
+            last: Some(Last {
+                origin: Point::new(Sp(3), Sp(4)),
+                page: Some(2),
+                zoom: 150,
+            }),
+            ..Meta::new("Card".into(), Stamp(5)).card()
+        };
+        let mint = Mint {
+            number: Semver::next(None, Bump::Minor),
+            message: "first".into(),
+            time: Stamp(6),
+            print: None,
+            head: a,
+        };
         let messages = [
             Message::Request(Request::Hello(hello(
                 PROTOCOL,
@@ -478,11 +579,28 @@ mod test {
                 wait: true,
             }),
             Message::Request(Request::Delete(doc)),
+            Message::Request(Request::Card {
+                fields: Card::TITLE | Card::LAST,
+                card: card.clone(),
+                doc,
+            }),
+            Message::Request(Request::Mint {
+                mint: mint.clone(),
+                doc,
+            }),
             Message::Response(Response::Missing(vec![b])),
             Message::Response(Response::Ack { seq: 42 }),
             Message::Response(Response::Conflict { head: None }),
             Message::Response(Response::Feed {
-                items: vec![Item::Head { doc, head: a }, Item::Deleted(doc)],
+                items: vec![
+                    Item::Head { doc, head: a },
+                    Item::Deleted(doc),
+                    Item::Card { card, doc },
+                    Item::Mints {
+                        mints: vec![mint.clone(), mint],
+                        doc,
+                    },
+                ],
                 next: 43,
             }),
             Message::Response(Response::Refused("no".into())),

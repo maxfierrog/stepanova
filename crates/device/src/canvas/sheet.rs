@@ -50,6 +50,7 @@ use crate::canvas::panels::Access;
 use crate::canvas::panels::Paging;
 use crate::canvas::paper::Paper;
 use crate::canvas::selection::Selection;
+use crate::canvas::session::Heard;
 use crate::canvas::session::Turns;
 use crate::os::clock::day;
 use crate::os::clock::stamp;
@@ -97,12 +98,13 @@ pub(super) enum Card {
 /// What the desk holds of the note on it, all of it put down together when
 /// the note is left: the note and its entry, the past version on view, the
 /// kind of paper it is, the card over it, what is chosen on it, the links
-/// that lead to it, how many of its edits a session's turns were last
-/// arranged after, and whether it is open at all, or gone with no working
-/// copy.
+/// that lead to it, how many of its edits, and what heard of its questions,
+/// a session's turns were last arranged with, and whether it is open at
+/// all, or gone with no working copy.
 #[derive(Default)]
 pub(super) struct Sheet {
     pub(super) arrivals: Vec<Arrival>,
+    pub(super) heard: Heard,
     pub(super) chosen: Option<Selection>,
     pub(super) paper: Paper,
     pub(super) regions: Vec<Region>,
@@ -172,18 +174,19 @@ impl Sheet {
         }
     }
 
-    /// Arranges a session's turns anew if its note changed since they were
-    /// last arranged: the area to repaint, if any box moved or grew.
-    pub(super) fn arrange(&mut self) -> Option<(Area, Class)> {
+    /// Arranges a session's turns anew, with what is `heard` of its
+    /// questions, if its note or that changed since they were last
+    /// arranged: the area to repaint, if any box moved or grew.
+    pub(super) fn arrange(&mut self, heard: &Heard) -> Option<(Area, Class)> {
         let edits = self.note.edits();
         let Paper::Session(turns) = &mut self.paper else {
             return None;
         };
-        if self.arranged == edits {
+        if self.arranged == edits && self.heard == *heard {
             return None;
         }
-        self.arranged = edits;
-        let fresh = Turns::new(self.note.doc(), Some(&*turns))?;
+        (self.arranged, self.heard) = (edits, heard.clone());
+        let fresh = Turns::new(self.note.doc(), Some(&*turns), heard)?;
         if fresh == *turns {
             return None;
         }
@@ -969,12 +972,13 @@ pub(super) fn reach(arrival: &Arrival) -> Outcome {
 /// Ends question `asked` of a session not on the desk, filed as `meta`, as
 /// its job ended, with `answer` or without one: the session loaded through
 /// `ports`, changed, journaled and checkpointed, as an entry of its own.
+/// Returns the session as it now stands.
 pub(crate) fn closed(
     asked: &Asked,
     answer: Option<Answer>,
     meta: Meta,
     ports: &Ports,
-) -> Option<()> {
+) -> Option<Doc> {
     let loaded = ports.load(asked.doc)?;
     let mut entry = Entry::of(asked.doc, meta, &loaded);
     let mut content = loaded.doc;
@@ -982,7 +986,7 @@ pub(crate) fn closed(
     content.apply(&edit).ok()?;
     entry.journal(vec![edit], ports);
     entry.checkpoint(&content, ports);
-    Some(())
+    Some(content)
 }
 
 /// Whether `edit` may change the links a note holds, `held` saying

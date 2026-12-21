@@ -367,11 +367,12 @@ impl Mirror {
 
     /// Puts question `asked` to the server, from the version it was sent
     /// from, once the server holds that version (asked as the server
-    /// alone knows it, whatever history the device keeps), and reports
-    /// its answer, its figures stored first, once the job is no longer
-    /// running. Until then the question waits, asked again on the next
-    /// pass; so does an answer whose figures could not be held, which is
-    /// paid for and fetched again rather than given up.
+    /// alone knows it, whatever history the device keeps), reporting
+    /// whether it does yet, and reports its answer, its figures stored
+    /// first, once the job is no longer running. Until then the question
+    /// waits, asked again when due; so does an answer whose figures could
+    /// not be held, which is paid for and fetched again rather than given
+    /// up.
     fn asked(&self, asked: Asked) -> Result<()> {
         let Asked { version, doc, .. } = asked;
         let lacks = match self
@@ -381,7 +382,11 @@ impl Mirror {
             Response::Missing(lacks) => lacks,
             other => bail!("Unexpected answer: {other:?}"),
         };
-        if !lacks.is_empty() {
+        let waits = !lacks.is_empty();
+        let _ = self
+            .reports
+            .send(Report::Backing(asked, waits));
+        if waits {
             return Ok(());
         }
         let ask = Ask {
@@ -1283,12 +1288,20 @@ mod test {
             Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
         passed(&mirror, &[], &mut cursor).unwrap();
         passed(&mirror, &[], &mut cursor).unwrap();
-        let early = answers
-            .try_iter()
-            .any(|report| matches!(report, Report::Answered(..)));
+        let early: Vec<Report> = answers.try_iter().collect();
         assert!(
-            !early,
+            !early
+                .iter()
+                .any(|report| matches!(report, Report::Answered(..))),
             "nothing asked from the first cut's version"
+        );
+        let waits = |report: &Report| match report {
+            Report::Backing(at, waits) => *at == asked && *waits,
+            _ => false,
+        };
+        assert!(
+            !early.is_empty() && early.iter().all(waits),
+            "waiting to back up"
         );
         let job = service.handle(Request::Job(asked.ticket));
         assert_eq!(

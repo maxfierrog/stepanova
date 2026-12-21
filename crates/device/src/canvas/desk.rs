@@ -34,6 +34,7 @@ use stepanova_core::version::Mint;
 use stepanova_core::wire::JobState;
 use tiny_skia::Pixmap;
 
+use std::collections::BTreeMap;
 use std::hash::Hash;
 use std::mem;
 use std::time::Instant;
@@ -47,6 +48,8 @@ use crate::canvas::panels::Tool;
 use crate::canvas::paper::Paper;
 use crate::canvas::selection::Act;
 use crate::canvas::selection::Selection;
+use crate::canvas::session::Heard;
+use crate::canvas::session::Told;
 use crate::canvas::session::blank;
 use crate::canvas::sheet::Card;
 use crate::canvas::sheet::Entry;
@@ -87,8 +90,10 @@ const BOX: i32 = 24;
 
 /* API STRUCTURES */
 
-/// The open note and the instruments.
+/// The open note and the instruments, and what the device has heard of
+/// the questions of each session.
 pub(crate) struct Desk {
+    heard: BTreeMap<DocID, Heard>,
     buffer: Buffer,
     asks: Params,
     online: bool,
@@ -122,6 +127,7 @@ impl Desk {
     /// An empty desk with the pen in hand.
     pub(crate) fn new(asks: Params) -> Self {
         Self {
+            heard: BTreeMap::new(),
             buffer: Buffer::default(),
             sheet: Sheet::default(),
             kit: Kit::default(),
@@ -789,15 +795,24 @@ impl Desk {
         self.sheet.holds(doc)
     }
 
-    /// As [`Sheet::answered`].
+    /// As [`Sheet::answered`], hearing why the question failed, if it did.
     pub(crate) fn answered(
         &mut self,
         asked: &Asked,
         state: JobState,
         ports: &Ports,
     ) -> Option<(Area, Class)> {
-        self.sheet
-            .answered(asked, state, ports)
+        let why = match &state {
+            JobState::Failed(why) => Some(why.clone()),
+            JobState::Done(_) | JobState::Cancelled | JobState::Running => None,
+        };
+        let damage = self
+            .sheet
+            .answered(asked, state, ports);
+        let doc = self.sheet.note.doc();
+        let told = why.and_then(|why| Told::failed(why, doc, asked.turn));
+        self.hear((asked.doc, asked.turn), told);
+        damage
     }
 
     /// As [`Sheet::prepare`].
@@ -826,9 +841,28 @@ impl Desk {
         self.sheet.accept(done)
     }
 
-    /// As [`Sheet::arrange`].
+    /// As [`Sheet::arrange`], with what is heard of the session's
+    /// questions.
     pub(crate) fn arrange(&mut self) -> Option<(Area, Class)> {
-        self.sheet.arrange()
+        let doc = self.sheet.entry.doc;
+        let heard = doc.and_then(|doc| self.heard.get(&doc));
+        self.sheet
+            .arrange(heard.unwrap_or(&Heard::new()))
+    }
+
+    /// Hears `told` of question turn `turn` of session `doc`, or that
+    /// nothing is told of it any more. What is told shows only while it
+    /// holds of its turn (see [`Told::holds`]).
+    pub(crate) fn hear(
+        &mut self,
+        (doc, turn): (DocID, GlyphID),
+        told: Option<Told>,
+    ) {
+        let heard = self.heard.entry(doc).or_default();
+        match told {
+            Some(told) => heard.insert(turn, told),
+            None => heard.remove(&turn),
+        };
     }
 
     /// As [`Sheet::erase`].
@@ -1859,10 +1893,29 @@ pub(crate) mod test {
         };
         assert_eq!(tree.kids[0].kids.len(), 2, "both lines asked");
         let doc = desk.sheet.note.doc();
-        assert!(matches!(
-            doc.turn(GlyphID(1)),
-            Some(Turn::Ask(Stage::Pending { .. }))
-        ));
+        let Some(Turn::Ask(Stage::Pending { ticket, .. })) =
+            doc.turn(GlyphID(1))
+        else {
+            panic!("waiting for its answer");
+        };
+        let asked = Asked {
+            doc: desk.sheet.entry.doc.unwrap(),
+            version: Digest::of(b"v"),
+            turn: GlyphID(1),
+            ticket: *ticket,
+        };
+        desk.arrange();
+        let why = JobState::Failed("No model is set up.".into());
+        assert!(
+            desk.answered(&asked, why, &ports)
+                .is_some()
+        );
+        let told = &desk.heard[&asked.doc][&asked.turn];
+        assert!(
+            told.holds(desk.sheet.note.doc(), asked.turn),
+            "told"
+        );
+        assert!(desk.arrange().is_some(), "and shown under it");
     }
 
     #[test]

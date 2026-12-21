@@ -17,7 +17,9 @@
 //! answered and its answer, never change but for the answer's highlights,
 //! so they are arranged once and kept while their turns stay closed.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::iter;
 use std::sync::Arc;
 
 use stepanova_core::geom;
@@ -120,6 +122,10 @@ type Drawing = (Arc<Path>, f32);
 /// A box on the ground, and the frame it is, if any.
 type Framed = (Option<GlyphID>, Bubble);
 
+/// What the device has heard of a session's questions that the session
+/// does not say, by turn.
+pub(crate) type Heard = BTreeMap<GlyphID, Told>;
+
 /* API STRUCTURES */
 
 /// A session's turns, arranged: their boxes, those of the turns that never
@@ -134,6 +140,21 @@ pub(crate) struct Turns {
 }
 
 /* ENUMERATIONS */
+
+/// What the device has heard of a question that its session does not say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// It failed, saying why: told while its turn, and what the turn holds,
+    /// are as they were when it failed.
+    Failed {
+        kids: Vec<GlyphID>,
+        why: String,
+        turn: Turn,
+    },
+    /// The version it was sent from is not yet on the server: told while
+    /// its turn waits under this ticket.
+    Unbacked(Hash),
+}
 
 /// What a box on the ground is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +172,9 @@ enum Inside {
     /// The sheet a sent question waits on: the grey line naming the tier
     /// and effort asked, over a progress mark.
     Waiting { label: String },
+    /// The sheet under a question that failed, holding only the grey line
+    /// saying why.
+    Failed { why: String },
 }
 
 /* STRUCTURES */
@@ -190,7 +214,11 @@ impl PartialEq for Turns {
 impl Turns {
     /// The turns of `doc`, arranged, if it is a session, reusing what
     /// `before`, the turns as arranged before, laid out and read.
-    pub(crate) fn new(doc: &Doc, before: Option<&Turns>) -> Option<Self> {
+    pub(crate) fn new(
+        doc: &Doc,
+        before: Option<&Turns>,
+        heard: &Heard,
+    ) -> Option<Self> {
         let Some(Body::Session(Session { width })) = doc.body(GlyphID::ROOT)
         else {
             return None;
@@ -207,9 +235,12 @@ impl Turns {
                 let kept = before
                     .and_then(|before| before.frozen.get(id))
                     .filter(|_| closed);
+                let told = heard
+                    .get(id)
+                    .filter(|told| told.holds(doc, *id));
                 let boxes = match kept {
                     Some(bubble) => vec![(Some(*id), bubble.remarked(doc))],
-                    None => boxes(doc, *id, width, &px),
+                    None => boxes(doc, (*id, told), width, &px),
                 };
                 (*id, boxes)
             })
@@ -227,7 +258,9 @@ impl Turns {
             .flat_map(|(_, boxes)| boxes)
             .scan(None, |end: &mut Option<i64>, (frame, bubble)| {
                 let gap = match bubble.inside {
-                    Inside::Waiting { .. } | Inside::Answer { .. } => px(AFTER),
+                    Inside::Waiting { .. }
+                    | Inside::Answer { .. }
+                    | Inside::Failed { .. } => px(AFTER),
                     Inside::Question { .. } => px(BEFORE),
                 };
                 let top = end.map_or(0, |end| end + gap);
@@ -360,6 +393,7 @@ impl Turns {
                 (label, ABOVE + text + SPACE, false)
             },
             Inside::Waiting { label } => (label, LABEL, true),
+            Inside::Failed { why } => (why, LABEL, false),
             Inside::Question { .. } => return,
         };
         let kind = Type::new(CAPTION.size * scale(1000) as f32 / 1000.0, 400.0);
@@ -596,7 +630,9 @@ impl Bubble {
     /// Its cut, if it is a question's with one.
     fn cut(&self) -> &[geom::Point] {
         match &self.inside {
-            Inside::Answer { .. } | Inside::Waiting { .. } => &[],
+            Inside::Answer { .. }
+            | Inside::Waiting { .. }
+            | Inside::Failed { .. } => &[],
             Inside::Question { cut } => cut,
         }
     }
@@ -604,7 +640,9 @@ impl Bubble {
     /// Its answer's laid out text, if it is an answer's.
     fn flow(&self) -> Option<&Flow> {
         match &self.inside {
-            Inside::Question { .. } | Inside::Waiting { .. } => None,
+            Inside::Question { .. }
+            | Inside::Waiting { .. }
+            | Inside::Failed { .. } => None,
             Inside::Answer { flow, .. } => Some(&flow.0),
         }
     }
@@ -620,7 +658,9 @@ impl Bubble {
                 }
                 bubble
             },
-            Inside::Question { .. } | Inside::Waiting { .. } => self.clone(),
+            Inside::Question { .. }
+            | Inside::Waiting { .. }
+            | Inside::Failed { .. } => self.clone(),
         }
     }
 
@@ -633,6 +673,32 @@ impl Bubble {
                 Area::around(at.x, at.y, CUT)
             })
             .fold(area(view, self.rect), Area::join)
+    }
+}
+
+impl Told {
+    /// That question turn `id` of `doc` failed, saying `why`, as the turn
+    /// stands; nothing if `doc` has no such turn.
+    pub(crate) fn failed(why: String, doc: &Doc, id: GlyphID) -> Option<Self> {
+        Some(Told::Failed {
+            kids: doc.kids(id).to_vec(),
+            turn: doc.turn(id)?.clone(),
+            why,
+        })
+    }
+
+    /// Whether it is still so of turn `id` of `doc`.
+    pub(crate) fn holds(&self, doc: &Doc, id: GlyphID) -> bool {
+        match self {
+            Told::Failed { kids, turn, .. } => {
+                doc.turn(id) == Some(turn) && doc.kids(id) == kids.as_slice()
+            },
+            Told::Unbacked(ticket) => matches!(
+                doc.turn(id),
+                Some(Turn::Ask(Stage::Pending { ticket: now, .. }))
+                    if now == ticket
+            ),
+        }
     }
 }
 
@@ -664,11 +730,13 @@ pub(crate) fn line(
     (wide >= width.0 / 3 && tall <= wide).then_some(points)
 }
 
-/// The boxes turn `id` of `doc` shows as, `width` wide and at the top,
-/// each with the frame it is, if any, sized by `px`.
+/// The boxes turn `id` of `doc` shows as, with what is `told` of it, if
+/// anything, `width` wide and at the top, each with the frame it is, if
+/// any, sized by `px`: under a question that failed, the sheet saying why;
+/// on the sheet a question waits on, whether its version waits to back up.
 fn boxes(
     doc: &Doc,
-    id: GlyphID,
+    (id, told): (GlyphID, Option<&Told>),
     width: Sp,
     px: &impl Fn(i64) -> i64,
 ) -> Vec<Framed> {
@@ -692,7 +760,12 @@ fn boxes(
     };
     match doc.turn(id) {
         Some(Turn::Ask(Stage::Pending { cut, .. })) => {
-            let label = cut.params.label();
+            let label = match told {
+                Some(Told::Unbacked(_)) => {
+                    format!("{} · waiting to back up", cut.params.label())
+                },
+                Some(Told::Failed { .. }) | None => cut.params.label(),
+            };
             vec![
                 (Some(id), question(sent(&cut.line), &cut.line)),
                 (
@@ -702,7 +775,16 @@ fn boxes(
             ]
         },
         Some(Turn::Ask(Stage::Answered { cut, .. } | Stage::Cut(cut))) => {
-            vec![(Some(id), question(sent(&cut.line), &cut.line))]
+            let failed = match told {
+                Some(Told::Failed { why, .. }) => {
+                    let why = why.clone();
+                    Some((None, sized(px(WAITING), Inside::Failed { why })))
+                },
+                Some(Told::Unbacked(_)) | None => None,
+            };
+            iter::once((Some(id), question(sent(&cut.line), &cut.line)))
+                .chain(failed)
+                .collect()
         },
         Some(Turn::Ask(Stage::Open)) => {
             vec![(Some(id), question(open(&[]), &[]))]
@@ -923,7 +1005,7 @@ mod test {
 
     #[test]
     fn a_new_session_is_one_open_turn_reaching_past_the_screen() {
-        let turns = Turns::new(&blank(), None).unwrap();
+        let turns = Turns::new(&blank(), None, &Heard::new()).unwrap();
         assert_eq!(
             shown(&turns),
             [(60, 2180, true)],
@@ -949,11 +1031,53 @@ mod test {
             at: 0,
         })
         .unwrap();
-        let turns = Turns::new(&doc, None).unwrap();
+        let turns = Turns::new(&doc, None, &Heard::new()).unwrap();
         assert_eq!(
             shown(&turns),
             [(60, 60 + OPEN as i32 + ROOM as i32, true)]
         );
+    }
+
+    #[test]
+    fn what_is_told_of_a_question_shows_under_it_while_it_holds() {
+        let ticket = Hash::of(b"ticket");
+        let pending = staged(vec![
+            Stage::Cut(cut(556)),
+            Stage::Pending {
+                version: Hash::of(b"version"),
+                cut: cut(556),
+                ticket,
+            },
+        ]);
+        let label = |heard: &Heard| {
+            let turns = Turns::new(&pending, None, heard).unwrap();
+            match &turns.bubbles[1].inside {
+                Inside::Waiting { label } => label.clone(),
+                inside => panic!("a waiting sheet: {inside:?}"),
+            }
+        };
+        let asked = cut(556).params.label();
+        let unbacked = Heard::from([(GlyphID(1), Told::Unbacked(ticket))]);
+        let waits = format!("{asked} · waiting to back up");
+        assert_eq!(label(&unbacked), waits);
+        let other = Told::Unbacked(Hash::of(b"another ticket"));
+        assert_eq!(label(&Heard::from([(GlyphID(1), other)])), asked);
+        let returned = staged(vec![Stage::Cut(cut(556))]);
+        let why = "No model is set up.";
+        let failed = Told::failed(why.into(), &returned, GlyphID(1));
+        let heard = Heard::from([(GlyphID(1), failed.unwrap())]);
+        let turns = Turns::new(&returned, None, &heard).unwrap();
+        assert_eq!(
+            shown(&turns),
+            [(60, 671, true), (687, 847, false)],
+            "a sheet under the question, as one waiting"
+        );
+        let said = &turns.bubbles[1].inside;
+        assert_eq!(*said, Inside::Failed { why: why.into() });
+        let mut note = Note::open(returned, Some(turns.shared()));
+        assert!(note.add(stroke(200)).is_some(), "written in");
+        let changed = Turns::new(note.doc(), None, &heard).unwrap();
+        assert_eq!(changed.bubbles.len(), 1, "told no more");
     }
 
     #[test]
@@ -967,7 +1091,7 @@ mod test {
                 ticket,
             },
         ]);
-        let turns = Turns::new(&pending, None).unwrap();
+        let turns = Turns::new(&pending, None, &Heard::new()).unwrap();
         assert_eq!(
             shown(&turns),
             [(60, 671, true), (687, 847, false)],
@@ -1011,9 +1135,9 @@ mod test {
         let mut doc = pending.clone();
         let edit = session::answer(&doc, &ticket, answer).unwrap();
         doc.apply(&edit).unwrap();
-        let turns = Turns::new(&doc, None).unwrap();
-        let back = Turns::new(&pending, Some(&turns)).unwrap();
-        let fresh = Turns::new(&pending, None).unwrap();
+        let turns = Turns::new(&doc, None, &Heard::new()).unwrap();
+        let back = Turns::new(&pending, Some(&turns), &Heard::new()).unwrap();
+        let fresh = Turns::new(&pending, None, &Heard::new()).unwrap();
         assert!(back == fresh, "kept only while still answered");
         let sheet = &turns.bubbles[1];
         let tall = held(sheet).1.height;
@@ -1024,7 +1148,7 @@ mod test {
         let height = sheet.rect.max.y.0 - sheet.rect.min.y.0;
         let margins = ABOVE + SPACE + LINE + FOOT + tall.ceil() as i64;
         assert_eq!(height, margins * px(DESIGN).0 / DESIGN);
-        let again = Turns::new(&doc, Some(&turns)).unwrap();
+        let again = Turns::new(&doc, Some(&turns), &Heard::new()).unwrap();
         assert_eq!(&again.bubbles[1], sheet, "laid out once");
     }
 
@@ -1051,7 +1175,7 @@ mod test {
         };
         doc.apply(&session::answer(&doc, &ticket, answer).unwrap())
             .unwrap();
-        let turns = Turns::new(&doc, None).unwrap();
+        let turns = Turns::new(&doc, None, &Heard::new()).unwrap();
         let sheet = &turns.bubbles[1];
         let (id, flow) = held(sheet);
         let (first, _) = turns
@@ -1087,7 +1211,7 @@ mod test {
             at,
         })
         .expect("a reply takes it");
-        let marked = Turns::new(&doc, None).unwrap();
+        let marked = Turns::new(&doc, None, &Heard::new()).unwrap();
         let bands = marked.bands(&marked.bubbles[1]);
         assert_eq!(bands[0].span.quads.len(), 1, "one line's band");
         let view = marked.fit(1620);
@@ -1123,7 +1247,7 @@ mod test {
     #[test]
     fn an_open_turn_takes_writing_in_its_own_space() {
         let doc = blank();
-        let turns = Turns::new(&doc, None).unwrap();
+        let turns = Turns::new(&doc, None, &Heard::new()).unwrap();
         let mut note = Note::open(doc, Some(turns.shared()));
         assert!(note.add(stroke(200)).is_some());
         assert_eq!(note.doc().kids(GlyphID(1)).len(), 1);

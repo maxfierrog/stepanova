@@ -22,6 +22,7 @@ use crate::canvas::preview;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
 use crate::canvas::reading::Reading;
+use crate::canvas::session::Heard;
 use crate::canvas::session::Turns;
 use crate::ports::Ports;
 use crate::ui::geom::Area;
@@ -56,7 +57,11 @@ impl Paper {
                 let book = ports.book(pdf.media)?;
                 Some(Paper::Book(Box::new(Reading::new(book))))
             },
-            Body::Session(_) => Some(Paper::Session(Turns::new(doc, None)?)),
+            Body::Session(_) => Some(Paper::Session(Turns::new(
+                doc,
+                None,
+                &Heard::new(),
+            )?)),
             Body::Canvas => Some(Paper::Note),
             Body::Highlight(_)
             | Body::Portal(_)
@@ -74,7 +79,11 @@ impl Paper {
     /// book's pages and a note's nothing stay as they are.
     pub(crate) fn again(&self, doc: &Doc) -> Option<Paper> {
         match self {
-            Paper::Session(_) => Some(Paper::Session(Turns::new(doc, None)?)),
+            Paper::Session(_) => Some(Paper::Session(Turns::new(
+                doc,
+                None,
+                &Heard::new(),
+            )?)),
             Paper::Book(_) | Paper::Note => None,
         }
     }

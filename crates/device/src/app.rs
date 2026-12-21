@@ -34,6 +34,7 @@ use crate::canvas::desk::Desk;
 use crate::canvas::panels;
 use crate::canvas::paper::Paper;
 use crate::canvas::selection::Act;
+use crate::canvas::session::Told;
 use crate::canvas::sheet;
 use crate::library::about;
 use crate::library::grid;
@@ -385,6 +386,12 @@ impl App {
                 self.refile(doc)
             },
             Report::Answered(asked, state) => self.answered(&asked, state),
+            Report::Backing(asked, waits) => {
+                let told = waits.then_some(Told::Unbacked(asked.ticket));
+                self.desk
+                    .hear((asked.doc, asked.turn), told);
+                None
+            },
             Report::Link(online) => {
                 self.desk.link(online, &self.ports);
                 None
@@ -399,7 +406,8 @@ impl App {
 
     /// Ends question `asked` as `state` says its job ended: on the desk if
     /// its session is open, or else in the store, the session loaded,
-    /// changed, journaled and checkpointed.
+    /// changed, journaled and checkpointed, and the desk told why it
+    /// failed, if it did.
     fn answered(&mut self, asked: &Asked, state: JobState) -> Damage {
         if self.desk.holds(asked.doc) {
             let damage = self
@@ -408,7 +416,14 @@ impl App {
             return damage.filter(|_| self.view == View::Note);
         }
         let meta = self.shelf.filed(asked.doc)?;
-        sheet::closed(asked, state.ended()?, meta, &self.ports)?;
+        let why = match &state {
+            JobState::Failed(why) => Some(why.clone()),
+            JobState::Done(_) | JobState::Cancelled | JobState::Running => None,
+        };
+        let settled = sheet::closed(asked, state.ended()?, meta, &self.ports)?;
+        let told = why.and_then(|why| Told::failed(why, &settled, asked.turn));
+        self.desk
+            .hear((asked.doc, asked.turn), told);
         self.refile(asked.doc)
     }
 
@@ -630,7 +645,8 @@ impl App {
                 | Event::Pinch { .. },
             ) => false,
             Report::Rendered(_) | Report::Filed(..) | Report::Quit => false,
-            Report::Answered(..) | Report::Link(_) => false,
+            Report::Answered(..) | Report::Backing(..) => false,
+            Report::Link(_) => false,
             Report::Tiers(..) => false,
             _ => true,
         }

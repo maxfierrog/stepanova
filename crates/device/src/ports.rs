@@ -84,6 +84,9 @@ pub(crate) enum Report {
     Filed(DocID, Box<Meta>),
     /// The agent is done with a question: where its job ended.
     Answered(Asked, JobState),
+    /// Whether a question waits for the version it was sent from to reach
+    /// the server.
+    Backing(Asked, bool),
     /// The server can be reached, or cannot.
     Link(bool),
     /// What each tier is, and what it cost from a day on.

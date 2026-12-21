@@ -17,7 +17,6 @@ use crate::digest::subtree;
 use crate::edit::Edit;
 use crate::geom::Place;
 use crate::geom::Point;
-use crate::geom::Rect;
 use crate::geom::Shape;
 use crate::geom::Sp;
 use crate::glyph::Body;
@@ -139,12 +138,7 @@ fn covered(doc: &Doc, id: GlyphID, shape: &Shape) -> bool {
             mostly(&spots, shape)
         },
         Some(Body::Portal(portal)) => {
-            let Some(frame) = portal
-                .mask
-                .iter()
-                .map(Shape::bounds)
-                .reduce(Rect::join)
-            else {
+            let Some(frame) = portal.frame() else {
                 return false;
             };
             let place = doc
@@ -165,7 +159,15 @@ fn covered(doc: &Doc, id: GlyphID, shape: &Shape) -> bool {
             .map(|at| place.apply(at));
             mostly(&points, shape)
         },
-        _ => false,
+        Some(
+            Body::Highlight(_)
+            | Body::Raster(_)
+            | Body::Canvas
+            | Body::Pdf(_)
+            | Body::Page
+            | Body::Snap,
+        )
+        | None => false,
     }
 }
 
@@ -191,7 +193,12 @@ fn moved(tree: &Tree, by: Point) -> Option<Tree> {
             place: tree.place.moved(by),
             ..tree.clone()
         }),
-        _ => None,
+        Body::Highlight(_)
+        | Body::Raster(_)
+        | Body::Canvas
+        | Body::Pdf(_)
+        | Body::Page
+        | Body::Snap => None,
     }
 }
 
@@ -223,6 +230,8 @@ fn numbered(tree: Tree, next: &mut u64) -> Tree {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use crate::geom::Rect;
 
     use crate::glyph::Brush;
     use crate::glyph::Paint;

@@ -308,7 +308,12 @@ impl Shape {
         match body {
             Body::Highlight(highlight) => Some(Self::bands(highlight, view)),
             Body::Stroke(stroke) => Some(Self::of(stroke, view)),
-            _ => None,
+            Body::Portal(_)
+            | Body::Raster(_)
+            | Body::Canvas
+            | Body::Pdf(_)
+            | Body::Page
+            | Body::Snap => None,
         }
     }
 

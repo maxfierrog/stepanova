@@ -7,7 +7,6 @@
 //! miniature for the paste tool's parameters. The store keeps the buffer
 //! across restarts.
 
-use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::portal;
@@ -103,15 +102,14 @@ impl Entry {
 /* Utilities for Buffer */
 
 fn portal(tree: &Tree) -> Option<&Portal> {
-    match &tree.body {
-        Body::Portal(portal) => Some(portal),
-        _ => None,
-    }
+    tree.body.portal()
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use stepanova_core::glyph::Body;
 
     use stepanova_core::capture;
     use stepanova_core::capture::Source;

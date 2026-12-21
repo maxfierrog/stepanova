@@ -135,6 +135,16 @@ impl Decode for Buffer {
     }
 }
 
+impl Portal {
+    /// Its frame, in the space of its snap: the bounds of its mask.
+    pub fn frame(&self) -> Option<Rect> {
+        self.mask
+            .iter()
+            .map(Shape::bounds)
+            .reduce(Rect::join)
+    }
+}
+
 impl Link {
     /// The links `doc` holds, in depth-first order: those inside copies
     /// and in what is written over links included, those inside a link's
@@ -250,11 +260,7 @@ fn held(doc: &Doc, id: GlyphID) -> Vec<Link> {
 
 /// Portal `id` of `doc` as a link.
 fn framed(doc: &Doc, id: GlyphID, portal: &Portal) -> Option<Link> {
-    let bounds = portal
-        .mask
-        .iter()
-        .map(Shape::bounds)
-        .reduce(Rect::join)?;
+    let bounds = portal.frame()?;
     Some(Link {
         frame: Rect {
             min: lifted(doc, id, bounds.min),

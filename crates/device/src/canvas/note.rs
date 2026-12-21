@@ -485,10 +485,7 @@ impl Note {
         };
         let origin = self.inside(id, frame);
         let outline = portal
-            .mask
-            .iter()
-            .map(geom::Shape::bounds)
-            .reduce(geom::Rect::join)
+            .frame()
             .filter(|_| portal.linked)
             .and_then(|bounds| {
                 let mark = Mark::ink(Width::Thin, Color::Grey);

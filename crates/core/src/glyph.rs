@@ -311,7 +311,26 @@ impl Body {
             },
             Body::Pdf(pdf) => Some(Named::File(pdf.media)),
             Body::Raster(raster) => Some(Named::File(raster.png)),
-            _ => None,
+            Body::Portal(_)
+            | Body::Highlight(_)
+            | Body::Stroke(_)
+            | Body::Canvas
+            | Body::Page
+            | Body::Snap => None,
+        }
+    }
+
+    /// The portal it is, if it is one.
+    pub fn portal(&self) -> Option<&Portal> {
+        match self {
+            Body::Portal(portal) => Some(portal),
+            Body::Highlight(_)
+            | Body::Raster(_)
+            | Body::Stroke(_)
+            | Body::Canvas
+            | Body::Pdf(_)
+            | Body::Page
+            | Body::Snap => None,
         }
     }
 }

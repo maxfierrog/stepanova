@@ -591,10 +591,8 @@ impl App {
             true => (self.area(), Class::Page),
             false => self.load(to.doc)?,
         };
-        if let Some(head) = to.version {
-            self.desk
-                .visit(Some(head), &self.ports, self.size);
-        }
+        self.desk
+            .visit(to.version, &self.ports, self.size);
         if let Some(region) = to.region {
             self.desk
                 .bring(region, &self.ports, self.size);
@@ -616,6 +614,8 @@ impl App {
         let meta = self
             .desk
             .open(doc, meta, loaded, book, width, open);
+        self.desk
+            .arrive(self.shelf.arrivals(doc));
         self.shelf
             .file(doc, meta.clone(), None);
         self.ports
@@ -1175,7 +1175,7 @@ mod test {
     }
 
     #[test]
-    fn a_link_leads_back_to_its_version_read_only() {
+    fn a_link_leads_back_to_its_version_and_the_source_on_to_it() {
         let (mut app, dir) = stored("follow");
         act(&mut app, Event::Swipe(Side::Right).into());
         act(&mut app, Event::Tap(BLANK).into());
@@ -1229,6 +1229,16 @@ mod test {
         assert!(
             find(&app, Id::from(panels::Id::Undo)).is_none(),
             "the source opens as it was linked, read-only"
+        );
+        let on = Id::Canvas(desk::Id::Forward(0));
+        assert!(
+            find(&app, on).is_some(),
+            "the source leads on to its link"
+        );
+        tap(&mut app, on);
+        assert!(
+            find(&app, Id::from(panels::Id::Undo)).is_some(),
+            "back to the working copy, where the link sits"
         );
         drop(app);
         let _ = fs::remove_dir_all(dir);

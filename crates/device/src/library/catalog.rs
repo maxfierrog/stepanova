@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
+use stepanova_core::portal::Link;
 
 /* API STRUCTURES */
 
@@ -35,6 +36,21 @@ impl Catalog {
     /// The entry of `doc`, hidden or not.
     pub(crate) fn get(&self, doc: DocID) -> Option<&Meta> {
         self.entries.get(&doc)
+    }
+
+    /// The links other documents hold to `doc`, each with the document
+    /// holding it; hidden ones count, as they are still there.
+    pub(crate) fn arrivals(&self, doc: DocID) -> Vec<(DocID, Link)> {
+        self.entries
+            .iter()
+            .filter(|(from, _)| **from != doc)
+            .flat_map(|(from, meta)| {
+                meta.links
+                    .iter()
+                    .filter(|link| link.path.doc == doc)
+                    .map(|link| (*from, link.clone()))
+            })
+            .collect()
     }
 
     /// The visible entries, newest opened first.

@@ -18,6 +18,7 @@ use crate::ui::text::Line;
 use crate::ui::token::BODY;
 use crate::ui::token::BODY_STRONG;
 use crate::ui::token::CAPTION;
+use crate::ui::token::CAPTION_STRONG;
 use crate::ui::token::FILL_INVERSE;
 use crate::ui::token::FILL_LEVEL;
 use crate::ui::token::ICON_DEFAULT;
@@ -47,8 +48,17 @@ use crate::ui::token::Type;
 /// The size of the status indicator.
 pub(crate) const STATUS: (i32, i32) = (64, 42);
 
-/// The size of a link's tab.
+/// The size of a link's tab without a count.
 pub(crate) const LINK: (i32, i32) = (54, 46);
+
+/// The space between a link tab's arrow and its count.
+const LINK_GAP: i32 = 8;
+
+/// The length of a corner bracket's arm.
+const ARM: i32 = 30;
+
+/// The thickness of a corner bracket.
+const BRACKET: i32 = 3;
 
 /// The side of a tool item.
 pub(crate) const ITEM: f32 = 58.0;
@@ -818,12 +828,22 @@ where
 }
 
 /// A link's tab: `icon` on a small rounded square of paper, outlined, its
-/// top left at `at`.
-pub(crate) fn link<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), icon: Icon)
-where
+/// top right at `at`, followed by `count` if there is one.
+pub(crate) fn link<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    icon: Icon,
+    count: Option<usize>,
+) where
     I: Copy + Eq + Hash,
 {
-    let area = Area::sized(at.0, at.1, LINK.0, LINK.1);
+    let text = count.map(|n| n.to_string());
+    let wide = text
+        .as_ref()
+        .map_or(0, |text| measure(text, CAPTION_STRONG) + LINK_GAP);
+    let x = at.0 - LINK.0 - wide;
+    let area = Area::sized(x, at.1, LINK.0 + wide, LINK.1);
     scene.push(id, area, Look::fill(PAPER, RADIUS_M));
     scene.push(
         id,
@@ -834,13 +854,39 @@ where
         color: ICON_DEFAULT,
         icon,
     };
-    scene.push(
-        id,
-        Area::sized(at.0 + 14, at.1 + 10, 26, 26),
-        look,
-    );
+    scene.push(id, Area::sized(x + 14, at.1 + 10, 26, 26), look);
+    if let Some(text) = text {
+        let label = Area::sized(x + 14 + 26 + LINK_GAP, at.1, wide, LINK.1);
+        let look =
+            Look::label(&text, CAPTION_STRONG, TEXT_PRIMARY, Align::Start);
+        scene.push(id, label, look);
+    }
     scene.target(id, area);
     scene.hole(area);
+}
+
+/// Corner brackets around `area`: an arm along each side from each
+/// corner.
+pub(crate) fn brackets<I>(scene: &mut Scene<I>, id: I, area: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    let Some((x0, y0, x1, y1)) = area.bounds() else {
+        return;
+    };
+    let (arm, w) = (ARM, BRACKET);
+    [
+        Area::sized(x0, y0, arm, w),
+        Area::sized(x0, y0, w, arm),
+        Area::sized(x1 - arm, y0, arm, w),
+        Area::sized(x1 - w, y0, w, arm),
+        Area::sized(x1 - arm, y1 - w, arm, w),
+        Area::sized(x1 - w, y1 - arm, w, arm),
+        Area::sized(x0, y1 - w, arm, w),
+        Area::sized(x0, y1 - arm, w, arm),
+    ]
+    .into_iter()
+    .for_each(|bar| scene.push(id, bar, Look::fill(LINE_STRONG, 0.0)));
 }
 
 /// The width `text` takes in `kind`, in whole pixels.

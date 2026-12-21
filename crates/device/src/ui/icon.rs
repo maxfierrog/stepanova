@@ -192,6 +192,7 @@ const LASSO: &[&str] = &[
 ];
 const RECT: &[&str] = &["M6 11V6H11M23 6H28V11M28 23V28H23M11 28H6V23"];
 const BACKLINK: &[&str] = &["M6 16V6H16M6 6L19 19"];
+const FORWARD: &[&str] = &["M20 16V6H10M20 6L7 19"];
 const PASTE: &[&str] = &[
     "M10 9H24C25.1046 9 26 9.89543 26 11V27C26 28.1046 25.1046 29 24 \
      29H10C8.89543 29 8 28.1046 8 27V11C8 9.89543 8.89543 9 10 9Z",
@@ -388,6 +389,8 @@ pub(crate) enum Icon {
     Paste,
     /// An arrow up and back: a link's way back to its source.
     Backlink,
+    /// An arrow up and on: a source's way on to its links.
+    Forward,
 }
 
 /* IMPLEMENTATIONS */
@@ -410,7 +413,7 @@ impl Icon {
             Icon::Close => 56.0,
             Icon::Check => 40.0,
             Icon::Lock => 32.0,
-            Icon::Backlink => 26.0,
+            Icon::Backlink | Icon::Forward => 26.0,
             _ => VIEW,
         }
     }
@@ -530,6 +533,7 @@ impl Icon {
             Icon::Rect => RECT,
             Icon::Paste => PASTE,
             Icon::Backlink => BACKLINK,
+            Icon::Forward => FORWARD,
             _ => &[],
         }
     }
@@ -616,6 +620,7 @@ mod test {
             Icon::Rect,
             Icon::Paste,
             Icon::Backlink,
+            Icon::Forward,
         ]
         .into_iter()
         .for_each(|icon| {

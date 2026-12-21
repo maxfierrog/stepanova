@@ -13,6 +13,7 @@
 use stepanova_core::geom::Point;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
+use stepanova_core::portal::Link;
 use stepanova_core::profile::Open;
 
 use std::collections::HashMap;
@@ -163,6 +164,12 @@ impl Shelf {
             catalog: Catalog::new(catalog),
             skip: 0,
         }
+    }
+
+    /// The links other documents hold to `doc`, each with the document
+    /// holding it.
+    pub(crate) fn arrivals(&self, doc: DocID) -> Vec<(DocID, Link)> {
+        self.catalog.arrivals(doc)
     }
 
     /// The catalog entry of `doc`, if the grid shows it.

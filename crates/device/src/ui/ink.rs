@@ -257,9 +257,23 @@ pub(crate) fn outline(
     mark: Mark,
     view: &Viewport,
 ) -> Option<Shape> {
-    let spots: Vec<Spot> = corners
+    let closed: Vec<geom::Point> = corners
         .iter()
         .chain(corners.first())
+        .copied()
+        .collect();
+    line(&closed, mark, view)
+}
+
+/// A line in `mark` through `points`, in document space, as the panel
+/// shows it at `view`; none without points.
+pub(crate) fn line(
+    points: &[geom::Point],
+    mark: Mark,
+    view: &Viewport,
+) -> Option<Shape> {
+    let spots: Vec<Spot> = points
+        .iter()
         .map(|at| Spot {
             pressure: PRESSURE,
             at: *at,

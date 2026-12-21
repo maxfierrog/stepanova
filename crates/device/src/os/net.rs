@@ -4,6 +4,8 @@
 //! envelopes on one route and raw objects on another. One agent keeps one
 //! connection alive across a sync pass.
 
+use std::error;
+use std::fmt;
 use std::io;
 use std::io::Read;
 use std::time::Duration;
@@ -13,6 +15,7 @@ use anyhow::bail;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::hash::Hash;
+use stepanova_core::wire::Again;
 use stepanova_core::wire::MESSAGES;
 use stepanova_core::wire::Message;
 use stepanova_core::wire::OBJECTS;
@@ -36,6 +39,13 @@ pub(crate) struct Remote {
     base: String,
 }
 
+/// Why the server refused a request, and when it is worth sending again.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub(crate) again: Again,
+    pub(crate) why: String,
+}
+
 /* IMPLEMENTATIONS */
 
 impl Remote {
@@ -52,7 +62,8 @@ impl Remote {
         }
     }
 
-    /// Sends `request` and reads the answer.
+    /// Sends `request` and reads the answer, failing with [`Refused`] if the
+    /// server refuses it.
     pub(crate) fn ask(&self, request: Request) -> Result<Response> {
         let body = seal(&Message::Request(request));
         let url = format!("{}{MESSAGES}", self.base);
@@ -61,6 +72,9 @@ impl Remote {
             .post(&url)
             .send_bytes(&body)?;
         match open::<Message>(&read(reply)?)? {
+            Message::Response(Response::Refused { why, again }) => {
+                Err(Refused { again, why }.into())
+            },
             Message::Response(response) => Ok(response),
             Message::Request(_) => bail!("The server sent a request."),
         }
@@ -86,11 +100,26 @@ impl Remote {
     }
 }
 
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Refused: {}", self.why)
+    }
+}
+
+impl error::Error for Refused {}
+
 /// Whether `e` is the server not answering, rather than its answer: a
 /// connection that could not be made, or that broke.
 pub(crate) fn lost(e: &anyhow::Error) -> bool {
     let cut = matches!(e.downcast_ref(), Some(Error::Transport(_)));
     cut || e.is::<io::Error>()
+}
+
+/// When the request `e` failed is worth sending again, if the server
+/// refused it.
+pub(crate) fn again(e: &anyhow::Error) -> Option<Again> {
+    e.downcast_ref::<Refused>()
+        .map(|refused| refused.again)
 }
 
 /// The body of `reply`.

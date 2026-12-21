@@ -51,6 +51,7 @@ use stepanova_core::version::Bump;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Semver;
+use stepanova_core::wire::Again;
 use stepanova_core::wire::Hello;
 use stepanova_core::wire::PROTOCOL;
 use stepanova_core::wire::Request;
@@ -140,7 +141,9 @@ impl Service {
     /// Answers `request`.
     pub fn handle(self: &Arc<Self>, request: Request) -> Response {
         self.answer(request)
-            .unwrap_or_else(|e| Response::Refused(format!("{e:#}")))
+            .unwrap_or_else(|e| {
+                Response::refused(Again::Later, format!("{e:#}"))
+            })
     }
 
     /// Stores `bytes`, refusing them unless they are object `hash`.
@@ -205,8 +208,9 @@ impl Service {
                             head: held.map(|(now, _)| now),
                         }
                     },
-                    _ if !self.descends(head, base)? => Response::Refused(
-                        "The head does not descend from its base.".into(),
+                    _ if !self.descends(head, base)? => Response::refused(
+                        Again::Never,
+                        "The head does not descend from its base.",
                     ),
                     _ => {
                         let seq = db.set(doc, head)?;
@@ -232,7 +236,7 @@ impl Service {
             Request::Search(text) => self.search(&db, &text)?,
             Request::Job(ticket) => match db.job(&ticket)? {
                 Some((state, _)) => Response::Job(state),
-                None => Response::Refused("No such job.".into()),
+                None => Response::refused(Again::Never, "No such job."),
             },
         })
     }
@@ -247,7 +251,8 @@ impl Service {
         (card, fields): (Card, u16),
     ) -> Result<Response> {
         if db.head(doc)?.is_none() {
-            return Ok(Response::Refused(format!("{doc} has no head.")));
+            let why = format!("{doc} has no head.");
+            return Ok(Response::refused(Again::Later, why));
         }
         let Some((held, seq)) = db.card(doc)? else {
             let seq = db.carded(doc, card)?;
@@ -275,7 +280,8 @@ impl Service {
             return Ok(match held.head == mint.head {
                 true => Response::Ack { seq: *seq },
                 false => {
-                    Response::Refused(format!("{} is taken.", mint.number))
+                    let why = format!("{} is taken.", mint.number);
+                    Response::refused(Again::Never, why)
                 },
             });
         }
@@ -292,9 +298,13 @@ impl Service {
             (true, true, false) => Response::Ack {
                 seq: db.minted(doc, mint)?,
             },
-            (false, ..) => Response::Refused("The number skips.".into()),
-            (_, false, _) => Response::Refused("No such checkpoint.".into()),
-            (.., true) => Response::Refused("Nothing new to mint.".into()),
+            (false, ..) => Response::refused(Again::Never, "The number skips."),
+            (_, false, _) => {
+                Response::refused(Again::Later, "No such checkpoint.")
+            },
+            (.., true) => {
+                Response::refused(Again::Never, "Nothing new to mint.")
+            },
         })
     }
 
@@ -513,7 +523,7 @@ mod test {
         let unrelated = checkpoint(&service, None, 3);
         assert!(matches!(
             service.handle(commit(Some(second), unrelated)),
-            Response::Refused(_)
+            Response::Refused { .. }
         ));
         let feed = service.handle(Request::Feed {
             since: seq,
@@ -539,7 +549,7 @@ mod test {
             service.handle(Request::Card { fields, card, doc })
         };
         assert!(
-            matches!(set(&card, Card::ALL), Response::Refused(_)),
+            matches!(set(&card, Card::ALL), Response::Refused { .. }),
             "no head yet"
         );
         let first = checkpoint(&service, None, 1);
@@ -581,7 +591,7 @@ mod test {
             "a retry"
         );
         let patch = Semver::next(Some(one), Bump::Patch);
-        let refused = |response| matches!(response, Response::Refused(_));
+        let refused = |response| matches!(response, Response::Refused { .. });
         assert!(refused(add(mint(patch, first))), "nothing new");
         let second = checkpoint(&service, Some(first), 2);
         service.handle(commit(Some(first), second));

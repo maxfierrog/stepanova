@@ -33,8 +33,10 @@ use crate::version::Mint;
 
 /* CONSTANTS */
 
-/// The protocols this build speaks, oldest to newest.
-pub const PROTOCOL: (u16, u16) = (1, 1);
+/// The protocols this build speaks, oldest to newest. The newest is bumped
+/// with each new request, response, item or refusal; a side sends one only
+/// if the protocol both speak has it.
+pub const PROTOCOL: (u16, u16) = (2, 2);
 
 /// The route raw objects travel on, followed by an object's hex hash.
 pub const OBJECTS: &str = "/v1/object/";
@@ -43,6 +45,19 @@ pub const OBJECTS: &str = "/v1/object/";
 pub const MESSAGES: &str = "/v1/message";
 
 /* ENUMERATIONS */
+
+/// When a refused request is worth sending again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Again {
+    /// Later, as it is: the server lacked something it needs, or failed.
+    Later,
+    /// Never as it is: it contradicts what the server holds, or asks what
+    /// the server cannot do.
+    Never,
+    /// Once the device is allowed again: nothing it sends is taken until
+    /// then.
+    Allowed,
+}
 
 /// What one side sends the other.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,8 +151,13 @@ pub enum Response {
         /// The sequence to ask from next.
         next: u64,
     },
-    /// The request was refused, and why.
-    Refused(String),
+    /// The request was refused: why, and whether it is worth sending again.
+    Refused {
+        /// Why, in a sentence the device may show.
+        why: String,
+        /// When it is worth sending again.
+        again: Again,
+    },
     /// A job's state.
     Job(JobState),
     /// The agent's tiers, fastest first; none if the server has no agent.
@@ -146,8 +166,9 @@ pub enum Response {
     Hits(Vec<Hit>),
 }
 
-/// One change in the feed. Tag 4 is reserved: earlier servers fed a job's
-/// state under it.
+/// One change in the feed. A feed frames each item with its length, and
+/// skips one whose tag this build does not know (see [`Item::read`]). Tag
+/// 4 is reserved: earlier servers fed a job's state under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     /// `doc` has a new head.
@@ -444,13 +465,16 @@ impl Encode for Response {
             Response::Feed { items, next } => {
                 w.uint(4);
                 w.uint(items.len() as u64);
-                items
-                    .iter()
-                    .for_each(|item| w.put(item));
+                items.iter().for_each(|item| {
+                    let mut framed = Writer::new();
+                    framed.put(item);
+                    w.bytes(&framed.finish());
+                });
                 w.uint(*next);
             },
-            Response::Refused(why) => {
+            Response::Refused { why, again } => {
                 w.uint(5);
+                w.put(again);
                 w.str(why);
             },
             Response::Job(state) => {
@@ -489,14 +513,20 @@ impl Decode for Response {
             4 => {
                 let count = r.count()?;
                 let items = (0..count)
-                    .map(|_| r.get::<Item>())
-                    .collect::<Result<Vec<Item>>>()?;
+                    .map(|_| Item::read(r.bytes()?))
+                    .collect::<Result<Vec<Option<Item>>>>()?;
                 Response::Feed {
+                    items: items
+                        .into_iter()
+                        .flatten()
+                        .collect(),
                     next: r.uint()?,
-                    items,
                 }
             },
-            5 => Response::Refused(r.str()?),
+            5 => Response::Refused {
+                again: r.get()?,
+                why: r.str()?,
+            },
             6 => Response::Job(r.get()?),
             7 => {
                 let count = r.count()?;
@@ -546,9 +576,12 @@ impl Encode for Item {
     }
 }
 
-impl Decode for Item {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(match r.uint()? {
+impl Item {
+    /// The item `bytes` hold, and nothing more; none if its tag is one this
+    /// build does not know, whatever follows the tag.
+    pub fn read(bytes: &[u8]) -> Result<Option<Item>> {
+        let r = &mut Reader::new(bytes);
+        let item = match r.uint()? {
             0 => Item::Head {
                 doc: doc(r)?,
                 head: r.hash()?,
@@ -566,8 +599,41 @@ impl Decode for Item {
                     .collect::<Result<Vec<Mint>>>()?;
                 Item::Mints { mints, doc }
             },
-            _ => return Err(Error::Range),
+            _ => return Ok(None),
+        };
+        r.end()?;
+        Ok(Some(item))
+    }
+}
+
+impl Encode for Again {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(match self {
+            Again::Allowed => 2,
+            Again::Later => 0,
+            Again::Never => 1,
+        });
+    }
+}
+
+impl Decode for Again {
+    /// Any value this build does not know reads as [`Again::Later`].
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(match r.uint()? {
+            1 => Again::Never,
+            2 => Again::Allowed,
+            _ => Again::Later,
         })
+    }
+}
+
+impl Response {
+    /// A refusal of a request worth sending `again` then, saying `why`.
+    pub fn refused(again: Again, why: impl Into<String>) -> Self {
+        Response::Refused {
+            why: why.into(),
+            again,
+        }
     }
 }
 
@@ -810,6 +876,37 @@ mod test {
     }
 
     #[test]
+    fn a_feed_skips_items_and_reads_refusals_it_does_not_know() {
+        let doc = DocID::new([3; 16]);
+        let mut newer = Writer::new();
+        newer.uint(9);
+        newer.str("from a newer server");
+        let mut known = Writer::new();
+        known.put(&Item::Deleted(doc));
+        let known = known.finish();
+        let mut w = Writer::new();
+        w.uint(4);
+        w.uint(3);
+        w.bytes(&known);
+        w.bytes(&newer.finish());
+        w.bytes(&known);
+        w.uint(7);
+        let feed: Response = Reader::new(&w.finish())
+            .get()
+            .unwrap();
+        let items = vec![Item::Deleted(doc); 2];
+        assert_eq!(feed, Response::Feed { items, next: 7 });
+        let mut w = Writer::new();
+        w.uint(5);
+        w.uint(9);
+        w.str("Busy.");
+        let refused: Response = Reader::new(&w.finish())
+            .get()
+            .unwrap();
+        assert_eq!(refused, Response::refused(Again::Later, "Busy."));
+    }
+
+    #[test]
     fn every_message_round_trips() {
         let doc = DocID::new([3; 16]);
         let (a, b) = (Hash::of(b"a"), Hash::of(b"b"));
@@ -909,7 +1006,9 @@ mod test {
                 ],
                 next: 43,
             }),
-            Message::Response(Response::Refused("no".into())),
+            Message::Response(Response::refused(Again::Later, "no")),
+            Message::Response(Response::refused(Again::Never, "no")),
+            Message::Response(Response::refused(Again::Allowed, "no")),
         ];
         messages
             .iter()

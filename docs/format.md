@@ -1035,8 +1035,11 @@ holds card field bits.
 `Ask` puts the question turn `turn` of session `session` to the agent, as
 the checkpoint `version` (which the server must hold) has it, under
 `ticket`; the turn must be cut or pending there. Asking again under a
-ticket answers the job's state. `Job` asks for a job's state; `Cancel`
-takes a running job back, and answers its state. `Tiers` asks what each
+ticket answers the job's state. It is refused, never to be sent again,
+if the server has no model or the turn asks nothing there. `Job` asks
+for a job's state; `Cancel` takes a running job back, and answers its
+state; both are refused, never to be sent again, for a ticket the server
+knows no job under. `Tiers` asks what each
 of the agent's tiers is, and what it cost from day since on, counted in
 days since 1970 (UTC). `Search` asks for the glyphs whose text holds
 every word of the query as a word begins, whatever its case and accents,
@@ -1050,13 +1053,28 @@ best first, at most 50.
 | 1   | `Missing`  | `[hash]`                                    |
 | 2   | `Ack`      | seq `uint`                                  |
 | 3   | `Conflict` | has head `bool`, head `hash` if has head    |
-| 4   | `Feed`     | `[Item]`, next `uint`                       |
-| 5   | `Refused`  | reason `str`                                |
+| 4   | `Feed`     | `[bytes]`, each an `Item`; next `uint`      |
+| 5   | `Refused`  | again `uint`, why `str`                     |
 | 6   | `Job`      | `JobState`                                  |
 | 7   | `Tiers`    | `[TierState]`                               |
 | 8   | `Hits`     | `[Hit]`                                     |
 
+A refusal says why, in a sentence the device may show, and when the
+request is worth sending again:
+
+| Again | Name      | The request is worth sending again                 |
+| ----- | --------- | -------------------------------------------------- |
+| 0     | `Later`   | later, as it is: the server lacked or failed       |
+| 1     | `Never`   | never as it is                                     |
+| 2     | `Allowed` | once the device is allowed again; until then the   |
+|       |           | server takes nothing it sends                      |
+
+Any other value reads as `Later`.
+
 ### Item
+
+A feed frames each item with its length. An item whose tag this build
+does not know is skipped; one it knows must fill its frame exactly.
 
 | Tag | Item      | Fields after the tag           |
 | --- | --------- | ------------------------------ |
@@ -1114,8 +1132,11 @@ names the question as the model read it (Server store, Contexts).
 
 A schema entry whose kind byte is not a `Kind` this build knows is skipped.
 
-`wire::PROTOCOL` is (1, 1). Both the device and the server list `Tree` 1
-and `Head` 1. The server's device id is its identity: 16 random bytes it
+`wire::PROTOCOL` is (2, 2). Its newest protocol is bumped with each new
+request, response, item or refusal, and a side sends one only if the
+protocol both speak has it. Protocol 2 framed feed items and typed
+refusals; builds that speak only 1 cannot talk to it. Both the device
+and the server list `Tree` 1 and `Head` 1. The server's device id is its identity: 16 random bytes it
 makes the first time it opens its directory and keeps there in a file
 `id`. Two hellos agree
 on the highest protocol in both ranges, if any; the device stops when
@@ -1142,15 +1163,15 @@ The server answers:
 | `Commit` | `Ack`, `Conflict` or `Refused`, below                     |
 | `Feed`   | `Feed`: items after `since`, oldest first                 |
 | `Delete` | `Ack`                                                     |
-| `Card`   | `Ack`, or `Refused` if the document has no head           |
+| `Card`   | `Ack`, or `Refused`, `Later`, if the document has no head |
 | `Mint`   | `Ack` or `Refused`, below                                 |
 
-Any error is `Refused` with its message.
+Any error is `Refused`, `Later`, with its message.
 
 - `Commit`: `Ack` with the head's sequence if the head is already the
   server's; else `Conflict` with the server's head (none if it has none)
-  if that is not the base; else `Refused` unless the head descends from
-  the base; else `Ack` with the new sequence. The head descends if the
+  if that is not the base; else `Refused`, `Never`, unless the head
+  descends from the base; else `Ack` with the new sequence. The head descends if the
   server holds it and its tree, and, with a base, following
   `Head.parent` through heads it holds reaches the base.
 - `Feed`: `next` is the sequence of the last item, or `since` if there
@@ -1159,10 +1180,12 @@ Any error is `Refused` with its message.
   card if it has none. `Ack` carries the new sequence, or the card's
   sequence if nothing changed.
 - `Mint`: a version whose number the server holds is `Ack` with its
-  sequence if the head matches, else `Refused`. A new version is `Ack`ed
-  only if its number follows the latest by one major, minor or patch bump
-  (0.1.0 for the first), the document has a head, the server holds the
-  version's head and its tree, and that head is not the latest version's.
+  sequence if the head matches, else `Refused`, `Never`. A new version is
+  `Ack`ed only if its number follows the latest by one major, minor or
+  patch bump (0.1.0 for the first), the document has a head, the server
+  holds the version's head and its tree, and that head is not the latest
+  version's. It is refused `Later` if the server lacks the head, the tree
+  or the document's head, and `Never` otherwise.
 
 ## Test vectors
 
@@ -1238,11 +1261,6 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   session. Both could fall under the unknown-kind policy: loading accepts
   unknown kinds anywhere, edits refuse them. Whether to reserve a text
   selector and a passage snap before the freeze is open.
-- **Feed items and requests.** `Item` has no length, so an unknown tag
-  fails the whole `Feed` and the pull never advances; `PROTOCOL` stayed
-  (1, 1) when `Tiers` was added. Options: length-prefixed items skipped
-  when unknown, or the agreed protocol carried in `Feed`; either way,
-  `PROTOCOL` is bumped with each new request or item.
 - **Long sessions.** A checkpoint seals one tree holding every reply
   inline, so each checkpoint of a long session rewrites every answer.
   Options: a subtree object per turn, or replies stored by hash. Decide
@@ -1255,9 +1273,6 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   the glyph that owns the view (a page or a turn).
 - **Server store.** The tables carry a layout (`PRAGMA user_version`) and
   migrate from older ones; values are still stored unsealed.
-- **Refusals.** `Refused` carries every refusal as text; give it a typed
-  reason, naming the outcomes the sync loop needs: try again later, never,
-  and not allowed (HTTP 401 and 403 are a status, not a lost link).
 - **Figures.** A formula's picture is the one-path SVG `richtext::svg`
   writes and `richtext::outline` reads (vector `formula`), with absolute
   commands M, L, Q, C and Z. Whether figure sizes are relative to the em

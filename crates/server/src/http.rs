@@ -21,6 +21,7 @@ use axum::serve as answer;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::hash::Hash;
+use stepanova_core::wire::Again;
 use stepanova_core::wire::MESSAGES;
 use stepanova_core::wire::Message;
 use stepanova_core::wire::OBJECTS;
@@ -58,8 +59,8 @@ async fn message(
         return (StatusCode::BAD_REQUEST, Vec::new());
     };
     let answered = task::spawn_blocking(move || service.handle(request)).await;
-    let response =
-        answered.unwrap_or_else(|e| Response::Refused(e.to_string()));
+    let response = answered
+        .unwrap_or_else(|e| Response::refused(Again::Later, e.to_string()));
     (StatusCode::OK, seal(&Message::Response(response)))
 }
 

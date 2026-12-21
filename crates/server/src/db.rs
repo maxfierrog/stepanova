@@ -428,8 +428,9 @@ impl Db {
     }
 
     /// The changes after sequence `since`, oldest first, and the sequence
-    /// to read from next. A change this build cannot read is logged and
-    /// passed over, so it holds no device back.
+    /// to read from next. A change of a kind this build does not know is
+    /// passed over, and one it cannot read is logged and passed over, so
+    /// neither holds a device back.
     pub fn feed(&self, since: u64) -> Result<(Vec<Item>, u64)> {
         let mut rows = self.sql.prepare(
             "SELECT seq, item FROM feed WHERE seq > ?1 ORDER BY seq",
@@ -445,7 +446,7 @@ impl Db {
         let items = rows
             .iter()
             .filter_map(|(seq, item)| {
-                value(item)
+                Item::read(item)
                     .inspect_err(|e| {
                         eprintln!(
                             "stepanova-server: feed row {seq}: {e:#}; \
@@ -453,6 +454,7 @@ impl Db {
                         );
                     })
                     .ok()
+                    .flatten()
             })
             .collect();
         Ok((items, next))

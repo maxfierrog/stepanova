@@ -72,6 +72,7 @@ use crate::version::Mint;
 use crate::version::Refs;
 use crate::version::Semver;
 use crate::version::Stamp;
+use crate::wire::Again;
 use crate::wire::Hello;
 use crate::wire::Item;
 use crate::wire::Message;
@@ -453,7 +454,11 @@ fn message() -> impl Strategy<Value = Message> {
                 6 => Message::Response(Response::Missing(hashes)),
                 7 => Message::Request(Request::Hello(hello)),
                 8 => Message::Response(Response::Hello(hello)),
-                9 => Message::Response(Response::Refused(text)),
+                9 => {
+                    let again = [Again::Later, Again::Never, Again::Allowed];
+                    let again = again[n as usize % 3];
+                    Message::Response(Response::refused(again, text))
+                },
                 10 => Message::Response(Response::Ack { seq: n }),
                 11 => Message::Request(Request::Delete(doc)),
                 _ => Message::Request(Request::Have(hashes)),

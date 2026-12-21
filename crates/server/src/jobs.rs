@@ -38,6 +38,7 @@ use stepanova_core::session::Stage;
 use stepanova_core::session::Tier;
 use stepanova_core::session::Turn;
 use stepanova_core::version;
+use stepanova_core::wire::Again;
 use stepanova_core::wire::Ask;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
@@ -76,7 +77,8 @@ impl Service {
             return Ok(Response::Job(state));
         }
         let Some(agent) = &self.agent else {
-            return Ok(Response::Refused("No model is set up.".into()));
+            let why = "No model is set up.";
+            return Ok(Response::refused(Again::Never, why));
         };
         let version = self.version(ask.version)?;
         let asks = matches!(
@@ -84,9 +86,8 @@ impl Service {
             Some(Turn::Ask(Stage::Cut(_) | Stage::Pending { .. }))
         );
         if !asks {
-            return Ok(Response::Refused(
-                "That turn asks nothing.".into(),
-            ));
+            let why = "That turn asks nothing.";
+            return Ok(Response::refused(Again::Never, why));
         }
         let mut db = self.tables();
         if let Some(state) = self.settled(&db, &ask.ticket)? {
@@ -166,7 +167,7 @@ impl Service {
     /// Stops the job under `ticket`, if it is running: the job's state.
     pub(crate) fn cancel(&self, db: &mut Db, ticket: Hash) -> Result<Response> {
         let Some((state, session)) = db.job(&ticket)? else {
-            return Ok(Response::Refused("No such job.".into()));
+            return Ok(Response::refused(Again::Never, "No such job."));
         };
         if state != JobState::Running {
             return Ok(Response::Job(state));

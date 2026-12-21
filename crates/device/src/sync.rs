@@ -43,6 +43,7 @@ use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
+use stepanova_core::wire::Again;
 use stepanova_core::wire::Ask;
 use stepanova_core::wire::Hello;
 use stepanova_core::wire::Item;
@@ -52,7 +53,9 @@ use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 
 use crate::os::log::say;
+use crate::os::net::Refused;
 use crate::os::net::Remote;
+use crate::os::net::again;
 use crate::os::net::lost;
 use crate::ports::Report;
 use crate::reader::pdf::Book;
@@ -274,8 +277,9 @@ impl Mirror {
     }
 
     /// Takes back every question the store lists to take back, then asks
-    /// every other question it lists, as [`Mirror::asked`] does. What the
-    /// server refuses is logged; a question it refuses is reported failed.
+    /// every other question it lists, as [`Mirror::asked`] does. What fails
+    /// is logged and tried again on the next pass; a question the server
+    /// refuses for good is reported failed, saying why.
     fn questions(&self) -> Result<()> {
         let Some(listed) = self.ask(Task::Questions)? else {
             bail!("The store cannot list its questions.");
@@ -307,13 +311,25 @@ impl Mirror {
                     say(format_args!(
                         "stepanova: sync: ask {asked}: {e:#}"
                     ));
-                    let failed = JobState::Failed(format!("{e:#}"));
-                    let report = Report::Answered(*asked, failed);
-                    let _ = self.reports.send(report);
+                    self.refused(*asked, &e);
                     Ok(())
                 },
                 Ok(()) => Ok(()),
             })
+    }
+
+    /// Reports question `asked` failed if `e` is the server refusing it for
+    /// good, saying why; otherwise the question waits.
+    fn refused(&self, asked: Asked, e: &Error) {
+        let Some(refused) = e.downcast_ref::<Refused>() else {
+            return;
+        };
+        if refused.again == Again::Never {
+            let failed = JobState::Failed(refused.why.clone());
+            let _ = self
+                .reports
+                .send(Report::Answered(asked, failed));
+        }
     }
 
     /// Puts question `asked` to the server, from the version it was sent
@@ -345,7 +361,6 @@ impl Mirror {
             .remote
             .ask(Request::Ask(ask))?
         {
-            Response::Refused(why) => bail!("Refused: {why}"),
             Response::Job(state) => state,
             other => bail!("Unexpected answer: {other:?}"),
         };
@@ -414,12 +429,14 @@ impl Mirror {
     /// Takes back the question under `ticket`, dropping it from the store's
     /// list once the server says where its job is, or knows of none.
     fn cancel(&self, ticket: Hash) -> Result<()> {
-        match self
+        let answer = self
             .remote
-            .ask(Request::Cancel(ticket))?
-        {
-            Response::Job(_) | Response::Refused(_) => {},
-            other => bail!("Unexpected answer: {other:?}"),
+            .ask(Request::Cancel(ticket));
+        match answer {
+            Err(e) if again(&e) == Some(Again::Never) => {},
+            Ok(Response::Job(_)) => {},
+            Ok(other) => bail!("Unexpected answer: {other:?}"),
+            Err(e) => return Err(e),
         }
         let _ = self
             .store
@@ -695,9 +712,11 @@ fn wait(failed: bool, backoff: Duration, questions: bool) -> Duration {
     }
 }
 
-/// Whether `e` ends a pass: the server or the store is lost.
+/// Whether `e` ends a pass: the server or the store is lost, or the server
+/// takes nothing from the device until it is allowed again.
 fn fatal(e: &Error) -> bool {
-    lost(e) || e.is::<Gone>()
+    let denied = again(e) == Some(Again::Allowed);
+    lost(e) || denied || e.is::<Gone>()
 }
 
 /// What `items` say of each document, folded to the latest.
@@ -729,7 +748,6 @@ fn latest(items: Vec<Item>) -> BTreeMap<DocID, Latest> {
 fn taken(response: Response) -> Result<()> {
     match response {
         Response::Conflict { head } => bail!("The server holds {head:?}."),
-        Response::Refused(why) => bail!("Refused: {why}"),
         Response::Ack { .. } => Ok(()),
         other => bail!("Unexpected answer: {other:?}"),
     }
@@ -1099,6 +1117,27 @@ mod test {
         format!("http://{address}")
     }
 
+    /// A server that says hello, then refuses all else asked of it, worth
+    /// asking `again` then; its address.
+    fn refusing(again: Again) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            listener
+                .incoming()
+                .map_while(Result::ok)
+                .zip(0..)
+                .for_each(|(stream, n)| {
+                    let response = match n {
+                        0 => Response::Hello(hello(DeviceID::new([9; 16]))),
+                        _ => Response::refused(again, "Busy."),
+                    };
+                    answer(&stream, &seal(&Message::Response(response)));
+                });
+        });
+        format!("http://{address}")
+    }
+
     /// Reads one request from `stream`, then answers it with `body` and
     /// closes the connection.
     fn answer(mut stream: &TcpStream, body: &[u8]) {
@@ -1170,7 +1209,10 @@ mod test {
             "nothing asked from the first cut's version"
         );
         let job = service.handle(Request::Job(asked.ticket));
-        assert_eq!(job, Response::Refused("No such job.".into()));
+        assert_eq!(
+            job,
+            Response::refused(Again::Never, "No such job.")
+        );
         let answered = reported(&mirror, &[Command::Push(doc)], &answers);
         let Some((_, JobState::Done(answer))) = answered else {
             panic!("an answer: {answered:?}");
@@ -1382,6 +1424,52 @@ mod test {
         assert_eq!(wait(true, long, false), long, "nothing waits");
         assert_eq!(wait(false, long, true), ASKING);
         assert_eq!(wait(false, RETRY, false), POLL);
+    }
+
+    #[test]
+    fn a_question_fails_only_when_the_server_refuses_it_for_good() {
+        let dir = scratch("refused");
+        let (_service, base) = served(&dir);
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, mut live) = opened(&tasks);
+        let head = recut(&tasks, doc, &mut live, 100, Params::default(), 1);
+        let asked = sent(&tasks, doc, &mut live, head, 2);
+        let (reports, answers) = channel();
+        let mirror =
+            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
+        let answered = reported(&mirror, &[Command::Push(doc)], &answers);
+        let failed = JobState::Failed("No model is set up.".into());
+        assert_eq!(
+            answered,
+            Some((asked, failed)),
+            "in the server's words"
+        );
+        let quiet = |when: Again| {
+            let (reports, answers) = channel();
+            let remote = Remote::new(&refusing(when));
+            let mirror = Mirror::new(remote, tasks.clone(), reports, device);
+            let passed = passed(&mirror, &[], &mut 0);
+            let told = answers
+                .try_iter()
+                .any(|report| matches!(report, Report::Answered(..)));
+            (
+                passed
+                    .err()
+                    .as_ref()
+                    .and_then(again),
+                told,
+            )
+        };
+        assert_eq!(quiet(Again::Later), (None, false), "it waits");
+        let denied = quiet(Again::Allowed);
+        assert_eq!(
+            denied,
+            (Some(Again::Allowed), false),
+            "the pass ends"
+        );
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

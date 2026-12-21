@@ -103,8 +103,8 @@ pub(crate) fn view<I>(
 
 /// The first entry shown after a drag of `dy` pixels down, from `first`,
 /// or from where the card opens if it was not scrolled, for `entries` read
-/// at page `page` on a `size` screen: in whole rows, never before the
-/// first entry, nor past where the card is full to the end.
+/// at page `page` on a `size` screen: in whole rows, at least one, never
+/// before the first entry, nor past where the card is full to the end.
 pub(crate) fn scrolled(
     (entries, page): (&[Heading], usize),
     size: (i32, i32),
@@ -115,7 +115,7 @@ pub(crate) fn scrolled(
         let current = section(entries, page);
         start(entries, current, room)
     });
-    let to = from as i64 - i64::from(dy / ROW);
+    let to = from as i64 + i64::from(widget::rows(dy, ROW));
     to.clamp(0, full(entries, room) as i64) as usize
 }
 
@@ -247,6 +247,25 @@ mod test {
         assert_eq!(at(Some(2), 5 * ROW), 0, "never before the first");
         let last = (60 - shown) as usize;
         assert_eq!(at(Some(30), -100 * ROW), last, "never past full");
+    }
+
+    #[test]
+    fn a_drag_shorter_than_a_row_scrolls_one_as_other_lists_do() {
+        let entries: Vec<Heading> = (0..60)
+            .map(|n| Heading {
+                title: format!("Chapter {n}"),
+                page: Some(n),
+                depth: 0,
+            })
+            .collect();
+        let at = |dy| scrolled((&entries, 0), (1620, 2160), (Some(10), dy));
+        assert_eq!(
+            at(-ROW * 3 / 4),
+            11,
+            "less than a row up the list"
+        );
+        assert_eq!(at(ROW * 3 / 4), 9, "less than a row down it");
+        assert_eq!(at(-ROW * 2), 12, "the rows it covers");
     }
 
     fn entries() -> Vec<Heading> {

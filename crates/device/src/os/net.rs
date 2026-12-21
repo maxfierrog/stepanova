@@ -4,6 +4,7 @@
 //! envelopes on one route and raw objects on another. One agent keeps one
 //! connection alive across a sync pass.
 
+use std::io;
 use std::io::Read;
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 use ureq::Agent;
 use ureq::AgentBuilder;
+use ureq::Error;
 use ureq::Response as Reply;
 
 /* CONSTANTS */
@@ -82,6 +84,13 @@ impl Remote {
             .send_bytes(bytes)?;
         Ok(())
     }
+}
+
+/// Whether `e` is the server not answering, rather than its answer: a
+/// connection that could not be made, or that broke.
+pub(crate) fn lost(e: &anyhow::Error) -> bool {
+    let cut = matches!(e.downcast_ref(), Some(Error::Transport(_)));
+    cut || e.is::<io::Error>()
 }
 
 /// The body of `reply`.

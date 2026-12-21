@@ -1198,8 +1198,8 @@ impl Desk {
             _ => {},
         }
         if let (Some(chosen), None) = (&self.sheet.chosen, &self.sheet.card) {
-            let writable = access.writable();
-            chosen.menu(scene, size, &self.sheet.note.view(), writable);
+            let deletable = access.writable() && !chosen.glyphs.is_empty();
+            chosen.menu(scene, size, &self.sheet.note.view(), deletable);
         }
     }
 
@@ -2058,6 +2058,43 @@ pub(crate) mod test {
                 .starts_with("Outer m")
         );
         assert_eq!(mark.span.quads.len(), 1);
+    }
+
+    #[test]
+    fn delete_with_nothing_chosen_on_a_page_keeps_redo() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let line = 40 + 86 * 1380 / 612;
+        let across = highlighter(
+            &desk,
+            Point::new(300, line),
+            Point::new(450, line),
+        );
+        desk.retire(1, across, &ports);
+        desk.sheet.note.undo();
+        let _ = desk.sheet.note.drain();
+        let at = |v: i64| Sp(v * 65_536);
+        let shape = geom::Shape::Rect(geom::Rect {
+            min: geom::Point::new(at(100), at(500)),
+            max: geom::Point::new(at(200), at(600)),
+        });
+        desk.sheet.chosen = Some(Selection {
+            owner: GlyphID::page(0),
+            glyphs: Vec::new(),
+            shape,
+        });
+        desk.act(Act::Delete, &ports);
+        assert_eq!(
+            desk.sheet.note.drain(),
+            Vec::new(),
+            "nothing journaled"
+        );
+        desk.sheet.note.redo();
+        assert_eq!(
+            desk.len(),
+            1,
+            "redo still brings the highlight back"
+        );
     }
 
     #[test]

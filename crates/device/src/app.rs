@@ -1463,6 +1463,53 @@ mod test {
     }
 
     #[test]
+    #[ignore = "R-6: leaving files the entry the note opened with"]
+    fn leaving_a_note_keeps_the_entry_a_pull_filed_while_it_was_open() {
+        let (mut app, dir) = stored("filedopen");
+        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let doc = app.desk.doc().unwrap();
+        act(&mut app, Event::Swipe(Side::Left).into());
+        app.follow(Outcome::Open(doc.into(), None));
+        let theirs = Meta {
+            title: "Renamed elsewhere".into(),
+            locked: true,
+            ..app.shelf.filed(doc).unwrap()
+        };
+        act(&mut app, Report::Filed(doc, Box::new(theirs)));
+        act(&mut app, Event::Swipe(Side::Left).into());
+        assert_eq!(app.view, View::Library);
+        let after = app.shelf.filed(doc).unwrap();
+        drop(app);
+        let _ = fs::remove_dir_all(dir);
+        assert_eq!(
+            (after.title.as_str(), after.locked),
+            ("Renamed elsewhere", true)
+        );
+    }
+
+    #[test]
+    #[ignore = "R-6: an open note never hears of a lock a pull filed"]
+    fn a_note_a_pull_locks_while_open_takes_no_more_ink() {
+        let (mut app, dir) = stored("lockedopen");
+        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let doc = app.desk.doc().unwrap();
+        let theirs = Meta {
+            locked: true,
+            ..Meta::new("Note".into(), stamp())
+        };
+        act(&mut app, Report::Filed(doc, Box::new(theirs)));
+        act(&mut app, Report::Stroke(2, stroke()));
+        let strokes = app.desk.len();
+        drop(app);
+        let _ = fs::remove_dir_all(dir);
+        assert_eq!(strokes, 1);
+    }
+
+    #[test]
     fn a_hidden_document_still_opens_by_link() {
         let (mut app, dir) = stored("hidden");
         act(&mut app, Event::Swipe(Side::Right).into());

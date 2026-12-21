@@ -10,10 +10,10 @@
 //! what changed on the server since the last, document by document: it
 //! fetches the objects the device lacks, restores the documents it lacks
 //! and takes the cards and versions of those it has, then tells the app. A
-//! command that fails is logged and left for a later one; nothing on the
-//! device changes. A pass that cannot reach the server is tried again, ever
-//! more slowly, until it can; between passes, the thread pulls now and
-//! then.
+//! command the server refuses is logged and left for a later one; nothing
+//! on the device changes. A pass that cannot reach the server, or loses it
+//! midway, is tried again whole, ever more slowly, until it can; between
+//! passes, the thread pulls now and then.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -47,6 +47,7 @@ use stepanova_core::wire::Response;
 
 use crate::os::log::say;
 use crate::os::net::Remote;
+use crate::os::net::lost;
 use crate::ports::Report;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
@@ -61,6 +62,11 @@ const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 const LONGEST: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_secs(15 * 60);
 const RETRY: Duration = Duration::from_secs(5);
+
+/* TYPE ALIASES */
+
+/// The objects fetched for one document, by name.
+type Fetched = BTreeMap<Hash, Vec<u8>>;
 
 /* ENUMERATIONS */
 
@@ -161,9 +167,9 @@ impl Mirror {
     }
 
     /// One pass over the server: a hello, then each of `commands`, each
-    /// logged and left for a later one if it fails. Fails, for the whole
-    /// pass to be tried again, only if the server cannot be reached or
-    /// understood.
+    /// logged and left for a later one if the server refuses it. Fails, for
+    /// the whole pass to be tried again, if the server cannot be reached or
+    /// understood, or stops answering midway.
     fn pass(
         &self,
         commands: &BTreeSet<Command>,
@@ -179,20 +185,27 @@ impl Mirror {
         }
         commands
             .iter()
-            .filter_map(|&command| {
-                let done = match command {
-                    Command::Delete(doc) => self.remove(doc),
-                    Command::Push(doc) => self.push(doc),
-                    Command::Pull => self.pull(cursor),
-                };
-                Some((command, done.err()?))
-            })
-            .for_each(|(command, e)| {
+            .try_for_each(|&command| self.perform(command, cursor))
+    }
+
+    /// Runs `command`, logging why if the server refuses it. Fails only if
+    /// the server stops answering.
+    fn perform(&self, command: Command, cursor: &mut u64) -> Result<()> {
+        let done = match command {
+            Command::Delete(doc) => self.remove(doc),
+            Command::Push(doc) => self.push(doc),
+            Command::Pull => self.pull(cursor),
+        };
+        match done {
+            Err(e) if lost(&e) => Err(e),
+            Err(e) => {
                 say(format_args!(
                     "stepanova: sync: {command:?}: {e:#}"
-                ))
-            });
-        Ok(())
+                ));
+                Ok(())
+            },
+            Ok(()) => Ok(()),
+        }
     }
 
     /// Pushes what the server lacks of `doc`, recording what it took even
@@ -238,10 +251,7 @@ impl Mirror {
             })?;
         let (base, head) = (outbox.base, outbox.head);
         if base != Some(head) {
-            taken(
-                self.remote
-                    .ask(Request::Commit { base, head, doc })?,
-            )?;
+            self.commit(doc, (base, head))?;
             acked.head = Some(head);
         }
         if let Some((card, fields)) = outbox.card.clone() {
@@ -265,6 +275,27 @@ impl Mirror {
                 acked.mints += 1;
                 Ok(())
             })
+    }
+
+    /// Commits checkpoint `head` of `doc` over `base`, or else over the
+    /// head the server holds, which it takes only if `head` descends from
+    /// it: a checkpoint of the device's own whose acknowledgement was lost.
+    fn commit(
+        &self,
+        doc: DocID,
+        (base, head): (Option<Hash>, Hash),
+    ) -> Result<()> {
+        let answer = self
+            .remote
+            .ask(Request::Commit { base, head, doc })?;
+        let Response::Conflict { head: Some(held) } = answer else {
+            return taken(answer);
+        };
+        let base = Some(held);
+        taken(
+            self.remote
+                .ask(Request::Commit { base, head, doc })?,
+        )
     }
 
     /// Deletes `doc` on the server.
@@ -305,27 +336,30 @@ impl Mirror {
     }
 
     /// Hands the store what the server holds of `doc`, with the objects the
-    /// device lacks for it. Returns its entry if that changed.
+    /// device lacks for it, each fetched once. Returns its entry if that
+    /// changed.
     fn take(&self, doc: DocID, latest: Latest) -> Result<Option<Meta>> {
         let Latest {
             mints, card, head, ..
         } = latest;
-        let (mut objects, pages) = match head {
-            Some(head) => self.fetch(head)?,
-            None => (Vec::new(), None),
+        let mut fetched = Fetched::new();
+        let pages = match head {
+            Some(head) => self.fetch(head, &mut fetched)?,
+            None => None,
         };
         let versions = mints
             .iter()
             .flatten()
-            .map(|mint| mint.head);
+            .map(|mint| mint.head)
+            .filter(|version| !fetched.contains_key(version));
         self.lacks(versions.collect())?
             .into_iter()
             .try_for_each(|version| {
-                objects.extend(self.shown(version)?.0);
-                anyhow::Ok(())
+                self.shown(version, &mut fetched)
+                    .map(drop)
             })?;
         let pulled = Pulled {
-            objects,
+            objects: fetched.into_values().collect(),
             mints,
             pages,
             card,
@@ -335,50 +369,48 @@ impl Mirror {
             .ok_or_else(|| anyhow!("The store could not take {doc}."))
     }
 
-    /// The bytes of checkpoint `head` and of what it shows, if the device
-    /// lacks it, and the page count of the book it shows, if it is one.
-    fn fetch(&self, head: Hash) -> Result<(Vec<Vec<u8>>, Option<u32>)> {
-        match self.lacks(vec![head])?.is_empty() {
-            false => self.shown(head),
-            true => Ok((Vec::new(), None)),
+    /// Fetches checkpoint `head` and what it shows into `fetched`, if the
+    /// device lacks it. Returns the page count of the book it shows, if it
+    /// is one.
+    fn fetch(&self, head: Hash, fetched: &mut Fetched) -> Result<Option<u32>> {
+        if self.lacks(vec![head])?.is_empty() {
+            return Ok(None);
         }
-    }
-
-    /// The bytes of checkpoint `head`, of its tree, and of the files that
-    /// tree names which the device lacks; and the page count of the book
-    /// the tree is, if it is one.
-    fn shown(&self, head: Hash) -> Result<(Vec<Vec<u8>>, Option<u32>)> {
-        let checkpoint = self.remote.get(head)?;
-        let bytes = self
-            .remote
-            .get(open::<Head>(&checkpoint)?.tree)?;
-        let tree: Tree = open(&bytes)?;
-        let files = self
-            .lacks(tree.files())?
-            .into_iter()
-            .map(|file| Ok((file, self.remote.get(file)?)))
-            .collect::<Result<Vec<(Hash, Vec<u8>)>>>()?;
-        let pages = match &tree.body {
-            Body::Pdf(pdf) => self.pages(pdf.media, &files),
+        let tree = self.shown(head, fetched)?;
+        Ok(match &tree.body {
+            Body::Pdf(pdf) => self.pages(pdf.media, fetched),
             _ => None,
-        };
-        let files = files
-            .into_iter()
-            .map(|(_, file)| file);
-        let objects = [checkpoint, bytes]
-            .into_iter()
-            .chain(files);
-        Ok((objects.collect(), pages))
+        })
     }
 
-    /// The page count of book `media`, read from `files` if it is among
-    /// them, or else from the store.
-    fn pages(&self, media: Hash, files: &[(Hash, Vec<u8>)]) -> Option<u32> {
-        let fetched = files
-            .iter()
-            .find(|(hash, _)| *hash == media);
-        let bytes = match fetched {
-            Some((_, file)) => Bytes::new(file.clone()),
+    /// Fetches into `fetched` checkpoint `head`, its tree, and the files
+    /// that tree names which neither the device nor `fetched` holds.
+    /// Returns the tree.
+    fn shown(&self, head: Hash, fetched: &mut Fetched) -> Result<Tree> {
+        let checkpoint = self.remote.get(head)?;
+        let name = open::<Head>(&checkpoint)?.tree;
+        let bytes = self.remote.get(name)?;
+        let tree: Tree = open(&bytes)?;
+        fetched.extend([(head, checkpoint), (name, bytes)]);
+        let files = tree
+            .files()
+            .into_iter()
+            .filter(|file| !fetched.contains_key(file))
+            .collect();
+        self.lacks(files)?
+            .into_iter()
+            .try_for_each(|file| {
+                fetched.insert(file, self.remote.get(file)?);
+                anyhow::Ok(())
+            })?;
+        Ok(tree)
+    }
+
+    /// The page count of book `media`, read from `fetched` if it is there,
+    /// or else from the store.
+    fn pages(&self, media: Hash, fetched: &Fetched) -> Option<u32> {
+        let bytes = match fetched.get(&media) {
+            Some(file) => Bytes::new(file.clone()),
             None => Bytes::new(
                 self.ask(|reply| Task::Media { reply, media })
                     .ok()??,
@@ -490,9 +522,20 @@ mod test {
 
     use std::env;
     use std::fs;
+    use std::io::BufRead;
+    use std::io::BufReader;
+    use std::io::Read;
+    use std::io::Write;
+    use std::iter;
+    use std::net::TcpListener;
+    use std::net::TcpStream;
     use std::path::Path;
+    use std::path::PathBuf;
     use std::process;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    use std::thread::JoinHandle;
     use std::time::Duration;
     use std::time::Instant;
 
@@ -509,6 +552,7 @@ mod test {
     use stepanova_core::version::Bump;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
+    use stepanova_core::wire::Message;
     use stepanova_server::Service;
     use stepanova_server::http;
     use tokio::runtime::Runtime;
@@ -579,6 +623,324 @@ mod test {
             assert!(Instant::now() < deadline, "the push never landed");
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// A fresh directory for test `name`.
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            env::temp_dir().join(format!("sync-{name}-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// A store in `dir` on a thread of its own: its line, its device and
+    /// its thread.
+    fn kept(dir: &Path) -> (Sender<Task>, DeviceID, JoinHandle<()>) {
+        let store = Store::open(dir).unwrap();
+        let device = store.device();
+        let (tasks, inbox) = channel();
+        let keeper = thread::spawn(move || store.run(inbox));
+        (tasks, device, keeper)
+    }
+
+    /// A new note titled `title` holding file `bytes`, checkpointed once:
+    /// the note and the file.
+    fn written(
+        store: &Sender<Task>,
+        title: &str,
+        bytes: Vec<u8>,
+    ) -> (DocID, Hash) {
+        let doc = fresh();
+        let meta = Meta::new(title.into(), Stamp(1));
+        store
+            .send(Task::Create { meta, doc })
+            .unwrap();
+        let png = ask(store, |reply| Task::Put { bytes, reply })
+            .unwrap()
+            .unwrap();
+        draw(store, doc, (1, png));
+        (doc, png)
+    }
+
+    /// The lines of a sync thread for `store`, as `device`, to the server
+    /// at `base`.
+    fn mirrored(base: &str, store: &Sender<Task>, device: DeviceID) -> Mirror {
+        let (reports, _) = channel();
+        Mirror::new(Remote::new(base), store.clone(), reports, device)
+    }
+
+    /// One pass of `mirror` over `commands`, pulling from `cursor`.
+    fn passed(
+        mirror: &Mirror,
+        commands: &[Command],
+        cursor: &mut u64,
+    ) -> Result<()> {
+        let commands = commands.iter().copied().collect();
+        mirror.pass(&commands, cursor)
+    }
+
+    /// What the store would push of `doc`.
+    fn outbox(store: &Sender<Task>, doc: DocID) -> Option<Outbox> {
+        ask(store, |reply| Task::Outbox { reply, doc }).unwrap()
+    }
+
+    /// The head the server `service` holds of `doc`, if any.
+    fn held(service: &Arc<Service>, doc: DocID) -> Option<Hash> {
+        let request = Request::Feed {
+            since: 0,
+            wait: false,
+        };
+        let Response::Feed { items, .. } = service.handle(request) else {
+            panic!("a feed");
+        };
+        items
+            .into_iter()
+            .rev()
+            .find_map(|item| match item {
+                Item::Head { doc: of, head } if of == doc => Some(head),
+                _ => None,
+            })
+    }
+
+    /// A server that says hello once and is then gone; its address.
+    fn fleeting() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            drop(listener);
+            let hello = Response::Hello(hello(DeviceID::new([9; 16])));
+            answer(&stream, &seal(&Message::Response(hello)));
+        });
+        format!("http://{address}")
+    }
+
+    /// Reads one request from `stream`, then answers it with `body` and
+    /// closes the connection.
+    fn answer(mut stream: &TcpStream, body: &[u8]) {
+        let mut reader = BufReader::new(stream);
+        let length = iter::from_fn(|| {
+            let mut line = String::new();
+            reader.read_line(&mut line).ok()?;
+            (!line.trim().is_empty()).then_some(line)
+        })
+        .filter_map(|line| {
+            let line = line.to_ascii_lowercase();
+            line.strip_prefix("content-length:")?
+                .trim()
+                .parse()
+                .ok()
+        })
+        .last()
+        .unwrap_or(0);
+        let mut request = vec![0; length];
+        reader
+            .read_exact(&mut request)
+            .unwrap();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n",
+            body.len()
+        );
+        stream
+            .write_all(head.as_bytes())
+            .unwrap();
+        stream.write_all(body).unwrap();
+    }
+
+    #[test]
+    fn a_push_lands_after_the_acknowledgement_of_one_before_was_lost() {
+        let dir = scratch("lost");
+        let (service, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, png) = written(&tasks, "Lost", letter(1));
+        let sent = outbox(&tasks, doc).unwrap();
+        sent.hashes
+            .iter()
+            .for_each(|&media| {
+                let bytes = ask(&tasks, |reply| Task::Media { reply, media });
+                let bytes = bytes.unwrap().unwrap();
+                service
+                    .put(media, bytes.as_ref())
+                    .unwrap();
+            });
+        let head = sent.head;
+        let commit = Request::Commit {
+            base: None,
+            head,
+            doc,
+        };
+        assert!(matches!(
+            service.handle(commit),
+            Response::Ack { .. }
+        ));
+        draw(&tasks, doc, (2, png));
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        let left = outbox(&tasks, doc);
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            left, None,
+            "every push after it conflicts, for good"
+        );
+    }
+
+    #[test]
+    fn a_pass_that_loses_the_server_midway_is_tried_again() {
+        let dir = scratch("cut");
+        let (tasks, device, keeper) = kept(&dir);
+        let (doc, _) = written(&tasks, "Cut", letter(1));
+        let mirror = mirrored(&fleeting(), &tasks, device);
+        let pushed = passed(&mirror, &[Command::Push(doc)], &mut 0);
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(
+            pushed.is_err(),
+            "the push is dropped, never tried again"
+        );
+    }
+
+    #[test]
+    fn a_restore_fetches_a_book_once_whatever_its_versions() {
+        let dir = scratch("book");
+        let (_service, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let book = letter(3);
+        let (doc, png) = written(&tasks, "Book", book.clone());
+        (0..4u8).for_each(|n| {
+            let minting = Minting {
+                print: Print::new([n + 1; 32]),
+                message: format!("Version {n}"),
+                tree: holding(png),
+                bump: Bump::Minor,
+                seq: 2 + u64::from(n),
+                next: 3,
+            };
+            ask(&tasks, |reply| Task::Mint {
+                reply,
+                minting,
+                doc,
+            })
+            .unwrap()
+            .unwrap();
+        });
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        assert_eq!(outbox(&tasks, doc), None, "backed up");
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        let (tasks, other, keeper) = kept(&dir.join("other"));
+        let (proxy, inbox) = channel();
+        let copies = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&copies);
+        let store = tasks.clone();
+        let forward = thread::spawn(move || {
+            inbox
+                .iter()
+                .for_each(|task: Task| {
+                    if let Task::Pull { pulled, .. } = &task {
+                        let books = pulled
+                            .objects
+                            .iter()
+                            .filter(|bytes| **bytes == book);
+                        counted.fetch_add(books.count(), Ordering::Relaxed);
+                    }
+                    store.send(task).unwrap();
+                })
+        });
+        let (reports, filed) = channel();
+        let remote = Remote::new(&base);
+        let mirror = Mirror::new(remote, proxy, reports, other);
+        passed(&mirror, &[Command::Pull], &mut 0).unwrap();
+        drop(mirror);
+        forward.join().unwrap();
+        drop(tasks);
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        let Ok(Report::Filed(_, meta)) = filed.try_recv() else {
+            panic!("nothing restored");
+        };
+        assert_eq!((meta.mints.len(), meta.pages), (4, Some(3)));
+        assert_eq!(
+            copies.load(Ordering::Relaxed),
+            1,
+            "copies of the book fetched and held at once"
+        );
+    }
+
+    #[test]
+    #[ignore = "R-3: a delete waits in memory only; a pull restores the note"]
+    fn a_note_deleted_offline_stays_deleted_after_a_restart() {
+        let dir = scratch("back");
+        let (_service, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, png) = written(&tasks, "Diary", letter(1));
+        let mirror = mirrored(&base, &tasks, device);
+        let mut cursor = 0;
+        let both = [Command::Push(doc), Command::Pull];
+        passed(&mirror, &both, &mut cursor).unwrap();
+        draw(&tasks, doc, (2, png));
+        passed(&mirror, &[Command::Push(doc)], &mut cursor).unwrap();
+        tasks
+            .send(Task::Delete { doc })
+            .unwrap();
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        let store = Store::open(&dir.join("device")).unwrap();
+        let docs = store
+            .catalog()
+            .into_iter()
+            .map(|(doc, _)| doc)
+            .collect();
+        let (device, cursor) = (store.device(), store.cursor());
+        let (tasks, inbox) = channel();
+        let keeper = thread::spawn(move || store.run(inbox));
+        let (reports, filed) = channel();
+        let remote = Remote::new(&base);
+        let sync = Mirror::new(remote, tasks.clone(), reports, device)
+            .spawn(docs, cursor);
+        let path = dir.join("device").join("cursor");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while fs::read_to_string(&path).unwrap() == cursor.to_string() {
+            assert!(Instant::now() < deadline, "no pull");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let back = filed
+            .try_iter()
+            .find_map(|report| match report {
+                Report::Filed(_, meta) => Some(meta.title),
+                _ => None,
+            });
+        drop((sync, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(back, None, "the deleted note came back");
+    }
+
+    #[test]
+    #[ignore = "R-4: a device cannot tell a new server from the one before"]
+    fn a_new_server_takes_every_note_again() {
+        let dir = scratch("moved");
+        let (_old, first) = served(&dir.join("old"));
+        let (new, second) = served(&dir.join("new"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, png) = written(&tasks, "Moved", letter(1));
+        let old = mirrored(&first, &tasks, device);
+        passed(&old, &[Command::Push(doc)], &mut 0).unwrap();
+        draw(&tasks, doc, (2, png));
+        let moved = mirrored(&second, &tasks, device);
+        passed(&moved, &[Command::Push(doc)], &mut 0).unwrap();
+        let head = held(&new, doc);
+        drop((old, moved, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(
+            head.is_some(),
+            "the new server never gets the note"
+        );
     }
 
     #[test]

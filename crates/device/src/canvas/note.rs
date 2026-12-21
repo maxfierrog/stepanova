@@ -278,9 +278,12 @@ impl Note {
         self.record(edit)
     }
 
-    /// Removes the glyphs `ids` in one undo step. Returns the area to
-    /// repaint.
+    /// Removes the glyphs `ids` in one undo step, if there are any. Returns
+    /// the area to repaint.
     pub(crate) fn remove(&mut self, ids: &[GlyphID]) -> Area {
+        if ids.is_empty() {
+            return Area::default();
+        }
         let gone = ids
             .iter()
             .map(|id| Edit::Remove { id: *id })

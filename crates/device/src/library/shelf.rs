@@ -31,6 +31,7 @@ use crate::library::grid::Card;
 use crate::library::search;
 use crate::library::search::Search;
 use crate::library::select;
+use crate::library::select::Batch;
 use crate::library::select::Selection;
 use crate::os::clock::day;
 use crate::ports::Arrival;
@@ -564,7 +565,9 @@ impl Shelf {
         chosen
             .iter()
             .filter_map(|doc| Some((*doc, self.catalog.get(*doc)?)))
-            .for_each(|(doc, meta)| ports.change(doc, flags(meta)));
+            .map(|(doc, meta)| (doc, flags(meta, batch)))
+            .filter(|(_, changes)| !changes.is_empty())
+            .for_each(|(doc, changes)| ports.change(doc, changes));
         self.undo = Some(Undo {
             summary: batch.summary(chosen.len()),
             selection,
@@ -577,11 +580,12 @@ impl Shelf {
         let Some(undo) = self.undo.take() else {
             return;
         };
+        let batch = undo.selection.batch();
         undo.before
             .into_iter()
             .for_each(|(doc, meta)| {
                 if !undo.deleted.contains(&doc) {
-                    ports.change(doc, flags(&meta));
+                    ports.change(doc, flags(&meta, batch));
                 }
                 self.file(doc, meta, None);
             });
@@ -707,13 +711,20 @@ where
     });
 }
 
-/// The changes that give an entry the flags `meta` has: the only fields a
-/// multiselect changes.
-fn flags(meta: &Meta) -> Vec<Change> {
-    vec![
-        Change::Hidden(meta.hidden),
-        Change::Locked(meta.locked),
-    ]
+/// The changes that give an entry the flags `meta` has, of those `batch`
+/// sets: the only fields a multiselect changes, and an untouched toggle
+/// changes nothing.
+fn flags(meta: &Meta, batch: Batch) -> Vec<Change> {
+    let hidden = batch
+        .hide
+        .map(|_| Change::Hidden(meta.hidden));
+    let locked = batch
+        .lock
+        .map(|_| Change::Locked(meta.locked));
+    hidden
+        .into_iter()
+        .chain(locked)
+        .collect()
 }
 
 #[cfg(test)]
@@ -811,6 +822,30 @@ mod test {
             Ports::new(screen, store, channel().0),
             tasks,
         )
+    }
+
+    #[test]
+    fn hiding_leaves_the_lock_alone_and_so_does_its_undo() {
+        let (mut shelf, ports, tasks) = shelf();
+        shelf.press(DOC);
+        shelf.choose(select::Id::Toggle(Action::Hide), &ports);
+        shelf.choose(select::Id::Done, &ports);
+        shelf.choose(select::Id::Undo, &ports);
+        let changes: Vec<Vec<Change>> = tasks
+            .try_iter()
+            .filter_map(|task| match task {
+                Task::Entry { changes, .. } => Some(changes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            vec![
+                vec![Change::Hidden(true)],
+                vec![Change::Hidden(false)]
+            ],
+            "an untouched Lock toggle changes nothing"
+        );
     }
 
     #[test]

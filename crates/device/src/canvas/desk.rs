@@ -189,7 +189,8 @@ impl Desk {
     }
 
     /// Puts `doc`, as loaded, on the desk, and returns its catalog entry
-    /// with the time it was opened. It opens at its last screen if `open`
+    /// with the time it was opened and the links it holds, counted again in
+    /// case a crash kept the count from the store. It opens at its last screen if `open`
     /// says so and it has one; otherwise a PDF, whose file is `book`, opens
     /// with its pages fitted to the width of a `width` pixel screen, as in
     /// the reading design, and a note at its origin. Leave the old note
@@ -204,6 +205,7 @@ impl Desk {
         open: Open,
     ) -> Meta {
         let meta = Meta {
+            links: Link::all(&loaded.doc),
             opened: docs::now(),
             ..meta
         };

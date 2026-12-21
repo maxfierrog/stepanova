@@ -13,7 +13,6 @@
 //! knows its characters in the text's plain text, as highlights count
 //! them, and the band of its line.
 
-use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
@@ -341,7 +340,7 @@ fn pieces(runs: &[Inline], style: Style, at: u32, room: f32) -> Vec<Piece> {
         .flat_map(|(at, run)| match run {
             Inline::Math { figure, depth } => {
                 let size = scaled(figure, style.size, room);
-                let depth = depth.0 as f32 / MEASURE * style.size;
+                let depth = depth.0 as f32 * scale(figure, style.size, room);
                 vec![Piece::Figure {
                     figure: *figure,
                     depth,
@@ -485,8 +484,8 @@ fn lines(
     let mut rows: Vec<Vec<&Piece>> = vec![Vec::new()];
     let mut x = 0.0;
     pieces
-        .iter()
-        .for_each(|piece| x = add(&mut rows, piece, x, right - left));
+        .chunk_by(|a, b| joined(a) && joined(b))
+        .for_each(|unit| x = add(&mut rows, unit, x, right - left));
     rows.iter()
         .enumerate()
         .fold(0.0, |top, (n, row)| {
@@ -503,34 +502,47 @@ fn lines(
         })
 }
 
-/// Adds `piece` to the last of `rows`, which reaches `x`, or to a new row
-/// if it is a break or would pass `room`; a space that would start a row,
-/// or pass the room, is dropped. Returns how far the last row reaches.
+/// Adds `unit`, pieces with no break between them, to the last of `rows`,
+/// which reaches `x`, or to a new row if it is a break or would pass
+/// `room`; a unit wider than the room on its own is added a piece at a
+/// time. A gap that would start a row, or pass the room, is dropped.
+/// Returns how far the last row reaches.
 fn add<'a>(
     rows: &mut Vec<Vec<&'a Piece>>,
-    piece: &'a Piece,
+    unit: &'a [Piece],
     x: f32,
     room: f32,
 ) -> f32 {
-    if matches!(piece, Piece::Break) {
+    let wide: f32 = unit.iter().map(width).sum();
+    if wide > room && unit.len() > 1 {
+        return unit
+            .chunks(1)
+            .fold(x, |x, piece| add(rows, piece, x, room));
+    }
+    if matches!(unit, [Piece::Break]) {
         rows.push(Vec::new());
         return 0.0;
     }
-    let wide = width(piece);
     let start = rows
         .last()
         .is_none_or(Vec::is_empty);
     let full = x + wide > room && !start;
-    if matches!(piece, Piece::Space(_)) && (full || start) {
+    if matches!(unit, [Piece::Space(_)]) && (full || start) {
         return x;
     }
     if full {
         rows.push(Vec::new());
     }
     if let Some(row) = rows.last_mut() {
-        row.push(piece);
+        row.extend(unit);
     }
     if full { wide } else { x + wide }
+}
+
+/// Whether `piece` joins the pieces beside it with no break between them:
+/// words and figures, as runs of differing style touch.
+fn joined(piece: &Piece) -> bool {
+    matches!(piece, Piece::Word { .. } | Piece::Figure { .. })
 }
 
 /// Places the pieces of `row` from `left` along `baseline`, the line
@@ -592,10 +604,19 @@ fn width(piece: &Piece) -> f32 {
 /// The size `figure` is drawn at with text `size` pixels to the em, no
 /// wider than `room`.
 fn scaled(figure: &Figure, size: f32, room: f32) -> (f32, f32) {
-    let px = |sp: Sp| sp.0 as f32 / MEASURE * size;
-    let (wide, tall) = (px(figure.width), px(figure.height));
-    let fit = (room / wide.max(1.0)).min(1.0);
-    (wide * fit, tall * fit)
+    let k = scale(figure, size, room);
+    (
+        figure.width.0 as f32 * k,
+        figure.height.0 as f32 * k,
+    )
+}
+
+/// How many pixels a scaled point of `figure` is drawn as, with text
+/// `size` pixels to the em, the figure no wider than `room`.
+fn scale(figure: &Figure, size: f32, room: f32) -> f32 {
+    let k = size / MEASURE;
+    let wide = figure.width.0 as f32 * k;
+    k * (room / wide.max(1.0)).min(1.0)
 }
 
 /// The word whose outline is `path`, from its baseline's left end, set
@@ -682,6 +703,8 @@ fn moved(mark: Mark, dy: f32) -> Mark {
 mod test {
     use super::*;
 
+    use stepanova_core::geom::Sp;
+
     use std::slice;
 
     fn text(words: &str) -> Inline {
@@ -696,6 +719,67 @@ mod test {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_comma_after_emphasis_never_starts_a_line() {
+        let runs: Vec<Inline> = (0..60)
+            .flat_map(|n| {
+                [
+                    text(&format!("word{n} ")),
+                    Inline::Emph(vec![text("stressed")]),
+                    text(", "),
+                ]
+            })
+            .collect();
+        let blocks = vec![Block::Para(runs)];
+        let plain: Vec<char> = blocks[0].plain().chars().collect();
+        let laid = flow(&blocks, 1220.0, 30.0);
+        let starts: Vec<String> = laid
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Text { at, chars, .. } if at.0 < 5.0 => *chars,
+                _ => None,
+            })
+            .map(|(from, to)| {
+                plain[from as usize..to as usize]
+                    .iter()
+                    .collect()
+            })
+            .collect();
+        assert!(starts.len() > 3, "several lines: {starts:?}");
+        assert!(
+            !starts
+                .iter()
+                .any(|start| start == ","),
+            "{starts:?}"
+        );
+    }
+
+    #[test]
+    fn a_formula_scaled_to_fit_sinks_by_its_scaled_depth() {
+        let em = 65_536.0 * 12.0;
+        let figure = Figure {
+            object: Hash::of(b"svg"),
+            height: Sp((em * 2.0) as i64),
+            width: Sp((em * 200.0) as i64),
+        };
+        let depth = Sp(em as i64);
+        let blocks = vec![Block::Para(vec![Inline::Math { depth, figure }])];
+        let laid = flow(&blocks, 1220.0, 30.0);
+        let area = laid
+            .marks
+            .iter()
+            .find_map(|mark| match mark {
+                Mark::Figure { area, .. } => Some(*area),
+                _ => None,
+            })
+            .unwrap();
+        let fit = area.width() / (30.0 * 200.0);
+        let sunk = area.bottom() - 24.0;
+        assert!(fit < 0.25, "scaled to fit: {fit}");
+        assert!((sunk - 30.0 * fit).abs() < 1.0, "sinks {sunk}");
     }
 
     #[test]

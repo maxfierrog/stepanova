@@ -484,17 +484,29 @@ mod test {
         Arc::new(service)
     }
 
-    /// An answerer that answers nothing until `release` is set, or its job
-    /// is taken back.
-    fn blocking(release: &Arc<AtomicBool>) -> Answerer {
-        let held = Arc::clone(release);
+    /// An answerer that sets `waiting` once asked, then answers nothing
+    /// until `release` is set, or its job is taken back.
+    fn blocking(
+        waiting: &Arc<AtomicBool>,
+        release: &Arc<AtomicBool>,
+    ) -> Answerer {
+        let (asked, held) = (Arc::clone(waiting), Arc::clone(release));
         Arc::new(move |_: &Prompt, stop: &AtomicBool| {
+            asked.store(true, Ordering::Relaxed);
             while !held.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed)
             {
                 thread::sleep(Duration::from_millis(5));
             }
             Err(anyhow::anyhow!("Let go."))
         })
+    }
+
+    /// Waits until `flag` is set, or a while passes.
+    fn waited(flag: &AtomicBool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !flag.load(Ordering::Relaxed) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// An answerer answering `markdown` at once.
@@ -586,8 +598,8 @@ mod test {
 
     #[test]
     fn a_question_the_server_stopped_answering_is_answered_after_a_restart() {
-        let release = Arc::new(AtomicBool::new(false));
-        let (first, dir) = served("restart", blocking(&release));
+        let (waiting, release) = (Arc::default(), Arc::default());
+        let (first, dir) = served("restart", blocking(&waiting, &release));
         let ask = Ask {
             session: DocID::new([3; 16]),
             version: asked(&first),
@@ -601,6 +613,7 @@ mod test {
             running,
             "before any answer"
         );
+        waited(&waiting);
         let again = reopened(&dir, answering("Yes."));
         assert_eq!(again.handle(asking), running, "started again");
         let Response::Job(JobState::Done(answer)) = settled(&again, ask.ticket)
@@ -614,8 +627,8 @@ mod test {
 
     #[test]
     fn a_question_is_started_twice_at_most() {
-        let release = Arc::new(AtomicBool::new(false));
-        let (first, dir) = served("tries", blocking(&release));
+        let (waiting, release) = (Arc::default(), Arc::default());
+        let (first, dir) = served("tries", blocking(&waiting, &release));
         let ask = Ask {
             session: DocID::new([3; 16]),
             version: asked(&first),
@@ -624,9 +637,12 @@ mod test {
         };
         let asking = Request::Ask(ask.clone());
         first.handle(asking.clone());
-        let second = reopened(&dir, blocking(&release));
+        waited(&waiting);
+        let asked: Arc<AtomicBool> = Arc::default();
+        let second = reopened(&dir, blocking(&asked, &release));
         let running = Response::Job(JobState::Running);
         assert_eq!(second.handle(asking.clone()), running);
+        waited(&asked);
         let third = reopened(&dir, answering("Yes."));
         let Response::Job(JobState::Failed(why)) = third.handle(asking) else {
             panic!("given up");

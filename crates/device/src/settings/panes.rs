@@ -95,6 +95,8 @@ pub(crate) enum Id {
     Effort(Effort),
     /// A choice of how far back usage is counted.
     Period(Period),
+    /// The way to other networks, through reMarkable's own settings.
+    Leave,
     Shutdown,
     Restart,
     Close,
@@ -123,6 +125,7 @@ pub(crate) struct Settings {
 #[derive(Default)]
 struct System {
     address: Option<Ipv4Addr>,
+    usb: Option<Ipv4Addr>,
     model: Option<&'static str>,
     release: Option<String>,
     health: Option<u8>,
@@ -267,6 +270,7 @@ impl Settings {
             Group::Power => power(scene, y, right, facts, &self.system),
             Group::Agent => agent(scene, y, right, self),
             Group::Storage => storage(scene, y, right, self.footprint),
+            Group::Network => network(scene, y, right, &self.system),
             Group::About => about(scene, y, right, &self.system),
             _ => {},
         }
@@ -290,6 +294,7 @@ impl System {
         Self {
             release: device::release(),
             address: device::address(),
+            usb: device::usb(),
             health: battery::health(),
             model: device::model(),
             ssh: device::ssh(),
@@ -611,7 +616,7 @@ where
     let at = Area::sized(LEFT, y + 61, 600, 36);
     widget::text(scene, pane, at, COMMIT, BODY, TEXT_SECONDARY);
     let ssh = if system.ssh { "On" } else { "Off" };
-    let facts: Vec<(&str, String)> = [
+    let facts = [
         ("reMarkable", system.release.clone()),
         ("Device", system.model.map(str::to_owned)),
         (
@@ -621,22 +626,9 @@ where
                 .map(|a| a.to_string()),
         ),
         ("SSH", Some(ssh.to_owned())),
-    ]
-    .into_iter()
-    .filter_map(|(name, value)| Some((name, value?)))
-    .collect();
-    let top = y + 113 + GAP + 12;
-    facts
-        .iter()
-        .zip((0..).map(|n| top + 48 * n))
-        .for_each(|((name, value), y)| {
-            let at = Area::sized(LEFT, y, 240, 36);
-            widget::text(scene, pane, at, name, BODY, TEXT_SECONDARY);
-            let at = Area::sized(LEFT + 240, y, right - LEFT - 240, 36);
-            widget::text(scene, pane, at, value, BODY, TEXT_PRIMARY);
-        });
-    let rows = facts.len() as i32;
-    let y = rule(scene, top + 48 * rows + GAP, right);
+    ];
+    let end = listing(scene, (y + 113 + GAP + 12, right), &facts);
+    let y = rule(scene, end + GAP, right);
     label(scene, pane, y, 88, "Licences");
     let look = Look::label(LICENCE, BODY, TEXT_SECONDARY, Align::End);
     scene.push(
@@ -644,6 +636,68 @@ where
         Area::sized(right - 400, y + 26, 400, 36),
         look,
     );
+}
+
+/// Network, as in the design (6g), but for what needs the system's Wi-Fi:
+/// the way to other networks, through reMarkable's own settings, then the
+/// Wi-Fi and USB addresses and whether SSH is served.
+fn network<I>(scene: &mut Scene<I>, y: i32, right: i32, system: &System)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let leave = Id::Leave.into();
+    label(scene, leave, y, 88, "Other network");
+    let look = Look::label(
+        "In reMarkable \u{203a}",
+        BODY,
+        TEXT_SECONDARY,
+        Align::End,
+    );
+    scene.push(
+        leave,
+        Area::sized(right - 400, y + 26, 400, 36),
+        look,
+    );
+    scene.target(leave, Area::sized(LEFT, y, right - LEFT, 88));
+    let ssh = if system.ssh { "On" } else { "Off" };
+    let facts = [
+        (
+            "Wi-Fi",
+            system
+                .address
+                .map(|a| a.to_string()),
+        ),
+        ("USB", system.usb.map(|a| a.to_string())),
+        ("SSH", Some(ssh.to_owned())),
+    ];
+    let top = rule(scene, y + 88 + GAP, right) + 12;
+    listing(scene, (top, right), &facts);
+}
+
+/// Rows from `top`, each a fact's name in grey and its value, those with
+/// no value left out, the values ending at `right`. Returns where they end.
+fn listing<I>(
+    scene: &mut Scene<I>,
+    (top, right): (i32, i32),
+    facts: &[(&str, Option<String>)],
+) -> i32
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let pane = Id::Pane.into();
+    let rows = (0..).map(|n| top + 48 * n);
+    let shown = facts
+        .iter()
+        .filter_map(|(name, value)| Some((name, value.as_ref()?)));
+    shown
+        .zip(rows)
+        .fold(top, |_, ((name, value), y)| {
+            let at = Area::sized(LEFT, y, 240, 36);
+            widget::text(scene, pane, at, name, BODY, TEXT_SECONDARY);
+            let at = Area::sized(LEFT + 240, y, right - LEFT - 240, 36);
+            widget::text(scene, pane, at, value, BODY, TEXT_PRIMARY);
+            y + 48
+        })
 }
 
 /// The light row as in quick settings, its top right at `at` plus its

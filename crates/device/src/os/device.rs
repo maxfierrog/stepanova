@@ -1,8 +1,8 @@
 //! # Device Module
 //!
 //! Facts about the tablet for Settings: the reMarkable software release,
-//! the model, the Wi-Fi address, whether SSH is served, and the space on a
-//! disk.
+//! the model, the Wi-Fi and USB addresses, whether SSH is served, and the
+//! space on a disk.
 
 use libc::AF_INET;
 use libc::freeifaddrs;
@@ -31,6 +31,7 @@ const RELEASE: &str = "/etc/os-release";
 const MODEL: &str = "/proc/device-tree/model";
 const SHELLS: [&str; 2] = ["dropbear", "sshd"];
 const NETS: &str = "/sys/class/net";
+const USB: &str = "usb0";
 
 /* API STRUCTURES */
 
@@ -97,7 +98,16 @@ pub(crate) fn ssh() -> bool {
 
 /// The IPv4 address of the wireless interface, if it has one.
 pub(crate) fn address() -> Option<Ipv4Addr> {
-    let wireless = wireless()?;
+    ipv4(&wireless()?)
+}
+
+/// The IPv4 address of the USB interface, if it has one.
+pub(crate) fn usb() -> Option<Ipv4Addr> {
+    ipv4(USB)
+}
+
+/// The IPv4 address of interface `name`, if it has one.
+fn ipv4(name: &str) -> Option<Ipv4Addr> {
     let mut list: *mut ifaddrs = ptr::null_mut();
     if unsafe { getifaddrs(&mut list) } != 0 {
         return None;
@@ -106,10 +116,9 @@ pub(crate) fn address() -> Option<Ipv4Addr> {
         entry.ifa_next.as_ref()
     })
     .filter(|entry| {
-        unsafe { CStr::from_ptr(entry.ifa_name) }.to_bytes()
-            == wireless.as_bytes()
+        unsafe { CStr::from_ptr(entry.ifa_name) }.to_bytes() == name.as_bytes()
     })
-    .find_map(ipv4);
+    .find_map(inet);
     unsafe { freeifaddrs(list) };
     found
 }
@@ -134,7 +143,8 @@ fn wireless() -> Option<String> {
         })
 }
 
-fn ipv4(entry: &ifaddrs) -> Option<Ipv4Addr> {
+/// The IPv4 address `entry` holds, if it holds one.
+fn inet(entry: &ifaddrs) -> Option<Ipv4Addr> {
     let addr = unsafe { entry.ifa_addr.as_ref() }?;
     if i32::from(addr.sa_family) != AF_INET {
         return None;

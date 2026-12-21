@@ -583,6 +583,7 @@ impl App {
                 self.settings.over(period);
                 self.fill();
             },
+            panes::Id::Leave => return self.end(After::Return),
             panes::Id::Close => return self.go(View::Library),
             panes::Id::Pane => {},
         }
@@ -1985,6 +1986,18 @@ mod test {
     fn tap(app: &mut App, id: Id) {
         let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
         act(app, Report::Tap(at));
+    }
+
+    #[test]
+    fn other_networks_are_joined_in_remarkable() {
+        let (mut app, dir) = stored("network");
+        act(&mut app, Event::Swipe(Side::Left).into());
+        let network = sidebar::Id::Group(sidebar::Group::Network);
+        tap(&mut app, Id::Sidebar(network));
+        assert_eq!(app.after, None);
+        tap(&mut app, Id::Pane(panes::Id::Leave));
+        assert_eq!(app.after, Some(After::Return));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -20,6 +20,7 @@
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use stepanova_core::codec::Object;
 use stepanova_core::codec::REVISION;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
@@ -567,7 +568,8 @@ impl Store {
                 Ok(())
             },
             Task::Profile(profile) => {
-                replace(&self.root.join("profile"), &seal(&profile))
+                let path = self.root.join("profile");
+                sealed(&profile).and_then(|bytes| replace(&path, &bytes))
             },
             Task::Outbox { reply, doc } => {
                 let outbox = self.outbox(doc);
@@ -601,7 +603,8 @@ impl Store {
             },
             Task::Buffer(buffer) => {
                 self.held = named(&buffer);
-                replace(&self.root.join("buffer"), &seal(&buffer))
+                let path = self.root.join("buffer");
+                sealed(&buffer).and_then(|bytes| replace(&path, &bytes))
             },
             Task::Put { reply, bytes } => {
                 let put = self.objects.put(&bytes);
@@ -630,7 +633,7 @@ impl Store {
         changes
             .iter()
             .for_each(|change| meta.apply(change));
-        replace(&path, &seal(&meta))
+        replace(&path, &sealed(&meta)?)
     }
 
     /// Adds `mint` to `doc`'s entry, after its versions, if it is newer.
@@ -668,7 +671,7 @@ impl Store {
             number,
             head,
         });
-        replace(&path, &seal(&meta))?;
+        replace(&path, &sealed(&meta)?)?;
         Ok(meta.mints)
     }
 
@@ -685,6 +688,23 @@ impl Store {
     ) -> Result<()> {
         let content = Doc::from(tree, next)?;
         self.found(doc, meta, &content)
+    }
+
+    /// The document the newest checkpoint from `head` back holds that can
+    /// be read, and whether that is an older one than `head`.
+    fn newest(&self, head: Hash) -> Result<(Doc, bool)> {
+        let latest = self.version(head);
+        let Err(unread) = latest else {
+            return Ok((latest?, false));
+        };
+        let parent = |hash: &Hash| {
+            let bytes = self.objects.read(hash).ok()?;
+            open::<Head>(&bytes).ok()?.parent
+        };
+        iter::successors(parent(&head), parent)
+            .find_map(|hash| self.version(hash).ok())
+            .map(|content| (content, true))
+            .ok_or(unread)
     }
 
     /// The document checkpoint `head` names.
@@ -727,8 +747,8 @@ impl Store {
             .map_err(anyhow::Error::from)
             .and_then(|()| refs(self))
             .and_then(|refs| {
-                replace(&dir.join("refs"), &seal(&refs))?;
-                replace(&dir.join("meta"), &seal(meta))
+                replace(&dir.join("refs"), &sealed(&refs)?)?;
+                replace(&dir.join("meta"), &sealed(meta)?)
             });
         if made.is_err() {
             let _ = fs::remove_dir_all(&dir);
@@ -754,7 +774,7 @@ impl Store {
         if merged == meta {
             return Ok(None);
         }
-        replace(&path, &seal(&merged))?;
+        replace(&path, &sealed(&merged)?)?;
         Ok(Some(merged))
     }
 
@@ -810,11 +830,12 @@ impl Store {
             bail!("Document {doc} needs a checkpoint before more records.");
         }
         let dir = self.dir(doc).join("journal");
+        let record = sealed(edit)?;
         let appended = self
             .journals
             .entry(doc)
             .or_insert_with(|| Journal::new(&dir))
-            .append(seq, &seal(edit));
+            .append(seq, &record);
         if appended.is_err() {
             self.blocked.insert(doc);
         }
@@ -840,7 +861,7 @@ impl Store {
         journal.roll()?;
         replace(
             &dir.join("refs"),
-            &seal(&Refs { base, head, seq }),
+            &sealed(&Refs { base, head, seq })?,
         )?;
         self.blocked.remove(&doc);
         if let Err(e) = journal.prune() {
@@ -853,13 +874,22 @@ impl Store {
 
     fn load(&mut self, doc: DocID) -> Result<Loaded> {
         let refs = self.refs(doc)?;
-        let head: Head = open(&self.objects.read(&refs.head)?)?;
-        let tree: Tree = open(&self.objects.read(&head.tree)?)?;
+        let (content, fell) = self.newest(refs.head)?;
         let mut loaded = Loaded {
-            doc: Doc::from(tree, head.next)?,
+            doc: content,
             kept: refs.seq,
             seq: refs.seq,
         };
+        if fell {
+            let aside = format!("journal.{}.{}", loaded.seq, stamp().0);
+            say(format_args!(
+                "stepanova: store: {doc}: its latest checkpoint cannot be \
+                 read; opened at the newest that can, the journal set aside \
+                 as {aside}"
+            ));
+            self.repair(doc, &aside, &loaded)?;
+            return Ok(loaded);
+        }
         let dir = self.dir(doc).join("journal");
         let (records, rest) = Journal::replay(&dir, refs.seq)?;
         let total = records.len();
@@ -914,10 +944,12 @@ impl Store {
         let seq = loaded.seq;
         replace(
             &dir.join("refs"),
-            &seal(&Refs { base, head, seq }),
+            &sealed(&Refs { base, head, seq })?,
         )?;
-        fs::rename(dir.join("journal"), dir.join(aside))?;
-        Ok(())
+        match fs::rename(dir.join("journal"), dir.join(aside)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            moved => Ok(moved?),
+        }
     }
 
     fn head(
@@ -926,7 +958,7 @@ impl Store {
         tree: &Tree,
         next: u64,
     ) -> Result<Hash> {
-        let tree = self.objects.put(&seal(tree))?;
+        let tree = self.objects.put(&sealed(tree)?)?;
         let head = Head {
             device: self.device,
             time: stamp(),
@@ -934,7 +966,7 @@ impl Store {
             tree,
             next,
         };
-        Ok(self.objects.put(&seal(&head))?)
+        Ok(self.objects.put(&sealed(&head)?)?)
     }
 
     /// What a push of `doc` carries: the base the server last
@@ -1019,7 +1051,7 @@ impl Store {
                 base: Some(head),
                 ..self.refs(doc)?
             };
-            replace(&self.dir(doc).join("refs"), &seal(&refs))?;
+            replace(&self.dir(doc).join("refs"), &sealed(&refs)?)?;
         }
         let path = self.dir(doc).join("meta");
         let mut meta: Meta = open(&fs::read(&path)?)?;
@@ -1037,7 +1069,7 @@ impl Store {
             mints: mints + acked.mints,
             card,
         });
-        replace(&path, &seal(&meta))
+        replace(&path, &sealed(&meta)?)
     }
 
     fn refs(&self, doc: DocID) -> Result<Refs> {
@@ -1119,6 +1151,14 @@ fn versions(meta: &Meta, theirs: Vec<Mint>, count: u32) -> (Vec<Mint>, u32) {
         (false, false) => (meta.mints.clone(), count),
         (true, _) => (theirs, held),
     }
+}
+
+/// The sealed bytes of `value`, refused unless they open again: the store
+/// never writes what it could not read back.
+fn sealed<T: Object>(value: &T) -> Result<Vec<u8>> {
+    let bytes = seal(value);
+    open::<T>(&bytes).context("It would not read back")?;
+    Ok(bytes)
 }
 
 /// `meta` with what the server holds of it: each field of `card` the
@@ -1837,6 +1877,62 @@ mod test {
             store
                 .journal(doc, 2, &next)
                 .is_ok()
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_store_never_writes_a_tree_it_cannot_read_and_opens_past_one() {
+        let dir = root("readback");
+        let doc = fresh();
+        let mut store = Store::open(&dir).unwrap();
+        store.task(Task::Create { meta: meta(), doc });
+        let before = store.load(doc).unwrap();
+        let deep = (1..=80).rev().fold(
+            Tree::leaf(GlyphID(81), Body::Snap),
+            |inner, n| Tree {
+                kids: vec![inner],
+                ..Tree::leaf(GlyphID(n), Body::Snap)
+            },
+        );
+        let tree = Tree {
+            kids: vec![deep],
+            ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+        };
+        assert!(
+            store
+                .checkpoint(doc, 1, tree.clone(), 82)
+                .is_err()
+        );
+        let after = store.load(doc).unwrap();
+        assert_eq!(seal(&after.doc.tree()), seal(&before.doc.tree()));
+        let refs = store.refs(doc).unwrap();
+        let head = Head {
+            tree: store
+                .objects
+                .put(&seal(&tree))
+                .unwrap(),
+            parent: Some(refs.head),
+            device: store.device,
+            time: Stamp(2),
+            next: 82,
+        };
+        let head = store
+            .objects
+            .put(&seal(&head))
+            .unwrap();
+        let unread = Refs { head, ..refs };
+        replace(&store.dir(doc).join("refs"), &seal(&unread)).unwrap();
+        let opened = store.load(doc).unwrap();
+        assert_eq!(
+            seal(&opened.doc.tree()),
+            seal(&before.doc.tree()),
+            "at the newest checkpoint that reads"
+        );
+        assert_ne!(
+            store.refs(doc).unwrap().head,
+            head,
+            "and repaired"
         );
         fs::remove_dir_all(dir).unwrap();
     }

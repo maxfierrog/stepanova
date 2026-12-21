@@ -12,6 +12,7 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Meta;
 
 use std::fs;
 use std::path::PathBuf;
@@ -32,6 +33,7 @@ use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::ink::Nib;
+use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::viewport::Viewport;
 
@@ -82,6 +84,14 @@ pub(crate) enum Cmd {
     Clean,
     /// Ends the loop.
     Quit,
+}
+
+/// What an area asks of the app after a tap on it.
+pub(crate) enum Outcome {
+    /// Open this document, filing this entry for it first if it is new.
+    Open(DocID, Option<Meta>),
+    /// Repaint this, if anything.
+    Drawn(Option<(Area, Class)>),
 }
 
 /* API STRUCTURES */

@@ -23,8 +23,8 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::canvas::desk;
 use crate::canvas::desk::Desk;
-use crate::canvas::desk::Revised;
 use crate::canvas::panels;
 use crate::library::about;
 use crate::library::grid;
@@ -47,6 +47,7 @@ use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
 use crate::overlay::versions;
 use crate::ports::Cmd;
+use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::ports::Report;
 use crate::reader::pdf;
@@ -77,16 +78,14 @@ type Damage = Option<(Area, Class)>;
 /// The widgets of every screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Id {
-    Versions(versions::Id),
     Sidebar(sidebar::Id),
-    Outline(outline::Id),
     Search(search::Id),
     Shelf(shelf::Id),
     About(about::Id),
     Select(select::Id),
     Picker(picker::Id),
     Quick(quick::Id),
-    Canvas(panels::Id),
+    Canvas(desk::Id),
     Pane(panes::Id),
     Grid(grid::Id),
     Status,
@@ -141,7 +140,7 @@ struct Readings {
 
 impl From<panels::Id> for Id {
     fn from(id: panels::Id) -> Self {
-        Id::Canvas(id)
+        Id::Canvas(desk::Id::Panel(id))
     }
 }
 
@@ -177,13 +176,13 @@ impl From<panes::Id> for Id {
 
 impl From<outline::Id> for Id {
     fn from(id: outline::Id) -> Self {
-        Id::Outline(id)
+        Id::Canvas(desk::Id::Outline(id))
     }
 }
 
 impl From<versions::Id> for Id {
     fn from(id: versions::Id) -> Self {
-        Id::Versions(id)
+        Id::Canvas(desk::Id::Versions(id))
     }
 }
 
@@ -383,19 +382,14 @@ impl App {
             Id::Shelf(shelf::Id::Screen(n)) => self.show(n),
             Id::Picker(picker::Id::Close) => self.go(self.under),
             Id::Search(id) => self.seek(id),
-            Id::Versions(id) => self.revise(id),
-            Id::Canvas(panels::Id::Version) => {
-                self.desk.versions(&mut self.ports);
-                None
-            },
             Id::Pane(id) => self.adjust(id),
             Id::Picker(picker::Id::Blank) => self.blank(),
-            Id::Canvas(id) => self
-                .desk
-                .tap(id, &self.ports, self.size),
-            Id::Outline(id) => self
-                .desk
-                .choose(id, &self.ports, self.size),
+            Id::Canvas(id) => {
+                let outcome = self
+                    .desk
+                    .tap(id, &mut self.ports, self.size);
+                self.follow(outcome)
+            },
             Id::Grid(grid::Id::Doc(doc)) => self.open(doc),
             Id::Quick(id) => self.settle(id),
             _ => None,
@@ -455,16 +449,16 @@ impl App {
         self.turned(moved)
     }
 
-    fn revise(&mut self, id: versions::Id) -> Damage {
-        match self
-            .desk
-            .revise(id, &mut self.ports, self.size)
-        {
-            Revised::Forked(doc, meta) => {
-                self.shelf.file(doc, meta, None);
+    /// Does what an area asked after a tap.
+    fn follow(&mut self, outcome: Outcome) -> Damage {
+        match outcome {
+            Outcome::Open(doc, entry) => {
+                if let Some(meta) = entry {
+                    self.shelf.file(doc, meta, None);
+                }
                 self.open(doc)
             },
-            Revised::Drawn(damage) => damage,
+            Outcome::Drawn(damage) => damage,
         }
     }
 
@@ -992,8 +986,8 @@ mod test {
             let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
             act(app, Report::Tap(at));
         };
-        let version = |id| Id::Versions(id);
-        tap(&mut app, Id::Canvas(panels::Id::Version));
+        let version = |id: versions::Id| Id::from(id);
+        tap(&mut app, Id::from(panels::Id::Version));
         assert!(find(&app, version(versions::Id::Working)).is_some());
         tap(&mut app, version(versions::Id::Bump(Bump::Minor)));
         assert!(
@@ -1002,8 +996,8 @@ mod test {
         );
         tap(&mut app, version(versions::Id::Close));
         act(&mut app, Report::Stroke(2, stroke()));
-        tap(&mut app, Id::Canvas(panels::Id::Undo));
-        tap(&mut app, Id::Canvas(panels::Id::Version));
+        tap(&mut app, Id::from(panels::Id::Undo));
+        tap(&mut app, Id::from(panels::Id::Version));
         assert!(
             find(&app, version(versions::Id::Working)).is_none(),
             "an edit undone changes nothing"
@@ -1011,13 +1005,13 @@ mod test {
         tap(&mut app, version(versions::Id::Close));
         act(&mut app, Report::Stroke(3, stroke()));
         assert_eq!(app.desk.len(), 2);
-        tap(&mut app, Id::Canvas(panels::Id::Version));
+        tap(&mut app, Id::from(panels::Id::Version));
         tap(&mut app, version(versions::Id::Version(0)));
         tap(&mut app, version(versions::Id::Close));
         act(&mut app, Report::Stroke(4, stroke()));
         assert_eq!(app.desk.len(), 2, "a past version takes no ink");
-        assert!(find(&app, Id::Canvas(panels::Id::Undo)).is_none());
-        tap(&mut app, Id::Canvas(panels::Id::Version));
+        assert!(find(&app, Id::from(panels::Id::Undo)).is_none());
+        tap(&mut app, Id::from(panels::Id::Version));
         tap(&mut app, version(versions::Id::Fork));
         let fork = app.desk.doc().unwrap();
         assert_ne!(fork, note);

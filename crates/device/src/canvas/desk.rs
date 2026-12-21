@@ -44,6 +44,7 @@ use crate::overlay::versions::Ask;
 use crate::overlay::versions::Timeline;
 use crate::overlay::versions::Versions;
 use crate::ports::Cmd;
+use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::reader::pdf::Book;
 use crate::reader::worker::Done;
@@ -80,12 +81,12 @@ pub(crate) struct Desk {
 
 /* ENUMERATIONS */
 
-/// What a tap on the Versions overlay did.
-pub(crate) enum Revised {
-    /// It changed what is drawn: repaint this, if anything.
-    Drawn(Option<(Area, Class)>),
-    /// It forked a new document, with this catalog entry, to open.
-    Forked(DocID, Meta),
+/// The widgets of a note: its panels, and the cards over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Id {
+    Versions(versions::Id),
+    Outline(outline::Id),
+    Panel(panels::Id),
 }
 
 /* STRUCTURES */
@@ -196,9 +197,27 @@ impl Desk {
         }
     }
 
+    /// Applies a tap on the note's widgets, on a `size` screen.
+    pub(crate) fn tap(
+        &mut self,
+        id: Id,
+        ports: &mut Ports,
+        size: (i32, i32),
+    ) -> Outcome {
+        match id {
+            Id::Panel(panels::Id::Version) => {
+                self.versions(ports);
+                Outcome::Drawn(None)
+            },
+            Id::Panel(id) => Outcome::Drawn(self.panel(id, ports, size)),
+            Id::Outline(id) => Outcome::Drawn(self.choose(id, ports, size)),
+            Id::Versions(id) => self.revise(id, ports, size),
+        }
+    }
+
     /// Applies a tap on the outline overlay: an entry goes to its page and
     /// closes it, as do Close and a tap outside; the card itself keeps it.
-    pub(crate) fn choose(
+    fn choose(
         &mut self,
         id: outline::Id,
         ports: &Ports,
@@ -294,7 +313,7 @@ impl Desk {
     }
 
     /// Applies a tap on the note's panels on a `size` screen.
-    pub(crate) fn tap(
+    fn panel(
         &mut self,
         id: panels::Id,
         ports: &Ports,
@@ -423,7 +442,7 @@ impl Desk {
 
     /// Opens the Versions overlay, checkpointing first, so the working copy
     /// can be minted as it stands.
-    pub(crate) fn versions(&mut self, ports: &mut Ports) {
+    fn versions(&mut self, ports: &mut Ports) {
         self.checkpoint(ports);
         let print = digest(self.note.doc(), GlyphID::ROOT);
         self.entry.head = self
@@ -435,14 +454,14 @@ impl Desk {
     }
 
     /// Applies a tap on the Versions overlay, on a `size` screen.
-    pub(crate) fn revise(
+    fn revise(
         &mut self,
         id: versions::Id,
         ports: &mut Ports,
         size: (i32, i32),
-    ) -> Revised {
+    ) -> Outcome {
         let Some(Card::Versions(mut overlay)) = self.card.take() else {
-            return Revised::Drawn(None);
+            return Outcome::Drawn(None);
         };
         let ask = overlay.tap(id, &self.timeline());
         self.card = Some(Card::Versions(overlay));
@@ -452,7 +471,7 @@ impl Desk {
                 None
             },
             Ask::Fork => match self.fork(ports) {
-                Some((doc, meta)) => return Revised::Forked(doc, meta),
+                Some((doc, meta)) => return Outcome::Open(doc, Some(meta)),
                 None => None,
             },
             Ask::View(n) => {
@@ -471,7 +490,7 @@ impl Desk {
             },
             Ask::Nothing => None,
         };
-        Revised::Drawn(drawn)
+        Outcome::Drawn(drawn)
     }
 
     /// Adds the note's panels, and any overlay, on a `size` screen.
@@ -919,14 +938,18 @@ pub(crate) mod test {
 
     #[test]
     fn the_outline_stays_open_for_taps_on_its_card() {
-        let (ports, _cmds, _tasks) = ports();
+        let (mut ports, _cmds, _tasks) = ports();
         let mut desk = reading();
         let size = (1620, 2160);
         desk.card = Some(Card::Outline);
-        desk.choose(outline::Id::Card, &ports, size);
+        desk.tap(Id::Outline(outline::Id::Card), &mut ports, size);
         let open = |desk: &Desk| matches!(desk.card, Some(Card::Outline));
         assert!(open(&desk), "a tap on the card keeps it");
-        desk.choose(outline::Id::Outside, &ports, size);
+        desk.tap(
+            Id::Outline(outline::Id::Outside),
+            &mut ports,
+            size,
+        );
         assert!(!open(&desk), "a tap outside closes it");
     }
 

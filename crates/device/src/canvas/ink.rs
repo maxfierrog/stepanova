@@ -285,16 +285,7 @@ impl Shape {
             .span
             .quads
             .iter()
-            .flat_map(|(_, quad)| {
-                let (a, b) = (view.px(quad.min), view.px(quad.max));
-                let radius = ((b.y - a.y) / 2).max(1);
-                let (y, left) = ((a.y + b.y) / 2, a.x + radius);
-                let right = (b.x - radius).max(left);
-                [
-                    (Point::new(left, y), radius),
-                    (Point::new(right, y), radius),
-                ]
-            })
+            .flat_map(|(_, quad)| capsule(view.px(quad.min), view.px(quad.max)))
             .collect();
         let bounds = dots
             .iter()
@@ -363,6 +354,33 @@ fn segments(
         .chain(lone)
 }
 
+/// The two dots of a band with round ends filling the box from `a` to `b`:
+/// lying along it, or standing up in it when it is narrower than tall, so
+/// the band never reaches past the box.
+fn capsule(a: Point, b: Point) -> [Dot; 2] {
+    let (w, h) = (b.x - a.x, b.y - a.y);
+    match w < h {
+        false => {
+            let (radius, y) = ((h / 2).max(1), (a.y + b.y) / 2);
+            let left = a.x + radius;
+            let right = (b.x - radius).max(left);
+            [
+                (Point::new(left, y), radius),
+                (Point::new(right, y), radius),
+            ]
+        },
+        true => {
+            let (radius, x) = ((w / 2).max(1), (a.x + b.x) / 2);
+            let top = a.y + radius;
+            let bottom = (b.y - radius).max(top);
+            [
+                (Point::new(x, top), radius),
+                (Point::new(x, bottom), radius),
+            ]
+        },
+    }
+}
+
 fn gap(p: Point, a: Point, b: Point) -> f64 {
     let (px, py) = (f64::from(p.x - a.x), f64::from(p.y - a.y));
     let (dx, dy) = (f64::from(b.x - a.x), f64::from(b.y - a.y));
@@ -378,6 +396,23 @@ fn gap(p: Point, a: Point, b: Point) -> f64 {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn a_band_never_reaches_past_its_box() {
+        let boxes = [((100, 200), (110, 240)), ((100, 200), (400, 240))];
+        boxes
+            .into_iter()
+            .for_each(|((x0, y0), (x1, y1))| {
+                let dots = capsule(Point::new(x0, y0), Point::new(x1, y1));
+                let bounds = dots
+                    .iter()
+                    .map(|(p, r)| Area::around(p.x, p.y, *r))
+                    .fold(Area::default(), Area::join);
+                let (bx0, by0, bx1, by1) = bounds.bounds().unwrap();
+                assert!(bx0 >= x0 - 1 && bx1 <= x1 + 1, "{bounds:?}");
+                assert!(by0 >= y0 - 1 && by1 <= y1 + 1, "{bounds:?}");
+            });
+    }
 
     use crate::ui::pixels::WHITE;
 

@@ -161,13 +161,7 @@ impl Store {
             objects,
             device,
         };
-        match store.sweep() {
-            Ok(0) => {},
-            Ok(n) => say(format_args!(
-                "stepanova: store: swept {n} old objects"
-            )),
-            Err(e) => say(format_args!("stepanova: store: no sweep: {e:#}")),
-        }
+        store.tidy();
         Ok(store)
     }
 
@@ -355,7 +349,11 @@ impl Store {
                 let _ = reply.send(version.ok());
                 Ok(())
             },
-            Task::Delete { doc } => self.delete(doc),
+            Task::Delete { doc } => {
+                let deleted = self.delete(doc);
+                self.tidy();
+                deleted
+            },
             Task::Meta { doc, meta } => {
                 replace(&self.dir(doc).join("meta"), &seal(&meta))
             },
@@ -427,6 +425,7 @@ impl Store {
 
     fn delete(&mut self, doc: DocID) -> Result<()> {
         self.journals.remove(&doc);
+        self.blocked.remove(&doc);
         fs::remove_dir_all(self.dir(doc))?;
         File::open(self.root.join("docs"))?.sync_all()?;
         Ok(())
@@ -553,6 +552,17 @@ impl Store {
         let bytes = fs::read(self.dir(doc).join("refs"))
             .with_context(|| format!("Document {doc} has no refs."))?;
         Ok(open(&bytes)?)
+    }
+
+    /// Sweeps, saying what it swept or why it could not.
+    fn tidy(&self) {
+        match self.sweep() {
+            Ok(0) => {},
+            Ok(n) => say(format_args!(
+                "stepanova: store: swept {n} old objects"
+            )),
+            Err(e) => say(format_args!("stepanova: store: no sweep: {e:#}")),
+        }
     }
 
     fn sweep(&self) -> Result<usize> {
@@ -995,7 +1005,7 @@ mod test {
     }
 
     #[test]
-    fn an_imported_pdf_keeps_its_file_across_sweeps() {
+    fn an_imported_pdf_keeps_its_file_until_deleted() {
         let dir = root("import");
         let mut store = Store::open(&dir).unwrap();
         let doc = store
@@ -1013,6 +1023,9 @@ mod test {
         store.task(Task::Media { reply, media });
         let map = answer.recv().unwrap().unwrap();
         assert_eq!(map.as_ref(), b"%PDF-1.4 bytes");
+        drop(map);
+        store.task(Task::Delete { doc });
+        assert!(!store.objects.has(&pdf.media), "freed at once");
         drop(store);
         fs::remove_dir_all(dir).unwrap();
     }

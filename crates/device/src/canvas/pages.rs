@@ -42,11 +42,22 @@ const SLACK: f32 = 0.125;
 pub(crate) struct Pages {
     rasters: HashMap<usize, Bitmap>,
     texts: HashMap<usize, Layer>,
-    asked: HashMap<usize, (Area, (f32, f32))>,
+    asked: HashMap<usize, Request>,
     layout: Layout,
     media: Hash,
     zoom: u32,
     book: Book,
+}
+
+/* STRUCTURES */
+
+/// A render asked of the worker and not yet back: the window of the page,
+/// the sub-pixel shift, and whether the page was on screen when asked.
+#[derive(Clone, Copy)]
+struct Request {
+    shift: (f32, f32),
+    window: Area,
+    shown: bool,
 }
 
 /* IMPLEMENTATIONS */
@@ -103,12 +114,14 @@ impl Pages {
         self.asked
             .retain(|n, _| kept.contains(n));
         near.sort_by_key(|n| !self.area(view, *n).meets(frame));
-        near.into_iter()
-            .for_each(|page| self.ask(view, page, (frame, around), ports));
+        near.into_iter().for_each(|page| {
+            let shown = self.area(view, page).meets(frame);
+            self.ask(view, page, (frame, around), shown, ports);
+        });
         ahead
             .iter()
             .for_each(|(page, view)| {
-                self.ask(view, *page, (frame, around), ports);
+                self.ask(view, *page, (frame, around), false, ports);
             });
     }
 
@@ -125,7 +138,7 @@ impl Pages {
         let answered = self
             .asked
             .get(&done.page)
-            .is_some_and(|(w, s)| *w == window && *s == r.shift);
+            .is_some_and(|ask| ask.window == window && ask.shift == r.shift);
         if answered {
             self.asked.remove(&done.page);
         }
@@ -263,7 +276,10 @@ impl Pages {
 
 impl Pages {
     /// Asks for page `page`'s part within the second of `frames`, unless a
-    /// raster or a request already covers its part within the first, at
+    /// raster covers its part within the first, or a request does and the
+    /// page is not `shown` on screen or was when asked: a page asked ahead
+    /// and on screen now is asked again, once, which puts it before any
+    /// newer request. Coverage is at
     /// the sub-pixel shift the view puts the page at: a page kept from
     /// before a turn or a pan is rendered again where the shift changed, so
     /// its pixels stay where the ink on it lands.
@@ -272,6 +288,7 @@ impl Pages {
         view: &Viewport,
         page: usize,
         frames: (Area, Area),
+        shown: bool,
         ports: &Ports,
     ) {
         let area = self.area(view, page);
@@ -297,18 +314,25 @@ impl Pages {
                     r.shift,
                 )
             });
-        let asked = self
+        let prior = self
             .asked
             .get(&page)
-            .is_some_and(|(w, s)| covers(w, *s));
-        if held || asked {
-            return;
-        }
-        let Some((wx, wy, wx1, wy1)) = want.bounds() else {
+            .filter(|ask| covers(&ask.window, ask.shift));
+        let request = match prior {
+            _ if held => return,
+            Some(ask) if ask.shown || !shown => return,
+            Some(ask) => Request { shown, ..*ask },
+            None => Request {
+                window: want,
+                shift,
+                shown,
+            },
+        };
+        self.asked.insert(page, request);
+        let (window, shift) = (request.window, request.shift);
+        let Some((wx, wy, wx1, wy1)) = window.bounds() else {
             return;
         };
-        self.asked
-            .insert(page, (want, shift));
         ports.render(Job {
             window: (wx, wy, wx1 - wx + 1, wy1 - wy + 1),
             scale: view.density(),
@@ -390,6 +414,37 @@ mod test {
             queue.try_recv().is_ok(),
             "a half-pixel move renders again"
         );
+    }
+
+    #[test]
+    fn a_page_on_screen_still_waiting_is_asked_again_before_the_rest() {
+        let bytes = Bytes::new(letter(3));
+        let book = Book::open(bytes, Hash::of(b"3")).unwrap();
+        let layout = Layout::column(&book.sizes());
+        let mut pages = Pages::new(book, layout);
+        let (jobs, queue) = channel();
+        let ports = Ports::new(channel().0, channel().0, jobs);
+        let frame = Area::sized(0, 0, 1620, 2160);
+        let view = Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
+        let down = view.top(pages.layout().offset(2).y, 40);
+        pages.prepare(&view, frame, &[(2, down)], &ports);
+        let first: Vec<usize> = queue
+            .try_iter()
+            .map(|job| job.page)
+            .collect();
+        assert!(first.contains(&2), "asked ahead: {first:?}");
+        pages.prepare(&down, frame, &[], &ports);
+        let again: Vec<usize> = queue
+            .try_iter()
+            .map(|job| job.page)
+            .collect();
+        assert!(again.contains(&2), "the page now read: {again:?}");
+        pages.prepare(&down, frame, &[], &ports);
+        let more: Vec<usize> = queue
+            .try_iter()
+            .map(|job| job.page)
+            .collect();
+        assert!(!more.contains(&2), "asked again once: {more:?}");
     }
 
     #[test]

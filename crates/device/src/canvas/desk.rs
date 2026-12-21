@@ -998,6 +998,13 @@ impl Desk {
         ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
+        let shown = self
+            .past
+            .as_ref()
+            .map(|past| past.head);
+        if head == shown {
+            return None;
+        }
         let past = match head {
             Some(head) => {
                 let layout = self

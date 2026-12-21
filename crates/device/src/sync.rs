@@ -39,6 +39,7 @@ use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
 use stepanova_core::richtext::Block;
 use stepanova_core::session::Answer;
+use stepanova_core::session::Asked;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::Ask;
@@ -56,7 +57,6 @@ use crate::ports::Report;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
 use crate::store::backup::Acked;
-use crate::store::backup::Asked;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
 use crate::store::docs;
@@ -1003,9 +1003,8 @@ mod test {
         })
         .unwrap()
         .unwrap();
-        let ticket = session::ticket(doc, &head, turn, 2);
-        let pend =
-            session::pend(&live, turn, (ticket, Params::default())).unwrap();
+        let params = Params::default();
+        let (asked, pend) = session::send(&live, doc, head, 2, params).unwrap();
         tasks
             .send(Task::Journal {
                 edit: pend,
@@ -1013,7 +1012,6 @@ mod test {
                 seq: 2,
             })
             .unwrap();
-        let asked = Asked { ticket, turn, doc };
         let (reports, answers) = channel();
         let mirror =
             Mirror::new(Remote::new(&base), tasks.clone(), reports, device);

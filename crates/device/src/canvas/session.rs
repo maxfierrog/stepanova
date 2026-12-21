@@ -19,7 +19,6 @@ use std::collections::HashMap;
 use std::str;
 use std::sync::Arc;
 
-use stepanova_core::edit::Edit;
 use stepanova_core::geom;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Scale;
@@ -29,24 +28,19 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Stroke;
-use stepanova_core::glyph::Tree;
-use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
 use stepanova_core::session;
 use stepanova_core::session::PLAIN;
-use stepanova_core::session::Params;
 use stepanova_core::session::Reply;
 use stepanova_core::session::Session;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
-use stepanova_core::wire::JobState;
 use tiny_skia::Path;
 
 use crate::canvas::layout::Layout;
 use crate::ports::Ports;
-use crate::store::backup::Asked;
 use crate::ui::flow::Flow;
 use crate::ui::flow::Mark;
 use crate::ui::flow::flow;
@@ -587,87 +581,9 @@ impl Bubble {
     }
 }
 
-/// The question the last turn of session `doc` asks above its fresh
-/// cutoff, with `params`, sent from version `head` of document `id` by
-/// journal record `seq`: the question, and the edit marking its turn
-/// waiting for it.
-pub(crate) fn sent(
-    doc: &Doc,
-    (id, head): (DocID, &Hash),
-    (seq, params): (u64, Params),
-) -> Option<(Asked, Edit)> {
-    let turn = *doc.kids(GlyphID::ROOT).last()?;
-    let ticket = session::ticket(id, head, turn, seq);
-    let edit = session::pend(doc, turn, (ticket, params))?;
-    Some((
-        Asked {
-            ticket,
-            turn,
-            doc: id,
-        },
-        edit,
-    ))
-}
-
-/// The model parameters the last turn of session `doc` was cut or sent
-/// with, if it is cut or sent and not yet answered.
-pub(crate) fn asking(doc: &Doc) -> Option<Params> {
-    let turn = *doc.kids(GlyphID::ROOT).last()?;
-    match doc.turn(turn)? {
-        Turn::Ask(Stage::Cut(cut) | Stage::Pending { cut, .. }) => {
-            Some(cut.params)
-        },
-        Turn::Ask(Stage::Open | Stage::Answered { .. }) => None,
-        Turn::Reply { .. } => None,
-    }
-}
-
-/// The question the last turn of session `doc` waits on, taken back: its
-/// ticket, and the edit returning the turn to its cutoff.
-pub(crate) fn withdrawn(doc: &Doc) -> Option<(Hash, Edit)> {
-    let turn = *doc.kids(GlyphID::ROOT).last()?;
-    let Some(Turn::Ask(Stage::Pending { ticket, .. })) = doc.turn(turn) else {
-        return None;
-    };
-    Some((*ticket, session::cancel(doc, turn)?))
-}
-
-/// What ends the question turn `turn` of `doc` asked under `ticket`, as
-/// `state` says its job ended: its answer placed under it; or, if it failed
-/// or was taken back, the turn returned to its fresh cutoff, unless it
-/// waits on another ticket by then.
-pub(crate) fn settle(
-    doc: &Doc,
-    turn: GlyphID,
-    ticket: &Hash,
-    state: JobState,
-) -> Option<Edit> {
-    let waits = matches!(
-        doc.turn(turn),
-        Some(Turn::Ask(Stage::Pending { ticket: t, .. })) if t == ticket
-    );
-    match state {
-        JobState::Done(answer) => session::answer(doc, ticket, answer),
-        JobState::Failed(_) | JobState::Cancelled if waits => {
-            session::cancel(doc, turn)
-        },
-        JobState::Failed(_) | JobState::Cancelled | JobState::Running => None,
-    }
-}
-
-/// A new session: one turn, open to writing.
+/// A new session, as wide as the design: one turn, open to writing.
 pub(crate) fn blank() -> Doc {
-    let width = Scale::PANEL.sp(DESIGN);
-    let mut doc = Doc::new(Body::Session(Session { width }));
-    let turn = Body::Turn(Box::new(Turn::open()));
-    let first = Edit::Insert {
-        tree: Tree::leaf(GlyphID(1), turn),
-        parent: GlyphID::ROOT,
-        at: 0,
-    };
-    doc.apply(&first)
-        .expect("a new session takes its first turn");
-    doc
+    session::new(Scale::PANEL.sp(DESIGN))
 }
 
 /// The boxes turn `id` of `doc` shows as, `width` wide and at the top,
@@ -835,9 +751,12 @@ fn area(view: &Viewport, rect: Rect) -> Area {
 mod test {
     use super::*;
 
+    use stepanova_core::edit::Edit;
     use stepanova_core::glyph::Brush;
     use stepanova_core::glyph::Paint;
     use stepanova_core::glyph::Spot;
+    use stepanova_core::glyph::Tree;
+    use stepanova_core::session::Params;
 
     use stepanova_core::richtext::Block;
     use stepanova_core::richtext::Inline;
@@ -955,6 +874,7 @@ mod test {
         let pending = staged(vec![
             Stage::Cut(cut(556)),
             Stage::Pending {
+                version: Hash::of(b"version"),
                 cut: cut(556),
                 ticket,
             },
@@ -984,6 +904,7 @@ mod test {
         let pending = staged(vec![
             Stage::Cut(cut(556)),
             Stage::Pending {
+                version: Hash::of(b"version"),
                 cut: cut(556),
                 ticket,
             },
@@ -1030,6 +951,7 @@ mod test {
         let mut doc = staged(vec![
             Stage::Cut(cut(556)),
             Stage::Pending {
+                version: Hash::of(b"version"),
                 cut: cut(556),
                 ticket,
             },

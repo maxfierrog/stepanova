@@ -286,6 +286,15 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             }),
         )
     };
+    let pending = Stage::Pending {
+        version: Hash::of(b"version"),
+        ticket: Hash::of(b"ticket"),
+        cut: cut.clone(),
+    };
+    let sending = Edit::Set {
+        body: Body::Turn(Box::new(Turn::Ask(pending))),
+        id: GlyphID(1),
+    };
     let cutting = Edit::Set {
         body: Body::Turn(Box::new(Turn::Ask(Stage::Cut(cut)))),
         id: GlyphID(1),
@@ -444,6 +453,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("set", seal(&cutting)),
         ("session meta", seal(&kinded)),
         ("asking profile", seal(&asking)),
+        ("send", seal(&sending)),
     ]
 }
 
@@ -455,7 +465,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 13;
+const PINNED: u32 = 14;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -478,7 +488,7 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         | "raster tree" | "session tree" => open::<Tree>(bytes)
             .ok()
             .map(|v| seal(&v)),
-        "insert" | "remove" | "batch" | "set" => open::<Edit>(bytes)
+        "insert" | "remove" | "batch" | "set" | "send" => open::<Edit>(bytes)
             .ok()
             .map(|v| seal(&v)),
         "meta" | "versioned meta" | "printed meta" | "linked meta"

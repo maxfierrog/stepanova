@@ -4,12 +4,14 @@
 //! is the user's, written like a page, or the agent's reply. The user's
 //! turn is open while it is being written; a cutoff drawn across it cuts
 //! it, keeping what is above the line as the question, with the model
-//! parameters to ask with; sending it makes it pending, under a ticket;
-//! the answer seals it, with the context the agent saw, and is added below
-//! as a reply turn holding the reply's rich text. What each stage of a turn
-//! may hold, and which moves between stages there are, is decided here; a
-//! document enforces it.
+//! parameters to ask with; sending it makes it pending, under a ticket and
+//! naming the version it was sent from; the answer seals it, with the
+//! context the agent saw, and is added below as a reply turn holding the
+//! reply's rich text. What each stage of a turn may hold, which moves
+//! between stages there are, and the edits that make them, are decided
+//! here; a document enforces them.
 
+use std::fmt;
 use std::sync::Arc;
 
 use crate::codec::Decode;
@@ -71,6 +73,8 @@ pub enum Stage {
     },
     /// Sent, and waiting for its answer.
     Pending {
+        /// The version it was sent from, which the agent reads.
+        version: Hash,
         /// What the answer will come under.
         ticket: Hash,
         /// Its cutoff.
@@ -135,6 +139,21 @@ pub struct Params {
     pub tier: Tier,
 }
 
+/// A question awaiting its answer: the turn of session `doc` that asks it,
+/// sent from version `version`, under `ticket`. As a line, it is the four
+/// in that order (session, turn, ticket, version), apart by spaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Asked {
+    /// What the answer comes under.
+    pub ticket: Hash,
+    /// The version it was sent from.
+    pub version: Hash,
+    /// The turn.
+    pub turn: GlyphID,
+    /// The session.
+    pub doc: DocID,
+}
+
 /// What the agent answered to a question: its reply, the grey line to put
 /// under it, and the hash of the context it saw.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +186,47 @@ impl Reply {
             .iter()
             .map(Block::plain)
             .collect()
+    }
+}
+
+impl Asked {
+    /// The question `line` names, as [`Asked`] writes it.
+    pub fn parse(line: &str) -> Option<Self> {
+        let mut words = line.split(' ');
+        let doc = DocID::parse(words.next()?)?;
+        let turn = GlyphID(words.next()?.parse().ok()?);
+        let ticket = Hash::parse(words.next()?)?;
+        let version = Hash::parse(words.next()?)?;
+        Some(Asked {
+            version,
+            ticket,
+            turn,
+            doc,
+        })
+    }
+}
+
+impl fmt::Display for Asked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Asked { doc, turn, .. } = self;
+        write!(
+            f,
+            "{doc} {} {} {}",
+            turn.0, self.ticket, self.version
+        )
+    }
+}
+
+impl Stage {
+    /// Its cutoff, if it has one: if it is cut, pending or answered.
+    pub fn cut(&self) -> Option<&Cut> {
+        match self {
+            Stage::Pending { cut, .. } | Stage::Answered { cut, .. } => {
+                Some(cut)
+            },
+            Stage::Cut(cut) => Some(cut),
+            Stage::Open => None,
+        }
     }
 }
 
@@ -329,30 +389,121 @@ pub fn ticket(session: DocID, version: &Hash, turn: GlyphID, seq: u64) -> Hash {
     Hash::of(&w.finish())
 }
 
-/// The edit that sends turn `turn` of `doc` under `ticket`, asking with
-/// `params`, which may have changed since the cut was drawn; nothing unless
-/// it is cut.
-pub fn pend(
+/// A new session, its turns `width` wide: one turn, open to writing.
+pub fn new(width: Sp) -> Doc {
+    let mut doc = Doc::new(Body::Session(Session { width }));
+    let turn = Body::Turn(Box::new(Turn::open()));
+    let first = Edit::Insert {
+        tree: Tree::leaf(GlyphID(1), turn),
+        parent: GlyphID::ROOT,
+        at: 0,
+    };
+    doc.apply(&first)
+        .expect("a new session takes its first turn");
+    doc
+}
+
+/// The last turn of session `doc`, and what it is.
+pub fn last(doc: &Doc) -> Option<(GlyphID, &Turn)> {
+    let id = *doc.kids(GlyphID::ROOT).last()?;
+    Some((id, doc.turn(id)?))
+}
+
+/// The parameters the last turn of `doc` was cut or sent with, if it is
+/// cut or sent and not yet answered.
+pub fn asking(doc: &Doc) -> Option<Params> {
+    match last(doc)?.1 {
+        Turn::Ask(Stage::Cut(cut) | Stage::Pending { cut, .. }) => {
+            Some(cut.params)
+        },
+        Turn::Ask(Stage::Open | Stage::Answered { .. }) => None,
+        Turn::Reply { .. } => None,
+    }
+}
+
+/// The question the last turn of session `doc`, whose id is `session`,
+/// asks above its cutoff, sent from version `version` by journal record
+/// `seq` with `params`, which may have changed since the cut was drawn:
+/// the question, and the edit making its turn wait for the answer.
+/// Nothing unless the last turn is cut.
+pub fn send(
     doc: &Doc,
-    turn: GlyphID,
-    (ticket, params): (Hash, Params),
-) -> Option<Edit> {
-    let Some(Turn::Ask(Stage::Cut(cut))) = doc.turn(turn) else {
+    session: DocID,
+    version: Hash,
+    seq: u64,
+    params: Params,
+) -> Option<(Asked, Edit)> {
+    let (turn, Turn::Ask(Stage::Cut(cut))) = last(doc)? else {
         return None;
     };
+    let ticket = ticket(session, &version, turn, seq);
     let cut = Cut {
         line: cut.line.clone(),
         params,
     };
-    Some(set(
+    let pending = Stage::Pending {
+        version,
+        ticket,
+        cut,
+    };
+    let asked = Asked {
+        doc: session,
+        version,
+        ticket,
         turn,
-        Turn::Ask(Stage::Pending { ticket, cut }),
-    ))
+    };
+    Some((asked, set(turn, Turn::Ask(pending))))
+}
+
+/// The question the last turn of `doc` waits on, taken back: its ticket,
+/// and the edit returning the turn to its cutoff.
+pub fn withdraw(doc: &Doc) -> Option<(Hash, Edit)> {
+    let (turn, Turn::Ask(Stage::Pending { ticket, .. })) = last(doc)? else {
+        return None;
+    };
+    Some((*ticket, cancel(doc, turn)?))
+}
+
+/// What ends question `asked` of `doc` once its job ended with `answer`,
+/// or with none, as when it failed or was taken back: the answer placed
+/// under it; or the turn returned to its cutoff, unless it waits on
+/// another ticket by then.
+pub fn settle(
+    doc: &Doc,
+    asked: &Asked,
+    answer: Option<Answer>,
+) -> Option<Edit> {
+    let now = doc
+        .turn(asked.turn)
+        .and_then(|turn| self::asked(asked.doc, asked.turn, turn));
+    let waits = now.is_some_and(|now| now.ticket == asked.ticket);
+    match answer {
+        Some(answer) => self::answer(doc, &asked.ticket, answer),
+        None if waits => cancel(doc, asked.turn),
+        None => None,
+    }
+}
+
+/// The question turn `id` of session `session`, which is `turn`, waits
+/// on, if it is pending.
+pub fn asked(session: DocID, id: GlyphID, turn: &Turn) -> Option<Asked> {
+    let Turn::Ask(Stage::Pending {
+        version, ticket, ..
+    }) = turn
+    else {
+        return None;
+    };
+    Some(Asked {
+        version: *version,
+        ticket: *ticket,
+        doc: session,
+        turn: id,
+    })
 }
 
 /// The edit that takes turn `turn` of `doc` back from the agent, cut as it
 /// was; nothing unless it is pending.
-pub fn cancel(doc: &Doc, turn: GlyphID) -> Option<Edit> {
+fn cancel(doc: &Doc, turn: GlyphID) -> Option<Edit> {
     let Some(Turn::Ask(Stage::Pending { cut, .. })) = doc.turn(turn) else {
         return None;
     };
@@ -369,7 +520,7 @@ pub fn answer(doc: &Doc, ticket: &Hash, answer: Answer) -> Option<Edit> {
         .iter()
         .enumerate()
         .find_map(|(at, id)| match doc.turn(*id) {
-            Some(Turn::Ask(Stage::Pending { ticket: t, cut }))
+            Some(Turn::Ask(Stage::Pending { ticket: t, cut, .. }))
                 if t == ticket =>
             {
                 Some((at, *id, cut.clone()))
@@ -448,8 +599,13 @@ impl Decode for Turn {
         let stage = match r.uint()? {
             0 => Some(Stage::Open),
             1 => Some(Stage::Cut(r.get()?)),
-            2 => Some(Stage::Pending {
+            2 => {
+                r.hash()?;
+                Some(Stage::Cut(r.get()?))
+            },
+            4 => Some(Stage::Pending {
                 ticket: r.hash()?,
+                version: r.hash()?,
                 cut: r.get()?,
             }),
             3 => sealed(r)?,
@@ -577,9 +733,14 @@ fn stage_to(w: &mut Writer, stage: &Stage) {
             w.bool(true);
             w.put(cut);
         },
-        Stage::Pending { ticket, cut } => {
-            w.uint(2);
+        Stage::Pending {
+            version,
+            ticket,
+            cut,
+        } => {
+            w.uint(4);
             w.hash(ticket);
+            w.hash(version);
             w.put(cut);
         },
         Stage::Cut(cut) => {
@@ -780,6 +941,7 @@ mod test {
         doc.apply(&insert(GlyphID(1), 3, ink(), 1))
             .unwrap();
         let pending = Stage::Pending {
+            version: Hash::of(b"version"),
             ticket: Hash::of(b"ticket"),
             cut: cut(),
         };
@@ -923,19 +1085,33 @@ mod test {
             "the stroke across the line stays; the one below it goes"
         );
         let session = DocID::new([1; 16]);
-        let first = ticket(session, &Hash::of(b"v"), GlyphID(1), 7);
-        doc.apply(&pend(&doc, GlyphID(1), (first, cut().params)).unwrap())
-            .unwrap();
+        let version = Hash::of(b"v");
+        let params = cut().params;
+        let (first, sending) = send(&doc, session, version, 7, params).unwrap();
+        assert_eq!(
+            first.ticket,
+            ticket(session, &version, GlyphID(1), 7)
+        );
+        doc.apply(&sending).unwrap();
         assert!(
-            pend(&doc, GlyphID(1), (first, cut().params)).is_none(),
+            send(&doc, session, version, 8, params).is_none(),
             "sent once"
         );
-        doc.apply(&cancel(&doc, GlyphID(1)).unwrap())
-            .unwrap();
-        let again = ticket(session, &Hash::of(b"v"), GlyphID(1), 9);
-        assert_ne!(again, first, "a new send, a new ticket");
-        doc.apply(&pend(&doc, GlyphID(1), (again, cut().params)).unwrap())
-            .unwrap();
+        let turn = doc.turn(GlyphID(1)).unwrap();
+        assert_eq!(asked(session, GlyphID(1), turn), Some(first));
+        let (taken, withdrawing) = withdraw(&doc).unwrap();
+        assert_eq!(taken, first.ticket);
+        doc.apply(&withdrawing).unwrap();
+        let (again, sending) = send(&doc, session, version, 9, params).unwrap();
+        assert_ne!(
+            again.ticket, first.ticket,
+            "a new send, a new ticket"
+        );
+        doc.apply(&sending).unwrap();
+        assert!(
+            settle(&doc, &first, None).is_none(),
+            "the end of a question no longer asked changes nothing"
+        );
         let reply = Reply {
             blocks: vec![Block::Para(vec![Inline::Text("Yes.".into())])],
             source: "Yes.".into(),
@@ -946,10 +1122,10 @@ mod test {
             reply,
         };
         assert!(
-            answer(&doc, &first, answered.clone()).is_none(),
+            settle(&doc, &first, Some(answered.clone())).is_none(),
             "a stale ticket"
         );
-        let edit = answer(&doc, &again, answered).unwrap();
+        let edit = settle(&doc, &again, Some(answered)).unwrap();
         doc.apply(&edit).unwrap();
         let turns = doc.kids(GlyphID::ROOT).to_vec();
         assert_eq!(
@@ -1044,6 +1220,7 @@ mod test {
             Turn::open(),
             Turn::Ask(Stage::Cut(cut())),
             Turn::Ask(Stage::Pending {
+                version: Hash::of(b"version"),
                 ticket: Hash::of(b"ticket"),
                 cut: cut(),
             }),
@@ -1055,6 +1232,24 @@ mod test {
                 label: "balanced · high".into(),
             },
         ];
+        let mut w = Writer::new();
+        w.uint(0);
+        w.uint(2);
+        w.hash(&Hash::of(b"ticket"));
+        w.put(&cut());
+        let unversioned = w.finish();
+        assert_eq!(
+            Reader::new(&unversioned).get::<Turn>(),
+            Ok(Turn::Ask(Stage::Cut(cut()))),
+            "a question sent before versions were named reads as taken back"
+        );
+        let asked = Asked {
+            version: Hash::of(b"version"),
+            ticket: Hash::of(b"ticket"),
+            doc: DocID::new([2; 16]),
+            turn: GlyphID(7),
+        };
+        assert_eq!(Asked::parse(&asked.to_string()), Some(asked));
         turns.iter().for_each(|turn| {
             let mut w = Writer::new();
             w.put(turn);

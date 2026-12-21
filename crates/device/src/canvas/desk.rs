@@ -39,6 +39,8 @@ use stepanova_core::portal;
 use stepanova_core::portal::Origin;
 use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Open;
+use stepanova_core::session;
+use stepanova_core::session::Asked;
 use stepanova_core::session::Params;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
@@ -67,8 +69,8 @@ use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
 use crate::canvas::selection::Act;
 use crate::canvas::selection::Selection;
-use crate::canvas::session;
 use crate::canvas::session::Turns;
+use crate::canvas::session::blank;
 use crate::os::clock::ago;
 use crate::os::clock::day;
 use crate::os::clock::stamp;
@@ -90,7 +92,6 @@ use crate::ports::Minting;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::reader::worker::Done;
-use crate::store::backup::Asked;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
@@ -253,7 +254,7 @@ impl Desk {
         ports: &Ports,
     ) -> Option<(Area, Class)> {
         let doc = self.sheet.note.doc();
-        let edit = session::settle(doc, asked.turn, &asked.ticket, state)?;
+        let edit = session::settle(doc, asked, state.ended()?)?;
         let area = self.sheet.note.apply(&edit)?;
         self.save(ports);
         Some((area, Class::Ui))
@@ -271,7 +272,7 @@ impl Desk {
     /// Puts a new AI session on the desk, its first turn open to writing
     /// and fitted to a `width` pixel screen. Leave the old note first.
     pub(crate) fn session(&mut self, width: i32) {
-        let blank = session::blank();
+        let blank = blank();
         let Some(turns) = Turns::new(&blank, None) else {
             return;
         };
@@ -1017,8 +1018,8 @@ impl Desk {
         let head = ports.stamp(id, self.sheet.note.doc(), seq)?;
         self.sheet.entry.kept();
         let doc = self.sheet.note.doc();
-        let shown = (seq + 1, self.kit.cut);
-        let (asked, edit) = session::sent(doc, (id, &head), shown)?;
+        let params = self.kit.cut;
+        let (asked, edit) = session::send(doc, id, head, seq + 1, params)?;
         let area = self.sheet.note.apply(&edit)?;
         self.save(ports);
         ports.pose(asked);
@@ -1028,7 +1029,7 @@ impl Desk {
     /// Takes back the session's question waiting for its answer, its turn
     /// returned to its cutoff.
     fn retract(&mut self, ports: &Ports) -> Option<(Area, Class)> {
-        let (ticket, edit) = session::withdrawn(self.sheet.note.doc())?;
+        let (ticket, edit) = session::withdraw(self.sheet.note.doc())?;
         let area = self.sheet.note.apply(&edit)?;
         self.save(ports);
         ports.retract(ticket);
@@ -2601,9 +2602,9 @@ pub(crate) mod test {
             .tap(panels::Id::Tier(Tier::Strongest));
         let doc = desk.sheet.note.doc();
         let id = DocID::new([2; 16]);
-        let shown = (1, desk.kit.cut);
+        let params = desk.kit.cut;
         let (_, edit) =
-            session::sent(doc, (id, &Hash::of(b"v")), shown).unwrap();
+            session::send(doc, id, Hash::of(b"v"), 1, params).unwrap();
         let mut sent = doc.clone();
         sent.apply(&edit).unwrap();
         let Some(Turn::Ask(Stage::Pending { cut, .. })) = sent.turn(GlyphID(1))

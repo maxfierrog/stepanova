@@ -458,6 +458,7 @@ fn session_edit() -> impl Strategy<Value = Edit> {
         Just(Turn::open()),
         Just(Turn::Ask(Stage::Cut(cut.clone()))),
         Just(Turn::Ask(Stage::Pending {
+            version: Hash::of(b"v"),
             ticket: Hash::of(b"t"),
             cut: cut.clone(),
         })),

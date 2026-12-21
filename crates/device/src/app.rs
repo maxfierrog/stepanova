@@ -19,6 +19,8 @@ use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
+use stepanova_core::session;
+use stepanova_core::session::Asked;
 use stepanova_core::session::Params;
 use stepanova_core::wire::JobState;
 
@@ -35,7 +37,6 @@ use crate::canvas::panels;
 use crate::canvas::paper::Paper;
 use crate::canvas::reading::Reading;
 use crate::canvas::selection::Act;
-use crate::canvas::session;
 use crate::canvas::session::Turns;
 use crate::library::about;
 use crate::library::grid;
@@ -67,7 +68,6 @@ use crate::reader::pdf;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
 use crate::settings::sidebar;
-use crate::store::backup::Asked;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::paint;
@@ -420,8 +420,7 @@ impl App {
         }
         let loaded = self.ports.load(asked.doc)?;
         let mut content = loaded.doc;
-        let ticket = &asked.ticket;
-        let edit = session::settle(&content, asked.turn, ticket, state)?;
+        let edit = session::settle(&content, asked, state.ended()?)?;
         content.apply(&edit).ok()?;
         let seq = loaded.seq + 1;
         self.ports
@@ -2057,12 +2056,9 @@ mod test {
         app.ports.load(doc).unwrap();
         let listed = fs::read_to_string(dir.join("asking")).unwrap();
         let words: Vec<&str> = listed.trim().split(' ').collect();
-        assert_eq!(words.len(), 3, "one question awaits: {listed}");
-        let asked = Asked {
-            ticket: Hash::parse(words[2]).unwrap(),
-            turn: GlyphID(words[1].parse().unwrap()),
-            doc,
-        };
+        assert_eq!(words.len(), 4, "one question awaits: {listed}");
+        let asked = Asked::parse(listed.trim()).unwrap();
+        assert_eq!(asked.doc, doc);
         assert_eq!(words[0], doc.to_string());
         app.leave(None);
         app.go(View::Library);

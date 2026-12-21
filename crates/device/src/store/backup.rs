@@ -26,6 +26,8 @@ use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
+use stepanova_core::session;
+use stepanova_core::session::Asked;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use stepanova_core::version;
@@ -34,7 +36,6 @@ use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
 
 use std::collections::HashSet;
-use std::fmt;
 use std::fs;
 use std::iter;
 
@@ -88,33 +89,7 @@ pub(crate) struct Pulled {
     pub(crate) head: Option<Hash>,
 }
 
-/// A question awaiting its answer: the turn of session `doc` that asks it,
-/// under `ticket`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Asked {
-    pub(crate) ticket: Hash,
-    pub(crate) turn: GlyphID,
-    pub(crate) doc: DocID,
-}
-
 /* IMPLEMENTATIONS */
-
-impl Asked {
-    /// The question a line of `asking` names.
-    fn parse(line: &str) -> Option<Self> {
-        let mut words = line.split(' ');
-        let doc = DocID::parse(words.next()?)?;
-        let turn = GlyphID(words.next()?.parse().ok()?);
-        let ticket = Hash::parse(words.next()?)?;
-        Some(Asked { ticket, turn, doc })
-    }
-}
-
-impl fmt::Display for Asked {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} {}", self.doc, self.turn.0, self.ticket)
-    }
-}
 
 impl Store {
     /// The questions awaiting their answers.
@@ -222,18 +197,19 @@ impl Store {
                     .iter()
                     .position(|asked| asked.doc == doc && asked.turn == *turn)
                     .map(|n| awaiting.remove(n));
-                match (now, was) {
-                    (Some(Turn::Ask(Stage::Pending { ticket, .. })), _) => {
-                        let (turn, ticket) = (*turn, *ticket);
-                        awaiting.push(Asked { ticket, turn, doc });
+                let asked = now.and_then(|now| session::asked(doc, *turn, now));
+                let answered =
+                    matches!(now, Some(Turn::Ask(Stage::Answered { .. })));
+                match (asked, was) {
+                    (Some(asked), _) => {
+                        awaiting.push(asked);
                         back.extend(
                             was.map(|was| was.ticket)
-                                .filter(|t| *t != ticket),
+                                .filter(|t| *t != asked.ticket),
                         );
                     },
-                    (Some(Turn::Ask(Stage::Answered { .. })), _)
-                    | (_, None) => {},
-                    (_, Some(was)) => back.push(was.ticket),
+                    (None, Some(was)) if !answered => back.push(was.ticket),
+                    (None, _) => {},
                 }
             });
         let same = |a: &[Asked], b: &[Asked]| {

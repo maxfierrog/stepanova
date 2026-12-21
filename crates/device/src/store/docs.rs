@@ -94,7 +94,7 @@ use crate::store::journal::Journal;
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
-const READS: RangeInclusive<u32> = 1..=12;
+const READS: RangeInclusive<u32> = 1..=13;
 const ANSWER: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
@@ -1199,7 +1199,6 @@ mod test {
     use stepanova_core::session::Turn;
 
     use crate::store::backup::ASKING;
-    use crate::store::backup::Asked;
     use crate::store::backup::merged;
 
     use stepanova_core::version::Stamp;
@@ -1317,7 +1316,7 @@ mod test {
             seq += 1;
             store.task(Task::Journal { edit, doc, seq });
         };
-        let (one, two) = (Hash::of(b"one"), Hash::of(b"two"));
+        let version = Hash::of(b"version");
         let turn = GlyphID(1);
         let edit = session::cutoff(&live, turn, &line, params).unwrap();
         journal(&mut store, &mut live, edit);
@@ -1325,21 +1324,18 @@ mod test {
             store.asking().is_empty(),
             "a cut asks nothing yet"
         );
-        let edit = session::pend(&live, turn, (one, params)).unwrap();
+        let (one, edit) =
+            session::send(&live, doc, version, 2, params).unwrap();
         journal(&mut store, &mut live, edit);
-        let asked = Asked {
-            ticket: one,
-            turn,
-            doc,
-        };
-        assert_eq!(store.asking(), [asked]);
-        let edit = session::cancel(&live, turn).unwrap();
+        assert_eq!(store.asking(), [one]);
+        let (_, edit) = session::withdraw(&live).unwrap();
         journal(&mut store, &mut live, edit);
         assert!(store.asking().is_empty());
-        assert_eq!(store.cancelling(), [one], "taken back");
-        store.task(Task::Taken(one));
+        assert_eq!(store.cancelling(), [one.ticket], "taken back");
+        store.task(Task::Taken(one.ticket));
         assert!(store.cancelling().is_empty());
-        let edit = session::pend(&live, turn, (two, params)).unwrap();
+        let (two, edit) =
+            session::send(&live, doc, version, 4, params).unwrap();
         journal(&mut store, &mut live, edit);
         fs::remove_file(dir.join(ASKING)).unwrap();
         assert!(store.asking().is_empty(), "the list was lost");
@@ -1357,7 +1353,7 @@ mod test {
             context: Hash::of(b"context"),
             label: "balanced · medium".into(),
         };
-        let edit = session::answer(&live, &two, answer).unwrap();
+        let edit = session::settle(&live, &two, Some(answer)).unwrap();
         journal(&mut store, &mut live, edit);
         assert!(store.asking().is_empty(), "answered");
         assert!(

@@ -170,7 +170,7 @@ fn said(doc: &Doc, id: GlyphID, look: &Lookups) -> Option<Said> {
             (Speaker::Agent, vec![Part::Text(source)])
         },
         Turn::Ask(stage) => {
-            let kept = above(doc, (id, stage));
+            let kept = above(doc, id, stage);
             let marks: Vec<Mark> = kept
                 .iter()
                 .flat_map(|kid| mark(doc, *kid, (&[], None), look.image))
@@ -196,14 +196,8 @@ fn said(doc: &Doc, id: GlyphID, look: &Lookups) -> Option<Said> {
 
 /// What question `id` of `doc`, at `stage`, holds above its cut: what lies
 /// wholly below the line is not part of the question.
-fn above(doc: &Doc, (id, stage): (GlyphID, &Stage)) -> Vec<GlyphID> {
-    let line = match stage {
-        Stage::Answered { cut, .. } | Stage::Pending { cut, .. } => {
-            Some(&cut.line)
-        },
-        Stage::Cut(cut) => Some(&cut.line),
-        Stage::Open => None,
-    };
+fn above(doc: &Doc, id: GlyphID, stage: &Stage) -> Vec<GlyphID> {
+    let line = stage.cut().map(|cut| &cut.line);
     doc.kids(id)
         .iter()
         .filter(|kid| line.is_none_or(|line| !beneath(doc, **kid, line)))

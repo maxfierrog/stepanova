@@ -182,7 +182,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 13. It is bumped by every change to any encoder, and
+`codec::REVISION` is 14. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -202,8 +202,10 @@ keep. The store's `FORMAT` line carries it.
 | 12       | the kind of document an entry is (`Meta` tag `ROOT`)        |
 | 13       | the parameters new questions start with (`Profile` `TIER`,  |
 |          | `EFFORT`)                                                   |
+| 14       | the version a pending question was sent from (`Turn` state  |
+|          | 4)                                                          |
 
-The device store opens revisions 1 to 11 unchanged (`READS` in
+The device store opens revisions 1 to 13 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -312,17 +314,25 @@ for `Row`, 2 for `Spreads`; any other value is `Range`.
 | Field | Encoding                                                  |
 | ----- | --------------------------------------------------------- |
 | role  | `uint`: 0 `Ask`; 1 `Reply`, then its label `str`          |
-| state | `uint`: 0 `Open`; 1 `Cut`, then `Cut`; 2 `Pending`, then  |
-|       | ticket `hash` and `Cut`; 3 `Sealed`, then the context as  |
-|       | `bool` and `hash` if true, then the cut as `bool` and     |
-|       | `Cut` if true                                             |
+| state | `uint`: 0 `Open`; 1 `Cut`, then `Cut`; 3 `Sealed`, then   |
+|       | the context as `bool` and `hash` if true, then the cut as |
+|       | `bool` and `Cut` if true; 4 `Pending`, then the ticket    |
+|       | `hash`, the version `hash` and `Cut`                      |
 
 An answered question's context names the object the server stored,
 before asking the model, holding the question as the model read it (see
-Server store, Contexts). Any other role or state number is `Range`, and
-so is a combination no turn has: a reply's state is always 3 with neither context nor cut (any
-other is `Range`), and a question's state 3 always has both (an
-answered question); a question with only one of them is `Range`.
+Server store, Contexts). A pending question's version is the checkpoint
+it was sent from, which the agent reads; its ticket is
+`session::ticket(session, version, turn, seq)`, the BLAKE3 hash of the
+session's `raw 16`, the version `hash`, the turn's `uint` and the `uint`
+sequence of the journal record that sent it. State 2, a question sent
+before revision 14, holds a ticket `hash` and `Cut` but no version, and
+reads as `Cut`: the question taken back.
+
+Any other role or state number is `Range`, and so is a combination no
+turn has: a reply's state is always 3 with neither context nor cut (any
+other is `Range`), and a question's state 3 always has both (an answered
+question); a question with only one of them is `Range`.
 
 `Cut`: the line as `[Point]` (at least 2 points, else `Range`), the tier
 `uint` (0 `Fast`, 1 `Balanced`, 2 `Strongest`), the effort `uint` (0
@@ -760,8 +770,9 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   list once the server acknowledges its deletion. A pull never restores a
   document on the list.
 - `asking` holds one question per line, each line ending in a newline:
-  the session's `DocID`, the turn's `GlyphID` in decimal, and the ticket's
-  hash, separated by single spaces. `cancelling` holds one ticket hash per
+  the session's `DocID`, the turn's `GlyphID` in decimal, the ticket's
+  hash, and the hash of the version it was sent from, separated by single
+  spaces (`session::Asked`); a line that does not parse is skipped. `cancelling` holds one ticket hash per
   line. Both follow the journal: a record setting a session's turn
   `Pending` lists it in `asking`; one setting it to anything else drops
   it, and lists its ticket in `cancelling` unless the turn is now
@@ -793,16 +804,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 13:
+revision, `blake3`, and a newline. At revision 14:
 
 ```
-stepanova-store 1 13 blake3
+stepanova-store 1 14 blake3
 ```
 
 | `FORMAT` when the store opens           | Result                        |
 | --------------------------------------- | ----------------------------- |
 | the line for `REVISION`                 | opens                         |
-| the line for a revision in `READS`, 1-12 | rewritten for 13, then opens |
+| the line for a revision in `READS`, 1-13 | rewritten for 14, then opens |
 | missing                                 | written, then opens           |
 | anything else, or unreadable            | the store is refused          |
 

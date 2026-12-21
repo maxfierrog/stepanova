@@ -27,8 +27,9 @@ use crate::hash::Hash;
 /// buffer; 9, the checkpoint the server last acknowledged, in refs; 10,
 /// what the server last acknowledged of an entry, in the entry; 11,
 /// sessions, their turns and replies, and edits that set a body; 12, the
-/// kind of document an entry is.
-pub const REVISION: u32 = 13;
+/// kind of document an entry is; 13, the profile's model parameters; 14,
+/// the version a pending question was sent from.
+pub const REVISION: u32 = 14;
 
 const CRITICAL: u16 = 1;
 

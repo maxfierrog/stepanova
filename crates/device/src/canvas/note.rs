@@ -1024,7 +1024,11 @@ mod test {
         let ticket = Hash::of(b"ticket");
         [
             Stage::Cut(cut.clone()),
-            Stage::Pending { ticket, cut },
+            Stage::Pending {
+                version: ticket,
+                ticket,
+                cut,
+            },
         ]
         .into_iter()
         .for_each(|stage| {

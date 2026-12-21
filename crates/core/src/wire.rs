@@ -551,6 +551,18 @@ impl Decode for Item {
     }
 }
 
+impl JobState {
+    /// What the job left once it ended: its answer if it is done, none if
+    /// it failed or was cancelled; nothing while it runs.
+    pub fn ended(self) -> Option<Option<Answer>> {
+        match self {
+            JobState::Failed(_) | JobState::Cancelled => Some(None),
+            JobState::Done(answer) => Some(Some(answer)),
+            JobState::Running => None,
+        }
+    }
+}
+
 impl Encode for JobState {
     fn encode(&self, w: &mut Writer) {
         match self {

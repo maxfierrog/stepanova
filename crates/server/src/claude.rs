@@ -21,7 +21,6 @@ use base64::engine::general_purpose::STANDARD;
 use native_tls::TlsConnector;
 use serde_json::Value;
 use serde_json::json;
-use stepanova_core::session::Effort;
 use stepanova_core::session::Tier;
 use ureq::Agent;
 use ureq::AgentBuilder;
@@ -137,11 +136,7 @@ impl Claude {
 /// The request for `prompt` to `model`, streamed, with the API's fallback
 /// for a declined question if `fallbacks`.
 fn body(prompt: &Prompt, model: &str, fallbacks: bool) -> Value {
-    let effort = match prompt.params.effort {
-        Effort::Medium => "medium",
-        Effort::High => "high",
-        Effort::Low => "low",
-    };
+    let effort = prompt.params.effort.name();
     let mut body = json!({
         "output_config": { "effort": effort },
         "messages": messages(prompt),
@@ -250,6 +245,7 @@ fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use stepanova_core::session::Effort;
 
     use std::io::Cursor;
 

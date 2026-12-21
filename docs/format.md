@@ -311,7 +311,10 @@ for `Row`, 2 for `Spreads`; any other value is `Range`.
 |       | `bool` and `hash` if true, then the cut as `bool` and     |
 |       | `Cut` if true                                             |
 
-Any other role or state number is `Range`.
+Any other role or state number is `Range`, and so is a combination no
+turn has: a reply's state is always 3 with neither context nor cut (any
+other is `Range`), and a question's state 3 always has both (an
+answered question); a question with only one of them is `Range`.
 
 `Cut`: the line as `[Point]` (at least 2 points, else `Range`), the tier
 `uint` (0 `Fast`, 1 `Balanced`, 2 `Strongest`), the effort `uint` (0
@@ -452,9 +455,17 @@ applying an edit do, and refuse a tree that breaks these rules:
 | `Turn`    | see below                                  |
 | others    | nothing                                    |
 
-An asked turn holds strokes and portals, and takes new ones only while it
-is `Open` or `Cut`. A reply turn holds a `Reply` as kid 0 only, then
-highlights, and takes them in any state.
+A question holds strokes and portals, and takes new ones only while it is
+open or cut; once it is pending or answered, everything below it is
+frozen: nothing in it is inserted or removed. A reply turn holds a `Reply`
+as kid 0 only, then highlights, and takes them at any time.
+
+A session takes a turn only at the end of its column, and only after a
+turn that is closed, a reply or an answered question, so at most one
+question is open, cut or pending, and it is last. No turn is ever removed.
+A `Set` of a turn may only move a question from open to cut, from cut to
+open, cut, or pending, and from pending to cut or answered; a reply never
+changes.
 
 - The root has id 0 and the identity place.
 - Every portal has a `Snap` as kid 0.

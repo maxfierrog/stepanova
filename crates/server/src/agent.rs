@@ -16,8 +16,9 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::Hash;
 use stepanova_core::session::Params;
-use stepanova_core::session::Role;
-use stepanova_core::session::State;
+use stepanova_core::session::Stage;
+use stepanova_core::session::Turn;
+use stepanova_core::session::beneath;
 use tiny_skia::Pixmap;
 
 use crate::ink::Dab;
@@ -86,12 +87,10 @@ pub fn prompt(
     turn: GlyphID,
     image: &dyn Fn(&Hash) -> Option<Pixmap>,
 ) -> Option<Prompt> {
-    let Some(Body::Turn(asked)) = doc.body(turn) else {
-        return None;
-    };
-    let params = match &asked.state {
-        State::Pending { cut, .. } | State::Cut(cut) => cut.params,
-        State::Sealed { .. } | State::Open => return None,
+    let params = match doc.turn(turn)? {
+        Turn::Ask(Stage::Pending { cut, .. } | Stage::Cut(cut)) => cut.params,
+        Turn::Ask(Stage::Answered { .. } | Stage::Open) => return None,
+        Turn::Reply { .. } => return None,
     };
     let turns = doc.kids(GlyphID::ROOT);
     let at = turns
@@ -131,23 +130,20 @@ fn said(
     id: GlyphID,
     image: &dyn Fn(&Hash) -> Option<Pixmap>,
 ) -> Option<Said> {
-    let Some(Body::Turn(turn)) = doc.body(id) else {
-        return None;
-    };
     let reply = |kid: &GlyphID| match doc.body(*kid) {
         Some(Body::Reply(reply)) => Some(reply.source.clone()),
         _ => None,
     };
-    let (speaker, part) = match turn.role {
-        Role::Reply { .. } => {
+    let (speaker, part) = match doc.turn(id)? {
+        Turn::Reply { .. } => {
             let source = doc
                 .kids(id)
                 .iter()
                 .find_map(reply)?;
             (Speaker::Agent, Part::Text(source))
         },
-        Role::Ask => {
-            let marks = marks(doc, id, &[], image);
+        Turn::Ask(stage) => {
+            let marks = asked(doc, (id, stage), image);
             let drawn = picture(&marks).map(Part::Image);
             (
                 Speaker::User,
@@ -157,6 +153,27 @@ fn said(
     };
     let parts = vec![part];
     Some(Said { parts, speaker })
+}
+
+/// What question `id` of `doc`, at `stage`, shows above its cut: what lies
+/// wholly below the line is not part of the question.
+fn asked(
+    doc: &Doc,
+    (id, stage): (GlyphID, &Stage),
+    image: &dyn Fn(&Hash) -> Option<Pixmap>,
+) -> Vec<Mark> {
+    let line = match stage {
+        Stage::Answered { cut, .. } | Stage::Pending { cut, .. } => {
+            Some(&cut.line)
+        },
+        Stage::Cut(cut) => Some(&cut.line),
+        Stage::Open => None,
+    };
+    doc.kids(id)
+        .iter()
+        .filter(|kid| line.is_none_or(|line| !beneath(doc, **kid, line)))
+        .flat_map(|kid| mark(doc, *kid, &[], image))
+        .collect()
 }
 
 /// What the kids of glyph `id` of `doc` show, in the space `chain` takes
@@ -207,7 +224,7 @@ fn mark(
 }
 
 /// The spots of `stroke`, taken out through `chain`, each with the width
-/// its pressure gives it there.
+/// its pressure gives it there: twice the radius the brush gives it.
 fn dabs(stroke: &Stroke, chain: &[Place]) -> Vec<Dab> {
     let (num, den) = chain
         .iter()
@@ -219,7 +236,8 @@ fn dabs(stroke: &Stroke, chain: &[Place]) -> Vec<Dab> {
     stroke
         .spots()
         .map(|spot| {
-            let pressed = min + (max - min) * i64::from(spot.pressure) / 65_535;
+            let radius = min + (max - min) * i64::from(spot.pressure) / 65_535;
+            let pressed = 2 * radius;
             let width = (i128::from(pressed) * num / den.max(1)) as i64;
             (through(spot.at, chain), Sp(width))
         })
@@ -265,8 +283,8 @@ mod test {
         Body::Stroke(Stroke::new(brush, paint, &spots).unwrap())
     }
 
-    fn turn(role: Role, state: State) -> Body {
-        Body::Turn(Box::new(Turn { state, role }))
+    fn turn(turn: Turn) -> Body {
+        Body::Turn(Box::new(turn))
     }
 
     #[test]
@@ -275,10 +293,6 @@ mod test {
             width: Sp(500 << 16),
         };
         let mut doc = Doc::new(Body::Session(session));
-        let sealed = State::Sealed {
-            context: None,
-            cut: None,
-        };
         let params = Params {
             effort: Effort::Low,
             tier: Tier::Fast,
@@ -290,6 +304,10 @@ mod test {
             ],
             params,
         };
+        let answered = Stage::Answered {
+            context: Hash::of(b"context"),
+            cut: cut.clone(),
+        };
         let reply = Body::Reply(Arc::new(Reply {
             blocks: Vec::new(),
             source: "Four.".into(),
@@ -298,25 +316,21 @@ mod test {
         let turns = [
             Tree {
                 kids: vec![leaf(2, ink((10, 10), (90, 40)))],
-                ..leaf(1, turn(Role::Ask, sealed.clone()))
+                ..leaf(1, turn(Turn::Ask(answered.clone())))
             },
             Tree {
                 kids: vec![leaf(4, reply)],
                 ..leaf(
                     3,
-                    turn(
-                        Role::Reply {
-                            label: "Fast".into(),
-                        },
-                        sealed,
-                    ),
+                    turn(Turn::Reply {
+                        label: "Fast".into(),
+                    }),
                 )
             },
             Tree {
                 kids: vec![leaf(6, ink((10, 10), (200, 300)))],
-                ..leaf(5, turn(Role::Ask, State::Cut(cut)))
+                ..leaf(5, turn(Turn::Ask(Stage::Cut(cut))))
             },
-            leaf(7, turn(Role::Ask, State::Open)),
         ];
         turns
             .into_iter()
@@ -349,8 +363,8 @@ mod test {
             "as tall as the stroke"
         );
         assert!(
-            prompt(&doc, GlyphID(7), &none).is_none(),
-            "not cut"
+            prompt(&doc, GlyphID(1), &none).is_none(),
+            "answered"
         );
         assert_ne!(context(&asked), Hash::of(b""));
     }

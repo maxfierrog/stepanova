@@ -20,10 +20,7 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::Hash;
 use stepanova_core::session::Answer;
-use stepanova_core::session::Effort;
-use stepanova_core::session::Params;
 use stepanova_core::session::Reply;
-use stepanova_core::session::Tier;
 use stepanova_core::version::Head;
 use stepanova_core::wire::Ask;
 use stepanova_core::wire::JobState;
@@ -145,7 +142,7 @@ impl Service {
             source: completion.markdown,
         };
         Ok(Answer {
-            label: label(prompt.params),
+            label: prompt.params.label(),
             context: context(prompt),
             reply,
         })
@@ -163,25 +160,12 @@ impl Service {
     }
 }
 
-/// The grey line under a reply asked with `params`: the tier and the
-/// effort, as the session's cutoff names them.
-fn label(params: Params) -> String {
-    let tier = match params.tier {
-        Tier::Strongest => "strongest",
-        Tier::Balanced => "balanced",
-        Tier::Fast => "fast",
-    };
-    let effort = match params.effort {
-        Effort::Medium => "medium",
-        Effort::High => "high",
-        Effort::Low => "low",
-    };
-    format!("{tier} · {effort}")
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
+    use stepanova_core::session::Effort;
+    use stepanova_core::session::Params;
+    use stepanova_core::session::Tier;
 
     use std::env;
     use std::fs;
@@ -204,9 +188,8 @@ mod test {
     use stepanova_core::richtext::Block;
     use stepanova_core::richtext::Inline;
     use stepanova_core::session::Cut;
-    use stepanova_core::session::Role;
     use stepanova_core::session::Session;
-    use stepanova_core::session::State;
+    use stepanova_core::session::Stage;
     use stepanova_core::session::Turn;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
@@ -238,10 +221,7 @@ mod test {
             line: line.to_vec(),
             params,
         };
-        let turn = Turn {
-            state: State::Cut(cut),
-            role: Role::Ask,
-        };
+        let turn = Turn::Ask(Stage::Cut(cut));
         let tree = Tree {
             kids: vec![Tree {
                 kids: vec![Tree::leaf(GlyphID(2), ink)],
@@ -389,14 +369,5 @@ mod test {
             "the late answer is dropped"
         );
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn the_grey_line_names_the_tier_and_the_effort() {
-        let params = Params {
-            effort: Effort::Medium,
-            tier: Tier::Balanced,
-        };
-        assert_eq!(label(params), "balanced · medium");
     }
 }

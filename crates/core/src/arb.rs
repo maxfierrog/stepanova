@@ -52,6 +52,13 @@ use crate::profile::Clock;
 use crate::profile::Open;
 use crate::profile::Profile;
 use crate::profile::Settings;
+use crate::session::Cut;
+use crate::session::Effort;
+use crate::session::Params;
+use crate::session::Session;
+use crate::session::Stage;
+use crate::session::Tier;
+use crate::session::Turn;
 use crate::version::Bump;
 use crate::version::Head;
 use crate::version::Mint;
@@ -424,6 +431,92 @@ fn message() -> impl Strategy<Value = Message> {
         })
 }
 
+/// Edits a session might be sent: turns at any stage put anywhere, ink
+/// put in any turn, stages set and glyphs removed, alone or in batches.
+fn session_edit() -> impl Strategy<Value = Edit> {
+    let cut = Cut {
+        line: vec![
+            Point::new(Sp(0), Sp(100)),
+            Point::new(Sp(1000), Sp(100)),
+        ],
+        params: Params {
+            effort: Effort::Low,
+            tier: Tier::Fast,
+        },
+    };
+    let stage = prop_oneof![
+        Just(Turn::open()),
+        Just(Turn::Ask(Stage::Cut(cut.clone()))),
+        Just(Turn::Ask(Stage::Pending {
+            ticket: Hash::of(b"t"),
+            cut: cut.clone(),
+        })),
+        Just(Turn::Ask(Stage::Answered {
+            context: Hash::of(b"c"),
+            cut,
+        })),
+        Just(Turn::Reply { label: "l".into() }),
+    ];
+    let turn = || {
+        stage
+            .clone()
+            .prop_map(|turn| Body::Turn(Box::new(turn)))
+    };
+    let one = prop_oneof![
+        (1..60u64, turn(), 0..5u32).prop_map(|(id, body, at)| Edit::Insert {
+            tree: Tree::leaf(GlyphID(id), body),
+            parent: GlyphID::ROOT,
+            at,
+        }),
+        (1..60u64, stroke(), 0..60u64, 0..4u32).prop_map(
+            |(id, ink, parent, at)| {
+                Edit::Insert {
+                    tree: Tree::leaf(GlyphID(id), Body::Stroke(ink)),
+                    parent: GlyphID(parent),
+                    at,
+                }
+            }
+        ),
+        (0..60u64, turn()).prop_map(|(id, body)| Edit::Set {
+            id: GlyphID(id),
+            body
+        }),
+        (0..60u64).prop_map(|id| Edit::Remove { id: GlyphID(id) }),
+    ];
+    prop_oneof![
+        4 => one.clone(),
+        1 => vec(one, 1..4).prop_map(Edit::Batch),
+    ]
+}
+
+/// Whether `doc`, a session, keeps its rules: every turn but the last is
+/// closed, a reply holds one reply first and only highlights after it, and
+/// a question only ink and portals.
+fn lawful(doc: &Doc) -> bool {
+    let turns = doc.kids(GlyphID::ROOT);
+    let closed = turns
+        .iter()
+        .rev()
+        .skip(1)
+        .all(|id| {
+            doc.turn(*id)
+                .is_some_and(Turn::closed)
+        });
+    let held = turns.iter().all(|id| {
+        let Some(turn) = doc.turn(*id) else {
+            return false;
+        };
+        doc.kids(*id)
+            .iter()
+            .enumerate()
+            .all(|(at, kid)| {
+                doc.body(*kid)
+                    .is_some_and(|body| turn.holds(at, body))
+            })
+    });
+    closed && held
+}
+
 /// Arbitrary bytes after a valid header for objects of `T`'s kind, so the
 /// decoder gets past the header and into the body.
 fn bodies<T: Object + 'static>(sample: T) -> impl Strategy<Value = Vec<u8>> {
@@ -511,6 +604,14 @@ proptest! {
             doc.apply(edit).unwrap();
             Ok(())
         })?;
+    }
+
+    #[test]
+    fn a_session_keeps_its_rules_whatever_it_is_sent(edits in vec(session_edit(), 1..32)) {
+        let width = Sp(1 << 20);
+        let mut doc = Doc::new(Body::Session(Session { width }));
+        edits.iter().for_each(|edit| drop(doc.apply(edit)));
+        prop_assert!(lawful(&doc));
     }
 
     #[test]

@@ -59,9 +59,8 @@ use stepanova_core::session::Cut;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
 use stepanova_core::session::Reply;
-use stepanova_core::session::Role;
 use stepanova_core::session::Session;
-use stepanova_core::session::State;
+use stepanova_core::session::Stage;
 use stepanova_core::session::Tier;
 use stepanova_core::session::Turn;
 use stepanova_core::version::Head;
@@ -230,13 +229,10 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             tier: Tier::Strongest,
         },
     };
-    let asked = Turn {
-        state: State::Sealed {
-            context: Some(Hash::of(b"context")),
-            cut: Some(cut.clone()),
-        },
-        role: Role::Ask,
-    };
+    let asked = Turn::Ask(Stage::Answered {
+        context: Hash::of(b"context"),
+        cut: cut.clone(),
+    });
     let figure = Figure {
         object: Hash::of(b"svg"),
         height: Sp(40),
@@ -259,14 +255,8 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ],
         source: "## Answer\n\nIt is $x$*, roughly.*".into(),
     };
-    let answered = Turn {
-        state: State::Sealed {
-            context: None,
-            cut: None,
-        },
-        role: Role::Reply {
-            label: "Strongest · medium".into(),
-        },
+    let answered = Turn::Reply {
+        label: "Strongest · medium".into(),
     };
     let session = Tree {
         kids: vec![
@@ -290,10 +280,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         )
     };
     let cutting = Edit::Set {
-        body: Body::Turn(Box::new(Turn {
-            state: State::Cut(cut),
-            role: Role::Ask,
-        })),
+        body: Body::Turn(Box::new(Turn::Ask(Stage::Cut(cut)))),
         id: GlyphID(1),
     };
     let ext = Ext::default()

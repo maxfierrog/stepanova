@@ -213,6 +213,7 @@ pub struct Tree {
 pub struct Doc {
     nodes: BTreeMap<GlyphID, Node>,
     next: u64,
+    lax: bool,
 }
 
 /* STRUCTURES */
@@ -419,6 +420,7 @@ impl Doc {
         };
         Self {
             nodes: BTreeMap::from([(GlyphID::ROOT, node)]),
+            lax: false,
             next: 1,
         }
     }
@@ -494,6 +496,14 @@ impl Doc {
             .map(|n| &n.body)
     }
 
+    /// Glyph `id`, if it is a session's turn.
+    pub fn turn(&self, id: GlyphID) -> Option<&Turn> {
+        match self.body(id)? {
+            Body::Turn(turn) => Some(turn),
+            _ => None,
+        }
+    }
+
     /// Applies `edit`, returning the edit that undoes it. A refused edit
     /// leaves the document unchanged.
     pub fn apply(&mut self, edit: &Edit) -> Outcome<Edit> {
@@ -533,7 +543,7 @@ impl Doc {
         if self.frozen(parent) {
             return Err(Refusal::Frozen(parent));
         }
-        if !fits || at as usize > host.kids.len() {
+        if !fits || at as usize > host.kids.len() || !self.follows(parent, at) {
             return Err(Refusal::Rejects(parent));
         }
         if tree.body == Body::Page && tree.id.number().is_none() {
@@ -622,7 +632,9 @@ impl Doc {
                     self.nodes.get(&node.up).map(|up| &up.body),
                     Some(Body::Portal(portal)) if portal.linked
                 );
-            if linked {
+            let sent = at != id
+                && matches!(&node.body, Body::Turn(turn) if turn.frozen());
+            if linked || (sent && !self.lax) {
                 return true;
             }
             if at == GlyphID::ROOT {
@@ -637,7 +649,8 @@ impl Doc {
             .nodes
             .get(&id)
             .ok_or(Refusal::Missing(id))?;
-        if id == GlyphID::ROOT || node.body == Body::Snap {
+        let turn = matches!(node.body, Body::Turn(_)) && !self.lax;
+        if id == GlyphID::ROOT || node.body == Body::Snap || turn {
             return Err(Refusal::Rejects(id));
         }
         if self.frozen(id) {
@@ -675,7 +688,11 @@ impl Doc {
             .get(&id)
             .ok_or(Refusal::Missing(id))?;
         let kind = mem::discriminant(&node.body) == mem::discriminant(body);
-        if id == GlyphID::ROOT || !kind {
+        let moves = match (&node.body, body) {
+            (Body::Turn(from), Body::Turn(to)) => from.moves(to) || self.lax,
+            _ => true,
+        };
+        if id == GlyphID::ROOT || !kind || !moves {
             return Err(Refusal::Rejects(id));
         }
         if self.frozen(id) {
@@ -710,6 +727,21 @@ impl Doc {
         Ok(Edit::Set { body, id })
     }
 
+    /// Whether a turn may go at index `at` of `parent`, if that is a
+    /// session: only after the last turn, and only once that is closed, so
+    /// one question at most is open, and it is last.
+    fn follows(&self, parent: GlyphID, at: u32) -> bool {
+        let Some(Body::Session(_)) = self.body(parent) else {
+            return true;
+        };
+        let kids = self.kids(parent);
+        let last = kids
+            .last()
+            .and_then(|id| self.turn(*id));
+        let end = at as usize == kids.len();
+        self.lax || (end && last.is_none_or(Turn::closed))
+    }
+
     /// Removes an empty page's node.
     fn close(&mut self, page: GlyphID) {
         self.nodes.remove(&page);
@@ -737,8 +769,10 @@ impl Doc {
             })
             .collect();
         if let Err(refusal) = outcome {
+            self.lax = true;
             undo.iter()
                 .for_each(|inverse| drop(self.apply(inverse)));
+            self.lax = false;
             self.next = next;
             return Err(refusal);
         }

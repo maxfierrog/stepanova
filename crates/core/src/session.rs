@@ -6,8 +6,9 @@
 //! it, keeping what is above the line as the question, with the model
 //! parameters to ask with; sending it makes it pending, under a ticket;
 //! the answer seals it, with the context the agent saw, and is added below
-//! as a reply turn holding the reply's rich text. What each state of a turn
-//! may hold is decided here.
+//! as a reply turn holding the reply's rich text. What each stage of a turn
+//! may hold, and which moves between stages there are, is decided here; a
+//! document enforces it.
 
 use std::sync::Arc;
 
@@ -34,28 +35,29 @@ use crate::richtext::blocks_to;
 
 /* ENUMERATIONS */
 
-/// Whose a turn is.
+/// A turn of a session: the user's question, at a stage of its life, or
+/// the agent's reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Role {
+pub enum Turn {
     /// The agent's reply.
     Reply {
-        /// What its grey line says: the model, and anything left out of
-        /// the context.
+        /// What its grey line says: the tier and the effort asked with,
+        /// and anything the server left out of the context.
         label: String,
     },
     /// The user's question.
-    Ask,
+    Ask(Stage),
 }
 
-/// Where a turn is in its life.
+/// Where a question is in its life.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum State {
-    /// Done: an asked turn the agent answered, or a reply.
-    Sealed {
-        /// The context the agent saw, for an asked turn.
-        context: Option<Hash>,
-        /// Its cutoff, for an asked turn.
-        cut: Option<Cut>,
+pub enum Stage {
+    /// Answered.
+    Answered {
+        /// The context the agent saw.
+        context: Hash,
+        /// Its cutoff.
+        cut: Cut,
     },
     /// Sent, and waiting for its answer.
     Pending {
@@ -99,15 +101,6 @@ pub enum Effort {
 pub struct Session {
     /// The width of its turns.
     pub width: Sp,
-}
-
-/// A turn of a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Turn {
-    /// Where it is in its life.
-    pub state: State,
-    /// Whose it is.
-    pub role: Role,
 }
 
 /// A cutoff: the line drawn across a turn, in its space, and the model
@@ -154,32 +147,117 @@ pub struct Reply {
 /* IMPLEMENTATIONS */
 
 impl Turn {
-    /// A new turn of the user's, being written.
+    /// A new question, being written.
     pub fn open() -> Turn {
-        Turn {
-            state: State::Open,
-            role: Role::Ask,
-        }
+        Turn::Ask(Stage::Open)
     }
 
     /// Whether it may take `kid` at index `at`: what it holds, while it
-    /// may still change. A reply takes highlights whatever its state; an
-    /// asked turn takes ink and portals only while it is written or cut.
+    /// may still change. A reply takes highlights at any time; a question
+    /// takes ink and portals only while it is written or cut.
     pub fn accepts(&self, at: usize, kid: &Body) -> bool {
-        let open = matches!(self.state, State::Open | State::Cut(_));
-        self.holds(at, kid) && (open || self.role != Role::Ask)
+        !self.frozen() && self.holds(at, kid)
     }
 
-    /// Whether it may hold `kid` at index `at`, in any state: a reply holds
-    /// its reply first and highlights after it; an asked turn holds ink and
+    /// Whether it may hold `kid` at index `at`, at any stage: a reply holds
+    /// its reply first and highlights after it; a question holds ink and
     /// portals.
     pub fn holds(&self, at: usize, kid: &Body) -> bool {
-        match (&self.role, kid) {
-            (Role::Reply { .. }, Body::Highlight(_)) => at > 0,
-            (Role::Reply { .. }, Body::Reply(_)) => at == 0,
-            (Role::Ask, Body::Stroke(_) | Body::Portal(_)) => true,
+        match (self, kid) {
+            (Turn::Reply { .. }, Body::Highlight(_)) => at > 0,
+            (Turn::Reply { .. }, Body::Reply(_)) => at == 0,
+            (Turn::Ask(_), Body::Stroke(_) | Body::Portal(_)) => true,
             _ => false,
         }
+    }
+
+    /// Whether what it holds is frozen: a question sent or answered, the
+    /// record of what the agent saw.
+    pub fn frozen(&self) -> bool {
+        matches!(
+            self,
+            Turn::Ask(Stage::Pending { .. } | Stage::Answered { .. })
+        )
+    }
+
+    /// Whether another turn may follow it: a reply, or a question answered.
+    pub fn closed(&self) -> bool {
+        matches!(
+            self,
+            Turn::Reply { .. } | Turn::Ask(Stage::Answered { .. })
+        )
+    }
+
+    /// Whether it may become `to`: a question is cut, recut or uncut, sent,
+    /// taken back, and answered; a reply never changes.
+    pub fn moves(&self, to: &Turn) -> bool {
+        let (Turn::Ask(from), Turn::Ask(to)) = (self, to) else {
+            return false;
+        };
+        matches!(
+            (from, to),
+            (Stage::Open, Stage::Cut(_))
+                | (
+                    Stage::Cut(_),
+                    Stage::Open | Stage::Cut(_) | Stage::Pending { .. }
+                )
+                | (
+                    Stage::Pending { .. },
+                    Stage::Cut(_) | Stage::Answered { .. }
+                )
+        )
+    }
+}
+
+impl Tier {
+    /// Every tier, fastest first.
+    pub const ALL: [Tier; 3] = [Tier::Fast, Tier::Balanced, Tier::Strongest];
+
+    /// Its name, as the cutoff and the grey line show it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Tier::Strongest => "strongest",
+            Tier::Balanced => "balanced",
+            Tier::Fast => "fast",
+        }
+    }
+
+    fn byte(self) -> u64 {
+        match self {
+            Tier::Strongest => 2,
+            Tier::Balanced => 1,
+            Tier::Fast => 0,
+        }
+    }
+}
+
+impl Effort {
+    /// Every effort, least first.
+    pub const ALL: [Effort; 3] = [Effort::Low, Effort::Medium, Effort::High];
+
+    /// Its name, as the cutoff, the grey line and the model's API name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::Low => "low",
+        }
+    }
+
+    fn byte(self) -> u64 {
+        match self {
+            Effort::Medium => 1,
+            Effort::High => 2,
+            Effort::Low => 0,
+        }
+    }
+}
+
+impl Params {
+    /// The grey line under a reply asked with these, such as "balanced ·
+    /// medium".
+    pub fn label(self) -> String {
+        format!("{} · {}", self.tier.name(), self.effort.name())
     }
 }
 
@@ -194,30 +272,23 @@ pub fn cutoff(
     line: &[Point],
     params: Params,
 ) -> Option<Edit> {
-    let Some(Body::Turn(asked)) = doc.body(turn) else {
-        return None;
-    };
-    let open = matches!(asked.state, State::Open | State::Cut(_));
-    if asked.role != Role::Ask || !open || line.len() < 2 {
+    let open = matches!(
+        doc.turn(turn),
+        Some(Turn::Ask(Stage::Open | Stage::Cut(_)))
+    );
+    if !open || line.len() < 2 {
         return None;
     }
     let cut = Cut {
         line: line.to_vec(),
         params,
     };
-    let state = State::Cut(cut);
     let removed = doc
         .kids(turn)
         .iter()
         .filter(|kid| beneath(doc, **kid, line))
         .map(|id| Edit::Remove { id: *id });
-    let set = Edit::Set {
-        body: Body::Turn(Box::new(Turn {
-            state,
-            role: Role::Ask,
-        })),
-        id: turn,
-    };
+    let set = set(turn, Turn::Ask(Stage::Cut(cut)));
     Some(Edit::Batch(removed.chain([set]).collect()))
 }
 
@@ -236,33 +307,23 @@ pub fn ticket(session: DocID, version: &Hash, turn: GlyphID, seq: u64) -> Hash {
 /// The edit that sends turn `turn` of `doc` under `ticket`; nothing unless
 /// it is cut.
 pub fn pend(doc: &Doc, turn: GlyphID, ticket: Hash) -> Option<Edit> {
-    let Some(Body::Turn(asked)) = doc.body(turn) else {
+    let Some(Turn::Ask(Stage::Cut(cut))) = doc.turn(turn) else {
         return None;
     };
-    let State::Cut(cut) = &asked.state else {
-        return None;
-    };
-    let state = State::Pending {
-        cut: cut.clone(),
-        ticket,
-    };
-    Some(set(turn, state, asked.role.clone()))
+    let cut = cut.clone();
+    Some(set(
+        turn,
+        Turn::Ask(Stage::Pending { ticket, cut }),
+    ))
 }
 
 /// The edit that takes turn `turn` of `doc` back from the agent, cut as it
 /// was; nothing unless it is pending.
 pub fn cancel(doc: &Doc, turn: GlyphID) -> Option<Edit> {
-    let Some(Body::Turn(asked)) = doc.body(turn) else {
+    let Some(Turn::Ask(Stage::Pending { cut, .. })) = doc.turn(turn) else {
         return None;
     };
-    let State::Pending { cut, .. } = &asked.state else {
-        return None;
-    };
-    Some(set(
-        turn,
-        State::Cut(cut.clone()),
-        asked.role.clone(),
-    ))
+    Some(set(turn, Turn::Ask(Stage::Cut(cut.clone()))))
 }
 
 /// The edit that puts `answer`, which came under `ticket`, into `doc`: it
@@ -274,26 +335,19 @@ pub fn answer(doc: &Doc, ticket: &Hash, answer: Answer) -> Option<Edit> {
     let (at, asked, cut) = turns
         .iter()
         .enumerate()
-        .find_map(|(at, id)| {
-            let Some(Body::Turn(turn)) = doc.body(*id) else {
-                return None;
-            };
-            match &turn.state {
-                State::Pending { ticket: t, cut } if t == ticket => {
-                    Some((at, *id, cut.clone()))
-                },
-                _ => None,
-            }
+        .find_map(|(at, id)| match doc.turn(*id) {
+            Some(Turn::Ask(Stage::Pending { ticket: t, cut }))
+                if t == ticket =>
+            {
+                Some((at, *id, cut.clone()))
+            },
+            _ => None,
         })?;
     let Answer {
         context,
         reply,
         label,
     } = answer;
-    let sealed = State::Sealed {
-        context: Some(context),
-        cut: Some(cut),
-    };
     let next = doc.next();
     let reply = Tree {
         kids: vec![Tree::leaf(
@@ -302,13 +356,7 @@ pub fn answer(doc: &Doc, ticket: &Hash, answer: Answer) -> Option<Edit> {
         )],
         ..Tree::leaf(
             GlyphID(next),
-            Body::Turn(Box::new(Turn {
-                role: Role::Reply { label },
-                state: State::Sealed {
-                    context: None,
-                    cut: None,
-                },
-            })),
+            Body::Turn(Box::new(Turn::Reply { label })),
         )
     };
     let open = Tree::leaf(
@@ -321,7 +369,7 @@ pub fn answer(doc: &Doc, ticket: &Hash, answer: Answer) -> Option<Edit> {
         tree,
     };
     Some(Edit::Batch(vec![
-        set(asked, sealed, Role::Ask),
+        set(asked, Turn::Ask(Stage::Answered { context, cut })),
         place(reply, 1),
         place(open, 2),
     ]))
@@ -341,28 +389,17 @@ impl Decode for Session {
 
 impl Encode for Turn {
     fn encode(&self, w: &mut Writer) {
-        match &self.role {
-            Role::Ask => w.uint(0),
-            Role::Reply { label } => {
+        match self {
+            Turn::Ask(stage) => {
+                w.uint(0);
+                stage_to(w, stage);
+            },
+            Turn::Reply { label } => {
                 w.uint(1);
                 w.str(label);
-            },
-        }
-        match &self.state {
-            State::Open => w.uint(0),
-            State::Cut(cut) => {
-                w.uint(1);
-                w.put(cut);
-            },
-            State::Pending { ticket, cut } => {
-                w.uint(2);
-                w.hash(ticket);
-                w.put(cut);
-            },
-            State::Sealed { context, cut } => {
                 w.uint(3);
-                optional(w, context.as_ref(), |w, hash| w.hash(hash));
-                optional(w, cut.as_ref(), |w, cut| w.put(cut));
+                w.bool(false);
+                w.bool(false);
             },
         }
     }
@@ -370,25 +407,26 @@ impl Encode for Turn {
 
 impl Decode for Turn {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let role = match r.uint()? {
-            0 => Role::Ask,
-            1 => Role::Reply { label: r.str()? },
+        let label = match r.uint()? {
+            1 => Some(r.str()?),
+            0 => None,
             _ => return Err(Error::Range),
         };
-        let state = match r.uint()? {
-            0 => State::Open,
-            1 => State::Cut(r.get()?),
-            2 => State::Pending {
+        let stage = match r.uint()? {
+            0 => Some(Stage::Open),
+            1 => Some(Stage::Cut(r.get()?)),
+            2 => Some(Stage::Pending {
                 ticket: r.hash()?,
                 cut: r.get()?,
-            },
-            3 => State::Sealed {
-                context: if r.bool()? { Some(r.hash()?) } else { None },
-                cut: if r.bool()? { Some(r.get()?) } else { None },
-            },
+            }),
+            3 => sealed(r)?,
             _ => return Err(Error::Range),
         };
-        Ok(Turn { state, role })
+        match (label, stage) {
+            (None, Some(stage)) => Ok(Turn::Ask(stage)),
+            (Some(label), None) => Ok(Turn::Reply { label }),
+            _ => Err(Error::Range),
+        }
     }
 }
 
@@ -398,16 +436,8 @@ impl Encode for Cut {
         self.line
             .iter()
             .for_each(|point| w.put(point));
-        w.uint(match self.params.tier {
-            Tier::Fast => 0,
-            Tier::Balanced => 1,
-            Tier::Strongest => 2,
-        });
-        w.uint(match self.params.effort {
-            Effort::Low => 0,
-            Effort::Medium => 1,
-            Effort::High => 2,
-        });
+        w.uint(self.params.tier.byte());
+        w.uint(self.params.effort.byte());
         w.put(&Ext::default());
     }
 }
@@ -421,18 +451,16 @@ impl Decode for Cut {
         if line.len() < 2 {
             return Err(Error::Range);
         }
-        let tier = match r.uint()? {
-            0 => Tier::Fast,
-            1 => Tier::Balanced,
-            2 => Tier::Strongest,
-            _ => return Err(Error::Range),
-        };
-        let effort = match r.uint()? {
-            0 => Effort::Low,
-            1 => Effort::Medium,
-            2 => Effort::High,
-            _ => return Err(Error::Range),
-        };
+        let tier = r.uint()?;
+        let tier = Tier::ALL
+            .into_iter()
+            .find(|t| t.byte() == tier)
+            .ok_or(Error::Range)?;
+        let effort = r.uint()?;
+        let effort = Effort::ALL
+            .into_iter()
+            .find(|e| e.byte() == effort)
+            .ok_or(Error::Range)?;
         r.get::<Ext>()?;
         let params = Params { effort, tier };
         Ok(Cut { line, params })
@@ -473,17 +501,55 @@ impl Decode for Reply {
     }
 }
 
-/// The edit that gives turn `id` `state`, as `role`'s.
-fn set(id: GlyphID, state: State, role: Role) -> Edit {
+/// The edit that makes turn `id` `turn`.
+fn set(id: GlyphID, turn: Turn) -> Edit {
     Edit::Set {
-        body: Body::Turn(Box::new(Turn { state, role })),
+        body: Body::Turn(Box::new(turn)),
         id,
+    }
+}
+
+/// Writes `stage`: its number, then what it carries; an answered question
+/// as the sealed state, its context and cut both there.
+fn stage_to(w: &mut Writer, stage: &Stage) {
+    match stage {
+        Stage::Answered { context, cut } => {
+            w.uint(3);
+            w.bool(true);
+            w.hash(context);
+            w.bool(true);
+            w.put(cut);
+        },
+        Stage::Pending { ticket, cut } => {
+            w.uint(2);
+            w.hash(ticket);
+            w.put(cut);
+        },
+        Stage::Cut(cut) => {
+            w.uint(1);
+            w.put(cut);
+        },
+        Stage::Open => w.uint(0),
+    }
+}
+
+/// Reads the sealed state: a question answered, its context and cut both
+/// there, or nothing, as a reply has.
+fn sealed(r: &mut Reader<'_>) -> Result<Option<Stage>> {
+    let context = if r.bool()? { Some(r.hash()?) } else { None };
+    let cut = if r.bool()? { Some(r.get()?) } else { None };
+    match (context, cut) {
+        (Some(context), Some(cut)) => {
+            Ok(Some(Stage::Answered { context, cut }))
+        },
+        (None, None) => Ok(None),
+        _ => Err(Error::Range),
     }
 }
 
 /// Whether glyph `id` of `doc` lies wholly below `line`: every spot of a
 /// stroke, every corner of a portal's frame where it is placed.
-fn beneath(doc: &Doc, id: GlyphID, line: &[Point]) -> bool {
+pub fn beneath(doc: &Doc, id: GlyphID, line: &[Point]) -> bool {
     let points: Vec<Point> = match doc.body(id) {
         Some(Body::Stroke(stroke)) => stroke
             .spots()
@@ -567,23 +633,10 @@ fn under(a: Point, b: Point, point: Point) -> bool {
     }
 }
 
-/// Writes whether `value` is there, then it, if it is.
-fn optional<T>(
-    w: &mut Writer,
-    value: Option<&T>,
-    put: impl Fn(&mut Writer, &T),
-) {
-    w.bool(value.is_some());
-    if let Some(value) = value {
-        put(w, value);
-    }
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
 
-    use crate::edit::Refusal;
     use crate::glyph::Brush;
     use crate::glyph::Paint;
     use crate::glyph::Spot;
@@ -618,81 +671,108 @@ mod test {
     }
 
     #[test]
-    fn a_turn_takes_ink_until_it_is_sent_and_changes_only_its_state() {
+    fn a_session_keeps_its_rules_whatever_edits_it_is_sent() {
         let width = Sp(1_000_000);
         let mut doc = Doc::new(Body::Session(Session { width }));
-        let turn = |state| {
-            Body::Turn(Box::new(Turn {
-                state,
-                role: Role::Ask,
-            }))
-        };
+        let ask = |stage| Body::Turn(Box::new(Turn::Ask(stage)));
         let insert = |parent, id, body, at| Edit::Insert {
             tree: Tree::leaf(GlyphID(id), body),
             parent,
             at,
         };
-        doc.apply(&insert(GlyphID::ROOT, 1, turn(State::Open), 0))
-            .unwrap();
-        assert_eq!(
-            doc.apply(&insert(GlyphID::ROOT, 2, ink(), 1)),
-            Err(Refusal::Rejects(GlyphID::ROOT)),
-            "a session holds only turns"
-        );
-        doc.apply(&insert(GlyphID(1), 2, ink(), 0))
-            .unwrap();
         let set = |body| Edit::Set {
             id: GlyphID(1),
             body,
         };
-        let undo = doc
-            .apply(&set(turn(State::Cut(cut()))))
+        let refused = |doc: &mut Doc, edit: &Edit| doc.apply(edit).is_err();
+        doc.apply(&insert(GlyphID::ROOT, 1, ask(Stage::Open), 0))
             .unwrap();
+        assert!(
+            refused(&mut doc, &insert(GlyphID::ROOT, 2, ink(), 1)),
+            "only turns"
+        );
+        assert!(
+            refused(
+                &mut doc,
+                &insert(GlyphID::ROOT, 2, ask(Stage::Open), 1)
+            ),
+            "one open question, last"
+        );
+        doc.apply(&insert(GlyphID(1), 2, ink(), 0))
+            .unwrap();
+        let undo = doc
+            .apply(&set(ask(Stage::Cut(cut()))))
+            .unwrap();
+        assert_eq!(
+            undo,
+            set(ask(Stage::Open)),
+            "the inverse gives the old stage"
+        );
         doc.apply(&insert(GlyphID(1), 3, ink(), 1))
             .unwrap();
-        let pending = State::Pending {
+        let pending = Stage::Pending {
             ticket: Hash::of(b"ticket"),
             cut: cut(),
         };
-        doc.apply(&set(turn(pending)))
+        doc.apply(&set(ask(pending)))
             .unwrap();
-        assert_eq!(
-            doc.apply(&insert(GlyphID(1), 4, ink(), 2)),
-            Err(Refusal::Rejects(GlyphID(1))),
-            "a sent turn takes nothing more"
+        assert!(
+            refused(&mut doc, &insert(GlyphID(1), 4, ink(), 2)),
+            "sent"
         );
-        assert_eq!(
-            doc.apply(&set(ink())),
-            Err(Refusal::Rejects(GlyphID(1))),
+        assert!(
+            refused(&mut doc, &Edit::Remove { id: GlyphID(2) }),
+            "frozen ink"
+        );
+        assert!(
+            refused(&mut doc, &set(ask(Stage::Open))),
+            "no such move"
+        );
+        assert!(
+            refused(&mut doc, &set(ink())),
             "a body keeps its kind"
         );
-        assert_eq!(
-            undo,
-            set(turn(State::Open)),
-            "the inverse gives back the body it had"
+        assert!(
+            refused(&mut doc, &Edit::Remove { id: GlyphID(1) }),
+            "turns stay"
         );
         let reply = Body::Reply(Arc::new(Reply {
             blocks: Vec::new(),
             source: String::new(),
         }));
-        let answer = Turn {
-            role: Role::Reply {
-                label: "Fast".into(),
-            },
-            state: State::Sealed {
-                context: None,
-                cut: None,
-            },
+        let replied = Body::Turn(Box::new(Turn::Reply {
+            label: "fast · low".into(),
+        }));
+        assert!(
+            refused(
+                &mut doc,
+                &insert(GlyphID::ROOT, 5, replied.clone(), 1)
+            ),
+            "nothing below a pending question"
+        );
+        let answered = Stage::Answered {
+            context: Hash::of(b"context"),
+            cut: cut(),
         };
-        let answer = Body::Turn(Box::new(answer));
-        doc.apply(&insert(GlyphID::ROOT, 5, answer, 1))
+        doc.apply(&set(ask(answered)))
+            .unwrap();
+        doc.apply(&insert(GlyphID::ROOT, 5, replied, 1))
             .unwrap();
         doc.apply(&insert(GlyphID(5), 6, reply.clone(), 0))
             .unwrap();
+        assert!(
+            refused(&mut doc, &insert(GlyphID(5), 7, reply, 1)),
+            "one reply"
+        );
+        let failed = Edit::Batch(vec![
+            insert(GlyphID::ROOT, 8, ask(Stage::Open), 2),
+            insert(GlyphID::ROOT, 9, ask(Stage::Open), 3),
+        ]);
+        assert!(refused(&mut doc, &failed));
         assert_eq!(
-            doc.apply(&insert(GlyphID(5), 7, reply, 1)),
-            Err(Refusal::Rejects(GlyphID(5))),
-            "one reply, at the head of its turn"
+            doc.kids(GlyphID::ROOT).len(),
+            2,
+            "rolled back whole"
         );
     }
 
@@ -808,18 +888,11 @@ mod test {
             3,
             "the question, its reply, a new turn"
         );
-        let state = |id| match doc.body(id) {
-            Some(Body::Turn(turn)) => turn.state.clone(),
-            other => panic!("{other:?}"),
-        };
         assert!(matches!(
-            state(turns[0]),
-            State::Sealed {
-                context: Some(_),
-                ..
-            }
+            doc.turn(turns[0]),
+            Some(Turn::Ask(Stage::Answered { .. }))
         ));
-        assert_eq!(state(turns[2]), State::Open);
+        assert_eq!(doc.turn(turns[2]), Some(&Turn::open()));
         assert!(matches!(
             doc.body(doc.kids(turns[1])[0]),
             Some(Body::Reply(_))
@@ -828,13 +901,10 @@ mod test {
 
     #[test]
     fn a_session_with_sealed_questions_loads() {
-        let sealed = Turn {
-            state: State::Sealed {
-                context: Some(Hash::of(b"context")),
-                cut: Some(cut()),
-            },
-            role: Role::Ask,
-        };
+        let sealed = Turn::Ask(Stage::Answered {
+            context: Hash::of(b"context"),
+            cut: cut(),
+        });
         let tree = Tree {
             kids: vec![Tree {
                 kids: vec![Tree::leaf(GlyphID(2), ink())],
@@ -859,46 +929,49 @@ mod test {
     }
 
     #[test]
-    fn turns_round_trip_in_every_state() {
-        let states = [
-            State::Open,
-            State::Cut(cut()),
-            State::Pending {
+    fn turns_round_trip_at_every_stage_and_impossible_ones_do_not_read() {
+        let turns = [
+            Turn::open(),
+            Turn::Ask(Stage::Cut(cut())),
+            Turn::Ask(Stage::Pending {
                 ticket: Hash::of(b"ticket"),
                 cut: cut(),
-            },
-            State::Sealed {
-                context: Some(Hash::of(b"context")),
-                cut: Some(cut()),
-            },
-            State::Sealed {
-                context: None,
-                cut: None,
-            },
-        ];
-        let roles = [
-            Role::Ask,
-            Role::Reply {
-                label: "Balanced · high".into(),
+            }),
+            Turn::Ask(Stage::Answered {
+                context: Hash::of(b"context"),
+                cut: cut(),
+            }),
+            Turn::Reply {
+                label: "balanced · high".into(),
             },
         ];
-        roles
-            .iter()
-            .flat_map(|role| {
-                states
-                    .iter()
-                    .map(move |state| (role, state))
-            })
-            .for_each(|(role, state)| {
-                let turn = Turn {
-                    state: state.clone(),
-                    role: role.clone(),
-                };
-                let mut w = Writer::new();
-                w.put(&turn);
-                let bytes = w.finish();
-                assert_eq!(Reader::new(&bytes).get::<Turn>(), Ok(turn));
-            });
+        turns.iter().for_each(|turn| {
+            let mut w = Writer::new();
+            w.put(turn);
+            let bytes = w.finish();
+            assert_eq!(
+                Reader::new(&bytes).get::<Turn>(),
+                Ok(turn.clone())
+            );
+        });
+        let impossible = |role: &[u64], state: &[u64]| {
+            let mut w = Writer::new();
+            role.iter()
+                .for_each(|n| w.uint(*n));
+            state
+                .iter()
+                .for_each(|n| w.uint(*n));
+            let bytes = w.finish();
+            Reader::new(&bytes).get::<Turn>()
+        };
+        assert!(
+            impossible(&[1, 0], &[0]).is_err(),
+            "a reply being written"
+        );
+        assert!(
+            impossible(&[0], &[3, 0, 0]).is_err(),
+            "a question sealed bare"
+        );
         let reply = Reply {
             blocks: vec![Block::Para(vec![Inline::Text("Yes.".into())])],
             source: "Yes.".into(),

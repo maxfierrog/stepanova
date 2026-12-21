@@ -136,8 +136,6 @@ mod test {
 
     use stepanova_core::wire::Request;
 
-    use crate::Caller;
-
     #[test]
     fn a_device_is_answered_once_paired_by_a_code_from_the_server() {
         let dir = env::temp_dir().join(format!("pair-{}", process::id()));
@@ -145,7 +143,7 @@ mod test {
         let service = Arc::new(Service::open(&dir).unwrap());
         let device = DeviceID::new([4; 16]);
         let [far, near] =
-            [false, true].map(|local| Caller { token: None, local });
+            [false, true].map(|local| service.caller(None, local));
         let feed = || Request::Feed {
             since: 0,
             wait: false,
@@ -196,10 +194,7 @@ mod test {
         let Response::Grant(token) = service.serve(pair(&typed), &far) else {
             panic!("a token for the code as typed");
         };
-        let paired = Caller {
-            token: Some(token),
-            local: false,
-        };
+        let paired = service.caller(Some(&token), false);
         let answered = service.serve(feed(), &paired);
         assert!(
             matches!(answered, Response::Feed { .. }),
@@ -211,10 +206,7 @@ mod test {
             Some(Again::Never),
             "a code serves once"
         );
-        let stranger = Caller {
-            token: Some("guess".into()),
-            local: false,
-        };
+        let stranger = service.caller(Some("guess"), false);
         assert_eq!(
             again(&service.serve(feed(), &stranger)),
             Some(Again::Allowed)
@@ -225,7 +217,7 @@ mod test {
                 .unwrap()
                 .opened(),
         );
-        let answered = open.serve(feed(), &far);
+        let answered = open.serve(feed(), &open.caller(None, false));
         assert!(
             matches!(answered, Response::Feed { .. }),
             "open to all"

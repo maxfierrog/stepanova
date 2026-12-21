@@ -41,12 +41,15 @@ use crate::search::OPEN;
 const LAYOUT: i64 = 1;
 /// The step from the first layout to the next: jobs lose their feed
 /// sequence and gain their tries, and the job rows of the feed go (an
-/// item's first byte is its tag; 4 was a job's).
+/// item's first byte is its tag; 4 was a job's). It records the layout it
+/// leads to, [`LAYOUT`] 1, in the same transaction, so that a crash never
+/// leaves the step taken but not recorded, to be taken again.
 const FIRST: &str = "
     BEGIN;
     ALTER TABLE jobs DROP COLUMN seq;
     ALTER TABLE jobs ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
     DELETE FROM feed WHERE substr(item, 1, 1) = x'04';
+    PRAGMA user_version = 1;
     COMMIT;
 ";
 

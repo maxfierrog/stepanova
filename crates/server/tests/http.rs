@@ -64,6 +64,42 @@ fn bearing(request: ureq::Request, token: Option<&str>) -> ureq::Request {
 }
 
 #[test]
+fn what_a_browser_sends_and_envelopes_too_large_are_refused() {
+    let base = served("gate");
+    let hello = seal(&Message::Request(Request::Pairing));
+    let post = || ureq::post(&format!("{base}{MESSAGES}"));
+    let headers = [
+        ("Origin", "http://example.org"),
+        ("Sec-Fetch-Site", "cross-site"),
+    ];
+    headers
+        .into_iter()
+        .for_each(|(name, value)| {
+            let sent = post()
+                .set(name, value)
+                .send_bytes(&hello);
+            assert!(
+                matches!(sent, Err(ureq::Error::Status(403, _))),
+                "{name}"
+            );
+        });
+    assert!(
+        post().send_bytes(&hello).is_ok(),
+        "a device is answered"
+    );
+    let large = vec![0; 17 << 20];
+    let sent = post().send_bytes(&large);
+    let refused = matches!(
+        sent,
+        Err(ureq::Error::Status(413, _) | ureq::Error::Transport(_))
+    );
+    assert!(
+        refused,
+        "an envelope too large, answered or cut short"
+    );
+}
+
+#[test]
 fn objects_and_envelopes_cross_the_link_once_paired() {
     let base = served("link");
     let bytes = b"an object";

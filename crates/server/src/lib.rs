@@ -12,9 +12,9 @@
 
 pub mod agent;
 pub mod claude;
-pub mod db;
+mod db;
 pub mod http;
-pub mod ink;
+mod ink;
 mod jobs;
 pub mod math;
 mod pair;
@@ -109,13 +109,12 @@ pub struct Service {
     open: bool,
 }
 
-/// Who sent a request, as the network tells: the token it carried, if
-/// any, and whether it came from the server's own computer.
-pub struct Caller {
-    /// The token it carried.
-    pub token: Option<String>,
-    /// Whether it came from the server's own computer.
-    pub local: bool,
+/// Who sent a request, as the network tells: whether the server answers
+/// it, by the token it carried (or why that cannot be told), and whether
+/// it came from the server's own computer.
+pub(crate) struct Caller {
+    pub(crate) allowed: Result<bool, String>,
+    pub(crate) local: bool,
 }
 
 /* IMPLEMENTATIONS */
@@ -164,16 +163,24 @@ impl Service {
         }
     }
 
+    /// Who sent a request carrying `token`, if any, from the server's own
+    /// computer if `local`.
+    pub(crate) fn caller(&self, token: Option<&str>, local: bool) -> Caller {
+        let allowed = self
+            .allows(token)
+            .map_err(|e| format!("{e:#}"));
+        Caller { allowed, local }
+    }
+
     /// Answers `request` from `caller`: a device the server does not
     /// answer (see [`Service::allows`]) only its hello and its pairing,
     /// and a code only to the server's own computer.
-    pub fn serve(
+    pub(crate) fn serve(
         self: &Arc<Self>,
         request: Request,
         caller: &Caller,
     ) -> Response {
-        let allowed = self.allows(caller.token.as_deref());
-        match (&request, allowed) {
+        match (&request, &caller.allowed) {
             (Request::Pairing, _) if !caller.local => Response::refused(
                 Again::Never,
                 "A code is given only on the server's own computer.",
@@ -187,11 +194,12 @@ impl Service {
                 Again::Allowed,
                 "This device is not paired with the server.",
             ),
-            (_, Err(e)) => Response::refused(Again::Later, format!("{e:#}")),
+            (_, Err(why)) => Response::refused(Again::Later, why.clone()),
         }
     }
 
-    /// Answers `request`, as from a device the server answers.
+    /// Answers `request`, as from a device the server answers: the trusted
+    /// path, in the same process, that the network never takes.
     pub fn handle(self: &Arc<Self>, request: Request) -> Response {
         self.answer(request)
             .unwrap_or_else(|e| {
@@ -401,7 +409,8 @@ impl Service {
     }
 }
 
-/// The identity the server keeps in `dir`, made at random the first time.
+/// The identity the server keeps in `dir`, made at random the first time
+/// and written whole or not at all.
 fn identity(dir: &Path) -> Result<DeviceID> {
     let path = dir.join("id");
     if let Ok(bytes) = fs::read(&path) {
@@ -413,9 +422,12 @@ fn identity(dir: &Path) -> Result<DeviceID> {
     let raw: [u8; 16] = random(16)?
         .try_into()
         .map_err(|_| anyhow!("Too few random bytes."))?;
-    let mut file = File::create(&path)?;
+    let written = dir.join("id.tmp");
+    let mut file = File::create(&written)?;
     file.write_all(&raw)?;
     file.sync_all()?;
+    fs::rename(&written, &path)?;
+    File::open(dir)?.sync_all()?;
     Ok(DeviceID::new(raw))
 }
 

@@ -3,26 +3,36 @@
 //! The server on the network: envelopes on one route, each a sealed request
 //! answered by a sealed response, and raw objects on another, read by hash
 //! and written to their hash, refused if their bytes are not that object.
-//! A device carries its token as a bearer token; objects are read and
-//! written only for a device the server answers (401 otherwise). A request
-//! comes from the server's own computer if it comes from a loopback
-//! address, or from the very address it reached, as a connection from the
-//! same host does. The service's work runs off the network's threads.
+//! A device carries its token as a bearer token. One gate resolves who
+//! sent each request before its body is read: it refuses any a browser
+//! sent, as a page could, since devices never send the headers browsers
+//! do; and objects are read and written only for a device the server
+//! answers (401 otherwise). An envelope is capped in size; an object is
+//! not. A request comes from the server's own computer if it comes from a
+//! loopback address, or from the very address it reached, as a connection
+//! from the same host does. The service's work runs off the network's
+//! threads.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Result;
+use axum::Extension;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ConnectInfo;
 use axum::extract::DefaultBodyLimit;
 use axum::extract::Path;
+use axum::extract::Request;
 use axum::extract::State;
 use axum::extract::connect_info::Connected;
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
+use axum::http::header::ORIGIN;
+use axum::middleware::Next;
+use axum::middleware::from_fn_with_state;
+use axum::response::Response as Answer;
 use axum::routing::get;
 use axum::routing::post;
 use axum::serve as answer;
@@ -40,6 +50,13 @@ use tokio::task;
 
 use crate::Caller;
 use crate::Service;
+
+/* CONSTANTS */
+
+/// The largest an envelope may be, in bytes: objects travel apart.
+const ENVELOPE: usize = 16 << 20;
+/// The header a browser sends with every request a page makes.
+const FETCH: &str = "sec-fetch-site";
 
 /* API STRUCTURES */
 
@@ -76,10 +93,16 @@ impl Link {
 /// Serves `service` on `listener` until the process ends.
 pub async fn serve(service: Arc<Service>, listener: TcpListener) -> Result<()> {
     let objects = format!("{OBJECTS}{{hash}}");
-    let routes = Router::new()
+    let envelopes = Router::new()
         .route(MESSAGES, post(message))
+        .layer(DefaultBodyLimit::max(ENVELOPE));
+    let raw = Router::new()
         .route(&objects, get(fetch).put(store))
-        .layer(DefaultBodyLimit::disable())
+        .layer(DefaultBodyLimit::disable());
+    let gated = from_fn_with_state(Arc::clone(&service), gate);
+    let routes = envelopes
+        .merge(raw)
+        .layer(gated)
         .with_state(service)
         .into_make_service_with_connect_info::<Link>();
     answer(listener, routes).await?;
@@ -91,19 +114,45 @@ pub async fn bind(address: SocketAddr) -> Result<TcpListener> {
     Ok(TcpListener::bind(address).await?)
 }
 
+/// Resolves who sent `request`, before its body is read, and hands it on
+/// with them; refuses one a browser sent, and an object's to a device the
+/// server does not answer.
+async fn gate(
+    State(service): State<Arc<Service>>,
+    ConnectInfo(link): ConnectInfo<Link>,
+    mut request: Request,
+    next: Next,
+) -> Result<Answer, StatusCode> {
+    let headers = request.headers();
+    if headers.contains_key(ORIGIN) || headers.contains_key(FETCH) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let (token, local) = (token(headers), link.local());
+    let caller =
+        task::spawn_blocking(move || service.caller(token.as_deref(), local))
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let raw = request
+        .uri()
+        .path()
+        .starts_with(OBJECTS);
+    if raw && caller.allowed != Ok(true) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    request
+        .extensions_mut()
+        .insert(Arc::new(caller));
+    Ok(next.run(request).await)
+}
+
 /// Answers a sealed request with a sealed response.
 async fn message(
     State(service): State<Arc<Service>>,
-    ConnectInfo(link): ConnectInfo<Link>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Arc<Caller>>,
     body: Bytes,
 ) -> (StatusCode, Vec<u8>) {
     let Ok(Message::Request(request)) = open::<Message>(&body) else {
         return (StatusCode::BAD_REQUEST, Vec::new());
-    };
-    let caller = Caller {
-        token: token(&headers),
-        local: link.local(),
     };
     let answered =
         task::spawn_blocking(move || service.serve(request, &caller)).await;
@@ -112,18 +161,12 @@ async fn message(
     (StatusCode::OK, seal(&Message::Response(response)))
 }
 
-/// Object `hash`, if the server holds it and answers the device.
+/// Object `hash`, if the server holds it.
 async fn fetch(
     State(service): State<Arc<Service>>,
     Path(hash): Path<String>,
-    headers: HeaderMap,
 ) -> Result<Vec<u8>, StatusCode> {
     let hash = Hash::parse(&hash).ok_or(StatusCode::BAD_REQUEST)?;
-    let token = token(&headers);
-    let allowed = service.allows(token.as_deref());
-    if !allowed.unwrap_or(false) {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
     let found = task::spawn_blocking(move || service.get(hash)).await;
     found
         .ok()
@@ -131,24 +174,15 @@ async fn fetch(
         .ok_or(StatusCode::NOT_FOUND)
 }
 
-/// Stores the body as object `hash`, if it is that object and the server
-/// answers the device.
+/// Stores the body as object `hash`, if it is that object.
 async fn store(
     State(service): State<Arc<Service>>,
     Path(hash): Path<String>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> StatusCode {
     let Some(hash) = Hash::parse(&hash) else {
         return StatusCode::BAD_REQUEST;
     };
-    let token = token(&headers);
-    if !service
-        .allows(token.as_deref())
-        .unwrap_or(false)
-    {
-        return StatusCode::UNAUTHORIZED;
-    }
     let stored = task::spawn_blocking(move || service.put(hash, &body)).await;
     match stored {
         Ok(Ok(())) => StatusCode::NO_CONTENT,

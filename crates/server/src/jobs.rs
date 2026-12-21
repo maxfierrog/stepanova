@@ -116,12 +116,12 @@ impl Service {
             db.work(ask.ticket, ask.session, failed.clone())?;
             return Ok(Response::Job(failed));
         }
-        drop(db);
         let stop = Arc::new(AtomicBool::new(false));
         self.running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(ask.ticket, Arc::clone(&stop));
+        drop(db);
         let service = Arc::clone(self);
         let answerer = Arc::clone(&agent.answerer);
         thread::spawn(move || service.run(&ask, &version, &answerer, &stop));
@@ -225,11 +225,11 @@ impl Service {
             Ok(Err(e)) => JobState::Failed(format!("{e:#}")),
             Ok(Ok(answer)) => JobState::Done(answer),
         };
+        let mut db = self.tables();
         self.running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&ask.ticket);
-        let mut db = self.tables();
         let running = matches!(
             db.job(&ask.ticket),
             Ok(Some((JobState::Running, _)))

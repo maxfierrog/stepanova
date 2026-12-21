@@ -19,8 +19,13 @@ use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::digest::Print;
 use crate::hash::DeviceID;
 use crate::hash::Hash;
+
+/* CONSTANTS */
+
+const PRINT: u16 = 2;
 
 /* ENUMERATIONS */
 
@@ -48,9 +53,13 @@ pub struct Semver {
     pub patch: u32,
 }
 
-/// A version the author minted: a number naming a checkpoint.
+/// A version the author minted: a number naming a checkpoint, and the
+/// digest of what that checkpoint holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mint {
+    /// The digest of the document it names; none for versions minted
+    /// before digests.
+    pub print: Option<Print>,
     /// What the author said of it, perhaps nothing.
     pub message: String,
     /// Its number.
@@ -128,11 +137,13 @@ impl fmt::Display for Semver {
     }
 }
 
-/// Whether `head` is what the latest of `mints` names: nothing to mint.
-pub fn fresh(head: &Hash, mints: &[Mint]) -> bool {
+/// Whether a document whose content has digest `print` is what the
+/// latest of `mints` holds: nothing to mint.
+pub fn fresh(print: &Print, mints: &[Mint]) -> bool {
     mints
         .last()
-        .is_some_and(|mint| mint.head == *head)
+        .and_then(|mint| mint.print)
+        .is_some_and(|last| last == *print)
 }
 
 impl Encode for Semver {
@@ -163,7 +174,15 @@ impl Encode for Mint {
         w.hash(&self.head);
         w.str(&self.message);
         w.put(&self.time);
-        w.put(&Ext::default());
+        let ext = match self.print {
+            Some(print) => {
+                let mut value = Writer::new();
+                value.put(&print);
+                Ext::default().with(PRINT, value.finish())
+            },
+            None => Ext::default(),
+        };
+        w.put(&ext);
     }
 }
 
@@ -173,10 +192,16 @@ impl Decode for Mint {
         let head = r.hash()?;
         let message = r.str()?;
         let time: Stamp = r.get()?;
-        r.get::<Ext>()?;
+        let ext: Ext = r.get()?;
+        let print = ext.get(PRINT).and_then(|bytes| {
+            Reader::new(bytes)
+                .get::<Print>()
+                .ok()
+        });
         Ok(Mint {
             message,
             number,
+            print,
             time,
             head,
         })
@@ -267,6 +292,10 @@ mod test {
 
     use crate::codec::open;
     use crate::codec::seal;
+    use crate::digest::digest;
+    use crate::glyph::Body;
+    use crate::glyph::Doc;
+    use crate::glyph::GlyphID;
 
     #[test]
     fn heads_round_trip() {
@@ -302,16 +331,29 @@ mod test {
     }
 
     #[test]
-    fn a_head_is_fresh_only_when_the_latest_version_names_it() {
-        let mint = |head: &[u8]| Mint {
+    fn a_document_is_fresh_only_when_the_latest_version_holds_it() {
+        let doc = |root| Doc::new(root);
+        let (old, new) = (doc(Body::Page), doc(Body::Canvas));
+        let print = |doc: &Doc| digest(doc, GlyphID::ROOT);
+        let mint = |print| Mint {
             message: String::new(),
             number: Semver::default(),
-            head: Hash::of(head),
+            head: Hash::of(b"head"),
             time: Stamp(0),
+            print,
         };
-        let (old, new) = (Hash::of(b"old"), Hash::of(b"new"));
-        assert!(!fresh(&new, &[]));
-        assert!(fresh(&new, &[mint(b"old"), mint(b"new")]));
-        assert!(!fresh(&old, &[mint(b"old"), mint(b"new")]));
+        let (was, now) = (print(&old).unwrap(), print(&new).unwrap());
+        assert!(!fresh(&now, &[]));
+        assert!(fresh(&now, &[mint(Some(was)), mint(Some(now))]));
+        assert!(!fresh(&was, &[mint(Some(was)), mint(Some(now))]));
+        assert!(
+            !fresh(&now, &[mint(None)]),
+            "no digest, not fresh"
+        );
+        let printed = mint(Some(now));
+        let mut sealed = Writer::new();
+        sealed.put(&printed);
+        let bytes = sealed.finish();
+        assert_eq!(Reader::new(&bytes).get::<Mint>(), Ok(printed));
     }
 }

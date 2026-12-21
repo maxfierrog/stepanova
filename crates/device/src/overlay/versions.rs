@@ -569,6 +569,7 @@ mod test {
                 *last = Some(number);
                 Some(Mint {
                     message: format!("Version {n}"),
+                    print: None,
                     head: Digest::of(&n.to_le_bytes()),
                     time: Stamp(0),
                     number,

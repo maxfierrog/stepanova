@@ -12,7 +12,10 @@
 //! them into new documents.
 
 use stepanova_core::codec::Ext;
+use stepanova_core::digest::Print;
+use stepanova_core::digest::digest;
 use stepanova_core::geom;
+use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash as Digest;
@@ -97,7 +100,7 @@ struct Past {
 /// Where the open note stands in the store.
 struct Entry {
     edited: Option<Instant>,
-    head: Option<Digest>,
+    head: Option<(Digest, Print)>,
     doc: Option<DocID>,
     meta: Meta,
     saved: u64,
@@ -409,10 +412,12 @@ impl Desk {
     /// can be minted as it stands.
     pub(crate) fn versions(&mut self, ports: &mut Ports) {
         self.checkpoint(ports);
+        let print = digest(self.note.doc(), GlyphID::ROOT);
         self.entry.head = self
             .entry
             .doc
-            .and_then(|doc| ports.head(doc));
+            .and_then(|doc| ports.head(doc))
+            .zip(print);
         self.versions = Some(Versions::default());
     }
 
@@ -560,7 +565,7 @@ impl Desk {
         let changed = self
             .entry
             .head
-            .is_some_and(|head| !version::fresh(&head, mints));
+            .is_some_and(|(_, print)| !version::fresh(&print, mints));
         Timeline {
             past: self
                 .past
@@ -575,11 +580,13 @@ impl Desk {
     /// Mints the working copy as it was checkpointed when the overlay
     /// opened, unless that is the latest version already.
     fn mint(&mut self, bump: Bump, message: String, ports: &mut Ports) {
-        let (Some(doc), Some(head)) = (self.entry.doc, self.entry.head) else {
+        let (Some(doc), Some((head, print))) =
+            (self.entry.doc, self.entry.head)
+        else {
             return;
         };
         let mints = &mut self.entry.meta.mints;
-        if version::fresh(&head, mints) {
+        if version::fresh(&print, mints) {
             return;
         }
         let last = mints
@@ -587,6 +594,7 @@ impl Desk {
             .map(|mint| mint.number);
         mints.push(Mint {
             number: Semver::next(last, bump),
+            print: Some(print),
             time: docs::now(),
             message,
             head,
@@ -635,7 +643,7 @@ impl Desk {
                     .get(past.n)?
                     .head
             },
-            None => self.entry.head?,
+            None => self.entry.head?.0,
         };
         let (source, now) = (&self.entry.meta, docs::now());
         let meta = Meta {

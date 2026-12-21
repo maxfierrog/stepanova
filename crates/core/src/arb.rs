@@ -12,6 +12,7 @@ use crate::codec::Ext;
 use crate::codec::Object;
 use crate::codec::open;
 use crate::codec::seal;
+use crate::digest::Print;
 use crate::edit::Edit;
 use crate::geom::Point;
 use crate::geom::Rect;
@@ -173,14 +174,16 @@ fn meta() -> impl Strategy<Value = Meta> {
         "[a-z ]{0,8}",
         any::<i64>(),
         any::<[u8; 4]>(),
+        proptest::option::of(any::<[u8; 32]>()),
     )
         .prop_map(
-            |([major, minor, patch], message, time, head)| Mint {
+            |([major, minor, patch], message, time, head, print)| Mint {
                 number: Semver {
                     major,
                     minor,
                     patch,
                 },
+                print: print.map(Print::new),
                 head: Hash::of(&head),
                 time: Stamp(time),
                 message,

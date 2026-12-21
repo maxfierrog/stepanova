@@ -10,6 +10,7 @@ use stepanova_core::codec::Ext;
 use stepanova_core::codec::REVISION;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
+use stepanova_core::digest::digest;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
@@ -17,6 +18,7 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Brush;
+use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Paint;
@@ -151,6 +153,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                 },
                 head: Hash::of(b"first"),
                 time: Stamp(3),
+                print: None,
             },
             Mint {
                 message: String::new(),
@@ -161,10 +164,25 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                 },
                 head: Hash::of(b"second"),
                 time: Stamp(4),
+                print: None,
             },
         ],
         last: None,
         ..meta.clone()
+    };
+    let printed = Meta {
+        mints: vec![Mint {
+            print: digest(&Doc::new(Body::Canvas), GlyphID::ROOT),
+            message: "Printed".into(),
+            number: Semver {
+                major: 0,
+                minor: 2,
+                patch: 0,
+            },
+            head: Hash::of(b"third"),
+            time: Stamp(5),
+        }],
+        ..versioned.clone()
     };
     let profile = Profile {
         settings: Settings {
@@ -196,6 +214,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("head", seal(&head)),
         ("refs", seal(&refs)),
         ("versioned meta", seal(&versioned)),
+        ("printed meta", seal(&printed)),
     ]
 }
 
@@ -232,7 +251,7 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         "insert" | "remove" | "batch" => open::<Edit>(bytes)
             .ok()
             .map(|v| seal(&v)),
-        "meta" | "versioned meta" => open::<Meta>(bytes)
+        "meta" | "versioned meta" | "printed meta" => open::<Meta>(bytes)
             .ok()
             .map(|v| seal(&v)),
         "profile" => open::<Profile>(bytes)

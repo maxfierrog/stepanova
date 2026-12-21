@@ -970,6 +970,7 @@ mod test {
         let (head, then) = minted.unwrap();
         let mint = Mint {
             message: "First".into(),
+            print: None,
             number: Semver::next(None, Bump::Minor),
             time: Stamp(5),
             head,

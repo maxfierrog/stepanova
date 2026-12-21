@@ -1037,11 +1037,19 @@ mod test {
         );
         tap(&mut app, version(versions::Id::Close));
         act(&mut app, Report::Stroke(2, stroke()));
+        tap(&mut app, Id::Canvas(panels::Id::Undo));
+        tap(&mut app, Id::Canvas(panels::Id::Version));
+        assert!(
+            spot(&app, version(versions::Id::Working)).is_none(),
+            "an edit undone changes nothing"
+        );
+        tap(&mut app, version(versions::Id::Close));
+        act(&mut app, Report::Stroke(3, stroke()));
         assert_eq!(app.desk.len(), 2);
         tap(&mut app, Id::Canvas(panels::Id::Version));
         tap(&mut app, version(versions::Id::Version(0)));
         tap(&mut app, version(versions::Id::Close));
-        act(&mut app, Report::Stroke(3, stroke()));
+        act(&mut app, Report::Stroke(4, stroke()));
         assert_eq!(app.desk.len(), 2, "a past version takes no ink");
         assert!(spot(&app, Id::Canvas(panels::Id::Undo)).is_none());
         tap(&mut app, Id::Canvas(panels::Id::Version));

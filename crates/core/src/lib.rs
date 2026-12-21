@@ -10,6 +10,7 @@
 #[cfg(test)]
 mod arb;
 pub mod codec;
+pub mod digest;
 pub mod edit;
 pub mod geom;
 pub mod glyph;

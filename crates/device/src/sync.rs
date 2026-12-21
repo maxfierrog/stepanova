@@ -397,8 +397,9 @@ impl Mirror {
     }
 
     /// Fetches into `fetched` checkpoint `head`, its tree, and the files
-    /// that tree names which neither the device nor `fetched` holds.
-    /// Returns the tree.
+    /// that tree names which neither the device nor `fetched` holds, then
+    /// the same of the versions its links stamp, as far as the server holds
+    /// them. Returns the tree.
     fn shown(&self, head: Hash, fetched: &mut Fetched) -> Result<Tree> {
         let checkpoint = self.remote.get(head)?;
         let name = open::<Head>(&checkpoint)?.tree;
@@ -416,6 +417,14 @@ impl Mirror {
                 fetched.insert(file, self.remote.get(file)?);
                 anyhow::Ok(())
             })?;
+        let linked = tree
+            .heads()
+            .into_iter()
+            .filter(|linked| !fetched.contains_key(linked))
+            .collect();
+        self.lacks(linked)?
+            .into_iter()
+            .for_each(|linked| drop(self.shown(linked, fetched)));
         Ok(tree)
     }
 

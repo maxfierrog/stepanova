@@ -386,6 +386,17 @@ impl Tree {
             .collect()
     }
 
+    /// Every version the links of the tree stamp.
+    pub fn heads(&self) -> Vec<Hash> {
+        self.named()
+            .into_iter()
+            .filter_map(|named| match named {
+                Named::Head(hash) => Some(hash),
+                Named::File(_) => None,
+            })
+            .collect()
+    }
+
     /// A glyph without kids.
     pub fn leaf(id: GlyphID, body: Body) -> Self {
         Self {

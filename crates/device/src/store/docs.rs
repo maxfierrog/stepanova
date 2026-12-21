@@ -1118,19 +1118,45 @@ impl Store {
         Ok(chain)
     }
 
-    /// Checkpoint `head`, its tree, and the files the tree names.
+    /// Checkpoint `head`, its tree, the files the tree names, and the same
+    /// of every version its links stamp, and theirs in turn, as far as the
+    /// store holds them.
     fn shown(&self, head: Hash) -> Result<Vec<Hash>> {
-        let checkpoint: Head = open(&self.objects.read(&head)?)?;
-        let tree: Tree = open(
+        let mut seen = HashSet::new();
+        let mut work = vec![head];
+        let mut shown = Vec::new();
+        while let Some(head) = work.pop() {
+            if !seen.insert(head) {
+                continue;
+            }
+            let Some((name, tree)) = self.checkpointed(head) else {
+                continue;
+            };
+            shown.extend(
+                [head, name]
+                    .into_iter()
+                    .chain(tree.files()),
+            );
+            work.extend(tree.heads());
+        }
+        if !seen.is_empty() && shown.is_empty() {
+            bail!("Checkpoint {head} cannot be read.");
+        }
+        Ok(shown)
+    }
+
+    /// The name of checkpoint `head`'s tree, and the tree, if the store
+    /// holds them and they read.
+    fn checkpointed(&self, head: Hash) -> Option<(Hash, Tree)> {
+        let checkpoint: Head = open(&self.objects.read(&head).ok()?).ok()?;
+        let tree = open(
             &self
                 .objects
-                .read(&checkpoint.tree)?,
-        )?;
-        let files = tree.files();
-        Ok([head, checkpoint.tree]
-            .into_iter()
-            .chain(files)
-            .collect())
+                .read(&checkpoint.tree)
+                .ok()?,
+        )
+        .ok()?;
+        Some((checkpoint.tree, tree))
     }
 
     /// Records what the server took of a push of `doc`: its new base, and
@@ -1826,6 +1852,15 @@ mod test {
         assert!(
             version(&tasks).is_some(),
             "kept by the checkpoint"
+        );
+        let (reply, answer) = channel();
+        tasks
+            .send(Task::Outbox { reply, doc: note })
+            .unwrap();
+        let outbox = answer.recv().unwrap().unwrap();
+        assert!(
+            outbox.hashes.contains(&head),
+            "and backed up with the note that links it"
         );
         drop(tasks);
         worker.join().unwrap();

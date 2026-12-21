@@ -51,6 +51,10 @@ const HEADING: f32 = 500.0;
 const REGULAR: f32 = 400.0;
 /// The tone of code: 0 is black, 255 white.
 const GREY: u8 = 96;
+/// How many spaces wide a tab's gap is.
+const TAB: f32 = 4.0;
+/// What parts words in a line.
+const GAPS: [char; 2] = [' ', '\t'];
 
 /* ENUMERATIONS */
 
@@ -87,8 +91,10 @@ enum Piece {
         size: (f32, f32),
         depth: f32,
     },
-    /// A space this wide.
+    /// A gap this wide, dropped where a row starts or ends.
     Space(f32),
+    /// The gap starting a line of code, this wide, which a row keeps.
+    Indent(f32),
     /// The end of a line.
     Break,
 }
@@ -181,14 +187,9 @@ fn one(
         },
         Block::Code { text, .. } => {
             let style = Style { tone: GREY, ..body };
-            let words = vec![Inline::Text(text.trim_end().to_owned())];
             let room = span.1 - span.0;
-            lines(
-                &pieces(&words, style, at, room),
-                span,
-                style,
-                marks,
-            )
+            let laid = indented(words(text.trim_end(), style, (at, room)));
+            lines(&laid, span, style, marks)
         },
         Block::Math(figure) => {
             let (wide, tall) = scaled(figure, size, span.1 - span.0);
@@ -374,40 +375,72 @@ fn pieces(runs: &[Inline], style: Style, at: u32, room: f32) -> Vec<Piece> {
         .collect()
 }
 
-/// `text` as words and the spaces and breaks between them, its characters
-/// counted in the plain text from `at`, a word wider than `room` cut.
+/// `text` as words and the gaps and breaks between them, its characters
+/// counted in the plain text from `at`, a word wider than `room` cut. A
+/// space's gap is as wide as a space, and a tab's as [`TAB`] spaces.
 fn words(text: &str, style: Style, (at, room): (u32, f32)) -> Vec<Piece> {
     let set =
         |text: &str| Line::set(style.face, text, style.size, style.weight);
     let space = set(" ").width;
+    let shaped = |(at, part): (u32, &str)| {
+        let word = part.trim_end_matches(GAPS);
+        let gap = part[word.len()..]
+            .chars()
+            .next()
+            .map(|gap| match gap {
+                '\t' => Piece::Space(TAB * space),
+                _ => Piece::Space(space),
+            });
+        cut(word, room, &set)
+            .into_iter()
+            .scan(at, |at, (part, line)| {
+                let start = *at;
+                *at += chars(part);
+                let (tone, chars) = (style.tone, (start, *at));
+                Some(Piece::Word { chars, line, tone })
+            })
+            .chain(gap)
+            .collect::<Vec<Piece>>()
+    };
     text.split('\n')
         .scan(at, counted)
         .enumerate()
         .flat_map(|(n, (at, line))| {
             let broken = (n > 0).then_some(Piece::Break);
             let parts = line
-                .split(' ')
-                .scan(at, counted)
-                .enumerate()
-                .flat_map(move |(k, (at, word))| {
-                    let gap = (k > 0).then_some(Piece::Space(space));
-                    let shaped = cut(word, room, &set)
-                        .into_iter()
-                        .scan(at, move |at, (part, line)| {
-                            let start = *at;
-                            *at += chars(part);
-                            let tone = style.tone;
-                            let chars = (start, *at);
-                            Some(Piece::Word { chars, line, tone })
-                        });
-                    gap.into_iter().chain(shaped)
-                });
+                .split_inclusive(GAPS)
+                .scan(at, |at, part| {
+                    let start = *at;
+                    *at += chars(part);
+                    Some((start, part))
+                })
+                .flat_map(shaped);
             broken
                 .into_iter()
                 .chain(parts)
                 .collect::<Vec<Piece>>()
         })
         .collect()
+}
+
+/// `pieces` with the gaps starting each line made one indent.
+fn indented(pieces: Vec<Piece>) -> Vec<Piece> {
+    pieces
+        .into_iter()
+        .fold(Vec::new(), |mut kept, piece| {
+            let start = matches!(
+                kept.last(),
+                None | Some(Piece::Break | Piece::Indent(_))
+            );
+            match (piece, kept.last_mut()) {
+                (Piece::Space(wide), Some(Piece::Indent(at))) => *at += wide,
+                (Piece::Space(wide), _) if start => {
+                    kept.push(Piece::Indent(wide))
+                },
+                (piece, _) => kept.push(piece),
+            }
+            kept
+        })
 }
 
 /// `word` shaped by `set`, in parts no wider than `room` where it must be
@@ -524,7 +557,7 @@ fn place(
                 let y = baseline + depth - size.1;
                 push_figure(marks, figure.object, (x, y, size.0, size.1));
             },
-            Piece::Space(_) | Piece::Break => {},
+            Piece::Space(_) | Piece::Indent(_) | Piece::Break => {},
         }
         x + width(piece)
     });
@@ -541,7 +574,7 @@ fn extent(row: &[&Piece], size: f32) -> (f32, f32) {
             Piece::Word { line, .. } => {
                 (rise.max(line.ascent), fall.max(-line.descent))
             },
-            Piece::Space(_) | Piece::Break => (rise, fall),
+            Piece::Space(_) | Piece::Indent(_) | Piece::Break => (rise, fall),
         },
     )
 }
@@ -551,7 +584,7 @@ fn width(piece: &Piece) -> f32 {
     match piece {
         Piece::Figure { size, .. } => size.0,
         Piece::Word { line, .. } => line.width,
-        Piece::Space(wide) => *wide,
+        Piece::Space(wide) | Piece::Indent(wide) => *wide,
         Piece::Break => 0.0,
     }
 }
@@ -663,6 +696,53 @@ mod test {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn code_keeps_its_indents_and_a_tab_is_a_gap_four_spaces_wide() {
+        let code = "fn f() {\n    let x;\n\tx\n}";
+        let blocks = vec![Block::Code {
+            lang: String::new(),
+            text: code.into(),
+        }];
+        let laid = flow(&blocks, 1220.0, 30.0);
+        let plain: Vec<char> = code.chars().collect();
+        let words: Vec<(f32, String)> = laid
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Text { at, chars, .. } => Some((at.0, (*chars)?)),
+                _ => None,
+            })
+            .map(|(x, (from, to))| {
+                (
+                    x,
+                    plain[from as usize..to as usize]
+                        .iter()
+                        .collect(),
+                )
+            })
+            .collect();
+        let said: Vec<&str> = words
+            .iter()
+            .map(|(_, word)| word.as_str())
+            .collect();
+        assert_eq!(said, ["fn", "f()", "{", "let", "x;", "x", "}"]);
+        let space = Line::set(Face::Serif, " ", 30.0, REGULAR).width;
+        let indent = words[3].0 - words[0].0;
+        assert!(
+            (indent - 4.0 * space).abs() < 1.0,
+            "four spaces: {indent}"
+        );
+        let tab = words[5].0 - words[3].0;
+        assert!(
+            tab.abs() < 2.0,
+            "a tab is four spaces, but for the ink"
+        );
+        let prose = vec![Block::Para(vec![text("a\tb")])];
+        let xs = texts(&flow(&prose, 1220.0, 30.0));
+        assert_eq!(xs.len(), 2, "nothing drawn for the tab");
+        assert!(xs[1].0 - xs[0].0 > 4.0 * space, "a wide gap");
     }
 
     #[test]

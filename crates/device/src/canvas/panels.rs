@@ -17,6 +17,7 @@ use stepanova_core::hash::Hash as Digest;
 
 use std::hash::Hash;
 
+use crate::canvas::buffer::Buffer;
 use crate::canvas::buffer::Entry;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
@@ -125,7 +126,7 @@ pub(crate) enum Tool {
 /// One place in a panel.
 #[derive(Clone, Copy, Debug)]
 enum Slot<'a> {
-    Entry(usize, &'a Entry),
+    Entry(usize, &'a Entry, bool),
     Width(Width),
     Color(Color),
     Tool(Tool),
@@ -146,7 +147,6 @@ enum Slot<'a> {
 pub(crate) struct Kit {
     pub(crate) panels: Panels,
     pub(crate) before: Tool,
-    pub(crate) entry: usize,
     pub(crate) held: Tool,
     pub(crate) pen: Pen,
 }
@@ -213,10 +213,6 @@ impl Kit {
                 self.held = tool;
                 Some(self.nib())
             },
-            Id::Entry(n) => {
-                self.entry = n;
-                None
-            },
             Id::Width(width) => {
                 self.pen.width = width;
                 self.armed()
@@ -238,7 +234,7 @@ impl Kit {
                 None
             },
             Id::Panel(_) | Id::Undo | Id::Redo | Id::Version => None,
-            Id::Paging(_) | Id::Page | Id::Contents => None,
+            Id::Paging(_) | Id::Page | Id::Contents | Id::Entry(_) => None,
         }
     }
 }
@@ -249,13 +245,13 @@ pub(crate) fn view<I>(
     scene: &mut Scene<I>,
     size: (i32, i32),
     kit: &Kit,
-    (pages, entries): (Option<(usize, usize)>, &[Entry]),
+    (pages, buffer): (Option<(usize, usize)>, &Buffer),
     access: Access,
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
     let past = matches!(access, Access::Past(_));
-    markup(scene, size, kit, entries, past);
+    markup(scene, size, kit, buffer, past);
     edit(scene, size, kit, past);
     if let Some(pages) = pages {
         reading(scene, size, kit, pages);
@@ -391,7 +387,7 @@ fn markup<I>(
     scene: &mut Scene<I>,
     size: (i32, i32),
     kit: &Kit,
-    entries: &[Entry],
+    buffer: &Buffer,
     past: bool,
 ) where
     I: Copy + Eq + Hash + From<Id>,
@@ -419,6 +415,8 @@ fn markup<I>(
         .chain([Slot::Rule])
         .chain(COLORS.map(Slot::Color))
         .filter(|_| kit.panels.params && !past);
+    let entries = buffer.entries();
+    let chosen = buffer.chosen().map(|(n, _)| n);
     let pasting = kit.held.places() && !past && !entries.is_empty();
     let buffer = [Slot::Rule]
         .into_iter()
@@ -426,7 +424,7 @@ fn markup<I>(
             entries
                 .iter()
                 .enumerate()
-                .map(|(n, e)| Slot::Entry(n, e)),
+                .map(|(n, e)| Slot::Entry(n, e, chosen == Some(n))),
         )
         .filter(|_| pasting);
     let slots: Vec<Slot> = tools
@@ -549,10 +547,10 @@ fn place<I>(
         },
         Slot::Grip => widget::grip(scene, Id::Grip(bar).into(), area, axis),
         Slot::Rule => widget::rule(scene, Id::Panel(bar).into(), area),
-        Slot::Entry(n, entry) => {
+        Slot::Entry(n, entry, chosen) => {
             let id = Id::Entry(n).into();
             let mini = (entry.mini.as_ref(), entry.linked());
-            widget::entry(scene, id, area, mini, n == kit.entry);
+            widget::entry(scene, id, area, mini, chosen);
         },
         Slot::Paging(_) | Slot::Page | Slot::Contents => {},
     }
@@ -577,7 +575,7 @@ mod test {
             &mut scene,
             (1620, 2160),
             kit,
-            (None, &[]),
+            (None, &Buffer::default()),
             Access::Write,
         );
         scene

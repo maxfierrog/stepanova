@@ -299,7 +299,6 @@ impl Desk {
     /// Lets go of the buffer entries taken from `docs`, which are gone.
     pub(crate) fn forget(&mut self, docs: &[DocID], ports: &Ports) {
         if self.buffer.forget(docs) {
-            self.kit.entry = 0;
             ports.buffer(self.buffer.kept());
         }
     }
@@ -556,10 +555,10 @@ impl Desk {
             .next()
             .map(|spot| spot.at);
         let writable = self.access().writable() && self.sheet.reading.is_none();
-        let entries = self.buffer.entries();
-        let entry = entries
-            .get(self.kit.entry)
-            .or(entries.first());
+        let entry = self
+            .buffer
+            .chosen()
+            .map(|(_, entry)| entry);
         match (entry, at, writable) {
             (Some(entry), Some(at), true) => self
                 .sheet
@@ -699,7 +698,6 @@ impl Desk {
                 if let Some((entry, image)) = entry {
                     self.buffer
                         .take(entry, image.as_ref());
-                    self.kit.entry = 0;
                     ports.buffer(self.buffer.kept());
                 }
                 Some((outline, Class::Mark))
@@ -860,6 +858,10 @@ impl Desk {
     ) -> Option<(Area, Class)> {
         match id {
             panels::Id::Paging(turn) => self.turn(turn, ports, size),
+            panels::Id::Entry(n) => {
+                self.buffer.choose(n);
+                None
+            },
             panels::Id::Contents => {
                 let reading = self.sheet.reading.as_ref()?;
                 if !reading.contents().is_empty() {
@@ -1111,12 +1113,11 @@ impl Desk {
                 let at = (max.x + TAB.0, min.y - TAB.1);
                 widget::link(scene, id, at, Icon::Forward, Some(links.len()));
             });
-        let entries = self.buffer.entries();
         panels::view(
             scene,
             size,
             &self.kit,
-            (self.paging(), entries),
+            (self.paging(), &self.buffer),
             access,
         );
         let title = &self.sheet.entry.meta.title;

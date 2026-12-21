@@ -27,6 +27,7 @@ const SIZE: usize = 6;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Buffer {
     entries: Vec<Entry>,
+    chosen: usize,
 }
 
 /// An entry: a portal, ready to paste.
@@ -55,6 +56,20 @@ impl Buffer {
         self.entries
             .insert(0, Entry { mini, tree });
         self.entries.truncate(SIZE);
+        self.chosen = 0;
+    }
+
+    /// Chooses the `n`th entry, newest first, for the next paste.
+    pub(crate) fn choose(&mut self, n: usize) {
+        if n < self.entries.len() {
+            self.chosen = n;
+        }
+    }
+
+    /// The entry the next paste places, and its place, newest first.
+    pub(crate) fn chosen(&self) -> Option<(usize, &Entry)> {
+        let entry = self.entries.get(self.chosen)?;
+        Some((self.chosen, entry))
     }
 
     /// Lets go of the entries taken from `docs`. Returns whether any were.
@@ -66,7 +81,11 @@ impl Buffer {
                 .map(|portal| portal.origin.path.doc);
             !from.is_some_and(|doc| docs.contains(&doc))
         });
-        self.entries.len() != before
+        let changed = self.entries.len() != before;
+        if changed {
+            self.chosen = 0;
+        }
+        changed
     }
 
     /// The entries, as the store keeps them.
@@ -186,6 +205,20 @@ mod test {
         assert!(buffer.entries()[0].mini.is_some(), "drawn small");
         (1..=10).for_each(|n| buffer.take(taken(100_000 * n, false), None));
         assert_eq!(buffer.entries().len(), SIZE, "the newest six");
+        buffer.choose(2);
+        assert_eq!(buffer.chosen().map(|(n, _)| n), Some(2), "chosen");
+        buffer.choose(SIZE);
+        assert_eq!(
+            buffer.chosen().map(|(n, _)| n),
+            Some(2),
+            "none past the end"
+        );
+        buffer.take(taken(9_000_000, false), None);
+        assert_eq!(
+            buffer.chosen().map(|(n, _)| n),
+            Some(0),
+            "the newest"
+        );
         buffer.forget(&[DocID::new([2; 16])]);
         assert_eq!(buffer.entries().len(), SIZE, "from elsewhere");
         buffer.forget(&[DocID::new([1; 16])]);

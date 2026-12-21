@@ -871,8 +871,9 @@ mod test {
         assert!(shelf.cards().is_empty());
         let meta = tasks.try_recv();
         let hidden = Change::Hidden(true);
+        let hides = |changes: &Vec<Change>| changes.contains(&hidden);
         assert!(
-            matches!(meta, Ok(Task::Entry { changes, .. }) if changes.contains(&hidden))
+            matches!(meta, Ok(Task::Entry { changes, .. }) if hides(&changes))
         );
         shelf.choose(select::Id::Undo, &ports);
         assert_eq!(shelf.cards().len(), 1);

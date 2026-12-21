@@ -5,7 +5,8 @@
 //! entries are full rows, and the section being read is marked by a bar and
 //! set in medium; nested entries are indented under a dash, in grey. Tapping
 //! an entry goes to its page; a drag scrolls the entries by whole rows; the
-//! close button or a tap outside closes the card. A thin white margin stops the page beneath short of its border.
+//! close button or a tap outside closes the card. A thin white margin stops
+//! the page beneath short of its border.
 
 use std::hash::Hash;
 

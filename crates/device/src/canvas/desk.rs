@@ -625,7 +625,8 @@ impl Desk {
 
     /// Chooses what `stroke`, drawn with the selecting instrument in hand,
     /// encloses, which on a PDF's page is never nothing, as the page itself
-    /// is there to take; the stroke itself is wiped. Returns the area to repaint.
+    /// is there to take; the stroke itself is wiped. Returns the area to
+    /// repaint.
     fn select(&mut self, stroke: &Stroke) -> (Area, Class) {
         let view = self.sheet.note.view();
         let wet = Shape::of(stroke, &view).bounds;

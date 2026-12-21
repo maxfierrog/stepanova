@@ -601,7 +601,8 @@ proptest! {
                 return Ok(());
             };
             let after = doc.tree();
-            let pages: Vec<GlyphID> = after.kids.iter().map(|kid| kid.id).collect();
+            let pages: Vec<GlyphID> =
+                after.kids.iter().map(|kid| kid.id).collect();
             let mut sorted = pages.clone();
             sorted.sort();
             prop_assert_eq!(&pages, &sorted, "pages in ascending order");
@@ -617,7 +618,9 @@ proptest! {
     }
 
     #[test]
-    fn a_session_keeps_its_rules_whatever_it_is_sent(edits in vec(session_edit(), 1..32)) {
+    fn a_session_keeps_its_rules_whatever_it_is_sent(
+        edits in vec(session_edit(), 1..32),
+    ) {
         let width = Sp(1 << 20);
         let mut doc = Doc::new(Body::Session(Session { width }));
         edits.iter().for_each(|edit| drop(doc.apply(edit)));

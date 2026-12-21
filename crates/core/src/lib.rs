@@ -9,6 +9,7 @@
 
 #[cfg(test)]
 mod arb;
+pub mod capture;
 pub mod codec;
 pub mod digest;
 pub mod edit;

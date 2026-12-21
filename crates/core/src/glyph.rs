@@ -248,6 +248,27 @@ impl Stroke {
         })
     }
 
+    /// The same stroke moved by `by`.
+    pub fn moved(&self, by: Point) -> Self {
+        let origin = Point::new(
+            Sp(self
+                .origin
+                .x
+                .0
+                .saturating_add(by.x.0)),
+            Sp(self
+                .origin
+                .y
+                .0
+                .saturating_add(by.y.0)),
+        );
+        Self {
+            spots: Arc::clone(&self.spots),
+            origin,
+            ..*self
+        }
+    }
+
     /// The stroke's spots, in order.
     pub fn spots(&self) -> impl Iterator<Item = Spot> + '_ {
         let mut r = Reader::new(&self.spots);
@@ -346,6 +367,20 @@ impl Doc {
     /// The whole document as a tree.
     pub fn tree(&self) -> Tree {
         self.extract(GlyphID::ROOT)
+    }
+
+    /// Glyph `id` and its subtree, detached, if it is there.
+    pub fn tree_of(&self, id: GlyphID) -> Option<Tree> {
+        self.nodes
+            .contains_key(&id)
+            .then(|| self.extract(id))
+    }
+
+    /// The parent of glyph `id`, if it is there; the root is its own.
+    pub fn up(&self, id: GlyphID) -> Option<GlyphID> {
+        self.nodes
+            .get(&id)
+            .map(|node| node.up)
     }
 
     /// The id the next new glyph takes.

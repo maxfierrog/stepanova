@@ -1,0 +1,310 @@
+//! # Capture Module
+//!
+//! Turning a selection into a portal, and a portal into an edit. A lasso or
+//! rectangle drawn over a surface covers the strokes at least half of whose
+//! spots it holds; other kinds wait for their bounds. Capturing
+//! deep copies what it covers into a new portal's snap, moved so that the
+//! shape's bounds start at the origin, with the shape as the portal's mask
+//! and the snap's digest as what was taken. Copy and Link make the same
+//! portal but for its linked bit. Pasting gives the portal fresh ids from
+//! the destination and the place it lands at.
+
+use std::iter;
+
+use crate::digest::subtree;
+use crate::edit::Edit;
+use crate::geom::Place;
+use crate::geom::Point;
+use crate::geom::Rect;
+use crate::geom::Shape;
+use crate::geom::Sp;
+use crate::glyph::Body;
+use crate::glyph::Doc;
+use crate::glyph::GlyphID;
+use crate::glyph::Tree;
+use crate::hash::DocID;
+use crate::path::Path;
+use crate::path::Selector;
+use crate::portal::Form;
+use crate::portal::Origin;
+use crate::portal::Portal;
+use crate::portal::Stamped;
+use crate::version::Stamp;
+
+/* API STRUCTURES */
+
+/// Where a capture comes from: the document, the version of it the copy
+/// is taken from, a line citing it, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// The version taken.
+    pub version: Stamped,
+    /// A line naming the document.
+    pub cite: String,
+    /// The document.
+    pub doc: DocID,
+    /// When it is taken.
+    pub when: Stamp,
+}
+
+/* IMPLEMENTATIONS */
+
+/// The glyphs among the kids of `owner` that `shape` covers, in z-order.
+pub fn covers(doc: &Doc, owner: GlyphID, shape: &Shape) -> Vec<GlyphID> {
+    doc.kids(owner)
+        .iter()
+        .copied()
+        .filter(|kid| {
+            doc.body(*kid)
+                .is_some_and(|body| covered(body, shape))
+        })
+        .collect()
+}
+
+/// A portal holding what `shape` covers on `owner` of `doc`, taken from
+/// `source`, linked if `linked`; none if it covers nothing. Its ids start
+/// from 1, for [`paste`] to replace.
+pub fn capture(
+    doc: &Doc,
+    owner: GlyphID,
+    shape: &Shape,
+    source: &Source,
+    linked: bool,
+) -> Option<Tree> {
+    let kids = covers(doc, owner, shape);
+    if kids.is_empty() {
+        return None;
+    }
+    let bounds = shape.bounds();
+    let back = Point::new(Sp(-bounds.min.x.0), Sp(-bounds.min.y.0));
+    let copies = kids
+        .iter()
+        .filter_map(|kid| moved(&doc.tree_of(*kid)?, back))
+        .collect();
+    let snap = Tree {
+        kids: copies,
+        ..Tree::leaf(GlyphID(0), Body::Snap)
+    };
+    let portal = Portal {
+        origin: Origin {
+            version: source.version,
+            cite: source.cite.clone(),
+            path: Path {
+                sel: Selector::Shape(shape.clone()),
+                chain: chain(doc, owner),
+                doc: source.doc,
+            },
+            when: source.when,
+        },
+        mask: vec![shifted(shape, back)],
+        taken: subtree(&snap),
+        form: Form::Region,
+        linked,
+    };
+    let tree = Tree {
+        kids: vec![snap],
+        ..Tree::leaf(GlyphID(0), Body::Portal(Box::new(portal)))
+    };
+    Some(numbered(tree, &mut 1))
+}
+
+/// The edit that pastes `entry` into `doc` as kid `at` of `parent`, with
+/// fresh ids, sitting at `place`.
+pub fn paste(
+    doc: &Doc,
+    parent: GlyphID,
+    at: u32,
+    entry: &Tree,
+    place: Place,
+) -> Edit {
+    let tree = Tree {
+        place,
+        ..numbered(entry.clone(), &mut doc.next())
+    };
+    Edit::Insert { parent, tree, at }
+}
+
+/// Whether `shape` covers a glyph holding `body`.
+fn covered(body: &Body, shape: &Shape) -> bool {
+    match body {
+        Body::Stroke(stroke) => {
+            let (inside, all) =
+                stroke
+                    .spots()
+                    .fold((0, 0), |(inside, all), spot| {
+                        (
+                            inside + usize::from(shape.holds(spot.at)),
+                            all + 1,
+                        )
+                    });
+            all > 0 && 2 * inside >= all
+        },
+        _ => false,
+    }
+}
+
+/// `tree` moved by `by`: its strokes moved, and anything else left out.
+fn moved(tree: &Tree, by: Point) -> Option<Tree> {
+    match &tree.body {
+        Body::Stroke(stroke) => Some(Tree {
+            body: Body::Stroke(stroke.moved(by)),
+            ..tree.clone()
+        }),
+        _ => None,
+    }
+}
+
+/// `shape` moved by `by`.
+fn shifted(shape: &Shape, by: Point) -> Shape {
+    let at = |p: &Point| Point::new(Sp(p.x.0 + by.x.0), Sp(p.y.0 + by.y.0));
+    match shape {
+        Shape::Lasso(points) => Shape::Lasso(points.iter().map(at).collect()),
+        Shape::Rect(rect) => Shape::Rect(Rect {
+            min: at(&rect.min),
+            max: at(&rect.max),
+        }),
+    }
+}
+
+/// The ids from the root's kid down to `id`.
+fn chain(doc: &Doc, id: GlyphID) -> Vec<GlyphID> {
+    let mut chain: Vec<GlyphID> = iter::successors(Some(id), |at| {
+        (*at != GlyphID::ROOT)
+            .then(|| doc.up(*at))
+            .flatten()
+    })
+    .take_while(|at| *at != GlyphID::ROOT)
+    .collect();
+    chain.reverse();
+    chain
+}
+
+/// `tree` with ids counted from `next` in depth-first order.
+fn numbered(tree: Tree, next: &mut u64) -> Tree {
+    let id = GlyphID(*next);
+    *next += 1;
+    let kids = tree
+        .kids
+        .into_iter()
+        .map(|kid| numbered(kid, next))
+        .collect();
+    Tree { id, kids, ..tree }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::glyph::Brush;
+    use crate::glyph::Paint;
+    use crate::glyph::Spot;
+    use crate::glyph::Stroke;
+    use crate::hash::Hash;
+    use crate::version::Semver;
+
+    fn line(x: i64, y: i64) -> Body {
+        let spot = |x: i64| Spot {
+            at: Point::new(Sp(x), Sp(y)),
+            pressure: 100,
+        };
+        let brush = Brush {
+            version: 1,
+            min: Sp(100),
+            max: Sp(400),
+        };
+        let paint = Paint { tone: 0, color: 0 };
+        Body::Stroke(
+            Stroke::new(
+                brush,
+                paint,
+                &[spot(x), spot(x + 40), spot(x + 80)],
+            )
+            .unwrap(),
+        )
+    }
+
+    fn note(bodies: Vec<Body>) -> Doc {
+        let mut doc = Doc::new(Body::Canvas);
+        bodies
+            .into_iter()
+            .for_each(|body| {
+                let edit = Edit::Insert {
+                    tree: Tree::leaf(GlyphID(doc.next()), body),
+                    at: doc.kids(GlyphID::ROOT).len() as u32,
+                    parent: GlyphID::ROOT,
+                };
+                doc.apply(&edit).unwrap();
+            });
+        doc
+    }
+
+    fn source() -> Source {
+        Source {
+            version: Stamped {
+                number: Semver::default(),
+                head: Hash::of(b"head"),
+            },
+            cite: "Note".into(),
+            doc: DocID::new([1; 16]),
+            when: Stamp(0),
+        }
+    }
+
+    fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Shape {
+        Shape::Rect(Rect {
+            min: Point::new(Sp(x0), Sp(y0)),
+            max: Point::new(Sp(x1), Sp(y1)),
+        })
+    }
+
+    #[test]
+    fn a_shape_covers_strokes_mostly_inside_it() {
+        let doc = note(vec![line(0, 0), line(60, 100), line(500, 0)]);
+        let covered = covers(&doc, GlyphID::ROOT, &rect(-10, -10, 101, 200));
+        assert_eq!(
+            covered,
+            [GlyphID(1), GlyphID(2)],
+            "the middle one by half"
+        );
+        assert!(
+            covers(&doc, GlyphID::ROOT, &rect(1000, 0, 2000, 10)).is_empty()
+        );
+    }
+
+    #[test]
+    fn a_capture_copies_to_the_origin_and_pastes_with_fresh_ids() {
+        let doc = note(vec![line(100, 200)]);
+        let shape = rect(90, 190, 300, 300);
+        let entry =
+            capture(&doc, GlyphID::ROOT, &shape, &source(), true).unwrap();
+        let Body::Portal(portal) = &entry.body else {
+            panic!("a portal");
+        };
+        assert!(portal.linked);
+        assert_eq!(portal.taken, subtree(&entry.kids[0]));
+        let Body::Stroke(copy) = &entry.kids[0].kids[0].body else {
+            panic!("a stroke");
+        };
+        let first = copy.spots().next().unwrap().at;
+        assert_eq!(
+            first,
+            Point::new(Sp(10), Sp(10)),
+            "moved to the mask"
+        );
+        let mut into = note(vec![line(0, 0), line(0, 50)]);
+        let place = Place::new(1, 1, Point::new(Sp(7), Sp(7))).unwrap();
+        let edit = paste(&into, GlyphID::ROOT, 2, &entry, place);
+        into.apply(&edit).unwrap();
+        assert_eq!(into.kids(GlyphID::ROOT).len(), 3);
+        assert!(
+            capture(
+                &doc,
+                GlyphID::ROOT,
+                &rect(0, 0, 5, 5),
+                &source(),
+                false
+            )
+            .is_none()
+        );
+    }
+}

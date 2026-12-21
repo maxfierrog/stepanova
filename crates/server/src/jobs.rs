@@ -49,6 +49,7 @@ use stepanova_core::wire::TierState;
 use tiny_skia::Pixmap;
 
 use crate::Answerer;
+use crate::BUDGET;
 use crate::Service;
 use crate::agent::Fact;
 use crate::agent::Lookups;
@@ -209,11 +210,15 @@ impl Service {
         answerer: &Answerer,
         stop: &AtomicBool,
     ) {
+        let budget = self
+            .agent
+            .as_ref()
+            .map_or(BUDGET, |agent| agent.budget);
         let answered = catch_unwind(AssertUnwindSafe(|| {
             let prompt = self
                 .drawn(version, ask.turn)
                 .ok_or_else(|| anyhow!("That turn asks nothing."))?;
-            self.answered(&prompt, answerer, stop)
+            self.answered(&prompt.within(budget), answerer, stop)
         }));
         let state = match answered {
             Err(_) => JobState::Failed("The server failed.".into()),
@@ -295,14 +300,23 @@ impl Service {
         {
             bail!("The answer nests deeper than a session can hold.");
         }
-        let label = prompt.params.label();
+        let left = match prompt.left {
+            0 => None,
+            1 => Some("1 earlier turn left out".to_owned()),
+            n => Some(format!("{n} earlier turns left out")),
+        };
+        let cut = completion
+            .cut
+            .then(|| "cut short".to_owned());
+        let label = [Some(prompt.params.label()), left, cut]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<String>>()
+            .join(" · ");
         Ok(Answer {
-            label: match completion.cut {
-                true => format!("{label} · cut short"),
-                false => label,
-            },
             context,
             reply,
+            label,
         })
     }
 
@@ -530,7 +544,11 @@ mod test {
         let models = Models::all("model");
         let service = Service::open(dir)
             .unwrap()
-            .answering(Agent { answerer, models })
+            .answering(Agent {
+                budget: BUDGET,
+                answerer,
+                models,
+            })
             .drawing(Arc::new(draw));
         Arc::new(service)
     }

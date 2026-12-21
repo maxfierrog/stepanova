@@ -65,6 +65,10 @@ use crate::reply::Formula;
 
 /* CONSTANTS */
 
+/// About how many tokens of a session a question reads at most, unless
+/// the server is told otherwise: within the fast tier's cheaper prices.
+pub const BUDGET: u64 = 100_000;
+
 const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 
 /* TYPE ALIASES */
@@ -86,6 +90,8 @@ pub struct Agent {
     pub answerer: Answerer,
     /// The model behind each tier.
     pub models: Models,
+    /// About how many tokens of a session a question reads at most.
+    pub budget: u64,
 }
 
 /// The server.

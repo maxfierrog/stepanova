@@ -22,6 +22,7 @@ use clap::Parser;
 use clap::Subcommand;
 use stepanova_core::VERSION;
 use stepanova_server::Agent;
+use stepanova_server::BUDGET;
 use stepanova_server::Service;
 use stepanova_server::agent::Prompt;
 use stepanova_server::claude::Claude;
@@ -56,6 +57,15 @@ enum Command {
         /// The model behind the balanced tier.
         #[arg(long, default_value = "claude-sonnet-5-5")]
         balanced: String,
+        /// About how many tokens of a session a question reads at most: the
+        /// earliest turns are left out past it.
+        #[arg(long, default_value_t = BUDGET)]
+        budget: u64,
+        /// Keeps what the model reads cached an hour rather than five
+        /// minutes: writing the cache costs more, so this pays only when
+        /// questions in a session come minutes apart.
+        #[arg(long)]
+        long_cache: bool,
         /// The model behind the fast tier.
         #[arg(long, default_value = "claude-haiku-5-5")]
         fast: String,
@@ -87,11 +97,13 @@ async fn main() -> Result<()> {
     let Line { command } = Line::parse();
     match command {
         Command::Serve {
+            long_cache,
             strongest,
             balanced,
             mathjax,
             address,
             canned,
+            budget,
             fast,
             dir,
         } => {
@@ -109,15 +121,23 @@ async fn main() -> Result<()> {
                     };
                     let answerer = Arc::new(answerer);
                     let models = Models::all("canned");
-                    service.answering(Agent { answerer, models })
+                    service.answering(Agent {
+                        answerer,
+                        models,
+                        budget,
+                    })
                 },
                 (None, Ok(key)) => {
-                    let claude = Claude::new(key, models.clone())?;
+                    let claude = Claude::new(key, models.clone(), long_cache)?;
                     let answerer = move |prompt: &Prompt, stop: &AtomicBool| {
                         claude.complete(prompt, stop)
                     };
                     let answerer = Arc::new(answerer);
-                    service.answering(Agent { answerer, models })
+                    service.answering(Agent {
+                        answerer,
+                        models,
+                        budget,
+                    })
                 },
                 (None, Err(_)) => {
                     println!("stepanova-server: {KEY} is not set; no agent");

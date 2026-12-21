@@ -45,6 +45,14 @@ pub const SYSTEM: &str = "You answer questions handwritten on an e-paper \
 /// What stands for a question that holds nothing.
 const BLANK: &str = "(The page is blank.)";
 const QUOTES: &str = "The page above quotes:";
+/// What the model is told when the earliest turns are left out.
+const EARLIER: &str = "(Earlier turns of this session are left out.)";
+/// About how many characters of text make a token, erring high.
+const CHARACTERS: u64 = 3;
+/// About how many pixels of an image make a token.
+const PIXELS: u64 = 750;
+/// The most tokens an image costs.
+const PICTURE: u64 = 4784;
 
 /* TYPE ALIASES */
 
@@ -117,6 +125,8 @@ pub struct Prompt {
     pub turns: Vec<Said>,
     /// The model parameters.
     pub params: Params,
+    /// How many of the earliest turns are left out.
+    pub left: usize,
 }
 
 /* IMPLEMENTATIONS */
@@ -151,7 +161,73 @@ pub fn prompt(doc: &Doc, turn: GlyphID, look: &Lookups) -> Option<Prompt> {
             }
         })
         .collect();
-    Some(Prompt { turns, params })
+    Some(Prompt {
+        left: 0,
+        turns,
+        params,
+    })
+}
+
+impl Prompt {
+    /// The prompt within about `budget` tokens: its earliest turns left
+    /// out, by half the budget at a time, so that where what the model
+    /// reads starts, and so what its cache holds, stays the same over
+    /// several questions. What is kept starts with a question, and says
+    /// that earlier turns are left out; the question asked is always kept.
+    pub fn within(mut self, budget: u64) -> Prompt {
+        let sizes: Vec<u64> = self
+            .turns
+            .iter()
+            .map(|said| said.parts.iter().map(tokens).sum())
+            .collect();
+        let total: u64 = sizes.iter().sum();
+        if total <= budget {
+            return self;
+        }
+        let half = (budget / 2).max(1);
+        let over = (total - budget).div_ceil(half) * half;
+        let last = self.turns.len().saturating_sub(1);
+        let start = sizes
+            .iter()
+            .scan(0, |before, size| {
+                let at = *before;
+                *before += size;
+                Some(at)
+            })
+            .zip(&self.turns)
+            .enumerate()
+            .find(|(n, (before, said))| {
+                let asks = said.speaker == Speaker::User;
+                *n == last || (*before >= over && asks)
+            })
+            .map_or(0, |(n, _)| n);
+        self.turns.drain(..start);
+        if let Some(first) = self.turns.first_mut() {
+            first
+                .parts
+                .insert(0, Part::Text(EARLIER.into()));
+        }
+        Prompt {
+            left: self.left + start,
+            ..self
+        }
+    }
+}
+
+/// About how many tokens `part` costs the model to read: an image by its
+/// pixels, from its PNG header, and text by its characters.
+fn tokens(part: &Part) -> u64 {
+    match part {
+        Part::Image(png) => {
+            let size = |at: usize| {
+                png.get(at..at + 4)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .map_or(0, |bytes| u64::from(u32::from_be_bytes(bytes)))
+            };
+            (size(16) * size(20) / PIXELS).min(PICTURE)
+        },
+        Part::Text(text) => text.chars().count() as u64 / CHARACTERS + 1,
+    }
 }
 
 /// Turn `id` of `doc`, as the model reads it.
@@ -458,6 +534,54 @@ mod test {
             "The page above quotes:\n- \"Billingsley, Probability and \
              Measure\", version 0.1.0. It has changed since."
         );
+    }
+
+    #[test]
+    fn a_long_session_is_cut_to_its_budget_half_a_budget_at_a_time() {
+        let talk = |count: usize| Prompt {
+            turns: (0..count)
+                .map(|n| Said {
+                    parts: vec![Part::Text("x".repeat(297))],
+                    speaker: match n % 2 {
+                        0 => Speaker::User,
+                        _ => Speaker::Agent,
+                    },
+                })
+                .collect(),
+            params: Params::default(),
+            left: 0,
+        };
+        assert_eq!(tokens(&Part::Text("x".repeat(297))), 100);
+        let short = talk(5);
+        assert_eq!(short.clone().within(1000), short, "within budget");
+        let left: Vec<usize> = [21, 23, 25, 27]
+            .map(|count| talk(count).within(1000).left)
+            .to_vec();
+        assert_eq!(left, [16, 16, 16, 20], "a start that holds");
+        let cut = talk(25).within(1000);
+        let kept: u64 = cut
+            .turns
+            .iter()
+            .flat_map(|said| &said.parts)
+            .map(tokens)
+            .sum();
+        assert!(kept <= 1000 + tokens(&Part::Text(EARLIER.into())));
+        assert_eq!(
+            cut.turns[0].speaker,
+            Speaker::User,
+            "a question first"
+        );
+        assert_eq!(cut.turns[0].parts[0], Part::Text(EARLIER.into()));
+        let png = |w: u32, h: u32| {
+            [
+                [0; 16].as_slice(),
+                &w.to_be_bytes(),
+                &h.to_be_bytes(),
+            ]
+            .concat()
+        };
+        assert_eq!(tokens(&Part::Image(png(1000, 750))), 1000);
+        assert_eq!(tokens(&Part::Image(png(3000, 3000))), PICTURE);
     }
 
     #[test]

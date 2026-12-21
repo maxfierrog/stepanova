@@ -901,6 +901,7 @@ mod test {
     use stepanova_core::wire::Message;
     use stepanova_server::Agent;
     use stepanova_server::Answerer;
+    use stepanova_server::BUDGET;
     use stepanova_server::Service;
     use stepanova_server::agent::Prompt;
     use stepanova_server::claude::Completion;
@@ -1055,6 +1056,7 @@ mod test {
             })
         };
         let agent = Agent {
+            budget: BUDGET,
             models: Models::all("model"),
             answerer,
         };

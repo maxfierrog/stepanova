@@ -89,6 +89,8 @@ pub struct Completion {
 
 /// Claude, reached with an API key.
 pub struct Claude {
+    /// Whether what it reads is cached an hour, rather than five minutes.
+    hour: bool,
     models: Models,
     agent: Agent,
     key: String,
@@ -143,14 +145,21 @@ impl Models {
 
 impl Claude {
     /// Claude through API key `key`, its tiers backed by `models`.
-    pub fn new(key: String, models: Models) -> Result<Self> {
+    /// Claude through `key`, `models` behind the tiers, what it reads
+    /// cached an hour if `hour`, and else five minutes.
+    pub fn new(key: String, models: Models, hour: bool) -> Result<Self> {
         let tls = TlsConnector::new()?;
         let agent = AgentBuilder::new()
             .tls_connector(Arc::new(tls))
             .timeout_connect(CONNECT)
             .timeout_read(QUIET)
             .build();
-        Ok(Self { models, agent, key })
+        Ok(Self {
+            models,
+            agent,
+            hour,
+            key,
+        })
     }
 
     /// The model's answer to `prompt`, read until it ends or `stop` is set.
@@ -164,7 +173,7 @@ impl Claude {
     ) -> Result<Completion> {
         let model = self.models.of(prompt.params.tier);
         let fallbacks = !model.contains("haiku");
-        let body = body(prompt, model, fallbacks).to_string();
+        let body = body(prompt, model, (fallbacks, self.hour)).to_string();
         let mut tries = 0;
         let reply = loop {
             let request = self
@@ -204,12 +213,17 @@ impl Claude {
 }
 
 /// The request for `prompt` to `model`, streamed, with the API's fallback
-/// for a declined question if `fallbacks`.
-fn body(prompt: &Prompt, model: &str, fallbacks: bool) -> Value {
+/// for a declined question if `fallbacks`, and what it reads cached an hour
+/// if `hour`.
+fn body(
+    prompt: &Prompt,
+    model: &str,
+    (fallbacks, hour): (bool, bool),
+) -> Value {
     let effort = prompt.params.effort.name();
     let mut body = json!({
         "output_config": { "effort": effort },
-        "messages": messages(prompt),
+        "messages": messages(prompt, hour),
         "max_tokens": MAXIMUM,
         "system": SYSTEM,
         "stream": true,
@@ -224,8 +238,9 @@ fn body(prompt: &Prompt, model: &str, fallbacks: bool) -> Value {
 /// The conversation as the API takes it: each speaker's turns in a row
 /// merged into one message, so the roles alternate; the last block marked
 /// as a cache breakpoint, so the next question in the session, which
-/// starts with all of this, reads it from the cache.
-fn messages(prompt: &Prompt) -> Vec<Value> {
+/// starts with all of this, reads it from the cache, kept an hour if
+/// `hour`, and else five minutes.
+fn messages(prompt: &Prompt, hour: bool) -> Vec<Value> {
     let mut said: Vec<(Speaker, Vec<Value>)> = Vec::new();
     prompt
         .turns
@@ -242,7 +257,10 @@ fn messages(prompt: &Prompt) -> Vec<Value> {
     if let Some((_, blocks)) = said.last_mut()
         && let Some(last) = blocks.last_mut()
     {
-        last["cache_control"] = json!({ "type": "ephemeral" });
+        last["cache_control"] = match hour {
+            true => json!({ "type": "ephemeral", "ttl": "1h" }),
+            false => json!({ "type": "ephemeral" }),
+        };
     }
     said.into_iter()
         .map(|(speaker, content)| {
@@ -404,6 +422,7 @@ mod test {
             speaker,
         };
         Prompt {
+            left: 0,
             turns: vec![
                 said(Speaker::User, Part::Image(b"png".to_vec())),
                 said(Speaker::Agent, Part::Text("Four.".into())),
@@ -422,7 +441,7 @@ mod test {
 
     #[test]
     fn a_question_becomes_alternating_messages_with_its_effort() {
-        let sent = body(&prompt(), "claude-opus-5-5", true);
+        let sent = body(&prompt(), "claude-opus-5-5", (true, false));
         assert_eq!(sent["model"], "claude-opus-5-5");
         assert_eq!(sent["output_config"]["effort"], "high");
         assert_eq!(sent["fallbacks"], "default");
@@ -461,8 +480,15 @@ mod test {
             "one breakpoint, at the end"
         );
         assert!(
-            body(&prompt(), "claude-haiku-5-5", false)["fallbacks"].is_null()
+            body(&prompt(), "claude-haiku-5-5", (false, false))["fallbacks"]
+                .is_null()
         );
+        let long = body(&prompt(), "claude-haiku-5-5", (false, true));
+        let blocks = long["messages"][2]["content"]
+            .as_array()
+            .unwrap();
+        let ttl = &blocks[blocks.len() - 1]["cache_control"]["ttl"];
+        assert_eq!(ttl, "1h", "cached an hour");
     }
 
     #[test]

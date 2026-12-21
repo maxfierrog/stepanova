@@ -1119,7 +1119,9 @@ restart.
 | 3   | `Cancelled` |                                          |
 
 An `Answer`'s label is the grey line put under the reply: the tier and
-effort asked, and " · cut short" after them if the model stopped at its
+effort asked; then " · N earlier turns left out" if the session was too
+long for the server's token budget and its earliest turns were left out
+of what the model read; then " · cut short" if the model stopped at its
 length limit, an answer kept as far as it went. Its context
 names the question as the model read it (Server store, Contexts).
 

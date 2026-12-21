@@ -54,6 +54,9 @@ use crate::ui::viewport::Viewport;
 const REACH: i32 = 22;
 const ROUND: i64 = 10;
 const ARC: usize = 4;
+/// How far past the panel an image's scaling reaches, and the grid its
+/// window snaps out to, in pixels: a pan within it scales nothing again.
+const MARGIN: i32 = 256;
 
 /* ENUMERATIONS */
 
@@ -107,15 +110,31 @@ impl Sunk {
             .clip(Area::sized(0, 0, PANEL.0, PANEL.1))
     }
 
-    /// Its scaling at its area: of the part on the panel, in the area's own
-    /// pixels.
+    /// Whether it lies within a screen of the panel: its image is then kept
+    /// decoded, and further away, let go.
+    fn near(&self) -> bool {
+        let (w, h) = PANEL;
+        self.area
+            .meets(Area::sized(-w, -h, 3 * w, 3 * h))
+    }
+
+    /// Its scaling at its area: of the part on the panel and [`MARGIN`]
+    /// around it, snapped out to that grid, in the area's own pixels.
     fn scaled(&self) -> Scaled {
         let (x, y, _, _) = self
             .area
             .bounds()
             .unwrap_or_default();
+        let (w, h) = self.area.size();
+        let down = |v: i32| (v - MARGIN).div_euclid(MARGIN) * MARGIN;
+        let up = |v: i32| (v + MARGIN + MARGIN - 1).div_euclid(MARGIN) * MARGIN;
         let window = match self.seen().bounds() {
-            Some((x0, y0, x1, y1)) => Area::new(x0 - x, y0 - y, x1 - x, y1 - y),
+            Some((x0, y0, x1, y1)) => Area::new(
+                down(x0 - x).max(0),
+                down(y0 - y).max(0),
+                up(x1 - x).min(w),
+                up(y1 - y).min(h),
+            ),
             None => Area::default(),
         };
         (self.id, self.area.size(), window)
@@ -177,10 +196,12 @@ impl Note {
         self.fit(images);
     }
 
-    /// The images the note's rasters show that it has not been given yet.
+    /// The images the note's rasters within a screen of the panel show that
+    /// it has not been given yet; images further away are let go.
     pub(crate) fn missing(&self) -> HashSet<Hash> {
         self.sunk
             .iter()
+            .filter(|sunk| sunk.near())
             .map(|sunk| sunk.raster.png)
             .filter(|png| !self.images.contains_key(png))
             .collect()
@@ -836,6 +857,13 @@ impl Note {
             .collect();
         self.scaled
             .retain(|key, _| wanted.contains(key));
+        let near: HashSet<Hash> = sunk
+            .iter()
+            .filter(|placed| placed.near())
+            .map(|placed| placed.raster.png)
+            .collect();
+        self.images
+            .retain(|png, image| image.is_none() || near.contains(png));
         sunk.iter().for_each(|placed| {
             let key = placed.scaled();
             if self.scaled.contains_key(&key) {
@@ -1017,6 +1045,34 @@ mod test {
             note.done.is_empty() && note.undone.is_empty(),
             "walled"
         );
+    }
+
+    #[test]
+    fn a_small_pan_keeps_an_image_s_scaling_and_far_images_are_let_go() {
+        let raster = Raster {
+            png: Hash::of(b"png"),
+            height: Sp(1 << 20),
+            width: Sp(1 << 20),
+            px: (100, 100),
+        };
+        let at = |x: i32, y: i32| Sunk {
+            area: Area::sized(x, y, 3000, 3000),
+            raster,
+            id: GlyphID(1),
+            mask: None,
+        };
+        assert_eq!(
+            at(100, 100).scaled(),
+            at(110, 90).scaled(),
+            "same scaling"
+        );
+        assert_ne!(
+            at(100, 100).scaled(),
+            at(-400, 100).scaled(),
+            "a long way"
+        );
+        assert!(at(100, 100).near());
+        assert!(!at(100, 10_000).near(), "screens away: let go");
     }
 
     #[test]

@@ -143,17 +143,27 @@ fn query(text: &str) -> Option<String> {
 /// `snippet`, its matched words between [`OPEN`] and [`CLOSE`], as the
 /// snippet without them and the ranges of its characters they marked.
 fn marked(snippet: &str) -> (String, Vec<(u32, u32)>) {
-    let mut text = String::new();
-    let mut marks = Vec::new();
+    let text: String = snippet
+        .chars()
+        .filter(|ch| ![OPEN, CLOSE].contains(ch))
+        .collect();
     let mut start = None;
-    snippet.chars().for_each(|ch| {
-        let at = text.chars().count() as u32;
-        match ch {
-            OPEN => start = Some(at),
-            CLOSE => marks.extend(start.take().map(|from| (from, at))),
-            _ => text.push(ch),
-        }
-    });
+    let marks = snippet
+        .chars()
+        .scan(0u32, |at, ch| {
+            let here = *at;
+            *at += u32::from(![OPEN, CLOSE].contains(&ch));
+            Some((here, ch))
+        })
+        .filter_map(|(at, ch)| match ch {
+            OPEN => {
+                start = Some(at);
+                None
+            },
+            CLOSE => start.take().map(|from| (from, at)),
+            _ => None,
+        })
+        .collect();
     (text, marks)
 }
 

@@ -234,9 +234,10 @@ impl Mirror {
     /// One pass over the server, in phases: a hello; the pushes among
     /// `commands`; the questions the store lists that `pace` says are due,
     /// taken back, then asked; then the deletes, the pull and the tiers
-    /// among `commands`. What the server refuses is logged and passed over.
-    /// Fails, for the whole pass to be tried again, if the server or the
-    /// store cannot be reached or understood, or stops answering midway.
+    /// among `commands`. What the server refuses, and lists of questions
+    /// that cannot be read, are logged and passed over. Fails, for the
+    /// whole pass to be tried again, if the server or the store cannot be
+    /// reached or understood, or stops answering midway.
     fn pass(
         &self,
         commands: &BTreeSet<Command>,
@@ -269,7 +270,11 @@ impl Mirror {
         };
         pick(|command| matches!(command, Command::Push(_)))
             .try_for_each(|command| self.perform(command, cursor))?;
-        self.questions(pace)?;
+        match self.questions(pace) {
+            Err(e) if fatal(&e) => return Err(e),
+            Err(e) => say(format_args!("stepanova: sync: questions: {e:#}")),
+            Ok(()) => {},
+        }
         pick(|command| matches!(command, Command::Delete(_)))
             .chain(pick(|command| matches!(command, Command::Pull)))
             .chain(pick(|command| {
@@ -1489,6 +1494,44 @@ mod test {
         drop((pushing, mirror, one, two));
         keeper.join().unwrap();
         other.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unreadable_question_lists_stop_no_pass_and_keep_no_deleted_note() {
+        let dir = scratch("unlisted");
+        let (service, base) = served(&dir);
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, _) = opened(&tasks);
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        assert!(held(&service, doc).is_some(), "backed up");
+        fs::write(dir.join("device/asking"), [0xff, 0xfe]).unwrap();
+        tasks
+            .send(Task::Delete { doc })
+            .unwrap();
+        let listed = ask(&tasks, Task::Questions).unwrap();
+        assert_eq!(listed, None, "the lists cannot be read");
+        let folder = dir
+            .join("device/docs")
+            .join(doc.to_string());
+        assert!(!folder.exists(), "the note is gone all the same");
+        let gone = [Command::Delete(doc)];
+        passed(&mirror, &gone, &mut 0).expect("the pass goes on");
+        let request = Request::Feed {
+            since: 0,
+            wait: false,
+        };
+        let Response::Feed { items, .. } = service.handle(request) else {
+            panic!("a feed");
+        };
+        assert_eq!(
+            items.last(),
+            Some(&Item::Deleted(doc)),
+            "and on the server"
+        );
+        drop((mirror, tasks));
+        keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 

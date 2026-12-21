@@ -535,9 +535,7 @@ impl Store {
             },
             Task::Delete { doc } => {
                 self.untidy = true;
-                self.deleting(doc, true)
-                    .and_then(|()| self.abandon(doc))
-                    .and_then(|()| self.delete(doc))
+                self.discard(doc)
             },
             Task::Taken(ticket) => self.taken(ticket),
             Task::Hold {
@@ -745,6 +743,19 @@ impl Store {
             let _ = fs::remove_dir_all(&dir);
         }
         made
+    }
+
+    /// Deletes `doc`, the deletion recorded first, so that one made offline
+    /// outlives a restart. Its questions are taken back; a failure to is
+    /// logged, and never keeps the note.
+    fn discard(&mut self, doc: DocID) -> Result<()> {
+        self.deleting(doc, true)?;
+        if let Err(e) = self.abandon(doc) {
+            say(format_args!(
+                "stepanova: store: questions of {doc}: {e:#}"
+            ));
+        }
+        self.delete(doc)
     }
 
     fn delete(&mut self, doc: DocID) -> Result<()> {

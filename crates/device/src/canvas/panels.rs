@@ -11,9 +11,17 @@
 //! panel's grip hides it, leaving a small grip that shows the instrument in
 //! hand; tapping that shows the panel again. A PDF also has the reading
 //! panel, docked to the right edge: first, previous, the page item (the
-//! current page over the count), next, and last, then the outline.
+//! current page over the count), next, and last, then the outline. An AI
+//! session has the agent panel there instead: the cutoff, an instrument
+//! whose parameters, the model tier and the effort, open as the pen's do,
+//! and the prompt, a control that sends the question above a fresh cutoff
+//! (play) or takes back one waiting for its answer (pause), greyed when
+//! there is neither.
 
 use stepanova_core::hash::Hash as Digest;
+use stepanova_core::session::Effort;
+use stepanova_core::session::Params;
+use stepanova_core::session::Tier;
 
 use std::hash::Hash;
 
@@ -67,6 +75,10 @@ pub(crate) enum Id {
     Tool(Tool),
     Grip(Bar),
     Paging(Paging),
+    Effort(Effort),
+    Tier(Tier),
+    /// The prompt item.
+    Prompt,
     /// The outline item.
     Contents,
     /// The version item.
@@ -95,6 +107,7 @@ pub(crate) enum Access {
 pub(crate) enum Bar {
     Reading,
     Markup,
+    Agent,
     Edit,
 }
 
@@ -119,8 +132,21 @@ pub(crate) enum Tool {
     /// Places the newest copy or link where the pen touches, then gives
     /// the pen back to the instrument held before.
     Paste,
+    /// Draws a session's cutoff across its open turn.
+    Cutoff,
     #[default]
     Pen,
+}
+
+/// What the prompt item does in a session, as its glyph shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Prompt {
+    /// Takes back the question waiting for its answer.
+    Cancel,
+    /// Sends the question above the fresh cutoff.
+    Send,
+    /// Nothing: there is neither.
+    Idle,
 }
 
 /// One place in a panel.
@@ -131,6 +157,9 @@ enum Slot<'a> {
     Color(Color),
     Tool(Tool),
     Paging(Paging),
+    Prompt(Prompt),
+    Effort(Effort),
+    Tier(Tier),
     Contents,
     Version,
     Page,
@@ -148,6 +177,7 @@ pub(crate) struct Kit {
     pub(crate) panels: Panels,
     pub(crate) before: Tool,
     pub(crate) held: Tool,
+    pub(crate) cut: Params,
     pub(crate) pen: Pen,
 }
 
@@ -157,7 +187,9 @@ pub(crate) struct Panels {
     pub(crate) reading: bool,
     pub(crate) params: bool,
     pub(crate) markup: bool,
+    pub(crate) agent: bool,
     pub(crate) edit: bool,
+    pub(crate) cut: bool,
 }
 
 /// The pen's settings.
@@ -175,7 +207,9 @@ impl Default for Panels {
             reading: true,
             params: false,
             markup: true,
+            agent: true,
             edit: true,
+            cut: false,
         }
     }
 }
@@ -195,6 +229,7 @@ impl Kit {
             Tool::Lasso | Tool::Rect | Tool::Paste => {
                 Nib::Mark(Mark::ink(Width::Thin, Color::Black))
             },
+            Tool::Cutoff => Nib::Mark(Mark::ink(Width::Medium, Color::Black)),
             Tool::Highlighter => Nib::Mark(Mark::highlight()),
             Tool::Eraser => Nib::Erase,
         }
@@ -206,6 +241,7 @@ impl Kit {
         match id {
             Id::Tool(tool) if tool == self.held => {
                 self.panels.params ^= tool == Tool::Pen;
+                self.panels.cut ^= tool == Tool::Cutoff;
                 None
             },
             Id::Tool(tool) => {
@@ -233,20 +269,34 @@ impl Kit {
                 self.panels.reading ^= true;
                 None
             },
+            Id::Grip(Bar::Agent) => {
+                self.panels.agent ^= true;
+                None
+            },
+            Id::Effort(effort) => {
+                self.cut.effort = effort;
+                None
+            },
+            Id::Tier(tier) => {
+                self.cut.tier = tier;
+                None
+            },
             Id::Panel(_) | Id::Undo | Id::Redo | Id::Version => None,
+            Id::Prompt => None,
             Id::Paging(_) | Id::Page | Id::Contents | Id::Entry(_) => None,
         }
     }
 }
 
 /// Adds the panels of a note on a `size` screen; a PDF at page `current`
-/// of `total` also gets the reading panel.
+/// of `total` also gets the reading panel, and a session, whose prompt
+/// item does `prompt`, the agent panel.
 pub(crate) fn view<I>(
     scene: &mut Scene<I>,
     size: (i32, i32),
     kit: &Kit,
     (pages, buffer): (Option<(usize, usize)>, &Buffer),
-    access: Access,
+    (access, prompt): (Access, Option<Prompt>),
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
@@ -255,6 +305,9 @@ pub(crate) fn view<I>(
     edit(scene, size, kit, past);
     if let Some(pages) = pages {
         reading(scene, size, kit, pages);
+    }
+    if let Some(prompt) = prompt {
+        agent(scene, size, kit, prompt, past);
     }
 }
 
@@ -274,7 +327,17 @@ impl Tool {
             Tool::Lasso => Icon::Lasso,
             Tool::Rect => Icon::Rect,
             Tool::Paste => Icon::Paste,
+            Tool::Cutoff => Icon::Cutoff,
             Tool::Pen => Icon::Pen,
+        }
+    }
+}
+
+impl Prompt {
+    fn icon(self) -> Icon {
+        match self {
+            Prompt::Send | Prompt::Idle => Icon::Prompt,
+            Prompt::Cancel => Icon::Pending,
         }
     }
 }
@@ -383,6 +446,53 @@ fn reading<I>(
         });
 }
 
+fn agent<I>(
+    scene: &mut Scene<I>,
+    size: (i32, i32),
+    kit: &Kit,
+    prompt: Prompt,
+    past: bool,
+) where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let tools = [
+        Slot::Grip,
+        Slot::Tool(Tool::Cutoff),
+        Slot::Prompt(prompt),
+    ];
+    let params = [Slot::Rule]
+        .into_iter()
+        .chain(Tier::ALL.map(Slot::Tier))
+        .chain([Slot::Rule])
+        .chain(Effort::ALL.map(Slot::Effort))
+        .filter(|_| kit.panels.cut && !past);
+    let slots: Vec<Slot> = tools
+        .into_iter()
+        .chain(params)
+        .collect();
+    let stack = stack(Axis::Vertical, slots.iter().copied());
+    let (w, h) = stack.size;
+    let grip = Id::Grip(Bar::Agent).into();
+    if !kit.panels.agent {
+        let y = (size.1 - h) / 2;
+        let frame = Area::sized(size.0 - TAB, y, TAB + OUTLINE, TAB);
+        let icon = (kit.held == Tool::Cutoff).then_some(Icon::Cutoff);
+        widget::tab(scene, grip, frame, Edge::Right, icon);
+        return;
+    }
+    let (x, y) = (size.0 - w + OUTLINE, (size.1 - h) / 2);
+    let frame = Area::sized(x, y, w, h);
+    let panel = Id::Panel(Bar::Agent).into();
+    widget::panel(scene, panel, frame, Edge::Right);
+    let stack = stack.at(x, y);
+    slots
+        .iter()
+        .zip(stack.items)
+        .for_each(|(slot, area)| {
+            place(scene, *slot, area, kit, Bar::Agent, past)
+        });
+}
+
 fn markup<I>(
     scene: &mut Scene<I>,
     size: (i32, i32),
@@ -442,7 +552,7 @@ fn markup<I>(
         .iter()
         .zip(stack.items)
         .for_each(|(slot, area)| {
-            place(scene, *slot, area, kit, Axis::Vertical, past)
+            place(scene, *slot, area, kit, Bar::Markup, past)
         });
 }
 
@@ -484,26 +594,26 @@ where
         .iter()
         .zip(stack.items)
         .for_each(|(slot, area)| {
-            place(scene, *slot, area, kit, Axis::Horizontal, past)
+            place(scene, *slot, area, kit, Bar::Edit, past)
         });
 }
 
-/// Adds `slot` in `area` of a panel along `axis`, greyed where a past
-/// version on view, if `past`, allows nothing.
+/// Adds `slot` in `area` of panel `bar`, greyed where a past version on
+/// view, if `past`, allows nothing.
 fn place<I>(
     scene: &mut Scene<I>,
     slot: Slot<'_>,
     area: Area,
     kit: &Kit,
-    axis: Axis,
+    bar: Bar,
     past: bool,
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
     let live = |mode| if past { Mode::Greyed } else { mode };
-    let bar = match axis {
-        Axis::Horizontal => Bar::Edit,
-        Axis::Vertical => Bar::Markup,
+    let axis = match bar {
+        Bar::Reading | Bar::Markup | Bar::Agent => Axis::Vertical,
+        Bar::Edit => Axis::Horizontal,
     };
     match slot {
         Slot::Tool(tool) => {
@@ -545,6 +655,25 @@ fn place<I>(
             let id = Id::Version.into();
             widget::item(scene, id, area, icon, Mode::Button)
         },
+        Slot::Prompt(prompt) => {
+            let mode = match prompt {
+                Prompt::Send | Prompt::Cancel => live(Mode::Button),
+                Prompt::Idle => Mode::Greyed,
+            };
+            let id = Id::Prompt.into();
+            widget::item(scene, id, area, prompt.icon(), mode)
+        },
+        Slot::Effort(effort) => {
+            let chosen = effort == kit.cut.effort;
+            let icon = Icon::Effort(level(&Effort::ALL, effort));
+            let id = Id::Effort(effort).into();
+            widget::option(scene, id, area, icon, chosen);
+        },
+        Slot::Tier(tier) => {
+            let chosen = tier == kit.cut.tier;
+            let icon = Icon::Tier(level(&Tier::ALL, tier));
+            widget::option(scene, Id::Tier(tier).into(), area, icon, chosen);
+        },
         Slot::Grip => widget::grip(scene, Id::Grip(bar).into(), area, axis),
         Slot::Rule => widget::rule(scene, Id::Panel(bar).into(), area),
         Slot::Entry(n, entry, chosen) => {
@@ -554,6 +683,14 @@ fn place<I>(
         },
         Slot::Paging(_) | Slot::Page | Slot::Contents => {},
     }
+}
+
+/// Where `item` stands in `all`, counting from one: the level its icon
+/// shows.
+fn level<T: PartialEq>(all: &[T], item: T) -> u8 {
+    all.iter()
+        .position(|x| *x == item)
+        .map_or(1, |n| n as u8 + 1)
 }
 
 fn stack<'a>(axis: Axis, slots: impl Iterator<Item = Slot<'a>>) -> Stack {
@@ -586,6 +723,57 @@ mod test {
 
     use crate::ui::geom::Point;
 
+    fn session(kit: &Kit, prompt: Prompt) -> Scene<Id> {
+        let mut scene = Scene::new();
+        view(
+            &mut scene,
+            (1620, 2160),
+            kit,
+            (None, &Buffer::default()),
+            (Access::Write, Some(prompt)),
+        );
+        scene
+    }
+
+    #[test]
+    fn a_session_has_the_agent_panel_on_the_right_as_designed() {
+        let mut kit = Kit::default();
+        let cutoff = Point::new(1584, 1064);
+        let prompt = Point::new(1584, 1126);
+        let shown = session(&kit, Prompt::Idle);
+        assert_eq!(shown.hit(cutoff), Some(Id::Tool(Tool::Cutoff)));
+        let idle = shown.hit(prompt);
+        assert_eq!(idle, Some(Id::Panel(Bar::Agent)), "greyed, inert");
+        let ready = session(&kit, Prompt::Send).hit(prompt);
+        assert_eq!(ready, Some(Id::Prompt));
+        assert_eq!(
+            shown.hit(Point::new(1584, 1018)),
+            Some(Id::Grip(Bar::Agent))
+        );
+        assert_eq!(
+            shown.hit(Point::new(1584, 1170)),
+            None,
+            "162 tall"
+        );
+        assert_eq!(scene(&kit).hit(cutoff), None, "a note has none");
+        kit.tap(Id::Tool(Tool::Cutoff));
+        assert_eq!(kit.held, Tool::Cutoff);
+        kit.tap(Id::Tool(Tool::Cutoff));
+        assert!(kit.panels.cut, "its parameters open");
+        let shown = session(&kit, Prompt::Send);
+        let strongest = Point::new(1584, 1126);
+        let high = Point::new(1584, 1328);
+        assert_eq!(
+            shown.hit(strongest),
+            Some(Id::Tier(Tier::Strongest))
+        );
+        assert_eq!(shown.hit(high), Some(Id::Effort(Effort::High)));
+        kit.tap(Id::Tier(Tier::Strongest));
+        kit.tap(Id::Effort(Effort::High));
+        assert_eq!(kit.cut.tier, Tier::Strongest);
+        assert_eq!(kit.cut.effort, Effort::High);
+    }
+
     fn scene(kit: &Kit) -> Scene<Id> {
         let mut scene = Scene::new();
         view(
@@ -593,7 +781,7 @@ mod test {
             (1620, 2160),
             kit,
             (None, &Buffer::default()),
-            Access::Write,
+            (Access::Write, None),
         );
         scene
     }
@@ -725,7 +913,7 @@ mod test {
                 (1620, 2160),
                 kit,
                 (None, &buffer),
-                Access::Write,
+                (Access::Write, None),
             );
             scene
         };

@@ -30,6 +30,8 @@ use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::Hash;
+use stepanova_core::session;
+use stepanova_core::session::Params;
 use tiny_skia::Pixmap;
 
 use crate::canvas::layout::Layout;
@@ -241,6 +243,34 @@ impl Note {
             (false, true) => Some(area),
             (false, false) => Some(Area::default()),
         }
+    }
+
+    /// Draws `stroke` as the cutoff of the session turn under its start,
+    /// asking with `params`: what lies wholly below it goes, in one step of
+    /// the history. Returns the area to repaint; nothing if that turn takes
+    /// no cutoff.
+    pub(crate) fn cut(
+        &mut self,
+        stroke: &Stroke,
+        params: Params,
+    ) -> Option<Area> {
+        let layout = self.layout.as_ref()?;
+        let turn = layout.at(stroke.spots().next()?.at)?;
+        let offset = layout.offset(turn)?;
+        let local = |at: geom::Point| {
+            geom::Point::new(Sp(at.x.0 - offset.x.0), Sp(at.y.0 - offset.y.0))
+        };
+        let mut line: Vec<geom::Point> = stroke
+            .spots()
+            .map(|spot| local(spot.at))
+            .collect();
+        if line.first()?.x > line.last()?.x {
+            line.reverse();
+        }
+        let edit = session::cutoff(&self.doc, turn, &line, params)?;
+        let edits = self.edits;
+        let area = self.record(edit);
+        (self.edits != edits).then_some(area)
     }
 
     /// Adds highlights, each on its page of a PDF, as one step of the

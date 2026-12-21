@@ -39,6 +39,8 @@ use stepanova_core::portal;
 use stepanova_core::portal::Origin;
 use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Open;
+use stepanova_core::session::Stage;
+use stepanova_core::session::Turn;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::version::Mint;
@@ -55,6 +57,7 @@ use crate::canvas::panels;
 use crate::canvas::panels::Access;
 use crate::canvas::panels::Kit;
 use crate::canvas::panels::Paging;
+use crate::canvas::panels::Prompt;
 use crate::canvas::panels::Tool;
 use crate::canvas::paper::Paper;
 use crate::canvas::preview::cover;
@@ -862,6 +865,11 @@ impl Desk {
                 retired(ports);
                 self.select(&stroke)
             },
+            Tool::Cutoff => {
+                let damage = self.cut(&stroke);
+                retired(ports);
+                damage
+            },
             Tool::Paste => {
                 retired(ports);
                 let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
@@ -885,6 +893,44 @@ impl Desk {
             Some(area) => (area, Class::Ui),
             None => (wet, Class::Mark),
         }
+    }
+
+    /// Takes `stroke` as the cutoff of the session turn it is drawn
+    /// across, asking with the parameters in hand, unless that turn takes
+    /// none: the stroke's wet look gives way to the cut, or is cleared.
+    fn cut(&mut self, stroke: &Stroke) -> (Area, Class) {
+        let wet = Shape::of(stroke, &self.sheet.note.view()).bounds;
+        let cut = match self.access().writable() {
+            true => self
+                .sheet
+                .note
+                .cut(stroke, self.kit.cut),
+            false => None,
+        };
+        match cut {
+            Some(area) => (area.join(wet), Class::Ui),
+            None => (wet, Class::Mark),
+        }
+    }
+
+    /// What the prompt item does, if a session is on the desk: sends the
+    /// question above its fresh cutoff, or takes back the one waiting for
+    /// its answer, if the session may change.
+    fn prompt(&self) -> Option<Prompt> {
+        if !matches!(self.sheet.paper, Paper::Session(_)) {
+            return None;
+        }
+        let doc = self.sheet.note.doc();
+        let last = doc
+            .kids(GlyphID::ROOT)
+            .last()
+            .and_then(|id| doc.turn(*id));
+        let prompt = match (last, self.access().writable()) {
+            (Some(Turn::Ask(Stage::Pending { .. })), true) => Prompt::Cancel,
+            (Some(Turn::Ask(Stage::Cut(_))), true) => Prompt::Send,
+            _ => Prompt::Idle,
+        };
+        Some(prompt)
     }
 
     /// Arranges a session's turns anew if its note changed since they were
@@ -1232,7 +1278,7 @@ impl Desk {
             size,
             &self.kit,
             (self.paging(), &self.buffer),
-            access,
+            (access, self.prompt()),
         );
         let title = &self.sheet.entry.meta.title;
         match (&self.sheet.card, self.sheet.paper.book()) {
@@ -1626,6 +1672,8 @@ fn linked(tree: &Tree) -> bool {
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
+
+    use stepanova_core::session::Tier;
 
     use crate::canvas::reading::Reading;
     use crate::reader::pdf::Book;
@@ -2294,6 +2342,43 @@ pub(crate) mod test {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn a_cutoff_takes_the_writing_below_it_and_readies_the_prompt() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = Desk::new();
+        desk.session(1620);
+        let line = |desk: &Desk, y: i32| {
+            let mark = Mark::ink(Width::Medium, Color::Black);
+            let mut ink = Ink::new(mark, desk.sheet.note.view());
+            ink.push(Point::new(300, y), 100);
+            ink.push(Point::new(1300, y + 10), 100);
+            ink.glyph().unwrap()
+        };
+        desk.retire(1, line(&desk, 900), &ports);
+        desk.retire(2, line(&desk, 1500), &ports);
+        assert_eq!(desk.prompt(), Some(Prompt::Idle), "no cutoff yet");
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.kit
+            .tap(panels::Id::Tier(Tier::Strongest));
+        desk.retire(3, line(&desk, 1200), &ports);
+        let doc = desk.sheet.note.doc();
+        let Some(Turn::Ask(Stage::Cut(cut))) = doc.turn(GlyphID(1)) else {
+            panic!("a fresh cutoff");
+        };
+        assert_eq!(cut.params.tier, Tier::Strongest);
+        assert_eq!(
+            doc.kids(GlyphID(1)).len(),
+            1,
+            "the lower line went"
+        );
+        assert_eq!(desk.prompt(), Some(Prompt::Send));
+        desk.sheet.note.undo();
+        let doc = desk.sheet.note.doc();
+        assert_eq!(doc.kids(GlyphID(1)).len(), 2, "one step back");
+        assert_eq!(doc.turn(GlyphID(1)), Some(&Turn::open()));
     }
 
     #[test]

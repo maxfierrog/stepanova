@@ -73,20 +73,23 @@ pub enum Stage {
 }
 
 /// The model tier to ask: the server configures the model behind each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The default is the one between.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tier {
     /// The strongest.
     Strongest,
     /// Between the two.
+    #[default]
     Balanced,
     /// The fastest.
     Fast,
 }
 
-/// How hard the model thinks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How hard the model thinks. The default is some.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Effort {
     /// Some.
+    #[default]
     Medium,
     /// Most.
     High,
@@ -114,7 +117,7 @@ pub struct Cut {
 }
 
 /// The model parameters a question asks with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Params {
     /// How hard the model thinks.
     pub effort: Effort,

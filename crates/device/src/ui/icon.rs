@@ -273,6 +273,47 @@ const SERVER: &[&str] = &[
      26H8C6.89543 26 6 25.1046 6 24V20C6 18.8954 6.89543 18 8 18Z",
     "M10 10H10.01M10 22H10.01",
 ];
+const CUTOFF: &[&str] = &[
+    "M5 19H29",
+    "M11 13H23M14 8H20",
+    "M17 23V29M20 26L17 29L14 26",
+];
+const PENDING: &[&str] = &["M12 9V25M22 9V25"];
+const PROMPT: &[&str] = &["M11 8L26 17L11 26V8Z"];
+/// A tier's bars, shortest first.
+const BARS: [&str; 3] = [
+    "M7.5 24H9.5C10.3284 24 11 24.6716 11 25.5V28.5C11 29.3284 10.3284 30 \
+     9.5 30H7.5C6.67157 30 6 29.3284 6 28.5V25.5C6 24.6716 6.67157 24 7.5 \
+     24Z",
+    "M16.5 17H18.5C19.3284 17 20 17.6716 20 18.5V28.5C20 29.3284 19.3284 30 \
+     18.5 30H16.5C15.6716 30 15 29.3284 15 28.5V18.5C15 17.6716 15.6716 17 \
+     16.5 17Z",
+    "M25.5 10H27.5C28.3284 10 29 10.6716 29 11.5V28.5C29 29.3284 28.3284 30 \
+     27.5 30H25.5C24.6716 30 24 29.3284 24 28.5V11.5C24 10.6716 24.6716 10 \
+     25.5 10Z",
+];
+/// An effort's layers, lowest first, each drawn a stroke's half inside the
+/// layer it fills.
+const LAYERS: [&str; 3] = [
+    "M10.5 22H23.5C23.7761 22 24 22.2239 24 22.5V24.5C24 24.7761 23.7761 25 \
+     23.5 25H10.5C10.2239 25 10 24.7761 10 24.5V22.5C10 22.2239 10.2239 22 \
+     10.5 22Z",
+    "M10.5 15H23.5C23.7761 15 24 15.2239 24 15.5V17.5C24 17.7761 23.7761 18 \
+     23.5 18H10.5C10.2239 18 10 17.7761 10 17.5V15.5C10 15.2239 10.2239 15 \
+     10.5 15Z",
+    "M10.5 8H23.5C23.7761 8 24 8.22386 24 8.5V10.5C24 10.7761 23.7761 11 \
+     23.5 11H10.5C10.2239 11 10 10.7761 10 10.5V8.5C10 8.22386 10.2239 8 \
+     10.5 8Z",
+];
+/// The tray holding an effort's layers, for one, two and three.
+const TRAYS: [&str; 3] = [
+    "M10 17H24C25.6569 17 27 18.3431 27 20V25C27 26.6569 25.6569 28 24 \
+     28H10C8.34315 28 7 26.6569 7 25V20C7 18.3431 8.34315 17 10 17Z",
+    "M10 10H24C25.6569 10 27 11.3431 27 13V25C27 26.6569 25.6569 28 24 \
+     28H10C8.34315 28 7 26.6569 7 25V13C7 11.3431 8.34315 10 10 10Z",
+    "M10 3H24C25.6569 3 27 4.34315 27 6V25C27 26.6569 25.6569 28 24 28H10C8.34315 \
+     28 7 26.6569 7 25V6C7 4.34315 8.34315 3 10 3Z",
+];
 const AGENT: &[&str] =
     &["M16 5L18.6 12.4L26 15L18.6 17.6L16 25L13.4 17.6L6 15L13.4 12.4L16 5Z"];
 const POWER: &[&str] = &[
@@ -412,6 +453,16 @@ pub(crate) enum Icon {
     Left,
     /// A chevron to the right: a list's page after.
     Right,
+    /// A line with an arrow under it: the cutoff.
+    Cutoff,
+    /// A play triangle: send the question.
+    Prompt,
+    /// Two bars: take the question back.
+    Pending,
+    /// Bars of rising height, this many of three filled: a model tier.
+    Tier(u8),
+    /// Layers in a tray, this many of three: a reasoning effort.
+    Effort(u8),
 }
 
 /* IMPLEMENTATIONS */
@@ -453,6 +504,7 @@ impl Icon {
             Icon::Library | Icon::Input => 2.5,
             Icon::Previous | Icon::First | Icon::Contents => 2.5,
             Icon::Next | Icon::Last => 2.5,
+            Icon::Tier(_) | Icon::Effort(_) => 2.0,
             Icon::Exit => 2.20588,
             Icon::Parameters => 2.5,
             Icon::Refresh => 3.125,
@@ -515,8 +567,33 @@ impl Icon {
         pieces
             .iter()
             .copied()
+            .chain(self.levels())
             .chain(lines)
             .collect()
+    }
+
+    /// The pieces of an icon showing a level of three: a tier's bars, the
+    /// first ones filled, or an effort's layers in a tray as tall.
+    fn levels(self) -> Vec<Piece> {
+        let filled = |n: usize| if n > 0 { Part::Solid } else { Part::Line };
+        match self {
+            Icon::Effort(n) => LAYERS
+                .iter()
+                .take(usize::from(n))
+                .map(|d| (*d, Part::Solid))
+                .chain(
+                    TRAYS
+                        .get(usize::from(n).max(1) - 1)
+                        .map(|d| (*d, Part::Line)),
+                )
+                .collect(),
+            Icon::Tier(n) => BARS
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (*d, filled(usize::from(n).saturating_sub(i))))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     fn data(self) -> &'static [&'static str] {
@@ -564,6 +641,9 @@ impl Icon {
             Icon::Bottom => BOTTOM,
             Icon::Left => LEFT,
             Icon::Right => RIGHT,
+            Icon::Pending => PENDING,
+            Icon::Cutoff => CUTOFF,
+            Icon::Prompt => PROMPT,
             _ => &[],
         }
     }
@@ -600,6 +680,24 @@ fn trace(builder: &mut PathBuilder, segment: SimplePathSegment) {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn a_level_fills_as_many_parts_as_it_counts() {
+        let solid = |icon: Icon| {
+            icon.paths()
+                .iter()
+                .filter(|(_, part)| *part == Part::Solid)
+                .count()
+        };
+        assert_eq!(Icon::Tier(2).paths().len(), 3, "three bars");
+        assert_eq!(solid(Icon::Tier(2)), 2);
+        assert_eq!(
+            Icon::Effort(2).paths().len(),
+            3,
+            "two layers, a tray"
+        );
+        assert_eq!(solid(Icon::Effort(2)), 2);
+    }
 
     #[test]
     fn every_icon_parses_inside_its_view() {
@@ -658,6 +756,13 @@ mod test {
             Icon::Lower,
             Icon::Top,
             Icon::Bottom,
+            Icon::Cutoff,
+            Icon::Prompt,
+            Icon::Pending,
+            Icon::Tier(1),
+            Icon::Tier(3),
+            Icon::Effort(1),
+            Icon::Effort(3),
         ]
         .into_iter()
         .for_each(|icon| {

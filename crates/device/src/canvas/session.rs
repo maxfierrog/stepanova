@@ -5,7 +5,8 @@
 //! takes writing it reaches well below the writing, growing a screen at a
 //! time, and once sent it closes just under its cut, or under its writing
 //! if any is lower. An answer's box, and
-//! the sheet a sent question waits on, have no outline. Each turn is a
+//! the sheet a sent question waits on, have no outline. A question's cut
+//! is drawn where it was drawn, as a black line. Each turn is a
 //! frame whose writing is in its own space. Sizes follow the session's
 //! width, so a session looks the same whatever width it was made at.
 
@@ -29,6 +30,8 @@ use crate::canvas::layout::Layout;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::paint::Strip;
+use crate::ui::pixels::BLACK;
+use crate::ui::pixels::Op;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
 use crate::ui::token::GROUND;
@@ -60,6 +63,8 @@ const BEFORE: i64 = 40;
 const BELOW: i64 = 55;
 /// The gap before an answer's box, or the sheet waiting for it.
 const AFTER: i64 = 16;
+/// The radius, in pixels, of a cut's line.
+const CUT: i32 = 1;
 
 /* API STRUCTURES */
 
@@ -74,9 +79,10 @@ pub(crate) struct Turns {
 /* STRUCTURES */
 
 /// A box on the ground, in document space: outlined if it is a
-/// question's.
+/// question's, with its cut, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Bubble {
+    cut: Vec<geom::Point>,
     rect: Rect,
     ring: bool,
 }
@@ -95,20 +101,14 @@ impl Turns {
         let placed: Vec<(Option<GlyphID>, Bubble)> = doc
             .kids(GlyphID::ROOT)
             .iter()
-            .flat_map(|id| boxes(doc, *id, &px))
-            .scan(
-                None,
-                |end: &mut Option<i64>, (frame, height, ring)| {
-                    let gap = px(if ring { BEFORE } else { AFTER });
-                    let top = end.map_or(0, |end| end + gap);
-                    *end = Some(top + height);
-                    let rect = Rect {
-                        min: geom::Point::new(Sp(0), Sp(top)),
-                        max: geom::Point::new(width, Sp(top + height)),
-                    };
-                    Some((frame, Bubble { rect, ring }))
-                },
-            )
+            .flat_map(|id| boxes(doc, *id, width, &px))
+            .scan(None, |end: &mut Option<i64>, (frame, bubble)| {
+                let gap = px(if bubble.ring { BEFORE } else { AFTER });
+                let top = end.map_or(0, |end| end + gap);
+                let bubble = bubble.down(top);
+                *end = Some(bubble.rect.max.y.0);
+                Some((frame, bubble))
+            })
             .collect();
         let frames = placed
             .iter()
@@ -145,7 +145,7 @@ impl Turns {
             a.bubbles
                 .iter()
                 .filter(|bubble| !b.bubbles.contains(bubble))
-                .map(|bubble| area(view, bubble.rect))
+                .map(|bubble| bubble.shown(view))
                 .collect::<Vec<Area>>()
         };
         apart(self, other)
@@ -154,8 +154,8 @@ impl Turns {
             .fold(Area::default(), Area::join)
     }
 
-    /// Paints the ground, and the boxes on it, over the strip as `view`
-    /// shows them.
+    /// Paints the ground, and the boxes on it with their cuts, over the
+    /// strip as `view` shows them.
     pub(crate) fn paint(&self, view: &Viewport, strip: &mut Strip) {
         let mut scene = Scene::new();
         scene.push((), strip.area, Look::fill(GROUND, 0.0));
@@ -171,6 +171,44 @@ impl Turns {
                 }
             });
         strip.draw(&scene);
+        let px = &mut strip.pixels();
+        self.bubbles
+            .iter()
+            .flat_map(|bubble| bubble.cut.windows(2))
+            .for_each(|pair| {
+                let (a, b) = (view.px(pair[0]), view.px(pair[1]));
+                px.segment((a, CUT), (b, CUT), Op::Set(BLACK), &[]);
+            });
+    }
+}
+
+impl Bubble {
+    /// The bubble moved `by` down.
+    fn down(self, by: i64) -> Self {
+        let at = |p: geom::Point| geom::Point::new(p.x, Sp(p.y.0 + by));
+        Bubble {
+            cut: self
+                .cut
+                .into_iter()
+                .map(at)
+                .collect(),
+            rect: Rect {
+                min: at(self.rect.min),
+                max: at(self.rect.max),
+            },
+            ring: self.ring,
+        }
+    }
+
+    /// Where `view` shows the bubble and its cut on the screen.
+    fn shown(&self, view: &Viewport) -> Area {
+        self.cut
+            .iter()
+            .map(|point| {
+                let at = view.px(*point);
+                Area::around(at.x, at.y, CUT)
+            })
+            .fold(area(view, self.rect), Area::join)
     }
 }
 
@@ -189,13 +227,14 @@ pub(crate) fn blank() -> Doc {
     doc
 }
 
-/// The boxes turn `id` of `doc` shows as, each with the frame it is, if
-/// any, its height, and whether it is a question's, sized by `px`.
+/// The boxes turn `id` of `doc` shows as, `width` wide and at the top,
+/// each with the frame it is, if any, sized by `px`.
 fn boxes(
     doc: &Doc,
     id: GlyphID,
+    width: Sp,
     px: &impl Fn(i64) -> i64,
-) -> Vec<(Option<GlyphID>, i64, bool)> {
+) -> Vec<(Option<GlyphID>, Bubble)> {
     let open = |line: &[geom::Point]| {
         let need = lowest(doc, id, line) + px(ROOM);
         let step = px(ROOM).max(1);
@@ -203,19 +242,31 @@ fn boxes(
         px(OPEN) + steps * px(ROOM)
     };
     let sent = |line: &[geom::Point]| lowest(doc, id, line) + px(BELOW);
+    let bubble = |height: i64, cut: &[geom::Point], ring: bool| Bubble {
+        rect: Rect {
+            max: geom::Point::new(width, Sp(height)),
+            min: geom::Point::default(),
+        },
+        cut: cut.to_vec(),
+        ring,
+    };
     match doc.turn(id) {
         Some(Turn::Ask(Stage::Pending { cut, .. })) => vec![
-            (Some(id), sent(&cut.line), true),
-            (None, px(WAITING), false),
+            (Some(id), bubble(sent(&cut.line), &cut.line, true)),
+            (None, bubble(px(WAITING), &[], false)),
         ],
         Some(Turn::Ask(Stage::Answered { cut, .. })) => {
-            vec![(Some(id), sent(&cut.line), true)]
+            vec![(Some(id), bubble(sent(&cut.line), &cut.line, true))]
         },
         Some(Turn::Ask(Stage::Cut(cut))) => {
-            vec![(Some(id), open(&cut.line), true)]
+            vec![(Some(id), bubble(open(&cut.line), &cut.line, true))]
         },
-        Some(Turn::Ask(Stage::Open)) => vec![(Some(id), open(&[]), true)],
-        Some(Turn::Reply { .. }) => vec![(Some(id), px(WAITING), false)],
+        Some(Turn::Ask(Stage::Open)) => {
+            vec![(Some(id), bubble(open(&[]), &[], true))]
+        },
+        Some(Turn::Reply { .. }) => {
+            vec![(Some(id), bubble(px(WAITING), &[], false))]
+        },
         None => Vec::new(),
     }
 }

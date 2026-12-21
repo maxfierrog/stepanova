@@ -18,6 +18,8 @@ use crate::codec::Decode;
 use crate::codec::Encode;
 use crate::codec::Error;
 use crate::codec::Ext;
+use crate::codec::Kind;
+use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
@@ -28,6 +30,7 @@ use crate::geom::Shape;
 use crate::glyph::Body;
 use crate::glyph::Doc;
 use crate::glyph::GlyphID;
+use crate::glyph::Tree;
 use crate::hash::Hash;
 use crate::path::Path;
 use crate::version::Semver;
@@ -96,7 +99,41 @@ pub struct Link {
     pub when: Stamp,
 }
 
+/// The selection buffer as the device keeps it: the copies and links put
+/// aside, newest first, each a portal ready to paste.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Buffer {
+    /// The entries.
+    pub entries: Vec<Tree>,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Object for Buffer {
+    const KIND: Kind = Kind::Buffer;
+    const SCHEMA: u8 = 1;
+}
+
+impl Encode for Buffer {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(self.entries.len() as u64);
+        self.entries
+            .iter()
+            .for_each(|entry| w.put(entry));
+        w.put(&Ext::default());
+    }
+}
+
+impl Decode for Buffer {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let count = r.count()?;
+        let entries = (0..count)
+            .map(|_| r.get::<Tree>())
+            .collect::<Result<Vec<Tree>>>()?;
+        r.get::<Ext>()?;
+        Ok(Buffer { entries })
+    }
+}
 
 impl Link {
     /// The links `doc` holds, in depth-first order: those inside copies

@@ -36,6 +36,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
+use stepanova_core::portal::Buffer;
 use stepanova_core::profile::Profile;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
@@ -72,7 +73,7 @@ use crate::store::journal::Journal;
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
-const READS: [u32; 6] = [1, 2, 3, 4, 5, 6];
+const READS: [u32; 7] = [1, 2, 3, 4, 5, 6, 7];
 const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
@@ -147,10 +148,10 @@ pub(crate) enum Task {
     },
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
-    /// Keeps what `names` names through sweeps, in place of what an
-    /// earlier hold kept: what the app holds outside any document.
-    Hold(Vec<Named>),
-    /// Stores `bytes` as a file, held until the next hold, answering on
+    /// Keeps `buffer` as the selection buffer, and what it names through
+    /// sweeps, in place of what was kept before.
+    Buffer(Buffer),
+    /// Stores `bytes` as a file, held until the next buffer, answering on
     /// `reply` with its hash, or nothing if it could not be written.
     Put {
         reply: Sender<Option<Hash>>,
@@ -207,7 +208,7 @@ impl Store {
         format(root)?;
         let device = device(root)?;
         let objects = Objects::open(&root.join("objects"))?;
-        let store = Self {
+        let mut store = Self {
             journals: HashMap::new(),
             blocked: HashSet::new(),
             root: root.to_path_buf(),
@@ -217,6 +218,7 @@ impl Store {
             objects,
             device,
         };
+        store.held = named(&store.buffer());
         Ok(store)
     }
 
@@ -252,6 +254,22 @@ impl Store {
         let doc = fresh();
         self.create(doc, meta, Body::Pdf(Pdf { media, arrange }))?;
         Ok(doc)
+    }
+
+    /// The selection buffer as kept, or an empty one. A buffer this build
+    /// cannot read is moved aside to `buffer.old`.
+    pub(crate) fn buffer(&self) -> Buffer {
+        let path = self.root.join("buffer");
+        let Ok(bytes) = fs::read(&path) else {
+            return Buffer::default();
+        };
+        open::<Buffer>(&bytes).unwrap_or_else(|e| {
+            say(format_args!(
+                "stepanova: store: unreadable buffer ({e}); kept aside"
+            ));
+            let _ = fs::rename(&path, path.with_extension("old"));
+            Buffer::default()
+        })
     }
 
     /// The device's profile, or a fresh one if there is none yet. A profile
@@ -449,9 +467,9 @@ impl Store {
             Task::Profile(profile) => {
                 replace(&self.root.join("profile"), &seal(&profile))
             },
-            Task::Hold(names) => {
-                self.held = names;
-                Ok(())
+            Task::Buffer(buffer) => {
+                self.held = named(&buffer);
+                replace(&self.root.join("buffer"), &seal(&buffer))
             },
             Task::Put { reply, bytes } => {
                 let put = self.objects.put(&bytes);
@@ -784,6 +802,15 @@ fn device(root: &Path) -> Result<DeviceID> {
     Ok(DeviceID::new(raw))
 }
 
+/// What the entries of `buffer` name, for sweeps to keep.
+fn named(buffer: &Buffer) -> Vec<Named> {
+    buffer
+        .entries
+        .iter()
+        .flat_map(Tree::named)
+        .collect()
+}
+
 fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
     let written = File::create(&tmp)
@@ -839,8 +866,10 @@ mod test {
     use std::sync::mpsc::channel;
     use std::thread;
 
+    use stepanova_core::geom::Sp;
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::glyph::Named;
+    use stepanova_core::glyph::Raster;
     use stepanova_core::profile::Clock;
     use stepanova_core::version::Bump;
     use stepanova_core::version::Semver;
@@ -999,7 +1028,7 @@ mod test {
     }
 
     #[test]
-    fn what_the_app_holds_outlives_a_sweep() {
+    fn the_buffer_is_kept_and_what_it_names_outlives_sweeps() {
         let dir = root("hold");
         let store = Store::open(&dir).unwrap();
         let objects = Objects::open(&dir.join("objects")).unwrap();
@@ -1007,17 +1036,35 @@ mod test {
             objects.put(b"held").unwrap(),
             objects.put(b"loose").unwrap(),
         );
+        let buffer = Buffer {
+            entries: vec![holding(held)],
+        };
         let (tasks, inbox) = channel();
         let worker = thread::spawn(move || store.run(inbox));
         tasks
-            .send(Task::Hold(vec![Named::File(held)]))
+            .send(Task::Buffer(buffer.clone()))
             .unwrap();
         drop(tasks);
         worker.join().unwrap();
         let left = objects.list().unwrap();
         assert!(left.contains(&held), "held");
         assert!(!left.contains(&loose), "swept");
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(store.buffer(), buffer, "kept across a restart");
+        assert_eq!(store.held, vec![Named::File(held)]);
+        drop(store);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A tree naming file `png`: a raster showing it.
+    fn holding(png: Hash) -> Tree {
+        let raster = Raster {
+            height: Sp(10),
+            width: Sp(10),
+            px: (1, 1),
+            png,
+        };
+        Tree::leaf(GlyphID(1), Body::Raster(raster))
     }
 
     #[test]

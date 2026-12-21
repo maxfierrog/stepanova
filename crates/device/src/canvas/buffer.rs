@@ -4,12 +4,13 @@
 //! across documents. Taking the same selection again, in the same mode,
 //! moves its entry to the front instead of adding another, and entries
 //! taken from a document that is deleted drop out. Each entry keeps a
-//! miniature for the paste tool's parameters.
+//! miniature for the paste tool's parameters. The store keeps the buffer
+//! across restarts.
 
 use stepanova_core::glyph::Body;
-use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
+use stepanova_core::portal;
 use stepanova_core::portal::Portal;
 use tiny_skia::Pixmap;
 
@@ -69,12 +70,15 @@ impl Buffer {
         self.entries.len() != before
     }
 
-    /// Every stored object the entries name, for the store to keep.
-    pub(crate) fn named(&self) -> Vec<Named> {
-        self.entries
-            .iter()
-            .flat_map(|entry| entry.tree.named())
-            .collect()
+    /// The entries, as the store keeps them.
+    pub(crate) fn kept(&self) -> portal::Buffer {
+        portal::Buffer {
+            entries: self
+                .entries
+                .iter()
+                .map(|entry| entry.tree.clone())
+                .collect(),
+        }
     }
 
     /// The entries, newest first.

@@ -38,6 +38,7 @@ use stepanova_core::path::Path;
 use stepanova_core::path::Quote;
 use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
+use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Form;
 use stepanova_core::portal::Link;
 use stepanova_core::portal::Origin;
@@ -192,6 +193,9 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         }],
         ..Tree::leaf(GlyphID(1), Body::Portal(Box::new(linked)))
     };
+    let buffer = Buffer {
+        entries: vec![rastered.clone()],
+    };
     let rastered = Tree {
         kids: vec![rastered],
         ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
@@ -317,6 +321,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("portal tree", seal(&portal)),
         ("linked meta", seal(&linked)),
         ("raster tree", seal(&rastered)),
+        ("buffer", seal(&buffer)),
     ]
 }
 
@@ -328,7 +333,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 7;
+const PINNED: u32 = 8;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -360,6 +365,9 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
                 .map(|v| seal(&v))
         },
         "profile" => open::<Profile>(bytes)
+            .ok()
+            .map(|v| seal(&v)),
+        "buffer" => open::<Buffer>(bytes)
             .ok()
             .map(|v| seal(&v)),
         "head" => open::<Head>(bytes)

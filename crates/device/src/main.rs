@@ -137,6 +137,7 @@ fn main() -> Result<()> {
     let store = Store::open(Path::new(STORE))?;
     let catalog = store.catalog();
     let profile = store.profile();
+    let buffer = store.buffer();
     let coverless = store.coverless();
     let mark = store.mark();
     let takeover = Takeover::begin()?;
@@ -154,6 +155,7 @@ fn main() -> Result<()> {
         let _farewell = farewell;
         App::new(ports, size, catalog, profile)
             .spare(coverless)
+            .keeping(buffer)
             .run(inbox)
     });
     let screen = Screen::new(display, reports.clone());

@@ -24,7 +24,7 @@ use crate::hash::Hash;
 /// catalog entries, whose heads an older build would sweep away; revision
 /// 4 adds a glyph's place in its parent; revision 5 adds portals and their
 /// snaps.
-pub const REVISION: u32 = 7;
+pub const REVISION: u32 = 8;
 
 const CRITICAL: u16 = 1;
 
@@ -88,6 +88,8 @@ pub enum Kind {
     Refs = 5,
     /// The device's own state.
     Profile = 6,
+    /// The selection buffer on the device.
+    Buffer = 7,
 }
 
 /* API STRUCTURES */

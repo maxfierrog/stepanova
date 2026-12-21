@@ -21,6 +21,7 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
@@ -29,6 +30,7 @@ use stepanova_core::hash::Hash as Digest;
 use stepanova_core::meta::Meta;
 use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
+use stepanova_core::portal;
 use stepanova_core::portal::Link;
 use stepanova_core::portal::Origin;
 use stepanova_core::portal::Stamped;
@@ -267,11 +269,33 @@ impl Desk {
         }
     }
 
+    /// Takes back the buffer the store kept, newest first, fetching the
+    /// images its entries' rasters show for their miniatures.
+    pub(crate) fn restore(&mut self, kept: portal::Buffer, ports: &Ports) {
+        kept.entries
+            .into_iter()
+            .rev()
+            .for_each(|tree| {
+                let png =
+                    tree.named()
+                        .into_iter()
+                        .find_map(|named| match named {
+                            Named::File(png) => Some(png),
+                            Named::Head(_) => None,
+                        });
+                let image = png
+                    .and_then(|png| ports.media(png))
+                    .and_then(|map| Pixmap::decode_png(map.as_ref()).ok());
+                self.buffer
+                    .take(tree, image.as_ref());
+            });
+    }
+
     /// Lets go of the buffer entries taken from `docs`, which are gone.
     pub(crate) fn forget(&mut self, docs: &[DocID], ports: &Ports) {
         if self.buffer.forget(docs) {
             self.kit.entry = 0;
-            ports.keep(Task::Hold(self.buffer.named()));
+            ports.keep(Task::Buffer(self.buffer.kept()));
         }
     }
 
@@ -636,7 +660,7 @@ impl Desk {
                     self.buffer
                         .take(entry, image.as_ref());
                     self.kit.entry = 0;
-                    ports.keep(Task::Hold(self.buffer.named()));
+                    ports.keep(Task::Buffer(self.buffer.kept()));
                 }
                 Some((outline, Class::Mark))
             },

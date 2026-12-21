@@ -13,6 +13,7 @@
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
+use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
@@ -232,6 +233,13 @@ impl App {
     /// The app, never drawing the previews of `docs`.
     pub(crate) fn spare(mut self, docs: HashSet<DocID>) -> Self {
         self.shelf.spare(docs);
+        self
+    }
+
+    /// The same app, with `kept` as the selection buffer.
+    pub(crate) fn keeping(mut self, kept: Buffer) -> Self {
+        self.desk
+            .restore(kept, &self.ports);
         self
     }
 

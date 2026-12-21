@@ -96,7 +96,7 @@ enum Piece {
 /* API STRUCTURES */
 
 /// Rich text laid out: what it shows, and how tall it is.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Flow {
     pub(crate) marks: Vec<Mark>,
     pub(crate) height: f32,

@@ -13,7 +13,9 @@
 //! a stroke a cut, rather than writing, is decided here too. Everything
 //! scales with the view. Each turn is a frame whose writing is in its own
 //! space. Sizes follow the session's width, so a session looks the same
-//! whatever width it was made at.
+//! whatever width it was made at. The boxes of closed turns, a question
+//! answered and its answer, never change but for the answer's highlights,
+//! so they are arranged once and kept while their turns stay closed.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -115,39 +117,65 @@ const CONTEXT: usize = 32;
 /// width.
 type Drawing = (Arc<Path>, f32);
 
+/// A box on the ground, and the frame it is, if any.
+type Framed = (Option<GlyphID>, Bubble);
+
 /* API STRUCTURES */
 
-/// A session's turns, arranged, with their answers' text laid out, the
-/// heights of their answered questions, which never change, and the
-/// figures read so far.
+/// A session's turns, arranged: their boxes, those of the turns that never
+/// change again kept for the next arrangement, and the figures read so far.
 #[derive(Clone, Debug)]
 pub(crate) struct Turns {
     figures: HashMap<Hash, Option<Drawing>>,
-    answered: HashMap<GlyphID, i64>,
-    flows: HashMap<GlyphID, Arc<Flow>>,
+    frozen: HashMap<GlyphID, Bubble>,
     bubbles: Vec<Bubble>,
     layout: Arc<Layout>,
     width: Sp,
 }
 
-/* STRUCTURES */
+/* ENUMERATIONS */
 
-/// A box on the ground, in document space: outlined if it is a
-/// question's, with its cut, if any, and its grey line, over a progress
-/// mark if it waits, or under the text of the answer it holds, with the
-/// highlights on that text.
+/// What a box on the ground is.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Bubble {
-    marks: Vec<Highlight>,
-    answer: Option<GlyphID>,
-    line: Option<String>,
-    cut: Vec<geom::Point>,
-    waits: bool,
-    rect: Rect,
-    ring: bool,
+enum Inside {
+    /// An answer's sheet: its text laid out, its grey line, and the
+    /// highlights on its text; `id` is its reply turn.
+    Answer {
+        marks: Vec<Highlight>,
+        label: String,
+        id: GlyphID,
+        flow: Laid,
+    },
+    /// A question's box, outlined, with its cut, if any.
+    Question { cut: Vec<geom::Point> },
+    /// The sheet a sent question waits on: the grey line naming the tier
+    /// and effort asked, over a progress mark.
+    Waiting { label: String },
 }
 
+/* STRUCTURES */
+
+/// A box on the ground, in document space, and what it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Bubble {
+    inside: Inside,
+    rect: Rect,
+}
+
+/// An answer's text as laid out once: the same as long as its reply is,
+/// and equal only to itself.
+#[derive(Clone, Debug)]
+struct Laid(Arc<Flow>);
+
 /* IMPLEMENTATIONS */
+
+impl PartialEq for Laid {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Laid {}
 
 impl PartialEq for Turns {
     /// Whether the turns are arranged alike: what they have read and laid
@@ -169,41 +197,39 @@ impl Turns {
         };
         let width = *width;
         let px = |n: i64| n * width.0 / DESIGN;
-        let flows: HashMap<GlyphID, Arc<Flow>> = doc
+        let boxed: Vec<(GlyphID, Vec<Framed>)> = doc
             .kids(GlyphID::ROOT)
             .iter()
-            .filter_map(|id| {
-                let kept = before.and_then(|before| before.flows.get(id));
-                let flow = match kept {
-                    Some(flow) => Arc::clone(flow),
-                    None => Arc::new(set(answer(doc, *id)?)),
+            .map(|id| {
+                let closed = doc
+                    .turn(*id)
+                    .is_some_and(Turn::closed);
+                let kept = before
+                    .and_then(|before| before.frozen.get(id))
+                    .filter(|_| closed);
+                let boxes = match kept {
+                    Some(bubble) => vec![(Some(*id), bubble.remarked(doc))],
+                    None => boxes(doc, *id, width, &px),
                 };
-                Some((*id, flow))
+                (*id, boxes)
             })
             .collect();
-        let answered: HashMap<GlyphID, i64> = doc
-            .kids(GlyphID::ROOT)
+        let frozen = boxed
             .iter()
-            .filter_map(|id| {
-                let Some(Turn::Ask(Stage::Answered { cut, .. })) =
-                    doc.turn(*id)
-                else {
-                    return None;
-                };
-                let kept = before.and_then(|before| before.answered.get(id));
-                let height = match kept {
-                    Some(height) => *height,
-                    None => lowest(doc, *id, &cut.line) + px(BELOW),
-                };
-                Some((*id, height))
+            .filter(|(id, _)| {
+                doc.turn(*id)
+                    .is_some_and(Turn::closed)
             })
+            .filter_map(|(id, boxes)| Some((*id, boxes.first()?.1.clone())))
             .collect();
-        let placed: Vec<(Option<GlyphID>, Bubble)> = doc
-            .kids(GlyphID::ROOT)
-            .iter()
-            .flat_map(|id| boxes(doc, *id, (width, &flows, &answered), &px))
+        let placed: Vec<Framed> = boxed
+            .into_iter()
+            .flat_map(|(_, boxes)| boxes)
             .scan(None, |end: &mut Option<i64>, (frame, bubble)| {
-                let gap = px(if bubble.ring { BEFORE } else { AFTER });
+                let gap = match bubble.inside {
+                    Inside::Waiting { .. } | Inside::Answer { .. } => px(AFTER),
+                    Inside::Question { .. } => px(BEFORE),
+                };
                 let top = end.map_or(0, |end| end + gap);
                 let bubble = bubble.down(top);
                 *end = Some(bubble.rect.max.y.0);
@@ -226,8 +252,7 @@ impl Turns {
                 .map(|before| before.figures.clone())
                 .unwrap_or_default(),
             layout: Arc::new(Layout::new(frames)),
-            answered,
-            flows,
+            frozen,
             width,
         })
     }
@@ -235,8 +260,9 @@ impl Turns {
     /// Reads the figures of the answers' formulas not read yet.
     pub(crate) fn develop(&mut self, ports: &Ports) {
         let missing: Vec<Hash> = self
-            .flows
-            .values()
+            .bubbles
+            .iter()
+            .filter_map(Bubble::flow)
             .flat_map(|flow| &flow.marks)
             .filter_map(|mark| match mark {
                 Mark::Figure { object, .. } => Some(*object),
@@ -288,7 +314,7 @@ impl Turns {
         seen.iter().for_each(|bubble| {
             let area = area(view, bubble.rect);
             scene.push((), area, Look::fill(PAPER, RADIUS_L));
-            if bubble.ring {
+            if matches!(bubble.inside, Inside::Question { .. }) {
                 let ring = Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_L);
                 scene.push((), area, ring);
             }
@@ -303,7 +329,7 @@ impl Turns {
             .flat_map(|bubble| self.bands(bubble))
             .for_each(|band| Shape::bands(&band, view).paint(px));
         seen.iter()
-            .flat_map(|bubble| bubble.cut.windows(2))
+            .flat_map(|bubble| bubble.cut().windows(2))
             .for_each(|pair| {
                 let (a, b) = (view.px(pair[0]), view.px(pair[1]));
                 px.segment((a, CUT), (b, CUT), Op::Set(BLACK), &[]);
@@ -328,29 +354,27 @@ impl Turns {
             let corner = view.px(bubble.rect.min);
             (corner.x + scale(INSET), corner.y)
         };
-        let below = match bubble
-            .answer
-            .and_then(|id| self.flows.get(&id))
-        {
-            Some(flow) => ABOVE + flow.height.ceil() as i64 + SPACE,
-            None => LABEL,
+        let (label, below, waits) = match &bubble.inside {
+            Inside::Answer { label, flow, .. } => {
+                let text = flow.0.height.ceil() as i64;
+                (label, ABOVE + text + SPACE, false)
+            },
+            Inside::Waiting { label } => (label, LABEL, true),
+            Inside::Question { .. } => return,
         };
-        if let Some(line) = &bubble.line {
-            let kind =
-                Type::new(CAPTION.size * scale(1000) as f32 / 1000.0, 400.0);
-            let w = view.length(bubble.rect.max.x - bubble.rect.min.x);
-            let area = Area::sized(
-                x,
-                y + scale(below),
-                w - 2 * scale(INSET),
-                scale(LINE),
-            );
-            let look = Look::label(line, kind, TEXT_SECONDARY, Align::Start);
-            scene.push((), area, look);
-        }
+        let kind = Type::new(CAPTION.size * scale(1000) as f32 / 1000.0, 400.0);
+        let w = view.length(bubble.rect.max.x - bubble.rect.min.x);
+        let area = Area::sized(
+            x,
+            y + scale(below),
+            w - 2 * scale(INSET),
+            scale(LINE),
+        );
+        let look = Look::label(label, kind, TEXT_SECONDARY, Align::Start);
+        scene.push((), area, look);
         DOTS.iter()
             .zip(0..)
-            .filter(|_| bubble.waits)
+            .filter(|_| waits)
             .for_each(|(color, n)| {
                 let (r, gap) = (scale(6), scale(35));
                 let at = (x + scale(4) + n * gap, y + scale(104));
@@ -376,8 +400,10 @@ impl Turns {
         self.bubbles
             .iter()
             .filter_map(|bubble| {
-                let id = bubble.answer?;
-                let flow = self.flows.get(&id)?;
+                let Inside::Answer { id, flow, .. } = &bubble.inside else {
+                    return None;
+                };
+                let (id, flow) = (*id, &flow.0);
                 let hit = |rect: &Rect| {
                     spots
                         .iter()
@@ -410,19 +436,15 @@ impl Turns {
     /// The highlights on the answer `bubble` holds, as bands along its
     /// lines, each line's box in document space.
     fn bands(&self, bubble: &Bubble) -> Vec<Highlight> {
-        let Some(flow) = bubble
-            .answer
-            .and_then(|id| self.flows.get(&id))
-        else {
+        let Inside::Answer { marks, flow, .. } = &bubble.inside else {
             return Vec::new();
         };
-        bubble
-            .marks
+        marks
             .iter()
             .map(|mark| {
                 let (from, to) = (mark.span.from, mark.span.to);
                 let mut lines: Vec<Rect> = Vec::new();
-                self.words(bubble, flow)
+                self.words(bubble, &flow.0)
                     .filter(|(_, chars)| chars.0 < to && chars.1 > from)
                     .for_each(|(rect, _)| match lines.last_mut() {
                         Some(line) if line.min.y == rect.min.y => {
@@ -449,15 +471,10 @@ impl Turns {
     /// box in document space, as tall as its line, and its characters in
     /// the answer's plain text.
     fn words<'a>(
-        &self,
-        bubble: &Bubble,
+        &'a self,
+        bubble: &'a Bubble,
         flow: &'a Flow,
     ) -> impl Iterator<Item = (Rect, (u32, u32))> + 'a {
-        let k = self.width.0 as f64 / DESIGN as f64;
-        let origin = bubble.rect.min;
-        let sp = move |base: Sp, px: f32, inset: i64| {
-            Sp(base.0 + ((inset as f64 + f64::from(px)) * k) as i64)
-        };
         flow.marks
             .iter()
             .filter_map(move |mark| {
@@ -471,49 +488,55 @@ impl Turns {
                 else {
                     return None;
                 };
-                let wide = path.bounds().width();
-                let rect = Rect {
-                    min: geom::Point::new(
-                        sp(origin.x, at.0, INSET),
-                        sp(origin.y, line.0, ABOVE),
-                    ),
-                    max: geom::Point::new(
-                        sp(origin.x, at.0 + wide, INSET),
-                        sp(origin.y, line.1, ABOVE),
-                    ),
-                };
-                Some((rect, (*chars)?))
+                let (x, wide) = (at.0, path.bounds().width());
+                let size = (wide, line.1 - line.0);
+                Some((self.placed(bubble, (x, line.0), size), (*chars)?))
             })
     }
 
+    /// Where a part of an answer's laid out text, at `at` and `size` in
+    /// its layout's pixels, lies in document space, set on `bubble`: in
+    /// from its corner by the answer's margins, scaled with the session.
+    /// Everything of an answer is drawn, banded and touched through this.
+    fn placed(
+        &self,
+        bubble: &Bubble,
+        at: (f32, f32),
+        size: (f32, f32),
+    ) -> Rect {
+        let k = self.width.0 as f64 / DESIGN as f64;
+        let origin = bubble.rect.min;
+        let sp = |base: Sp, px: f32, inset: i64| {
+            Sp(base.0 + ((inset as f64 + f64::from(px)) * k) as i64)
+        };
+        Rect {
+            min: geom::Point::new(
+                sp(origin.x, at.0, INSET),
+                sp(origin.y, at.1, ABOVE),
+            ),
+            max: geom::Point::new(
+                sp(origin.x, at.0 + size.0, INSET),
+                sp(origin.y, at.1 + size.1, ABOVE),
+            ),
+        }
+    }
+
     /// Adds the text of the answer `bubble` holds, if any, as `view` shows
-    /// it: set in from the sheet's corner, scaled with the view.
+    /// it: each part where [`Turns::placed`] puts it, scaled with the view.
     fn text(&self, bubble: &Bubble, view: &Viewport, scene: &mut Scene<()>) {
-        let Some(flow) = bubble
-            .answer
-            .and_then(|id| self.flows.get(&id))
-        else {
+        let Inside::Answer { flow, .. } = &bubble.inside else {
             return;
         };
         let length = |n: i64| view.length(Sp(n * self.width.0 / DESIGN));
         let scale = length(10_000) as f32 / 10_000.0;
-        let corner = view.px(bubble.rect.min);
-        let origin = (
-            (corner.x + length(INSET)) as f32,
-            (corner.y + length(ABOVE)) as f32,
-        );
-        let area = |at: (f32, f32), size: (f32, f32)| {
-            let x = origin.0 + at.0 * scale;
-            let y = origin.1 + at.1 * scale;
-            let (w, h) = (size.0 * scale, size.1 * scale);
-            Area::sized(
-                x as i32,
-                y as i32,
-                w.ceil() as i32 + 1,
-                h.ceil() as i32 + 1,
-            )
+        let drawn = |at: (f32, f32), size: (f32, f32)| {
+            let rect = self.placed(bubble, at, size);
+            let corner = view.px(rect.min);
+            let (w, h) = ((size.0 * scale).ceil(), (size.1 * scale).ceil());
+            Area::sized(corner.x, corner.y, w as i32 + 1, h as i32 + 1)
         };
-        flow.marks
+        flow.0
+            .marks
             .iter()
             .for_each(|mark| match mark {
                 Mark::Text { path, at, tone, .. } => {
@@ -525,7 +548,7 @@ impl Turns {
                         scale,
                         color: *tone,
                     };
-                    scene.push((), area(*at, size), look);
+                    scene.push((), drawn(*at, size), look);
                 },
                 Mark::Figure { area: rect, object } => {
                     let Some(Some((path, wide))) = self.figures.get(object)
@@ -540,12 +563,12 @@ impl Turns {
                         color: 0,
                     };
                     let size = (rect.width(), rect.height());
-                    scene.push((), area((rect.x(), rect.y()), size), look);
+                    scene.push((), drawn((rect.x(), rect.y()), size), look);
                 },
                 Mark::Bar { area: rect, tone } => {
                     let size = (rect.width(), rect.height());
                     let look = Look::fill(*tone, 0.0);
-                    scene.push((), area((rect.x(), rect.y()), size), look);
+                    scene.push((), drawn((rect.x(), rect.y()), size), look);
                 },
             });
     }
@@ -555,23 +578,55 @@ impl Bubble {
     /// The bubble moved `by` down.
     fn down(self, by: i64) -> Self {
         let at = |p: geom::Point| geom::Point::new(p.x, Sp(p.y.0 + by));
+        let inside = match self.inside {
+            Inside::Question { cut } => Inside::Question {
+                cut: cut.into_iter().map(at).collect(),
+            },
+            inside => inside,
+        };
         Bubble {
-            cut: self
-                .cut
-                .into_iter()
-                .map(at)
-                .collect(),
             rect: Rect {
                 min: at(self.rect.min),
                 max: at(self.rect.max),
             },
-            ..self
+            inside,
+        }
+    }
+
+    /// Its cut, if it is a question's with one.
+    fn cut(&self) -> &[geom::Point] {
+        match &self.inside {
+            Inside::Answer { .. } | Inside::Waiting { .. } => &[],
+            Inside::Question { cut } => cut,
+        }
+    }
+
+    /// Its answer's laid out text, if it is an answer's.
+    fn flow(&self) -> Option<&Flow> {
+        match &self.inside {
+            Inside::Question { .. } | Inside::Waiting { .. } => None,
+            Inside::Answer { flow, .. } => Some(&flow.0),
+        }
+    }
+
+    /// The bubble, kept from an earlier arrangement, with the highlights
+    /// `doc` now has on its answer, if it is one.
+    fn remarked(&self, doc: &Doc) -> Self {
+        match &self.inside {
+            Inside::Answer { id, .. } => {
+                let mut bubble = self.clone();
+                if let Inside::Answer { marks, .. } = &mut bubble.inside {
+                    *marks = highlights(doc, *id);
+                }
+                bubble
+            },
+            Inside::Question { .. } | Inside::Waiting { .. } => self.clone(),
         }
     }
 
     /// Where `view` shows the bubble and its cut on the screen.
     fn shown(&self, view: &Viewport) -> Area {
-        self.cut
+        self.cut()
             .iter()
             .map(|point| {
                 let at = view.px(*point);
@@ -614,13 +669,9 @@ pub(crate) fn line(
 fn boxes(
     doc: &Doc,
     id: GlyphID,
-    (width, flows, answered): (
-        Sp,
-        &HashMap<GlyphID, Arc<Flow>>,
-        &HashMap<GlyphID, i64>,
-    ),
+    width: Sp,
     px: &impl Fn(i64) -> i64,
-) -> Vec<(Option<GlyphID>, Bubble)> {
+) -> Vec<Framed> {
     let open = |line: &[geom::Point]| {
         let need = lowest(doc, id, line) + px(ROOM);
         let step = px(ROOM).max(1);
@@ -628,66 +679,61 @@ fn boxes(
         px(OPEN) + steps * px(ROOM)
     };
     let sent = |line: &[geom::Point]| lowest(doc, id, line) + px(BELOW);
-    let bubble = |height: i64, cut: &[geom::Point], ring: bool| Bubble {
+    let sized = |height: i64, inside: Inside| Bubble {
         rect: Rect {
             max: geom::Point::new(width, Sp(height)),
             min: geom::Point::default(),
         },
-        cut: cut.to_vec(),
-        marks: Vec::new(),
-        answer: None,
-        waits: false,
-        line: None,
-        ring,
+        inside,
+    };
+    let question = |height: i64, cut: &[geom::Point]| {
+        let cut = cut.to_vec();
+        sized(height, Inside::Question { cut })
     };
     match doc.turn(id) {
         Some(Turn::Ask(Stage::Pending { cut, .. })) => {
-            let waiting = Bubble {
-                line: Some(cut.params.label()),
-                waits: true,
-                ..bubble(px(WAITING), &[], false)
-            };
+            let label = cut.params.label();
             vec![
-                (Some(id), bubble(sent(&cut.line), &cut.line, true)),
-                (None, waiting),
+                (Some(id), question(sent(&cut.line), &cut.line)),
+                (
+                    None,
+                    sized(px(WAITING), Inside::Waiting { label }),
+                ),
             ]
         },
-        Some(Turn::Ask(Stage::Answered { cut, .. })) => {
-            let height = answered
-                .get(&id)
-                .copied()
-                .unwrap_or_else(|| sent(&cut.line));
-            vec![(Some(id), bubble(height, &cut.line, true))]
-        },
-        Some(Turn::Ask(Stage::Cut(cut))) => {
-            vec![(Some(id), bubble(sent(&cut.line), &cut.line, true))]
+        Some(Turn::Ask(Stage::Answered { cut, .. } | Stage::Cut(cut))) => {
+            vec![(Some(id), question(sent(&cut.line), &cut.line))]
         },
         Some(Turn::Ask(Stage::Open)) => {
-            vec![(Some(id), bubble(open(&[]), &[], true))]
+            vec![(Some(id), question(open(&[]), &[]))]
         },
         Some(Turn::Reply { label }) => {
-            let text = flows
-                .get(&id)
-                .map_or(0, |flow| flow.height.ceil() as i64);
+            let flow = answer(doc, id)
+                .map(set)
+                .unwrap_or_default();
+            let text = flow.height.ceil() as i64;
             let height = px(ABOVE + text + SPACE + LINE + FOOT);
-            let marks = doc
-                .kids(id)
-                .iter()
-                .filter_map(|kid| match doc.body(*kid) {
-                    Some(Body::Highlight(mark)) => Some(mark.clone()),
-                    _ => None,
-                })
-                .collect();
-            let reply = Bubble {
-                line: Some(label.clone()),
-                answer: Some(id),
-                marks,
-                ..bubble(height, &[], false)
+            let inside = Inside::Answer {
+                marks: highlights(doc, id),
+                flow: Laid(Arc::new(flow)),
+                label: label.clone(),
+                id,
             };
-            vec![(Some(id), reply)]
+            vec![(Some(id), sized(height, inside))]
         },
         None => Vec::new(),
     }
+}
+
+/// The highlights on the text of reply turn `id` of `doc`.
+fn highlights(doc: &Doc, id: GlyphID) -> Vec<Highlight> {
+    doc.kids(id)
+        .iter()
+        .filter_map(|kid| match doc.body(*kid) {
+            Some(Body::Highlight(mark)) => Some(mark.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The answer reply turn `id` of `doc` holds, if it is one.
@@ -816,10 +862,18 @@ mod test {
                 (
                     view.px(b.rect.min).y,
                     view.px(b.rect.max).y,
-                    b.ring,
+                    matches!(b.inside, Inside::Question { .. }),
                 )
             })
             .collect()
+    }
+
+    /// The reply turn and laid out text of the answer `bubble` holds.
+    fn held(bubble: &Bubble) -> (GlyphID, &Flow) {
+        let Inside::Answer { id, flow, .. } = &bubble.inside else {
+            panic!("not an answer's sheet: {bubble:?}");
+        };
+        (*id, &flow.0)
     }
 
     /// A cut level at `y` pixels across a turn.
@@ -954,18 +1008,15 @@ mod test {
             label: "balanced · medium".into(),
             context: Hash::of(b"context"),
         };
-        let mut doc = pending;
+        let mut doc = pending.clone();
         let edit = session::answer(&doc, &ticket, answer).unwrap();
         doc.apply(&edit).unwrap();
         let turns = Turns::new(&doc, None).unwrap();
+        let back = Turns::new(&pending, Some(&turns)).unwrap();
+        let fresh = Turns::new(&pending, None).unwrap();
+        assert!(back == fresh, "kept only while still answered");
         let sheet = &turns.bubbles[1];
-        assert!(sheet.answer.is_some() && !sheet.ring);
-        let tall = turns
-            .flows
-            .values()
-            .next()
-            .unwrap()
-            .height;
+        let tall = held(sheet).1.height;
         assert!(
             tall > 2.0 * 45.0 - 1.0,
             "two lines at least: {tall}"
@@ -974,9 +1025,7 @@ mod test {
         let margins = ABOVE + SPACE + LINE + FOOT + tall.ceil() as i64;
         assert_eq!(height, margins * px(DESIGN).0 / DESIGN);
         let again = Turns::new(&doc, Some(&turns)).unwrap();
-        let (a, b) = (&turns.flows, &again.flows);
-        let id = sheet.answer.unwrap();
-        assert!(Arc::ptr_eq(&a[&id], &b[&id]), "laid out once");
+        assert_eq!(&again.bubbles[1], sheet, "laid out once");
     }
 
     #[test]
@@ -1004,8 +1053,7 @@ mod test {
             .unwrap();
         let turns = Turns::new(&doc, None).unwrap();
         let sheet = &turns.bubbles[1];
-        let id = sheet.answer.unwrap();
-        let flow = &turns.flows[&id];
+        let (id, flow) = held(sheet);
         let (first, _) = turns
             .words(sheet, flow)
             .next()
@@ -1057,7 +1105,7 @@ mod test {
         let across = Area::sized(0, middle, 1620, 4);
         let seen = marked.seen(&view, across);
         assert!(
-            seen.len() == 1 && seen[0].answer == Some(id),
+            seen.len() == 1 && held(seen[0]).0 == id,
             "only the answer's sheet"
         );
     }

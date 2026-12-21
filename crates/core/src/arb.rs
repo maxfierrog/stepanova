@@ -3,10 +3,13 @@
 //! Property tests over the format: random values of its types, and the
 //! properties every decoder and every edit must keep. Decoders never panic,
 //! values round trip, bytes a decoder accepts are the ones the encoder
-//! writes for what it read, and an edit's inverse restores the tree.
+//! writes for what it read, an edit's inverse restores the tree, and every
+//! edit a document accepts leaves a tree that loads back as it is.
 
 use proptest::collection::vec;
 use proptest::prelude::*;
+
+use std::sync::Arc;
 
 use crate::codec::Ext;
 use crate::codec::Kind;
@@ -53,9 +56,12 @@ use crate::profile::Clock;
 use crate::profile::Open;
 use crate::profile::Profile;
 use crate::profile::Settings;
+use crate::richtext::Block;
+use crate::richtext::Inline;
 use crate::session::Cut;
 use crate::session::Effort;
 use crate::session::Params;
+use crate::session::Reply;
 use crate::session::Session;
 use crate::session::Stage;
 use crate::session::Tier;
@@ -152,6 +158,8 @@ fn body() -> impl Strategy<Value = Body> {
         1 => Just(Body::Canvas),
         1 => Just(Body::Snap),
         1 => portal().prop_map(|portal| Body::Portal(Box::new(portal))),
+        1 => Just(Body::Turn(Box::new(Turn::open()))),
+        1 => Just(Body::Reply(Arc::new(reply()))),
         1 => (any::<[u8; 32]>(), point(), any::<(u32, u32)>()).prop_map(
             |(png, size, px)| {
                 Body::Raster(Raster {
@@ -243,11 +251,23 @@ fn edit() -> impl Strategy<Value = Edit> {
             }
         ),
         1 => (0..40u64).prop_map(|id| Edit::Remove { id: GlyphID(id) }),
+        1 => (0..40u64, body()).prop_map(|(id, body)| Edit::Set {
+            id: GlyphID(id),
+            body,
+        }),
     ];
     prop_oneof![
         4 => one.clone(),
         1 => vec(one, 0..4).prop_map(Edit::Batch),
     ]
+}
+
+/// A reply of one paragraph.
+fn reply() -> Reply {
+    Reply {
+        blocks: vec![Block::Para(vec![Inline::Text("Yes.".into())])],
+        source: "Yes.".into(),
+    }
 }
 
 /// Edits of a PDF: marks inserted on its first pages, and removals of
@@ -493,6 +513,23 @@ fn session_edit() -> impl Strategy<Value = Edit> {
             body
         }),
         (0..60u64).prop_map(|id| Edit::Remove { id: GlyphID(id) }),
+        (1..60u64, 0..60u64, 0..3u32).prop_map(|(id, parent, at)| {
+            Edit::Insert {
+                tree: Tree::leaf(GlyphID(id), Body::Reply(Arc::new(reply()))),
+                parent: GlyphID(parent),
+                at,
+            }
+        }),
+        (1..60u64, span(), paint(), 0..60u64, 0..3u32).prop_map(
+            |(id, span, paint, parent, at)| Edit::Insert {
+                tree: Tree::leaf(
+                    GlyphID(id),
+                    Body::Highlight(Highlight { span, paint }),
+                ),
+                parent: GlyphID(parent),
+                at,
+            }
+        ),
     ];
     prop_oneof![
         4 => one.clone(),
@@ -500,32 +537,31 @@ fn session_edit() -> impl Strategy<Value = Edit> {
     ]
 }
 
-/// Whether `doc`, a session, keeps its rules: every turn but the last is
-/// closed, a reply holds one reply first and only highlights after it, and
-/// a question only ink and portals.
+/// Whether `doc`, a session, keeps the rule loading does not check: every
+/// turn but the last is closed. What each turn holds, loading checks.
 fn lawful(doc: &Doc) -> bool {
-    let turns = doc.kids(GlyphID::ROOT);
-    let closed = turns
+    doc.kids(GlyphID::ROOT)
         .iter()
         .rev()
         .skip(1)
         .all(|id| {
             doc.turn(*id)
                 .is_some_and(Turn::closed)
-        });
-    let held = turns.iter().all(|id| {
-        let Some(turn) = doc.turn(*id) else {
-            return false;
-        };
-        doc.kids(*id)
-            .iter()
-            .enumerate()
-            .all(|(at, kid)| {
-                doc.body(*kid)
-                    .is_some_and(|body| turn.holds(at, body))
-            })
-    });
-    closed && held
+        })
+}
+
+/// Applies `edits` to `doc`, checking after each it accepts that its tree
+/// loads back as it is.
+fn reloads(mut doc: Doc, edits: &[Edit]) -> Result<(), TestCaseError> {
+    edits.iter().try_for_each(|edit| {
+        if doc.apply(edit).is_err() {
+            return Ok(());
+        }
+        let tree = doc.tree();
+        let rebuilt = Doc::from(tree.clone(), doc.next());
+        prop_assert_eq!(rebuilt.map(|doc| doc.tree()), Ok(tree));
+        Ok(())
+    })
 }
 
 /// Arbitrary bytes after a valid header for objects of `T`'s kind, so the
@@ -608,8 +644,6 @@ proptest! {
             sorted.sort();
             prop_assert_eq!(&pages, &sorted, "pages in ascending order");
             prop_assert!(after.kids.iter().all(|page| !page.kids.is_empty()));
-            let rebuilt = Doc::from(after.clone(), doc.next());
-            prop_assert_eq!(rebuilt.map(|d| d.tree()), Ok(after.clone()));
             prop_assert!(doc.next() < 1 << 63);
             doc.apply(&inverse).unwrap();
             prop_assert_eq!(doc.tree(), before);
@@ -626,6 +660,22 @@ proptest! {
         let mut doc = Doc::new(Body::Session(Session { width }));
         edits.iter().for_each(|edit| drop(doc.apply(edit)));
         prop_assert!(lawful(&doc));
+    }
+
+    #[test]
+    fn every_accepted_edit_leaves_a_tree_that_loads(
+        edits in vec(edit(), 1..24),
+        pages in vec(page_edit(), 1..24),
+        turns in vec(session_edit(), 1..32),
+    ) {
+        reloads(Doc::new(Body::Canvas), &edits)?;
+        let pdf = Pdf {
+            media: Hash::of(b"pdf"),
+            arrange: Arrange::Column,
+        };
+        reloads(Doc::new(Body::Pdf(pdf)), &pages)?;
+        let width = Sp(1 << 20);
+        reloads(Doc::new(Body::Session(Session { width })), &turns)?;
     }
 
     #[test]

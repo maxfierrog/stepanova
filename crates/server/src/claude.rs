@@ -67,6 +67,8 @@ pub struct Completion {
     pub markdown: String,
     /// The model.
     pub model: String,
+    /// The tokens it cost, read and written.
+    pub tokens: u64,
 }
 
 /// Claude, reached with an API key.
@@ -255,6 +257,7 @@ fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
     let mut model = String::new();
     let mut stopped = false;
     let mut ended = None;
+    let (mut read, mut written) = (0, 0);
     for line in events.lines() {
         if stop.load(Ordering::Relaxed) {
             bail!("Stopped.");
@@ -266,10 +269,23 @@ fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
         let event: Value = serde_json::from_str(data)?;
         match event["type"].as_str() {
             Some("message_start") => {
-                model = event["message"]["model"]
+                let message = &event["message"];
+                model = message["model"]
                     .as_str()
                     .unwrap_or_default()
                     .into();
+                let usage = &message["usage"];
+                read = [
+                    "input_tokens",
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                ]
+                .into_iter()
+                .filter_map(|key| usage[key].as_u64())
+                .sum();
+                written = usage["output_tokens"]
+                    .as_u64()
+                    .unwrap_or(0);
             },
             Some("content_block_delta") => {
                 let delta = &event["delta"];
@@ -285,6 +301,8 @@ fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
                 ended = event["delta"]["stop_reason"]
                     .as_str()
                     .map(str::to_owned);
+                let total = event["usage"]["output_tokens"].as_u64();
+                written = total.unwrap_or(written);
             },
             Some("message_stop") => stopped = true,
             Some("error") => {
@@ -295,7 +313,11 @@ fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
     }
     match (stopped, ended.as_deref()) {
         (false, _) => bail!("The answer broke off."),
-        (true, Some("end_turn")) => Ok(Completion { markdown, model }),
+        (true, Some("end_turn")) => Ok(Completion {
+            tokens: read + written,
+            markdown,
+            model,
+        }),
         (true, Some("max_tokens")) => bail!("The answer ran past its length."),
         (true, Some("refusal")) => bail!("The model declined the question."),
         (true, other) => bail!("The answer ended early: {other:?}."),
@@ -402,17 +424,18 @@ mod test {
     #[test]
     fn the_answer_is_read_from_the_stream() {
         let stream = "event: message_start\n\
-            data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\"}}\n\n\
+            data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":5,\"output_tokens\":1}}}\n\n\
             event: content_block_delta\n\
             data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\"}}\n\n\
             data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"It is \"}}\n\n\
             data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"$4$.\"}}\n\n\
-            data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n\
+            data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\n\n\
             data: {\"type\":\"message_stop\"}\n\n";
         let running = AtomicBool::new(false);
         let answer = read(Cursor::new(stream), &running).unwrap();
         assert_eq!(answer.markdown, "It is $4$.");
         assert_eq!(answer.model, "claude-opus-5-5");
+        assert_eq!(answer.tokens, 10 + 5 + 7, "read, cached, written");
         let refused = stream.replace("end_turn", "refusal");
         assert!(read(Cursor::new(refused), &running).is_err());
         let long = stream.replace("end_turn", "max_tokens");

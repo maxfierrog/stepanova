@@ -924,6 +924,7 @@ mod test {
         let dir = scratch("ask");
         let answerer: Answerer = Arc::new(|_: &Prompt, _: &AtomicBool| {
             Ok(Completion {
+                tokens: 0,
                 markdown: "It is $x$.".into(),
                 model: "claude-opus-5-5".into(),
             })

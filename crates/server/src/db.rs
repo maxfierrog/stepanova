@@ -22,6 +22,7 @@ use stepanova_core::codec::Writer;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
+use stepanova_core::session::Tier;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::Item;
 use stepanova_core::wire::JobState;
@@ -53,6 +54,12 @@ const SCHEMA: &str = "
         session BLOB NOT NULL,
         state BLOB NOT NULL,
         seq INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS usage (
+        day INTEGER NOT NULL,
+        tier INTEGER NOT NULL,
+        tokens INTEGER NOT NULL,
+        PRIMARY KEY (day, tier)
     );
     CREATE TABLE IF NOT EXISTS feed (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -198,6 +205,38 @@ impl Db {
         Ok(Some((value(&state)?, DocID::new(session))))
     }
 
+    /// Adds `tokens` to what tier `tier` cost on `day`, counted in days
+    /// since 1970 (UTC).
+    pub fn used(
+        &mut self,
+        (day, tier): (i64, Tier),
+        tokens: u64,
+    ) -> Result<()> {
+        self.sql.execute(
+            "INSERT INTO usage (day, tier, tokens) VALUES (?1, ?2, ?3)
+             ON CONFLICT (day, tier) DO UPDATE SET tokens = tokens + ?3",
+            params![day, level(tier), tokens as i64],
+        )?;
+        Ok(())
+    }
+
+    /// What each tier cost from day `since` on, in tokens, every tier
+    /// listed.
+    pub fn usage(&self, since: i64) -> Result<Vec<(Tier, u64)>> {
+        Tier::ALL
+            .into_iter()
+            .map(|tier| {
+                let tokens: i64 = self.sql.query_row(
+                    "SELECT COALESCE(SUM(tokens), 0) FROM usage
+                     WHERE day >= ?1 AND tier = ?2",
+                    params![since, level(tier)],
+                    |row| row.get(0),
+                )?;
+                Ok((tier, tokens as u64))
+            })
+            .collect()
+    }
+
     /// Records the job under `ticket`, asked from session `session`, as
     /// `state`. Returns the feed sequence.
     pub fn work(
@@ -308,6 +347,14 @@ fn bytes(value: &impl Encode) -> Vec<u8> {
 }
 
 /// The value `bytes` hold.
+/// Tier `tier`'s number in the tables: as `Cut` numbers it.
+fn level(tier: Tier) -> i64 {
+    Tier::ALL
+        .iter()
+        .position(|kept| *kept == tier)
+        .unwrap_or(0) as i64
+}
+
 fn value<T: Decode>(bytes: &[u8]) -> Result<T> {
     let mut r = Reader::new(bytes);
     let value = r.get()?;
@@ -318,4 +365,44 @@ fn value<T: Decode>(bytes: &[u8]) -> Result<T> {
 /// The hash stored as `bytes`, if they hold one.
 fn hash(bytes: &[u8]) -> Option<Hash> {
     Some(Hash::new(bytes.try_into().ok()?))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::env;
+    use std::fs;
+    use std::process;
+
+    #[test]
+    fn usage_adds_up_by_tier_from_a_day_on() {
+        let dir = env::temp_dir().join(format!("usage-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut db = Db::open(&dir.join("server.db")).unwrap();
+        db.used((10, Tier::Fast), 100)
+            .unwrap();
+        db.used((12, Tier::Fast), 20)
+            .unwrap();
+        db.used((12, Tier::Fast), 3)
+            .unwrap();
+        db.used((12, Tier::Strongest), 7)
+            .unwrap();
+        let since = |day| db.usage(day).unwrap();
+        assert_eq!(
+            since(11),
+            [
+                (Tier::Fast, 23),
+                (Tier::Balanced, 0),
+                (Tier::Strongest, 7)
+            ]
+        );
+        assert_eq!(
+            since(0)[0],
+            (Tier::Fast, 123),
+            "the earlier day too"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

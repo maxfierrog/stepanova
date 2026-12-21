@@ -901,6 +901,10 @@ The database runs with `journal_mode = WAL` and `synchronous = FULL`.
 |         | `session` | BLOB         | `DocID`                            |
 |         | `state` | BLOB           | `JobState`, unsealed               |
 |         | `seq`  | INTEGER         | feed sequence of the write         |
+| `usage` | `day`  | INTEGER         | days since 1970 (UTC); key with    |
+|         |        |                 | `tier`                             |
+|         | `tier` | INTEGER         | 0 fast, 1 balanced, 2 strongest    |
+|         | `tokens` | INTEGER       | tokens read and written that day   |
 | `feed`  | `seq`  | INTEGER, key    | autoincrement                      |
 |         | `doc`  | BLOB            | `DocID`                            |
 |         | `item` | BLOB            | `Item`, unsealed                   |
@@ -908,7 +912,9 @@ The database runs with `journal_mode = WAL` and `synchronous = FULL`.
 A stored `Card`, `Mint` or `Item` must decode with no bytes left over.
 
 Every write adds one `feed` row and changes one table in one transaction;
-the row's `seq` is the write's sequence.
+the row's `seq` is the write's sequence. `usage` is the exception: it is not fed,
+and each answer adds its tokens to its day's and tier's row, as the API
+counted them (input, cache writes and reads, and output).
 
 | Write         | Feed item                   | Table change                  |
 | ------------- | --------------------------- | ----------------------------- |

@@ -15,6 +15,8 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use anyhow::Result;
 use anyhow::bail;
@@ -157,6 +159,9 @@ impl Service {
             .map_or(&[][..], |said| &said.parts);
         let context = self.keep(asked)?;
         let completion = answerer(prompt, stop)?;
+        let spent = (today(), prompt.params.tier);
+        self.tables()
+            .used(spent, completion.tokens)?;
         if completion
             .markdown
             .trim()
@@ -244,6 +249,14 @@ impl Service {
     fn version(&self, head: Hash) -> Result<Doc> {
         Ok(version::doc(&self.objects, &head)?)
     }
+}
+
+/// Today, in days since 1970 (UTC).
+fn today() -> i64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    (now.as_secs() / 86_400) as i64
 }
 
 #[cfg(test)]
@@ -378,6 +391,7 @@ mod test {
         let answerer: Answerer = Arc::new(|prompt: &Prompt, _: &AtomicBool| {
             assert_eq!(prompt.turns.len(), 1);
             Ok(Completion {
+                tokens: 0,
                 markdown: "It is $x$.".into(),
                 model: "claude-opus-5-5".into(),
             })
@@ -452,6 +466,7 @@ mod test {
                             panic!("a bug in the job");
                         }
                         Ok(Completion {
+                            tokens: 0,
                             markdown: markdown.clone(),
                             model: "claude-opus-5-5".into(),
                         })
@@ -487,6 +502,7 @@ mod test {
                 thread::sleep(Duration::from_millis(5));
             }
             Ok(Completion {
+                tokens: 0,
                 markdown: "Too late.".into(),
                 model: "claude-opus-5-5".into(),
             })

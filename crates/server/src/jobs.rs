@@ -21,7 +21,9 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::Hash;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Effort;
+use stepanova_core::session::Params;
 use stepanova_core::session::Reply;
+use stepanova_core::session::Tier;
 use stepanova_core::version::Head;
 use stepanova_core::wire::Ask;
 use stepanova_core::wire::JobState;
@@ -143,7 +145,7 @@ impl Service {
             source: completion.markdown,
         };
         Ok(Answer {
-            label: label(&completion.model, prompt.params.effort),
+            label: label(prompt.params),
             context: context(prompt),
             reply,
         })
@@ -161,38 +163,20 @@ impl Service {
     }
 }
 
-/// The grey line under a reply by `model` at `effort`: the model's name,
-/// such as Claude Opus 5.5 for `claude-opus-5-5`, and the effort.
-fn label(model: &str, effort: Effort) -> String {
-    let words: Vec<&str> = model.split('-').collect();
-    let (names, numbers): (Vec<&str>, Vec<&str>) =
-        words.iter().partition(|word| {
-            !word
-                .chars()
-                .all(|c| c.is_ascii_digit())
-        });
-    let names: Vec<String> = names
-        .into_iter()
-        .map(|name| {
-            let mut chars = name.chars();
-            chars
-                .next()
-                .map_or(String::new(), |first| {
-                    first
-                        .to_uppercase()
-                        .chain(chars)
-                        .collect()
-                })
-        })
-        .collect();
-    let effort = match effort {
+/// The grey line under a reply asked with `params`: the tier and the
+/// effort, as the session's cutoff names them.
+fn label(params: Params) -> String {
+    let tier = match params.tier {
+        Tier::Strongest => "strongest",
+        Tier::Balanced => "balanced",
+        Tier::Fast => "fast",
+    };
+    let effort = match params.effort {
         Effort::Medium => "medium",
         Effort::High => "high",
         Effort::Low => "low",
     };
-    let version = numbers.join(".");
-    format!("{} {version} · {effort} effort", names.join(" "))
-        .replace("  ", " ")
+    format!("{tier} · {effort}")
 }
 
 #[cfg(test)]
@@ -220,11 +204,9 @@ mod test {
     use stepanova_core::richtext::Block;
     use stepanova_core::richtext::Inline;
     use stepanova_core::session::Cut;
-    use stepanova_core::session::Params;
     use stepanova_core::session::Role;
     use stepanova_core::session::Session;
     use stepanova_core::session::State;
-    use stepanova_core::session::Tier;
     use stepanova_core::session::Turn;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
@@ -346,7 +328,7 @@ mod test {
         else {
             panic!("an answer");
         };
-        assert_eq!(answer.label, "Claude Opus 5.5 · high effort");
+        assert_eq!(answer.label, "strongest · high");
         assert_eq!(answer.reply.source, "It is $x$.");
         let Block::Para(runs) = &answer.reply.blocks[0] else {
             panic!("a paragraph");
@@ -410,14 +392,11 @@ mod test {
     }
 
     #[test]
-    fn the_grey_line_names_the_model_and_the_effort() {
-        assert_eq!(
-            label("claude-opus-5-5", Effort::High),
-            "Claude Opus 5.5 · high effort"
-        );
-        assert_eq!(
-            label("claude-sonnet-5", Effort::Low),
-            "Claude Sonnet 5 · low effort"
-        );
+    fn the_grey_line_names_the_tier_and_the_effort() {
+        let params = Params {
+            effort: Effort::Medium,
+            tier: Tier::Balanced,
+        };
+        assert_eq!(label(params), "balanced · medium");
     }
 }

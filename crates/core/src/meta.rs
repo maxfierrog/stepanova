@@ -284,11 +284,12 @@ impl Meta {
     }
 
     /// The entry of a copy of this document titled `title`, made at
-    /// `now`: it keeps what the document is (its page count), and nothing
-    /// of its history or flags.
+    /// `now`: it keeps what the document is (its kind and page count), and
+    /// nothing of its history or flags.
     pub fn copy(&self, title: String, now: Stamp) -> Meta {
         Meta {
             pages: self.pages,
+            root: self.root,
             ..Meta::new(title, now)
         }
     }

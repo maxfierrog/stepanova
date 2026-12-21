@@ -571,13 +571,13 @@ impl Desk {
     /// Where the space of glyph `owner` starts in the note's: the origin
     /// for the root, a page's corner for a page.
     fn corner(&self, owner: GlyphID) -> Option<geom::Point> {
-        match (owner.number(), self.sheet.paper.book()) {
-            (Some(n), Some(reading)) => {
-                Some(reading.layout().corner(n as usize))
-            },
-            (None, _) if owner == GlyphID::ROOT => Some(geom::Point::default()),
-            _ => None,
+        if owner == GlyphID::ROOT {
+            return Some(geom::Point::default());
         }
+        self.sheet
+            .paper
+            .layout()?
+            .offset(owner)
     }
 
     /// Scrolls the note so that `region`, in the space of the glyph it lies
@@ -636,7 +636,7 @@ impl Desk {
     /// Pastes the buffer entry chosen where `stroke` touched the canvas: at
     /// its natural size where it was tapped, or fitted into the box it was
     /// drawn as, keeping its proportions. Returns the area to repaint.
-    fn paste(&mut self, stroke: &Stroke) -> Area {
+    fn paste(&mut self, stroke: &Stroke) -> Option<Area> {
         let spots: Vec<geom::Point> = stroke
             .spots()
             .map(|spot| spot.at)
@@ -650,7 +650,7 @@ impl Desk {
         let (Some(entry), Some(first), Some(last), true) =
             (entry, spots.first(), spots.last(), writable)
         else {
-            return Area::default();
+            return None;
         };
         let view = self.sheet.note.view();
         let (a, b) = (view.px(*first), view.px(*last));
@@ -663,13 +663,9 @@ impl Desk {
             (true, Some(frame)) => fitted(frame, (*first, *last)),
             _ => Place::new(1, 1, *first),
         };
-        match place {
-            Some(place) => self
-                .sheet
-                .note
-                .paste(&entry, place),
-            None => Area::default(),
-        }
+        self.sheet
+            .note
+            .paste(&entry, place?)
     }
 
     /// A portal of what is chosen, linked if `linked`, stamped with the
@@ -684,6 +680,7 @@ impl Desk {
         ports: &Ports,
     ) -> Option<(Tree, Option<Pixmap>)> {
         let doc = self.sheet.entry.doc?;
+        let ground = self.ground(chosen, ports)?;
         let mints = &self.sheet.entry.meta.mints;
         let version = match &self.sheet.past {
             Some(past) => {
@@ -717,12 +714,22 @@ impl Desk {
             version,
             doc,
         };
-        let ground = self.ground(chosen, ports)?;
         let content = self.shown().doc();
         let owner = (chosen.owner, ground.under);
         let taken = (&ground.shape, chosen.glyphs.as_slice());
         let entry = capture::capture(content, owner, taken, &source, linked)?;
         Some((entry, ground.image))
+    }
+
+    /// Whether what is chosen may change: the note may, and nothing chosen
+    /// is frozen, as a sent question is.
+    fn changes(&self, chosen: &Selection) -> bool {
+        let doc = self.sheet.note.doc();
+        let thawed = chosen
+            .glyphs
+            .iter()
+            .all(|id| !doc.frozen(*id));
+        self.access().writable() && thawed
     }
 
     /// What a capture of `chosen` is taken over: its shape in the space of
@@ -808,7 +815,7 @@ impl Desk {
             },
             Act::Delete => Some((outline, Class::Mark)),
             Act::Raise | Act::Lower | Act::Top | Act::Bottom => {
-                let writable = self.access().writable();
+                let writable = self.changes(&chosen);
                 let moved = match (writable, chosen.glyphs.as_slice()) {
                     (true, [id]) => self.sheet.note.restack(*id, act),
                     _ => Area::default(),
@@ -920,7 +927,9 @@ impl Desk {
             Tool::Paste => {
                 retired(ports);
                 let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
-                let placed = self.paste(&stroke);
+                let Some(placed) = self.paste(&stroke) else {
+                    return (wet, Class::Mark);
+                };
                 self.kit.held = self.kit.before;
                 self.arm(ports);
                 (wet.join(placed), Class::Mark)
@@ -1397,7 +1406,7 @@ impl Desk {
             _ => {},
         }
         if let (Some(chosen), None) = (&self.sheet.chosen, &self.sheet.card) {
-            let deletable = access.writable() && !chosen.glyphs.is_empty();
+            let deletable = self.changes(chosen) && !chosen.glyphs.is_empty();
             chosen.menu(scene, size, &self.sheet.note.view(), deletable);
         }
     }

@@ -1934,6 +1934,43 @@ mod test {
     }
 
     #[test]
+    fn in_a_session_a_copy_pastes_into_the_open_turn() {
+        let (mut app, dir) = stored("session-copy");
+        app.session();
+        act(&mut app, Report::Link(true));
+        act(&mut app, Report::Stroke(1, line(500)));
+        tap(
+            &mut app,
+            Id::from(panels::Id::Tool(panels::Tool::Lasso)),
+        );
+        lasso(&mut app, 2);
+        tap(&mut app, Id::from(Act::Copy));
+        tap(
+            &mut app,
+            Id::from(panels::Id::Tool(panels::Tool::Paste)),
+        );
+        act(&mut app, Report::Stroke(3, line(1200)));
+        let doc = app.desk.doc().unwrap();
+        let content = app.ports.load(doc).unwrap().doc;
+        let held = content.kids(GlyphID(1));
+        assert_eq!(
+            held.len(),
+            2,
+            "the stroke, and the copy pasted beside it"
+        );
+        assert!(matches!(
+            content.body(held[1]),
+            Some(Body::Portal(_))
+        ));
+        assert_eq!(
+            content.kids(GlyphID::ROOT).len(),
+            1,
+            "no stray turn"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_question_sent_is_answered_into_its_session_once_left() {
         let (mut app, dir) = stored("ask");
         app.session();

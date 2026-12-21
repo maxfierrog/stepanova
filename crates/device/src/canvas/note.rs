@@ -341,12 +341,26 @@ impl Note {
         (owner, capture::covers(&self.doc, owner, &local))
     }
 
-    /// Pastes `entry` on the canvas at `place`, in document space. Returns
-    /// the area to repaint.
-    pub(crate) fn paste(&mut self, entry: &Tree, place: Place) -> Area {
-        let end = self.doc.kids(GlyphID::ROOT).len() as u32;
-        let edit = capture::paste(&self.doc, GlyphID::ROOT, end, entry, place);
-        self.record(edit)
+    /// Pastes `entry` at `place`, in document space: on the canvas, or in
+    /// the frame under it, such as a session's turn, in that frame's space.
+    /// Returns the area to repaint; nothing if it could not be placed
+    /// there, as in a sent question.
+    pub(crate) fn paste(&mut self, entry: &Tree, place: Place) -> Option<Area> {
+        let at = place.apply(geom::Point::default());
+        let (frame, place) = match &self.layout {
+            Some(layout) => {
+                let frame = layout.at(at)?;
+                let offset = layout.offset(frame)?;
+                let back = geom::Point::new(Sp(-offset.x.0), Sp(-offset.y.0));
+                (frame, place.moved(back))
+            },
+            None => (GlyphID::ROOT, place),
+        };
+        let end = self.doc.kids(frame).len() as u32;
+        let edit = capture::paste(&self.doc, frame, end, entry, place);
+        let edits = self.edits;
+        let area = self.record(edit);
+        (self.edits != edits).then_some(area)
     }
 
     /// Removes the glyphs `ids` in one undo step, if there are any. Returns
@@ -1031,7 +1045,9 @@ mod test {
         let entry =
             capture::capture(note.doc(), under, (&shape, &[]), &source, false)
                 .unwrap();
-        let shown = note.paste(&entry, Place::new(1, 1, from).unwrap());
+        let shown = note
+            .paste(&entry, Place::new(1, 1, from).unwrap())
+            .unwrap();
         assert!(
             shown.contains(Point::new(150, 140)),
             "its area repaints"
@@ -1078,7 +1094,9 @@ mod test {
         let entry =
             capture::capture(note.doc(), under, (&shape, &[]), &source, false)
                 .unwrap();
-        let shown = note.paste(&entry, Place::new(1, 1, from).unwrap());
+        let shown = note
+            .paste(&entry, Place::new(1, 1, from).unwrap())
+            .unwrap();
         assert!(
             shown.contains(Point::new(150, 140)),
             "its area repaints"

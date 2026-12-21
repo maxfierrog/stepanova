@@ -971,6 +971,17 @@ mod test {
         );
         doc.apply(&on(mark(Vec::new(), PLAIN)))
             .expect("a highlight of the reply's plain text");
+        let another = Reply {
+            blocks: Vec::new(),
+            source: "No.".into(),
+        };
+        let second = Body::Reply(Arc::new(another));
+        let ahead = insert(turns[1], doc.next(), second, 0);
+        assert!(doc.apply(&ahead).is_err(), "one reply, first");
+        assert!(
+            Doc::from(doc.tree(), doc.next()).is_ok(),
+            "it loads"
+        );
     }
 
     #[test]

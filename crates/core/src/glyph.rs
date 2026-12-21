@@ -537,9 +537,22 @@ impl Doc {
                 .ok_or(Refusal::Missing(parent))?,
         };
         let placed = placed(&tree.body, (parent, &host.body)) && unplaced(tree);
+        let shifted = host
+            .kids
+            .iter()
+            .enumerate()
+            .skip(at as usize)
+            .all(|(n, kid)| {
+                let body = self
+                    .nodes
+                    .get(kid)
+                    .map(|node| &node.body);
+                body.is_some_and(|body| holds(&host.body, n + 1, body))
+            });
         let fits = accepts(&host.body, at as usize, &tree.body)
             && nests(tree)
             && placed
+            && shifted
             && tree.body != Body::Snap;
         if self.frozen(parent) {
             return Err(Refusal::Frozen(parent));
@@ -691,6 +704,9 @@ impl Doc {
         let kind = mem::discriminant(&node.body) == mem::discriminant(body);
         let moves = match (&node.body, body) {
             (Body::Turn(from), Body::Turn(to)) => from.moves(to) || self.lax,
+            (Body::Portal(from), Body::Portal(to)) => {
+                from.linked == to.linked && from.origin == to.origin
+            },
             _ => true,
         };
         if id == GlyphID::ROOT || !kind || !moves {
@@ -703,6 +719,9 @@ impl Doc {
             .nodes
             .get(&node.up)
             .ok_or(Refusal::Missing(node.up))?;
+        if !placed(body, (node.up, &up.body)) {
+            return Err(Refusal::Rejects(id));
+        }
         let at = up
             .kids
             .iter()

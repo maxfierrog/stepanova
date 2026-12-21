@@ -359,6 +359,46 @@ mod test {
     }
 
     #[test]
+    fn a_pasted_link_stays_a_link_with_its_snap_first() {
+        let doc = note(vec![line(100, 200)]);
+        let entry = take(&doc, &rect(90, 190, 300, 300), true).unwrap();
+        let mut into = note(Vec::new());
+        let place = Place::new(1, 1, Point::new(Sp(1000), Sp(1000))).unwrap();
+        into.apply(&paste(&into, GlyphID::ROOT, 0, &entry, place))
+            .unwrap();
+        let portal = into.kids(GlyphID::ROOT)[0];
+        let Some(Body::Portal(linked)) = into.body(portal).cloned() else {
+            panic!("a portal");
+        };
+        let unlinked = Body::Portal(Box::new(Portal {
+            linked: false,
+            ..*linked
+        }));
+        let set = Edit::Set {
+            body: unlinked,
+            id: portal,
+        };
+        assert!(
+            into.apply(&set).is_err(),
+            "a link is not unlinked"
+        );
+        let snap = Tree::leaf(GlyphID(into.next()), Body::Snap);
+        let first = Edit::Insert {
+            parent: portal,
+            tree: snap,
+            at: 0,
+        };
+        assert!(
+            into.apply(&first).is_err(),
+            "nor its snap pushed down"
+        );
+        assert!(
+            Doc::from(into.tree(), into.next()).is_ok(),
+            "it loads"
+        );
+    }
+
+    #[test]
     fn a_capture_copies_to_the_origin_and_pastes_with_fresh_ids() {
         let doc = note(vec![line(100, 200)]);
         let shape = rect(90, 190, 300, 300);

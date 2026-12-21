@@ -401,6 +401,14 @@ impl Desk {
         }
     }
 
+    /// Lets go of what is chosen, as an edit, another instrument, or
+    /// another note on view does. Returns where its outline showed.
+    fn unchoose(&mut self) -> Area {
+        let outline = self.outlined();
+        self.chosen = None;
+        outline
+    }
+
     /// Where the selection's outline shows, if anything is chosen.
     fn outlined(&self) -> Area {
         self.chosen
@@ -506,12 +514,13 @@ impl Desk {
         self.note.mark(marks).join(wet)
     }
 
-    /// Erases the strokes near `at`.
+    /// Erases the strokes near `at`, letting go of what is chosen.
     pub(crate) fn erase(&mut self, at: Point) -> (Area, Class) {
-        match self.access().writable() {
-            true => (self.note.erase(at), Class::Mark),
-            false => (Area::default(), Class::Mark),
+        if !self.access().writable() {
+            return (Area::default(), Class::Mark);
         }
+        let erased = self.note.erase(at);
+        (erased.join(self.unchoose()), Class::Mark)
     }
 
     /// Ends an eraser contact, closing its undo step.
@@ -540,14 +549,18 @@ impl Desk {
             {
                 None
             },
-            panels::Id::Undo => Some((self.note.undo(), Class::Mark)),
-            panels::Id::Redo => Some((self.note.redo(), Class::Mark)),
+            panels::Id::Undo => {
+                let undone = self.note.undo();
+                Some((undone.join(self.unchoose()), Class::Mark))
+            },
+            panels::Id::Redo => {
+                let redone = self.note.redo();
+                Some((redone.join(self.unchoose()), Class::Mark))
+            },
             _ => {
                 self.kit.tap(id)?;
                 self.arm(ports);
-                let outline = self.outlined();
-                self.chosen = None;
-                Some((outline, Class::Mark))
+                Some((self.unchoose(), Class::Mark))
             },
         }
     }
@@ -649,8 +662,9 @@ impl Desk {
         self.entry.doc
     }
 
-    /// Opens the Versions overlay, checkpointing first, so the working copy
-    /// can be minted as it stands.
+    /// Opens the Versions overlay, journaling first, and digests the
+    /// working copy so it shows whether that changed since the latest
+    /// version.
     fn versions(&mut self, ports: &mut Ports) {
         self.save(ports);
         self.entry.print = digest(self.note.doc(), GlyphID::ROOT);
@@ -732,7 +746,7 @@ impl Desk {
             },
             _ => {},
         }
-        if let Some(chosen) = &self.chosen {
+        if let (Some(chosen), None) = (&self.chosen, &self.card) {
             let writable = access.writable();
             chosen.menu(scene, size, &self.note.view(), writable);
         }
@@ -852,9 +866,12 @@ impl Desk {
         }
     }
 
-    /// Mints the working copy as it was checkpointed when the overlay
-    /// opened, unless that is the latest version already.
+    /// Mints the working copy as it stands, unless that is the latest
+    /// version already.
     fn mint(&mut self, bump: Bump, message: String, ports: &mut Ports) {
+        self.save(ports);
+        let content = self.note.doc();
+        self.entry.print = digest(content, GlyphID::ROOT);
         let (Some(doc), Some(print)) = (self.entry.doc, self.entry.print)
         else {
             return;
@@ -862,8 +879,6 @@ impl Desk {
         if version::fresh(&print, &self.entry.meta.mints) {
             return;
         }
-        self.save(ports);
-        let content = self.note.doc();
         let minting = Minting {
             tree: content.tree(),
             next: content.next(),
@@ -904,23 +919,20 @@ impl Desk {
             return None;
         }
         self.past = past;
+        self.chosen = None;
         self.arm(ports);
         Some((Area::sized(0, 0, size.0, size.1), Class::Page))
     }
 
-    /// Forks the version on view, or the working copy as checkpointed,
-    /// into a new document with no history. Returns it and its entry.
-    fn fork(&self, ports: &mut Ports) -> Option<(DocID, Meta)> {
+    /// Forks the note on view, the version or the working copy as it
+    /// stands, into a new document with no history. Returns it and its
+    /// entry, or nothing if the store could not write it.
+    fn fork(&self, ports: &Ports) -> Option<(DocID, Meta)> {
         let content = self.shown().doc();
         let (source, now) = (&self.entry.meta, docs::now());
         let meta = source.copy(format!("{}, {}", source.title, day(now)), now);
         let doc = docs::fresh();
-        ports.keep(Task::Fork {
-            meta: meta.clone(),
-            tree: content.tree(),
-            next: content.next(),
-            doc,
-        });
+        ports.fork(doc, meta.clone(), content.tree(), content.next())?;
         Some((doc, meta))
     }
 

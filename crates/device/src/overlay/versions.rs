@@ -10,7 +10,8 @@
 //! when nothing changed since, returns to it. The fork button makes a new
 //! document of the version on view. The close button or a tap outside
 //! closes the card; a past version stays on view until the working copy
-//! is chosen again.
+//! is chosen again. A tap on anything but the field or the keyboard puts
+//! the keyboard away; one between its keys does nothing.
 
 use std::hash::Hash;
 use std::mem;
@@ -82,6 +83,8 @@ pub(crate) enum Id {
     Message,
     /// Everything outside the card.
     Outside,
+    /// The keyboard, between its keys.
+    Board,
     Close,
     Fork,
     /// The card itself.
@@ -144,12 +147,12 @@ struct Row {
 impl Versions {
     /// Applies a tap on `id`, with `timeline` on view.
     pub(crate) fn tap(&mut self, id: Id, timeline: &Timeline) -> Ask {
+        if !matches!(id, Id::Key(_) | Id::Board | Id::Message) {
+            self.typing.rest();
+        }
         match id {
             Id::Key(key) => self.press(key),
-            Id::Bump(bump) => {
-                self.typing.rest();
-                Ask::Mint(bump, mem::take(&mut self.message))
-            },
+            Id::Bump(bump) => Ask::Mint(bump, mem::take(&mut self.message)),
             Id::Version(n)
                 if !timeline.changed && n + 1 == timeline.mints.len() =>
             {
@@ -163,10 +166,7 @@ impl Versions {
             Id::Outside | Id::Close => Ask::Close,
             Id::Working => Ask::Working,
             Id::Fork => Ask::Fork,
-            Id::Card => {
-                self.typing.rest();
-                Ask::Nothing
-            },
+            Id::Card | Id::Board => Ask::Nothing,
         }
     }
 
@@ -222,6 +222,9 @@ impl Versions {
                 .map(|m| m.number);
             self.actions(scene, (x, top + ROW), last);
         }
+        let keys = self.typing.bottom(size, size.1);
+        let board = Area::sized(0, keys, size.0, size.1 - keys);
+        scene.target(Id::Board.into(), board);
         let wrap = |key| Id::Key(key).into();
         self.typing
             .view(scene, size, "Done", wrap);

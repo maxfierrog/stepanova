@@ -85,8 +85,10 @@ pub(crate) enum Task {
     /// Writes a new, empty note and its catalog entry.
     Create { doc: DocID, meta: Meta },
     /// Writes a new document holding `tree`, handing out ids from `next`,
-    /// and its catalog entry.
+    /// and its catalog entry, answering on `reply` once it is written, or
+    /// with nothing if it could not be.
     Fork {
+        reply: Sender<Option<()>>,
         meta: Meta,
         tree: Tree,
         next: u64,
@@ -371,11 +373,16 @@ impl Store {
             },
             Task::Create { doc, meta } => self.create(doc, &meta, Body::Canvas),
             Task::Fork {
+                reply,
                 meta,
                 tree,
                 next,
                 doc,
-            } => self.fork(doc, &meta, tree, next),
+            } => {
+                let forked = self.fork(doc, &meta, tree, next);
+                let _ = reply.send(forked.as_ref().ok().copied());
+                forked
+            },
             Task::Version { reply, head } => {
                 let version = self
                     .version(head)
@@ -668,13 +675,13 @@ impl Store {
         Ok(open(&bytes)?)
     }
 
-    /// Ends a batch of tasks: sweeps once if any deleted a document, then
-    /// makes everything durable.
+    /// Ends a batch of tasks: makes everything durable, then sweeps once
+    /// if any deleted a document.
     fn settle(&mut self) {
+        self.sync();
         if mem::take(&mut self.untidy) {
             self.tidy();
         }
-        self.sync();
     }
 
     /// Sweeps, saying what it swept or why it could not.
@@ -1063,14 +1070,17 @@ mod test {
             seal(&then),
             "kept by the sweep"
         );
+        let (reply, answer) = channel();
         tasks
             .send(Task::Fork {
                 tree: version.tree(),
                 next: version.next(),
                 meta: meta(),
                 doc: copy,
+                reply,
             })
             .unwrap();
+        assert_eq!(answer.recv().unwrap(), Some(()), "forked");
         let forked = load(&tasks, copy).unwrap();
         assert_eq!(seal(&forked.doc.tree()), seal(&then));
         let latest = load(&tasks, doc).unwrap();

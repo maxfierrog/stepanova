@@ -11,6 +11,7 @@
 use stepanova_core::geom::Rect;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::Stroke;
+use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
@@ -228,6 +229,24 @@ impl Ports {
         self.ask(|reply| Task::Mint {
             minting,
             reply,
+            doc,
+        })
+    }
+
+    /// Writes a new document `doc`, filed as `meta`, holding `tree` and
+    /// handing out ids from `next`; nothing if it could not be written.
+    pub(crate) fn fork(
+        &self,
+        doc: DocID,
+        meta: Meta,
+        tree: Tree,
+        next: u64,
+    ) -> Option<()> {
+        self.ask(|reply| Task::Fork {
+            reply,
+            meta,
+            tree,
+            next,
             doc,
         })
     }

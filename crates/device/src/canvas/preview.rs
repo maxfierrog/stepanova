@@ -31,11 +31,14 @@ use tiny_skia::Stroke;
 use tiny_skia::Transform;
 
 use crate::canvas::note::Note;
+use crate::canvas::session::Turns;
 use crate::reader::pdf::Book;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::ink;
 use crate::ui::ink::Shape;
+use crate::ui::paint::Class;
+use crate::ui::paint::Strip;
 use crate::ui::scene::Picture;
 use crate::ui::viewport::Viewport;
 use crate::ui::widget::PREVIEW;
@@ -65,9 +68,24 @@ pub(crate) fn preview(
     Some(Picture::new(pixmap))
 }
 
+/// The preview of a session, its turns `turns` and its writing `note`, as
+/// `note`'s view shows them on a `size` screen: painted as the desk paints
+/// a session, ground and all, and shrunk.
+pub(crate) fn session(
+    turns: &Turns,
+    note: &Note,
+    size: (i32, i32),
+) -> Option<Picture> {
+    let area = Area::sized(0, 0, size.0, size.1);
+    let mut strip = Strip::new(area, Class::Page);
+    turns.paint(&note.view(), &mut strip);
+    note.paint(&mut strip.pixels());
+    shrunk(&strip.pixels, size)
+}
+
 /// The preview of a screen painted as `pixels`, opaque RGB32 values row
 /// by row, `size` pixels wide and tall, shrunk to the thumbnail's width.
-pub(crate) fn shrunk(pixels: &[u32], size: (i32, i32)) -> Option<Picture> {
+fn shrunk(pixels: &[u32], size: (i32, i32)) -> Option<Picture> {
     let bytes: Vec<u8> = pixels
         .iter()
         .flat_map(|px| {

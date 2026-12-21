@@ -21,8 +21,10 @@ use std::collections::HashSet;
 use std::hash::Hash;
 
 use crate::canvas::note::Note;
+use crate::canvas::preview;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
+use crate::canvas::session::Turns;
 use crate::library::about;
 use crate::library::about::About;
 use crate::library::catalog::Catalog;
@@ -229,10 +231,17 @@ impl Shelf {
                     Open::First => None,
                 };
                 let picture = ports.load(doc).and_then(|l| {
+                    let origin = Point::default();
+                    let left = last.map(|v| Viewport::from(v, origin));
+                    if let Some(mut turns) = Turns::new(&l.doc, None) {
+                        let mut note = Note::open(l.doc, Some(turns.shared()));
+                        note.develop(ports);
+                        turns.develop(ports);
+                        note.look(left.unwrap_or(turns.fit(size.0)));
+                        return preview::session(&turns, &note, size);
+                    }
                     let Some(media) = pdf::media(&l.doc) else {
-                        let origin = Point::default();
-                        let view = last.map(|v| Viewport::from(v, origin));
-                        let view = view.unwrap_or_default();
+                        let view = left.unwrap_or_default();
                         let mut note = Note::open(l.doc, None);
                         note.develop(ports);
                         return preview(&note, view, size.0);

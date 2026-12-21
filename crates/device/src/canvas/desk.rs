@@ -1424,11 +1424,11 @@ impl Desk {
     /// The preview of the note on the desk seen from `view` on a `size`
     /// screen: painted as the desk paints it, then shrunk.
     fn shot(&mut self, view: Viewport, size: (i32, i32)) -> Option<Picture> {
+        let Paper::Session(turns) = &self.sheet.paper else {
+            return None;
+        };
         self.sheet.note.look(view);
-        let area = Area::sized(0, 0, size.0, size.1);
-        let mut strip = Strip::new(area, Class::Page);
-        self.paint(&mut strip);
-        preview::shrunk(&strip.pixels, size)
+        preview::session(turns, &self.sheet.note, size)
     }
 
     /// Paints over the strip a book's pages, or a session's ground and

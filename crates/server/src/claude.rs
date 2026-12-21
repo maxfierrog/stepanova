@@ -72,7 +72,8 @@ pub struct Models {
     pub fast: String,
 }
 
-/// What the model answered: its Markdown, and the model that wrote it.
+/// What the model answered: its Markdown, the model that wrote it, and
+/// whether it was cut short.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
     /// The answer.
@@ -81,6 +82,9 @@ pub struct Completion {
     pub model: String,
     /// The tokens it cost, read and written.
     pub tokens: u64,
+    /// Whether it stopped at its length limit, rather than where the model
+    /// ended it.
+    pub cut: bool,
 }
 
 /// Claude, reached with an API key.
@@ -285,9 +289,9 @@ fn pause(wait: Duration, stop: &AtomicBool) -> Result<()> {
 }
 
 /// The answer the event stream `events` carries, read until it ends, or
-/// until `stop` is set. It is an answer only if the stream ends, and the
-/// model ended its turn: a stream that breaks off, an answer cut short at
-/// its length limit, a declined question and an error event all fail.
+/// until `stop` is set. It is an answer only if the stream ends where the
+/// model ended its turn, or at its length limit, cut short: a stream that
+/// breaks off, a declined question and an error event all fail.
 fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
     let mut said = Said::default();
     let heard = events
@@ -303,14 +307,12 @@ fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
     }
     match (said.stopped, said.ended.as_deref()) {
         (false, _) => unanswered("The answer broke off."),
-        (true, Some("end_turn")) => Ok(Completion {
+        (true, Some(end @ ("end_turn" | "max_tokens"))) => Ok(Completion {
+            cut: end == "max_tokens",
             markdown: said.markdown,
             model: said.model,
             tokens,
         }),
-        (true, Some("max_tokens")) => {
-            unanswered("The answer ran past its length.")
-        },
         (true, Some("refusal")) => {
             unanswered("The model declined the question.")
         },
@@ -499,9 +501,11 @@ mod test {
         assert_eq!(answer.tokens, 10 + 5 + 7, "read, cached, written");
         let refused = stream.replace("end_turn", "refusal");
         assert!(read(Cursor::new(refused), &running).is_err());
+        assert!(!answer.cut);
         let long = stream.replace("end_turn", "max_tokens");
+        let cut = read(Cursor::new(long), &running).unwrap();
         assert!(
-            read(Cursor::new(long), &running).is_err(),
+            cut.cut && cut.markdown == answer.markdown,
             "cut short"
         );
         let (broken, _) = stream.split_at(

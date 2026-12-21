@@ -152,6 +152,7 @@ fn can(markdown: &str, stop: &AtomicBool) -> Result<Completion> {
         Ok(())
     })?;
     Ok(Completion {
+        cut: false,
         tokens: 0,
         markdown: markdown.to_owned(),
         model: "canned".into(),

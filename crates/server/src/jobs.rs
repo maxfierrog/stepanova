@@ -295,8 +295,12 @@ impl Service {
         {
             bail!("The answer nests deeper than a session can hold.");
         }
+        let label = prompt.params.label();
         Ok(Answer {
-            label: prompt.params.label(),
+            label: match completion.cut {
+                true => format!("{label} · cut short"),
+                false => label,
+            },
             context,
             reply,
         })
@@ -560,6 +564,7 @@ mod test {
     fn answering(markdown: &'static str) -> Answerer {
         Arc::new(move |_: &Prompt, _: &AtomicBool| {
             Ok(Completion {
+                cut: false,
                 markdown: markdown.into(),
                 model: "model".into(),
                 tokens: 1,
@@ -589,6 +594,7 @@ mod test {
         let answerer: Answerer = Arc::new(move |_: &Prompt, _: &AtomicBool| {
             match counted.fetch_add(1, Ordering::Relaxed) {
                 0 => Ok(Completion {
+                    cut: false,
                     markdown: "Yes.".into(),
                     model: "model".into(),
                     tokens: 42,
@@ -731,6 +737,34 @@ mod test {
     }
 
     #[test]
+    fn an_answer_cut_at_its_length_is_kept_and_says_so() {
+        let answerer: Answerer = Arc::new(|_: &Prompt, _: &AtomicBool| {
+            Ok(Completion {
+                markdown: "It is".into(),
+                model: "model".into(),
+                tokens: 1,
+                cut: true,
+            })
+        });
+        let (service, dir) = served("cut", answerer);
+        let ask = Ask {
+            session: DocID::new([3; 16]),
+            version: asked(&service),
+            ticket: Hash::of(b"ticket"),
+            turn: GlyphID(1),
+        };
+        service.handle(Request::Ask(ask.clone()));
+        let Response::Job(JobState::Done(answer)) =
+            settled(&service, ask.ticket)
+        else {
+            panic!("an answer");
+        };
+        assert_eq!(answer.label, "strongest · high · cut short");
+        assert_eq!(answer.reply.source, "It is");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_version_held_but_in_part_is_asked_once_it_is_whole() {
         let (service, dir) = served("part", answering("Yes."));
         let svg = b"a formula's figure";
@@ -796,6 +830,7 @@ mod test {
         let answerer: Answerer = Arc::new(|prompt: &Prompt, _: &AtomicBool| {
             assert_eq!(prompt.turns.len(), 1);
             Ok(Completion {
+                cut: false,
                 tokens: 0,
                 markdown: "It is $x$.".into(),
                 model: "claude-opus-5-5".into(),
@@ -872,6 +907,7 @@ mod test {
                             panic!("a bug in the job");
                         }
                         Ok(Completion {
+                            cut: false,
                             tokens: 0,
                             markdown: markdown.clone(),
                             model: "claude-opus-5-5".into(),
@@ -908,6 +944,7 @@ mod test {
                 thread::sleep(Duration::from_millis(5));
             }
             Ok(Completion {
+                cut: false,
                 tokens: 0,
                 markdown: "Too late.".into(),
                 model: "claude-opus-5-5".into(),

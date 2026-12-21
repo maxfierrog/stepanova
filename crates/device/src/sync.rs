@@ -1064,6 +1064,7 @@ mod test {
     fn answering(markdown: &'static str) -> Answerer {
         Arc::new(move |_: &Prompt, _: &AtomicBool| {
             Ok(Completion {
+                cut: false,
                 markdown: markdown.into(),
                 model: "model".into(),
                 tokens: 0,
@@ -1413,6 +1414,7 @@ mod test {
                 thread::sleep(Duration::from_millis(5));
             }
             Ok(Completion {
+                cut: false,
                 markdown: "Paid for, unread.".into(),
                 model: "model".into(),
                 tokens: 0,

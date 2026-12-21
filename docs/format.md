@@ -1118,7 +1118,9 @@ restart.
 | 2   | `Failed`    | why `str`                                |
 | 3   | `Cancelled` |                                          |
 
-An `Answer`'s label is the grey line put under the reply, and its context
+An `Answer`'s label is the grey line put under the reply: the tier and
+effort asked, and " · cut short" after them if the model stopped at its
+length limit, an answer kept as far as it went. Its context
 names the question as the model read it (Server store, Contexts).
 
 ### Hello

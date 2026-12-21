@@ -61,6 +61,7 @@ use crate::canvas::panels::Paging;
 use crate::canvas::panels::Prompt;
 use crate::canvas::panels::Tool;
 use crate::canvas::paper::Paper;
+use crate::canvas::preview;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
 use crate::canvas::selection::Act;
@@ -1213,6 +1214,16 @@ impl Desk {
         thumbs: Option<Open>,
     ) -> Option<(DocID, Meta, Option<Picture>)> {
         self.checkpoint(ports);
+        let shot = match (&self.sheet.paper, thumbs) {
+            (Paper::Session(turns), Some(Open::First)) => {
+                Some(turns.fit(size.0))
+            },
+            (Paper::Session(_), Some(Open::Last)) => {
+                Some(self.sheet.note.view())
+            },
+            _ => None,
+        };
+        let shot = shot.and_then(|view| self.shot(view, size));
         let sheet = mem::take(&mut self.sheet);
         self.arm(ports);
         let doc = sheet.entry.doc?;
@@ -1222,7 +1233,7 @@ impl Desk {
             None => view.last(None, geom::Point::default()),
         };
         let content = sheet.note.doc();
-        let picture =
+        let picture = shot.or_else(|| {
             thumbs.and_then(|thumbs| match (sheet.paper.book(), thumbs) {
                 (Some(reading), Open::First) => {
                     cover(reading.pages().book(), content, 0)
@@ -1235,7 +1246,8 @@ impl Desk {
                     preview(&sheet.note, Viewport::default(), size.0)
                 },
                 (None, Open::Last) => preview(&sheet.note, view, size.0),
-            });
+            })
+        });
         let meta = Meta {
             last: Some(last),
             ..sheet.entry.meta
@@ -1374,6 +1386,16 @@ impl Desk {
             let deletable = access.writable() && !chosen.glyphs.is_empty();
             chosen.menu(scene, size, &self.sheet.note.view(), deletable);
         }
+    }
+
+    /// The preview of the note on the desk seen from `view` on a `size`
+    /// screen: painted as the desk paints it, then shrunk.
+    fn shot(&mut self, view: Viewport, size: (i32, i32)) -> Option<Picture> {
+        self.sheet.note.look(view);
+        let area = Area::sized(0, 0, size.0, size.1);
+        let mut strip = Strip::new(area, Class::Page);
+        self.paint(&mut strip);
+        preview::shrunk(&strip.pixels, size)
     }
 
     /// Paints over the strip a book's pages, or a session's ground and
@@ -1739,6 +1761,8 @@ fn linked(tree: &Tree) -> bool {
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
+
+    use crate::ui::token::GROUND;
 
     use stepanova_core::session::Tier;
 
@@ -2409,6 +2433,25 @@ pub(crate) mod test {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn a_session_is_previewed_as_it_is_seen_ground_and_all() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = Desk::new();
+        desk.session(1620);
+        desk.retire(1, stroke(), &ports);
+        let left = desk.leave(&ports, (1620, 2160), Some(Open::First));
+        let (_, _, picture) = left.unwrap();
+        let picture = picture.expect("a preview");
+        let pixmap = picture.pixmap();
+        let corner = pixmap.pixel(1, 1).unwrap();
+        assert_eq!(corner.red(), GROUND, "the grey ground");
+        let x = pixmap.width() / 2;
+        let middle = pixmap
+            .pixel(x, pixmap.height() / 2)
+            .unwrap();
+        assert_eq!(middle.red(), 255, "inside the white turn");
     }
 
     #[test]

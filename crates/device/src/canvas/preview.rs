@@ -2,7 +2,8 @@
 //!
 //! A document's thumbnail. A note's is its first screen, drawn small with
 //! smooth strokes on a transparent ground, so the thumbnail's own page
-//! shows under it; a PDF's is its first page, with what is written on it.
+//! shows under it; a PDF's is its first page, with what is written on it;
+//! an AI session's is its first screen as painted, ground and all, shrunk.
 
 use stepanova_core::capture;
 use stepanova_core::geom;
@@ -18,6 +19,7 @@ use tiny_skia::BlendMode;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
 use tiny_skia::FilterQuality;
+use tiny_skia::IntSize;
 use tiny_skia::LineCap;
 use tiny_skia::LineJoin;
 use tiny_skia::Mask;
@@ -60,6 +62,30 @@ pub(crate) fn preview(
         &view,
         (Transform::from_scale(scale, scale), scale),
     );
+    Some(Picture::new(pixmap))
+}
+
+/// The preview of a screen painted as `pixels`, opaque RGB32 values row
+/// by row, `size` pixels wide and tall, shrunk to the thumbnail's width.
+pub(crate) fn shrunk(pixels: &[u32], size: (i32, i32)) -> Option<Picture> {
+    let bytes: Vec<u8> = pixels
+        .iter()
+        .flat_map(|px| {
+            let [_, r, g, b] = px.to_be_bytes();
+            [r, g, b, 255]
+        })
+        .collect();
+    let screen = IntSize::from_wh(size.0 as u32, size.1 as u32)?;
+    let screen = Pixmap::from_vec(bytes, screen)?;
+    let (w, h) = PREVIEW;
+    let mut pixmap = Pixmap::new(w as u32, h as u32)?;
+    let scale = w as f32 / size.0 as f32;
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bicubic,
+        ..PixmapPaint::default()
+    };
+    let at = Transform::from_scale(scale, scale);
+    pixmap.draw_pixmap(0, 0, screen.as_ref(), &paint, at, None);
     Some(Picture::new(pixmap))
 }
 

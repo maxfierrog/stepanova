@@ -1266,7 +1266,7 @@ mod test {
 
     #[test]
     fn a_region_linked_twice_lists_both_and_goes_to_either() {
-        let (mut app, dir) = stored("twice");
+        let (mut app, dir) = stored("relinked");
         act(&mut app, Event::Swipe(Side::Right).into());
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));

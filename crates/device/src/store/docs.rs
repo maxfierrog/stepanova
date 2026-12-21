@@ -764,9 +764,10 @@ impl Store {
         })
     }
 
-    /// Writes the folder of document `doc`, which must not exist: its refs,
-    /// as `refs` makes them once the folder is durable, and its catalog
-    /// entry `meta`. Nothing is left of it if any of that fails.
+    /// Writes the folder of document `doc`, which must not exist, or exist
+    /// only half made, without an entry: its refs, as `refs` makes them once
+    /// the folder is durable, and its catalog entry `meta`. Nothing is left
+    /// of it if any of that fails.
     fn settle(
         &mut self,
         doc: DocID,
@@ -774,8 +775,11 @@ impl Store {
         refs: impl FnOnce(&Self) -> Result<Refs>,
     ) -> Result<()> {
         let dir = self.dir(doc);
-        if dir.exists() {
+        if dir.join("meta").exists() {
             bail!("Document {doc} already exists.");
+        }
+        if dir.exists() {
+            fs::remove_dir_all(&dir)?;
         }
         fs::create_dir(&dir)?;
         let docs = self.root.join("docs");
@@ -2059,6 +2063,23 @@ mod test {
             head,
             "and repaired"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_left_without_its_entry_is_made_again() {
+        let dir = root("halfmade");
+        let doc = fresh();
+        let mut store = Store::open(&dir).unwrap();
+        store.task(Task::Create { meta: meta(), doc });
+        fs::remove_file(store.dir(doc).join("meta")).unwrap();
+        let again = Meta {
+            title: "Again".into(),
+            ..meta()
+        };
+        store.task(Task::Create { meta: again, doc });
+        let entry = fs::read(store.dir(doc).join("meta")).unwrap();
+        assert_eq!(open::<Meta>(&entry).unwrap().title, "Again");
         fs::remove_dir_all(dir).unwrap();
     }
 

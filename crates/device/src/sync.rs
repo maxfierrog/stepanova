@@ -320,8 +320,9 @@ impl Mirror {
     }
 
     /// Pulls what changed on the server after sequence `cursor`, then moves
-    /// the cursor past it, unless some document could not be taken: then
-    /// all of it is pulled again next time.
+    /// the cursor past it. A document that cannot be taken is logged and
+    /// passed over, until it changes again; if the server is lost midway,
+    /// the pass fails, to be tried again, and the cursor stays.
     fn pull(&self, cursor: &mut u64) -> Result<()> {
         let request = Request::Feed {
             since: *cursor,
@@ -335,13 +336,16 @@ impl Mirror {
             .filter(|(_, latest)| !latest.deleted)
             .map(|(doc, latest)| (doc, self.take(doc, latest)))
             .collect();
-        let whole = taken
+        let cut = taken
             .iter()
-            .all(|(_, taken)| taken.is_ok());
+            .any(|(_, taken)| matches!(taken, Err(e) if lost(e)));
         taken
             .into_iter()
             .for_each(|(doc, taken)| self.tell(doc, taken));
-        if whole && next != *cursor {
+        if cut {
+            bail!("The server was lost while pulling.");
+        }
+        if next != *cursor {
             *cursor = next;
             let _ = self.store.send(Task::Pulled(next));
         }

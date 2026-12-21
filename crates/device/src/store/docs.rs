@@ -44,7 +44,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
-use std::io;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
@@ -61,6 +60,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::os::log::say;
 use crate::os::map::Map;
+use crate::store::gc;
 use crate::store::journal::Journal;
 
 /* CONSTANTS */
@@ -595,75 +595,13 @@ impl Store {
 
     /// Sweeps, saying what it swept or why it could not.
     fn tidy(&self) {
-        match self.sweep() {
+        match gc::sweep(&self.root, &self.objects) {
             Ok(0) => {},
             Ok(n) => say(format_args!(
                 "stepanova: store: swept {n} old objects"
             )),
             Err(e) => say(format_args!("stepanova: store: no sweep: {e:#}")),
         }
-    }
-
-    fn sweep(&self) -> Result<usize> {
-        let docs = fs::read_dir(self.root.join("docs"))?
-            .map(|entry| entry.map(|e| e.file_name()))
-            .collect::<io::Result<Vec<_>>>()?;
-        let live = docs
-            .iter()
-            .filter_map(|name| DocID::parse(name.to_str()?))
-            .filter(|doc| {
-                self.dir(*doc)
-                    .join("refs")
-                    .exists()
-            })
-            .map(|doc| -> Result<Vec<Hash>> {
-                let head = self.refs(doc)?.head;
-                let mints = match fs::read(self.dir(doc).join("meta")) {
-                    Ok(entry) => open::<Meta>(&entry)?.mints,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-                    Err(e) => return Err(e.into()),
-                };
-                let minted = mints
-                    .into_iter()
-                    .map(|mint| mint.head);
-                let heads: HashSet<Hash> = minted.chain([head]).collect();
-                let kept = heads
-                    .into_iter()
-                    .map(|head| self.kept(head))
-                    .collect::<Result<Vec<Vec<Hash>>>>()?;
-                Ok(kept
-                    .into_iter()
-                    .flatten()
-                    .collect())
-            })
-            .collect::<Result<Vec<Vec<Hash>>>>()?;
-        let keep: HashSet<Hash> = live
-            .into_iter()
-            .flatten()
-            .collect();
-        let gone: Vec<Hash> = self
-            .objects
-            .list()?
-            .into_iter()
-            .filter(|hash| !keep.contains(hash))
-            .collect();
-        gone.iter()
-            .try_for_each(|hash| self.objects.remove(hash))?;
-        Ok(gone.len())
-    }
-
-    /// The objects checkpoint `head` needs: itself, its tree, and its file.
-    fn kept(&self, head: Hash) -> Result<Vec<Hash>> {
-        let tree = open::<Head>(&self.objects.read(&head)?)?.tree;
-        let root = open::<Tree>(&self.objects.read(&tree)?)?.body;
-        let media = match root {
-            Body::Pdf(pdf) => Some(pdf.media),
-            _ => None,
-        };
-        Ok([head, tree]
-            .into_iter()
-            .chain(media)
-            .collect())
     }
 
     fn sync(&mut self) {
@@ -755,6 +693,14 @@ fn random<const N: usize>() -> [u8; N] {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use stepanova_core::digest::Print;
+    use stepanova_core::path::Path;
+    use stepanova_core::path::Selector;
+    use stepanova_core::portal::Form;
+    use stepanova_core::portal::Origin;
+    use stepanova_core::portal::Portal;
+    use stepanova_core::portal::Stamped;
 
     use stepanova_core::codec::Ext;
 
@@ -1063,6 +1009,120 @@ mod test {
         assert_eq!(forked.doc.next(), version.next());
         let latest = load(&tasks, doc).unwrap();
         assert_eq!(seal(&latest.doc.tree()), seal(&live.tree()));
+        drop(tasks);
+        worker.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_link_keeps_its_version_after_its_source_is_deleted() {
+        let dir = root("link");
+        let (source, note) = (fresh(), fresh());
+        let (tasks, inbox) = channel();
+        let store = Store::open(&dir).unwrap();
+        let worker = thread::spawn(move || store.run(inbox));
+        [source, note]
+            .into_iter()
+            .for_each(|doc| {
+                tasks
+                    .send(Task::Create { meta: meta(), doc })
+                    .unwrap();
+            });
+        let mut live = Doc::new(Body::Canvas);
+        let edit = insert(&live, 40);
+        live.apply(&edit).unwrap();
+        let (tree, next) = (live.tree(), live.next());
+        tasks
+            .send(Task::Checkpoint {
+                doc: source,
+                seq: 1,
+                tree,
+                next,
+            })
+            .unwrap();
+        let (reply, answer) = channel();
+        tasks
+            .send(Task::Head { reply, doc: source })
+            .unwrap();
+        let head = answer.recv().unwrap().unwrap();
+        let copied = live.tree().kids.remove(0);
+        let snap = Tree {
+            kids: vec![Tree {
+                id: GlyphID(3),
+                ..copied
+            }],
+            ..Tree::leaf(GlyphID(2), Body::Snap)
+        };
+        let portal = Portal {
+            origin: Origin {
+                version: Stamped {
+                    number: Semver::next(None, Bump::Minor),
+                    head,
+                },
+                cite: "Source".into(),
+                path: Path {
+                    chain: Vec::new(),
+                    sel: Selector::Whole,
+                    doc: source,
+                },
+                when: Stamp(1),
+            },
+            taken: Print::new([0; 32]),
+            form: Form::Region,
+            mask: Vec::new(),
+            linked: true,
+        };
+        let link = Edit::Insert {
+            tree: Tree {
+                kids: vec![snap],
+                ..Tree::leaf(GlyphID(1), Body::Portal(Box::new(portal)))
+            },
+            parent: GlyphID::ROOT,
+            at: 0,
+        };
+        tasks
+            .send(Task::Journal {
+                edit: link,
+                doc: note,
+                seq: 1,
+            })
+            .unwrap();
+        tasks
+            .send(Task::Delete { doc: source })
+            .unwrap();
+        drop(tasks);
+        worker.join().unwrap();
+        let objects = Objects::open(&dir.join("objects")).unwrap();
+        assert!(objects.has(&head), "kept by the journal");
+        let store = Store::open(&dir).unwrap();
+        let (tasks, inbox) = channel();
+        let worker = thread::spawn(move || store.run(inbox));
+        let version = |tasks: &Sender<Task>| {
+            let (reply, answer) = channel();
+            tasks
+                .send(Task::Version { reply, head })
+                .unwrap();
+            answer.recv().unwrap()
+        };
+        let loaded = load(&tasks, note).unwrap();
+        let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
+        tasks
+            .send(Task::Checkpoint {
+                doc: note,
+                seq: 1,
+                tree,
+                next,
+            })
+            .unwrap();
+        drop(tasks);
+        worker.join().unwrap();
+        let store = Store::open(&dir).unwrap();
+        let (tasks, inbox) = channel();
+        let worker = thread::spawn(move || store.run(inbox));
+        assert!(
+            version(&tasks).is_some(),
+            "kept by the checkpoint"
+        );
         drop(tasks);
         worker.join().unwrap();
         fs::remove_dir_all(dir).unwrap();

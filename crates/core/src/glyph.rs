@@ -77,6 +77,15 @@ pub enum Body {
     Snap,
 }
 
+/// A stored object a glyph names, which must be kept while the glyph is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Named {
+    /// A checkpoint: kept with its tree, and what that tree names.
+    Head(Hash),
+    /// A file, such as a PDF: kept as it is.
+    File(Hash),
+}
+
 /// How a PDF's pages are laid out for reading; the view applies it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Arrange {
@@ -254,7 +263,34 @@ impl Stroke {
     }
 }
 
+impl Body {
+    /// The stored object the glyph names, if any: a PDF's file, or the
+    /// version a linked portal stamps, kept as long as the link exists.
+    pub fn named(&self) -> Option<Named> {
+        match self {
+            Body::Portal(portal) if portal.linked => {
+                Some(Named::Head(portal.origin.version.head))
+            },
+            Body::Pdf(pdf) => Some(Named::File(pdf.media)),
+            _ => None,
+        }
+    }
+}
+
 impl Tree {
+    /// Every stored object the glyphs of the tree name.
+    pub fn named(&self) -> Vec<Named> {
+        self.body
+            .named()
+            .into_iter()
+            .chain(
+                self.kids
+                    .iter()
+                    .flat_map(Tree::named),
+            )
+            .collect()
+    }
+
     /// A glyph without kids.
     pub fn leaf(id: GlyphID, body: Body) -> Self {
         Self {

@@ -61,6 +61,7 @@ mod settings {
 }
 mod store {
     pub(crate) mod docs;
+    mod gc;
     pub(crate) mod journal;
 }
 mod ui {

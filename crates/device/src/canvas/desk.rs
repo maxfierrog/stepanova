@@ -42,6 +42,7 @@ use stepanova_core::version::Mint;
 use tiny_skia::Pixmap;
 
 use std::hash::Hash;
+use std::mem;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -102,17 +103,8 @@ const DPI: f32 = 229.0 / 72.0;
 
 /// The open note and the instruments.
 pub(crate) struct Desk {
-    arrivals: Vec<Arrival>,
-    regions: Vec<Region>,
-    gone: bool,
-    chosen: Option<Selection>,
-    reading: Option<Reading>,
     buffer: Buffer,
-    card: Option<Card>,
-    past: Option<Past>,
-    entry: Entry,
-    note: Note,
-    open: bool,
+    sheet: Sheet,
     kit: Kit,
 }
 
@@ -135,6 +127,24 @@ pub(crate) enum Id {
 }
 
 /* STRUCTURES */
+
+/// What the desk holds of the note on it, all of it put down together when
+/// the note is left: the note and its entry, the past version on view, the
+/// PDF it reads, the card over it, what is chosen on it, the links that
+/// lead to it, and whether it is open at all, or gone with no working copy.
+#[derive(Default)]
+struct Sheet {
+    arrivals: Vec<Arrival>,
+    chosen: Option<Selection>,
+    reading: Option<Reading>,
+    regions: Vec<Region>,
+    card: Option<Card>,
+    past: Option<Past>,
+    entry: Entry,
+    note: Note,
+    open: bool,
+    gone: bool,
+}
 
 /// A region of the note that links lead to: their shared key, where the
 /// region lies in document space, and the links, newest first.
@@ -184,33 +194,18 @@ impl Desk {
     /// An empty desk with the pen in hand.
     pub(crate) fn new() -> Self {
         Self {
-            entry: Entry::blank(),
-            note: Note::default(),
-            kit: Kit::default(),
-            arrivals: Vec::new(),
-            regions: Vec::new(),
-            reading: None,
-            gone: false,
             buffer: Buffer::default(),
-            chosen: None,
-            past: None,
-            card: None,
-            open: false,
+            sheet: Sheet::default(),
+            kit: Kit::default(),
         }
     }
 
     /// Puts a new, empty note on the desk. Leave the old one first.
     pub(crate) fn blank(&mut self) {
-        self.arrivals = Vec::new();
-        self.regions = Vec::new();
-        self.gone = false;
-        self.entry = Entry::blank();
-        self.note = Note::default();
-        self.card = None;
-        self.reading = None;
-        self.chosen = None;
-        self.past = None;
-        self.open = true;
+        self.sheet = Sheet {
+            open: true,
+            ..Sheet::default()
+        };
     }
 
     /// Puts `doc`, as loaded, on the desk, and returns its catalog entry
@@ -234,7 +229,7 @@ impl Desk {
             opened: stamp(),
             ..meta
         };
-        self.entry = Entry {
+        let entry = Entry {
             meta: meta.clone(),
             saved: loaded.kept,
             seq: loaded.seq,
@@ -242,19 +237,12 @@ impl Desk {
             edited: None,
             print: None,
         };
-        self.arrivals = Vec::new();
-        self.regions = Vec::new();
-        self.gone = false;
-        self.card = None;
-        self.chosen = None;
-        self.past = None;
-        self.reading = book.map(Reading::new);
-        let layout = self
-            .reading
+        let reading = book.map(Reading::new);
+        let layout = reading
             .as_ref()
             .map(|r| r.layout().clone());
-        self.note = Note::open(loaded.doc, layout);
-        let view = match (&self.reading, open, meta.last) {
+        let mut note = Note::open(loaded.doc, layout);
+        let view = match (&reading, open, meta.last) {
             (Some(reading), Open::Last, Some(last)) => reading.resume(last),
             (None, Open::Last, Some(last)) => {
                 Viewport::from(last, geom::Point::default())
@@ -262,20 +250,26 @@ impl Desk {
             (Some(reading), ..) => reading.fit(width),
             (None, ..) => Viewport::default(),
         };
-        self.note.look(view);
-        self.open = true;
+        note.look(view);
+        self.sheet = Sheet {
+            open: true,
+            reading,
+            entry,
+            note,
+            ..Sheet::default()
+        };
         meta
     }
 
     /// Fetches the images the note on view's rasters show and it lacks, and
     /// asks for the pages the open PDF shows in `frame` and is missing.
     pub(crate) fn prepare(&mut self, frame: Area, ports: &Ports) {
-        match &mut self.past {
+        match &mut self.sheet.past {
             Some(past) => past.note.develop(ports),
-            None => self.note.develop(ports),
+            None => self.sheet.note.develop(ports),
         }
-        let view = self.note.view();
-        if let Some(reading) = self.reading.as_mut() {
+        let view = self.sheet.note.view();
+        if let Some(reading) = self.sheet.reading.as_mut() {
             reading.prepare(&view, frame, ports);
         }
     }
@@ -313,7 +307,7 @@ impl Desk {
     /// Takes `arrivals` as the links other documents hold to this one,
     /// each with the document holding it.
     pub(crate) fn arrive(&mut self, arrivals: Vec<Arrival>) {
-        self.arrivals = arrivals;
+        self.sheet.arrivals = arrivals;
         self.regroup();
     }
 
@@ -321,12 +315,13 @@ impl Desk {
     /// from this one, by the region they lead to, newest first, each
     /// region placed in document space.
     fn regroup(&mut self) {
-        let Some(doc) = self.entry.doc else {
-            self.regions = Vec::new();
+        let Some(doc) = self.sheet.entry.doc else {
+            self.sheet.regions = Vec::new();
             return;
         };
-        let title = &self.entry.meta.title;
+        let title = &self.sheet.entry.meta.title;
         let own = self
+            .sheet
             .entry
             .meta
             .links
@@ -338,12 +333,13 @@ impl Desk {
                 from: doc,
             });
         let all: Vec<Arrival> = self
+            .sheet
             .arrivals
             .iter()
             .cloned()
             .chain(own)
             .collect();
-        self.regions = link::groups(all, |arrival| &arrival.link)
+        self.sheet.regions = link::groups(all, |arrival| &arrival.link)
             .into_iter()
             .filter_map(|(key, arrivals)| {
                 let path = &arrivals.first()?.link.path;
@@ -364,7 +360,8 @@ impl Desk {
 
     /// The region links lead to under `key`, if the note has one.
     fn region(&self, key: Key) -> Option<&Region> {
-        self.regions
+        self.sheet
+            .regions
             .iter()
             .find(|region| region.key == key)
     }
@@ -382,11 +379,12 @@ impl Desk {
 
     /// Applies a tap on the card of a region's destinations.
     fn lead(&mut self, id: destinations::Id) -> Outcome {
-        let Some(Card::Destinations(card)) = &mut self.card else {
+        let Some(Card::Destinations(card)) = &mut self.sheet.card else {
             return Outcome::Drawn(None);
         };
         let key = card.key;
         let arrivals = self
+            .sheet
             .regions
             .iter()
             .find(|region| region.key == key)
@@ -394,11 +392,11 @@ impl Desk {
         match card.tap(id, arrivals.len()) {
             Lead::Go(n) => {
                 let to = arrivals.get(n).map(Desk::reach);
-                self.card = None;
+                self.sheet.card = None;
                 to.unwrap_or(Outcome::Drawn(None))
             },
             Lead::Close => {
-                self.card = None;
+                self.sheet.card = None;
                 Outcome::Drawn(None)
             },
             Lead::Nothing => Outcome::Drawn(None),
@@ -431,7 +429,7 @@ impl Desk {
                 },
                 Some(_) => {
                     let card = Destinations::new(key);
-                    self.card = Some(Card::Destinations(card));
+                    self.sheet.card = Some(Card::Destinations(card));
                     Outcome::Drawn(None)
                 },
                 None => Outcome::Drawn(None),
@@ -466,31 +464,38 @@ impl Desk {
             print: None,
         };
         let meta = Meta::new(origin.cite.clone(), stamp());
-        self.blank();
-        self.entry.meta = Meta {
-            mints: vec![mint],
-            ..meta
+        let entry = Entry {
+            meta: Meta {
+                mints: vec![mint],
+                ..meta
+            },
+            ..Entry::blank()
         };
-        self.reading = book.map(Reading::new);
-        let layout = self
-            .reading
+        let reading = book.map(Reading::new);
+        let layout = reading
             .as_ref()
             .map(|r| r.layout().clone());
-        let view = match &self.reading {
+        let view = match &reading {
             Some(reading) => reading.fit(width),
             None => Viewport::default(),
         };
         let note = Note::open(version, layout);
         let head = origin.version.head;
-        self.past = Some(Past { note, head });
-        self.gone = true;
+        self.sheet = Sheet {
+            past: Some(Past { note, head }),
+            open: true,
+            gone: true,
+            reading,
+            entry,
+            ..Sheet::default()
+        };
         self.look(view);
     }
 
     /// Where the space of glyph `owner` starts in the note's: the origin
     /// for the root, a page's corner for a page.
     fn corner(&self, owner: GlyphID) -> Option<geom::Point> {
-        match (owner.number(), &self.reading) {
+        match (owner.number(), &self.sheet.reading) {
             (Some(n), Some(reading)) => {
                 Some(reading.layout().offset(n as usize))
             },
@@ -512,7 +517,7 @@ impl Desk {
             return;
         };
         let region = region.moved(corner);
-        let view = self.note.view();
+        let view = self.sheet.note.view();
         let tall = view.length(Sp(region.max.y.0 - region.min.y.0));
         let row = ((size.1 - tall) / 2).max(0);
         self.go(view.top(region.min.y, row), ports, size);
@@ -522,13 +527,13 @@ impl Desk {
     /// encloses, which on a PDF's page is never nothing, as the page itself
     /// is there to take; the stroke itself is wiped. Returns the area to repaint.
     fn select(&mut self, stroke: &Stroke) -> (Area, Class) {
-        let view = self.note.view();
+        let view = self.sheet.note.view();
         let wet = Shape::of(stroke, &view).bounds;
         let before = self.outlined();
-        self.chosen =
+        self.sheet.chosen =
             Selection::drawn(stroke, self.kit.held).and_then(|shape| {
                 let (owner, glyphs) = self.shown().chosen(&shape);
-                let page = self.reading.is_some();
+                let page = self.sheet.reading.is_some();
                 let some = page || !glyphs.is_empty();
                 some.then_some(Selection {
                     glyphs,
@@ -550,13 +555,16 @@ impl Desk {
             .spots()
             .next()
             .map(|spot| spot.at);
-        let writable = self.access().writable() && self.reading.is_none();
+        let writable = self.access().writable() && self.sheet.reading.is_none();
         let entries = self.buffer.entries();
         let entry = entries
             .get(self.kit.entry)
             .or(entries.first());
         match (entry, at, writable) {
-            (Some(entry), Some(at), true) => self.note.paste(&entry.tree, at),
+            (Some(entry), Some(at), true) => self
+                .sheet
+                .note
+                .paste(&entry.tree, at),
             _ => Area::default(),
         }
     }
@@ -572,9 +580,9 @@ impl Desk {
         linked: bool,
         ports: &Ports,
     ) -> Option<(Tree, Option<Pixmap>)> {
-        let doc = self.entry.doc?;
-        let mints = &self.entry.meta.mints;
-        let version = match &self.past {
+        let doc = self.sheet.entry.doc?;
+        let mints = &self.sheet.entry.meta.mints;
+        let version = match &self.sheet.past {
             Some(past) => {
                 let mint = mints
                     .iter()
@@ -587,9 +595,13 @@ impl Desk {
             None if linked => self.latest(ports)?,
             None => {
                 self.save(ports);
-                let head = ports.stamp(doc, self.note.doc(), self.entry.seq)?;
-                self.entry.kept();
-                let last = self.entry.meta.mints.last();
+                let head = ports.stamp(
+                    doc,
+                    self.sheet.note.doc(),
+                    self.sheet.entry.seq,
+                )?;
+                self.sheet.entry.kept();
+                let last = self.sheet.entry.meta.mints.last();
                 let number = last
                     .map(|mint| mint.number)
                     .unwrap_or_default();
@@ -597,7 +609,7 @@ impl Desk {
             },
         };
         let source = Source {
-            cite: self.entry.meta.title.clone(),
+            cite: self.sheet.entry.meta.title.clone(),
             when: stamp(),
             version,
             doc,
@@ -618,7 +630,7 @@ impl Desk {
         let back = geom::Point::new(Sp(-corner.x.0), Sp(-corner.y.0));
         let shape = chosen.shape.moved(back);
         let (Some(reading), Some(page)) =
-            (&self.reading, chosen.owner.number())
+            (&self.sheet.reading, chosen.owner.number())
         else {
             return Some(Ground {
                 image: None,
@@ -627,7 +639,7 @@ impl Desk {
             });
         };
         let region = shape.bounds();
-        let scale = DPI.max(self.note.view().density());
+        let scale = DPI.max(self.sheet.note.view().density());
         let book = reading.pages().book();
         let (png, image) = book.png(page as usize, region, scale)?;
         let raster = Raster {
@@ -646,13 +658,18 @@ impl Desk {
     /// The latest version of the working copy, minted first as a patch if
     /// the copy changed since.
     fn latest(&mut self, ports: &Ports) -> Option<Stamped> {
-        self.entry.print = digest(self.note.doc(), GlyphID::ROOT);
-        let print = self.entry.print?;
-        if !version::fresh(&print, &self.entry.meta.mints) {
+        self.sheet.entry.print = digest(self.sheet.note.doc(), GlyphID::ROOT);
+        let print = self.sheet.entry.print?;
+        if !version::fresh(&print, &self.sheet.entry.meta.mints) {
             self.mint(Bump::Patch, "Linked".into(), ports);
         }
-        let mint = self.entry.meta.mints.last()?;
-        let current = version::fresh(&print, &self.entry.meta.mints);
+        let mint = self
+            .sheet
+            .entry
+            .meta
+            .mints
+            .last()?;
+        let current = version::fresh(&print, &self.sheet.entry.meta.mints);
         current.then_some(Stamped {
             number: mint.number,
             head: mint.head,
@@ -661,17 +678,20 @@ impl Desk {
 
     /// Does `act` to what is chosen. Returns the area to repaint.
     fn act(&mut self, act: Act, ports: &Ports) -> Option<(Area, Class)> {
-        let chosen = self.chosen.take()?;
+        let chosen = self.sheet.chosen.take()?;
         let outline = chosen
-            .outline(&self.note.view())
+            .outline(&self.sheet.note.view())
             .map_or(Area::default(), |shape| shape.bounds);
         match act {
             Act::Delete if self.access().writable() => {
-                let gone = self.note.remove(&chosen.glyphs);
+                let gone = self
+                    .sheet
+                    .note
+                    .remove(&chosen.glyphs);
                 Some((gone.join(outline), Class::Mark))
             },
             Act::Menu => {
-                self.chosen = Some(chosen);
+                self.sheet.chosen = Some(chosen);
                 None
             },
             Act::Copy | Act::Link => {
@@ -692,15 +712,16 @@ impl Desk {
     /// another note on view does. Returns where its outline showed.
     fn unchoose(&mut self) -> Area {
         let outline = self.outlined();
-        self.chosen = None;
+        self.sheet.chosen = None;
         outline
     }
 
     /// Where the selection's outline shows, if anything is chosen.
     fn outlined(&self) -> Area {
-        self.chosen
+        self.sheet
+            .chosen
             .as_ref()
-            .and_then(|chosen| chosen.outline(&self.note.view()))
+            .and_then(|chosen| chosen.outline(&self.sheet.note.view()))
             .map_or(Area::default(), |shape| shape.bounds)
     }
 
@@ -715,25 +736,29 @@ impl Desk {
         if id == outline::Id::Card {
             return None;
         }
-        self.card = None;
-        let reading = self.reading.as_ref()?;
+        self.sheet.card = None;
+        let reading = self.sheet.reading.as_ref()?;
         let outline::Id::Entry(n) = id else {
             return None;
         };
         let page = reading.contents().get(n)?.page?;
-        let view = reading.reach(&self.note.view(), page)?;
+        let view = reading.reach(&self.sheet.note.view(), page)?;
         Some(self.go(view, ports, size))
     }
 
     /// Takes a rendered page; returns where it shows, to repaint, as
     /// interface while a card is over the note so the card does not flash.
     pub(crate) fn accept(&mut self, done: Done) -> Option<(Area, Class)> {
-        let (page, view) = (done.page, self.note.view());
-        let class = match self.card {
+        let (page, view) = (done.page, self.sheet.note.view());
+        let class = match self.sheet.card {
             Some(_) => Class::Ui,
             None => Class::Page,
         };
-        let pages = self.reading.as_mut()?.pages_mut();
+        let pages = self
+            .sheet
+            .reading
+            .as_mut()?
+            .pages_mut();
         pages
             .accept(done)
             .then(|| (pages.area(&view, page), class))
@@ -741,7 +766,7 @@ impl Desk {
 
     /// Tells the screen how to show the note and what the pen does.
     pub(crate) fn show(&self, ports: &Ports) {
-        ports.show(Cmd::Viewport(self.note.view()));
+        ports.show(Cmd::Viewport(self.sheet.note.view()));
         self.arm(ports);
     }
 
@@ -749,7 +774,7 @@ impl Desk {
     /// written on.
     pub(crate) fn arm(&self, ports: &Ports) {
         let live = self.access().writable() || self.kit.held.selects();
-        let nib = match live && self.open {
+        let nib = match live && self.sheet.open {
             true => self.kit.nib(),
             false => Nib::Rest,
         };
@@ -771,7 +796,7 @@ impl Desk {
         }
         if self.kit.held.places() {
             ports.show(Cmd::Retire(seq));
-            let wet = Shape::of(&stroke, &self.note.view()).bounds;
+            let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
             let placed = self.paste(&stroke);
             self.kit.held = self.kit.before;
             self.arm(ports);
@@ -780,7 +805,7 @@ impl Desk {
         let refused = !self.access().writable();
         let damage = match refused {
             true => (
-                Shape::of(&stroke, &self.note.view()).bounds,
+                Shape::of(&stroke, &self.sheet.note.view()).bounds,
                 Class::Mark,
             ),
             false => (self.add(stroke), Class::Ui),
@@ -793,17 +818,23 @@ impl Desk {
     /// becomes a highlight of that text, repainted over where the wet
     /// stroke was; elsewhere it stays a stroke.
     fn add(&mut self, stroke: Stroke) -> Area {
-        let marks = match (ink::under(stroke.paint), self.reading.as_mut()) {
+        let marks = match (
+            ink::under(stroke.paint),
+            self.sheet.reading.as_mut(),
+        ) {
             (true, Some(reading)) => reading
                 .pages_mut()
                 .highlight(&stroke),
             _ => Vec::new(),
         };
         if marks.is_empty() {
-            return self.note.add(stroke);
+            return self.sheet.note.add(stroke);
         }
-        let wet = Shape::of(&stroke, &self.note.view()).bounds;
-        self.note.mark(marks).join(wet)
+        let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
+        self.sheet
+            .note
+            .mark(marks)
+            .join(wet)
     }
 
     /// Erases the strokes near `at`, letting go of what is chosen.
@@ -811,13 +842,13 @@ impl Desk {
         if !self.access().writable() {
             return (Area::default(), Class::Mark);
         }
-        let erased = self.note.erase(at);
+        let erased = self.sheet.note.erase(at);
         (erased.join(self.unchoose()), Class::Mark)
     }
 
     /// Ends an eraser contact, closing its undo step.
     pub(crate) fn lift(&mut self) {
-        self.note.lift();
+        self.sheet.note.lift();
     }
 
     /// Applies a tap on the note's panels on a `size` screen.
@@ -830,9 +861,9 @@ impl Desk {
         match id {
             panels::Id::Paging(turn) => self.turn(turn, ports, size),
             panels::Id::Contents => {
-                let reading = self.reading.as_ref()?;
+                let reading = self.sheet.reading.as_ref()?;
                 if !reading.contents().is_empty() {
-                    self.card = Some(Card::Outline);
+                    self.sheet.card = Some(Card::Outline);
                 }
                 None
             },
@@ -842,11 +873,11 @@ impl Desk {
                 None
             },
             panels::Id::Undo => {
-                let undone = self.note.undo();
+                let undone = self.sheet.note.undo();
                 Some((undone.join(self.unchoose()), Class::Mark))
             },
             panels::Id::Redo => {
-                let redone = self.note.redo();
+                let redone = self.sheet.note.redo();
                 Some((redone.join(self.unchoose()), Class::Mark))
             },
             _ => {
@@ -861,11 +892,11 @@ impl Desk {
     /// pixels down on a `size` screen; the note itself moves with two
     /// fingers.
     pub(crate) fn drag(&mut self, dy: i32, size: (i32, i32)) {
-        let Some(Card::Versions(mut versions)) = self.card.take() else {
+        let Some(Card::Versions(mut versions)) = self.sheet.card.take() else {
             return;
         };
         versions.drag(dy, size, &self.timeline());
-        self.card = Some(Card::Versions(versions));
+        self.sheet.card = Some(Card::Versions(versions));
     }
 
     /// Moves the view after a pinch, unless a card is over the note.
@@ -876,11 +907,15 @@ impl Desk {
         to: [Point; 2],
         ports: &Ports,
     ) -> bool {
-        if self.card.is_some() {
+        if self.sheet.card.is_some() {
             return false;
         }
-        let view = self.note.view().pinch(from, to);
-        if view == self.note.view() {
+        let view = self
+            .sheet
+            .note
+            .view()
+            .pinch(from, to);
+        if view == self.sheet.note.view() {
             return false;
         }
         self.look(view);
@@ -891,30 +926,36 @@ impl Desk {
     /// Sends the edits made since the last call to the journal, creating the
     /// note in the store with its first edit.
     pub(crate) fn save(&mut self, ports: &Ports) {
-        let edits = self.note.drain();
+        let edits = self.sheet.note.drain();
         if edits.is_empty() {
             return;
         }
-        let held = !self.entry.meta.links.is_empty();
+        let held = !self
+            .sheet
+            .entry
+            .meta
+            .links
+            .is_empty();
         if edits
             .iter()
             .any(|edit| relinks(edit, held))
         {
-            self.entry.meta.links = Link::all(self.note.doc());
+            self.sheet.entry.meta.links = Link::all(self.sheet.note.doc());
             self.regroup();
         }
         let doc = self.created(ports);
         edits.into_iter().for_each(|edit| {
-            self.entry.seq += 1;
-            let seq = self.entry.seq;
+            self.sheet.entry.seq += 1;
+            let seq = self.sheet.entry.seq;
             ports.journal(doc, seq, edit);
         });
-        self.entry.edited = Some(Instant::now());
+        self.sheet.entry.edited = Some(Instant::now());
     }
 
     /// When the note will have been quiet long enough to checkpoint.
     pub(crate) fn due(&self) -> Option<Instant> {
-        self.entry
+        self.sheet
+            .entry
             .edited
             .map(|t| t + QUIET)
     }
@@ -922,6 +963,7 @@ impl Desk {
     /// Checkpoints the note if it has been quiet for a minute.
     pub(crate) fn idle(&mut self, ports: &Ports) {
         if self
+            .sheet
             .entry
             .edited
             .is_some_and(|t| t.elapsed() >= QUIET)
@@ -942,39 +984,39 @@ impl Desk {
         thumbs: Option<Open>,
     ) -> Option<(DocID, Meta, Option<Picture>)> {
         self.checkpoint(ports);
-        self.open = false;
+        let sheet = mem::take(&mut self.sheet);
         self.arm(ports);
-        let doc = self.entry.doc.take()?;
-        let view = self.note.view();
-        let last = match &self.reading {
+        let doc = sheet.entry.doc?;
+        let view = sheet.note.view();
+        let last = match &sheet.reading {
             Some(reading) => reading.last(&view),
             None => view.last(None, geom::Point::default()),
         };
-        self.entry.meta.last = Some(last);
-        let content = self.note.doc();
-        let picture = thumbs.and_then(|thumbs| match (&self.reading, thumbs) {
-            (Some(reading), Open::First) => {
-                cover(reading.pages().book(), content, 0)
-            },
-            (Some(reading), Open::Last) => {
-                let page = last.page.unwrap_or(0) as usize;
-                cover(reading.pages().book(), content, page)
-            },
-            (None, Open::First) => {
-                preview(&self.note, Viewport::default(), size.0)
-            },
-            (None, Open::Last) => preview(&self.note, view, size.0),
-        });
-        self.card = None;
-        self.reading = None;
-        self.chosen = None;
-        self.past = None;
-        Some((doc, self.entry.meta.clone(), picture))
+        let content = sheet.note.doc();
+        let picture =
+            thumbs.and_then(|thumbs| match (&sheet.reading, thumbs) {
+                (Some(reading), Open::First) => {
+                    cover(reading.pages().book(), content, 0)
+                },
+                (Some(reading), Open::Last) => {
+                    let page = last.page.unwrap_or(0) as usize;
+                    cover(reading.pages().book(), content, page)
+                },
+                (None, Open::First) => {
+                    preview(&sheet.note, Viewport::default(), size.0)
+                },
+                (None, Open::Last) => preview(&sheet.note, view, size.0),
+            });
+        let meta = Meta {
+            last: Some(last),
+            ..sheet.entry.meta
+        };
+        Some((doc, meta, picture))
     }
 
     /// The open document, once it is in the store.
     pub(crate) fn doc(&self) -> Option<DocID> {
-        self.entry.doc
+        self.sheet.entry.doc
     }
 
     /// Opens the Versions overlay, journaling first, and digests the
@@ -982,8 +1024,8 @@ impl Desk {
     /// version.
     fn versions(&mut self, ports: &Ports) {
         self.save(ports);
-        self.entry.print = digest(self.note.doc(), GlyphID::ROOT);
-        self.card = Some(Card::Versions(Versions::default()));
+        self.sheet.entry.print = digest(self.sheet.note.doc(), GlyphID::ROOT);
+        self.sheet.card = Some(Card::Versions(Versions::default()));
     }
 
     /// Applies a tap on the Versions overlay, on a `size` screen.
@@ -993,11 +1035,11 @@ impl Desk {
         ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
-        let Some(Card::Versions(mut overlay)) = self.card.take() else {
+        let Some(Card::Versions(mut overlay)) = self.sheet.card.take() else {
             return Outcome::Drawn(None);
         };
         let ask = overlay.tap(id, size, &self.timeline());
-        self.card = Some(Card::Versions(overlay));
+        self.sheet.card = Some(Card::Versions(overlay));
         let drawn = match ask {
             Ask::Mint(bump, message) => {
                 self.mint(bump, message, ports);
@@ -1011,6 +1053,7 @@ impl Desk {
             },
             Ask::View(n) => {
                 let head = self
+                    .sheet
                     .entry
                     .meta
                     .mints
@@ -1020,7 +1063,7 @@ impl Desk {
             },
             Ask::Working => self.visit(None, ports, size),
             Ask::Close => {
-                self.card = None;
+                self.sheet.card = None;
                 None
             },
             Ask::Nothing => None,
@@ -1051,8 +1094,9 @@ impl Desk {
                 let id = Id::Back(id).into();
                 widget::link(scene, id, at, Icon::Backlink, None);
             });
-        let view = self.note.view();
-        self.regions
+        let view = self.sheet.note.view();
+        self.sheet
+            .regions
             .iter()
             .for_each(|region| {
                 let links = &region.arrivals;
@@ -1075,19 +1119,19 @@ impl Desk {
             (self.paging(), entries),
             access,
         );
-        let title = &self.entry.meta.title;
-        match (&self.card, &self.reading) {
+        let title = &self.sheet.entry.meta.title;
+        match (&self.sheet.card, &self.sheet.reading) {
             (Some(Card::Versions(overlay)), _) => {
                 overlay.view(scene, size, &self.timeline());
             },
             (Some(Card::Outline), Some(reading)) => {
-                let page = reading.current(&self.note.view());
+                let page = reading.current(&self.sheet.note.view());
                 outline::view(scene, size, title, reading.contents(), page);
             },
             (Some(Card::Destinations(card)), _) => {
                 if let Some(region) = self.region(card.key) {
                     let (region, arrivals) = (region.rect, &region.arrivals);
-                    let view = self.note.view();
+                    let view = self.sheet.note.view();
                     let corner = geom::Point::new(region.max.x, region.min.y);
                     let at = view.px(corner);
                     let tab = (at.x + TAB.0, at.y - TAB.1 + LINK.1);
@@ -1097,24 +1141,25 @@ impl Desk {
             },
             _ => {},
         }
-        if let (Some(chosen), None) = (&self.chosen, &self.card) {
+        if let (Some(chosen), None) = (&self.sheet.chosen, &self.sheet.card) {
             let writable = access.writable();
-            chosen.menu(scene, size, &self.note.view(), writable);
+            chosen.menu(scene, size, &self.sheet.note.view(), writable);
         }
     }
 
     /// Paints the PDF's pages, if any, then stamps the strokes.
     pub(crate) fn paint(&self, px: &mut Pixels) {
-        if let Some(reading) = &self.reading {
+        if let Some(reading) = &self.sheet.reading {
             reading
                 .pages()
-                .paint(&self.note.view(), px);
+                .paint(&self.sheet.note.view(), px);
         }
         self.shown().paint(px);
         if let Some(outline) = self
+            .sheet
             .chosen
             .as_ref()
-            .and_then(|chosen| chosen.outline(&self.note.view()))
+            .and_then(|chosen| chosen.outline(&self.sheet.note.view()))
         {
             outline.paint(px);
         }
@@ -1123,17 +1168,17 @@ impl Desk {
     /// Locks the note, as Lock in the library would.
     #[cfg(test)]
     pub(crate) fn mints(&self) -> &[Mint] {
-        &self.entry.meta.mints
+        &self.sheet.entry.meta.mints
     }
 
     #[cfg(test)]
     pub(crate) fn lock(&mut self) {
-        self.entry.meta.locked = true;
+        self.sheet.entry.meta.locked = true;
     }
 
     /// How many strokes the note holds.
     pub(crate) fn len(&self) -> usize {
-        self.note.len()
+        self.sheet.note.len()
     }
 }
 
@@ -1142,8 +1187,8 @@ impl Desk {
 impl Desk {
     /// For a PDF, the page being read, from 1, and how many there are.
     fn paging(&self) -> Option<(usize, usize)> {
-        let reading = self.reading.as_ref()?;
-        let current = reading.current(&self.note.view());
+        let reading = self.sheet.reading.as_ref()?;
+        let current = reading.current(&self.sheet.note.view());
         Some((current + 1, reading.layout().len()))
     }
 
@@ -1155,8 +1200,8 @@ impl Desk {
         ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
-        let view = self.note.view();
-        let reading = self.reading.as_ref()?;
+        let view = self.sheet.note.view();
+        let reading = self.sheet.reading.as_ref()?;
         let n = reading.turn(&view, turn)?;
         let view = reading.reach(&view, n)?;
         Some(self.go(view, ports, size))
@@ -1176,7 +1221,11 @@ impl Desk {
 
     /// What may be done to the note on view.
     fn access(&self) -> Access {
-        match (&self.past, self.open, self.entry.meta.locked) {
+        match (
+            &self.sheet.past,
+            self.sheet.open,
+            self.sheet.entry.meta.locked,
+        ) {
             (Some(past), ..) => Access::Past(past.head),
             (None, false, _) => Access::Closed,
             (None, true, true) => Access::Locked,
@@ -1187,28 +1236,31 @@ impl Desk {
     /// Moves the view of the working copy, and of the past version on
     /// view, if any.
     fn look(&mut self, view: Viewport) {
-        self.note.look(view);
-        if let Some(past) = &mut self.past {
+        self.sheet.note.look(view);
+        if let Some(past) = &mut self.sheet.past {
             past.note.look(view);
         }
     }
 
     /// The note on view: the past version, or else the working copy.
     fn shown(&self) -> &Note {
-        self.past
+        self.sheet
+            .past
             .as_ref()
-            .map_or(&self.note, |past| &past.note)
+            .map_or(&self.sheet.note, |past| &past.note)
     }
 
     /// The document's history, as the Versions overlay shows it.
     fn timeline(&self) -> Timeline<'_> {
-        let mints = &self.entry.meta.mints;
+        let mints = &self.sheet.entry.meta.mints;
         let changed = self
+            .sheet
             .entry
             .print
             .is_some_and(|print| !version::fresh(&print, mints));
         Timeline {
             past: self
+                .sheet
                 .past
                 .as_ref()
                 .and_then(|past| {
@@ -1216,8 +1268,8 @@ impl Desk {
                         .iter()
                         .position(|mint| mint.head == past.head)
                 }),
-            title: &self.entry.meta.title,
-            gone: self.gone,
+            title: &self.sheet.entry.meta.title,
+            gone: self.sheet.gone,
             changed,
             mints,
         }
@@ -1227,19 +1279,20 @@ impl Desk {
     /// version already.
     fn mint(&mut self, bump: Bump, message: String, ports: &Ports) {
         self.save(ports);
-        let content = self.note.doc();
-        self.entry.print = digest(content, GlyphID::ROOT);
-        let (Some(doc), Some(print)) = (self.entry.doc, self.entry.print)
+        let content = self.sheet.note.doc();
+        self.sheet.entry.print = digest(content, GlyphID::ROOT);
+        let (Some(doc), Some(print)) =
+            (self.sheet.entry.doc, self.sheet.entry.print)
         else {
             return;
         };
-        if version::fresh(&print, &self.entry.meta.mints) {
+        if version::fresh(&print, &self.sheet.entry.meta.mints) {
             return;
         }
         let minting = Minting {
             tree: content.tree(),
             next: content.next(),
-            seq: self.entry.seq,
+            seq: self.sheet.entry.seq,
             message,
             print,
             bump,
@@ -1247,8 +1300,8 @@ impl Desk {
         let Some(mints) = ports.mint(doc, minting) else {
             return;
         };
-        self.entry.meta.mints = mints;
-        self.entry.kept();
+        self.sheet.entry.meta.mints = mints;
+        self.sheet.entry.kept();
     }
 
     /// Shows what checkpoint `head` holds read-only, or the working copy
@@ -1260,29 +1313,31 @@ impl Desk {
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
         let shown = self
+            .sheet
             .past
             .as_ref()
             .map(|past| past.head);
-        if head == shown || (head.is_none() && self.gone) {
+        if head == shown || (head.is_none() && self.sheet.gone) {
             return None;
         }
         let past = match head {
             Some(head) => {
                 let layout = self
+                    .sheet
                     .reading
                     .as_ref()
                     .map(|r| r.layout().clone());
                 let mut note = Note::open(ports.version(head)?, layout);
-                note.look(self.note.view());
+                note.look(self.sheet.note.view());
                 Some(Past { note, head })
             },
             None => None,
         };
-        if past.is_none() && self.past.is_none() {
+        if past.is_none() && self.sheet.past.is_none() {
             return None;
         }
-        self.past = past;
-        self.chosen = None;
+        self.sheet.past = past;
+        self.sheet.chosen = None;
         self.arm(ports);
         Some((Area::sized(0, 0, size.0, size.1), Class::Page))
     }
@@ -1292,7 +1347,7 @@ impl Desk {
     /// entry, or nothing if the store could not write it.
     fn fork(&self, ports: &Ports) -> Option<(DocID, Meta)> {
         let content = self.shown().doc();
-        let (source, now) = (&self.entry.meta, stamp());
+        let (source, now) = (&self.sheet.entry.meta, stamp());
         let meta = Meta {
             links: Link::all(content),
             ..source.copy(format!("{}, {}", source.title, day(now)), now)
@@ -1303,27 +1358,33 @@ impl Desk {
     }
 
     fn created(&mut self, ports: &Ports) -> DocID {
-        if let Some(doc) = self.entry.doc {
+        if let Some(doc) = self.sheet.entry.doc {
             return doc;
         }
         let doc = fresh();
-        let meta = self.entry.meta.clone();
+        let meta = self.sheet.entry.meta.clone();
         ports.create(doc, meta);
-        self.entry.doc = Some(doc);
+        self.sheet.entry.doc = Some(doc);
         doc
     }
 
     fn checkpoint(&mut self, ports: &Ports) {
         self.save(ports);
-        let Some(doc) = self.entry.doc else {
+        let Some(doc) = self.sheet.entry.doc else {
             return;
         };
-        if self.entry.seq == self.entry.saved {
-            self.entry.kept();
+        if self.sheet.entry.seq == self.sheet.entry.saved {
+            self.sheet.entry.kept();
             return;
         }
-        ports.checkpoint(doc, self.note.doc(), self.entry.seq);
-        self.entry.kept();
+        ports.checkpoint(doc, self.sheet.note.doc(), self.sheet.entry.seq);
+        self.sheet.entry.kept();
+    }
+}
+
+impl Default for Entry {
+    fn default() -> Self {
+        Self::blank()
     }
 }
 
@@ -1483,14 +1544,15 @@ pub(crate) mod test {
     /// The panel row at height `points` down the first page.
     fn row(desk: &Desk, points: f64) -> i32 {
         let y = Sp((points * 65_536.0) as i64);
-        desk.note
+        desk.sheet
+            .note
             .view()
             .px(geom::Point::new(Sp(0), y))
             .y
     }
 
     fn highlighter(desk: &Desk, from: Point, to: Point) -> Stroke {
-        let mut ink = Ink::new(Mark::highlight(), desk.note.view());
+        let mut ink = Ink::new(Mark::highlight(), desk.sheet.note.view());
         ink.push(from, 100);
         ink.push(to, 100);
         ink.glyph().unwrap()
@@ -1517,10 +1579,11 @@ pub(crate) mod test {
         );
         assert_eq!(desk.paging(), Some((1, 6)));
         let down = desk
+            .sheet
             .note
             .view()
             .top(Sp(700 * 65_536), 40);
-        desk.note.look(down);
+        desk.sheet.note.look(down);
         let reading = desk.paging();
         assert!(
             desk.turn(Paging::Previous, &ports, size)
@@ -1604,7 +1667,7 @@ pub(crate) mod test {
                 .map(|(_, c)| c)
         };
         assert_eq!(class(&mut desk, &jobs[0]), Some(Class::Page));
-        desk.card = Some(Card::Outline);
+        desk.sheet.card = Some(Card::Outline);
         assert_eq!(
             class(&mut desk, &jobs[1]),
             Some(Class::Ui),
@@ -1635,14 +1698,15 @@ pub(crate) mod test {
             link,
         }]);
         let layout = desk
+            .sheet
             .reading
             .as_ref()
             .unwrap()
             .layout()
             .clone();
-        assert_eq!(desk.regions.len(), 1);
+        assert_eq!(desk.sheet.regions.len(), 1);
         assert_eq!(
-            desk.regions[0].rect.min,
+            desk.sheet.regions[0].rect.min,
             layout.offset(1),
             "on page 2"
         );
@@ -1653,9 +1717,9 @@ pub(crate) mod test {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
         let size = (1620, 2160);
-        desk.card = Some(Card::Outline);
+        desk.sheet.card = Some(Card::Outline);
         desk.tap(Id::Outline(outline::Id::Card), &ports, size);
-        let open = |desk: &Desk| matches!(desk.card, Some(Card::Outline));
+        let open = |desk: &Desk| matches!(desk.sheet.card, Some(Card::Outline));
         assert!(open(&desk), "a tap on the card keeps it");
         desk.tap(Id::Outline(outline::Id::Outside), &ports, size);
         assert!(!open(&desk), "a tap outside closes it");
@@ -1667,10 +1731,11 @@ pub(crate) mod test {
         let mut desk = reading();
         let size = (1620, 2160);
         let down = desk
+            .sheet
             .note
             .view()
             .top(Sp(300 * 65_536), 40);
-        desk.note.look(down);
+        desk.sheet.note.look(down);
         assert!(
             desk.turn(Paging::Next, &ports, size)
                 .is_none()
@@ -1699,6 +1764,7 @@ pub(crate) mod test {
         let bottom = row(&desk, 792.0 - 45.0);
         let gap = 18.0 * 65_536.0;
         let next = desk
+            .sheet
             .note
             .view()
             .px(geom::Point::new(
@@ -1712,7 +1778,7 @@ pub(crate) mod test {
             Point::new(300, next),
         );
         desk.retire(1, stroke, &ports);
-        let pages: Vec<u32> = inserted(desk.note.drain())
+        let pages: Vec<u32> = inserted(desk.sheet.note.drain())
             .into_iter()
             .filter_map(|body| match body {
                 Body::Highlight(mark) => Some(mark.span.quads[0].0),
@@ -1739,7 +1805,7 @@ pub(crate) mod test {
             Point::new(400, baseline),
         );
         desk.retire(1, stroke, &ports);
-        let quads = inserted(desk.note.drain())
+        let quads = inserted(desk.sheet.note.drain())
             .into_iter()
             .find_map(|body| match body {
                 Body::Highlight(mark) => Some(mark.span.quads.len()),
@@ -1761,7 +1827,7 @@ pub(crate) mod test {
             Point::new(400, under),
         );
         desk.retire(1, stroke, &ports);
-        let quads = inserted(desk.note.drain())
+        let quads = inserted(desk.sheet.note.drain())
             .into_iter()
             .find_map(|body| match body {
                 Body::Highlight(mark) => {
@@ -1788,9 +1854,9 @@ pub(crate) mod test {
             Point::new(450, 1500),
         );
         desk.retire(1, stroke, &ports);
-        let edits = desk.note.drain();
+        let edits = desk.sheet.note.drain();
         let record = open::<Edit>(&seal(&edits[0]));
-        let tree = open::<Tree>(&seal(&desk.note.doc().tree()));
+        let tree = open::<Tree>(&seal(&desk.sheet.note.doc().tree()));
         assert!(
             record.is_ok(),
             "the record replays: {:?}",
@@ -1814,7 +1880,7 @@ pub(crate) mod test {
             Point::new(450, below),
         );
         desk.retire(1, stroke, &ports);
-        let marked = inserted(desk.note.drain())
+        let marked = inserted(desk.sheet.note.drain())
             .iter()
             .any(|body| matches!(body, Body::Highlight(_)));
         assert!(
@@ -1833,7 +1899,7 @@ pub(crate) mod test {
             Point::new(300, line),
             Point::new(450, line),
         );
-        let wet = Shape::of(&across, &desk.note.view()).bounds;
+        let wet = Shape::of(&across, &desk.sheet.note.view()).bounds;
         let (repaint, _) = desk.retire(1, across, &ports);
         assert_eq!(
             repaint.join(wet),
@@ -1843,7 +1909,7 @@ pub(crate) mod test {
         let blank =
             highlighter(&desk, Point::new(300, 900), Point::new(450, 900));
         desk.retire(2, blank, &ports);
-        let bodies = inserted(desk.note.drain());
+        let bodies = inserted(desk.sheet.note.drain());
         let [Body::Highlight(mark), Body::Stroke(_)] = bodies.as_slice() else {
             panic!("expected a highlight then a stroke, got {bodies:?}");
         };
@@ -1922,7 +1988,7 @@ pub(crate) mod test {
         let (ports, cmds, _tasks) = ports();
         let mut desk = Desk::new();
         desk.blank();
-        desk.entry.meta.locked = true;
+        desk.sheet.entry.meta.locked = true;
         desk.show(&ports);
         let sent: Vec<Cmd> = commands(&cmds);
         assert!(

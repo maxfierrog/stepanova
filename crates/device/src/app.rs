@@ -302,11 +302,12 @@ impl App {
             }
         }
         self.forget();
+        let strokes = self.desk.len();
         self.leave(None);
         self.ports.flush();
         self.ports.show(Cmd::Quit);
         let after = self.after.unwrap_or(After::Return);
-        (after, self.desk.len())
+        (after, strokes)
     }
 }
 

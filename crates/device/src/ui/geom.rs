@@ -3,6 +3,12 @@
 //! Integer panel geometry: points, the dots a stroke is stamped with, and
 //! areas (inclusive rectangles of pixels) that track what needs repainting.
 
+/* CONSTANTS */
+
+/// The panel of the reMarkable Paper Pro, in pixels: every frame the app
+/// draws lies within it.
+pub(crate) const PANEL: (i32, i32) = (1620, 2160);
+
 /* TYPE ALIASES */
 
 /// A point with a radius, in pixels: one stamp of a stroke.
@@ -18,7 +24,7 @@ pub(crate) struct Point {
 }
 
 /// A rectangle of pixels, inclusive of both corners, or nothing at all.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Area {
     bounds: Option<(i32, i32, i32, i32)>,
 }

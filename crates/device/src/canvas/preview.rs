@@ -162,20 +162,22 @@ fn show(
     layers(pixmap, &shapes, scale, at);
 }
 
-/// `sheet`, the image of `raster`, drawn `size` pixels across and down as
-/// panel pixels, row by row, cut to `mask`, in the raster's space, if it
-/// has one: pixels outside it are clear.
+/// The pixels of `window` of `sheet`, the image of `raster`, scaled to a
+/// `size` area and cut to `mask`, in the raster's space, if there is one;
+/// the window is in the area's own pixels. Nothing if the window is empty.
 pub(crate) fn fitted(
     sheet: &Pixmap,
-    size: (i32, i32),
+    (size, window): ((i32, i32), Area),
     (raster, mask): (&Raster, Option<&geom::Shape>),
 ) -> Option<Vec<u32>> {
-    let (w, h) = (size.0.max(1) as u32, size.1.max(1) as u32);
-    let mut out = Pixmap::new(w, h)?;
+    let (x, y, _, _) = window.bounds()?;
+    let (w, h) = window.size();
+    let mut out = Pixmap::new(w as u32, h as u32)?;
     let at = Transform::from_scale(
-        w as f32 / sheet.width() as f32,
-        h as f32 / sheet.height() as f32,
-    );
+        size.0.max(1) as f32 / sheet.width() as f32,
+        size.1.max(1) as f32 / sheet.height() as f32,
+    )
+    .post_translate(-x as f32, -y as f32);
     spread(&mut out, sheet, (raster, mask), at);
     let pixels = out
         .pixels()

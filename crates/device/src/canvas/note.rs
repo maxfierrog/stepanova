@@ -36,6 +36,7 @@ use crate::canvas::preview;
 use crate::canvas::selection::Act;
 use crate::ports::Ports;
 use crate::ui::geom::Area;
+use crate::ui::geom::PANEL;
 use crate::ui::geom::Point;
 use crate::ui::ink;
 use crate::ui::ink::Color;
@@ -64,7 +65,7 @@ enum Layer {
 /// The open note.
 #[derive(Debug)]
 pub(crate) struct Note {
-    scaled: HashMap<(GlyphID, (i32, i32)), Vec<u32>>,
+    scaled: HashMap<Scaled, Vec<u32>>,
     images: HashMap<Hash, Option<Pixmap>>,
     sunk: Vec<Sunk>,
     shapes: BTreeMap<GlyphID, Shape>,
@@ -87,7 +88,35 @@ pub(crate) struct Sunk {
     pub(crate) area: Area,
 }
 
+/* TYPE ALIASES */
+
+/// A scaling of a raster's image: the raster, the size of its area on the
+/// panel, and the window of that area on the panel, in the area's pixels.
+type Scaled = (GlyphID, (i32, i32), Area);
+
 /* IMPLEMENTATIONS */
+
+impl Sunk {
+    /// The part of its area on the panel.
+    fn seen(&self) -> Area {
+        self.area
+            .clip(Area::sized(0, 0, PANEL.0, PANEL.1))
+    }
+
+    /// Its scaling at its area: of the part on the panel, in the area's own
+    /// pixels.
+    fn scaled(&self) -> Scaled {
+        let (x, y, _, _) = self
+            .area
+            .bounds()
+            .unwrap_or_default();
+        let window = match self.seen().bounds() {
+            Some((x0, y0, x1, y1)) => Area::new(x0 - x, y0 - y, x1 - x, y1 - y),
+            None => Area::default(),
+        };
+        (self.id, self.area.size(), window)
+    }
+}
 
 impl Default for Note {
     fn default() -> Self {
@@ -377,9 +406,8 @@ impl Note {
             .iter()
             .filter(|sunk| sunk.area.meets(frame))
             .for_each(|sunk| {
-                let key = (sunk.id, sunk.area.size());
-                if let Some(pixels) = self.scaled.get(&key) {
-                    px.lay(sunk.area, pixels);
+                if let Some(pixels) = self.scaled.get(&sunk.scaled()) {
+                    px.lay(sunk.seen(), pixels);
                 }
             });
         self.shapes()
@@ -676,9 +704,11 @@ impl Note {
         self.images.get(png)?.as_ref()
     }
 
-    /// Takes `sunk` as the rasters on the note at the view and scales their
-    /// images to where they land, cut to their masks, keeping only the
-    /// scalings in use. Returns where a raster appeared or went.
+    /// Takes `sunk` as the rasters on the note at the view and scales the
+    /// part of their images on the panel to where they land, cut to their
+    /// masks, keeping only the scalings in use: whatever the zoom, no more
+    /// than the panel is ever scaled per raster. Returns where a raster
+    /// appeared or went.
     fn fit(&mut self, sunk: Vec<Sunk>) -> Area {
         let kept = |placed: &&Sunk| {
             sunk.contains(placed) && self.sunk.contains(placed)
@@ -689,14 +719,14 @@ impl Note {
             .filter(|placed| !kept(placed))
             .map(|placed| placed.area)
             .fold(Area::default(), Area::join);
-        let wanted: Vec<(GlyphID, (i32, i32))> = sunk
+        let wanted: Vec<Scaled> = sunk
             .iter()
-            .map(|placed| (placed.id, placed.area.size()))
+            .map(Sunk::scaled)
             .collect();
         self.scaled
             .retain(|key, _| wanted.contains(key));
         sunk.iter().for_each(|placed| {
-            let key = (placed.id, placed.area.size());
+            let key = placed.scaled();
             if self.scaled.contains_key(&key) {
                 return;
             }
@@ -704,7 +734,7 @@ impl Note {
                 return;
             };
             let cut = (&placed.raster, placed.mask.as_ref());
-            if let Some(pixels) = preview::fitted(image, key.1, cut) {
+            if let Some(pixels) = preview::fitted(image, (key.1, key.2), cut) {
                 self.scaled.insert(key, pixels);
             }
         });
@@ -1233,7 +1263,6 @@ mod test {
     }
 
     #[test]
-    #[ignore = "R-2: fit scales every raster to its whole area on the panel"]
     fn images_are_scaled_no_larger_than_the_screen() {
         let mut note = Note::default();
         let page = (Hash::of(b"page"), 0);

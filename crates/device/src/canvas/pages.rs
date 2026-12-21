@@ -26,6 +26,7 @@ use crate::reader::text::Layer;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
 use crate::ui::geom::Area;
+use crate::ui::geom::PANEL;
 use crate::ui::pixels::Pixels;
 use crate::ui::pixels::WHITE;
 use crate::ui::token::GROUND;
@@ -33,7 +34,7 @@ use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 
-const WHOLE: i64 = 2 * 1620 * 2160;
+const WHOLE: i64 = 2 * PANEL.0 as i64 * PANEL.1 as i64;
 const SLACK: f32 = 0.125;
 
 /* API STRUCTURES */

@@ -113,6 +113,7 @@ use screen::Screen;
 use store::docs::Store;
 use store::docs::Task;
 use sync::Mirror;
+use ui::geom::PANEL;
 
 /* CONSTANTS */
 
@@ -152,6 +153,11 @@ fn main() -> Result<()> {
     let takeover = Takeover::begin()?;
     let display = Display::open()?;
     let size = (display.width(), display.height());
+    if size != PANEL {
+        say(format_args!(
+            "stepanova: a {size:?} panel; images assume {PANEL:?}"
+        ));
+    }
     let (inputs, arrivals) = channel();
     let (reports, inbox) = channel();
     let (tasks, queue) = channel();

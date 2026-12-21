@@ -232,7 +232,9 @@ impl Shelf {
                         let origin = Point::default();
                         let view = last.map(|v| Viewport::from(v, origin));
                         let view = view.unwrap_or_default();
-                        return preview(&Note::open(l.doc, None), view, size.0);
+                        let mut note = Note::open(l.doc, None);
+                        note.develop(ports);
+                        return preview(&note, view, size.0);
                     };
                     let page = last
                         .and_then(|v| v.page)

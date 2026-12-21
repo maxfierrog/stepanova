@@ -32,6 +32,7 @@ use tiny_skia::Pixmap;
 
 use crate::canvas::layout::Layout;
 use crate::canvas::preview;
+use crate::ports::Ports;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::ink;
@@ -114,6 +115,18 @@ impl Note {
             .map(|(png, _)| *png)
             .filter(|png| !self.images.contains_key(png))
             .collect()
+    }
+
+    /// Fetches from the store the images its rasters show and it lacks.
+    pub(crate) fn develop(&mut self, ports: &Ports) {
+        self.missing()
+            .into_iter()
+            .for_each(|png| {
+                let image = ports
+                    .media(png)
+                    .and_then(|map| Pixmap::decode_png(map.as_ref()).ok());
+                self.adopt(png, image);
+            });
     }
 
     /// Takes `image` as the decoded PNG `png`, or nothing if it could not

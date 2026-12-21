@@ -237,6 +237,15 @@ impl Rect {
         across && self.min.y <= p.y && p.y < self.max.y
     }
 
+    /// The rectangle moved by `by`.
+    pub fn moved(self, by: Point) -> Rect {
+        let at = |p: Point| Point::new(Sp(p.x.0 + by.x.0), Sp(p.y.0 + by.y.0));
+        Rect {
+            min: at(self.min),
+            max: at(self.max),
+        }
+    }
+
     /// The smallest rectangle holding both.
     pub fn join(self, other: Rect) -> Rect {
         Rect {

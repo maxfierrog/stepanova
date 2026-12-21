@@ -257,18 +257,10 @@ impl Desk {
     /// Fetches the images the note on view's rasters show and it lacks, and
     /// asks for the pages the open PDF shows in `frame` and is missing.
     pub(crate) fn prepare(&mut self, frame: Area, ports: &Ports) {
-        let note = match &mut self.past {
-            Some(past) => &mut past.note,
-            None => &mut self.note,
-        };
-        note.missing()
-            .into_iter()
-            .for_each(|png| {
-                let image = ports
-                    .media(png)
-                    .and_then(|map| Pixmap::decode_png(map.as_ref()).ok());
-                note.adopt(png, image);
-            });
+        match &mut self.past {
+            Some(past) => past.note.develop(ports),
+            None => self.note.develop(ports),
+        }
         let view = self.note.view();
         if let Some(reading) = self.reading.as_mut() {
             reading.prepare(&view, frame, ports);
@@ -312,7 +304,6 @@ impl Desk {
             .iter()
             .cloned()
             .chain(own)
-            .filter(|arrival| arrival.link.path.chain.is_empty())
             .collect();
         all.sort_by_key(|arrival| Reverse(arrival.link.when));
         let mut regions: Vec<(Path, Vec<Arrival>)> = Vec::new();
@@ -329,9 +320,19 @@ impl Desk {
             });
         regions
             .into_iter()
-            .filter_map(|(path, arrivals)| match &path.sel {
-                Selector::Shape(shape) => Some((shape.bounds(), arrivals)),
-                Selector::Whole => None,
+            .filter_map(|(path, arrivals)| {
+                let owner = match path.chain.as_slice() {
+                    [] => GlyphID::ROOT,
+                    [page] => *page,
+                    _ => return None,
+                };
+                let corner = self.corner(owner)?;
+                match &path.sel {
+                    Selector::Shape(shape) => {
+                        Some((shape.bounds().moved(corner), arrivals))
+                    },
+                    Selector::Whole => None,
+                }
             })
             .collect()
     }
@@ -340,7 +341,7 @@ impl Desk {
     /// of the document holding it.
     fn reach(arrival: &Arrival) -> Outcome {
         let to = Location {
-            region: Some(arrival.link.frame),
+            region: Some((GlyphID::ROOT, arrival.link.frame)),
             version: None,
             doc: arrival.from,
         };
@@ -437,14 +438,31 @@ impl Desk {
         self.gone = true;
     }
 
-    /// Scrolls the note so that `region`, in document space, sits in the
-    /// middle of a `size` screen, or at its top if it is taller.
+    /// Where the space of glyph `owner` starts in the note's: the origin
+    /// for the root, a page's corner for a page.
+    fn corner(&self, owner: GlyphID) -> Option<geom::Point> {
+        match (owner.number(), &self.reading) {
+            (Some(n), Some(reading)) => {
+                Some(reading.layout().offset(n as usize))
+            },
+            (None, _) if owner == GlyphID::ROOT => Some(geom::Point::default()),
+            _ => None,
+        }
+    }
+
+    /// Scrolls the note so that `region`, in the space of the glyph it lies
+    /// in, sits in the middle of a `size` screen, or at its top if it is
+    /// taller.
     pub(crate) fn bring(
         &mut self,
-        region: geom::Rect,
+        (owner, region): (GlyphID, geom::Rect),
         ports: &Ports,
         size: (i32, i32),
     ) {
+        let Some(corner) = self.corner(owner) else {
+            return;
+        };
+        let region = region.moved(corner);
         let view = self.note.view();
         let tall = view.length(Sp(region.max.y.0 - region.min.y.0));
         let row = ((size.1 - tall) / 2).max(0);
@@ -1547,6 +1565,39 @@ pub(crate) mod test {
             Some(Class::Ui),
             "no flash"
         );
+    }
+
+    #[test]
+    fn a_region_of_a_page_is_marked_where_the_page_sits() {
+        let mut desk = opened(letter(2));
+        let at = |x: i64, y: i64| geom::Point::new(Sp(x), Sp(y));
+        let rect = geom::Rect {
+            min: at(0, 0),
+            max: at(65_536, 65_536),
+        };
+        let link = Link {
+            path: Path {
+                sel: Selector::Shape(geom::Shape::Rect(rect)),
+                chain: vec![GlyphID::page(1)],
+                doc: DocID::new([3; 16]),
+            },
+            frame: rect,
+            when: Stamp(0),
+        };
+        desk.arrive(vec![Arrival {
+            title: "Notes".into(),
+            from: DocID::new([4; 16]),
+            link,
+        }]);
+        let layout = desk
+            .reading
+            .as_ref()
+            .unwrap()
+            .layout()
+            .clone();
+        let forwards = desk.forwards();
+        assert_eq!(forwards.len(), 1);
+        assert_eq!(forwards[0].0.min, layout.offset(1), "on page 2");
     }
 
     #[test]

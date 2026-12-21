@@ -10,6 +10,7 @@
 
 use stepanova_core::geom::Rect;
 use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
@@ -111,11 +112,12 @@ pub(crate) enum Outcome {
 /* API STRUCTURES */
 
 /// Where the reader can be: a document, the version of it on view, if not
-/// the working copy, and the region to bring into view, if any.
+/// the working copy, and the region to bring into view, if any, in the
+/// space of the glyph it lies in, such as a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Location {
+    pub(crate) region: Option<(GlyphID, Rect)>,
     pub(crate) version: Option<Hash>,
-    pub(crate) region: Option<Rect>,
     pub(crate) doc: DocID,
 }
 
@@ -142,8 +144,13 @@ pub(crate) struct Ports {
 impl From<&Origin> for Location {
     fn from(origin: &Origin) -> Self {
         let path = &origin.path;
+        let owner = path
+            .chain
+            .last()
+            .copied()
+            .unwrap_or(GlyphID::ROOT);
         let region = match &path.sel {
-            Selector::Shape(shape) => Some(shape.bounds()),
+            Selector::Shape(shape) => Some((owner, shape.bounds())),
             Selector::Whole => None,
         };
         Self {

@@ -32,6 +32,8 @@ use ureq::Response as Reply;
 /// Why the server takes nothing from a device it does not know.
 pub(crate) const NOT_PAIRED: &str =
     "This device is not paired with the server.";
+/// Why the server answered nothing, when it could not be reached.
+const UNREACHED: &str = "The server cannot be reached.";
 const CONNECT: Duration = Duration::from_secs(5);
 const READ: Duration = Duration::from_secs(30);
 
@@ -69,6 +71,17 @@ impl Remote {
     /// The same server, sending `token`, if any, with every request.
     pub(crate) fn carrying(self, token: Option<String>) -> Self {
         Self { token, ..self }
+    }
+
+    /// The server's answer to `request`, or why there is none, as a person
+    /// reads it: the server's reason, if it refused.
+    pub(crate) fn answer(&self, request: Request) -> Result<Response, String> {
+        self.ask(request)
+            .map_err(|e| match e.downcast_ref::<Refused>() {
+                Some(refused) => refused.why.clone(),
+                None if lost(&e) => UNREACHED.to_owned(),
+                None => format!("{e:#}"),
+            })
     }
 
     /// Sends `request` and reads the answer, failing with [`Refused`] if the

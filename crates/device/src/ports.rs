@@ -29,9 +29,9 @@ use stepanova_core::profile::Profile;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::Address;
-use stepanova_core::wire::Hit;
 use stepanova_core::wire::JobState;
-use stepanova_core::wire::TierState;
+use stepanova_core::wire::Request;
+use stepanova_core::wire::Response;
 
 use std::cell::Cell;
 use std::fs;
@@ -45,6 +45,8 @@ use crate::os::input::Event;
 use crate::os::input::Sample;
 use crate::os::log::say;
 use crate::os::map::Map;
+use crate::os::net::NOT_PAIRED;
+use crate::os::net::Remote;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
 use crate::reader::worker::Done;
@@ -54,7 +56,6 @@ use crate::store::docs;
 use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
 use crate::store::docs::Task;
-use crate::sync;
 use crate::sync::Backup;
 use crate::sync::Command;
 use crate::ui::geom::Area;
@@ -100,16 +101,22 @@ pub(crate) enum Report {
     /// A pass over the server, which is the one with this identity, ended
     /// well: everything asked of it is done.
     Synced(DeviceID),
-    /// What a search of content for a query found, best first, or why it
-    /// found nothing.
-    Found(String, Result<Vec<Hit>, String>),
-    /// The device was paired with the server at an address, which gave it
-    /// a token; or why it was not.
-    Paired(Result<(Address, String), String>),
-    /// What each tier is, and what it cost from a day on.
-    Tiers(u64, Vec<TierState>),
+    /// What the server answered a query, or why it answered nothing.
+    Queried(Query, Result<Response, String>),
     /// The screen has stopped.
     Quit,
+}
+
+/// A question for the server that the person waits on: asked apart from
+/// backing up, on a thread of its own, at once, and never again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Query {
+    /// Pair with the server at an address, by a code, as typed.
+    Pair(Address, String),
+    /// Search the content of every document for a query.
+    Search(String),
+    /// What each tier is, and what it cost from a day on.
+    Tiers(u64),
 }
 
 /// Whether the server can be reached, and if not, why.
@@ -198,6 +205,20 @@ pub(crate) struct Ports {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Query {
+    /// What `device` asks the server, to put the query.
+    fn request(&self, device: DeviceID) -> Request {
+        match self {
+            Query::Pair(_, code) => Request::Pair {
+                code: code.clone(),
+                device,
+            },
+            Query::Search(query) => Request::Search(query.clone()),
+            Query::Tiers(since) => Request::Tiers { since: *since },
+        }
+    }
+}
 
 impl From<&Origin> for Location {
     /// Where `origin` leads: where its path does, in the version it names.
@@ -354,21 +375,9 @@ impl Ports {
         self.back(Command::Pull);
     }
 
-    /// Searches the content of every document for `query` on the server;
-    /// the app hears what it found ([`Report::Found`]).
-    pub(crate) fn search(&self, query: String) {
-        self.back(Command::Search(query));
-    }
-
     /// Takes back what the store lists to take back.
     pub(crate) fn retract(&self) {
         self.back(Command::Asks);
-    }
-
-    /// Asks the server what each tier is, and what it cost from day
-    /// `since` on.
-    pub(crate) fn tiers(&self, since: u64) {
-        self.back(Command::Tiers(since));
     }
 
     /// Deletes `doc` for good.
@@ -414,17 +423,28 @@ impl Ports {
         }
     }
 
-    /// Pairs the device with the server at `address` by `code`, off the
-    /// app's thread; the app hears how it went ([`Report::Paired`]).
-    pub(crate) fn pair(&self, address: Address, code: String) {
+    /// Asks the server `query`, off the app's thread, apart from backing
+    /// up: pairing at the address it names, and the rest at the server
+    /// the device is paired with. The app hears the answer, or why there
+    /// is none ([`Report::Queried`]).
+    pub(crate) fn query(&self, query: Query) {
         let Some((reports, device)) = self.reports.clone() else {
             return;
         };
+        let remote = match &query {
+            Query::Pair(address, _) => Some(Remote::new(address)),
+            _ => self
+                .backup
+                .as_ref()
+                .and_then(Backup::remote),
+        };
+        let request = query.request(device);
         thread::spawn(move || {
-            let paired = sync::pair(&address, &code, device)
-                .map(|token| (address, token))
-                .map_err(|e| format!("{e:#}"));
-            let _ = reports.send(Report::Paired(paired));
+            let answer = match remote {
+                Some(remote) => remote.answer(request),
+                None => Err(NOT_PAIRED.to_owned()),
+            };
+            let _ = reports.send(Report::Queried(query, answer));
         });
     }
 

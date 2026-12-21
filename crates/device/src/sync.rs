@@ -52,7 +52,6 @@ use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
-use stepanova_core::wire::Address;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Ask;
 use stepanova_core::wire::Hello;
@@ -91,8 +90,6 @@ const ASKING: Duration = Duration::from_secs(3);
 /// The longest gap before a question is asked again, and the longest wait
 /// after a failed pass while questions are listed.
 const WAITING: Duration = Duration::from_secs(60);
-/// Why a search found nothing when the server did not answer.
-const UNREACHED: &str = "The server cannot be reached.";
 
 /* TYPE ALIASES */
 
@@ -116,12 +113,8 @@ pub(crate) enum Command {
     Delete(DocID),
     /// Pulls what changed on the server.
     Pull,
-    /// Asks what each tier is, and what it cost from a day on.
-    Tiers(u64),
     /// Wakes the thread to the questions the store lists.
     Asks,
-    /// Searches the content of every document for a query.
-    Search(String),
 }
 
 /* API STRUCTURES */
@@ -134,6 +127,7 @@ pub(crate) struct Backup {
     current: Arc<AtomicU64>,
     reports: Sender<Report>,
     store: Sender<Task>,
+    bond: Option<Bond>,
     device: DeviceID,
 }
 
@@ -225,6 +219,7 @@ impl Backup {
         Self {
             current: Arc::new(AtomicU64::new(0)),
             commands: None,
+            bond: None,
             reports,
             store,
             device,
@@ -254,6 +249,7 @@ impl Backup {
             )
             .collect();
         let remote = Remote::new(&bond.address).carrying(Some(token));
+        self.bond = Some(bond.clone());
         let (store, reports) = (self.store.clone(), self.reports.clone());
         let mirror = Mirror {
             current: Arc::clone(&self.current),
@@ -266,12 +262,20 @@ impl Backup {
     /// Stops backing up: the sync thread ends once it hears nothing more,
     /// and from now on nothing it does reaches the store or the app.
     pub(crate) fn stop(&mut self) {
-        self.commands = None;
+        (self.commands, self.bond) = (None, None);
         let epoch = self
             .current
             .fetch_add(1, Ordering::SeqCst)
             + 1;
         let _ = self.store.send(Task::Epoch(epoch));
+    }
+
+    /// The server backed up to, sending the device's token, while the
+    /// device is paired with it.
+    pub(crate) fn remote(&self) -> Option<Remote> {
+        let bond = self.bond.as_ref()?;
+        let remote = Remote::new(&bond.address);
+        Some(remote.carrying(bond.token.clone()))
     }
 
     /// Asks the sync thread, if one runs, for `command`.
@@ -292,6 +296,7 @@ impl Backup {
             current: Arc::new(AtomicU64::new(0)),
             commands: Some(commands),
             reports: channel().0,
+            bond: None,
             device: DeviceID::new([0; 16]),
             store,
         }
@@ -368,7 +373,7 @@ impl Mirror {
                 Err(e) if e.is::<Gone>() => return,
                 Err(e) => {
                     say(format_args!("stepanova: sync: {e:#}"));
-                    self.fell(&e, &mut waiting);
+                    self.fell(&e);
                     failed = true;
                     backoff = (backoff * 2).min(LONGEST);
                 },
@@ -433,9 +438,6 @@ impl Mirror {
         }
         pick(|command| matches!(command, Command::Delete(_)))
             .chain(pick(|command| matches!(command, Command::Pull)))
-            .chain(pick(|command| {
-                matches!(command, Command::Tiers(_) | Command::Search(_))
-            }))
             .try_for_each(|command| self.perform(command, cursor))?;
         self.tell(Report::Synced(server));
         Ok(())
@@ -452,42 +454,18 @@ impl Mirror {
     }
 
     /// Tells the app what a pass that failed with `e` says: whether the
-    /// server is out of reach, cannot be talked to, or refuses the device;
-    /// and, for each search `waiting`, why it found nothing, so that none
-    /// waits for a pass to go through.
-    fn fell(&self, e: &Error, waiting: &mut BTreeSet<Command>) {
+    /// server is out of reach, cannot be talked to, or refuses the device.
+    fn fell(&self, e: &Error) {
         let refused = e
             .downcast_ref::<Refused>()
             .filter(|refused| refused.again == Again::Allowed);
-        let unheard = e.downcast_ref::<Unheard>();
-        let (reach, why) = match (refused, unheard) {
-            (Some(refused), _) => {
-                let why = refused.why.clone();
-                (Some(Reach::Refused(why.clone())), why)
-            },
-            (_, Some(Unheard(why))) => {
-                (Some(Reach::Unheard(why.clone())), why.clone())
-            },
-            _ if lost(e) => (Some(Reach::Down), UNREACHED.to_owned()),
-            _ => (None, format!("{e:#}")),
+        let reach = match (refused, e.downcast_ref::<Unheard>()) {
+            (Some(refused), _) => Reach::Refused(refused.why.clone()),
+            (_, Some(Unheard(why))) => Reach::Unheard(why.clone()),
+            _ if lost(e) => Reach::Down,
+            _ => return,
         };
-        if let Some(reach) = reach {
-            self.reach(reach);
-        }
-        let searches: Vec<String> = waiting
-            .iter()
-            .filter_map(|command| match command {
-                Command::Search(query) => Some(query.clone()),
-                _ => None,
-            })
-            .collect();
-        waiting.retain(|command| !matches!(command, Command::Search(_)));
-        searches
-            .into_iter()
-            .for_each(|query| {
-                let found = Report::Found(query, Err(why.clone()));
-                self.tell(found);
-            });
+        self.reach(reach);
     }
 
     /// Tells the app whether the server can be reached, if that changed.
@@ -504,8 +482,6 @@ impl Mirror {
     /// the server or the store is lost.
     fn perform(&self, command: Command, cursor: &mut u64) -> Result<()> {
         let done = match &command {
-            Command::Search(query) => self.search(query.clone()),
-            Command::Tiers(since) => self.tiers(*since),
             Command::Delete(doc) => self.remove(*doc),
             Command::Push(doc) => self.push(*doc),
             Command::Pull => self.pull(cursor),
@@ -675,36 +651,6 @@ impl Mirror {
             ticket,
         })?
         .ok_or_else(|| anyhow!("The store cannot hold the answer's figures."))
-    }
-
-    /// Asks what each tier is, and what it cost from day `since` on, and
-    /// reports it.
-    fn tiers(&self, since: u64) -> Result<()> {
-        let tiers = match self
-            .remote
-            .ask(Request::Tiers { since })?
-        {
-            Response::Tiers(tiers) => tiers,
-            other => bail!("Unexpected answer: {other:?}"),
-        };
-        self.tell(Report::Tiers(since, tiers));
-        Ok(())
-    }
-
-    /// Searches the content of every document for `query`, and reports
-    /// what the server found, or why it found nothing.
-    fn search(&self, query: String) -> Result<()> {
-        let found = match self
-            .remote
-            .ask(Request::Search(query.clone()))
-        {
-            Ok(Response::Hits(hits)) => Ok(hits),
-            Ok(other) => Err(format!("Unexpected answer: {other:?}")),
-            Err(e) if fatal(&e) => return Err(e),
-            Err(e) => Err(format!("{e:#}")),
-        };
-        self.tell(Report::Found(query, found));
-        Ok(())
     }
 
     /// Takes back the question under `ticket`, dropping it from the store's
@@ -1119,21 +1065,6 @@ fn taken(response: Response) -> Result<()> {
     }
 }
 
-/// Pairs `device` with the server at `address` by `code`, as the server's
-/// computer showed it: the token the server gave, or why it gave none.
-pub(crate) fn pair(
-    address: &Address,
-    code: &str,
-    device: DeviceID,
-) -> Result<String> {
-    let code = code.to_owned();
-    let request = Request::Pair { code, device };
-    match Remote::new(address).ask(request)? {
-        Response::Grant(token) => Ok(token),
-        other => bail!("Unexpected answer: {other:?}"),
-    }
-}
-
 /// This build's hello, as `device`.
 fn hello(device: DeviceID) -> Hello {
     Hello {
@@ -1150,6 +1081,11 @@ fn hello(device: DeviceID) -> Hello {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use crate::ports::Ports;
+    use crate::ports::Query;
+
+    use stepanova_core::wire::Address;
 
     use crate::os::net::NOT_PAIRED;
 
@@ -1337,6 +1273,17 @@ mod test {
     ) -> Mirror {
         let (reports, _) = channel();
         Mirror::new(Remote::new(base), store.clone(), reports, device)
+    }
+
+    /// Pairs `device` with the server at `address` by `code`: the token the
+    /// server gave, or why it gave none.
+    fn pair(address: &Address, code: &str, device: DeviceID) -> Result<String> {
+        let code = code.to_owned();
+        let request = Request::Pair { code, device };
+        match Remote::new(address).ask(request)? {
+            Response::Grant(token) => Ok(token),
+            other => bail!("Unexpected answer: {other:?}"),
+        }
     }
 
     /// Mints version `n` of `doc`, its tree naming file `png`.
@@ -2018,19 +1965,9 @@ mod test {
         let (reports, heard) = channel();
         let mirror =
             Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
-        let search = Command::Search("outer measure".into());
-        passed(&mirror, &[search], &mut 0).unwrap();
-        let found = heard
-            .try_iter()
-            .find_map(|report| match report {
-                Report::Found(query, hits) => Some((query, hits)),
-                _ => None,
-            });
-        let found = found.expect("told");
-        assert_eq!(
-            found,
-            ("outer measure".to_owned(), Ok(Vec::new()))
-        );
+        let search = Request::Search("outer measure".into());
+        let found = Remote::new(&base).answer(search);
+        assert_eq!(found, Ok(Response::Hits(Vec::new())));
         passed(&mirror, &[], &mut 0).unwrap();
         let synced = heard
             .try_iter()
@@ -2062,45 +1999,68 @@ mod test {
     }
 
     #[test]
-    fn a_server_refusing_the_device_says_so_and_answers_its_searches() {
-        let dir = scratch("refused");
+    fn a_query_is_answered_by_the_server_paired_with_apart_from_backing_up() {
+        let dir = scratch("query");
+        let (_service, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (reports, heard) = channel();
+        let mut ports = Ports::new(channel().0, tasks.clone(), channel().0)
+            .reporting(reports, device);
+        let search = Query::Search("outer".into());
+        let answer = || {
+            iter::from_fn(|| {
+                heard
+                    .recv_timeout(Duration::from_secs(10))
+                    .ok()
+            })
+            .find_map(|report| match report {
+                Report::Queried(query, answer) => Some((query, answer)),
+                _ => None,
+            })
+        };
+        ports.query(search.clone());
+        let unpaired = (search.clone(), Err(NOT_PAIRED.to_owned()));
+        assert_eq!(answer(), Some(unpaired), "nowhere to ask");
+        let bond = Bond {
+            token: Some("token".into()),
+            address: base,
+        };
+        ports.connect(&bond, Vec::new());
+        ports.query(search.clone());
+        let found = (search, Ok(Response::Hits(Vec::new())));
+        assert_eq!(
+            answer(),
+            Some(found),
+            "asked of the server paired with"
+        );
+        drop((ports, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_server_refusing_the_device_says_so() {
+        let dir = scratch("unpaired");
         let service = Service::open(&dir.join("server")).unwrap();
         let (_service, base) = listening(service);
         let (tasks, device, keeper) = kept(&dir.join("device"));
         let (reports, heard) = channel();
         let remote = Remote::new(&base);
         let mirror = Mirror::new(remote, tasks.clone(), reports, device);
-        let search = Command::Search("outer".into());
-        let mut waiting = BTreeSet::from([Command::Pull, search]);
+        let waiting = BTreeSet::from([Command::Pull]);
         (0..2).for_each(|_| {
             let failed = mirror.pass(&waiting, &mut 0, &mut Pace::default());
-            mirror.fell(&failed.unwrap_err(), &mut waiting);
+            mirror.fell(&failed.unwrap_err());
         });
-        let heard: Vec<Report> = heard.try_iter().collect();
-        let links: Vec<&Reach> = heard
-            .iter()
+        let links: Vec<Reach> = heard
+            .try_iter()
             .filter_map(|report| match report {
                 Report::Link(reach) => Some(reach),
                 _ => None,
             })
             .collect();
         let refused = Reach::Refused(NOT_PAIRED.into());
-        assert_eq!(links, [&Reach::Up, &refused], "and not up again");
-        let found: Vec<&Report> = heard
-            .iter()
-            .filter(|report| matches!(report, Report::Found(..)))
-            .collect();
-        assert!(
-            matches!(found[..], [Report::Found(query, Err(why))]
-                if query == "outer" && why == NOT_PAIRED),
-            "one answer, the refusal: {} answers",
-            found.len()
-        );
-        assert!(
-            waiting
-                .iter()
-                .all(|command| *command == Command::Pull)
-        );
+        assert_eq!(links, [Reach::Up, refused], "and not up again");
         drop((mirror, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
@@ -2113,9 +2073,9 @@ mod test {
         let (reports, heard) = channel();
         let remote = Remote::new(&fleeting());
         let mirror = Mirror::new(remote, tasks.clone(), reports, device);
-        let mut waiting = BTreeSet::from([Command::Pull]);
+        let waiting = BTreeSet::from([Command::Pull]);
         let failed = mirror.pass(&waiting, &mut 0, &mut Pace::default());
-        mirror.fell(&failed.unwrap_err(), &mut waiting);
+        mirror.fell(&failed.unwrap_err());
         let links: Vec<Reach> = heard
             .try_iter()
             .filter_map(|report| match report {
@@ -2241,15 +2201,11 @@ mod test {
             Some(Vec::new()),
             "its figure is kept"
         );
-        let mut cursor = 0;
-        passed(&mirror, &[Command::Tiers(0)], &mut cursor).unwrap();
-        let told = answers
-            .try_iter()
-            .find_map(|report| match report {
-                Report::Tiers(since, tiers) => Some((since, tiers)),
-                _ => None,
-            });
-        let (since, tiers) = told.expect("the tiers, told");
+        let since = 0;
+        let told = Remote::new(&base).answer(Request::Tiers { since });
+        let Ok(Response::Tiers(tiers)) = told else {
+            panic!("the tiers: {told:?}");
+        };
         assert_eq!((since, tiers.len()), (0, 3));
         assert_eq!(tiers[2].tier, Tier::Strongest);
         assert_eq!(tiers[2].model, "model");

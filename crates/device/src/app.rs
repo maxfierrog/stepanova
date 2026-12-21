@@ -22,6 +22,7 @@ use stepanova_core::session::Asked;
 use stepanova_core::session::Params;
 use stepanova_core::wire::Address;
 use stepanova_core::wire::JobState;
+use stepanova_core::wire::Response;
 
 use std::collections::HashSet;
 use std::iter;
@@ -62,6 +63,7 @@ use crate::ports::Cmd;
 use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
+use crate::ports::Query;
 use crate::ports::Reach;
 use crate::ports::Report;
 use crate::settings::panes;
@@ -425,24 +427,7 @@ impl App {
                     .synced(server, time);
                 None
             },
-            Report::Found(query, hits) => {
-                let shown = self.shelf.found(&query, hits);
-                let library = self.view == View::Library;
-                (shown && library).then(|| (self.area(), Class::Ui))
-            },
-            Report::Paired(paired) => {
-                if let Ok((address, token)) = &paired {
-                    self.bond(address, token);
-                }
-                self.settings
-                    .server()
-                    .paired(paired);
-                None
-            },
-            Report::Tiers(since, tiers) => {
-                self.settings.tiers(since, tiers);
-                None
-            },
+            Report::Queried(query, answer) => self.heard(query, answer),
             Report::Input(_) | Report::Quit => None,
         }
     }
@@ -647,7 +632,10 @@ impl App {
     /// or pairing again as it asks.
     fn serve(&mut self, id: server::Id) -> Damage {
         match self.settings.server().tap(id)? {
-            Pairing::Pair { address, code } => self.ports.pair(address, code),
+            Pairing::Pair { address, code } => {
+                self.ports
+                    .query(Query::Pair(address, code));
+            },
             Pairing::Undo { address, token } => self.bond(&address, &token),
             Pairing::Unpair => {
                 self.ports.unpaired();
@@ -656,6 +644,47 @@ impl App {
             Pairing::Sync => self.ports.sync(self.shelf.docs()),
         }
         None
+    }
+
+    /// Takes the server's `answer` to `query`, or why there is none: to the
+    /// search, the Server pane, or the Agent pane, as it asked.
+    fn heard(
+        &mut self,
+        query: Query,
+        answer: Result<Response, String>,
+    ) -> Damage {
+        let unexpected = |other| format!("Unexpected answer: {other:?}");
+        match (query, answer) {
+            (Query::Search(query), answer) => {
+                let hits = match answer {
+                    Ok(Response::Hits(hits)) => Ok(hits),
+                    Ok(other) => Err(unexpected(other)),
+                    Err(why) => Err(why),
+                };
+                let shown = self.shelf.found(&query, hits);
+                let library = self.view == View::Library;
+                (shown && library).then(|| (self.area(), Class::Ui))
+            },
+            (Query::Pair(address, _), answer) => {
+                let paired = match answer {
+                    Ok(Response::Grant(token)) => Ok((address, token)),
+                    Ok(other) => Err(unexpected(other)),
+                    Err(why) => Err(why),
+                };
+                if let Ok((address, token)) = &paired {
+                    self.bond(address, token);
+                }
+                self.settings
+                    .server()
+                    .paired(paired);
+                None
+            },
+            (Query::Tiers(since), Ok(Response::Tiers(tiers))) => {
+                self.settings.tiers(since, tiers);
+                None
+            },
+            (Query::Tiers(_), _) => None,
+        }
     }
 
     /// Backs up to the server at `address` from now on, sending `token`:
@@ -725,10 +754,8 @@ impl App {
             | Report::Filed(..)
             | Report::Answered(..)
             | Report::Backing(..)
-            | Report::Paired(_)
-            | Report::Found(..)
+            | Report::Queried(..)
             | Report::Synced(_)
-            | Report::Tiers(..)
             | Report::Link(_)
             | Report::Quit => false,
         }
@@ -754,7 +781,8 @@ impl App {
     /// the server's tiers for Agent, the store's footprint for Storage.
     fn fill(&mut self) {
         if let Some(since) = self.settings.asking() {
-            self.ports.tiers(since);
+            self.ports
+                .query(Query::Tiers(since));
         }
         if self.settings.measuring() {
             let footprint = self.ports.footprint();
@@ -1973,8 +2001,11 @@ mod test {
         let reports = [
             Report::Link(Reach::Up),
             Report::Synced(server),
-            Report::Tiers(0, Vec::new()),
-            Report::Found("outer".into(), Ok(Vec::new())),
+            Report::Queried(Query::Tiers(0), Err("Offline".into())),
+            Report::Queried(
+                Query::Search("outer".into()),
+                Ok(Response::Hits(Vec::new())),
+            ),
         ];
         reports
             .into_iter()

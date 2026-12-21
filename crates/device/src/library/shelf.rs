@@ -37,6 +37,7 @@ use crate::ports::Arrival;
 use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
+use crate::ports::Query;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::paint::Class;
@@ -310,7 +311,7 @@ impl Shelf {
                     Outcome::Open(to, None)
                 },
                 Some(Chosen::Content(query)) => {
-                    ports.search(query);
+                    ports.query(Query::Search(query));
                     Outcome::Drawn(None)
                 },
                 None => Outcome::Drawn(None),

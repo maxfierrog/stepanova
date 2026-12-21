@@ -477,7 +477,11 @@ impl Store {
             let first = match next {
                 Ok(first) => first,
                 Err(RecvTimeoutError::Timeout) => {
-                    self.tidy();
+                    let swept = catch_unwind(AssertUnwindSafe(|| self.tidy()));
+                    if swept.is_err() {
+                        say(format_args!("stepanova: store: a sweep panicked"));
+                        self.known = Known::new();
+                    }
                     continue;
                 },
                 Err(RecvTimeoutError::Disconnected) => break,

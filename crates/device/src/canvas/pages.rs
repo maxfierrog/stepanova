@@ -16,6 +16,7 @@ use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::Hash;
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 use crate::canvas::layout::Layout;
 use crate::canvas::viewport::Viewport;
@@ -66,12 +67,14 @@ impl Pages {
 
     /// Asks the worker for what is missing near what `view` shows in
     /// `frame`, at its zoom: each page's part within half a frame of it,
-    /// pages in view first. Forgets the pages no longer near, rendered and
-    /// read alike.
+    /// pages in view first, then the pages of `ahead` as their views would
+    /// show them, such as the screens paging would go to. Forgets the
+    /// pages no longer near nor ahead, rendered and read alike.
     pub(crate) fn prepare(
         &mut self,
         view: &Viewport,
         frame: Area,
+        ahead: &[(usize, Viewport)],
         ports: &Ports,
     ) {
         if view.zoom() != self.zoom {
@@ -83,15 +86,30 @@ impl Pages {
         let reach = (y1 - y0 + 1) / 2;
         let around = Area::new(x0, y0 - reach, x1, y1 + reach);
         let mut near = self.shown(view, around);
+        let ahead: Vec<(usize, Viewport)> = ahead
+            .iter()
+            .filter(|(n, _)| !near.contains(n))
+            .copied()
+            .collect();
+        let kept: HashSet<usize> = near
+            .iter()
+            .copied()
+            .chain(ahead.iter().map(|(n, _)| *n))
+            .collect();
         self.rasters
-            .retain(|n, _| near.contains(n));
+            .retain(|n, _| kept.contains(n));
         self.texts
-            .retain(|n, _| near.contains(n));
+            .retain(|n, _| kept.contains(n));
         self.asked
-            .retain(|n, _| near.contains(n));
+            .retain(|n, _| kept.contains(n));
         near.sort_by_key(|n| !self.area(view, *n).meets(frame));
         near.into_iter()
             .for_each(|page| self.ask(view, page, (frame, around), ports));
+        ahead
+            .iter()
+            .for_each(|(page, view)| {
+                self.ask(view, *page, (frame, around), ports);
+            });
     }
 
     /// Takes a page from the worker, unless it is for another file or zoom.
@@ -345,7 +363,7 @@ mod test {
         let ports = Ports::new(channel().0, channel().0, jobs);
         let frame = Area::sized(0, 0, 1620, 2160);
         let view = Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
-        pages.prepare(&view, frame, &ports);
+        pages.prepare(&view, frame, &[], &ports);
         queue.try_iter().for_each(|job| {
             let book = pages.book();
             let raster = book
@@ -359,7 +377,7 @@ mod test {
                 zoom,
             });
         });
-        pages.prepare(&view, frame, &ports);
+        pages.prepare(&view, frame, &[], &ports);
         assert!(
             queue.try_recv().is_err(),
             "held pages are not asked again"
@@ -367,7 +385,7 @@ mod test {
         let pixel =
             view.sp(Point::new(0, 1)).y.0 - view.sp(Point::new(0, 0)).y.0;
         let nudged = view.within(geom::Point::new(Sp(0), Sp(pixel / 2)));
-        pages.prepare(&nudged, frame, &ports);
+        pages.prepare(&nudged, frame, &[], &ports);
         assert!(
             queue.try_recv().is_ok(),
             "a half-pixel move renders again"
@@ -386,7 +404,7 @@ mod test {
         let mut view =
             Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
         let serve = |pages: &mut Pages, view: &Viewport| -> usize {
-            pages.prepare(view, frame, &ports);
+            pages.prepare(view, frame, &[], &ports);
             let asked: Vec<Job> = queue.try_iter().collect();
             asked.iter().for_each(|job| {
                 let raster = pages
@@ -432,12 +450,12 @@ mod test {
         let ports = Ports::new(channel().0, channel().0, jobs);
         let frame = Area::sized(0, 0, 1620, 2160);
         let view = Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
-        pages.prepare(&view, frame, &ports);
+        pages.prepare(&view, frame, &[], &ports);
         let old: Job = queue.recv().unwrap();
         let pixel =
             view.sp(Point::new(0, 1)).y.0 - view.sp(Point::new(0, 0)).y.0;
         let nudged = view.within(geom::Point::new(Sp(0), Sp(pixel / 2)));
-        pages.prepare(&nudged, frame, &ports);
+        pages.prepare(&nudged, frame, &[], &ports);
         assert!(
             queue.try_recv().is_ok(),
             "asked again at the new shift"
@@ -453,7 +471,7 @@ mod test {
             page,
             zoom,
         });
-        pages.prepare(&nudged, frame, &ports);
+        pages.prepare(&nudged, frame, &[], &ports);
         assert!(
             queue.try_recv().is_err(),
             "not asked a third time"
@@ -469,14 +487,14 @@ mod test {
         let ports = Ports::new(channel().0, channel().0, jobs);
         let frame = Area::sized(0, 0, 1620, 2160);
         let wide = Viewport::fit(Sp(612 * 65_536 / 8), 1380, Point::new(0, 0));
-        pages.prepare(&wide, frame, &ports);
+        pages.prepare(&wide, frame, &[], &ports);
         let asked: Vec<Job> = queue.try_iter().collect();
         assert!(!asked.is_empty());
         assert!(asked.iter().all(|job| {
             let (_, _, w, h) = job.window;
             w <= 1620 && h <= 2 * 2160
         }));
-        pages.prepare(&wide, frame, &ports);
+        pages.prepare(&wide, frame, &[], &ports);
         assert!(queue.try_recv().is_err(), "nothing asked twice");
     }
 
@@ -489,7 +507,7 @@ mod test {
         let ports = Ports::new(channel().0, channel().0, jobs);
         let frame = Area::sized(0, 0, 1620, 2160);
         let fit = Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
-        pages.prepare(&fit, frame, &ports);
+        pages.prepare(&fit, frame, &[], &ports);
         let asked: Vec<Job> = queue.try_iter().collect();
         assert_eq!(asked.len(), 2);
         assert!(asked.iter().all(|job| {

@@ -65,6 +65,23 @@ where
 
 /* Utilities for spawn */
 
+/// The jobs `waiting` and the `newer` ones, merged as [`latest`] does, with
+/// the pages the newer ones ask for first: they are what is on screen now.
+fn merge(waiting: Vec<Job>, newer: Vec<Job>) -> Vec<Job> {
+    let now: HashSet<usize> = newer
+        .iter()
+        .map(|job| job.page)
+        .collect();
+    let mut jobs = latest(
+        waiting
+            .into_iter()
+            .chain(newer)
+            .collect(),
+    );
+    jobs.sort_by_key(|job| !now.contains(&job.page));
+    jobs
+}
+
 /// Of `jobs`, in the order asked, those for the file and zoom asked for
 /// last, and of those only the latest for each page.
 fn latest(mut jobs: Vec<Job>) -> Vec<Job> {
@@ -128,12 +145,7 @@ fn serve<R: From<Done>>(
             _ => return Some(jobs),
         }
         render(&press, jobs.remove(0), reply)?;
-        let newer: Vec<Job> = queue.try_iter().collect();
-        jobs = latest(
-            jobs.into_iter()
-                .chain(newer)
-                .collect(),
-        );
+        jobs = merge(jobs, queue.try_iter().collect());
     }
 }
 
@@ -200,5 +212,16 @@ mod test {
             .map(|job| (job.page, job.window.1))
             .collect();
         assert_eq!(kept, [(1, 0), (0, 9)]);
+    }
+
+    #[test]
+    fn the_pages_asked_for_last_are_rendered_first() {
+        let waiting = vec![job(3, 70, 0), job(4, 70, 0), job(5, 70, 0)];
+        let newer = vec![job(9, 70, 0), job(4, 70, 5), job(8, 70, 0)];
+        let order: Vec<usize> = merge(waiting, newer)
+            .iter()
+            .map(|job| job.page)
+            .collect();
+        assert_eq!(order, [9, 4, 8, 3, 5], "in the order asked");
     }
 }

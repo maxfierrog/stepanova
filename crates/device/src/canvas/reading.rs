@@ -13,8 +13,10 @@ use crate::canvas::layout::Layout;
 use crate::canvas::pages::Pages;
 use crate::canvas::panels::Paging;
 use crate::canvas::viewport::Viewport;
+use crate::ports::Ports;
 use crate::reader::outline::Heading;
 use crate::reader::pdf::Book;
+use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 
 /* CONSTANTS */
@@ -88,6 +90,27 @@ impl Reading {
         view.last(Some(page as u32), self.layout().offset(page))
     }
 
+    /// Asks for the pages `view` shows in `frame`, then for the tops of the
+    /// pages before and after the one being read, where paging would go:
+    /// at deep zoom they are beyond what is near the screen.
+    pub(crate) fn prepare(
+        &mut self,
+        view: &Viewport,
+        frame: Area,
+        ports: &Ports,
+    ) {
+        let current = self.current(view);
+        let ahead: Vec<(usize, Viewport)> =
+            [current.checked_sub(1), Some(current + 1)]
+                .into_iter()
+                .flatten()
+                .filter(|n| *n < self.layout().len())
+                .filter_map(|n| Some((n, self.reach(view, n)?)))
+                .collect();
+        self.pages
+            .prepare(view, frame, &ahead, ports);
+    }
+
     /// The page being read at `view`, from 0: the one at the margin.
     pub(crate) fn current(&self, view: &Viewport) -> usize {
         let row = Point::new(0, MARGIN.1);
@@ -141,10 +164,15 @@ impl Reading {
 mod test {
     use super::*;
 
+    use stepanova_core::geom::Sp;
     use stepanova_core::hash::Hash;
+
+    use std::sync::mpsc::channel;
 
     use crate::reader::pdf::Bytes;
     use crate::reader::pdf::test::document;
+    use crate::reader::worker::Done;
+    use crate::reader::worker::Job;
 
     fn slides() -> Reading {
         let bytes = Bytes::new(document(6, (960, 540), "", &[]));
@@ -163,6 +191,47 @@ mod test {
         assert_eq!(reading.turn(&next, Paging::Previous), Some(0));
         let end = reading.reach(&view, 5).unwrap();
         assert_eq!(reading.turn(&end, Paging::Next), None);
+    }
+
+    #[test]
+    fn at_deep_zoom_the_next_page_is_rendered_before_paging_to_it() {
+        let mut reading = slides();
+        let (jobs, queue) = channel();
+        let ports = Ports::new(channel().0, channel().0, jobs);
+        let frame = Area::sized(0, 0, 1620, 2160);
+        let width = Sp(reading.layout().width().0 / 8);
+        let deep = Viewport::fit(width, 1380, Point::new(120, 40));
+        reading.prepare(&deep, frame, &ports);
+        let asked: Vec<Job> = queue.try_iter().collect();
+        assert!(
+            asked
+                .iter()
+                .any(|job| job.page == 1),
+            "the next page"
+        );
+        asked.into_iter().for_each(|job| {
+            let raster = reading
+                .pages()
+                .book()
+                .render(job.page, job.scale, job.window, job.shift)
+                .unwrap();
+            let (media, page, zoom) = (job.media, job.page, job.zoom);
+            reading.pages_mut().accept(Done {
+                raster,
+                media,
+                page,
+                zoom,
+            });
+        });
+        let next = reading.reach(&deep, 1).unwrap();
+        reading.prepare(&next, frame, &ports);
+        let again: Vec<Job> = queue.try_iter().collect();
+        assert!(
+            again
+                .iter()
+                .all(|job| job.page != 1),
+            "page 1 is already there"
+        );
     }
 
     #[test]

@@ -182,9 +182,7 @@ impl Desk {
     pub(crate) fn prepare(&mut self, frame: Area, ports: &Ports) {
         let view = self.note.view();
         if let Some(reading) = self.reading.as_mut() {
-            reading
-                .pages_mut()
-                .prepare(&view, frame, ports);
+            reading.prepare(&view, frame, ports);
         }
     }
 

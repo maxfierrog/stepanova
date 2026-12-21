@@ -192,6 +192,12 @@ pub(crate) enum Task {
     Media { reply: Reply<Map>, media: Hash },
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
+    /// A sync thread starts at this epoch: the tasks of those started
+    /// before are dropped from now on.
+    Epoch(u64),
+    /// A task of the sync thread started at an epoch, done only if none
+    /// has started since; else dropped, unanswered.
+    Sync(u64, Box<Task>),
     /// Answers on `reply` with what a push of `doc` carries, or nothing if
     /// it has nothing to push or cannot be read.
     Outbox {
@@ -286,6 +292,7 @@ pub(crate) struct Store {
     pub(super) holds: HashMap<Hash, Vec<Named>>,
     held: Vec<Named>,
     untidy: bool,
+    epoch: u64,
     pub(super) root: PathBuf,
     _lock: File,
 }
@@ -340,6 +347,7 @@ impl Store {
             blocked: HashSet::new(),
             root: root.to_path_buf(),
             untidy: true,
+            epoch: 0,
             holds: HashMap::new(),
             held: Vec::new(),
             known: Known::new(),
@@ -616,6 +624,15 @@ impl Store {
             Task::Flush(done) => {
                 self.sync();
                 let _ = done.send(());
+                Ok(())
+            },
+            Task::Sync(epoch, task) if epoch == self.epoch => {
+                self.task(*task);
+                Ok(())
+            },
+            Task::Sync(..) => Ok(()),
+            Task::Epoch(epoch) => {
+                self.epoch = epoch;
                 Ok(())
             },
         };

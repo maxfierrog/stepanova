@@ -20,6 +20,11 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::error;
 use std::fmt;
+use std::panic;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
@@ -126,6 +131,7 @@ pub(crate) enum Command {
 /// resuming where the store says the last left off.
 pub(crate) struct Backup {
     commands: Option<Sender<Command>>,
+    current: Arc<AtomicU64>,
     reports: Sender<Report>,
     store: Sender<Task>,
     device: DeviceID,
@@ -135,10 +141,12 @@ pub(crate) struct Backup {
 /// and who the device is.
 pub(crate) struct Mirror {
     linked: RefCell<Option<Reach>>,
+    current: Arc<AtomicU64>,
     reports: Sender<Report>,
     store: Sender<Task>,
     device: DeviceID,
     remote: Remote,
+    epoch: u64,
 }
 
 /// When each question the store lists, to ask or to take back, is next
@@ -176,7 +184,9 @@ impl Mirror {
         device: DeviceID,
     ) -> Self {
         Self {
+            current: Arc::new(AtomicU64::new(0)),
             linked: RefCell::new(None),
+            epoch: 0,
             reports,
             store,
             device,
@@ -199,7 +209,7 @@ impl Mirror {
             .for_each(|command| {
                 let _ = commands.send(command);
             });
-        thread::spawn(move || self.run(&inbox, cursor));
+        thread::spawn(move || self.survive(&inbox, cursor));
         commands
     }
 }
@@ -213,6 +223,7 @@ impl Backup {
         device: DeviceID,
     ) -> Self {
         Self {
+            current: Arc::new(AtomicU64::new(0)),
             commands: None,
             reports,
             store,
@@ -244,13 +255,23 @@ impl Backup {
             .collect();
         let remote = Remote::new(&bond.address).carrying(Some(token));
         let (store, reports) = (self.store.clone(), self.reports.clone());
-        let mirror = Mirror::new(remote, store, reports, self.device);
+        let mirror = Mirror {
+            current: Arc::clone(&self.current),
+            epoch: self.current.load(Ordering::SeqCst),
+            ..Mirror::new(remote, store, reports, self.device)
+        };
         self.commands = Some(mirror.spawn(first, cursor));
     }
 
-    /// Stops backing up: the sync thread ends once it hears nothing more.
+    /// Stops backing up: the sync thread ends once it hears nothing more,
+    /// and from now on nothing it does reaches the store or the app.
     pub(crate) fn stop(&mut self) {
         self.commands = None;
+        let epoch = self
+            .current
+            .fetch_add(1, Ordering::SeqCst)
+            + 1;
+        let _ = self.store.send(Task::Epoch(epoch));
     }
 
     /// Asks the sync thread, if one runs, for `command`.
@@ -268,6 +289,7 @@ impl Backup {
         store: Sender<Task>,
     ) -> Self {
         Self {
+            current: Arc::new(AtomicU64::new(0)),
             commands: Some(commands),
             reports: channel().0,
             device: DeviceID::new([0; 16]),
@@ -279,6 +301,27 @@ impl Backup {
 /* Utilities for Mirror */
 
 impl Mirror {
+    /// Runs the thread from feed sequence `cursor`, and again, ever more
+    /// slowly, from there, after a pass that panics.
+    fn survive(&self, inbox: &Receiver<Command>, cursor: u64) {
+        let mut wait = RETRY;
+        let run = || AssertUnwindSafe(|| self.run(inbox, cursor));
+        while let Err(panic) = panic::catch_unwind(run()) {
+            let why = panic
+                .downcast_ref::<&str>()
+                .map(|why| (*why).to_owned())
+                .or_else(|| {
+                    panic
+                        .downcast_ref::<String>()
+                        .cloned()
+                })
+                .unwrap_or_default();
+            say(format_args!("stepanova: sync: panicked: {why}"));
+            thread::sleep(wait);
+            wait = (wait * 2).min(LONGEST);
+        }
+    }
+
     fn run(&self, inbox: &Receiver<Command>, mut cursor: u64) {
         let mut pulled = Instant::now();
         let mut waiting = BTreeSet::new();
@@ -286,6 +329,9 @@ impl Mirror {
         let mut backoff = RETRY;
         let mut failed = false;
         loop {
+            if self.stale() {
+                return;
+            }
             let Ok(listed) = self.ask(Task::Questions) else {
                 return;
             };
@@ -391,9 +437,7 @@ impl Mirror {
                 matches!(command, Command::Tiers(_) | Command::Search(_))
             }))
             .try_for_each(|command| self.perform(command, cursor))?;
-        let _ = self
-            .reports
-            .send(Report::Synced(server));
+        self.tell(Report::Synced(server));
         Ok(())
     }
 
@@ -442,7 +486,7 @@ impl Mirror {
             .into_iter()
             .for_each(|query| {
                 let found = Report::Found(query, Err(why.clone()));
-                let _ = self.reports.send(found);
+                self.tell(found);
             });
     }
 
@@ -452,9 +496,7 @@ impl Mirror {
             .linked
             .replace(Some(reach.clone()));
         if before.as_ref() != Some(&reach) {
-            let _ = self
-                .reports
-                .send(Report::Link(reach));
+            self.tell(Report::Link(reach));
         }
     }
 
@@ -544,9 +586,7 @@ impl Mirror {
         };
         if refused.again == Again::Never {
             let failed = JobState::Failed(refused.why.clone());
-            let _ = self
-                .reports
-                .send(Report::Answered(asked, failed));
+            self.tell(Report::Answered(asked, failed));
         }
     }
 
@@ -569,9 +609,7 @@ impl Mirror {
             other => bail!("Unexpected answer: {other:?}"),
         };
         let waits = !lacks.is_empty();
-        let _ = self
-            .reports
-            .send(Report::Backing(asked, waits));
+        self.tell(Report::Backing(asked, waits));
         if waits {
             match self.push(doc) {
                 Err(e) if fatal(&e) => return Err(e),
@@ -613,9 +651,7 @@ impl Mirror {
             },
             Ok(()) => {},
         }
-        let _ = self
-            .reports
-            .send(Report::Answered(asked, state));
+        self.tell(Report::Answered(asked, state));
         Ok(false)
     }
 
@@ -651,9 +687,7 @@ impl Mirror {
             Response::Tiers(tiers) => tiers,
             other => bail!("Unexpected answer: {other:?}"),
         };
-        let _ = self
-            .reports
-            .send(Report::Tiers(since, tiers));
+        self.tell(Report::Tiers(since, tiers));
         Ok(())
     }
 
@@ -669,9 +703,7 @@ impl Mirror {
             Err(e) if fatal(&e) => return Err(e),
             Err(e) => Err(format!("{e:#}")),
         };
-        let _ = self
-            .reports
-            .send(Report::Found(query, found));
+        self.tell(Report::Found(query, found));
         Ok(())
     }
 
@@ -687,9 +719,7 @@ impl Mirror {
             Ok(other) => bail!("Unexpected answer: {other:?}"),
             Err(e) => return Err(e),
         }
-        let _ = self
-            .store
-            .send(Task::Taken(ticket));
+        self.keep(Task::Taken(ticket));
         Ok(())
     }
 
@@ -705,9 +735,7 @@ impl Mirror {
             ..Acked::default()
         };
         let sent = self.send((doc, &outbox), &mut acked);
-        let _ = self
-            .store
-            .send(Task::Pushed { acked, doc });
+        self.keep(Task::Pushed { acked, doc });
         sent
     }
 
@@ -792,7 +820,7 @@ impl Mirror {
             self.remote
                 .ask(Request::Delete(doc))?,
         )?;
-        let _ = self.store.send(Task::Forget(doc));
+        self.keep(Task::Forget(doc));
         Ok(())
     }
 
@@ -818,13 +846,13 @@ impl Mirror {
             .any(|(_, taken)| matches!(taken, Err(e) if lost(e)));
         taken
             .into_iter()
-            .for_each(|(doc, taken)| self.tell(doc, taken));
+            .for_each(|(doc, taken)| self.filed(doc, taken));
         if cut {
             bail!("The server was lost while pulling.");
         }
         if next != *cursor {
             *cursor = next;
-            let _ = self.store.send(Task::Pulled(next));
+            self.keep(Task::Pulled(next));
         }
         Ok(())
     }
@@ -931,13 +959,11 @@ impl Mirror {
 
     /// Tells the app of `doc`'s entry, if `taken` changed it, or logs why it
     /// could not be taken.
-    fn tell(&self, doc: DocID, taken: Result<Option<Meta>>) {
+    fn filed(&self, doc: DocID, taken: Result<Option<Meta>>) {
         match taken {
             Err(e) => say(format_args!("stepanova: sync: pull {doc}: {e:#}")),
             Ok(Some(meta)) => {
-                let _ = self
-                    .reports
-                    .send(Report::Filed(doc, Box::new(meta)));
+                self.tell(Report::Filed(doc, Box::new(meta)));
             },
             Ok(None) => {},
         }
@@ -947,7 +973,32 @@ impl Mirror {
     /// takes: the sync thread keeps nothing alive meanwhile, and a late
     /// answer read as none would drop a push or fail a question.
     fn ask<T>(&self, task: impl FnOnce(Reply<T>) -> Task) -> Result<Option<T>> {
-        docs::wait(&self.store, task)
+        let epoch = self.epoch;
+        docs::wait(&self.store, |reply| {
+            Task::Sync(epoch, Box::new(task(reply)))
+        })
+    }
+
+    /// Sends the store `task`, done only if no sync thread has started
+    /// since this one.
+    fn keep(&self, task: Task) {
+        let _ = self
+            .store
+            .send(Task::Sync(self.epoch, Box::new(task)));
+    }
+
+    /// Tells the app `report`, unless a sync thread has started since this
+    /// one, or backing up stopped.
+    fn tell(&self, report: Report) {
+        if !self.stale() {
+            let _ = self.reports.send(report);
+        }
+    }
+
+    /// Whether a sync thread has started since this one, or backing up
+    /// stopped.
+    fn stale(&self) -> bool {
+        self.current.load(Ordering::SeqCst) != self.epoch
     }
 }
 
@@ -1286,6 +1337,25 @@ mod test {
     ) -> Mirror {
         let (reports, _) = channel();
         Mirror::new(Remote::new(base), store.clone(), reports, device)
+    }
+
+    /// Mints version `n` of `doc`, its tree naming file `png`.
+    fn minted(store: &Sender<Task>, (doc, png): (DocID, Hash), n: u8) {
+        let minting = Minting {
+            print: Print::new([n; 32]),
+            message: format!("Version {n}"),
+            tree: holding(png),
+            bump: Bump::Minor,
+            seq: 1 + u64::from(n),
+            next: 3,
+        };
+        ask(store, |reply| Task::Mint {
+            reply,
+            minting,
+            doc,
+        })
+        .unwrap()
+        .unwrap();
     }
 
     /// One pass of `mirror` over `commands`, pulling from `cursor`.
@@ -2294,29 +2364,58 @@ mod test {
     }
 
     #[test]
+    fn what_a_sync_thread_replaced_does_reaches_neither_store_nor_app() {
+        let dir = scratch("epoch");
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, png) = written(&tasks, "Epoch", letter(1));
+        minted(&tasks, (doc, png), 1);
+        tasks.send(Task::Epoch(1)).unwrap();
+        let card = outbox(&tasks, doc).and_then(|o| o.card);
+        let acked = |epoch| {
+            let acked = Acked {
+                card: card.clone().map(|(card, _)| card),
+                mints: 1,
+                ..Acked::default()
+            };
+            Task::Sync(epoch, Box::new(Task::Pushed { acked, doc }))
+        };
+        tasks.send(acked(0)).unwrap();
+        let sent = |tasks: &Sender<Task>| outbox(tasks, doc).map(|o| o.sent);
+        assert_eq!(
+            sent(&tasks),
+            Some(0),
+            "the replaced thread's dropped"
+        );
+        let unanswered = ask(&tasks, |reply| {
+            Task::Sync(0, Box::new(Task::Outbox { reply, doc }))
+        });
+        assert!(matches!(unanswered, Ok(None)), "nor answered");
+        tasks.send(acked(1)).unwrap();
+        assert_eq!(
+            sent(&tasks),
+            Some(1),
+            "the current thread's taken"
+        );
+        let (reports, heard) = channel();
+        let remote = Remote::new(&Address::parse("127.0.0.1:9").unwrap());
+        let replaced = Mirror {
+            current: Arc::new(AtomicU64::new(1)),
+            ..Mirror::new(remote, tasks.clone(), reports, device)
+        };
+        replaced.tell(Report::Link(Reach::Up));
+        assert!(heard.try_recv().is_err(), "the app told nothing");
+        drop((replaced, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn an_acknowledgement_told_twice_skips_no_version() {
         let dir = scratch("twice");
         let (_service, base) = served(&dir.join("server"));
         let (tasks, device, keeper) = kept(&dir.join("device"));
         let (doc, png) = written(&tasks, "Twice", letter(1));
-        let mint = |n: u8| {
-            let minting = Minting {
-                print: Print::new([n; 32]),
-                message: format!("Version {n}"),
-                tree: holding(png),
-                bump: Bump::Minor,
-                seq: 1 + u64::from(n),
-                next: 3,
-            };
-            ask(&tasks, |reply| Task::Mint {
-                reply,
-                minting,
-                doc,
-            })
-            .unwrap()
-            .unwrap();
-        };
-        mint(1);
+        minted(&tasks, (doc, png), 1);
         let mirror = mirrored(&base, &tasks, device);
         passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
         let acked = Acked {
@@ -2326,7 +2425,7 @@ mod test {
         tasks
             .send(Task::Pushed { acked, doc })
             .unwrap();
-        mint(2);
+        minted(&tasks, (doc, png), 2);
         let left = outbox(&tasks, doc).expect("the second version");
         drop((mirror, tasks));
         keeper.join().unwrap();
@@ -2388,7 +2487,11 @@ mod test {
             inbox
                 .iter()
                 .for_each(|task: Task| {
-                    if let Task::Pull { pulled, .. } = &task {
+                    let inner = match &task {
+                        Task::Sync(_, inner) => inner.as_ref(),
+                        task => task,
+                    };
+                    if let Task::Pull { pulled, .. } = inner {
                         let books = pulled
                             .objects
                             .iter()

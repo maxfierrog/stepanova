@@ -67,6 +67,7 @@ use crate::ports::Report;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
 use crate::store::backup::Acked;
+use crate::store::backup::Bond;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
 use crate::store::docs;
@@ -119,6 +120,16 @@ pub(crate) enum Command {
 }
 
 /* API STRUCTURES */
+
+/// Backing up: the one owner of the sync thread, while one runs, so that
+/// one runs only while the device is paired, and one at a time, each
+/// resuming where the store says the last left off.
+pub(crate) struct Backup {
+    commands: Option<Sender<Command>>,
+    reports: Sender<Report>,
+    store: Sender<Task>,
+    device: DeviceID,
+}
 
 /// The sync thread's lines: to the server, to the store, and to the app,
 /// and who the device is.
@@ -190,6 +201,78 @@ impl Mirror {
             });
         thread::spawn(move || self.run(&inbox, cursor));
         commands
+    }
+}
+
+impl Backup {
+    /// Backing up `device`'s library, kept by `store`, telling the app
+    /// through `reports`; nothing runs until it starts.
+    pub(crate) fn new(
+        store: Sender<Task>,
+        reports: Sender<Report>,
+        device: DeviceID,
+    ) -> Self {
+        Self {
+            commands: None,
+            reports,
+            store,
+            device,
+        }
+    }
+
+    /// Backs up to the server `bond` names, if the device is paired with
+    /// it, through a new sync thread in place of any before: `docs` are
+    /// pushed and the deletes the server has yet to take are sent, then
+    /// the feed is read on from where it was. Otherwise stops backing up.
+    pub(crate) fn start(&mut self, bond: &Bond, docs: Vec<DocID>) {
+        self.stop();
+        let Some(token) = bond.token.clone() else {
+            return;
+        };
+        let Ok(Some((cursor, deletes))) = docs::ask(&self.store, Task::Resume)
+        else {
+            return;
+        };
+        let first = docs
+            .into_iter()
+            .map(Command::Push)
+            .chain(
+                deletes
+                    .into_iter()
+                    .map(Command::Delete),
+            )
+            .collect();
+        let remote = Remote::new(&bond.address).carrying(Some(token));
+        let (store, reports) = (self.store.clone(), self.reports.clone());
+        let mirror = Mirror::new(remote, store, reports, self.device);
+        self.commands = Some(mirror.spawn(first, cursor));
+    }
+
+    /// Stops backing up: the sync thread ends once it hears nothing more.
+    pub(crate) fn stop(&mut self) {
+        self.commands = None;
+    }
+
+    /// Asks the sync thread, if one runs, for `command`.
+    pub(crate) fn send(&self, command: Command) {
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(command);
+        }
+    }
+
+    /// Backing up as if a sync thread ran and heard on `commands`, for
+    /// tests of what is asked of it.
+    #[cfg(test)]
+    pub(crate) fn sending(
+        commands: Sender<Command>,
+        store: Sender<Task>,
+    ) -> Self {
+        Self {
+            commands: Some(commands),
+            reports: channel().0,
+            device: DeviceID::new([0; 16]),
+            store,
+        }
     }
 }
 
@@ -2167,6 +2250,47 @@ mod test {
             left, None,
             "every push after it conflicts, for good"
         );
+    }
+
+    #[test]
+    fn backing_up_runs_only_while_paired_and_sends_the_deletes_left() {
+        let dir = scratch("backup");
+        let (_service, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, _) = written(&tasks, "Gone", letter(1));
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        tasks
+            .send(Task::Delete { doc })
+            .unwrap();
+        let (reports, _heard) = channel();
+        let mut backup = Backup::new(tasks.clone(), reports, device);
+        let unpaired = Bond {
+            address: base.clone(),
+            token: None,
+        };
+        backup.start(&unpaired, Vec::new());
+        assert!(backup.commands.is_none(), "nothing runs unpaired");
+        let paired = Bond {
+            token: Some("token".into()),
+            ..unpaired
+        };
+        backup.start(&paired, Vec::new());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let left = iter::repeat_with(|| {
+            thread::sleep(Duration::from_millis(20));
+            let resume = ask(&tasks, Task::Resume).unwrap();
+            resume.unwrap().1
+        })
+        .find(|left| left.is_empty() || Instant::now() > deadline);
+        assert_eq!(
+            left,
+            Some(Vec::new()),
+            "the server took the delete"
+        );
+        drop((backup, mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

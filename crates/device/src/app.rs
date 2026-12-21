@@ -20,6 +20,7 @@ use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Params;
+use stepanova_core::wire::Address;
 use stepanova_core::wire::JobState;
 
 use std::collections::HashSet;
@@ -69,6 +70,7 @@ use crate::settings::server;
 use crate::settings::server::Pairing;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
+use crate::store::backup::Bond;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::paint;
@@ -430,10 +432,7 @@ impl App {
             },
             Report::Paired(paired) => {
                 if let Ok((address, token)) = &paired {
-                    self.ports.paired(address, token);
-                    let docs = self.shelf.docs();
-                    self.ports
-                        .connect(address, token.clone(), docs);
+                    self.bond(address, token);
                 }
                 self.settings
                     .server()
@@ -649,12 +648,7 @@ impl App {
     fn serve(&mut self, id: server::Id) -> Damage {
         match self.settings.server().tap(id)? {
             Pairing::Pair { address, code } => self.ports.pair(address, code),
-            Pairing::Undo { address, token } => {
-                self.ports.paired(&address, &token);
-                let docs = self.shelf.docs();
-                self.ports
-                    .connect(&address, token, docs);
-            },
+            Pairing::Undo { address, token } => self.bond(&address, &token),
             Pairing::Unpair => {
                 self.ports.unpaired();
                 self.ports.disconnect();
@@ -662,6 +656,18 @@ impl App {
             Pairing::Sync => self.ports.sync(self.shelf.docs()),
         }
         None
+    }
+
+    /// Backs up to the server at `address` from now on, sending `token`:
+    /// keeps that it does, and starts with every document.
+    fn bond(&mut self, address: &Address, token: &str) {
+        self.ports.paired(address, token);
+        let bond = Bond {
+            token: Some(token.to_owned()),
+            address: address.clone(),
+        };
+        let docs = self.shelf.docs();
+        self.ports.connect(&bond, docs);
     }
 
     fn end(&mut self, after: After) -> Damage {

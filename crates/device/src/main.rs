@@ -108,7 +108,6 @@ use app::App;
 use os::display::Display;
 use os::input::listen;
 use os::log::say;
-use os::net::Remote;
 use os::power;
 use os::takeover;
 use os::takeover::Takeover;
@@ -121,8 +120,6 @@ use screen::Screen;
 use settings::server::Server;
 use store::docs::Store;
 use store::docs::Task;
-use sync::Command;
-use sync::Mirror;
 use ui::geom::PANEL;
 
 /* CONSTANTS */
@@ -157,11 +154,8 @@ fn main() -> Result<()> {
     let buffer = store.buffer();
     let coverless = store.coverless();
     let mark = store.mark();
-    let server = store.server();
-    let token = store.token();
+    let bond = store.bond();
     let device = store.device();
-    let cursor = store.cursor();
-    let pending = store.pending();
     let takeover = Takeover::begin()?;
     let display = Display::open()?;
     let size = (display.width(), display.height());
@@ -177,25 +171,21 @@ fn main() -> Result<()> {
     let keeper = thread::spawn(move || store.run(queue));
     let jobs = worker::spawn(reports.clone());
     let farewell = Farewell(inputs.clone());
-    let pushes = catalog
+    let docs = catalog
         .iter()
-        .map(|(doc, _)| Command::Push(*doc));
-    let deletes = pending
-        .into_iter()
-        .map(Command::Delete);
-    let first: Vec<Command> = pushes.chain(deletes).collect();
-    let set = server.clone();
-    let carried = token.clone();
-    let backup = server.map(|address| {
-        let remote = Remote::new(&address).carrying(token);
-        Mirror::new(remote, tasks.clone(), reports.clone(), device)
-            .spawn(first, cursor)
-    });
+        .map(|(doc, _)| *doc)
+        .collect();
     let closing = tasks.clone();
-    let ports = Ports::new(inputs, tasks, jobs)
+    let mut ports = Ports::new(inputs, tasks, jobs)
         .reporting(reports.clone(), device)
-        .marking(mark)
-        .syncing(backup);
+        .marking(mark);
+    if let Some(bond) = &bond {
+        ports.connect(bond, docs);
+    }
+    let set = bond
+        .clone()
+        .map(|bond| bond.address);
+    let carried = bond.and_then(|bond| bond.token);
     let app = thread::spawn(move || {
         let _farewell = farewell;
         App::new(ports, size, catalog, profile)

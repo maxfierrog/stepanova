@@ -183,6 +183,10 @@ pub(crate) enum Task {
     Pair { server: Address, token: String },
     /// Forgets the token the server gave, so nothing is backed up.
     Unpair,
+    /// Answers on the reply with where backing up resumes: the sequence of
+    /// the feed pulled up to, and the documents deleted that the server
+    /// has yet to take as such.
+    Resume(Reply<(u64, Vec<DocID>)>),
     /// Reads a file stored for a document, such as a PDF, answering on
     /// `reply`.
     Media { reply: Reply<Map>, media: Hash },
@@ -545,6 +549,7 @@ impl Store {
             },
             Task::Taken(ticket) => self.taken(ticket),
             Task::Pair { server, token } => self.pair(&server, &token),
+            Task::Resume(reply) => reply.send(Ok(self.resume())),
             Task::Unpair => self.unpair(),
             Task::Hold {
                 objects,
@@ -1219,6 +1224,7 @@ mod test {
     use stepanova_core::session::Turn;
 
     use crate::store::asks::ASKING;
+    use crate::store::backup::Bond;
     use crate::store::backup::merged;
 
     use stepanova_core::version::Stamp;
@@ -1427,6 +1433,37 @@ mod test {
         assert_eq!(hurried.unwrap(), None, "the app gives up");
         let waited = wait(&late(), Task::Questions);
         assert!(waited.unwrap().is_some(), "the sync thread waits");
+    }
+
+    #[test]
+    fn the_server_and_its_token_are_kept_as_one_and_read_as_before() {
+        let dir = root("bond");
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(store.bond(), None);
+        fs::write(dir.join("server"), "http://10.11.99.2:7830\n").unwrap();
+        let address = Address::parse("10.11.99.2").unwrap();
+        let unpaired = Bond {
+            address: address.clone(),
+            token: None,
+        };
+        assert_eq!(store.bond(), Some(unpaired.clone()), "as before");
+        fs::write(dir.join("token"), "t0\n").unwrap();
+        let paired = Bond {
+            token: Some("t0".into()),
+            ..unpaired.clone()
+        };
+        assert_eq!(store.bond(), Some(paired), "with its token");
+        store.unpair().unwrap();
+        assert_eq!(store.bond(), Some(unpaired), "its address kept");
+        assert!(!dir.join("server").exists() && !dir.join("token").exists());
+        store.pair(&address, "t1").unwrap();
+        drop(store);
+        let again = Store::open(&dir)
+            .unwrap()
+            .bond()
+            .unwrap();
+        assert_eq!(again.token.as_deref(), Some("t1"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

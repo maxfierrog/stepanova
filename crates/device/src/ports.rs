@@ -45,18 +45,18 @@ use crate::os::input::Event;
 use crate::os::input::Sample;
 use crate::os::log::say;
 use crate::os::map::Map;
-use crate::os::net::Remote;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
+use crate::store::backup::Bond;
 use crate::store::docs;
 use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
 use crate::store::docs::Task;
 use crate::sync;
+use crate::sync::Backup;
 use crate::sync::Command;
-use crate::sync::Mirror;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::ink::Nib;
@@ -189,7 +189,7 @@ pub(crate) struct Arrival {
 /// The app's channels to the screen and the store.
 pub(crate) struct Ports {
     reports: Option<(Sender<Report>, DeviceID)>,
-    sync: Option<Sender<Command>>,
+    backup: Option<Backup>,
     mark: Option<PathBuf>,
     screen: Sender<Input>,
     broken: Cell<bool>,
@@ -278,7 +278,7 @@ impl Ports {
         Self {
             broken: Cell::new(false),
             reports: None,
-            sync: None,
+            backup: None,
             mark: None,
             screen,
             store,
@@ -387,20 +387,31 @@ impl Ports {
         self.keep(Task::Buffer(buffer));
     }
 
-    /// The same ports, backing documents up through `sync`, if any.
-    pub(crate) fn syncing(self, sync: Option<Sender<Command>>) -> Self {
-        Self { sync, ..self }
+    /// The same ports, backing up as if a sync thread ran and heard on
+    /// `commands`.
+    #[cfg(test)]
+    pub(crate) fn syncing(self, commands: Sender<Command>) -> Self {
+        let backup = Backup::sending(commands, self.store.clone());
+        Self {
+            backup: Some(backup),
+            ..self
+        }
     }
 
     /// The same ports, telling the app through `reports` what happens off
-    /// its thread, for the device `device`.
+    /// its thread, for the device `device`, and able to back it up.
     pub(crate) fn reporting(
         self,
         reports: Sender<Report>,
         device: DeviceID,
     ) -> Self {
-        let reports = Some((reports, device));
-        Self { reports, ..self }
+        let store = self.store.clone();
+        let backup = Backup::new(store, reports.clone(), device);
+        Self {
+            reports: Some((reports, device)),
+            backup: Some(backup),
+            ..self
+        }
     }
 
     /// Pairs the device with the server at `address` by `code`, off the
@@ -417,25 +428,13 @@ impl Ports {
         });
     }
 
-    /// Backs up to the server at `address`, sending `token`, through a sync
-    /// thread of its own, in place of any before: `docs` are pushed, and the
-    /// feed read from the start.
-    pub(crate) fn connect(
-        &mut self,
-        address: &Address,
-        token: String,
-        docs: Vec<DocID>,
-    ) {
-        let Some((reports, device)) = self.reports.clone() else {
-            return;
-        };
-        let remote = Remote::new(address).carrying(Some(token));
-        let pushes = docs
-            .into_iter()
-            .map(Command::Push)
-            .collect();
-        let mirror = Mirror::new(remote, self.store.clone(), reports, device);
-        self.sync = Some(mirror.spawn(pushes, 0));
+    /// Backs up to the server `bond` names, if the device is paired with
+    /// it, through a sync thread in place of any before: `docs` are
+    /// pushed, and the feed read on from where it was.
+    pub(crate) fn connect(&mut self, bond: &Bond, docs: Vec<DocID>) {
+        if let Some(backup) = &mut self.backup {
+            backup.start(bond, docs);
+        }
     }
 
     /// Keeps, in the store, that the device backs up to the server at
@@ -454,7 +453,9 @@ impl Ports {
 
     /// Stops backing up: the sync thread ends once it hears nothing more.
     pub(crate) fn disconnect(&mut self) {
-        self.sync = None;
+        if let Some(backup) = &mut self.backup {
+            backup.stop();
+        }
     }
 
     /// Sends the store `task`, counting the app as broken if it is gone.
@@ -597,8 +598,8 @@ impl Ports {
     /// Asks the sync thread, if there is one, for `command`, once the store
     /// has done what it was asked before.
     fn back(&self, command: Command) {
-        if let Some(sync) = &self.sync {
-            let _ = sync.send(command);
+        if let Some(backup) = &self.backup {
+            backup.send(command);
         }
     }
 

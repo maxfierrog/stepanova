@@ -1856,7 +1856,7 @@ pub(crate) mod test {
         let (screen, _cmds) = channel();
         let (store, tasks) = channel();
         let (sync, commands) = channel();
-        let ports = Ports::new(screen, store, channel().0).syncing(Some(sync));
+        let ports = Ports::new(screen, store, channel().0).syncing(sync);
         thread::spawn(move || {
             tasks.iter().for_each(|task| {
                 if let Task::Stamp { reply, .. } = task {

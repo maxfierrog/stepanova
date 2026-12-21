@@ -40,6 +40,11 @@ const UNTITLED: &str = "Untitled";
 const DELETING: &str = "deleting";
 const CURSOR: &str = "cursor";
 const SERVED: &str = "served";
+/// The file naming the server backed up to, and the token it gave.
+const BOND: &str = "bond";
+/// The files that named them before, one each.
+const SERVER: &str = "server";
+const TOKEN: &str = "token";
 
 /* API STRUCTURES */
 
@@ -79,6 +84,15 @@ pub(crate) struct Pulled {
     pub(crate) head: Option<Hash>,
 }
 
+/// The server the library backs up to: its address, and the token it
+/// gave the device when they were paired, while they are. Unpair keeps
+/// the address, to pair with again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Bond {
+    pub(crate) token: Option<String>,
+    pub(crate) address: Address,
+}
+
 /* IMPLEMENTATIONS */
 
 impl Store {
@@ -102,39 +116,69 @@ impl Store {
             .unwrap_or(0)
     }
 
-    /// The address of the server the library backs up to, if one is set:
-    /// the `server` file's first line.
-    pub(crate) fn server(&self) -> Option<Address> {
-        Address::parse(&self.line("server")?)
-    }
-
-    /// The token the server gave the device when it was paired, which it
-    /// sends with every request, if it was.
-    pub(crate) fn token(&self) -> Option<String> {
-        self.line("token")
+    /// The server the library backs up to, if one is set; as the two files
+    /// that named it before say, if it was set before they became one.
+    pub(crate) fn bond(&self) -> Option<Bond> {
+        let Ok(text) = fs::read_to_string(self.root.join(BOND)) else {
+            let address = Address::parse(&self.line(SERVER)?)?;
+            let token = self.line(TOKEN);
+            return Some(Bond { token, address });
+        };
+        let mut lines = text.lines().map(str::trim);
+        let address = Address::parse(lines.next()?)?;
+        let token = lines
+            .next()
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned);
+        Some(Bond { token, address })
     }
 
     /// Backs up to the server at `server`, sending `token`, from now on.
     pub(super) fn pair(&self, server: &Address, token: &str) -> Result<()> {
-        replace(
-            &self.root.join("token"),
-            format!("{token}\n").as_bytes(),
-        )?;
-        replace(
-            &self.root.join("server"),
-            format!("{server}\n").as_bytes(),
-        )
+        self.bind(&Bond {
+            token: Some(token.to_owned()),
+            address: server.clone(),
+        })
     }
 
-    /// Forgets the token the server gave.
+    /// Forgets the token the server gave, keeping its address.
     pub(super) fn unpair(&self) -> Result<()> {
-        match fs::remove_file(self.root.join("token")) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+        match self.bond() {
+            Some(bond) => self.bind(&Bond {
+                token: None,
+                ..bond
+            }),
+            None => Ok(()),
         }
     }
 
+    /// Where backing up resumes: the sequence of the feed pulled up to,
+    /// and the documents deleted that the server has yet to take as such.
+    pub(super) fn resume(&self) -> (u64, Vec<DocID>) {
+        (self.cursor(), self.pending())
+    }
+
     /// The first line of the root file `name`, if it has one.
+    /// Keeps `bond` as the server backed up to, in one file, in place of
+    /// any before.
+    fn bind(&self, bond: &Bond) -> Result<()> {
+        let token = bond
+            .token
+            .as_deref()
+            .unwrap_or_default();
+        let text = format!("{}\n{token}\n", bond.address);
+        replace(&self.root.join(BOND), text.as_bytes())?;
+        [SERVER, TOKEN]
+            .into_iter()
+            .try_for_each(|name| {
+                match fs::remove_file(self.root.join(name)) {
+                    Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+                    _ => Ok(()),
+                }
+            })?;
+        Ok(())
+    }
+
     fn line(&self, name: &str) -> Option<String> {
         let text = fs::read_to_string(self.root.join(name)).ok()?;
         let line = text.lines().next()?.trim();

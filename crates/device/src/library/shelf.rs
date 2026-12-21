@@ -172,6 +172,11 @@ impl Shelf {
         self.catalog.arrivals(doc)
     }
 
+    /// The catalog entry of `doc`, hidden or not.
+    pub(crate) fn filed(&self, doc: DocID) -> Option<Meta> {
+        self.catalog.get(doc).cloned()
+    }
+
     /// The catalog entry of `doc`, if the grid shows it.
     pub(crate) fn entry(&self, doc: DocID) -> Option<Meta> {
         self.catalog

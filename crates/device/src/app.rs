@@ -629,7 +629,7 @@ impl App {
     fn ghost(&mut self, origin: &Origin) -> Damage {
         if self
             .shelf
-            .entry(origin.path.doc)
+            .filed(origin.path.doc)
             .is_some()
         {
             return None;
@@ -647,16 +647,17 @@ impl App {
         damage
     }
 
-    /// Leaves the open note and opens `doc`.
+    /// Leaves the open note and opens `doc`, hidden or not, as links lead
+    /// to hidden documents too.
     fn load(&mut self, doc: DocID) -> Damage {
-        self.shelf.entry(doc)?;
+        self.shelf.filed(doc)?;
         let loaded = self.ports.load(doc)?;
         let book = match pdf::media(&loaded.doc) {
             Some(media) => Some(self.ports.book(media)?),
             None => None,
         };
         self.leave(Some(self.settings.thumbs()));
-        let meta = self.shelf.entry(doc)?;
+        let meta = self.shelf.filed(doc)?;
         let (width, open) = (self.size.0, self.settings.opens());
         let meta = self
             .desk
@@ -1410,6 +1411,26 @@ mod test {
             "no working copy to go back to"
         );
         assert_eq!(app.desk.len(), 0, "no ink of its own");
+        drop(app);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_hidden_document_still_opens_by_link() {
+        let (mut app, dir) = stored("hidden");
+        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let doc = app.desk.doc().unwrap();
+        act(&mut app, Event::Swipe(Side::Left).into());
+        assert_eq!(app.view, View::Library);
+        let mut meta = app.shelf.filed(doc).unwrap();
+        meta.hidden = true;
+        app.shelf.file(doc, meta, None);
+        assert!(app.shelf.entry(doc).is_none(), "off the grid");
+        app.follow(Outcome::Open(doc.into(), None));
+        assert_eq!(app.view, View::Note);
+        assert_eq!(app.desk.doc(), Some(doc));
         drop(app);
         let _ = fs::remove_dir_all(dir);
     }

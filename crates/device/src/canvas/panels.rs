@@ -16,7 +16,9 @@
 //! whose parameters, the model tier and the effort, open as the pen's do,
 //! and the prompt, a control that sends the question above a fresh cutoff
 //! (play) or takes back one waiting for its answer (pause), greyed when
-//! there is neither.
+//! there is neither. Out of reach of the server the cutoff and play are
+//! greyed, but pause is not: a question taken back offline is taken back
+//! on the server once it is in reach.
 
 use stepanova_core::hash::Hash as Digest;
 use stepanova_core::session::Effort;
@@ -512,7 +514,8 @@ fn agent<I>(
         .iter()
         .zip(stack.items)
         .for_each(|(slot, area)| {
-            let greyed = past || !agent.cuts;
+            let prompt = matches!(slot, Slot::Prompt(_));
+            let greyed = past || (!agent.cuts && !prompt);
             place(scene, *slot, area, kit, Bar::Agent, greyed)
         });
 }
@@ -748,13 +751,18 @@ mod test {
     use crate::ui::geom::Point;
 
     fn session(kit: &Kit, prompt: Prompt) -> Scene<Id> {
+        offered(kit, Agent { prompt, cuts: true })
+    }
+
+    /// The scene of a session whose agent panel offers `agent`.
+    fn offered(kit: &Kit, agent: Agent) -> Scene<Id> {
         let mut scene = Scene::new();
         view(
             &mut scene,
             (1620, 2160),
             kit,
             (None, &Buffer::default()),
-            (Access::Write, Some(Agent { prompt, cuts: true })),
+            (Access::Write, Some(agent)),
         );
         scene
     }
@@ -770,6 +778,24 @@ mod test {
         assert_eq!(idle, Some(Id::Panel(Bar::Agent)), "greyed, inert");
         let ready = session(&kit, Prompt::Send).hit(prompt);
         assert_eq!(ready, Some(Id::Prompt));
+        let offline = offered(
+            &kit,
+            Agent {
+                prompt: Prompt::Cancel,
+                cuts: false,
+            },
+        );
+        assert_eq!(
+            offline.hit(prompt),
+            Some(Id::Prompt),
+            "pause, offline"
+        );
+        let inert = offline.hit(cutoff);
+        assert_eq!(
+            inert,
+            Some(Id::Panel(Bar::Agent)),
+            "but no cutoff"
+        );
         assert_eq!(
             shown.hit(Point::new(1584, 1018)),
             Some(Id::Grip(Bar::Agent))

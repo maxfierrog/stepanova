@@ -506,22 +506,23 @@ impl Desk {
     /// agent works on: while the session may change and the server is in
     /// reach, the cutoff cuts, and the prompt sends the last turn's
     /// question, if it asks anything (above its cutoff, or all of it if no
-    /// cutoff was drawn), or takes back the one waiting for its answer;
-    /// otherwise nothing does.
+    /// cutoff was drawn); while the session may change, in reach or not,
+    /// the prompt takes back the question waiting for its answer.
     fn agent(&self) -> Option<Agent> {
         if !self.sheet.paper.agent() {
             return None;
         }
-        let cuts = self.sheet.access().writable() && self.online;
+        let writable = self.sheet.access().writable();
+        let cuts = writable && self.online;
         let doc = self.sheet.note.doc();
-        let prompt = match (session::last(doc), cuts) {
-            (Some((_, Turn::Ask(Stage::Pending { .. }))), true) => {
-                Prompt::Cancel
-            },
-            (Some((id, Turn::Ask(Stage::Cut(_) | Stage::Open))), true)
-                if !doc.kids(id).is_empty() =>
+        let prompt = match session::last(doc) {
+            Some((id, Turn::Ask(Stage::Cut(_) | Stage::Open)))
+                if cuts && !doc.kids(id).is_empty() =>
             {
                 Prompt::Send
+            },
+            Some((_, Turn::Ask(Stage::Pending { .. }))) if writable => {
+                Prompt::Cancel
             },
             _ => Prompt::Idle,
         };
@@ -1760,8 +1761,8 @@ pub(crate) mod test {
         desk.link(false, &ports);
         assert_eq!(
             offered(&desk),
-            Some((false, Prompt::Idle)),
-            "sent, out of reach"
+            Some((false, Prompt::Cancel)),
+            "sent, out of reach, and taken back all the same"
         );
     }
 

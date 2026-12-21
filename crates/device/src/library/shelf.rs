@@ -10,7 +10,6 @@
 //! marked, unless a multiselect, its Undo, the About card or the keyboard
 //! is up.
 
-use stepanova_core::geom::Point;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
@@ -20,11 +19,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::Hash;
 
-use crate::canvas::note::Note;
-use crate::canvas::preview;
-use crate::canvas::preview::cover;
-use crate::canvas::preview::preview;
-use crate::canvas::session::Turns;
+use crate::canvas::paper::Paper;
 use crate::library::about;
 use crate::library::about::About;
 use crate::library::catalog::Catalog;
@@ -39,7 +34,6 @@ use crate::os::clock::day;
 use crate::ports::Arrival;
 use crate::ports::Outcome;
 use crate::ports::Ports;
-use crate::reader::pdf;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::paint::Class;
@@ -56,7 +50,6 @@ use crate::ui::token::RADIUS_L;
 use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::viewport::Viewport;
 use crate::ui::widget;
 
 /* CONSTANTS */
@@ -230,32 +223,16 @@ impl Shelf {
                     Open::Last => meta.last,
                     Open::First => None,
                 };
-                let picture = ports.load(doc).and_then(|l| {
-                    let origin = Point::default();
-                    let left = last.map(|v| Viewport::from(v, origin));
-                    if let Some(mut turns) = Turns::new(&l.doc, None) {
-                        let mut note = Note::open(l.doc, Some(turns.shared()));
-                        note.develop(ports);
-                        turns.develop(ports);
-                        note.look(left.unwrap_or(turns.fit(size.0)));
-                        return preview::session(&turns, &note, size);
-                    }
-                    let Some(media) = pdf::media(&l.doc) else {
-                        let view = left.unwrap_or_default();
-                        let mut note = Note::open(l.doc, None);
-                        note.develop(ports);
-                        return preview(&note, view, size.0);
-                    };
-                    let page = last
-                        .and_then(|v| v.page)
-                        .unwrap_or(0) as usize;
-                    ports.covering(Some(doc));
-                    let picture = ports
-                        .book(media)
-                        .and_then(|book| cover(&book, &l.doc, page));
-                    ports.covering(None);
-                    picture
+                ports.covering(Some(doc));
+                let picture = ports.load(doc).and_then(|loaded| {
+                    let mut paper = Paper::of(&loaded.doc, ports)?;
+                    let view = paper.start(last, size.0);
+                    let mut note = paper.note(loaded.doc, view);
+                    note.develop(ports);
+                    paper.develop(ports);
+                    paper.cover(&note, size)
                 });
+                ports.covering(None);
                 match picture {
                     Some(picture) => {
                         self.previews

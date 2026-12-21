@@ -11,7 +11,6 @@
 //! It never touches the panel itself, and the areas reach the screen and the
 //! store only through its ports.
 
-use stepanova_core::glyph::Doc;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
@@ -35,9 +34,7 @@ use crate::canvas::desk;
 use crate::canvas::desk::Desk;
 use crate::canvas::panels;
 use crate::canvas::paper::Paper;
-use crate::canvas::reading::Reading;
 use crate::canvas::selection::Act;
-use crate::canvas::session::Turns;
 use crate::library::about;
 use crate::library::grid;
 use crate::library::picker;
@@ -64,7 +61,6 @@ use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::ports::Report;
-use crate::reader::pdf;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
 use crate::settings::sidebar;
@@ -700,7 +696,8 @@ impl App {
 
     fn session(&mut self) -> Damage {
         self.leave(Some(self.settings.thumbs()));
-        self.desk.session(self.size.0);
+        self.desk
+            .session(self.size.0, &self.ports);
         self.go(View::Note)
     }
 
@@ -741,7 +738,7 @@ impl App {
         let version = self
             .ports
             .version(origin.version.head)?;
-        let paper = self.paper(&version)?;
+        let paper = Paper::of(&version, &self.ports)?;
         self.leave(Some(self.settings.thumbs()));
         let pages = (paper, self.size.0);
         self.desk
@@ -754,27 +751,12 @@ impl App {
         damage
     }
 
-    /// The kind of paper `doc` is, with its book open if it is a PDF and
-    /// its turns arranged if it is a session; nothing if its book cannot be
-    /// opened.
-    fn paper(&self, doc: &Doc) -> Option<Paper> {
-        if let Some(media) = pdf::media(doc) {
-            let book = self.ports.book(media)?;
-            return Some(Paper::Book(Box::new(Reading::new(book))));
-        }
-        let paper = match Turns::new(doc, None) {
-            Some(turns) => Paper::Session(turns),
-            None => Paper::Note,
-        };
-        Some(paper)
-    }
-
     /// Leaves the open note and opens `doc`, hidden or not, as links lead
     /// to hidden documents too.
     fn load(&mut self, doc: DocID) -> Damage {
         self.shelf.filed(doc)?;
         let loaded = self.ports.load(doc)?;
-        let paper = self.paper(&loaded.doc)?;
+        let paper = Paper::of(&loaded.doc, &self.ports)?;
         self.leave(Some(self.settings.thumbs()));
         let meta = self.shelf.filed(doc)?;
         let (width, open) = (self.size.0, self.settings.opens());
@@ -938,6 +920,8 @@ mod test {
     use super::*;
 
     use stepanova_core::meta::Root;
+
+    use crate::canvas::reading::Reading;
     use stepanova_core::session;
     use stepanova_core::session::Answer;
     use stepanova_core::session::Stage;

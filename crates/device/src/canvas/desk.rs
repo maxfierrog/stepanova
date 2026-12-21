@@ -64,9 +64,6 @@ use crate::canvas::panels::Paging;
 use crate::canvas::panels::Prompt;
 use crate::canvas::panels::Tool;
 use crate::canvas::paper::Paper;
-use crate::canvas::preview;
-use crate::canvas::preview::cover;
-use crate::canvas::preview::preview;
 use crate::canvas::selection::Act;
 use crate::canvas::selection::Selection;
 use crate::canvas::session::Turns;
@@ -195,7 +192,7 @@ enum Card {
 /// A past version on view, read-only, in place of the working copy: what
 /// checkpoint `head` holds.
 struct Past {
-    turns: Option<Turns>,
+    paper: Option<Paper>,
     head: Digest,
     note: Note,
 }
@@ -271,13 +268,12 @@ impl Desk {
 
     /// Puts a new AI session on the desk, its first turn open to writing
     /// and fitted to a `width` pixel screen. Leave the old note first.
-    pub(crate) fn session(&mut self, width: i32) {
+    pub(crate) fn session(&mut self, width: i32, ports: &Ports) {
         let blank = blank();
-        let Some(turns) = Turns::new(&blank, None) else {
+        let Some(paper) = Paper::of(&blank, ports) else {
             return;
         };
-        let mut note = Note::open(blank.clone(), Some(turns.shared()));
-        note.look(turns.fit(width));
+        let note = paper.note(blank.clone(), paper.start(None, width));
         self.kit.suit(self.online);
         self.kit.cut = self.asks;
         let entry = Entry::blank();
@@ -291,8 +287,8 @@ impl Desk {
             ..entry
         };
         self.sheet = Sheet {
-            paper: Paper::Session(turns),
             open: true,
+            paper,
             entry,
             note,
             ..Sheet::default()
@@ -327,13 +323,10 @@ impl Desk {
             doc: Some(doc),
             ..Entry::blank()
         };
-        let layout = paper.layout();
-        let mut note = Note::open(loaded.doc, layout);
         let last = meta
             .last
             .filter(|_| matches!(open, Open::Last));
-        let view = paper.start(last, width);
-        note.look(view);
+        let note = paper.note(loaded.doc, paper.start(last, width));
         let asking = session::asking(note.doc());
         let session = matches!(paper, Paper::Session(_));
         self.sheet = Sheet {
@@ -357,14 +350,12 @@ impl Desk {
             None => self.sheet.note.develop(ports),
         }
         let view = self.sheet.note.view();
-        match &mut self.sheet.paper {
-            Paper::Book(reading) => reading.prepare(&view, frame, ports),
-            Paper::Session(turns) => turns.develop(ports),
-            Paper::Note => {},
-        }
+        self.sheet
+            .paper
+            .prepare(&view, frame, ports);
         let past = self.sheet.past.as_mut();
-        if let Some(turns) = past.and_then(|past| past.turns.as_mut()) {
-            turns.develop(ports);
+        if let Some(paper) = past.and_then(|past| past.paper.as_mut()) {
+            paper.prepare(&view, frame, ports);
         }
     }
 
@@ -412,7 +403,8 @@ impl Desk {
             self.sheet.regions = Vec::new();
             return;
         };
-        let title = &self.sheet.entry.meta.title;
+        let meta = &self.sheet.entry.meta;
+        let (title, root) = (&meta.title, meta.root);
         let own = self
             .sheet
             .entry
@@ -424,6 +416,7 @@ impl Desk {
                 title: title.clone(),
                 link: link.clone(),
                 from: doc,
+                root,
             });
         let all: Vec<Arrival> = self
             .sheet
@@ -565,13 +558,12 @@ impl Desk {
             },
             ..Entry::blank()
         };
-        let layout = paper.layout();
         let view = paper.start(None, width);
-        let note = Note::open(version, layout);
+        let note = paper.note(version, view);
         let head = origin.version.head;
         self.sheet = Sheet {
             past: Some(Past {
-                turns: None,
+                paper: None,
                 note,
                 head,
             }),
@@ -635,7 +627,7 @@ impl Desk {
         self.sheet.chosen =
             Selection::drawn(stroke, self.kit.held).and_then(|shape| {
                 let (owner, glyphs) = self.shown().chosen(&shape);
-                let page = self.sheet.paper.book().is_some();
+                let page = self.sheet.paper.whole();
                 let some = page || !glyphs.is_empty();
                 some.then_some(Selection {
                     glyphs,
@@ -658,8 +650,7 @@ impl Desk {
             .spots()
             .map(|spot| spot.at)
             .collect();
-        let writable =
-            self.access().writable() && self.sheet.paper.book().is_none();
+        let writable = self.access().writable() && !self.sheet.paper.whole();
         let entry = self
             .buffer
             .chosen()
@@ -1064,15 +1055,12 @@ impl Desk {
     /// stroke was; elsewhere it stays a stroke.
     fn add(&mut self, stroke: Stroke) -> Option<Area> {
         let doc = self.sheet.note.doc();
-        let marks = match (ink::under(stroke.paint), &mut self.sheet.paper) {
-            (true, Paper::Book(reading)) => reading
-                .pages_mut()
-                .highlight(&stroke)
-                .into_iter()
-                .map(|(page, mark)| (GlyphID::page(page as u32), mark))
-                .collect(),
-            (true, Paper::Session(turns)) => turns.highlight(&stroke, doc),
-            _ => Vec::new(),
+        let marks = match ink::under(stroke.paint) {
+            true => self
+                .sheet
+                .paper
+                .highlight(&stroke, doc),
+            false => Vec::new(),
         };
         if marks.is_empty() {
             return self.sheet.note.add(stroke);
@@ -1256,17 +1244,7 @@ impl Desk {
         thumbs: Option<Open>,
     ) -> Option<(DocID, Meta, Option<Picture>)> {
         self.checkpoint(ports);
-        let shot = match (&self.sheet.paper, thumbs) {
-            (Paper::Session(turns), Some(Open::First)) => {
-                Some(turns.fit(size.0))
-            },
-            (Paper::Session(_), Some(Open::Last)) => {
-                Some(self.sheet.note.view())
-            },
-            _ => None,
-        };
-        let shot = shot.and_then(|view| self.shot(view, size));
-        let sheet = mem::take(&mut self.sheet);
+        let mut sheet = mem::take(&mut self.sheet);
         self.arm(ports);
         let doc = sheet.entry.doc?;
         let view = sheet.note.view();
@@ -1274,21 +1252,15 @@ impl Desk {
             Some(reading) => reading.last(&view),
             None => view.last(None, geom::Point::default()),
         };
-        let content = sheet.note.doc();
-        let picture = shot.or_else(|| {
-            thumbs.and_then(|thumbs| match (sheet.paper.book(), thumbs) {
-                (Some(reading), Open::First) => {
-                    cover(reading.pages().book(), content, 0)
-                },
-                (Some(reading), Open::Last) => {
-                    let page = last.page.unwrap_or(0) as usize;
-                    cover(reading.pages().book(), content, page)
-                },
-                (None, Open::First) => {
-                    preview(&sheet.note, Viewport::default(), size.0)
-                },
-                (None, Open::Last) => preview(&sheet.note, view, size.0),
-            })
+        let shown = thumbs.map(|thumbs| match thumbs {
+            Open::First => sheet.paper.start(None, size.0),
+            Open::Last => view,
+        });
+        let picture = shown.and_then(|shown| {
+            sheet.note.look(shown);
+            sheet
+                .paper
+                .cover(&sheet.note, size)
         });
         let meta = Meta {
             last: Some(last),
@@ -1430,33 +1402,14 @@ impl Desk {
         }
     }
 
-    /// The preview of the note on the desk seen from `view` on a `size`
-    /// screen: painted as the desk paints it, then shrunk.
-    fn shot(&mut self, view: Viewport, size: (i32, i32)) -> Option<Picture> {
-        let Paper::Session(turns) = &self.sheet.paper else {
-            return None;
-        };
-        self.sheet.note.look(view);
-        preview::session(turns, &self.sheet.note, size)
-    }
-
     /// Paints over the strip a book's pages, or a session's ground and
     /// boxes, then stamps the strokes.
     pub(crate) fn paint(&self, strip: &mut Strip) {
         let view = self.sheet.note.view();
         let past = self.sheet.past.as_ref();
-        let shown = past.and_then(|past| past.turns.as_ref());
-        match &self.sheet.paper {
-            Paper::Book(reading) => {
-                reading
-                    .pages()
-                    .paint(&view, &mut strip.pixels());
-            },
-            Paper::Session(turns) => shown
-                .unwrap_or(turns)
-                .paint(&view, strip),
-            Paper::Note => {},
-        }
+        past.and_then(|past| past.paper.as_ref())
+            .unwrap_or(&self.sheet.paper)
+            .paint(&view, strip);
         let px = &mut strip.pixels();
         self.shown().paint(px);
         if let Some(outline) = self
@@ -1639,18 +1592,14 @@ impl Desk {
         if self.shows(head) || (head.is_none() && self.sheet.gone) {
             return None;
         }
-        let session = matches!(self.sheet.paper, Paper::Session(_));
         let past = version.map(|(head, doc)| {
-            let turns = session
-                .then(|| Turns::new(&doc, None))
-                .flatten();
-            let layout = match &turns {
-                Some(turns) => Some(turns.shared()),
-                None => self.sheet.paper.layout(),
-            };
-            let mut note = Note::open(doc, layout);
-            note.look(self.sheet.note.view());
-            Past { turns, note, head }
+            let paper = self.sheet.paper.again(&doc);
+            let view = self.sheet.note.view();
+            let note = paper
+                .as_ref()
+                .unwrap_or(&self.sheet.paper)
+                .note(doc, view);
+            Past { paper, note, head }
         });
         self.sheet.past = past;
         self.sheet.chosen = None;
@@ -1769,7 +1718,11 @@ impl Entry {
 fn row(arrival: &Arrival) -> Row {
     Row {
         title: arrival.title.clone(),
-        line: format!("Note · {}", ago(arrival.link.when)),
+        line: format!(
+            "{} · {}",
+            arrival.root.name(),
+            ago(arrival.link.when)
+        ),
     }
 }
 
@@ -2079,6 +2032,7 @@ pub(crate) mod test {
         desk.arrive(vec![Arrival {
             title: "Notes".into(),
             from: DocID::new([4; 16]),
+            root: Root::Canvas,
             link,
         }]);
         let layout = desk
@@ -2453,7 +2407,7 @@ pub(crate) mod test {
     fn a_session_reaches_the_store_as_one_and_grows_under_low_writing() {
         let (ports, _cmds, tasks) = ports();
         let mut desk = Desk::new(Params::default());
-        desk.session(1620);
+        desk.session(1620, &ports);
         assert_eq!(desk.arrange(), None, "nothing written yet");
         let mark = Mark::ink(Width::Medium, Color::Black);
         let mut ink = Ink::new(mark, desk.sheet.note.view());
@@ -2494,7 +2448,7 @@ pub(crate) mod test {
     fn a_session_is_previewed_as_it_is_seen_ground_and_all() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = Desk::new(Params::default());
-        desk.session(1620);
+        desk.session(1620, &ports);
         desk.retire(1, stroke(), &ports);
         let left = desk.leave(&ports, (1620, 2160), Some(Open::First));
         let (_, _, picture) = left.unwrap();
@@ -2526,7 +2480,7 @@ pub(crate) mod test {
     fn a_past_version_of_a_session_is_drawn_as_it_was() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = Desk::new(Params::default());
-        desk.session(1620);
+        desk.session(1620, &ports);
         desk.link(true, &ports);
         desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
         let before = desk.sheet.note.doc().clone();
@@ -2554,7 +2508,7 @@ pub(crate) mod test {
     fn the_cutoff_is_put_down_where_it_cannot_cut() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = Desk::new(Params::default());
-        desk.session(1620);
+        desk.session(1620, &ports);
         desk.link(true, &ports);
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
@@ -2573,7 +2527,7 @@ pub(crate) mod test {
     fn a_dot_cuts_nothing_and_an_empty_turn_offers_no_send() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = Desk::new(Params::default());
-        desk.session(1620);
+        desk.session(1620, &ports);
         desk.link(true, &ports);
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
@@ -2592,7 +2546,7 @@ pub(crate) mod test {
     fn the_tier_shown_is_the_one_sent() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = Desk::new(Params::default());
-        desk.session(1620);
+        desk.session(1620, &ports);
         desk.link(true, &ports);
         desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
         desk.kit
@@ -2618,7 +2572,7 @@ pub(crate) mod test {
     fn a_cutoff_takes_the_writing_below_it_and_readies_the_prompt() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = Desk::new(Params::default());
-        desk.session(1620);
+        desk.session(1620, &ports);
         desk.link(true, &ports);
         let line = |desk: &Desk, y: i32| {
             let mark = Mark::ink(Width::Medium, Color::Black);

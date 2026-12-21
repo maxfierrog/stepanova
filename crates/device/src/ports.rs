@@ -19,6 +19,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::link::Link;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
 use stepanova_core::path::Selector;
 use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
@@ -141,12 +142,14 @@ pub(crate) struct Location {
 }
 
 /// A link held in another document, or in this one, to the document on
-/// view: the document holding it, that document's title, and the link.
+/// view: the document holding it, that document's title and kind, and the
+/// link.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Arrival {
     pub(crate) title: String,
     pub(crate) link: Link,
     pub(crate) from: DocID,
+    pub(crate) root: Root,
 }
 
 /// The app's channels to the screen and the store.

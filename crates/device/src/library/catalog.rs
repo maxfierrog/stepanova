@@ -118,6 +118,7 @@ impl Catalog {
                     let arrival = Arrival {
                         title: meta.title.clone(),
                         link: link.clone(),
+                        root: meta.root,
                         from: *from,
                     };
                     self.inbound

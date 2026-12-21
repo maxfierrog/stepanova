@@ -23,9 +23,6 @@ use hayro::vello_cpu::TargetInit;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
-use stepanova_core::glyph::Body;
-use stepanova_core::glyph::Doc;
-use stepanova_core::glyph::GlyphID;
 use stepanova_core::hash::Hash;
 
 use std::ops::Deref;
@@ -297,14 +294,6 @@ impl Press<'_> {
             shift,
             size,
         })
-    }
-}
-
-/// The file of `doc`, if it is a PDF.
-pub(crate) fn media(doc: &Doc) -> Option<Hash> {
-    match doc.body(GlyphID::ROOT)? {
-        Body::Pdf(pdf) => Some(pdf.media),
-        _ => None,
     }
 }
 

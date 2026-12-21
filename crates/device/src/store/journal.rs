@@ -201,13 +201,13 @@ fn read(path: &Path) -> io::Result<(Vec<Record>, End)> {
 /// Whether `rest`, all that follows a segment's last whole frame, is a
 /// frame cut short by the end of the file.
 fn torn(rest: &[u8]) -> bool {
-    let Some(len) = rest
+    let short = rest
         .get(..LEN)
         .and_then(|b| b.try_into().ok())
-    else {
-        return true;
-    };
-    LEN + CHECK + u32::from_le_bytes(len) as usize > rest.len()
+        .is_none_or(|len| {
+            LEN + CHECK + u32::from_le_bytes(len) as usize > rest.len()
+        });
+    short && (1..rest.len()).all(|at| next(&rest[at..]).is_none())
 }
 
 fn frame(seq: u64, record: &[u8]) -> Vec<u8> {
@@ -302,6 +302,29 @@ mod test {
         assert!(!rest, "a cut tail leaves nothing unread");
         assert!(fs::metadata(&path).unwrap().len() < size - 3);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn damage_to_a_length_mid_segment_is_kept_and_reported() {
+        let dir = dir("length");
+        let mut journal = Journal::new(&dir);
+        journal.append(1, b"one").unwrap();
+        journal.append(2, b"two").unwrap();
+        journal
+            .append(3, b"three")
+            .unwrap();
+        journal.sync().unwrap();
+        let path = segments(&dir).unwrap()[0].clone();
+        let mut bytes = fs::read(&path).unwrap();
+        let second = frame(1, b"one").len();
+        bytes[second + 3] ^= 0x01;
+        fs::write(&path, &bytes).unwrap();
+        let (records, rest) = Journal::replay(&dir, 0).unwrap();
+        let after = fs::read(&path).unwrap().len();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(records, vec![(1, b"one".to_vec())]);
+        assert_eq!(after, bytes.len(), "nothing cut");
+        assert!(rest, "something is left unread");
     }
 
     #[test]

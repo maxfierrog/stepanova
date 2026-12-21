@@ -37,7 +37,7 @@ use stepanova_core::path::Span;
 
 /// What reads text here: hayro (engine 1), by these rules (version 1).
 pub(crate) const EXTRACTOR: Extractor = Extractor {
-    version: 1,
+    version: 2,
     engine: 1,
 };
 
@@ -92,10 +92,17 @@ pub(crate) fn read(page: &Page<'_>) -> Layer {
         layer: Layer::default(),
         last: None,
     };
+    let meets = |g: &Frame| {
+        g.x0 <= frame.x1
+            && g.x1 >= frame.x0
+            && g.y0 <= frame.y1
+            && g.y1 >= frame.y0
+    };
     reading
         .glyphs
         .into_iter()
-        .for_each(|(c, frame)| lines.push(c, frame));
+        .filter(|(_, glyph)| meets(glyph))
+        .for_each(|(c, glyph)| lines.push(c, glyph.intersect(frame)));
     lines.layer
 }
 
@@ -108,7 +115,7 @@ impl Layer {
     pub(crate) fn spans(
         &self,
         page: u32,
-        hit: impl Fn(&Rect) -> bool,
+        hit: impl Fn(usize, &Rect) -> bool,
     ) -> Vec<Span> {
         let lines: Vec<usize> = self
             .text
@@ -120,7 +127,10 @@ impl Layer {
             })
             .collect();
         let hits: Vec<usize> = (0..self.text.len())
-            .filter(|n| !self.text[*n].is_whitespace() && hit(&self.boxes[*n]))
+            .filter(|n| {
+                !self.text[*n].is_whitespace()
+                    && hit(lines[*n], &self.boxes[*n])
+            })
             .collect();
         let breaks = hits
             .windows(2)
@@ -375,7 +385,7 @@ mod test {
     /// it renumbers stored spans, so it must come with a new version.
     const READ: (Extractor, &str) = (
         Extractor {
-            version: 1,
+            version: 2,
             engine: 1,
         },
         "82b7db64045ca7ec8edaf24ee3a49f157fda22effbf3d9c3b41ff0b063146690",
@@ -422,7 +432,7 @@ mod test {
         let second = layer.boxes[8];
         let last = layer.boxes[18];
         let [span] = layer
-            .spans(3, |r| *r == second || *r == last)
+            .spans(3, |_, r| *r == second || *r == last)
             .try_into()
             .unwrap();
         assert_eq!((span.from, span.to), (8, 19));
@@ -438,7 +448,7 @@ mod test {
         assert_eq!(span.extractor, EXTRACTOR);
         assert!(
             layer
-                .spans(0, |_| false)
+                .spans(0, |_, _| false)
                 .is_empty()
         );
     }
@@ -456,7 +466,7 @@ mod test {
             layer.boxes[at("one")],
             layer.boxes[at("right") + 1],
         );
-        let spans = layer.spans(0, |r| *r == left || *r == right);
+        let spans = layer.spans(0, |_, r| *r == left || *r == right);
         let exact: Vec<&str> = spans
             .iter()
             .map(|s| s.quote.exact.as_str())

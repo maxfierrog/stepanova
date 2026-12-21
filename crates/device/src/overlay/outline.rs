@@ -106,25 +106,30 @@ fn section(entries: &[Heading], page: usize) -> Option<usize> {
     entries
         .iter()
         .enumerate()
-        .filter(|(_, e)| e.depth == 0 && e.page.is_some_and(|p| p <= page))
+        .filter(|(_, e)| e.page.is_some_and(|p| p <= page))
         .map(|(n, _)| n)
         .next_back()
 }
 
-/// The first entry to show: the first, unless the entries up to the
-/// section being read take more than `room`; then that section.
+/// The first entry to show: as early as keeps the entry being read in the
+/// top half of `room`, and no later than keeps the card full to the end.
 fn start(entries: &[Heading], current: Option<usize>, room: i32) -> usize {
+    let span = |from: usize, to: usize| -> i32 {
+        entries[from..to]
+            .iter()
+            .map(height)
+            .sum()
+    };
     let Some(current) = current else {
         return 0;
     };
-    let before: i32 = entries[..=current]
-        .iter()
-        .map(height)
-        .sum();
-    match before <= room {
-        true => 0,
-        false => current,
-    }
+    let centred = (0..=current)
+        .find(|s| span(*s, current + 1) <= room / 2)
+        .unwrap_or(current);
+    let full = (0..entries.len())
+        .find(|s| span(*s, entries.len()) <= room)
+        .unwrap_or(0);
+    centred.min(full)
 }
 
 fn height(entry: &Heading) -> i32 {
@@ -284,6 +289,60 @@ mod test {
                 .iter()
                 .any(|node| node.id == Id::Entry(0))
         );
+    }
+
+    #[test]
+    fn a_chapter_under_a_single_root_is_shown() {
+        let root = Heading {
+            title: "A Book".to_owned(),
+            page: Some(0),
+            depth: 0,
+        };
+        let chapters = (0..60).map(|n| Heading {
+            title: format!("Chapter {n}"),
+            page: Some(n * 10),
+            depth: 1,
+        });
+        let entries: Vec<Heading> = std::iter::once(root)
+            .chain(chapters)
+            .collect();
+        let mut scene: Scene<Id> = Scene::new();
+        view(&mut scene, (1620, 2160), "Book", &entries, 455);
+        let shown = |n| {
+            scene
+                .nodes()
+                .iter()
+                .any(|node| node.id == Id::Entry(n))
+        };
+        let count = (0..entries.len())
+            .filter(|n| shown(*n))
+            .count();
+        assert!(
+            shown(46),
+            "chapter 45 is in view ({count} entries shown)"
+        );
+    }
+
+    #[test]
+    fn the_last_chapter_of_a_long_outline_fills_the_card() {
+        let chapters: Vec<Heading> = (0..60)
+            .map(|n| Heading {
+                title: format!("Chapter {n}"),
+                page: Some(n * 10),
+                depth: 0,
+            })
+            .collect();
+        let mut scene: Scene<Id> = Scene::new();
+        view(&mut scene, (1620, 2160), "Long", &chapters, 595);
+        let count = (0..60)
+            .filter(|n| {
+                scene
+                    .nodes()
+                    .iter()
+                    .any(|node| node.id == Id::Entry(*n))
+            })
+            .count();
+        assert!(count > 10, "only {count} entries shown");
     }
 
     #[test]

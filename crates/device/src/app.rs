@@ -421,12 +421,11 @@ impl App {
 
     fn press(&mut self, at: Point) -> Damage {
         match self.hit(at) {
-            Some(Id::Grid(grid::Id::Doc(doc))) => {
+            Some(Id::Grid(grid::Id::Doc(doc))) if !self.shelf.selecting() => {
                 self.shelf.press(doc);
                 None
             },
-            Some(Id::Select(select::Id::Undo)) => self.tap(at),
-            _ => None,
+            _ => self.tap(at),
         }
     }
 
@@ -825,6 +824,18 @@ mod test {
         act(&mut app, Event::Swipe(Side::Left).into());
         while tasks.try_recv().is_ok() {}
         (app, tasks)
+    }
+
+    #[test]
+    fn a_held_touch_on_a_control_acts_as_a_tap() {
+        let (mut app, _rx, _tasks) = app();
+        act(&mut app, Event::Swipe(Side::Right).into());
+        assert_eq!(app.view, View::Picker);
+        act(&mut app, Event::Press(BLANK).into());
+        assert_eq!(app.view, View::Note, "a held Blank opens a note");
+        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Event::Press(UNDO).into());
+        assert_eq!(app.desk.len(), 0, "a held Undo undoes");
     }
 
     #[test]

@@ -157,20 +157,47 @@ impl Pages {
             .entry(page)
             .or_insert_with(|| book.text(page));
         let (across, up) = (stroke.brush.max.0, stroke.brush.max.0 / 2);
-        let hit = |r: &Rect| {
-            let band = Rect {
-                min: geom::Point::new(
-                    Sp(r.min.x.0 - across),
-                    Sp(r.min.y.0 - up),
-                ),
-                max: geom::Point::new(
-                    Sp(r.max.x.0 + across),
-                    Sp(r.max.y.0 + up),
-                ),
-            };
+        let band = |r: &Rect| Rect {
+            min: geom::Point::new(Sp(r.min.x.0 - across), Sp(r.min.y.0 - up)),
+            max: geom::Point::new(Sp(r.max.x.0 + across), Sp(r.max.y.0 + up)),
+        };
+        let gap = |r: &Rect, p: &geom::Point| {
+            (r.min.y.0 - p.y.0)
+                .max(p.y.0 - r.max.y.0)
+                .max(0)
+        };
+        let lines: Vec<usize> = layer
+            .text
+            .iter()
+            .scan(0, |line, c| {
+                let here = *line;
+                *line += usize::from(*c == '\n');
+                Some(here)
+            })
+            .collect();
+        let glyphs: Vec<(&Rect, usize)> = layer
+            .boxes
+            .iter()
+            .zip(&lines)
+            .zip(&layer.text)
+            .filter(|(_, c)| **c != '\n')
+            .map(|((r, line), _)| (r, *line))
+            .collect();
+        let nearest: Vec<Option<usize>> = spots
+            .iter()
+            .map(|p| {
+                glyphs
+                    .iter()
+                    .filter(|(r, _)| band(r).holds(*p))
+                    .min_by_key(|(r, _)| gap(r, p))
+                    .map(|(_, line)| *line)
+            })
+            .collect();
+        let hit = |line: usize, r: &Rect| {
             spots
                 .iter()
-                .any(|p| band.holds(*p))
+                .zip(&nearest)
+                .any(|(p, near)| *near == Some(line) && band(r).holds(*p))
         };
         let paint = stroke.paint;
         let Ok(number) = u32::try_from(page) else {
@@ -344,6 +371,54 @@ mod test {
         assert!(
             queue.try_recv().is_ok(),
             "a half-pixel move renders again"
+        );
+    }
+
+    #[test]
+    fn a_two_finger_pan_by_whole_pixels_renders_nothing_again() {
+        let bytes = Bytes::new(letter(3));
+        let book = Book::open(bytes, Hash::of(b"3")).unwrap();
+        let layout = Layout::column(&book.sizes());
+        let mut pages = Pages::new(book, layout);
+        let (jobs, queue) = channel();
+        let ports = Ports::new(channel().0, channel().0, jobs);
+        let frame = Area::sized(0, 0, 1620, 2160);
+        let mut view =
+            Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
+        let serve = |pages: &mut Pages, view: &Viewport| -> usize {
+            pages.prepare(view, frame, &ports);
+            let asked: Vec<Job> = queue.try_iter().collect();
+            asked.iter().for_each(|job| {
+                let raster = pages
+                    .book()
+                    .render(job.page, job.scale, job.window, job.shift)
+                    .unwrap();
+                let (media, page, zoom) = (job.media, job.page, job.zoom);
+                pages.accept(Done {
+                    raster,
+                    media,
+                    page,
+                    zoom,
+                });
+            });
+            asked.len()
+        };
+        serve(&mut pages, &view);
+        let again: Vec<(i32, usize)> = (1..=12)
+            .map(|dx| {
+                let from = [Point::new(700, 900), Point::new(700, 1300)];
+                let to = [
+                    Point::new(700 + dx, 900),
+                    Point::new(700 + dx, 1300),
+                ];
+                view = view.pinch(from, to);
+                (dx, serve(&mut pages, &view))
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        assert!(
+            again.is_empty(),
+            "pans by whole pixels rendered pages again: {again:?}"
         );
     }
 

@@ -69,6 +69,7 @@ const READS: [u32; 1] = [1];
 const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
+const SUSPECT: &str = "suspect";
 const RANDOM: &str = "/dev/urandom";
 
 /* ENUMERATIONS */
@@ -233,20 +234,34 @@ impl Store {
     pub(crate) fn coverless(&self) -> HashSet<DocID> {
         let list = self.root.join(COVERLESS);
         let mark = self.root.join(COVERING);
+        let suspect = self.root.join(SUSPECT);
+        let named = |path: &Path| {
+            fs::read_to_string(path)
+                .ok()
+                .and_then(|text| DocID::parse(text.trim()))
+        };
         let mut docs: HashSet<DocID> = fs::read_to_string(&list)
             .unwrap_or_default()
             .lines()
             .filter_map(DocID::parse)
             .collect();
-        let Some(doc) = fs::read_to_string(&mark)
-            .ok()
-            .and_then(|text| DocID::parse(text.trim()))
-        else {
+        let Some(doc) = named(&mark) else {
+            let _ = fs::remove_file(&suspect);
             return docs;
         };
+        if named(&suspect) != Some(doc) {
+            say(format_args!(
+                "stepanova: store: drawing {doc}'s preview stopped the last \
+                 run; it is tried once more"
+            ));
+            if replace(&suspect, doc.to_string().as_bytes()).is_ok() {
+                let _ = fs::remove_file(mark);
+            }
+            return docs;
+        }
         say(format_args!(
-            "stepanova: store: drawing {doc}'s preview stopped the last \
-             run; its previews are no longer drawn"
+            "stepanova: store: drawing {doc}'s preview stopped the last two \
+             runs; its previews are no longer drawn"
         ));
         docs.insert(doc);
         let lines: Vec<String> = docs
@@ -259,6 +274,7 @@ impl Store {
         );
         if kept.is_ok() {
             let _ = fs::remove_file(mark);
+            let _ = fs::remove_file(suspect);
         }
         docs
     }
@@ -1111,7 +1127,7 @@ mod test {
     }
 
     #[test]
-    fn a_preview_that_stopped_the_process_is_never_drawn_again() {
+    fn a_preview_that_stopped_two_runs_in_a_row_is_never_drawn_again() {
         let dir = root("coverless");
         let doc = fresh();
         let store = Store::open(&dir).unwrap();
@@ -1119,8 +1135,29 @@ mod test {
         fs::write(store.mark(), doc.to_string()).unwrap();
         drop(store);
         let store = Store::open(&dir).unwrap();
-        assert!(store.coverless().contains(&doc));
+        assert!(
+            store.coverless().is_empty(),
+            "one stop is forgiven"
+        );
         assert!(!store.mark().exists(), "the mark is taken up");
+        drop(store);
+        let store = Store::open(&dir).unwrap();
+        assert!(store.coverless().is_empty());
+        fs::write(store.mark(), doc.to_string()).unwrap();
+        drop(store);
+        let store = Store::open(&dir).unwrap();
+        assert!(
+            store.coverless().is_empty(),
+            "a clean run in between"
+        );
+        fs::write(store.mark(), doc.to_string()).unwrap();
+        drop(store);
+        let store = Store::open(&dir).unwrap();
+        assert!(
+            store.coverless().contains(&doc),
+            "two in a row are not"
+        );
+        assert!(!store.mark().exists());
         drop(store);
         let store = Store::open(&dir).unwrap();
         assert!(

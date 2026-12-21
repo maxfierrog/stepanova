@@ -67,8 +67,9 @@ impl Viewport {
         let zoom = (i64::from(span) * i64::from(FULL) / full) as u32;
         let zoom = zoom.clamp(ZOOM.0, ZOOM.1);
         let scale = Scale::zoom(zoom);
-        let x = -scale.sp(at.x.into()).0;
-        let y = -scale.sp(at.y.into()).0;
+        let half = scale.sp(1).0 / 2;
+        let x = -scale.sp(at.x.into()).0 - half;
+        let y = -scale.sp(at.y.into()).0 - half;
         Self {
             origin: geom::Point::new(Sp(x), Sp(y)),
             zoom,

@@ -32,6 +32,7 @@ use crate::edit::Outcome;
 use crate::edit::Refusal;
 use crate::geom::LIMIT;
 use crate::geom::Point;
+use crate::geom::Rect;
 use crate::geom::Sp;
 use crate::hash::Hash;
 use crate::path::Span;
@@ -544,10 +545,16 @@ fn placed(body: &Body, parent: GlyphID) -> bool {
     };
     let quads = &highlight.span.quads;
     let page = parent.number();
+    let near = |sp: Sp| sp.0.unsigned_abs() < LIMIT.unsigned_abs();
+    let inside = |r: &Rect| {
+        [r.min.x, r.min.y, r.max.x, r.max.y]
+            .into_iter()
+            .all(near)
+    };
     !quads.is_empty()
         && quads
             .iter()
-            .all(|(n, _)| Some(*n) == page)
+            .all(|(n, r)| Some(*n) == page && inside(r))
 }
 
 /// Whether every glyph below the top of `tree` is a kind its parent

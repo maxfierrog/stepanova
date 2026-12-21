@@ -192,12 +192,13 @@ impl Shelf {
                         let view = view.unwrap_or_default();
                         return preview(&Note::open(l.doc, None), view, size.0);
                     };
-                    let book = ports.book(media)?;
                     let page = last
                         .and_then(|v| v.page)
-                        .unwrap_or(0);
+                        .unwrap_or(0) as usize;
                     ports.covering(Some(doc));
-                    let picture = cover(&book, &l.doc, page as usize);
+                    let picture = ports
+                        .book(media)
+                        .and_then(|book| cover(&book, &l.doc, page));
                     ports.covering(None);
                     picture
                 });
@@ -616,13 +617,26 @@ mod test {
     use super::*;
 
     use stepanova_core::codec::Ext;
+    use stepanova_core::glyph::Arrange;
+    use stepanova_core::glyph::Body;
+    use stepanova_core::glyph::Doc;
+    use stepanova_core::glyph::Pdf;
+    use stepanova_core::hash::Hash as Digest;
 
+    use std::env;
+    use std::fs;
+    use std::fs::File;
+    use std::process;
     use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
+    use std::thread;
 
     use stepanova_core::version::Stamp;
 
     use crate::library::select::Action;
+    use crate::os::map::Map;
+    use crate::reader::pdf::test::letter;
+    use crate::store::docs::Loaded;
 
     const DOC: DocID = DocID::new([7; 16]);
 
@@ -778,5 +792,61 @@ mod test {
         shelf.press(DOC);
         shelf.pick(DOC);
         assert!(!shelf.selecting());
+    }
+
+    #[test]
+    fn the_mark_is_up_while_a_file_is_read_and_parsed() {
+        let dir = env::temp_dir().join(format!("mark-{}", process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (file, mark) = (dir.join("object"), dir.join("covering"));
+        fs::write(&file, letter(1)).unwrap();
+        let media = Digest::of(b"object");
+        let doc = DocID::new([9; 16]);
+        let meta = Meta {
+            title: "Bad".to_owned(),
+            ext: Ext::default(),
+            mints: Vec::new(),
+            created: Stamp(1),
+            opened: Stamp(1),
+            hidden: false,
+            locked: false,
+            pages: Some(1),
+            last: None,
+        };
+        let (store, tasks) = channel();
+        let (seen, marks) = channel();
+        let (path, watch) = (file.clone(), mark.clone());
+        thread::spawn(move || {
+            tasks
+                .iter()
+                .for_each(|task| match task {
+                    Task::Load { reply, .. } => {
+                        let arrange = Arrange::Column;
+                        let body = Body::Pdf(Pdf { media, arrange });
+                        let doc = Doc::new(body);
+                        let _ = reply.send(Some(Loaded { doc, seq: 0 }));
+                    },
+                    Task::Media { reply, .. } => {
+                        let _ = seen.send(watch.exists());
+                        let map =
+                            Map::new(&File::open(&path).unwrap()).unwrap();
+                        let _ = reply.send(Some(map));
+                    },
+                    _ => {},
+                })
+        });
+        let ports =
+            Ports::new(channel().0, store, channel().0).marking(mark.clone());
+        let mut shelf = Shelf::new(vec![(doc, meta)]);
+        shelf.fill(&ports, (1620, 2160), Open::First);
+        let drawn = shelf.previews.contains_key(&doc);
+        let marked = marks.recv().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(drawn, "the preview is drawn");
+        assert!(
+            marked,
+            "a fault opening the file spares it next start"
+        );
+        assert!(!mark.exists(), "and the mark is down after");
     }
 }

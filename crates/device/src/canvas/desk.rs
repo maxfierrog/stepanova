@@ -513,12 +513,15 @@ pub(crate) mod test {
 
     use std::sync::Arc;
 
+    use stepanova_core::codec::open;
+    use stepanova_core::codec::seal;
     use stepanova_core::edit::Edit;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::Doc;
     use stepanova_core::glyph::Pdf;
+    use stepanova_core::glyph::Tree;
     use stepanova_core::hash::DocID;
     use stepanova_core::hash::Hash;
     use stepanova_core::version::Stamp;
@@ -813,6 +816,61 @@ pub(crate) mod test {
                 _ => None,
             });
         assert_eq!(quads, Some(1), "one line, not two");
+    }
+
+    #[test]
+    fn a_highlighter_just_under_a_line_of_body_text_stays_on_it() {
+        let (ports, _cmds, _tasks) = ports();
+        let content = "BT /F1 10 Tf 72 700 Td (first line of text) Tj ET \
+                       BT /F1 10 Tf 72 688 Td (second line of text) Tj ET";
+        let mut desk = opened(page(content));
+        let under = row(&desk, 94.5);
+        let stroke = highlighter(
+            &desk,
+            Point::new(300, under),
+            Point::new(400, under),
+        );
+        desk.retire(1, stroke, &ports);
+        let quads = inserted(desk.note.drain())
+            .into_iter()
+            .find_map(|body| match body {
+                Body::Highlight(mark) => {
+                    Some((mark.span.quads.len(), mark.span.quote.exact))
+                },
+                _ => None,
+            });
+        assert_eq!(
+            quads.as_ref().map(|q| q.0),
+            Some(1),
+            "a stroke half a point under the first line: {quads:?}"
+        );
+    }
+
+    #[test]
+    fn a_highlight_of_a_huge_glyph_still_loads() {
+        let (ports, _cmds, _tasks) = ports();
+        let content = "BT /F1 20 Tf 72 700 Td (Outer measure) Tj ET \
+                       BT /F1 100000000000000 Tf 72 600 Td (X) Tj ET";
+        let mut desk = opened(page(content));
+        let stroke = highlighter(
+            &desk,
+            Point::new(300, 1500),
+            Point::new(450, 1500),
+        );
+        desk.retire(1, stroke, &ports);
+        let edits = desk.note.drain();
+        let record = open::<Edit>(&seal(&edits[0]));
+        let tree = open::<Tree>(&seal(&desk.note.doc().tree()));
+        assert!(
+            record.is_ok(),
+            "the record replays: {:?}",
+            record.err()
+        );
+        assert!(
+            tree.is_ok(),
+            "the checkpoint opens: {:?}",
+            tree.err()
+        );
     }
 
     #[test]

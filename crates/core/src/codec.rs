@@ -21,8 +21,9 @@ use crate::hash::Hash;
 /// older build would not keep, so stores can tell old bytes and older
 /// builds refuse what they would misread. Revision 2 adds highlights
 /// (`Body::Highlight`, `Rect`, and `Span`); revision 3 adds versions to
-/// catalog entries, whose heads an older build would sweep away.
-pub const REVISION: u32 = 3;
+/// catalog entries, whose heads an older build would sweep away; revision
+/// 4 adds a glyph's place in its parent.
+pub const REVISION: u32 = 4;
 
 const CRITICAL: u16 = 1;
 

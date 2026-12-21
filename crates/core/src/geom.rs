@@ -3,7 +3,8 @@
 //! Document coordinates. Positions and lengths are integers in sp, 1/65536 of
 //! a PostScript point, fine enough that PDF, formula, and CSS lengths all
 //! convert exactly. A [`Scale`] maps sp to panel pixels and back; a pixel
-//! stored as sp always maps back to the same pixel.
+//! stored as sp always maps back to the same pixel. A [`Place`] is where a
+//! glyph sits in its parent: an exact scale, then a move.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -47,6 +48,18 @@ pub struct Rect {
     pub min: Point,
     /// Its bottom right corner, just outside it.
     pub max: Point,
+}
+
+/// Where a glyph sits in its parent: its points scale by `num / den`, then
+/// move by `(dx, dy)`, as `floor(p × num / den) + d`. It is kept reduced,
+/// so equal places have equal bytes, and never composed: each level of a
+/// tree applies its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Place {
+    num: u32,
+    den: u32,
+    dx: Sp,
+    dy: Sp,
 }
 
 /// A mapping from sp to pixels: `px = floor(sp × num / den)`.
@@ -95,6 +108,76 @@ impl Scale {
     /// Pixels per sp, as a numerator over a denominator.
     pub fn ratio(&self) -> (i64, i64) {
         (self.num, self.den)
+    }
+}
+
+impl Place {
+    /// Where a glyph sits unscaled and unmoved.
+    pub const IDENTITY: Place = Place {
+        num: 1,
+        den: 1,
+        dx: Sp(0),
+        dy: Sp(0),
+    };
+
+    /// The place that scales by `num / den`, then moves by `by`; none if
+    /// either is zero.
+    pub fn new(num: u32, den: u32, by: Point) -> Option<Place> {
+        if num == 0 || den == 0 {
+            return None;
+        }
+        let common = gcd(num, den);
+        Some(Place {
+            num: num / common,
+            den: den / common,
+            dx: by.x,
+            dy: by.y,
+        })
+    }
+
+    /// Point `p` of the glyph, in its parent.
+    pub fn apply(&self, p: Point) -> Point {
+        let along = |v: Sp, d: Sp| {
+            let scaled = (i128::from(v.0) * i128::from(self.num))
+                .div_euclid(i128::from(self.den));
+            Sp(clamp(scaled + i128::from(d.0)))
+        };
+        Point::new(along(p.x, self.dx), along(p.y, self.dy))
+    }
+
+    /// The point of the glyph at point `p` of its parent: the inverse of
+    /// [`Place::apply`], rounding up, so applying it lands within one step
+    /// of the scale of `p`: an sp, or `num / den` rounded up if larger.
+    pub fn local(&self, p: Point) -> Point {
+        let back = |v: Sp, d: Sp| {
+            let moved =
+                (i128::from(v.0) - i128::from(d.0)) * i128::from(self.den);
+            let up = -(-moved).div_euclid(i128::from(self.num));
+            Sp(clamp(up))
+        };
+        Point::new(back(p.x, self.dx), back(p.y, self.dy))
+    }
+}
+
+impl Encode for Place {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(u64::from(self.num));
+        w.uint(u64::from(self.den));
+        w.put(&self.dx);
+        w.put(&self.dy);
+    }
+}
+
+impl Decode for Place {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let mut part = || u32::try_from(r.uint()?).map_err(|_| Error::Range);
+        let (num, den) = (part()?, part()?);
+        let (dx, dy): (Sp, Sp) = (r.get()?, r.get()?);
+        let canonical = num > 0 && den > 0 && gcd(num, den) == 1;
+        match canonical {
+            true => Ok(Place { num, den, dx, dy }),
+            false => Err(Error::Range),
+        }
     }
 }
 
@@ -152,9 +235,69 @@ impl Decode for Rect {
     }
 }
 
+/// The greatest common divisor of `a` and `b`.
+fn gcd(a: u32, b: u32) -> u32 {
+    match b {
+        0 => a,
+        b => gcd(b, a % b),
+    }
+}
+
+/// `v` brought within the coordinate limit.
+fn clamp(v: i128) -> i64 {
+    let limit = i128::from(LIMIT) - 1;
+    v.clamp(-limit, limit) as i64
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use crate::codec::Reader;
+
+    #[test]
+    fn places_scale_by_floor_and_local_undoes_them_within_an_sp() {
+        let p = |x, y| Point::new(Sp(x), Sp(y));
+        assert_eq!(Place::IDENTITY.apply(p(-7, 9)), p(-7, 9));
+        let half = Place::new(2, 4, p(100, -100)).unwrap();
+        assert_eq!(
+            half,
+            Place::new(1, 2, p(100, -100)).unwrap(),
+            "reduced"
+        );
+        assert_eq!(
+            half.apply(p(-3, 3)),
+            p(98, -99),
+            "floor, not truncation"
+        );
+        [(7, 3, 3), (3, 7, 1), (1, 1, 1)]
+            .into_iter()
+            .for_each(|(num, den, step)| {
+                let place = Place::new(num, den, p(-11, 5)).unwrap();
+                (-40..40).for_each(|x| {
+                    let back = place.apply(place.local(p(x, -x)));
+                    assert!((back.x.0 - x).abs() <= step);
+                    assert!((back.y.0 + x).abs() <= step);
+                });
+            });
+        assert_eq!(Place::new(0, 3, p(0, 0)), None);
+    }
+
+    #[test]
+    fn only_reduced_places_decode() {
+        let encode = |num: u64, den: u64| {
+            let mut w = Writer::new();
+            w.uint(num);
+            w.uint(den);
+            w.put(&Sp(1));
+            w.put(&Sp(2));
+            w.finish()
+        };
+        let decode = |bytes: Vec<u8>| Reader::new(&bytes).get::<Place>();
+        assert!(decode(encode(3, 2)).is_ok());
+        assert_eq!(decode(encode(4, 2)), Err(Error::Range));
+        assert_eq!(decode(encode(0, 1)), Err(Error::Range));
+    }
 
     #[test]
     fn pixels_round_trip_through_sp() {

@@ -12,6 +12,7 @@ use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::digest::digest;
 use stepanova_core::edit::Edit;
+use stepanova_core::geom::Place;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
@@ -95,11 +96,13 @@ fn highlight() -> Highlight {
 
 fn samples() -> Vec<(&'static str, Vec<u8>)> {
     let note = Tree {
+        place: Place::IDENTITY,
         kids: vec![Tree::leaf(GlyphID(1), Body::Stroke(stroke()))],
         id: GlyphID::ROOT,
         body: Body::Canvas,
     };
     let page = Tree {
+        place: Place::IDENTITY,
         kids: vec![Tree::leaf(
             GlyphID(2),
             Body::Highlight(highlight()),
@@ -108,12 +111,21 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         body: Body::Page,
     };
     let pdf = Tree {
+        place: Place::IDENTITY,
         kids: vec![page],
         id: GlyphID::ROOT,
         body: Body::Pdf(Pdf {
             media: Hash::of(b"pdf"),
             arrange: Arrange::Column,
         }),
+    };
+    let placed = Tree {
+        place: Place::new(2, 3, point(-40, 1 << 20)).unwrap(),
+        ..Tree::leaf(GlyphID(1), Body::Stroke(stroke()))
+    };
+    let placed = Tree {
+        kids: vec![placed],
+        ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
     };
     let insert = Edit::Insert {
         tree: Tree::leaf(GlyphID(1), Body::Stroke(stroke())),
@@ -215,6 +227,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("refs", seal(&refs)),
         ("versioned meta", seal(&versioned)),
         ("printed meta", seal(&printed)),
+        ("placed tree", seal(&placed)),
     ]
 }
 
@@ -226,7 +239,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 3;
+const PINNED: u32 = 4;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -245,7 +258,7 @@ fn vectors() -> Vec<(&'static str, &'static str, &'static str)> {
 /// The bytes the decoder for `name`'s kind writes back for `bytes`.
 fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     match name {
-        "note tree" | "pdf tree" => open::<Tree>(bytes)
+        "note tree" | "pdf tree" | "placed tree" => open::<Tree>(bytes)
             .ok()
             .map(|v| seal(&v)),
         "insert" | "remove" | "batch" => open::<Edit>(bytes)

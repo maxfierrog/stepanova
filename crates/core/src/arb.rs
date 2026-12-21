@@ -14,6 +14,7 @@ use crate::codec::open;
 use crate::codec::seal;
 use crate::digest::Print;
 use crate::edit::Edit;
+use crate::geom::Place;
 use crate::geom::Point;
 use crate::geom::Rect;
 use crate::geom::Sp;
@@ -56,6 +57,14 @@ fn sp() -> impl Strategy<Value = Sp> {
 
 fn point() -> impl Strategy<Value = Point> {
     (sp(), sp()).prop_map(|(x, y)| Point::new(x, y))
+}
+
+fn place() -> impl Strategy<Value = Place> {
+    let scaled = (1..9u32, 1..9u32, point())
+        .prop_filter_map("a place", |(num, den, by)| {
+            Place::new(num, den, by)
+        });
+    prop_oneof![3 => Just(Place::IDENTITY), 1 => scaled]
 }
 
 fn paint() -> impl Strategy<Value = Paint> {
@@ -119,9 +128,12 @@ fn body() -> impl Strategy<Value = Body> {
 
 fn edit() -> impl Strategy<Value = Edit> {
     let one = prop_oneof![
-        3 => (1..40u64, body(), 0..4u32, 0..4u64).prop_map(
-            |(id, body, at, parent)| Edit::Insert {
-                tree: Tree::leaf(GlyphID(id), body),
+        3 => (1..40u64, body(), place(), 0..4u32, 0..4u64).prop_map(
+            |(id, body, place, at, parent)| Edit::Insert {
+                tree: Tree {
+                    place,
+                    ..Tree::leaf(GlyphID(id), body)
+                },
                 parent: GlyphID(parent),
                 at,
             }

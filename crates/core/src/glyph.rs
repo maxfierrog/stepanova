@@ -31,6 +31,7 @@ use crate::edit::Edit;
 use crate::edit::Outcome;
 use crate::edit::Refusal;
 use crate::geom::LIMIT;
+use crate::geom::Place;
 use crate::geom::Point;
 use crate::geom::Rect;
 use crate::geom::Sp;
@@ -49,6 +50,7 @@ const PAGE: u64 = 3;
 const PDF: u64 = 2;
 const PAGES: u64 = 1 << 63;
 const DEPTH: u8 = 64;
+const PLACE: u16 = 2;
 
 /* ENUMERATIONS */
 
@@ -150,6 +152,8 @@ pub struct Stroke {
 pub struct Tree {
     /// Its kids, in order.
     pub kids: Vec<Tree>,
+    /// Where it sits in its parent.
+    pub place: Place,
     /// The glyph's id.
     pub id: GlyphID,
     /// What it is.
@@ -168,6 +172,7 @@ pub struct Doc {
 #[derive(Clone, Debug)]
 struct Node {
     kids: Vec<GlyphID>,
+    place: Place,
     up: GlyphID,
     body: Body,
 }
@@ -245,6 +250,7 @@ impl Tree {
     /// A glyph without kids.
     pub fn leaf(id: GlyphID, body: Body) -> Self {
         Self {
+            place: Place::IDENTITY,
             kids: Vec::new(),
             body,
             id,
@@ -256,6 +262,7 @@ impl Doc {
     /// A document holding only a root of kind `root`.
     pub fn new(root: Body) -> Self {
         let node = Node {
+            place: Place::IDENTITY,
             up: GlyphID::ROOT,
             kids: Vec::new(),
             body: root,
@@ -270,6 +277,9 @@ impl Doc {
     pub fn from(tree: Tree, next: u64) -> Outcome<Self> {
         if tree.id != GlyphID::ROOT {
             return Err(Refusal::Taken(tree.id));
+        }
+        if tree.place != Place::IDENTITY {
+            return Err(Refusal::Rejects(GlyphID::ROOT));
         }
         let mut doc = Self::new(tree.body);
         doc.next = next.max(1);
@@ -343,7 +353,7 @@ impl Doc {
                 .get(&parent)
                 .ok_or(Refusal::Missing(parent))?,
         };
-        let placed = placed(&tree.body, parent);
+        let placed = placed(&tree.body, parent) && unplaced(tree);
         let fits = accepts(&host.body, &tree.body) && nests(tree) && placed;
         if !fits || at as usize > host.kids.len() {
             return Err(Refusal::Rejects(parent));
@@ -391,6 +401,7 @@ impl Doc {
             .body;
         let pdf = matches!(root, Body::Pdf(_));
         (pdf && !self.nodes.contains_key(&id)).then(|| Node {
+            place: Place::IDENTITY,
             up: GlyphID::ROOT,
             kids: Vec::new(),
             body: Body::Page,
@@ -494,6 +505,7 @@ impl Doc {
                 .map(|k| k.id)
                 .collect(),
             body: tree.body.clone(),
+            place: tree.place,
             up,
         };
         self.nodes.insert(tree.id, node);
@@ -513,6 +525,7 @@ impl Doc {
                 .map(|k| self.extract(*k))
                 .collect(),
             body: node.body.clone(),
+            place: node.place,
             id,
         }
     }
@@ -555,6 +568,12 @@ fn placed(body: &Body, parent: GlyphID) -> bool {
         && quads
             .iter()
             .all(|(n, r)| Some(*n) == page && inside(r))
+}
+
+/// Whether no page in `tree` is placed: page space is the page's own.
+fn unplaced(tree: &Tree) -> bool {
+    let page = tree.body == Body::Page;
+    (!page || tree.place == Place::IDENTITY) && tree.kids.iter().all(unplaced)
 }
 
 /// Whether every glyph below the top of `tree` is a kind its parent
@@ -610,7 +629,15 @@ impl Encode for Tree {
         self.kids
             .iter()
             .for_each(|k| w.put(k));
-        w.put(&Ext::default());
+        let ext = match self.place == Place::IDENTITY {
+            false => {
+                let mut place = Writer::new();
+                place.put(&self.place);
+                Ext::default().with(PLACE, place.finish())
+            },
+            true => Ext::default(),
+        };
+        w.put(&ext);
     }
 }
 
@@ -720,8 +747,20 @@ fn tree(r: &mut Reader<'_>, depth: u8) -> Result<Tree> {
     let kids = (0..count)
         .map(|_| tree(r, depth + 1))
         .collect::<Result<Vec<Tree>>>()?;
-    r.get::<Ext>()?;
-    Ok(Tree { body, kids, id })
+    let ext: Ext = r.get()?;
+    let place = match ext.get(PLACE) {
+        Some(bytes) => Reader::new(bytes).get::<Place>()?,
+        None => Place::IDENTITY,
+    };
+    if ext.has(PLACE) && place == Place::IDENTITY {
+        return Err(Error::Range);
+    }
+    Ok(Tree {
+        place,
+        body,
+        kids,
+        id,
+    })
 }
 
 fn valid(stroke: &Stroke) -> Result<()> {

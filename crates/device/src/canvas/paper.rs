@@ -76,15 +76,15 @@ impl Paper {
     }
 
     /// The paper of `doc`, another version of the same document, if it
-    /// needs one of its own: a session's turns are arranged anew, while a
-    /// book's pages and a note's nothing stay as they are.
+    /// needs one of its own: a session's turns are arranged anew, those
+    /// closed in both kept as this paper laid them out, while a book's
+    /// pages and a note's nothing stay as they are.
     pub(crate) fn again(&self, doc: &Doc) -> Option<Paper> {
         match self {
-            Paper::Session(_) => Some(Paper::Session(Turns::new(
-                doc,
-                None,
-                &Heard::new(),
-            )?)),
+            Paper::Session(turns) => {
+                let again = Turns::new(doc, Some(turns), &Heard::new())?;
+                Some(Paper::Session(again))
+            },
             Paper::Book(_) | Paper::Note => None,
         }
     }

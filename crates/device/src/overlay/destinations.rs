@@ -8,6 +8,8 @@
 
 use std::hash::Hash;
 
+use stepanova_core::link::Key;
+
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::scene::Align;
@@ -62,11 +64,11 @@ pub(crate) enum Ask {
 
 /* API STRUCTURES */
 
-/// The card's own state: the region whose destinations it lists, and the
-/// page on view.
+/// The card's own state: the key of the region whose destinations it
+/// lists, and the page on view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Destinations {
-    pub(crate) region: usize,
+    pub(crate) key: Key,
     page: usize,
 }
 
@@ -82,9 +84,9 @@ pub(crate) struct Row {
 /* IMPLEMENTATIONS */
 
 impl Destinations {
-    /// The card for region `region`, on its first page.
-    pub(crate) fn new(region: usize) -> Self {
-        Self { region, page: 0 }
+    /// The card for the region under `key`, on its first page.
+    pub(crate) fn new(key: Key) -> Self {
+        Self { key, page: 0 }
     }
 
     /// Applies a tap on `id`, with `count` destinations listed.
@@ -244,6 +246,10 @@ where
 mod test {
     use super::*;
 
+    use stepanova_core::glyph::GlyphID;
+    use stepanova_core::hash::DocID;
+    use stepanova_core::hash::Hash;
+
     fn rows(count: usize) -> Vec<Row> {
         (0..count)
             .map(|n| Row {
@@ -255,7 +261,12 @@ mod test {
 
     #[test]
     fn five_rows_a_page_and_the_pager_turns() {
-        let mut card = Destinations::new(0);
+        let key = Key {
+            sel: Hash::of(b"sel"),
+            doc: DocID::new([1; 16]),
+            leaf: GlyphID::ROOT,
+        };
+        let mut card = Destinations::new(key);
         let rows = rows(7);
         let view = |card: &Destinations| {
             let mut scene: Scene<Id> = Scene::new();

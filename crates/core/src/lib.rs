@@ -16,6 +16,7 @@ pub mod edit;
 pub mod geom;
 pub mod glyph;
 pub mod hash;
+pub mod link;
 pub mod meta;
 pub mod objects;
 pub mod path;

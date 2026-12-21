@@ -885,6 +885,16 @@ mod test {
         app.scene.find(id)
     }
 
+    /// The first forward tab on view.
+    fn forward(app: &App) -> Id {
+        app.scene
+            .nodes()
+            .iter()
+            .find(|node| matches!(node.id, Id::Canvas(desk::Id::Forward(_))))
+            .map(|node| node.id)
+            .expect("a forward tab")
+    }
+
     /// An app on a real store, in a fresh directory named for `name`.
     fn stored(name: &str) -> (App, PathBuf) {
         let dir = env::temp_dir().join(format!("app-{name}-{}", process::id()));
@@ -1308,7 +1318,7 @@ mod test {
             find(&app, Id::from(panels::Id::Undo)).is_none(),
             "the source opens as it was linked, read-only"
         );
-        let on = Id::Canvas(desk::Id::Forward(0));
+        let on = forward(&app);
         assert!(
             find(&app, on).is_some(),
             "the source leads on to its link"
@@ -1364,7 +1374,8 @@ mod test {
                     Report::Stroke(seq, touch.glyph().unwrap()),
                 );
             });
-        tap(&mut app, Id::Canvas(desk::Id::Forward(0)));
+        let on = forward(&app);
+        tap(&mut app, on);
         let row = |n| Id::from(destinations::Id::Row(n));
         assert!(find(&app, row(0)).is_some(), "the newest");
         assert!(find(&app, row(1)).is_some(), "and the other");

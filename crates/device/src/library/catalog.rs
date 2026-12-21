@@ -6,6 +6,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
@@ -17,6 +18,7 @@ use crate::ports::Arrival;
 /// The catalog.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Catalog {
+    inbound: HashMap<DocID, Vec<Arrival>>,
     entries: BTreeMap<DocID, Meta>,
     recent: Vec<(DocID, Meta)>,
 }
@@ -28,6 +30,7 @@ impl Catalog {
     pub(crate) fn new(entries: Vec<(DocID, Meta)>) -> Self {
         let mut catalog = Self {
             entries: entries.into_iter().collect(),
+            inbound: HashMap::new(),
             recent: Vec::new(),
         };
         catalog.order();
@@ -42,20 +45,16 @@ impl Catalog {
     /// The links other documents hold to `doc`, each with the document
     /// holding it; hidden ones count, as they are still there.
     pub(crate) fn arrivals(&self, doc: DocID) -> Vec<Arrival> {
-        self.entries
-            .iter()
-            .filter(|(from, _)| **from != doc)
-            .flat_map(|(from, meta)| {
-                meta.links
+        self.inbound
+            .get(&doc)
+            .map(|arrivals| {
+                arrivals
                     .iter()
-                    .filter(|link| link.path.doc == doc)
-                    .map(|link| Arrival {
-                        title: meta.title.clone(),
-                        link: link.clone(),
-                        from: *from,
-                    })
+                    .filter(|arrival| arrival.from != doc)
+                    .cloned()
+                    .collect()
             })
-            .collect()
+            .unwrap_or_default()
     }
 
     /// The visible entries, newest opened first.
@@ -111,6 +110,22 @@ impl Catalog {
             .collect();
         self.recent
             .sort_by_key(|(_, meta)| Reverse(meta.opened));
+        self.inbound = HashMap::new();
+        self.entries
+            .iter()
+            .for_each(|(from, meta)| {
+                meta.links.iter().for_each(|link| {
+                    let arrival = Arrival {
+                        title: meta.title.clone(),
+                        link: link.clone(),
+                        from: *from,
+                    };
+                    self.inbound
+                        .entry(link.path.doc)
+                        .or_default()
+                        .push(arrival);
+                });
+            });
     }
 }
 

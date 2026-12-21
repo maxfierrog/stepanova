@@ -92,14 +92,20 @@ impl Encode for Path {
         self.chain
             .iter()
             .for_each(|id| w.uint(id.0));
-        match &self.sel {
+        w.put(&self.sel);
+        w.put(&Ext::default());
+    }
+}
+
+impl Encode for Selector {
+    fn encode(&self, w: &mut Writer) {
+        match self {
             Selector::Whole => w.uint(0),
             Selector::Shape(shape) => {
                 w.uint(1);
                 w.put(shape);
             },
         }
-        w.put(&Ext::default());
     }
 }
 

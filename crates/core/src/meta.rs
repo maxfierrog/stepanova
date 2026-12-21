@@ -12,7 +12,7 @@ use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
 use crate::geom::Point;
-use crate::portal::Link;
+use crate::link::Link;
 use crate::version::Mint;
 use crate::version::Stamp;
 

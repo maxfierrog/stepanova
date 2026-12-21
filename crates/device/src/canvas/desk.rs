@@ -27,11 +27,12 @@ use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash as Digest;
+use stepanova_core::link;
+use stepanova_core::link::Key;
+use stepanova_core::link::Link;
 use stepanova_core::meta::Meta;
-use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::portal;
-use stepanova_core::portal::Link;
 use stepanova_core::portal::Origin;
 use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Open;
@@ -40,7 +41,6 @@ use stepanova_core::version::Bump;
 use stepanova_core::version::Mint;
 use tiny_skia::Pixmap;
 
-use std::cmp::Reverse;
 use std::hash::Hash;
 use std::time::Duration;
 use std::time::Instant;
@@ -103,6 +103,7 @@ const DPI: f32 = 229.0 / 72.0;
 /// The open note and the instruments.
 pub(crate) struct Desk {
     arrivals: Vec<Arrival>,
+    regions: Vec<Region>,
     gone: bool,
     chosen: Option<Selection>,
     reading: Option<Reading>,
@@ -127,13 +128,21 @@ pub(crate) enum Id {
     Menu(Act),
     /// The tab leading a link back to its source.
     Back(GlyphID),
-    /// The tab leading the `n`th region links lead to on to them.
-    Forward(usize),
+    /// The tab leading a region on to the links that lead to it.
+    Forward(Key),
     /// The card listing a region's destinations.
     Destinations(destinations::Id),
 }
 
 /* STRUCTURES */
+
+/// A region of the note that links lead to: their shared key, where the
+/// region lies in document space, and the links, newest first.
+struct Region {
+    arrivals: Vec<Arrival>,
+    rect: geom::Rect,
+    key: Key,
+}
 
 /// What a capture is taken over: the shape in the space of what it was
 /// chosen from, and what lies under it, if anything: a page's raster, with
@@ -179,6 +188,7 @@ impl Desk {
             note: Note::default(),
             kit: Kit::default(),
             arrivals: Vec::new(),
+            regions: Vec::new(),
             reading: None,
             gone: false,
             buffer: Buffer::default(),
@@ -192,6 +202,7 @@ impl Desk {
     /// Puts a new, empty note on the desk. Leave the old one first.
     pub(crate) fn blank(&mut self) {
         self.arrivals = Vec::new();
+        self.regions = Vec::new();
         self.gone = false;
         self.entry = Entry::blank();
         self.note = Note::default();
@@ -232,6 +243,7 @@ impl Desk {
             print: None,
         };
         self.arrivals = Vec::new();
+        self.regions = Vec::new();
         self.gone = false;
         self.card = None;
         self.chosen = None;
@@ -302,15 +314,18 @@ impl Desk {
     /// each with the document holding it.
     pub(crate) fn arrive(&mut self, arrivals: Vec<Arrival>) {
         self.arrivals = arrivals;
+        self.regroup();
     }
 
-    /// The regions of the note that links lead to, in document space, each
-    /// with where its links sit, newest first: in other documents, and in
-    /// this one.
-    fn forwards(&self) -> Vec<(geom::Rect, Vec<Arrival>)> {
+    /// Gathers the links that lead to the note, from other documents and
+    /// from this one, by the region they lead to, newest first, each
+    /// region placed in document space.
+    fn regroup(&mut self) {
         let Some(doc) = self.entry.doc else {
-            return Vec::new();
+            self.regions = Vec::new();
+            return;
         };
+        let title = &self.entry.meta.title;
         let own = self
             .entry
             .meta
@@ -318,46 +333,40 @@ impl Desk {
             .iter()
             .filter(|link| link.path.doc == doc)
             .map(|link| Arrival {
-                title: self.entry.meta.title.clone(),
+                title: title.clone(),
                 link: link.clone(),
                 from: doc,
             });
-        let mut all: Vec<Arrival> = self
+        let all: Vec<Arrival> = self
             .arrivals
             .iter()
             .cloned()
             .chain(own)
             .collect();
-        all.sort_by_key(|arrival| Reverse(arrival.link.when));
-        let mut regions: Vec<(Path, Vec<Arrival>)> = Vec::new();
-        all.into_iter()
-            .for_each(|arrival| {
-                let path = &arrival.link.path;
-                match regions
-                    .iter_mut()
-                    .find(|(at, _)| at == path)
-                {
-                    Some((_, arrivals)) => arrivals.push(arrival),
-                    None => regions.push((path.clone(), vec![arrival])),
-                }
-            });
-        regions
+        self.regions = link::groups(all, |arrival| &arrival.link)
             .into_iter()
-            .filter_map(|(path, arrivals)| {
-                let owner = match path.chain.as_slice() {
-                    [] => GlyphID::ROOT,
-                    [page] => *page,
-                    _ => return None,
+            .filter_map(|(key, arrivals)| {
+                let path = &arrivals.first()?.link.path;
+                let Selector::Shape(shape) = &path.sel else {
+                    return None;
                 };
-                let corner = self.corner(owner)?;
-                match &path.sel {
-                    Selector::Shape(shape) => {
-                        Some((shape.bounds().moved(corner), arrivals))
-                    },
-                    Selector::Whole => None,
-                }
+                let rect = shape
+                    .bounds()
+                    .moved(self.corner(key.leaf)?);
+                Some(Region {
+                    arrivals,
+                    rect,
+                    key,
+                })
             })
-            .collect()
+            .collect();
+    }
+
+    /// The region links lead to under `key`, if the note has one.
+    fn region(&self, key: Key) -> Option<&Region> {
+        self.regions
+            .iter()
+            .find(|region| region.key == key)
     }
 
     /// Goes to `arrival`: the frame its link sits in, on the working copy
@@ -373,13 +382,15 @@ impl Desk {
 
     /// Applies a tap on the card of a region's destinations.
     fn lead(&mut self, id: destinations::Id) -> Outcome {
-        let forwards = self.forwards();
         let Some(Card::Destinations(card)) = &mut self.card else {
             return Outcome::Drawn(None);
         };
-        let arrivals = forwards
-            .get(card.region)
-            .map_or(&[][..], |(_, arrivals)| arrivals);
+        let key = card.key;
+        let arrivals = self
+            .regions
+            .iter()
+            .find(|region| region.key == key)
+            .map_or(&[][..], |region| &region.arrivals);
         match card.tap(id, arrivals.len()) {
             Lead::Go(n) => {
                 let to = arrivals.get(n).map(Desk::reach);
@@ -414,12 +425,12 @@ impl Desk {
                 Some(origin) => Outcome::Back(Box::new(origin)),
                 None => Outcome::Drawn(None),
             },
-            Id::Forward(n) => match self.forwards().get(n) {
-                Some((_, arrivals)) if arrivals.len() == 1 => {
-                    Desk::reach(&arrivals[0])
+            Id::Forward(key) => match self.region(key) {
+                Some(region) if region.arrivals.len() == 1 => {
+                    Desk::reach(&region.arrivals[0])
                 },
                 Some(_) => {
-                    let card = Destinations::new(n);
+                    let card = Destinations::new(key);
                     self.card = Some(Card::Destinations(card));
                     Outcome::Drawn(None)
                 },
@@ -890,6 +901,7 @@ impl Desk {
             .any(|edit| relinks(edit, held))
         {
             self.entry.meta.links = Link::all(self.note.doc());
+            self.regroup();
         }
         let doc = self.created(ports);
         edits.into_iter().for_each(|edit| {
@@ -1040,12 +1052,13 @@ impl Desk {
                 widget::link(scene, id, at, Icon::Backlink, None);
             });
         let view = self.note.view();
-        self.forwards()
+        self.regions
             .iter()
-            .enumerate()
-            .for_each(|(n, (region, links))| {
-                let (min, max) = (view.px(region.min), view.px(region.max));
-                let id = Id::Forward(n).into();
+            .for_each(|region| {
+                let links = &region.arrivals;
+                let (min, max) =
+                    (view.px(region.rect.min), view.px(region.rect.max));
+                let id = Id::Forward(region.key).into();
                 widget::brackets(
                     scene,
                     id,
@@ -1072,8 +1085,8 @@ impl Desk {
                 outline::view(scene, size, title, reading.contents(), page);
             },
             (Some(Card::Destinations(card)), _) => {
-                let forwards = self.forwards();
-                if let Some((region, arrivals)) = forwards.get(card.region) {
+                if let Some(region) = self.region(card.key) {
+                    let (region, arrivals) = (region.rect, &region.arrivals);
                     let view = self.note.view();
                     let corner = geom::Point::new(region.max.x, region.min.y);
                     let at = view.px(corner);
@@ -1367,6 +1380,8 @@ fn linked(tree: &Tree) -> bool {
 pub(crate) mod test {
     use super::*;
 
+    use stepanova_core::path::Path;
+
     use crate::store::docs::Task;
 
     use crate::ports::Input;
@@ -1625,9 +1640,12 @@ pub(crate) mod test {
             .unwrap()
             .layout()
             .clone();
-        let forwards = desk.forwards();
-        assert_eq!(forwards.len(), 1);
-        assert_eq!(forwards[0].0.min, layout.offset(1), "on page 2");
+        assert_eq!(desk.regions.len(), 1);
+        assert_eq!(
+            desk.regions[0].rect.min,
+            layout.offset(1),
+            "on page 2"
+        );
     }
 
     #[test]

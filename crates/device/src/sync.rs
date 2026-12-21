@@ -60,6 +60,7 @@ use crate::store::backup::Asked;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
 use crate::store::docs;
+use crate::store::docs::Gone;
 use crate::store::docs::Reply;
 use crate::store::docs::Task;
 
@@ -191,14 +192,7 @@ impl Mirror {
                     waiting.retain(|command| !settled.contains(command));
                     (failed, backoff) = (false, RETRY);
                 },
-                Err(_)
-                    if self
-                        .store
-                        .send(Task::Close)
-                        .is_err() =>
-                {
-                    return;
-                },
+                Err(e) if e.is::<Gone>() => return,
                 Err(e) => {
                     say(format_args!("stepanova: sync: {e:#}"));
                     failed = true;
@@ -264,15 +258,7 @@ impl Mirror {
             Command::Pull => self.pull(cursor).map(|()| true),
         };
         match done {
-            Err(e)
-                if lost(&e)
-                    || self
-                        .store
-                        .send(Task::Close)
-                        .is_err() =>
-            {
-                Err(e)
-            },
+            Err(e) if lost(&e) || e.is::<Gone>() => Err(e),
             Err(e) => {
                 say(format_args!(
                     "stepanova: sync: {command:?}: {e:#}"
@@ -1045,6 +1031,31 @@ mod test {
             "its figure is kept"
         );
         drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A server that cannot be reached fails every pass, and leaves the
+    /// store open for the app's writing.
+    #[test]
+    fn an_unreachable_server_leaves_the_store_open() {
+        let dir = scratch("unreachable");
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, _) = written(&tasks, "Note", b"png".to_vec());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let (reports, _reports) = channel();
+        let remote = Remote::new(&format!("http://{address}"));
+        let commands = Mirror::new(remote, tasks.clone(), reports, device)
+            .spawn(vec![Command::Push(doc)], 0);
+        thread::sleep(Duration::from_secs(1));
+        let loaded = ask(&tasks, |reply| Task::Load { reply, doc });
+        assert!(
+            matches!(loaded, Ok(Some(_))),
+            "the store still answers the app"
+        );
+        drop((commands, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
     }

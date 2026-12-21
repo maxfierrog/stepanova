@@ -56,6 +56,8 @@ use stepanova_core::version::Semver;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::error;
+use std::fmt;
 use std::fmt::Display;
 use std::fs;
 use std::fs::File;
@@ -225,6 +227,11 @@ pub(crate) enum Task {
 
 /* API STRUCTURES */
 
+/// Why asking the store failed: it is gone, and nothing more can be asked
+/// of it.
+#[derive(Debug)]
+pub(crate) struct Gone;
+
 /// A document as loaded, with the number of its last journal record, and
 /// of the last its latest checkpoint holds.
 pub(crate) struct Loaded {
@@ -263,6 +270,14 @@ pub(crate) struct Store {
 pub(crate) struct Reply<T>(Sender<Option<T>>);
 
 /* IMPLEMENTATIONS */
+
+impl fmt::Display for Gone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("The store is gone.")
+    }
+}
+
+impl error::Error for Gone {}
 
 impl<T> Reply<T> {
     /// Answers with what `result` holds, or nothing, handing back its
@@ -1017,7 +1032,7 @@ fn asked<T>(
         .send(task(Reply(reply)))
         .is_err()
     {
-        bail!("The store is gone.");
+        return Err(Gone.into());
     }
     let answered = match patience {
         Some(patience) => answer.recv_timeout(patience),

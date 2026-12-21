@@ -14,6 +14,7 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::link::Link;
@@ -34,12 +35,14 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
+use std::thread;
 use std::time::Duration;
 
 use crate::os::input::Event;
 use crate::os::input::Sample;
 use crate::os::log::say;
 use crate::os::map::Map;
+use crate::os::net::Remote;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
 use crate::reader::worker::Done;
@@ -48,7 +51,9 @@ use crate::store::docs;
 use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
 use crate::store::docs::Task;
+use crate::sync;
 use crate::sync::Command;
+use crate::sync::Mirror;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::ink::Nib;
@@ -89,6 +94,9 @@ pub(crate) enum Report {
     Backing(Asked, bool),
     /// The server can be reached, or cannot.
     Link(bool),
+    /// The device was paired with the server at an address, which gave it
+    /// a token; or why it was not.
+    Paired(Result<(String, String), String>),
     /// What each tier is, and what it cost from a day on.
     Tiers(u64, Vec<TierState>),
     /// The screen has stopped.
@@ -157,6 +165,7 @@ pub(crate) struct Arrival {
 
 /// The app's channels to the screen and the store.
 pub(crate) struct Ports {
+    reports: Option<(Sender<Report>, DeviceID)>,
     sync: Option<Sender<Command>>,
     mark: Option<PathBuf>,
     screen: Sender<Input>,
@@ -230,6 +239,7 @@ impl Ports {
     ) -> Self {
         Self {
             broken: Cell::new(false),
+            reports: None,
             sync: None,
             mark: None,
             screen,
@@ -329,6 +339,71 @@ impl Ports {
     /// The same ports, backing documents up through `sync`, if any.
     pub(crate) fn syncing(self, sync: Option<Sender<Command>>) -> Self {
         Self { sync, ..self }
+    }
+
+    /// The same ports, telling the app through `reports` what happens off
+    /// its thread, for the device `device`.
+    pub(crate) fn reporting(
+        self,
+        reports: Sender<Report>,
+        device: DeviceID,
+    ) -> Self {
+        let reports = Some((reports, device));
+        Self { reports, ..self }
+    }
+
+    /// Pairs the device with the server at `address` by `code`, off the
+    /// app's thread; the app hears how it went ([`Report::Paired`]).
+    pub(crate) fn pair(&self, address: String, code: String) {
+        let Some((reports, device)) = self.reports.clone() else {
+            return;
+        };
+        thread::spawn(move || {
+            let paired = sync::pair(&address, &code, device)
+                .map(|token| (address, token))
+                .map_err(|e| format!("{e:#}"));
+            let _ = reports.send(Report::Paired(paired));
+        });
+    }
+
+    /// Backs up to the server at `address`, sending `token`, through a sync
+    /// thread of its own, in place of any before: `docs` are pushed, and the
+    /// feed read from the start.
+    pub(crate) fn connect(
+        &mut self,
+        address: &str,
+        token: String,
+        docs: Vec<DocID>,
+    ) {
+        let Some((reports, device)) = self.reports.clone() else {
+            return;
+        };
+        let remote = Remote::new(address).carrying(Some(token));
+        let pushes = docs
+            .into_iter()
+            .map(Command::Push)
+            .collect();
+        let mirror = Mirror::new(remote, self.store.clone(), reports, device);
+        self.sync = Some(mirror.spawn(pushes, 0));
+    }
+
+    /// Keeps, in the store, that the device backs up to the server at
+    /// `address`, sending `token`.
+    pub(crate) fn paired(&self, address: &str, token: &str) {
+        self.keep(Task::Pair {
+            server: address.to_owned(),
+            token: token.to_owned(),
+        });
+    }
+
+    /// Forgets, in the store, the token the server gave.
+    pub(crate) fn unpaired(&self) {
+        self.keep(Task::Unpair);
+    }
+
+    /// Stops backing up: the sync thread ends once it hears nothing more.
+    pub(crate) fn disconnect(&mut self) {
+        self.sync = None;
     }
 
     /// Sends the store `task`, counting the app as broken if it is gone.

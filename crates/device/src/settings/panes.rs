@@ -28,6 +28,8 @@ use crate::os::device;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
+use crate::settings::server;
+use crate::settings::server::Server;
 use crate::settings::sidebar;
 use crate::settings::sidebar::Group;
 use crate::store::docs::Footprint;
@@ -110,6 +112,7 @@ pub(crate) enum Id {
 /// their usage was asked from, and the day it was counted from.
 pub(crate) struct Settings {
     footprint: Option<Footprint>,
+    server: Server,
     tiers: Vec<TierState>,
     profile: Profile,
     period: Period,
@@ -138,6 +141,7 @@ impl Settings {
     /// Settings on Display, as `profile` has them.
     pub(crate) fn new(profile: Profile) -> Self {
         Self {
+            server: Server::new(None, None),
             system: System::default(),
             period: Period::default(),
             footprint: None,
@@ -189,9 +193,22 @@ impl Settings {
         self.system = System::read();
     }
 
-    /// Shows `group`.
+    /// Shows `group`, leaving the Server pane if it showed.
     pub(crate) fn choose(&mut self, group: Group) {
+        if group != self.group {
+            self.server.leave();
+        }
         self.group = group;
+    }
+
+    /// The Server pane, as `server` has it.
+    pub(crate) fn serving(&mut self, server: Server) {
+        self.server = server;
+    }
+
+    /// The Server pane.
+    pub(crate) fn server(&mut self) -> &mut Server {
+        &mut self.server
     }
 
     /// How the clock counts hours.
@@ -245,7 +262,7 @@ impl Settings {
         size: (i32, i32),
         facts: &Facts,
     ) where
-        I: Copy + Eq + Hash + From<Id> + From<sidebar::Id>,
+        I: Copy + Eq + Hash + From<Id> + From<sidebar::Id> + From<server::Id>,
     {
         sidebar::view(scene, size, self.group, facts);
         let close = (size.0 - MARGIN - widget::CLOSE + 40, TOP - 4);
@@ -273,6 +290,9 @@ impl Settings {
             Group::Storage => storage(scene, y, right, self.footprint),
             Group::Network => network(scene, y, right, &self.system),
             Group::About => about(scene, y, right, &self.system),
+            Group::Server => self
+                .server
+                .view(scene, (y, right), size),
             _ => {},
         }
     }
@@ -762,8 +782,15 @@ mod test {
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     enum Both {
+        Server(server::Id),
         Side(sidebar::Id),
         Pane(Id),
+    }
+
+    impl From<server::Id> for Both {
+        fn from(id: server::Id) -> Self {
+            Both::Server(id)
+        }
     }
 
     impl From<sidebar::Id> for Both {

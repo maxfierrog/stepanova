@@ -2,7 +2,7 @@
 //!
 //! Which devices the server answers, and how one comes to be answered. A
 //! device is paired with a code the server gives only to its own computer
-//! (`stepanova-server pair`): six characters, good for ten minutes and five
+//! (`stepanova-server pair`): six letters, good for ten minutes and five
 //! tries, after which it is spent. A device that sends it gets a token,
 //! which it carries in every request after; the server keeps only the
 //! token's hash, under the device. Another code replaces the last. A server
@@ -28,8 +28,9 @@ use crate::db::Db;
 const HOLDS: Duration = Duration::from_secs(10 * 60);
 /// How many wrong codes spend the one given.
 const WRONG: u32 = 5;
-/// What a code is made of: letters and digits that cannot be misread.
-const LETTERS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+/// What a code is made of: letters that cannot be misread, which the
+/// device's keyboard types without its digits.
+const LETTERS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ";
 /// How long a code is.
 const LENGTH: usize = 6;
 

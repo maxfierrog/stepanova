@@ -868,6 +868,21 @@ fn taken(response: Response) -> Result<()> {
     }
 }
 
+/// Pairs `device` with the server at `address` by `code`, as the server's
+/// computer showed it: the token the server gave, or why it gave none.
+pub(crate) fn pair(
+    address: &str,
+    code: &str,
+    device: DeviceID,
+) -> Result<String> {
+    let code = code.to_owned();
+    let request = Request::Pair { code, device };
+    match Remote::new(address).ask(request)? {
+        Response::Grant(token) => Ok(token),
+        other => bail!("Unexpected answer: {other:?}"),
+    }
+}
+
 /// This build's hello, as `device`.
 fn hello(device: DeviceID) -> Hello {
     Hello {
@@ -952,7 +967,13 @@ mod test {
 
     /// `service` served on a free local port, and its address.
     fn serving(service: Service) -> (Arc<Service>, String) {
-        let service = Arc::new(service.opened());
+        listening(service.opened())
+    }
+
+    /// `service`, answering only the devices paired with it, served on a
+    /// free local port, and its address.
+    fn listening(service: Service) -> (Arc<Service>, String) {
+        let service = Arc::new(service);
         let runtime = Runtime::new().unwrap();
         let listener = runtime
             .block_on(http::bind("127.0.0.1:0".parse().unwrap()))
@@ -1684,6 +1705,37 @@ mod test {
         );
         assert_eq!(wait(false, long, true, ASKING), ASKING);
         assert_eq!(wait(false, RETRY, false, POLL), POLL);
+    }
+
+    #[test]
+    fn a_device_is_backed_up_once_paired_by_the_code_its_server_gave() {
+        let dir = scratch("paired");
+        let service = Service::open(&dir.join("server")).unwrap();
+        let (service, base) = listening(service);
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let unpaired = mirrored(&base, &tasks, device);
+        let refused = passed(&unpaired, &[Command::Pull], &mut 0).unwrap_err();
+        assert_eq!(
+            again(&refused),
+            Some(Again::Allowed),
+            "not paired"
+        );
+        let Response::Code { code, .. } = service.handle(Request::Pairing)
+        else {
+            panic!("a code");
+        };
+        let wrong = pair(&base, "AAAAAA", device).unwrap_err();
+        assert_eq!(again(&wrong), Some(Again::Never), "{wrong:#}");
+        let token = pair(&base, &code, device).unwrap();
+        let (reports, _) = channel();
+        let remote = Remote::new(&base).carrying(Some(token));
+        let paired = Mirror::new(remote, tasks.clone(), reports, device);
+        let (doc, _) = opened(&tasks);
+        passed(&paired, &[Command::Push(doc)], &mut 0).unwrap();
+        assert!(held(&service, doc).is_some(), "backed up");
+        drop((unpaired, paired, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

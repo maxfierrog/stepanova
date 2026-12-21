@@ -26,6 +26,7 @@ use stepanova_core::version::Refs;
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::iter;
 
 use crate::os::clock::stamp;
@@ -109,6 +110,26 @@ impl Store {
     /// sends with every request, if it was.
     pub(crate) fn token(&self) -> Option<String> {
         self.line("token")
+    }
+
+    /// Backs up to the server at `server`, sending `token`, from now on.
+    pub(super) fn pair(&self, server: &str, token: &str) -> Result<()> {
+        replace(
+            &self.root.join("token"),
+            format!("{token}\n").as_bytes(),
+        )?;
+        replace(
+            &self.root.join("server"),
+            format!("{server}\n").as_bytes(),
+        )
+    }
+
+    /// Forgets the token the server gave.
+    pub(super) fn unpair(&self) -> Result<()> {
+        match fs::remove_file(self.root.join("token")) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     /// The first line of the root file `name`, if it has one.

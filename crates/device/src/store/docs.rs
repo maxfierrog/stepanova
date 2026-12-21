@@ -177,6 +177,11 @@ pub(crate) enum Task {
     },
     /// Replaces the device's profile.
     Profile(Profile),
+    /// Backs up to the server at `server` from now on, sending `token`,
+    /// which pairing it gave.
+    Pair { server: String, token: String },
+    /// Forgets the token the server gave, so nothing is backed up.
+    Unpair,
     /// Reads a file stored for a document, such as a PDF, answering on
     /// `reply`.
     Media { reply: Reply<Map>, media: Hash },
@@ -538,6 +543,8 @@ impl Store {
                 self.discard(doc)
             },
             Task::Taken(ticket) => self.taken(ticket),
+            Task::Pair { server, token } => self.pair(&server, &token),
+            Task::Unpair => self.unpair(),
             Task::Hold {
                 objects,
                 reply,

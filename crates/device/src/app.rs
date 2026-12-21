@@ -64,6 +64,9 @@ use crate::ports::Ports;
 use crate::ports::Report;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
+use crate::settings::server;
+use crate::settings::server::Pairing;
+use crate::settings::server::Server;
 use crate::settings::sidebar;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -94,6 +97,7 @@ enum Id {
     Library(shelf::Id),
     Canvas(desk::Id),
     Pane(panes::Id),
+    Server(server::Id),
     Status,
 }
 
@@ -177,6 +181,12 @@ impl From<sidebar::Id> for Id {
 impl From<panes::Id> for Id {
     fn from(id: panes::Id) -> Self {
         Id::Pane(id)
+    }
+}
+
+impl From<server::Id> for Id {
+    fn from(id: server::Id) -> Self {
+        Id::Server(id)
     }
 }
 
@@ -271,6 +281,12 @@ impl App {
             after: None,
             size,
         }
+    }
+
+    /// The same app, its Server pane as `server` has it.
+    pub(crate) fn serving(mut self, server: Server) -> Self {
+        self.settings.serving(server);
+        self
     }
 
     /// Paints the first frame, then handles reports until an exit gesture or
@@ -394,6 +410,19 @@ impl App {
             },
             Report::Link(online) => {
                 self.desk.link(online, &self.ports);
+                self.settings.server().link(online);
+                None
+            },
+            Report::Paired(paired) => {
+                if let Ok((address, token)) = &paired {
+                    self.ports.paired(address, token);
+                    let docs = self.shelf.docs();
+                    self.ports
+                        .connect(address, token.clone(), docs);
+                }
+                self.settings
+                    .server()
+                    .paired(paired);
                 None
             },
             Report::Tiers(since, tiers) => {
@@ -455,6 +484,7 @@ impl App {
             Id::Sidebar(sidebar::Id::Exit) => self.end(After::Return),
             Id::Picker(picker::Id::Close) => self.go(self.under),
             Id::Pane(id) => self.adjust(id),
+            Id::Server(id) => self.serve(id),
             Id::Picker(picker::Id::Session) => self.session(),
             Id::Picker(picker::Id::Blank) => self.blank(),
             Id::Canvas(id) => {
@@ -599,6 +629,25 @@ impl App {
         None
     }
 
+    /// Applies a tap on the Server pane's widget `id`, pairing, unpairing
+    /// or pairing again as it asks.
+    fn serve(&mut self, id: server::Id) -> Damage {
+        match self.settings.server().tap(id)? {
+            Pairing::Pair { address, code } => self.ports.pair(address, code),
+            Pairing::Undo { address, token } => {
+                self.ports.paired(&address, &token);
+                let docs = self.shelf.docs();
+                self.ports
+                    .connect(&address, token, docs);
+            },
+            Pairing::Unpair => {
+                self.ports.unpaired();
+                self.ports.disconnect();
+            },
+        }
+        None
+    }
+
     fn end(&mut self, after: After) -> Damage {
         self.after = Some(after);
         None
@@ -646,6 +695,7 @@ impl App {
             ) => false,
             Report::Rendered(_) | Report::Filed(..) | Report::Quit => false,
             Report::Answered(..) | Report::Backing(..) => false,
+            Report::Paired(_) => false,
             Report::Link(_) => false,
             Report::Tiers(..) => false,
             _ => true,
@@ -684,6 +734,7 @@ impl App {
         if matches!(view, View::Library | View::Settings) {
             self.leave(Some(self.settings.thumbs()));
         }
+        self.settings.server().leave();
         self.quick = false;
         match view {
             View::Library => {

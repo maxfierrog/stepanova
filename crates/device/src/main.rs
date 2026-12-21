@@ -65,6 +65,7 @@ mod reader {
 }
 mod settings {
     pub(crate) mod panes;
+    pub(crate) mod server;
     pub(crate) mod sidebar;
 }
 mod sync;
@@ -116,6 +117,7 @@ use ports::Ports;
 use ports::Report;
 use reader::worker;
 use screen::Screen;
+use settings::server::Server;
 use store::docs::Store;
 use store::docs::Task;
 use sync::Command;
@@ -181,6 +183,8 @@ fn main() -> Result<()> {
         .into_iter()
         .map(Command::Delete);
     let first: Vec<Command> = pushes.chain(deletes).collect();
+    let set = server.clone();
+    let carried = token.clone();
     let backup = server.map(|address| {
         let remote = Remote::new(&address).carrying(token);
         Mirror::new(remote, tasks.clone(), reports.clone(), device)
@@ -188,11 +192,13 @@ fn main() -> Result<()> {
     });
     let closing = tasks.clone();
     let ports = Ports::new(inputs, tasks, jobs)
+        .reporting(reports.clone(), device)
         .marking(mark)
         .syncing(backup);
     let app = thread::spawn(move || {
         let _farewell = farewell;
         App::new(ports, size, catalog, profile)
+            .serving(Server::new(set, carried))
             .spare(coverless)
             .keeping(buffer)
             .run(inbox)

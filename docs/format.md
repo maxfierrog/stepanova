@@ -777,6 +777,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `profile.old`                  | a profile that did not open, moved aside |
 | `cursor`                       | the feed sequence pulled up to           |
 | `server`                       | the server's base URL                    |
+| `token`                        | the token pairing gave, if paired        |
 | `served`                       | the identity of the server synced with   |
 | `deleting`                     | documents the server has yet to delete   |
 | `asking`                       | questions awaiting their answers         |
@@ -794,6 +795,9 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   missing or unreadable.
 - `server` is read from its first line, trimmed, as a URL such as
   `http://10.11.99.2:7830`.
+- `token` is read from its first line, trimmed: the token the server gave
+  when the device was paired (Settings, Server), sent with every request.
+  Pairing writes it and `server`; Unpair removes it.
 - `served` holds the 16 bytes of the identity the server said in its last
   hello. When a hello says another, the device counts nothing as
   acknowledged (every `Refs.base` and `Meta.synced` cleared), sets
@@ -1092,7 +1096,7 @@ best first, at most 50.
 (`Code`) only to its own computer, a request from a loopback address or
 from the very address it reached, and refuses it `Never` otherwise.
 `stepanova-server pair <address>` sends it and prints the code in two
-halves. A code is six of `ABCDEFGHJKMNPQRSTUVWXYZ23456789`, holds ten
+halves. A code is six of `ABCDEFGHJKMNPQRSTUVWXYZ`, holds ten
 minutes, and is spent by its use or five wrong codes; another replaces
 it. `Pair` sends the code as typed (case, spaces and dashes are ignored)
 and the device's id: `Grant`, with a token of 64 hex digits, if the code

@@ -146,6 +146,15 @@ impl Preview {
 }
 
 impl Shelf {
+    /// Every document in the catalog, hidden or not.
+    pub(crate) fn docs(&self) -> Vec<DocID> {
+        self.catalog
+            .recent()
+            .iter()
+            .map(|(doc, _)| *doc)
+            .collect()
+    }
+
     /// The library of `catalog`, with no previews drawn yet.
     pub(crate) fn new(catalog: Vec<(DocID, Meta)>) -> Self {
         Self {

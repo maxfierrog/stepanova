@@ -22,8 +22,9 @@ use crate::hash::Hash;
 /// builds refuse what they would misread. Revision 2 adds highlights
 /// (`Body::Highlight`, `Rect`, and `Span`); revision 3 adds versions to
 /// catalog entries, whose heads an older build would sweep away; revision
-/// 4 adds a glyph's place in its parent.
-pub const REVISION: u32 = 4;
+/// 4 adds a glyph's place in its parent; revision 5 adds portals and their
+/// snaps.
+pub const REVISION: u32 = 5;
 
 const CRITICAL: u16 = 1;
 

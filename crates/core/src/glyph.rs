@@ -37,16 +37,19 @@ use crate::geom::Rect;
 use crate::geom::Sp;
 use crate::hash::Hash;
 use crate::path::Span;
+use crate::portal::Portal;
 
 /* CONSTANTS */
 
 /// Full pen pressure.
 pub const PRESSURE: u16 = u16::MAX;
 
+const HIGHLIGHT: u64 = 4;
 const CANVAS: u64 = 0;
 const STROKE: u64 = 1;
-const HIGHLIGHT: u64 = 4;
+const PORTAL: u64 = 5;
 const PAGE: u64 = 3;
+const SNAP: u64 = 6;
 const PDF: u64 = 2;
 const PAGES: u64 = 1 << 63;
 const DEPTH: u8 = 64;
@@ -59,6 +62,9 @@ const PLACE: u16 = 2;
 pub enum Body {
     /// A highlight on a span of a page's text.
     Highlight(Highlight),
+    /// A selection copied or linked from a source: its snap first, then
+    /// its annotations.
+    Portal(Box<Portal>),
     /// A pen stroke.
     Stroke(Stroke),
     /// The root of a PDF: its pages, as the file has them.
@@ -67,6 +73,8 @@ pub enum Body {
     Canvas,
     /// A PDF page, holding what is written on it in its own space.
     Page,
+    /// What a portal holds: the glyphs copied, frozen while it is linked.
+    Snap,
 }
 
 /// How a PDF's pages are laid out for reading; the view applies it.
@@ -354,7 +362,13 @@ impl Doc {
                 .ok_or(Refusal::Missing(parent))?,
         };
         let placed = placed(&tree.body, parent) && unplaced(tree);
-        let fits = accepts(&host.body, &tree.body) && nests(tree) && placed;
+        let fits = accepts(&host.body, at as usize, &tree.body)
+            && nests(tree)
+            && placed
+            && tree.body != Body::Snap;
+        if self.frozen(parent) {
+            return Err(Refusal::Frozen(parent));
+        }
         if !fits || at as usize > host.kids.len() {
             return Err(Refusal::Rejects(parent));
         }
@@ -431,13 +445,39 @@ impl Doc {
         !tree.kids.is_empty() && place == at as usize
     }
 
+    /// Whether glyph `id` is in the snap of a linked portal, or is that
+    /// snap: frozen, so nothing in it changes.
+    fn frozen(&self, id: GlyphID) -> bool {
+        let mut at = id;
+        loop {
+            let Some(node) = self.nodes.get(&at) else {
+                return false;
+            };
+            let linked = node.body == Body::Snap
+                && matches!(
+                    self.nodes.get(&node.up).map(|up| &up.body),
+                    Some(Body::Portal(portal)) if portal.linked
+                );
+            if linked {
+                return true;
+            }
+            if at == GlyphID::ROOT {
+                return false;
+            }
+            at = node.up;
+        }
+    }
+
     fn remove(&mut self, id: GlyphID) -> Outcome<Edit> {
         let node = self
             .nodes
             .get(&id)
             .ok_or(Refusal::Missing(id))?;
-        if id == GlyphID::ROOT {
+        if id == GlyphID::ROOT || node.body == Body::Snap {
             return Err(Refusal::Rejects(id));
+        }
+        if self.frozen(id) {
+            return Err(Refusal::Frozen(id));
         }
         let parent = node.up;
         let tree = self.extract(id);
@@ -531,13 +571,15 @@ impl Doc {
     }
 }
 
-fn accepts(parent: &Body, kid: &Body) -> bool {
-    matches!(
-        (parent, kid),
-        (Body::Canvas | Body::Page, Body::Stroke(_))
-            | (Body::Page, Body::Highlight(_))
-            | (Body::Pdf(_), Body::Page)
-    )
+fn accepts(parent: &Body, at: usize, kid: &Body) -> bool {
+    match (parent, kid) {
+        (Body::Portal(_), Body::Snap) => at == 0,
+        (Body::Portal(_), Body::Stroke(_)) => at > 0,
+        (Body::Canvas | Body::Page | Body::Snap, Body::Portal(_)) => true,
+        (Body::Canvas | Body::Page | Body::Snap, Body::Stroke(_)) => true,
+        (Body::Page, Body::Highlight(_)) | (Body::Pdf(_), Body::Page) => true,
+        _ => false,
+    }
 }
 
 /// A paint: its tone, then its colour.
@@ -577,11 +619,19 @@ fn unplaced(tree: &Tree) -> bool {
 }
 
 /// Whether every glyph below the top of `tree` is a kind its parent
-/// accepts.
+/// accepts where it stands, and every portal holds its snap.
 fn nests(tree: &Tree) -> bool {
-    tree.kids
-        .iter()
-        .all(|kid| accepts(&tree.body, &kid.body) && nests(kid))
+    let portal = matches!(tree.body, Body::Portal(_));
+    let snapped = tree
+        .kids
+        .first()
+        .is_some_and(|kid| kid.body == Body::Snap);
+    (!portal || snapped)
+        && tree
+            .kids
+            .iter()
+            .enumerate()
+            .all(|(at, kid)| accepts(&tree.body, at, &kid.body) && nests(kid))
 }
 
 fn ids(tree: &Tree) -> Vec<GlyphID> {
@@ -669,8 +719,13 @@ impl Encode for Body {
                     Arrange::Spreads => 2,
                 });
             },
+            Body::Portal(portal) => {
+                w.uint(PORTAL);
+                w.put(portal.as_ref());
+            },
             Body::Canvas => w.uint(CANVAS),
             Body::Page => w.uint(PAGE),
+            Body::Snap => w.uint(SNAP),
         }
         w.put(&Ext::default());
     }
@@ -693,8 +748,10 @@ impl Decode for Body {
                     _ => return Err(Error::Range),
                 },
             }),
+            PORTAL => Body::Portal(Box::new(r.get()?)),
             CANVAS => Body::Canvas,
             PAGE => Body::Page,
+            SNAP => Body::Snap,
             _ => return Err(Error::Range),
         };
         r.get::<Ext>()?;

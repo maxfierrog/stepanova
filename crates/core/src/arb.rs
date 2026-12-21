@@ -17,6 +17,7 @@ use crate::edit::Edit;
 use crate::geom::Place;
 use crate::geom::Point;
 use crate::geom::Rect;
+use crate::geom::Shape;
 use crate::geom::Sp;
 use crate::glyph::Arrange;
 use crate::glyph::Body;
@@ -29,12 +30,19 @@ use crate::glyph::Pdf;
 use crate::glyph::Spot;
 use crate::glyph::Stroke;
 use crate::glyph::Tree;
+use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Last;
 use crate::meta::Meta;
 use crate::path::Extractor;
+use crate::path::Path;
 use crate::path::Quote;
+use crate::path::Selector;
 use crate::path::Span;
+use crate::portal::Form;
+use crate::portal::Origin;
+use crate::portal::Portal;
+use crate::portal::Stamped;
 use crate::profile::Clock;
 use crate::profile::Open;
 use crate::profile::Profile;
@@ -123,7 +131,74 @@ fn body() -> impl Strategy<Value = Body> {
         }),
         1 => Just(Body::Page),
         1 => Just(Body::Canvas),
+        1 => Just(Body::Snap),
+        1 => portal().prop_map(|portal| Body::Portal(Box::new(portal))),
     ]
+}
+
+fn shape() -> impl Strategy<Value = Shape> {
+    prop_oneof![
+        (point(), point()).prop_map(|(a, b)| {
+            let (min, max) = (
+                Point::new(a.x.min(b.x), a.y.min(b.y)),
+                Point::new(a.x.max(b.x), a.y.max(b.y)),
+            );
+            Shape::Rect(Rect { min, max })
+        }),
+        vec(point(), 3..6).prop_map(Shape::Lasso),
+    ]
+}
+
+fn portal() -> impl Strategy<Value = Portal> {
+    let path = (
+        any::<[u8; 16]>(),
+        vec(0..40u64, 0..3),
+        proptest::option::of(shape()),
+    )
+        .prop_map(|(doc, chain, shape)| Path {
+            chain: chain
+                .into_iter()
+                .map(GlyphID)
+                .collect(),
+            sel: shape.map_or(Selector::Whole, Selector::Shape),
+            doc: DocID::new(doc),
+        });
+    let origin = (
+        path,
+        "[A-Za-z ]{0,12}",
+        any::<[u32; 3]>(),
+        any::<[u8; 4]>(),
+        any::<i64>(),
+    )
+        .prop_map(
+            |(path, cite, [major, minor, patch], head, when)| Origin {
+                version: Stamped {
+                    number: Semver {
+                        major,
+                        minor,
+                        patch,
+                    },
+                    head: Hash::of(&head),
+                },
+                when: Stamp(when),
+                cite,
+                path,
+            },
+        );
+    (
+        origin,
+        vec(shape(), 0..3),
+        any::<[u8; 32]>(),
+        any::<bool>(),
+        any::<bool>(),
+    )
+        .prop_map(|(origin, mask, taken, passage, linked)| Portal {
+            form: if passage { Form::Passage } else { Form::Region },
+            taken: Print::new(taken),
+            origin,
+            linked,
+            mask,
+        })
 }
 
 fn edit() -> impl Strategy<Value = Edit> {

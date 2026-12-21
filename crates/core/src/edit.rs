@@ -68,6 +68,9 @@ pub enum Refusal {
     /// A batch inside a batch.
     #[error("nested batch")]
     Nested,
+    /// The glyph is in a linked portal's snap, which nothing changes.
+    #[error("glyph {0:?} is frozen")]
+    Frozen(GlyphID),
 }
 
 /* IMPLEMENTATIONS */

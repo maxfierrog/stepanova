@@ -26,6 +26,17 @@ pub const LIMIT: i64 = 1 << 62;
 
 const DPI: i64 = 229;
 
+/* ENUMERATIONS */
+
+/// A region drawn to select: a lasso's closed outline, or a rectangle.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Shape {
+    /// The polygon through these points, closed back to the first.
+    Lasso(Vec<Point>),
+    /// A rectangle.
+    Rect(Rect),
+}
+
 /* API STRUCTURES */
 
 /// A length or coordinate in sp.
@@ -218,6 +229,90 @@ impl Rect {
     }
 }
 
+impl Shape {
+    /// The smallest rectangle holding the shape.
+    pub fn bounds(&self) -> Rect {
+        match self {
+            Shape::Rect(rect) => *rect,
+            Shape::Lasso(points) => {
+                let xs = points.iter().map(|p| p.x);
+                let ys = points.iter().map(|p| p.y);
+                let (Some(x0), Some(x1)) = (xs.clone().min(), xs.max()) else {
+                    return Rect::default();
+                };
+                let (y0, y1) = (
+                    ys.clone().min().unwrap_or(Sp(0)),
+                    ys.max().unwrap_or(Sp(0)),
+                );
+                Rect {
+                    min: Point::new(x0, y0),
+                    max: Point::new(Sp(x1.0 + 1), Sp(y1.0 + 1)),
+                }
+            },
+        }
+    }
+
+    /// Whether `p` lies inside: in the rectangle, or within the lasso's
+    /// outline by the even-odd rule.
+    pub fn holds(&self, p: Point) -> bool {
+        let Shape::Lasso(points) = self else {
+            return self.bounds().holds(p);
+        };
+        let edges = points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .take(points.len());
+        let crossings = edges
+            .filter(|(a, b)| (a.y > p.y) != (b.y > p.y))
+            .filter(|(a, b)| {
+                let (px, py) = (i128::from(p.x.0), i128::from(p.y.0));
+                let (ax, ay) = (i128::from(a.x.0), i128::from(a.y.0));
+                let (bx, by) = (i128::from(b.x.0), i128::from(b.y.0));
+                let cross = (bx - ax) * (py - ay) - (px - ax) * (by - ay);
+                (cross > 0) == (by > ay)
+            })
+            .count();
+        crossings % 2 == 1
+    }
+}
+
+impl Encode for Shape {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            Shape::Lasso(points) => {
+                w.uint(0);
+                w.uint(points.len() as u64);
+                points
+                    .iter()
+                    .for_each(|p| w.put(p));
+            },
+            Shape::Rect(rect) => {
+                w.uint(1);
+                w.put(rect);
+            },
+        }
+    }
+}
+
+impl Decode for Shape {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        match r.uint()? {
+            0 => {
+                let count = r.count()?;
+                let points = (0..count)
+                    .map(|_| r.get::<Point>())
+                    .collect::<Result<Vec<Point>>>()?;
+                match points.len() >= 3 {
+                    true => Ok(Shape::Lasso(points)),
+                    false => Err(Error::Range),
+                }
+            },
+            1 => Ok(Shape::Rect(r.get()?)),
+            _ => Err(Error::Range),
+        }
+    }
+}
+
 impl Encode for Rect {
     fn encode(&self, w: &mut Writer) {
         w.put(&self.min);
@@ -281,6 +376,32 @@ mod test {
                 });
             });
         assert_eq!(Place::new(0, 3, p(0, 0)), None);
+    }
+
+    #[test]
+    fn lassos_hold_what_they_enclose_by_the_even_odd_rule() {
+        let p = |x, y| Point::new(Sp(x), Sp(y));
+        let ell = Shape::Lasso(vec![
+            p(0, 0),
+            p(10, 0),
+            p(10, 4),
+            p(4, 4),
+            p(4, 10),
+            p(0, 10),
+        ]);
+        assert!(ell.holds(p(2, 2)) && ell.holds(p(8, 2)) && ell.holds(p(2, 8)));
+        assert!(!ell.holds(p(8, 8)), "outside the notch");
+        assert!(!ell.holds(p(-1, 5)) && !ell.holds(p(11, 2)));
+        assert_eq!(ell.bounds().max, p(11, 11));
+        let rect = Shape::Rect(Rect {
+            min: p(0, 0),
+            max: p(5, 5),
+        });
+        assert!(rect.holds(p(4, 4)) && !rect.holds(p(5, 5)));
+        let mut w = Writer::new();
+        w.put(&ell);
+        let bytes = w.finish();
+        assert_eq!(Reader::new(&bytes).get::<Shape>(), Ok(ell));
     }
 
     #[test]

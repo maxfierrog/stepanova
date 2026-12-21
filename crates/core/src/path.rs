@@ -1,20 +1,51 @@
 //! # Path Module
 //!
-//! Places within documents. For now, spans of a page's text as highlights
-//! hold them: which characters, where they sit on their pages, and the
-//! words themselves with a little context on either side, so a highlight
-//! still reads right if the text under it can no longer be extracted the
-//! same way. The stored quads and quote are authoritative for display.
+//! Places within documents. A [`Path`] names a glyph by the chain of glyphs
+//! from its document's root down to it, and what of the glyph is meant: all
+//! of it, or what a shape drawn over it holds. Spans of a page's text, as
+//! highlights hold them, say which characters, where they sit on their
+//! pages, and the words themselves with a little context on either side,
+//! so a highlight still reads right if the text under it can no longer be
+//! extracted the same way. The stored quads and quote are authoritative for
+//! display.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
 use crate::codec::Error;
+use crate::codec::Ext;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
 use crate::geom::Rect;
+use crate::geom::Shape;
+use crate::glyph::GlyphID;
+use crate::hash::DocID;
+
+/* ENUMERATIONS */
+
+/// What of a glyph a path means.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Selector {
+    /// What this shape, in the glyph's own space, holds of it.
+    Shape(Shape),
+    /// All of it.
+    Whole,
+}
 
 /* API STRUCTURES */
+
+/// Where something is: in document `doc`, the glyph at the end of `chain`,
+/// the ids from the root's kid down to it, and what of it `sel` says.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Path {
+    /// The glyphs from the root's kid down to the one meant; empty for the
+    /// root itself.
+    pub chain: Vec<GlyphID>,
+    /// What of the glyph is meant.
+    pub sel: Selector,
+    /// The document.
+    pub doc: DocID,
+}
 
 /// A run of text: characters `from` up to `to` of what `extractor` read.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -53,6 +84,48 @@ pub struct Extractor {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Encode for Path {
+    fn encode(&self, w: &mut Writer) {
+        w.raw(self.doc.bytes());
+        w.uint(self.chain.len() as u64);
+        self.chain
+            .iter()
+            .for_each(|id| w.uint(id.0));
+        match &self.sel {
+            Selector::Whole => w.uint(0),
+            Selector::Shape(shape) => {
+                w.uint(1);
+                w.put(shape);
+            },
+        }
+        w.put(&Ext::default());
+    }
+}
+
+impl Decode for Path {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let raw: [u8; 16] = r
+            .raw(16)?
+            .try_into()
+            .unwrap_or_default();
+        let count = r.count()?;
+        let chain = (0..count)
+            .map(|_| Ok(GlyphID(r.uint()?)))
+            .collect::<Result<Vec<GlyphID>>>()?;
+        let sel = match r.uint()? {
+            0 => Selector::Whole,
+            1 => Selector::Shape(r.get()?),
+            _ => return Err(Error::Range),
+        };
+        r.get::<Ext>()?;
+        Ok(Path {
+            doc: DocID::new(raw),
+            chain,
+            sel,
+        })
+    }
+}
 
 impl Encode for Span {
     fn encode(&self, w: &mut Writer) {

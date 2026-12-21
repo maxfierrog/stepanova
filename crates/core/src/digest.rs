@@ -4,9 +4,11 @@
 //! glyph id, so a copy relabeled into another document digests the same as
 //! its source, and two documents with the same content have the same
 //! digest whatever their history. A digest covers a glyph's body and, in
-//! order, its kids' digests; order is the z-order and the page order. It
-//! is a different hash family from object names, which cover every byte,
-//! bookkeeping included.
+//! order, its kids' digests; order is the z-order and the page order. A
+//! portal's digest leaves out when it was taken, from which version, and
+//! the digest it took, so a copy taken again from a newer version of the
+//! same content digests the same. It is a different hash family from
+//! object names, which cover every byte, bookkeeping included.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -17,6 +19,7 @@ use crate::glyph::Body;
 use crate::glyph::Doc;
 use crate::glyph::GlyphID;
 use crate::glyph::Tree;
+use crate::portal::Form;
 
 /* CONSTANTS */
 
@@ -81,7 +84,21 @@ impl Decode for Print {
 fn print(body: &Body, kids: &[Print]) -> Print {
     let mut content = Writer::new();
     content.uint(u64::from(SCHEME));
-    content.put(body);
+    match body {
+        Body::Portal(portal) => {
+            content.uint(u64::MAX);
+            content.put(&portal.origin.path);
+            content.str(&portal.origin.cite);
+            content.uint(portal.mask.len() as u64);
+            portal
+                .mask
+                .iter()
+                .for_each(|shape| content.put(shape));
+            content.bool(portal.form == Form::Region);
+            content.bool(portal.linked);
+        },
+        body => content.put(body),
+    }
     content.uint(kids.len() as u64);
     kids.iter()
         .for_each(|kid| content.put(kid));

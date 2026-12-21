@@ -10,11 +10,13 @@ use stepanova_core::codec::Ext;
 use stepanova_core::codec::REVISION;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
+use stepanova_core::digest::Print;
 use stepanova_core::digest::digest;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom::Place;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
+use stepanova_core::geom::Shape;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
@@ -28,12 +30,19 @@ use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
+use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
 use stepanova_core::path::Extractor;
+use stepanova_core::path::Path;
 use stepanova_core::path::Quote;
+use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
+use stepanova_core::portal::Form;
+use stepanova_core::portal::Origin;
+use stepanova_core::portal::Portal;
+use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
@@ -125,6 +134,49 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
     };
     let placed = Tree {
         kids: vec![placed],
+        ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+    };
+    let rect = Rect {
+        min: point(0, 0),
+        max: point(1 << 20, 1 << 19),
+    };
+    let snapped = Tree {
+        kids: vec![Tree::leaf(GlyphID(3), Body::Stroke(stroke()))],
+        ..Tree::leaf(GlyphID(2), Body::Snap)
+    };
+    let linked = Portal {
+        origin: Origin {
+            version: Stamped {
+                number: Semver {
+                    major: 0,
+                    minor: 1,
+                    patch: 0,
+                },
+                head: Hash::of(b"source head"),
+            },
+            cite: "Lecture notes".into(),
+            path: Path {
+                sel: Selector::Shape(Shape::Rect(rect)),
+                chain: Vec::new(),
+                doc: DocID::new([5; 16]),
+            },
+            when: Stamp(6),
+        },
+        mask: vec![Shape::Rect(rect)],
+        taken: Print::new([7; 32]),
+        form: Form::Region,
+        linked: true,
+    };
+    let portal = Tree {
+        place: Place::new(1, 2, point(100, 200)).unwrap(),
+        kids: vec![
+            snapped,
+            Tree::leaf(GlyphID(4), Body::Stroke(stroke())),
+        ],
+        ..Tree::leaf(GlyphID(1), Body::Portal(Box::new(linked)))
+    };
+    let portal = Tree {
+        kids: vec![portal],
         ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
     };
     let insert = Edit::Insert {
@@ -228,6 +280,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("versioned meta", seal(&versioned)),
         ("printed meta", seal(&printed)),
         ("placed tree", seal(&placed)),
+        ("portal tree", seal(&portal)),
     ]
 }
 
@@ -239,7 +292,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 4;
+const PINNED: u32 = 5;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -258,9 +311,11 @@ fn vectors() -> Vec<(&'static str, &'static str, &'static str)> {
 /// The bytes the decoder for `name`'s kind writes back for `bytes`.
 fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     match name {
-        "note tree" | "pdf tree" | "placed tree" => open::<Tree>(bytes)
-            .ok()
-            .map(|v| seal(&v)),
+        "note tree" | "pdf tree" | "placed tree" | "portal tree" => {
+            open::<Tree>(bytes)
+                .ok()
+                .map(|v| seal(&v))
+        },
         "insert" | "remove" | "batch" => open::<Edit>(bytes)
             .ok()
             .map(|v| seal(&v)),

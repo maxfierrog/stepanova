@@ -28,7 +28,7 @@ use crate::hash::Hash;
 /// what the server last acknowledged of an entry, in the entry; 11,
 /// sessions, their turns and replies, and edits that set a body; 12, the
 /// kind of document an entry is.
-pub const REVISION: u32 = 12;
+pub const REVISION: u32 = 13;
 
 const CRITICAL: u16 = 1;
 

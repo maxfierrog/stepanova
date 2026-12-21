@@ -145,6 +145,8 @@ Defined tags:
 | `Meta`    | 16  | `ROOT`   | `uint`: the root body's tag        |
 | `Profile` | 2   | `THUMBS` | one raw byte                       |
 | `Profile` | 4   | `OPEN`   | one raw byte                       |
+| `Profile` | 6   | `TIER`   | one raw byte                       |
+| `Profile` | 8   | `EFFORT` | one raw byte                       |
 
 `Body`, `Edit`, `Head`, `Card`, `Link`, `Path`, `Portal`, `Buffer`,
 `Message` and `Hello` end with a map that has no defined tags.
@@ -180,7 +182,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 12. It is bumped by every change to any encoder, and
+`codec::REVISION` is 13. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -198,6 +200,8 @@ keep. The store's `FORMAT` line carries it.
 | 10       | what the server last acknowledged of an entry (`SYNCED`)    |
 | 11       | sessions, turns and replies (`Body` 8 to 10); `Edit::Set`   |
 | 12       | the kind of document an entry is (`Meta` tag `ROOT`)        |
+| 13       | the parameters new questions start with (`Profile` `TIER`,  |
+|          | `EFFORT`)                                                   |
 
 The device store opens revisions 1 to 11 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
@@ -668,13 +672,18 @@ Card fields are named by bits of a `uint16`, which are not extension tags:
 | Field | Encoding | Notes                                          |
 | ----- | -------- | ---------------------------------------------- |
 | clock | `uint`   | 0 hours 0 to 23, 1 hours 1 to 12; else 0       |
-| ext   | `ext`    | tags `THUMBS` and `OPEN`                       |
+| ext   | `ext`    | tags `THUMBS`, `OPEN`, `TIER` and `EFFORT`     |
 
 `THUMBS` (what library thumbnails show) and `OPEN` (where documents open)
 each hold one raw byte: 0 for the first screen, 1 for the last. Both are
 always written. A missing tag or any other value reads as the default,
 first for `THUMBS` and last for `OPEN`, and is rewritten as the default.
-Unknown tags are kept.
+
+`TIER` and `EFFORT` hold the model parameters new questions start with,
+one raw byte each, numbered as in `Cut` (tier 0 fast, 1 balanced, 2
+strongest; effort 0 low, 1 medium, 2 high). They are written only when
+the parameters differ from the default, balanced and medium, which a
+missing tag or any other value reads as. Unknown tags are kept.
 
 ## Content digests
 
@@ -784,16 +793,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 12:
+revision, `blake3`, and a newline. At revision 13:
 
 ```
-stepanova-store 1 12 blake3
+stepanova-store 1 13 blake3
 ```
 
 | `FORMAT` when the store opens           | Result                        |
 | --------------------------------------- | ----------------------------- |
 | the line for `REVISION`                 | opens                         |
-| the line for a revision in `READS`, 1-11 | rewritten for 12, then opens |
+| the line for a revision in `READS`, 1-12 | rewritten for 13, then opens |
 | missing                                 | written, then opens           |
 | anything else, or unreadable            | the store is refused          |
 

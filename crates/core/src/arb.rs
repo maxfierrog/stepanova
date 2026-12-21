@@ -358,13 +358,20 @@ fn meta() -> impl Strategy<Value = Meta> {
 fn profile() -> impl Strategy<Value = Profile> {
     let open = || prop_oneof![Just(Open::First), Just(Open::Last)];
     let clock = prop_oneof![Just(Clock::Full), Just(Clock::Half)];
-    (open(), open(), clock).prop_map(|(thumbs, open, clock)| Profile {
-        settings: Settings {
-            thumbs,
-            open,
-            clock,
-        },
-        ext: Ext::default(),
+    let asks = (0..3usize, 0..3usize).prop_map(|(tier, effort)| Params {
+        effort: Effort::ALL[effort],
+        tier: Tier::ALL[tier],
+    });
+    (open(), open(), clock, asks).prop_map(|(thumbs, open, clock, asks)| {
+        Profile {
+            settings: Settings {
+                thumbs,
+                open,
+                clock,
+                asks,
+            },
+            ext: Ext::default(),
+        }
     })
 }
 

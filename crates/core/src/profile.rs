@@ -1,7 +1,7 @@
 //! # Profile Module
 //!
 //! The device's own state, kept apart from every document: for now, its
-//! settings. A profile is replaced whole and never merged. Fields added
+//! settings, among them the model parameters new questions start with. A profile is replaced whole and never merged. Fields added
 //! after the first schema travel as non-critical extension tags, read with
 //! their defaults when absent, and tags written by a newer build are kept
 //! when an older one rewrites the profile. A setting whose value this build
@@ -16,11 +16,16 @@ use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::session::Effort;
+use crate::session::Params;
+use crate::session::Tier;
 
 /* CONSTANTS */
 
 const THUMBS: u16 = 2;
 const OPEN: u16 = 4;
+const TIER: u16 = 6;
+const EFFORT: u16 = 8;
 
 /* ENUMERATIONS */
 
@@ -62,6 +67,8 @@ pub struct Settings {
     pub thumbs: Open,
     /// Where documents open.
     pub open: Open,
+    /// The model parameters a new question starts with.
+    pub asks: Params,
     /// How the clock counts hours.
     pub clock: Clock,
 }
@@ -71,6 +78,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            asks: Params::default(),
             thumbs: Open::First,
             clock: Clock::Full,
             open: Open::Last,
@@ -94,11 +102,18 @@ impl Encode for Profile {
             Open::First => vec![0],
             Open::Last => vec![1],
         };
+        let asks = self.settings.asks;
         let ext = self
             .ext
             .clone()
             .with(THUMBS, choice(self.settings.thumbs))
             .with(OPEN, choice(self.settings.open));
+        let ext = match asks == Params::default() {
+            true => ext,
+            false => ext
+                .with(TIER, vec![asks.tier.byte() as u8])
+                .with(EFFORT, vec![asks.effort.byte() as u8]),
+        };
         w.put(&ext);
     }
 }
@@ -115,13 +130,30 @@ impl Decode for Profile {
             Some([1]) => Open::Last,
             _ => default,
         };
+        let level = |tag| match ext.get(tag) {
+            Some([byte]) => Some(u64::from(*byte)),
+            _ => None,
+        };
+        let tier = Tier::ALL
+            .into_iter()
+            .find(|tier| level(TIER) == Some(tier.byte()))
+            .unwrap_or_default();
+        let effort = Effort::ALL
+            .into_iter()
+            .find(|effort| level(EFFORT) == Some(effort.byte()))
+            .unwrap_or_default();
         let settings = Settings {
             thumbs: choice(THUMBS, Open::First),
             open: choice(OPEN, Open::Last),
+            asks: Params { effort, tier },
             clock,
         };
         Ok(Profile {
-            ext: ext.without(THUMBS).without(OPEN),
+            ext: ext
+                .without(THUMBS)
+                .without(OPEN)
+                .without(TIER)
+                .without(EFFORT),
             settings,
         })
     }
@@ -136,13 +168,18 @@ mod test {
 
     #[test]
     fn profiles_round_trip_with_tags_from_newer_builds() {
+        let asks = Params {
+            effort: Effort::High,
+            tier: Tier::Strongest,
+        };
         let settings = Settings {
             thumbs: Open::Last,
             open: Open::First,
             clock: Clock::Half,
+            asks,
         };
         let profile = Profile {
-            ext: Ext::default().with(8, vec![1, 2, 3]),
+            ext: Ext::default().with(12, vec![1, 2, 3]),
             settings,
         };
         assert_eq!(open::<Profile>(&seal(&profile)), Ok(profile));
@@ -163,6 +200,7 @@ mod test {
             .unwrap()
             .settings;
         let expected = Settings {
+            asks: Params::default(),
             thumbs: Open::First,
             open: Open::First,
             clock: Clock::Full,

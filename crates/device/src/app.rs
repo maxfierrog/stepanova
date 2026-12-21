@@ -19,6 +19,7 @@ use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
+use stepanova_core::session::Params;
 use stepanova_core::wire::JobState;
 
 use std::collections::HashSet;
@@ -262,13 +263,13 @@ impl App {
         Self {
             ports,
             lamp: Lamp::at(light::level()),
+            desk: Desk::new(profile.settings.asks),
             settings: Settings::new(profile),
             shelf: Shelf::new(catalog),
             readings: Readings::take(),
             under: View::Library,
             scene: Scene::new(),
             view: View::Library,
-            desk: Desk::new(),
             quick: false,
             after: None,
             size,
@@ -553,6 +554,24 @@ impl App {
             panes::Id::Open(open) => {
                 let profile = self.settings.start(open);
                 self.ports.profile(profile);
+            },
+            panes::Id::Tier(tier) => {
+                let asks = Params {
+                    tier,
+                    ..self.settings.asks()
+                };
+                self.ports
+                    .profile(self.settings.ask(asks));
+                self.desk.ask(asks);
+            },
+            panes::Id::Effort(effort) => {
+                let asks = Params {
+                    effort,
+                    ..self.settings.asks()
+                };
+                self.ports
+                    .profile(self.settings.ask(asks));
+                self.desk.ask(asks);
             },
             panes::Id::Close => return self.go(View::Library),
             panes::Id::Pane => {},

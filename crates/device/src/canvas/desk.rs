@@ -39,6 +39,7 @@ use stepanova_core::portal;
 use stepanova_core::portal::Origin;
 use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Open;
+use stepanova_core::session::Params;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use stepanova_core::version;
@@ -117,6 +118,7 @@ const BOX: i32 = 24;
 /// The open note and the instruments.
 pub(crate) struct Desk {
     buffer: Buffer,
+    asks: Params,
     online: bool,
     sheet: Sheet,
     kit: Kit,
@@ -212,13 +214,19 @@ struct Entry {
 
 impl Desk {
     /// An empty desk with the pen in hand.
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(asks: Params) -> Self {
         Self {
             buffer: Buffer::default(),
             sheet: Sheet::default(),
             kit: Kit::default(),
             online: false,
+            asks,
         }
+    }
+
+    /// Starts new questions with `asks`, as Settings now say.
+    pub(crate) fn ask(&mut self, asks: Params) {
+        self.asks = asks;
     }
 
     /// Takes the server as reachable, or not: the agent needs it, so the
@@ -270,6 +278,7 @@ impl Desk {
         let mut note = Note::open(blank.clone(), Some(turns.shared()));
         note.look(turns.fit(width));
         self.kit.suit(self.online);
+        self.kit.cut = self.asks;
         let entry = Entry::blank();
         let meta = Meta {
             root: Root::Session,
@@ -335,9 +344,7 @@ impl Desk {
         };
         self.kit
             .suit(session && self.online);
-        if let Some(params) = asking {
-            self.kit.cut = params;
-        }
+        self.kit.cut = asking.unwrap_or(self.asks);
         meta
     }
 
@@ -1897,7 +1904,7 @@ pub(crate) mod test {
             kept: 0,
             seq: 0,
         };
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         let id = DocID::new([3; 16]);
         let paper = Paper::Book(Box::new(Reading::new(book)));
         desk.open(id, meta, loaded, paper, 1620, Open::First);
@@ -2374,7 +2381,7 @@ pub(crate) mod test {
     #[test]
     fn a_region_brought_into_view_is_on_the_screen() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         desk.blank();
         let view = desk.sheet.note.view();
         let region = geom::Rect {
@@ -2416,7 +2423,7 @@ pub(crate) mod test {
     #[test]
     fn a_note_reaches_the_store_with_its_first_edit() {
         let (ports, _cmds, tasks) = ports();
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         desk.blank();
         desk.save(&ports);
         assert!(tasks.try_recv().is_err());
@@ -2443,7 +2450,7 @@ pub(crate) mod test {
     #[test]
     fn a_session_reaches_the_store_as_one_and_grows_under_low_writing() {
         let (ports, _cmds, tasks) = ports();
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         desk.session(1620);
         assert_eq!(desk.arrange(), None, "nothing written yet");
         let mark = Mark::ink(Width::Medium, Color::Black);
@@ -2484,7 +2491,7 @@ pub(crate) mod test {
     #[test]
     fn a_session_is_previewed_as_it_is_seen_ground_and_all() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         desk.session(1620);
         desk.retire(1, stroke(), &ports);
         let left = desk.leave(&ports, (1620, 2160), Some(Open::First));
@@ -2516,7 +2523,7 @@ pub(crate) mod test {
     #[test]
     fn a_past_version_of_a_session_is_drawn_as_it_was() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         desk.session(1620);
         desk.link(true, &ports);
         desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
@@ -2544,7 +2551,7 @@ pub(crate) mod test {
     #[test]
     fn the_cutoff_is_put_down_where_it_cannot_cut() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         desk.session(1620);
         desk.link(true, &ports);
         desk.kit
@@ -2563,7 +2570,7 @@ pub(crate) mod test {
     #[test]
     fn a_dot_cuts_nothing_and_an_empty_turn_offers_no_send() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         desk.session(1620);
         desk.link(true, &ports);
         desk.kit
@@ -2582,7 +2589,7 @@ pub(crate) mod test {
     #[test]
     fn the_tier_shown_is_the_one_sent() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         desk.session(1620);
         desk.link(true, &ports);
         desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
@@ -2608,7 +2615,7 @@ pub(crate) mod test {
     #[test]
     fn a_cutoff_takes_the_writing_below_it_and_readies_the_prompt() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         desk.session(1620);
         desk.link(true, &ports);
         let line = |desk: &Desk, y: i32| {
@@ -2646,7 +2653,7 @@ pub(crate) mod test {
     #[test]
     fn leaving_journals_pending_edits_before_the_checkpoint() {
         let (ports, _cmds, tasks) = ports();
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         desk.blank();
         desk.retire(1, stroke(), &ports);
         desk.leave(&ports, (1620, 2160), Some(Open::First));
@@ -2660,7 +2667,7 @@ pub(crate) mod test {
     #[test]
     fn an_untouched_note_is_never_created() {
         let (ports, _cmds, tasks) = ports();
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         desk.blank();
         assert!(
             desk.leave(&ports, (1620, 2160), Some(Open::First))
@@ -2672,7 +2679,7 @@ pub(crate) mod test {
     #[test]
     fn a_locked_note_rests_the_pen_and_refuses_ink() {
         let (ports, cmds, _tasks) = ports();
-        let mut desk = Desk::new();
+        let mut desk = Desk::new(Params::default());
         desk.blank();
         desk.sheet.entry.meta.locked = true;
         desk.show(&ports);

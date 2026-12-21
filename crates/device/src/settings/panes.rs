@@ -11,6 +11,9 @@ use stepanova_core::VERSION;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
+use stepanova_core::session::Effort;
+use stepanova_core::session::Params;
+use stepanova_core::session::Tier;
 
 use std::hash::Hash;
 use std::net::Ipv4Addr;
@@ -65,6 +68,10 @@ pub(crate) enum Id {
     Thumbs(Open),
     /// A choice of where documents open.
     Open(Open),
+    /// A choice of the model tier new questions start with.
+    Tier(Tier),
+    /// A choice of the effort new questions start with.
+    Effort(Effort),
     Shutdown,
     Restart,
     Close,
@@ -142,6 +149,17 @@ impl Settings {
         self.profile.clone()
     }
 
+    /// The model parameters new questions start with.
+    pub(crate) fn asks(&self) -> Params {
+        self.profile.settings.asks
+    }
+
+    /// Starts new questions with `asks`, and returns the profile to keep.
+    pub(crate) fn ask(&mut self, asks: Params) -> Profile {
+        self.profile.settings.asks = asks;
+        self.profile.clone()
+    }
+
     /// Counts the clock's hours as `clock`, and returns the profile to keep.
     pub(crate) fn count(&mut self, clock: Clock) -> Profile {
         self.profile.settings.clock = clock;
@@ -179,6 +197,7 @@ impl Settings {
                 library(scene, y, right, choices);
             },
             Group::Power => power(scene, y, right, facts, &self.system),
+            Group::Agent => agent(scene, y, right, self.asks()),
             Group::About => about(scene, y, right, &self.system),
             _ => {},
         }
@@ -244,6 +263,36 @@ where
         Id::Open,
         choices.1,
     );
+}
+
+/// Agent, as in the design (6f): the tier and the effort new questions
+/// start with.
+fn agent<I>(scene: &mut Scene<I>, y: i32, right: i32, asks: Params)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let tiers = [
+        (Tier::Fast, "Fast"),
+        (Tier::Balanced, "Balanced"),
+        (Tier::Strongest, "Strongest"),
+    ]
+    .map(|(tier, name)| (Id::Tier(tier).into(), name, tier == asks.tier));
+    label(scene, Id::Pane.into(), y, 97, "Tier");
+    widget::choices(scene, (right, y + 16), &tiers);
+    let efforts = [
+        (Effort::Low, "Low"),
+        (Effort::Medium, "Medium"),
+        (Effort::High, "High"),
+    ]
+    .map(|(effort, name)| {
+        (
+            Id::Effort(effort).into(),
+            name,
+            effort == asks.effort,
+        )
+    });
+    label(scene, Id::Pane.into(), y + 105, 97, "Effort");
+    widget::choices(scene, (right, y + 121), &efforts);
 }
 
 /// A row choosing the first page or the last screen, at row `at.0` with
@@ -496,5 +545,28 @@ mod test {
         let hit = |x, y| scene.hit(Point::new(x, y));
         assert_eq!(hit(560, 395), Some(Both::Pane(Id::Restart)));
         assert_eq!(hit(800, 395), Some(Both::Pane(Id::Shutdown)));
+    }
+
+    #[test]
+    fn agent_chooses_what_new_questions_start_with() {
+        let mut settings = Settings::new(Profile::default());
+        settings.choose(Group::Agent);
+        let shows = |settings: &Settings, id: Id| {
+            let mut scene: Scene<Both> = Scene::new();
+            settings.view(&mut scene, (1620, 2160), &facts());
+            scene
+                .nodes()
+                .iter()
+                .any(|node| node.id == Both::Pane(id))
+        };
+        assert!(shows(&settings, Id::Tier(Tier::Strongest)));
+        assert!(shows(&settings, Id::Effort(Effort::High)));
+        let asks = Params {
+            effort: Effort::High,
+            tier: Tier::Strongest,
+        };
+        let kept = settings.ask(asks);
+        assert_eq!(kept.settings.asks, asks, "kept in the profile");
+        assert_eq!(settings.asks(), asks);
     }
 }

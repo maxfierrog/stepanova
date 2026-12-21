@@ -246,7 +246,7 @@ impl Tier {
         }
     }
 
-    fn byte(self) -> u64 {
+    pub(crate) fn byte(self) -> u64 {
         match self {
             Tier::Strongest => 2,
             Tier::Balanced => 1,
@@ -268,7 +268,7 @@ impl Effort {
         }
     }
 
-    fn byte(self) -> u64 {
+    pub(crate) fn byte(self) -> u64 {
         match self {
             Effort::Medium => 1,
             Effort::High => 2,

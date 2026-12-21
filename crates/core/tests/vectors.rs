@@ -388,9 +388,20 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
     };
     let profile = Profile {
         settings: Settings {
+            asks: Params::default(),
             thumbs: Open::Last,
             open: Open::First,
             clock: Clock::Half,
+        },
+        ext: Ext::default(),
+    };
+    let asking = Profile {
+        settings: Settings {
+            asks: Params {
+                effort: Effort::High,
+                tier: Tier::Fast,
+            },
+            ..profile.settings
         },
         ext: Ext::default(),
     };
@@ -432,6 +443,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("session tree", seal(&session)),
         ("set", seal(&cutting)),
         ("session meta", seal(&kinded)),
+        ("asking profile", seal(&asking)),
     ]
 }
 
@@ -443,7 +455,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 12;
+const PINNED: u32 = 13;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -473,7 +485,7 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         | "synced meta" | "session meta" => open::<Meta>(bytes)
             .ok()
             .map(|v| seal(&v)),
-        "profile" => open::<Profile>(bytes)
+        "profile" | "asking profile" => open::<Profile>(bytes)
             .ok()
             .map(|v| seal(&v)),
         "buffer" => open::<Buffer>(bytes)

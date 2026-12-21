@@ -150,6 +150,12 @@ pub(crate) enum Task {
     /// Keeps what `names` names through sweeps, in place of what an
     /// earlier hold kept: what the app holds outside any document.
     Hold(Vec<Named>),
+    /// Stores `bytes` as a file, held until the next hold, answering on
+    /// `reply` with its hash, or nothing if it could not be written.
+    Put {
+        reply: Sender<Option<Hash>>,
+        bytes: Vec<u8>,
+    },
 }
 
 /* API STRUCTURES */
@@ -446,6 +452,14 @@ impl Store {
             Task::Hold(names) => {
                 self.held = names;
                 Ok(())
+            },
+            Task::Put { reply, bytes } => {
+                let put = self.objects.put(&bytes);
+                if let Ok(hash) = put {
+                    self.held.push(Named::File(hash));
+                }
+                let _ = reply.send(put.as_ref().ok().copied());
+                put.map(drop).map_err(Into::into)
             },
             Task::Flush(done) => {
                 self.sync();

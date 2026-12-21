@@ -226,6 +226,12 @@ impl Ports {
         self.ask(|reply| Task::Load { reply, doc })
     }
 
+    /// Stores `bytes` as a file, kept until the next hold; its hash, or
+    /// nothing if it could not be written.
+    pub(crate) fn put(&self, bytes: Vec<u8>) -> Option<Hash> {
+        self.ask(|reply| Task::Put { reply, bytes })
+    }
+
     /// The stored file `media`, such as a PDF.
     pub(crate) fn media(&self, media: Hash) -> Option<Map> {
         self.ask(|reply| Task::Media { reply, media })

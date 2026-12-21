@@ -595,9 +595,14 @@ mod test {
             cite: "Note".into(),
             when: Stamp(0),
         };
-        let entry =
-            capture::capture(note.doc(), GlyphID::ROOT, &shape, &source, true)
-                .unwrap();
+        let entry = capture::capture(
+            note.doc(),
+            (GlyphID::ROOT, None),
+            &shape,
+            &source,
+            true,
+        )
+        .unwrap();
         note.paste(&entry, from);
         assert_eq!(
             note.len(),

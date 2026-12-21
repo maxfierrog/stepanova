@@ -21,6 +21,7 @@ use hayro::vello_cpu::RenderContext;
 use hayro::vello_cpu::Resources;
 use hayro::vello_cpu::TargetInit;
 use hayro::vello_cpu::color::palette::css::WHITE;
+use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -32,6 +33,7 @@ use std::panic::AssertUnwindSafe;
 use std::panic::RefUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
+use tiny_skia::Pixmap as Sheet;
 
 use crate::reader::outline;
 use crate::reader::outline::Heading;
@@ -41,6 +43,7 @@ use crate::reader::text::Layer;
 /* CONSTANTS */
 
 const BP: f64 = 65_536.0;
+const EDGE: f32 = 4096.0;
 
 /* API STRUCTURES */
 
@@ -73,6 +76,28 @@ pub(crate) struct Bitmap {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Bitmap {
+    /// The pixels as an opaque sheet to draw or encode.
+    pub(crate) fn sheet(&self) -> Option<Sheet> {
+        let (w, h) = (
+            self.size.0.max(0) as u32,
+            self.size.1.max(0) as u32,
+        );
+        let mut sheet = Sheet::new(w, h)?;
+        sheet
+            .data_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(&self.pixels)
+            .for_each(|(px, rgb)| {
+                let [b, g, r, _] = rgb.to_le_bytes();
+                px.copy_from_slice(&[r, g, b, 255]);
+            });
+        Some(sheet)
+    }
+}
 
 impl Bytes {
     /// The bytes of `source`, to share between threads.
@@ -163,6 +188,27 @@ impl Book {
     ) -> Option<Bitmap> {
         self.press()
             .render(n, scale, window, shift)
+    }
+
+    /// The PNG of what page `n` shows within `region`, in the page's space,
+    /// at `scale` pixels per point, or less so that no edge is longer than
+    /// 4,096 pixels: its bytes and its size in pixels.
+    pub(crate) fn png(
+        &self,
+        n: usize,
+        region: Rect,
+        scale: f32,
+    ) -> Option<(Vec<u8>, (u32, u32))> {
+        let points = |sp: Sp| sp.0 as f32 / BP as f32;
+        let wide = points(Sp(region.max.x.0 - region.min.x.0));
+        let tall = points(Sp(region.max.y.0 - region.min.y.0));
+        let scale = scale.min(EDGE / wide.max(tall).max(1.0));
+        let px = |v: f32| (v * scale).round() as i32;
+        let (x, y) = (px(points(region.min.x)), px(points(region.min.y)));
+        let (w, h) = (px(wide).max(1), px(tall).max(1));
+        let bitmap = self.render(n, scale, (x, y, w, h), (0.0, 0.0))?;
+        let png = bitmap.sheet()?.encode_png().ok()?;
+        Some((png, (w as u32, h as u32)))
     }
 
     /// A press for rendering its pages one after another.
@@ -269,6 +315,8 @@ fn sp(points: f32) -> Sp {
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
+
+    use stepanova_core::geom::Point;
 
     /// A PDF of `pages` Letter pages, each with a filled square.
     pub(crate) fn letter(pages: usize) -> Vec<u8> {
@@ -426,6 +474,32 @@ pub(crate) mod test {
             book.render(0, 1.0, (0, 0, 0, 10), (0.0, 0.0))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_region_of_a_page_encodes_as_a_png_no_wider_than_the_cap() {
+        let bytes = Bytes::new(letter(1));
+        let book = Book::open(bytes, Hash::of(b"letter")).unwrap();
+        let point = |x: i64, y: i64| Point::new(Sp(x * 65_536), Sp(y * 65_536));
+        let region = Rect {
+            min: point(100, 492),
+            max: point(150, 532),
+        };
+        let (png, px) = book.png(0, region, 2.0).unwrap();
+        assert_eq!(px, (100, 80));
+        let sheet = Sheet::decode_png(&png).unwrap();
+        assert_eq!((sheet.width(), sheet.height()), px);
+        let dark = sheet
+            .pixels()
+            .iter()
+            .all(|p| p.red() < 0x10);
+        assert!(dark, "the square, as the page shows it");
+        let strip = Rect {
+            min: point(100, 492),
+            max: point(150, 493),
+        };
+        let (_, wide) = book.png(0, strip, 100.0).unwrap();
+        assert_eq!(wide.0, 4096, "capped");
     }
 
     #[test]

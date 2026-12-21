@@ -21,6 +21,7 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
@@ -92,6 +93,7 @@ use crate::ui::widget::LINK;
 
 const QUIET: Duration = Duration::from_secs(60);
 const TAB: (i32, i32) = (10, 23);
+const DPI: f32 = 229.0 / 72.0;
 
 /* API STRUCTURES */
 
@@ -501,14 +503,45 @@ impl Desk {
             version,
             doc,
         };
+        let (owner, shape) = self.owner(&chosen.shape, ports)?;
         let content = self.shown().doc();
-        capture::capture(
-            content,
-            GlyphID::ROOT,
-            &chosen.shape,
-            &source,
-            linked,
-        )
+        capture::capture(content, owner, &shape, &source, linked)
+    }
+
+    /// What a capture of `shape`, drawn in document space, is taken from:
+    /// the note's root; or the page under the shape's middle, with an
+    /// image of what the page shows within it put in the store, and the
+    /// shape in the page's space.
+    fn owner(
+        &self,
+        shape: &geom::Shape,
+        ports: &Ports,
+    ) -> Option<((GlyphID, Option<Body>), geom::Shape)> {
+        let Some(reading) = &self.reading else {
+            return Some(((GlyphID::ROOT, None), shape.clone()));
+        };
+        let bounds = shape.bounds();
+        let middle = geom::Point::new(
+            Sp((bounds.min.x.0 + bounds.max.x.0) / 2),
+            Sp((bounds.min.y.0 + bounds.max.y.0) / 2),
+        );
+        let layout = reading.layout();
+        let page = layout.page(middle);
+        let corner = layout.offset(page);
+        let back = geom::Point::new(Sp(-corner.x.0), Sp(-corner.y.0));
+        let shape = shape.moved(back);
+        let region = shape.bounds();
+        let scale = DPI.max(self.note.view().density());
+        let book = reading.pages().book();
+        let (png, px) = book.png(page, region, scale)?;
+        let raster = Raster {
+            height: Sp(region.max.y.0 - region.min.y.0),
+            width: Sp(region.max.x.0 - region.min.x.0),
+            png: ports.put(png)?,
+            px,
+        };
+        let owner = GlyphID::page(page as u32);
+        Some(((owner, Some(Body::Raster(raster))), shape))
     }
 
     /// The latest version of the working copy, minted first as a patch if

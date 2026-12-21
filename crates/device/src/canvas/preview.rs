@@ -16,6 +16,7 @@ use tiny_skia::LineJoin;
 use tiny_skia::Paint;
 use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
+use tiny_skia::PixmapPaint;
 use tiny_skia::Stroke;
 use tiny_skia::Transform;
 
@@ -59,21 +60,16 @@ pub(crate) fn cover(book: &Book, doc: &Doc, page: usize) -> Option<Picture> {
     let scale = w as f32 * 65_536.0 / width.0 as f32;
     let raster = book.render(page, scale, (0, 0, w, h), (0.0, 0.0))?;
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
-    let rows = raster.size.1.min(h) as usize;
-    let cols = raster.size.0.min(w) as usize;
-    let data = pixmap.data_mut();
-    (0..rows).for_each(|y| {
-        let from = &raster.pixels[y * raster.size.0 as usize..][..cols];
-        let to = &mut data[y * w as usize * 4..][..cols * 4];
-        to.as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(from)
-            .for_each(|(px, rgb)| {
-                let [b, g, r, _] = rgb.to_le_bytes();
-                px.copy_from_slice(&[r, g, b, 255]);
-            });
-    });
+    let sheet = raster.sheet()?;
+    let paint = PixmapPaint::default();
+    pixmap.draw_pixmap(
+        0,
+        0,
+        sheet.as_ref(),
+        &paint,
+        Transform::identity(),
+        None,
+    );
     strokes(&mut pixmap, doc, page, width);
     Some(Picture::new(pixmap))
 }

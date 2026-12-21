@@ -160,7 +160,14 @@ mod test {
             cite: "Note".into(),
             when: Stamp(0),
         };
-        capture::capture(&doc, GlyphID::ROOT, &shape, &source, linked).unwrap()
+        capture::capture(
+            &doc,
+            (GlyphID::ROOT, None),
+            &shape,
+            &source,
+            linked,
+        )
+        .unwrap()
     }
 
     #[test]

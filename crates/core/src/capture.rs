@@ -60,25 +60,31 @@ pub fn covers(doc: &Doc, owner: GlyphID, shape: &Shape) -> Vec<GlyphID> {
         .collect()
 }
 
-/// A portal holding what `shape` covers on `owner` of `doc`, taken from
-/// `source`, linked if `linked`; none if it covers nothing. Its ids start
-/// from 1, for [`paste`] to replace.
+/// A portal holding what `shape` covers on `owner` of `doc`, over `under`
+/// if there is something under it, such as an image of the page it was
+/// drawn on, filling the shape's bounds; taken from `source`, linked if
+/// `linked`; none if it holds nothing. Its ids start from 1, for [`paste`]
+/// to replace.
 pub fn capture(
     doc: &Doc,
-    owner: GlyphID,
+    (owner, under): (GlyphID, Option<Body>),
     shape: &Shape,
     source: &Source,
     linked: bool,
 ) -> Option<Tree> {
     let kids = covers(doc, owner, shape);
-    if kids.is_empty() {
+    if kids.is_empty() && under.is_none() {
         return None;
     }
     let bounds = shape.bounds();
     let back = Point::new(Sp(-bounds.min.x.0), Sp(-bounds.min.y.0));
-    let copies = kids
-        .iter()
-        .filter_map(|kid| moved(&doc.tree_of(*kid)?, back))
+    let copies = under
+        .map(|body| Tree::leaf(GlyphID(0), body))
+        .into_iter()
+        .chain(
+            kids.iter()
+                .filter_map(|kid| moved(&doc.tree_of(*kid)?, back)),
+        )
         .collect();
     let snap = Tree {
         kids: copies,
@@ -95,7 +101,7 @@ pub fn capture(
             },
             when: source.when,
         },
-        mask: vec![shifted(shape, back)],
+        mask: vec![shape.moved(back)],
         taken: subtree(&snap),
         form: Form::Region,
         linked,
@@ -186,18 +192,6 @@ fn moved(tree: &Tree, by: Point) -> Option<Tree> {
             ..tree.clone()
         }),
         _ => None,
-    }
-}
-
-/// `shape` moved by `by`.
-fn shifted(shape: &Shape, by: Point) -> Shape {
-    let at = |p: &Point| Point::new(Sp(p.x.0 + by.x.0), Sp(p.y.0 + by.y.0));
-    match shape {
-        Shape::Lasso(points) => Shape::Lasso(points.iter().map(at).collect()),
-        Shape::Rect(rect) => Shape::Rect(Rect {
-            min: at(&rect.min),
-            max: at(&rect.max),
-        }),
     }
 }
 
@@ -311,7 +305,7 @@ mod test {
         let doc = note(vec![line(100, 200)]);
         let entry = capture(
             &doc,
-            GlyphID::ROOT,
+            (GlyphID::ROOT, None),
             &rect(90, 190, 300, 300),
             &source(),
             true,
@@ -328,8 +322,14 @@ mod test {
             into.body(covered[0]),
             Some(Body::Portal(_))
         ));
-        let again =
-            capture(&into, GlyphID::ROOT, &around, &source(), false).unwrap();
+        let again = capture(
+            &into,
+            (GlyphID::ROOT, None),
+            &around,
+            &source(),
+            false,
+        )
+        .unwrap();
         let held = &again.kids[0].kids[0];
         assert!(
             matches!(held.body, Body::Portal(_)),
@@ -351,8 +351,14 @@ mod test {
     fn a_capture_copies_to_the_origin_and_pastes_with_fresh_ids() {
         let doc = note(vec![line(100, 200)]);
         let shape = rect(90, 190, 300, 300);
-        let entry =
-            capture(&doc, GlyphID::ROOT, &shape, &source(), true).unwrap();
+        let entry = capture(
+            &doc,
+            (GlyphID::ROOT, None),
+            &shape,
+            &source(),
+            true,
+        )
+        .unwrap();
         let Body::Portal(portal) = &entry.body else {
             panic!("a portal");
         };
@@ -375,7 +381,7 @@ mod test {
         assert!(
             capture(
                 &doc,
-                GlyphID::ROOT,
+                (GlyphID::ROOT, None),
                 &rect(0, 0, 5, 5),
                 &source(),
                 false

@@ -253,6 +253,20 @@ impl Rect {
 }
 
 impl Shape {
+    /// The shape moved by `by`.
+    pub fn moved(&self, by: Point) -> Shape {
+        let at = |p: &Point| Point::new(Sp(p.x.0 + by.x.0), Sp(p.y.0 + by.y.0));
+        match self {
+            Shape::Lasso(points) => {
+                Shape::Lasso(points.iter().map(at).collect())
+            },
+            Shape::Rect(rect) => Shape::Rect(Rect {
+                min: at(&rect.min),
+                max: at(&rect.max),
+            }),
+        }
+    }
+
     /// The smallest rectangle holding the shape.
     pub fn bounds(&self) -> Rect {
         match self {

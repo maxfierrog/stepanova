@@ -770,12 +770,12 @@ mod test {
     use stepanova_core::version::Bump;
     use stepanova_core::version::Semver;
 
-    use crate::canvas::ink::Color;
-    use crate::canvas::ink::Ink;
-    use crate::canvas::ink::Mark;
-    use crate::canvas::ink::Width;
-    use crate::canvas::viewport::Viewport;
     use crate::ui::geom::Point;
+    use crate::ui::ink::Color;
+    use crate::ui::ink::Ink;
+    use crate::ui::ink::Mark;
+    use crate::ui::ink::Width;
+    use crate::ui::viewport::Viewport;
 
     fn root(name: &str) -> PathBuf {
         let dir =

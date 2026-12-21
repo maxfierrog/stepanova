@@ -19,7 +19,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 use crate::canvas::layout::Layout;
-use crate::canvas::viewport::Viewport;
 use crate::ports::Ports;
 use crate::reader::pdf::Bitmap;
 use crate::reader::pdf::Book;
@@ -30,6 +29,7 @@ use crate::ui::geom::Area;
 use crate::ui::pixels::Pixels;
 use crate::ui::pixels::WHITE;
 use crate::ui::token::GROUND;
+use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 

@@ -12,12 +12,12 @@ use stepanova_core::meta::Last;
 use crate::canvas::layout::Layout;
 use crate::canvas::pages::Pages;
 use crate::canvas::panels::Paging;
-use crate::canvas::viewport::Viewport;
 use crate::ports::Ports;
 use crate::reader::outline::Heading;
 use crate::reader::pdf::Book;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
+use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 

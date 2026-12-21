@@ -1,12 +1,15 @@
 //! # Ports Module
 //!
-//! The app thread's lines out: commands to the screen thread, tasks to the
-//! store thread, and pages to render to the page worker. The product areas
+//! The lines between the threads, and what travels on them: what the app
+//! hears ([`Report`]), what reaches the screen ([`Input`], including the
+//! app's [`Cmd`]s), tasks to the store thread, and pages to render to the
+//! page worker. The app's lines out are its [`Ports`]. The product areas
 //! act through them, so they never hold the channels themselves. Once a task
 //! cannot reach the store, the app counts as broken and stops, rather than
 //! writing into the void.
 
 use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 
@@ -16,19 +19,70 @@ use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use crate::os::input::Event;
+use crate::os::input::Sample;
 use crate::os::log::say;
 use crate::os::map::Map;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
+use crate::reader::worker::Done;
 use crate::reader::worker::Job;
-use crate::screen::Cmd;
-use crate::screen::Input;
 use crate::store::docs::Loaded;
 use crate::store::docs::Task;
+use crate::ui::geom::Area;
+use crate::ui::geom::Point;
+use crate::ui::ink::Nib;
+use crate::ui::paint::Strip;
+use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/* ENUMERATIONS */
+
+/// What the app hears about, from the screen and the input readers.
+pub(crate) enum Report {
+    /// A finished stroke, numbered by the screen.
+    Stroke(u32, Stroke),
+    /// Something from the touchscreen or the buttons.
+    Input(Event),
+    /// The eraser touched the page here.
+    Erase(Point),
+    /// The eraser left the page.
+    Erased,
+    /// The pen tapped chrome here.
+    Tap(Point),
+    /// The page worker rendered a page.
+    Rendered(Done),
+    /// The screen has stopped.
+    Quit,
+}
+
+/// What reaches the screen: a pen sample or a command from the app.
+pub(crate) enum Input {
+    Pen(Sample),
+    Cmd(Cmd),
+}
+
+/// What the app asks of the screen.
+pub(crate) enum Cmd {
+    /// Strips to present, and the chrome holes the panel shows after them.
+    Frame {
+        strips: Vec<Strip>,
+        holes: Vec<Area>,
+    },
+    /// The app holds stroke `seq`: every later strip includes it.
+    Retire(u32),
+    /// What the pen does from its next contact on.
+    Nib(Nib),
+    /// Where the page is seen from, for strokes written from now on.
+    Viewport(Viewport),
+    /// Refreshes the whole panel with a flash, clearing ghosts.
+    Clean,
+    /// Ends the loop.
+    Quit,
+}
 
 /* API STRUCTURES */
 
@@ -42,6 +96,30 @@ pub(crate) struct Ports {
 }
 
 /* IMPLEMENTATIONS */
+
+impl From<Event> for Report {
+    fn from(event: Event) -> Self {
+        Report::Input(event)
+    }
+}
+
+impl From<Done> for Report {
+    fn from(done: Done) -> Self {
+        Report::Rendered(done)
+    }
+}
+
+impl From<Sample> for Input {
+    fn from(sample: Sample) -> Self {
+        Input::Pen(sample)
+    }
+}
+
+impl From<Cmd> for Input {
+    fn from(cmd: Cmd) -> Self {
+        Input::Cmd(cmd)
+    }
+}
 
 impl Ports {
     /// Lines to `screen`, `store`, and the page worker's `jobs`.

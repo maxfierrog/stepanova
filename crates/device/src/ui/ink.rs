@@ -17,13 +17,13 @@ use stepanova_core::glyph::Paint;
 use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
 
-use crate::canvas::viewport::Viewport;
 use crate::ui::geom::Area;
 use crate::ui::geom::Dot;
 use crate::ui::geom::Point;
 use crate::ui::pixels::BLACK;
 use crate::ui::pixels::Op;
 use crate::ui::pixels::Pixels;
+use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 

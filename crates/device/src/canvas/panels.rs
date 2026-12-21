@@ -15,12 +15,12 @@
 
 use std::hash::Hash;
 
-use crate::canvas::ink::Color;
-use crate::canvas::ink::Mark;
-use crate::canvas::ink::Nib;
-use crate::canvas::ink::Width;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
+use crate::ui::ink::Color;
+use crate::ui::ink::Mark;
+use crate::ui::ink::Nib;
+use crate::ui::ink::Width;
 use crate::ui::layout::Axis;
 use crate::ui::layout::Stack;
 use crate::ui::scene::Scene;

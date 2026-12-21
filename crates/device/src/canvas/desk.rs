@@ -30,9 +30,6 @@ use std::hash::Hash;
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::canvas::ink;
-use crate::canvas::ink::Nib;
-use crate::canvas::ink::Shape;
 use crate::canvas::note::Note;
 use crate::canvas::panels;
 use crate::canvas::panels::Kit;
@@ -40,26 +37,29 @@ use crate::canvas::panels::Paging;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
 use crate::canvas::reading::Reading;
-use crate::canvas::viewport::Viewport;
 use crate::os::clock::day;
 use crate::overlay::outline;
 use crate::overlay::versions;
 use crate::overlay::versions::Ask;
 use crate::overlay::versions::Timeline;
 use crate::overlay::versions::Versions;
+use crate::ports::Cmd;
 use crate::ports::Ports;
 use crate::reader::pdf::Book;
 use crate::reader::worker::Done;
-use crate::screen::Cmd;
 use crate::store::docs;
 use crate::store::docs::Loaded;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
+use crate::ui::ink;
+use crate::ui::ink::Nib;
+use crate::ui::ink::Shape;
 use crate::ui::paint::Class;
 use crate::ui::pixels::Pixels;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
+use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 
@@ -732,7 +732,7 @@ impl Entry {
 pub(crate) mod test {
     use super::*;
 
-    use crate::screen::Input;
+    use crate::ports::Input;
 
     use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
@@ -752,11 +752,6 @@ pub(crate) mod test {
     use stepanova_core::hash::Hash;
     use stepanova_core::version::Stamp;
 
-    use crate::canvas::ink::Color;
-    use crate::canvas::ink::Ink;
-    use crate::canvas::ink::Mark;
-    use crate::canvas::ink::Width;
-    use crate::canvas::viewport::Viewport;
     use crate::reader::pdf::Bytes;
     use crate::reader::pdf::test::document;
     use crate::reader::pdf::test::letter;
@@ -765,6 +760,11 @@ pub(crate) mod test {
     use crate::reader::worker::Done;
     use crate::reader::worker::Job;
     use crate::store::docs::Loaded;
+    use crate::ui::ink::Color;
+    use crate::ui::ink::Ink;
+    use crate::ui::ink::Mark;
+    use crate::ui::ink::Width;
+    use crate::ui::viewport::Viewport;
 
     /// The commands sent so far.
     pub(crate) fn commands(inputs: &Receiver<Input>) -> Vec<Cmd> {

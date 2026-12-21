@@ -17,13 +17,13 @@ use tiny_skia::Pixmap;
 use tiny_skia::Stroke;
 use tiny_skia::Transform;
 
-use crate::canvas::ink;
-use crate::canvas::ink::Shape;
 use crate::canvas::note::Note;
-use crate::canvas::viewport::Viewport;
 use crate::reader::pdf::Book;
 use crate::ui::geom::Point;
+use crate::ui::ink;
+use crate::ui::ink::Shape;
 use crate::ui::scene::Picture;
+use crate::ui::viewport::Viewport;
 use crate::ui::widget::PREVIEW;
 
 /* CONSTANTS */
@@ -152,12 +152,12 @@ fn draw(pixmap: &mut Pixmap, shape: &Shape, scale: f32, at: Transform) {
 mod test {
     use super::*;
 
-    use crate::canvas::ink::Color;
-    use crate::canvas::ink::Ink;
-    use crate::canvas::ink::Mark;
-    use crate::canvas::ink::Width;
-    use crate::canvas::viewport::Viewport;
     use crate::ui::geom::Point;
+    use crate::ui::ink::Color;
+    use crate::ui::ink::Ink;
+    use crate::ui::ink::Mark;
+    use crate::ui::ink::Width;
+    use crate::ui::viewport::Viewport;
 
     #[test]
     fn previews_show_ink_small_and_nothing_else() {

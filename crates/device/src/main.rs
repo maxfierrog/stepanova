@@ -13,14 +13,12 @@ mod ports;
 mod screen;
 mod canvas {
     pub(crate) mod desk;
-    pub(crate) mod ink;
     pub(crate) mod layout;
     pub(crate) mod note;
     pub(crate) mod pages;
     pub(crate) mod panels;
     pub(crate) mod preview;
     pub(crate) mod reading;
-    pub(crate) mod viewport;
 }
 mod library {
     pub(crate) mod about;
@@ -67,6 +65,7 @@ mod store {
 mod ui {
     pub(crate) mod geom;
     pub(crate) mod icon;
+    pub(crate) mod ink;
     pub(crate) mod keyboard;
     pub(crate) mod layout;
     pub(crate) mod paint;
@@ -74,6 +73,7 @@ mod ui {
     pub(crate) mod scene;
     pub(crate) mod text;
     pub(crate) mod token;
+    pub(crate) mod viewport;
     pub(crate) mod widget;
 }
 
@@ -89,17 +89,17 @@ use std::time::Duration;
 
 use app::After;
 use app::App;
-use app::Report;
 use os::display::Display;
 use os::input::listen;
 use os::log::say;
 use os::power;
 use os::takeover;
 use os::takeover::Takeover;
+use ports::Cmd;
+use ports::Input;
 use ports::Ports;
+use ports::Report;
 use reader::worker;
-use screen::Cmd;
-use screen::Input;
 use screen::Screen;
 use store::docs::Store;
 

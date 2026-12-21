@@ -20,25 +20,27 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::app::Report;
-use crate::canvas::ink::Color;
-use crate::canvas::ink::Ink;
-use crate::canvas::ink::Mark;
-use crate::canvas::ink::Nib;
-use crate::canvas::ink::Width;
-use crate::canvas::viewport::Viewport;
 use crate::os::display::Content;
 use crate::os::display::Display;
 use crate::os::display::Mode;
 use crate::os::input::Sample;
 use crate::os::log::say;
 use crate::os::takeover::Takeover;
+use crate::ports::Cmd;
+use crate::ports::Input;
+use crate::ports::Report;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
+use crate::ui::ink::Color;
+use crate::ui::ink::Ink;
+use crate::ui::ink::Mark;
+use crate::ui::ink::Nib;
+use crate::ui::ink::Width;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::pixels::Palette;
 use crate::ui::pixels::WHITE;
+use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 
@@ -48,31 +50,6 @@ const LATENCIES: usize = 100_000;
 const THRESHOLD: i32 = 40;
 
 /* ENUMERATIONS */
-
-/// What reaches the screen: a pen sample or a command from the app.
-pub(crate) enum Input {
-    Pen(Sample),
-    Cmd(Cmd),
-}
-
-/// What the app asks of the screen.
-pub(crate) enum Cmd {
-    /// Strips to present, and the chrome holes the panel shows after them.
-    Frame {
-        strips: Vec<Strip>,
-        holes: Vec<Area>,
-    },
-    /// The app holds stroke `seq`: every later strip includes it.
-    Retire(u32),
-    /// What the pen does from its next contact on.
-    Nib(Nib),
-    /// Where the page is seen from, for strokes written from now on.
-    Viewport(Viewport),
-    /// Refreshes the whole panel with a flash, clearing ghosts.
-    Clean,
-    /// Ends the loop.
-    Quit,
-}
 
 /// What the pen's current contact with the panel is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,18 +120,6 @@ impl Screen {
             self.lift();
         }
         self.report();
-    }
-}
-
-impl From<Sample> for Input {
-    fn from(sample: Sample) -> Self {
-        Input::Pen(sample)
-    }
-}
-
-impl From<Cmd> for Input {
-    fn from(cmd: Cmd) -> Self {
-        Input::Cmd(cmd)
     }
 }
 

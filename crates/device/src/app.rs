@@ -11,7 +11,6 @@
 //! It never touches the panel itself, and the areas reach the screen and the
 //! store only through its ports.
 
-use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
 use stepanova_core::profile::Open;
@@ -47,10 +46,10 @@ use crate::overlay::quick;
 use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
 use crate::overlay::versions;
+use crate::ports::Cmd;
 use crate::ports::Ports;
+use crate::ports::Report;
 use crate::reader::pdf;
-use crate::reader::worker::Done;
-use crate::screen::Cmd;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
 use crate::settings::sidebar;
@@ -74,24 +73,6 @@ const FINGERS: usize = 5;
 type Damage = Option<(Area, Class)>;
 
 /* ENUMERATIONS */
-
-/// What the app hears about, from the screen and the input readers.
-pub(crate) enum Report {
-    /// A finished stroke, numbered by the screen.
-    Stroke(u32, Stroke),
-    /// Something from the touchscreen or the buttons.
-    Input(Event),
-    /// The eraser touched the page here.
-    Erase(Point),
-    /// The eraser left the page.
-    Erased,
-    /// The pen tapped chrome here.
-    Tap(Point),
-    /// The page worker rendered a page.
-    Rendered(Done),
-    /// The screen has stopped.
-    Quit,
-}
 
 /// The widgets of every screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -157,18 +138,6 @@ struct Readings {
 }
 
 /* IMPLEMENTATIONS */
-
-impl From<Event> for Report {
-    fn from(event: Event) -> Self {
-        Report::Input(event)
-    }
-}
-
-impl From<Done> for Report {
-    fn from(done: Done) -> Self {
-        Report::Rendered(done)
-    }
-}
 
 impl From<panels::Id> for Id {
     fn from(id: panels::Id) -> Self {
@@ -774,6 +743,10 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
+    use stepanova_core::glyph::Stroke;
+
+    use crate::reader::worker::Done;
+
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::Doc;
@@ -793,7 +766,7 @@ mod test {
     use crate::store::docs;
     use crate::store::docs::Store;
 
-    use crate::screen::Input;
+    use crate::ports::Input;
 
     use crate::canvas::desk::test::commands;
 
@@ -807,13 +780,13 @@ mod test {
 
     use stepanova_core::version::Bump;
 
-    use crate::canvas::ink::Color;
-    use crate::canvas::ink::Ink;
-    use crate::canvas::ink::Mark;
-    use crate::canvas::ink::Nib;
-    use crate::canvas::ink::Width;
-    use crate::canvas::viewport::Viewport;
+    use crate::ui::ink::Color;
+    use crate::ui::ink::Ink;
+    use crate::ui::ink::Mark;
+    use crate::ui::ink::Nib;
+    use crate::ui::ink::Width;
     use crate::ui::keyboard::Key;
+    use crate::ui::viewport::Viewport;
 
     const THUMB: Point = Point { x: 200, y: 300 };
     const BLANK: Point = Point { x: 200, y: 500 };

@@ -23,7 +23,6 @@ use std::hash::Hash;
 use crate::canvas::note::Note;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
-use crate::canvas::viewport::Viewport;
 use crate::library::about;
 use crate::library::about::About;
 use crate::library::grid;
@@ -51,6 +50,7 @@ use crate::ui::token::RADIUS_L;
 use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
+use crate::ui::viewport::Viewport;
 use crate::ui::widget;
 
 /* CONSTANTS */

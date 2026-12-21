@@ -21,13 +21,13 @@ use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 
-use crate::canvas::ink;
-use crate::canvas::ink::Shape;
 use crate::canvas::layout::Layout;
-use crate::canvas::viewport::Viewport;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
+use crate::ui::ink;
+use crate::ui::ink::Shape;
 use crate::ui::pixels::Pixels;
+use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 
@@ -359,11 +359,11 @@ mod test {
 
     use stepanova_core::codec::seal;
 
-    use crate::canvas::ink::Color;
-    use crate::canvas::ink::Ink;
-    use crate::canvas::ink::Mark;
-    use crate::canvas::ink::Width;
-    use crate::canvas::viewport::Viewport;
+    use crate::ui::ink::Color;
+    use crate::ui::ink::Ink;
+    use crate::ui::ink::Mark;
+    use crate::ui::ink::Width;
+    use crate::ui::viewport::Viewport;
 
     fn black() -> Mark {
         Mark::ink(Width::Medium, Color::Black)

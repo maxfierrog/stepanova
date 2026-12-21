@@ -589,13 +589,18 @@ impl Desk {
         Some(self.go(view, ports, size))
     }
 
-    /// Takes a rendered page; returns where it shows, to repaint.
+    /// Takes a rendered page; returns where it shows, to repaint, as
+    /// interface while a card is over the note so the card does not flash.
     pub(crate) fn accept(&mut self, done: Done) -> Option<(Area, Class)> {
         let (page, view) = (done.page, self.note.view());
+        let class = match self.card {
+            Some(_) => Class::Ui,
+            None => Class::Page,
+        };
         let pages = self.reading.as_mut()?.pages_mut();
         pages
             .accept(done)
-            .then(|| (pages.area(&view, page), Class::Page))
+            .then(|| (pages.area(&view, page), class))
     }
 
     /// Tells the screen how to show the note and what the pen does.
@@ -1428,6 +1433,40 @@ pub(crate) mod test {
             "page 1 is not rendered again: {again:?}"
         );
         assert_eq!(desk.paging(), Some((2, 4)));
+    }
+
+    #[test]
+    fn a_page_arriving_under_a_card_repaints_as_interface() {
+        let (jobs, queue) = channel();
+        let ports = Ports::new(channel().0, channel().0, jobs);
+        let mut desk = opened(letter(2));
+        let frame = Area::sized(0, 0, 1620, 2160);
+        desk.prepare(frame, &ports);
+        let jobs: Vec<Job> = queue.try_iter().collect();
+        let done = |job: &Job| {
+            let book = Book::open(Arc::clone(&job.bytes), job.media).unwrap();
+            let raster = book
+                .render(job.page, job.scale, job.window, job.shift)
+                .unwrap();
+            let (media, page, zoom) = (job.media, job.page, job.zoom);
+            Done {
+                raster,
+                media,
+                page,
+                zoom,
+            }
+        };
+        let class = |desk: &mut Desk, job| {
+            desk.accept(done(job))
+                .map(|(_, c)| c)
+        };
+        assert_eq!(class(&mut desk, &jobs[0]), Some(Class::Page));
+        desk.card = Some(Card::Outline);
+        assert_eq!(
+            class(&mut desk, &jobs[1]),
+            Some(Class::Ui),
+            "no flash"
+        );
     }
 
     #[test]

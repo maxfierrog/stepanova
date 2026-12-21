@@ -366,6 +366,8 @@ impl App {
             },
             Report::Rendered(done) => {
                 let shown = self.desk.accept(done);
+                let quiet = |(area, _)| (area, Class::Ui);
+                let shown = if self.quick { shown.map(quiet) } else { shown };
                 shown.filter(|_| self.view == View::Note)
             },
             Report::Input(_) | Report::Quit => None,

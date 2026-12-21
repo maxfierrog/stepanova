@@ -184,7 +184,9 @@ pub(crate) struct Store {
 
 impl Store {
     /// Opens the store in `root`, creating it if needed. A store written by
-    /// another layout or codec revision is refused, never overwritten.
+    /// another layout or codec revision is refused, never overwritten. It
+    /// sweeps once its first batch of tasks is done, off the way to the
+    /// first screen.
     pub(crate) fn open(root: &Path) -> Result<Self> {
         fs::create_dir_all(root.join("docs"))?;
         let lock = File::create(root.join("LOCK"))?;
@@ -197,13 +199,12 @@ impl Store {
         let store = Self {
             journals: HashMap::new(),
             blocked: HashSet::new(),
-            untidy: false,
             root: root.to_path_buf(),
+            untidy: true,
             _lock: lock,
             objects,
             device,
         };
-        store.tidy();
         Ok(store)
     }
 
@@ -973,36 +974,32 @@ mod test {
     }
 
     #[test]
-    fn reopening_sweeps_what_no_head_reaches() {
+    fn the_first_batch_after_opening_sweeps_what_no_head_reaches() {
         let dir = root("sweep");
         let doc = fresh();
-        let (tasks, inbox) = channel();
-        let store = Store::open(&dir).unwrap();
-        let worker = thread::spawn(move || store.run(inbox));
-        tasks
-            .send(Task::Create { meta: meta(), doc })
-            .unwrap();
+        let mut store = Store::open(&dir).unwrap();
+        store.task(Task::Create { meta: meta(), doc });
         let mut live = Doc::new(Body::Canvas);
         (1..=3).for_each(|seq| {
             let edit = insert(&live, seq as i32 * 40);
             live.apply(&edit).unwrap();
-            tasks
-                .send(Task::Journal { edit, doc, seq })
-                .unwrap();
+            store.task(Task::Journal { edit, doc, seq });
             let (tree, next) = (live.tree(), live.next());
-            tasks
-                .send(Task::Checkpoint {
-                    tree,
-                    doc,
-                    next,
-                    seq,
-                })
-                .unwrap();
+            store.task(Task::Checkpoint {
+                tree,
+                doc,
+                next,
+                seq,
+            });
         });
-        drop(tasks);
-        worker.join().unwrap();
+        store.sync();
+        drop(store);
         let objects = Objects::open(&dir.join("objects")).unwrap();
-        assert_eq!(objects.list().unwrap().len(), 8);
+        assert_eq!(
+            objects.list().unwrap().len(),
+            8,
+            "nothing swept yet"
+        );
         let entry = dir
             .join("docs")
             .join(doc.to_string())
@@ -1011,8 +1008,8 @@ mod test {
         let store = Store::open(&dir).unwrap();
         assert_eq!(
             objects.list().unwrap().len(),
-            2,
-            "even with a half-made entry"
+            8,
+            "not while opening"
         );
         let (tasks, inbox) = channel();
         let worker = thread::spawn(move || store.run(inbox));
@@ -1020,6 +1017,11 @@ mod test {
         assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
         drop(tasks);
         worker.join().unwrap();
+        assert_eq!(
+            objects.list().unwrap().len(),
+            2,
+            "after the first batch, even with a half-made entry"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

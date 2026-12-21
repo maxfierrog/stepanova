@@ -470,16 +470,16 @@ impl App {
     }
 
     /// Draws `doc`'s preview again, its content changed away from the
-    /// desk: at once if the library shows, else when it next does.
+    /// desk: at once if the library shows, else when it next does. The
+    /// frame repaints only its tile, which the scene's diff finds.
     fn refile(&mut self, doc: DocID) -> Damage {
         self.shelf.stale(doc);
-        let library = self.view == View::Library;
-        library.then(|| {
+        if self.view == View::Library {
             let thumbs = self.settings.thumbs();
             self.shelf
                 .fill(&self.ports, self.size, thumbs);
-            (self.area(), Class::Ui)
-        })
+        }
+        None
     }
 
     fn tap(&mut self, at: Point) -> Damage {
@@ -2139,9 +2139,11 @@ mod test {
             label: "balanced · medium".into(),
             context: Hash::of(b"context"),
         };
-        act(
-            &mut app,
-            Report::Answered(asked, JobState::Done(answer)),
+        let answered = Report::Answered(asked, JobState::Done(answer));
+        let damage = app.report(answered);
+        assert!(
+            damage.is_none(),
+            "only its tile, which the diff finds"
         );
         let content = app.ports.load(doc).unwrap().doc;
         let turns = content.kids(GlyphID::ROOT);

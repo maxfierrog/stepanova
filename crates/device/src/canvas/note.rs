@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::mem;
 
+use stepanova_core::capture;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom;
 use stepanova_core::geom::Sp;
@@ -142,6 +143,37 @@ impl Note {
             })
             .collect();
         self.record(Edit::Batch(inserts))
+    }
+
+    /// The glyphs `shape`, drawn in document space, covers: on the canvas,
+    /// or on the pages of a PDF, each in its own space.
+    pub(crate) fn chosen(&self, shape: &geom::Shape) -> Vec<GlyphID> {
+        let owners: Vec<(GlyphID, geom::Point)> = match self.layout {
+            Some(_) => self
+                .doc
+                .kids(GlyphID::ROOT)
+                .iter()
+                .filter_map(|id| Some((*id, self.frame(id.number()?))))
+                .collect(),
+            None => vec![(GlyphID::ROOT, geom::Point::default())],
+        };
+        owners
+            .into_iter()
+            .flat_map(|(owner, frame)| {
+                let local = within(shape, frame);
+                capture::covers(&self.doc, owner, &local)
+            })
+            .collect()
+    }
+
+    /// Removes the glyphs `ids` in one undo step. Returns the area to
+    /// repaint.
+    pub(crate) fn remove(&mut self, ids: &[GlyphID]) -> Area {
+        let gone = ids
+            .iter()
+            .map(|id| Edit::Remove { id: *id })
+            .collect();
+        self.record(Edit::Batch(gone))
     }
 
     /// Erases every stroke near `at`. Everything one eraser contact erases
@@ -351,6 +383,23 @@ fn flat(edit: Edit) -> impl Iterator<Item = Edit> {
         edit => vec![edit],
     }
     .into_iter()
+}
+
+/// `shape`, drawn in document space, in the space of a frame whose origin
+/// is at `frame`.
+fn within(shape: &geom::Shape, frame: geom::Point) -> geom::Shape {
+    let at = |p: &geom::Point| {
+        geom::Point::new(Sp(p.x.0 - frame.x.0), Sp(p.y.0 - frame.y.0))
+    };
+    match shape {
+        geom::Shape::Lasso(points) => {
+            geom::Shape::Lasso(points.iter().map(at).collect())
+        },
+        geom::Shape::Rect(rect) => geom::Shape::Rect(geom::Rect {
+            min: at(&rect.min),
+            max: at(&rect.max),
+        }),
+    }
 }
 
 #[cfg(test)]

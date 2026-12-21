@@ -26,6 +26,7 @@ use std::time::Instant;
 use crate::canvas::desk;
 use crate::canvas::desk::Desk;
 use crate::canvas::panels;
+use crate::canvas::selection::Act;
 use crate::library::about;
 use crate::library::grid;
 use crate::library::picker;
@@ -167,6 +168,12 @@ impl From<sidebar::Id> for Id {
 impl From<panes::Id> for Id {
     fn from(id: panes::Id) -> Self {
         Id::Pane(id)
+    }
+}
+
+impl From<Act> for Id {
+    fn from(act: Act) -> Self {
+        Id::Canvas(desk::Id::Menu(act))
     }
 }
 
@@ -751,7 +758,7 @@ mod test {
 
     const THUMB: Point = Point { x: 200, y: 300 };
     const BLANK: Point = Point { x: 200, y: 500 };
-    const UNDO: Point = Point { x: 1359, y: 33 };
+    const UNDO: Point = Point { x: 1235, y: 33 };
     const PEN: Point = Point { x: 33, y: 1033 };
 
     fn app() -> (App, Receiver<Input>, Receiver<Task>) {
@@ -1029,6 +1036,45 @@ mod test {
         act(&mut app, left.into());
         let second = Id::from(grid::Id::Doc(DocID::new([1; 16])));
         assert!(find(&app, second).is_some(), "back on the grid");
+    }
+
+    #[test]
+    fn a_lasso_chooses_strokes_and_delete_removes_them() {
+        let (mut app, _rx, _tasks) = app();
+        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let tap = |app: &mut App, id: Id| {
+            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
+            act(app, Report::Tap(at));
+        };
+        tap(
+            &mut app,
+            Id::from(panels::Id::Tool(panels::Tool::Lasso)),
+        );
+        let mark = Mark::ink(Width::Thin, Color::Black);
+        let mut lasso = Ink::new(mark, Viewport::default());
+        [
+            (450, 450),
+            (760, 450),
+            (760, 580),
+            (450, 580),
+            (450, 460),
+        ]
+        .into_iter()
+        .for_each(|(x, y)| {
+            lasso.push(Point::new(x, y), 100);
+        });
+        act(
+            &mut app,
+            Report::Stroke(2, lasso.glyph().unwrap()),
+        );
+        assert_eq!(app.desk.len(), 1, "a lasso writes nothing");
+        tap(&mut app, Id::from(Act::Delete));
+        assert_eq!(app.desk.len(), 0, "what it chose is deleted");
+        assert!(find(&app, Id::from(Act::Delete)).is_none());
+        tap(&mut app, Id::from(panels::Id::Undo));
+        assert_eq!(app.desk.len(), 1, "and undone in one step");
     }
 
     #[test]

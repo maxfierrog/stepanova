@@ -185,6 +185,12 @@ const RECENT: &[&str] = &[
     "M7 8V13H12",
     "M17 12V18L21 20",
 ];
+const LASSO: &[&str] = &[
+    "M8 15C8 10 13 7 18 7C23 7 28 10 28 15C28 20 23 22 17 22C13 22 10 21 9 \
+     19",
+    "M9 19C9 23 12 25 12 29",
+];
+const RECT: &[&str] = &["M6 11V6H11M23 6H28V11M28 23V28H23M11 28H6V23"];
 const VERSION: &[&str] = &[
     "M3 17H11M23 17H31",
     "M23 17C23 20.3137 20.3137 23 17 23C13.6863 23 11 20.3137 11 17C11 \
@@ -367,6 +373,10 @@ pub(crate) enum Icon {
     Past,
     /// Two branches joining: forking a version into a document.
     Fork,
+    /// A loop with a tail: the lasso.
+    Lasso,
+    /// Four corners: the rectangle selection.
+    Rect,
 }
 
 /* IMPLEMENTATIONS */
@@ -504,6 +514,8 @@ impl Icon {
             Icon::Section => SECTION,
             Icon::Version => VERSION,
             Icon::Fork => FORK,
+            Icon::Lasso => LASSO,
+            Icon::Rect => RECT,
             _ => &[],
         }
     }
@@ -586,6 +598,8 @@ mod test {
             Icon::Version,
             Icon::Past,
             Icon::Fork,
+            Icon::Lasso,
+            Icon::Rect,
         ]
         .into_iter()
         .for_each(|icon| {

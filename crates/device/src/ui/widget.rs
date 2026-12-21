@@ -833,6 +833,34 @@ pub(crate) fn floater<I>(
 ) where
     I: Copy + Eq + Hash,
 {
+    let width = wide(slots);
+    let at = ((size.0 - width) / 2, size.1 - FLOAT_FOOT - height);
+    bar(scene, id, at, height, slots);
+}
+
+/// How wide a floater or bar of `slots` is.
+pub(crate) fn wide<I>(slots: &[Slot<I>]) -> i32 {
+    let widths: i32 = slots
+        .iter()
+        .map(|slot| match slot {
+            Slot::Word { text, kind, .. } => measure(text, *kind) + 40,
+            Slot::Rule => 2,
+        })
+        .sum();
+    widths + 12 * (slots.len() as i32 - 1) + 2 * FLOAT_PAD
+}
+
+/// A floater's card with its top left corner at `at`, as a menu by what it
+/// acts on.
+pub(crate) fn bar<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    height: i32,
+    slots: &[Slot<I>],
+) where
+    I: Copy + Eq + Hash,
+{
     let widths: Vec<i32> = slots
         .iter()
         .map(|slot| match slot {
@@ -840,9 +868,8 @@ pub(crate) fn floater<I>(
             Slot::Rule => 2,
         })
         .collect();
-    let inner: i32 = widths.iter().sum::<i32>() + 12 * (slots.len() as i32 - 1);
-    let width = inner + 2 * FLOAT_PAD;
-    let (x, y) = ((size.0 - width) / 2, size.1 - FLOAT_FOOT - height);
+    let (x, y) = at;
+    let width = wide(slots);
     let card = Area::sized(x, y, width, height);
     let fill = Look::fill(PAPER, RADIUS_L);
     scene.push(id, card, fill);

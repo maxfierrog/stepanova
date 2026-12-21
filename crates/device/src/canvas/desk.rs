@@ -37,6 +37,8 @@ use crate::canvas::panels::Paging;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
 use crate::canvas::reading::Reading;
+use crate::canvas::selection::Act;
+use crate::canvas::selection::Selection;
 use crate::os::clock::day;
 use crate::overlay::outline;
 use crate::overlay::versions;
@@ -70,6 +72,7 @@ const QUIET: Duration = Duration::from_secs(60);
 
 /// The open note and the instruments.
 pub(crate) struct Desk {
+    chosen: Option<Selection>,
     reading: Option<Reading>,
     card: Option<Card>,
     past: Option<Past>,
@@ -87,6 +90,8 @@ pub(crate) enum Id {
     Versions(versions::Id),
     Outline(outline::Id),
     Panel(panels::Id),
+    /// The selection menu.
+    Menu(Act),
 }
 
 /* STRUCTURES */
@@ -125,6 +130,7 @@ impl Desk {
             note: Note::default(),
             kit: Kit::default(),
             reading: None,
+            chosen: None,
             past: None,
             card: None,
             open: false,
@@ -137,6 +143,7 @@ impl Desk {
         self.note = Note::default();
         self.card = None;
         self.reading = None;
+        self.chosen = None;
         self.past = None;
         self.open = true;
     }
@@ -169,6 +176,7 @@ impl Desk {
             head: None,
         };
         self.card = None;
+        self.chosen = None;
         self.past = None;
         self.reading = book.map(Reading::new);
         let layout = self
@@ -212,7 +220,53 @@ impl Desk {
             Id::Panel(id) => Outcome::Drawn(self.panel(id, ports, size)),
             Id::Outline(id) => Outcome::Drawn(self.choose(id, ports, size)),
             Id::Versions(id) => self.revise(id, ports, size),
+            Id::Menu(act) => Outcome::Drawn(self.act(act)),
         }
+    }
+
+    /// Chooses what `stroke`, drawn with the selecting instrument in hand,
+    /// encloses; the stroke itself is wiped. Returns the area to repaint.
+    fn select(&mut self, stroke: &Stroke) -> (Area, Class) {
+        let view = self.note.view();
+        let wet = Shape::of(stroke, &view).bounds;
+        let before = self.outlined();
+        self.chosen =
+            Selection::drawn(stroke, self.kit.held).and_then(|shape| {
+                let glyphs = self.shown().chosen(&shape);
+                (!glyphs.is_empty()).then_some(Selection { glyphs, shape })
+            });
+        (
+            wet.join(before)
+                .join(self.outlined()),
+            Class::Mark,
+        )
+    }
+
+    /// Does `act` to what is chosen. Returns the area to repaint.
+    fn act(&mut self, act: Act) -> Option<(Area, Class)> {
+        let chosen = self.chosen.take()?;
+        let outline = chosen
+            .outline(&self.note.view())
+            .map_or(Area::default(), |shape| shape.bounds);
+        match act {
+            Act::Delete if self.access().writable() => {
+                let gone = self.note.remove(&chosen.glyphs);
+                Some((gone.join(outline), Class::Mark))
+            },
+            Act::Menu => {
+                self.chosen = Some(chosen);
+                None
+            },
+            Act::Copy | Act::Link | Act::Delete => Some((outline, Class::Mark)),
+        }
+    }
+
+    /// Where the selection's outline shows, if anything is chosen.
+    fn outlined(&self) -> Area {
+        self.chosen
+            .as_ref()
+            .and_then(|chosen| chosen.outline(&self.note.view()))
+            .map_or(Area::default(), |shape| shape.bounds)
     }
 
     /// Applies a tap on the outline overlay: an entry goes to its page and
@@ -254,7 +308,8 @@ impl Desk {
     /// Tells the screen what the pen does: nothing unless the note can be
     /// written on.
     pub(crate) fn arm(&self, ports: &Ports) {
-        let nib = match self.access().writable() {
+        let live = self.access().writable() || self.kit.held.selects();
+        let nib = match live && self.open {
             true => self.kit.nib(),
             false => Nib::Rest,
         };
@@ -270,6 +325,10 @@ impl Desk {
         stroke: Stroke,
         ports: &Ports,
     ) -> (Area, Class) {
+        if self.kit.held.selects() {
+            ports.show(Cmd::Retire(seq));
+            return self.select(&stroke);
+        }
         let refused = !self.access().writable();
         let damage = match refused {
             true => (
@@ -336,10 +395,11 @@ impl Desk {
             panels::Id::Undo => Some((self.note.undo(), Class::Mark)),
             panels::Id::Redo => Some((self.note.redo(), Class::Mark)),
             _ => {
-                if self.kit.tap(id).is_some() {
-                    self.arm(ports);
-                }
-                None
+                self.kit.tap(id)?;
+                self.arm(ports);
+                let outline = self.outlined();
+                self.chosen = None;
+                Some((outline, Class::Mark))
             },
         }
     }
@@ -431,6 +491,7 @@ impl Desk {
         });
         self.card = None;
         self.reading = None;
+        self.chosen = None;
         self.past = None;
         Some((doc, self.entry.meta.clone(), picture))
     }
@@ -501,7 +562,8 @@ impl Desk {
             + Hash
             + From<panels::Id>
             + From<outline::Id>
-            + From<versions::Id>,
+            + From<versions::Id>
+            + From<Act>,
     {
         let access = self.access();
         panels::view(scene, size, &self.kit, self.paging(), access);
@@ -516,6 +578,10 @@ impl Desk {
             },
             _ => {},
         }
+        if let Some(chosen) = &self.chosen {
+            let writable = access.writable();
+            chosen.menu(scene, size, &self.note.view(), writable);
+        }
     }
 
     /// Paints the PDF's pages, if any, then stamps the strokes.
@@ -526,6 +592,13 @@ impl Desk {
                 .paint(&self.note.view(), px);
         }
         self.shown().paint(px);
+        if let Some(outline) = self
+            .chosen
+            .as_ref()
+            .and_then(|chosen| chosen.outline(&self.note.view()))
+        {
+            outline.paint(px);
+        }
     }
 
     /// Locks the note, as Lock in the library would.

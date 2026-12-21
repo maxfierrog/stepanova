@@ -102,7 +102,11 @@ pub(crate) enum Paging {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Tool {
     Highlighter,
+    /// Selects what a drawn loop encloses.
+    Lasso,
     Eraser,
+    /// Selects what a drawn rectangle encloses.
+    Rect,
     #[default]
     Pen,
 }
@@ -174,6 +178,9 @@ impl Kit {
     pub(crate) fn nib(&self) -> Nib {
         match self.held {
             Tool::Pen => Nib::Mark(Mark::ink(self.pen.width, self.pen.color)),
+            Tool::Lasso | Tool::Rect => {
+                Nib::Mark(Mark::ink(Width::Thin, Color::Black))
+            },
             Tool::Highlighter => Nib::Mark(Mark::highlight()),
             Tool::Eraser => Nib::Erase,
         }
@@ -249,8 +256,18 @@ impl Tool {
         match self {
             Tool::Highlighter => Icon::Highlighter,
             Tool::Eraser => Icon::Eraser,
+            Tool::Lasso => Icon::Lasso,
+            Tool::Rect => Icon::Rect,
             Tool::Pen => Icon::Pen,
         }
+    }
+}
+
+impl Tool {
+    /// Whether the instrument selects rather than marks: it works on any
+    /// note, even one that cannot change.
+    pub(crate) fn selects(self) -> bool {
+        matches!(self, Tool::Lasso | Tool::Rect)
     }
 }
 
@@ -392,7 +409,14 @@ fn edit<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit, past: bool)
 where
     I: Copy + Eq + Hash + From<Id>,
 {
-    let slots = [Slot::Grip, Slot::Undo, Slot::Redo, Slot::Version];
+    let slots = [
+        Slot::Grip,
+        Slot::Undo,
+        Slot::Redo,
+        Slot::Tool(Tool::Lasso),
+        Slot::Tool(Tool::Rect),
+        Slot::Version,
+    ];
     let stack = stack(Axis::Horizontal, slots.into_iter());
     let (w, h) = stack.size;
     let (x, y) = (size.0 - CORNER - w, -OUTLINE);
@@ -442,7 +466,8 @@ fn place<I>(
     };
     match slot {
         Slot::Tool(tool) => {
-            let held = live(Mode::Toggle(tool == kit.held));
+            let held = Mode::Toggle(tool == kit.held);
+            let held = if tool.selects() { held } else { live(held) };
             let id = Id::Tool(tool).into();
             widget::item(scene, id, area, tool.icon(), held);
         },
@@ -511,8 +536,12 @@ mod test {
         assert_eq!(pen, Some(Id::Tool(Tool::Pen)));
         let eraser = scene.hit(Point::new(33, 1157));
         assert_eq!(eraser, Some(Id::Tool(Tool::Eraser)));
-        assert_eq!(scene.hit(Point::new(1359, 33)), Some(Id::Undo));
-        assert_eq!(scene.hit(Point::new(1421, 33)), Some(Id::Redo));
+        assert_eq!(scene.hit(Point::new(1235, 33)), Some(Id::Undo));
+        assert_eq!(scene.hit(Point::new(1297, 33)), Some(Id::Redo));
+        let lasso = scene.hit(Point::new(1359, 33));
+        assert_eq!(lasso, Some(Id::Tool(Tool::Lasso)));
+        let rect = scene.hit(Point::new(1421, 33));
+        assert_eq!(rect, Some(Id::Tool(Tool::Rect)));
         assert_eq!(scene.hit(Point::new(1483, 33)), Some(Id::Version));
         let grip = scene.hit(Point::new(33, 985));
         assert_eq!(grip, Some(Id::Grip(Bar::Markup)));
@@ -551,7 +580,7 @@ mod test {
         let tab = scene.hit(Point::new(15, 985));
         assert_eq!(tab, Some(Id::Grip(Bar::Markup)));
         assert_eq!(
-            scene.hit(Point::new(1308, 15)),
+            scene.hit(Point::new(1184, 15)),
             Some(Id::Grip(Bar::Edit))
         );
         assert_eq!(scene.hit(Point::new(1421, 33)), None);

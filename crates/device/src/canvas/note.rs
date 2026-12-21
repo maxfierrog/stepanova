@@ -241,12 +241,9 @@ impl Note {
         (owner, capture::covers(&self.doc, owner, &local))
     }
 
-    /// Pastes `entry` on the canvas with its top left at `at`, in
-    /// document space. Returns the area to repaint.
-    pub(crate) fn paste(&mut self, entry: &Tree, at: geom::Point) -> Area {
-        let Some(place) = Place::new(1, 1, at) else {
-            return Area::default();
-        };
+    /// Pastes `entry` on the canvas at `place`, in document space. Returns
+    /// the area to repaint.
+    pub(crate) fn paste(&mut self, entry: &Tree, place: Place) -> Area {
         let end = self.doc.kids(GlyphID::ROOT).len() as u32;
         let edit = capture::paste(&self.doc, GlyphID::ROOT, end, entry, place);
         self.record(edit)
@@ -568,18 +565,24 @@ impl Note {
                 vec![(id, Layer::Image(sunk))]
             },
             Body::Portal(portal) => {
+                let place = self
+                    .doc
+                    .place(id)
+                    .unwrap_or(Place::IDENTITY);
+                let scaled = view.placed(at, place.scale());
                 let outline = portal
                     .frame()
                     .filter(|_| portal.linked)
                     .and_then(|bounds| {
                         let mark = Mark::ink(Width::Thin, Color::Grey);
-                        ink::outline(&rounded(bounds), mark, &view.within(at))
+                        ink::outline(&rounded(bounds), mark, &scaled)
                     });
                 let mask = portal.mask.first();
+                let origin = geom::Point::default();
                 let inner = self
                     .held(id)
                     .into_iter()
-                    .flat_map(|kid| self.drawn(kid, at, view, mask));
+                    .flat_map(|kid| self.drawn(kid, origin, &scaled, mask));
                 outline
                     .map(|shape| (id, Layer::Ink(shape)))
                     .into_iter()
@@ -804,7 +807,7 @@ mod test {
         let entry =
             capture::capture(note.doc(), under, (&shape, &[]), &source, false)
                 .unwrap();
-        let shown = note.paste(&entry, from);
+        let shown = note.paste(&entry, Place::new(1, 1, from).unwrap());
         assert!(
             shown.contains(Point::new(150, 140)),
             "its area repaints"
@@ -851,7 +854,7 @@ mod test {
         let entry =
             capture::capture(note.doc(), under, (&shape, &[]), &source, false)
                 .unwrap();
-        let shown = note.paste(&entry, from);
+        let shown = note.paste(&entry, Place::new(1, 1, from).unwrap());
         assert!(
             shown.contains(Point::new(150, 140)),
             "its area repaints"
@@ -900,7 +903,7 @@ mod test {
             true,
         )
         .unwrap();
-        note.paste(&entry, from);
+        note.paste(&entry, Place::new(1, 1, from).unwrap());
         assert_eq!(
             note.len(),
             3,

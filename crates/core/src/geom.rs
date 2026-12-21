@@ -146,6 +146,11 @@ impl Place {
         })
     }
 
+    /// The scale, as a numerator over a denominator.
+    pub fn scale(&self) -> (u32, u32) {
+        (self.num, self.den)
+    }
+
     /// The same place, moved by `by`.
     pub fn moved(self, by: Point) -> Place {
         Place {

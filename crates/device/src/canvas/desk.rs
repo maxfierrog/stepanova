@@ -17,6 +17,7 @@ use stepanova_core::digest::Print;
 use stepanova_core::digest::digest;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom;
+use stepanova_core::geom::Place;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -98,6 +99,8 @@ use crate::ui::widget::LINK;
 const QUIET: Duration = Duration::from_secs(60);
 const TAB: (i32, i32) = (10, 23);
 const DPI: f32 = 229.0 / 72.0;
+const STEPS: u32 = 1024;
+const BOX: i32 = 24;
 
 /* API STRUCTURES */
 
@@ -547,24 +550,41 @@ impl Desk {
         )
     }
 
-    /// Pastes the buffer entry chosen, the newest unless another was, where
-    /// `stroke` touched the canvas. Returns the area to repaint.
+    /// Pastes the buffer entry chosen where `stroke` touched the canvas: at
+    /// its natural size where it was tapped, or fitted into the box it was
+    /// drawn as, keeping its proportions. Returns the area to repaint.
     fn paste(&mut self, stroke: &Stroke) -> Area {
-        let at = stroke
+        let spots: Vec<geom::Point> = stroke
             .spots()
-            .next()
-            .map(|spot| spot.at);
+            .map(|spot| spot.at)
+            .collect();
         let writable = self.access().writable() && self.sheet.reading.is_none();
         let entry = self
             .buffer
             .chosen()
-            .map(|(_, entry)| entry);
-        match (entry, at, writable) {
-            (Some(entry), Some(at), true) => self
+            .map(|(_, entry)| entry.tree.clone());
+        let (Some(entry), Some(first), Some(last), true) =
+            (entry, spots.first(), spots.last(), writable)
+        else {
+            return Area::default();
+        };
+        let view = self.sheet.note.view();
+        let (a, b) = (view.px(*first), view.px(*last));
+        let drawn = (a.x - b.x).abs() > BOX && (a.y - b.y).abs() > BOX;
+        let frame = entry
+            .body
+            .portal()
+            .and_then(|portal| portal.frame());
+        let place = match (drawn, frame) {
+            (true, Some(frame)) => fitted(frame, (*first, *last)),
+            _ => Place::new(1, 1, *first),
+        };
+        match place {
+            Some(place) => self
                 .sheet
                 .note
-                .paste(&entry.tree, at),
-            _ => Area::default(),
+                .paste(&entry, place),
+            None => Area::default(),
         }
     }
 
@@ -1462,6 +1482,25 @@ fn row(arrival: &Arrival) -> Row {
     }
 }
 
+/// The place that fits `frame`, a portal's in its own space, into the box
+/// with corners `ends`, in document space, keeping its proportions.
+fn fitted(
+    frame: geom::Rect,
+    ends: (geom::Point, geom::Point),
+) -> Option<Place> {
+    let (a, b) = ends;
+    let corner = geom::Point::new(a.x.min(b.x), a.y.min(b.y));
+    let wide = (a.x.0 - b.x.0).abs() as f64
+        / (frame.max.x.0 - frame.min.x.0).max(1) as f64;
+    let tall = (a.y.0 - b.y.0).abs() as f64
+        / (frame.max.y.0 - frame.min.y.0).max(1) as f64;
+    let scale = wide.min(tall);
+    let num = (scale * f64::from(STEPS))
+        .round()
+        .max(1.0) as u32;
+    Place::new(num, STEPS, corner)
+}
+
 /// Whether `edit` may change the links a note holds, `held` saying
 /// whether it holds any.
 fn relinks(edit: &Edit, held: bool) -> bool {
@@ -1752,6 +1791,22 @@ pub(crate) mod test {
             desk.sheet.regions[0].rect.min,
             layout.offset(1),
             "on page 2"
+        );
+    }
+
+    #[test]
+    fn a_paste_fits_the_box_drawn_keeping_its_proportions() {
+        let at = |x: i64, y: i64| geom::Point::new(Sp(x), Sp(y));
+        let frame = geom::Rect {
+            min: at(0, 0),
+            max: at(100, 50),
+        };
+        let place = fitted(frame, (at(60, 60), at(10, 10))).unwrap();
+        assert_eq!(place.scale(), (1, 2), "the narrower fit");
+        assert_eq!(
+            place.apply(at(0, 0)),
+            at(10, 10),
+            "from the box's corner"
         );
     }
 

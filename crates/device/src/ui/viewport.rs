@@ -77,6 +77,27 @@ impl Viewport {
     }
 
     /// The same view seen from a frame whose origin is `offset` in document
+    /// space and whose content is scaled by `num / den`, as a placed
+    /// portal's: points in that frame land where it shows them, to a whole
+    /// percent of zoom.
+    pub(crate) fn placed(
+        self,
+        offset: geom::Point,
+        (num, den): (u32, u32),
+    ) -> Self {
+        let local = self.within(offset);
+        let (num, den) = (i64::from(num.max(1)), i64::from(den.max(1)));
+        let back = |v: Sp| Sp(v.0 * den / num);
+        Self {
+            origin: geom::Point::new(
+                back(local.origin.x),
+                back(local.origin.y),
+            ),
+            zoom: ((i64::from(self.zoom) * num / den).max(1)) as u32,
+        }
+    }
+
+    /// The same view seen from a frame whose origin is `offset` in document
     /// space, such as a page: points in that frame land on the same pixels.
     pub(crate) fn within(self, offset: geom::Point) -> Self {
         let x = self.origin.x.0 - offset.x.0;

@@ -313,8 +313,10 @@ for `Row`, 2 for `Spreads`; any other value is `Range`.
 |       | `bool` and `hash` if true, then the cut as `bool` and     |
 |       | `Cut` if true                                             |
 
-Any other role or state number is `Range`, and so is a combination no
-turn has: a reply's state is always 3 with neither context nor cut (any
+An answered question's context names the object the server stored,
+before asking the model, holding the question as the model read it (see
+Server store, Contexts). Any other role or state number is `Range`, and
+so is a combination no turn has: a reply's state is always 3 with neither context nor cut (any
 other is `Range`), and a question's state 3 always has both (an
 answered question); a question with only one of them is `Range`.
 
@@ -892,6 +894,17 @@ the row's `seq` is the write's sequence.
 | set a card    | `Card`, every field         | upsert into `cards`           |
 | add a version | `Mints`, every version      | insert into `mints`           |
 | delete        | `Deleted`                   | delete from `docs` only       |
+
+### Contexts
+
+Before putting a question to the model, the server stores the question
+as the model reads it: each picture as a PNG object, then a UTF-8 JSON
+object, `{"parts": [...]}`, listing the parts in order, each
+`{"image": "<hash>"}` naming a PNG, or `{"text": "..."}`. The answer's
+context is that object's hash. Later questions in the session give the
+model each answered question as stored under its context, and draw it
+again only if the context is not stored or does not read, so the model's
+view of the history stays as it was.
 
 ## Wire
 

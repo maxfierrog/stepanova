@@ -15,6 +15,8 @@ use std::sync::atomic::Ordering;
 use std::thread;
 
 use anyhow::Result;
+use serde_json::Value;
+use serde_json::json;
 use stepanova_core::glyph::Doc;
 use stepanova_core::hash::Hash;
 use stepanova_core::session::Answer;
@@ -27,8 +29,8 @@ use tiny_skia::Pixmap;
 
 use crate::Answerer;
 use crate::Service;
+use crate::agent::Part;
 use crate::agent::Prompt;
-use crate::agent::context;
 use crate::agent::prompt;
 use crate::db::Db;
 use crate::reply::convert;
@@ -53,7 +55,8 @@ impl Service {
             let bytes = self.objects.read(png).ok()?;
             Pixmap::decode_png(&bytes).ok()
         };
-        let Some(prompt) = prompt(&version, ask.turn, &image) else {
+        let stored = |context: &Hash| self.kept(context);
+        let Some(prompt) = prompt(&version, ask.turn, (&image, &stored)) else {
             return Ok(Response::Refused(
                 "That turn asks nothing.".into(),
             ));
@@ -119,13 +122,19 @@ impl Service {
         }
     }
 
-    /// The model's answer to `prompt`, as rich text, its formulas stored.
+    /// The model's answer to `prompt`, as rich text, its formulas stored,
+    /// with the question as the model read it stored first, as its context.
     fn answered(
         &self,
         prompt: &Prompt,
         answerer: &Answerer,
         stop: &AtomicBool,
     ) -> Result<Answer> {
+        let asked = prompt
+            .turns
+            .last()
+            .map_or(&[][..], |said| &said.parts);
+        let context = self.keep(asked)?;
         let completion = answerer(prompt, stop)?;
         let math = self.math.as_ref();
         let draw =
@@ -141,9 +150,43 @@ impl Service {
         };
         Ok(Answer {
             label: prompt.params.label(),
-            context: context(prompt),
+            context,
             reply,
         })
+    }
+
+    /// Stores `parts`, a question as the model reads it: each image as an
+    /// object, and a list of the parts naming them, whose name it returns.
+    fn keep(&self, parts: &[Part]) -> Result<Hash> {
+        let listed = parts
+            .iter()
+            .map(|part| match part {
+                Part::Image(png) => {
+                    let name = self.objects.put(png)?;
+                    Ok(json!({ "image": name.to_string() }))
+                },
+                Part::Text(text) => Ok(json!({ "text": text })),
+            })
+            .collect::<Result<Vec<Value>>>()?;
+        let list = json!({ "parts": listed }).to_string();
+        Ok(self.objects.put(list.as_bytes())?)
+    }
+
+    /// The question stored under `context`, if it is, whole.
+    fn kept(&self, context: &Hash) -> Option<Vec<Part>> {
+        let bytes = self.objects.read(context).ok()?;
+        let list: Value = serde_json::from_slice(&bytes).ok()?;
+        list["parts"]
+            .as_array()?
+            .iter()
+            .map(|part| {
+                if let Some(text) = part["text"].as_str() {
+                    return Some(Part::Text(text.to_owned()));
+                }
+                let name = Hash::parse(part["image"].as_str()?)?;
+                Some(Part::Image(self.objects.read(&name).ok()?))
+            })
+            .collect()
     }
 
     /// The document checkpoint `head` holds.
@@ -303,6 +346,13 @@ mod test {
             panic!("an answer");
         };
         assert_eq!(answer.label, "strongest · high");
+        let read = service
+            .kept(&answer.context)
+            .unwrap();
+        assert!(
+            matches!(read[..], [Part::Image(_)]),
+            "the question as the model read it, kept as the context"
+        );
         assert_eq!(answer.reply.source, "It is $x$.");
         let Block::Para(runs) = &answer.reply.blocks[0] else {
             panic!("a paragraph");

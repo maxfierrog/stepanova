@@ -38,6 +38,14 @@ pub const SYSTEM: &str = "You answer questions handwritten on an e-paper \
 /// What stands for a question that holds nothing.
 const BLANK: &str = "(The page is blank.)";
 
+/* TYPE ALIASES */
+
+/// Decodes the image stored under a name, if it can.
+pub type Images<'a> = &'a dyn Fn(&Hash) -> Option<Pixmap>;
+
+/// Reads the question stored under a context, if it is.
+pub type Stored<'a> = &'a dyn Fn(&Hash) -> Option<Vec<Part>>;
+
 /* ENUMERATIONS */
 
 /// Who said something.
@@ -80,12 +88,14 @@ pub struct Prompt {
 
 /* IMPLEMENTATIONS */
 
-/// The question turn `turn` of session `doc` asks, its images decoded by
+/// The question turn `turn` of session `doc` asks: the conversation up to
+/// it, each question answered before as `stored` holds it under its
+/// context, if it does, and otherwise drawn, its images decoded by
 /// `image`; nothing unless the turn is a question cut or sent.
 pub fn prompt(
     doc: &Doc,
     turn: GlyphID,
-    image: &dyn Fn(&Hash) -> Option<Pixmap>,
+    (image, stored): (Images, Stored),
 ) -> Option<Prompt> {
     let params = match doc.turn(turn)? {
         Turn::Ask(Stage::Pending { cut, .. } | Stage::Cut(cut)) => cut.params,
@@ -98,38 +108,23 @@ pub fn prompt(
         .position(|id| *id == turn)?;
     let turns = turns[..=at]
         .iter()
-        .filter_map(|id| said(doc, *id, image))
+        .filter_map(|id| {
+            let kept = match doc.turn(*id)? {
+                Turn::Ask(Stage::Answered { context, .. }) => stored(context),
+                Turn::Ask(_) | Turn::Reply { .. } => None,
+            };
+            let speaker = Speaker::User;
+            match kept {
+                Some(parts) => Some(Said { parts, speaker }),
+                None => said(doc, *id, image),
+            }
+        })
         .collect();
     Some(Prompt { turns, params })
 }
 
-/// The hash of `prompt`: the context the agent saw, as the sealed question
-/// records it.
-pub fn context(prompt: &Prompt) -> Hash {
-    let mut bytes = Vec::new();
-    prompt
-        .turns
-        .iter()
-        .for_each(|said| {
-            bytes.push(said.speaker as u8);
-            said.parts.iter().for_each(|part| {
-                let (kind, hash) = match part {
-                    Part::Image(png) => (0, Hash::of(png)),
-                    Part::Text(text) => (1, Hash::of(text.as_bytes())),
-                };
-                bytes.push(kind);
-                bytes.extend(hash.bytes());
-            });
-        });
-    Hash::of(&bytes)
-}
-
 /// Turn `id` of `doc`, as the model reads it.
-fn said(
-    doc: &Doc,
-    id: GlyphID,
-    image: &dyn Fn(&Hash) -> Option<Pixmap>,
-) -> Option<Said> {
+fn said(doc: &Doc, id: GlyphID, image: Images) -> Option<Said> {
     let reply = |kid: &GlyphID| match doc.body(*kid) {
         Some(Body::Reply(reply)) => Some(reply.source.clone()),
         _ => None,
@@ -160,7 +155,7 @@ fn said(
 fn asked(
     doc: &Doc,
     (id, stage): (GlyphID, &Stage),
-    image: &dyn Fn(&Hash) -> Option<Pixmap>,
+    image: Images,
 ) -> Vec<Mark> {
     let line = match stage {
         Stage::Answered { cut, .. } | Stage::Pending { cut, .. } => {
@@ -178,12 +173,7 @@ fn asked(
 
 /// What the kids of glyph `id` of `doc` show, in the space `chain` takes
 /// them to: the places of the portals they are in, innermost first.
-fn marks(
-    doc: &Doc,
-    id: GlyphID,
-    chain: &[Place],
-    image: &dyn Fn(&Hash) -> Option<Pixmap>,
-) -> Vec<Mark> {
+fn marks(doc: &Doc, id: GlyphID, chain: &[Place], image: Images) -> Vec<Mark> {
     doc.kids(id)
         .iter()
         .flat_map(|kid| mark(doc, *kid, chain, image))
@@ -191,12 +181,7 @@ fn marks(
 }
 
 /// What glyph `id` of `doc` shows, taken out through `chain`.
-fn mark(
-    doc: &Doc,
-    id: GlyphID,
-    chain: &[Place],
-    image: &dyn Fn(&Hash) -> Option<Pixmap>,
-) -> Vec<Mark> {
+fn mark(doc: &Doc, id: GlyphID, chain: &[Place], image: Images) -> Vec<Mark> {
     let place = doc
         .place(id)
         .unwrap_or(Place::IDENTITY);
@@ -342,7 +327,8 @@ mod test {
                     .unwrap();
             });
         let none = |_: &Hash| None;
-        let asked = prompt(&doc, GlyphID(5), &none).unwrap();
+        let nothing = |_: &Hash| None;
+        let asked = prompt(&doc, GlyphID(5), (&none, &nothing)).unwrap();
         assert_eq!(asked.params, params);
         let speakers: Vec<Speaker> = asked
             .turns
@@ -363,9 +349,18 @@ mod test {
             "as tall as the stroke"
         );
         assert!(
-            prompt(&doc, GlyphID(1), &none).is_none(),
+            prompt(&doc, GlyphID(1), (&none, &nothing)).is_none(),
             "answered"
         );
-        assert_ne!(context(&asked), Hash::of(b""));
+        let kept = |context: &Hash| {
+            let named = *context == Hash::of(b"context");
+            named.then(|| vec![Part::Text("As it was read.".into())])
+        };
+        let replayed = prompt(&doc, GlyphID(5), (&none, &kept)).unwrap();
+        assert_eq!(
+            replayed.turns[0].parts,
+            [Part::Text("As it was read.".into())],
+            "an answered question as stored, not drawn again"
+        );
     }
 }

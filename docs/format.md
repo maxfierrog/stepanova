@@ -395,7 +395,7 @@ from the origin at pressure 0. Full pressure is 65535. Decoding refuses:
 | before  | `str`                    | text just before              |
 | exact   | `str`                    | the text                      |
 | after   | `str`                    | text just after               |
-| engine  | `uint8`                  | the text extractor            |
+| engine  | `uint8`                  | 1 hayro (PDFs), 2 reply text  |
 | version | `uint32`                 | the extractor's version       |
 
 `from <= to`, else `Range`. A span has no map.
@@ -477,8 +477,17 @@ changes.
   root's pages are in ascending id order. A page without kids has no node.
 - Every glyph other than the root and the pages has a counted id. Ids are
   unique in the document.
-- A highlight has at least one quad. Every quad is on the page that holds
-  it, with coordinates below 2^62 in absolute value.
+- A highlight on a page has at least one quad. Every quad is on the page
+  that holds it, with coordinates below 2^62 in absolute value.
+- A highlight on a reply turn has no quads, and its span reads the reply's
+  plain text: extractor engine 2, version 1, `from` and `to` counting
+  characters (Unicode scalar values) of it. A reply's plain text is its
+  blocks' in order: a heading's or paragraph's runs, then `\n`; a list's
+  items' blocks in order; a table's cells, each as runs then `\n`; a
+  quote's blocks; a code block's text then `\n`; a formula or image set
+  apart as U+FFFC then `\n`. A run's plain text is its text, a formula
+  in it being U+FFFC; emphasis and strength add nothing. The vectors pin
+  the sample reply's plain text.
 - A `Snap` is never inserted or removed by itself. Nothing in a linked
   portal's snap is inserted or removed.
 

@@ -120,6 +120,33 @@ fn highlight() -> Highlight {
     }
 }
 
+/// The sample reply: a heading, then a paragraph with a formula and
+/// emphasis.
+fn reply() -> Reply {
+    let figure = Figure {
+        object: Hash::of(b"svg"),
+        height: Sp(40),
+        width: Sp(90),
+    };
+    Reply {
+        blocks: vec![
+            Block::Heading {
+                text: vec![Inline::Text("Answer".into())],
+                level: 2,
+            },
+            Block::Para(vec![
+                Inline::Text("It is ".into()),
+                Inline::Math {
+                    depth: Sp(8),
+                    figure,
+                },
+                Inline::Emph(vec![Inline::Text(", roughly.".into())]),
+            ]),
+        ],
+        source: "## Answer\n\nIt is $x$*, roughly.*".into(),
+    }
+}
+
 fn samples() -> Vec<(&'static str, Vec<u8>)> {
     let note = Tree {
         place: Place::IDENTITY,
@@ -234,28 +261,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         context: Hash::of(b"context"),
         cut: cut.clone(),
     });
-    let figure = Figure {
-        object: Hash::of(b"svg"),
-        height: Sp(40),
-        width: Sp(90),
-    };
-    let reply = Reply {
-        blocks: vec![
-            Block::Heading {
-                text: vec![Inline::Text("Answer".into())],
-                level: 2,
-            },
-            Block::Para(vec![
-                Inline::Text("It is ".into()),
-                Inline::Math {
-                    depth: Sp(8),
-                    figure,
-                },
-                Inline::Emph(vec![Inline::Text(", roughly.".into())]),
-            ]),
-        ],
-        source: "## Answer\n\nIt is $x$*, roughly.*".into(),
-    };
+    let reply = reply();
     let answered = Turn::Reply {
         label: "Strongest · medium".into(),
     };
@@ -529,4 +535,12 @@ fn every_pinned_vector_decodes_and_encodes_back_the_same() {
                 "{name}"
             );
         });
+}
+
+#[test]
+fn the_sample_reply_reads_as_pinned_for_highlights() {
+    assert_eq!(
+        reply().plain(),
+        "Answer\nIt is \u{fffc}, roughly.\n"
+    );
 }

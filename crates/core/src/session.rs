@@ -29,9 +29,19 @@ use crate::glyph::GlyphID;
 use crate::glyph::Tree;
 use crate::hash::DocID;
 use crate::hash::Hash;
+use crate::path::Extractor;
 use crate::richtext::Block;
 use crate::richtext::blocks_from;
 use crate::richtext::blocks_to;
+
+/* CONSTANTS */
+
+/// What reads a reply's text, for highlights on it: its plain text, as
+/// [`Reply::plain`] has it.
+pub const PLAIN: Extractor = Extractor {
+    version: 1,
+    engine: 2,
+};
 
 /* ENUMERATIONS */
 
@@ -148,6 +158,17 @@ pub struct Reply {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Reply {
+    /// The reply's plain text, which highlights on it count characters of:
+    /// its blocks' plain text in order.
+    pub fn plain(&self) -> String {
+        self.blocks
+            .iter()
+            .map(Block::plain)
+            .collect()
+    }
+}
 
 impl Turn {
     /// A new question, being written.
@@ -647,6 +668,11 @@ fn under(a: Point, b: Point, point: Point) -> bool {
 mod test {
     use super::*;
 
+    use crate::geom::Rect;
+    use crate::glyph::Highlight;
+    use crate::path::Quote;
+    use crate::path::Span;
+
     use crate::glyph::Brush;
     use crate::glyph::Paint;
     use crate::glyph::Spot;
@@ -907,6 +933,36 @@ mod test {
             doc.body(doc.kids(turns[1])[0]),
             Some(Body::Reply(_))
         ));
+        let mark = |quads, extractor| {
+            let span = Span {
+                quote: Quote::default(),
+                from: 0,
+                to: 3,
+                extractor,
+                quads,
+            };
+            let paint = Paint { tone: 1, color: 0 };
+            Body::Highlight(Highlight { span, paint })
+        };
+        let boxed = vec![(0, Rect::default())];
+        let pdf = Extractor {
+            version: 1,
+            engine: 1,
+        };
+        let next = doc.next();
+        let on = |body| insert(turns[1], next, body, 1);
+        assert!(
+            doc.apply(&on(mark(boxed, PLAIN)))
+                .is_err(),
+            "no boxes"
+        );
+        assert!(
+            doc.apply(&on(mark(Vec::new(), pdf)))
+                .is_err(),
+            "its text"
+        );
+        doc.apply(&on(mark(Vec::new(), PLAIN)))
+            .expect("a highlight of the reply's plain text");
     }
 
     #[test]

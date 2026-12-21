@@ -40,6 +40,7 @@ use crate::hash::Hash;
 use crate::path::Span;
 use crate::portal::Portal;
 use crate::richtext::Block;
+use crate::session::PLAIN;
 use crate::session::Reply;
 use crate::session::Session;
 use crate::session::Turn;
@@ -535,7 +536,7 @@ impl Doc {
                 .get(&parent)
                 .ok_or(Refusal::Missing(parent))?,
         };
-        let placed = placed(&tree.body, parent) && unplaced(tree);
+        let placed = placed(&tree.body, (parent, &host.body)) && unplaced(tree);
         let fits = accepts(&host.body, at as usize, &tree.body)
             && nests(tree)
             && placed
@@ -846,13 +847,18 @@ fn paint(r: &mut Reader<'_>) -> Result<Paint> {
     })
 }
 
-/// Whether `body` belongs where `parent` would hold it: a highlight covers
-/// some text, all of it on the page that holds it.
-fn placed(body: &Body, parent: GlyphID) -> bool {
+/// Whether `body` belongs where `parent`, whose body is `host`, would hold
+/// it: a highlight covers some text, all of it on the page that holds it;
+/// or, on a reply, its plain text, with no boxes.
+fn placed(body: &Body, (parent, host): (GlyphID, &Body)) -> bool {
     let Body::Highlight(highlight) = body else {
         return true;
     };
     let quads = &highlight.span.quads;
+    if matches!(host, Body::Turn(turn) if matches!(**turn, Turn::Reply { .. }))
+    {
+        return quads.is_empty() && highlight.span.extractor == PLAIN;
+    }
     let page = parent.number();
     let near = |sp: Sp| sp.0.unsigned_abs() < LIMIT.unsigned_abs();
     let inside = |r: &Rect| {

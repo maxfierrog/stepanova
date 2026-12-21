@@ -34,6 +34,7 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::link::Link;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
@@ -83,6 +84,8 @@ const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
+const UNTITLED: &str = "Untitled";
+const CURSOR: &str = "cursor";
 const SUSPECT: &str = "suspect";
 
 /* ENUMERATIONS */
@@ -107,6 +110,19 @@ pub(crate) struct Acked {
     pub(crate) card: Option<Card>,
     pub(crate) head: Option<Hash>,
     pub(crate) mints: u32,
+}
+
+/// What the server holds of a document, as a pull brings it: its latest
+/// checkpoint, card and versions, each if it has one, the objects the
+/// device lacked for them, and, for a book the device lacked, its page
+/// count, read from its file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pulled {
+    pub(crate) objects: Vec<Vec<u8>>,
+    pub(crate) mints: Option<Vec<Mint>>,
+    pub(crate) pages: Option<u32>,
+    pub(crate) card: Option<Card>,
+    pub(crate) head: Option<Hash>,
 }
 
 /// What the app asks of the store.
@@ -186,6 +202,21 @@ pub(crate) enum Task {
     /// Keeps `buffer` as the selection buffer, and what it names through
     /// sweeps, in place of what was kept before.
     Buffer(Buffer),
+    /// Answers on `reply` with those of `hashes` the store lacks.
+    Lacks {
+        reply: Sender<Option<Vec<Hash>>>,
+        hashes: Vec<Hash>,
+    },
+    /// Takes what the server holds of `doc`, as `pulled`, answering on
+    /// `reply` once it has, with its entry if that changed.
+    Pull {
+        reply: Sender<Option<Option<Meta>>>,
+        pulled: Pulled,
+        doc: DocID,
+    },
+    /// Records that the device has pulled the server's feed up to sequence
+    /// `next`.
+    Pulled(u64),
     /// Ends the store after the batch it arrives in, even while others,
     /// such as the sync thread, still hold a line to it.
     Close,
@@ -332,6 +363,14 @@ impl Store {
     /// The device's identity.
     pub(crate) fn device(&self) -> DeviceID {
         self.device
+    }
+
+    /// The sequence of the server's feed the device has pulled up to.
+    pub(crate) fn cursor(&self) -> u64 {
+        fs::read_to_string(self.root.join(CURSOR))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0)
     }
 
     /// The address of the server the library backs up to, if one is set:
@@ -543,6 +582,23 @@ impl Store {
             },
             Task::Pushed { acked, doc } => self.pushed(doc, acked),
             Task::Close => Ok(()),
+            Task::Lacks { reply, hashes } => {
+                let lacks = hashes
+                    .into_iter()
+                    .filter(|hash| !self.objects.has(hash))
+                    .collect();
+                let _ = reply.send(Some(lacks));
+                Ok(())
+            },
+            Task::Pull { reply, pulled, doc } => {
+                let pull = self.pull(doc, pulled);
+                let _ = reply.send(pull.as_ref().ok().cloned());
+                pull.map(drop)
+            },
+            Task::Pulled(next) => {
+                let next = next.to_string();
+                replace(&self.root.join(CURSOR), next.as_bytes())
+            },
             Task::Buffer(buffer) => {
                 self.held = named(&buffer);
                 replace(&self.root.join("buffer"), &seal(&buffer))
@@ -641,23 +697,36 @@ impl Store {
     /// Writes document `doc` holding `content`, with no history, and its
     /// catalog entry `meta`.
     fn found(&mut self, doc: DocID, meta: &Meta, content: &Doc) -> Result<()> {
+        let (tree, next) = (content.tree(), content.next());
+        self.settle(doc, meta, |store| {
+            Ok(Refs {
+                head: store.head(None, &tree, next)?,
+                base: None,
+                seq: 0,
+            })
+        })
+    }
+
+    /// Writes the folder of document `doc`, which must not exist: its refs,
+    /// as `refs` makes them once the folder is durable, and its catalog
+    /// entry `meta`. Nothing is left of it if any of that fails.
+    fn settle(
+        &mut self,
+        doc: DocID,
+        meta: &Meta,
+        refs: impl FnOnce(&Self) -> Result<Refs>,
+    ) -> Result<()> {
         let dir = self.dir(doc);
         if dir.exists() {
             bail!("Document {doc} already exists.");
         }
         fs::create_dir(&dir)?;
-        let (tree, next) = (content.tree(), content.next());
         let docs = self.root.join("docs");
         let made = File::open(docs)
             .and_then(|folder| folder.sync_all())
             .map_err(anyhow::Error::from)
-            .and_then(|()| self.head(None, &tree, next))
-            .and_then(|head| {
-                let refs = Refs {
-                    base: None,
-                    seq: 0,
-                    head,
-                };
+            .and_then(|()| refs(self))
+            .and_then(|refs| {
                 replace(&dir.join("refs"), &seal(&refs))?;
                 replace(&dir.join("meta"), &seal(meta))
             });
@@ -665,6 +734,67 @@ impl Store {
             let _ = fs::remove_dir_all(&dir);
         }
         made
+    }
+
+    /// Takes what the server holds of `doc`: stores the objects pulled for
+    /// it, then restores the document if the device lacks it, or else takes
+    /// what the server holds of its entry, as `merged` says. Returns the
+    /// entry if it changed.
+    fn pull(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
+        pulled
+            .objects
+            .iter()
+            .try_for_each(|bytes| self.objects.put(bytes).map(drop))?;
+        let path = self.dir(doc).join("meta");
+        if !path.exists() {
+            return self.restore(doc, pulled);
+        }
+        let meta: Meta = open(&fs::read(&path)?)?;
+        let merged = merged(meta.clone(), pulled.card, pulled.mints);
+        if merged == meta {
+            return Ok(None);
+        }
+        replace(&path, &seal(&merged))?;
+        Ok(Some(merged))
+    }
+
+    /// Writes document `doc`, which the device lacks, as the server holds
+    /// it: its latest checkpoint, stored already, as both its head and its
+    /// base, and an entry made of its card and versions, all acknowledged.
+    fn restore(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
+        let Pulled {
+            mints,
+            pages,
+            card,
+            head,
+            ..
+        } = pulled;
+        let Some(head) = head else {
+            return Ok(None);
+        };
+        let content = self.version(head)?;
+        let mints = mints.unwrap_or_default();
+        let synced = card.clone().map(|card| Synced {
+            mints: mints.len() as u32,
+            card,
+        });
+        let card =
+            card.unwrap_or_else(|| Meta::new(UNTITLED.into(), stamp()).card());
+        let meta = Meta {
+            links: Link::all(&content),
+            synced,
+            pages,
+            mints,
+            ..Meta::new(String::new(), card.created).carded(card)
+        };
+        self.settle(doc, &meta, |_| {
+            Ok(Refs {
+                base: Some(head),
+                seq: 0,
+                head,
+            })
+        })?;
+        Ok(Some(meta))
     }
 
     fn delete(&mut self, doc: DocID) -> Result<()> {
@@ -874,13 +1004,7 @@ impl Store {
                 .objects
                 .read(&checkpoint.tree)?,
         )?;
-        let files = tree
-            .named()
-            .into_iter()
-            .filter_map(|named| match named {
-                Named::File(hash) => Some(hash),
-                Named::Head(_) => None,
-            });
+        let files = tree.files();
         Ok([head, checkpoint.tree]
             .into_iter()
             .chain(files)
@@ -981,6 +1105,48 @@ fn format(root: &Path) -> Result<()> {
             "Store {} FORMAT is unreadable: {e}.",
             root.display()
         ),
+    }
+}
+/// The versions of `meta` once the server holds `theirs`, and how many of
+/// them the server holds: theirs if they extend the device's, or else the
+/// device's own, of which the server holds as many as it shares.
+fn versions(meta: &Meta, theirs: Vec<Mint>, count: u32) -> (Vec<Mint>, u32) {
+    let ahead = !meta.unread() && theirs.starts_with(&meta.mints);
+    let behind = meta.mints.starts_with(&theirs);
+    let held = theirs.len() as u32;
+    match (ahead, behind) {
+        (false, true) => (meta.mints.clone(), held),
+        (false, false) => (meta.mints.clone(), count),
+        (true, _) => (theirs, held),
+    }
+}
+
+/// `meta` with what the server holds of it: each field of `card` the
+/// device has not changed since the server last had it, and `mints` if
+/// they extend the device's versions. What the server holds becomes what it
+/// last acknowledged.
+fn merged(meta: Meta, card: Option<Card>, mints: Option<Vec<Mint>>) -> Meta {
+    let ours = meta.card();
+    let synced = meta.synced.clone();
+    let dirty = synced
+        .as_ref()
+        .map_or(Card::ALL, |synced| synced.card.differs(&ours));
+    let count = synced
+        .as_ref()
+        .map_or(0, |synced| synced.mints);
+    let shared = card.or(synced.map(|synced| synced.card));
+    let (mints, count) = match mints {
+        Some(theirs) => versions(&meta, theirs, count),
+        None => (meta.mints.clone(), count),
+    };
+    let meta = match &shared {
+        Some(theirs) => meta.carded(theirs.clone().with(&ours, dirty)),
+        None => meta,
+    };
+    Meta {
+        synced: shared.map(|card| Synced { mints: count, card }),
+        mints,
+        ..meta
     }
 }
 
@@ -1673,6 +1839,45 @@ mod test {
                 .is_ok()
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_pull_takes_only_what_the_device_did_not_change() {
+        let mint = |n: u8| Mint {
+            number: Semver::next(None, Bump::Minor),
+            head: Hash::of(&[n]),
+            message: String::new(),
+            time: Stamp(1),
+            print: None,
+        };
+        let synced = meta().card();
+        let ours = Meta {
+            title: "Ours".into(),
+            mints: vec![mint(1)],
+            synced: Some(Synced {
+                card: synced.clone(),
+                mints: 0,
+            }),
+            ..meta()
+        };
+        let theirs = Card {
+            title: "Theirs".into(),
+            hidden: true,
+            ..synced
+        };
+        let pulled = merged(ours.clone(), Some(theirs.clone()), None);
+        assert_eq!(pulled.title, "Ours", "changed here, so kept");
+        assert!(pulled.hidden, "unchanged here, so taken");
+        assert_eq!(pulled.mints, ours.mints);
+        let synced = pulled.synced.unwrap();
+        assert_eq!(synced.card, theirs);
+        assert_eq!(synced.mints, 0, "a version the server never had");
+        let both = merged(ours.clone(), None, Some(vec![mint(1), mint(2)]));
+        assert_eq!(both.mints, vec![mint(1), mint(2)]);
+        assert_eq!(both.synced.unwrap().mints, 2);
+        let apart = merged(ours.clone(), None, Some(vec![mint(3)]));
+        assert_eq!(apart.mints, ours.mints, "diverged: kept");
+        assert_eq!(apart.synced.unwrap().mints, 0);
     }
 
     #[test]

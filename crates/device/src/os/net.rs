@@ -64,6 +64,16 @@ impl Remote {
         }
     }
 
+    /// Object `hash`, refused unless its bytes are that object.
+    pub(crate) fn get(&self, hash: Hash) -> Result<Vec<u8>> {
+        let url = format!("{}{OBJECTS}{hash}", self.base);
+        let bytes = read(self.agent.get(&url).call()?)?;
+        if Hash::of(&bytes) != hash {
+            bail!("The server sent other bytes for {hash}.");
+        }
+        Ok(bytes)
+    }
+
     /// Sends object `hash`, whose bytes are `bytes`.
     pub(crate) fn put(&self, hash: Hash, bytes: &[u8]) -> Result<()> {
         let url = format!("{}{OBJECTS}{hash}", self.base);

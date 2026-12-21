@@ -379,6 +379,16 @@ impl App {
                 let shown = if self.quick { shown.map(quiet) } else { shown };
                 shown.filter(|_| self.view == View::Note)
             },
+            Report::Filed(doc, meta) => {
+                self.shelf.file(doc, *meta, None);
+                let thumbs = self.settings.thumbs();
+                let library = self.view == View::Library;
+                library.then(|| {
+                    self.shelf
+                        .fill(&self.ports, self.size, thumbs);
+                    (self.area(), Class::Ui)
+                })
+            },
             Report::Input(_) | Report::Quit => None,
         }
     }
@@ -562,7 +572,7 @@ impl App {
                 | Event::Drag { .. }
                 | Event::Pinch { .. },
             ) => false,
-            Report::Rendered(_) | Report::Quit => false,
+            Report::Rendered(_) | Report::Filed(..) | Report::Quit => false,
             _ => true,
         }
     }

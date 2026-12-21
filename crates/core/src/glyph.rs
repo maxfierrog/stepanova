@@ -349,6 +349,17 @@ impl Tree {
             .collect()
     }
 
+    /// Every file the glyphs of the tree name, leaving out the versions.
+    pub fn files(&self) -> Vec<Hash> {
+        self.named()
+            .into_iter()
+            .filter_map(|named| match named {
+                Named::File(hash) => Some(hash),
+                Named::Head(_) => None,
+            })
+            .collect()
+    }
+
     /// A glyph without kids.
     pub fn leaf(id: GlyphID, body: Body) -> Self {
         Self {

@@ -74,6 +74,9 @@ pub(crate) enum Report {
     Tap(Point),
     /// The page worker rendered a page.
     Rendered(Done),
+    /// The server restored a document, or changed its entry, which is now
+    /// this.
+    Filed(DocID, Box<Meta>),
     /// The screen has stopped.
     Quit,
 }

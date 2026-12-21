@@ -112,6 +112,7 @@ use reader::worker;
 use screen::Screen;
 use store::docs::Store;
 use store::docs::Task;
+use sync::Mirror;
 
 /* CONSTANTS */
 
@@ -147,6 +148,7 @@ fn main() -> Result<()> {
     let mark = store.mark();
     let server = store.server();
     let device = store.device();
+    let cursor = store.cursor();
     let takeover = Takeover::begin()?;
     let display = Display::open()?;
     let size = (display.width(), display.height());
@@ -162,7 +164,9 @@ fn main() -> Result<()> {
         .map(|(doc, _)| *doc)
         .collect();
     let backup = server.map(|address| {
-        sync::spawn(Remote::new(&address), tasks.clone(), device, docs)
+        let remote = Remote::new(&address);
+        Mirror::new(remote, tasks.clone(), reports.clone(), device)
+            .spawn(docs, cursor)
     });
     let closing = tasks.clone();
     let ports = Ports::new(inputs, tasks, jobs)

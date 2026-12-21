@@ -638,13 +638,14 @@ impl App {
     }
 
     fn open(&mut self, doc: DocID) -> Damage {
-        let meta = self.shelf.entry(doc)?;
+        self.shelf.entry(doc)?;
         let loaded = self.ports.load(doc)?;
         let book = match pdf::media(&loaded.doc) {
             Some(media) => Some(self.ports.book(media)?),
             None => None,
         };
         self.leave(Some(self.settings.thumbs()));
+        let meta = self.shelf.entry(doc)?;
         let (width, open) = (self.size.0, self.settings.opens());
         let meta = self
             .desk

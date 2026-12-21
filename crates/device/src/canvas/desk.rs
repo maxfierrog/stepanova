@@ -592,15 +592,15 @@ impl Desk {
         let last = mints
             .last()
             .map(|mint| mint.number);
-        mints.push(Mint {
+        let mint = Mint {
             number: Semver::next(last, bump),
             print: Some(print),
             time: docs::now(),
             message,
             head,
-        });
-        let meta = self.entry.meta.clone();
-        ports.keep(Task::Meta { meta, doc });
+        };
+        mints.push(mint.clone());
+        ports.keep(Task::Mint { mint, doc });
     }
 
     /// Shows the version at place `n` in the history read-only, or the

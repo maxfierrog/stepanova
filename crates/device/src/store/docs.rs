@@ -36,6 +36,7 @@ use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
 use stepanova_core::profile::Profile;
 use stepanova_core::version::Head;
+use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
 use stepanova_core::version::Stamp;
 
@@ -48,6 +49,7 @@ use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
 use std::iter;
+use std::mem;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::path::Path;
@@ -105,8 +107,11 @@ pub(crate) enum Task {
         reply: Sender<Option<Loaded>>,
         doc: DocID,
     },
-    /// Replaces a document's catalog entry.
+    /// Replaces a document's catalog entry, all but its versions, which
+    /// only [`Task::Mint`] adds to.
     Meta { doc: DocID, meta: Meta },
+    /// Adds a version to a document's catalog entry.
+    Mint { mint: Mint, doc: DocID },
     /// Removes a document; its objects go at the next sweep.
     Delete { doc: DocID },
     /// Replaces the device's profile.
@@ -135,6 +140,7 @@ pub(crate) struct Store {
     blocked: HashSet<DocID>,
     objects: Objects,
     device: DeviceID,
+    untidy: bool,
     root: PathBuf,
     _lock: File,
 }
@@ -156,6 +162,7 @@ impl Store {
         let store = Self {
             journals: HashMap::new(),
             blocked: HashSet::new(),
+            untidy: false,
             root: root.to_path_buf(),
             _lock: lock,
             objects,
@@ -290,7 +297,7 @@ impl Store {
                         self.journals.clear();
                     }
                 });
-            self.sync();
+            self.settle();
         }
     }
 }
@@ -350,13 +357,11 @@ impl Store {
                 Ok(())
             },
             Task::Delete { doc } => {
-                let deleted = self.delete(doc);
-                self.tidy();
-                deleted
+                self.untidy = true;
+                self.delete(doc)
             },
-            Task::Meta { doc, meta } => {
-                replace(&self.dir(doc).join("meta"), &seal(&meta))
-            },
+            Task::Meta { doc, meta } => self.file(doc, meta),
+            Task::Mint { mint, doc } => self.mint(doc, mint),
             Task::Media { reply, media } => {
                 let file = self.objects.file(&media);
                 let read = file
@@ -381,6 +386,31 @@ impl Store {
         if let Err(e) = outcome {
             say(format_args!("stepanova: store: {e:#}"));
         }
+    }
+
+    /// Writes `meta` as `doc`'s entry, keeping the versions stored.
+    fn file(&self, doc: DocID, meta: Meta) -> Result<()> {
+        let path = self.dir(doc).join("meta");
+        let stored = fs::read(&path)
+            .ok()
+            .and_then(|bytes| open::<Meta>(&bytes).ok());
+        let mints = stored.map_or_else(Vec::new, |stored| stored.mints);
+        replace(&path, &seal(&Meta { mints, ..meta }))
+    }
+
+    /// Adds `mint` to `doc`'s entry, after its versions, if it is newer.
+    fn mint(&self, doc: DocID, mint: Mint) -> Result<()> {
+        let path = self.dir(doc).join("meta");
+        let mut meta: Meta = open(&fs::read(&path)?)?;
+        if meta
+            .mints
+            .last()
+            .is_some_and(|last| last.number >= mint.number)
+        {
+            bail!("Version {} of {doc} is not newer.", mint.number);
+        }
+        meta.mints.push(mint);
+        replace(&path, &seal(&meta))
     }
 
     fn create(&mut self, doc: DocID, meta: &Meta, root: Body) -> Result<()> {
@@ -552,6 +582,15 @@ impl Store {
         let bytes = fs::read(self.dir(doc).join("refs"))
             .with_context(|| format!("Document {doc} has no refs."))?;
         Ok(open(&bytes)?)
+    }
+
+    /// Ends a batch of tasks: sweeps once if any deleted a document, then
+    /// makes everything durable.
+    fn settle(&mut self) {
+        if mem::take(&mut self.untidy) {
+            self.tidy();
+        }
+        self.sync();
     }
 
     /// Sweeps, saying what it swept or why it could not.
@@ -729,7 +768,6 @@ mod test {
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::profile::Clock;
     use stepanova_core::version::Bump;
-    use stepanova_core::version::Mint;
     use stepanova_core::version::Semver;
 
     use crate::canvas::ink::Color;
@@ -975,19 +1013,32 @@ mod test {
             time: Stamp(5),
             head,
         };
-        let versioned = Meta {
-            mints: vec![mint],
-            ..meta()
+        let again = Mint {
+            message: "Stale".into(),
+            ..mint.clone()
         };
         tasks
-            .send(Task::Meta {
-                meta: versioned,
-                doc,
-            })
+            .send(Task::Mint { mint, doc })
+            .unwrap();
+        tasks
+            .send(Task::Mint { mint: again, doc })
+            .unwrap();
+        tasks
+            .send(Task::Meta { meta: meta(), doc })
             .unwrap();
         drop(tasks);
         worker.join().unwrap();
         let store = Store::open(&dir).unwrap();
+        let entry = store.catalog().remove(0).1;
+        assert_eq!(
+            entry.mints.len(),
+            1,
+            "a stale entry keeps the version"
+        );
+        assert_eq!(
+            entry.mints[0].message, "First",
+            "an old number is refused"
+        );
         let (tasks, inbox) = channel();
         let worker = thread::spawn(move || store.run(inbox));
         let (reply, answer) = channel();
@@ -1038,7 +1089,11 @@ mod test {
         assert_eq!(map.as_ref(), b"%PDF-1.4 bytes");
         drop(map);
         store.task(Task::Delete { doc });
-        assert!(!store.objects.has(&pdf.media), "freed at once");
+        store.settle();
+        assert!(
+            !store.objects.has(&pdf.media),
+            "freed with the batch"
+        );
         drop(store);
         fs::remove_dir_all(dir).unwrap();
     }

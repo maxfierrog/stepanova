@@ -22,8 +22,6 @@ use stepanova_core::meta::Meta;
 use stepanova_core::profile::Open;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
-use stepanova_core::version::Mint;
-use stepanova_core::version::Semver;
 
 use std::hash::Hash;
 use std::time::Duration;
@@ -52,6 +50,7 @@ use crate::reader::pdf::Book;
 use crate::reader::worker::Done;
 use crate::store::docs;
 use crate::store::docs::Loaded;
+use crate::store::docs::Minting;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -113,7 +112,7 @@ struct Past {
 /// Where the open note stands in the store.
 struct Entry {
     edited: Option<Instant>,
-    head: Option<(Digest, Print)>,
+    print: Option<Print>,
     doc: Option<DocID>,
     meta: Meta,
     saved: u64,
@@ -169,11 +168,11 @@ impl Desk {
         };
         self.entry = Entry {
             meta: meta.clone(),
-            saved: loaded.seq,
+            saved: loaded.kept,
             seq: loaded.seq,
             doc: Some(doc),
             edited: None,
-            head: None,
+            print: None,
         };
         self.card = None;
         self.chosen = None;
@@ -504,13 +503,8 @@ impl Desk {
     /// Opens the Versions overlay, checkpointing first, so the working copy
     /// can be minted as it stands.
     fn versions(&mut self, ports: &mut Ports) {
-        self.checkpoint(ports);
-        let print = digest(self.note.doc(), GlyphID::ROOT);
-        self.entry.head = self
-            .entry
-            .doc
-            .and_then(|doc| ports.head(doc))
-            .zip(print);
+        self.save(ports);
+        self.entry.print = digest(self.note.doc(), GlyphID::ROOT);
         self.card = Some(Card::Versions(Versions::default()));
     }
 
@@ -681,8 +675,8 @@ impl Desk {
         let mints = &self.entry.meta.mints;
         let changed = self
             .entry
-            .head
-            .is_some_and(|(_, print)| !version::fresh(&print, mints));
+            .print
+            .is_some_and(|print| !version::fresh(&print, mints));
         Timeline {
             past: self
                 .past
@@ -701,27 +695,29 @@ impl Desk {
     /// Mints the working copy as it was checkpointed when the overlay
     /// opened, unless that is the latest version already.
     fn mint(&mut self, bump: Bump, message: String, ports: &mut Ports) {
-        let (Some(doc), Some((head, print))) =
-            (self.entry.doc, self.entry.head)
+        let (Some(doc), Some(print)) = (self.entry.doc, self.entry.print)
         else {
             return;
         };
-        let mints = &mut self.entry.meta.mints;
-        if version::fresh(&print, mints) {
+        if version::fresh(&print, &self.entry.meta.mints) {
             return;
         }
-        let last = mints
-            .last()
-            .map(|mint| mint.number);
-        let mint = Mint {
-            number: Semver::next(last, bump),
-            print: Some(print),
-            time: docs::now(),
+        self.save(ports);
+        let content = self.note.doc();
+        let minting = Minting {
+            tree: content.tree(),
+            next: content.next(),
+            seq: self.entry.seq,
             message,
-            head,
+            print,
+            bump,
         };
-        mints.push(mint.clone());
-        ports.keep(Task::Mint { mint, doc });
+        let Some(mints) = ports.mint(doc, minting) else {
+            return;
+        };
+        self.entry.meta.mints = mints;
+        self.entry.saved = self.entry.seq;
+        self.entry.edited = None;
     }
 
     /// Shows what checkpoint `head` holds read-only, or the working copy
@@ -755,16 +751,14 @@ impl Desk {
     /// Forks the version on view, or the working copy as checkpointed,
     /// into a new document with no history. Returns it and its entry.
     fn fork(&self, ports: &mut Ports) -> Option<(DocID, Meta)> {
-        let head = match &self.past {
-            Some(past) => past.head,
-            None => self.entry.head?.0,
-        };
+        let content = self.shown().doc();
         let (source, now) = (&self.entry.meta, docs::now());
         let meta = source.copy(format!("{}, {}", source.title, day(now)), now);
         let doc = docs::fresh();
         ports.keep(Task::Fork {
             meta: meta.clone(),
-            head,
+            tree: content.tree(),
+            next: content.next(),
             doc,
         });
         Some((doc, meta))
@@ -806,7 +800,7 @@ impl Entry {
         let meta = Meta::new(format!("Note, {}", day(now)), now);
         Self {
             edited: None,
-            head: None,
+            print: None,
             doc: None,
             saved: 0,
             seq: 0,
@@ -892,7 +886,11 @@ pub(crate) mod test {
             pages: Some(1),
             ..Meta::new("Measure".into(), Stamp(0))
         };
-        let loaded = Loaded { doc, seq: 0 };
+        let loaded = Loaded {
+            doc,
+            kept: 0,
+            seq: 0,
+        };
         let mut desk = Desk::new();
         let id = DocID::new([3; 16]);
         desk.open(id, meta, loaded, Some(book), 1620, Open::First);

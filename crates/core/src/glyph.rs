@@ -376,6 +376,13 @@ impl Doc {
             .then(|| self.extract(id))
     }
 
+    /// Where glyph `id` sits in its parent, if it is there.
+    pub fn place(&self, id: GlyphID) -> Option<Place> {
+        self.nodes
+            .get(&id)
+            .map(|node| node.place)
+    }
+
     /// The parent of glyph `id`, if it is there; the root is its own.
     pub fn up(&self, id: GlyphID) -> Option<GlyphID> {
         self.nodes
@@ -877,7 +884,12 @@ fn tree(r: &mut Reader<'_>, depth: u8) -> Result<Tree> {
         .collect::<Result<Vec<Tree>>>()?;
     let ext: Ext = r.get()?;
     let place = match ext.get(PLACE) {
-        Some(bytes) => Reader::new(bytes).get::<Place>()?,
+        Some(bytes) => {
+            let mut tag = Reader::new(bytes);
+            let place = tag.get::<Place>()?;
+            tag.end()?;
+            place
+        },
         None => Place::IDENTITY,
     };
     if ext.has(PLACE) && place == Place::IDENTITY {
@@ -939,6 +951,27 @@ mod test {
             at: 0,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_place_tag_reads_whole_or_not_at_all() {
+        let place = Place::new(1, 2, Point::new(Sp(3), Sp(4))).unwrap();
+        let mut value = Writer::new();
+        value.put(&place);
+        let mut value = value.finish();
+        value.push(0);
+        let ext = Ext::default().with(PLACE, value);
+        let mut w = Writer::new();
+        w.uint(0);
+        w.put(&Body::Canvas);
+        w.uint(0);
+        w.put(&ext);
+        let bytes = w.finish();
+        assert!(
+            Reader::new(&bytes)
+                .get::<Tree>()
+                .is_err()
+        );
     }
 
     #[test]

@@ -1199,7 +1199,11 @@ mod test {
             pages: Some(1),
             last: None,
         };
-        let loaded = Loaded { doc, seq: 0 };
+        let loaded = Loaded {
+            doc,
+            kept: 0,
+            seq: 0,
+        };
         let id = DocID::new([5; 16]);
         app.desk
             .open(id, meta, loaded, Some(book), 1620, Open::First);

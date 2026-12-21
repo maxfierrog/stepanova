@@ -86,6 +86,12 @@ impl Meta {
         }
     }
 
+    /// Whether it holds versions this build cannot read, which a rewrite
+    /// keeps and nothing may add to.
+    pub fn unread(&self) -> bool {
+        self.ext.has(MINTS)
+    }
+
     /// The entry of a copy of this document titled `title`, made at
     /// `now`: it keeps what the document is (its page count), and nothing
     /// of its history or flags.

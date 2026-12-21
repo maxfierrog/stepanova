@@ -23,6 +23,7 @@ use anyhow::bail;
 use stepanova_core::codec::REVISION;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
+use stepanova_core::digest::Print;
 use stepanova_core::edit::Edit;
 use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
@@ -35,9 +36,12 @@ use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
 use stepanova_core::profile::Profile;
+use stepanova_core::version;
+use stepanova_core::version::Bump;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
+use stepanova_core::version::Semver;
 use stepanova_core::version::Stamp;
 
 use std::collections::HashMap;
@@ -80,12 +84,12 @@ const RANDOM: &str = "/dev/urandom";
 pub(crate) enum Task {
     /// Writes a new, empty note and its catalog entry.
     Create { doc: DocID, meta: Meta },
-    /// Writes a new document holding what checkpoint `head` names, and its
-    /// catalog entry.
-    Fork { meta: Meta, head: Hash, doc: DocID },
-    /// Answers on `reply` with a document's latest checkpoint.
-    Head {
-        reply: Sender<Option<Hash>>,
+    /// Writes a new document holding `tree`, handing out ids from `next`,
+    /// and its catalog entry.
+    Fork {
+        meta: Meta,
+        tree: Tree,
+        next: u64,
         doc: DocID,
     },
     /// Loads the document checkpoint `head` names, answering on `reply`.
@@ -110,8 +114,14 @@ pub(crate) enum Task {
     /// Replaces a document's catalog entry, all but its versions, which
     /// only [`Task::Mint`] adds to.
     Meta { doc: DocID, meta: Meta },
-    /// Adds a version to a document's catalog entry.
-    Mint { mint: Mint, doc: DocID },
+    /// Checkpoints a document as it stands, mints that checkpoint, and
+    /// answers on `reply` with the document's versions, or nothing if the
+    /// version could not be written.
+    Mint {
+        reply: Sender<Option<Vec<Mint>>>,
+        minting: Minting,
+        doc: DocID,
+    },
     /// Removes a document; its objects go at the next sweep.
     Delete { doc: DocID },
     /// Replaces the device's profile.
@@ -128,9 +138,22 @@ pub(crate) enum Task {
 
 /* API STRUCTURES */
 
-/// A document as loaded, with the number of its last journal record.
+/// A document as loaded, with the number of its last journal record, and
+/// of the last its latest checkpoint holds.
 pub(crate) struct Loaded {
     pub(crate) doc: Doc,
+    pub(crate) kept: u64,
+    pub(crate) seq: u64,
+}
+
+/// A version to mint: the document as it stands, at journal record `seq`,
+/// its digest, and what to call the version.
+pub(crate) struct Minting {
+    pub(crate) message: String,
+    pub(crate) print: Print,
+    pub(crate) tree: Tree,
+    pub(crate) bump: Bump,
+    pub(crate) next: u64,
     pub(crate) seq: u64,
 }
 
@@ -337,14 +360,12 @@ impl Store {
                 Ok(())
             },
             Task::Create { doc, meta } => self.create(doc, &meta, Body::Canvas),
-            Task::Fork { meta, head, doc } => self.fork(doc, &meta, head),
-            Task::Head { reply, doc } => {
-                let head = self
-                    .refs(doc)
-                    .map(|refs| refs.head);
-                let _ = reply.send(head.ok());
-                Ok(())
-            },
+            Task::Fork {
+                meta,
+                tree,
+                next,
+                doc,
+            } => self.fork(doc, &meta, tree, next),
             Task::Version { reply, head } => {
                 let version = self
                     .version(head)
@@ -361,7 +382,15 @@ impl Store {
                 self.delete(doc)
             },
             Task::Meta { doc, meta } => self.file(doc, meta),
-            Task::Mint { mint, doc } => self.mint(doc, mint),
+            Task::Mint {
+                reply,
+                minting,
+                doc,
+            } => {
+                let minted = self.mint(doc, minting);
+                let _ = reply.send(minted.as_ref().ok().cloned());
+                minted.map(drop)
+            },
             Task::Media { reply, media } => {
                 let file = self.objects.file(&media);
                 let read = file
@@ -391,35 +420,66 @@ impl Store {
     /// Writes `meta` as `doc`'s entry, keeping the versions stored.
     fn file(&self, doc: DocID, meta: Meta) -> Result<()> {
         let path = self.dir(doc).join("meta");
-        let stored = fs::read(&path)
-            .ok()
-            .and_then(|bytes| open::<Meta>(&bytes).ok());
-        let mints = stored.map_or_else(Vec::new, |stored| stored.mints);
+        let mints = match fs::read(&path) {
+            Ok(bytes) => open::<Meta>(&bytes)?.mints,
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
         replace(&path, &seal(&Meta { mints, ..meta }))
     }
 
     /// Adds `mint` to `doc`'s entry, after its versions, if it is newer.
-    fn mint(&self, doc: DocID, mint: Mint) -> Result<()> {
+    fn mint(&mut self, doc: DocID, minting: Minting) -> Result<Vec<Mint>> {
         let path = self.dir(doc).join("meta");
         let mut meta: Meta = open(&fs::read(&path)?)?;
-        if meta
+        if meta.unread() {
+            bail!("Document {doc} has versions this build cannot read.");
+        }
+        if version::fresh(&minting.print, &meta.mints) {
+            bail!("Nothing changed in {doc} since its latest version.");
+        }
+        let Minting {
+            message,
+            print,
+            tree,
+            bump,
+            next,
+            seq,
+        } = minting;
+        self.checkpoint(doc, seq, tree, next)?;
+        let head = self.refs(doc)?.head;
+        let last = meta
             .mints
             .last()
-            .is_some_and(|last| last.number >= mint.number)
-        {
-            bail!("Version {} of {doc} is not newer.", mint.number);
+            .map(|mint| mint.number);
+        let number = Semver::next(last, bump);
+        if last.is_some_and(|last| last >= number) {
+            bail!("Version {number} of {doc} is not newer.");
         }
-        meta.mints.push(mint);
-        replace(&path, &seal(&meta))
+        meta.mints.push(Mint {
+            print: Some(print),
+            time: now(),
+            message,
+            number,
+            head,
+        });
+        replace(&path, &seal(&meta))?;
+        Ok(meta.mints)
     }
 
     fn create(&mut self, doc: DocID, meta: &Meta, root: Body) -> Result<()> {
         self.found(doc, meta, &Doc::new(root))
     }
 
-    fn fork(&mut self, doc: DocID, meta: &Meta, head: Hash) -> Result<()> {
-        let version = self.version(head)?;
-        self.found(doc, meta, &version)
+    fn fork(
+        &mut self,
+        doc: DocID,
+        meta: &Meta,
+        tree: Tree,
+        next: u64,
+    ) -> Result<()> {
+        let content = Doc::from(tree, next)?;
+        self.found(doc, meta, &content)
     }
 
     /// The document checkpoint `head` names.
@@ -504,6 +564,7 @@ impl Store {
         let tree: Tree = open(&self.objects.read(&head.tree)?)?;
         let mut loaded = Loaded {
             doc: Doc::from(tree, head.next)?,
+            kept: refs.seq,
             seq: refs.seq,
         };
         let dir = self.dir(doc).join("journal");
@@ -693,6 +754,8 @@ fn random<const N: usize>() -> [u8; N] {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use stepanova_core::digest::digest;
 
     use stepanova_core::digest::Print;
     use stepanova_core::path::Path;
@@ -930,8 +993,16 @@ mod test {
             .send(Task::Create { meta: meta(), doc })
             .unwrap();
         let mut live = Doc::new(Body::Canvas);
-        let mut minted = None;
-        (1..=3).for_each(|seq| {
+        let edit = insert(&live, 40);
+        live.apply(&edit).unwrap();
+        let mints = minted(&tasks, doc, &live, 1, "First").unwrap();
+        assert_eq!(mints.len(), 1);
+        let (head, then) = (mints[0].head, live.tree());
+        assert!(
+            minted(&tasks, doc, &live, 1, "Stale").is_none(),
+            "nothing changed, nothing minted"
+        );
+        (2..=3).for_each(|seq| {
             let edit = insert(&live, seq as i32 * 40);
             live.apply(&edit).unwrap();
             let (tree, next) = (live.tree(), live.next());
@@ -943,32 +1014,7 @@ mod test {
                     seq,
                 })
                 .unwrap();
-            if seq == 1 {
-                let (reply, answer) = channel();
-                tasks
-                    .send(Task::Head { reply, doc })
-                    .unwrap();
-                minted = Some((answer.recv().unwrap().unwrap(), live.tree()));
-            }
         });
-        let (head, then) = minted.unwrap();
-        let mint = Mint {
-            message: "First".into(),
-            print: None,
-            number: Semver::next(None, Bump::Minor),
-            time: Stamp(5),
-            head,
-        };
-        let again = Mint {
-            message: "Stale".into(),
-            ..mint.clone()
-        };
-        tasks
-            .send(Task::Mint { mint, doc })
-            .unwrap();
-        tasks
-            .send(Task::Mint { mint: again, doc })
-            .unwrap();
         tasks
             .send(Task::Meta { meta: meta(), doc })
             .unwrap();
@@ -980,10 +1026,6 @@ mod test {
             entry.mints.len(),
             1,
             "a stale entry keeps the version"
-        );
-        assert_eq!(
-            entry.mints[0].message, "First",
-            "an old number is refused"
         );
         let (tasks, inbox) = channel();
         let worker = thread::spawn(move || store.run(inbox));
@@ -999,18 +1041,63 @@ mod test {
         );
         tasks
             .send(Task::Fork {
+                tree: version.tree(),
+                next: version.next(),
                 meta: meta(),
                 doc: copy,
-                head,
             })
             .unwrap();
         let forked = load(&tasks, copy).unwrap();
         assert_eq!(seal(&forked.doc.tree()), seal(&then));
-        assert_eq!(forked.doc.next(), version.next());
         let latest = load(&tasks, doc).unwrap();
         assert_eq!(seal(&latest.doc.tree()), seal(&live.tree()));
         drop(tasks);
         worker.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Mints `live` as journal record `seq` of `doc`, called `message`.
+    fn minted(
+        tasks: &Sender<Task>,
+        doc: DocID,
+        live: &Doc,
+        seq: u64,
+        message: &str,
+    ) -> Option<Vec<Mint>> {
+        let (reply, answer) = channel();
+        let minting = Minting {
+            print: digest(live, GlyphID::ROOT).unwrap(),
+            message: message.into(),
+            bump: Bump::Minor,
+            next: live.next(),
+            tree: live.tree(),
+            seq,
+        };
+        tasks
+            .send(Task::Mint {
+                minting,
+                reply,
+                doc,
+            })
+            .unwrap();
+        answer.recv().unwrap()
+    }
+
+    #[test]
+    fn an_entry_never_overwrites_one_it_cannot_read() {
+        let dir = root("unread");
+        let doc = fresh();
+        let mut store = Store::open(&dir).unwrap();
+        store.task(Task::Create { meta: meta(), doc });
+        let path = store.dir(doc).join("meta");
+        fs::write(&path, b"damaged").unwrap();
+        store.task(Task::Meta { meta: meta(), doc });
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"damaged",
+            "left for repair"
+        );
+        drop(store);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1031,20 +1118,7 @@ mod test {
         let mut live = Doc::new(Body::Canvas);
         let edit = insert(&live, 40);
         live.apply(&edit).unwrap();
-        let (tree, next) = (live.tree(), live.next());
-        tasks
-            .send(Task::Checkpoint {
-                doc: source,
-                seq: 1,
-                tree,
-                next,
-            })
-            .unwrap();
-        let (reply, answer) = channel();
-        tasks
-            .send(Task::Head { reply, doc: source })
-            .unwrap();
-        let head = answer.recv().unwrap().unwrap();
+        let head = minted(&tasks, source, &live, 1, "Linked").unwrap()[0].head;
         let copied = live.tree().kids.remove(0);
         let snap = Tree {
             kids: vec![Tree {

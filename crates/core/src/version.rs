@@ -194,9 +194,10 @@ impl Decode for Mint {
         let time: Stamp = r.get()?;
         let ext: Ext = r.get()?;
         let print = ext.get(PRINT).and_then(|bytes| {
-            Reader::new(bytes)
-                .get::<Print>()
-                .ok()
+            let mut tag = Reader::new(bytes);
+            let print = tag.get::<Print>().ok()?;
+            tag.end().ok()?;
+            Some(print)
         });
         Ok(Mint {
             message,

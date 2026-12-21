@@ -11,7 +11,6 @@ use stepanova_core::codec::REVISION;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::digest::Print;
-use stepanova_core::digest::digest;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom::Place;
 use stepanova_core::geom::Point;
@@ -21,7 +20,6 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Brush;
-use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Paint;
@@ -236,7 +234,11 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
     };
     let printed = Meta {
         mints: vec![Mint {
-            print: digest(&Doc::new(Body::Canvas), GlyphID::ROOT),
+            print: Some(Print::new([
+                182, 219, 51, 132, 13, 8, 204, 121, 152, 234, 24, 13, 101, 13,
+                227, 214, 183, 46, 220, 165, 64, 25, 204, 61, 44, 36, 175, 110,
+                220, 43, 158, 131,
+            ])),
             message: "Printed".into(),
             number: Semver {
                 major: 0,

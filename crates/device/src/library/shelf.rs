@@ -868,7 +868,11 @@ mod test {
                         let arrange = Arrange::Column;
                         let body = Body::Pdf(Pdf { media, arrange });
                         let doc = Doc::new(body);
-                        let _ = reply.send(Some(Loaded { doc, seq: 0 }));
+                        let _ = reply.send(Some(Loaded {
+                            doc,
+                            kept: 0,
+                            seq: 0,
+                        }));
                     },
                     Task::Media { reply, .. } => {
                         let _ = seen.send(watch.exists());

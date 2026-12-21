@@ -4,7 +4,8 @@
 //! glyph id, so a copy relabeled into another document digests the same as
 //! its source, and two documents with the same content have the same
 //! digest whatever their history. A digest covers a glyph's body and, in
-//! order, its kids' digests; order is the z-order and the page order. A
+//! order, its kids' places and digests; order is the z-order and the page
+//! order. A
 //! portal's digest leaves out when it was taken, from which version, and
 //! the digest it took, so a copy taken again from a newer version of the
 //! same content digests the same. It is a different hash family from
@@ -15,6 +16,7 @@ use crate::codec::Encode;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::geom::Place;
 use crate::glyph::Body;
 use crate::glyph::Doc;
 use crate::glyph::GlyphID;
@@ -24,7 +26,7 @@ use crate::portal::Form;
 /* CONSTANTS */
 
 /// The digest scheme: changing what a digest covers bumps it.
-pub const SCHEME: u8 = 1;
+pub const SCHEME: u8 = 2;
 
 const CONTEXT: &str = "stepanova 2026-12 content digest";
 
@@ -46,20 +48,20 @@ impl Print {
 /// The digest of glyph `id` of `doc` and its subtree, if it is there.
 pub fn digest(doc: &Doc, id: GlyphID) -> Option<Print> {
     let body = doc.body(id)?;
-    let kids: Vec<Print> = doc
+    let kids: Vec<(Place, Print)> = doc
         .kids(id)
         .iter()
-        .filter_map(|kid| digest(doc, *kid))
+        .filter_map(|kid| Some((doc.place(*kid)?, digest(doc, *kid)?)))
         .collect();
     Some(print(body, &kids))
 }
 
 /// The digest of a detached `tree`, as [`digest`] would give it in place.
 pub fn subtree(tree: &Tree) -> Print {
-    let kids: Vec<Print> = tree
+    let kids: Vec<(Place, Print)> = tree
         .kids
         .iter()
-        .map(subtree)
+        .map(|kid| (kid.place, subtree(kid)))
         .collect();
     print(&tree.body, &kids)
 }
@@ -80,8 +82,9 @@ impl Decode for Print {
     }
 }
 
-/// The digest of a glyph holding `body` over kids with digests `kids`.
-fn print(body: &Body, kids: &[Print]) -> Print {
+/// The digest of a glyph holding `body` over kids placed and digested as
+/// `kids`.
+fn print(body: &Body, kids: &[(Place, Print)]) -> Print {
     let mut content = Writer::new();
     content.uint(u64::from(SCHEME));
     match body {
@@ -101,7 +104,10 @@ fn print(body: &Body, kids: &[Print]) -> Print {
     }
     content.uint(kids.len() as u64);
     kids.iter()
-        .for_each(|kid| content.put(kid));
+        .for_each(|(place, kid)| {
+            content.put(place);
+            content.put(kid);
+        });
     let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
     hasher.update(&content.finish());
     Print(*hasher.finalize().as_bytes())
@@ -158,6 +164,11 @@ mod test {
         assert_eq!(at(&a), subtree(&a.tree()), "detached or in place");
         assert_ne!(at(&a), at(&note(&[100, 0])), "order counts");
         assert_ne!(at(&a), at(&note(&[0, 101])), "content counts");
+        let mut moved = a.tree();
+        moved.kids[0].place =
+            Place::new(1, 1, Point::new(Sp(5), Sp(5))).unwrap();
+        let moved = Doc::from(moved, a.next()).unwrap();
+        assert_ne!(at(&a), at(&moved), "where a glyph sits counts");
         assert_eq!(digest(&a, GlyphID(99)), None);
     }
 }

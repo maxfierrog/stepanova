@@ -16,6 +16,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Result;
+use anyhow::bail;
 use stepanova_core::codec::Object;
 use stepanova_core::codec::open;
 use stepanova_core::edit::Edit;
@@ -77,7 +78,16 @@ fn reached(dir: &Path) -> Result<Vec<Named>> {
         Err(e) => return Err(e.into()),
     };
     let mints = match fs::read(dir.join("meta")) {
-        Ok(entry) => open::<Meta>(&entry)?.mints,
+        Ok(entry) => {
+            let meta = open::<Meta>(&entry)?;
+            if meta.unread() {
+                bail!(
+                    "{} has versions this build cannot read.",
+                    dir.display()
+                );
+            }
+            meta.mints
+        },
         Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e.into()),
     };

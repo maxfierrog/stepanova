@@ -13,6 +13,7 @@ use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
+use stepanova_core::version::Mint;
 
 use std::fs;
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ use crate::reader::pdf::Bytes;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
 use crate::store::docs::Loaded;
+use crate::store::docs::Minting;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -177,9 +179,18 @@ impl Ports {
         self.ask(|reply| Task::Media { reply, media })
     }
 
-    /// The latest checkpoint of `doc`, as of every task asked for before.
-    pub(crate) fn head(&self, doc: DocID) -> Option<Hash> {
-        self.ask(|reply| Task::Head { reply, doc })
+    /// Mints `doc` as `minting` has it; its versions after, or nothing if
+    /// the version could not be written.
+    pub(crate) fn mint(
+        &self,
+        doc: DocID,
+        minting: Minting,
+    ) -> Option<Vec<Mint>> {
+        self.ask(|reply| Task::Mint {
+            minting,
+            reply,
+            doc,
+        })
     }
 
     /// The document checkpoint `head` names.

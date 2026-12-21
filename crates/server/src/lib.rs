@@ -10,6 +10,7 @@
 //! retried write gets the answer the first got.
 
 pub mod agent;
+pub mod claude;
 pub mod db;
 pub mod http;
 pub mod ink;

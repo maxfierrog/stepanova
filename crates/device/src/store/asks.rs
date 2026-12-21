@@ -20,7 +20,6 @@ use stepanova_core::session;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
-use stepanova_core::version;
 
 use crate::store::docs::Store;
 
@@ -62,18 +61,6 @@ impl Store {
             cancelling: self.listed(CANCELLING, Hash::parse)?,
             asking: self.listed(ASKING, Asked::parse)?,
         })
-    }
-
-    /// Whether the server holds version `version` of `doc`: the checkpoint
-    /// it last acknowledged is that version, or descends from it.
-    pub(super) fn backed(&self, doc: DocID, version: Hash) -> Result<bool> {
-        let Some(base) = self.refs(doc)?.base else {
-            return Ok(false);
-        };
-        let found = version::ancestry(&self.objects, base)
-            .map(|step| step.map(|(hash, _)| hash == version))
-            .find(|step| !matches!(step, Ok(false)));
-        Ok(found.transpose()?.unwrap_or(false))
     }
 
     /// Keeps the questions as `edits`, journaled to `doc`, change them: a

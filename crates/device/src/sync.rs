@@ -317,17 +317,21 @@ impl Mirror {
     }
 
     /// Puts question `asked` to the server, from the version it was sent
-    /// from, once the server holds that version, and reports its answer,
-    /// its figures stored first, once the job is no longer running. Until
-    /// then the question waits, asked again on the next pass.
+    /// from, once the server holds that version (asked as the server
+    /// alone knows it, whatever history the device keeps), and reports
+    /// its answer, its figures stored first, once the job is no longer
+    /// running. Until then the question waits, asked again on the next
+    /// pass.
     fn asked(&self, asked: Asked) -> Result<()> {
         let Asked { version, doc, .. } = asked;
-        let backed = self.ask(|reply| Task::Backed {
-            version,
-            reply,
-            doc,
-        })?;
-        if backed != Some(true) {
+        let lacks = match self
+            .remote
+            .ask(Request::Have(vec![version]))?
+        {
+            Response::Missing(lacks) => lacks,
+            other => bail!("Unexpected answer: {other:?}"),
+        };
+        if !lacks.is_empty() {
             return Ok(());
         }
         let ask = Ask {
@@ -1163,6 +1167,50 @@ mod test {
             "the answer is to the question the turn shows"
         );
         drop((quiet, mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_question_is_asked_whatever_history_the_device_keeps() {
+        let dir = scratch("swept");
+        let (_service, base) = agent(&dir, answering("Yes."));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, mut live) = opened(&tasks);
+        let params = Params::default();
+        let head = recut(&tasks, doc, &mut live, 100, params, 1);
+        let asked = sent(&tasks, doc, &mut live, head, 2);
+        let stamp = |seq| {
+            let (tree, next) = (live.tree(), live.next());
+            ask(&tasks, |reply| Task::Stamp {
+                reply,
+                tree,
+                next,
+                seq,
+                doc,
+            })
+            .unwrap()
+            .unwrap()
+        };
+        let between = stamp(2);
+        stamp(2);
+        let name = between.to_string();
+        let objects = dir.join("device").join("objects");
+        fs::remove_file(
+            objects
+                .join(&name[..2])
+                .join(&name),
+        )
+        .unwrap();
+        let (reports, answers) = channel();
+        let mirror =
+            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
+        let answered = reported(&mirror, &[Command::Push(doc)], &answers);
+        assert!(
+            matches!(answered, Some((ref found, JobState::Done(_))) if *found == asked),
+            "answered, a checkpoint between swept: {answered:?}"
+        );
+        drop((mirror, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
     }

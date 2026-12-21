@@ -782,8 +782,8 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   each pass reads them, after its pushes, takes back every ticket in
   `cancelling`, dropping it once the server took it back or had finished
   with it, then asks every other question in `asking` from the version it
-  names, once the server holds that version (its acknowledged base is it
-  or descends from it), until its job ends. A question's figures fetched with its answer
+  names, once the server holds that version (a `Have` naming it finds it
+  not missing), until its job ends. A question's figures fetched with its answer
   are kept from sweeps, in memory, until it leaves `asking`.
 - `coverless` holds one `DocID` per line, each line ending in a newline.
   `covering` and `suspect` each hold one `DocID`, with no newline.

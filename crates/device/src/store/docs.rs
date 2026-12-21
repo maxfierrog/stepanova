@@ -197,13 +197,6 @@ pub(crate) enum Task {
     Footprint(Reply<Footprint>),
     /// Answers on `reply` with the questions listed.
     Questions(Reply<Questions>),
-    /// Answers on `reply` with whether the server holds version `version`
-    /// of `doc`.
-    Backed {
-        reply: Reply<bool>,
-        version: Hash,
-        doc: DocID,
-    },
     /// Answers on `reply` with those of `hashes` the store lacks.
     Lacks {
         reply: Reply<Vec<Hash>>,
@@ -583,11 +576,6 @@ impl Store {
             },
             Task::Outbox { reply, doc } => reply.send(self.outbox(doc)),
             Task::Pushed { acked, doc } => self.pushed(doc, acked),
-            Task::Backed {
-                reply,
-                version,
-                doc,
-            } => reply.send(self.backed(doc, version)),
             Task::Footprint(reply) => reply.send(self.footprint()),
             Task::Questions(reply) => reply.send(self.questions()),
             Task::Close => Ok(()),

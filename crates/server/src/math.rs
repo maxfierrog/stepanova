@@ -4,7 +4,8 @@
 //! given directory. One Node process draws every formula, started at the
 //! first and again if it ever stops. MathJax measures in ex; a figure is
 //! sized as it would sit in text set at 12 points, where an ex is half an
-//! em. A formula MathJax cannot read is not drawn.
+//! em. Its SVG is flattened into one path in a plain view box, all a device
+//! needs to draw it. A formula MathJax cannot read is not drawn.
 
 use std::io::BufRead;
 use std::io::BufReader;
@@ -23,6 +24,12 @@ use anyhow::anyhow;
 use serde_json::Value;
 use serde_json::json;
 use stepanova_core::geom::Sp;
+use usvg::Group;
+use usvg::Node;
+use usvg::Options;
+use usvg::Resolvers;
+use usvg::Tree;
+use usvg::tiny_skia_path::PathSegment;
 
 use crate::reply::Formula;
 
@@ -126,7 +133,7 @@ fn ask(node: &mut Running, tex: &str, display: bool) -> Result<Value> {
 
 /// The formula `answer` describes, unless it is an error.
 fn drawn(answer: &Value) -> Option<Formula> {
-    let svg = answer["svg"].as_str()?;
+    let svg = flat(answer["svg"].as_str()?)?;
     let sp = |ex: f64| Sp((ex * EX).round() as i64);
     let measure = |key: &str| answer[key].as_f64();
     Some(Formula {
@@ -135,6 +142,59 @@ fn drawn(answer: &Value) -> Option<Formula> {
         width: sp(measure("width")?),
         depth: sp(-measure("align")?),
     })
+}
+
+/// `svg` as one path in a plain SVG, every shape in it taken out through
+/// its transforms, in a view box as large as the picture: all a device
+/// needs to draw a formula.
+fn flat(svg: &str) -> Option<String> {
+    let resolvers = Resolvers::default();
+    let tree = Tree::from_str(svg, &Options::default(), &resolvers).ok()?;
+    let mut d = String::new();
+    paths(tree.root(), &mut d);
+    let size = tree.size();
+    let (w, h) = (size.width(), size.height());
+    Some(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\"><path d=\"{d}\"/></svg>"
+    ))
+}
+
+/// Writes the paths under `group` to `d`, where they land.
+fn paths(group: &Group, d: &mut String) {
+    group
+        .children()
+        .iter()
+        .for_each(|node| match node {
+            Node::Group(inner) => paths(inner, d),
+            Node::Path(path) => {
+                if let Some(placed) = path
+                    .data()
+                    .clone()
+                    .transform(path.abs_transform())
+                {
+                    placed
+                        .segments()
+                        .for_each(|segment| segment_to(d, segment));
+                }
+            },
+            _ => {},
+        });
+}
+
+/// Writes `segment` to `d` as path data.
+fn segment_to(d: &mut String, segment: PathSegment) {
+    let step = match segment {
+        PathSegment::CubicTo(a, b, p) => {
+            format!("C{} {} {} {} {} {}", a.x, a.y, b.x, b.y, p.x, p.y)
+        },
+        PathSegment::QuadTo(a, p) => {
+            format!("Q{} {} {} {}", a.x, a.y, p.x, p.y)
+        },
+        PathSegment::MoveTo(p) => format!("M{} {}", p.x, p.y),
+        PathSegment::LineTo(p) => format!("L{} {}", p.x, p.y),
+        PathSegment::Close => "Z".to_owned(),
+    };
+    d.push_str(&step);
 }
 
 #[cfg(test)]
@@ -152,7 +212,11 @@ mod test {
         let inline = math
             .draw("x^2 + \\frac{1}{y}", false)
             .unwrap();
-        assert!(String::from_utf8_lossy(&inline.svg).starts_with("<svg"));
+        let svg = String::from_utf8_lossy(&inline.svg).into_owned();
+        assert!(
+            svg.starts_with("<svg") && svg.contains("d=\"M"),
+            "{svg}"
+        );
         assert!(inline.width.0 > 0 && inline.height.0 > 0);
         assert!(
             inline.depth.0 > 0,
@@ -172,10 +236,18 @@ mod test {
 
     #[test]
     fn an_answer_is_read_in_scaled_points() {
-        let answer = json!({ "svg": "<svg/>", "width": 2.0, "height": 1.0, "align": -0.5 });
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' width='10' height='10'><g transform='translate(2,3)'><rect width='4' height='1'/></g></svg>";
+        let answer =
+            json!({ "svg": svg, "width": 2.0, "height": 1.0, "align": -0.5 });
         let formula = drawn(&answer).unwrap();
         assert_eq!(formula.width, Sp((2.0 * EX) as i64));
         assert_eq!(formula.depth, Sp((0.5 * EX) as i64));
         assert!(drawn(&json!({ "error": "no" })).is_none());
+        let flat = String::from_utf8(formula.svg).unwrap();
+        assert!(flat.contains("viewBox=\"0 0 10 10\""), "{flat}");
+        assert!(
+            flat.contains("M2 3"),
+            "the rect moved by its group: {flat}"
+        );
     }
 }

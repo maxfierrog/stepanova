@@ -919,6 +919,7 @@ mod test {
                     opened: Stamp(now.0 - i64::from(n)),
                     title: format!("Note {n}"),
                     ext: Ext::default(),
+                    mints: Vec::new(),
                     hidden: false,
                     locked: false,
                     created: now,
@@ -1063,6 +1064,7 @@ mod test {
         let meta = Meta {
             title: "Off".into(),
             ext: Ext::default(),
+            mints: Vec::new(),
             created: Stamp(0),
             opened: Stamp(0),
             hidden: false,

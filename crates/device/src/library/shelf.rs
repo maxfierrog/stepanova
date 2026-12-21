@@ -672,6 +672,7 @@ mod test {
         let meta = |n: u8| Meta {
             title: format!("Note {n}"),
             ext: Ext::default(),
+            mints: Vec::new(),
             created: Stamp(1),
             opened: Stamp(100 - i64::from(n)),
             hidden: false,
@@ -710,6 +711,7 @@ mod test {
         let meta = Meta {
             title: "Note".to_owned(),
             ext: Ext::default(),
+            mints: Vec::new(),
             created: Stamp(1),
             opened: Stamp(1),
             hidden: false,

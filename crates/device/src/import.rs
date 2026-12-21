@@ -49,6 +49,7 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
         let now = docs::now();
         let meta = Meta {
             ext: Ext::default(),
+            mints: Vec::new(),
             pages: Some(pages),
             last: None,
             hidden: false,

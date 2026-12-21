@@ -1,11 +1,18 @@
 //! # Version Module
 //!
-//! Checkpoints of a document. A [`Head`] names the tree of a document's
-//! working state at a moment, and the head it followed; sync commits heads.
-//! Heads are not history: semantic versions minted by the author are.
+//! Checkpoints of a document, and its versions. A [`Head`] names the tree
+//! of a document's working state at a moment, and the head it followed;
+//! sync commits heads. Heads are not history: the versions the author mints
+//! are. A [`Mint`] gives a head a semantic version number, raised from the
+//! last one as Semantic Versioning 2.0.0 has it, without pre-release or
+//! build labels; the first version is 0.1.0. The device and the moment of a
+//! mint's checkpoint are in its head.
+
+use std::fmt;
 
 use crate::codec::Decode;
 use crate::codec::Encode;
+use crate::codec::Error;
 use crate::codec::Ext;
 use crate::codec::Kind;
 use crate::codec::Object;
@@ -15,7 +22,44 @@ use crate::codec::Writer;
 use crate::hash::DeviceID;
 use crate::hash::Hash;
 
+/* ENUMERATIONS */
+
+/// The part of a version number a new version raises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Bump {
+    /// Raises the major number, zeroing the others.
+    Major,
+    /// Raises the minor number, zeroing the patch.
+    Minor,
+    /// Raises the patch number.
+    Patch,
+}
+
 /* API STRUCTURES */
+
+/// A semantic version number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Semver {
+    /// Raised by changes that break what came before.
+    pub major: u32,
+    /// Raised by additions.
+    pub minor: u32,
+    /// Raised by fixes.
+    pub patch: u32,
+}
+
+/// A version the author minted: a number naming a checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mint {
+    /// What the author said of it, perhaps nothing.
+    pub message: String,
+    /// Its number.
+    pub number: Semver,
+    /// When it was minted.
+    pub time: Stamp,
+    /// The checkpoint it names.
+    pub head: Hash,
+}
 
 /// Milliseconds since the Unix epoch: provenance only, never ordering.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -47,6 +91,97 @@ pub struct Refs {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Semver {
+    /// The number after `last` raised by `bump`, or 0.1.0 for the first.
+    pub fn next(last: Option<Semver>, bump: Bump) -> Semver {
+        let Some(last) = last else {
+            return Semver {
+                major: 0,
+                minor: 1,
+                patch: 0,
+            };
+        };
+        let raise = |n: u32| n.saturating_add(1);
+        match bump {
+            Bump::Major => Semver {
+                major: raise(last.major),
+                minor: 0,
+                patch: 0,
+            },
+            Bump::Minor => Semver {
+                minor: raise(last.minor),
+                patch: 0,
+                ..last
+            },
+            Bump::Patch => Semver {
+                patch: raise(last.patch),
+                ..last
+            },
+        }
+    }
+}
+
+impl fmt::Display for Semver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// Whether `head` is what the latest of `mints` names: nothing to mint.
+pub fn fresh(head: &Hash, mints: &[Mint]) -> bool {
+    mints
+        .last()
+        .is_some_and(|mint| mint.head == *head)
+}
+
+impl Encode for Semver {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(u64::from(self.major));
+        w.uint(u64::from(self.minor));
+        w.uint(u64::from(self.patch));
+    }
+}
+
+impl Decode for Semver {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let mut part = || -> Result<u32> {
+            u32::try_from(r.uint()?).map_err(|_| Error::Range)
+        };
+        let (major, minor, patch) = (part()?, part()?, part()?);
+        Ok(Semver {
+            major,
+            minor,
+            patch,
+        })
+    }
+}
+
+impl Encode for Mint {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.number);
+        w.hash(&self.head);
+        w.str(&self.message);
+        w.put(&self.time);
+        w.put(&Ext::default());
+    }
+}
+
+impl Decode for Mint {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let number: Semver = r.get()?;
+        let head = r.hash()?;
+        let message = r.str()?;
+        let time: Stamp = r.get()?;
+        r.get::<Ext>()?;
+        Ok(Mint {
+            message,
+            number,
+            time,
+            head,
+        })
+    }
+}
 
 impl Object for Refs {
     const KIND: Kind = Kind::Refs;
@@ -148,5 +283,35 @@ mod test {
             seq: 300,
         };
         assert_eq!(open::<Refs>(&seal(&refs)), Ok(refs));
+    }
+
+    #[test]
+    fn numbers_follow_semantic_versioning_from_0_1_0() {
+        let v = |major, minor, patch| Semver {
+            major,
+            minor,
+            patch,
+        };
+        assert_eq!(Semver::next(None, Bump::Major), v(0, 1, 0));
+        let last = Some(v(0, 3, 1));
+        assert_eq!(Semver::next(last, Bump::Patch), v(0, 3, 2));
+        assert_eq!(Semver::next(last, Bump::Minor), v(0, 4, 0));
+        assert_eq!(Semver::next(last, Bump::Major), v(1, 0, 0));
+        assert_eq!(v(1, 10, 0).to_string(), "1.10.0");
+        assert!(v(0, 10, 0) > v(0, 9, 9));
+    }
+
+    #[test]
+    fn a_head_is_fresh_only_when_the_latest_version_names_it() {
+        let mint = |head: &[u8]| Mint {
+            message: String::new(),
+            number: Semver::default(),
+            head: Hash::of(head),
+            time: Stamp(0),
+        };
+        let (old, new) = (Hash::of(b"old"), Hash::of(b"new"));
+        assert!(!fresh(&new, &[]));
+        assert!(fresh(&new, &[mint(b"old"), mint(b"new")]));
+        assert!(!fresh(&old, &[mint(b"old"), mint(b"new")]));
     }
 }

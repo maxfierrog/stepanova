@@ -34,7 +34,9 @@ use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings;
 use stepanova_core::version::Head;
+use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
+use stepanova_core::version::Semver;
 use stepanova_core::version::Stamp;
 
 fn point(x: i64, y: i64) -> Point {
@@ -134,6 +136,33 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             zoom: 70,
         }),
         ext,
+        mints: Vec::new(),
+    };
+    let versioned = Meta {
+        mints: vec![
+            Mint {
+                message: "First draft".into(),
+                number: Semver {
+                    major: 0,
+                    minor: 1,
+                    patch: 0,
+                },
+                head: Hash::of(b"first"),
+                time: Stamp(3),
+            },
+            Mint {
+                message: String::new(),
+                number: Semver {
+                    major: 1,
+                    minor: 0,
+                    patch: 0,
+                },
+                head: Hash::of(b"second"),
+                time: Stamp(4),
+            },
+        ],
+        last: None,
+        ..meta.clone()
     };
     let profile = Profile {
         settings: Settings {
@@ -164,6 +193,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("profile", seal(&profile)),
         ("head", seal(&head)),
         ("refs", seal(&refs)),
+        ("versioned meta", seal(&versioned)),
     ]
 }
 
@@ -200,7 +230,7 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         "insert" | "remove" | "batch" => open::<Edit>(bytes)
             .ok()
             .map(|v| seal(&v)),
-        "meta" => open::<Meta>(bytes)
+        "meta" | "versioned meta" => open::<Meta>(bytes)
             .ok()
             .map(|v| seal(&v)),
         "profile" => open::<Profile>(bytes)

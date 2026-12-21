@@ -665,6 +665,7 @@ mod test {
         Meta {
             title: "Note, 20 Dec 2026".into(),
             ext: Ext::default(),
+            mints: Vec::new(),
             created: Stamp(1),
             opened: Stamp(1),
             hidden: false,

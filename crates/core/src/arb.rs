@@ -38,7 +38,9 @@ use crate::profile::Open;
 use crate::profile::Profile;
 use crate::profile::Settings;
 use crate::version::Head;
+use crate::version::Mint;
 use crate::version::Refs;
+use crate::version::Semver;
 use crate::version::Stamp;
 
 /* CONSTANTS */
@@ -165,10 +167,29 @@ fn meta() -> impl Strategy<Value = Meta> {
     )
         .prop_map(|(origin, page, zoom)| Last { origin, page, zoom });
     let flags = (any::<bool>(), any::<bool>());
-    let tags = vec((10..40u16, vec(any::<u8>(), 0..4)), 0..3);
+    let tags = vec((12..40u16, vec(any::<u8>(), 0..4)), 0..3);
+    let mint = (
+        any::<[u32; 3]>(),
+        "[a-z ]{0,8}",
+        any::<i64>(),
+        any::<[u8; 4]>(),
+    )
+        .prop_map(
+            |([major, minor, patch], message, time, head)| Mint {
+                number: Semver {
+                    major,
+                    minor,
+                    patch,
+                },
+                head: Hash::of(&head),
+                time: Stamp(time),
+                message,
+            },
+        );
     let fields = (
         proptest::option::of(last),
         proptest::option::of(0..9u32),
+        vec(mint, 0..3),
     );
     (
         "[A-Za-z ·]{0,20}",
@@ -179,7 +200,7 @@ fn meta() -> impl Strategy<Value = Meta> {
         tags,
     )
         .prop_map(
-            |(title, a, b, (hidden, locked), (last, pages), tags)| {
+            |(title, a, b, (hidden, locked), (last, pages, mints), tags)| {
                 let ext = tags
                     .into_iter()
                     .filter(|(tag, _)| tag % 2 == 0)
@@ -195,6 +216,7 @@ fn meta() -> impl Strategy<Value = Meta> {
                     title,
                     last,
                     ext,
+                    mints,
                 }
             },
         )

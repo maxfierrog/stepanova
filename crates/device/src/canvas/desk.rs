@@ -484,6 +484,7 @@ impl Entry {
         let meta = Meta {
             title: format!("Note, {}", day(now)),
             ext: Ext::default(),
+            mints: Vec::new(),
             created: now,
             opened: now,
             hidden: false,
@@ -574,6 +575,7 @@ pub(crate) mod test {
         let meta = Meta {
             title: "Measure".into(),
             ext: Ext::default(),
+            mints: Vec::new(),
             created: Stamp(0),
             opened: Stamp(0),
             hidden: false,

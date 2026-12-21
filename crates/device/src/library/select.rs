@@ -292,6 +292,7 @@ mod test {
         let meta = Meta {
             title: format!("Note {n}"),
             ext: Ext::default(),
+            mints: Vec::new(),
             created: Stamp(0),
             opened: Stamp(0),
             pages: None,

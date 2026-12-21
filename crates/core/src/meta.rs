@@ -12,21 +12,25 @@ use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
 use crate::geom::Point;
+use crate::version::Mint;
 use crate::version::Stamp;
 
 /* CONSTANTS */
 
 const HIDDEN: u16 = 2;
 const LOCKED: u16 = 4;
+const MINTS: u16 = 10;
 const PAGES: u16 = 6;
 const LAST: u16 = 8;
 
 /* API STRUCTURES */
 
-/// A document's catalog entry. The flags, the page count, and the last
-/// screen travel as non-critical extension tags: entries written before
-/// them read as an unflagged note, a tag this build cannot read counts as
-/// absent, and tags from newer builds are kept as they were.
+/// A document's catalog entry. The flags, the page count, the last screen,
+/// and the versions travel as non-critical extension tags: entries written
+/// before them read as an unflagged, unversioned note, a tag this build
+/// cannot read counts as absent, and tags from newer builds are kept as
+/// they were. Versions this build cannot read are kept too, never lost to
+/// a rewrite.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meta {
     /// When it was created.
@@ -43,6 +47,8 @@ pub struct Meta {
     pub pages: Option<u32>,
     /// The screen it was last left at, if it was left since this was kept.
     pub last: Option<Last>,
+    /// Its versions, oldest first.
+    pub mints: Vec<Mint>,
     /// Tags this build does not know.
     pub ext: Ext,
 }
@@ -87,6 +93,17 @@ impl Encode for Meta {
             },
             None => ext,
         };
+        let ext = match self.mints.is_empty() {
+            false => {
+                let mut list = Writer::new();
+                list.uint(self.mints.len() as u64);
+                self.mints
+                    .iter()
+                    .for_each(|mint| list.put(mint));
+                ext.with(MINTS, list.finish())
+            },
+            true => ext,
+        };
         let ext = match self.last {
             Some(last) => {
                 let mut view = Writer::new();
@@ -110,9 +127,18 @@ impl Decode for Meta {
         let created: Stamp = r.get()?;
         let opened: Stamp = r.get()?;
         let ext: Ext = r.get()?;
+        let mints = ext
+            .get(MINTS)
+            .and_then(mints)
+            .filter(|list| !list.is_empty());
+        let ext = match mints {
+            Some(_) => ext.without(MINTS),
+            None => ext,
+        };
         Ok(Meta {
             pages: ext.get(PAGES).and_then(pages),
             last: ext.get(LAST).and_then(last),
+            mints: mints.unwrap_or_default(),
             hidden: ext.has(HIDDEN),
             locked: ext.has(LOCKED),
             ext: ext
@@ -133,6 +159,18 @@ fn pages(bytes: &[u8]) -> Option<u32> {
     let pages = u32::try_from(count.uint().ok()?).ok()?;
     count.end().ok()?;
     Some(pages)
+}
+
+/// A version list tag, if it reads as one. An empty list is never written,
+/// so one does not read.
+fn mints(bytes: &[u8]) -> Option<Vec<Mint>> {
+    let mut list = Reader::new(bytes);
+    let count = list.count().ok()?;
+    let mints = (0..count)
+        .map(|_| list.get::<Mint>().ok())
+        .collect::<Option<Vec<Mint>>>()?;
+    list.end().ok()?;
+    Some(mints)
 }
 
 /// A last screen tag, if it reads as one. A newer build may append fields,
@@ -161,6 +199,7 @@ mod test {
         let meta = Meta {
             title: "Note, 20 Dec 2026 · ✎".into(),
             ext: Ext::default(),
+            mints: Vec::new(),
             created: Stamp(1),
             opened: Stamp(2),
             hidden: false,
@@ -182,6 +221,29 @@ mod test {
             ..meta
         };
         assert_eq!(open::<Meta>(&seal(&flagged)), Ok(flagged));
+    }
+
+    #[test]
+    fn versions_this_build_cannot_read_survive_a_rewrite() {
+        [vec![0], vec![1, 9], vec![2]]
+            .into_iter()
+            .for_each(|value| {
+                let ext = Ext::default().with(MINTS, value);
+                let meta = Meta {
+                    title: "Kept".into(),
+                    ext: ext.clone(),
+                    mints: Vec::new(),
+                    created: Stamp(1),
+                    opened: Stamp(2),
+                    hidden: false,
+                    locked: false,
+                    pages: None,
+                    last: None,
+                };
+                let again = open::<Meta>(&seal(&meta)).unwrap();
+                assert_eq!(again.ext, ext);
+                assert_eq!(seal(&again), seal(&meta));
+            });
     }
 
     #[test]

@@ -485,7 +485,7 @@ impl Desk {
             None => {
                 self.save(ports);
                 let head = ports.stamp(doc, self.note.doc(), self.entry.seq)?;
-                self.entry.saved = self.entry.seq;
+                self.entry.kept();
                 let last = self.entry.meta.mints.last();
                 let number = last
                     .map(|mint| mint.number)
@@ -1110,8 +1110,7 @@ impl Desk {
             return;
         };
         self.entry.meta.mints = mints;
-        self.entry.saved = self.entry.seq;
-        self.entry.edited = None;
+        self.entry.kept();
     }
 
     /// Shows what checkpoint `head` holds read-only, or the working copy
@@ -1182,6 +1181,7 @@ impl Desk {
             return;
         };
         if self.entry.seq == self.entry.saved {
+            self.entry.kept();
             return;
         }
         ports.keep(Task::Checkpoint {
@@ -1190,12 +1190,18 @@ impl Desk {
             seq: self.entry.seq,
             doc,
         });
-        self.entry.saved = self.entry.seq;
-        self.entry.edited = None;
+        self.entry.kept();
     }
 }
 
 impl Entry {
+    /// Counts everything journaled as checkpointed, nothing left to wait
+    /// for.
+    fn kept(&mut self) {
+        self.saved = self.seq;
+        self.edited = None;
+    }
+
     fn blank() -> Self {
         let now = docs::now();
         let meta = Meta::new(format!("Note, {}", day(now)), now);

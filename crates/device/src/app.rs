@@ -1204,6 +1204,10 @@ mod test {
             Report::Stroke(2, lasso.glyph().unwrap()),
         );
         tap(&mut app, Id::from(Act::Copy));
+        assert!(
+            app.desk.due().is_none(),
+            "a copy leaves nothing to wait for"
+        );
         tap(
             &mut app,
             Id::from(panels::Id::Tool(panels::Tool::Paste)),

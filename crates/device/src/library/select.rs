@@ -281,6 +281,8 @@ fn slot(action: Action) -> usize {
 mod test {
     use super::*;
 
+    use stepanova_core::meta::Root;
+
     use stepanova_core::codec::Ext;
 
     use stepanova_core::version::Stamp;
@@ -292,6 +294,7 @@ mod test {
             title: format!("Note {n}"),
             ext: Ext::default(),
             synced: None,
+            root: Root::Canvas,
             links: Vec::new(),
             mints: Vec::new(),
             created: Stamp(0),

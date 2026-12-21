@@ -35,6 +35,7 @@ use stepanova_core::edit::Edit;
 use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Pdf;
 use stepanova_core::glyph::Tree;
@@ -45,6 +46,7 @@ use stepanova_core::link::Link;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
 use stepanova_core::objects::Objects;
 use stepanova_core::portal::Buffer;
@@ -64,6 +66,7 @@ use std::io::ErrorKind;
 use std::io::Write;
 use std::iter;
 use std::mem;
+use std::ops::RangeInclusive;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::path::Path;
@@ -86,7 +89,7 @@ use crate::store::journal::Journal;
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
-const READS: [u32; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const READS: RangeInclusive<u32> = 1..=11;
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
@@ -136,8 +139,14 @@ pub(crate) struct Pulled {
 
 /// What the app asks of the store.
 pub(crate) enum Task {
-    /// Writes a new, empty note and its catalog entry.
-    Create { doc: DocID, meta: Meta },
+    /// Writes a new document holding `tree`, handing out ids from `next`,
+    /// and its catalog entry, of the kind the tree's root is.
+    Create {
+        tree: Tree,
+        meta: Meta,
+        next: u64,
+        doc: DocID,
+    },
     /// Writes a new document holding `tree`, handing out ids from `next`,
     /// and its catalog entry, answering on `reply` once it is written, or
     /// with nothing if it could not be.
@@ -535,7 +544,14 @@ impl Store {
                 let _ = reply.send(loaded.ok());
                 Ok(())
             },
-            Task::Create { doc, meta } => self.create(doc, &meta, Body::Canvas),
+            Task::Create {
+                tree,
+                meta,
+                next,
+                doc,
+            } => Doc::from(tree, next)
+                .map_err(anyhow::Error::from)
+                .and_then(|content| self.found(doc, &meta, &content)),
             Task::Fork {
                 reply,
                 meta,
@@ -755,6 +771,11 @@ impl Store {
     /// catalog entry `meta`.
     fn found(&mut self, doc: DocID, meta: &Meta, content: &Doc) -> Result<()> {
         let (tree, next) = (content.tree(), content.next());
+        let root = Root::of(&tree.body).unwrap_or(meta.root);
+        let meta = &Meta {
+            root,
+            ..meta.clone()
+        };
         self.settle(doc, meta, |store| {
             Ok(Refs {
                 head: store.head(None, &tree, next)?,
@@ -844,11 +865,16 @@ impl Store {
             mints: mints.len() as u32,
             card: card.clone(),
         });
+        let root = content
+            .body(GlyphID::ROOT)
+            .and_then(Root::of)
+            .unwrap_or(Root::Canvas);
         let meta = Meta {
             links: Link::all(&content),
             synced,
             pages,
             mints,
+            root,
             ..Meta::new(String::new(), card.created).carded(card)
         };
         self.settle(doc, &meta, |_| {
@@ -1241,8 +1267,8 @@ fn format(root: &Path) -> Result<()> {
         Ok(found) if found == expected => Ok(()),
         Ok(found)
             if READS
-                .iter()
-                .any(|r| found == line(*r)) =>
+                .clone()
+                .any(|r| found == line(r)) =>
         {
             replace(&path, expected.as_bytes())
         },
@@ -1419,6 +1445,7 @@ mod test {
             title: "Note, 20 Dec 2026".into(),
             ext: Ext::default(),
             synced: None,
+            root: Root::Canvas,
             links: Vec::new(),
             mints: Vec::new(),
             created: Stamp(1),
@@ -1446,7 +1473,12 @@ mod test {
         let store = Store::open(&dir).unwrap();
         let worker = thread::spawn(move || store.run(inbox));
         tasks
-            .send(Task::Create { meta: meta(), doc })
+            .send(Task::Create {
+                meta: meta(),
+                tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+                next: 1,
+                doc,
+            })
             .unwrap();
         let mut live = Doc::new(Body::Canvas);
         (1..=3).for_each(|seq| {
@@ -1498,7 +1530,12 @@ mod test {
         let store = Store::open(&dir).unwrap();
         let worker = thread::spawn(move || store.run(inbox));
         tasks
-            .send(Task::Create { meta: meta(), doc })
+            .send(Task::Create {
+                meta: meta(),
+                tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+                next: 1,
+                doc,
+            })
             .unwrap();
         let mut live = Doc::new(Body::Canvas);
         let edit = insert(&live, 50);
@@ -1584,7 +1621,12 @@ mod test {
         let dir = root("sweep");
         let doc = fresh();
         let mut store = Store::open(&dir).unwrap();
-        store.task(Task::Create { meta: meta(), doc });
+        store.task(Task::Create {
+            meta: meta(),
+            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+            next: 1,
+            doc,
+        });
         let mut live = Doc::new(Body::Canvas);
         (1..=3).for_each(|seq| {
             let edit = insert(&live, seq as i32 * 40);
@@ -1641,7 +1683,12 @@ mod test {
         let store = Store::open(&dir).unwrap();
         let worker = thread::spawn(move || store.run(inbox));
         tasks
-            .send(Task::Create { meta: meta(), doc })
+            .send(Task::Create {
+                meta: meta(),
+                tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+                next: 1,
+                doc,
+            })
             .unwrap();
         let mut live = Doc::new(Body::Canvas);
         let edit = insert(&live, 40);
@@ -1745,7 +1792,12 @@ mod test {
         let dir = root("unread");
         let doc = fresh();
         let mut store = Store::open(&dir).unwrap();
-        store.task(Task::Create { meta: meta(), doc });
+        store.task(Task::Create {
+            meta: meta(),
+            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+            next: 1,
+            doc,
+        });
         let path = store.dir(doc).join("meta");
         fs::write(&path, b"damaged").unwrap();
         store.task(Task::Entry {
@@ -1772,7 +1824,12 @@ mod test {
             .into_iter()
             .for_each(|doc| {
                 tasks
-                    .send(Task::Create { meta: meta(), doc })
+                    .send(Task::Create {
+                        meta: meta(),
+                        tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+                        next: 1,
+                        doc,
+                    })
                     .unwrap();
             });
         let mut live = Doc::new(Body::Canvas);
@@ -2015,7 +2072,12 @@ mod test {
         let dir = root("readback");
         let doc = fresh();
         let mut store = Store::open(&dir).unwrap();
-        store.task(Task::Create { meta: meta(), doc });
+        store.task(Task::Create {
+            meta: meta(),
+            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+            next: 1,
+            doc,
+        });
         let before = store.load(doc).unwrap();
         let deep = (1..=80).rev().fold(
             Tree::leaf(GlyphID(81), Body::Snap),
@@ -2071,13 +2133,23 @@ mod test {
         let dir = root("halfmade");
         let doc = fresh();
         let mut store = Store::open(&dir).unwrap();
-        store.task(Task::Create { meta: meta(), doc });
+        store.task(Task::Create {
+            meta: meta(),
+            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+            next: 1,
+            doc,
+        });
         fs::remove_file(store.dir(doc).join("meta")).unwrap();
         let again = Meta {
             title: "Again".into(),
             ..meta()
         };
-        store.task(Task::Create { meta: again, doc });
+        store.task(Task::Create {
+            meta: again,
+            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+            next: 1,
+            doc,
+        });
         let entry = fs::read(store.dir(doc).join("meta")).unwrap();
         assert_eq!(open::<Meta>(&entry).unwrap().title, "Again");
         fs::remove_dir_all(dir).unwrap();

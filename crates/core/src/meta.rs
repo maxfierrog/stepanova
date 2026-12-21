@@ -13,6 +13,7 @@ use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
 use crate::geom::Point;
+use crate::glyph::Body;
 use crate::link::Link;
 use crate::version::Mint;
 use crate::version::Stamp;
@@ -25,6 +26,7 @@ const MINTS: u16 = 10;
 const LINKS: u16 = 12;
 const PAGES: u16 = 6;
 const SYNCED: u16 = 14;
+const ROOT: u16 = 16;
 const LAST: u16 = 8;
 
 /* ENUMERATIONS */
@@ -46,6 +48,17 @@ pub enum Change {
     Opened(Stamp),
     /// The screen it was last left at.
     Left(Last),
+}
+
+/// What kind of document an entry is, by its root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Root {
+    /// A conversation with the agent.
+    Session,
+    /// A handwritten note.
+    Canvas,
+    /// A PDF.
+    Pdf,
 }
 
 /* API STRUCTURES */
@@ -77,6 +90,8 @@ pub struct Meta {
     pub mints: Vec<Mint>,
     /// What the server last acknowledged of it, if it ever did.
     pub synced: Option<Synced>,
+    /// What kind of document it is.
+    pub root: Root,
     /// The links it holds, as the working copy was last saved.
     pub links: Vec<Link>,
     /// Tags this build does not know.
@@ -168,6 +183,45 @@ impl Card {
     }
 }
 
+impl Root {
+    /// The kind of document whose root is `body`, if it can be a root.
+    pub fn of(body: &Body) -> Option<Root> {
+        match body {
+            Body::Session(_) => Some(Root::Session),
+            Body::Canvas => Some(Root::Canvas),
+            Body::Pdf(_) => Some(Root::Pdf),
+            _ => None,
+        }
+    }
+
+    /// What the library calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Root::Session => "AI session",
+            Root::Canvas => "Note",
+            Root::Pdf => "PDF",
+        }
+    }
+
+    /// What an entry without its tag is: a PDF if it counts pages, or
+    /// else a note.
+    fn inferred(pages: Option<u32>) -> Root {
+        match pages {
+            Some(_) => Root::Pdf,
+            None => Root::Canvas,
+        }
+    }
+
+    /// The tag its root body is written with.
+    fn tag(self) -> u64 {
+        match self {
+            Root::Session => 8,
+            Root::Canvas => 0,
+            Root::Pdf => 2,
+        }
+    }
+}
+
 impl Meta {
     /// The entry of a new document titled `title`, made and opened at
     /// `now`: a note, unflagged, unversioned, never left.
@@ -176,6 +230,7 @@ impl Meta {
             ext: Ext::default(),
             links: Vec::new(),
             mints: Vec::new(),
+            root: Root::Canvas,
             synced: None,
             created: now,
             opened: now,
@@ -293,6 +348,14 @@ impl Encode for Meta {
             },
             None => ext,
         };
+        let ext = match self.root == Root::inferred(self.pages) {
+            false => {
+                let mut kind = Writer::new();
+                kind.uint(self.root.tag());
+                ext.with(ROOT, kind.finish())
+            },
+            true => ext,
+        };
         let ext = match &self.synced {
             Some(synced) => {
                 let mut state = Writer::new();
@@ -333,9 +396,16 @@ impl Decode for Meta {
             Some(_) => ext.without(SYNCED),
             None => ext,
         };
+        let pages = ext.get(PAGES).and_then(pages);
+        let kind = ext.get(ROOT).and_then(root);
+        let ext = match kind {
+            Some(_) => ext.without(ROOT),
+            None => ext,
+        };
         Ok(Meta {
-            pages: ext.get(PAGES).and_then(pages),
+            pages,
             synced,
+            root: kind.unwrap_or(Root::inferred(pages)),
             last: ext.get(LAST).and_then(last),
             mints: mints.unwrap_or_default(),
             links: links.unwrap_or_default(),
@@ -448,6 +518,13 @@ fn last(bytes: &[u8]) -> Option<Last> {
     Reader::new(bytes).get().ok()
 }
 
+fn root(bytes: &[u8]) -> Option<Root> {
+    let tag = Reader::new(bytes).uint().ok()?;
+    [Root::Session, Root::Canvas, Root::Pdf]
+        .into_iter()
+        .find(|root| root.tag() == tag)
+}
+
 fn synced(bytes: &[u8]) -> Option<Synced> {
     let mut state = Reader::new(bytes);
     let card = state.get().ok()?;
@@ -511,6 +588,7 @@ mod test {
         let meta = Meta {
             links: Vec::new(),
             synced: None,
+            root: Root::Canvas,
             title: "Note, 20 Dec 2026 · ✎".into(),
             ext: Ext::default(),
             mints: Vec::new(),
@@ -546,6 +624,7 @@ mod test {
                 let meta = Meta {
                     links: Vec::new(),
                     synced: None,
+                    root: Root::Canvas,
                     title: "Kept".into(),
                     ext: ext.clone(),
                     mints: Vec::new(),

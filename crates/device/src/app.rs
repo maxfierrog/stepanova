@@ -829,6 +829,8 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
+    use stepanova_core::meta::Root;
+
     use crate::store::docs::Task;
 
     use stepanova_core::path::Path;
@@ -1072,6 +1074,7 @@ mod test {
                     title: format!("Note {n}"),
                     ext: Ext::default(),
                     synced: None,
+                    root: Root::Canvas,
                     links: Vec::new(),
                     mints: Vec::new(),
                     hidden: false,
@@ -1670,6 +1673,7 @@ mod test {
         let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
         let meta = Meta {
             synced: None,
+            root: Root::Canvas,
             links: Vec::new(),
             title: "Off".into(),
             ext: Ext::default(),

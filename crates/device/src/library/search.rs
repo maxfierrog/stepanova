@@ -570,6 +570,8 @@ fn underline<I>(
 mod test {
     use super::*;
 
+    use stepanova_core::meta::Root;
+
     use stepanova_core::codec::Ext;
     use stepanova_core::version::Stamp;
 
@@ -580,6 +582,10 @@ mod test {
             title: title.into(),
             ext: Ext::default(),
             synced: None,
+            root: match pages {
+                Some(_) => Root::Pdf,
+                None => Root::Canvas,
+            },
             links: Vec::new(),
             mints: Vec::new(),
             created: Stamp(0),

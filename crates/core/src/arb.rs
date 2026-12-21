@@ -38,6 +38,7 @@ use crate::hash::Hash;
 use crate::meta::Card;
 use crate::meta::Last;
 use crate::meta::Meta;
+use crate::meta::Root;
 use crate::meta::Synced;
 use crate::path::Extractor;
 use crate::path::Path;
@@ -321,7 +322,7 @@ fn meta() -> impl Strategy<Value = Meta> {
             |(title, a, b, (hidden, locked), (last, pages, mints), tags)| {
                 let ext = tags
                     .into_iter()
-                    .filter(|(tag, _)| tag % 2 == 0 && *tag != 14)
+                    .filter(|(tag, _)| tag % 2 == 0 && ![14, 16].contains(tag))
                     .fold(Ext::default(), |ext, (tag, value)| {
                         ext.with(tag, value)
                     });
@@ -335,7 +336,9 @@ fn meta() -> impl Strategy<Value = Meta> {
                     },
                     mints,
                 });
+                let roots = [Root::Canvas, Root::Pdf, Root::Session];
                 Meta {
+                    root: roots[a.rem_euclid(3) as usize],
                     created: Stamp(a),
                     opened: Stamp(b),
                     synced,

@@ -226,10 +226,7 @@ fn narrows(token: &Token, meta: &Meta) -> bool {
     let value = fold(token.value.trim());
     let has = |text: &str| fold(text).contains(&value);
     match token.field {
-        Field::Type => match meta.pages {
-            Some(_) => has("pdf"),
-            None => has("note"),
-        },
+        Field::Type => has(meta.root.name()),
         Field::Location => has("on device"),
         Field::Date => has(&about::dates(meta)),
         Field::Title => has(&meta.title),
@@ -330,6 +327,8 @@ fn plain(c: char) -> char {
 mod test {
     use super::*;
 
+    use stepanova_core::meta::Root;
+
     use stepanova_core::codec::Ext;
     use stepanova_core::version::Stamp;
 
@@ -338,6 +337,10 @@ mod test {
             title: title.into(),
             ext: Ext::default(),
             synced: None,
+            root: match pages {
+                Some(_) => Root::Pdf,
+                None => Root::Canvas,
+            },
             links: Vec::new(),
             mints: Vec::new(),
             created: Stamp(0),

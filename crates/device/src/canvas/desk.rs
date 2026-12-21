@@ -188,6 +188,7 @@ struct Entry {
     edited: Option<Instant>,
     print: Option<Print>,
     doc: Option<DocID>,
+    blank: Tree,
     meta: Meta,
     saved: u64,
     seq: u64,
@@ -239,8 +240,7 @@ impl Desk {
             saved: loaded.kept,
             seq: loaded.seq,
             doc: Some(doc),
-            edited: None,
-            print: None,
+            ..Entry::blank()
         };
         let reading = book.map(Reading::new);
         let layout = reading
@@ -1465,7 +1465,8 @@ impl Entry {
             return doc;
         }
         let doc = fresh();
-        ports.create(doc, self.meta.clone());
+        let blank = (self.blank.clone(), 1);
+        ports.create(doc, self.meta.clone(), blank);
         self.doc = Some(doc);
         doc
     }
@@ -1501,6 +1502,7 @@ impl Entry {
         let now = stamp();
         let meta = Meta::new(format!("Note, {}", day(now)), now);
         Self {
+            blank: Tree::leaf(GlyphID::ROOT, Body::Canvas),
             edited: None,
             print: None,
             doc: None,

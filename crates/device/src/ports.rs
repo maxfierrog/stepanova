@@ -238,8 +238,18 @@ impl Ports {
     }
 
     /// Writes a new, empty note `doc`, filed as `meta`.
-    pub(crate) fn create(&self, doc: DocID, meta: Meta) {
-        self.keep(Task::Create { meta, doc });
+    pub(crate) fn create(
+        &self,
+        doc: DocID,
+        meta: Meta,
+        (tree, next): (Tree, u64),
+    ) {
+        self.keep(Task::Create {
+            tree,
+            meta,
+            next,
+            doc,
+        });
     }
 
     /// Checkpoints `doc` as `content` stands at journal record `seq`.

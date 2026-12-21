@@ -142,6 +142,7 @@ Defined tags:
 | `Meta`    | 10  | `MINTS`  | `[Mint]`                           |
 | `Meta`    | 12  | `LINKS`  | `[Link]`                           |
 | `Meta`    | 14  | `SYNCED` | `Card`, then `uint32`              |
+| `Meta`    | 16  | `ROOT`   | `uint`: the root body's tag        |
 | `Profile` | 2   | `THUMBS` | one raw byte                       |
 | `Profile` | 4   | `OPEN`   | one raw byte                       |
 
@@ -179,7 +180,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 11. It is bumped by every change to any encoder, and
+`codec::REVISION` is 12. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -196,8 +197,9 @@ keep. The store's `FORMAT` line carries it.
 | 9        | the checkpoint the server last acknowledged (`Refs` `BASE`) |
 | 10       | what the server last acknowledged of an entry (`SYNCED`)    |
 | 11       | sessions, turns and replies (`Body` 8 to 10); `Edit::Set`   |
+| 12       | the kind of document an entry is (`Meta` tag `ROOT`)        |
 
-The device store opens revisions 1 to 10 unchanged (`READS` in
+The device store opens revisions 1 to 11 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -575,9 +577,15 @@ Other tags are dropped.
 | 10  | `MINTS`  | it has versions               | `[Mint]`, oldest first     |
 | 12  | `LINKS`  | it holds links                | `[Link]`                   |
 | 14  | `SYNCED` | the server acknowledged it    | `Card`, version count      |
+| 16  | `ROOT`   | its kind is not the inferred  | root body tag, `uint`      |
 
 The `SYNCED` version count is a `uint32`: how many of the versions, oldest
 first, the server holds.
+
+`ROOT` holds the tag of the document's root body: 0 for a note (`Canvas`),
+2 for a PDF, 8 for a session. It is written only when the kind is not
+the one inferred without it: a PDF if `PAGES` is present, or else a note.
+A value that does not read counts as absent and is kept as it was.
 
 Reading:
 

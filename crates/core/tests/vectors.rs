@@ -37,6 +37,7 @@ use stepanova_core::link::Link;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
 use stepanova_core::path::Extractor;
 use stepanova_core::path::Path;
@@ -303,6 +304,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ext,
         links: Vec::new(),
         mints: Vec::new(),
+        root: Root::Pdf,
         synced: None,
     };
     let versioned = Meta {
@@ -363,6 +365,11 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         }],
         ..printed.clone()
     };
+    let kinded = Meta {
+        root: Root::Session,
+        pages: None,
+        ..meta.clone()
+    };
     let synced = Meta {
         synced: Some(Synced {
             card: Card {
@@ -418,6 +425,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("synced meta", seal(&synced)),
         ("session tree", seal(&session)),
         ("set", seal(&cutting)),
+        ("session meta", seal(&kinded)),
     ]
 }
 
@@ -429,7 +437,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 11;
+const PINNED: u32 = 12;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -456,7 +464,7 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
             .ok()
             .map(|v| seal(&v)),
         "meta" | "versioned meta" | "printed meta" | "linked meta"
-        | "synced meta" => open::<Meta>(bytes)
+        | "synced meta" | "session meta" => open::<Meta>(bytes)
             .ok()
             .map(|v| seal(&v)),
         "profile" => open::<Profile>(bytes)

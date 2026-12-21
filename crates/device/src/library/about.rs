@@ -10,6 +10,7 @@
 use std::hash::Hash;
 
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
 
 use crate::os::clock::day;
 
@@ -133,20 +134,21 @@ pub(crate) fn summary(meta: &Meta) -> String {
     )
 }
 
-/// How a document came to be: added, for a file, or created, for a note.
+/// How a document came to be: added, for a file, or created, for a note
+/// or a session.
 pub(crate) fn made(meta: &Meta) -> &'static str {
-    match meta.pages {
-        Some(_) => "Added",
-        None => "Created",
+    match meta.root {
+        Root::Session | Root::Canvas => "Created",
+        Root::Pdf => "Added",
     }
 }
 
-/// A document's kind and size.
+/// A document's kind, and a PDF's size.
 fn kind(meta: &Meta) -> String {
-    match meta.pages {
-        Some(1) => "PDF · 1 page".to_owned(),
-        Some(n) => format!("PDF · {n} pages"),
-        None => "Note".to_owned(),
+    match (meta.root, meta.pages) {
+        (Root::Pdf, Some(1)) => "PDF · 1 page".to_owned(),
+        (Root::Pdf, Some(n)) => format!("PDF · {n} pages"),
+        (root, _) => root.name().to_owned(),
     }
 }
 

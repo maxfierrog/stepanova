@@ -731,6 +731,8 @@ fn flags(meta: &Meta, batch: Batch) -> Vec<Change> {
 mod test {
     use super::*;
 
+    use stepanova_core::meta::Root;
+
     use crate::store::docs::Task;
 
     use stepanova_core::codec::Ext;
@@ -766,6 +768,7 @@ mod test {
             title: format!("Note {n}"),
             ext: Ext::default(),
             synced: None,
+            root: Root::Canvas,
             links: Vec::new(),
             mints: Vec::new(),
             created: Stamp(1),
@@ -805,6 +808,7 @@ mod test {
         let (store, tasks) = channel();
         let meta = Meta {
             synced: None,
+            root: Root::Canvas,
             links: Vec::new(),
             title: "Note".to_owned(),
             ext: Ext::default(),
@@ -914,6 +918,7 @@ mod test {
         let doc = DocID::new([9; 16]);
         let meta = Meta {
             synced: None,
+            root: Root::Canvas,
             links: Vec::new(),
             title: "Bad".to_owned(),
             ext: Ext::default(),

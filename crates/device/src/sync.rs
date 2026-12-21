@@ -546,6 +546,8 @@ fn hello(device: DeviceID) -> Hello {
 mod test {
     use super::*;
 
+    use stepanova_core::meta::Root;
+
     use std::env;
     use std::fs;
     use std::io::BufRead;
@@ -678,7 +680,12 @@ mod test {
         let doc = fresh();
         let meta = Meta::new(title.into(), Stamp(1));
         store
-            .send(Task::Create { meta, doc })
+            .send(Task::Create {
+                meta,
+                tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+                next: 1,
+                doc,
+            })
             .unwrap();
         let png = ask(store, |reply| Task::Put { bytes, reply })
             .unwrap()
@@ -986,6 +993,7 @@ mod test {
             title: "Synced".into(),
             ext: Ext::default(),
             synced: None,
+            root: Root::Canvas,
             links: Vec::new(),
             mints: Vec::new(),
             created: Stamp(1),
@@ -996,7 +1004,12 @@ mod test {
             last: None,
         };
         tasks
-            .send(Task::Create { meta, doc })
+            .send(Task::Create {
+                meta,
+                tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+                next: 1,
+                doc,
+            })
             .unwrap();
         let png = ask(&tasks, |reply| Task::Put {
             bytes: letter(2),

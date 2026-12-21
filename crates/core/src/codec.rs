@@ -26,8 +26,9 @@ use crate::hash::Hash;
 /// snaps; 6, the links in catalog entries; 7, rasters; 8, the selection
 /// buffer; 9, the checkpoint the server last acknowledged, in refs; 10,
 /// what the server last acknowledged of an entry, in the entry; 11,
-/// sessions, their turns and replies, and edits that set a body.
-pub const REVISION: u32 = 11;
+/// sessions, their turns and replies, and edits that set a body; 12, the
+/// kind of document an entry is.
+pub const REVISION: u32 = 12;
 
 const CRITICAL: u16 = 1;
 

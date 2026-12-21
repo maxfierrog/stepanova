@@ -11,6 +11,7 @@
 //! while answering, once. What each attempt cost is counted, whether the
 //! answer came or not.
 
+use std::io;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
@@ -28,8 +29,10 @@ use serde_json::Value;
 use serde_json::json;
 use stepanova_core::codec::Reader;
 use stepanova_core::codec::Writer;
+use stepanova_core::codec::open;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Tree;
 use stepanova_core::hash::Hash;
 use stepanova_core::portal::Origin;
 use stepanova_core::session::Answer;
@@ -37,7 +40,7 @@ use stepanova_core::session::Reply;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Tier;
 use stepanova_core::session::Turn;
-use stepanova_core::version;
+use stepanova_core::version::Head;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Ask;
 use stepanova_core::wire::JobState;
@@ -65,7 +68,9 @@ const TRIES: u64 = 2;
 /* Utilities for Service */
 
 impl Service {
-    /// Takes `ask` as a job, unless it is one already: the job's state.
+    /// Takes `ask` as a job, unless it is one already: the job's state. A
+    /// version the server does not yet hold whole is refused for now, and
+    /// one it cannot read for good.
     /// A job recorded as running that no thread runs, as when the server
     /// stopped while answering, is started again, up to [`TRIES`] starts in
     /// all. The version is read, and the turn checked, without the tables,
@@ -80,7 +85,18 @@ impl Service {
             let why = "No model is set up.";
             return Ok(Response::refused(Again::Never, why));
         };
-        let version = self.version(ask.version)?;
+        let version = match self.whole(ask.version) {
+            Err(e) if !e.is::<io::Error>() => {
+                let why = format!("That version cannot be read: {e:#}");
+                return Ok(Response::refused(Again::Never, why));
+            },
+            Ok(None) => {
+                let why = "The server does not yet hold all of that version.";
+                return Ok(Response::refused(Again::Later, why));
+            },
+            Ok(Some(version)) => version,
+            Err(e) => return Err(e),
+        };
         let asks = matches!(
             version.turn(ask.turn),
             Some(Turn::Ask(Stage::Cut(_) | Stage::Pending { .. }))
@@ -353,9 +369,29 @@ impl Service {
             .collect()
     }
 
-    /// The document checkpoint `head` holds.
-    fn version(&self, head: Hash) -> Result<Doc> {
-        Ok(version::doc(&self.objects, &head)?)
+    /// The document checkpoint `head` holds, if the server holds all of it
+    /// a question is drawn from: the checkpoint, its tree, and every file
+    /// the tree names, such as a quoted image. The versions its links stamp
+    /// may be missing; a push sends them only as far as the device holds
+    /// them.
+    fn whole(&self, head: Hash) -> Result<Option<Doc>> {
+        if !self.shows(head)? {
+            return Ok(None);
+        }
+        let checkpoint: Head = open(&self.objects.read(&head)?)?;
+        let tree: Tree = open(
+            &self
+                .objects
+                .read(&checkpoint.tree)?,
+        )?;
+        let files = tree.files();
+        if !files
+            .iter()
+            .all(|file| self.objects.has(file))
+        {
+            return Ok(None);
+        }
+        Ok(Some(Doc::from(tree, checkpoint.next)?))
     }
 }
 
@@ -395,6 +431,7 @@ mod test {
     use stepanova_core::hash::DeviceID;
     use stepanova_core::hash::DocID;
     use stepanova_core::richtext::Block;
+    use stepanova_core::richtext::Figure;
     use stepanova_core::richtext::Inline;
     use stepanova_core::session::Cut;
     use stepanova_core::session::Session;
@@ -446,9 +483,14 @@ mod test {
                 }),
             )
         };
+        stored(service, &tree)
+    }
+
+    /// `tree`, stored as a version, with no files it names: its checkpoint.
+    fn stored(service: &Service, tree: &Tree) -> Hash {
         let tree = service
             .objects
-            .put(&seal(&tree))
+            .put(&seal(tree))
             .unwrap();
         let head = Head {
             device: DeviceID::new([1; 16]),
@@ -684,6 +726,67 @@ mod test {
         assert_eq!(
             tiers[2].tokens, 9,
             "the strongest tier asked, and paid"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_version_held_but_in_part_is_asked_once_it_is_whole() {
+        let (service, dir) = served("part", answering("Yes."));
+        let svg = b"a formula's figure";
+        let figure = Figure {
+            object: Hash::of(svg),
+            height: Sp(1 << 16),
+            width: Sp(1 << 16),
+        };
+        let reply = Body::Reply(Arc::new(Reply {
+            blocks: vec![Block::Math(figure)],
+            source: "$$x$$".into(),
+        }));
+        let label = "Fast".into();
+        let turn = Body::Turn(Box::new(Turn::Reply { label }));
+        let session = Body::Session(Session {
+            width: Sp(500 << 16),
+        });
+        let tree = Tree {
+            kids: vec![Tree {
+                kids: vec![Tree::leaf(GlyphID(2), reply)],
+                ..Tree::leaf(GlyphID(1), turn)
+            }],
+            ..Tree::leaf(GlyphID::ROOT, session)
+        };
+        let ask = Ask {
+            session: DocID::new([3; 16]),
+            version: stored(&service, &tree),
+            ticket: Hash::of(b"ticket"),
+            turn: GlyphID(1),
+        };
+        let early = service.handle(Request::Ask(ask.clone()));
+        let why = "The server does not yet hold all of that version.";
+        assert_eq!(early, Response::refused(Again::Later, why));
+        service.objects.put(svg).unwrap();
+        let whole = service.handle(Request::Ask(ask.clone()));
+        let why = "That turn asks nothing.";
+        assert_eq!(
+            whole,
+            Response::refused(Again::Never, why),
+            "read"
+        );
+        let broken = Tree::leaf(GlyphID::ROOT, Body::Snap);
+        let broken = Ask {
+            version: stored(&service, &broken),
+            ..ask
+        };
+        let never = service.handle(Request::Ask(broken));
+        assert!(
+            matches!(
+                never,
+                Response::Refused {
+                    again: Again::Never,
+                    ..
+                }
+            ),
+            "unreadable: {never:?}"
         );
         fs::remove_dir_all(dir).unwrap();
     }

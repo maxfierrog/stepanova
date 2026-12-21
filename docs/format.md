@@ -1035,8 +1035,10 @@ holds card field bits.
 `Ask` puts the question turn `turn` of session `session` to the agent, as
 the checkpoint `version` (which the server must hold) has it, under
 `ticket`; the turn must be cut or pending there. Asking again under a
-ticket answers the job's state. It is refused, never to be sent again,
-if the server has no model or the turn asks nothing there. `Job` asks
+ticket answers the job's state. It is refused `Later` while the server
+does not hold the version whole (its checkpoint, its tree, and every
+file the tree names; not the versions its links stamp), and `Never` if
+the server cannot read it, has no model, or the turn asks nothing there. `Job` asks
 for a job's state; `Cancel` takes a running job back, and answers its
 state; both are refused, never to be sent again, for a ticket the server
 knows no job under. `Tiers` asks what each

@@ -1,0 +1,423 @@
+//! # Jobs Module
+//!
+//! The agent's work. A question asked becomes a job under its ticket: the
+//! server reads the session version it was asked from, puts the question
+//! to the model on a thread of its own, converts the answer into rich text
+//! and stores its formulas, then records the answer, every change in the
+//! feed. A job taken back stops at once and is recorded as cancelled; an
+//! answer that comes after is dropped. Asking again under a ticket gets the
+//! job's state.
+
+use std::sync::Arc;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
+
+use anyhow::Result;
+use stepanova_core::codec::open;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::Tree;
+use stepanova_core::hash::Hash;
+use stepanova_core::session::Answer;
+use stepanova_core::session::Effort;
+use stepanova_core::session::Reply;
+use stepanova_core::version::Head;
+use stepanova_core::wire::Ask;
+use stepanova_core::wire::JobState;
+use stepanova_core::wire::Response;
+use tiny_skia::Pixmap;
+
+use crate::Answerer;
+use crate::Service;
+use crate::agent::Prompt;
+use crate::agent::context;
+use crate::agent::prompt;
+use crate::db::Db;
+use crate::reply::convert;
+
+/* Utilities for Service */
+
+impl Service {
+    /// Takes `ask` as a job, unless it is one already: the job's state.
+    pub(crate) fn ask(
+        self: &Arc<Self>,
+        db: &mut Db,
+        ask: Ask,
+    ) -> Result<Response> {
+        if let Some((state, _)) = db.job(&ask.ticket)? {
+            return Ok(Response::Job(state));
+        }
+        let Some(answerer) = self.answerer.clone() else {
+            return Ok(Response::Refused("No model is set up.".into()));
+        };
+        let version = self.version(ask.version)?;
+        let image = |png: &Hash| {
+            let bytes = self.objects.read(png).ok()?;
+            Pixmap::decode_png(&bytes).ok()
+        };
+        let Some(prompt) = prompt(&version, ask.turn, &image) else {
+            return Ok(Response::Refused(
+                "That turn asks nothing.".into(),
+            ));
+        };
+        db.work((ask.ticket, ask.session), JobState::Running)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(ask.ticket, Arc::clone(&stop));
+        let service = Arc::clone(self);
+        thread::spawn(move || service.run(&ask, &prompt, &answerer, &stop));
+        Ok(Response::Job(JobState::Running))
+    }
+
+    /// Stops the job under `ticket`, if it is running: the job's state.
+    pub(crate) fn cancel(&self, db: &mut Db, ticket: Hash) -> Result<Response> {
+        let Some((state, session)) = db.job(&ticket)? else {
+            return Ok(Response::Refused("No such job.".into()));
+        };
+        if state != JobState::Running {
+            return Ok(Response::Job(state));
+        }
+        let running = self
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&ticket);
+        if let Some(stop) = running {
+            stop.store(true, Ordering::Relaxed);
+        }
+        db.work((ticket, session), JobState::Cancelled)?;
+        Ok(Response::Job(JobState::Cancelled))
+    }
+
+    /// Answers `ask`'s `prompt` with `answerer`, then records the answer,
+    /// or why there is none, unless the job was stopped meanwhile.
+    fn run(
+        &self,
+        ask: &Ask,
+        prompt: &Prompt,
+        answerer: &Answerer,
+        stop: &AtomicBool,
+    ) {
+        let state = match self.answered(prompt, answerer, stop) {
+            Err(e) => JobState::Failed(format!("{e:#}")),
+            Ok(answer) => JobState::Done(answer),
+        };
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&ask.ticket);
+        let mut db = self
+            .db
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let running = matches!(
+            db.job(&ask.ticket),
+            Ok(Some((JobState::Running, _)))
+        );
+        if running && !stop.load(Ordering::Relaxed) {
+            let _ = db.work((ask.ticket, ask.session), state);
+        }
+    }
+
+    /// The model's answer to `prompt`, as rich text, its formulas stored.
+    fn answered(
+        &self,
+        prompt: &Prompt,
+        answerer: &Answerer,
+        stop: &AtomicBool,
+    ) -> Result<Answer> {
+        let completion = answerer(prompt, stop)?;
+        let math = self.math.as_ref();
+        let draw =
+            |tex: &str, apart: bool| math.and_then(|draw| draw(tex, apart));
+        let converted = convert(&completion.markdown, &draw);
+        converted
+            .objects
+            .iter()
+            .try_for_each(|object| self.objects.put(object).map(drop))?;
+        let reply = Reply {
+            blocks: converted.blocks,
+            source: completion.markdown,
+        };
+        Ok(Answer {
+            label: label(&completion.model, prompt.params.effort),
+            context: context(prompt),
+            reply,
+        })
+    }
+
+    /// The document checkpoint `head` holds.
+    fn version(&self, head: Hash) -> Result<Doc> {
+        let checkpoint: Head = open(&self.objects.read(&head)?)?;
+        let tree: Tree = open(
+            &self
+                .objects
+                .read(&checkpoint.tree)?,
+        )?;
+        Ok(Doc::from(tree, checkpoint.next)?)
+    }
+}
+
+/// The grey line under a reply by `model` at `effort`: the model's name,
+/// such as Claude Opus 5.5 for `claude-opus-5-5`, and the effort.
+fn label(model: &str, effort: Effort) -> String {
+    let words: Vec<&str> = model.split('-').collect();
+    let (names, numbers): (Vec<&str>, Vec<&str>) =
+        words.iter().partition(|word| {
+            !word
+                .chars()
+                .all(|c| c.is_ascii_digit())
+        });
+    let names: Vec<String> = names
+        .into_iter()
+        .map(|name| {
+            let mut chars = name.chars();
+            chars
+                .next()
+                .map_or(String::new(), |first| {
+                    first
+                        .to_uppercase()
+                        .chain(chars)
+                        .collect()
+                })
+        })
+        .collect();
+    let effort = match effort {
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::Low => "low",
+    };
+    let version = numbers.join(".");
+    format!("{} {version} · {effort} effort", names.join(" "))
+        .replace("  ", " ")
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::env;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    use stepanova_core::codec::seal;
+    use stepanova_core::geom::Point;
+    use stepanova_core::geom::Sp;
+    use stepanova_core::glyph::Body;
+    use stepanova_core::glyph::Brush;
+    use stepanova_core::glyph::GlyphID;
+    use stepanova_core::glyph::Paint;
+    use stepanova_core::glyph::Spot;
+    use stepanova_core::glyph::Stroke;
+    use stepanova_core::hash::DeviceID;
+    use stepanova_core::hash::DocID;
+    use stepanova_core::richtext::Block;
+    use stepanova_core::richtext::Inline;
+    use stepanova_core::session::Cut;
+    use stepanova_core::session::Params;
+    use stepanova_core::session::Role;
+    use stepanova_core::session::Session;
+    use stepanova_core::session::State;
+    use stepanova_core::session::Tier;
+    use stepanova_core::session::Turn;
+    use stepanova_core::version::Stamp;
+    use stepanova_core::wire::Item;
+    use stepanova_core::wire::Request;
+
+    use crate::claude::Completion;
+    use crate::reply::Formula;
+
+    /// A session version, stored, asking a question in turn 1.
+    fn asked(service: &Service) -> Hash {
+        let spots = [(0, 0), (40, 30)].map(|(x, y)| Spot {
+            at: Point::new(Sp(x << 16), Sp(y << 16)),
+            pressure: 30_000,
+        });
+        let brush = Brush {
+            version: 1,
+            min: Sp(1 << 16),
+            max: Sp(2 << 16),
+        };
+        let paint = Paint { tone: 0, color: 0 };
+        let ink = Body::Stroke(Stroke::new(brush, paint, &spots).unwrap());
+        let line = [(0, 900), (500, 900)]
+            .map(|(x, y)| Point::new(Sp(x << 16), Sp(y << 16)));
+        let params = Params {
+            effort: Effort::High,
+            tier: Tier::Strongest,
+        };
+        let cut = Cut {
+            line: line.to_vec(),
+            params,
+        };
+        let turn = Turn {
+            state: State::Cut(cut),
+            role: Role::Ask,
+        };
+        let tree = Tree {
+            kids: vec![Tree {
+                kids: vec![Tree::leaf(GlyphID(2), ink)],
+                ..Tree::leaf(GlyphID(1), Body::Turn(Box::new(turn)))
+            }],
+            ..Tree::leaf(
+                GlyphID::ROOT,
+                Body::Session(Session {
+                    width: Sp(500 << 16),
+                }),
+            )
+        };
+        let tree = service
+            .objects
+            .put(&seal(&tree))
+            .unwrap();
+        let head = Head {
+            device: DeviceID::new([1; 16]),
+            time: Stamp(1),
+            parent: None,
+            next: 3,
+            tree,
+        };
+        service
+            .objects
+            .put(&seal(&head))
+            .unwrap()
+    }
+
+    fn served(name: &str, answerer: Answerer) -> (Arc<Service>, PathBuf) {
+        let dir = env::temp_dir()
+            .join(format!("stepanova-jobs-{name}-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let draw = |tex: &str, _: bool| {
+            Some(Formula {
+                svg: tex.as_bytes().to_vec(),
+                height: Sp(5),
+                width: Sp(9),
+                depth: Sp(1),
+            })
+        };
+        let service = Service::open(&dir, DeviceID::new([9; 16]))
+            .unwrap()
+            .answering(answerer)
+            .drawing(Arc::new(draw));
+        (Arc::new(service), dir)
+    }
+
+    /// The state of the job under `ticket` once it is not running, or the
+    /// last one seen after a while.
+    fn settled(service: &Arc<Service>, ticket: Hash) -> Response {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = service.handle(Request::Job(ticket));
+            if state != Response::Job(JobState::Running)
+                || Instant::now() > deadline
+            {
+                return state;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_question_is_answered_as_rich_text_and_fed_back() {
+        let answerer: Answerer = Arc::new(|prompt: &Prompt, _: &AtomicBool| {
+            assert_eq!(prompt.turns.len(), 1);
+            Ok(Completion {
+                markdown: "It is $x$.".into(),
+                model: "claude-opus-5-5".into(),
+            })
+        });
+        let (service, dir) = served("answer", answerer);
+        let ask = Ask {
+            session: DocID::new([3; 16]),
+            version: asked(&service),
+            ticket: Hash::of(b"ticket"),
+            turn: GlyphID(1),
+        };
+        let first = service.handle(Request::Ask(ask.clone()));
+        assert_eq!(first, Response::Job(JobState::Running));
+        let Response::Job(JobState::Done(answer)) =
+            settled(&service, ask.ticket)
+        else {
+            panic!("an answer");
+        };
+        assert_eq!(answer.label, "Claude Opus 5.5 · high effort");
+        assert_eq!(answer.reply.source, "It is $x$.");
+        let Block::Para(runs) = &answer.reply.blocks[0] else {
+            panic!("a paragraph");
+        };
+        let Inline::Math { figure, .. } = &runs[1] else {
+            panic!("a formula");
+        };
+        assert!(
+            service.objects.has(&figure.object),
+            "its picture stored"
+        );
+        let again = service.handle(Request::Ask(ask.clone()));
+        assert_eq!(
+            again,
+            Response::Job(JobState::Done(answer.clone())),
+            "a retry"
+        );
+        let Response::Feed { items, .. } = service.handle(Request::Feed {
+            since: 0,
+            wait: false,
+        }) else {
+            panic!("a feed");
+        };
+        let done = Item::Job {
+            state: JobState::Done(answer),
+            ticket: ask.ticket,
+        };
+        assert_eq!(items.last(), Some(&done));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_job_taken_back_stays_cancelled() {
+        let answerer: Answerer = Arc::new(|_: &Prompt, stop: &AtomicBool| {
+            while !stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok(Completion {
+                markdown: "Too late.".into(),
+                model: "claude-opus-5-5".into(),
+            })
+        });
+        let (service, dir) = served("cancel", answerer);
+        let ask = Ask {
+            session: DocID::new([3; 16]),
+            version: asked(&service),
+            ticket: Hash::of(b"slow"),
+            turn: GlyphID(1),
+        };
+        service.handle(Request::Ask(ask.clone()));
+        let cancelled = service.handle(Request::Cancel(ask.ticket));
+        assert_eq!(cancelled, Response::Job(JobState::Cancelled));
+        thread::sleep(Duration::from_millis(100));
+        let state = service.handle(Request::Job(ask.ticket));
+        assert_eq!(
+            state,
+            Response::Job(JobState::Cancelled),
+            "the late answer is dropped"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_grey_line_names_the_model_and_the_effort() {
+        assert_eq!(
+            label("claude-opus-5-5", Effort::High),
+            "Claude Opus 5.5 · high effort"
+        );
+        assert_eq!(
+            label("claude-sonnet-5", Effort::Low),
+            "Claude Sonnet 5 · low effort"
+        );
+    }
+}

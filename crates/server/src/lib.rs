@@ -6,19 +6,24 @@
 //! head it holds is the one the device last saw and the new head descends
 //! from it through checkpoints it holds, and feeds every change back in the
 //! order it took them. It merges a document's card field by field, and
-//! adds versions only in order, each naming a checkpoint it holds. A
-//! retried write gets the answer the first got.
+//! adds versions only in order, each naming a checkpoint it holds. It puts
+//! sessions' questions to the model, each a job of its own. A retried write
+//! gets the answer the first got.
 
 pub mod agent;
 pub mod claude;
 pub mod db;
 pub mod http;
 pub mod ink;
+mod jobs;
 pub mod reply;
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
 use anyhow::anyhow;
@@ -37,11 +42,15 @@ use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Semver;
 use stepanova_core::wire::Hello;
+use stepanova_core::wire::JobState;
 use stepanova_core::wire::PROTOCOL;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 
+use crate::agent::Prompt;
+use crate::claude::Completion;
 use crate::db::Db;
+use crate::reply::Formula;
 
 /* CONSTANTS */
 
@@ -49,8 +58,22 @@ const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 
 /* API STRUCTURES */
 
+/* TYPE ALIASES */
+
+/// What answers the agent's questions: given a question and a flag that
+/// stops it, the model's answer.
+pub type Answerer =
+    Arc<dyn Fn(&Prompt, &AtomicBool) -> Result<Completion> + Send + Sync>;
+
+/// What draws a formula: given its LaTeX and whether it is set apart, its
+/// picture, if it can.
+pub type Draw = Arc<dyn Fn(&str, bool) -> Option<Formula> + Send + Sync>;
+
 /// The server.
 pub struct Service {
+    running: Mutex<HashMap<Hash, Arc<AtomicBool>>>,
+    answerer: Option<Answerer>,
+    math: Option<Draw>,
     objects: Objects,
     db: Mutex<Db>,
     id: DeviceID,
@@ -63,15 +86,42 @@ impl Service {
     /// if missing, and known as `id`.
     pub fn open(dir: &Path, id: DeviceID) -> Result<Service> {
         fs::create_dir_all(dir)?;
+        let mut db = Db::open(&dir.join("server.db"))?;
+        let stranded = db.stranded()?;
+        stranded
+            .into_iter()
+            .try_for_each(|job| {
+                let state = JobState::Failed("The server stopped.".into());
+                db.work(job, state).map(drop)
+            })?;
         Ok(Service {
             objects: Objects::open(&dir.join("objects"))?,
-            db: Mutex::new(Db::open(&dir.join("server.db"))?),
+            running: Mutex::new(HashMap::new()),
+            db: Mutex::new(db),
+            answerer: None,
+            math: None,
             id,
         })
     }
 
+    /// The same server, answering the agent's questions with `answerer`.
+    pub fn answering(self, answerer: Answerer) -> Self {
+        Self {
+            answerer: Some(answerer),
+            ..self
+        }
+    }
+
+    /// The same server, drawing formulas with `math`.
+    pub fn drawing(self, math: Draw) -> Self {
+        Self {
+            math: Some(math),
+            ..self
+        }
+    }
+
     /// Answers `request`.
-    pub fn handle(&self, request: Request) -> Response {
+    pub fn handle(self: &Arc<Self>, request: Request) -> Response {
         self.answer(request)
             .unwrap_or_else(|e| Response::Refused(format!("{e:#}")))
     }
@@ -108,7 +158,7 @@ impl Service {
 /* Utilities for Service */
 
 impl Service {
-    fn answer(&self, request: Request) -> Result<Response> {
+    fn answer(self: &Arc<Self>, request: Request) -> Result<Response> {
         let mut db = self
             .db
             .lock()
@@ -149,8 +199,11 @@ impl Service {
                 self.card(&mut db, doc, (card, fields))?
             },
             Request::Mint { mint, doc } => self.mint(&mut db, doc, mint)?,
-            Request::Ask(_) | Request::Job(_) | Request::Cancel(_) => {
-                Response::Refused("The agent is not set up yet.".into())
+            Request::Cancel(ticket) => self.cancel(&mut db, ticket)?,
+            Request::Ask(ask) => self.ask(&mut db, ask)?,
+            Request::Job(ticket) => match db.job(&ticket)? {
+                Some((state, _)) => Response::Job(state),
+                None => Response::Refused("No such job.".into()),
             },
         })
     }
@@ -265,16 +318,14 @@ mod test {
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
 
-    fn service(name: &str) -> (Service, PathBuf) {
+    fn service(name: &str) -> (Arc<Service>, PathBuf) {
         let dir = env::temp_dir().join(format!(
             "stepanova-server-{name}-{}",
             process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
-        (
-            Service::open(&dir, DeviceID::new([9; 16])).unwrap(),
-            dir,
-        )
+        let service = Service::open(&dir, DeviceID::new([9; 16])).unwrap();
+        (Arc::new(service), dir)
     }
 
     /// Stores a checkpoint following `parent` and returns its hash.

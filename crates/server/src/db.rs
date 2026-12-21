@@ -2,7 +2,7 @@
 //!
 //! The server's tables, in SQLite with a write-ahead log and full syncs, so
 //! a write is durable before it is acknowledged. Each document has one head,
-//! one card, and its versions in order; every change to any of them is a
+//! one card, and its versions in order; each question asked, its job; every change to any of them is a
 //! row of the feed, numbered in the order the server took it, which devices
 //! read from wherever they left off. A change and its feed row are written
 //! as one step.
@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use anyhow::Result;
+use anyhow::anyhow;
 use rusqlite::Connection;
 use rusqlite::OptionalExtension;
 use rusqlite::Transaction;
@@ -23,6 +24,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::Item;
+use stepanova_core::wire::JobState;
 
 /* CONSTANTS */
 
@@ -45,6 +47,12 @@ const SCHEMA: &str = "
         mint BLOB NOT NULL,
         seq INTEGER NOT NULL,
         PRIMARY KEY (doc, n)
+    );
+    CREATE TABLE IF NOT EXISTS jobs (
+        ticket BLOB PRIMARY KEY,
+        session BLOB NOT NULL,
+        state BLOB NOT NULL,
+        seq INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS feed (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -163,6 +171,81 @@ impl Db {
         )?;
         step.commit()?;
         Ok(seq as u64)
+    }
+
+    /// The state of the job under `ticket`, if there is one, and the
+    /// session it was asked from.
+    pub fn job(&self, ticket: &Hash) -> Result<Option<(JobState, DocID)>> {
+        let row = self
+            .sql
+            .query_row(
+                "SELECT state, session FROM jobs WHERE ticket = ?1",
+                params![ticket.bytes().as_slice()],
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((state, session)) = row else {
+            return Ok(None);
+        };
+        let session = session
+            .try_into()
+            .map_err(|_| anyhow!("A job names no session."))?;
+        Ok(Some((value(&state)?, DocID::new(session))))
+    }
+
+    /// Records the job under `ticket`, asked from session `session`, as
+    /// `state`. Returns the feed sequence.
+    pub fn work(
+        &mut self,
+        (ticket, session): (Hash, DocID),
+        state: JobState,
+    ) -> Result<u64> {
+        let step = self.sql.transaction()?;
+        let bytes = bytes(&state);
+        let seq = record(&step, session, &Item::Job { state, ticket })?;
+        step.execute(
+            "INSERT INTO jobs (ticket, session, state, seq) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (ticket) DO UPDATE SET state = ?3, seq = ?4",
+            params![
+                ticket.bytes().as_slice(),
+                session.bytes().as_slice(),
+                bytes,
+                seq
+            ],
+        )?;
+        step.commit()?;
+        Ok(seq as u64)
+    }
+
+    /// The jobs left running, with their sessions: none can still be, when
+    /// the tables open.
+    pub fn stranded(&self) -> Result<Vec<(Hash, DocID)>> {
+        let running = bytes(&JobState::Running);
+        let mut rows = self
+            .sql
+            .prepare("SELECT ticket, session FROM jobs WHERE state = ?1")?;
+        let rows = rows
+            .query_map(params![running], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(ticket, session)| {
+                Some((
+                    hash(&ticket)?,
+                    DocID::new(session.try_into().ok()?),
+                ))
+            })
+            .collect())
     }
 
     /// Deletes `doc`'s head; its card and versions stay. Returns the feed

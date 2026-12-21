@@ -50,6 +50,14 @@ const REACH: i32 = 22;
 const ROUND: i64 = 10;
 const ARC: usize = 4;
 
+/* ENUMERATIONS */
+
+/// What a glyph draws: ink, or an image.
+enum Layer {
+    Image(Sunk),
+    Ink(Shape),
+}
+
 /* API STRUCTURES */
 
 /// The open note.
@@ -111,12 +119,14 @@ impl Note {
     /// Looks at the note from `view`.
     pub(crate) fn look(&mut self, view: Viewport) {
         self.view = view;
-        self.shapes = self
-            .order()
-            .into_iter()
-            .flat_map(|(id, frame)| self.shaped(id, frame, &view))
-            .collect();
-        self.fit();
+        let (inks, images) = split(
+            self.order()
+                .into_iter()
+                .flat_map(|(id, frame)| self.drawn(id, frame, &view, None))
+                .collect(),
+        );
+        self.shapes = inks.into_iter().collect();
+        self.fit(images);
     }
 
     /// The images the note's rasters show that it has not been given yet.
@@ -144,7 +154,7 @@ impl Note {
     /// be read, so it is not asked for again.
     pub(crate) fn adopt(&mut self, png: Hash, image: Option<Pixmap>) {
         self.images.insert(png, image);
-        self.fit();
+        self.fit(self.sunk.clone());
     }
 
     /// Where the note is seen from.
@@ -162,8 +172,8 @@ impl Note {
                 let first = stroke.spots().next().map(|s| s.at);
                 let n = layout.page(first.unwrap_or_default());
                 let offset = layout.offset(n);
-                let local = shift(&stroke, -offset.x.0, -offset.y.0);
-                (GlyphID::page(n as u32), local.unwrap_or(stroke))
+                let back = geom::Point::new(Sp(-offset.x.0), Sp(-offset.y.0));
+                (GlyphID::page(n as u32), stroke.moved(back))
             },
             None => (GlyphID::ROOT, stroke),
         };
@@ -351,9 +361,14 @@ impl Note {
 
     /// The strokes as seen from `view`, in layer order.
     pub(crate) fn shapes_at(&self, view: Viewport) -> Vec<Shape> {
-        self.order()
+        let drawn = self
+            .order()
             .into_iter()
-            .flat_map(|(id, frame)| self.shaped(id, frame, &view))
+            .flat_map(|(id, frame)| self.drawn(id, frame, &view, None))
+            .collect();
+        split(drawn)
+            .0
+            .into_iter()
             .map(|(_, shape)| shape)
             .collect()
     }
@@ -427,8 +442,7 @@ impl Note {
                 let frame = parent
                     .number()
                     .map_or(geom::Point::default(), |n| self.frame(n));
-                let shown = self.show(tree, frame);
-                shown.join(self.fit())
+                self.show(tree, frame)
             },
             Edit::Remove { id } => {
                 let gone = self
@@ -444,7 +458,13 @@ impl Note {
                     }
                     here
                 });
-                area.join(self.fit())
+                let sunk = self
+                    .sunk
+                    .iter()
+                    .filter(|placed| self.doc.body(placed.id).is_some())
+                    .cloned()
+                    .collect();
+                area.join(self.fit(sunk))
             },
             Edit::Batch(edits) => edits
                 .iter()
@@ -453,54 +473,84 @@ impl Note {
         }
     }
 
+    /// Draws `tree`, just inserted, its parent's frame at `frame`. Returns
+    /// the area to repaint.
     fn show(&mut self, tree: &Tree, frame: geom::Point) -> Area {
         let view = self.view;
-        let shaped = self.shaped(tree.id, frame, &view);
-        let bounds = shaped
+        let (inks, images) = split(self.drawn(tree.id, frame, &view, None));
+        let bounds = inks
             .iter()
             .map(|(_, shape)| shape.bounds)
             .fold(Area::default(), Area::join);
-        self.shapes.extend(shaped);
-        bounds
+        self.shapes.extend(inks);
+        let sunk = self
+            .sunk
+            .iter()
+            .cloned()
+            .chain(images)
+            .collect();
+        bounds.join(self.fit(sunk))
     }
 
-    /// The shapes of glyph `id`, its frame's origin at `frame` in document
-    /// space, seen at `view`: a stroke's own, or a portal's frame and then
-    /// what it holds, moved to where the portal sits.
-    fn shaped(
+    /// What glyph `id` draws, its parent's frame at `frame` in document
+    /// space, seen at `view`, in paint order: a stroke's or a highlight's
+    /// ink; a raster's image, cut to `mask`, the mask of the portal holding
+    /// it, in that portal's space; or a link's frame and then what a portal
+    /// holds, moved to where it sits.
+    fn drawn(
         &self,
         id: GlyphID,
         frame: geom::Point,
         view: &Viewport,
-    ) -> Vec<(GlyphID, Shape)> {
+        mask: Option<&geom::Shape>,
+    ) -> Vec<(GlyphID, Layer)> {
         let Some(body) = self.doc.body(id) else {
             return Vec::new();
         };
-        let Body::Portal(portal) = body else {
-            let shape = Shape::glyph(body, &view.within(frame));
-            return shape
-                .map(|shape| (id, shape))
+        let at = self.inside(id, frame);
+        match body {
+            Body::Raster(raster) => {
+                let end = geom::Point::new(
+                    Sp(at.x.0 + raster.width.0),
+                    Sp(at.y.0 + raster.height.0),
+                );
+                let (a, b) = (view.px(at), view.px(end));
+                let back = geom::Point::new(
+                    Sp(frame.x.0 - at.x.0),
+                    Sp(frame.y.0 - at.y.0),
+                );
+                let sunk = Sunk {
+                    area: Area::new(a.x, a.y, b.x - 1, b.y - 1),
+                    mask: mask.map(|mask| mask.moved(back)),
+                    raster: *raster,
+                    id,
+                };
+                vec![(id, Layer::Image(sunk))]
+            },
+            Body::Portal(portal) => {
+                let outline = portal
+                    .frame()
+                    .filter(|_| portal.linked)
+                    .and_then(|bounds| {
+                        let mark = Mark::ink(Width::Thin, Color::Grey);
+                        ink::outline(&rounded(bounds), mark, &view.within(at))
+                    });
+                let mask = portal.mask.first();
+                let inner = self
+                    .held(id)
+                    .into_iter()
+                    .flat_map(|kid| self.drawn(kid, at, view, mask));
+                outline
+                    .map(|shape| (id, Layer::Ink(shape)))
+                    .into_iter()
+                    .chain(inner)
+                    .collect()
+            },
+            body => Shape::glyph(body, &view.within(frame))
+                .map(|shape| (id, Layer::Ink(shape)))
                 .into_iter()
-                .collect();
-        };
-        let origin = self.inside(id, frame);
-        let outline = portal
-            .frame()
-            .filter(|_| portal.linked)
-            .and_then(|bounds| {
-                let mark = Mark::ink(Width::Thin, Color::Grey);
-                ink::outline(&rounded(bounds), mark, &view.within(origin))
-            });
-        let inner: Vec<(GlyphID, Shape)> = self
-            .held(id)
-            .into_iter()
-            .flat_map(|kid| self.shaped(kid, origin, view))
-            .collect();
-        outline
-            .map(|shape| (id, shape))
-            .into_iter()
-            .chain(inner)
-            .collect()
+                .collect(),
+        }
     }
 
     /// The links on view, each with where its frame lands on the panel.
@@ -532,10 +582,12 @@ impl Note {
     /// The rasters on the note, under its ink, each with where it lands on
     /// the panel at `view`.
     pub(crate) fn rasters(&self, view: &Viewport) -> Vec<Sunk> {
-        self.order()
+        let drawn = self
+            .order()
             .into_iter()
-            .flat_map(|(id, frame)| self.sunk(id, frame, view, None))
-            .collect()
+            .flat_map(|(id, frame)| self.drawn(id, frame, view, None))
+            .collect();
+        split(drawn).1
     }
 
     /// The decoded image `png`, if the note was given it.
@@ -543,49 +595,10 @@ impl Note {
         self.images.get(png)?.as_ref()
     }
 
-    /// The rasters glyph `id` is or holds, its parent's frame at `frame`,
-    /// on the panel at `view`; `mask`, in the space of the parent, cuts
-    /// what the parent holds.
-    fn sunk(
-        &self,
-        id: GlyphID,
-        frame: geom::Point,
-        view: &Viewport,
-        mask: Option<&geom::Shape>,
-    ) -> Vec<Sunk> {
-        let at = self.inside(id, frame);
-        match self.doc.body(id) {
-            Some(Body::Raster(raster)) => {
-                let end = geom::Point::new(
-                    Sp(at.x.0 + raster.width.0),
-                    Sp(at.y.0 + raster.height.0),
-                );
-                let (a, b) = (view.px(at), view.px(end));
-                let back = geom::Point::new(
-                    Sp(frame.x.0 - at.x.0),
-                    Sp(frame.y.0 - at.y.0),
-                );
-                vec![Sunk {
-                    area: Area::new(a.x, a.y, b.x - 1, b.y - 1),
-                    mask: mask.map(|mask| mask.moved(back)),
-                    raster: *raster,
-                    id,
-                }]
-            },
-            Some(Body::Portal(portal)) => self
-                .held(id)
-                .into_iter()
-                .flat_map(|kid| self.sunk(kid, at, view, portal.mask.first()))
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// Finds where the rasters on the note land at the view and scales
-    /// their images to that, cut to their masks, keeping only the
+    /// Takes `sunk` as the rasters on the note at the view and scales their
+    /// images to where they land, cut to their masks, keeping only the
     /// scalings in use. Returns where a raster appeared or went.
-    fn fit(&mut self) -> Area {
-        let sunk = self.rasters(&self.view);
+    fn fit(&mut self, sunk: Vec<Sunk>) -> Area {
         let kept = |placed: &&Sunk| {
             sunk.contains(placed) && self.sunk.contains(placed)
         };
@@ -595,15 +608,12 @@ impl Note {
             .filter(|placed| !kept(placed))
             .map(|placed| placed.area)
             .fold(Area::default(), Area::join);
-        self.sunk = sunk;
-        let wanted: Vec<(GlyphID, (i32, i32))> = self
-            .sunk
+        let wanted: Vec<(GlyphID, (i32, i32))> = sunk
             .iter()
-            .map(|sunk| (sunk.id, sunk.area.size()))
+            .map(|placed| (placed.id, placed.area.size()))
             .collect();
         self.scaled
             .retain(|key, _| wanted.contains(key));
-        let sunk = mem::take(&mut self.sunk);
         sunk.iter().for_each(|placed| {
             let key = (placed.id, placed.area.size());
             if self.scaled.contains_key(&key) {
@@ -650,17 +660,17 @@ impl Note {
     }
 }
 
-/// `stroke` moved by `(dx, dy)`.
-fn shift(stroke: &Stroke, dx: i64, dy: i64) -> Option<Stroke> {
-    let spots: Vec<_> = stroke
-        .spots()
-        .map(|mut spot| {
-            spot.at =
-                geom::Point::new(Sp(spot.at.x.0 + dx), Sp(spot.at.y.0 + dy));
-            spot
-        })
-        .collect();
-    Stroke::new(stroke.brush, stroke.paint, &spots)
+/// `drawn`, a walk's layers in paint order, as its ink, by glyph, and its
+/// images.
+fn split(drawn: Vec<(GlyphID, Layer)>) -> (Vec<(GlyphID, Shape)>, Vec<Sunk>) {
+    let (mut inks, mut images) = (Vec::new(), Vec::new());
+    drawn
+        .into_iter()
+        .for_each(|(id, layer)| match layer {
+            Layer::Ink(shape) => inks.push((id, shape)),
+            Layer::Image(sunk) => images.push(sunk),
+        });
+    (inks, images)
 }
 
 /// The edits of `edit`, a batch's in order.

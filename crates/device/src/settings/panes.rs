@@ -5,8 +5,9 @@
 //! its control on the right; groups of rows are separated by thin rules;
 //! read-only facts are plain text, and changes apply at once. Only rows that
 //! work are shown, so a group whose features are still to come shows its
-//! title alone, and the Agent pane shows the server's tiers and their usage
-//! only once the server has told them.
+//! title alone, the Agent pane shows the server's tiers and their usage
+//! only once the server has told them, and Storage shows the disk only once
+//! the store has measured it.
 
 use stepanova_core::VERSION;
 use stepanova_core::profile::Clock;
@@ -29,6 +30,7 @@ use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
 use crate::settings::sidebar;
 use crate::settings::sidebar::Group;
+use crate::store::docs::Footprint;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::scene::Align;
@@ -43,7 +45,9 @@ use crate::ui::token::LINE_STRONG;
 use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_L;
 use crate::ui::token::RADIUS_S;
+use crate::ui::token::SMALL;
 use crate::ui::token::STROKE_CHOSEN;
+use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
@@ -103,6 +107,7 @@ pub(crate) enum Id {
 /// What Settings shows and remembers: with the server's tiers, the day
 /// their usage was asked from, and the day it was counted from.
 pub(crate) struct Settings {
+    footprint: Option<Footprint>,
     tiers: Vec<TierState>,
     profile: Profile,
     period: Period,
@@ -132,12 +137,23 @@ impl Settings {
         Self {
             system: System::default(),
             period: Period::default(),
+            footprint: None,
             group: Group::Display,
             tiers: Vec::new(),
             counted: 0,
             since: 0,
             profile,
         }
+    }
+
+    /// Whether the shown pane needs the store's footprint: Storage does.
+    pub(crate) fn measuring(&self) -> bool {
+        self.group == Group::Storage
+    }
+
+    /// Takes what the store takes of its disk, if it could tell.
+    pub(crate) fn measured(&mut self, footprint: Option<Footprint>) {
+        self.footprint = footprint;
     }
 
     /// Counts usage over `period`.
@@ -250,6 +266,7 @@ impl Settings {
             },
             Group::Power => power(scene, y, right, facts, &self.system),
             Group::Agent => agent(scene, y, right, self),
+            Group::Storage => storage(scene, y, right, self.footprint),
             Group::About => about(scene, y, right, &self.system),
             _ => {},
         }
@@ -427,6 +444,58 @@ where
             let tokens = &amount(tier.tokens);
             widget::text(scene, pane, at, tokens, BODY, TEXT_SECONDARY);
         });
+}
+
+/// Storage, as in the design (6i): the disk's used space of its size, then
+/// a bar across the disk with what the documents take, and its legend.
+fn storage<I>(
+    scene: &mut Scene<I>,
+    y: i32,
+    right: i32,
+    footprint: Option<Footprint>,
+) where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let Some(Footprint { documents, disk }) = footprint else {
+        return;
+    };
+    let pane = Id::Pane.into();
+    let used = volume(disk.used);
+    let width = widget::measure(&used, DISPLAY);
+    let at = Area::sized(LEFT, y + 8, width, 68);
+    widget::text(scene, pane, at, &used, DISPLAY, TEXT_PRIMARY);
+    let of = format!("of {}", volume(disk.size));
+    let at = Area::sized(LEFT + width + 16, y + 33, 400, 36);
+    widget::text(scene, pane, at, &of, BODY, TEXT_SECONDARY);
+    let bar = Area::sized(LEFT, y + 92, right - LEFT, 30);
+    scene.push(
+        pane,
+        bar,
+        Look::ring(LINE_STRONG, STROKE_DEFAULT, 15.0),
+    );
+    let room = u64::try_from(right - LEFT - 12).unwrap_or(0);
+    let width = (room * documents / disk.size.max(1)) as i32;
+    let filled = Area::sized(LEFT + 6, y + 98, width.max(4), 22);
+    scene.push(pane, filled, Look::fill(FILL_LEVEL, 11.0));
+    let swatch = Area::sized(LEFT, y + 143, 20, 20);
+    scene.push(pane, swatch, Look::fill(FILL_LEVEL, 5.0));
+    let name = "Documents";
+    let at = Area::sized(LEFT + 32, y + 138, 300, 31);
+    widget::text(scene, pane, at, name, SMALL, TEXT_PRIMARY);
+    let x = LEFT + 44 + widget::measure(name, SMALL);
+    let at = Area::sized(x, y + 138, 300, 31);
+    let taken = &volume(documents);
+    widget::text(scene, pane, at, taken, SMALL, TEXT_SECONDARY);
+}
+
+/// `bytes` as Storage labels them: "8.4 GB", "340 MB", "12 kB", or "900 B".
+fn volume(bytes: u64) -> String {
+    match bytes {
+        1_000_000_000.. => format!("{:.1} GB", bytes as f64 / 1e9),
+        1_000_000.. => format!("{} MB", bytes / 1_000_000),
+        1_000.. => format!("{} kB", bytes / 1_000),
+        _ => format!("{bytes} B"),
+    }
 }
 
 /// `tokens` as the usage bars label them: "1.2 M", "40 k", or "900".
@@ -633,6 +702,7 @@ mod test {
     use super::*;
 
     use crate::os::clock::Now;
+    use crate::os::device::Disk;
     use crate::ui::geom::Point;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -688,6 +758,37 @@ mod test {
         let hit = |x, y| scene.hit(Point::new(x, y));
         assert_eq!(hit(560, 395), Some(Both::Pane(Id::Restart)));
         assert_eq!(hit(800, 395), Some(Both::Pane(Id::Shutdown)));
+    }
+
+    #[test]
+    fn storage_shows_the_disk_once_measured() {
+        assert_eq!(volume(46_300_000_000), "46.3 GB");
+        assert_eq!(volume(340_000_000), "340 MB");
+        assert_eq!(volume(12_500), "12 kB");
+        assert_eq!(volume(900), "900 B");
+        let mut settings = Settings::new(Profile::default());
+        assert!(
+            !settings.measuring(),
+            "Display needs no footprint"
+        );
+        settings.choose(Group::Storage);
+        assert!(settings.measuring());
+        let drawn = |settings: &Settings| {
+            let mut scene: Scene<Both> = Scene::new();
+            settings.view(&mut scene, (1620, 2160), &facts());
+            scene.nodes().len()
+        };
+        let bare = drawn(&settings);
+        let disk = Disk {
+            size: 46_300_000_000,
+            used: 8_400_000_000,
+        };
+        let documents = 6_100_000_000;
+        settings.measured(Some(Footprint { documents, disk }));
+        assert!(
+            drawn(&settings) > bare,
+            "the disk, its bar and legend"
+        );
     }
 
     #[test]

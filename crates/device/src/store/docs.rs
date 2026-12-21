@@ -77,6 +77,8 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use crate::os::clock::stamp;
+use crate::os::device;
+use crate::os::device::Disk;
 use crate::os::log::say;
 use crate::os::map::Map;
 use crate::os::random;
@@ -190,6 +192,8 @@ pub(crate) enum Task {
     /// Keeps `buffer` as the selection buffer, and what it names through
     /// sweeps, in place of what was kept before.
     Buffer(Buffer),
+    /// Answers on `reply` with what the store takes of its disk.
+    Footprint(Reply<Footprint>),
     /// Answers on `reply` with those of `hashes` the store lacks.
     Lacks {
         reply: Reply<Vec<Hash>>,
@@ -226,6 +230,16 @@ pub(crate) enum Task {
 }
 
 /* API STRUCTURES */
+
+/// What the store takes of its disk: the bytes its documents take (their
+/// objects and journals), and the disk's space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Footprint {
+    /// The bytes the documents take.
+    pub(crate) documents: u64,
+    /// The disk's space.
+    pub(crate) disk: Disk,
+}
 
 /// Why asking the store failed: it is gone, and nothing more can be asked
 /// of it.
@@ -475,6 +489,17 @@ impl Store {
 /* Utilities for Store */
 
 impl Store {
+    /// What the store takes of its disk.
+    fn footprint(&self) -> Result<Footprint> {
+        let disk = device::disk(&self.root)
+            .context("The disk's space cannot be read.")?;
+        let documents = ["objects", "docs"]
+            .into_iter()
+            .map(|dir| bytes(&self.root.join(dir)))
+            .sum();
+        Ok(Footprint { documents, disk })
+    }
+
     fn task(&mut self, task: Task) {
         let outcome = match task {
             Task::Checkpoint {
@@ -551,6 +576,7 @@ impl Store {
             },
             Task::Outbox { reply, doc } => reply.send(self.outbox(doc)),
             Task::Pushed { acked, doc } => self.pushed(doc, acked),
+            Task::Footprint(reply) => reply.send(self.footprint()),
             Task::Close => Ok(()),
             Task::Lacks { reply, hashes } => {
                 let lacks = hashes
@@ -1050,6 +1076,22 @@ fn asked<T>(
         },
         Err(RecvTimeoutError::Disconnected) => Ok(None),
     }
+}
+
+/// The bytes the files under `dir` take, every level down.
+fn bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => bytes(&entry.path()),
+            _ => entry
+                .metadata()
+                .map_or(0, |data| data.len()),
+        })
+        .sum()
 }
 
 /// Checks the store's revision. A store from a revision in [`READS`] is
@@ -2033,6 +2075,32 @@ mod test {
             store.refs(doc).unwrap().head,
             head,
             "and repaired"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_footprint_counts_what_documents_take_of_the_disk() {
+        let dir = root("footprint");
+        let mut store = Store::open(&dir).unwrap();
+        let empty = store.footprint().unwrap();
+        store.task(Task::Create {
+            meta: meta(),
+            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+            doc: fresh(),
+            next: 1,
+        });
+        let file = vec![7; 10_000];
+        store.objects.put(&file).unwrap();
+        let written = store.footprint().unwrap();
+        assert!(
+            written.documents >= empty.documents + 10_000,
+            "{empty:?} then {written:?}"
+        );
+        let disk = written.disk;
+        assert!(
+            disk.size > 0 && disk.used <= disk.size,
+            "{disk:?}"
         );
         fs::remove_dir_all(dir).unwrap();
     }

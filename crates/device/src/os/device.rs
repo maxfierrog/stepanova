@@ -1,18 +1,24 @@
 //! # Device Module
 //!
-//! Facts about the tablet for About: the reMarkable software release, the
-//! model, the Wi-Fi address, and whether SSH is served.
+//! Facts about the tablet for Settings: the reMarkable software release,
+//! the model, the Wi-Fi address, whether SSH is served, and the space on a
+//! disk.
 
 use libc::AF_INET;
 use libc::freeifaddrs;
 use libc::getifaddrs;
 use libc::ifaddrs;
 use libc::sockaddr_in;
+use libc::statvfs;
 
 use std::ffi::CStr;
+use std::ffi::CString;
 use std::fs;
 use std::iter;
+use std::mem;
 use std::net::Ipv4Addr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr;
 
 /* CONSTANTS */
@@ -26,7 +32,34 @@ const MODEL: &str = "/proc/device-tree/model";
 const SHELLS: [&str; 2] = ["dropbear", "sshd"];
 const NETS: &str = "/sys/class/net";
 
+/* API STRUCTURES */
+
+/// The space on a disk, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Disk {
+    /// What it holds in all.
+    pub(crate) size: u64,
+    /// What is used.
+    pub(crate) used: u64,
+}
+
 /* IMPLEMENTATIONS */
+
+/// The space on the disk holding `path`.
+pub(crate) fn disk(path: &Path) -> Option<Disk> {
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stats: statvfs = unsafe { mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stats) } != 0 {
+        return None;
+    }
+    let block = stats.f_frsize;
+    let size = u64::from(stats.f_blocks) * block;
+    let free = u64::from(stats.f_bfree) * block;
+    Some(Disk {
+        used: size.saturating_sub(free),
+        size,
+    })
+}
 
 /// The reMarkable software release, as "3.27.1".
 pub(crate) fn release() -> Option<String> {

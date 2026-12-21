@@ -44,6 +44,7 @@ use crate::reader::worker::Done;
 use crate::reader::worker::Job;
 use crate::store::backup::Asked;
 use crate::store::docs;
+use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
 use crate::store::docs::Task;
 use crate::sync::Command;
@@ -333,6 +334,11 @@ impl Ports {
     /// Loads `doc` as of every task asked for before.
     pub(crate) fn load(&self, doc: DocID) -> Option<Loaded> {
         self.ask(|reply| Task::Load { reply, doc })
+    }
+
+    /// What the store takes of its disk, if it can tell.
+    pub(crate) fn footprint(&self) -> Option<Footprint> {
+        self.ask(Task::Footprint)
     }
 
     /// Stores `bytes` as a file, kept until the next hold; its hash, or

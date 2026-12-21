@@ -440,7 +440,7 @@ impl App {
             },
             Id::Sidebar(sidebar::Id::Group(group)) => {
                 self.settings.choose(group);
-                self.usage();
+                self.fill();
                 None
             },
             Id::Sidebar(sidebar::Id::Exit) => self.end(After::Return),
@@ -581,7 +581,7 @@ impl App {
             },
             panes::Id::Period(period) => {
                 self.settings.over(period);
-                self.usage();
+                self.fill();
             },
             panes::Id::Close => return self.go(View::Library),
             panes::Id::Pane => {},
@@ -657,11 +657,15 @@ impl Readings {
 /* Utilities for App: navigation */
 
 impl App {
-    /// Asks the server for the usage the shown settings pane counts, if
-    /// it counts any.
-    fn usage(&mut self) {
+    /// Fills the shown settings pane with what it shows from elsewhere:
+    /// the server's tiers for Agent, the store's footprint for Storage.
+    fn fill(&mut self) {
         if let Some(since) = self.settings.asking() {
             self.ports.tiers(since);
+        }
+        if self.settings.measuring() {
+            let footprint = self.ports.footprint();
+            self.settings.measured(footprint);
         }
     }
 
@@ -679,7 +683,7 @@ impl App {
             View::Settings => {
                 self.readings = Readings::take();
                 self.settings.open();
-                self.usage();
+                self.fill();
             },
             View::Note => self.desk.show(&self.ports),
             View::Picker => {},

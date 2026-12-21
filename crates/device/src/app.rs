@@ -694,6 +694,10 @@ impl App {
         self.view().hit(at)
     }
 
+    /// Whether `report` is a move of the person's, which ends what Undo
+    /// can still restore in the library: a tap or a press anywhere but on
+    /// the undo floater, ink, erasing, or a swipe. Nothing the other
+    /// threads report is.
     fn moves(&self, report: &Report) -> bool {
         let floater = [select::Id::Undo, select::Id::Bar].map(Id::from);
         match report {
@@ -707,13 +711,18 @@ impl App {
                 | Event::Drag { .. }
                 | Event::Pinch { .. },
             ) => false,
-            Report::Rendered(_) | Report::Filed(..) | Report::Quit => false,
-            Report::Answered(..) | Report::Backing(..) => false,
-            Report::Paired(_) | Report::Found(..) => false,
-            Report::Synced(_) => false,
-            Report::Link(_) => false,
-            Report::Tiers(..) => false,
-            _ => true,
+            Report::Stroke(..) | Report::Erase(_) | Report::Erased => true,
+            Report::Input(Event::Swipe(_)) => true,
+            Report::Rendered(_)
+            | Report::Filed(..)
+            | Report::Answered(..)
+            | Report::Backing(..)
+            | Report::Paired(_)
+            | Report::Found(..)
+            | Report::Synced(_)
+            | Report::Tiers(..)
+            | Report::Link(_)
+            | Report::Quit => false,
         }
     }
 }
@@ -999,6 +1008,8 @@ fn exit(report: &Report) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use stepanova_core::hash::DeviceID;
 
     use stepanova_core::meta::Root;
 
@@ -1939,6 +1950,29 @@ mod test {
             .into(),
         );
         assert!(tasks.try_recv().is_err(), "nothing deleted yet");
+    }
+
+    #[test]
+    fn what_other_threads_report_keeps_undo() {
+        let (mut app, tasks) = library();
+        act(&mut app, Event::Press(THUMB).into());
+        let delete = select::Id::Toggle(select::Action::Delete);
+        app.shelf
+            .choose(delete, &app.ports);
+        app.shelf
+            .choose(select::Id::Done, &app.ports);
+        let server = DeviceID::new([9; 16]);
+        let reports = [
+            Report::Link(true),
+            Report::Synced(server),
+            Report::Tiers(0, Vec::new()),
+            Report::Found("outer".into(), Ok(Vec::new())),
+        ];
+        reports
+            .into_iter()
+            .for_each(|report| act(&mut app, report));
+        assert!(app.shelf.undoable(), "still undoable");
+        assert!(tasks.try_recv().is_err(), "nothing deleted");
     }
 
     #[test]

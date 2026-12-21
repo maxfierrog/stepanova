@@ -23,6 +23,7 @@ use stepanova_core::version;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
+use stepanova_core::wire::Address;
 
 use std::collections::HashSet;
 use std::fs;
@@ -103,8 +104,8 @@ impl Store {
 
     /// The address of the server the library backs up to, if one is set:
     /// the `server` file's first line.
-    pub(crate) fn server(&self) -> Option<String> {
-        self.line("server")
+    pub(crate) fn server(&self) -> Option<Address> {
+        Address::parse(&self.line("server")?)
     }
 
     /// The token the server gave the device when it was paired, which it
@@ -114,7 +115,7 @@ impl Store {
     }
 
     /// Backs up to the server at `server`, sending `token`, from now on.
-    pub(super) fn pair(&self, server: &str, token: &str) -> Result<()> {
+    pub(super) fn pair(&self, server: &Address, token: &str) -> Result<()> {
         replace(
             &self.root.join("token"),
             format!("{token}\n").as_bytes(),

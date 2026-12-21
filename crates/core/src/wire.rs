@@ -10,7 +10,10 @@
 //! a retry gets the same answer to; and it reads a feed of what changed on
 //! the server since a sequence number. A document's card travels apart from
 //! its heads, field by field, and its versions one at a time. Every write
-//! is idempotent.
+//! is idempotent. A server is reached at an [`Address`].
+
+use std::fmt;
+use std::net::SocketAddr;
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -43,6 +46,12 @@ pub const OBJECTS: &str = "/v1/object/";
 
 /// The route envelopes travel on.
 pub const MESSAGES: &str = "/v1/message";
+
+/// The port a server answers on unless told otherwise.
+pub const PORT: u16 = 7830;
+
+/// How an address names the way a server is reached.
+const SCHEME: &str = "http://";
 
 /* ENUMERATIONS */
 
@@ -288,7 +297,88 @@ pub struct Hello {
     pub device: DeviceID,
 }
 
+/// Where a server answers: a host, by name or IP address, and a port. It
+/// reads as the base of the URLs its routes are under, and parses from
+/// that, or from a host alone, or a host and a port, as a person types it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Address {
+    /// The host, an IPv6 address without its brackets.
+    pub host: String,
+    /// The port.
+    pub port: u16,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Address {
+    /// The address `text` gives, if it gives one: `host`, `host:port`,
+    /// `[ipv6]:port`, or any of those as a URL's base; the port is [`PORT`]
+    /// unless it says otherwise.
+    pub fn parse(text: &str) -> Option<Address> {
+        let text = text.trim();
+        let text = text
+            .strip_prefix(SCHEME)
+            .unwrap_or(text);
+        let text = text
+            .strip_suffix('/')
+            .unwrap_or(text);
+        let (host, port) = match text.strip_prefix('[') {
+            Some(bracketed) => {
+                let (host, rest) = bracketed.split_once(']')?;
+                (host, rest.strip_prefix(':'))
+            },
+            None => match text.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (text, None),
+            },
+        };
+        let port = port.map_or(Some(PORT), |port| port.parse().ok())?;
+        let odd = |c: char| c.is_whitespace() || "/?#@[]".contains(c);
+        let named = !host.is_empty() && !host.contains(odd);
+        named.then(|| Address {
+            host: host.to_owned(),
+            port,
+        })
+    }
+
+    /// The address as a person reads it: the host, and the port only if
+    /// it is not the usual one.
+    pub fn shown(&self) -> String {
+        let host = self.bracketed();
+        match self.port {
+            PORT => host,
+            port => format!("{host}:{port}"),
+        }
+    }
+
+    /// The host and the port, as a URL names them.
+    pub fn authority(&self) -> String {
+        format!("{}:{}", self.bracketed(), self.port)
+    }
+
+    /// The host as a URL names it: an IPv6 address in brackets.
+    fn bracketed(&self) -> String {
+        match self.host.contains(':') {
+            true => format!("[{}]", self.host),
+            false => self.host.clone(),
+        }
+    }
+}
+
+impl From<SocketAddr> for Address {
+    fn from(address: SocketAddr) -> Self {
+        Address {
+            host: address.ip().to_string(),
+            port: address.port(),
+        }
+    }
+}
+
+impl fmt::Display for Address {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{SCHEME}{}", self.authority())
+    }
+}
 
 impl Hello {
     /// The newest protocol both this and `other` speak, if any.
@@ -870,6 +960,50 @@ fn byte(r: &mut Reader<'_>) -> Result<u8> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn an_address_parses_as_typed_and_as_written() {
+        let at = |host: &str, port| Address {
+            host: host.to_owned(),
+            port,
+        };
+        let parsed = [
+            ("10.11.99.2", at("10.11.99.2", PORT)),
+            ("studio.local:8000", at("studio.local", 8000)),
+            ("http://10.11.99.2:7830", at("10.11.99.2", PORT)),
+            (
+                "http://studio.local:8000/",
+                at("studio.local", 8000),
+            ),
+            ("[::1]:9000", at("::1", 9000)),
+            (" [fe80::1] ", at("fe80::1", PORT)),
+        ];
+        parsed
+            .into_iter()
+            .for_each(|(text, address)| {
+                assert_eq!(Address::parse(text).as_ref(), Some(&address));
+                let written = address.to_string();
+                assert_eq!(Address::parse(&written), Some(address), "{text}");
+            });
+        let refused = [
+            "",
+            "a:b",
+            "::1",
+            "host:99999",
+            "a/b",
+            "ftp://a",
+            "[::1",
+        ];
+        refused
+            .into_iter()
+            .for_each(|text| assert_eq!(Address::parse(text), None, "{text}"));
+        assert_eq!(at("10.11.99.2", PORT).shown(), "10.11.99.2");
+        assert_eq!(at("::1", 9000).shown(), "[::1]:9000");
+        assert_eq!(
+            at("10.11.99.2", PORT).to_string(),
+            "http://10.11.99.2:7830"
+        );
+    }
 
     use crate::path::Selector;
 

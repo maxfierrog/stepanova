@@ -28,6 +28,7 @@ use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Mint;
+use stepanova_core::wire::Address;
 use stepanova_core::wire::Hit;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::TierState;
@@ -104,7 +105,7 @@ pub(crate) enum Report {
     Found(String, Result<Vec<Hit>, String>),
     /// The device was paired with the server at an address, which gave it
     /// a token; or why it was not.
-    Paired(Result<(String, String), String>),
+    Paired(Result<(Address, String), String>),
     /// What each tier is, and what it cost from a day on.
     Tiers(u64, Vec<TierState>),
     /// The screen has stopped.
@@ -404,7 +405,7 @@ impl Ports {
 
     /// Pairs the device with the server at `address` by `code`, off the
     /// app's thread; the app hears how it went ([`Report::Paired`]).
-    pub(crate) fn pair(&self, address: String, code: String) {
+    pub(crate) fn pair(&self, address: Address, code: String) {
         let Some((reports, device)) = self.reports.clone() else {
             return;
         };
@@ -421,7 +422,7 @@ impl Ports {
     /// feed read from the start.
     pub(crate) fn connect(
         &mut self,
-        address: &str,
+        address: &Address,
         token: String,
         docs: Vec<DocID>,
     ) {
@@ -439,9 +440,9 @@ impl Ports {
 
     /// Keeps, in the store, that the device backs up to the server at
     /// `address`, sending `token`.
-    pub(crate) fn paired(&self, address: &str, token: &str) {
+    pub(crate) fn paired(&self, address: &Address, token: &str) {
         self.keep(Task::Pair {
-            server: address.to_owned(),
+            server: address.clone(),
             token: token.to_owned(),
         });
     }

@@ -13,6 +13,8 @@
 use std::hash::Hash;
 
 use stepanova_core::hash::DeviceID;
+use stepanova_core::wire::Address;
+use stepanova_core::wire::PORT;
 
 use crate::ports::Reach;
 use crate::ui::geom::Area;
@@ -38,9 +40,7 @@ use crate::ui::widget;
 /* CONSTANTS */
 
 /// The computer at the end of the USB link, as the device reaches it.
-pub(crate) const USB: &str = "http://10.11.99.2:7830";
-/// The port a server answers on unless told otherwise.
-const PORT: &str = ":7830";
+const USB: &str = "10.11.99.2";
 /// How many letters a code has.
 const LENGTH: usize = 6;
 /// Where the pane's content starts, across.
@@ -70,7 +70,7 @@ pub(crate) enum Pairing {
     /// Pair with the server at an address, by a code.
     Pair {
         /// The server's address.
-        address: String,
+        address: Address,
         /// The code, as typed.
         code: String,
     },
@@ -78,7 +78,7 @@ pub(crate) enum Pairing {
     /// before Unpair.
     Undo {
         /// The server's address.
-        address: String,
+        address: Address,
         /// Its token.
         token: String,
     },
@@ -97,9 +97,9 @@ pub(crate) enum Pairing {
 /// last synced with it, if it has.
 pub(crate) struct Server {
     synced: Option<(DeviceID, String)>,
-    paired: Option<(String, String)>,
-    undo: Option<(String, String)>,
-    addresses: Vec<String>,
+    paired: Option<(Address, String)>,
+    undo: Option<(Address, String)>,
+    addresses: Vec<Address>,
     said: Option<String>,
     typing: Typing,
     chosen: usize,
@@ -112,11 +112,11 @@ pub(crate) struct Server {
 impl Server {
     /// The pane for a device set to back up to `set`, if anywhere, paired
     /// with it by `token`, if it is.
-    pub(crate) fn new(set: Option<String>, token: Option<String>) -> Self {
+    pub(crate) fn new(set: Option<Address>, token: Option<String>) -> Self {
         let paired = set.clone().zip(token);
-        let addresses: Vec<String> = set
+        let addresses: Vec<Address> = set
             .into_iter()
-            .chain([USB.to_owned()])
+            .chain([usb()])
             .fold(Vec::new(), |mut kept, address| {
                 if !kept.contains(&address) {
                     kept.push(address);
@@ -183,7 +183,7 @@ impl Server {
 
     /// Takes how pairing went: the address and the token the server gave,
     /// or why it gave none.
-    pub(crate) fn paired(&mut self, paired: Result<(String, String), String>) {
+    pub(crate) fn paired(&mut self, paired: Result<(Address, String), String>) {
         self.code.clear();
         match paired {
             Ok(paired) => {
@@ -262,8 +262,9 @@ impl Server {
             .enumerate()
             .for_each(|(n, address)| {
                 let at = y + 68 * n as i32;
-                let kind = if address == USB { "USB" } else { "" };
-                let row = (shown(address), kind, n == self.chosen);
+                let kind = if *address == usb() { "USB" } else { "" };
+                let shown = address.shown();
+                let row = (shown.as_str(), kind, n == self.chosen);
                 radio(scene, I::from(Id::Address(n)), (at, right), row);
             });
         y += 68 * self.addresses.len() as i32 + 8;
@@ -271,7 +272,8 @@ impl Server {
         let address = self
             .addresses
             .get(self.chosen)
-            .map_or("", |address| shown(address));
+            .map(Address::shown)
+            .unwrap_or_default();
         let command = format!("stepanova-server pair {address}");
         let area = Area::sized(LEFT + INDENT, y + 8, right - LEFT - INDENT, 91);
         widget::boxed(scene, pane, area, LINE_DEFAULT);
@@ -321,7 +323,7 @@ impl Server {
         &self,
         scene: &mut Scene<I>,
         (y, right): (i32, i32),
-        address: &str,
+        address: &Address,
     ) where
         I: Copy + Eq + Hash + From<Id>,
     {
@@ -331,7 +333,8 @@ impl Server {
             (_, reach) => said(reach).to_owned(),
         };
         let up = self.reach == Reach::Up;
-        let state = (up, shown(address), line.as_str());
+        let shown = address.shown();
+        let state = (up, shown.as_str(), line.as_str());
         let y = status(scene, (y, pane), state);
         button(
             scene,
@@ -340,13 +343,13 @@ impl Server {
             "Sync now",
         );
         let top = rule(scene, pane, (y + 103, right));
-        let address = address.trim_start_matches("http://");
+        let address = address.authority();
         let print = self
             .synced
             .as_ref()
             .map(|(server, _)| fingerprint(server));
         let rows = [
-            ("Address", Some(address)),
+            ("Address", Some(address.as_str())),
             ("Fingerprint", print.as_deref()),
         ];
         let rows = rows
@@ -411,11 +414,12 @@ fn fingerprint(server: &DeviceID) -> String {
         .join(" ")
 }
 
-/// `address` as a person reads it: no scheme, nor the usual port.
-fn shown(address: &str) -> &str {
-    let host = address.trim_start_matches("http://");
-    host.strip_suffix(PORT)
-        .unwrap_or(host)
+/// The computer at the end of the USB link, as the device reaches it.
+fn usb() -> Address {
+    Address {
+        host: USB.to_owned(),
+        port: PORT,
+    }
 }
 
 /// The server icon, `title` beside it, and under that `line`, saying
@@ -515,9 +519,9 @@ mod test {
 
     #[test]
     fn six_letters_typed_pair_with_the_server_chosen() {
-        let set = "http://studio.local:7830".to_owned();
+        let set = Address::parse("studio.local").unwrap();
         let mut server = Server::new(Some(set.clone()), None);
-        assert_eq!(server.addresses, [set.clone(), USB.to_owned()]);
+        assert_eq!(server.addresses, [set.clone(), usb()]);
         server.tap(Id::Address(1));
         server.tap(Id::Code);
         assert!(server.typing.up(), "typing");
@@ -526,7 +530,7 @@ mod test {
             .map(|c| server.tap(Id::Key(Key::Char(c))))
             .collect();
         let asked = Pairing::Pair {
-            address: USB.to_owned(),
+            address: usb(),
             code: "KQMXAB".to_owned(),
         };
         assert_eq!(typed.last(), Some(&Some(asked)), "letters only");
@@ -538,14 +542,11 @@ mod test {
         );
         assert!(server.code.is_empty(), "typed again");
         let token = "token".to_owned();
-        server.paired(Ok((USB.to_owned(), token.clone())));
-        assert_eq!(
-            server.paired,
-            Some((USB.to_owned(), token.clone()))
-        );
+        server.paired(Ok((usb(), token.clone())));
+        assert_eq!(server.paired, Some((usb(), token.clone())));
         assert_eq!(server.tap(Id::Unpair), Some(Pairing::Unpair));
         let undone = Pairing::Undo {
-            address: USB.to_owned(),
+            address: usb(),
             token,
         };
         assert_eq!(server.tap(Id::Undo), Some(undone), "undone");
@@ -570,12 +571,12 @@ mod test {
             "the USB server"
         );
         assert!(steps.find(Id::Unpair).is_none());
-        server.paired(Ok((USB.to_owned(), "token".to_owned())));
+        server.paired(Ok((usb(), "token".to_owned())));
         let paired = hits(&server);
         assert!(paired.find(Id::Unpair).is_some());
         assert!(paired.find(Id::Sync).is_some());
         assert_eq!(server.tap(Id::Sync), Some(Pairing::Sync));
-        assert_eq!(shown(USB), "10.11.99.2");
+        assert_eq!(usb().shown(), "10.11.99.2");
         let id = DeviceID::new([
             0x3f, 0x9a, 0x71, 0xc0, 0x8e, 0x2d, 0xc2, 0x1e, 0, 0, 0, 0, 0, 0,
             0, 0,

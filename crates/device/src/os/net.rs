@@ -15,6 +15,7 @@ use anyhow::bail;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::hash::Hash;
+use stepanova_core::wire::Address;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::MESSAGES;
 use stepanova_core::wire::Message;
@@ -53,13 +54,11 @@ pub(crate) struct Refused {
 /* IMPLEMENTATIONS */
 
 impl Remote {
-    /// The server at `base`.
-    pub(crate) fn new(base: &str) -> Self {
+    /// The server at `address`.
+    pub(crate) fn new(address: &Address) -> Self {
         Self {
             token: None,
-            base: base
-                .trim_end_matches('/')
-                .to_owned(),
+            base: address.to_string(),
             agent: AgentBuilder::new()
                 .timeout_connect(CONNECT)
                 .timeout_read(READ)

@@ -53,6 +53,7 @@ use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
 use stepanova_core::version::Semver;
+use stepanova_core::wire::Address;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -179,7 +180,7 @@ pub(crate) enum Task {
     Profile(Profile),
     /// Backs up to the server at `server` from now on, sending `token`,
     /// which pairing it gave.
-    Pair { server: String, token: String },
+    Pair { server: Address, token: String },
     /// Forgets the token the server gave, so nothing is backed up.
     Unpair,
     /// Reads a file stored for a document, such as a PDF, answering on

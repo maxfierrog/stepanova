@@ -47,6 +47,7 @@ use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
+use stepanova_core::wire::Address;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Ask;
 use stepanova_core::wire::Hello;
@@ -987,7 +988,7 @@ fn taken(response: Response) -> Result<()> {
 /// Pairs `device` with the server at `address` by `code`, as the server's
 /// computer showed it: the token the server gave, or why it gave none.
 pub(crate) fn pair(
-    address: &str,
+    address: &Address,
     code: &str,
     device: DeviceID,
 ) -> Result<String> {
@@ -1079,18 +1080,18 @@ mod test {
     use crate::store::docs::Store;
 
     /// A server on a free loopback port, and its address.
-    fn served(dir: &Path) -> (Arc<Service>, String) {
+    fn served(dir: &Path) -> (Arc<Service>, Address) {
         serving(Service::open(dir).unwrap())
     }
 
     /// `service` served on a free local port, and its address.
-    fn serving(service: Service) -> (Arc<Service>, String) {
+    fn serving(service: Service) -> (Arc<Service>, Address) {
         listening(service.opened())
     }
 
     /// `service`, answering only the devices paired with it, served on a
     /// free local port, and its address.
-    fn listening(service: Service) -> (Arc<Service>, String) {
+    fn listening(service: Service) -> (Arc<Service>, Address) {
         let service = Arc::new(service);
         let runtime = Runtime::new().unwrap();
         let listener = runtime
@@ -1099,7 +1100,7 @@ mod test {
         let address = listener.local_addr().unwrap();
         let served = Arc::clone(&service);
         thread::spawn(move || runtime.block_on(http::serve(served, listener)));
-        (service, format!("http://{address}"))
+        (service, Address::from(address))
     }
 
     /// Checkpoints `doc` as record `seq`, its tree naming file `png`.
@@ -1195,7 +1196,11 @@ mod test {
 
     /// The lines of a sync thread for `store`, as `device`, to the server
     /// at `base`.
-    fn mirrored(base: &str, store: &Sender<Task>, device: DeviceID) -> Mirror {
+    fn mirrored(
+        base: &Address,
+        store: &Sender<Task>,
+        device: DeviceID,
+    ) -> Mirror {
         let (reports, _) = channel();
         Mirror::new(Remote::new(base), store.clone(), reports, device)
     }
@@ -1214,7 +1219,7 @@ mod test {
 
     /// A server in `dir` whose agent answers with `answerer`, drawing each
     /// formula as its LaTeX: the server, and its base URL.
-    fn agent(dir: &Path, answerer: Answerer) -> (Arc<Service>, String) {
+    fn agent(dir: &Path, answerer: Answerer) -> (Arc<Service>, Address) {
         let draw = |tex: &str, _: bool| {
             Some(Formula {
                 svg: tex.as_bytes().to_vec(),
@@ -1362,7 +1367,7 @@ mod test {
     }
 
     /// A server that says hello once and is then gone; its address.
-    fn fleeting() -> String {
+    fn fleeting() -> Address {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::spawn(move || {
@@ -1371,12 +1376,12 @@ mod test {
             let hello = Response::Hello(hello(DeviceID::new([9; 16])));
             answer(&stream, &seal(&Message::Response(hello)));
         });
-        format!("http://{address}")
+        Address::from(address)
     }
 
     /// A server that says hello, then refuses all else asked of it, worth
     /// asking `again` then; its address.
-    fn refusing(again: Again) -> String {
+    fn refusing(again: Again) -> Address {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::spawn(move || {
@@ -1392,12 +1397,12 @@ mod test {
                     answer(&stream, &seal(&Message::Response(response)));
                 });
         });
-        format!("http://{address}")
+        Address::from(address)
     }
 
     /// A server that says hello to everything, speaking only a protocol
     /// no build speaks; its address.
-    fn foreign() -> String {
+    fn foreign() -> Address {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::spawn(move || {
@@ -1414,7 +1419,7 @@ mod test {
                     answer(&stream, &seal(&Message::Response(hello)));
                 });
         });
-        format!("http://{address}")
+        Address::from(address)
     }
 
     /// Reads one request from `stream`, then answers it with `body` and
@@ -2111,7 +2116,7 @@ mod test {
         let address = listener.local_addr().unwrap();
         drop(listener);
         let (reports, _reports) = channel();
-        let remote = Remote::new(&format!("http://{address}"));
+        let remote = Remote::new(&Address::from(address));
         let commands = Mirror::new(remote, tasks.clone(), reports, device)
             .spawn(vec![Command::Push(doc)], 0);
         thread::sleep(Duration::from_secs(1));

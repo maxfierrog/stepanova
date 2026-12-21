@@ -25,8 +25,10 @@ use clap::Subcommand;
 use stepanova_core::VERSION;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
+use stepanova_core::wire::Address;
 use stepanova_core::wire::MESSAGES;
 use stepanova_core::wire::Message;
+use stepanova_core::wire::PORT;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 use stepanova_server::Agent;
@@ -42,8 +44,6 @@ use stepanova_server::math::MathJax;
 /* CONSTANTS */
 
 const KEY: &str = "ANTHROPIC_API_KEY";
-/// The port a server answers on unless told otherwise.
-const PORT: u16 = 7830;
 /// How long a canned answer takes.
 const CANNED: Duration = Duration::from_secs(4);
 const STEP: Duration = Duration::from_millis(100);
@@ -190,13 +190,14 @@ async fn main() -> Result<()> {
 /// Asks the server at `address` for a code to pair a device with, and
 /// prints it in two halves, as the device takes it.
 fn pair(address: &str) -> Result<()> {
-    let address = match address.contains(':') {
-        true => address.to_owned(),
-        false => format!("{address}:{PORT}"),
+    let Some(address) = Address::parse(address) else {
+        bail!(
+            "Not an address: {address}. Give a host, and a port if not {PORT}."
+        );
     };
     let body = seal(&Message::Request(Request::Pairing));
     let reply =
-        ureq::post(&format!("http://{address}{MESSAGES}")).send_bytes(&body)?;
+        ureq::post(&format!("{address}{MESSAGES}")).send_bytes(&body)?;
     let mut bytes = Vec::new();
     reply
         .into_reader()

@@ -1473,7 +1473,7 @@ mod test {
     }
 
     #[test]
-    fn a_restored_sessions_question_is_asked_without_a_restart() {
+    fn a_question_restored_on_another_device_is_left_to_its_sender() {
         let dir = scratch("restored");
         let (_service, base) = agent(&dir, answering("Yes."));
         let (one, first, keeper) = kept(&dir.join("one"));
@@ -1498,15 +1498,36 @@ mod test {
         let (reports, answers) = channel();
         let mirror =
             Mirror::new(Remote::new(&base), two.clone(), reports, second);
-        let answered = reported(&mirror, &[Command::Pull], &answers);
-        let Some((restored, JobState::Done(_))) = answered else {
-            panic!("an answer: {answered:?}");
-        };
-        assert_eq!(
-            restored, asked,
-            "the question restored, then asked"
+        let mut pulled = 0;
+        passed(&mirror, &[Command::Pull], &mut pulled).unwrap();
+        passed(&mirror, &[], &mut pulled).unwrap();
+        assert!(
+            load(&two, doc)
+                .doc
+                .turn(asked.turn)
+                .is_some(),
+            "restored"
         );
-        drop((pushing, mirror, one, two));
+        let listed = ask(&two, Task::Questions)
+            .unwrap()
+            .unwrap();
+        assert!(
+            listed.asking.is_empty(),
+            "not its question to ask"
+        );
+        let told = answers
+            .try_iter()
+            .any(|report| matches!(report, Report::Answered(..)));
+        assert!(!told, "nor to seal");
+        let (reports, answers) = channel();
+        let sender =
+            Mirror::new(Remote::new(&base), one.clone(), reports, first);
+        let answered = reported(&sender, &[], &answers);
+        assert!(
+            matches!(answered, Some((at, JobState::Done(_))) if at == asked),
+            "its sender's: {answered:?}"
+        );
+        drop((pushing, mirror, sender, one, two));
         keeper.join().unwrap();
         other.join().unwrap();
         fs::remove_dir_all(dir).unwrap();

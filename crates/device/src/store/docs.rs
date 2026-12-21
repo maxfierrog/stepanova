@@ -1328,13 +1328,35 @@ mod test {
             seq += 1;
             store.task(Task::Journal { edit, doc, seq });
         };
-        let version = Hash::of(b"version");
+        let written = |device: DeviceID| Head {
+            tree: Hash::of(b"tree"),
+            time: Stamp(1),
+            parent: None,
+            next: 3,
+            device,
+        };
+        let version = store
+            .objects
+            .put(&seal(&written(store.device())))
+            .unwrap();
+        let foreign = store
+            .objects
+            .put(&seal(&written(DeviceID::new([7; 16]))))
+            .unwrap();
         let turn = GlyphID(1);
         let edit = session::cutoff(&live, turn, &line, params).unwrap();
         journal(&mut store, &mut live, edit);
         assert!(
             store.asking().is_empty(),
             "a cut asks nothing yet"
+        );
+        let (_, edit) = session::send(&live, doc, foreign, 2).unwrap();
+        let mut elsewhere = live.clone();
+        elsewhere.apply(&edit).unwrap();
+        store.reconciled(doc, &elsewhere);
+        assert!(
+            store.asking().is_empty(),
+            "another device's to ask"
         );
         let (one, edit) = session::send(&live, doc, version, 2).unwrap();
         journal(&mut store, &mut live, edit);

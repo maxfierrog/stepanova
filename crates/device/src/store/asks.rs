@@ -5,12 +5,15 @@
 //! of those to take back. Both lists follow the edits journaled: a turn set
 //! pending is awaiting; set to anything but answered, its ticket is taken
 //! back. Loading or restoring a session reconciles them with what it holds,
-//! and deleting it takes its questions back. The sync thread reads the
-//! lists on every pass.
+//! and deleting it takes its questions back. Only the device that sent a
+//! question lists it, and so asks it and seals its answer: a session from
+//! another device waits for that one's checkpoint. The sync thread reads
+//! the lists on every pass.
 
 use anyhow::Result;
 use std::collections::BTreeSet;
 
+use stepanova_core::codec::open;
 use stepanova_core::edit::Edit;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -22,6 +25,7 @@ use stepanova_core::session;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
+use stepanova_core::version::Head;
 
 use crate::store::docs::Store;
 
@@ -138,6 +142,17 @@ impl Store {
         Ok(())
     }
 
+    /// Whether this device wrote checkpoint `head`: it sent the questions
+    /// pending from it.
+    fn wrote(&self, head: Hash) -> bool {
+        let written = self
+            .objects
+            .read(&head)
+            .ok()
+            .and_then(|bytes| open::<Head>(&bytes).ok());
+        written.is_some_and(|head| head.device == self.device())
+    }
+
     /// Drops `ticket` from the questions to take back: the server took it
     /// back, or had finished with it.
     pub(super) fn taken(&self, ticket: Hash) -> Result<()> {
@@ -147,8 +162,9 @@ impl Store {
     }
 
     /// Lists each of `turns` of session `doc` as it now stands: awaiting
-    /// if pending, taken back if it was awaiting and is not answered, and
-    /// otherwise not at all. Writes the lists only if they changed.
+    /// if pending, sent from a version this device wrote; taken back if it
+    /// was awaiting and is not answered; and otherwise not at all. Writes
+    /// the lists only if they changed.
     fn settle_asks(
         &mut self,
         doc: DocID,
@@ -164,7 +180,9 @@ impl Store {
                     .iter()
                     .position(|asked| asked.doc == doc && asked.turn == *turn)
                     .map(|n| awaiting.remove(n));
-                let asked = now.and_then(|now| session::asked(doc, *turn, now));
+                let asked = now
+                    .and_then(|now| session::asked(doc, *turn, now))
+                    .filter(|asked| self.wrote(asked.version));
                 let answered =
                     matches!(now, Some(Turn::Ask(Stage::Answered { .. })));
                 match (asked, was) {

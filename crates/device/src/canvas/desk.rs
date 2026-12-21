@@ -703,6 +703,15 @@ impl Desk {
                 Some((outline, Class::Mark))
             },
             Act::Delete => Some((outline, Class::Mark)),
+            Act::Raise | Act::Lower | Act::Top | Act::Bottom => {
+                let writable = self.access().writable();
+                let moved = match (writable, chosen.glyphs.as_slice()) {
+                    (true, [id]) => self.sheet.note.restack(*id, act),
+                    _ => Area::default(),
+                };
+                self.sheet.chosen = Some(chosen);
+                Some((moved.join(outline), Class::Mark))
+            },
         }
     }
 

@@ -19,9 +19,13 @@ use stepanova_core::glyph::Stroke;
 
 use crate::canvas::panels::Tool;
 use crate::ui::geom::Area;
+use crate::ui::icon::Icon;
 use crate::ui::ink;
+use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY_STRONG;
+use crate::ui::token::ICON_DEFAULT;
+use crate::ui::token::ICON_MUTED;
 use crate::ui::viewport::Viewport;
 use crate::ui::widget;
 use crate::ui::widget::Mode;
@@ -29,7 +33,11 @@ use crate::ui::widget::Slot;
 
 /* CONSTANTS */
 
+const LAYERS: i32 = 80;
 const MENU: i32 = 80;
+const ICON: i32 = 64;
+const EDGE: i32 = 16;
+const RULE: i32 = 2;
 const GAP: i32 = 24;
 
 /* ENUMERATIONS */
@@ -43,6 +51,14 @@ pub(crate) enum Act {
     Link,
     /// Deletes it.
     Delete,
+    /// Brings the one glyph chosen one layer forward.
+    Raise,
+    /// Sends it one layer backward.
+    Lower,
+    /// Brings it to the front.
+    Top,
+    /// Sends it to the back.
+    Bottom,
     /// The menu itself.
     Menu,
 }
@@ -130,16 +146,47 @@ impl Selection {
             word("Delete", Act::Delete, delete),
         ];
         let width = widget::wide(&slots);
+        let single = self.glyphs.len() == 1;
+        let tall = if single { MENU + RULE + LAYERS } else { MENU };
         let bounds = self.area(view);
         let (x0, y0, x1, y1) = bounds.bounds().unwrap_or_default();
         let x =
             ((x0 + x1 - width) / 2).clamp(GAP, (size.0 - width - GAP).max(GAP));
         let below = y1 + GAP;
-        let y = match below + MENU + GAP <= size.1 {
+        let y = match below + tall + GAP <= size.1 {
             true => below,
-            false => (y0 - GAP - MENU).max(GAP),
+            false => (y0 - GAP - tall).max(GAP),
         };
-        widget::bar(scene, Act::Menu.into(), (x, y), MENU, &slots);
+        if !single {
+            widget::bar(scene, Act::Menu.into(), (x, y), MENU, &slots);
+            return;
+        }
+        let card = Area::sized(x, y, width, tall);
+        widget::card(scene, Act::Menu.into(), card);
+        scene.hole(card);
+        widget::row(scene, Act::Menu.into(), (x, y), MENU, &slots);
+        let rule = Area::sized(x, y + MENU, width, RULE);
+        widget::divider(scene, Act::Menu.into(), rule);
+        let layers = [
+            (Act::Raise, Icon::Raise),
+            (Act::Lower, Icon::Lower),
+            (Act::Top, Icon::Top),
+            (Act::Bottom, Icon::Bottom),
+        ];
+        let room = width - 2 * EDGE - ICON;
+        let top = y + MENU + RULE + (LAYERS - ICON) / 2;
+        layers
+            .into_iter()
+            .enumerate()
+            .for_each(|(n, (act, icon))| {
+                let left = x + EDGE + room * n as i32 / 3;
+                let area = Area::sized(left, top, ICON, ICON);
+                let color = if deletable { ICON_DEFAULT } else { ICON_MUTED };
+                scene.push(act.into(), area, Look::Icon { color, icon });
+                if deletable {
+                    scene.target(act.into(), area);
+                }
+            });
     }
 
     /// Where the selection's shape lands on the panel at `view`.

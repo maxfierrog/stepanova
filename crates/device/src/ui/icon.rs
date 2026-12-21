@@ -195,6 +195,10 @@ const BACKLINK: &[&str] = &["M6 16V6H16M6 6L19 19"];
 const FORWARD: &[&str] = &["M20 16V6H10M20 6L7 19"];
 const LEFT: &[&str] = &["M20 9L12 17L20 25"];
 const RIGHT: &[&str] = &["M14 9L22 17L14 25"];
+const RAISE: &[&str] = &["M32 42V22M40 30L32 22L24 30"];
+const LOWER: &[&str] = &["M32 22V42M40 34L32 42L24 34"];
+const TOP: &[&str] = &["M22 20H42M32 44V27M40 35L32 27L24 35"];
+const BOTTOM: &[&str] = &["M22 44H42M32 20V37M40 29L32 37L24 29"];
 const LINKED: &[&str] = &["M12.5 9.16667V2.5H5.83333M12.5 2.5L3.33333 11.6667"];
 const PASTE: &[&str] = &[
     "M10 9H24C25.1046 9 26 9.89543 26 11V27C26 28.1046 25.1046 29 24 \
@@ -396,6 +400,14 @@ pub(crate) enum Icon {
     Forward,
     /// A small arrow up and on: a buffer entry that is a link.
     Linked,
+    /// An arrow up: bring a glyph one layer forward.
+    Raise,
+    /// An arrow down: send a glyph one layer backward.
+    Lower,
+    /// An arrow up to a bar: bring a glyph to the front.
+    Top,
+    /// An arrow down to a bar: send a glyph to the back.
+    Bottom,
     /// A chevron to the left: a list's page before.
     Left,
     /// A chevron to the right: a list's page after.
@@ -424,6 +436,7 @@ impl Icon {
             Icon::Lock => 32.0,
             Icon::Backlink | Icon::Forward => 26.0,
             Icon::Linked => 15.0,
+            Icon::Raise | Icon::Lower | Icon::Top | Icon::Bottom => 64.0,
             _ => VIEW,
         }
     }
@@ -545,6 +558,10 @@ impl Icon {
             Icon::Backlink => BACKLINK,
             Icon::Forward => FORWARD,
             Icon::Linked => LINKED,
+            Icon::Raise => RAISE,
+            Icon::Lower => LOWER,
+            Icon::Top => TOP,
+            Icon::Bottom => BOTTOM,
             Icon::Left => LEFT,
             Icon::Right => RIGHT,
             _ => &[],
@@ -637,6 +654,10 @@ mod test {
             Icon::Linked,
             Icon::Left,
             Icon::Right,
+            Icon::Raise,
+            Icon::Lower,
+            Icon::Top,
+            Icon::Bottom,
         ]
         .into_iter()
         .for_each(|icon| {

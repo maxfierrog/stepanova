@@ -1006,16 +1006,8 @@ pub(crate) fn bar<I>(
 ) where
     I: Copy + Eq + Hash,
 {
-    let widths: Vec<i32> = slots
-        .iter()
-        .map(|slot| match slot {
-            Slot::Word { text, kind, .. } => measure(text, *kind) + 40,
-            Slot::Rule => 2,
-        })
-        .collect();
     let (x, y) = at;
-    let width = wide(slots);
-    let card = Area::sized(x, y, width, height);
+    let card = Area::sized(x, y, wide(slots), height);
     let fill = Look::fill(PAPER, RADIUS_L);
     scene.push(id, card, fill);
     scene.push(
@@ -1025,6 +1017,27 @@ pub(crate) fn bar<I>(
     );
     scene.target(id, card);
     scene.hole(card);
+    row(scene, id, at, height, slots);
+}
+
+/// The slots of a bar, laid along a row `height` tall from `at`, as
+/// [`bar`] lays them on its card.
+pub(crate) fn row<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    (x, y): (i32, i32),
+    height: i32,
+    slots: &[Slot<I>],
+) where
+    I: Copy + Eq + Hash,
+{
+    let widths: Vec<i32> = slots
+        .iter()
+        .map(|slot| match slot {
+            Slot::Word { text, kind, .. } => measure(text, *kind) + 40,
+            Slot::Rule => 2,
+        })
+        .collect();
     let mut left = x + FLOAT_PAD;
     slots
         .iter()

@@ -33,6 +33,7 @@ use tiny_skia::Pixmap;
 
 use crate::canvas::layout::Layout;
 use crate::canvas::preview;
+use crate::canvas::selection::Act;
 use crate::ports::Ports;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -259,6 +260,45 @@ impl Note {
             .map(|id| Edit::Remove { id: *id })
             .collect();
         self.record(Edit::Batch(gone))
+    }
+
+    /// Moves glyph `id` among its siblings by `act`: one layer forward or
+    /// backward, or to the front or the back, as one undo step. Returns the
+    /// area to repaint.
+    pub(crate) fn restack(&mut self, id: GlyphID, act: Act) -> Area {
+        let Some(parent) = self.doc.up(id) else {
+            return Area::default();
+        };
+        let kids = self.doc.kids(parent);
+        let (Some(at), Some(last)) = (
+            kids.iter()
+                .position(|kid| *kid == id),
+            kids.len().checked_sub(1),
+        ) else {
+            return Area::default();
+        };
+        let to = match act {
+            Act::Raise => (at + 1).min(last),
+            Act::Lower => at.saturating_sub(1),
+            Act::Top => last,
+            Act::Bottom => 0,
+            Act::Copy | Act::Link | Act::Delete | Act::Menu => at,
+        };
+        let Some(tree) = self.doc.tree_of(id) else {
+            return Area::default();
+        };
+        if to == at {
+            return Area::default();
+        }
+        let edits = vec![
+            Edit::Remove { id },
+            Edit::Insert {
+                at: to as u32,
+                parent,
+                tree,
+            },
+        ];
+        self.record(Edit::Batch(edits))
     }
 
     /// Erases every stroke near `at`. Everything one eraser contact erases
@@ -868,6 +908,46 @@ mod test {
         );
         note.erase(Point::new(250, 100));
         assert_eq!(note.len(), 2, "the stroke goes, the link stays");
+    }
+
+    #[test]
+    fn a_glyph_moves_among_its_siblings_and_undo_moves_it_back() {
+        let mut note = Note::default();
+        note.look(Viewport::default());
+        (0..3).for_each(|n| {
+            note.add(line(
+                black(),
+                (100, 100 + n * 50),
+                (300, 100 + n * 50),
+            ));
+        });
+        let kids = |note: &Note| {
+            note.doc()
+                .kids(GlyphID::ROOT)
+                .to_vec()
+        };
+        let [a, b, c] = kids(&note)[..] else {
+            panic!("three strokes");
+        };
+        assert!(
+            note.restack(a, Act::Top)
+                .bounds()
+                .is_some(),
+            "repaints"
+        );
+        assert_eq!(kids(&note), [b, c, a]);
+        note.restack(a, Act::Lower);
+        assert_eq!(kids(&note), [b, a, c]);
+        note.restack(a, Act::Bottom);
+        assert_eq!(kids(&note), [a, b, c]);
+        assert!(
+            note.restack(a, Act::Lower)
+                .bounds()
+                .is_none(),
+            "already at the back"
+        );
+        note.undo();
+        assert_eq!(kids(&note), [b, a, c], "one step back");
     }
 
     #[test]

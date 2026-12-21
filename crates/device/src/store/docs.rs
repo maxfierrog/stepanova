@@ -65,7 +65,7 @@ use crate::store::journal::Journal;
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
-const READS: [u32; 1] = [1];
+const READS: [u32; 2] = [1, 2];
 const GENERATION: u32 = 1;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
@@ -579,9 +579,12 @@ impl Store {
             })
             .map(|doc| -> Result<Vec<Hash>> {
                 let head = self.refs(doc)?.head;
-                let entry = fs::read(self.dir(doc).join("meta"))?;
-                let minted = open::<Meta>(&entry)?
-                    .mints
+                let mints = match fs::read(self.dir(doc).join("meta")) {
+                    Ok(entry) => open::<Meta>(&entry)?.mints,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+                    Err(e) => return Err(e.into()),
+                };
+                let minted = mints
                     .into_iter()
                     .map(|mint| mint.head);
                 let heads: HashSet<Hash> = minted.chain([head]).collect();
@@ -912,8 +915,17 @@ mod test {
         worker.join().unwrap();
         let objects = Objects::open(&dir.join("objects")).unwrap();
         assert_eq!(objects.list().unwrap().len(), 8);
+        let entry = dir
+            .join("docs")
+            .join(doc.to_string())
+            .join("meta");
+        fs::remove_file(entry).unwrap();
         let store = Store::open(&dir).unwrap();
-        assert_eq!(objects.list().unwrap().len(), 2);
+        assert_eq!(
+            objects.list().unwrap().len(),
+            2,
+            "even with a half-made entry"
+        );
         let (tasks, inbox) = channel();
         let worker = thread::spawn(move || store.run(inbox));
         let loaded = load(&tasks, doc).unwrap();

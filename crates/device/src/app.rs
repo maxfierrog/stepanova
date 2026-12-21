@@ -474,7 +474,10 @@ impl App {
 
     /// The whole screen, redrawn as a page, if the library `moved` to
     /// another screen.
-    fn turned(&self, moved: bool) -> Damage {
+    fn turned(&mut self, moved: bool) -> Damage {
+        if moved {
+            self.shelf.forget(&mut self.ports);
+        }
         moved.then(|| (self.area(), Class::Page))
     }
 
@@ -1055,6 +1058,43 @@ mod test {
         assert_eq!(entry.mints[0].number.to_string(), "0.1.0");
         drop(app);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn turning_screens_lets_go_of_undo() {
+        let mut app = shelved(3);
+        let tap = |app: &mut App, id: Id, held: bool| {
+            let at = spot(app, id).unwrap_or_else(|| panic!("{id:?}"));
+            let report = match held {
+                true => Event::Press(at).into(),
+                false => Report::Tap(at),
+            };
+            act(app, report);
+        };
+        let first = Id::Grid(grid::Id::Doc(DocID::new([0; 16])));
+        tap(&mut app, first, true);
+        let hide = select::Id::Toggle(select::Action::Hide);
+        tap(&mut app, Id::Select(hide), false);
+        tap(&mut app, Id::Select(select::Id::Done), false);
+        assert!(app.shelf.undoable());
+        let right = Event::Drag {
+            from: Point::new(400, 1000),
+            to: Point::new(1200, 1080),
+        };
+        act(&mut app, right.into());
+        assert!(!app.shelf.undoable(), "Undo is let go");
+        let undo = Id::Select(select::Id::Undo);
+        assert!(
+            spot(&app, undo).is_none(),
+            "and nothing covers the keys"
+        );
+        let left = Event::Drag {
+            from: Point::new(1200, 1000),
+            to: Point::new(400, 1080),
+        };
+        act(&mut app, left.into());
+        let second = Id::Grid(grid::Id::Doc(DocID::new([1; 16])));
+        assert!(spot(&app, second).is_some(), "back on the grid");
     }
 
     #[test]

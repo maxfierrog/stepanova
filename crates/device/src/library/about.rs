@@ -118,13 +118,17 @@ fn place(size: (i32, i32), thumb: Area, lines: usize) -> Area {
 /// What the card says of a document: its kind and size, then its dates.
 pub(crate) fn facts(meta: &Meta) -> [String; 2] {
     let kind = format!("{} · On device", kind(meta));
-    let dates = format!(
+    [kind, dates(meta)]
+}
+
+/// When a document was made and last opened.
+pub(crate) fn dates(meta: &Meta) -> String {
+    format!(
         "{} {} · Opened {}",
         made(meta),
         day(meta.created),
         day(meta.opened)
-    );
-    [kind, dates]
+    )
 }
 
 /// A document in one line, for a list: its kind and size, and when it

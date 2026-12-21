@@ -231,9 +231,7 @@ fn narrows(token: &Token, meta: &Meta) -> bool {
             None => has("note"),
         },
         Field::Location => has("on device"),
-        Field::Date => about::facts(meta)
-            .iter()
-            .any(|fact| has(fact)),
+        Field::Date => has(&about::dates(meta)),
         Field::Title => has(&meta.title),
         Field::Author | Field::Tag => false,
     }
@@ -431,6 +429,13 @@ mod test {
         pdf.line().push_str("pdf");
         assert!(pdf.matches(&book).is_some());
         assert!(pdf.matches(&note).is_none());
+        let mut date = query("");
+        date.start(Field::Date);
+        date.line().push_str("pdf");
+        assert!(
+            date.matches(&book).is_none(),
+            "dates hold no kinds"
+        );
         let mut author = query("");
         author.start(Field::Author);
         author.line().push_str("halmos");

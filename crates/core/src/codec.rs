@@ -17,9 +17,12 @@ use crate::hash::Hash;
 
 /* CONSTANTS */
 
-/// Bumped by every change to any encoder, so stores can tell old bytes.
-/// Revision 2 adds highlights (`Body::Highlight`, `Rect`, and `Span`).
-pub const REVISION: u32 = 2;
+/// Bumped by every change to any encoder, and by every new reference an
+/// older build would not keep, so stores can tell old bytes and older
+/// builds refuse what they would misread. Revision 2 adds highlights
+/// (`Body::Highlight`, `Rect`, and `Span`); revision 3 adds versions to
+/// catalog entries, whose heads an older build would sweep away.
+pub const REVISION: u32 = 3;
 
 const CRITICAL: u16 = 1;
 

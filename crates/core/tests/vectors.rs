@@ -2,7 +2,9 @@
 //! the bytes and the BLAKE3 hash this revision writes for it. A change to
 //! any encoder changes a vector, and must also bump `REVISION` (with a
 //! converter, or a store reads list entry, for stores written before it).
-//! Vectors are only ever added, never re-blessed in place.
+//! So must a new reference to stored objects that an older build would
+//! not keep, even when the bytes are unchanged. Vectors are only ever
+//! added, never re-blessed in place.
 
 use stepanova_core::codec::Ext;
 use stepanova_core::codec::REVISION;
@@ -205,7 +207,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 2;
+const PINNED: u32 = 3;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");

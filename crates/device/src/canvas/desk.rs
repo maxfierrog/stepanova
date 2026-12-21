@@ -1623,10 +1623,15 @@ impl Desk {
     }
 
     /// Forks the note on view, the version or the working copy as it
-    /// stands, into a new document with no history. Returns it and its
-    /// entry, or nothing if the store could not write it.
+    /// stands, into a new document with no history; a question waiting in
+    /// it returns to its cut in the copy, which asks nothing of its own.
+    /// Returns it and its entry, or nothing if the store could not write it.
     fn fork(&self, ports: &Ports) -> Option<(DocID, Meta)> {
-        let content = self.shown().doc();
+        let mut copy = self.shown().doc().clone();
+        if let Some((_, waiting)) = session::withdraw(&copy) {
+            copy.apply(&waiting).ok()?;
+        }
+        let content = &copy;
         let (source, now) = (&self.sheet.entry.meta, stamp());
         let meta = Meta {
             links: Link::all(content),
@@ -1844,6 +1849,7 @@ pub(crate) mod test {
     use stepanova_core::path::Path;
 
     use crate::store::docs::Task;
+    use crate::sync::Command;
 
     use crate::ports::Input;
 
@@ -2654,6 +2660,69 @@ pub(crate) mod test {
                 .map(|agent| agent.prompt),
             Some(Prompt::Idle),
             "nothing above it"
+        );
+    }
+
+    #[test]
+    fn a_stamped_checkpoint_is_backed_up() {
+        let (screen, _cmds) = channel();
+        let (store, tasks) = channel();
+        let (sync, commands) = channel();
+        let ports = Ports::new(screen, store, channel().0).syncing(Some(sync));
+        thread::spawn(move || {
+            tasks.iter().for_each(|task| {
+                if let Task::Stamp { reply, .. } = task {
+                    let _ = reply.send(Ok(Digest::of(b"s")));
+                }
+            });
+        });
+        let doc = DocID::new([3; 16]);
+        ports
+            .stamp(doc, &Doc::new(Body::Canvas), 1)
+            .unwrap();
+        let sent: Vec<Command> = commands.try_iter().collect();
+        assert_eq!(sent, [Command::Push(doc)], "as a checkpoint is");
+    }
+
+    #[test]
+    fn a_fork_of_a_waiting_session_waits_on_nothing() {
+        let (ports, _cmds, tasks) = ports();
+        let forked = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&forked);
+        thread::spawn(move || {
+            tasks.iter().for_each(|task| {
+                if let Task::Fork { reply, tree, .. } = task {
+                    *kept.lock().unwrap() = Some(tree);
+                    let _ = reply.send(Ok(()));
+                }
+            });
+        });
+        let mut desk = Desk::new(Params::default());
+        desk.session(1620, &ports);
+        desk.link(true, &ports);
+        desk.retire(1, drawn(&desk, (300, 500), (900, 520)), &ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.retire(2, drawn(&desk, (150, 700), (1400, 710)), &ports);
+        let doc = desk.sheet.note.doc();
+        let (id, version) = (DocID::new([1; 16]), Digest::of(b"v"));
+        let (_, sending) = session::send(doc, id, version, 3).unwrap();
+        desk.sheet
+            .note
+            .apply(&sending)
+            .unwrap();
+        desk.fork(&ports).expect("forked");
+        let tree = forked
+            .lock()
+            .unwrap()
+            .take()
+            .expect("a tree");
+        let Body::Turn(turn) = &tree.kids[0].body else {
+            panic!("a turn");
+        };
+        assert!(
+            matches!(&**turn, Turn::Ask(Stage::Cut(_))),
+            "the copy asks nothing: {turn:?}"
         );
     }
 

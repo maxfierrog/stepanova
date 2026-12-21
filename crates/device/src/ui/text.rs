@@ -100,6 +100,30 @@ impl Line {
     }
 }
 
+impl Line {
+    /// How wide `text` is in `face` at `size` pixels per em and weight
+    /// `weight`, as [`Line::set`] sets it, without drawing it: the
+    /// advances of its glyphs alone, each run in the face that sets it.
+    pub(crate) fn measure(
+        face: Face,
+        text: &str,
+        size: f32,
+        weight: f32,
+    ) -> f32 {
+        face.runs(text)
+            .into_iter()
+            .map(|(run, by)| {
+                let font = by.instance(size, weight);
+                let scale = size / f32::from(font.units_per_em());
+                glyphs(&font, run)
+                    .iter()
+                    .map(|(_, advance)| *advance as f32 * scale)
+                    .sum::<f32>()
+            })
+            .sum()
+    }
+}
+
 impl PathSink for Sink {
     fn move_to(&mut self, x: f32, y: f32) {
         self.builder
@@ -306,6 +330,19 @@ mod test {
         assert_eq!(Face::Serif.runs(boxed), [(boxed, Face::Serif)]);
         let line = Line::set(Face::Serif, symbols, 30.0, 400.0);
         assert!(line.path.is_some() && line.width > 5.0 * 10.0);
+    }
+
+    #[test]
+    fn a_measure_is_as_wide_as_the_line_it_would_set() {
+        let texts = ["Stepanova", "x ⇒ A", "∀ ε ∈ ℝ", "中", ""];
+        let faces = [Face::Serif, Face::Italic, Face::Inter, Face::Math];
+        faces.into_iter().for_each(|face| {
+            texts.into_iter().for_each(|text| {
+                let set = Line::set(face, text, 30.0, 450.0).width;
+                let measured = Line::measure(face, text, 30.0, 450.0);
+                assert!((set - measured).abs() < 0.01, "{face:?} {text}");
+            });
+        });
     }
 
     #[test]

@@ -388,6 +388,8 @@ fn pieces(runs: &[Inline], style: Style, at: u32, room: f32) -> Vec<Piece> {
 fn words(text: &str, style: Style, (at, room): (u32, f32)) -> Vec<Piece> {
     let set =
         |text: &str| Line::set(style.face, text, style.size, style.weight);
+    let measure =
+        |text: &str| Line::measure(style.face, text, style.size, style.weight);
     let space = set(" ").width;
     let shaped = |(at, part): (u32, &str)| {
         let word = part.trim_end_matches(GAPS);
@@ -398,7 +400,7 @@ fn words(text: &str, style: Style, (at, room): (u32, f32)) -> Vec<Piece> {
                 '\t' => Piece::Space(TAB * space),
                 _ => Piece::Space(space),
             });
-        cut(word, room, &set)
+        cut(word, room, (&set, &measure))
             .into_iter()
             .scan(at, |at, (part, line)| {
                 let start = *at;
@@ -451,11 +453,16 @@ fn indented(pieces: Vec<Piece>) -> Vec<Piece> {
 }
 
 /// `word` shaped by `set`, in parts no wider than `room` where it must be
-/// cut: as many characters to each part as fit, one at the least. None if
-/// it is empty.
-fn cut<'a, F>(word: &'a str, room: f32, set: &F) -> Vec<(&'a str, Line)>
+/// cut: as many characters to each part as fit, one at the least, found
+/// by widths `measure` gives, without drawing them. None if it is empty.
+fn cut<'a, S, M>(
+    word: &'a str,
+    room: f32,
+    (set, measure): (&S, &M),
+) -> Vec<(&'a str, Line)>
 where
-    F: Fn(&str) -> Line,
+    S: Fn(&str) -> Line,
+    M: Fn(&str) -> f32,
 {
     let mut rest = word;
     iter::from_fn(|| {
@@ -471,7 +478,7 @@ where
             .map(|(i, c)| i + c.len_utf8())
             .collect();
         let fits = ends
-            .partition_point(|end| set(&rest[..*end]).width <= room)
+            .partition_point(|end| measure(&rest[..*end]) <= room)
             .max(1);
         let (part, tail) = rest.split_at(ends[fits - 1]);
         rest = tail;

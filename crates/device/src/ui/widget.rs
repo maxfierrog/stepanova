@@ -14,6 +14,7 @@ use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
+use crate::ui::text::Face;
 use crate::ui::text::Line;
 use crate::ui::token::BODY;
 use crate::ui::token::BODY_STRONG;
@@ -961,9 +962,7 @@ fn tail(text: &str, kind: Type, room: i32) -> String {
 
 /// The width `text` takes in `kind`, in whole pixels.
 pub(crate) fn measure(text: &str, kind: Type) -> i32 {
-    Line::new(text, kind.size, kind.weight)
-        .width
-        .ceil() as i32
+    Line::measure(Face::Inter, text, kind.size, kind.weight).ceil() as i32
 }
 
 /// Floater: words and separators in a card at the bottom centre of a `size`

@@ -19,6 +19,7 @@ use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
+use stepanova_core::version;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
@@ -269,16 +270,12 @@ impl Store {
     /// The checkpoints from the latest back to the base, as far as they
     /// are kept.
     fn chain(&self, refs: &Refs) -> Result<Vec<Hash>> {
-        let mut chain = Vec::new();
-        let mut at = Some(refs.head);
-        while let Some(hash) = at.filter(|hash| Some(*hash) != refs.base) {
-            let Ok(bytes) = self.objects.read(&hash) else {
-                break;
-            };
-            chain.push(hash);
-            at = open::<Head>(&bytes)?.parent;
-        }
-        Ok(chain)
+        Ok(version::ancestry(&self.objects, refs.head)
+            .map(|step| step.map(|(hash, _)| hash))
+            .take_while(
+                |step| !matches!(step, Ok(hash) if Some(*hash) == refs.base),
+            )
+            .collect::<Result<_, _>>()?)
     }
 
     /// Checkpoint `head`, its tree, the files the tree names, and the same

@@ -618,21 +618,17 @@ impl Store {
         let Err(unread) = latest else {
             return Ok((latest?, false));
         };
-        let parent = |hash: &Hash| {
-            let bytes = self.objects.read(hash).ok()?;
-            open::<Head>(&bytes).ok()?.parent
-        };
-        iter::successors(parent(&head), parent)
-            .find_map(|hash| self.version(hash).ok())
+        version::ancestry(&self.objects, head)
+            .skip(1)
+            .map_while(Result::ok)
+            .find_map(|(hash, _)| self.version(hash).ok())
             .map(|content| (content, true))
             .ok_or(unread)
     }
 
     /// The document checkpoint `head` names.
     pub(super) fn version(&self, head: Hash) -> Result<Doc> {
-        let head: Head = open(&self.objects.read(&head)?)?;
-        let tree: Tree = open(&self.objects.read(&head.tree)?)?;
-        Ok(Doc::from(tree, head.next)?)
+        Ok(version::doc(&self.objects, &head)?)
     }
 
     /// Writes document `doc` holding `content`, with no history, and its

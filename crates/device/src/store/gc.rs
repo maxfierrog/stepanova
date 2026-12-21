@@ -33,6 +33,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
+use stepanova_core::version;
 use stepanova_core::version::Head;
 use stepanova_core::version::Refs;
 
@@ -139,14 +140,13 @@ fn unpushed(dir: &Path, objects: &Objects) -> Result<Vec<Hash>> {
     if refs.base.is_none() {
         return Ok(Vec::new());
     }
-    let mut chain = Vec::new();
-    let mut at =
-        read::<Head>(objects, &refs.head)?.and_then(|head| head.parent);
-    while let Some(hash) = at.filter(|hash| Some(*hash) != refs.base) {
-        chain.push(hash);
-        at = read::<Head>(objects, &hash)?.and_then(|head| head.parent);
-    }
-    Ok(chain)
+    Ok(version::ancestry(objects, refs.head)
+        .skip(1)
+        .map(|step| step.map(|(hash, _)| hash))
+        .take_while(
+            |step| !matches!(step, Ok(hash) if Some(*hash) == refs.base),
+        )
+        .collect::<Result<_, _>>()?)
 }
 
 /// Every object `roots` reach in `objects`, following checkpoints to their

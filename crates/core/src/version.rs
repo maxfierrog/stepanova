@@ -9,6 +9,8 @@
 //! mint's checkpoint are in its head.
 
 use std::fmt;
+use std::io;
+use std::iter;
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -19,9 +21,14 @@ use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::codec::open;
 use crate::digest::Print;
+use crate::edit::Refusal;
+use crate::glyph::Doc;
+use crate::glyph::Tree;
 use crate::hash::DeviceID;
 use crate::hash::Hash;
+use crate::objects::Objects;
 
 /* CONSTANTS */
 
@@ -29,6 +36,20 @@ const BASE: u16 = 2;
 const PRINT: u16 = 2;
 
 /* ENUMERATIONS */
+
+/// Why a stored version cannot be read.
+#[derive(Debug, thiserror::Error)]
+pub enum Unread {
+    /// An object it needs did not decode.
+    #[error(transparent)]
+    Codec(#[from] Error),
+    /// Its tree is not a document.
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+    /// An object it needs could not be read.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
 
 /// The part of a version number a new version raises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -139,6 +160,32 @@ impl fmt::Display for Semver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
     }
+}
+
+/// The document checkpoint `head` names, as `objects` holds it.
+pub fn doc(objects: &Objects, head: &Hash) -> std::result::Result<Doc, Unread> {
+    let head: Head = open(&objects.read(head)?)?;
+    let tree: Tree = open(&objects.read(&head.tree)?)?;
+    Ok(Doc::from(tree, head.next)?)
+}
+
+/// Checkpoint `head` and those before it, newest first, each with what it
+/// records, as far as `objects` holds them. One that does not decode ends
+/// the walk with its error.
+pub fn ancestry(
+    objects: &Objects,
+    head: Hash,
+) -> impl Iterator<Item = Result<(Hash, Head)>> + '_ {
+    let mut at = Some(head);
+    iter::from_fn(move || {
+        let hash = at.take()?;
+        let bytes = objects.read(&hash).ok()?;
+        let checkpoint = open::<Head>(&bytes);
+        if let Ok(head) = &checkpoint {
+            at = head.parent;
+        }
+        Some(checkpoint.map(|head| (hash, head)))
+    })
 }
 
 /// Whether a document whose content has digest `print` is what the
@@ -302,12 +349,51 @@ impl Decode for Head {
 mod test {
     use super::*;
 
-    use crate::codec::open;
+    use std::env;
+    use std::fs;
+    use std::process;
+
     use crate::codec::seal;
     use crate::digest::digest;
     use crate::glyph::Body;
-    use crate::glyph::Doc;
     use crate::glyph::GlyphID;
+
+    #[test]
+    fn a_walk_goes_back_as_far_as_the_checkpoints_are_held() {
+        let dir = env::temp_dir().join(format!("ancestry-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let objects = Objects::open(&dir).unwrap();
+        let tree = objects
+            .put(&seal(&Tree::leaf(GlyphID::ROOT, Body::Canvas)))
+            .unwrap();
+        let head = |parent: Option<Hash>, time: i64| Head {
+            device: DeviceID::new([1; 16]),
+            time: Stamp(time),
+            next: 1,
+            parent,
+            tree,
+        };
+        let lost = Hash::of(b"never stored");
+        let first = objects
+            .put(&seal(&head(Some(lost), 1)))
+            .unwrap();
+        let second = objects
+            .put(&seal(&head(Some(first), 2)))
+            .unwrap();
+        let walked: Vec<Hash> = ancestry(&objects, second)
+            .map(|step| step.unwrap().0)
+            .collect();
+        assert_eq!(walked, [second, first], "the lost one ends it");
+        assert!(doc(&objects, &second).is_ok());
+        assert!(matches!(doc(&objects, &lost), Err(Unread::Io(_))));
+        let bad = objects.put(&seal(&Tree::leaf(GlyphID(1), Body::Canvas)));
+        let steps: Vec<_> = ancestry(&objects, bad.unwrap()).collect();
+        assert!(
+            matches!(steps[..], [Err(_)]),
+            "a tree is no checkpoint"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn heads_round_trip() {

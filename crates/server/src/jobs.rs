@@ -15,13 +15,11 @@ use std::sync::atomic::Ordering;
 use std::thread;
 
 use anyhow::Result;
-use stepanova_core::codec::open;
 use stepanova_core::glyph::Doc;
-use stepanova_core::glyph::Tree;
 use stepanova_core::hash::Hash;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Reply;
-use stepanova_core::version::Head;
+use stepanova_core::version;
 use stepanova_core::wire::Ask;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
@@ -150,13 +148,7 @@ impl Service {
 
     /// The document checkpoint `head` holds.
     fn version(&self, head: Hash) -> Result<Doc> {
-        let checkpoint: Head = open(&self.objects.read(&head)?)?;
-        let tree: Tree = open(
-            &self
-                .objects
-                .read(&checkpoint.tree)?,
-        )?;
-        Ok(Doc::from(tree, checkpoint.next)?)
+        Ok(version::doc(&self.objects, &head)?)
     }
 }
 
@@ -183,6 +175,7 @@ mod test {
     use stepanova_core::glyph::Paint;
     use stepanova_core::glyph::Spot;
     use stepanova_core::glyph::Stroke;
+    use stepanova_core::glyph::Tree;
     use stepanova_core::hash::DeviceID;
     use stepanova_core::hash::DocID;
     use stepanova_core::richtext::Block;
@@ -191,6 +184,7 @@ mod test {
     use stepanova_core::session::Session;
     use stepanova_core::session::Stage;
     use stepanova_core::session::Turn;
+    use stepanova_core::version::Head;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
     use stepanova_core::wire::Request;

@@ -41,6 +41,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::objects::Objects;
+use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
@@ -286,14 +287,9 @@ impl Service {
         let Some(base) = base else {
             return Ok(true);
         };
-        let mut at = Some(head);
-        while let Some(hash) = at.filter(|hash| *hash != base) {
-            let Ok(bytes) = self.objects.read(&hash) else {
-                return Ok(false);
-            };
-            at = open::<Head>(&bytes)?.parent;
-        }
-        Ok(at.is_some())
+        let found = version::ancestry(&self.objects, head)
+            .find(|step| !matches!(step, Ok((hash, _)) if *hash != base));
+        Ok(found.transpose()?.is_some())
     }
 
     /// Whether the server holds checkpoint `head` and its tree.

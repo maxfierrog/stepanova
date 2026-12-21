@@ -22,6 +22,7 @@ pub mod objects;
 pub mod path;
 pub mod portal;
 pub mod profile;
+pub mod richtext;
 pub mod version;
 pub mod wire;
 

@@ -401,9 +401,7 @@ mod test {
             .map(|step| step.unwrap().0)
             .collect();
         assert_eq!(walked, [second, first], "the lost one ends it");
-        let shard = dir
-            .join(&first.to_string()[..2])
-            .join(first.to_string());
+        let shard = objects.path(&first);
         let locked = fs::Permissions::from_mode(0o000);
         fs::set_permissions(&shard, locked).unwrap();
         let steps: Vec<_> = ancestry(&objects, second).collect();

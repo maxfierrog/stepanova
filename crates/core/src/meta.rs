@@ -320,7 +320,10 @@ impl Decode for Meta {
             Some(_) => ext.without(MINTS),
             None => ext,
         };
-        let links = ext.get(LINKS).and_then(links);
+        let links = ext
+            .get(LINKS)
+            .and_then(links)
+            .filter(|list| !list.is_empty());
         let ext = match links {
             Some(_) => ext.without(LINKS),
             None => ext,

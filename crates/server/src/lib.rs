@@ -11,6 +11,7 @@
 
 pub mod db;
 pub mod http;
+pub mod reply;
 
 use std::fs;
 use std::path::Path;

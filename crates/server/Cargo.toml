@@ -15,6 +15,7 @@ rusqlite.workspace = true
 axum.workspace = true
 tokio.workspace = true
 clap.workspace = true
+pulldown-cmark.workspace = true
 
 [dev-dependencies]
 ureq.workspace = true

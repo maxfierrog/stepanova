@@ -381,13 +381,7 @@ impl App {
             },
             Report::Filed(doc, meta) => {
                 self.shelf.file(doc, *meta, None);
-                let thumbs = self.settings.thumbs();
-                let library = self.view == View::Library;
-                library.then(|| {
-                    self.shelf
-                        .fill(&self.ports, self.size, thumbs);
-                    (self.area(), Class::Ui)
-                })
+                self.refile(doc)
             },
             Report::Answered(asked, state) => self.answered(&asked, state),
             Report::Link(online) => {
@@ -413,8 +407,21 @@ impl App {
             return damage.filter(|_| self.view == View::Note);
         }
         let meta = self.shelf.filed(asked.doc)?;
-        desk::closed(asked, state.ended()?, meta, &self.ports);
-        None
+        desk::closed(asked, state.ended()?, meta, &self.ports)?;
+        self.refile(asked.doc)
+    }
+
+    /// Draws `doc`'s preview again, its content changed away from the
+    /// desk: at once if the library shows, else when it next does.
+    fn refile(&mut self, doc: DocID) -> Damage {
+        self.shelf.stale(doc);
+        let library = self.view == View::Library;
+        library.then(|| {
+            let thumbs = self.settings.thumbs();
+            self.shelf
+                .fill(&self.ports, self.size, thumbs);
+            (self.area(), Class::Ui)
+        })
     }
 
     fn tap(&mut self, at: Point) -> Damage {
@@ -2037,6 +2044,10 @@ mod test {
         assert_eq!(words[0], doc.to_string());
         app.leave(None);
         app.go(View::Library);
+        let waiting = app
+            .shelf
+            .preview(doc)
+            .expect("the tile, waiting");
         let answer = Answer {
             reply: session::Reply {
                 blocks: Vec::new(),
@@ -2061,6 +2072,11 @@ mod test {
             listed.trim().is_empty(),
             "nothing awaits: {listed}"
         );
+        let answered = app
+            .shelf
+            .preview(doc)
+            .expect("the tile, answered");
+        assert_ne!(answered, waiting, "drawn again");
         fs::remove_dir_all(dir).unwrap();
     }
 

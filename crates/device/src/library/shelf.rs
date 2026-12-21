@@ -196,6 +196,20 @@ impl Shelf {
         }
     }
 
+    /// The preview of `doc` the grid shows, if it is drawn.
+    #[cfg(test)]
+    pub(crate) fn preview(&self, doc: DocID) -> Option<Picture> {
+        self.previews
+            .get(&doc)
+            .map(|preview| preview.full.clone())
+    }
+
+    /// Forgets the preview of `doc`, whose content changed away from the
+    /// desk, for the next fill to draw it again.
+    pub(crate) fn stale(&mut self, doc: DocID) {
+        self.previews.remove(&doc);
+    }
+
     /// Draws the previews still missing, on a `size` screen, showing what
     /// `thumbs` says: the first page or screen, or the last one left.
     pub(crate) fn fill(

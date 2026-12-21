@@ -480,11 +480,12 @@ fn agent<I>(
         .into_iter()
         .chain(params)
         .collect();
+    let closed = stack(Axis::Vertical, tools.into_iter());
     let stack = stack(Axis::Vertical, slots.iter().copied());
     let (w, h) = stack.size;
     let grip = Id::Grip(Bar::Agent).into();
     if !kit.panels.agent {
-        let y = (size.1 - h) / 2;
+        let y = (size.1 - closed.size.1) / 2;
         let frame = Area::sized(size.0 - TAB, y, TAB + OUTLINE, TAB);
         let icon = (kit.held == Tool::Cutoff).then_some(Icon::Cutoff);
         widget::tab(scene, grip, frame, Edge::Right, icon);

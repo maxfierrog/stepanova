@@ -63,14 +63,10 @@ pub(crate) fn view<I>(
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
-    scene.target(
-        Id::Outside.into(),
-        Area::sized(0, 0, size.0, size.1),
-    );
     let id = Id::Card.into();
     let card = place(size, thumb, about.facts.len());
     let (x, y, _, _) = card.bounds().unwrap_or_default();
-    widget::card(scene, id, card);
+    widget::modal(scene, size, (Id::Outside.into(), id), card);
     let title = Area::sized(x + 40, y + 30, WIDTH - 136, 53);
     let look = Look::Label {
         text: about.title.clone(),

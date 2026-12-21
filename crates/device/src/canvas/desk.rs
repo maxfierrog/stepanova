@@ -69,8 +69,8 @@ const QUIET: Duration = Duration::from_secs(60);
 
 /// The open note and the instruments.
 pub(crate) struct Desk {
-    versions: Option<Versions>,
     reading: Option<Reading>,
+    card: Option<Card>,
     past: Option<Past>,
     entry: Entry,
     note: Note,
@@ -89,6 +89,13 @@ pub(crate) enum Revised {
 }
 
 /* STRUCTURES */
+
+/// The card open over the note, if any: one at a time, each closed by its
+/// close button, a tap outside it, or leaving the note.
+enum Card {
+    Versions(Versions),
+    Outline,
+}
 
 /// A past version on view, read-only, in place of the working copy: the
 /// version at place `n` in the history.
@@ -116,9 +123,9 @@ impl Desk {
             entry: Entry::blank(),
             note: Note::default(),
             kit: Kit::default(),
-            versions: None,
             reading: None,
             past: None,
+            card: None,
             open: false,
         }
     }
@@ -127,7 +134,7 @@ impl Desk {
     pub(crate) fn blank(&mut self) {
         self.entry = Entry::blank();
         self.note = Note::default();
-        self.versions = None;
+        self.card = None;
         self.reading = None;
         self.past = None;
         self.open = true;
@@ -160,7 +167,7 @@ impl Desk {
             edited: None,
             head: None,
         };
-        self.versions = None;
+        self.card = None;
         self.past = None;
         self.reading = book.map(Reading::new);
         let layout = self
@@ -200,8 +207,8 @@ impl Desk {
         if id == outline::Id::Card {
             return None;
         }
-        let reading = self.reading.as_mut()?;
-        reading.outline = false;
+        self.card = None;
+        let reading = self.reading.as_ref()?;
         let outline::Id::Entry(n) = id else {
             return None;
         };
@@ -296,8 +303,10 @@ impl Desk {
         match id {
             panels::Id::Paging(turn) => self.turn(turn, ports, size),
             panels::Id::Contents => {
-                let reading = self.reading.as_mut()?;
-                reading.outline = !reading.contents().is_empty();
+                let reading = self.reading.as_ref()?;
+                if !reading.contents().is_empty() {
+                    self.card = Some(Card::Outline);
+                }
                 None
             },
             panels::Id::Undo | panels::Id::Redo if !self.editable() => None,
@@ -397,7 +406,7 @@ impl Desk {
             },
             (None, Open::Last) => preview(&self.note, view, size.0),
         });
-        self.versions = None;
+        self.card = None;
         self.reading = None;
         self.past = None;
         Some((doc, self.entry.meta.clone(), picture))
@@ -418,7 +427,7 @@ impl Desk {
             .doc
             .and_then(|doc| ports.head(doc))
             .zip(print);
-        self.versions = Some(Versions::default());
+        self.card = Some(Card::Versions(Versions::default()));
     }
 
     /// Applies a tap on the Versions overlay, on a `size` screen.
@@ -428,11 +437,11 @@ impl Desk {
         ports: &mut Ports,
         size: (i32, i32),
     ) -> Revised {
-        let Some(mut overlay) = self.versions.take() else {
+        let Some(Card::Versions(mut overlay)) = self.card.take() else {
             return Revised::Drawn(None);
         };
         let ask = overlay.tap(id, &self.timeline());
-        self.versions = Some(overlay);
+        self.card = Some(Card::Versions(overlay));
         let drawn = match ask {
             Ask::Mint(bump, message) => {
                 self.mint(bump, message, ports);
@@ -445,7 +454,7 @@ impl Desk {
             Ask::View(n) => self.visit(Some(n), ports, size),
             Ask::Working => self.visit(None, ports, size),
             Ask::Close => {
-                self.versions = None;
+                self.card = None;
                 None
             },
             Ask::Nothing => None,
@@ -465,18 +474,16 @@ impl Desk {
     {
         let past = self.past.is_some();
         panels::view(scene, size, &self.kit, self.paging(), past);
-        if let Some(overlay) = &self.versions {
-            overlay.view(scene, size, &self.timeline());
-        }
-        let view = self.note.view();
-        if let Some(reading) = self
-            .reading
-            .as_ref()
-            .filter(|r| r.outline)
-        {
-            let (title, page) =
-                (&self.entry.meta.title, reading.current(&view));
-            outline::view(scene, size, title, reading.contents(), page);
+        let title = &self.entry.meta.title;
+        match (&self.card, &self.reading) {
+            (Some(Card::Versions(overlay)), _) => {
+                overlay.view(scene, size, &self.timeline());
+            },
+            (Some(Card::Outline), Some(reading)) => {
+                let page = reading.current(&self.note.view());
+                outline::view(scene, size, title, reading.contents(), page);
+            },
+            _ => {},
         }
     }
 
@@ -927,27 +934,12 @@ pub(crate) mod test {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
         let size = (1620, 2160);
-        desk.reading
-            .as_mut()
-            .unwrap()
-            .outline = true;
+        desk.card = Some(Card::Outline);
         desk.choose(outline::Id::Card, &ports, size);
-        assert!(
-            desk.reading
-                .as_ref()
-                .unwrap()
-                .outline,
-            "a tap on the card keeps it"
-        );
+        let open = |desk: &Desk| matches!(desk.card, Some(Card::Outline));
+        assert!(open(&desk), "a tap on the card keeps it");
         desk.choose(outline::Id::Outside, &ports, size);
-        assert!(
-            !desk
-                .reading
-                .as_ref()
-                .unwrap()
-                .outline,
-            "a tap outside closes it"
-        );
+        assert!(!open(&desk), "a tap outside closes it");
     }
 
     #[test]

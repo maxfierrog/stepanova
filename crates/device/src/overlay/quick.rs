@@ -146,16 +146,11 @@ pub(crate) fn view<I>(scene: &mut Scene<I>, size: (i32, i32), facts: &Facts)
 where
     I: Copy + Eq + Hash + From<Id>,
 {
-    let screen = Area::sized(0, 0, size.0, size.1);
-    scene.target(Id::Outside.into(), screen);
-    scene.hole(screen);
     let x = (size.0 - CARD.0) / 2;
     let y = (size.1 - CARD.1) / 2;
     let card = Area::sized(x, y, CARD.0, CARD.1);
     let id = Id::Card.into();
-    fill(scene, id, card, PAPER, RADIUS_L);
-    ring(scene, id, card, LINE_STRONG, STROKE_DEFAULT);
-    scene.target(id, card);
+    widget::modal(scene, size, (Id::Outside.into(), id), card);
     let at =
         |dx: i32, dy: i32, w: i32, h: i32| Area::sized(x + dx, y + dy, w, h);
     battery(scene, facts, &at);

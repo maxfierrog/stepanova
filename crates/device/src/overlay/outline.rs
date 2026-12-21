@@ -20,7 +20,6 @@ use crate::ui::token::FILL_INVERSE;
 use crate::ui::token::SMALL;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::TITLE;
 use crate::ui::token::Type;
 use crate::ui::widget;
 
@@ -61,9 +60,6 @@ pub(crate) fn view<I>(
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
-    let screen = Area::sized(0, 0, size.0, size.1);
-    scene.hole(screen);
-    scene.target(Id::Outside.into(), screen);
     let room = size.1 - 2 * MARGIN - HEADER - FOOT;
     let current = section(entries, page);
     let shown: Vec<(usize, &Heading, i32)> = entries
@@ -84,8 +80,17 @@ pub(crate) fn view<I>(
     let x = (size.0 - WIDTH) / 2;
     let y = (size.1 - card_height) / 2;
     let card = Area::sized(x, y, WIDTH, card_height);
-    frame(scene, card);
-    header(scene, (x, y), title);
+    let card_id = Id::Card.into();
+    widget::modal(scene, size, (Id::Outside.into(), card_id), card);
+    let right = x + WIDTH - 30;
+    let ids = (card_id, Id::Close.into());
+    widget::header(
+        scene,
+        ids,
+        (x + 58, y + 42),
+        right,
+        ("Outline", title),
+    );
     shown
         .into_iter()
         .for_each(|(n, entry, top)| {
@@ -132,27 +137,6 @@ fn height(entry: &Heading) -> i32 {
         0 => ROW,
         _ => NESTED,
     }
-}
-
-fn frame<I>(scene: &mut Scene<I>, card: Area)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    widget::card(scene, Id::Card.into(), card);
-}
-
-fn header<I>(scene: &mut Scene<I>, at: (i32, i32), title: &str)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let (x, y) = at;
-    let id = Id::Card.into();
-    let heading = Area::sized(x + 58, y + 42, WIDTH - 200, 53);
-    text(scene, id, heading, "Outline", TITLE, TEXT_PRIMARY);
-    let name = Area::sized(x + 58, y + 103, WIDTH - 200, 31);
-    text(scene, id, name, title, SMALL, TEXT_SECONDARY);
-    let close = (x + WIDTH - 2 - 28 - widget::CLOSE, y + 42);
-    widget::close(scene, Id::Close.into(), close);
 }
 
 fn row<I>(

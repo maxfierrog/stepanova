@@ -1,8 +1,8 @@
 //! # Reading Module
 //!
-//! An open PDF as it is read: its rendered pages, its outline and whether
-//! its card is open, and navigation over them as functions of the view. The
-//! page being read is the one at the reading margin. Every move to a page at
+//! An open PDF as it is read: its rendered pages, its outline, and
+//! navigation over them as functions of the view. The page being read is
+//! the one at the reading margin. Every move to a page at
 //! the same zoom goes through [`Reading::reach`], which moves the view by
 //! whole pixels, so the pages already rendered keep their pixels.
 
@@ -30,7 +30,6 @@ pub(crate) const MARGIN: (i32, i32) = (120, 40);
 /// The PDF being read.
 pub(crate) struct Reading {
     contents: Vec<Heading>,
-    pub(crate) outline: bool,
     pages: Pages,
 }
 
@@ -43,7 +42,6 @@ impl Reading {
         Self {
             contents: book.outline(),
             pages: Pages::new(book, layout),
-            outline: false,
         }
     }
 

@@ -47,7 +47,6 @@ use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::STROKE_THIN;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::TITLE;
 use crate::ui::token::Type;
 use crate::ui::widget;
 
@@ -186,9 +185,6 @@ impl Versions {
     ) where
         I: Copy + Eq + Hash + From<Id>,
     {
-        let screen = Area::sized(0, 0, size.0, size.1);
-        scene.hole(screen);
-        scene.target(Id::Outside.into(), screen);
         let acts = timeline.changed && timeline.past.is_none();
         let actions = if acts { ACTIONS } else { 0 };
         let bottom = match self.typing {
@@ -203,10 +199,12 @@ impl Versions {
         let height = 2 * TOP + HEADER + actions + ROW * rows.len() as i32;
         let x = (size.0 - WIDTH) / 2;
         let y = ((size.1 - height) / 2).min(bottom - height);
-        widget::card(
+        let card = Area::sized(x, y, WIDTH, height);
+        widget::modal(
             scene,
-            Id::Card.into(),
-            Area::sized(x, y, WIDTH, height),
+            size,
+            (Id::Outside.into(), Id::Card.into()),
+            card,
         );
         header(scene, (x, y), timeline.title);
         let top = y + TOP + HEADER;
@@ -349,31 +347,18 @@ fn rows(timeline: &Timeline) -> Vec<Row> {
         .collect()
 }
 
+/// The header, with the fork button beside the close button.
 fn header<I>(scene: &mut Scene<I>, at: (i32, i32), title: &str)
 where
     I: Copy + Eq + Hash + From<Id>,
 {
     let (x, y) = at;
-    let id = Id::Card.into();
-    let heading = Area::sized(x + LEFT, y + TOP, WIDTH - 300, 53);
-    text(
-        scene,
-        id,
-        heading,
-        "Versions",
-        TITLE,
-        TEXT_PRIMARY,
-    );
-    let name = Area::sized(x + LEFT, y + TOP + 61, WIDTH - 300, 31);
-    text(scene, id, name, title, SMALL, TEXT_SECONDARY);
-    let close = (x + WIDTH - RIGHT - widget::CLOSE, y + TOP);
-    widget::close(scene, Id::Close.into(), close);
-    let fork = Area::sized(
-        close.0 - 8 - widget::CLOSE,
-        y + TOP,
-        widget::CLOSE,
-        widget::CLOSE,
-    );
+    let right = x + WIDTH - RIGHT;
+    let words = ("Versions", title);
+    let ids = (Id::Card.into(), Id::Close.into());
+    widget::header(scene, ids, (x + LEFT, y + TOP), right, words);
+    let side = widget::CLOSE;
+    let fork = Area::sized(right - 2 * side - 8, y + TOP, side, side);
     let id = Id::Fork.into();
     scene.push(
         id,

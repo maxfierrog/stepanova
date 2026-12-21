@@ -39,6 +39,7 @@ use crate::ui::token::TEXT_DISABLED;
 use crate::ui::token::TEXT_INVERSE;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
+use crate::ui::token::TITLE;
 use crate::ui::token::Type;
 
 /* CONSTANTS */
@@ -215,6 +216,50 @@ pub(crate) fn item<I>(
     if mode != Mode::Greyed {
         scene.target(id, area);
     }
+}
+
+/// Adds a modal card at `area` on a `size` screen, answering taps as
+/// `card`: the screen beneath takes no ink, and a tap anywhere outside the
+/// card answers as `outside`.
+pub(crate) fn modal<I>(
+    scene: &mut Scene<I>,
+    size: (i32, i32),
+    (outside, id): (I, I),
+    area: Area,
+) where
+    I: Copy + Eq + Hash,
+{
+    let screen = Area::sized(0, 0, size.0, size.1);
+    scene.hole(screen);
+    scene.target(outside, screen);
+    card(scene, id, area);
+}
+
+/// The header of card `id`: `title` over `name` from `at`, and the close
+/// button `close` ending at `right`.
+pub(crate) fn header<I>(
+    scene: &mut Scene<I>,
+    (id, close_id): (I, I),
+    at: (i32, i32),
+    right: i32,
+    words: (&str, &str),
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y) = at;
+    let (title, name) = words;
+    let wide = right - x - 2 * CLOSE;
+    let label = |text: &str, kind, color| Look::Label {
+        text: text.to_owned(),
+        align: Align::Start,
+        color,
+        kind,
+    };
+    let heading = Area::sized(x, y, wide, 53);
+    scene.push(id, heading, label(title, TITLE, TEXT_PRIMARY));
+    let below = Area::sized(x, y + 61, wide, 31);
+    scene.push(id, below, label(name, SMALL, TEXT_SECONDARY));
+    close(scene, close_id, (right - CLOSE, y));
 }
 
 /// A floating card: paper ringed in a strong line, with a thin white margin

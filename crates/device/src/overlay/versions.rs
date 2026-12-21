@@ -109,11 +109,13 @@ pub(crate) enum Ask {
 
 /* API STRUCTURES */
 
-/// The overlay's own state: the message being typed for the next version.
+/// The overlay's own state: the message being typed for the next version,
+/// and how many versions the timeline is scrolled past.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Versions {
     message: String,
     typing: Typing,
+    skip: usize,
 }
 
 /// A document's history as the overlay shows it.
@@ -185,11 +187,7 @@ impl Versions {
             .typing
             .bottom(size, size.1 - MARGIN / 2)
             - MARGIN / 2;
-        let room = (bottom - MARGIN - HEADER - actions - 2 * TOP).max(ROW);
-        let rows: Vec<Row> = rows(timeline)
-            .into_iter()
-            .take((room / ROW) as usize)
-            .collect();
+        let rows = self.shown(size, timeline);
         let height = 2 * TOP + HEADER + actions + ROW * rows.len() as i32;
         let x = (size.0 - WIDTH) / 2;
         let y = ((size.1 - height) / 2).min(bottom - height);
@@ -229,11 +227,66 @@ impl Versions {
         self.typing
             .view(scene, size, "Done", wrap);
     }
+
+    /// Scrolls the timeline after a drag of `dy` pixels down, on a `size`
+    /// screen. Returns whether it moved.
+    pub(crate) fn drag(
+        &mut self,
+        dy: i32,
+        size: (i32, i32),
+        timeline: &Timeline,
+    ) -> bool {
+        let before = self.skip;
+        let rows = widget::rows(dy, ROW);
+        self.skip = self
+            .skip
+            .saturating_add_signed(rows as isize);
+        self.skip = self
+            .skip
+            .min(self.most(size, timeline));
+        self.skip != before
+    }
 }
 
 /* Utilities for Versions */
 
 impl Versions {
+    /// The rows on the card: the working copy, pinned while it can be
+    /// minted, then as many of the rest as fit, past those scrolled.
+    fn shown(&self, size: (i32, i32), timeline: &Timeline) -> Vec<Row> {
+        let (fit, pinned) = self.fit(size, timeline);
+        let skip = self
+            .skip
+            .min(self.most(size, timeline));
+        let all = rows(timeline);
+        let rest = all.iter().skip(pinned + skip);
+        all.iter()
+            .take(pinned)
+            .chain(rest)
+            .take(fit)
+            .cloned()
+            .collect()
+    }
+
+    /// The most rows the timeline can be scrolled past.
+    fn most(&self, size: (i32, i32), timeline: &Timeline) -> usize {
+        let (fit, pinned) = self.fit(size, timeline);
+        let count = rows(timeline).len();
+        count.saturating_sub(fit.max(pinned))
+    }
+
+    /// How many rows fit on the card, and how many of them stay put.
+    fn fit(&self, size: (i32, i32), timeline: &Timeline) -> (usize, usize) {
+        let acts = timeline.changed && timeline.past.is_none();
+        let actions = if acts { ACTIONS } else { 0 };
+        let bottom = self
+            .typing
+            .bottom(size, size.1 - MARGIN / 2)
+            - MARGIN / 2;
+        let room = (bottom - MARGIN - HEADER - actions - 2 * TOP).max(ROW);
+        ((room / ROW) as usize, usize::from(acts))
+    }
+
     fn press(&mut self, key: Key) -> Ask {
         self.typing
             .press(key, &mut self.message);
@@ -466,6 +519,8 @@ where
 mod test {
     use super::*;
 
+    use std::collections::HashSet;
+
     use stepanova_core::hash::Hash as Digest;
     use stepanova_core::version::Stamp;
 
@@ -545,6 +600,44 @@ mod test {
             Ask::View(2)
         );
         assert_eq!(versions.tap(Id::Outside, &timeline), Ask::Close);
+    }
+
+    #[test]
+    fn every_version_can_be_reached_by_scrolling() {
+        let mints = mints(30);
+        let timeline = Timeline {
+            title: "Lecture notes",
+            mints: &mints,
+            changed: true,
+            past: None,
+        };
+        let size = (1620, 2160);
+        let mut versions = Versions::default();
+        let mut seen = HashSet::new();
+        let mut moved = true;
+        while moved {
+            let mut scene: Scene<Id> = Scene::new();
+            versions.view(&mut scene, size, &timeline);
+            (0..30)
+                .filter(|n| {
+                    scene
+                        .find(Id::Version(*n))
+                        .is_some()
+                })
+                .for_each(|n| {
+                    seen.insert(n);
+                });
+            assert!(
+                scene.find(Id::Working).is_some(),
+                "the working copy stays"
+            );
+            moved = versions.drag(-ROW * 3, size, &timeline);
+        }
+        assert_eq!(seen.len(), 30, "every version");
+        assert!(
+            !versions.drag(-ROW, size, &timeline),
+            "no further"
+        );
     }
 
     #[test]

@@ -889,6 +889,13 @@ where
     .for_each(|bar| scene.push(id, bar, Look::fill(LINE_STRONG, 0.0)));
 }
 
+/// The rows of `height` pixels a drag of `dy` pixels down scrolls a list:
+/// as many as it nearly covers, at least one, down the list if it went up.
+pub(crate) fn rows(dy: i32, height: i32) -> i32 {
+    let rows = ((dy.abs() + height / 2) / height).max(1);
+    if dy < 0 { rows } else { -rows }
+}
+
 /// The width `text` takes in `kind`, in whole pixels.
 pub(crate) fn measure(text: &str, kind: Type) -> i32 {
     Line::new(text, kind.size, kind.weight)

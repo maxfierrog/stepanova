@@ -307,6 +307,9 @@ impl Shelf {
         ports: &mut Ports,
         size: (i32, i32),
     ) -> Outcome {
+        if self.about.is_some() {
+            return Outcome::Drawn(None);
+        }
         if dy.abs() <= dx.abs() {
             let moved = self.turn(dx < 0);
             return self.turned(moved, ports, size);
@@ -346,12 +349,12 @@ impl Shelf {
     /// Returns whether it moved.
     pub(crate) fn scroll(&mut self, dy: i32, size: (i32, i32)) -> bool {
         if self.screen == 0 {
-            let rows = rows(dy, search::RESULT);
+            let rows = widget::rows(dy, search::RESULT);
             return self
                 .search
                 .scroll(rows, self.catalog.recent(), size);
         }
-        let rows = rows(dy, grid::ROW);
+        let rows = widget::rows(dy, grid::ROW);
         let (columns, _) = grid::fits(size);
         let before = self.first(size);
         let top = before / columns.max(1);
@@ -635,13 +638,6 @@ impl Shelf {
             })
             .collect()
     }
-}
-
-/// The rows of `height` pixels a drag of `dy` pixels down scrolls: as many
-/// as it nearly covers, at least one, down the list if it went up.
-fn rows(dy: i32, height: i32) -> i32 {
-    let rows = ((dy.abs() + height / 2) / height).max(1);
-    if dy < 0 { rows } else { -rows }
 }
 
 /// The screen indicator at the bottom centre of a `size` screen, the

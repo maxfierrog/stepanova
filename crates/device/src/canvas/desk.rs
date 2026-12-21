@@ -637,13 +637,28 @@ impl Desk {
         }
     }
 
-    /// Moves the view after a pinch. Returns whether it changed.
+    /// Scrolls the card over the note, if it scrolls, after a drag of `dy`
+    /// pixels down on a `size` screen; the note itself moves with two
+    /// fingers.
+    pub(crate) fn drag(&mut self, dy: i32, size: (i32, i32)) {
+        let Some(Card::Versions(mut versions)) = self.card.take() else {
+            return;
+        };
+        versions.drag(dy, size, &self.timeline());
+        self.card = Some(Card::Versions(versions));
+    }
+
+    /// Moves the view after a pinch, unless a card is over the note.
+    /// Returns whether it changed.
     pub(crate) fn pinch(
         &mut self,
         from: [Point; 2],
         to: [Point; 2],
         ports: &Ports,
     ) -> bool {
+        if self.card.is_some() {
+            return false;
+        }
         let view = self.note.view().pinch(from, to);
         if view == self.note.view() {
             return false;

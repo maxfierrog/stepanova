@@ -422,17 +422,25 @@ impl App {
         }
     }
 
-    /// A drag scrolls the library by whole rows: at least one, more for a
-    /// longer drag, against the finger's direction.
+    /// A drag scrolls a list by whole rows: at least one, more for a
+    /// longer drag, against the finger's direction. Quick settings take
+    /// none.
     fn drag(&mut self, from: Point, to: Point) -> Damage {
         let (dx, dy) = (to.x - from.x, to.y - from.y);
-        if self.view != View::Library {
-            return None;
+        match (self.view, self.quick) {
+            (_, true) => None,
+            (View::Library, _) => {
+                let outcome =
+                    self.shelf
+                        .drag((dx, dy), &mut self.ports, self.size);
+                self.follow(outcome)
+            },
+            (View::Note, _) => {
+                self.desk.drag(dy, self.size);
+                None
+            },
+            _ => None,
         }
-        let outcome = self
-            .shelf
-            .drag((dx, dy), &mut self.ports, self.size);
-        self.follow(outcome)
     }
 
     /// Does what an area asked after a tap.
@@ -450,7 +458,7 @@ impl App {
     }
 
     fn pinch(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
-        let note = self.view == View::Note;
+        let note = self.view == View::Note && !self.quick;
         let moved = note
             && self
                 .desk
@@ -1711,6 +1719,30 @@ mod test {
         let _ = fs::remove_dir_all(dir);
         assert_eq!(shelved, 0, "no entry without a document");
         assert_eq!(still, Some(note), "the note stays open");
+    }
+
+    #[test]
+    fn a_drag_under_the_about_card_moves_nothing() {
+        let mut app = shelved(14);
+        let doc = |n| Id::from(grid::Id::Doc(DocID::new([n; 16])));
+        let at = find(&app, doc(0)).unwrap();
+        act(&mut app, Event::Press(at).into());
+        let about = find(&app, Id::from(select::Id::About)).unwrap();
+        act(&mut app, Report::Tap(about));
+        let close = Id::from(about::Id::Close);
+        assert!(
+            find(&app, close).is_some(),
+            "the About card is up"
+        );
+        let up = Event::Drag {
+            from: Point::new(800, 1500),
+            to: Point::new(800, 700),
+        };
+        act(&mut app, up.into());
+        assert!(find(&app, close).is_some(), "the card stays");
+        let shut = find(&app, close).unwrap();
+        act(&mut app, Report::Tap(shut));
+        assert_eq!(find(&app, doc(0)), Some(at), "the grid stays");
     }
 
     #[test]

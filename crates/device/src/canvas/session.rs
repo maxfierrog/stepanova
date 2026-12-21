@@ -5,8 +5,10 @@
 //! takes writing it reaches well below the writing, growing a screen at a
 //! time, and once sent it closes just under its cut, or under its writing
 //! if any is lower. An answer's box, and
-//! the sheet a sent question waits on, have no outline. A question's cut
-//! is drawn where it was drawn, as a black line. Each turn is a
+//! the sheet a sent question waits on, have no outline; the sheet shows
+//! the grey line naming the model tier and effort asked, over a progress
+//! mark. A question's cut is drawn where it was drawn, as a black line.
+//! Everything scales with the view. Each turn is a
 //! frame whose writing is in its own space. Sizes follow the session's
 //! width, so a session looks the same whatever width it was made at.
 
@@ -36,13 +38,19 @@ use crate::ui::geom::Point;
 use crate::ui::paint::Strip;
 use crate::ui::pixels::BLACK;
 use crate::ui::pixels::Op;
+use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
+use crate::ui::token::CAPTION;
 use crate::ui::token::GROUND;
+use crate::ui::token::ICON_DEFAULT;
+use crate::ui::token::ICON_MUTED;
 use crate::ui::token::LINE_DEFAULT;
 use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_L;
 use crate::ui::token::STROKE_DEFAULT;
+use crate::ui::token::TEXT_SECONDARY;
+use crate::ui::token::Type;
 use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
@@ -69,6 +77,10 @@ const BELOW: i64 = 55;
 const AFTER: i64 = 16;
 /// The radius, in pixels, of a cut's line.
 const CUT: i32 = 1;
+/// How far a sheet's grey line and progress mark are set in.
+const INSET: i64 = 60;
+/// The progress mark's dots, darkest first; the last is no token's grey.
+const DOTS: [u8; 3] = [ICON_DEFAULT, ICON_MUTED, 199];
 
 /* API STRUCTURES */
 
@@ -83,10 +95,13 @@ pub(crate) struct Turns {
 /* STRUCTURES */
 
 /// A box on the ground, in document space: outlined if it is a
-/// question's, with its cut, if any.
+/// question's, with its cut, if any, and its grey line, over a progress
+/// mark if it waits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Bubble {
+    line: Option<String>,
     cut: Vec<geom::Point>,
+    waits: bool,
     rect: Rect,
     ring: bool,
 }
@@ -174,6 +189,9 @@ impl Turns {
                     scene.push((), area, ring);
                 }
             });
+        self.bubbles
+            .iter()
+            .for_each(|bubble| self.mark(bubble, view, &mut scene));
         strip.draw(&scene);
         let px = &mut strip.pixels();
         self.bubbles
@@ -182,6 +200,36 @@ impl Turns {
             .for_each(|pair| {
                 let (a, b) = (view.px(pair[0]), view.px(pair[1]));
                 px.segment((a, CUT), (b, CUT), Op::Set(BLACK), &[]);
+            });
+    }
+}
+
+impl Turns {
+    /// Adds the grey line of `bubble`, and its progress mark if it waits,
+    /// as `view` shows them, as in the design: set in from its corner.
+    fn mark(&self, bubble: &Bubble, view: &Viewport, scene: &mut Scene<()>) {
+        let scale = |n: i64| view.length(Sp(n * self.width.0 / DESIGN));
+        let (x, y) = {
+            let corner = view.px(bubble.rect.min);
+            (corner.x + scale(INSET), corner.y)
+        };
+        if let Some(line) = &bubble.line {
+            let kind =
+                Type::new(CAPTION.size * scale(1000) as f32 / 1000.0, 400.0);
+            let w = view.length(Sp(bubble.rect.max.x.0 - bubble.rect.min.x.0));
+            let area =
+                Area::sized(x, y + scale(40), w - 2 * scale(INSET), scale(27));
+            let look = Look::label(line, kind, TEXT_SECONDARY, Align::Start);
+            scene.push((), area, look);
+        }
+        DOTS.iter()
+            .zip(0..)
+            .filter(|_| bubble.waits)
+            .for_each(|(color, n)| {
+                let (r, gap) = (scale(6), scale(35));
+                let at = (x + scale(4) + n * gap, y + scale(104));
+                let area = Area::sized(at.0, at.1, 2 * r, 2 * r);
+                scene.push((), area, Look::Disc { color: *color });
             });
     }
 }
@@ -200,7 +248,7 @@ impl Bubble {
                 min: at(self.rect.min),
                 max: at(self.rect.max),
             },
-            ring: self.ring,
+            ..self
         }
     }
 
@@ -307,13 +355,22 @@ fn boxes(
             min: geom::Point::default(),
         },
         cut: cut.to_vec(),
+        waits: false,
+        line: None,
         ring,
     };
     match doc.turn(id) {
-        Some(Turn::Ask(Stage::Pending { cut, .. })) => vec![
-            (Some(id), bubble(sent(&cut.line), &cut.line, true)),
-            (None, bubble(px(WAITING), &[], false)),
-        ],
+        Some(Turn::Ask(Stage::Pending { cut, .. })) => {
+            let waiting = Bubble {
+                line: Some(cut.params.label()),
+                waits: true,
+                ..bubble(px(WAITING), &[], false)
+            };
+            vec![
+                (Some(id), bubble(sent(&cut.line), &cut.line, true)),
+                (None, waiting),
+            ]
+        },
         Some(Turn::Ask(Stage::Answered { cut, .. })) => {
             vec![(Some(id), bubble(sent(&cut.line), &cut.line, true))]
         },
@@ -323,8 +380,12 @@ fn boxes(
         Some(Turn::Ask(Stage::Open)) => {
             vec![(Some(id), bubble(open(&[]), &[], true))]
         },
-        Some(Turn::Reply { .. }) => {
-            vec![(Some(id), bubble(px(WAITING), &[], false))]
+        Some(Turn::Reply { label }) => {
+            let reply = Bubble {
+                line: Some(label.clone()),
+                ..bubble(px(WAITING), &[], false)
+            };
+            vec![(Some(id), reply)]
         },
         None => Vec::new(),
     }

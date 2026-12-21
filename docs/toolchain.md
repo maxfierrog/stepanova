@@ -157,6 +157,11 @@ npm install --prefix ~/stepanova-mathjax mathjax-full@3
 cargo run -p stepanova-server -- serve --dir ~/stepanova-library --mathjax ~/stepanova-mathjax
 ```
 
+To try sessions on a device or the emulator without spending API credit,
+`serve --canned answer.md` answers every question with that file's
+Markdown, four seconds after it is asked, and takes precedence over the
+key.
+
 `STEPANOVA_MATHJAX=~/stepanova-mathjax cargo test -p stepanova-server` also
 runs the test that draws formulas with it.
 

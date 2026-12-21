@@ -3,21 +3,28 @@
 //! Entry point of the self-hosted Stepanova server: `serve` keeps the
 //! library in a directory and answers devices on an address, and, with an
 //! Anthropic API key in `ANTHROPIC_API_KEY`, puts sessions' questions to
-//! Claude.
+//! Claude; or, for trying a device without spending API credit, answers
+//! each with the same canned Markdown.
 
 use std::env;
+use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
 
 use anyhow::Result;
+use anyhow::bail;
 use clap::Parser;
 use clap::Subcommand;
 use stepanova_core::VERSION;
 use stepanova_server::Service;
 use stepanova_server::agent::Prompt;
 use stepanova_server::claude::Claude;
+use stepanova_server::claude::Completion;
 use stepanova_server::claude::Models;
 use stepanova_server::http;
 use stepanova_server::math::MathJax;
@@ -25,6 +32,9 @@ use stepanova_server::math::MathJax;
 /* CONSTANTS */
 
 const KEY: &str = "ANTHROPIC_API_KEY";
+/// How long a canned answer takes.
+const CANNED: Duration = Duration::from_secs(4);
+const STEP: Duration = Duration::from_millis(100);
 
 /* ENUMERATIONS */
 
@@ -52,6 +62,10 @@ enum Command {
         /// `node_modules/mathjax-full`), to draw the agent's formulas.
         #[arg(long)]
         mathjax: Option<PathBuf>,
+        /// Answers every question with the Markdown in this file, a few
+        /// seconds after it is asked, instead of asking a model.
+        #[arg(long)]
+        canned: Option<PathBuf>,
     },
 }
 
@@ -76,6 +90,7 @@ async fn main() -> Result<()> {
             balanced,
             mathjax,
             address,
+            canned,
             fast,
             dir,
         } => {
@@ -85,15 +100,22 @@ async fn main() -> Result<()> {
                 fast,
             };
             let service = Service::open(&dir)?;
-            let service = match env::var(KEY) {
-                Ok(key) => {
+            let service = match (canned, env::var(KEY)) {
+                (Some(path), _) => {
+                    let markdown = fs::read_to_string(path)?;
+                    let answerer = move |_: &Prompt, stop: &AtomicBool| {
+                        can(&markdown, stop)
+                    };
+                    service.answering(Arc::new(answerer))
+                },
+                (None, Ok(key)) => {
                     let claude = Claude::new(key, models)?;
                     let answerer = move |prompt: &Prompt, stop: &AtomicBool| {
                         claude.complete(prompt, stop)
                     };
                     service.answering(Arc::new(answerer))
                 },
-                Err(_) => {
+                (None, Err(_)) => {
                     println!("stepanova-server: {KEY} is not set; no agent");
                     service
                 },
@@ -112,4 +134,21 @@ async fn main() -> Result<()> {
             http::serve(service, listener).await
         },
     }
+}
+
+/// `markdown` as the model's answer, after [`CANNED`], unless `stop` is
+/// set meanwhile.
+fn can(markdown: &str, stop: &AtomicBool) -> Result<Completion> {
+    let steps = CANNED.as_millis() / STEP.as_millis();
+    (0..steps).try_for_each(|_| {
+        if stop.load(Ordering::Relaxed) {
+            bail!("Taken back.");
+        }
+        thread::sleep(STEP);
+        Ok(())
+    })?;
+    Ok(Completion {
+        markdown: markdown.to_owned(),
+        model: "canned".into(),
+    })
 }

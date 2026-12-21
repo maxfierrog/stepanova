@@ -192,6 +192,7 @@ enum Card {
 /// A past version on view, read-only, in place of the working copy: what
 /// checkpoint `head` holds.
 struct Past {
+    turns: Option<Turns>,
     head: Digest,
     note: Note,
 }
@@ -352,6 +353,10 @@ impl Desk {
             Paper::Book(reading) => reading.prepare(&view, frame, ports),
             Paper::Session(turns) => turns.develop(ports),
             Paper::Note => {},
+        }
+        let past = self.sheet.past.as_mut();
+        if let Some(turns) = past.and_then(|past| past.turns.as_mut()) {
+            turns.develop(ports);
         }
     }
 
@@ -557,7 +562,11 @@ impl Desk {
         let note = Note::open(version, layout);
         let head = origin.version.head;
         self.sheet = Sheet {
-            past: Some(Past { note, head }),
+            past: Some(Past {
+                turns: None,
+                note,
+                head,
+            }),
             open: true,
             gone: true,
             paper,
@@ -574,8 +583,7 @@ impl Desk {
         if owner == GlyphID::ROOT {
             return Some(geom::Point::default());
         }
-        self.sheet
-            .paper
+        self.shown()
             .layout()?
             .offset(owner)
     }
@@ -1425,13 +1433,17 @@ impl Desk {
     /// boxes, then stamps the strokes.
     pub(crate) fn paint(&self, strip: &mut Strip) {
         let view = self.sheet.note.view();
+        let past = self.sheet.past.as_ref();
+        let shown = past.and_then(|past| past.turns.as_ref());
         match &self.sheet.paper {
             Paper::Book(reading) => {
                 reading
                     .pages()
                     .paint(&view, &mut strip.pixels());
             },
-            Paper::Session(turns) => turns.paint(&view, strip),
+            Paper::Session(turns) => shown
+                .unwrap_or(turns)
+                .paint(&view, strip),
             Paper::Note => {},
         }
         let px = &mut strip.pixels();
@@ -1616,11 +1628,18 @@ impl Desk {
         if self.shows(head) || (head.is_none() && self.sheet.gone) {
             return None;
         }
-        let layout = self.sheet.paper.layout();
+        let session = matches!(self.sheet.paper, Paper::Session(_));
         let past = version.map(|(head, doc)| {
+            let turns = session
+                .then(|| Turns::new(&doc, None))
+                .flatten();
+            let layout = match &turns {
+                Some(turns) => Some(turns.shared()),
+                None => self.sheet.paper.layout(),
+            };
             let mut note = Note::open(doc, layout);
             note.look(self.sheet.note.view());
-            Past { note, head }
+            Past { turns, note, head }
         });
         self.sheet.past = past;
         self.sheet.chosen = None;
@@ -1784,6 +1803,8 @@ fn linked(tree: &Tree) -> bool {
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
+
+    use crate::ui::pixels::BLACK;
 
     use crate::ui::token::GROUND;
 
@@ -2488,6 +2509,34 @@ pub(crate) mod test {
         ink.push(Point::new(x0, y0), 100);
         ink.push(Point::new(x1, y1), 100);
         ink.glyph().unwrap()
+    }
+
+    #[test]
+    fn a_past_version_of_a_session_is_drawn_as_it_was() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = Desk::new();
+        desk.session(1620);
+        desk.link(true, &ports);
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        let before = desk.sheet.note.doc().clone();
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.retire(2, drawn(&desk, (150, 700), (1400, 700)), &ports);
+        let black = |desk: &Desk| {
+            let area = Area::sized(0, 690, 1620, 20);
+            let mut strip = Strip::new(area, Class::Page);
+            desk.paint(&mut strip);
+            strip
+                .pixels
+                .iter()
+                .filter(|px| **px == BLACK)
+                .count()
+        };
+        desk.arrange();
+        assert!(black(&desk) > 1000, "the working copy's cut");
+        let head = Hash::of(b"before the cut");
+        desk.recall(Some((head, before)), &ports, (1620, 2160));
+        assert_eq!(black(&desk), 0, "the version before it has none");
     }
 
     #[test]

@@ -205,6 +205,11 @@ impl Note {
         self.fit(self.sunk.clone());
     }
 
+    /// Where its frames sit, if it has any.
+    pub(crate) fn layout(&self) -> Option<&Layout> {
+        self.layout.as_deref()
+    }
+
     /// Where the note is seen from.
     pub(crate) fn view(&self) -> Viewport {
         self.view

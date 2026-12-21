@@ -293,14 +293,10 @@ impl App {
                 .chain(reports.try_iter())
                 .collect();
             let stop = batch.iter().position(exit);
-            let mut damage: Vec<(Area, Class)> = batch
+            let taken = batch
                 .into_iter()
-                .take(stop.unwrap_or(usize::MAX))
-                .filter_map(|r| self.report(r))
-                .collect();
-            damage.extend(self.desk.arrange());
-            self.desk.save(&self.ports);
-            self.frame(damage);
+                .take(stop.unwrap_or(usize::MAX));
+            self.step(taken);
             self.due();
             if stop.is_some() {
                 self.after
@@ -786,6 +782,23 @@ impl App {
     }
 }
 
+/* Utilities for App: steps */
+
+impl App {
+    /// Takes in `reports`, one batch: what each changes, then the session's
+    /// turns arranged anew, the note's edits journaled, and the frame
+    /// shown.
+    fn step(&mut self, reports: impl IntoIterator<Item = Report>) {
+        let mut damage: Vec<(Area, Class)> = reports
+            .into_iter()
+            .filter_map(|report| self.report(report))
+            .collect();
+        damage.extend(self.desk.arrange());
+        self.desk.save(&self.ports);
+        self.frame(damage);
+    }
+}
+
 /* Utilities for App: frames */
 
 impl App {
@@ -1005,9 +1018,7 @@ mod test {
     }
 
     fn act(app: &mut App, report: Report) {
-        let damage = app.report(report);
-        app.desk.save(&app.ports);
-        app.frame(damage.into_iter().collect());
+        app.step([report]);
     }
 
     fn note() -> (App, Receiver<Input>, Receiver<Task>) {

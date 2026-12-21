@@ -49,13 +49,18 @@ pub(crate) struct Questions {
 /* IMPLEMENTATIONS */
 
 impl Questions {
-    /// The ticket of every question it lists.
-    pub(crate) fn tickets(&self) -> BTreeSet<Hash> {
-        self.asking
+    /// The ticket of every question it lists, with whether it is listed to
+    /// take back.
+    pub(crate) fn tickets(&self) -> BTreeSet<(Hash, bool)> {
+        let asking = self
+            .asking
             .iter()
-            .map(|asked| asked.ticket)
-            .chain(self.cancelling.iter().copied())
-            .collect()
+            .map(|asked| (asked.ticket, false));
+        let cancelling = self
+            .cancelling
+            .iter()
+            .map(|ticket| (*ticket, true));
+        asking.chain(cancelling).collect()
     }
 }
 

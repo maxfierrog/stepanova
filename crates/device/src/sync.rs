@@ -86,6 +86,10 @@ const WAITING: Duration = Duration::from_secs(60);
 /// The objects fetched for one document, by name.
 type Fetched = BTreeMap<Hash, Vec<u8>>;
 
+/// A question as the store lists it: its ticket, and whether it is listed
+/// to take back.
+type Listed = (Hash, bool);
+
 /* ENUMERATIONS */
 
 /// What the sync thread is asked to do. A pass runs them in the phases
@@ -116,12 +120,13 @@ pub(crate) struct Mirror {
     remote: Remote,
 }
 
-/// When each question the store lists is next put to the server: at once
-/// when it is new, then after a gap that grows by half with each asking,
-/// from [`ASKING`] to [`WAITING`].
+/// When each question the store lists, to ask or to take back, is next
+/// put to the server: at once when it is new to its list; [`ASKING`] after
+/// each asking the server is working on it; and otherwise after a gap that
+/// grows by half with each asking, from [`ASKING`] to [`WAITING`].
 #[derive(Default)]
 struct Pace {
-    due: BTreeMap<Hash, (Instant, Duration)>,
+    due: BTreeMap<Listed, (Instant, Duration)>,
 }
 
 /// What the feed says of one document, folded to the latest.
@@ -318,36 +323,45 @@ impl Mirror {
         listed
             .cancelling
             .iter()
-            .filter(|ticket| due.contains(ticket))
-            .try_for_each(|ticket| match self.cancel(*ticket) {
-                Err(e) if fatal(&e) => Err(e),
-                Err(e) => {
-                    say(format_args!(
-                        "stepanova: sync: cancel {ticket}: {e:#}"
-                    ));
-                    Ok(())
-                },
-                Ok(()) => Ok(()),
+            .filter(|ticket| due.contains(&(**ticket, true)))
+            .try_for_each(|ticket| {
+                let cancelled = self.cancel(*ticket);
+                pace.asked((*ticket, true), Instant::now(), false);
+                match cancelled {
+                    Err(e) if fatal(&e) => Err(e),
+                    Err(e) => {
+                        say(format_args!(
+                            "stepanova: sync: cancel {ticket}: {e:#}"
+                        ));
+                        Ok(())
+                    },
+                    Ok(()) => Ok(()),
+                }
             })?;
         listed
             .asking
             .iter()
-            .filter(|asked| due.contains(&asked.ticket))
+            .filter(|asked| due.contains(&(asked.ticket, false)))
             .filter(|asked| {
                 !listed
                     .cancelling
                     .contains(&asked.ticket)
             })
-            .try_for_each(|asked| match self.asked(*asked) {
-                Err(e) if fatal(&e) => Err(e),
-                Err(e) => {
-                    say(format_args!(
-                        "stepanova: sync: ask {asked}: {e:#}"
-                    ));
-                    self.refused(*asked, &e);
-                    Ok(())
-                },
-                Ok(()) => Ok(()),
+            .try_for_each(|asked| {
+                let working = self.asked(*asked);
+                let busy = matches!(working, Ok(true));
+                pace.asked((asked.ticket, false), Instant::now(), busy);
+                match working {
+                    Err(e) if fatal(&e) => Err(e),
+                    Err(e) => {
+                        say(format_args!(
+                            "stepanova: sync: ask {asked}: {e:#}"
+                        ));
+                        self.refused(*asked, &e);
+                        Ok(())
+                    },
+                    Ok(_) => Ok(()),
+                }
             })
     }
 
@@ -368,12 +382,13 @@ impl Mirror {
     /// Puts question `asked` to the server, from the version it was sent
     /// from, once the server holds that version (asked as the server
     /// alone knows it, whatever history the device keeps), reporting
-    /// whether it does yet, and reports its answer, its figures stored
+    /// whether it does yet and pushing its session again while it does
+    /// not, and reports its answer, its figures stored
     /// first, once the job is no longer running. Until then the question
     /// waits, asked again when due; so does an answer whose figures could
     /// not be held, which is paid for and fetched again rather than given
-    /// up.
-    fn asked(&self, asked: Asked) -> Result<()> {
+    /// up. Returns whether the server is working on it.
+    fn asked(&self, asked: Asked) -> Result<bool> {
         let Asked { version, doc, .. } = asked;
         let lacks = match self
             .remote
@@ -387,7 +402,14 @@ impl Mirror {
             .reports
             .send(Report::Backing(asked, waits));
         if waits {
-            return Ok(());
+            match self.push(doc) {
+                Err(e) if fatal(&e) => return Err(e),
+                Err(e) => {
+                    say(format_args!("stepanova: sync: push {doc}: {e:#}"))
+                },
+                Ok(()) => {},
+            }
+            return Ok(false);
         }
         let ask = Ask {
             ticket: asked.ticket,
@@ -403,7 +425,7 @@ impl Mirror {
             other => bail!("Unexpected answer: {other:?}"),
         };
         if state == JobState::Running {
-            return Ok(());
+            return Ok(true);
         }
         let held = match &state {
             JobState::Done(answer) => self.hold(asked.ticket, answer),
@@ -416,14 +438,14 @@ impl Mirror {
                 say(format_args!(
                     "stepanova: sync: hold {asked}: {e:#}"
                 ));
-                return Ok(());
+                return Ok(false);
             },
             Ok(()) => {},
         }
         let _ = self
             .reports
             .send(Report::Answered(asked, state));
-        Ok(())
+        Ok(false)
     }
 
     /// Stores the figures of `answer`, to `ticket`, that the device lacks,
@@ -738,41 +760,48 @@ impl Mirror {
 }
 
 impl Pace {
-    /// Those of `tickets`, every question listed, that are due `now`, noted
-    /// as asked then; every other question is forgotten.
+    /// Those of `listed`, every question listed, that are due `now`; every
+    /// other question is forgotten.
     fn take(
         &mut self,
-        tickets: &BTreeSet<Hash>,
+        listed: &BTreeSet<Listed>,
         now: Instant,
-    ) -> BTreeSet<Hash> {
+    ) -> BTreeSet<Listed> {
         self.due
-            .retain(|ticket, _| tickets.contains(ticket));
-        let due: BTreeSet<Hash> = tickets
+            .retain(|key, _| listed.contains(key));
+        listed
             .iter()
-            .filter(|ticket| {
+            .filter(|key| {
                 self.due
-                    .get(ticket)
+                    .get(key)
                     .is_none_or(|(at, _)| *at <= now)
             })
             .copied()
-            .collect();
-        due.iter().for_each(|ticket| {
-            let gap = self
-                .due
-                .get(ticket)
-                .map_or(ASKING, |(_, gap)| (*gap * 3 / 2).min(WAITING));
-            self.due
-                .insert(*ticket, (now + gap, gap));
-        });
-        due
+            .collect()
     }
 
-    /// How long after `now` the first of `tickets` is due; at once if one
-    /// is new, and [`POLL`] if there are none.
-    fn next(&self, tickets: &BTreeSet<Hash>, now: Instant) -> Duration {
-        tickets
+    /// Notes question `key` asked `now`, the server working on it if
+    /// `busy`.
+    fn asked(&mut self, key: Listed, now: Instant, busy: bool) {
+        let grown =
+            |(_, gap): &(Instant, Duration)| (*gap * 3 / 2).min(WAITING);
+        let gap = match busy {
+            false => self
+                .due
+                .get(&key)
+                .map_or(ASKING, grown),
+            true => ASKING,
+        };
+        self.due
+            .insert(key, (now + gap, gap));
+    }
+
+    /// How long after `now` the first of `listed` is due; at once if one is
+    /// new, and [`POLL`] if there are none.
+    fn next(&self, listed: &BTreeSet<Listed>, now: Instant) -> Duration {
+        listed
             .iter()
-            .map(|ticket| match self.due.get(ticket) {
+            .map(|key| match self.due.get(key) {
                 Some((at, _)) => at.saturating_duration_since(now),
                 None => Duration::ZERO,
             })
@@ -1289,28 +1318,27 @@ mod test {
         let mirror =
             Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
         passed(&mirror, &[], &mut cursor).unwrap();
-        passed(&mirror, &[], &mut cursor).unwrap();
         let early: Vec<Report> = answers.try_iter().collect();
-        assert!(
-            !early
-                .iter()
-                .any(|report| matches!(report, Report::Answered(..))),
-            "nothing asked from the first cut's version"
-        );
         let waits = |report: &Report| match report {
             Report::Backing(at, waits) => *at == asked && *waits,
             _ => false,
         };
         assert!(
-            !early.is_empty() && early.iter().all(waits),
-            "waiting to back up"
+            matches!(&early[..], [report] if waits(report)),
+            "nothing asked from the first cut's version: {}",
+            early.len()
+        );
+        assert_eq!(
+            held(&service, doc),
+            Some(v2),
+            "pushed as it waits"
         );
         let job = service.handle(Request::Job(asked.ticket));
         assert_eq!(
             job,
             Response::refused(Again::Never, "No such job.")
         );
-        let answered = reported(&mirror, &[Command::Push(doc)], &answers);
+        let answered = reported(&mirror, &[], &answers);
         let Some((_, JobState::Done(answer))) = answered else {
             panic!("an answer: {answered:?}");
         };
@@ -1574,11 +1602,12 @@ mod test {
     }
 
     #[test]
-    fn a_question_is_asked_at_once_then_less_and_less_often() {
+    fn a_question_is_asked_at_once_then_by_how_the_server_answers() {
         let (one, two) = (Hash::of(b"one"), Hash::of(b"two"));
+        let (asking, back) = ((one, false), (one, true));
         let start = Instant::now();
         let mut pace = Pace::default();
-        let both = BTreeSet::from([one, two]);
+        let both = BTreeSet::from([asking, (two, false)]);
         assert_eq!(
             pace.next(&BTreeSet::new(), start),
             POLL,
@@ -1590,16 +1619,21 @@ mod test {
             "new, at once"
         );
         assert_eq!(pace.take(&both, start), both);
-        assert_eq!(pace.next(&both, start), ASKING);
+        pace.asked(asking, start, false);
+        assert_eq!(
+            pace.next(&BTreeSet::from([asking]), start),
+            ASKING
+        );
         let soon = start + Duration::from_secs(1);
+        let only = BTreeSet::from([asking]);
         assert!(
-            pace.take(&both, soon).is_empty(),
+            pace.take(&only, soon).is_empty(),
             "not again so soon"
         );
         let gaps: Vec<Duration> = (0..12)
             .scan(start + ASKING, |at, _| {
-                pace.take(&BTreeSet::from([one]), *at);
-                let gap = pace.next(&BTreeSet::from([one]), *at);
+                pace.asked(asking, *at, false);
+                let gap = pace.next(&only, *at);
                 *at += gap;
                 Some(gap)
             })
@@ -1615,16 +1649,26 @@ mod test {
             "a minute at the most"
         );
         let later = start + Duration::from_secs(600);
+        pace.asked(asking, later, true);
         assert_eq!(
-            pace.take(&both, later),
-            BTreeSet::from([one, two]),
-            "both due"
+            pace.next(&only, later),
+            ASKING,
+            "while it is worked on"
         );
-        pace.take(&BTreeSet::from([one]), later);
+        let taking = BTreeSet::from([back]);
+        let a_second = later + Duration::from_secs(1);
         assert_eq!(
-            pace.next(&both, later),
+            pace.take(&taking, a_second),
+            taking,
+            "taken back at once"
+        );
+        pace.asked(back, a_second, false);
+        let listed = BTreeSet::from([asking, back]);
+        let next = pace.next(&listed, a_second);
+        assert_eq!(
+            next,
             Duration::ZERO,
-            "a question listed again is new"
+            "its asking forgotten, so new"
         );
     }
 

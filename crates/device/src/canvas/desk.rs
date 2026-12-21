@@ -49,12 +49,18 @@ use crate::canvas::preview::preview;
 use crate::canvas::reading::Reading;
 use crate::canvas::selection::Act;
 use crate::canvas::selection::Selection;
+use crate::os::clock::ago;
 use crate::os::clock::day;
+use crate::overlay::destinations;
+use crate::overlay::destinations::Ask as Lead;
+use crate::overlay::destinations::Destinations;
+use crate::overlay::destinations::Row;
 use crate::overlay::outline;
 use crate::overlay::versions;
 use crate::overlay::versions::Ask;
 use crate::overlay::versions::Timeline;
 use crate::overlay::versions::Versions;
+use crate::ports::Arrival;
 use crate::ports::Cmd;
 use crate::ports::Location;
 use crate::ports::Outcome;
@@ -77,6 +83,7 @@ use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 use crate::ui::viewport::Viewport;
 use crate::ui::widget;
+use crate::ui::widget::LINK;
 
 /* CONSTANTS */
 
@@ -87,7 +94,7 @@ const TAB: (i32, i32) = (10, 23);
 
 /// The open note and the instruments.
 pub(crate) struct Desk {
-    arrivals: Vec<(DocID, Link)>,
+    arrivals: Vec<Arrival>,
     chosen: Option<Selection>,
     reading: Option<Reading>,
     buffer: Buffer,
@@ -113,6 +120,8 @@ pub(crate) enum Id {
     Back(GlyphID),
     /// The tab leading the `n`th region links lead to on to them.
     Forward(usize),
+    /// The card listing a region's destinations.
+    Destinations(destinations::Id),
 }
 
 /* STRUCTURES */
@@ -120,6 +129,7 @@ pub(crate) enum Id {
 /// The card open over the note, if any: one at a time, each closed by its
 /// close button, a tap outside it, or leaving the note.
 enum Card {
+    Destinations(Destinations),
     Versions(Versions),
     Outline,
 }
@@ -232,14 +242,14 @@ impl Desk {
 
     /// Takes `arrivals` as the links other documents hold to this one,
     /// each with the document holding it.
-    pub(crate) fn arrive(&mut self, arrivals: Vec<(DocID, Link)>) {
+    pub(crate) fn arrive(&mut self, arrivals: Vec<Arrival>) {
         self.arrivals = arrivals;
     }
 
     /// The regions of the note that links lead to, in document space, each
     /// with where its links sit, newest first: in other documents, and in
     /// this one.
-    fn forwards(&self) -> Vec<(geom::Rect, Vec<(DocID, &Link)>)> {
+    fn forwards(&self) -> Vec<(geom::Rect, Vec<Arrival>)> {
         let Some(doc) = self.entry.doc else {
             return Vec::new();
         };
@@ -249,33 +259,72 @@ impl Desk {
             .links
             .iter()
             .filter(|link| link.path.doc == doc)
-            .map(|link| (doc, link));
-        let mut all: Vec<(DocID, &Link)> = self
+            .map(|link| Arrival {
+                title: self.entry.meta.title.clone(),
+                link: link.clone(),
+                from: doc,
+            });
+        let mut all: Vec<Arrival> = self
             .arrivals
             .iter()
-            .map(|(from, link)| (*from, link))
+            .cloned()
             .chain(own)
-            .filter(|(_, link)| link.path.chain.is_empty())
+            .filter(|arrival| arrival.link.path.chain.is_empty())
             .collect();
-        all.sort_by_key(|(_, link)| Reverse(link.when));
-        let mut regions: Vec<(&Path, Vec<(DocID, &Link)>)> = Vec::new();
+        all.sort_by_key(|arrival| Reverse(arrival.link.when));
+        let mut regions: Vec<(Path, Vec<Arrival>)> = Vec::new();
         all.into_iter()
-            .for_each(|(from, link)| {
+            .for_each(|arrival| {
+                let path = &arrival.link.path;
                 match regions
                     .iter_mut()
-                    .find(|(path, _)| **path == link.path)
+                    .find(|(at, _)| at == path)
                 {
-                    Some((_, links)) => links.push((from, link)),
-                    None => regions.push((&link.path, vec![(from, link)])),
+                    Some((_, arrivals)) => arrivals.push(arrival),
+                    None => regions.push((path.clone(), vec![arrival])),
                 }
             });
         regions
             .into_iter()
-            .filter_map(|(path, links)| match &path.sel {
-                Selector::Shape(shape) => Some((shape.bounds(), links)),
+            .filter_map(|(path, arrivals)| match &path.sel {
+                Selector::Shape(shape) => Some((shape.bounds(), arrivals)),
                 Selector::Whole => None,
             })
             .collect()
+    }
+
+    /// Goes to `arrival`: the frame its link sits in, on the working copy
+    /// of the document holding it.
+    fn reach(arrival: &Arrival) -> Outcome {
+        let to = Location {
+            region: Some(arrival.link.frame),
+            version: None,
+            doc: arrival.from,
+        };
+        Outcome::Open(to, None)
+    }
+
+    /// Applies a tap on the card of a region's destinations.
+    fn lead(&mut self, id: destinations::Id) -> Outcome {
+        let forwards = self.forwards();
+        let Some(Card::Destinations(card)) = &mut self.card else {
+            return Outcome::Drawn(None);
+        };
+        let arrivals = forwards
+            .get(card.region)
+            .map_or(&[][..], |(_, arrivals)| arrivals);
+        match card.tap(id, arrivals.len()) {
+            Lead::Go(n) => {
+                let to = arrivals.get(n).map(Desk::reach);
+                self.card = None;
+                to.unwrap_or(Outcome::Drawn(None))
+            },
+            Lead::Close => {
+                self.card = None;
+                Outcome::Drawn(None)
+            },
+            Lead::Nothing => Outcome::Drawn(None),
+        }
     }
 
     /// Applies a tap on the note's widgets, on a `size` screen.
@@ -298,21 +347,18 @@ impl Desk {
                 Some(source) => Outcome::Open(source, None),
                 None => Outcome::Drawn(None),
             },
-            Id::Forward(n) => {
-                let forwards = self.forwards();
-                let Some((from, link)) = forwards
-                    .get(n)
-                    .and_then(|(_, links)| links.first())
-                else {
-                    return Outcome::Drawn(None);
-                };
-                let to = Location {
-                    region: Some(link.frame),
-                    version: None,
-                    doc: *from,
-                };
-                Outcome::Open(to, None)
+            Id::Forward(n) => match self.forwards().get(n) {
+                Some((_, arrivals)) if arrivals.len() == 1 => {
+                    Desk::reach(&arrivals[0])
+                },
+                Some(_) => {
+                    let card = Destinations::new(n);
+                    self.card = Some(Card::Destinations(card));
+                    Outcome::Drawn(None)
+                },
+                None => Outcome::Drawn(None),
             },
+            Id::Destinations(id) => self.lead(id),
         }
     }
 
@@ -820,6 +866,7 @@ impl Desk {
             + From<panels::Id>
             + From<outline::Id>
             + From<versions::Id>
+            + From<destinations::Id>
             + From<Act>
             + From<Id>,
     {
@@ -864,6 +911,17 @@ impl Desk {
             (Some(Card::Outline), Some(reading)) => {
                 let page = reading.current(&self.note.view());
                 outline::view(scene, size, title, reading.contents(), page);
+            },
+            (Some(Card::Destinations(card)), _) => {
+                let forwards = self.forwards();
+                if let Some((region, arrivals)) = forwards.get(card.region) {
+                    let view = self.note.view();
+                    let corner = geom::Point::new(region.max.x, region.min.y);
+                    let at = view.px(corner);
+                    let tab = (at.x + TAB.0, at.y - TAB.1 + LINK.1);
+                    let rows: Vec<Row> = arrivals.iter().map(row).collect();
+                    card.view(scene, size, tab, &rows);
+                }
             },
             _ => {},
         }
@@ -1109,6 +1167,15 @@ impl Entry {
             seq: 0,
             meta,
         }
+    }
+}
+
+/// `arrival` as a row of the card listing destinations: the title of the
+/// document holding it, over where in it and when it was taken.
+fn row(arrival: &Arrival) -> Row {
+    Row {
+        title: arrival.title.clone(),
+        line: format!("Note · {}", ago(arrival.link.when)),
     }
 }
 

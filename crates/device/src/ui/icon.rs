@@ -193,6 +193,8 @@ const LASSO: &[&str] = &[
 const RECT: &[&str] = &["M6 11V6H11M23 6H28V11M28 23V28H23M11 28H6V23"];
 const BACKLINK: &[&str] = &["M6 16V6H16M6 6L19 19"];
 const FORWARD: &[&str] = &["M20 16V6H10M20 6L7 19"];
+const LEFT: &[&str] = &["M20 9L12 17L20 25"];
+const RIGHT: &[&str] = &["M14 9L22 17L14 25"];
 const LINKED: &[&str] = &["M12.5 9.16667V2.5H5.83333M12.5 2.5L3.33333 11.6667"];
 const PASTE: &[&str] = &[
     "M10 9H24C25.1046 9 26 9.89543 26 11V27C26 28.1046 25.1046 29 24 \
@@ -394,6 +396,10 @@ pub(crate) enum Icon {
     Forward,
     /// A small arrow up and on: a buffer entry that is a link.
     Linked,
+    /// A chevron to the left: a list's page before.
+    Left,
+    /// A chevron to the right: a list's page after.
+    Right,
 }
 
 /* IMPLEMENTATIONS */
@@ -539,6 +545,8 @@ impl Icon {
             Icon::Backlink => BACKLINK,
             Icon::Forward => FORWARD,
             Icon::Linked => LINKED,
+            Icon::Left => LEFT,
+            Icon::Right => RIGHT,
             _ => &[],
         }
     }
@@ -627,6 +635,8 @@ mod test {
             Icon::Backlink,
             Icon::Forward,
             Icon::Linked,
+            Icon::Left,
+            Icon::Right,
         ]
         .into_iter()
         .for_each(|icon| {

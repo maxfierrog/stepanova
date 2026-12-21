@@ -19,6 +19,7 @@ use std::time::UNIX_EPOCH;
 
 /* CONSTANTS */
 
+const DAY: time_t = 24 * 60 * 60;
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
@@ -100,6 +101,22 @@ pub(crate) fn brief(at: Stamp) -> String {
     match moment.year == now().year {
         true => format!("{} {month}", moment.day),
         false => format!("{} {month} {}", moment.day, moment.year),
+    }
+}
+
+/// The local day of `at` in words: "today", "yesterday", or as [`brief`]
+/// has it.
+pub(crate) fn ago(at: Stamp) -> String {
+    let day = |seconds: time_t| {
+        let moment = local(seconds);
+        (moment.year, moment.month, moment.day)
+    };
+    let now: time_t = unsafe { time(ptr::null_mut()) };
+    let then = day(at.0.div_euclid(1000) as time_t);
+    match then {
+        _ if then == day(now) => "today".to_owned(),
+        _ if then == day(now - DAY) => "yesterday".to_owned(),
+        _ => brief(at),
     }
 }
 

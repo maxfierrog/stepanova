@@ -47,6 +47,7 @@ mod os {
     mod vendor;
 }
 mod overlay {
+    pub(crate) mod destinations;
     pub(crate) mod outline;
     pub(crate) mod versions;
     pub(crate) mod quick;

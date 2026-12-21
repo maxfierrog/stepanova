@@ -15,6 +15,7 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
+use stepanova_core::portal::Link;
 use stepanova_core::version::Mint;
 
 use std::cell::Cell;
@@ -111,6 +112,15 @@ pub(crate) struct Location {
     pub(crate) version: Option<Hash>,
     pub(crate) region: Option<Rect>,
     pub(crate) doc: DocID,
+}
+
+/// A link held in another document, or in this one, to the document on
+/// view: the document holding it, that document's title, and the link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Arrival {
+    pub(crate) title: String,
+    pub(crate) link: Link,
+    pub(crate) from: DocID,
 }
 
 /// The app's channels to the screen and the store.

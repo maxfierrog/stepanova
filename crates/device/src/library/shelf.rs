@@ -13,7 +13,6 @@
 use stepanova_core::geom::Point;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
-use stepanova_core::portal::Link;
 use stepanova_core::profile::Open;
 
 use std::collections::HashMap;
@@ -33,6 +32,7 @@ use crate::library::search::Search;
 use crate::library::select;
 use crate::library::select::Selection;
 use crate::os::clock::day;
+use crate::ports::Arrival;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::reader::pdf;
@@ -168,7 +168,7 @@ impl Shelf {
 
     /// The links other documents hold to `doc`, each with the document
     /// holding it.
-    pub(crate) fn arrivals(&self, doc: DocID) -> Vec<(DocID, Link)> {
+    pub(crate) fn arrivals(&self, doc: DocID) -> Vec<Arrival> {
         self.catalog.arrivals(doc)
     }
 

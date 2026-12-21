@@ -42,6 +42,7 @@ use crate::os::input::Event;
 use crate::os::input::Side;
 use crate::os::light;
 use crate::os::network;
+use crate::overlay::destinations;
 use crate::overlay::outline;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
@@ -169,6 +170,12 @@ impl From<sidebar::Id> for Id {
 impl From<panes::Id> for Id {
     fn from(id: panes::Id) -> Self {
         Id::Pane(id)
+    }
+}
+
+impl From<destinations::Id> for Id {
+    fn from(id: destinations::Id) -> Self {
+        Id::Canvas(desk::Id::Destinations(id))
     }
 }
 
@@ -1252,6 +1259,61 @@ mod test {
         assert!(
             find(&app, Id::from(panels::Id::Undo)).is_some(),
             "back to the working copy, where the link sits"
+        );
+        drop(app);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_region_linked_twice_lists_both_and_goes_to_either() {
+        let (mut app, dir) = stored("twice");
+        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let tap = |app: &mut App, id: Id| {
+            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
+            act(app, Report::Tap(at));
+        };
+        let lasso = Id::from(panels::Id::Tool(panels::Tool::Lasso));
+        let paste = Id::from(panels::Id::Tool(panels::Tool::Paste));
+        tap(&mut app, lasso);
+        let mark = Mark::ink(Width::Thin, Color::Black);
+        let mut loop_ = Ink::new(mark, Viewport::default());
+        [
+            (450, 450),
+            (760, 450),
+            (760, 580),
+            (450, 580),
+            (450, 460),
+        ]
+        .into_iter()
+        .for_each(|(x, y)| {
+            loop_.push(Point::new(x, y), 100);
+        });
+        act(
+            &mut app,
+            Report::Stroke(2, loop_.glyph().unwrap()),
+        );
+        tap(&mut app, Id::from(Act::Link));
+        [(3, 1200), (4, 1600)]
+            .into_iter()
+            .for_each(|(seq, y)| {
+                tap(&mut app, paste);
+                let mut touch = Ink::new(mark, Viewport::default());
+                touch.push(Point::new(500, y), 100);
+                act(
+                    &mut app,
+                    Report::Stroke(seq, touch.glyph().unwrap()),
+                );
+            });
+        tap(&mut app, Id::Canvas(desk::Id::Forward(0)));
+        let row = |n| Id::from(destinations::Id::Row(n));
+        assert!(find(&app, row(0)).is_some(), "the newest");
+        assert!(find(&app, row(1)).is_some(), "and the other");
+        tap(&mut app, row(1));
+        assert!(
+            find(&app, row(0)).is_none(),
+            "the card closes on going"
         );
         drop(app);
         let _ = fs::remove_dir_all(dir);

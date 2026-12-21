@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
-use stepanova_core::portal::Link;
+
+use crate::ports::Arrival;
 
 /* API STRUCTURES */
 
@@ -40,7 +41,7 @@ impl Catalog {
 
     /// The links other documents hold to `doc`, each with the document
     /// holding it; hidden ones count, as they are still there.
-    pub(crate) fn arrivals(&self, doc: DocID) -> Vec<(DocID, Link)> {
+    pub(crate) fn arrivals(&self, doc: DocID) -> Vec<Arrival> {
         self.entries
             .iter()
             .filter(|(from, _)| **from != doc)
@@ -48,7 +49,11 @@ impl Catalog {
                 meta.links
                     .iter()
                     .filter(|link| link.path.doc == doc)
-                    .map(|link| (*from, link.clone()))
+                    .map(|link| Arrival {
+                        title: meta.title.clone(),
+                        link: link.clone(),
+                        from: *from,
+                    })
             })
             .collect()
     }

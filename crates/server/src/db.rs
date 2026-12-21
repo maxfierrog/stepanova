@@ -12,6 +12,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use anyhow::anyhow;
+use anyhow::bail;
 use rusqlite::Connection;
 use rusqlite::OptionalExtension;
 use rusqlite::Transaction;
@@ -29,6 +30,20 @@ use stepanova_core::wire::Item;
 use stepanova_core::wire::JobState;
 
 /* CONSTANTS */
+
+/// The layout of the tables, which `PRAGMA user_version` records: 1, jobs
+/// counted in tries and no longer fed. A store without one is from before.
+const LAYOUT: i64 = 1;
+/// The step from the first layout to the next: jobs lose their feed
+/// sequence and gain their tries, and the job rows of the feed go (an
+/// item's first byte is its tag; 4 was a job's).
+const FIRST: &str = "
+    BEGIN;
+    ALTER TABLE jobs DROP COLUMN seq;
+    ALTER TABLE jobs ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+    DELETE FROM feed WHERE substr(item, 1, 1) = x'04';
+    COMMIT;
+";
 
 const SCHEMA: &str = "
     PRAGMA journal_mode = WAL;
@@ -54,7 +69,7 @@ const SCHEMA: &str = "
         ticket BLOB PRIMARY KEY,
         session BLOB NOT NULL,
         state BLOB NOT NULL,
-        seq INTEGER NOT NULL
+        tries INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS usage (
         day INTEGER NOT NULL,
@@ -82,7 +97,21 @@ impl Db {
     /// The tables in `path`, created if missing.
     pub fn open(path: &Path) -> Result<Db> {
         let sql = Connection::open(path)?;
+        let layout: i64 =
+            sql.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if layout > LAYOUT {
+            bail!("The tables are laid out by a newer server.");
+        }
+        let tables: i64 = sql.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'jobs'",
+            [],
+            |row| row.get(0),
+        )?;
         sql.execute_batch(SCHEMA)?;
+        if layout == 0 && tables > 0 {
+            sql.execute_batch(FIRST)?;
+        }
+        sql.pragma_update(None, "user_version", LAYOUT)?;
         Ok(Db { sql })
     }
 
@@ -235,54 +264,45 @@ impl Db {
     }
 
     /// Records the job under `ticket`, asked from session `session`, as
-    /// `state`. Returns the feed sequence.
+    /// `state`.
     pub fn work(
         &mut self,
-        (ticket, session): (Hash, DocID),
+        ticket: Hash,
+        session: DocID,
         state: JobState,
-    ) -> Result<u64> {
-        let step = self.sql.transaction()?;
-        let bytes = bytes(&state);
-        let seq = record(&step, session, &Item::Job { state, ticket })?;
-        step.execute(
-            "INSERT INTO jobs (ticket, session, state, seq)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (ticket) DO UPDATE SET state = ?3, seq = ?4",
+    ) -> Result<()> {
+        self.sql.execute(
+            "INSERT INTO jobs (ticket, session, state) VALUES (?1, ?2, ?3)
+             ON CONFLICT (ticket) DO UPDATE SET state = ?3",
             params![
                 ticket.bytes().as_slice(),
                 session.bytes().as_slice(),
-                bytes,
-                seq
+                bytes(&state),
             ],
         )?;
-        step.commit()?;
-        Ok(seq as u64)
+        Ok(())
     }
 
-    /// The jobs left running, with their sessions: none can still be, when
-    /// the tables open.
-    pub fn stranded(&self) -> Result<Vec<(Hash, DocID)>> {
-        let running = bytes(&JobState::Running);
-        let mut rows = self
-            .sql
-            .prepare("SELECT ticket, session FROM jobs WHERE state = ?1")?;
-        let rows = rows
-            .query_map(params![running], |row| {
-                Ok((
-                    row.get::<_, Vec<u8>>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(ticket, session)| {
-                Some((
-                    hash(&ticket)?,
-                    DocID::new(session.try_into().ok()?),
-                ))
-            })
-            .collect())
+    /// Records the job under `ticket`, asked from session `session`, as
+    /// started once more, running. Returns how many times it has started.
+    pub fn start(&mut self, ticket: Hash, session: DocID) -> Result<u64> {
+        let key = ticket.bytes();
+        self.sql.execute(
+            "INSERT INTO jobs (ticket, session, state, tries)
+             VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT (ticket) DO UPDATE SET state = ?3, tries = tries + 1",
+            params![
+                key.as_slice(),
+                session.bytes().as_slice(),
+                bytes(&JobState::Running),
+            ],
+        )?;
+        let tries: i64 = self.sql.query_row(
+            "SELECT tries FROM jobs WHERE ticket = ?1",
+            params![key.as_slice()],
+            |row| row.get(0),
+        )?;
+        Ok(tries as u64)
     }
 
     /// Deletes `doc`'s head; its card and versions stay. Returns the feed
@@ -367,6 +387,49 @@ mod test {
     use std::env;
     use std::fs;
     use std::process;
+
+    #[test]
+    fn tables_from_before_layouts_are_laid_out_anew() {
+        let dir = env::temp_dir().join(format!("layout-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE jobs (ticket BLOB PRIMARY KEY, session BLOB NOT NULL,
+                 state BLOB NOT NULL, seq INTEGER NOT NULL);
+             CREATE TABLE feed (seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                 doc BLOB NOT NULL, item BLOB NOT NULL);
+             INSERT INTO jobs VALUES (x'01', x'02', x'00', 1);
+             INSERT INTO feed (doc, item) VALUES (x'02', x'0400');
+             INSERT INTO feed (doc, item) VALUES (x'02', x'0100');",
+        )
+        .unwrap();
+        drop(old);
+        let db = Db::open(&path).unwrap();
+        let count = |sql: &str| -> i64 {
+            db.sql
+                .query_row(sql, [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(
+            count("SELECT tries FROM jobs"),
+            0,
+            "tries counted"
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM feed"),
+            1,
+            "the job row gone"
+        );
+        assert_eq!(count("PRAGMA user_version"), LAYOUT);
+        drop(db);
+        assert!(
+            Db::open(&path).is_ok(),
+            "and opens again as it is"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn usage_adds_up_by_tier_from_a_day_on() {

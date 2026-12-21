@@ -51,7 +51,6 @@ use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Semver;
 use stepanova_core::wire::Hello;
-use stepanova_core::wire::JobState;
 use stepanova_core::wire::PROTOCOL;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
@@ -107,14 +106,7 @@ impl Service {
     pub fn open(dir: &Path) -> Result<Service> {
         fs::create_dir_all(dir)?;
         let id = identity(dir)?;
-        let mut db = Db::open(&dir.join("server.db"))?;
-        let stranded = db.stranded()?;
-        stranded
-            .into_iter()
-            .try_for_each(|job| {
-                let state = JobState::Failed("The server stopped.".into());
-                db.work(job, state).map(drop)
-            })?;
+        let db = Db::open(&dir.join("server.db"))?;
         Ok(Service {
             objects: Objects::open(&dir.join("objects"))?,
             running: Mutex::new(HashMap::new()),

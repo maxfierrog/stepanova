@@ -141,7 +141,8 @@ pub enum Response {
     Tiers(Vec<TierState>),
 }
 
-/// One change in the feed.
+/// One change in the feed. Tag 4 is reserved: earlier servers fed a job's
+/// state under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     /// `doc` has a new head.
@@ -166,13 +167,6 @@ pub enum Item {
         mints: Vec<Mint>,
         /// The document.
         doc: DocID,
-    },
-    /// The job under `ticket` changed state.
-    Job {
-        /// Its new state.
-        state: JobState,
-        /// Its ticket.
-        ticket: Hash,
     },
 }
 
@@ -505,11 +499,6 @@ impl Encode for Item {
                 w.raw(doc.bytes());
                 w.put(card);
             },
-            Item::Job { state, ticket } => {
-                w.uint(4);
-                w.hash(ticket);
-                w.put(state);
-            },
             Item::Mints { mints, doc } => {
                 w.uint(3);
                 w.raw(doc.bytes());
@@ -541,10 +530,6 @@ impl Decode for Item {
                     .map(|_| r.get::<Mint>())
                     .collect::<Result<Vec<Mint>>>()?;
                 Item::Mints { mints, doc }
-            },
-            4 => Item::Job {
-                ticket: r.hash()?,
-                state: r.get()?,
             },
             _ => return Err(Error::Range),
         })
@@ -810,6 +795,15 @@ mod test {
             Message::Request(Request::Job(a)),
             Message::Request(Request::Cancel(b)),
             Message::Response(Response::Job(JobState::Running)),
+            Message::Response(Response::Job(JobState::Cancelled)),
+            Message::Response(Response::Job(JobState::Done(Answer {
+                reply: Reply {
+                    blocks: Vec::new(),
+                    source: "Yes.".into(),
+                },
+                label: "Fast".into(),
+                context: b,
+            }))),
             Message::Response(Response::Job(JobState::Failed("no".into()))),
             Message::Request(Request::Tiers { since: 20_000 }),
             Message::Response(Response::Tiers(vec![TierState {
@@ -829,21 +823,6 @@ mod test {
                     Item::Mints {
                         mints: vec![mint.clone(), mint],
                         doc,
-                    },
-                    Item::Job {
-                        state: JobState::Done(Answer {
-                            reply: Reply {
-                                blocks: Vec::new(),
-                                source: "Yes.".into(),
-                            },
-                            label: "Fast".into(),
-                            context: b,
-                        }),
-                        ticket: a,
-                    },
-                    Item::Job {
-                        state: JobState::Cancelled,
-                        ticket: b,
                     },
                 ],
                 next: 43,

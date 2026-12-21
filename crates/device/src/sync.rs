@@ -704,7 +704,6 @@ fn latest(items: Vec<Item>) -> BTreeMap<DocID, Latest> {
                     .or_default()
                     .deleted = true
             },
-            Item::Job { .. } => {},
         });
     docs
 }

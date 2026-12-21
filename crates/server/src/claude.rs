@@ -7,6 +7,8 @@
 //! the API offers it, a question a model declines on safety grounds is
 //! answered by the fallback the API picks, server-side.
 
+use std::error;
+use std::fmt;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::sync::Arc;
@@ -49,6 +51,16 @@ const STEP: Duration = Duration::from_millis(100);
 
 /* API STRUCTURES */
 
+/// An answer that did not come, as `why` says, and the tokens the model
+/// had read and written by then, which are paid for all the same.
+#[derive(Debug)]
+pub struct Unanswered {
+    /// Why it did not come.
+    pub why: String,
+    /// What it cost.
+    pub tokens: u64,
+}
+
 /// The model behind each tier.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Models {
@@ -76,6 +88,21 @@ pub struct Claude {
     models: Models,
     agent: Agent,
     key: String,
+}
+
+/* STRUCTURES */
+
+/// What a stream of events has said so far: the answer's Markdown, the
+/// model, whether the message stopped and why it ended, and the tokens
+/// read and written.
+#[derive(Default)]
+struct Said {
+    ended: Option<String>,
+    markdown: String,
+    model: String,
+    stopped: bool,
+    written: u64,
+    read: u64,
 }
 
 /* IMPLEMENTATIONS */
@@ -262,29 +289,57 @@ fn pause(wait: Duration, stop: &AtomicBool) -> Result<()> {
 /// model ended its turn: a stream that breaks off, an answer cut short at
 /// its length limit, a declined question and an error event all fail.
 fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
-    let mut markdown = String::new();
-    let mut model = String::new();
-    let mut stopped = false;
-    let mut ended = None;
-    let (mut read, mut written) = (0, 0);
-    for line in events.lines() {
+    let mut said = Said::default();
+    let heard = events
+        .lines()
+        .try_for_each(|line| said.hear(&line?, stop));
+    let tokens = said.read + said.written;
+    let unanswered = |why: &str| -> Result<Completion> {
+        let why = why.to_owned();
+        Err(Unanswered { tokens, why }.into())
+    };
+    if let Err(e) = heard {
+        return unanswered(&format!("{e:#}"));
+    }
+    match (said.stopped, said.ended.as_deref()) {
+        (false, _) => unanswered("The answer broke off."),
+        (true, Some("end_turn")) => Ok(Completion {
+            markdown: said.markdown,
+            model: said.model,
+            tokens,
+        }),
+        (true, Some("max_tokens")) => {
+            unanswered("The answer ran past its length.")
+        },
+        (true, Some("refusal")) => {
+            unanswered("The model declined the question.")
+        },
+        (true, other) => {
+            unanswered(&format!("The answer ended early: {other:?}."))
+        },
+    }
+}
+
+impl Said {
+    /// Takes in `line` of the stream. Fails if the model says it failed,
+    /// the line is not an event, or `stop` is set.
+    fn hear(&mut self, line: &str, stop: &AtomicBool) -> Result<()> {
         if stop.load(Ordering::Relaxed) {
             bail!("Stopped.");
         }
-        let line = line?;
         let Some(data) = line.strip_prefix("data: ") else {
-            continue;
+            return Ok(());
         };
         let event: Value = serde_json::from_str(data)?;
         match event["type"].as_str() {
             Some("message_start") => {
                 let message = &event["message"];
-                model = message["model"]
+                self.model = message["model"]
                     .as_str()
                     .unwrap_or_default()
                     .into();
                 let usage = &message["usage"];
-                read = [
+                self.read = [
                     "input_tokens",
                     "cache_creation_input_tokens",
                     "cache_read_input_tokens",
@@ -292,46 +347,43 @@ fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
                 .into_iter()
                 .filter_map(|key| usage[key].as_u64())
                 .sum();
-                written = usage["output_tokens"]
+                self.written = usage["output_tokens"]
                     .as_u64()
                     .unwrap_or(0);
             },
             Some("content_block_delta") => {
                 let delta = &event["delta"];
                 if delta["type"] == "text_delta" {
-                    markdown.push_str(
-                        delta["text"]
-                            .as_str()
-                            .unwrap_or_default(),
-                    );
+                    let text = delta["text"]
+                        .as_str()
+                        .unwrap_or_default();
+                    self.markdown.push_str(text);
                 }
             },
             Some("message_delta") => {
-                ended = event["delta"]["stop_reason"]
+                self.ended = event["delta"]["stop_reason"]
                     .as_str()
                     .map(str::to_owned);
                 let total = event["usage"]["output_tokens"].as_u64();
-                written = total.unwrap_or(written);
+                self.written = total.unwrap_or(self.written);
             },
-            Some("message_stop") => stopped = true,
+            Some("message_stop") => self.stopped = true,
             Some("error") => {
                 bail!("The model failed: {}", event["error"]["message"])
             },
             _ => {},
         }
-    }
-    match (stopped, ended.as_deref()) {
-        (false, _) => bail!("The answer broke off."),
-        (true, Some("end_turn")) => Ok(Completion {
-            tokens: read + written,
-            markdown,
-            model,
-        }),
-        (true, Some("max_tokens")) => bail!("The answer ran past its length."),
-        (true, Some("refusal")) => bail!("The model declined the question."),
-        (true, other) => bail!("The answer ended early: {other:?}."),
+        Ok(())
     }
 }
+
+impl fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl error::Error for Unanswered {}
 
 #[cfg(test)]
 mod test {

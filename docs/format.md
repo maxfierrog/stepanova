@@ -898,6 +898,11 @@ aside or `.old` files.
 | `server.db`  | SQLite tables, with its write-ahead log files   |
 
 The database runs with `journal_mode = WAL` and `synchronous = FULL`.
+`PRAGMA user_version` records the tables' layout (`LAYOUT` in
+`crates/server/src/db.rs`), 1: a store with none whose `jobs` table
+exists is from layout 0, and opening lays it out anew (jobs lose `seq` and
+gain `tries`, and the feed's job rows, tag 4, are deleted); a store with a
+newer layout is refused.
 
 ### Tables
 
@@ -916,7 +921,7 @@ The database runs with `journal_mode = WAL` and `synchronous = FULL`.
 | `jobs`  | `ticket` | BLOB, key     | `Hash`, `raw 32`                   |
 |         | `session` | BLOB         | `DocID`                            |
 |         | `state` | BLOB           | `JobState`, unsealed               |
-|         | `seq`  | INTEGER         | feed sequence of the write         |
+|         | `tries` | INTEGER        | how many times it was started      |
 | `usage` | `day`  | INTEGER         | days since 1970 (UTC); key with    |
 |         |        |                 | `tier`                             |
 |         | `tier` | INTEGER         | 0 fast, 1 balanced, 2 strongest    |
@@ -927,10 +932,14 @@ The database runs with `journal_mode = WAL` and `synchronous = FULL`.
 
 A stored `Card`, `Mint` or `Item` must decode with no bytes left over.
 
-Every write adds one `feed` row and changes one table in one transaction;
-the row's `seq` is the write's sequence. `usage` is the exception: it is not fed,
-and each answer adds its tokens to its day's and tier's row, as the API
-counted them (input, cache writes and reads, and output).
+Every write to a document's head, card or versions adds one `feed` row
+and changes one table in one transaction; the row's `seq` is the write's
+sequence. `jobs` and `usage` are not fed: a device asks for a job's state
+under its ticket, and each attempt at an answer, whether it comes or not,
+adds its tokens to its day's and tier's row, as the API counted them
+(input, cache writes and reads, and output). A job recorded as running
+when the server starts is started again when it is next asked for, up to
+two starts in all (`TRIES` in `crates/server/src/jobs.rs`); then it fails.
 
 | Write         | Feed item                   | Table change                  |
 | ------------- | --------------------------- | ----------------------------- |
@@ -938,7 +947,6 @@ counted them (input, cache writes and reads, and output).
 | set a card    | `Card`, every field         | upsert into `cards`           |
 | add a version | `Mints`, every version      | insert into `mints`           |
 | delete        | `Deleted`                   | delete from `docs` only       |
-| a job's state | `Job`                       | upsert into `jobs`            |
 
 ### Contexts
 
@@ -1036,7 +1044,7 @@ days since 1970 (UTC).
 | 1   | `Deleted` | doc `raw 16`                   |
 | 2   | `Card`    | doc `raw 16`, `Card`           |
 | 3   | `Mints`   | doc `raw 16`, `[Mint]`         |
-| 4   | `Job`     | ticket `hash`, `JobState`      |
+| 4   | reserved  | a job's state, fed by layout 0 |
 
 ### TierState
 

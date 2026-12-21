@@ -775,7 +775,7 @@ impl Desk {
         let Some(Card::Versions(mut overlay)) = self.card.take() else {
             return Outcome::Drawn(None);
         };
-        let ask = overlay.tap(id, &self.timeline());
+        let ask = overlay.tap(id, size, &self.timeline());
         self.card = Some(Card::Versions(overlay));
         let drawn = match ask {
             Ask::Mint(bump, message) => {

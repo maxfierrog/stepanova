@@ -110,9 +110,12 @@ pub(crate) enum Ask {
 /* API STRUCTURES */
 
 /// The overlay's own state: the message being typed for the next version,
-/// and how many versions the timeline is scrolled past.
+/// how many versions the timeline is scrolled past, and where the card was
+/// when a version was minted, which it keeps until it closes so that a
+/// second tap lands where the first did.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Versions {
+    held: Option<Area>,
     message: String,
     typing: Typing,
     skip: usize,
@@ -148,13 +151,22 @@ struct Row {
 
 impl Versions {
     /// Applies a tap on `id`, with `timeline` on view.
-    pub(crate) fn tap(&mut self, id: Id, timeline: &Timeline) -> Ask {
+    pub(crate) fn tap(
+        &mut self,
+        id: Id,
+        size: (i32, i32),
+        timeline: &Timeline,
+    ) -> Ask {
+        let card = self.card(size, timeline);
         if !matches!(id, Id::Key(_) | Id::Board | Id::Message) {
             self.typing.rest();
         }
         match id {
             Id::Key(key) => self.press(key),
-            Id::Bump(bump) => Ask::Mint(bump, mem::take(&mut self.message)),
+            Id::Bump(bump) => {
+                self.held = Some(card);
+                Ask::Mint(bump, mem::take(&mut self.message))
+            },
             Id::Version(n)
                 if !timeline.changed && n + 1 == timeline.mints.len() =>
             {
@@ -182,16 +194,10 @@ impl Versions {
         I: Copy + Eq + Hash + From<Id>,
     {
         let acts = timeline.changed && timeline.past.is_none();
-        let actions = if acts { ACTIONS } else { 0 };
-        let bottom = self
-            .typing
-            .bottom(size, size.1 - MARGIN / 2)
-            - MARGIN / 2;
+        let actions = self.room(timeline);
         let rows = self.shown(size, timeline);
-        let height = 2 * TOP + HEADER + actions + ROW * rows.len() as i32;
-        let x = (size.0 - WIDTH) / 2;
-        let y = ((size.1 - height) / 2).min(bottom - height);
-        let card = Area::sized(x, y, WIDTH, height);
+        let card = self.card(size, timeline);
+        let (x, y, _, _) = card.bounds().unwrap_or_default();
         widget::modal(
             scene,
             size,
@@ -209,7 +215,7 @@ impl Versions {
         rows.iter()
             .enumerate()
             .for_each(|(n, row)| {
-                let below = if acts && n > 0 { actions } else { 0 };
+                let below = if n > 0 { actions } else { 0 };
                 let at = (x, top + n as i32 * ROW + below);
                 draw(scene, row, at);
             });
@@ -268,6 +274,39 @@ impl Versions {
             .collect()
     }
 
+    /// The room under the first row for the actions: there while they show,
+    /// and kept, blank, while the card is held after a mint.
+    fn room(&self, timeline: &Timeline) -> i32 {
+        let acts = timeline.changed && timeline.past.is_none();
+        match acts || self.held.is_some() {
+            true => ACTIONS,
+            false => 0,
+        }
+    }
+
+    /// How far down a `size` screen the card may reach: a margin above the
+    /// keyboard while it is up, else above the screen's foot.
+    fn bottom(&self, size: (i32, i32)) -> i32 {
+        self.typing
+            .bottom(size, size.1 - MARGIN / 2)
+            - MARGIN / 2
+    }
+
+    /// Where the card sits on a `size` screen: where it was held, or
+    /// centred, above the keyboard if it is up, as tall as its rows.
+    fn card(&self, size: (i32, i32), timeline: &Timeline) -> Area {
+        if let Some(card) = self.held {
+            return card;
+        }
+        let actions = self.room(timeline);
+        let bottom = self.bottom(size);
+        let rows = self.shown(size, timeline).len() as i32;
+        let height = 2 * TOP + HEADER + actions + ROW * rows;
+        let x = (size.0 - WIDTH) / 2;
+        let y = ((size.1 - height) / 2).min(bottom - height);
+        Area::sized(x, y, WIDTH, height)
+    }
+
     /// The most rows the timeline can be scrolled past.
     fn most(&self, size: (i32, i32), timeline: &Timeline) -> usize {
         let (fit, pinned) = self.fit(size, timeline);
@@ -278,13 +317,13 @@ impl Versions {
     /// How many rows fit on the card, and how many of them stay put.
     fn fit(&self, size: (i32, i32), timeline: &Timeline) -> (usize, usize) {
         let acts = timeline.changed && timeline.past.is_none();
-        let actions = if acts { ACTIONS } else { 0 };
-        let bottom = self
-            .typing
-            .bottom(size, size.1 - MARGIN / 2)
-            - MARGIN / 2;
-        let room = (bottom - MARGIN - HEADER - actions - 2 * TOP).max(ROW);
-        ((room / ROW) as usize, usize::from(acts))
+        let actions = self.room(timeline);
+        let bottom = self.bottom(size);
+        let room = match self.held {
+            Some(card) => card.size().1 - HEADER - actions - 2 * TOP,
+            None => bottom - MARGIN - HEADER - actions - 2 * TOP,
+        };
+        ((room.max(ROW) / ROW) as usize, usize::from(acts))
     }
 
     fn press(&mut self, key: Key) -> Ask {
@@ -558,11 +597,11 @@ mod test {
                 .is_some()
         );
         assert!(scene.find(Id::Working).is_some());
-        versions.tap(Id::Message, &timeline);
+        versions.tap(Id::Message, (1620, 2160), &timeline);
         "draft".chars().for_each(|c| {
-            versions.tap(Id::Key(Key::Char(c)), &timeline);
+            versions.tap(Id::Key(Key::Char(c)), (1620, 2160), &timeline);
         });
-        let ask = versions.tap(Id::Bump(Bump::Minor), &timeline);
+        let ask = versions.tap(Id::Bump(Bump::Minor), (1620, 2160), &timeline);
         assert_eq!(ask, Ask::Mint(Bump::Minor, "draft".to_owned()));
         assert!(versions.message.is_empty());
     }
@@ -587,19 +626,22 @@ mod test {
         );
         assert!(scene.find(Id::Working).is_none());
         assert_eq!(
-            versions.tap(Id::Version(0), &timeline),
+            versions.tap(Id::Version(0), (1620, 2160), &timeline),
             Ask::View(0)
         );
         assert_eq!(
-            versions.tap(Id::Version(2), &timeline),
+            versions.tap(Id::Version(2), (1620, 2160), &timeline),
             Ask::Working
         );
         timeline.changed = true;
         assert_eq!(
-            versions.tap(Id::Version(2), &timeline),
+            versions.tap(Id::Version(2), (1620, 2160), &timeline),
             Ask::View(2)
         );
-        assert_eq!(versions.tap(Id::Outside, &timeline), Ask::Close);
+        assert_eq!(
+            versions.tap(Id::Outside, (1620, 2160), &timeline),
+            Ask::Close
+        );
     }
 
     #[test]

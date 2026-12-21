@@ -1746,6 +1746,42 @@ mod test {
     }
 
     #[test]
+    fn a_second_tap_on_a_bump_button_shows_no_past_version() {
+        let (mut app, dir) = stored("twice");
+        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, Event::Tap(BLANK).into());
+        let tap = |app: &mut App, id: Id| {
+            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
+            act(app, Report::Tap(at));
+            at
+        };
+        (1..=3).for_each(|n| {
+            act(&mut app, Report::Stroke(n, stroke()));
+            tap(&mut app, Id::from(panels::Id::Version));
+            tap(
+                &mut app,
+                Id::from(versions::Id::Bump(Bump::Minor)),
+            );
+            tap(&mut app, Id::from(versions::Id::Close));
+        });
+        act(&mut app, Report::Stroke(4, stroke()));
+        tap(&mut app, Id::from(panels::Id::Version));
+        let at = tap(
+            &mut app,
+            Id::from(versions::Id::Bump(Bump::Minor)),
+        );
+        act(&mut app, Report::Tap(at));
+        tap(&mut app, Id::from(versions::Id::Close));
+        let writable = find(&app, Id::from(panels::Id::Undo)).is_some();
+        drop(app);
+        let _ = fs::remove_dir_all(dir);
+        assert!(
+            writable,
+            "the second tap put a past version on view"
+        );
+    }
+
+    #[test]
     fn five_fingers_or_power_exit() {
         assert!(exit(&Report::Input(Event::Fingers(5))));
         assert!(exit(&Report::Input(Event::Power)));

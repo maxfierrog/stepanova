@@ -42,6 +42,7 @@ use crate::reader::pdf::Bytes;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
 use crate::store::docs::Task;
+use crate::sync::Command;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::ink::Nib;
@@ -137,6 +138,7 @@ pub(crate) struct Arrival {
 
 /// The app's channels to the screen and the store.
 pub(crate) struct Ports {
+    sync: Option<Sender<Command>>,
     mark: Option<PathBuf>,
     screen: Sender<Input>,
     broken: Cell<bool>,
@@ -209,6 +211,7 @@ impl Ports {
     ) -> Self {
         Self {
             broken: Cell::new(false),
+            sync: None,
             mark: None,
             screen,
             store,
@@ -245,6 +248,7 @@ impl Ports {
             seq,
             doc,
         });
+        self.push(doc);
     }
 
     /// Changes the catalog entry of `doc` as `changes` say.
@@ -265,6 +269,19 @@ impl Ports {
     /// Keeps `buffer` as the selection buffer.
     pub(crate) fn buffer(&self, buffer: Buffer) {
         self.keep(Task::Buffer(buffer));
+    }
+
+    /// Backs `doc` up to the server, if there is one, once the store has
+    /// done what it was asked before.
+    pub(crate) fn push(&self, doc: DocID) {
+        if let Some(sync) = &self.sync {
+            let _ = sync.send(Command::Push(doc));
+        }
+    }
+
+    /// The same ports, backing documents up through `sync`, if any.
+    pub(crate) fn syncing(self, sync: Option<Sender<Command>>) -> Self {
+        Self { sync, ..self }
     }
 
     /// Sends the store `task`, counting the app as broken if it is gone.

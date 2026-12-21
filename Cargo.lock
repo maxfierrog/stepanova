@@ -1543,9 +1543,12 @@ dependencies = [
  "signal-hook",
  "skrifa 0.50.0",
  "stepanova-core",
+ "stepanova-server",
  "svgtypes",
  "taffy",
  "tiny-skia",
+ "tokio",
+ "ureq",
 ]
 
 [[package]]

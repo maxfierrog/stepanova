@@ -41,6 +41,7 @@ mod os {
     pub(crate) mod light;
     pub(crate) mod log;
     pub(crate) mod map;
+    pub(crate) mod net;
     pub(crate) mod network;
     pub(crate) mod power;
     pub(crate) mod random;
@@ -63,6 +64,7 @@ mod settings {
     pub(crate) mod panes;
     pub(crate) mod sidebar;
 }
+mod sync;
 mod store {
     pub(crate) mod docs;
     mod gc;
@@ -98,6 +100,7 @@ use app::App;
 use os::display::Display;
 use os::input::listen;
 use os::log::say;
+use os::net::Remote;
 use os::power;
 use os::takeover;
 use os::takeover::Takeover;
@@ -108,6 +111,7 @@ use ports::Report;
 use reader::worker;
 use screen::Screen;
 use store::docs::Store;
+use store::docs::Task;
 
 /* CONSTANTS */
 
@@ -141,6 +145,8 @@ fn main() -> Result<()> {
     let buffer = store.buffer();
     let coverless = store.coverless();
     let mark = store.mark();
+    let server = store.server();
+    let device = store.device();
     let takeover = Takeover::begin()?;
     let display = Display::open()?;
     let size = (display.width(), display.height());
@@ -151,7 +157,17 @@ fn main() -> Result<()> {
     let keeper = thread::spawn(move || store.run(queue));
     let jobs = worker::spawn(reports.clone());
     let farewell = Farewell(inputs.clone());
-    let ports = Ports::new(inputs, tasks, jobs).marking(mark);
+    let docs = catalog
+        .iter()
+        .map(|(doc, _)| *doc)
+        .collect();
+    let backup = server.map(|address| {
+        sync::spawn(Remote::new(&address), tasks.clone(), device, docs)
+    });
+    let closing = tasks.clone();
+    let ports = Ports::new(inputs, tasks, jobs)
+        .marking(mark)
+        .syncing(backup);
     let app = thread::spawn(move || {
         let _farewell = farewell;
         App::new(ports, size, catalog, profile)
@@ -168,6 +184,7 @@ fn main() -> Result<()> {
         .join()
         .unwrap_or((After::Return, 0));
     say(format_args!("stepanova: {strokes} strokes"));
+    let _ = closing.send(Task::Close);
     let _ = keeper.join();
     drop(takeover);
     match after {

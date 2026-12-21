@@ -1,0 +1,84 @@
+//! # Net Module
+//!
+//! The device's line to the server: plain HTTP on the USB link, sealed
+//! envelopes on one route and raw objects on another. One agent keeps one
+//! connection alive across a sync pass.
+
+use std::io::Read;
+use std::time::Duration;
+
+use anyhow::Result;
+use anyhow::bail;
+use stepanova_core::codec::open;
+use stepanova_core::codec::seal;
+use stepanova_core::hash::Hash;
+use stepanova_core::wire::MESSAGES;
+use stepanova_core::wire::Message;
+use stepanova_core::wire::OBJECTS;
+use stepanova_core::wire::Request;
+use stepanova_core::wire::Response;
+use ureq::Agent;
+use ureq::AgentBuilder;
+use ureq::Response as Reply;
+
+/* CONSTANTS */
+
+const CONNECT: Duration = Duration::from_secs(5);
+const READ: Duration = Duration::from_secs(30);
+
+/* API STRUCTURES */
+
+/// The server, at an address such as `http://10.11.99.2:7830`.
+pub(crate) struct Remote {
+    agent: Agent,
+    base: String,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Remote {
+    /// The server at `base`.
+    pub(crate) fn new(base: &str) -> Self {
+        Self {
+            base: base
+                .trim_end_matches('/')
+                .to_owned(),
+            agent: AgentBuilder::new()
+                .timeout_connect(CONNECT)
+                .timeout_read(READ)
+                .build(),
+        }
+    }
+
+    /// Sends `request` and reads the answer.
+    pub(crate) fn ask(&self, request: Request) -> Result<Response> {
+        let body = seal(&Message::Request(request));
+        let url = format!("{}{MESSAGES}", self.base);
+        let reply = self
+            .agent
+            .post(&url)
+            .send_bytes(&body)?;
+        match open::<Message>(&read(reply)?)? {
+            Message::Response(response) => Ok(response),
+            Message::Request(_) => bail!("The server sent a request."),
+        }
+    }
+
+    /// Sends object `hash`, whose bytes are `bytes`.
+    pub(crate) fn put(&self, hash: Hash, bytes: &[u8]) -> Result<()> {
+        let url = format!("{}{OBJECTS}{hash}", self.base);
+        self.agent
+            .put(&url)
+            .send_bytes(bytes)?;
+        Ok(())
+    }
+}
+
+/// The body of `reply`.
+fn read(reply: Reply) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reply
+        .into_reader()
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}

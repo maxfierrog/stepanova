@@ -85,6 +85,16 @@ const SUSPECT: &str = "suspect";
 
 /* ENUMERATIONS */
 
+/// What a push of a document carries: the base the server last
+/// acknowledged, the latest checkpoint to commit, and the objects the
+/// server may need, by hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Outbox {
+    pub(crate) base: Option<Hash>,
+    pub(crate) hashes: Vec<Hash>,
+    pub(crate) head: Hash,
+}
+
 /// What the app asks of the store.
 pub(crate) enum Task {
     /// Writes a new, empty note and its catalog entry.
@@ -151,9 +161,21 @@ pub(crate) enum Task {
     },
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
+    /// Answers on `reply` with what a push of `doc` carries, or nothing if
+    /// it has nothing to push or cannot be read.
+    Outbox {
+        reply: Sender<Option<Outbox>>,
+        doc: DocID,
+    },
+    /// Records that the server acknowledged `head` as the head of `doc`:
+    /// the base the next push commits against.
+    Pushed { head: Hash, doc: DocID },
     /// Keeps `buffer` as the selection buffer, and what it names through
     /// sweeps, in place of what was kept before.
     Buffer(Buffer),
+    /// Ends the store after the batch it arrives in, even while others,
+    /// such as the sync thread, still hold a line to it.
+    Close,
     /// Stores `bytes` as a file, held until the next buffer, answering on
     /// `reply` with its hash, or nothing if it could not be written.
     Put {
@@ -294,6 +316,19 @@ impl Store {
     }
 
     /// Where the app marks the document whose preview it is drawing.
+    /// The device's identity.
+    pub(crate) fn device(&self) -> DeviceID {
+        self.device
+    }
+
+    /// The address of the server the library backs up to, if one is set:
+    /// the `server` file's first line.
+    pub(crate) fn server(&self) -> Option<String> {
+        let text = fs::read_to_string(self.root.join("server")).ok()?;
+        let line = text.lines().next()?.trim();
+        (!line.is_empty()).then(|| line.to_owned())
+    }
+
     pub(crate) fn mark(&self) -> PathBuf {
         self.root.join(COVERING)
     }
@@ -373,18 +408,24 @@ impl Store {
                 },
                 Err(RecvTimeoutError::Disconnected) => break,
             };
-            iter::once(first)
+            let batch: Vec<Task> = iter::once(first)
                 .chain(tasks.try_iter())
-                .for_each(|task| {
-                    let done =
-                        catch_unwind(AssertUnwindSafe(|| self.task(task)));
-                    if done.is_err() {
-                        say(format_args!("stepanova: store: a task panicked"));
-                        self.sync();
-                        self.journals.clear();
-                    }
-                });
+                .collect();
+            let closing = batch
+                .iter()
+                .any(|task| matches!(task, Task::Close));
+            batch.into_iter().for_each(|task| {
+                let done = catch_unwind(AssertUnwindSafe(|| self.task(task)));
+                if done.is_err() {
+                    say(format_args!("stepanova: store: a task panicked"));
+                    self.sync();
+                    self.journals.clear();
+                }
+            });
             self.sync();
+            if closing {
+                break;
+            }
         }
         self.tidy();
     }
@@ -476,6 +517,19 @@ impl Store {
             Task::Profile(profile) => {
                 replace(&self.root.join("profile"), &seal(&profile))
             },
+            Task::Outbox { reply, doc } => {
+                let outbox = self.outbox(doc);
+                let _ = reply.send(
+                    outbox
+                        .as_ref()
+                        .ok()
+                        .cloned()
+                        .flatten(),
+                );
+                outbox.map(drop)
+            },
+            Task::Pushed { head, doc } => self.pushed(doc, head),
+            Task::Close => Ok(()),
             Task::Buffer(buffer) => {
                 self.held = named(&buffer);
                 replace(&self.root.join("buffer"), &seal(&buffer))
@@ -738,6 +792,50 @@ impl Store {
             next,
         };
         Ok(self.objects.put(&seal(&head))?)
+    }
+
+    /// What a push of `doc` carries: the base the server last
+    /// acknowledged, the latest checkpoint, and every object the server
+    /// needs to take it: the checkpoints back to the base, the latest
+    /// one's tree, and the files that tree names. Nothing if the server
+    /// has the latest checkpoint already.
+    fn outbox(&self, doc: DocID) -> Result<Option<Outbox>> {
+        let refs = self.refs(doc)?;
+        if refs.base == Some(refs.head) {
+            return Ok(None);
+        }
+        let mut hashes = Vec::new();
+        let mut at = Some(refs.head);
+        while let Some(hash) = at.filter(|hash| Some(*hash) != refs.base) {
+            let head: Head = open(&self.objects.read(&hash)?)?;
+            hashes.push(hash);
+            at = head.parent;
+        }
+        let latest: Head = open(&self.objects.read(&refs.head)?)?;
+        let tree: Tree = open(&self.objects.read(&latest.tree)?)?;
+        hashes.push(latest.tree);
+        hashes.extend(
+            tree.named()
+                .into_iter()
+                .filter_map(|named| match named {
+                    Named::File(hash) => Some(hash),
+                    Named::Head(_) => None,
+                }),
+        );
+        Ok(Some(Outbox {
+            base: refs.base,
+            head: refs.head,
+            hashes,
+        }))
+    }
+
+    /// Records `head` as the base of `doc`, which the server acknowledged.
+    fn pushed(&self, doc: DocID, head: Hash) -> Result<()> {
+        let refs = Refs {
+            base: Some(head),
+            ..self.refs(doc)?
+        };
+        replace(&self.dir(doc).join("refs"), &seal(&refs))
     }
 
     fn refs(&self, doc: DocID) -> Result<Refs> {

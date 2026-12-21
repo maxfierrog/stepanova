@@ -12,8 +12,10 @@ use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use tiny_skia::Color;
+use tiny_skia::FillRule;
 use tiny_skia::FilterQuality;
 use tiny_skia::LineCap;
+use tiny_skia::Mask;
 use tiny_skia::Paint;
 use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
@@ -44,6 +46,8 @@ pub type Dab = (Point, Sp);
 pub enum Mark {
     /// An image.
     Image {
+        /// What shows of it: inside this polygon, if any.
+        mask: Option<Vec<Point>>,
         /// Its pixels, decoded.
         pixels: Pixmap,
         /// Where it is laid.
@@ -98,7 +102,10 @@ fn page_of(
     marks
         .iter()
         .for_each(|mark| match mark {
-            Mark::Image { pixels, area } => {
+            Mark::Image { pixels, area, mask } => {
+                let clip = mask
+                    .as_deref()
+                    .and_then(|points| clip(points, &at, &out));
                 let (x0, y0) = at(area.min);
                 let (x1, y1) = at(area.max);
                 let sx = (x1 - x0) / pixels.width().max(1) as f32;
@@ -109,11 +116,43 @@ fn page_of(
                     quality: FilterQuality::Bilinear,
                     ..PixmapPaint::default()
                 };
-                out.draw_pixmap(0, 0, pixels.as_ref(), &paint, place, None);
+                let clip = clip.as_ref();
+                out.draw_pixmap(0, 0, pixels.as_ref(), &paint, place, clip);
             },
             Mark::Ink(spots) => ink(&mut out, spots, &at, scale),
         });
     out.encode_png().ok()
+}
+
+/// The mask letting through the inside of the polygon through `points`,
+/// mapped by `at`, over `out`.
+fn clip(
+    points: &[Point],
+    at: &dyn Fn(Point) -> (f32, f32),
+    out: &Pixmap,
+) -> Option<Mask> {
+    let mut path = PathBuilder::new();
+    points
+        .iter()
+        .enumerate()
+        .for_each(|(n, point)| {
+            let (x, y) = at(*point);
+            if n == 0 {
+                path.move_to(x, y);
+            } else {
+                path.line_to(x, y);
+            }
+        });
+    path.close();
+    let path = path.finish()?;
+    let mut mask = Mask::new(out.width(), out.height())?;
+    mask.fill_path(
+        &path,
+        FillRule::Winding,
+        true,
+        Transform::identity(),
+    );
+    Some(mask)
 }
 
 /// Draws `spots` on `out`, mapped by `at`, `scale` pixels to the point.
@@ -213,6 +252,28 @@ mod test {
             .count();
         assert!(dark > 300, "{dark} dark pixels");
         assert!(pictures(&[]).is_empty(), "nothing to show");
+    }
+
+    #[test]
+    fn a_masked_image_shows_only_inside_its_mask() {
+        let mut pixels = Pixmap::new(100, 100).unwrap();
+        pixels.fill(Color::BLACK);
+        let area = Rect {
+            min: pt(0, 0),
+            max: pt(100, 100),
+        };
+        let mask = Some(vec![pt(0, 0), pt(50, 0), pt(50, 100), pt(0, 100)]);
+        let image = Mark::Image { pixels, area, mask };
+        let pages = pictures(&[image]);
+        let page = Pixmap::decode_png(&pages[0]).unwrap();
+        let shade = |x: f64, y: f64| {
+            let at = |v: f64| (v * DENSITY + MARGIN) as u32;
+            page.pixel(at(x), at(y))
+                .unwrap()
+                .red()
+        };
+        assert!(shade(25.0, 50.0) < 32, "inside: the image");
+        assert!(shade(75.0, 50.0) > 224, "outside: the page");
     }
 
     #[test]

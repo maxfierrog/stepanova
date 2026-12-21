@@ -9,6 +9,7 @@
 use stepanova_core::geom::Place;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
+use stepanova_core::geom::Shape;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -170,21 +171,34 @@ fn asked(
     doc.kids(id)
         .iter()
         .filter(|kid| line.is_none_or(|line| !beneath(doc, **kid, line)))
-        .flat_map(|kid| mark(doc, *kid, &[], image))
+        .flat_map(|kid| mark(doc, *kid, (&[], None), image))
         .collect()
 }
 
 /// What the kids of glyph `id` of `doc` show, in the space `chain` takes
-/// them to: the places of the portals they are in, innermost first.
-fn marks(doc: &Doc, id: GlyphID, chain: &[Place], image: Images) -> Vec<Mark> {
+/// them to (the places of the portals they are in, innermost first), their
+/// images cut to `mask`, the mask of the portal holding them, if any.
+fn marks(
+    doc: &Doc,
+    id: GlyphID,
+    (chain, mask): (&[Place], Option<&Shape>),
+    image: Images,
+) -> Vec<Mark> {
     doc.kids(id)
         .iter()
-        .flat_map(|kid| mark(doc, *kid, chain, image))
+        .flat_map(|kid| mark(doc, *kid, (chain, mask), image))
         .collect()
 }
 
-/// What glyph `id` of `doc` shows, taken out through `chain`.
-fn mark(doc: &Doc, id: GlyphID, chain: &[Place], image: Images) -> Vec<Mark> {
+/// What glyph `id` of `doc` shows, taken out through `chain`, an image cut
+/// to `mask`, the mask of the portal holding it, as the device shows it:
+/// a portal's mask cuts its images, never its ink.
+fn mark(
+    doc: &Doc,
+    id: GlyphID,
+    (chain, mask): (&[Place], Option<&Shape>),
+    image: Images,
+) -> Vec<Mark> {
     let place = doc
         .place(id)
         .unwrap_or(Place::IDENTITY);
@@ -200,14 +214,36 @@ fn mark(doc: &Doc, id: GlyphID, chain: &[Place], image: Images) -> Vec<Mark> {
                 min: through(Point::new(Sp(0), Sp(0)), &outer),
                 max: through(corner, &outer),
             };
+            let mask = mask.map(|shape| {
+                corners(shape)
+                    .into_iter()
+                    .map(|point| through(point, chain))
+                    .collect()
+            });
             let pixels = image(&raster.png);
             pixels
-                .map(|pixels| Mark::Image { pixels, area })
+                .map(|pixels| Mark::Image { pixels, area, mask })
                 .into_iter()
                 .collect()
         },
-        Some(Body::Portal(_) | Body::Snap) => marks(doc, id, &outer, image),
+        Some(Body::Portal(portal)) => {
+            marks(doc, id, (&outer, portal.mask.first()), image)
+        },
+        Some(Body::Snap) => marks(doc, id, (&outer, mask), image),
         _ => Vec::new(),
+    }
+}
+
+/// The outline of `shape`: a lasso's points, or a rectangle's corners.
+fn corners(shape: &Shape) -> Vec<Point> {
+    match shape {
+        Shape::Rect(rect) => vec![
+            rect.min,
+            Point::new(rect.max.x, rect.min.y),
+            rect.max,
+            Point::new(rect.min.x, rect.max.y),
+        ],
+        Shape::Lasso(points) => points.clone(),
     }
 }
 

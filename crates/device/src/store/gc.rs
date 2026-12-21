@@ -6,8 +6,9 @@
 //! name; a checkpoint reaches its tree, and a tree whatever its glyphs name:
 //! a PDF's file, or the version a linked portal stamps, which reaches that
 //! version's tree in turn, so a link keeps its version after its source is
-//! deleted. A sweep removes the rest. It removes nothing while anything it
-//! would follow cannot be read, rather than guess.
+//! deleted. What the app holds outside any document, such as the buffer's
+//! entries, is kept too. A sweep removes the rest. It removes nothing while
+//! anything it would follow cannot be read, rather than guess.
 
 use std::collections::HashSet;
 use std::fs;
@@ -33,9 +34,13 @@ use crate::store::journal::Journal;
 
 /* IMPLEMENTATIONS */
 
-/// Removes every object of `objects` that no document under `root`
-/// reaches. Returns how many it removed.
-pub(crate) fn sweep(root: &Path, objects: &Objects) -> Result<usize> {
+/// Removes every object of `objects` that neither a document under `root`
+/// nor `held` reaches. Returns how many it removed.
+pub(crate) fn sweep(
+    root: &Path,
+    objects: &Objects,
+    held: &[Named],
+) -> Result<usize> {
     let docs = fs::read_dir(root.join("docs"))?
         .map(|entry| entry.map(|e| e.file_name()))
         .collect::<io::Result<Vec<_>>>()?;
@@ -55,6 +60,7 @@ pub(crate) fn sweep(root: &Path, objects: &Objects) -> Result<usize> {
         roots
             .into_iter()
             .flatten()
+            .chain(held.iter().copied())
             .collect(),
     )?;
     let gone: Vec<Hash> = objects

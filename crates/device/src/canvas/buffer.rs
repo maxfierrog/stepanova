@@ -7,6 +7,7 @@
 //! miniature for the paste tool's parameters.
 
 use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::portal::Portal;
@@ -62,6 +63,14 @@ impl Buffer {
                 .map(|portal| portal.origin.path.doc);
             !from.is_some_and(|doc| docs.contains(&doc))
         });
+    }
+
+    /// Every stored object the entries name, for the store to keep.
+    pub(crate) fn named(&self) -> Vec<Named> {
+        self.entries
+            .iter()
+            .flat_map(|entry| entry.tree.named())
+            .collect()
     }
 
     /// The entries, newest first.

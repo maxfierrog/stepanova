@@ -28,6 +28,7 @@ use stepanova_core::edit::Edit;
 use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Pdf;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
@@ -146,6 +147,9 @@ pub(crate) enum Task {
     },
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
+    /// Keeps what `names` names through sweeps, in place of what an
+    /// earlier hold kept: what the app holds outside any document.
+    Hold(Vec<Named>),
 }
 
 /* API STRUCTURES */
@@ -175,6 +179,7 @@ pub(crate) struct Store {
     blocked: HashSet<DocID>,
     objects: Objects,
     device: DeviceID,
+    held: Vec<Named>,
     untidy: bool,
     root: PathBuf,
     _lock: File,
@@ -201,6 +206,7 @@ impl Store {
             blocked: HashSet::new(),
             root: root.to_path_buf(),
             untidy: true,
+            held: Vec::new(),
             _lock: lock,
             objects,
             device,
@@ -436,6 +442,10 @@ impl Store {
             },
             Task::Profile(profile) => {
                 replace(&self.root.join("profile"), &seal(&profile))
+            },
+            Task::Hold(names) => {
+                self.held = names;
+                Ok(())
             },
             Task::Flush(done) => {
                 self.sync();
@@ -691,7 +701,7 @@ impl Store {
 
     /// Sweeps, saying what it swept or why it could not.
     fn tidy(&self) {
-        match gc::sweep(&self.root, &self.objects) {
+        match gc::sweep(&self.root, &self.objects, &self.held) {
             Ok(0) => {},
             Ok(n) => say(format_args!(
                 "stepanova: store: swept {n} old objects"
@@ -816,6 +826,7 @@ mod test {
     use std::thread;
 
     use stepanova_core::glyph::GlyphID;
+    use stepanova_core::glyph::Named;
     use stepanova_core::profile::Clock;
     use stepanova_core::version::Bump;
     use stepanova_core::version::Semver;
@@ -970,6 +981,28 @@ mod test {
                 > 0,
             "nothing lost"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_the_app_holds_outlives_a_sweep() {
+        let dir = root("hold");
+        let store = Store::open(&dir).unwrap();
+        let objects = Objects::open(&dir.join("objects")).unwrap();
+        let (held, loose) = (
+            objects.put(b"held").unwrap(),
+            objects.put(b"loose").unwrap(),
+        );
+        let (tasks, inbox) = channel();
+        let worker = thread::spawn(move || store.run(inbox));
+        tasks
+            .send(Task::Hold(vec![Named::File(held)]))
+            .unwrap();
+        drop(tasks);
+        worker.join().unwrap();
+        let left = objects.list().unwrap();
+        assert!(left.contains(&held), "held");
+        assert!(!left.contains(&loose), "swept");
         fs::remove_dir_all(dir).unwrap();
     }
 

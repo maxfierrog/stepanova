@@ -675,7 +675,8 @@ impl App {
     /// buffer took from it.
     fn forget(&mut self) {
         let gone = self.shelf.forget(&mut self.ports);
-        self.desk.forget(&gone);
+        self.desk
+            .forget(&gone, &self.ports);
     }
 
     /// Leaves the open note, if any, filing it with a preview showing what

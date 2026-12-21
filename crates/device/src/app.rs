@@ -79,15 +79,11 @@ type Damage = Option<(Area, Class)>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Id {
     Sidebar(sidebar::Id),
-    Search(search::Id),
-    Shelf(shelf::Id),
-    About(about::Id),
-    Select(select::Id),
     Picker(picker::Id),
     Quick(quick::Id),
+    Library(shelf::Id),
     Canvas(desk::Id),
     Pane(panes::Id),
-    Grid(grid::Id),
     Status,
 }
 
@@ -146,13 +142,13 @@ impl From<panels::Id> for Id {
 
 impl From<grid::Id> for Id {
     fn from(id: grid::Id) -> Self {
-        Id::Grid(id)
+        Id::Library(id.into())
     }
 }
 
 impl From<select::Id> for Id {
     fn from(id: select::Id) -> Self {
-        Id::Select(id)
+        Id::Library(id.into())
     }
 }
 
@@ -188,19 +184,19 @@ impl From<versions::Id> for Id {
 
 impl From<search::Id> for Id {
     fn from(id: search::Id) -> Self {
-        Id::Search(id)
+        Id::Library(id.into())
     }
 }
 
 impl From<shelf::Id> for Id {
     fn from(id: shelf::Id) -> Self {
-        Id::Shelf(id)
+        Id::Library(id)
     }
 }
 
 impl From<about::Id> for Id {
     fn from(id: about::Id) -> Self {
-        Id::About(id)
+        Id::Library(id.into())
     }
 }
 
@@ -356,15 +352,6 @@ impl App {
 
     fn tap(&mut self, at: Point) -> Damage {
         match self.hit(at)? {
-            Id::Grid(grid::Id::Doc(doc)) if self.shelf.selecting() => {
-                self.shelf.pick(doc);
-                None
-            },
-            Id::Select(id) => {
-                self.shelf
-                    .choose(id, &mut self.ports);
-                None
-            },
             Id::Status => {
                 self.quick ^= true;
                 self.readings = Readings::take();
@@ -375,13 +362,7 @@ impl App {
                 None
             },
             Id::Sidebar(sidebar::Id::Exit) => self.end(After::Return),
-            Id::About(about::Id::Close | about::Id::Outside) => {
-                self.shelf.close();
-                None
-            },
-            Id::Shelf(shelf::Id::Screen(n)) => self.show(n),
             Id::Picker(picker::Id::Close) => self.go(self.under),
-            Id::Search(id) => self.seek(id),
             Id::Pane(id) => self.adjust(id),
             Id::Picker(picker::Id::Blank) => self.blank(),
             Id::Canvas(id) => {
@@ -390,7 +371,12 @@ impl App {
                     .tap(id, &mut self.ports, self.size);
                 self.follow(outcome)
             },
-            Id::Grid(grid::Id::Doc(doc)) => self.open(doc),
+            Id::Library(id) => {
+                let outcome = self
+                    .shelf
+                    .tap(id, &mut self.ports, self.size);
+                self.follow(outcome)
+            },
             Id::Quick(id) => self.settle(id),
             _ => None,
         }
@@ -398,9 +384,11 @@ impl App {
 
     fn press(&mut self, at: Point) -> Damage {
         match self.hit(at) {
-            Some(Id::Grid(grid::Id::Doc(doc))) if !self.shelf.selecting() => {
-                self.shelf.press(doc);
-                None
+            Some(Id::Library(id)) => {
+                let outcome = self
+                    .shelf
+                    .hold(id, &mut self.ports, self.size);
+                self.follow(outcome)
             },
             _ => self.tap(at),
         }
@@ -427,26 +415,10 @@ impl App {
         if self.view != View::Library {
             return None;
         }
-        if dy.abs() <= dx.abs() {
-            let moved = self.shelf.turn(dx < 0);
-            return self.turned(moved);
-        }
-        let moved = self.shelf.scroll(dy, self.size);
-        moved.then(|| (self.area(), Class::Page))
-    }
-
-    /// The whole screen, redrawn as a page, if the library `moved` to
-    /// another screen.
-    fn turned(&mut self, moved: bool) -> Damage {
-        if moved {
-            self.shelf.forget(&mut self.ports);
-        }
-        moved.then(|| (self.area(), Class::Page))
-    }
-
-    fn show(&mut self, n: usize) -> Damage {
-        let moved = self.shelf.show(n);
-        self.turned(moved)
+        let outcome = self
+            .shelf
+            .drag((dx, dy), &mut self.ports, self.size);
+        self.follow(outcome)
     }
 
     /// Does what an area asked after a tap.
@@ -460,11 +432,6 @@ impl App {
             },
             Outcome::Drawn(damage) => damage,
         }
-    }
-
-    fn seek(&mut self, id: search::Id) -> Damage {
-        let doc = self.shelf.seek(id)?;
-        self.open(doc)
     }
 
     fn pinch(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
@@ -539,7 +506,7 @@ impl App {
     }
 
     fn moves(&self, report: &Report) -> bool {
-        let floater = [select::Id::Undo, select::Id::Bar].map(Id::Select);
+        let floater = [select::Id::Undo, select::Id::Bar].map(Id::from);
         match report {
             Report::Input(Event::Tap(at) | Event::Press(at))
             | Report::Tap(at) => !self
@@ -1038,11 +1005,11 @@ mod test {
             };
             act(app, report);
         };
-        let first = Id::Grid(grid::Id::Doc(DocID::new([0; 16])));
+        let first = Id::from(grid::Id::Doc(DocID::new([0; 16])));
         tap(&mut app, first, true);
         let hide = select::Id::Toggle(select::Action::Hide);
-        tap(&mut app, Id::Select(hide), false);
-        tap(&mut app, Id::Select(select::Id::Done), false);
+        tap(&mut app, Id::from(hide), false);
+        tap(&mut app, Id::from(select::Id::Done), false);
         assert!(app.shelf.undoable());
         let right = Event::Drag {
             from: Point::new(400, 1000),
@@ -1050,7 +1017,7 @@ mod test {
         };
         act(&mut app, right.into());
         assert!(!app.shelf.undoable(), "Undo is let go");
-        let undo = Id::Select(select::Id::Undo);
+        let undo = Id::from(select::Id::Undo);
         assert!(
             find(&app, undo).is_none(),
             "and nothing covers the keys"
@@ -1060,7 +1027,7 @@ mod test {
             to: Point::new(400, 1080),
         };
         act(&mut app, left.into());
-        let second = Id::Grid(grid::Id::Doc(DocID::new([1; 16])));
+        let second = Id::from(grid::Id::Doc(DocID::new([1; 16])));
         assert!(find(&app, second).is_some(), "back on the grid");
     }
 
@@ -1074,7 +1041,7 @@ mod test {
             to: Point::new(1200, 1080),
         };
         act(&mut app, right.into());
-        let key = |c| Id::Search(search::Id::Key(Key::Char(c)));
+        let key = |c| Id::from(search::Id::Key(Key::Char(c)));
         assert!(
             find(&app, key('q')).is_some(),
             "the keyboard rises"
@@ -1087,7 +1054,7 @@ mod test {
         };
         let row = |app: &App, n| {
             let found = search::Id::Result(DocID::new([n; 16]));
-            find(app, Id::Search(found)).map(|p| p.y)
+            find(app, Id::from(found)).map(|p| p.y)
         };
         typed(&mut app, "nite");
         assert!(
@@ -1096,10 +1063,10 @@ mod test {
         );
         typed(&mut app, "zz");
         assert!(row(&app, 0).is_none(), "nothing matches nitezz");
-        let done = Id::Search(search::Id::Key(Key::Action));
+        let done = Id::from(search::Id::Key(Key::Action));
         let at = find(&app, done).unwrap();
         act(&mut app, Report::Tap(at));
-        let one = find(&app, Id::Shelf(shelf::Id::Screen(1))).unwrap();
+        let one = find(&app, Id::Library(shelf::Id::Screen(1))).unwrap();
         act(&mut app, Report::Tap(one));
         assert_eq!(app.scene.hit(cell), grid, "back on the grid");
         let left = Event::Drag {
@@ -1117,7 +1084,7 @@ mod test {
     #[test]
     fn dragging_up_scrolls_the_library_to_older_documents() {
         let mut app = shelved(14);
-        let doc = |n| Some(Id::Grid(grid::Id::Doc(DocID::new([n; 16]))));
+        let doc = |n| Some(Id::from(grid::Id::Doc(DocID::new([n; 16]))));
         let cell = Point::new(600, 1700);
         assert_eq!(app.scene.hit(cell), doc(9));
         let up = Event::Drag {
@@ -1230,7 +1197,7 @@ mod test {
             .scene
             .nodes()
             .iter()
-            .find(|node| node.id == Id::Select(select::Id::Undo))
+            .find(|node| node.id == Id::from(select::Id::Undo))
             .and_then(|node| node.area.bounds())
             .map(|(x, y, _, _)| Point::new(x + 10, y + 10))
             .unwrap();
@@ -1238,7 +1205,7 @@ mod test {
             .scene
             .nodes()
             .iter()
-            .find(|node| node.id == Id::Select(select::Id::Bar))
+            .find(|node| node.id == Id::from(select::Id::Bar))
             .and_then(|node| node.area.bounds())
             .map(|(x, y, _, _)| Point::new(x + 4, y + 4))
             .unwrap();

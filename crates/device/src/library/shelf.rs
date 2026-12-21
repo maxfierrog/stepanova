@@ -32,11 +32,13 @@ use crate::library::search::Search;
 use crate::library::select;
 use crate::library::select::Selection;
 use crate::os::clock::day;
+use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::reader::pdf;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
+use crate::ui::paint::Class;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Picture;
@@ -68,8 +70,13 @@ const MARK: i32 = 30;
 /// The widgets of the screen indicator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Id {
-    /// The screen with this number; search is 0.
+    Search(search::Id),
+    Select(select::Id),
+    About(about::Id),
+    Grid(grid::Id),
+    /// The indicator's mark for the screen with this number; search is 0.
     Screen(usize),
+    /// The indicator itself.
     Indicator,
 }
 
@@ -107,6 +114,30 @@ struct Undo {
 }
 
 /* IMPLEMENTATIONS */
+
+impl From<search::Id> for Id {
+    fn from(id: search::Id) -> Self {
+        Id::Search(id)
+    }
+}
+
+impl From<select::Id> for Id {
+    fn from(id: select::Id) -> Self {
+        Id::Select(id)
+    }
+}
+
+impl From<about::Id> for Id {
+    fn from(id: about::Id) -> Self {
+        Id::About(id)
+    }
+}
+
+impl From<grid::Id> for Id {
+    fn from(id: grid::Id) -> Self {
+        Id::Grid(id)
+    }
+}
 
 impl Preview {
     /// The preview `full`, with its copy for search results.
@@ -211,10 +242,77 @@ impl Shelf {
             });
     }
 
+    /// Applies a tap on the library's widgets on a `size` screen.
+    pub(crate) fn tap(
+        &mut self,
+        id: Id,
+        ports: &mut Ports,
+        size: (i32, i32),
+    ) -> Outcome {
+        match id {
+            Id::Grid(grid::Id::Doc(doc)) if self.selecting() => {
+                self.pick(doc);
+                Outcome::Drawn(None)
+            },
+            Id::Grid(grid::Id::Doc(doc)) => Outcome::Open(doc, None),
+            Id::Select(id) => {
+                self.choose(id, ports);
+                Outcome::Drawn(None)
+            },
+            Id::About(about::Id::Close | about::Id::Outside) => {
+                self.close();
+                Outcome::Drawn(None)
+            },
+            Id::Search(id) => match self.search.tap(id) {
+                Some(doc) => Outcome::Open(doc, None),
+                None => Outcome::Drawn(None),
+            },
+            Id::Screen(n) => {
+                let moved = self.show(n);
+                self.turned(moved, ports, size)
+            },
+            Id::About(_) | Id::Grid(_) | Id::Indicator => Outcome::Drawn(None),
+        }
+    }
+
+    /// Applies a touch held on the library's widgets: on a thumbnail, it
+    /// starts a multiselect; anywhere else it is a tap.
+    pub(crate) fn hold(
+        &mut self,
+        id: Id,
+        ports: &mut Ports,
+        size: (i32, i32),
+    ) -> Outcome {
+        match id {
+            Id::Grid(grid::Id::Doc(doc)) if !self.selecting() => {
+                self.press(doc);
+                Outcome::Drawn(None)
+            },
+            id => self.tap(id, ports, size),
+        }
+    }
+
+    /// Applies a drag of `(dx, dy)` pixels on a `size` screen: across, it
+    /// turns screens; along, it scrolls the screen.
+    pub(crate) fn drag(
+        &mut self,
+        (dx, dy): (i32, i32),
+        ports: &mut Ports,
+        size: (i32, i32),
+    ) -> Outcome {
+        if dy.abs() <= dx.abs() {
+            let moved = self.turn(dx < 0);
+            return self.turned(moved, ports, size);
+        }
+        let moved = self.scroll(dy, size);
+        let page = (Area::sized(0, 0, size.0, size.1), Class::Page);
+        Outcome::Drawn(moved.then_some(page))
+    }
+
     /// Shows screen `n`, if there is one and no multiselect holds the
     /// screen; coming to search raises the keyboard. Returns whether it
     /// changed.
-    pub(crate) fn show(&mut self, n: usize) -> bool {
+    fn show(&mut self, n: usize) -> bool {
         let moved = n < SCREENS && n != self.screen && self.select.is_none();
         if moved {
             self.screen = n;
@@ -228,18 +326,12 @@ impl Shelf {
 
     /// Shows the next screen, or the one before. Returns whether it
     /// changed.
-    pub(crate) fn turn(&mut self, next: bool) -> bool {
+    fn turn(&mut self, next: bool) -> bool {
         let n = match next {
             true => self.screen + 1,
             false => self.screen.wrapping_sub(1),
         };
         self.show(n)
-    }
-
-    /// Applies a tap on search's `id`. Returns the document to open, if
-    /// any.
-    pub(crate) fn seek(&mut self, id: search::Id) -> Option<DocID> {
-        self.search.tap(id)
     }
 
     /// Scrolls the current screen of a `size` screen by a drag `dy`
@@ -390,6 +482,21 @@ impl Shelf {
 /* Utilities for Shelf */
 
 impl Shelf {
+    /// The whole `size` screen, redrawn as a page, if the library `moved`
+    /// to another screen; Undo goes with the screen it was on.
+    fn turned(
+        &mut self,
+        moved: bool,
+        ports: &mut Ports,
+        size: (i32, i32),
+    ) -> Outcome {
+        if moved {
+            self.forget(ports);
+        }
+        let page = (Area::sized(0, 0, size.0, size.1), Class::Page);
+        Outcome::Drawn(moved.then_some(page))
+    }
+
     fn grid<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
     where
         I: Copy
@@ -616,44 +723,6 @@ mod test {
     const DOC: DocID = DocID::new([7; 16]);
 
     /// The library's widgets, as the app keys them.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    enum Hit {
-        Select(select::Id),
-        Search(search::Id),
-        About(about::Id),
-        Grid(grid::Id),
-        Shelf(Id),
-    }
-
-    impl From<select::Id> for Hit {
-        fn from(id: select::Id) -> Self {
-            Hit::Select(id)
-        }
-    }
-
-    impl From<about::Id> for Hit {
-        fn from(id: about::Id) -> Self {
-            Hit::About(id)
-        }
-    }
-
-    impl From<search::Id> for Hit {
-        fn from(id: search::Id) -> Self {
-            Hit::Search(id)
-        }
-    }
-
-    impl From<Id> for Hit {
-        fn from(id: Id) -> Self {
-            Hit::Shelf(id)
-        }
-    }
-
-    impl From<grid::Id> for Hit {
-        fn from(id: grid::Id) -> Self {
-            Hit::Grid(id)
-        }
-    }
 
     #[test]
     fn hiding_what_a_scrolled_grid_shows_keeps_the_rest_in_view() {
@@ -684,13 +753,13 @@ mod test {
             };
             shelf.file(DocID::new([n; 16]), hidden, None);
         });
-        let mut scene: Scene<Hit> = Scene::new();
+        let mut scene: Scene<Id> = Scene::new();
         shelf.view(&mut scene, size);
         let first = DocID::new([0; 16]);
         let shown = scene
             .nodes()
             .iter()
-            .any(|node| node.id == Hit::Grid(grid::Id::Doc(first)));
+            .any(|node| node.id == Id::Grid(grid::Id::Doc(first)));
         assert!(shown, "the first document is back in view");
     }
 

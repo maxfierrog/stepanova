@@ -300,7 +300,8 @@ impl Shelf {
     }
 
     /// Applies a drag of `(dx, dy)` pixels on a `size` screen: across, it
-    /// turns screens; along, it scrolls the screen.
+    /// turns screens; along, it scrolls the screen, the grid repainted
+    /// whole and the search results as their rows change.
     pub(crate) fn drag(
         &mut self,
         (dx, dy): (i32, i32),
@@ -316,7 +317,8 @@ impl Shelf {
         }
         let moved = self.scroll(dy, size);
         let page = (Area::sized(0, 0, size.0, size.1), Class::Page);
-        Outcome::Drawn(moved.then_some(page))
+        let search = self.screen == 0;
+        Outcome::Drawn((moved && !search).then_some(page))
     }
 
     /// Shows screen `n`, if there is one and no multiselect holds the

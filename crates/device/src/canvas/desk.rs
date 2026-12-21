@@ -16,12 +16,15 @@ use stepanova_core::capture::Source;
 use stepanova_core::digest::Print;
 use stepanova_core::digest::digest;
 use stepanova_core::geom;
+use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Body;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash as Digest;
 use stepanova_core::meta::Meta;
+use stepanova_core::path::Selector;
 use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Open;
 use stepanova_core::version;
@@ -48,6 +51,7 @@ use crate::overlay::versions::Ask;
 use crate::overlay::versions::Timeline;
 use crate::overlay::versions::Versions;
 use crate::ports::Cmd;
+use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::reader::pdf::Book;
@@ -58,6 +62,7 @@ use crate::store::docs::Minting;
 use crate::store::docs::Task;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
+use crate::ui::icon::Icon;
 use crate::ui::ink;
 use crate::ui::ink::Nib;
 use crate::ui::ink::Shape;
@@ -66,11 +71,14 @@ use crate::ui::pixels::Pixels;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 use crate::ui::viewport::Viewport;
+use crate::ui::widget;
+use crate::ui::widget::LINK;
 
 /* CONSTANTS */
 
 const QUIET: Duration = Duration::from_secs(60);
 const BUFFER: usize = 6;
+const TAB: (i32, i32) = (10, 23);
 
 /* API STRUCTURES */
 
@@ -97,6 +105,8 @@ pub(crate) enum Id {
     Panel(panels::Id),
     /// The selection menu.
     Menu(Act),
+    /// The tab leading a link back to its source.
+    Back(GlyphID),
 }
 
 /* STRUCTURES */
@@ -227,7 +237,43 @@ impl Desk {
             Id::Outline(id) => Outcome::Drawn(self.choose(id, ports, size)),
             Id::Versions(id) => self.revise(id, ports, size),
             Id::Menu(act) => Outcome::Drawn(self.act(act, ports)),
+            Id::Back(id) => match self.source(id) {
+                Some(source) => Outcome::Open(source, None),
+                None => Outcome::Drawn(None),
+            },
         }
+    }
+
+    /// Where link `id` on view leads back to: the version of its source it
+    /// was taken from, at the region taken.
+    fn source(&self, id: GlyphID) -> Option<Location> {
+        let Some(Body::Portal(portal)) = self.shown().doc().body(id) else {
+            return None;
+        };
+        let path = &portal.origin.path;
+        let region = match &path.sel {
+            Selector::Shape(shape) => Some(shape.bounds()),
+            Selector::Whole => None,
+        };
+        Some(Location {
+            version: Some(portal.origin.version.head),
+            doc: path.doc,
+            region,
+        })
+    }
+
+    /// Scrolls the note so that `region`, in document space, sits in the
+    /// middle of a `size` screen, or at its top if it is taller.
+    pub(crate) fn bring(
+        &mut self,
+        region: geom::Rect,
+        ports: &Ports,
+        size: (i32, i32),
+    ) {
+        let view = self.note.view();
+        let tall = view.length(Sp(region.max.y.0 - region.min.y.0));
+        let row = ((size.1 - tall) / 2).max(0);
+        self.go(view.top(region.min.y, row), ports, size);
     }
 
     /// Chooses what `stroke`, drawn with the selecting instrument in hand,
@@ -629,7 +675,9 @@ impl Desk {
                 None
             },
             Ask::Fork => match self.fork(ports) {
-                Some((doc, meta)) => return Outcome::Open(doc, Some(meta)),
+                Some((doc, meta)) => {
+                    return Outcome::Open(doc.into(), Some(Box::new(meta)));
+                },
                 None => None,
             },
             Ask::View(n) => {
@@ -660,9 +708,18 @@ impl Desk {
             + From<panels::Id>
             + From<outline::Id>
             + From<versions::Id>
-            + From<Act>,
+            + From<Act>
+            + From<Id>,
     {
         let access = self.access();
+        self.shown()
+            .links()
+            .into_iter()
+            .filter_map(|(id, area)| Some((id, area.bounds()?)))
+            .for_each(|(id, (_, y0, x1, _))| {
+                let at = (x1 + TAB.0 - LINK.0, y0 - TAB.1);
+                widget::link(scene, Id::Back(id).into(), at, Icon::Backlink);
+            });
         panels::view(scene, size, &self.kit, self.paging(), access);
         let title = &self.entry.meta.title;
         match (&self.card, &self.reading) {
@@ -825,7 +882,7 @@ impl Desk {
 
     /// Shows what checkpoint `head` holds read-only, or the working copy
     /// again if none, repainting the whole `size` screen.
-    fn visit(
+    pub(crate) fn visit(
         &mut self,
         head: Option<Digest>,
         ports: &Ports,

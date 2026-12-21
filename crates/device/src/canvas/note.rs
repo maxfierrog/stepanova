@@ -9,6 +9,7 @@
 //! applied, for the journal.
 
 use std::collections::BTreeMap;
+use std::f64::consts::FRAC_PI_2;
 use std::iter;
 use std::mem;
 
@@ -16,6 +17,7 @@ use stepanova_core::capture;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom;
 use stepanova_core::geom::Place;
+use stepanova_core::geom::Scale;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -28,13 +30,18 @@ use crate::canvas::layout::Layout;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::ink;
+use crate::ui::ink::Color;
+use crate::ui::ink::Mark;
 use crate::ui::ink::Shape;
+use crate::ui::ink::Width;
 use crate::ui::pixels::Pixels;
 use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 
 const REACH: i32 = 22;
+const ROUND: i64 = 10;
+const ARC: usize = 4;
 
 /* API STRUCTURES */
 
@@ -418,18 +425,11 @@ impl Note {
             .mask
             .iter()
             .map(geom::Shape::bounds)
-            .reduce(|a, b| geom::Rect {
-                min: geom::Point::new(
-                    a.min.x.min(b.min.x),
-                    a.min.y.min(b.min.y),
-                ),
-                max: geom::Point::new(
-                    a.max.x.max(b.max.x),
-                    a.max.y.max(b.max.y),
-                ),
-            })
+            .reduce(geom::Rect::join)
+            .filter(|_| portal.linked)
             .and_then(|bounds| {
-                ink::outline(&corners(bounds), &view.within(origin))
+                let mark = Mark::ink(Width::Thin, Color::Grey);
+                ink::outline(&rounded(bounds), mark, &view.within(origin))
             });
         let inner: Vec<(GlyphID, Shape)> = self
             .held(id)
@@ -440,6 +440,18 @@ impl Note {
             .map(|shape| (id, shape))
             .into_iter()
             .chain(inner)
+            .collect()
+    }
+
+    /// The links on view, each with where its frame lands on the panel.
+    pub(crate) fn links(&self) -> Vec<(GlyphID, Area)> {
+        self.shapes
+            .iter()
+            .filter(|(id, _)| {
+                let body = self.doc.body(**id);
+                matches!(body, Some(Body::Portal(portal)) if portal.linked)
+            })
+            .map(|(id, shape)| (*id, shape.bounds))
             .collect()
     }
 
@@ -494,14 +506,26 @@ fn flat(edit: Edit) -> impl Iterator<Item = Edit> {
     .into_iter()
 }
 
-/// The corners of `rect`, around from its top left.
-fn corners(rect: geom::Rect) -> [geom::Point; 4] {
-    [
-        rect.min,
-        geom::Point::new(rect.max.x, rect.min.y),
-        rect.max,
-        geom::Point::new(rect.min.x, rect.max.y),
-    ]
+/// The outline of `rect` with rounded corners, around from its top left.
+fn rounded(rect: geom::Rect) -> Vec<geom::Point> {
+    let r = Scale::PANEL.sp(ROUND).0 as f64;
+    let (x0, y0) = (rect.min.x.0 as f64 + r, rect.min.y.0 as f64 + r);
+    let (x1, y1) = (rect.max.x.0 as f64 - r, rect.max.y.0 as f64 - r);
+    [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(corner, (x, y))| {
+            (0..=ARC).map(move |step| {
+                let turn = (corner + 2) as f64 + step as f64 / ARC as f64;
+                let angle = turn * FRAC_PI_2;
+                let at = |v: f64| Sp(v.round() as i64);
+                geom::Point::new(
+                    at(x + r * angle.cos()),
+                    at(y + r * angle.sin()),
+                )
+            })
+        })
+        .collect()
 }
 
 /// `shape`, drawn in document space, in the space of a frame whose origin

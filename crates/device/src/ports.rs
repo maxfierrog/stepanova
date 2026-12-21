@@ -8,6 +8,7 @@
 //! cannot reach the store, the app counts as broken and stops, rather than
 //! writing into the void.
 
+use stepanova_core::geom::Rect;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
@@ -90,13 +91,23 @@ pub(crate) enum Cmd {
 
 /// What an area asks of the app after a tap on it.
 pub(crate) enum Outcome {
-    /// Open this document, filing this entry for it first if it is new.
-    Open(DocID, Option<Meta>),
+    /// Go to this location, filing this entry for its document first if it
+    /// is new.
+    Open(Location, Option<Box<Meta>>),
     /// Repaint this, if anything.
     Drawn(Option<(Area, Class)>),
 }
 
 /* API STRUCTURES */
+
+/// Where the reader can be: a document, the version of it on view, if not
+/// the working copy, and the region to bring into view, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Location {
+    pub(crate) version: Option<Hash>,
+    pub(crate) region: Option<Rect>,
+    pub(crate) doc: DocID,
+}
 
 /// The app's channels to the screen and the store.
 pub(crate) struct Ports {
@@ -108,6 +119,16 @@ pub(crate) struct Ports {
 }
 
 /* IMPLEMENTATIONS */
+
+impl From<DocID> for Location {
+    fn from(doc: DocID) -> Self {
+        Self {
+            version: None,
+            region: None,
+            doc,
+        }
+    }
+}
 
 impl From<Event> for Report {
     fn from(event: Event) -> Self {

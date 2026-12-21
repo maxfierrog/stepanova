@@ -47,6 +47,9 @@ use crate::ui::token::Type;
 /// The size of the status indicator.
 pub(crate) const STATUS: (i32, i32) = (64, 42);
 
+/// The size of a link's tab.
+pub(crate) const LINK: (i32, i32) = (54, 46);
+
 /// The side of a tool item.
 pub(crate) const ITEM: f32 = 58.0;
 
@@ -812,6 +815,32 @@ where
         icon,
     };
     scene.push(id, Area::sized(at.0 + 8, at.1 + 8, 32, 32), look);
+}
+
+/// A link's tab: `icon` on a small rounded square of paper, outlined, its
+/// top left at `at`.
+pub(crate) fn link<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), icon: Icon)
+where
+    I: Copy + Eq + Hash,
+{
+    let area = Area::sized(at.0, at.1, LINK.0, LINK.1);
+    scene.push(id, area, Look::fill(PAPER, RADIUS_M));
+    scene.push(
+        id,
+        area,
+        ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_M),
+    );
+    let look = Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
+    scene.push(
+        id,
+        Area::sized(at.0 + 14, at.1 + 10, 26, 26),
+        look,
+    );
+    scene.target(id, area);
+    scene.hole(area);
 }
 
 /// The width `text` takes in `kind`, in whole pixels.

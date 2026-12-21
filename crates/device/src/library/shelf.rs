@@ -254,7 +254,7 @@ impl Shelf {
                 self.pick(doc);
                 Outcome::Drawn(None)
             },
-            Id::Grid(grid::Id::Doc(doc)) => Outcome::Open(doc, None),
+            Id::Grid(grid::Id::Doc(doc)) => Outcome::Open(doc.into(), None),
             Id::Select(id) => {
                 self.choose(id, ports);
                 Outcome::Drawn(None)
@@ -264,7 +264,7 @@ impl Shelf {
                 Outcome::Drawn(None)
             },
             Id::Search(id) => match self.search.tap(id) {
-                Some(doc) => Outcome::Open(doc, None),
+                Some(doc) => Outcome::Open(doc.into(), None),
                 None => Outcome::Drawn(None),
             },
             Id::Screen(n) => {

@@ -48,6 +48,7 @@ use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
 use crate::overlay::versions;
 use crate::ports::Cmd;
+use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::ports::Report;
@@ -168,6 +169,12 @@ impl From<sidebar::Id> for Id {
 impl From<panes::Id> for Id {
     fn from(id: panes::Id) -> Self {
         Id::Pane(id)
+    }
+}
+
+impl From<desk::Id> for Id {
+    fn from(id: desk::Id) -> Self {
+        Id::Canvas(id)
     }
 }
 
@@ -431,11 +438,12 @@ impl App {
     /// Does what an area asked after a tap.
     fn follow(&mut self, outcome: Outcome) -> Damage {
         match outcome {
-            Outcome::Open(doc, entry) => {
+            Outcome::Open(to, entry) => {
                 if let Some(meta) = entry {
-                    self.shelf.file(doc, meta, None);
+                    self.shelf
+                        .file(to.doc, *meta, None);
                 }
-                self.open(doc)
+                self.open(to)
             },
             Outcome::Drawn(damage) => damage,
         }
@@ -574,7 +582,28 @@ impl App {
         self.go(View::Note)
     }
 
-    fn open(&mut self, doc: DocID) -> Damage {
+    /// Goes to `to`: opens its document unless it is open, shows the
+    /// version it names, if any, read-only, and brings its region into
+    /// view.
+    fn open(&mut self, to: Location) -> Damage {
+        let here = self.view == View::Note && self.desk.doc() == Some(to.doc);
+        let damage = match here {
+            true => (self.area(), Class::Page),
+            false => self.load(to.doc)?,
+        };
+        if let Some(head) = to.version {
+            self.desk
+                .visit(Some(head), &self.ports, self.size);
+        }
+        if let Some(region) = to.region {
+            self.desk
+                .bring(region, &self.ports, self.size);
+        }
+        Some(damage)
+    }
+
+    /// Leaves the open note and opens `doc`.
+    fn load(&mut self, doc: DocID) -> Damage {
         self.shelf.entry(doc)?;
         let loaded = self.ports.load(doc)?;
         let book = match pdf::media(&loaded.doc) {
@@ -1122,8 +1151,8 @@ mod test {
         );
         assert_eq!(
             app.desk.len(),
-            3,
-            "the stroke, and the portal's frame and copy"
+            2,
+            "the stroke and its copy, unframed"
         );
         let lasso = Id::from(panels::Id::Tool(panels::Tool::Lasso));
         let held = app
@@ -1134,6 +1163,66 @@ mod test {
                 node.id == lasso && matches!(node.look, Look::Fill { .. })
             });
         assert!(held, "the pen goes back to the lasso");
+        drop(app);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_link_leads_back_to_its_version_read_only() {
+        let (mut app, dir) = stored("follow");
+        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let tap = |app: &mut App, id: Id| {
+            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
+            act(app, Report::Tap(at));
+        };
+        tap(
+            &mut app,
+            Id::from(panels::Id::Tool(panels::Tool::Lasso)),
+        );
+        let mark = Mark::ink(Width::Thin, Color::Black);
+        let mut lasso = Ink::new(mark, Viewport::default());
+        [
+            (450, 450),
+            (760, 450),
+            (760, 580),
+            (450, 580),
+            (450, 460),
+        ]
+        .into_iter()
+        .for_each(|(x, y)| {
+            lasso.push(Point::new(x, y), 100);
+        });
+        act(
+            &mut app,
+            Report::Stroke(2, lasso.glyph().unwrap()),
+        );
+        tap(&mut app, Id::from(Act::Link));
+        tap(
+            &mut app,
+            Id::from(panels::Id::Tool(panels::Tool::Paste)),
+        );
+        let mut touch = Ink::new(mark, Viewport::default());
+        touch.push(Point::new(500, 1200), 100);
+        act(
+            &mut app,
+            Report::Stroke(3, touch.glyph().unwrap()),
+        );
+        let back = app
+            .scene
+            .nodes()
+            .iter()
+            .find(|node| matches!(node.id, Id::Canvas(desk::Id::Back(_))))
+            .map(|node| node.id)
+            .expect("a link shows its tab");
+        assert!(find(&app, Id::from(panels::Id::Undo)).is_some());
+        tap(&mut app, back);
+        assert_eq!(app.view, View::Note);
+        assert!(
+            find(&app, Id::from(panels::Id::Undo)).is_none(),
+            "the source opens as it was linked, read-only"
+        );
         drop(app);
         let _ = fs::remove_dir_all(dir);
     }

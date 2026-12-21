@@ -93,7 +93,8 @@ impl Selection {
                 Point::new(rect.min.x, rect.max.y),
             ],
         };
-        ink::outline(&corners, view)
+        let mark = ink::Mark::ink(ink::Width::Thin, ink::Color::Black);
+        ink::outline(&corners, mark, view)
     }
 
     /// Adds the menu by the selection, seen at `view`, on a `size` screen;

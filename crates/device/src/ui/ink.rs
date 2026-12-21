@@ -250,10 +250,11 @@ impl Ink {
     }
 }
 
-/// A thin line along the closed outline through `corners`, in document
-/// space, as the panel shows it at `view`; none without corners.
+/// A line in `mark` along the closed outline through `corners`, in
+/// document space, as the panel shows it at `view`; none without corners.
 pub(crate) fn outline(
     corners: &[geom::Point],
+    mark: Mark,
     view: &Viewport,
 ) -> Option<Shape> {
     let spots: Vec<Spot> = corners
@@ -264,7 +265,6 @@ pub(crate) fn outline(
             at: *at,
         })
         .collect();
-    let mark = Mark::ink(Width::Thin, Color::Black);
     let stroke = Stroke::new(mark.brush, mark.paint, &spots)?;
     Some(Shape::of(&stroke, view))
 }

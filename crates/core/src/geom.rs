@@ -227,6 +227,20 @@ impl Rect {
         let across = self.min.x <= p.x && p.x < self.max.x;
         across && self.min.y <= p.y && p.y < self.max.y
     }
+
+    /// The smallest rectangle holding both.
+    pub fn join(self, other: Rect) -> Rect {
+        Rect {
+            min: Point::new(
+                self.min.x.min(other.min.x),
+                self.min.y.min(other.min.y),
+            ),
+            max: Point::new(
+                self.max.x.max(other.max.x),
+                self.max.y.max(other.max.y),
+            ),
+        }
+    }
 }
 
 impl Shape {

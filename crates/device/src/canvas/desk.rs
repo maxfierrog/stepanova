@@ -59,6 +59,7 @@ use crate::canvas::buffer::Buffer;
 use crate::canvas::note::Note;
 use crate::canvas::panels;
 use crate::canvas::panels::Access;
+use crate::canvas::panels::Agent;
 use crate::canvas::panels::Kit;
 use crate::canvas::panels::Paging;
 use crate::canvas::panels::Prompt;
@@ -231,8 +232,6 @@ impl Desk {
     /// cutoff is put down while it is out of reach.
     pub(crate) fn link(&mut self, online: bool, ports: &Ports) {
         self.online = online;
-        let session = matches!(self.sheet.paper, Paper::Session(_));
-        self.kit.suit(online && session);
         self.arm(ports);
     }
 
@@ -263,7 +262,6 @@ impl Desk {
             open: true,
             ..Sheet::default()
         };
-        self.kit.suit(false);
     }
 
     /// Puts a new AI session on the desk, its first turn open to writing
@@ -274,8 +272,6 @@ impl Desk {
             return;
         };
         let note = paper.note(blank.clone(), paper.start(None, width));
-        self.kit.suit(self.online);
-        self.kit.cut = self.asks;
         let entry = Entry::blank();
         let meta = Meta {
             root: Root::Session,
@@ -293,6 +289,7 @@ impl Desk {
             note,
             ..Sheet::default()
         };
+        self.kit.cut = self.params();
     }
 
     /// Puts `doc`, as loaded, on the desk, and returns its catalog entry
@@ -327,8 +324,6 @@ impl Desk {
             .last
             .filter(|_| matches!(open, Open::Last));
         let note = paper.note(loaded.doc, paper.start(last, width));
-        let asking = session::asking(note.doc());
-        let session = matches!(paper, Paper::Session(_));
         self.sheet = Sheet {
             open: true,
             paper,
@@ -336,9 +331,7 @@ impl Desk {
             note,
             ..Sheet::default()
         };
-        self.kit
-            .suit(session && self.online);
-        self.kit.cut = asking.unwrap_or(self.asks);
+        self.kit.cut = self.params();
         meta
     }
 
@@ -573,7 +566,6 @@ impl Desk {
             entry,
             ..Sheet::default()
         };
-        self.kit.suit(false);
         self.look(view);
     }
 
@@ -891,14 +883,18 @@ impl Desk {
     }
 
     /// Tells the screen how to show the note and what the pen does.
-    pub(crate) fn show(&self, ports: &Ports) {
+    pub(crate) fn show(&mut self, ports: &Ports) {
         ports.show(Cmd::Viewport(self.sheet.note.view()));
         self.arm(ports);
     }
 
     /// Tells the screen what the pen does: nothing unless the note can be
-    /// written on.
-    pub(crate) fn arm(&self, ports: &Ports) {
+    /// written on. The cutoff is put down while it cannot cut.
+    pub(crate) fn arm(&mut self, ports: &Ports) {
+        let cuts = self
+            .agent()
+            .is_some_and(|agent| agent.cuts);
+        self.kit.suit(cuts);
         let live = self.access().writable() || self.kit.held.selects();
         let nib = match live && self.sheet.open {
             true => self.kit.nib(),
@@ -964,7 +960,10 @@ impl Desk {
     /// none: the stroke's wet look gives way to the cut, or is cleared.
     fn cut(&mut self, stroke: &Stroke) -> (Area, Class) {
         let wet = Shape::of(stroke, &self.sheet.note.view()).bounds;
-        let cut = match self.access().writable() && self.online {
+        let cuts = self
+            .agent()
+            .is_some_and(|agent| agent.cuts);
+        let cut = match cuts {
             true => self
                 .sheet
                 .note
@@ -977,26 +976,36 @@ impl Desk {
         }
     }
 
-    /// What the prompt item does, if a session is on the desk: sends the
-    /// question above its fresh cutoff, or takes back the one waiting for
-    /// its answer, if the session may change and the server is reachable.
-    fn prompt(&self) -> Option<Prompt> {
-        if !matches!(self.sheet.paper, Paper::Session(_)) {
+    /// What the agent panel offers, if the paper on the desk is one the
+    /// agent works on: while the session may change and the server is in
+    /// reach, the cutoff cuts, and the prompt sends the question above a
+    /// fresh cutoff, if it asks anything, or takes back the one waiting for
+    /// its answer; otherwise nothing does.
+    fn agent(&self) -> Option<Agent> {
+        if !self.sheet.paper.agent() {
             return None;
         }
-        if !self.online {
-            return Some(Prompt::Offline);
-        }
+        let cuts = self.access().writable() && self.online;
         let doc = self.sheet.note.doc();
-        let turn = doc.kids(GlyphID::ROOT).last();
-        let last = turn.and_then(|id| doc.turn(*id));
-        let asks = turn.is_some_and(|id| !doc.kids(*id).is_empty());
-        let prompt = match (last, self.access().writable()) {
-            (Some(Turn::Ask(Stage::Pending { .. })), true) => Prompt::Cancel,
-            (Some(Turn::Ask(Stage::Cut(_))), true) if asks => Prompt::Send,
+        let prompt = match (session::last(doc), cuts) {
+            (Some((_, Turn::Ask(Stage::Pending { .. }))), true) => {
+                Prompt::Cancel
+            },
+            (Some((id, Turn::Ask(Stage::Cut(_)))), true)
+                if !doc.kids(id).is_empty() =>
+            {
+                Prompt::Send
+            },
             _ => Prompt::Idle,
         };
-        Some(prompt)
+        Some(Agent { prompt, cuts })
+    }
+
+    /// The model parameters in hand: those the session's last turn was cut
+    /// or sent with, if it is waiting to be sent or answered, or else those
+    /// Settings start new questions with.
+    fn params(&self) -> Params {
+        session::asking(self.sheet.note.doc()).unwrap_or(self.asks)
     }
 
     /// Sends the question above the session's fresh cutoff: checkpoints
@@ -1113,10 +1122,10 @@ impl Desk {
             {
                 None
             },
-            panels::Id::Prompt => match self.prompt()? {
+            panels::Id::Prompt => match self.agent()?.prompt {
                 Prompt::Cancel => self.retract(ports),
                 Prompt::Send => self.send(ports),
-                Prompt::Offline | Prompt::Idle => None,
+                Prompt::Idle => None,
             },
             panels::Id::Undo => {
                 let undone = self.sheet.note.undo();
@@ -1371,7 +1380,7 @@ impl Desk {
             size,
             &self.kit,
             (self.paging(), &self.buffer),
-            (access, self.prompt()),
+            (access, self.agent()),
         );
         let title = &self.sheet.entry.meta.title;
         match (&self.sheet.card, self.sheet.paper.book()) {
@@ -2505,6 +2514,54 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn the_agent_offers_what_the_paper_the_link_and_the_last_turn_allow() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = Desk::new(Params::default());
+        let offered = |desk: &Desk| {
+            desk.agent()
+                .map(|agent| (agent.cuts, agent.prompt))
+        };
+        desk.blank();
+        assert_eq!(offered(&desk), None, "a note");
+        desk.session(1620, &ports);
+        assert_eq!(
+            offered(&desk),
+            Some((false, Prompt::Idle)),
+            "offline"
+        );
+        desk.link(true, &ports);
+        assert_eq!(
+            offered(&desk),
+            Some((true, Prompt::Idle)),
+            "uncut"
+        );
+        desk.retire(1, drawn(&desk, (300, 500), (900, 520)), &ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.retire(2, drawn(&desk, (150, 700), (1400, 710)), &ports);
+        assert_eq!(offered(&desk), Some((true, Prompt::Send)), "cut");
+        let doc = desk.sheet.note.doc();
+        let (id, version) = (DocID::new([1; 16]), Hash::of(b"v"));
+        let params = Params::default();
+        let sent = session::send(doc, id, version, 3, params).unwrap();
+        desk.sheet
+            .note
+            .apply(&sent.1)
+            .unwrap();
+        assert_eq!(
+            offered(&desk),
+            Some((true, Prompt::Cancel)),
+            "sent"
+        );
+        desk.link(false, &ports);
+        assert_eq!(
+            offered(&desk),
+            Some((false, Prompt::Idle)),
+            "sent, out of reach"
+        );
+    }
+
+    #[test]
     fn the_cutoff_is_put_down_where_it_cannot_cut() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = Desk::new(Params::default());
@@ -2518,7 +2575,8 @@ pub(crate) mod test {
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
         desk.blank();
-        assert_eq!(desk.kit.held, Tool::Pen, "on a note");
+        desk.show(&ports);
+        assert_eq!(desk.kit.held, Tool::Pen, "on a note, once shown");
         desk.retire(1, drawn(&desk, (300, 500), (900, 520)), &ports);
         assert_eq!(desk.len(), 1, "which takes the ink");
     }
@@ -2536,7 +2594,8 @@ pub(crate) mod test {
         assert_eq!(doc.turn(GlyphID(1)), Some(&Turn::open()), "a dot");
         desk.retire(2, drawn(&desk, (150, 600), (1400, 610)), &ports);
         assert_eq!(
-            desk.prompt(),
+            desk.agent()
+                .map(|agent| agent.prompt),
             Some(Prompt::Idle),
             "nothing above it"
         );
@@ -2583,7 +2642,12 @@ pub(crate) mod test {
         };
         desk.retire(1, line(&desk, 900), &ports);
         desk.retire(2, line(&desk, 1500), &ports);
-        assert_eq!(desk.prompt(), Some(Prompt::Idle), "no cutoff yet");
+        assert_eq!(
+            desk.agent()
+                .map(|agent| agent.prompt),
+            Some(Prompt::Idle),
+            "no cutoff yet"
+        );
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
         desk.kit
@@ -2599,7 +2663,11 @@ pub(crate) mod test {
             1,
             "the lower line went"
         );
-        assert_eq!(desk.prompt(), Some(Prompt::Send));
+        assert_eq!(
+            desk.agent()
+                .map(|agent| agent.prompt),
+            Some(Prompt::Send)
+        );
         desk.sheet.note.undo();
         let doc = desk.sheet.note.doc();
         assert_eq!(doc.kids(GlyphID(1)).len(), 2, "one step back");

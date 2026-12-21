@@ -145,11 +145,23 @@ pub(crate) enum Prompt {
     Cancel,
     /// Sends the question above the fresh cutoff.
     Send,
-    /// Nothing: there is neither.
+    /// Nothing: there is neither, or the agent cannot be used.
     Idle,
-    /// Nothing: the server is out of reach, so the cutoff is greyed too.
-    Offline,
 }
+
+/* API STRUCTURES */
+
+/// What the agent panel offers, in a session: whether the cutoff cuts, and
+/// what the prompt does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Agent {
+    /// What the prompt does.
+    pub(crate) prompt: Prompt,
+    /// Whether the cutoff cuts.
+    pub(crate) cuts: bool,
+}
+
+/* STRUCTURES */
 
 /// One place in a panel.
 #[derive(Clone, Copy, Debug)]
@@ -306,7 +318,7 @@ pub(crate) fn view<I>(
     size: (i32, i32),
     kit: &Kit,
     (pages, buffer): (Option<(usize, usize)>, &Buffer),
-    (access, prompt): (Access, Option<Prompt>),
+    (access, agent): (Access, Option<Agent>),
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
@@ -316,8 +328,8 @@ pub(crate) fn view<I>(
     if let Some(pages) = pages {
         reading(scene, size, kit, pages);
     }
-    if let Some(prompt) = prompt {
-        agent(scene, size, kit, prompt, past);
+    if let Some(offered) = agent {
+        self::agent(scene, size, kit, offered, past);
     }
 }
 
@@ -346,7 +358,7 @@ impl Tool {
 impl Prompt {
     fn icon(self) -> Icon {
         match self {
-            Prompt::Send | Prompt::Idle | Prompt::Offline => Icon::Prompt,
+            Prompt::Send | Prompt::Idle => Icon::Prompt,
             Prompt::Cancel => Icon::Pending,
         }
     }
@@ -460,7 +472,7 @@ fn agent<I>(
     scene: &mut Scene<I>,
     size: (i32, i32),
     kit: &Kit,
-    prompt: Prompt,
+    agent: Agent,
     past: bool,
 ) where
     I: Copy + Eq + Hash + From<Id>,
@@ -468,7 +480,7 @@ fn agent<I>(
     let tools = [
         Slot::Grip,
         Slot::Tool(Tool::Cutoff),
-        Slot::Prompt(prompt),
+        Slot::Prompt(agent.prompt),
     ];
     let params = [Slot::Rule]
         .into_iter()
@@ -500,7 +512,7 @@ fn agent<I>(
         .iter()
         .zip(stack.items)
         .for_each(|(slot, area)| {
-            let greyed = past || prompt == Prompt::Offline;
+            let greyed = past || !agent.cuts;
             place(scene, *slot, area, kit, Bar::Agent, greyed)
         });
 }
@@ -670,7 +682,7 @@ fn place<I>(
         Slot::Prompt(prompt) => {
             let mode = match prompt {
                 Prompt::Send | Prompt::Cancel => live(Mode::Button),
-                Prompt::Offline | Prompt::Idle => Mode::Greyed,
+                Prompt::Idle => Mode::Greyed,
             };
             let id = Id::Prompt.into();
             widget::item(scene, id, area, prompt.icon(), mode)
@@ -742,7 +754,7 @@ mod test {
             (1620, 2160),
             kit,
             (None, &Buffer::default()),
-            (Access::Write, Some(prompt)),
+            (Access::Write, Some(Agent { prompt, cuts: true })),
         );
         scene
     }

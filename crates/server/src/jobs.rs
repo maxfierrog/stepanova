@@ -65,6 +65,9 @@ use crate::reply::convert;
 /// How many times a job is started before the server gives it up: once,
 /// and once more if the server stopped while answering it.
 const TRIES: u64 = 2;
+/// Why a question goes unanswered once the day's tokens are spent.
+const SPENT: &str =
+    "The day's tokens are spent; send it again after midnight (UTC).";
 
 /* Utilities for Service */
 
@@ -110,8 +113,21 @@ impl Service {
         if let Some(state) = self.settled(&db, &ask.ticket)? {
             return Ok(Response::Job(state));
         }
-        if db.start(ask.ticket, ask.session)? > TRIES {
-            let why = "The server stopped while answering it, twice.";
+        let twice = db.start(ask.ticket, ask.session)? > TRIES;
+        let spent: u64 = db
+            .usage(today())?
+            .iter()
+            .map(|(_, tokens)| tokens)
+            .sum();
+        let over = agent
+            .daily
+            .is_some_and(|daily| spent >= daily);
+        let why = match (twice, over) {
+            (true, _) => Some("The server stopped while answering it, twice."),
+            (_, true) => Some(SPENT),
+            _ => None,
+        };
+        if let Some(why) = why {
             let failed = JobState::Failed(why.into());
             db.work(ask.ticket, ask.session, failed.clone())?;
             return Ok(Response::Job(failed));
@@ -546,6 +562,7 @@ mod test {
             .unwrap()
             .answering(Agent {
                 budget: BUDGET,
+                daily: None,
                 answerer,
                 models,
             })
@@ -693,6 +710,45 @@ mod test {
         };
         assert_eq!(answer.reply.source, "Yes.");
         release.store(true, Ordering::Relaxed);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_question_fails_once_the_days_tokens_are_spent() {
+        let (served, dir) = served("daily", answering("Yes."));
+        drop(served);
+        let service = Service::open(&dir)
+            .unwrap()
+            .answering(Agent {
+                answerer: answering("Yes."),
+                models: Models::all("model"),
+                daily: Some(100),
+                budget: BUDGET,
+            });
+        let service = Arc::new(service);
+        let ask = |ticket: &[u8]| Ask {
+            session: DocID::new([3; 16]),
+            version: asked(&service),
+            ticket: Hash::of(ticket),
+            turn: GlyphID(1),
+        };
+        let spend = |tokens| {
+            service
+                .tables()
+                .used(today(), Tier::Fast, tokens)
+                .unwrap()
+        };
+        spend(99);
+        let under = service.handle(Request::Ask(ask(b"under")));
+        assert_eq!(
+            under,
+            Response::Job(JobState::Running),
+            "under it"
+        );
+        spend(1);
+        let over = service.handle(Request::Ask(ask(b"over")));
+        let failed = Response::Job(JobState::Failed(SPENT.into()));
+        assert_eq!(over, failed, "past it");
         fs::remove_dir_all(dir).unwrap();
     }
 

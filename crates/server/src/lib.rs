@@ -66,6 +66,9 @@ use crate::reply::Formula;
 /// About how many tokens of a session a question reads at most, unless
 /// the server is told otherwise: within the fast tier's cheaper prices.
 pub const BUDGET: u64 = 100_000;
+/// How many tokens the tiers may spend in a day, all told, unless the
+/// server is told otherwise.
+pub const DAILY: u64 = 5_000_000;
 
 const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 
@@ -90,6 +93,9 @@ pub struct Agent {
     pub models: Models,
     /// About how many tokens of a session a question reads at most.
     pub budget: u64,
+    /// The most tokens the tiers may spend in a day (UTC), all told; none
+    /// for no limit.
+    pub daily: Option<u64>,
 }
 
 /// The server.

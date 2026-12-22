@@ -33,6 +33,7 @@ use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 use stepanova_server::Agent;
 use stepanova_server::BUDGET;
+use stepanova_server::DAILY;
 use stepanova_server::Service;
 use stepanova_server::agent::Prompt;
 use stepanova_server::claude::Claude;
@@ -91,6 +92,10 @@ enum Command {
         /// link no one else is on.
         #[arg(long)]
         open: bool,
+        /// The most tokens the tiers may spend in a day (UTC), all told;
+        /// past it, questions fail until midnight. 0 sets no limit.
+        #[arg(long, default_value_t = DAILY)]
+        daily_tokens: u64,
     },
     /// Asks the server at `address`, running on this computer, for a code
     /// to pair a device with, and prints it.
@@ -119,6 +124,7 @@ async fn main() -> Result<()> {
     match command {
         Command::Pair { address } => pair(&address),
         Command::Serve {
+            daily_tokens,
             long_cache,
             strongest,
             balanced,
@@ -130,6 +136,7 @@ async fn main() -> Result<()> {
             open,
             dir,
         } => {
+            let daily = (daily_tokens > 0).then_some(daily_tokens);
             let models = Models {
                 strongest,
                 balanced,
@@ -152,6 +159,7 @@ async fn main() -> Result<()> {
                         answerer,
                         models,
                         budget,
+                        daily,
                     })
                 },
                 (None, Ok(key)) => {
@@ -164,6 +172,7 @@ async fn main() -> Result<()> {
                         answerer,
                         models,
                         budget,
+                        daily,
                     })
                 },
                 (None, Err(_)) => {

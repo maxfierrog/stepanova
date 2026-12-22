@@ -1390,6 +1390,7 @@ mod test {
         let agent = Agent {
             budget: BUDGET,
             models: Models::all("model"),
+            daily: None,
             answerer,
         };
         let service = Service::open(&dir.join("server"))

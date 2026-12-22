@@ -142,9 +142,9 @@ cargo run -p stepanova-server -- pair 10.11.99.2
 
 `pair` asks the running server for a code, which it gives only to its own
 computer; a code is six letters, holds ten minutes, and serves once. The
-device keeps the server's address in the `server` file of its store
-(`/home/root/.local/share/stepanova/server`) and the token pairing gave in
-`token`, and backs up from then on. Over USB the computer has an address on
+device keeps the server's address and the token pairing gave in the `bond`
+file of its store (`/home/root/.local/share/stepanova/bond`), and backs up
+from then on; Unpair forgets the token and keeps the address. Over USB the computer has an address on
 the `10.11.99.*` network (the device is `10.11.99.1`; `ifconfig` on the
 computer shows its own), so the address reads like `http://10.11.99.2:7830`;
 from the emulator's container it is `http://host.docker.internal:7830`.
@@ -170,7 +170,10 @@ cargo run -p stepanova-server -- serve --dir ~/stepanova-library --mathjax ~/ste
 A question reads its session up to about `--budget` tokens (100,000 unless
 given), its earliest turns left out past that, and `--long-cache` keeps
 what it reads cached an hour rather than five minutes, which pays when a
-session's questions come minutes apart.
+session's questions come minutes apart. `--daily-tokens` caps what the
+tiers spend in a day (UTC), all told: 5,000,000 tokens unless given, and
+0 for no cap. Past it, a question fails at once, saying why, and can be
+sent again after midnight; the Agent pane shows each tier's spending.
 
 To try sessions on a device or the emulator without spending API credit,
 `serve --canned answer.md` answers every question with that file's

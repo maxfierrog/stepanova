@@ -170,6 +170,14 @@ impl Typing {
         self.up = true;
     }
 
+    /// Raises the keyboard on its digits and symbols if `digits`, else on
+    /// its letters: as the field typed into is likeliest to need.
+    pub(crate) fn open(&mut self, digits: bool) {
+        self.keyboard.digits = digits;
+        self.keyboard.shift = false;
+        self.up = true;
+    }
+
     /// Puts the keyboard away.
     pub(crate) fn rest(&mut self) {
         self.up = false;

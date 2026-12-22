@@ -186,14 +186,14 @@ impl Server {
                 self.chosen = n;
                 self.addressing = n == self.addresses.len();
                 match self.addressing {
-                    true => self.typing.focus(),
+                    true => self.typing.open(true),
                     false => self.typing.rest(),
                 }
                 None
             },
             Id::Typed | Id::Code => {
                 self.addressing = id == Id::Typed;
-                self.typing.focus();
+                self.typing.open(self.addressing);
                 None
             },
             Id::Key(key) => self.press(key),
@@ -276,6 +276,7 @@ impl Server {
         self.typing.rest();
         let Some(address) = self.address() else {
             self.said = Some("Choose a server, or type its address.".into());
+            self.code.pop();
             return None;
         };
         self.said = Some("Pairing…".to_owned());
@@ -346,11 +347,19 @@ impl Server {
         widget::text(scene, pane, line, said, BODY, TEXT_SECONDARY);
     }
 
-    /// The server chosen: one listed, or the address typed, if it parses.
+    /// The server chosen: one listed, or the address typed, if it parses,
+    /// reached over TLS however it was typed, as every server is.
     fn address(&self) -> Option<Address> {
+        let typed = || {
+            let address = Address::parse(&self.typed)?;
+            Some(Address {
+                secure: true,
+                ..address
+            })
+        };
         match self.addresses.get(self.chosen) {
             Some(address) => Some(address.clone()),
-            None => Address::parse(&self.typed),
+            None => typed(),
         }
     }
 
@@ -389,7 +398,7 @@ impl Server {
             .for_each(|half| {
                 let x = LEFT + INDENT + half * (167 + 24);
                 let area = Area::sized(x, y, 167, 117);
-                let ring = match self.typing.up() {
+                let ring = match self.typing.up() && !self.addressing {
                     true => LINE_STRONG,
                     false => LINE_DEFAULT,
                 };
@@ -638,6 +647,32 @@ mod test {
     }
 
     #[test]
+    fn a_code_before_its_address_waits_for_it_and_any_address_is_tls() {
+        let mut server = Server::new(None);
+        let type_in = |server: &mut Server, text: &str| {
+            text.chars()
+                .filter_map(|c| server.tap(Id::Key(Key::Char(c))))
+                .last()
+        };
+        server.tap(Id::Address(1));
+        server.tap(Id::Code);
+        assert_eq!(
+            type_in(&mut server, "KQMXAB"),
+            None,
+            "nowhere to send"
+        );
+        assert_eq!(server.code, "KQMXA", "the last letter waits");
+        server.tap(Id::Typed);
+        type_in(&mut server, "http://192.168.1.20");
+        server.tap(Id::Code);
+        let asked = type_in(&mut server, "B");
+        let address = Address::parse("192.168.1.20").unwrap();
+        assert!(address.secure);
+        let code = "KQMXAB".to_owned();
+        assert_eq!(asked, Some(Pairing::Pair { address, code }));
+    }
+
+    #[test]
     fn undo_puts_the_keyboard_away() {
         let mut server = Server::new(Some(bond(usb(), Some("old"), None)));
         server.tap(Id::Unpair);
@@ -659,11 +694,9 @@ mod test {
         };
         server.tap(Id::Address(1));
         assert!(server.typing.up(), "typing the address");
-        server.tap(Id::Key(Key::Digits));
         type_in(&mut server, "192.168.1.20");
         assert_eq!(server.typed, "192.168.1.20");
         server.tap(Id::Code);
-        server.tap(Id::Key(Key::Digits));
         type_in(&mut server, "kqmxa");
         let asked = server.tap(Id::Key(Key::Char('b')));
         let address = Address::parse("192.168.1.20").unwrap();

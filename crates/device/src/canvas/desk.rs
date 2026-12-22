@@ -2119,7 +2119,8 @@ pub(crate) mod test {
         });
         let wet = ink.glyph().unwrap();
         let least = view.sp(Point::new(120, 0)).x - view.sp(Point::new(0, 0)).x;
-        let shape = snap::shape(&wet, least).expect("a shape");
+        let exact = snap::exact(&wet, least).expect("a shape");
+        let shape = exact.stroke(None).unwrap();
         let (ports, _cmds, _tasks) = ports();
         desk.snap(1, (wet, shape), &ports)
             .0

@@ -47,6 +47,7 @@ use crate::ui::pixels::Palette;
 use crate::ui::pixels::Pixels;
 use crate::ui::pixels::WHITE;
 use crate::ui::snap;
+use crate::ui::snap::Exact;
 use crate::ui::viewport::Viewport;
 use stepanova_core::color::Color;
 
@@ -56,16 +57,14 @@ const FLUSH: Duration = Duration::from_millis(8);
 const IDLE: Duration = Duration::from_millis(50);
 const LATENCIES: usize = 100_000;
 const THRESHOLD: i32 = 40;
-/// How long the pen rests at the end of a stroke to snap it to a shape.
-const SNAP: Duration = Duration::from_millis(600);
+/// How long the pen rests at the end of a stroke to snap it to a shape:
+/// longer than a hand pauses while it writes.
+const SNAP: Duration = Duration::from_millis(750);
 /// How far the pen may wander, in pixels, and still count as resting.
 const STILL: f64 = 8.0;
-/// How far the pen goes from where it rested on a shape, in pixels, before
-/// it is writing again, rather than lifting.
-const MOVES: f64 = 3.0 * STILL;
-/// The least a shape's longer side may be, in pixels: over a centimetre,
-/// more than most letters.
-const LEAST: i32 = 120;
+/// The least a shape's longer side may be, in pixels: some two
+/// centimetres, more than letters are, however near the page is seen.
+const LEAST: i32 = 170;
 /// How thick a landing outline is, in pixels.
 const EDGE: i32 = 2;
 /// How long its dashes are, and from one to the next: faint, so that little
@@ -77,7 +76,7 @@ const DASH: (i32, i32) = (6, 18);
 /// What the pen's current contact with the panel is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Contact {
-    /// Down, its stroke handed over as a shape, until it lifts or moves on.
+    /// Down, holding the shape its stroke was made, until it lifts.
     Held,
     Erase,
     Mark,
@@ -94,6 +93,8 @@ pub(crate) struct Screen {
     pending: Vec<(u32, Ink)>,
     latencies: Vec<Duration>,
     oldest: Option<Sample>,
+    held: Option<Held>,
+    clean: Vec<u32>,
     stroke: Option<Ink>,
     app: Sender<Report>,
     holes: Vec<Area>,
@@ -120,6 +121,19 @@ struct Rest {
     last: Duration,
     seen: Instant,
     at: Point,
+}
+
+/// The shape the pen holds: as it was drawn, as it is now, where the pen
+/// rested when it was made, where it has gone since, if it has and that is
+/// not shown yet, and all the shape has passed over since it was made.
+struct Held {
+    exact: Exact,
+    drawn: Stroke,
+    ink: Ink,
+    rest: Point,
+    to: Option<Point>,
+    swept: Area,
+    moved: bool,
 }
 
 /// The outline over the panel while fingers move: what it is `round`, and
@@ -220,7 +234,9 @@ impl Screen {
             holes: Vec::new(),
             walls: Vec::new(),
             turn: Facing::Up,
+            clean: vec![WHITE; (PANEL.0 * PANEL.1) as usize],
             rest: None,
+            held: None,
             stroke: None,
             oldest: None,
             stained: false,
@@ -316,19 +332,30 @@ impl Screen {
     /// whole, with the waveform all of it needs, and flashed if an outline
     /// moved over the one before, which leaves no trace of it.
     fn show(&mut self, mut strip: Strip) {
+        let turn = self.turn;
+        let turned = |strip: &Strip| match turn {
+            Facing::Up => None,
+            turn => Some(turn.pixels(strip.area, &strip.pixels, PANEL)),
+        };
+        let area = strip.area;
+        match turned(&strip) {
+            Some((on, pixels)) => clean(&mut self.clean).blit(on, &pixels),
+            None => clean(&mut self.clean).blit(area, &strip.pixels),
+        };
         self.pending
             .iter()
             .map(|(_, stroke)| stroke)
             .chain(self.stroke.as_ref())
+            .chain(
+                self.held
+                    .as_ref()
+                    .map(|held| &held.ink),
+            )
             .for_each(|stroke| {
                 stroke.paint(&mut strip.pixels(), &self.holes);
             });
+        let (on, turned) = turned(&strip).unwrap_or((strip.area, strip.pixels));
         let mut pixels = self.display.pixels();
-        let panel = PANEL;
-        let (on, turned) = match self.turn {
-            Facing::Up => (strip.area, strip.pixels),
-            turn => turn.pixels(strip.area, &strip.pixels, panel),
-        };
         let (palette, changed) = pixels.blit(on, &turned);
         let (area, palette) = match strip.class {
             Class::Page => {
@@ -414,7 +441,7 @@ impl Screen {
         let here = Point::new(sample.x, sample.y);
         match (down, self.contact) {
             (true, Contact::Tap) | (false, Contact::Up) => {},
-            (true, Contact::Held) => self.leave(sample),
+            (true, Contact::Held) => self.haul(here),
             (true, Contact::Erase) => self.erase(here),
             (true, Contact::Mark) => self.ink(sample),
             (true, Contact::Up) => self.land(sample),
@@ -470,9 +497,9 @@ impl Screen {
     }
 
     /// Once the pen has rested on the stroke being written long enough,
-    /// hands it over as the shape it was meant as, if it is one, and inks
-    /// no more until the pen lifts or moves on. If it is none, the stroke
-    /// goes on as if the pen had never rested.
+    /// puts the shape it was meant as in its place, if it is one, for the
+    /// pen to hold until it lifts. If it is none, the stroke goes on as if
+    /// the pen had never rested.
     fn hold(&mut self) {
         let marks = matches!(self.nib, Nib::Mark(_));
         let Some(rest) = self
@@ -481,43 +508,122 @@ impl Screen {
         else {
             return;
         };
+        self.rest = Some(Rest::new(rest.at, rest.last));
         let least = self
             .view
             .sp(Point::new(LEAST, 0))
             .x
             - self.view.sp(Point::new(0, 0)).x;
-        let shape = self
+        let made = self
             .stroke
             .as_ref()
             .and_then(Ink::glyph)
-            .and_then(|wet| snap::shape(&wet, least));
-        self.rest = Some(Rest::new(rest.at, rest.last));
-        let Some(shape) = shape else {
+            .and_then(|drawn| Some((snap::exact(&drawn, least)?, drawn)))
+            .and_then(|(exact, drawn)| {
+                Some((exact.stroke(None)?, exact, drawn))
+            });
+        let Some((shape, exact, drawn)) = made else {
             return;
         };
+        let wet = self
+            .stroke
+            .take()
+            .map_or(Area::default(), |ink| ink.bounds());
         self.contact = Contact::Held;
-        if let Some((seq, wet)) = self.finish() {
-            self.tell(Report::Snap { shape, wet, seq });
+        self.held = Some(Held {
+            ink: Ink::of(&shape, self.view),
+            swept: Area::default(),
+            rest: rest.at,
+            moved: false,
+            to: None,
+            exact,
+            drawn,
+        });
+        self.redraw(wet);
+    }
+
+    /// Notes that the pen has taken the shape it holds to `here`, once that
+    /// is more than a hand trembles; it shows with the next refresh.
+    fn haul(&mut self, here: Point) {
+        if let Some(held) = &mut self.held {
+            held.moved |= held.rest.gap(here) > STILL;
+            held.to = held.moved.then_some(here);
         }
     }
 
-    /// Begins another stroke, from where the pen rested on a shape, once it
-    /// moves on: what is drawn after a pause at a corner is never lost.
-    fn leave(&mut self, sample: Sample) {
-        let here = Point::new(sample.x, sample.y);
-        let Some(rest) = self
-            .rest
-            .take_if(|rest| rest.at.gap(here) > MOVES)
-        else {
+    /// Shows the shape the pen holds where it has taken it, if that is news.
+    fn follow(&mut self) {
+        let Some(held) = &mut self.held else {
             return;
         };
-        self.contact = Contact::Mark;
-        self.ink(Sample {
-            x: rest.at.x,
-            y: rest.at.y,
-            ..sample
+        let Some(to) = held.to.take() else {
+            return;
+        };
+        let to = Some(self.view.sp(to));
+        let Some(shape) = held.exact.stroke(to) else {
+            return;
+        };
+        let before = held.ink.bounds();
+        held.ink = Ink::of(&shape, self.view);
+        self.redraw(before);
+    }
+
+    /// Shows the shape the pen holds, and the page as it is without ink
+    /// where that was, all over `before`.
+    fn redraw(&mut self, before: Area) {
+        let Some(held) = &mut self.held else {
+            return;
+        };
+        let round = before
+            .join(held.ink.bounds())
+            .grow(1);
+        let on = self
+            .turn
+            .area(round, PANEL)
+            .clip(self.display.screen());
+        held.swept = held.swept.join(on);
+        let page = clean(&mut self.clean).copy(on);
+        let mut pixels = self.display.pixels();
+        pixels.blit(on, &page);
+        self.pending
+            .iter()
+            .map(|(_, ink)| ink)
+            .chain([&held.ink])
+            .for_each(|ink| {
+                ink.steps().for_each(|(a, b)| {
+                    let [a, b] = [a, b].map(|dot| self.turn.dot(dot, PANEL));
+                    pixels.segment(a, b, ink.op(), &self.walls);
+                });
+            });
+        self.dirty = self.dirty.join(on);
+    }
+
+    /// Lets go of the shape the pen held: hands it over, with the stroke it
+    /// was drawn as, and clears what it left where it passed.
+    fn release(&mut self) {
+        self.follow();
+        let Some(held) = self.held.take() else {
+            return;
+        };
+        let Some(shape) = held.ink.glyph() else {
+            return;
+        };
+        self.seq += 1;
+        self.pending
+            .push((self.seq, held.ink));
+        self.tell(Report::Snap {
+            wet: held.drawn,
+            seq: self.seq,
+            shape,
         });
-        self.ink(sample);
+        self.dirty = Area::default();
+        let palette = self
+            .display
+            .pixels()
+            .palette(held.swept);
+        let (mode, content) = wave(Class::Page, palette);
+        self.display
+            .refresh(held.swept, mode, content, held.moved);
     }
 
     /// The stroke being written, finished: numbered, and painted wet
@@ -540,6 +646,7 @@ impl Screen {
         }
         self.contact = Contact::Up;
         self.rest = None;
+        self.release();
         if let Some((seq, glyph)) = self.finish() {
             self.tell(Report::Stroke(seq, glyph));
         }
@@ -553,14 +660,22 @@ impl Screen {
     }
 
     fn patience(&self) -> Duration {
-        match self.dirty.empty() {
+        let still = self
+            .held
+            .as_ref()
+            .is_none_or(|held| held.to.is_none());
+        match self.dirty.empty() && still {
             true => IDLE,
             false => FLUSH.saturating_sub(self.flushed.elapsed()),
         }
     }
 
     fn flush(&mut self) {
-        if self.dirty.empty() || self.flushed.elapsed() < FLUSH {
+        if self.flushed.elapsed() < FLUSH {
+            return;
+        }
+        self.follow();
+        if self.dirty.empty() {
             return;
         }
         let dirty = mem::take(&mut self.dirty);
@@ -608,6 +723,12 @@ fn sides(area: Area, screen: Area) -> Vec<Area> {
     .map(|side| side.clip(screen))
     .filter(|side| !side.empty())
     .collect()
+}
+
+/// The page as the app last laid it, without ink still wet, as pixels.
+fn clean(page: &mut [u32]) -> Pixels<'_> {
+    let panel = Area::sized(0, 0, PANEL.0, PANEL.1);
+    Pixels::new(page, PANEL.0 as usize, panel)
 }
 
 /// The dashes of `side`, along it.

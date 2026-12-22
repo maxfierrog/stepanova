@@ -1,7 +1,8 @@
 //! # Snap Module
 //!
 //! Shapes drawn by hand, made exact. A stroke the pen rests at the end of
-//! is taken as the shape it was meant as, if it is plainly one: a line; a
+//! is taken as the shape it was meant as, which the pen then holds by that
+//! end until it lifts, if it is plainly one: a line; a
 //! line broken by one or two sharp corners; a closed figure of three to
 //! eight straight sides; or an ellipse. A line or a side near level or
 //! upright is made so, four near right angles make a rectangle, and near
@@ -23,6 +24,8 @@ use std::iter;
 
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Brush;
+use stepanova_core::glyph::Paint;
 use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
 
@@ -66,6 +69,8 @@ const TREMBLE: f64 = 1.0 / 7.0;
 /// How far apart the spots of a shape are written, as a share of the least
 /// size: near enough that what holds part of it is told as for any stroke.
 const SPACING: f64 = 1.0 / 16.0;
+/// The least a figure held by the pen may shrink to, of what it was.
+const SMALLEST: f64 = 0.1;
 /// How many points an ellipse is drawn through.
 const ROUNDS: usize = 72;
 /// The most corners a line may break at.
@@ -81,15 +86,75 @@ type Xy = (f64, f64);
 /// A line: a point on it, and its direction.
 type Line = (Xy, Xy);
 
+/* API STRUCTURES */
+
+/// The exact shape a stroke was meant as, while the pen that drew it is
+/// still down: what it runs through, in order, a `closed` one ending where
+/// it starts; where the pen holds it; and how it is written, at the mean
+/// pressure of the stroke, spots no farther apart than `step`.
+#[derive(Clone, Debug)]
+pub(crate) struct Exact {
+    path: Vec<Xy>,
+    pressure: u16,
+    closed: bool,
+    brush: Brush,
+    paint: Paint,
+    step: f64,
+    hold: Xy,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Exact {
+    /// The shape as a stroke, once the pen has taken where it holds it to
+    /// `to`, if it has. A line's end goes with the pen. What closes grows,
+    /// shrinks and turns about its middle, but for a slight turn, which a
+    /// hand makes without meaning to.
+    pub(crate) fn stroke(&self, to: Option<Point>) -> Option<Stroke> {
+        let path = match (to, self.closed) {
+            (None, _) => self.path.clone(),
+            (Some(to), false) => {
+                let mut path = self.path.clone();
+                *path.last_mut()? = xy(to);
+                leveled(path)
+            },
+            (Some(to), true) => self.about(xy(to)),
+        };
+        let spots: Vec<Spot> = walked(&path, self.step)
+            .into_iter()
+            .map(|(x, y)| Spot {
+                at: Point::new(Sp(x.round() as i64), Sp(y.round() as i64)),
+                pressure: self.pressure,
+            })
+            .collect();
+        Stroke::new(self.brush, self.paint, &spots)
+    }
+
+    /// The path once the pen holding it is at `to`, its middle staying.
+    fn about(&self, to: Xy) -> Vec<Xy> {
+        let (min, max) = bounds(&self.path);
+        let middle = ((min.0 + max.0) / 2.0, (min.1 + max.1) / 2.0);
+        let (before, after) = (sub(self.hold, middle), sub(to, middle));
+        let reach = before.0.hypot(before.1).max(1.0);
+        let grown = (after.0.hypot(after.1) / reach).max(SMALLEST);
+        let turn = after.1.atan2(after.0) - before.1.atan2(before.0);
+        let turn = (turn + PI).rem_euclid(TAU) - PI;
+        let turn = if turn.abs() <= LEAN { 0.0 } else { turn };
+        self.path
+            .iter()
+            .map(|p| spun(sub(*p, middle), turn))
+            .map(|(x, y)| (middle.0 + x * grown, middle.1 + y * grown))
+            .collect()
+    }
+}
 
 /// The shape `stroke` was meant as, if it is one, and its longer side is
 /// no shorter than `least`.
-pub(crate) fn shape(stroke: &Stroke, least: Sp) -> Option<Stroke> {
+pub(crate) fn exact(stroke: &Stroke, least: Sp) -> Option<Exact> {
     let spots: Vec<Spot> = stroke.spots().collect();
     let points: Vec<Xy> = spots
         .iter()
-        .map(|spot| (spot.at.x.0 as f64, spot.at.y.0 as f64))
+        .map(|spot| xy(spot.at))
         .collect();
     let (min, max) = bounds(&points);
     let (wide, tall) = sub(max, min);
@@ -98,25 +163,25 @@ pub(crate) fn shape(stroke: &Stroke, least: Sp) -> Option<Stroke> {
         return None;
     }
     let path = rested(&points, least * TREMBLE)?;
-    let outline = outline(&even(&path, POINTS)?)?;
-    let outline = walked(&outline, least * SPACING);
-    let pressure = pressure(&spots, &points);
-    let spots: Vec<Spot> = outline
-        .iter()
-        .map(|&(x, y)| Spot {
-            at: Point::new(Sp(x.round() as i64), Sp(y.round() as i64)),
-            pressure,
-        })
-        .collect();
-    Stroke::new(stroke.brush, stroke.paint, &spots)
+    let (path, closed) = outline(&even(&path, POINTS)?)?;
+    Some(Exact {
+        pressure: pressure(&spots, &points),
+        step: least * SPACING,
+        hold: *points.last()?,
+        brush: stroke.brush,
+        paint: stroke.paint,
+        closed,
+        path,
+    })
 }
 
 /// What the exact shape of the evenly spaced `points` runs through, in
-/// order, a closed one ending where it starts.
-fn outline(points: &[Xy]) -> Option<Vec<Xy>> {
+/// order, and whether it closes, ending where it starts.
+fn outline(points: &[Xy]) -> Option<(Vec<Xy>, bool)> {
     let size = diagonal(points);
     if let Some(ring) = ring(points, size) {
-        return figure(&ring, size).or_else(|| ellipse(&ring));
+        let path = figure(&ring, size).or_else(|| ellipse(&ring))?;
+        return Some((path, true));
     }
     let corners = corners(points, false);
     if corners.len() > BREAKS {
@@ -137,7 +202,7 @@ fn outline(points: &[Xy]) -> Option<Vec<Xy>> {
         .chain(inner)
         .chain([points[points.len() - 1]])
         .collect();
-    keeps(&sides, &path, size).then(|| leveled(path))
+    keeps(&sides, &path, size).then(|| (leveled(path), false))
 }
 
 /// The figure with straight sides that `ring` goes round, if it is one.
@@ -200,7 +265,11 @@ fn ellipse(ring: &[Xy]) -> Option<Vec<Xy>> {
     Some(round.collect())
 }
 
-/* Utilities for shape */
+/* Utilities for exact */
+
+fn xy(at: Point) -> Xy {
+    (at.x.0 as f64, at.y.0 as f64)
+}
 
 /// `count` points evenly spaced along the path through `points`; none if
 /// it goes nowhere.
@@ -523,9 +592,6 @@ fn diagonal(points: &[Xy]) -> f64 {
 mod test {
     use super::*;
 
-    use stepanova_core::glyph::Brush;
-    use stepanova_core::glyph::Paint;
-
     /// The least size the tests snap at.
     const LEAST: Sp = Sp(10_000);
 
@@ -553,9 +619,10 @@ mod test {
         };
         let paint = Paint { color: 0, tone: 0 };
         let stroke = Stroke::new(brush, paint, &spots).unwrap();
-        let path: Vec<Xy> = shape(&stroke, LEAST)?
+        let path: Vec<Xy> = exact(&stroke, LEAST)?
+            .stroke(None)?
             .spots()
-            .map(|spot| (spot.at.x.0 as f64, spot.at.y.0 as f64))
+            .map(|spot| xy(spot.at))
             .collect();
         let near = |ends: &[Xy]| gap(ends[0], ends[1]) <= LEAST.0 as f64;
         assert!(path.windows(2).all(near), "no side without spots");
@@ -610,6 +677,66 @@ mod test {
             .map(|n| from + (to - from) * f64::from(n) / 90.0)
             .map(|turn| (a * turn.cos(), b * turn.sin()))
             .collect()
+    }
+
+    #[test]
+    fn the_pen_moves_the_end_of_a_line_and_grows_or_turns_what_closes() {
+        let held = |points: &[Xy], to: Xy| -> Vec<Xy> {
+            let spots: Vec<Spot> = points
+                .iter()
+                .map(|&(x, y)| Spot {
+                    at: Point::new(Sp(x as i64), Sp(y as i64)),
+                    pressure: 30_000,
+                })
+                .collect();
+            let (min, max) = (Sp(1_000), Sp(3_000));
+            let version = 1;
+            let brush = Brush { version, min, max };
+            let paint = Paint { color: 2, tone: 0 };
+            let stroke = Stroke::new(brush, paint, &spots).unwrap();
+            let exact = exact(&stroke, LEAST).expect("a shape");
+            let to = Point::new(Sp(to.0 as i64), Sp(to.1 as i64));
+            let held = exact.stroke(Some(to)).unwrap();
+            assert_eq!((held.brush, held.paint), (brush, paint));
+            held.spots()
+                .map(|spot| xy(spot.at))
+                .collect()
+        };
+        let line = traced(&[(0.0, 0.0), (100_000.0, 60_000.0)], 1_500.0);
+        let path = held(&line, (40_000.0, 90_000.0));
+        assert_eq!(path[0], (0.0, 0.0), "the other end stays");
+        assert_eq!(path[path.len() - 1], (40_000.0, 90_000.0));
+        let level = held(&line, (150_000.0, 3_000.0));
+        assert_eq!(
+            level[level.len() - 1].1,
+            0.0,
+            "level still, if near"
+        );
+        let ring = arc(0.0, TAU, 60_000.0, 60_000.0);
+        let wide = bounds(&held(&ring, (90_000.0, 0.0)));
+        assert!((wide.1.0 - 90_000.0).abs() < 1_500.0, "{wide:?}");
+        assert!(
+            (wide.0.0 + 90_000.0).abs() < 1_500.0,
+            "about its middle"
+        );
+        let corners = [
+            (100_000.0, 50_000.0),
+            (-100_000.0, 50_000.0),
+            (-100_000.0, -50_000.0),
+            (100_000.0, -50_000.0),
+            (100_000.0, 50_000.0),
+        ];
+        let quarter = held(&traced(&corners, 500.0), (-50_000.0, 100_000.0));
+        let (min, max) = bounds(&quarter);
+        assert!(
+            (max.1 - min.1) > 1.8 * (max.0 - min.0),
+            "turned upright"
+        );
+        let twitch = held(&traced(&corners, 500.0), (101_000.0, 53_000.0));
+        let straight = twitch.windows(2).all(|p| {
+            (p[0].0 - p[1].0).abs() < 2.0 || (p[0].1 - p[1].1).abs() < 2.0
+        });
+        assert!(straight, "a slight turn is none");
     }
 
     #[test]

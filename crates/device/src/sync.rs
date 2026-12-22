@@ -2299,24 +2299,28 @@ mod test {
 
     #[test]
     fn a_note_the_server_cannot_take_for_now_waits_alone() {
-        let dir = tempdir().unwrap();
-        let (service, base) = served(&dir.path().join("server"));
-        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
-        let (sick, _) = written(&tasks, "Sick", letter(1));
-        let head = outbox(&tasks, sick)
-            .unwrap()
-            .head
-            .to_string();
-        let shares = |doc: DocID| {
-            let needs = outbox(&tasks, doc).unwrap().hashes;
-            needs
-                .iter()
-                .any(|hash| hash.to_string()[..2] == head[..2])
-        };
-        let well = (2..)
-            .map(|pages| written(&tasks, "Well", letter(pages)).0)
-            .find(|doc| !shares(*doc))
+        let (dir, _keeper, tasks, device, [sick, well], head) =
+            iter::repeat_with(|| {
+                let dir = tempdir().unwrap();
+                let (keeper, tasks, device) = kept(&dir.path().join("device"));
+                let sick = written(&tasks, "Sick", letter(1)).0;
+                let well = written(&tasks, "Well", letter(2)).0;
+                let head = outbox(&tasks, sick)
+                    .unwrap()
+                    .head
+                    .to_string();
+                (dir, keeper, tasks, device, [sick, well], head)
+            })
+            .find(|(_, _, tasks, _, [_, well], head)| {
+                let needs = outbox(tasks, *well)
+                    .unwrap()
+                    .hashes;
+                needs
+                    .iter()
+                    .all(|hash| hash.to_string()[..2] != head[..2])
+            })
             .unwrap();
+        let (service, base) = served(&dir.path().join("server"));
         let blocked = dir
             .path()
             .join("server/objects")

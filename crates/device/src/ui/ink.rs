@@ -157,6 +157,36 @@ impl Ink {
         }
     }
 
+    /// `stroke` as if it were being written, at `view`.
+    pub(crate) fn of(stroke: &Stroke, view: Viewport) -> Self {
+        let spots: Vec<Spot> = stroke.spots().collect();
+        Self {
+            dots: spots
+                .iter()
+                .map(|spot| dot(&stroke.brush, *spot, &view))
+                .collect(),
+            mark: Mark {
+                brush: stroke.brush,
+                paint: stroke.paint,
+            },
+            spots,
+            view,
+        }
+    }
+
+    /// The area it covers.
+    pub(crate) fn bounds(&self) -> Area {
+        self.dots
+            .iter()
+            .map(|(p, r)| Area::around(p.x, p.y, *r))
+            .fold(Area::default(), Area::join)
+    }
+
+    /// Its dots, each with the next, or one alone with itself.
+    pub(crate) fn steps(&self) -> impl Iterator<Item = (Dot, Dot)> {
+        segments(&self.dots, false)
+    }
+
     /// Adds the pen's position, with pressure on the sensor's scale, and
     /// returns the dot drawn there.
     pub(crate) fn push(&mut self, at: Point, sensor: i32) -> Dot {

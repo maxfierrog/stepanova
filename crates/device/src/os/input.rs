@@ -69,12 +69,18 @@ const NAME: usize = 256;
 const SIZE: usize = 24;
 
 const PRESS: Duration = Duration::from_millis(500);
-/// How long after the pen was last near the screen a touch is still taken
-/// for the palm of the hand that holds it.
+/// How long after the pen left the screen a touch is still taken for the
+/// palm of the hand that holds it.
 const GRACE: Duration = Duration::from_millis(800);
+/// How long a pen in range that reports nothing still counts as near: a
+/// pen held over the page never keeps so still, but one laid down does.
+const HOVER: Duration = Duration::from_secs(3);
+/// The longest a touch may last to count as a finger's while the pen is
+/// near: palms rest.
+const DAB: Duration = Duration::from_millis(250);
 /// A wait with no end.
 const FOREVER: Duration = Duration::MAX;
-/// How often a pinch is told while the fingers still move.
+/// How often a gesture is told while the fingers still move.
 const STEP: Duration = Duration::from_millis(120);
 const TRAVEL: i32 = 160;
 const SLOP: f64 = 24.0;
@@ -100,11 +106,16 @@ pub(crate) enum Event {
     /// One finger travelled from one point to another, not as an edge
     /// swipe.
     Drag { from: Point, to: Point },
+    /// One finger is travelling, from where it landed to where it is now.
+    Dragging { from: Point, to: Point },
     /// One finger rested without travelling for a while; it may still be
-    /// down.
+    /// down, and travel yet.
     Press(Point),
     /// One finger touched and lifted quickly, without travelling.
     Tap(Point),
+    /// As a tap, but quicker still, while the pen was near: a finger of
+    /// the other hand's, on a button; on the page, more likely a palm.
+    Dab(Point),
     /// The power button was pressed.
     Power,
 }
@@ -169,8 +180,10 @@ struct State {
     y: i64,
 }
 
-/// Touches as they come, and the gesture they make. A gesture made while
-/// the pen is near is a palm's, and makes no event.
+/// Touches as they come, and the gesture they make. A gesture with a
+/// contact the screen calls a palm makes no event, and one made `by` the
+/// pen, while it is near, none but a dab. The screen says a finger slot's
+/// type only when it changes, so each slot keeps its own.
 #[derive(Default)]
 struct Touch {
     pair: Option<([usize; 2], [Point; 2])>,
@@ -180,6 +193,7 @@ struct Touch {
     end: Option<[Point; 2]>,
     since: Option<Instant>,
     active: [bool; SLOTS],
+    palms: [bool; SLOTS],
     range: (i64, i64),
     size: (i32, i32),
     near: Arc<Near>,
@@ -189,6 +203,7 @@ struct Touch {
     slot: usize,
     peak: usize,
     palm: bool,
+    by: bool,
 }
 
 /// Whether the pen is near the screen, as its reader last saw it, for the
@@ -323,12 +338,17 @@ impl Near {
             .store(range, Ordering::Relaxed);
     }
 
-    /// Whether the pen is in range, or was a moment ago.
+    /// Whether the pen is in range, or was a moment ago. One that stays in
+    /// range but reports nothing more, laid on the screen or lost, is no
+    /// longer near after a while, so touch never stays off.
     fn near(&self) -> bool {
         let seen = self.seen.load(Ordering::Relaxed);
         let ago = Duration::from_millis(millis().saturating_sub(seen));
-        let lately = seen > 0 && ago < GRACE;
-        lately || self.range.load(Ordering::Relaxed)
+        let patience = match self.range.load(Ordering::Relaxed) {
+            false => GRACE,
+            true => HOVER,
+        };
+        seen > 0 && ago < patience
     }
 }
 
@@ -392,8 +412,13 @@ impl Touch {
     }
 
     fn tool(&mut self, raw: Raw) -> Option<Event> {
-        self.palm |= raw.value == MT_TOOL_PALM;
+        self.palms[self.slot] = raw.value == MT_TOOL_PALM;
         None
+    }
+
+    /// Whether the gesture is not a finger's to make freely.
+    fn hushed(&self) -> bool {
+        self.palm || self.by
     }
 
     fn lose(&mut self) -> Event {
@@ -413,13 +438,14 @@ impl Touch {
         self.palm = false;
         self.pair = None;
         self.end = None;
+        self.by = false;
         self.peak = 0;
     }
 
     /// The press a lone finger makes by resting still for long enough,
     /// made once, while it is still down.
     fn tick(&mut self) -> Option<Event> {
-        self.palm |= self.near.near();
+        self.by |= self.near.near();
         if self.wait() > Duration::ZERO {
             return None;
         }
@@ -430,7 +456,7 @@ impl Touch {
     /// How long until a lone finger resting still makes a press.
     fn wait(&self) -> Duration {
         let lone = self.peak == 1 && !self.pressed;
-        let still = !self.wandered && !self.palm;
+        let still = !self.wandered && !self.hushed();
         match (lone && still, self.since) {
             (true, Some(since)) => PRESS.saturating_sub(since.elapsed()),
             _ => FOREVER,
@@ -448,22 +474,42 @@ impl Touch {
         if let (None, [a, b]) = (self.pair, live.as_slice()) {
             let from = [self.point(*a), self.point(*b)];
             self.pair = Some(([*a, *b], from));
+            self.shown = None;
         }
         if let Some((from, _)) = self.start {
             self.wandered |= self.point(self.slot).gap(from) > SLOP;
         }
-        self.palm |= !live.is_empty() && self.near.near();
-        match live.len() {
-            2 => self.pinching(),
+        self.palm |= live
+            .iter()
+            .any(|slot| self.palms[*slot]);
+        self.by |= !live.is_empty() && self.near.near();
+        match (live.len(), self.peak) {
+            (1, 1) => self.dragging(),
+            (2, _) => self.pinching(),
             _ => None,
         }
     }
 
-    /// The pinch two fingers are making, told once they moved since it
-    /// was last told, and no more often than every `STEP`.
+    /// The drag a lone finger is making.
+    fn dragging(&mut self) -> Option<Event> {
+        let (from, _) = self.start?;
+        let to = self.point(self.slot);
+        self.tell([from; 2], [to; 2])
+            .then_some(Event::Dragging { from, to })
+    }
+
+    /// The pinch two fingers are making.
     fn pinching(&mut self) -> Option<Event> {
-        let (slots, from) = self.pair.filter(|_| !self.palm)?;
+        let (slots, from) = self.pair?;
         let to = slots.map(|s| self.point(s));
+        self.tell(from, to)
+            .then_some(Event::Pinching { from, to })
+    }
+
+    /// Whether a gesture from `from` that has come to `to` is to be told
+    /// now: once it moved since it last was, and no more often than every
+    /// `STEP`.
+    fn tell(&mut self, from: [Point; 2], to: [Point; 2]) -> bool {
         let (last, due) = match self.shown {
             Some((last, at)) => (last, at.elapsed() >= STEP),
             None => (from, true),
@@ -472,11 +518,11 @@ impl Touch {
             .iter()
             .zip(&to)
             .any(|(a, b)| a.gap(*b) > SLOP);
-        if !(moved && due) {
-            return None;
+        let told = moved && due && !self.hushed();
+        if told {
+            self.shown = Some((to, Instant::now()));
         }
-        self.shown = Some((to, Instant::now()));
-        Some(Event::Pinching { from, to })
+        told
     }
 
     fn track(&mut self, raw: Raw) -> Option<Event> {
@@ -486,9 +532,9 @@ impl Touch {
         if let (1, Some((slots, _)), None) = (count, self.pair, self.end) {
             self.end = Some(slots.map(|s| self.point(s)));
         }
-        self.palm |= count > 0 && self.near.near();
+        self.by |= count > 0 && self.near.near();
         if count > 0 {
-            return (!self.palm).then_some(Event::Fingers(count));
+            return (!self.hushed()).then_some(Event::Fingers(count));
         }
         let gesture = self.gesture(raw.time);
         self.reset();
@@ -496,10 +542,11 @@ impl Touch {
     }
 
     fn gesture(&self, time: Duration) -> Option<Event> {
-        if self.palm || self.pressed {
+        if self.palm {
             return None;
         }
-        if let (2, Some((slots, from))) = (self.peak, self.pair) {
+        if let (2, false, Some((slots, from))) = (self.peak, self.by, self.pair)
+        {
             let to = self
                 .end
                 .unwrap_or(slots.map(|s| self.point(s)));
@@ -515,7 +562,12 @@ impl Touch {
         let near = here.gap(from) <= SLOP;
         let travel = here.x - from.x;
         let far = self.size.0 - 1 - EDGE;
+        if self.by {
+            let quick = self.peak == 1 && near && held < DAB;
+            return quick.then_some(Event::Dab(here));
+        }
         match (self.peak, from.x) {
+            (1, _) if near && self.pressed => None,
             (1, x) if x > far && -travel >= TRAVEL => {
                 Some(Event::Swipe(Side::Right, [from, here]))
             },
@@ -1184,11 +1236,124 @@ mod test {
         .map(|f| touch.apply(decode(f)))
         .last();
         assert_eq!(moved, Some(Some(Event::Fingers(0))), "no drag");
+    }
+
+    #[test]
+    fn the_pen_is_near_in_range_and_a_moment_after_but_not_once_laid_down() {
+        let near = Near::default();
+        let ago = |ms| {
+            near.seen
+                .store(millis() - ms, Ordering::Relaxed);
+        };
+        assert!(!near.near(), "never seen");
+        near.mark(true);
+        ago(2_000);
+        assert!(near.near(), "in range, holding still");
+        ago(4_000);
+        assert!(!near.near(), "in range, and silent: laid down");
         near.mark(false);
-        assert!(near.near(), "a moment after the pen leaves");
-        near.seen
-            .store(1, Ordering::Relaxed);
-        assert!(!near.near(), "long after");
+        assert!(near.near(), "a moment after it leaves");
+        ago(1_000);
+        assert!(!near.near(), "later");
+    }
+
+    /// What the last of `frames` makes of `touch`.
+    fn fed(touch: &mut Touch, frames: &[[u8; SIZE]]) -> Option<Event> {
+        frames
+            .iter()
+            .map(|f| touch.apply(decode(f)))
+            .last()
+            .flatten()
+    }
+
+    #[test]
+    fn a_quick_touch_while_the_pen_is_near_is_a_dab() {
+        let near = Arc::new(Near::default());
+        near.mark(true);
+        let (mut touch, _) = landed(&near);
+        let lift = event(EV_ABS, ABS_MT_TRACKING_ID, -1);
+        let dab = Some(Event::Dab(Point::new(300, 400)));
+        assert_eq!(fed(&mut touch, &[lift]), dab);
+        let (mut touch, _) = landed(&near);
+        let mut late = lift;
+        late[8..16].copy_from_slice(&400_000i64.to_le_bytes());
+        let rested = fed(&mut touch, &[late]);
+        assert_eq!(rested, Some(Event::Fingers(0)), "a palm rests");
+    }
+
+    #[test]
+    fn a_finger_that_pressed_can_still_drag_or_be_joined_to_pinch() {
+        let near = Arc::new(Near::default());
+        let pressed = || {
+            let (mut touch, _) = landed(&near);
+            touch.since = Instant::now().checked_sub(PRESS);
+            assert!(matches!(touch.tick(), Some(Event::Press(_))));
+            touch
+        };
+        let (from, to) = (Point::new(300, 400), Point::new(900, 400));
+        let mut touch = pressed();
+        let moving = [
+            event(EV_ABS, ABS_MT_POSITION_X, 900),
+            event(EV_SYN, 0, 0),
+        ];
+        let told = fed(&mut touch, &moving);
+        assert_eq!(
+            told,
+            Some(Event::Dragging { from, to }),
+            "under way"
+        );
+        let lift = event(EV_ABS, ABS_MT_TRACKING_ID, -1);
+        let made = fed(&mut touch, &[lift]);
+        assert_eq!(made, Some(Event::Drag { from, to }));
+        let mut touch = pressed();
+        let joined = [
+            event(EV_ABS, ABS_MT_SLOT, 1),
+            event(EV_ABS, ABS_MT_TRACKING_ID, 10),
+            event(EV_ABS, ABS_MT_POSITION_X, 600),
+            event(EV_ABS, ABS_MT_POSITION_Y, 400),
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_POSITION_X, 900),
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+            event(EV_ABS, ABS_MT_SLOT, 0),
+            lift,
+        ];
+        let made = fed(&mut touch, &joined);
+        assert!(
+            matches!(made, Some(Event::Pinch { .. })),
+            "{made:?}"
+        );
+    }
+
+    #[test]
+    fn a_slot_stays_a_palms_until_the_screen_says_otherwise() {
+        let near = Arc::new(Near::default());
+        let (mut touch, _) = landed(&near);
+        let palm = [
+            event(EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_PALM),
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+        ];
+        fed(&mut touch, &palm);
+        let again = [
+            event(EV_ABS, ABS_MT_TRACKING_ID, 11),
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+        ];
+        let made = fed(&mut touch, &again);
+        assert_eq!(
+            made,
+            Some(Event::Fingers(0)),
+            "no word: a palm still"
+        );
+        let finger = [
+            event(EV_ABS, ABS_MT_TRACKING_ID, 12),
+            event(EV_ABS, ABS_MT_TOOL_TYPE, 0),
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+        ];
+        let made = fed(&mut touch, &finger);
+        assert!(matches!(made, Some(Event::Tap(_))), "{made:?}");
     }
 
     #[test]
@@ -1208,7 +1373,8 @@ mod test {
         .iter()
         .map(|f| touch.apply(decode(f)))
         .last();
-        assert_eq!(lifted, Some(Some(Event::Fingers(0))), "no tap");
+        let dab = Event::Dab(Point::new(300, 400));
+        assert_eq!(lifted, Some(Some(dab)), "no tap");
     }
 
     #[test]

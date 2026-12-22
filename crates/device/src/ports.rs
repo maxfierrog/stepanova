@@ -170,13 +170,24 @@ pub(crate) enum Cmd {
     Nib(Nib),
     /// Where the page is seen from, for strokes written from now on.
     Viewport(Viewport),
-    /// The outline of where a page will land once a pinch ends, drawn
-    /// over the panel, or none: it replaces the one before.
-    Outline(Option<Area>),
+    /// An outline drawn over the panel while fingers move, of where what
+    /// they move will land.
+    Outline(Outline),
     /// Refreshes the whole panel with a flash, clearing ghosts.
     Clean,
     /// Ends the loop.
     Quit,
+}
+
+/// What becomes of the outline over the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outline {
+    /// It is drawn round this, in place of the one before.
+    Round(Area),
+    /// It goes, and what it covers shows again.
+    Clear,
+    /// It goes with the whole frame that follows.
+    Drop,
 }
 
 /// What an area asks of the app after a tap on it.

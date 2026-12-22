@@ -244,10 +244,11 @@ impl Sheet {
         Some(outline::scrolled(read, size, (first, dy)))
     }
 
-    /// Where the page between two fingers would land on a `size` screen
-    /// were they lifted after moving from `from` to `to`: a book's page or
-    /// a session's turn, or a note's screenful; none while a card is over
-    /// the note.
+    /// What two fingers moving from `from` to `to` would do, on a `size`
+    /// screen, were they lifted: drawing closer, what will fill the screen,
+    /// and otherwise where the page between them would land, a book's page
+    /// or a session's turn, or a note's screenful; none while a card is
+    /// over the note.
     pub(super) fn landing(
         &self,
         from: [Point; 2],
@@ -268,6 +269,14 @@ impl Sheet {
             .past()
             .and_then(|past| past.paper.as_ref())
             .unwrap_or(&self.paper);
+        let last = Point::new(size.0 - 1, size.1 - 1);
+        if then.zoom() > now.zoom() {
+            let (a, b) = (
+                now.px(then.sp(Point::new(0, 0))),
+                now.px(then.sp(last)),
+            );
+            return Some(Area::new(a.x, a.y, b.x, b.y));
+        }
         let (min, max) = match paper.layout() {
             Some(layout) => {
                 let id = layout.at(now.sp(between))?;
@@ -275,10 +284,7 @@ impl Sheet {
                 let (w, h) = layout.size(id)?;
                 (min, geom::Point::new(min.x + w, min.y + h))
             },
-            None => {
-                let max = Point::new(size.0 - 1, size.1 - 1);
-                (now.sp(Point::new(0, 0)), now.sp(max))
-            },
+            None => (now.sp(Point::new(0, 0)), now.sp(last)),
         };
         let (a, b) = (then.px(min), then.px(max));
         Some(Area::new(a.x, a.y, b.x, b.y))

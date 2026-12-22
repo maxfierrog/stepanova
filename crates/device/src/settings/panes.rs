@@ -11,8 +11,11 @@
 
 use stepanova_core::VERSION;
 use stepanova_core::hash::DocID;
+use stepanova_core::meta::Root;
 use stepanova_core::profile::Clock;
+use stepanova_core::profile::Docked;
 use stepanova_core::profile::Hand;
+use stepanova_core::profile::Layout;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
@@ -24,6 +27,7 @@ use stepanova_core::wire::TierState;
 use std::hash::Hash;
 use std::net::Ipv4Addr;
 
+use crate::canvas::panels;
 use crate::canvas::panels::Panel;
 use crate::os::battery;
 use crate::os::battery::Charge;
@@ -31,6 +35,7 @@ use crate::os::clock;
 use crate::os::device;
 use crate::overlay::editor::Listed;
 use crate::overlay::editor::Rearrangement;
+use crate::overlay::editor::Wardrobe;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
@@ -239,17 +244,15 @@ impl Settings {
         self.profile.settings.open
     }
 
-    /// The presets, as the editor lists them: with how many documents use
-    /// each.
-    pub(crate) fn listed(&self) -> Vec<Listed> {
+    /// What a document of kind `root` that wears `worn` can wear.
+    pub(crate) fn wardrobe(&self, worn: Option<u16>, root: Root) -> Wardrobe {
         let uses = |id: u16| {
-            self.profile
-                .uses
-                .values()
-                .filter(|used| **used == id)
+            let used = self.profile.uses.values();
+            used.filter(|used| **used == id)
                 .count()
         };
-        self.profile
+        let presets = self
+            .profile
             .presets
             .iter()
             .map(|preset| Listed {
@@ -257,88 +260,132 @@ impl Settings {
                 uses: uses(preset.id),
                 id: preset.id,
             })
-            .collect()
+            .collect();
+        Wardrobe {
+            presets,
+            worn,
+            root,
+        }
     }
 
-    /// The preset `doc` uses, if it uses one.
-    pub(crate) fn uses(&self, doc: DocID) -> Option<u16> {
+    /// The preset `doc` wears, if not what all of its kind share.
+    pub(crate) fn worn(&self, doc: DocID) -> Option<u16> {
         self.profile
             .uses
             .get(&doc)
             .copied()
     }
 
-    /// Keeps `change` to the presets for document `doc`, and returns the
-    /// profile to keep. A new preset takes the next id and the first free
-    /// name "Preset N".
-    pub(crate) fn arrange(
+    /// Has `doc` wear preset `worn`, or what all of its kind share, and
+    /// returns the profile to keep, unless it does already.
+    pub(crate) fn dress(
         &mut self,
         doc: DocID,
+        worn: Option<u16>,
+    ) -> Option<Profile> {
+        let uses = &mut self.profile.uses;
+        let before = match worn {
+            Some(id) => uses.insert(doc, id),
+            None => uses.remove(&doc),
+        };
+        (before != worn).then(|| self.profile.clone())
+    }
+
+    /// Makes `change` to what a document of kind `root` that wears `worn`
+    /// wears, and returns what it wears then, and the profile to keep.
+    pub(crate) fn arrange(
+        &mut self,
+        worn: Option<u16>,
+        root: Root,
         change: Rearrangement,
-    ) -> Profile {
-        let docked = |panels: &[Panel]| {
+    ) -> (Option<u16>, Profile) {
+        let docked = |panels: Vec<Panel>| {
             panels
                 .iter()
                 .map(Panel::docked)
-                .collect()
+                .collect::<Vec<Docked>>()
         };
-        let presets = &mut self.profile.presets;
-        let uses = &mut self.profile.uses;
-        match change {
-            Rearrangement::Keep(Some(id), panels) => {
-                presets
-                    .iter_mut()
-                    .filter(|preset| preset.id == id)
-                    .for_each(|preset| preset.panels = docked(&panels));
-                uses.insert(doc, id);
+        let Profile {
+            presets,
+            layouts,
+            uses,
+            ..
+        } = &mut self.profile;
+        let mut preset = presets
+            .iter_mut()
+            .find(|preset| Some(preset.id) == worn);
+        let worn = match (change, &mut preset) {
+            (Rearrangement::Wear(worn), _) => worn,
+            (Rearrangement::New(panels), _) => {
+                let panels = docked(panels);
+                made(presets, panels)
             },
-            Rearrangement::Keep(None, panels) => {
-                let id = presets
-                    .iter()
-                    .map(|p| p.id)
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
-                let name = (1..)
-                    .map(|n| format!("Preset {n}"))
-                    .find(|name| {
-                        presets
-                            .iter()
-                            .all(|p| p.name != *name)
-                    })
-                    .unwrap_or_default();
-                let panels = docked(&panels);
-                presets.push(Preset { panels, name, id });
-                uses.insert(doc, id);
+            (Rearrangement::Keep(panels), Some(preset)) => {
+                preset.panels = docked(panels);
+                worn
             },
-            Rearrangement::Use(Some(id)) => {
-                uses.insert(doc, id);
+            (Rearrangement::Keep(panels), None) => {
+                layouts.retain(|layout| layout.root != root);
+                let panels = docked(panels);
+                layouts.push(Layout { panels, root });
+                None
             },
-            Rearrangement::Use(None) => {
-                uses.remove(&doc);
+            (Rearrangement::Name(name), Some(preset)) => {
+                preset.name = name;
+                worn
             },
-            Rearrangement::Drop(id) => {
-                presets.retain(|preset| preset.id != id);
-                uses.retain(|_, used| *used != id);
+            (Rearrangement::Drop, None) => {
+                layouts.retain(|layout| layout.root != root);
+                None
             },
-        }
-        self.profile.clone()
+            (Rearrangement::Drop, Some(_)) => {
+                presets.retain(|preset| Some(preset.id) != worn);
+                uses.retain(|_, used| Some(*used) != worn);
+                None
+            },
+            (Rearrangement::Name(_), None) => None,
+        };
+        (worn, self.profile.clone())
     }
 
-    /// The panels of the preset `doc` uses, if it uses one.
-    pub(crate) fn preset(&self, doc: DocID) -> Option<Vec<Panel>> {
-        let id = self.profile.uses.get(&doc)?;
-        let preset = self
-            .profile
-            .presets
+    /// The panels of a document of kind `root` that wears `worn`: its
+    /// preset's, with what only its kind needs added if it has none, or
+    /// what all of its kind share, or, if this build can read neither, what
+    /// they have at first.
+    pub(crate) fn panels(&self, worn: Option<u16>, root: Root) -> Vec<Panel> {
+        let kept = |panels: &Vec<Docked>| -> Option<Vec<Panel>> {
+            let kept: Vec<Panel> = panels
+                .iter()
+                .filter_map(Panel::kept)
+                .collect();
+            (!kept.is_empty()).then_some(kept)
+        };
+        let Profile {
+            presets, layouts, ..
+        } = &self.profile;
+        let preset = presets
             .iter()
-            .find(|preset| preset.id == *id)?;
-        let panels = preset
-            .panels
+            .find(|preset| Some(preset.id) == worn)
+            .and_then(|preset| kept(&preset.panels))
+            .map(|panels| panels::completed(panels, root));
+        let shared = layouts
             .iter()
-            .filter_map(Panel::kept)
-            .collect();
-        Some(panels)
+            .find(|layout| layout.root == root)
+            .and_then(|layout| kept(&layout.panels));
+        preset
+            .or(shared)
+            .unwrap_or_else(|| panels::arranged(root))
+    }
+
+    /// Forgets what the documents `gone` wore, and returns the profile to
+    /// keep if any wore a preset.
+    pub(crate) fn undress(&mut self, gone: &[DocID]) -> Option<Profile> {
+        let before = self.profile.uses.len();
+        self.profile
+            .uses
+            .retain(|doc, _| !gone.contains(doc));
+        let fewer = self.profile.uses.len() < before;
+        fewer.then(|| self.profile.clone())
     }
 
     /// The hand the person writes with.
@@ -924,6 +971,25 @@ where
     let area = Area::sized(LEFT, y + 24, right - LEFT, 2);
     widget::divider(scene, id, area);
     y + 50
+}
+
+/// Adds a preset of `panels` to `presets`, under the first id and the
+/// first name "Preset N" no other has; its id, if there is one left.
+fn made(presets: &mut Vec<Preset>, panels: Vec<Docked>) -> Option<u16> {
+    let id = (1..=u16::MAX).find(|id| {
+        presets
+            .iter()
+            .all(|preset| preset.id != *id)
+    })?;
+    let name = (1..)
+        .map(|n| format!("Preset {n}"))
+        .find(|name| {
+            presets
+                .iter()
+                .all(|preset| preset.name != *name)
+        })?;
+    presets.push(Preset { panels, name, id });
+    Some(id)
 }
 
 #[cfg(test)]

@@ -140,22 +140,10 @@ const REDO: &[&str] = &[
     "M20 9L25 14L20 19",
 ];
 const CLOSE: &[&str] = &["M20 20L36 36M36 20L20 36"];
-const TRASH: &[&str] = &[
-    "M8 11H26",
-    "M14 11V8H20V11",
-    "M10.5 11L11.5 26H22.5L23.5 11",
-    "M15 15V22",
-    "M19 15V22",
-];
 const REVERT: &[&str] = &[
     "M9 17C9 21.42 12.58 25 17 25C21.42 25 25 21.42 25 17C25 12.58 21.42 \
      9 17 9C14.6 9 12.45 10.06 11 11.73",
     "M10 7.5V12H14.5",
-];
-const SAVE: &[&str] = &[
-    "M9 8H21L26 13V26H9Z",
-    "M12.5 8V13H20V8",
-    "M12.5 26V19H22.5V26",
 ];
 const PLUS: &[&str] = &["M17 10V24", "M10 17H24"];
 const CHECK: &[&str] = &["M11 20.5L17 26.5L29 14.5"];
@@ -460,12 +448,8 @@ pub(crate) enum Icon {
     Prompt,
     /// Two bars: take the question back.
     Pending,
-    /// A bin: delete.
-    Trash,
     /// A circling arrow: go back to what was kept.
     Revert,
-    /// A disk: keep.
-    Save,
     /// A plus: place here.
     Plus,
     /// Bars of rising height, this many of three filled: a model tier.
@@ -628,8 +612,6 @@ impl Icon {
             Icon::Eraser => ERASER,
             Icon::Close => CLOSE,
             Icon::Revert => REVERT,
-            Icon::Trash => TRASH,
-            Icon::Save => SAVE,
             Icon::Plus => PLUS,
             Icon::Check => CHECK,
             Icon::Lock => LOCK,

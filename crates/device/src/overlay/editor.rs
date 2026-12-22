@@ -1,41 +1,49 @@
 //! # Editor Module
 //!
-//! The preset editor, which a long press on a panel opens, as in the
-//! design (2d, 2f). The note is blanked and no instrument shows as in
-//! hand. A two-column card lists the presets, with how many documents use
-//! each and a bar by the one this document uses, "New preset", and "Use
-//! default"; beside them, the arrangement's name, the tools to delete,
-//! revert, keep and close, and the tool library by purpose, the tools in
-//! use shaded. Tapping a tool in the library, or one in a panel, takes it
-//! in hand, and the panels show where it can go: tapping one of those
-//! places it there, out of wherever it was. Edits to the default
-//! arrangement are kept as a new preset, since the default is never
-//! stored; a document whose preset is deleted goes back to the default.
+//! Where the person arranges the panels, opened by holding one. The note is
+//! blanked and no instrument shows as in hand. On the left of a card are
+//! the arrangements it can wear: the one all documents of its kind share,
+//! and the presets the person made, each with how many documents use it.
+//! On the right are the name of the one it wears, which a tap on a
+//! preset's renames, and every item there is, by purpose, those in use
+//! ringed. Tapping an item, there or in a panel, takes it in hand, and the
+//! panels show where it can go; tapping one of those puts it there, and
+//! tapping an item in use again, in the card, removes it. What changes is
+//! kept at once, for every document that wears the arrangement; "Revert"
+//! takes it back to how it was when the editor opened on it.
 
 use std::hash::Hash;
 
+use stepanova_core::meta::Root;
+
+use crate::canvas::panels;
+use crate::canvas::panels::Editing;
 use crate::canvas::panels::Item;
 use crate::canvas::panels::Paging;
 use crate::canvas::panels::Panel;
 use crate::canvas::panels::Tool;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
+use crate::ui::keyboard::Key;
+use crate::ui::keyboard::Typed;
+use crate::ui::keyboard::Typing;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
 use crate::ui::token::BODY_STRONG;
 use crate::ui::token::CAPTION;
+use crate::ui::token::CAPTION_STRONG;
 use crate::ui::token::FILL_INVERSE;
-use crate::ui::token::GROUND;
-use crate::ui::token::LINE_STRONG;
+use crate::ui::token::LINE_DEFAULT;
 use crate::ui::token::LINE_SUBTLE;
-use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_S;
 use crate::ui::token::SMALL;
+use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
+use crate::ui::token::Type;
 use crate::ui::widget;
 use crate::ui::widget::Edge;
 use crate::ui::widget::Mode;
@@ -44,36 +52,31 @@ use crate::ui::widget::Mode;
 
 /// The card's size.
 const CARD: (i32, i32) = (1246, 1004);
-/// The width of the presets' column.
+/// The width of the arrangements' column.
 const LIST: i32 = 380;
-/// The height of a preset's row.
+/// The height of an arrangement's row.
 const ROW: i32 = 72;
-/// Where the presets' rows start down the card.
+/// Where the rows start down the card.
 const ROWS: i32 = 91;
-/// How far the content of either column is set in.
+/// The most presets there may be: as many as the column shows.
+const MOST: usize = 9;
+/// How far the content of the arrangements' column is set in.
 const INSET: i32 = 40;
-/// Where the "Use default" button sits down the card.
-const DEFAULT: i32 = 901;
-/// How far the arrangement's column is set in from the divider.
+/// Where the button at the foot of that column sits down the card.
+const FOOT: i32 = 893;
+/// How far the items' column is set in from the divider.
 const MARGIN: i32 = 48;
-/// Where the tool library starts down the card.
+/// Where the items start down the card.
 const LIBRARY: i32 = 138;
 /// The width of a group's label.
 const LABEL: i32 = 170;
-/// A library tile's size, and the step from one to the next across.
+/// An item's tile: its size, and the step from one to the next across.
 const TILE: (i32, i32, i32) = (120, 117, 128);
-/// Tiles in a row of the library.
+/// Tiles in a row.
 const ACROSS: usize = 4;
 /// The space between groups.
 const GROUP: i32 = 24;
-/// The header's tools, right to left from the card's edge.
-const TOOLS: [(Id, Icon); 4] = [
-    (Id::Close, Icon::Close),
-    (Id::Save, Icon::Save),
-    (Id::Revert, Icon::Revert),
-    (Id::Trash, Icon::Trash),
-];
-/// The tool library, by purpose.
+/// The items, by purpose.
 const GROUPS: [(&str, &[Item]); 4] = [
     (
         "Markup",
@@ -114,49 +117,62 @@ const GROUPS: [(&str, &[Item]); 4] = [
 /// The widgets of the editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Id {
-    /// The preset with this id, in the list.
-    Preset(u16),
-    /// A tool in the library.
+    /// The arrangement all documents of the kind share, or a preset.
+    Wear(Option<u16>),
+    /// An item in the card.
     Item(Item),
-    /// "New preset".
-    New,
-    /// "Use default".
-    Default,
-    /// The header's tools.
+    Key(Key),
+    /// The name of the preset worn.
+    Name,
     Revert,
-    Trash,
     Close,
-    Save,
+    /// Deletes the preset worn, or makes the shared arrangement as it
+    /// first was.
+    Drop,
+    New,
+    /// The keyboard, between its keys.
+    Board,
     /// Everything outside the card and the panels.
     Outside,
     /// The card itself.
     Card,
 }
 
-/// What a change asks to keep in the profile.
+/// A change to the arrangements, for the note on view to wear.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Rearrangement {
-    /// Keep these panels as the preset with this id, or as a new one, and
-    /// have the document use it.
-    Keep(Option<u16>, Vec<Panel>),
-    /// Have the document use the preset with this id, or the default.
-    Use(Option<u16>),
-    /// Delete the preset with this id.
-    Drop(u16),
+    /// Arrange the one it wears so.
+    Keep(Vec<Panel>),
+    /// Wear a new preset arranged so.
+    New(Vec<Panel>),
+    /// Wear this preset, or what all documents of its kind share.
+    Wear(Option<u16>),
+    /// Call the preset it wears this.
+    Name(String),
+    /// Delete the preset it wears, or make what its kind shares as it
+    /// first was.
+    Drop,
 }
 
-/// What a tap on the editor comes to for the note.
+/// What a tap on the editor comes to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Upshot {
-    /// Change what is kept.
     Change(Rearrangement),
-    /// Leave the editor, keeping a change first, if any.
-    Close(Option<Rearrangement>),
+    /// Leave the editor.
+    Close,
     /// Only draw it again.
     Drawn,
 }
 
 /* API STRUCTURES */
+
+/// The arrangements a note can wear, and the one it does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Wardrobe {
+    pub(crate) presets: Vec<Listed>,
+    pub(crate) worn: Option<u16>,
+    pub(crate) root: Root,
+}
 
 /// A preset as the editor lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,116 +182,110 @@ pub(crate) struct Listed {
     pub(crate) id: u16,
 }
 
-/// The editor's state: the presets listed, the one the document uses,
-/// the panels as arranged and as kept, and the tool in hand to place.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The editor's state: what there is to wear, the panels as arranged now
+/// and as they were `before`, the item in hand, and the name being typed.
+#[derive(Clone, Debug)]
 pub(crate) struct Editor {
-    presets: Vec<Listed>,
-    current: Option<u16>,
-    chosen: Option<Item>,
+    wardrobe: Wardrobe,
+    before: Vec<Panel>,
     panels: Vec<Panel>,
-    kept: Vec<Panel>,
+    hand: Option<Taken>,
+    typing: Typing,
+    name: String,
+}
+
+/* STRUCTURES */
+
+/// An item in hand, and the place it has in the panels, if it has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Taken {
+    from: Option<(Edge, usize)>,
+    item: Item,
 }
 
 /* IMPLEMENTATIONS */
 
 impl Editor {
-    /// The editor over `panels`, as the document arranges them, using
-    /// preset `current` or the default, among `presets`.
-    pub(crate) fn new(
-        presets: Vec<Listed>,
-        current: Option<u16>,
-        panels: Vec<Panel>,
-    ) -> Self {
+    /// The editor of `panels`, as the note on view wears them.
+    pub(crate) fn new(wardrobe: Wardrobe, panels: Vec<Panel>) -> Self {
         Self {
-            kept: panels.clone(),
-            chosen: None,
-            presets,
-            current,
+            before: panels.clone(),
+            typing: Typing::default(),
+            name: String::new(),
+            hand: None,
+            wardrobe,
             panels,
         }
     }
 
-    /// The same editor after a change was kept: `presets` listed, the
-    /// document using `current`, arranged as `panels`.
-    pub(crate) fn kept(
-        &mut self,
-        presets: Vec<Listed>,
-        current: Option<u16>,
-        panels: Vec<Panel>,
-    ) {
-        self.kept = panels.clone();
-        self.presets = presets;
-        self.current = current;
+    /// Shows `wardrobe` and `panels` once a change is kept; if the note
+    /// now wears another arrangement, this is what "Revert" goes back to.
+    pub(crate) fn kept(&mut self, wardrobe: Wardrobe, panels: Vec<Panel>) {
+        if wardrobe.worn != self.wardrobe.worn {
+            self.before = panels.clone();
+            self.hand = None;
+        }
+        self.wardrobe = wardrobe;
         self.panels = panels;
-        self.chosen = None;
     }
 
-    /// The panels as arranged now.
-    pub(crate) fn panels(&self) -> &[Panel] {
-        &self.panels
+    /// How the panels are to look.
+    pub(crate) fn editing(&self) -> Editing {
+        Editing {
+            from: self
+                .hand
+                .and_then(|taken| taken.from),
+            placing: self.hand.is_some(),
+        }
     }
 
-    /// The tool in hand to place, if any.
-    pub(crate) fn chosen(&self) -> Option<Item> {
-        self.chosen
-    }
-
-    /// Applies a tap on widget `id`.
+    /// Applies a tap on widget `id`. A tap off the keyboard while a name
+    /// is typed keeps the name, and does no more.
     pub(crate) fn tap(&mut self, id: Id) -> Upshot {
-        let changed = self.panels != self.kept;
-        let keep = Rearrangement::Keep(self.current, self.panels.clone());
+        if self.typing.up() && !matches!(id, Id::Key(_) | Id::Board) {
+            self.typing.rest();
+            return self.named();
+        }
         match id {
-            Id::Item(item) if self.chosen == Some(item) => self.choose(None),
-            Id::Item(item) => self.choose(Some(item)),
-            Id::Preset(id) => Upshot::Change(Rearrangement::Use(Some(id))),
-            Id::New => {
-                Upshot::Change(Rearrangement::Keep(None, self.panels.clone()))
+            Id::Key(key) => match self
+                .typing
+                .press(key, &mut self.name)
+            {
+                Typed::Changed | Typed::Nothing => Upshot::Drawn,
+                Typed::Done => self.named(),
             },
-            Id::Default => Upshot::Change(Rearrangement::Use(None)),
-            Id::Save if changed => Upshot::Change(keep),
-            Id::Trash => match self.current {
-                Some(id) => Upshot::Change(Rearrangement::Drop(id)),
-                None => Upshot::Drawn,
-            },
+            Id::New => Upshot::Change(Rearrangement::New(self.panels.clone())),
             Id::Revert => {
-                self.panels = self.kept.clone();
-                self.choose(None)
+                self.hand = None;
+                Upshot::Change(Rearrangement::Keep(self.before.clone()))
             },
-            Id::Close => Upshot::Close(changed.then_some(keep)),
-            Id::Save | Id::Outside | Id::Card => Upshot::Drawn,
+            Id::Wear(worn) => Upshot::Change(Rearrangement::Wear(worn)),
+            Id::Drop => Upshot::Change(Rearrangement::Drop),
+            Id::Item(item) => self.pick(item),
+            Id::Name => {
+                self.name = self.title();
+                self.typing.focus();
+                Upshot::Drawn
+            },
+            Id::Close => Upshot::Close,
+            Id::Outside | Id::Board | Id::Card => Upshot::Drawn,
         }
     }
 
-    /// Places the tool in hand on the panel on `edge`, before its item
-    /// at `at`, out of wherever it was; a panel is made on an edge that
-    /// has none. A separator may stand in several places.
-    pub(crate) fn place(&mut self, edge: Edge, at: usize) {
-        let Some(item) = self.chosen.take() else {
-            return;
+    /// Applies a tap on panel widget `id`: an item there is taken in hand,
+    /// or put down if it is, and one in hand goes to the place tapped.
+    pub(crate) fn touch(&mut self, id: panels::Id) -> Upshot {
+        let (place, item) = match id {
+            panels::Id::Place(edge, at) => return self.put(edge, at),
+            panels::Id::Item(edge, at) => ((edge, at), self.item(edge, at)),
+            _ => return Upshot::Drawn,
         };
-        if item != Item::Rule {
-            self.remove(item);
-        }
-        let index = self
-            .panels
-            .iter()
-            .position(|panel| panel.edge == edge);
-        let index = index.unwrap_or_else(|| {
-            let items = Vec::new();
-            self.panels
-                .push(Panel { items, edge });
-            self.panels.len() - 1
+        let taken = item.map(|item| Taken {
+            from: Some(place),
+            item,
         });
-        let items = &mut self.panels[index].items;
-        items.insert(at.min(items.len()), item);
-    }
-
-    /// Takes `item` out of the panels and in hand, to place elsewhere or
-    /// leave out.
-    pub(crate) fn lift(&mut self, item: Item) {
-        self.remove(item);
-        self.chosen = Some(item);
+        self.hand = taken.filter(|_| self.hand != taken);
+        Upshot::Drawn
     }
 
     /// Adds the card on a `size` screen.
@@ -283,144 +293,255 @@ impl Editor {
     where
         I: Copy + Eq + Hash + From<Id>,
     {
-        let (x, y) = ((size.0 - CARD.0) / 2, (size.1 - CARD.1) / 2);
+        let floor = self.typing.bottom(size, size.1);
+        let y = ((size.1 - CARD.1) / 2).min(floor - CARD.1 - 24);
+        let x = (size.0 - CARD.0) / 2;
         let card = Area::sized(x, y, CARD.0, CARD.1);
         widget::card(scene, Id::Card.into(), card);
         self.list(scene, (x, y));
         let divider = Area::sized(x + LIST, y, 2, CARD.1);
-        scene.push(
-            Id::Card.into(),
-            divider,
-            Look::fill(LINE_SUBTLE, 0.0),
-        );
+        widget::divider(scene, Id::Card.into(), divider);
         self.header(scene, (x + LIST + 2, y));
         self.library(scene, (x + LIST + 2 + MARGIN, y + LIBRARY));
+        let wrap = |key| Id::Key(key).into();
+        if self.typing.up() {
+            let board = Area::sized(0, floor, size.0, size.1 - floor);
+            scene.target(Id::Board.into(), board);
+        }
+        self.typing
+            .view(scene, size, "Done", wrap);
     }
 }
 
 /* Utilities for Editor */
 
 impl Editor {
-    fn choose(&mut self, item: Option<Item>) -> Upshot {
-        self.chosen = item;
-        Upshot::Drawn
+    /// The item at place `at` of the panel on `edge`.
+    fn item(&self, edge: Edge, at: usize) -> Option<Item> {
+        self.panels
+            .iter()
+            .find(|panel| panel.edge == edge)?
+            .items
+            .get(at)
+            .copied()
     }
 
-    fn remove(&mut self, item: Item) {
-        let found = self
-            .panels
-            .iter_mut()
+    /// Where `item` first is in the panels.
+    fn place(&self, item: Item) -> Option<(Edge, usize)> {
+        self.panels
+            .iter()
             .find_map(|panel| {
                 let at = panel
                     .items
                     .iter()
-                    .position(|i| *i == item)?;
-                Some((panel, at))
-            });
-        if let Some((panel, at)) = found {
-            panel.items.remove(at);
+                    .position(|there| *there == item)?;
+                Some((panel.edge, at))
+            })
+    }
+
+    /// Takes `item` in hand from the card, as it is in the panels if it is
+    /// there; or, if it is in hand, removes it from them or puts it down.
+    /// A separator from the card is always one more.
+    fn pick(&mut self, item: Item) -> Upshot {
+        let from = self
+            .place(item)
+            .filter(|_| item != Item::Rule);
+        match self
+            .hand
+            .filter(|taken| taken.item == item)
+        {
+            Some(Taken {
+                from: Some(from), ..
+            }) => {
+                self.hand = None;
+                self.remove(from);
+                self.changed()
+            },
+            Some(_) => {
+                self.hand = None;
+                Upshot::Drawn
+            },
+            None => {
+                self.hand = Some(Taken { from, item });
+                Upshot::Drawn
+            },
         }
     }
 
-    fn used(&self, item: Item) -> bool {
-        self.panels
+    /// Puts the item in hand before the one at place `at` of the panel on
+    /// `edge`, out of where it was, unless that panel is full.
+    fn put(&mut self, edge: Edge, at: usize) -> Upshot {
+        let Some(taken) = self.hand.take() else {
+            return Upshot::Drawn;
+        };
+        let long = self
+            .panels
             .iter()
-            .any(|panel| panel.items.contains(&item))
+            .find(|panel| panel.edge == edge)
+            .map(|panel| panel.items.len());
+        let along = taken
+            .from
+            .filter(|(from, _)| *from == edge);
+        if long.unwrap_or(0) >= edge.most() && along.is_none() {
+            return Upshot::Drawn;
+        }
+        if long.is_none() {
+            let items = Vec::new();
+            self.panels
+                .push(Panel { items, edge });
+        }
+        taken
+            .from
+            .into_iter()
+            .for_each(|from| self.remove(from));
+        let at = at - usize::from(along.is_some_and(|(_, was)| was < at));
+        self.panels
+            .iter_mut()
+            .filter(|panel| panel.edge == edge)
+            .for_each(|panel| panel.items.insert(at, taken.item));
+        self.changed()
     }
 
-    /// The presets' column, from the card's corner `at`.
+    /// Removes the item at `at` of the panel on `edge`.
+    fn remove(&mut self, (edge, at): (Edge, usize)) {
+        self.panels
+            .iter_mut()
+            .filter(|panel| panel.edge == edge && at < panel.items.len())
+            .for_each(|panel| {
+                panel.items.remove(at);
+            });
+    }
+
+    /// Keeps the panels as they now are, without those left empty, but for
+    /// one if all are: something is left to hold.
+    fn changed(&mut self) -> Upshot {
+        let some = self
+            .panels
+            .iter()
+            .any(|panel| !panel.items.is_empty());
+        let mut first = !some;
+        self.panels.retain(|panel| {
+            let stays = !panel.items.is_empty() || first;
+            first = false;
+            stays
+        });
+        Upshot::Change(Rearrangement::Keep(self.panels.clone()))
+    }
+
+    /// Keeps the name typed, if there is one.
+    fn named(&self) -> Upshot {
+        match self.name.trim() {
+            "" => Upshot::Drawn,
+            name => Upshot::Change(Rearrangement::Name(name.to_owned())),
+        }
+    }
+
+    /// What the arrangement worn is called.
+    fn title(&self) -> String {
+        let Wardrobe {
+            presets,
+            worn,
+            root,
+        } = &self.wardrobe;
+        presets
+            .iter()
+            .find(|preset| Some(preset.id) == *worn)
+            .map_or_else(|| shared(*root).to_owned(), |p| p.name.clone())
+    }
+
+    /// The arrangements' column, from the card's corner.
     fn list<I>(&self, scene: &mut Scene<I>, (x, y): (i32, i32))
     where
         I: Copy + Eq + Hash + From<Id>,
     {
-        let card = Id::Card.into();
+        let Wardrobe {
+            presets,
+            worn,
+            root,
+        } = &self.wardrobe;
         let heading = Area::sized(x + INSET, y + 40, LIST - 2 * INSET, 31);
-        let label = |text: &str, kind, color| {
-            Look::label(text, kind, color, Align::Start)
-        };
-        scene.push(
-            card,
-            heading,
-            label("Presets", SMALL, TEXT_SECONDARY),
+        let look = words("Arrangements", SMALL, TEXT_SECONDARY);
+        scene.push(Id::Card.into(), heading, look);
+        let all = (None, shared(*root), String::new());
+        let made = presets.iter().map(|preset| {
+            (
+                Some(preset.id),
+                preset.name.as_str(),
+                preset.uses.to_string(),
+            )
+        });
+        let below = [all].into_iter().chain(made).fold(
+            y + ROWS,
+            |top, (id, name, uses)| {
+                let on = id == *worn;
+                self::row(scene, (id, on), (name, &uses), (x, top));
+                top + ROW
+            },
         );
-        self.presets
-            .iter()
-            .zip(0..)
-            .for_each(|(preset, n)| {
-                let top = y + ROWS + n * ROW;
-                self.row(scene, preset, (x, top));
-            });
-        let below = y + ROWS + ROW * self.presets.len() as i32;
-        let new = Area::sized(x + INSET, below + 24, LIST - 2 * INSET, 36);
-        let id = Id::New.into();
-        scene.push(
-            id,
-            new,
-            label("+  New preset", BODY, TEXT_SECONDARY),
-        );
-        scene.target(id, new.grow(12));
-        let at = (x + INSET, y + DEFAULT);
-        widget::button(scene, Id::Default.into(), at, "Use default");
-    }
-
-    /// The row of `preset`, from `(x, top)`.
-    fn row<I>(
-        &self,
-        scene: &mut Scene<I>,
-        preset: &Listed,
-        (x, top): (i32, i32),
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let id = Id::Preset(preset.id).into();
-        let current = self.current == Some(preset.id);
-        if current {
-            let bar = Area::sized(x, top + 16, 5, 40);
-            scene.push(id, bar, Look::fill(FILL_INVERSE, 2.0));
+        if presets.len() < MOST {
+            let area = Area::sized(x + 53, below + 18, 253, 36);
+            let look = words("New preset", BODY, TEXT_SECONDARY);
+            scene.push(Id::New.into(), area, look);
+            let icon = Look::Icon {
+                icon: Icon::Plus,
+                color: TEXT_SECONDARY,
+            };
+            let plus = Area::sized(x + 13, below + 20, 32, 32);
+            scene.push(Id::New.into(), plus, icon);
+            let row = Area::sized(x, below, LIST, ROW);
+            scene.target(Id::New.into(), row);
         }
-        let kind = if current { BODY_STRONG } else { BODY };
-        let name = Area::sized(x + 53, top + 18, 253, 36);
-        let look = Look::label(&preset.name, kind, TEXT_PRIMARY, Align::Start);
-        scene.push(id, name, look);
-        let count = Area::sized(x + 306, top + 21, 42, 29);
-        let uses = preset.uses.to_string();
-        let look = Look::label(&uses, SMALL, TEXT_SECONDARY, Align::End);
-        scene.push(id, count, look);
-        scene.target(id, Area::sized(x, top, LIST, ROW));
+        let drop = match worn {
+            Some(_) => "Delete preset",
+            None => "Reset",
+        };
+        widget::button(
+            scene,
+            Id::Drop.into(),
+            (x + INSET, y + FOOT),
+            drop,
+        );
     }
 
-    /// The arrangement's name and the header's tools, from the column's
-    /// corner `at`.
+    /// The name of the arrangement worn, and what can be done to it, from
+    /// the column's corner.
     fn header<I>(&self, scene: &mut Scene<I>, (x, y): (i32, i32))
     where
         I: Copy + Eq + Hash + From<Id>,
     {
-        let name = self
-            .current
-            .and_then(|id| {
-                self.presets
-                    .iter()
-                    .find(|p| p.id == id)
-            })
-            .map_or("Default", |preset| preset.name.as_str());
-        let width = CARD.0 - LIST - 2 - 2 * MARGIN - 4 * widget::ITEM as i32;
-        let title = Area::sized(x + MARGIN, y + 40, width, 58);
-        let look = Look::label(name, TITLE, TEXT_PRIMARY, Align::Start);
-        scene.push(Id::Card.into(), title, look);
-        let right = x + CARD.0 - LIST - 2 - 24;
         let side = widget::ITEM as i32;
-        TOOLS
-            .iter()
-            .zip(1..)
-            .filter(|((id, _), _)| *id != Id::Trash || self.current.is_some())
-            .for_each(|((id, icon), n)| {
-                let area = Area::sized(right - n * side, y + 40, side, side);
-                widget::item(scene, (*id).into(), area, *icon, Mode::Button);
-            });
+        let right = x + CARD.0 - LIST - 2 - 24;
+        let area = Area::sized(x + MARGIN, y + 40, 600, 58);
+        let typing = self.typing.up();
+        let title = match typing {
+            true => self.name.clone(),
+            false => self.title(),
+        };
+        let id = Id::Name.into();
+        let hint = "Name it";
+        widget::line(scene, id, area, (&title, hint), TITLE, typing);
+        if self.wardrobe.worn.is_some() {
+            let under = Area::sized(x + MARGIN, y + 100, 600, 2);
+            scene.push(id, under, Look::fill(LINE_SUBTLE, 0.0));
+            scene.target(id, area);
+        }
+        [
+            (Id::Close, Icon::Close),
+            (Id::Revert, Icon::Revert),
+        ]
+        .into_iter()
+        .zip(1..)
+        .for_each(|((id, icon), n)| {
+            let area = Area::sized(right - n * side, y + 40, side, side);
+            let mode = match id == Id::Revert && self.panels == self.before {
+                true => Mode::Greyed,
+                false => Mode::Button,
+            };
+            widget::item(scene, id.into(), area, icon, mode);
+        });
     }
 
-    /// The tool library, from `(x, y)`: each group's label, then its
-    /// tiles, four to a row.
+    /// Every item, from `(x, y)`: each group's label, then its tiles.
     fn library<I>(&self, scene: &mut Scene<I>, (x, y): (i32, i32))
     where
         I: Copy + Eq + Hash + From<Id>,
@@ -429,8 +550,7 @@ impl Editor {
             .iter()
             .fold(y, |top, (name, items)| {
                 let label = Area::sized(x, top + 24, LABEL, 27);
-                let look =
-                    Look::label(name, SMALL, TEXT_SECONDARY, Align::Start);
+                let look = words(name, SMALL, TEXT_SECONDARY);
                 scene.push(Id::Card.into(), label, look);
                 items
                     .iter()
@@ -438,19 +558,17 @@ impl Editor {
                     .for_each(|(item, n)| {
                         let across = (n % ACROSS) as i32 * TILE.2;
                         let down = (n / ACROSS) as i32 * TILE.1;
-                        self.tile(
-                            scene,
-                            *item,
-                            (x + LABEL + across, top + down),
-                        );
+                        let at = (x + LABEL + across, top + down);
+                        self.tile(scene, *item, at);
                     });
                 let rows = items.len().div_ceil(ACROSS) as i32;
                 top + rows * TILE.1 + GROUP
             });
     }
 
-    /// The tile of `item` in the library, from `(x, y)`: its cell, shaded
-    /// while in use and filled while in hand, over its name.
+    /// The tile of `item`, from `(x, y)`: its cell, ringed while in use
+    /// and filled while in hand, over its name, or over what tapping it
+    /// again does if it is both.
     fn tile<I>(&self, scene: &mut Scene<I>, item: Item, (x, y): (i32, i32))
     where
         I: Copy + Eq + Hash + From<Id>,
@@ -458,48 +576,58 @@ impl Editor {
         let id = Id::Item(item).into();
         let side = widget::ITEM as i32;
         let cell = Area::sized(x + (TILE.0 - side) / 2, y + 12, side, side);
-        let held = self.chosen == Some(item);
-        if self.used(item) && !held {
-            scene.push(id, cell, Look::fill(GROUND, RADIUS_S));
+        let taken = self
+            .hand
+            .filter(|taken| taken.item == item);
+        if self.place(item).is_some() {
+            let ring = Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_S);
+            scene.push(id, cell, ring);
         }
-        match item.icon() {
-            Some(icon) => {
-                widget::item(scene, id, cell, icon, Mode::Toggle(held))
-            },
-            None => mark(scene, id, cell, item, held),
-        }
-        let name = Area::sized(x, y + 78, TILE.0, 27);
-        let look =
-            Look::label(item.name(), CAPTION, TEXT_PRIMARY, Align::Center);
-        scene.push(id, name, look);
+        panels::tile(scene, id, cell, item, taken.is_some());
+        let (name, kind) = match taken.and_then(|taken| taken.from) {
+            Some(_) => ("Remove", CAPTION_STRONG),
+            None => (item.name(), CAPTION),
+        };
+        let look = Look::label(name, kind, TEXT_PRIMARY, Align::Center);
+        scene.push(id, Area::sized(x, y + 78, TILE.0, 27), look);
         scene.target(id, Area::sized(x, y, TILE.0, TILE.1));
     }
 }
 
-/// The cell of an item with no icon: the page item's numbers, or a
-/// separator's line; filled while in hand.
-fn mark<I>(scene: &mut Scene<I>, id: I, cell: Area, item: Item, held: bool)
-where
-    I: Copy + Eq + Hash,
+/// The row of an arrangement, from `(x, top)`: its name, how many
+/// documents `uses` it, and a bar if it is the one worn.
+fn row<I>(
+    scene: &mut Scene<I>,
+    (id, worn): (Option<u16>, bool),
+    (name, uses): (&str, &str),
+    (x, top): (i32, i32),
+) where
+    I: Copy + Eq + Hash + From<Id>,
 {
-    let (ink, ground) = match held {
-        true => (PAPER, Some(FILL_INVERSE)),
-        false => (LINE_STRONG, None),
-    };
-    if let Some(ground) = ground {
-        scene.push(id, cell, Look::fill(ground, RADIUS_S));
+    let id = Id::Wear(id).into();
+    if worn {
+        let bar = Area::sized(x, top + 16, 5, 40);
+        scene.push(id, bar, Look::fill(FILL_INVERSE, 2.0));
     }
-    let (x0, y0, x1, y1) = cell.bounds().unwrap_or_default();
-    match item {
-        Item::Rule => {
-            let line =
-                Area::new(x0 + 14, (y0 + y1) / 2 - 1, x1 - 14, (y0 + y1) / 2);
-            scene.push(id, line, Look::fill(ink, 0.0));
-        },
-        _ => {
-            let look = Look::label("12", BODY, ink, Align::Center);
-            scene.push(id, cell.grow(-8), look);
-        },
+    let kind = if worn { BODY_STRONG } else { BODY };
+    let area = Area::sized(x + 53, top + 18, 253, 36);
+    scene.push(id, area, words(name, kind, TEXT_PRIMARY));
+    let look = Look::label(uses, SMALL, TEXT_SECONDARY, Align::End);
+    scene.push(id, Area::sized(x + 306, top + 21, 42, 29), look);
+    scene.target(id, Area::sized(x, top, LIST, ROW));
+}
+
+/// `text` from the left of where it goes.
+fn words(text: &str, kind: Type, color: u8) -> Look {
+    Look::label(text, kind, color, Align::Start)
+}
+
+/// What the arrangement all documents of kind `root` share is called.
+fn shared(root: Root) -> &'static str {
+    match root {
+        Root::Session => "All AI sessions",
+        Root::Canvas => "All notes",
+        Root::Pdf => "All PDFs",
     }
 }
 
@@ -507,87 +635,132 @@ where
 mod test {
     use super::*;
 
-    use crate::canvas::panels;
+    const LASSO: Item = Item::Tool(Tool::Lasso);
+    const PEN: Item = Item::Tool(Tool::Pen);
 
-    fn editor() -> Editor {
-        Editor::new(Vec::new(), None, panels::arranged(false, false))
-    }
-
-    #[test]
-    fn a_tool_placed_leaves_where_it_was_and_lands_where_tapped() {
-        let mut editor = editor();
-        let lasso = Item::Tool(Tool::Lasso);
-        assert_eq!(editor.tap(Id::Item(lasso)), Upshot::Drawn);
-        assert_eq!(editor.chosen(), Some(lasso));
-        editor.place(Edge::Left, 1);
-        let left = &editor.panels()[0];
-        assert_eq!(left.items[1], lasso, "placed on the left");
-        let top = &editor.panels()[1];
-        assert!(
-            !top.items.contains(&lasso),
-            "and gone from the top"
-        );
-        assert_eq!(editor.chosen(), None);
-    }
-
-    #[test]
-    fn a_tool_lifted_from_a_panel_can_be_placed_on_an_edge_without_one() {
-        let mut editor = editor();
-        let undo = Item::Undo;
-        editor.lift(undo);
-        editor.place(Edge::Right, 0);
-        let right = editor
-            .panels()
-            .iter()
-            .find(|panel| panel.edge == Edge::Right)
-            .expect("a new panel on the right");
-        assert_eq!(right.items, vec![undo]);
-    }
-
-    #[test]
-    fn edits_are_kept_on_close_as_a_new_preset_from_the_default() {
-        let mut editor = editor();
-        assert_eq!(
-            editor.tap(Id::Close),
-            Upshot::Close(None),
-            "nothing changed"
-        );
-        editor.lift(Item::Redo);
-        let Upshot::Close(Some(Rearrangement::Keep(None, panels))) =
-            editor.tap(Id::Close)
-        else {
-            panic!("kept as a new preset");
+    fn editor(worn: Option<u16>) -> Editor {
+        let wardrobe = Wardrobe {
+            root: Root::Canvas,
+            presets: Vec::new(),
+            worn,
         };
-        assert!(
-            !panels[1]
-                .items
-                .contains(&Item::Redo)
-        );
-        editor.tap(Id::Revert);
+        Editor::new(wardrobe, panels::arranged(Root::Canvas))
+    }
+
+    /// The items on `edge`, as the editor has them.
+    fn on(editor: &Editor, edge: Edge) -> Vec<Item> {
+        editor
+            .panels
+            .iter()
+            .filter(|panel| panel.edge == edge)
+            .flat_map(|panel| panel.items.clone())
+            .collect()
+    }
+
+    fn put(editor: &mut Editor, edge: Edge, at: usize) {
+        let upshot = editor.touch(panels::Id::Place(edge, at));
+        assert!(matches!(upshot, Upshot::Change(_)), "{upshot:?}");
+    }
+
+    #[test]
+    fn an_item_goes_where_it_is_put_and_from_where_it_was() {
+        let mut editor = editor(None);
+        editor.tap(Id::Item(LASSO));
+        put(&mut editor, Edge::Left, 1);
+        assert_eq!(on(&editor, Edge::Left)[1], LASSO);
+        assert!(!on(&editor, Edge::Top).contains(&LASSO));
+        editor.touch(panels::Id::Item(Edge::Left, 0));
+        put(&mut editor, Edge::Left, 3);
+        let left = on(&editor, Edge::Left);
+        assert_eq!(left.len(), 5);
+        assert_eq!(left[2], PEN, "before what was fourth: {left:?}");
+        editor.touch(panels::Id::Item(Edge::Left, 0));
+        put(&mut editor, Edge::Right, 0);
         assert_eq!(
-            editor.tap(Id::Close),
-            Upshot::Close(None),
-            "reverted"
+            on(&editor, Edge::Right),
+            [LASSO],
+            "a panel of its own"
         );
     }
 
     #[test]
-    fn only_a_preset_can_be_deleted() {
-        let mut editor = editor();
+    fn an_item_in_use_is_removed_from_the_card_and_put_down_in_its_panel() {
+        let mut editor = editor(None);
+        editor.touch(panels::Id::Item(Edge::Left, 0));
+        assert!(editor.editing().placing);
+        editor.touch(panels::Id::Item(Edge::Left, 0));
+        assert!(!editor.editing().placing, "put down");
+        editor.tap(Id::Item(PEN));
+        editor.tap(Id::Item(PEN));
+        assert!(!on(&editor, Edge::Left).contains(&PEN), "removed");
+    }
+
+    #[test]
+    fn separators_are_many_and_each_can_go() {
+        let mut editor = editor(None);
+        [1, 3].into_iter().for_each(|at| {
+            editor.tap(Id::Item(Item::Rule));
+            put(&mut editor, Edge::Left, at);
+        });
+        let rules = |editor: &Editor| {
+            let left = on(editor, Edge::Left);
+            left.into_iter()
+                .filter(|i| *i == Item::Rule)
+                .count()
+        };
+        assert_eq!(rules(&editor), 2);
+        editor.touch(panels::Id::Item(Edge::Left, 3));
+        editor.tap(Id::Item(Item::Rule));
+        assert_eq!(rules(&editor), 1);
         assert_eq!(
-            editor.tap(Id::Trash),
-            Upshot::Drawn,
-            "not the default"
+            on(&editor, Edge::Left)[1],
+            Item::Rule,
+            "the other"
         );
-        let listed = vec![Listed {
-            name: "Writing".into(),
-            uses: 1,
-            id: 4,
-        }];
-        editor.kept(listed, Some(4), panels::arranged(false, false));
-        assert_eq!(
-            editor.tap(Id::Trash),
-            Upshot::Change(Rearrangement::Drop(4))
-        );
+    }
+
+    #[test]
+    fn the_last_panel_stays_and_a_full_one_takes_no_more() {
+        let mut editor = editor(None);
+        let panel = |edge, n| Panel {
+            items: vec![Item::Undo; n],
+            edge,
+        };
+        editor.panels = vec![panel(Edge::Top, 1)];
+        editor.touch(panels::Id::Item(Edge::Top, 0));
+        editor.tap(Id::Item(Item::Undo));
+        assert_eq!(editor.panels, [panel(Edge::Top, 0)], "to hold");
+        editor.panels = vec![panel(Edge::Top, Edge::Top.most())];
+        editor.tap(Id::Item(PEN));
+        let upshot = editor.touch(panels::Id::Place(Edge::Top, 0));
+        assert_eq!(upshot, Upshot::Drawn, "it would leave the screen");
+    }
+
+    #[test]
+    fn revert_goes_back_to_what_the_note_wore_when_it_put_it_on() {
+        let mut editor = editor(None);
+        let first = editor.panels.to_vec();
+        editor.tap(Id::Item(PEN));
+        editor.tap(Id::Item(PEN));
+        let back = Upshot::Change(Rearrangement::Keep(first));
+        assert_eq!(editor.tap(Id::Revert), back);
+        let wardrobe = Wardrobe {
+            worn: Some(4),
+            ..editor.wardrobe.clone()
+        };
+        editor.kept(wardrobe, Vec::new());
+        let back = Upshot::Change(Rearrangement::Keep(Vec::new()));
+        assert_eq!(editor.tap(Id::Revert), back, "another's own");
+    }
+
+    #[test]
+    fn a_tap_off_the_keyboard_keeps_the_name_typed() {
+        let mut editor = editor(Some(4));
+        editor.tap(Id::Name);
+        editor.name.clear();
+        editor.tap(Id::Key(Key::Char('m')));
+        let named = Rearrangement::Name("m".into());
+        assert_eq!(editor.tap(Id::Close), Upshot::Change(named));
+        assert_eq!(editor.tap(Id::Close), Upshot::Close);
     }
 }

@@ -26,6 +26,7 @@ use stepanova_core::wire::Response;
 
 use std::collections::HashSet;
 use std::iter;
+use std::mem;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -64,6 +65,7 @@ use crate::overlay::versions;
 use crate::ports::Cmd;
 use crate::ports::Location;
 use crate::ports::Outcome;
+use crate::ports::Outline;
 use crate::ports::Ports;
 use crate::ports::Query;
 use crate::ports::Reach;
@@ -134,7 +136,9 @@ enum View {
 
 /// The app's state.
 pub(crate) struct App {
-    outline: Option<Area>,
+    grip: Option<Grip>,
+    worn: Option<u16>,
+    outlined: bool,
     after: Option<After>,
     readings: Readings,
     settings: Settings,
@@ -147,6 +151,14 @@ pub(crate) struct App {
     lamp: Lamp,
     view: View,
     desk: Desk,
+}
+
+/// A panel a finger holds by its grip, by its edge, and whether the finger
+/// has moved.
+#[derive(Clone, Copy)]
+struct Grip {
+    edge: Edge,
+    moved: bool,
 }
 
 /// The device facts the interface shows, as last read.
@@ -296,7 +308,9 @@ impl App {
             under: View::Library,
             scene: Scene::new(),
             view: View::Library,
-            outline: None,
+            outlined: false,
+            worn: None,
+            grip: None,
             quick: false,
             after: None,
             size,
@@ -412,7 +426,11 @@ impl App {
             Report::Input(Event::Pinching { from, to }) => {
                 self.landing(from, to)
             },
-            Report::Input(Event::Fingers(0)) => self.landed(),
+            Report::Input(Event::Dragging { from, to }) => {
+                self.dragging(from, to)
+            },
+            Report::Input(Event::Fingers(0)) => self.release(),
+            Report::Input(Event::Dab(at)) => self.dab(at),
             Report::Input(Event::Drag { from, to }) => self.drag(from, to),
             Report::Input(Event::Swipe(side, [from, to])) => {
                 self.swipe(side, from, to)
@@ -537,9 +555,18 @@ impl App {
         }
     }
 
+    /// A finger held at `at`: on a panel's grip it takes hold of the
+    /// panel, to drag it or, let go there, to edit the panels, as holding
+    /// any other of their items does; in the library it chooses; and
+    /// elsewhere it is a tap.
     fn press(&mut self, at: Point) -> Damage {
         match self.hit(at) {
-            Some(Id::Canvas(desk::Id::Panel(_))) => self.presets(),
+            Some(Id::Canvas(desk::Id::Panel(id))) if !self.desk.editing() => {
+                match id {
+                    panels::Id::Grip(edge) => self.hold(edge, at, false),
+                    _ => self.edit(),
+                }
+            },
             Some(Id::Library(id)) => {
                 let outcome = self
                     .shelf
@@ -550,18 +577,76 @@ impl App {
         }
     }
 
-    /// A swipe in from the edge on `side`, from `from` to `to`: between
-    /// screens, unless it starts on a panel's grip, which it docks.
-    fn swipe(&mut self, side: Side, from: Point, to: Point) -> Damage {
-        let grip = match (self.view, self.hit(from)) {
+    /// A quick touch at `at` while the pen was near: a tap if it lands on
+    /// anything that answers one, and otherwise likely a palm's.
+    fn dab(&mut self, at: Point) -> Damage {
+        self.hit(at)?;
+        self.tap(at)
+    }
+
+    /// A finger moving from `from`, now at `to`: it drags the panel it
+    /// holds, or whose grip it started on.
+    fn dragging(&mut self, from: Point, to: Point) -> Damage {
+        let held = self.grip.map(|grip| grip.edge);
+        let edge = held.or_else(|| self.gripped(from))?;
+        self.hold(edge, to, true)
+    }
+
+    /// Holds the panel on `edge` at `at`, outlined where it would dock.
+    fn hold(&mut self, edge: Edge, at: Point, moved: bool) -> Damage {
+        self.grip = Some(Grip { edge, moved });
+        let area = match moved {
+            true => self.desk.dock(edge, at, self.size),
+            false => self.desk.framed(edge, self.size),
+        };
+        self.outline(area?);
+        None
+    }
+
+    /// The fingers lifted without a gesture: a panel held and never moved
+    /// is let go of to edit the panels.
+    fn release(&mut self) -> Damage {
+        self.clear();
+        let grip = self.grip.take()?;
+        (!grip.moved).then(|| self.edit())?
+    }
+
+    /// The edge of the panel whose grip is at `at`, in an open note.
+    fn gripped(&self, at: Point) -> Option<Edge> {
+        match (self.view, self.hit(at)) {
             (
                 View::Note,
                 Some(Id::Canvas(desk::Id::Panel(panels::Id::Grip(edge)))),
             ) => Some(edge),
             _ => None,
+        }
+    }
+
+    /// Docks the panel a drag from `from` to `to` moved by its grip, if it
+    /// did; whether it did, and what to repaint.
+    fn dock(&mut self, from: Point, to: Point) -> Option<Damage> {
+        self.clear();
+        let held = self
+            .grip
+            .take()
+            .map(|grip| grip.edge);
+        let edge = held.or_else(|| self.gripped(from))?;
+        let Some(panels) = self
+            .desk
+            .docked(edge, to, self.size)
+        else {
+            return Some(None);
         };
-        if let Some(edge) = grip {
-            return self.dock(edge, to);
+        self.desk
+            .unshut(edge, to, self.size);
+        Some(self.arrange(Rearrangement::Keep(panels)))
+    }
+
+    /// A swipe in from the edge on `side`, from `from` to `to`: between
+    /// screens, unless it starts on a panel's grip, which it docks.
+    fn swipe(&mut self, side: Side, from: Point, to: Point) -> Damage {
+        if let Some(damage) = self.dock(from, to) {
+            return damage;
         }
         match (self.view, side) {
             (View::Library | View::Note, Side::Right) => {
@@ -580,6 +665,9 @@ impl App {
     /// longer drag, against the finger's direction. Quick settings take
     /// none.
     fn drag(&mut self, from: Point, to: Point) -> Damage {
+        if let Some(damage) = self.dock(from, to) {
+            return damage;
+        }
         let (dx, dy) = (to.x - from.x, to.y - from.y);
         match (self.view, self.quick) {
             (_, true) => None,
@@ -589,14 +677,10 @@ impl App {
                     .drag((dx, dy), &self.ports, self.size);
                 self.follow(outcome)
             },
-            (View::Note, _) => match self.hit(from) {
-                Some(Id::Canvas(desk::Id::Panel(panels::Id::Grip(edge)))) => {
-                    self.dock(edge, to)
-                },
-                _ => {
-                    self.desk.drag(dy, self.size);
-                    None
-                },
+            (View::Note, _) if self.desk.editing() => None,
+            (View::Note, _) => {
+                self.desk.drag(dy, self.size);
+                None
             },
             _ => None,
         }
@@ -622,72 +706,102 @@ impl App {
         }
     }
 
-    /// Docks the panel on `edge`, dragged by its grip to `to`, to the edge
-    /// nearest, kept as the note's preset.
-    fn dock(&mut self, edge: Edge, to: Point) -> Damage {
-        let doc = self.desk.doc()?;
-        let panels = self
-            .desk
-            .dock(edge, to, self.size)?;
-        let current = self.settings.uses(doc);
-        self.arrange(Rearrangement::Keep(current, panels))
-    }
-
-    /// Opens the preset editor over the note on view.
-    fn presets(&mut self) -> Damage {
-        let doc = self.desk.doc()?;
-        let current = self.settings.uses(doc);
-        self.desk
-            .edit(self.settings.listed(), current);
+    /// Lets the person arrange the panels of the note on view.
+    fn edit(&mut self) -> Damage {
+        let root = self.desk.root();
+        self.desk.edit(
+            self.settings
+                .wardrobe(self.worn, root),
+        );
         Some((self.area(), Class::Page))
     }
 
-    /// Keeps `change` to the presets, for the note on view.
+    /// Makes `change` to the arrangements, and has the note on view wear
+    /// what it wears then.
     fn arrange(&mut self, change: Rearrangement) -> Damage {
-        let doc = self.desk.doc()?;
-        let profile = self.settings.arrange(doc, change);
+        let root = self.desk.root();
+        let (worn, profile) = self
+            .settings
+            .arrange(self.worn, root, change);
         self.ports.profile(profile);
-        let listed = self.settings.listed();
-        let current = self.settings.uses(doc);
-        let preset = self.settings.preset(doc);
-        self.desk
-            .kept(listed, current, preset);
-        Some((self.area(), Class::Page))
+        self.worn = worn;
+        self.dress();
+        let class = match self.desk.editing() {
+            false => Class::Page,
+            true => Class::Ui,
+        };
+        Some((self.area(), class))
+    }
+
+    /// Has the note on view wear its arrangement, and its document, once
+    /// it has one, keep it.
+    fn dress(&mut self) {
+        let root = self.desk.root();
+        let wardrobe = self
+            .settings
+            .wardrobe(self.worn, root);
+        let panels = self
+            .settings
+            .panels(self.worn, root);
+        self.desk.wear(wardrobe, panels);
+        self.wear();
+    }
+
+    /// Keeps what the note on view wears for its document, if it has one
+    /// and that is news.
+    fn wear(&mut self) {
+        let doc = self.desk.doc();
+        let news = doc.and_then(|doc| self.settings.dress(doc, self.worn));
+        news.into_iter()
+            .for_each(|profile| self.ports.profile(profile));
+    }
+
+    /// Whether two fingers move the page on view: not under quick settings
+    /// or the editor of the panels.
+    fn pages(&self) -> bool {
+        self.view == View::Note && !self.quick && !self.desk.editing()
     }
 
     fn pinch(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
-        let landed = self.landed();
-        let note = self.view == View::Note && !self.quick;
-        let moved = note
+        self.grip = None;
+        let moved = self.pages()
             && self
                 .desk
                 .pinch(from, to, &self.ports);
-        match moved {
-            true => Some((self.area(), Class::Page)),
-            false => landed,
+        if !moved {
+            self.clear();
+            return None;
         }
+        if mem::take(&mut self.outlined) {
+            self.ports
+                .show(Cmd::Outline(Outline::Drop));
+        }
+        Some((self.area(), Class::Page))
     }
 
-    /// Outlines where the page would land were the pinch from `from` to
-    /// `to` to end now, over the page as it is.
+    /// Outlines what the pinch from `from` to `to` would do, were it to end
+    /// now, over the page as it is.
     fn landing(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
-        let note = self.view == View::Note && !self.quick;
         let area = self
             .desk
             .landing(from, to, self.size)
-            .filter(|_| note)?;
-        self.outline = Some(area);
-        self.ports
-            .show(Cmd::Outline(Some(area)));
+            .filter(|_| self.pages())?;
+        self.outline(area);
         None
     }
 
-    /// Takes away the landing outline, if a pinch shows one, and draws
-    /// again what it covered.
-    fn landed(&mut self) -> Damage {
-        let area = self.outline.take()?;
-        self.ports.show(Cmd::Outline(None));
-        Some((area.clip(self.area()), Class::Ui))
+    fn outline(&mut self, area: Area) {
+        self.outlined = true;
+        self.ports
+            .show(Cmd::Outline(Outline::Round(area)));
+    }
+
+    /// Takes away the outline a gesture shows, if one does.
+    fn clear(&mut self) {
+        if mem::take(&mut self.outlined) {
+            self.ports
+                .show(Cmd::Outline(Outline::Clear));
+        }
     }
 
     fn adjust(&mut self, id: panes::Id) -> Damage {
@@ -866,7 +980,9 @@ impl App {
     fn moves(&self, report: &Report) -> bool {
         let floater = [select::Id::Undo, select::Id::Bar].map(Id::from);
         match report {
-            Report::Input(Event::Tap(at) | Event::Press(at))
+            Report::Input(
+                Event::Tap(at) | Event::Press(at) | Event::Dab(at),
+            )
             | Report::Tap(at) => !self
                 .hit(*at)
                 .is_some_and(|id| floater.contains(&id)),
@@ -875,7 +991,8 @@ impl App {
                 | Event::Power
                 | Event::Drag { .. }
                 | Event::Pinch { .. }
-                | Event::Pinching { .. },
+                | Event::Pinching { .. }
+                | Event::Dragging { .. },
             ) => false,
             Report::Stroke(..)
             | Report::Snap { .. }
@@ -941,6 +1058,7 @@ impl App {
             self.leave(Some(self.settings.thumbs()));
         }
         self.settings.server().leave();
+        self.desk.settle();
         self.quick = false;
         match view {
             View::Library => {
@@ -955,8 +1073,8 @@ impl App {
             },
             View::Note => {
                 let doc = self.desk.doc();
-                let preset = doc.and_then(|doc| self.settings.preset(doc));
-                self.desk.wear(preset);
+                self.worn = doc.and_then(|doc| self.settings.worn(doc));
+                self.dress();
                 self.desk.show(&self.ports);
             },
             View::Picker => {},
@@ -1057,6 +1175,10 @@ impl App {
         let gone = self.shelf.forget(&self.ports);
         self.desk
             .forget(&gone, &self.ports);
+        let undressed = self.settings.undress(&gone);
+        undressed
+            .into_iter()
+            .for_each(|profile| self.ports.profile(profile));
     }
 
     /// Leaves the open note, if any, filing it with a preview showing what
@@ -1097,6 +1219,9 @@ impl App {
             .collect();
         damage.extend(self.desk.arrange());
         self.desk.save(&self.ports);
+        if self.view == View::Note {
+            self.wear();
+        }
         self.frame(damage);
     }
 }
@@ -1255,6 +1380,7 @@ mod test {
     use crate::ui::ink::Width;
     use crate::ui::keyboard::Key;
     use crate::ui::scene::Look;
+    use crate::ui::scene::Node;
     use crate::ui::viewport::Viewport;
     use crate::ui::widget::Edge;
 
@@ -1352,82 +1478,154 @@ mod test {
         (app, tasks)
     }
 
+    /// Taps widget `id`, which must show.
+    fn touch(app: &mut App, id: impl Into<Id>) {
+        let id = id.into();
+        let at = app.scene.find(id);
+        let at = at.unwrap_or_else(|| panic!("{id:?} does not show"));
+        act(app, Report::Tap(at));
+    }
+
+    /// What became of the outline over the panel since this was last asked.
+    fn outlines(rx: &Receiver<Input>) -> Vec<Outline> {
+        rx.try_iter()
+            .filter_map(|input| match input {
+                Input::Cmd(Cmd::Outline(outline)) => Some(outline),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the panels of the note on view are being edited.
+    fn arranging(app: &App) -> bool {
+        app.scene
+            .find(Id::from(editor::Id::Card))
+            .is_some()
+    }
+
+    /// The item first on the left of the note on view, once it is drawn.
+    fn first(app: &App) -> Option<Id> {
+        let nodes = app.scene.nodes();
+        let on = |node: &&Node<Id>| {
+            let at = node.area.bounds();
+            at.is_some_and(|(x, y, ..)| (0..20).contains(&x) && y > 900)
+        };
+        nodes
+            .iter()
+            .filter(on)
+            .map(|node| node.id)
+            .find(|id| {
+                matches!(
+                    id,
+                    Id::Canvas(desk::Id::Panel(panels::Id::Tool(_)))
+                )
+            })
+    }
+
     #[test]
-    fn a_held_touch_acts_as_a_tap_except_on_a_panel_where_it_edits_presets() {
+    fn a_held_touch_is_a_tap_but_on_a_panel_where_it_edits_them() {
         let (mut app, _rx, _tasks) = app();
         act(&mut app, swiped(Side::Right));
         assert_eq!(app.view, View::Picker);
         act(&mut app, Event::Press(BLANK).into());
         assert_eq!(app.view, View::Note, "a held Blank opens a note");
-        act(&mut app, Report::Stroke(1, stroke()));
         act(&mut app, Event::Press(UNDO).into());
-        assert_eq!(app.desk.len(), 1, "a held Undo does not undo");
-        let card = app
-            .scene
-            .find(Id::from(editor::Id::Card))
-            .is_some();
-        assert!(card, "but opens the preset editor");
-        let close = app
-            .scene
-            .find(Id::from(editor::Id::Close))
-            .unwrap();
-        act(&mut app, Report::Tap(close));
-        let card = app
-            .scene
-            .find(Id::from(editor::Id::Card))
-            .is_some();
-        assert!(!card, "closed");
+        assert!(arranging(&app), "even with nothing written");
+        touch(&mut app, editor::Id::Close);
+        assert!(!arranging(&app));
     }
 
     #[test]
-    fn a_tool_placed_in_the_preset_editor_is_kept_as_a_preset_the_note_wears() {
+    fn what_is_arranged_in_a_note_is_worn_by_every_note_at_once() {
         let (mut app, _rx, tasks) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
         act(&mut app, Event::Press(UNDO).into());
-        let tap = |app: &mut App, id: Id| {
-            let at = app
-                .scene
-                .find(id)
-                .unwrap_or_else(|| panic!("{id:?}"));
-            act(app, Report::Tap(at));
-        };
-        let lasso = Item::Tool(Tool::Lasso);
-        tap(&mut app, Id::from(editor::Id::Item(lasso)));
-        let left = panels::Id::Place(Edge::Left, 0);
-        tap(&mut app, Id::from(left));
-        tap(&mut app, Id::from(editor::Id::Close));
+        let lasso = Tool::Lasso;
+        touch(&mut app, editor::Id::Item(Item::Tool(lasso)));
+        touch(&mut app, panels::Id::Place(Edge::Left, 0));
         let kept = tasks
             .try_iter()
-            .any(|task| matches!(task, Task::Profile(..)));
-        assert!(kept, "the profile kept");
-        assert_eq!(app.settings.listed()[0].name, "Preset 1");
-        let first = app.desk.panels()[0].items[0];
-        assert_eq!(first, lasso, "worn: the lasso first on the left");
+            .any(|task| matches!(task, Task::Profile(_)));
+        assert!(kept, "kept as it is made");
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Report::Tap(BLANK));
+        assert!(!arranging(&app), "the editor stays with its note");
+        let lasso = Some(Id::from(panels::Id::Tool(lasso)));
+        assert_eq!(first(&app), lasso, "another note wears it");
     }
 
     #[test]
-    fn a_panel_dragged_by_its_grip_docks_where_dropped_and_stays() {
+    fn a_preset_is_for_the_note_that_wears_it_even_before_it_is_written_in() {
         let (mut app, _rx, _tasks) = note();
+        act(&mut app, Event::Press(UNDO).into());
+        touch(&mut app, editor::Id::New);
+        let pen = editor::Id::Item(Item::Tool(Tool::Pen));
+        touch(&mut app, pen);
+        touch(&mut app, pen);
+        touch(&mut app, editor::Id::Close);
         act(&mut app, Report::Stroke(1, stroke()));
+        let doc = app.desk.doc().expect("written in");
+        assert_eq!(app.settings.worn(doc), Some(1));
+        let pen = Some(Id::from(panels::Id::Tool(Tool::Pen)));
+        assert_ne!(first(&app), pen, "without its pen");
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Report::Tap(BLANK));
+        assert_eq!(first(&app), pen, "others have theirs");
+    }
+
+    #[test]
+    fn a_panel_held_by_its_grip_is_dragged_or_let_go_of_to_be_edited() {
+        let (mut app, rx, _tasks) = note();
         let grip = Id::from(panels::Id::Grip(Edge::Left));
         let from = app
             .scene
             .find(grip)
             .expect("the markup grip");
         let to = Point::new(1600, 1000);
+        act(&mut app, Event::Press(from).into());
+        act(&mut app, Event::Dragging { from, to }.into());
+        let shown = outlines(&rx);
+        let [Outline::Round(held), Outline::Round(over)] = shown[..] else {
+            panic!("where it is, then where it would dock: {shown:?}");
+        };
+        assert!(held.bounds().unwrap().0 < 0, "on the left");
+        assert!(over.bounds().unwrap().2 >= 1619, "on the right");
         act(
             &mut app,
             Event::Swipe(Side::Left, [from, to]).into(),
         );
+        assert_eq!(outlines(&rx), [Outline::Clear]);
         assert_eq!(app.view, View::Note, "no swipe to the library");
-        let edges: Vec<Edge> = app
-            .desk
-            .panels()
-            .iter()
-            .map(|panel| panel.edge)
-            .collect();
-        assert_eq!(edges, [Edge::Top, Edge::Right], "docked right");
-        assert_eq!(app.settings.listed().len(), 1, "kept as a preset");
+        assert!(!arranging(&app));
+        let grip = Id::from(panels::Id::Grip(Edge::Right));
+        let at = app
+            .scene
+            .find(grip)
+            .expect("docked on the right");
+        act(&mut app, Event::Press(at).into());
+        act(&mut app, Event::Fingers(0).into());
+        assert!(arranging(&app), "let go of where it was");
+        act(
+            &mut app,
+            Event::Drag { from: at, to: from }.into(),
+        );
+        let grip = Id::from(panels::Id::Grip(Edge::Left));
+        assert!(
+            app.scene.find(grip).is_some(),
+            "docks while edited too"
+        );
+        assert!(arranging(&app));
+    }
+
+    #[test]
+    fn a_dab_beside_the_pen_works_buttons_and_never_the_page() {
+        let (mut app, _rx, _tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Event::Dab(Point::new(800, 1500)).into());
+        assert_eq!(app.desk.len(), 1);
+        act(&mut app, Event::Dab(UNDO).into());
+        assert_eq!(app.desk.len(), 0, "undone by the other hand");
     }
 
     #[test]
@@ -2215,34 +2413,31 @@ mod test {
     }
 
     #[test]
-    fn a_pinch_outlines_where_the_page_lands_until_the_fingers_lift() {
+    fn a_pinch_outlines_what_it_would_do_until_the_fingers_lift() {
         let (mut app, rx, _tasks) = note();
-        let outlines = |rx: &Receiver<Input>| -> Vec<Option<Area>> {
-            rx.try_iter()
-                .filter_map(|input| match input {
-                    Input::Cmd(Cmd::Outline(area)) => Some(area),
-                    _ => None,
-                })
-                .collect()
-        };
-        let from = [Point::new(700, 1000), Point::new(900, 1000)];
-        let to = [Point::new(600, 1000), Point::new(1000, 1000)];
-        act(&mut app, Event::Pinching { from, to }.into());
-        let shown = outlines(&rx);
-        let Some(Some(area)) = shown.first() else {
-            panic!("an outline: {shown:?}");
-        };
-        let (w, _) = area.size();
-        let twice = (2 * 1620 - 2)..=(2 * 1620 + 2);
-        assert!(
-            twice.contains(&w),
-            "a screenful, twice as wide: {w}"
-        );
+        let near = [Point::new(700, 1000), Point::new(900, 1000)];
+        let far = [Point::new(600, 1000), Point::new(1000, 1000)];
+        let half = 805..=815;
+        [(near, far), (far, near)]
+            .into_iter()
+            .for_each(|(from, to)| {
+                act(&mut app, Event::Pinching { from, to }.into());
+                let shown = outlines(&rx);
+                let [Outline::Round(area)] = shown[..] else {
+                    panic!("an outline: {shown:?}");
+                };
+                let (w, _) = area.size();
+                assert!(half.contains(&w), "half the screen: {w}");
+            });
         act(&mut app, Event::Fingers(0).into());
+        assert_eq!(outlines(&rx), [Outline::Clear], "at the lift");
+        let (from, to) = (near, far);
+        act(&mut app, Event::Pinching { from, to }.into());
+        act(&mut app, Event::Pinch { from, to }.into());
         assert_eq!(
-            outlines(&rx),
-            vec![None],
-            "taken away at the lift"
+            outlines(&rx)[1..],
+            [Outline::Drop],
+            "a page follows"
         );
     }
 

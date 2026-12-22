@@ -30,6 +30,7 @@ use crate::os::log::say;
 use crate::os::takeover::Takeover;
 use crate::ports::Cmd;
 use crate::ports::Input;
+use crate::ports::Outline;
 use crate::ports::Report;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -42,6 +43,7 @@ use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::pixels::BLACK;
 use crate::ui::pixels::Palette;
+use crate::ui::pixels::Pixels;
 use crate::ui::pixels::WHITE;
 use crate::ui::snap;
 use crate::ui::viewport::Viewport;
@@ -79,7 +81,7 @@ enum Contact {
 
 /// The panel, the stroke being written, and the strokes in flight.
 pub(crate) struct Screen {
-    under: Vec<(Area, Vec<u32>)>,
+    guide: Guide,
     rest: Option<Rest>,
     pending: Vec<(u32, Ink)>,
     latencies: Vec<Duration>,
@@ -109,7 +111,62 @@ struct Rest {
     at: Point,
 }
 
+/// The outline over the panel while fingers move: what it is `round`, the
+/// pixels under its sides, and every side it ever had since it came,
+/// refreshed with a waveform that shows only black and white.
+#[derive(Default)]
+struct Guide {
+    under: Vec<(Area, Vec<u32>)>,
+    round: Option<Area>,
+    sides: Vec<Area>,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Guide {
+    /// Puts back the pixels under the outline; where, if there is one.
+    fn lift(&mut self, pixels: &mut Pixels) -> Vec<Area> {
+        self.round = None;
+        mem::take(&mut self.under)
+            .into_iter()
+            .map(|(side, kept)| {
+                pixels.blit(side, &kept);
+                side
+            })
+            .collect()
+    }
+
+    /// Draws the outline round `area`, as far as it falls on `screen`,
+    /// keeping the pixels under it; where.
+    fn draw(
+        &mut self,
+        pixels: &mut Pixels,
+        area: Area,
+        screen: Area,
+    ) -> Vec<Area> {
+        let sides = sides(area, screen);
+        self.under = sides
+            .iter()
+            .map(|side| (*side, pixels.copy(*side)))
+            .collect();
+        sides
+            .iter()
+            .for_each(|side| pixels.fill(*side, BLACK));
+        self.sides.extend(&sides);
+        self.round = Some(area);
+        sides
+    }
+
+    /// Where the outline passed over greys or colours, which show as black
+    /// and white since, with what each place holds; none from now on.
+    fn rough(&mut self, pixels: &mut Pixels) -> Vec<(Area, Palette)> {
+        mem::take(&mut self.sides)
+            .into_iter()
+            .map(|side| (side, pixels.palette(side)))
+            .filter(|(_, palette)| *palette != Palette::Mono)
+            .collect()
+    }
+}
 
 impl Rest {
     /// A rest at `at`, begun with a sample made at `time`.
@@ -160,7 +217,7 @@ impl Screen {
             latencies: Vec::new(),
             contact: Contact::Up,
             pending: Vec::new(),
-            under: Vec::new(),
+            guide: Guide::default(),
             holes: Vec::new(),
             rest: None,
             stroke: None,
@@ -219,7 +276,7 @@ impl Screen {
                 .pending
                 .retain(|(s, _)| *s != seq),
             Cmd::Viewport(view) => self.view = view,
-            Cmd::Outline(area) => self.outline(area),
+            Cmd::Outline(outline) => self.outline(outline),
             Cmd::Clean => {
                 let screen = self.display.screen();
                 self.display.refresh(
@@ -237,9 +294,15 @@ impl Screen {
 
     fn present(&mut self, strips: &[Strip], holes: Vec<Area>) {
         self.holes = holes;
+        let round = self.guide.round;
+        self.guide
+            .lift(&mut self.display.pixels());
         strips
             .iter()
             .for_each(|strip| self.show(strip));
+        if let Some(area) = round {
+            self.outline(Outline::Round(area));
+        }
     }
 
     /// Lays `strip` on the panel and refreshes what changed: nothing when
@@ -274,32 +337,37 @@ impl Screen {
 /* Utilities for Screen: the landing outline */
 
 impl Screen {
-    /// Puts back what the last outline covered, then draws the outline of
-    /// `area`, if any, keeping what it covers. Both are refreshed with
-    /// the quick waveform: the page is drawn anew once the pinch ends.
-    fn outline(&mut self, area: Option<Area>) {
+    /// Moves the outline over the panel, or takes it away, quickly: what
+    /// that waveform cannot show, greys and colours, shows as it is once
+    /// the outline is gone.
+    fn outline(&mut self, outline: Outline) {
         let screen = self.display.screen();
         let mut pixels = self.display.pixels();
-        let mut edges: Vec<Area> = mem::take(&mut self.under)
-            .into_iter()
-            .map(|(edge, kept)| {
-                pixels.blit(edge, &kept);
-                edge
-            })
-            .collect();
-        let drawn = area.map_or_else(Vec::new, |area| sides(area, screen));
-        self.under = drawn
-            .iter()
-            .map(|edge| (*edge, pixels.copy(*edge)))
-            .collect();
-        drawn
-            .iter()
-            .for_each(|edge| pixels.fill(*edge, BLACK));
-        edges.extend(drawn);
-        edges.iter().for_each(|edge| {
+        let mut quick = match outline {
+            Outline::Drop => Vec::new(),
+            _ => self.guide.lift(&mut pixels),
+        };
+        let mut slow = Vec::new();
+        match outline {
+            Outline::Round(area) => {
+                quick.extend(
+                    self.guide
+                        .draw(&mut pixels, area, screen),
+                );
+            },
+            Outline::Clear => slow = self.guide.rough(&mut pixels),
+            Outline::Drop => self.guide = Guide::default(),
+        }
+        quick.into_iter().for_each(|edge| {
             self.display
-                .refresh(*edge, Mode::Pen, Content::Mono, false);
+                .refresh(edge, Mode::Pen, Content::Mono, false);
         });
+        slow.into_iter()
+            .for_each(|(edge, palette)| {
+                let (mode, content) = wave(Class::Ui, palette);
+                self.display
+                    .refresh(edge, mode, content, false);
+            });
     }
 }
 
@@ -500,6 +568,35 @@ fn wave(class: Class, palette: Palette) -> (Mode, Content) {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn an_outline_leaves_what_it_passed_over_as_it_was() {
+        let screen = Area::sized(0, 0, 40, 40);
+        let grey = 0xff80_8080;
+        let mut data = vec![WHITE; 1600];
+        data[..400].fill(grey);
+        let before = data.clone();
+        let mut pixels = Pixels::new(&mut data, 40, screen);
+        let mut guide = Guide::default();
+        let first = Area::sized(5, 5, 20, 20);
+        assert_eq!(
+            guide
+                .draw(&mut pixels, first, screen)
+                .len(),
+            4
+        );
+        assert_eq!(
+            pixels.palette(Area::sized(5, 20, 1, 1)),
+            Palette::Mono
+        );
+        guide.lift(&mut pixels);
+        guide.draw(&mut pixels, Area::sized(10, 30, 60, 60), screen);
+        assert_eq!(guide.lift(&mut pixels).len(), 2, "on the screen");
+        let rough = guide.rough(&mut pixels);
+        assert_eq!(rough.len(), 3, "the sides that crossed the grey");
+        assert!(guide.rough(&mut pixels).is_empty(), "told once");
+        assert_eq!(data, before);
+    }
 
     #[test]
     fn a_rest_is_as_long_as_its_samples_say_and_ends_when_the_pen_moves() {

@@ -42,11 +42,12 @@ use std::time::Instant;
 
 use crate::canvas::buffer::Buffer;
 use crate::canvas::panels;
+use crate::canvas::panels::Access;
 use crate::canvas::panels::Agent;
-use crate::canvas::panels::Item;
 use crate::canvas::panels::Kit;
 use crate::canvas::panels::Panel;
 use crate::canvas::panels::Prompt;
+use crate::canvas::panels::State;
 use crate::canvas::panels::Tool;
 use crate::canvas::paper::Paper;
 use crate::canvas::selection::Act;
@@ -67,8 +68,8 @@ use crate::overlay::destinations::Destinations;
 use crate::overlay::destinations::Row;
 use crate::overlay::editor;
 use crate::overlay::editor::Editor;
-use crate::overlay::editor::Listed;
 use crate::overlay::editor::Upshot;
+use crate::overlay::editor::Wardrobe;
 use crate::overlay::outline;
 use crate::overlay::versions;
 use crate::overlay::versions::Ask;
@@ -116,8 +117,8 @@ const UNSAVED: (i32, i32) = (88, 32);
 /// the questions of each session.
 pub(crate) struct Desk {
     unsaved: BTreeMap<DocID, String>,
-    preset: Option<Vec<Panel>>,
-    editing: Option<Editor>,
+    editor: Option<Editor>,
+    panels: Vec<Panel>,
     heard: BTreeMap<DocID, Heard>,
     buffer: Buffer,
     asks: Params,
@@ -160,8 +161,8 @@ impl Desk {
         Self {
             unsaved: BTreeMap::new(),
             heard: BTreeMap::new(),
-            editing: None,
-            preset: None,
+            panels: panels::arranged(Root::Canvas),
+            editor: None,
             buffer: Buffer::default(),
             sheet: Sheet::default(),
             kit: Kit::default(),
@@ -790,21 +791,15 @@ impl Desk {
             + From<Act>
             + From<Id>,
     {
-        let access = self.sheet.access();
-        if let Some(editor) = &self.editing {
+        let state = self.state();
+        let kit = (&self.kit, self.panels.as_slice());
+        if let Some(editor) = &self.editor {
             let outside = Id::Editor(editor::Id::Outside).into();
             let screen = Area::sized(0, 0, size.0, size.1);
             scene.push(outside, screen, Look::fill(PAPER, 0.0));
             scene.hole(screen);
             scene.target(outside, screen);
-            let placing = Some(editor.chosen().is_some());
-            panels::view(
-                scene,
-                size,
-                (&self.kit, editor.panels(), placing),
-                (self.sheet.paging(), &self.buffer),
-                (access, self.agent()),
-            );
+            panels::view(scene, size, kit, &state);
             editor.view(scene, size);
             return;
         }
@@ -834,20 +829,17 @@ impl Desk {
                 let at = (max.x + TAB.0, min.y - TAB.1);
                 widget::link(scene, id, at, Icon::Forward, Some(links.len()));
             });
-        if let Paper::Session(turns) = &self.sheet.paper {
+        let sends = state
+            .agent
+            .is_some_and(|agent| agent.prompt == Prompt::Send);
+        if let (true, Paper::Session(turns)) = (sends, &self.sheet.paper) {
             turns
                 .failed(&view)
                 .iter()
                 .filter_map(Area::bounds)
                 .for_each(|bounds| again(scene, bounds));
         }
-        panels::view(
-            scene,
-            size,
-            (&self.kit, &self.panels(), None),
-            (self.sheet.paging(), &self.buffer),
-            (access, self.agent()),
-        );
+        panels::view(scene, size, kit, &state);
         let title = &self.sheet.entry.meta.title;
         match (&self.sheet.card, self.sheet.paper.book()) {
             (Some(Card::Versions(overlay)), _) => {
@@ -1041,96 +1033,114 @@ impl Desk {
         self.sheet.doc()
     }
 
-    /// Arranges the panels as `preset` does, or by the note's kind.
-    pub(crate) fn wear(&mut self, preset: Option<Vec<Panel>>) {
-        self.preset = preset;
+    /// Arranges the panels as `panels`, and, if they are being edited,
+    /// has the editor show them among `wardrobe`.
+    pub(crate) fn wear(&mut self, wardrobe: Wardrobe, panels: Vec<Panel>) {
+        if let Some(editor) = &mut self.editor {
+            editor.kept(wardrobe, panels.clone());
+        }
+        self.panels = panels;
     }
 
-    /// The panels as they are arranged: as the editor has them while it
-    /// is open, else as worn.
-    pub(crate) fn panels(&self) -> Vec<Panel> {
-        match &self.editing {
-            Some(editor) => editor.panels().to_vec(),
-            None => self.worn(),
+    /// What kind of document is on view.
+    pub(crate) fn root(&self) -> Root {
+        match self.sheet.paper {
+            Paper::Session(_) => Root::Session,
+            Paper::Book(_) => Root::Pdf,
+            Paper::Note => Root::Canvas,
         }
     }
 
-    /// The panels as worn: by the preset, or by the note's kind.
-    fn worn(&self) -> Vec<Panel> {
-        let book = self.sheet.paging().is_some();
-        let session = self.agent().is_some();
-        self.preset
-            .clone()
-            .unwrap_or_else(|| panels::arranged(book, session))
-    }
-
-    /// Applies a tap on `id`, on a `size` screen, while the preset editor
-    /// is open: in its card, or on a panel, to place the tool in hand
-    /// there or take the one tapped in hand. Nothing if it is not open.
+    /// Applies a tap on `id`, on a `size` screen, while the panels are
+    /// edited: in the editor's card, or on a panel. Nothing if they are
+    /// not.
     fn rearrange(&mut self, id: Id, size: (i32, i32)) -> Option<Outcome> {
-        let editor = self.editing.as_mut()?;
-        let ask = match id {
-            Id::Panel(panels::Id::Place(edge, at)) => {
-                editor.place(edge, at);
-                Upshot::Drawn
-            },
-            Id::Panel(id) => {
-                Item::tapped(id)
-                    .into_iter()
-                    .for_each(|item| editor.lift(item));
-                Upshot::Drawn
-            },
+        let editor = self.editor.as_mut()?;
+        let upshot = match id {
             Id::Editor(id) => editor.tap(id),
+            Id::Panel(id) => editor.touch(id),
             _ => Upshot::Drawn,
         };
         let screen = Area::sized(0, 0, size.0, size.1);
-        let outcome = match ask {
-            Upshot::Close(change) => {
-                self.editing = None;
-                change.map_or(
-                    Outcome::Drawn(Some((screen, Class::Page))),
-                    Outcome::Arrange,
-                )
-            },
-            Upshot::Drawn => Outcome::Drawn(Some((screen, Class::Ui))),
+        Some(match upshot {
             Upshot::Change(change) => Outcome::Arrange(change),
-        };
-        Some(outcome)
+            Upshot::Drawn => Outcome::Drawn(Some((screen, Class::Ui))),
+            Upshot::Close => {
+                self.editor = None;
+                Outcome::Drawn(Some((screen, Class::Page)))
+            },
+        })
     }
 
-    /// The panels, with the one on `from` dragged by its grip to `to` on a
-    /// `size` screen: docked to the edge nearest, or merged into the panel
-    /// there. None if nothing moved.
-    pub(crate) fn dock(
+    /// The panels with the one on `from` docked where `to`, a point on a
+    /// `size` screen, is nearest; none if it is there already or does not
+    /// fit there.
+    pub(crate) fn docked(
         &self,
         from: Edge,
         to: Point,
         size: (i32, i32),
     ) -> Option<Vec<Panel>> {
-        panels::docked(&self.panels(), &self.kit, (from, to), size)
+        let edge = panels::nearest(&self.kit, to, size);
+        panels::docked(&self.panels, from, edge)
     }
 
-    /// Opens the preset editor over the note, which uses preset
-    /// `current`, or the default, among `presets`.
-    pub(crate) fn edit(&mut self, presets: Vec<Listed>, current: Option<u16>) {
-        self.sheet.card = None;
-        let panels = self.panels();
-        self.editing = Some(Editor::new(presets, current, panels));
+    /// Where the panel on `from` would show on a `size` screen, docked
+    /// where `to` is nearest, or where it is if it would stay.
+    pub(crate) fn dock(
+        &self,
+        from: Edge,
+        to: Point,
+        size: (i32, i32),
+    ) -> Option<Area> {
+        let Some(moved) = self.docked(from, to, size) else {
+            return self.framed(from, size);
+        };
+        let edge = panels::nearest(&self.kit, to, size);
+        panels::frame(size, (&self.kit, &moved), &self.state(), edge)
     }
 
-    /// Wears `preset` once a change to the presets was kept, the editor,
-    /// if open, listing `presets` with the note using `current`.
-    pub(crate) fn kept(
-        &mut self,
-        presets: Vec<Listed>,
-        current: Option<u16>,
-        preset: Option<Vec<Panel>>,
-    ) {
-        self.wear(preset);
-        let worn = self.worn();
-        if let Some(editor) = &mut self.editing {
-            editor.kept(presets, current, worn);
+    /// Where the panel on `edge` shows on a `size` screen, or would, open.
+    pub(crate) fn framed(&self, edge: Edge, size: (i32, i32)) -> Option<Area> {
+        let kit = (&self.kit, self.panels.as_slice());
+        panels::frame(size, kit, &self.state(), edge)
+    }
+
+    /// Opens the panel on `from`, about to be docked where `to` is nearest
+    /// on a `size` screen, and the one there, if either is shut.
+    pub(crate) fn unshut(&mut self, from: Edge, to: Point, size: (i32, i32)) {
+        let edge = panels::nearest(&self.kit, to, size);
+        self.kit.panels.open([from, edge]);
+    }
+
+    /// What the panels show of the note on view.
+    fn state(&self) -> State<'_> {
+        State {
+            past: matches!(self.sheet.access(), Access::Past(_)),
+            editing: self
+                .editor
+                .as_ref()
+                .map(Editor::editing),
+            pages: self.sheet.paging(),
+            agent: self.agent(),
+            buffer: &self.buffer,
         }
+    }
+
+    /// Lets the person arrange the panels, among `wardrobe`.
+    pub(crate) fn edit(&mut self, wardrobe: Wardrobe) {
+        self.sheet.card = None;
+        self.editor = Some(Editor::new(wardrobe, self.panels.clone()));
+    }
+
+    /// Whether the panels are being edited.
+    pub(crate) fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    /// Ends the editing of the panels: what changed is kept already.
+    pub(crate) fn settle(&mut self) {
+        self.editor = None;
     }
 
     /// As [`Sheet::paint`].
@@ -1235,7 +1245,8 @@ where
     let label = "Try again";
     let x = x1 - AGAIN - widget::breadth(label);
     let y = (y0 + y1 - widget::BUTTON) / 2;
-    widget::button(scene, Id::Again.into(), (x, y), label);
+    let width = widget::button(scene, Id::Again.into(), (x, y), label);
+    scene.hole(Area::sized(x, y, width, widget::BUTTON));
 }
 
 /// The line saying the open note cannot be saved, and `why`, at the top

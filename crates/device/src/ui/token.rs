@@ -6,6 +6,8 @@
 //! since the interface never uses colour. Only tokens some screen uses are
 //! defined.
 
+use crate::ui::text::Face;
+
 /* CONSTANTS */
 
 /// Marks come in three levels only, all dark enough to read on the panel
@@ -111,11 +113,12 @@ pub(crate) const RADIUS_S: f32 = 6.0;
 
 /* API STRUCTURES */
 
-/// A text style: Inter at a size in pixels and a weight.
+/// A text style: a face at a size in pixels and a weight.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Type {
     pub(crate) weight: f32,
     pub(crate) size: f32,
+    pub(crate) face: Face,
 }
 
 /* IMPLEMENTATIONS */
@@ -123,6 +126,14 @@ pub(crate) struct Type {
 impl Type {
     /// Inter at `size` pixels and `weight`.
     pub(crate) const fn new(size: f32, weight: f32) -> Self {
-        Self { weight, size }
+        let face = Face::Inter;
+        Self { weight, size, face }
+    }
+
+    /// The same, for what has to be read letter by letter, such as a
+    /// password: no two characters look alike.
+    pub(crate) const fn exact(self) -> Self {
+        let face = Face::Exact;
+        Self { face, ..self }
     }
 }

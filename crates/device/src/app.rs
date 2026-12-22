@@ -61,6 +61,7 @@ use crate::os::log::say;
 use crate::os::network;
 use crate::os::network::Link;
 use crate::os::takeover;
+use crate::os::wifi::Errand;
 use crate::overlay::asleep;
 use crate::overlay::destinations;
 use crate::overlay::editor;
@@ -506,7 +507,7 @@ impl App {
             .is_some_and(|look| Instant::now() >= look)
         {
             self.look = None;
-            self.ports.wifi(None);
+            self.ports.wifi(Errand::Look);
         }
         self.desk.idle(&self.ports);
         let alone = self
@@ -760,10 +761,14 @@ impl App {
                 None
             },
             Report::Zoned(zone) => self.zoned(zone),
-            Report::Wifi(air, refusal) => {
+            Report::Wifi(air, joined) => {
+                let shown = self.airing();
                 self.settings
                     .wifi()
-                    .heard(air, refusal);
+                    .heard(air, joined, shown);
+                if shown {
+                    self.settings.open();
+                }
                 self.read();
                 self.relook();
                 None
@@ -813,10 +818,12 @@ impl App {
             Id::Status => {
                 self.quick ^= true;
                 self.read();
+                self.air();
                 None
             },
             Id::Sidebar(sidebar::Id::Group(group)) => {
-                self.settings.choose(group);
+                let wish = self.settings.choose(group);
+                self.grant(wish);
                 self.fill();
                 None
             },
@@ -976,7 +983,7 @@ impl App {
                 self.go(View::Picker)
             },
             (View::Note, Side::Left) => self.go(View::Library),
-            (View::Settings, Side::Right) => self.go(View::Library),
+            (View::Settings, Side::Right) => self.go(self.under),
             (View::Library, Side::Left) => self.go(View::Settings),
             (View::Picker, Side::Left) => self.go(self.under),
             _ => None,
@@ -1288,11 +1295,30 @@ impl App {
         self.readings = Readings::take(joins);
     }
 
-    /// Looks for networks again soon, while the pane listing them shows and
-    /// the tablet is on none.
+    /// Whether the pane that lists the networks shows.
+    fn airing(&self) -> bool {
+        self.view == View::Settings && self.settings.airing()
+    }
+
+    /// Has the network service look for networks, if quick settings are
+    /// open, which say which the tablet is on.
+    fn air(&mut self) {
+        let link = self.readings.link;
+        if !self.quick || link == Link::Airplane {
+            return;
+        }
+        if link == Link::Offline {
+            self.settings.wifi().doubt();
+        }
+        self.ports.wifi(Errand::Look);
+    }
+
+    /// Looks for networks again soon, while something shows how the tablet
+    /// stands with them and it is on none.
     fn relook(&mut self) {
-        let showing = self.view == View::Settings && self.settings.airing();
-        let again = showing && self.settings.wifi().unsettled();
+        let shows = self.quick || self.airing();
+        let on = self.readings.link != Link::Airplane;
+        let again = shows && on && self.settings.wifi().unsettled();
         self.look = again.then(|| Instant::now() + AGAIN);
     }
 
@@ -1307,16 +1333,27 @@ impl App {
 
     /// Applies a tap on widget `id` of the Wi-Fi pane.
     fn tune(&mut self, id: wifi::Id) -> Damage {
-        match self.settings.wifi().tap(id)? {
-            Wish::Join(name, password) => {
-                self.tuned = Some(Instant::now());
-                self.read();
-                self.ports
-                    .wifi(Some((name, password)));
-            },
-            Wish::Radio(on) => self.radio(on),
+        let on = self.readings.link != Link::Airplane;
+        if id != wifi::Id::Radio(on) {
+            let wish = self.settings.wifi().tap(id);
+            self.grant(wish);
         }
         None
+    }
+
+    /// Does what the Wi-Fi pane asks, if it asks anything.
+    fn grant(&mut self, wish: Option<Wish>) {
+        match wish {
+            Some(Wish::Ask(errand)) => {
+                if matches!(errand, Errand::Join(_)) {
+                    self.tuned = Some(Instant::now());
+                }
+                self.read();
+                self.ports.wifi(errand);
+            },
+            Some(Wish::Radio(on)) => self.radio(on),
+            None => {},
+        }
     }
 
     /// Backs up to the server `bond` names from now on: keeps that it does,
@@ -1392,9 +1429,18 @@ impl App {
                 self.frame(Vec::new());
                 self.ports.show(Cmd::Clean);
             },
-            quick::Id::Tile(quick::Tile::Airplane | quick::Tile::Wifi) => {
+            quick::Id::Tile(quick::Tile::Airplane) => {
                 self.radio(self.readings.link == Link::Airplane);
-                self.read();
+            },
+            quick::Id::Tile(quick::Tile::Wifi) => {
+                if self.readings.link == Link::Airplane {
+                    self.radio(true);
+                }
+                let wish = self
+                    .settings
+                    .choose(sidebar::Group::Network);
+                self.grant(wish);
+                return self.go(View::Settings);
             },
             quick::Id::Tile(quick::Tile::Sync) => {
                 self.ports.sync(self.shelf.docs());
@@ -1492,7 +1538,7 @@ impl App {
                 .query(Query::Tiers(since));
         }
         if self.settings.airing() {
-            self.ports.wifi(None);
+            self.ports.wifi(Errand::Look);
         }
         if self.settings.measuring() {
             let footprint = self.ports.footprint();
@@ -1513,11 +1559,22 @@ impl App {
         }
     }
 
+    /// Shows `view`. A note left for Settings stays open under them, to come
+    /// back to.
     fn go(&mut self, view: View) -> Damage {
-        if matches!(view, View::Library | View::Settings) {
-            self.leave(Some(self.settings.thumbs()));
+        match (self.view, view) {
+            (_, View::Library) => {
+                self.leave(Some(self.settings.thumbs()));
+            },
+            (View::Library | View::Note, View::Settings) => {
+                self.under = self.view;
+            },
+            _ => {},
         }
-        self.settings.leave();
+        if self.view == View::Settings {
+            let wish = self.settings.leave();
+            self.grant(wish);
+        }
         self.desk.settle();
         self.shelf.settle();
         self.quick = false;
@@ -1752,7 +1809,10 @@ impl App {
         let status = (icon, self.readings.battery);
         widget::status(&mut scene, Id::Status, size.0, status);
         if self.quick {
-            quick::view(&mut scene, size, &self.facts());
+            let facts = self.facts();
+            let wifi = self.settings.told(&facts);
+            let wifi = (wifi.0.as_str(), wifi.1);
+            quick::view(&mut scene, size, &facts, wifi);
         }
         scene
     }
@@ -1802,6 +1862,7 @@ mod test {
 
     use crate::canvas::reading::Reading;
     use crate::os::wifi::Air;
+    use crate::os::wifi::Lock;
     use crate::os::wifi::Network;
     use crate::settings::sidebar::Group;
     use stepanova_core::session;
@@ -1989,6 +2050,18 @@ mod test {
         act(&mut app, Report::Tap(BLANK));
         while rx.try_recv().is_ok() {}
         (app, rx, tasks)
+    }
+
+    /// Answers from now on, as the store does, that all is durable: the
+    /// app waits to hear it before the tablet sleeps.
+    fn durable(tasks: Receiver<Task>) {
+        thread::spawn(move || {
+            tasks.iter().for_each(|task| {
+                if let Task::Flush(done) = task {
+                    let _ = done.send(());
+                }
+            });
+        });
     }
 
     fn library() -> (App, Receiver<Task>) {
@@ -2292,11 +2365,12 @@ mod test {
         let network = Network {
             name: "Home".into(),
             strength: 60,
-            secured: true,
+            lock: Lock::Password,
             known: false,
         };
         let air = Air {
             networks: vec![network],
+            looked: true,
             ..Air::default()
         };
         act(&mut app, Report::Wifi(Some(air), None));
@@ -2313,8 +2387,31 @@ mod test {
     }
 
     #[test]
-    fn left_alone_the_tablet_sleeps_unless_it_never_does() {
+    fn the_wifi_tile_leads_to_the_networks_and_a_swipe_back_to_the_note() {
         let (mut app, _rx, _tasks) = note();
+        app.readings.link = Link::Airplane;
+        tap(&mut app, Id::Status);
+        assert!(app.quick);
+        tap(&mut app, quick::Id::Tile(quick::Tile::Wifi));
+        assert!(app.view == View::Settings && !app.quick);
+        assert!(
+            app.airing(),
+            "the networks, whatever showed before"
+        );
+        let from = Point::new(1610, 1000);
+        let back = Event::Swipe(Side::Right, [from, Point::new(900, 1000)]);
+        act(&mut app, Report::Input(back));
+        assert_eq!(app.view, View::Note, "not the library");
+        app.go(View::Library);
+        app.go(View::Settings);
+        act(&mut app, Report::Input(back));
+        assert_eq!(app.view, View::Library);
+    }
+
+    #[test]
+    fn left_alone_the_tablet_sleeps_unless_it_never_does() {
+        let (mut app, _rx, tasks) = note();
+        durable(tasks);
         let long = Duration::from_secs(21 * 60);
         let Some(then) = Instant::now().checked_sub(long) else {
             return;
@@ -2359,6 +2456,7 @@ mod test {
             .try_iter()
             .any(|task| matches!(task, Task::Passcode(Some(_))));
         assert!(kept);
+        durable(tasks);
         act(&mut app, Event::Power.into());
         act(&mut app, Event::Wake.into());
         assert!(
@@ -2474,28 +2572,34 @@ mod test {
     }
 
     #[test]
-    fn leaving_a_note_through_settings_files_it() {
+    fn a_note_left_for_settings_is_come_back_to_and_then_filed() {
         let (mut app, _rx, _tasks) = note();
         act(&mut app, Report::Stroke(1, stroke()));
         act(&mut app, Report::Tap(Point::new(1575, 31)));
-        act(&mut app, Report::Tap(Point::new(1000, 1280)));
+        tap(&mut app, quick::Id::Tile(quick::Tile::Settings));
         assert_eq!(app.view, View::Settings);
         act(&mut app, Report::Tap(Point::new(1552, 84)));
         assert_eq!(app.view, View::Settings, "no close button");
         act(&mut app, swiped(Side::Right));
+        assert_eq!(app.view, View::Note);
+        assert_eq!(app.desk.len(), 1, "with what was written");
+        act(&mut app, swiped(Side::Left));
         assert_eq!(app.view, View::Library);
-        assert!(app.shelf.shown() == 1);
+        assert_eq!(app.shelf.shown(), 1);
     }
 
     #[test]
-    fn leaving_a_note_through_the_picker_and_settings_files_it() {
+    fn a_note_left_for_the_picker_and_settings_is_come_back_to() {
         let (mut app, _rx, _tasks) = note();
         act(&mut app, Report::Stroke(1, stroke()));
         act(&mut app, swiped(Side::Right));
         assert_eq!(app.view, View::Picker);
         act(&mut app, Report::Tap(Point::new(1575, 31)));
-        act(&mut app, Report::Tap(Point::new(1000, 1280)));
+        tap(&mut app, quick::Id::Tile(quick::Tile::Settings));
         assert_eq!(app.view, View::Settings);
+        act(&mut app, swiped(Side::Right));
+        assert_eq!(app.view, View::Note);
+        act(&mut app, swiped(Side::Left));
         assert_eq!(app.shelf.shown(), 1);
     }
 

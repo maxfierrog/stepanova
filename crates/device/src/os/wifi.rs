@@ -3,8 +3,9 @@
 //! The Wi-Fi networks in reach and those known, as the system's own network
 //! service has them, and joining one: all through its command, `nmcli`. The
 //! service keeps what was joined, its password with it, for the stock
-//! interface and Stepanova alike, and joins it again by itself. Every call
-//! may take seconds, so none is made on the app's thread.
+//! interface and Stepanova alike, and joins it again by itself, as it does
+//! the one it was on when joining another fails. Every call may take
+//! seconds, so none is made on the app's thread.
 
 use anyhow::Context;
 use anyhow::Result;
@@ -13,16 +14,33 @@ use anyhow::bail;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::process::Command;
+use std::process::Stdio;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
 
 use crate::os::log::say;
 
 /* CONSTANTS */
 
 const TOOL: &str = "nmcli";
+/// Asks it which network each device is on.
+const DEVICES: [&str; 4] = ["-t", "-f", "TYPE,STATE,CONNECTION", "device"];
 /// How many seconds joining a network may take.
 const LIMIT: &str = "30";
 /// What the service's refusal holds when a password is wrong.
 const WRONG: [&str; 2] = ["Secrets were required", "wireless-security"];
+/// What the service calls a network's password.
+const SECRET: &str = "802-11-wireless-security.psk";
+/// How often a network being joined is checked on.
+const POLL: Duration = Duration::from_millis(100);
+/// The number of the join asked for last, which every other makes way for.
+static LAST: AtomicU32 = AtomicU32::new(0);
+/// Held while a network is being joined or forgotten, one at a time.
+static TURN: Mutex<()> = Mutex::new(());
 
 /* ENUMERATIONS */
 
@@ -42,35 +60,73 @@ pub(crate) enum Refusal {
     Password,
     /// It did not answer in time, or at all.
     Silence,
+    /// It wants to know who asks, which it cannot be told here.
+    Account,
+}
+
+/// What a network asks for before it lets the tablet on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Lock {
+    Password,
+    /// A user name, and more, as companies' and universities' do.
+    Account,
+    #[default]
+    Open,
+}
+
+/// What can be asked of the network service.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Errand {
+    /// To forget the network of this name, and its password.
+    Forget(String),
+    Join(Bid),
+    /// To say what is in reach.
+    Look,
 }
 
 /* API STRUCTURES */
 
-/// A network in reach: how strong it is, of 100, whether it asks for a
-/// password, and whether the tablet knows it, and so its password.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A network in reach: how strong it is, of 100, what it asks for, and
+/// whether the tablet knows it, and so what it asks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Network {
     pub(crate) name: String,
     pub(crate) strength: u8,
-    pub(crate) secured: bool,
     pub(crate) known: bool,
+    pub(crate) lock: Lock,
+}
+
+/// A network to join, with `password` if it is given one, or as it is
+/// known. Its number is above those of all asked for before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Bid {
+    pub(crate) password: Option<String>,
+    pub(crate) name: String,
+    pub(crate) number: u32,
 }
 
 /// The networks in reach, the one the tablet is on or joining first, then
-/// those it knows, the strongest first; and that one, and how it stands.
+/// those it knows, the strongest first, if they were looked for at all; and
+/// that one, and how it stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Air {
     pub(crate) networks: Vec<Network>,
     pub(crate) current: Option<String>,
     pub(crate) stand: Stand,
+    pub(crate) looked: bool,
 }
 
 /* IMPLEMENTATIONS */
 
-/// The networks in reach now, looked for again if that was a while ago.
+/// The network the tablet is on, at once: what is in reach is not looked
+/// for.
+pub(crate) fn glance() -> Result<Air> {
+    Ok(read("", &ask(&DEVICES)?, None))
+}
+
+/// The networks in reach now, looked for again if that was a while ago,
+/// which takes some seconds.
 pub(crate) fn look() -> Result<Air> {
-    let known = ask(&["-t", "-f", "TYPE,NAME", "connection", "show"])?;
-    let device = ask(&["-t", "-f", "TYPE,STATE,CONNECTION", "device"])?;
     let list = [
         "-t",
         "-f",
@@ -79,30 +135,48 @@ pub(crate) fn look() -> Result<Air> {
         "wifi",
         "list",
     ];
-    Ok(read(&known, &device, &ask(&list)?))
+    let seen = ask(&list)?;
+    let known = ask(&["-t", "-f", "TYPE,NAME", "connection", "show"])?;
+    Ok(read(&known, &ask(&DEVICES)?, Some(&seen)))
 }
 
-/// Joins the network `name`, with `password` if it is given one, or as it
-/// is known. A network not known before and not joined is forgotten, rather
-/// than tried again and again with a wrong password.
-pub(crate) fn join(name: &str, password: Option<&str>) -> Result<(), Refusal> {
+impl Air {
+    /// Puts the network the tablet is on or joining first, then those it
+    /// knows, the strongest first.
+    pub(crate) fn rank(&mut self) {
+        let current = self.current.as_ref();
+        self.networks
+            .sort_by_key(|network| {
+                let on = Some(&network.name) == current;
+                Reverse((on, network.known, network.strength))
+            });
+    }
+}
+
+/// Joins the network `bid` names. One joined later cuts this short. A
+/// network not known before and not joined is forgotten, rather than tried
+/// again and again with a wrong password; one known gets back the password
+/// it had.
+pub(crate) fn join(bid: &Bid) -> Result<(), Refusal> {
+    LAST.fetch_max(bid.number, Ordering::Relaxed);
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let name = bid.name.as_str();
     let known = ask(&["-t", "-f", "TYPE,NAME", "connection", "show"])
-        .is_ok_and(|listed| names(&listed).contains(&name.to_owned()));
+        .is_ok_and(|listed| names(&listed).contains(&bid.name));
     let up = ["-w", LIMIT, "connection", "up", "id", name];
     let connect = ["-w", LIMIT, "device", "wifi", "connect", name];
-    let joined = match (known, password) {
-        (true, None) => ask(&up),
-        (true, Some(word)) => {
-            let change = ["connection", "modify", "id", name];
-            ask(&[&change[..], &["wifi-sec.psk", word]].concat())
-                .and_then(|_| ask(&up))
-        },
-        (false, None) => ask(&connect),
-        (false, Some(word)) => {
-            ask(&[&connect[..], &["password", word]].concat())
-        },
+    let joined = match (known, bid.password.as_deref()) {
+        (true, None) => press(&up, bid.number),
+        (true, Some(word)) => renew(name, word, || press(&up, bid.number)),
+        (false, None) => press(&connect, bid.number),
+        (false, Some(word)) => press(
+            &[&connect[..], &["password", word]].concat(),
+            bid.number,
+        ),
     };
-    joined.map(drop).map_err(|e| {
+    joined.map_err(|e| {
         if !known {
             let _ = ask(&["connection", "delete", "id", name]);
         }
@@ -111,7 +185,68 @@ pub(crate) fn join(name: &str, password: Option<&str>) -> Result<(), Refusal> {
     })
 }
 
-/* Utilities for look and join */
+/// Forgets the network `name`, and its password: if the tablet is on it, it
+/// leaves it.
+pub(crate) fn forget(name: &str) -> Result<()> {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    ask(&["connection", "delete", "id", name]).map(drop)
+}
+
+/* Utilities for look, join, and forget */
+
+/// Has `nmcli` do `words` for join `number`, unless one asked for later
+/// cuts it short.
+fn press(words: &[&str], number: u32) -> Result<()> {
+    let late = || LAST.load(Ordering::Relaxed) != number;
+    if late() {
+        bail!("Another network was asked for.");
+    }
+    let mut child = Command::new(TOOL)
+        .env("LC_ALL", "C")
+        .args(words)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("The network service cannot be asked.")?;
+    while child.try_wait()?.is_none() {
+        if late() {
+            child.kill()?;
+        }
+        thread::sleep(POLL);
+    }
+    let said = child.wait_with_output()?;
+    match said.status.success() {
+        false => bail!("{}", String::from_utf8_lossy(&said.stderr).trim()),
+        true => Ok(()),
+    }
+}
+
+/// Tries `join` with `word` as the password of the network `name`, which
+/// is known: if that fails, it has the one it had.
+fn renew(name: &str, word: &str, join: impl Fn() -> Result<()>) -> Result<()> {
+    let show = [
+        "-s",
+        "-e",
+        "no",
+        "-g",
+        SECRET,
+        "connection",
+        "show",
+    ];
+    let had = ask(&[&show[..], &["id", name]].concat())?;
+    let change = ["connection", "modify", "id", name, SECRET];
+    let set = |word: &str| ask(&[&change[..], &[word]].concat());
+    set(word)
+        .and_then(|_| join())
+        .inspect_err(|_| {
+            let had = had
+                .strip_suffix('\n')
+                .unwrap_or(&had);
+            let _ = set(had);
+        })
+}
 
 /// What `nmcli` says to `words`. Its failure never holds them, as they may
 /// hold a password.
@@ -139,8 +274,8 @@ fn refused(why: &str) -> Refusal {
 }
 
 /// What the service lists as `known` connections, says of each `device`,
-/// and `seen` of the networks in reach.
-fn read(known: &str, device: &str, seen: &str) -> Air {
+/// and `seen` of the networks in reach, if they were looked for.
+fn read(known: &str, device: &str, seen: Option<&str>) -> Air {
     let known = names(known);
     let (stand, current) = device
         .lines()
@@ -165,7 +300,8 @@ fn read(known: &str, device: &str, seen: &str) -> Air {
         })
         .unwrap_or_default();
     let mut found: BTreeMap<String, Network> = BTreeMap::new();
-    seen.lines()
+    seen.unwrap_or_default()
+        .lines()
         .map(fields)
         .filter(|row| {
             row.first()
@@ -176,29 +312,36 @@ fn read(known: &str, device: &str, seen: &str) -> Air {
                 .get(1)
                 .and_then(|signal| signal.parse().ok())
                 .unwrap_or_default();
-            let secured = row
+            let lock = row
                 .get(2)
-                .is_some_and(|kinds| !kinds.is_empty());
+                .map_or(Lock::Open, |kinds| locked(kinds));
             let name = row[0].clone();
             let kept = found
                 .entry(name.clone())
                 .or_insert(Network {
                     known: known.contains(&name),
                     strength,
-                    secured,
+                    lock,
                     name,
                 });
             kept.strength = kept.strength.max(strength);
         });
-    let mut networks: Vec<Network> = found.into_values().collect();
-    networks.sort_by_key(|network| {
-        let on = Some(&network.name) == current.as_ref();
-        Reverse((on, network.known, network.strength))
-    });
-    Air {
-        networks,
+    let mut air = Air {
+        networks: found.into_values().collect(),
+        looked: seen.is_some(),
         current,
         stand,
+    };
+    air.rank();
+    air
+}
+
+/// What a network of these `kinds` of security asks for.
+fn locked(kinds: &str) -> Lock {
+    match kinds {
+        "" | "--" => Lock::Open,
+        kinds if kinds.contains("802.1X") => Lock::Account,
+        _ => Lock::Password,
     }
 }
 
@@ -238,24 +381,26 @@ mod test {
     const KNOWN: &str = "loopback:lo\n802-11-wireless:Home\\: up\n\
         802-11-wireless:Office\n";
     const SEEN: &str = ":70:WPA2\nCafe:80:\nHome\\: up:40:WPA2\n\
-        Next door:90:WPA2 WPA3\nHome\\: up:55:WPA2\nOffice:20:WPA2\n";
+        Next door:90:WPA2 WPA3\nHome\\: up:55:WPA2\nOffice:20:WPA2\n\
+        Campus:10:WPA2 802.1X\n";
 
     #[test]
     fn networks_are_listed_once_the_ones_known_first() {
         let device = "wifi:connected:Office\nethernet:unmanaged:\n";
-        let air = read(KNOWN, device, SEEN);
-        let listed: Vec<(&str, u8, bool, bool)> = air
+        let air = read(KNOWN, device, Some(SEEN));
+        let listed: Vec<(&str, u8, Lock, bool)> = air
             .networks
             .iter()
-            .map(|n| (n.name.as_str(), n.strength, n.secured, n.known))
+            .map(|n| (n.name.as_str(), n.strength, n.lock, n.known))
             .collect();
         assert_eq!(
             listed,
             [
-                ("Office", 20, true, true),
-                ("Home: up", 55, true, true),
-                ("Next door", 90, true, false),
-                ("Cafe", 80, false, false),
+                ("Office", 20, Lock::Password, true),
+                ("Home: up", 55, Lock::Password, true),
+                ("Next door", 90, Lock::Password, false),
+                ("Cafe", 80, Lock::Open, false),
+                ("Campus", 10, Lock::Account, false),
             ]
         );
         assert_eq!(air.stand, Stand::Joined);
@@ -264,7 +409,7 @@ mod test {
 
     #[test]
     fn joining_is_told_from_joined_and_apart() {
-        let stand = |device: &str| read("", device, "").stand;
+        let stand = |device: &str| read("", device, None).stand;
         let joining = "wifi:connecting (getting IP configuration):Home\n";
         assert_eq!(stand(joining), Stand::Joining);
         assert_eq!(stand("wifi:disconnected:\n"), Stand::Apart);

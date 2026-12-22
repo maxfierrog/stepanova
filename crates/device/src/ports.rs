@@ -8,6 +8,7 @@
 //! cannot reach the store, the app counts as broken and stops, rather than
 //! writing into the void.
 
+use anyhow::Error;
 use memmap2::Mmap;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom::Rect;
@@ -54,6 +55,7 @@ use crate::os::net::Remote;
 use crate::os::sleep;
 use crate::os::wifi;
 use crate::os::wifi::Air;
+use crate::os::wifi::Errand;
 use crate::os::wifi::Refusal;
 use crate::os::zone;
 use crate::overlay::editor::Rearrangement;
@@ -134,9 +136,9 @@ pub(crate) enum Report {
     Queried(Query, Result<Response, String>, Option<Hash>),
     /// The time zone the tablet is in, by name, if it could be told.
     Zoned(Option<String>),
-    /// The Wi-Fi networks in reach, if they could be looked for, and why
-    /// the one asked for was not joined, if one was and was not.
-    Wifi(Option<Air>, Option<Refusal>),
+    /// The Wi-Fi networks in reach, if they could be looked for, and, if
+    /// one was to be joined, the number of that join and what came of it.
+    Wifi(Option<Air>, Option<(u32, Result<(), Refusal>)>),
     /// A document cannot be saved, and why; or can again (none).
     Saving(DocID, Option<String>),
     /// The screen has stopped.
@@ -526,21 +528,30 @@ impl Ports {
         }
     }
 
-    /// Joins a Wi-Fi network, if `join` names one, with its password if it
-    /// has one, and looks for those in reach, off the app's thread, which
-    /// hears of both ([`Report::Wifi`]).
-    pub(crate) fn wifi(&self, join: Option<(String, Option<String>)>) {
+    /// Runs `errand` with the network service, and looks for the networks in
+    /// reach, off the app's thread, which hears first what came of it and
+    /// which network the tablet is on, and seconds later what is in reach
+    /// ([`Report::Wifi`]).
+    pub(crate) fn wifi(&self, errand: Errand) {
         let Some((reports, _)) = self.reports.clone() else {
             return;
         };
         thread::spawn(move || {
-            let refusal = join.and_then(|(name, password)| {
-                wifi::join(&name, password.as_deref()).err()
-            });
-            let air = wifi::look()
-                .inspect_err(|e| say!("wifi: {e:#}"))
+            let told = |e: &Error| say!("wifi: {e:#}");
+            let joined = match errand {
+                Errand::Join(bid) => Some((bid.number, wifi::join(&bid))),
+                Errand::Forget(name) => {
+                    let _ = wifi::forget(&name).inspect_err(told);
+                    None
+                },
+                Errand::Look => None,
+            };
+            let glance = wifi::glance()
+                .inspect_err(told)
                 .ok();
-            let _ = reports.send(Report::Wifi(air, refusal));
+            let _ = reports.send(Report::Wifi(glance, joined));
+            let air = wifi::look().inspect_err(told).ok();
+            let _ = reports.send(Report::Wifi(air, None));
         });
     }
 

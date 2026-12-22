@@ -6,9 +6,12 @@
 //! it. The button that wakes it is one of those things, but the press
 //! itself is swallowed by those scripts: that the tablet was asleep is told
 //! by the time of day having gone further than the clock that stands still
-//! meanwhile. While it charges the tablet stays up behind its sleep screen,
-//! still backing up, and is suspended once it no longer does.
+//! meanwhile. While it is plugged in the tablet stays up behind its sleep
+//! screen, still backing up, and is suspended once it no longer is. Nor can
+//! it be suspended while the display still holds its voltage, as it does
+//! for half a minute after it last drew.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -19,21 +22,28 @@ use std::time::Instant;
 use std::time::SystemTime;
 
 use crate::os::battery;
-use crate::os::battery::Charge;
 use crate::os::input::Event;
 use crate::os::log::say;
 use crate::os::power::systemctl;
+use crate::os::sysfs::listed;
+use crate::os::sysfs::number;
 
 /* CONSTANTS */
 
 /// How long the panel gets to finish showing the sleep screen.
 const SETTLE: Duration = Duration::from_secs(2);
-/// How long to wait before trying again: while the tablet charges, or after
-/// something kept it from sleeping.
+/// How long to wait before trying again: while the tablet is plugged in, or
+/// after something kept it from sleeping.
 const AGAIN: Duration = Duration::from_secs(10);
 /// The least time asleep that counts: more than the time of day is ever
 /// put right by at once.
 const SLEPT: Duration = Duration::from_secs(1);
+/// Where the kernel lists the chips on its buses, and what the one that
+/// powers the display calls how long it holds its voltage, in milliseconds.
+const CHIPS: &str = "/sys/bus/i2c/devices";
+const HOLD: &str = "vpdd_length";
+/// The longest hold believed.
+const LONGEST: Duration = Duration::from_secs(60);
 
 /* IMPLEMENTATIONS */
 
@@ -44,9 +54,9 @@ where
     T: From<Event> + Send + 'static,
 {
     thread::spawn(move || {
-        thread::sleep(SETTLE);
+        thread::sleep(SETTLE + held(Path::new(CHIPS)));
         while asleep.load(Ordering::SeqCst) {
-            if !charging() && suspend() {
+            if !battery::plugged() && suspend() {
                 let _ = keys.send(Event::Wake.into());
                 return;
             }
@@ -57,11 +67,14 @@ where
 
 /* Utilities for begin */
 
-fn charging() -> bool {
-    matches!(
-        battery::charge(),
-        Some(Charge::Charging | Charge::Full)
-    )
+/// How long the display holds its voltage after it drew, as the one of the
+/// `chips` that powers it says; no time, if none does.
+fn held(chips: &Path) -> Duration {
+    listed(chips)
+        .iter()
+        .find_map(|chip| number(chip, HOLD))
+        .map_or(Duration::ZERO, Duration::from_millis)
+        .min(LONGEST)
 }
 
 /// Suspends the tablet, and returns once it is awake again: whether it
@@ -79,4 +92,28 @@ fn suspend() -> bool {
         passed.as_secs()
     );
     slept >= SLEPT
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    #[test]
+    fn the_display_is_waited_for_as_long_as_it_says_it_holds() {
+        let root = tempdir().unwrap();
+        let chips = root.path();
+        assert_eq!(held(chips), Duration::ZERO, "none says");
+        fs::create_dir(chips.join("1-0036")).unwrap();
+        let chip = chips.join("1-0048");
+        fs::create_dir(&chip).unwrap();
+        let says = |text: &str| fs::write(chip.join(HOLD), text).unwrap();
+        says("30000\n");
+        assert_eq!(held(chips), Duration::from_secs(30));
+        says("4000000000\n");
+        assert_eq!(held(chips), LONGEST, "not for weeks");
+    }
 }

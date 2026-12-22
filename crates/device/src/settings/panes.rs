@@ -48,6 +48,7 @@ use crate::settings::sidebar;
 use crate::settings::sidebar::Group;
 use crate::settings::wifi;
 use crate::settings::wifi::Wifi;
+use crate::settings::wifi::Wish;
 use crate::store::docs::Footprint;
 use crate::ui::geom::Area;
 use crate::ui::geom::Facing;
@@ -214,6 +215,13 @@ impl Settings {
         &mut self.wifi
     }
 
+    /// The network the tablet is on, or Wi-Fi itself, and how it stands, in
+    /// two lines, given `facts`.
+    pub(crate) fn told(&self, facts: &Facts) -> (String, &'static str) {
+        self.wifi
+            .told(facts.link, facts.seeks)
+    }
+
     /// Takes what the store takes of its disk, if it could tell.
     pub(crate) fn measured(&mut self, footprint: Option<Footprint>) {
         self.footprint = footprint;
@@ -249,18 +257,25 @@ impl Settings {
         self.system = System::read();
     }
 
-    /// Leaves the pane shown: what was being typed in it is dropped.
-    pub(crate) fn leave(&mut self) {
-        self.server.leave();
-        self.wifi.leave();
+    /// Leaves the pane shown: what was being typed in it is dropped. Returns
+    /// what that asks for, if anything.
+    pub(crate) fn leave(&mut self) -> Option<Wish> {
+        match self.group {
+            Group::Network => return self.wifi.leave(),
+            Group::Server => self.server.leave(),
+            _ => {},
+        }
+        None
     }
 
     /// Shows `group`, leaving the pane that showed.
-    pub(crate) fn choose(&mut self, group: Group) {
-        if group != self.group {
-            self.leave();
-        }
+    pub(crate) fn choose(&mut self, group: Group) -> Option<Wish> {
+        let left = group != self.group;
+        let wish = left
+            .then(|| self.leave())
+            .flatten();
         self.group = group;
+        wish
     }
 
     /// The Server pane, as `server` has it.
@@ -588,11 +603,12 @@ impl Settings {
             Group::Security => security(scene, (y, right), facts.guarded),
             Group::Storage => storage(scene, y, right, self.footprint),
             Group::Network => {
-                let y = self
-                    .wifi
-                    .view(scene, (y, right), size, facts.link);
-                if let Some(y) = y {
-                    network(scene, y, right, &self.system);
+                let link = (facts.link, facts.seeks);
+                self.wifi
+                    .view(scene, (y, right), size, link);
+                if !self.wifi.types() {
+                    let y = size.1 - wifi::FOOT;
+                    network(scene, (y, right), &self.system);
                 }
             },
             Group::About => about(scene, y, right, &self.system),
@@ -1038,10 +1054,11 @@ where
 
 /// The rest of Network: the Wi-Fi and USB addresses, and whether SSH is
 /// served.
-fn network<I>(scene: &mut Scene<I>, y: i32, right: i32, system: &System)
+fn network<I>(scene: &mut Scene<I>, (y, right): (i32, i32), system: &System)
 where
     I: Copy + Eq + Hash + From<Id>,
 {
+    let pane = Id::Pane.into();
     let ssh = if system.ssh { "On" } else { "Off" };
     let facts = [
         (
@@ -1053,8 +1070,19 @@ where
         ("USB", system.usb.map(|a| a.to_string())),
         ("SSH", Some(ssh.to_owned())),
     ];
-    let top = rule(scene, Id::Pane.into(), (y + 8, right)) + GAP + 12;
-    listing(scene, (top, right), &facts);
+    widget::divider(scene, pane, Area::sized(LEFT, y, right - LEFT, 2));
+    let shown = facts
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)));
+    shown
+        .zip(0..)
+        .for_each(|((name, value), n)| {
+            let (x, y) = (LEFT + 360 * n, y + 36);
+            let at = Area::sized(x, y, 80, 36);
+            widget::text(scene, pane, at, name, BODY, TEXT_SECONDARY);
+            let at = Area::sized(x + 90, y, 260, 36);
+            widget::text(scene, pane, at, &value, BODY, TEXT_PRIMARY);
+        });
 }
 
 /// Rows from `top`, each a fact's name in grey and its value, those with

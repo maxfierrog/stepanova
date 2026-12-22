@@ -402,6 +402,7 @@ fn profile() -> impl Strategy<Value = Profile> {
                 hand,
             },
             ext: Ext::default(),
+            ..Profile::default()
         },
     )
 }

@@ -9,14 +9,18 @@
 //! does not know, which a newer build may write, reads as its default, so
 //! one such value never costs the rest.
 
+use std::collections::BTreeMap;
+
 use crate::codec::Decode;
 use crate::codec::Encode;
+use crate::codec::Error;
 use crate::codec::Ext;
 use crate::codec::Kind;
 use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::hash::DocID;
 use crate::session::Effort;
 use crate::session::Params;
 use crate::session::Tier;
@@ -28,6 +32,8 @@ const OPEN: u16 = 4;
 const TIER: u16 = 6;
 const EFFORT: u16 = 8;
 const HAND: u16 = 10;
+const PRESETS: u16 = 12;
+const USES: u16 = 14;
 
 /* ENUMERATIONS */
 
@@ -67,10 +73,37 @@ pub enum Open {
 /// The device's state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Profile {
+    /// The preset each document uses, by its id, for those that use one;
+    /// the others use the default for their kind.
+    pub uses: BTreeMap<DocID, u16>,
+    /// The presets the person made.
+    pub presets: Vec<Preset>,
     /// The settings.
     pub settings: Settings,
     /// Tags this build does not know, kept as they were.
     pub ext: Ext,
+}
+
+/// An arrangement of panels the person made and named, which documents
+/// use by its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preset {
+    /// Its panels.
+    pub panels: Vec<Docked>,
+    /// Its name.
+    pub name: String,
+    /// What documents call it by.
+    pub id: u16,
+}
+
+/// A panel as a preset keeps it: the edge it docks to and its items, in
+/// the device's codes, which this crate does not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Docked {
+    /// Its items, in order.
+    pub items: Vec<u16>,
+    /// The edge it docks to.
+    pub edge: u8,
 }
 
 /// The settings.
@@ -134,6 +167,14 @@ impl Encode for Profile {
             Hand::Left => ext.with(HAND, vec![1]),
             Hand::Right => ext,
         };
+        let ext = match self.presets.is_empty() {
+            false => ext.with(PRESETS, presets(&self.presets)),
+            true => ext,
+        };
+        let ext = match self.uses.is_empty() {
+            false => ext.with(USES, uses(&self.uses)),
+            true => ext,
+        };
         w.put(&ext);
     }
 }
@@ -173,16 +214,115 @@ impl Decode for Profile {
             clock,
             hand,
         };
+        let presets = ext
+            .get(PRESETS)
+            .and_then(|bytes| arranged(bytes).ok())
+            .unwrap_or_default();
+        let uses = ext
+            .get(USES)
+            .and_then(|bytes| used(bytes).ok())
+            .unwrap_or_default();
         Ok(Profile {
             ext: ext
                 .without(THUMBS)
                 .without(OPEN)
                 .without(TIER)
                 .without(EFFORT)
-                .without(HAND),
+                .without(HAND)
+                .without(PRESETS)
+                .without(USES),
             settings,
+            presets,
+            uses,
         })
     }
+}
+
+/// The bytes of `PRESETS`: the count, then each preset's id, name and
+/// panels, each panel its edge and its items.
+fn presets(presets: &[Preset]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.uint(presets.len() as u64);
+    presets.iter().for_each(|preset| {
+        w.uint(u64::from(preset.id));
+        w.str(&preset.name);
+        w.uint(preset.panels.len() as u64);
+        preset
+            .panels
+            .iter()
+            .for_each(|panel| {
+                w.uint(u64::from(panel.edge));
+                w.uint(panel.items.len() as u64);
+                panel
+                    .items
+                    .iter()
+                    .for_each(|item| w.uint(u64::from(*item)));
+            });
+    });
+    w.finish()
+}
+
+/// The presets the bytes of `PRESETS` hold.
+fn arranged(bytes: &[u8]) -> Result<Vec<Preset>> {
+    let mut r = Reader::new(bytes);
+    let count = r.count()?;
+    let presets = (0..count)
+        .map(|_| {
+            let id = small(r.uint()?)?;
+            let name = r.str()?;
+            let panels = r.count()?;
+            let panels = (0..panels)
+                .map(|_| docked(&mut r))
+                .collect::<Result<Vec<Docked>>>()?;
+            Ok(Preset { panels, name, id })
+        })
+        .collect::<Result<Vec<Preset>>>()?;
+    r.end()?;
+    Ok(presets)
+}
+
+/// One panel of a preset, as `PRESETS` holds it.
+fn docked(r: &mut Reader<'_>) -> Result<Docked> {
+    let edge = u8::try_from(r.uint()?).map_err(|_| Error::Range)?;
+    let count = r.count()?;
+    let items = (0..count)
+        .map(|_| small(r.uint()?))
+        .collect::<Result<Vec<u16>>>()?;
+    Ok(Docked { items, edge })
+}
+
+/// The bytes of `USES`: the count, then each document's raw identity and
+/// the id of the preset it uses.
+fn uses(uses: &BTreeMap<DocID, u16>) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.uint(uses.len() as u64);
+    uses.iter().for_each(|(doc, id)| {
+        w.raw(doc.bytes());
+        w.uint(u64::from(*id));
+    });
+    w.finish()
+}
+
+/// The preset each document uses, as the bytes of `USES` hold them.
+fn used(bytes: &[u8]) -> Result<BTreeMap<DocID, u16>> {
+    let mut r = Reader::new(bytes);
+    let count = r.count()?;
+    let uses = (0..count)
+        .map(|_| {
+            let raw: [u8; 16] = r
+                .raw(16)?
+                .try_into()
+                .map_err(|_| Error::Truncated)?;
+            Ok((DocID::new(raw), small(r.uint()?)?))
+        })
+        .collect::<Result<BTreeMap<DocID, u16>>>()?;
+    r.end()?;
+    Ok(uses)
+}
+
+/// `value` as a `u16`, refusing more.
+fn small(value: u64) -> Result<u16> {
+    u16::try_from(value).map_err(|_| Error::Range)
 }
 
 #[cfg(test)]
@@ -206,7 +346,16 @@ mod test {
             asks,
         };
         let profile = Profile {
-            ext: Ext::default().with(12, vec![1, 2, 3]),
+            ext: Ext::default().with(20, vec![1, 2, 3]),
+            presets: vec![Preset {
+                panels: vec![Docked {
+                    items: vec![1, 2, 3],
+                    edge: 2,
+                }],
+                name: "Lecture notes".into(),
+                id: 3,
+            }],
+            uses: BTreeMap::from([(DocID::new([5; 16]), 3)]),
             settings,
         };
         assert_eq!(open::<Profile>(&seal(&profile)), Ok(profile));

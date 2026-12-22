@@ -148,6 +148,8 @@ Defined tags:
 | `Profile` | 6   | `TIER`   | one raw byte                       |
 | `Profile` | 8   | `EFFORT` | one raw byte                       |
 | `Profile` | 10  | `HAND`   | one raw byte                       |
+| `Profile` | 12  | `PRESETS`| the presets, as below              |
+| `Profile` | 14  | `USES`   | the preset each document uses      |
 
 `Body`, `Edit`, `Head`, `Card`, `Link`, `Path`, `Portal`, `Buffer`,
 `Message` and `Hello` end with a map that has no defined tags.
@@ -208,8 +210,10 @@ keep. The store's `FORMAT` line carries it.
 | 15       | the frames kept for kinds added after the freeze: `Body`    |
 |          | 11, `Block` 8, `Inline` 5, `Selector` 2                     |
 | 16       | the hand the person writes with (`Profile` `HAND`)          |
+| 17       | presets, and the preset each document uses (`Profile`       |
+|          | `PRESETS`, `USES`)                                          |
 
-The device store opens revisions 1 to 15 unchanged (`READS` in
+The device store opens revisions 1 to 16 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -723,7 +727,8 @@ Card fields are named by bits of a `uint16`, which are not extension tags:
 | Field | Encoding | Notes                                             |
 | ----- | -------- | ------------------------------------------------- |
 | clock | `uint`   | 0 hours 0 to 23, 1 hours 1 to 12; else 0          |
-| ext   | `ext`    | tags `THUMBS`, `OPEN`, `TIER`, `EFFORT`, `HAND`   |
+| ext   | `ext`    | tags `THUMBS`, `OPEN`, `TIER`, `EFFORT`, `HAND`,  |
+|       |          | `PRESETS`, `USES`                                 |
 
 `THUMBS` (what library thumbnails show) and `OPEN` (where documents open)
 each hold one raw byte: 0 for the first screen, 1 for the last. Both are
@@ -738,8 +743,19 @@ missing tag or any other value reads as.
 
 `HAND` holds the hand the person writes with, as one raw byte, 1 for the
 left; it is written only for the left, and a missing tag or any other
-value reads as the right. Panels keep to the other side. Unknown tags
-are kept.
+value reads as the right. Panels keep to the other side.
+
+`PRESETS` holds the arrangements of panels the person made: a `uint`
+count, then for each preset its id (`uint`, at most 65535), its name
+(`str`), and a `uint` count of panels, each panel its edge (`uint`, 0
+left, 1 right, 2 top, as the design docks it for a right hand) and a
+`uint` count of items, each a `uint` the device reads (codes it does not
+know are left out). `USES` holds the preset each document uses: a
+`uint` count, then for each document its raw 16-byte identity and the
+id of its preset. Both are written only when not empty; a document
+missing from `USES`, or naming no preset, uses the default arrangement
+for its kind, which is never stored. A tag that does not read whole
+reads as empty. Unknown tags are kept.
 
 ## Content digests
 

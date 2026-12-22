@@ -19,6 +19,7 @@ use stepanova_core::meta::Root;
 use crate::canvas::panels;
 use crate::canvas::panels::Editing;
 use crate::canvas::panels::Item;
+use crate::canvas::panels::LONGEST;
 use crate::canvas::panels::Paging;
 use crate::canvas::panels::Panel;
 use crate::canvas::panels::Tool;
@@ -382,7 +383,7 @@ impl Editor {
         let along = taken
             .from
             .filter(|(from, _)| *from == edge);
-        if long.unwrap_or(0) >= edge.most() && along.is_none() {
+        if long.unwrap_or(0) >= LONGEST && along.is_none() {
             return Upshot::Drawn;
         }
         if long.is_none() {
@@ -730,7 +731,7 @@ mod test {
         editor.touch(panels::Id::Item(Edge::Top, 0));
         editor.tap(Id::Item(Item::Undo));
         assert_eq!(editor.panels, [panel(Edge::Top, 0)], "to hold");
-        editor.panels = vec![panel(Edge::Top, Edge::Top.most())];
+        editor.panels = vec![panel(Edge::Top, LONGEST)];
         editor.tap(Id::Item(PEN));
         let upshot = editor.touch(panels::Id::Place(Edge::Top, 0));
         assert_eq!(upshot, Upshot::Drawn, "it would leave the screen");

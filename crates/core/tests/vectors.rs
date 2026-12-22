@@ -55,6 +55,7 @@ use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Docked;
 use stepanova_core::profile::Hand;
+use stepanova_core::profile::Lamp;
 use stepanova_core::profile::Layout;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Preset;
@@ -468,7 +469,9 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             open: Open::First,
             clock: Clock::Half,
             hand: Hand::Right,
+            lamp: Lamp::default(),
             roams: true,
+            locked: None,
         },
         ext: Ext::default(),
         ..Profile::default()
@@ -521,6 +524,18 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             ..profile.settings
         },
         zone: "America/New_York".into(),
+        ..profile.clone()
+    };
+    let lit = Profile {
+        settings: Settings {
+            locked: Some(1),
+            lamp: Lamp {
+                boost: true,
+                step: 7,
+                on: true,
+            },
+            ..profile.settings
+        },
         ..profile.clone()
     };
     let asking = Profile {
@@ -584,6 +599,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("preset profile", seal(&preset)),
         ("arranged profile", seal(&laid)),
         ("zoned profile", seal(&zoned)),
+        ("lit profile", seal(&lit)),
     ]
 }
 
@@ -595,7 +611,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 19;
+const PINNED: u32 = 20;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -631,7 +647,8 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         | "left-handed profile"
         | "preset profile"
         | "arranged profile"
-        | "zoned profile" => { open::<Profile>(bytes) }
+        | "zoned profile"
+        | "lit profile" => { open::<Profile>(bytes) }
             .ok()
             .map(|v| seal(&v)),
         "buffer" => open::<Buffer>(bytes)

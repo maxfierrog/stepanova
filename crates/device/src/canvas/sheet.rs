@@ -310,6 +310,21 @@ impl Sheet {
         true
     }
 
+    /// Sees the note on a screen now `to` wide where it was `from`: a book
+    /// or a session, whose pages have a width, as much of it across as
+    /// before, and a note at the scale it is written at.
+    pub(super) fn widen(&mut self, from: i32, to: i32) {
+        if matches!(self.paper, Paper::Note) {
+            return;
+        }
+        let ends = |wide| [Point::new(0, 0), Point::new(wide, 0)];
+        let view = self
+            .note
+            .view()
+            .pinch(ends(from), ends(to));
+        self.look(view);
+    }
+
     /// Paints over the strip a book's pages, or a session's ground and
     /// boxes, then stamps the strokes.
     pub(super) fn paint(&self, strip: &mut Strip) {

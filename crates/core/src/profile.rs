@@ -39,6 +39,13 @@ const USES: u16 = 14;
 const LAYOUTS: u16 = 16;
 const ZONE: u16 = 18;
 const STAYS: u16 = 20;
+const LAMP: u16 = 22;
+const LOCKED: u16 = 24;
+
+/// How many steps the front light has.
+pub const STEPS: u8 = 10;
+/// How bright the last step is without boost, of the most it can be.
+const USUAL: f32 = 0.8;
 
 /* ENUMERATIONS */
 
@@ -141,6 +148,23 @@ pub struct Settings {
     pub hand: Hand,
     /// Whether the time zone follows where the tablet is.
     pub roams: bool,
+    /// The way the screen is locked to, whichever way the tablet is held:
+    /// how many quarter turns to the left the tablet was held at. None if
+    /// the screen follows it.
+    pub locked: Option<u8>,
+    /// The front light.
+    pub lamp: Lamp,
+}
+
+/// The front light as the person set it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lamp {
+    /// Whether it goes past its usual brightest.
+    pub boost: bool,
+    /// How bright it is, from 1 to [`STEPS`].
+    pub step: u8,
+    /// Whether it is lit.
+    pub on: bool,
 }
 
 /* IMPLEMENTATIONS */
@@ -153,7 +177,31 @@ impl Default for Settings {
             hand: Hand::Right,
             clock: Clock::Full,
             open: Open::Last,
+            lamp: Lamp::default(),
             roams: true,
+            locked: None,
+        }
+    }
+}
+
+impl Default for Lamp {
+    fn default() -> Self {
+        Self {
+            step: STEPS / 2,
+            boost: false,
+            on: false,
+        }
+    }
+}
+
+impl Lamp {
+    /// Its brightness, as a fraction of the most it can. Boost raises every
+    /// step, up to full brightness at the last.
+    pub fn level(&self) -> f32 {
+        let top = if self.boost { 1.0 } else { USUAL };
+        match self.on {
+            true => top * f32::from(self.step) / f32::from(STEPS),
+            false => 0.0,
         }
     }
 }
@@ -210,6 +258,15 @@ impl Encode for Profile {
             false => ext.with(STAYS, vec![1]),
             true => ext,
         };
+        let Lamp { step, on, boost } = self.settings.lamp;
+        let ext = match self.settings.lamp == Lamp::default() {
+            false => ext.with(LAMP, vec![step, on.into(), boost.into()]),
+            true => ext,
+        };
+        let ext = match self.settings.locked {
+            Some(turns) => ext.with(LOCKED, vec![turns]),
+            None => ext,
+        };
         w.put(&ext);
     }
 }
@@ -247,6 +304,18 @@ impl Decode for Profile {
             .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
             .unwrap_or_default();
         let settings = Settings {
+            locked: match ext.get(LOCKED) {
+                Some([turns @ 0..=3]) => Some(*turns),
+                _ => None,
+            },
+            lamp: match ext.get(LAMP) {
+                Some([step @ 1..=STEPS, on, boost]) => Lamp {
+                    boost: *boost == 1,
+                    on: *on == 1,
+                    step: *step,
+                },
+                _ => Lamp::default(),
+            },
             roams: ext.get(STAYS) != Some(&[1]),
             thumbs: choice(THUMBS, Open::First),
             open: choice(OPEN, Open::Last),
@@ -259,7 +328,9 @@ impl Decode for Profile {
             .without(OPEN)
             .without(TIER)
             .without(EFFORT)
+            .without(LOCKED)
             .without(STAYS)
+            .without(LAMP)
             .without(ZONE)
             .without(HAND);
         let (presets, ext) = taken(ext, PRESETS, arranged);
@@ -428,7 +499,13 @@ mod test {
             open: Open::First,
             clock: Clock::Half,
             hand: Hand::Left,
+            locked: Some(3),
             roams: false,
+            lamp: Lamp {
+                boost: true,
+                step: 10,
+                on: true,
+            },
             asks,
         };
         let profile = Profile {
@@ -500,7 +577,9 @@ mod test {
             open: Open::First,
             hand: Hand::Right,
             clock: Clock::Full,
+            lamp: Lamp::default(),
             roams: true,
+            locked: None,
         };
         assert_eq!(settings, expected);
     }

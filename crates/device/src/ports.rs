@@ -67,6 +67,7 @@ use crate::sync;
 use crate::sync::Backup;
 use crate::sync::Command;
 use crate::ui::geom::Area;
+use crate::ui::geom::Facing;
 use crate::ui::geom::Point;
 use crate::ui::ink::Nib;
 use crate::ui::paint::Class;
@@ -180,6 +181,9 @@ pub(crate) enum Cmd {
     Nib(Nib),
     /// Where the page is seen from, for strokes written from now on.
     Viewport(Viewport),
+    /// How the screen is turned on the panel from now on: the whole of it is
+    /// drawn next.
+    Turn(Facing),
     /// An outline drawn over the panel while fingers move, of where what
     /// they move will land.
     Outline(Outline),

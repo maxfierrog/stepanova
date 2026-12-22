@@ -107,18 +107,18 @@ type Scaled = (GlyphID, (i32, i32), Area);
 /* IMPLEMENTATIONS */
 
 impl Sunk {
-    /// The part of its area on the panel.
+    /// The part of its area on the panel, whichever way that is turned.
     fn seen(&self) -> Area {
         self.area
-            .clip(Area::sized(0, 0, PANEL.0, PANEL.1))
+            .clip(Area::sized(0, 0, PANEL.1, PANEL.1))
     }
 
     /// Whether it lies within a screen of the panel: its image is then kept
     /// decoded, and further away, let go.
     fn near(&self) -> bool {
-        let (w, h) = PANEL;
+        let side = PANEL.1;
         self.area
-            .meets(Area::sized(-w, -h, 3 * w, 3 * h))
+            .meets(Area::sized(-side, -side, 3 * side, 3 * side))
     }
 
     /// Its scaling at its area: of the part on the panel and [`MARGIN`]
@@ -1511,9 +1511,9 @@ mod test {
             .map(Vec::len)
             .sum();
         assert!(
-            held <= 1620 * 2160,
+            held <= 2160 * 2160,
             "{held} pixels held for one image, the screen has {}",
-            1620 * 2160
+            2160 * 2160
         );
     }
 

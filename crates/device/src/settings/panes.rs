@@ -15,10 +15,12 @@ use stepanova_core::meta::Root;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Docked;
 use stepanova_core::profile::Hand;
+use stepanova_core::profile::Lamp;
 use stepanova_core::profile::Layout;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
+use stepanova_core::profile::STEPS;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
 use stepanova_core::session::Tier;
@@ -38,13 +40,13 @@ use crate::overlay::editor::Rearrangement;
 use crate::overlay::editor::Wardrobe;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
-use crate::overlay::quick::Lamp;
 use crate::settings::server;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
 use crate::settings::sidebar::Group;
 use crate::store::docs::Footprint;
 use crate::ui::geom::Area;
+use crate::ui::geom::Facing;
 use crate::ui::icon::Icon;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
@@ -421,6 +423,33 @@ impl Settings {
     /// Starts new questions with `asks`, and returns the profile to keep.
     pub(crate) fn ask(&mut self, asks: Params) -> Profile {
         self.profile.settings.asks = asks;
+        self.profile.clone()
+    }
+
+    /// The front light, as the person set it.
+    pub(crate) fn lamp(&self) -> Lamp {
+        self.profile.settings.lamp
+    }
+
+    /// Takes `lamp` as how the person set the front light, and returns the
+    /// profile to keep.
+    pub(crate) fn light(&mut self, lamp: Lamp) -> Profile {
+        self.profile.settings.lamp = lamp;
+        self.profile.clone()
+    }
+
+    /// The way the screen is locked to, if it is.
+    pub(crate) fn locked(&self) -> Option<Facing> {
+        let turns = self.profile.settings.locked?;
+        Facing::ALL
+            .get(usize::from(turns))
+            .copied()
+    }
+
+    /// Locks the screen the way `turn` has it, or has it follow the way the
+    /// tablet is held, and returns the profile to keep.
+    pub(crate) fn lock(&mut self, turn: Option<Facing>) -> Profile {
+        self.profile.settings.locked = turn.map(|turn| turn as u8);
         self.profile.clone()
     }
 
@@ -969,7 +998,7 @@ where
     let id = |part| Id::Light(part).into();
     let lamps = (Icon::LampOn, Icon::LampOff);
     widget::switch(scene, id(quick::Id::Lamp), at, lamp.on, lamps);
-    (1..=quick::STEPS).for_each(|step| {
+    (1..=STEPS).for_each(|step| {
         let x = at.0 + 72 + 40 * i32::from(step - 1);
         let area = Area::sized(x, at.1 + 10, 28, 40);
         let color = match lamp.on && step <= lamp.step {
@@ -1072,7 +1101,8 @@ mod test {
     fn facts() -> Facts {
         Facts {
             charge: Some(Charge::Charging),
-            lamp: Lamp::at(Some(0.48)),
+            lamp: Lamp::default(),
+            locked: false,
             clock: Clock::Full,
             now: Now::default(),
             battery: Some(82),

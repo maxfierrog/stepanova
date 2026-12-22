@@ -33,6 +33,8 @@ use crate::ports::Input;
 use crate::ports::Outline;
 use crate::ports::Report;
 use crate::ui::geom::Area;
+use crate::ui::geom::Facing;
+use crate::ui::geom::PANEL;
 use crate::ui::geom::Point;
 use crate::ui::ink::Ink;
 use crate::ui::ink::Mark;
@@ -92,12 +94,14 @@ pub(crate) struct Screen {
     stroke: Option<Ink>,
     app: Sender<Report>,
     holes: Vec<Area>,
+    walls: Vec<Area>,
     display: Display,
     contact: Contact,
     flushed: Instant,
     view: Viewport,
     dirty: Area,
     lost: bool,
+    turn: Facing,
     nib: Nib,
     seq: u32,
 }
@@ -222,6 +226,8 @@ impl Screen {
             pending: Vec::new(),
             guide: Guide::default(),
             holes: Vec::new(),
+            walls: Vec::new(),
+            turn: Facing::Up,
             rest: None,
             stroke: None,
             oldest: None,
@@ -279,6 +285,7 @@ impl Screen {
                 .pending
                 .retain(|(s, _)| *s != seq),
             Cmd::Viewport(view) => self.view = view,
+            Cmd::Turn(turn) => self.turned(turn),
             Cmd::Outline(outline) => self.outline(outline),
             Cmd::Clean => {
                 let screen = self.display.screen();
@@ -297,6 +304,7 @@ impl Screen {
 
     fn present(&mut self, strips: Vec<Strip>, holes: Vec<Area>) {
         self.holes = holes;
+        self.wall();
         let round = self.guide.round;
         self.guide
             .lift(&mut self.display.pixels());
@@ -321,11 +329,16 @@ impl Screen {
                 stroke.paint(&mut strip.pixels(), &self.holes);
             });
         let mut pixels = self.display.pixels();
-        let (palette, changed) = pixels.blit(strip.area, &strip.pixels);
+        let panel = PANEL;
+        let (on, turned) = match self.turn {
+            Facing::Up => (strip.area, strip.pixels),
+            turn => turn.pixels(strip.area, &strip.pixels, panel),
+        };
+        let (palette, changed) = pixels.blit(on, &turned);
         let (area, palette) = match strip.class {
             Class::Page => {
-                let whole = pixels.palette(strip.area);
-                (strip.area, whole.max(palette))
+                let whole = pixels.palette(on);
+                (on, whole.max(palette))
             },
             _ => (changed, palette),
         };
@@ -354,6 +367,7 @@ impl Screen {
         let mut slow = Vec::new();
         match outline {
             Outline::Round(area) => {
+                let area = self.turn.area(area, PANEL);
                 quick.extend(
                     self.guide
                         .draw(&mut pixels, area, screen),
@@ -378,7 +392,32 @@ impl Screen {
 /* Utilities for Screen: the pen */
 
 impl Screen {
+    /// Turns the screen on the panel. A stroke still being written ends
+    /// where it is, and the pen does nothing more until it lifts.
+    fn turned(&mut self, turn: Facing) {
+        if self.contact != Contact::Up {
+            self.lift();
+            self.contact = Contact::Tap;
+        }
+        self.guide = Guide::default();
+        self.turn = turn;
+        self.wall();
+    }
+
+    /// Takes where on the panel the pen's ink does not show from where on
+    /// the screen it does not.
+    fn wall(&mut self) {
+        self.walls = self
+            .holes
+            .iter()
+            .map(|hole| self.turn.area(*hole, PANEL))
+            .collect();
+    }
+
     fn pen(&mut self, sample: Sample) {
+        let at = Point::new(sample.x, sample.y);
+        let Point { x, y } = self.turn.screen(at, PANEL);
+        let sample = Sample { x, y, ..sample };
         let down = sample.touching && sample.pressure > THRESHOLD;
         let here = Point::new(sample.x, sample.y);
         match (down, self.contact) {
@@ -423,10 +462,12 @@ impl Screen {
         let from = stroke.previous().unwrap_or(dot);
         let op = stroke.op();
         self.oldest = self.oldest.or(Some(sample));
-        let area = self
-            .display
-            .pixels()
-            .segment(from, dot, op, &self.holes);
+        let area = self.display.pixels().segment(
+            self.turn.dot(from, PANEL),
+            self.turn.dot(dot, PANEL),
+            op,
+            &self.walls,
+        );
         self.dirty = self.dirty.join(area);
         let rest = self.rest.take();
         self.rest = Some(match rest {

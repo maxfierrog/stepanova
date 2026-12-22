@@ -153,6 +153,8 @@ Defined tags:
 | `Profile` | 16  | `LAYOUTS`| each kind of document's own panels |
 | `Profile` | 18  | `ZONE`   | the time zone's name, UTF-8        |
 | `Profile` | 20  | `STAYS`  | `[1]`: the zone does not follow    |
+| `Profile` | 22  | `LAMP`   | step 1 to 10, lit, boost: a byte each |
+| `Profile` | 24  | `LOCKED` | quarter turns, 0 to 3, a byte      |
 
 `Body`, `Edit`, `Head`, `Card`, `Link`, `Path`, `Portal`, `Buffer`,
 `Message` and `Hello` end with a map that has no defined tags.
@@ -188,7 +190,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 19. It is bumped by every change to any encoder, and
+`codec::REVISION` is 20. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -218,8 +220,10 @@ keep. The store's `FORMAT` line carries it.
 | 18       | each kind of document's own arrangement (`Profile`          |
 |          | `LAYOUTS`)                                                  |
 | 19       | the time zone the tablet is in (`Profile` `ZONE`, `STAYS`)  |
+| 20       | the front light and the rotation lock (`Profile` `LAMP`,    |
+|          | `LOCKED`)                                                   |
 
-The device store opens revisions 1 to 18 unchanged (`READS` in
+The device store opens revisions 1 to 19 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -734,7 +738,8 @@ Card fields are named by bits of a `uint16`, which are not extension tags:
 | ----- | -------- | ------------------------------------------------- |
 | clock | `uint`   | 0 hours 0 to 23, 1 hours 1 to 12; else 0          |
 | ext   | `ext`    | tags `THUMBS`, `OPEN`, `TIER`, `EFFORT`, `HAND`,  |
-|       |          | `PRESETS`, `USES`, `LAYOUTS`, `ZONE`, `STAYS`     |
+|       |          | `PRESETS`, `USES`, `LAYOUTS`, `ZONE`, `STAYS`,    |
+|       |          | `LAMP`, `LOCKED`                                  |
 
 `THUMBS` (what library thumbnails show) and `OPEN` (where documents open)
 each hold one raw byte: 0 for the first screen, 1 for the last. Both are
@@ -891,16 +896,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 19:
+revision, `blake3`, and a newline. At revision 20:
 
 ```
-stepanova-store 1 19 blake3
+stepanova-store 1 20 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-18 | rewritten for 19, then opens |
+| the line for a revision in `READS`, 1-19 | rewritten for 20, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 

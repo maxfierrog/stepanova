@@ -65,7 +65,6 @@ use crate::overlay::editor::Rearrangement;
 use crate::overlay::outline;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
-use crate::overlay::quick::Lamp;
 use crate::overlay::versions;
 use crate::ports::Cmd;
 use crate::ports::Location;
@@ -83,6 +82,7 @@ use crate::settings::server::Server;
 use crate::settings::sidebar;
 use crate::store::backup::Bond;
 use crate::ui::geom::Area;
+use crate::ui::geom::Facing;
 use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
 use crate::ui::ink::Nib;
@@ -164,7 +164,9 @@ pub(crate) struct App {
     shelf: Shelf,
     quick: bool,
     under: View,
-    lamp: Lamp,
+    panel: (i32, i32),
+    felt: Facing,
+    turn: Facing,
     view: View,
     desk: Desk,
 }
@@ -315,7 +317,9 @@ impl App {
     ) -> Self {
         Self {
             ports,
-            lamp: Lamp::at(light::level()),
+            felt: Facing::Up,
+            turn: Facing::Up,
+            panel: size,
             desk: Desk::new(profile.settings.asks)
                 .holding(profile.settings.hand),
             settings: Settings::new(profile),
@@ -346,7 +350,9 @@ impl App {
     /// to quit. Returns what should happen next, and how many strokes the
     /// open note held.
     pub(crate) fn run(mut self, reports: Receiver<Report>) -> (After, usize) {
+        light::set(self.settings.lamp().level());
         self.desk.arm(&self.ports);
+        self.turned(self.felt);
         self.seek();
         self.frame(vec![(self.area(), Class::Page)]);
         let thumbs = self.settings.thumbs();
@@ -458,7 +464,7 @@ impl App {
         );
         let asleep = self.asleep.take_if(|_| wakes)?;
         asleep.store(false, Ordering::SeqCst);
-        light::set(self.lamp.level());
+        light::set(self.settings.lamp().level());
         self.desk.arm(&self.ports);
         self.readings = Readings::take();
         self.seek = Instant::now();
@@ -494,6 +500,12 @@ impl App {
     }
 
     fn report(&mut self, report: Report) -> Damage {
+        let report = match report {
+            Report::Input(event) => {
+                Report::Input(event.seen(self.turn, self.panel))
+            },
+            report => report,
+        };
         let person = matches!(report, Report::Input(_) | Report::Tap(_));
         if self.asleep.is_some() && person {
             return self.stir(&report);
@@ -522,6 +534,7 @@ impl App {
             },
             Report::Input(Event::Fingers(0)) => self.release(),
             Report::Input(Event::Dab(at)) => self.dab(at),
+            Report::Input(Event::Turn(turn)) => self.turned(turn),
             Report::Input(Event::Power | Event::Cover(true)) => self.sleep(),
             Report::Input(Event::Palm) => {
                 self.grip = None;
@@ -925,8 +938,7 @@ impl App {
     fn adjust(&mut self, id: panes::Id) -> Damage {
         match id {
             panes::Id::Light(part) => {
-                self.lamp.tap(part);
-                light::set(self.lamp.level());
+                self.light(part);
             },
             panes::Id::Shutdown => self.after = Some(After::Shutdown),
             panes::Id::Restart => self.after = Some(After::Restart),
@@ -1068,6 +1080,51 @@ impl App {
         None
     }
 
+    /// Sets the front light as a tap on `id` of the light row has it.
+    fn light(&mut self, id: quick::Id) {
+        let lamp = quick::lit(self.settings.lamp(), id);
+        light::set(lamp.level());
+        self.ports
+            .profile(self.settings.light(lamp));
+    }
+
+    /// Locks the screen as it is turned, or lets it follow the way the
+    /// tablet is held again, which turns it at once.
+    fn lock(&mut self) -> Damage {
+        let turn = match self.settings.locked() {
+            None => Some(self.turn),
+            Some(_) => None,
+        };
+        self.ports
+            .profile(self.settings.lock(turn));
+        self.turned(self.felt)
+    }
+
+    /// Takes `turn` as the way the tablet is held, and turns the screen to
+    /// it unless it is locked: everything is laid out anew at the size it
+    /// has now.
+    fn turned(&mut self, turn: Facing) -> Damage {
+        self.felt = turn;
+        let turn = self
+            .settings
+            .locked()
+            .unwrap_or(turn);
+        if turn == self.turn {
+            return None;
+        }
+        let wide = (self.size.0, turn.size(self.panel).0);
+        self.turn = turn;
+        self.size = turn.size(self.panel);
+        self.outlined = false;
+        self.grip = None;
+        self.ports.show(Cmd::Turn(turn));
+        self.desk.widen(wide, &self.ports);
+        let thumbs = self.settings.thumbs();
+        self.shelf
+            .fill(&self.ports, self.size, thumbs);
+        Some((self.area(), Class::Page))
+    }
+
     fn settle(&mut self, id: quick::Id) -> Damage {
         match id {
             quick::Id::Tile(quick::Tile::Settings) => {
@@ -1075,8 +1132,7 @@ impl App {
                 return self.go(View::Settings);
             },
             quick::Id::Step(_) | quick::Id::Boost | quick::Id::Lamp => {
-                self.lamp.tap(id);
-                light::set(self.lamp.level());
+                self.light(id);
             },
             quick::Id::Tile(quick::Tile::Refresh) => {
                 self.quick = false;
@@ -1090,7 +1146,8 @@ impl App {
             quick::Id::Tile(quick::Tile::Sync) => {
                 self.ports.sync(self.shelf.docs());
             },
-            quick::Id::Tile(quick::Tile::Rotation) | quick::Id::Card => {},
+            quick::Id::Tile(quick::Tile::Rotation) => return self.lock(),
+            quick::Id::Card => {},
             quick::Id::Outside => self.quick = false,
         }
         None
@@ -1117,6 +1174,7 @@ impl App {
                 .is_some_and(|id| floater.contains(&id)),
             Report::Input(
                 Event::Fingers(_)
+                | Event::Turn(_)
                 | Event::Cover(_)
                 | Event::Leave
                 | Event::Power
@@ -1437,7 +1495,8 @@ impl App {
             charge: self.readings.charge,
             link: self.readings.link,
             now: self.readings.now,
-            lamp: self.lamp,
+            locked: self.settings.locked().is_some(),
+            lamp: self.settings.lamp(),
         }
     }
 
@@ -1762,6 +1821,44 @@ mod test {
             "docks while edited too"
         );
         assert!(arranging(&app));
+    }
+
+    #[test]
+    fn the_screen_turns_as_the_tablet_is_held_unless_it_is_locked() {
+        let (mut app, rx, tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        while rx.try_recv().is_ok() {}
+        act(&mut app, Event::Turn(Facing::Right).into());
+        assert_eq!(app.size, (2160, 1620), "laid out wide");
+        let told = rx
+            .try_iter()
+            .find_map(|input| match input {
+                Input::Cmd(Cmd::Turn(turn)) => Some(turn),
+                _ => None,
+            });
+        assert_eq!(told, Some(Facing::Right));
+        let undo = Id::from(panels::Id::Undo);
+        let at = app.scene.find(undo).expect("Undo");
+        let on = Facing::Right.panel(at, app.panel);
+        act(&mut app, Event::Tap(on).into());
+        assert_eq!(app.desk.len(), 0, "taps land where they are seen");
+        let lock = quick::Id::Tile(quick::Tile::Rotation);
+        app.settle(lock);
+        act(&mut app, Event::Turn(Facing::Up).into());
+        assert_eq!(app.size, (2160, 1620), "locked as it was");
+        let kept = tasks
+            .try_iter()
+            .find_map(|task| match task {
+                Task::Profile(profile) => profile.settings.locked,
+                _ => None,
+            });
+        assert_eq!(kept, Some(1), "for the next time too");
+        app.settle(lock);
+        assert_eq!(
+            app.size,
+            (1620, 2160),
+            "unlocked, it follows at once"
+        );
     }
 
     #[test]

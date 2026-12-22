@@ -489,6 +489,12 @@ impl Desk {
         self.arm(ports);
     }
 
+    /// As [`Sheet::widen`], telling the screen where the note is seen from.
+    pub(crate) fn widen(&mut self, (from, to): (i32, i32), ports: &Ports) {
+        self.sheet.widen(from, to);
+        self.show(ports);
+    }
+
     /// Tells the screen what the pen does: nothing unless the note can be
     /// written on. The cutoff is put down while it cannot cut.
     pub(crate) fn arm(&mut self, ports: &Ports) {

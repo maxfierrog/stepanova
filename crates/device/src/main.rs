@@ -52,6 +52,7 @@ mod os {
     pub(crate) mod network;
     pub(crate) mod power;
     pub(crate) mod random;
+    pub(crate) mod rotation;
     pub(crate) mod sleep;
     pub(crate) mod takeover;
     mod vendor;
@@ -118,6 +119,7 @@ use os::display::Display;
 use os::input::listen;
 use os::log::say;
 use os::power;
+use os::rotation;
 use os::takeover;
 use os::takeover::Takeover;
 use ports::Cmd;
@@ -178,6 +180,7 @@ fn main() -> Result<()> {
     let (reports, inbox) = channel();
     let (tasks, queue) = channel();
     listen(size.0, size.1, inputs.clone(), reports.clone())?;
+    rotation::listen(reports.clone());
     let saving = reports.clone();
     let telling = Box::new(move |doc, why| {
         let _ = saving.send(Report::Saving(doc, why));

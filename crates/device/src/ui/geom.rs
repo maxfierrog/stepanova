@@ -14,6 +14,25 @@ pub(crate) const PANEL: (i32, i32) = (1620, 2160);
 /// A point with a radius, in pixels: one stamp of a stroke.
 pub(crate) type Dot = (Point, i32);
 
+/* ENUMERATIONS */
+
+/// How the screen is turned on the panel, as the person holds the tablet:
+/// which of the panel's edges is the top of what they see. The app works
+/// in the screen's coordinates; the screen thread and the input readers
+/// turn them to and from the panel's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Facing {
+    /// The panel's top: as the panel is made, portrait.
+    #[default]
+    Up,
+    /// The panel's right edge: the tablet turned a quarter to the left.
+    Right,
+    /// The panel's bottom: upside down.
+    Down,
+    /// The panel's left edge: the tablet turned a quarter to the right.
+    Left,
+}
+
 /* API STRUCTURES */
 
 /// A position on the panel, in pixels.
@@ -30,6 +49,92 @@ pub(crate) struct Area {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Facing {
+    /// Every turn, a quarter more each, clockwise.
+    pub(crate) const ALL: [Facing; 4] = [
+        Facing::Up,
+        Facing::Right,
+        Facing::Down,
+        Facing::Left,
+    ];
+
+    /// The screen's size, as turned, on a panel `panel` wide and high.
+    pub(crate) fn size(self, panel: (i32, i32)) -> (i32, i32) {
+        match self {
+            Facing::Up | Facing::Down => panel,
+            Facing::Right | Facing::Left => (panel.1, panel.0),
+        }
+    }
+
+    /// Where the screen's point `p` lies on a panel `panel` wide and high.
+    pub(crate) fn panel(self, p: Point, (w, h): (i32, i32)) -> Point {
+        match self {
+            Facing::Right => Point::new(w - 1 - p.y, p.x),
+            Facing::Down => Point::new(w - 1 - p.x, h - 1 - p.y),
+            Facing::Left => Point::new(p.y, h - 1 - p.x),
+            Facing::Up => p,
+        }
+    }
+
+    /// Where the panel's point `p` lies on the screen, on a panel `panel`
+    /// wide and high.
+    pub(crate) fn screen(self, p: Point, (w, h): (i32, i32)) -> Point {
+        match self {
+            Facing::Right => Point::new(p.y, w - 1 - p.x),
+            Facing::Down => Point::new(w - 1 - p.x, h - 1 - p.y),
+            Facing::Left => Point::new(h - 1 - p.y, p.x),
+            Facing::Up => p,
+        }
+    }
+
+    /// The panel's pixels under the screen's area `a`.
+    pub(crate) fn area(self, a: Area, panel: (i32, i32)) -> Area {
+        let Some((x0, y0, x1, y1)) = a.bounds() else {
+            return a;
+        };
+        let (p, q) = (
+            self.panel(Point::new(x0, y0), panel),
+            self.panel(Point::new(x1, y1), panel),
+        );
+        Area::new(
+            p.x.min(q.x),
+            p.y.min(q.y),
+            p.x.max(q.x),
+            p.y.max(q.y),
+        )
+    }
+
+    /// The screen's dot `dot` as the panel shows it.
+    pub(crate) fn dot(self, (at, r): Dot, panel: (i32, i32)) -> Dot {
+        (self.panel(at, panel), r)
+    }
+
+    /// The pixels `src` of the screen's area `area`, row by row, laid out
+    /// as the panel holds them, and the panel's area they cover.
+    pub(crate) fn pixels(
+        self,
+        area: Area,
+        src: &[u32],
+        panel: (i32, i32),
+    ) -> (Area, Vec<u32>) {
+        let turned = self.area(area, panel);
+        let (Some((ax, ay, ..)), Some((x0, y0, x1, y1))) =
+            (area.bounds(), turned.bounds())
+        else {
+            return (turned, Vec::new());
+        };
+        let width = area.size().0;
+        let pixels = (y0..=y1)
+            .flat_map(|y| (x0..=x1).map(move |x| Point::new(x, y)))
+            .map(|p| {
+                let s = self.screen(p, panel);
+                src[((s.y - ay) * width + s.x - ax) as usize]
+            })
+            .collect();
+        (turned, pixels)
+    }
+}
 
 impl Point {
     /// The point at `(x, y)`.
@@ -150,6 +255,40 @@ impl Area {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn turns_map_the_screen_onto_the_panel_and_back() {
+        let panel = (6, 4);
+        Facing::ALL
+            .into_iter()
+            .for_each(|turn| {
+                let (w, h) = turn.size(panel);
+                (0..h).for_each(|y| {
+                    (0..w).for_each(|x| {
+                        let p = Point::new(x, y);
+                        let on = turn.panel(p, panel);
+                        assert!(
+                            on.x < panel.0 && on.y < panel.1,
+                            "{turn:?} {p:?}"
+                        );
+                        assert_eq!(turn.screen(on, panel), p, "{turn:?}");
+                    });
+                });
+            });
+        let top = Facing::Right.panel(Point::new(0, 0), panel);
+        assert_eq!(
+            top,
+            Point::new(5, 0),
+            "the screen's corner at the top right"
+        );
+        let area = Area::sized(1, 1, 2, 1);
+        let (turned, pixels) = Facing::Right.pixels(area, &[7, 8], panel);
+        assert_eq!(turned, Facing::Right.area(area, panel));
+        let first = Facing::Right.panel(Point::new(1, 1), panel);
+        let (x0, y0, ..) = turned.bounds().unwrap();
+        let at = ((first.y - y0) * turned.size().0 + first.x - x0) as usize;
+        assert_eq!(pixels[at], 7, "each pixel where its point lands");
+    }
 
     #[test]
     fn join_covers_both() {

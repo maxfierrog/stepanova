@@ -27,12 +27,6 @@ const OFF: u32 = 4;
 
 /* IMPLEMENTATIONS */
 
-/// The current brightness as a fraction of the maximum, if there is a
-/// light: none while it is powered down.
-pub(crate) fn level() -> Option<f32> {
-    shown(&light(Path::new(LIGHTS))?)
-}
-
 /// Sets the brightness to `fraction` of the maximum, if there is a light,
 /// powering it up for any brightness and down for none.
 pub(crate) fn set(fraction: f32) {
@@ -61,15 +55,6 @@ fn light(root: &Path) -> Option<PathBuf> {
     });
     let at = front.unwrap_or_default();
     (at < lights.len()).then(|| lights.swap_remove(at))
-}
-
-/// The brightness of the backlight `dir` as a fraction of its maximum,
-/// none while it is powered down.
-fn shown(dir: &Path) -> Option<f32> {
-    let max = read(dir, "max_brightness")?;
-    let now = read(dir, "brightness")?;
-    let powered = read(dir, "bl_power").is_none_or(|power| power == ON);
-    Some(if powered { now as f32 / max.max(1) as f32 } else { 0.0 })
 }
 
 /// Sets the backlight `dir` to `fraction` of its maximum: the brightness
@@ -113,12 +98,9 @@ mod test {
         let front = light("rm_frontlight", 2047, OFF);
         let dir = super::light(&root).unwrap();
         assert_eq!(dir, front, "the front light, not the keyboard's");
-        assert_eq!(shown(&dir), Some(0.0), "dark while powered down");
         put(&dir, 0.5).unwrap();
         assert_eq!(read(&dir, "brightness"), Some(1024));
         assert_eq!(read(&dir, "bl_power"), Some(ON), "powered up");
-        let half = shown(&dir).unwrap();
-        assert!((half - 0.5).abs() < 0.01, "{half}");
         put(&dir, 0.0).unwrap();
         assert_eq!(read(&dir, "bl_power"), Some(OFF), "powered down");
         fs::remove_dir_all(root).unwrap();

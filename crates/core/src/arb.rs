@@ -8,6 +8,7 @@
 
 use proptest::collection::btree_map;
 use proptest::collection::vec;
+use proptest::option;
 use proptest::prelude::*;
 
 use std::sync::Arc;
@@ -58,10 +59,12 @@ use crate::portal::Stamped;
 use crate::profile::Clock;
 use crate::profile::Docked;
 use crate::profile::Hand;
+use crate::profile::Lamp;
 use crate::profile::Layout;
 use crate::profile::Open;
 use crate::profile::Preset;
 use crate::profile::Profile;
+use crate::profile::STEPS;
 use crate::profile::Settings;
 use crate::richtext::Block;
 use crate::richtext::Inline;
@@ -414,13 +417,17 @@ fn profile() -> impl Strategy<Value = Profile> {
         0..4,
     );
     let made = (vec(preset, 0..4), vec(layout, 0..4), uses);
-    let zone = (".{0,12}", any::<bool>());
+    let lamp = (any::<bool>(), 1..=STEPS, any::<bool>())
+        .prop_map(|(boost, step, on)| Lamp { boost, step, on });
+    let zone = (".{0,12}", any::<bool>(), option::of(0..4u8), lamp);
     (open(), open(), clock, asks, hand, made, zone).prop_map(
         |(thumbs, open, clock, asks, hand, made, zone)| Profile {
             settings: Settings {
                 thumbs,
                 open,
+                locked: zone.2,
                 roams: zone.1,
+                lamp: zone.3,
                 clock,
                 asks,
                 hand,

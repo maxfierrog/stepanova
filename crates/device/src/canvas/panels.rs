@@ -82,6 +82,10 @@ const TOOLS: [Tool; 4] = [
 const RULE: Slot<'static> = Slot::Item(Item::Rule);
 const THIN: f32 = 12.0;
 const PAGE: f32 = 72.0;
+/// The most items a panel may have, so that it stays on the screen,
+/// however that is turned, and off the status indicator, with a tool's
+/// parameters open, or a place between every two items.
+pub(crate) const LONGEST: usize = 11;
 /// How far the top panel keeps from the corner beside it: clear of the
 /// status indicator, on whichever side that is.
 const CORNER: i32 = STATUS.0 + 2 * INSET.0 + 14;
@@ -511,7 +515,7 @@ pub(crate) fn docked(
     merge(&mut rest, Panel { items, edge });
     let fits = rest
         .iter()
-        .all(|panel| panel.items.len() <= panel.edge.most());
+        .all(|panel| panel.items.len() <= LONGEST);
     (edge != from && fits).then_some(rest)
 }
 
@@ -724,16 +728,6 @@ impl Edge {
         match self {
             Edge::Left | Edge::Right => Axis::Vertical,
             Edge::Top => Axis::Horizontal,
-        }
-    }
-
-    /// The most items a panel on this edge may have, so that it stays on the
-    /// screen, and off the status indicator, with a tool's parameters open, or
-    /// a place between every two items.
-    pub(crate) fn most(self) -> usize {
-        match self {
-            Edge::Left | Edge::Right => 15,
-            Edge::Top => 11,
         }
     }
 }
@@ -1445,10 +1439,12 @@ mod test {
                 placing: true,
             }),
         ];
+        let sizes = [(1620, 2160), (2160, 1620)];
         [Edge::Top, Edge::Left, Edge::Right]
             .into_iter()
-            .for_each(|edge| {
-                let items = vec![Item::Tool(Tool::Pen); edge.most()];
+            .flat_map(|edge| sizes.map(|size| (edge, size)))
+            .for_each(|(edge, size)| {
+                let items = vec![Item::Tool(Tool::Pen); LONGEST];
                 let panel = [Panel { items, edge }];
                 held.into_iter()
                     .for_each(|editing| {
@@ -1459,7 +1455,6 @@ mod test {
                             past: false,
                             editing,
                         };
-                        let size = (1620, 2160);
                         let frame = frame(size, (&kit, &panel), &state, edge);
                         let (x, y, ..) = frame.unwrap().bounds().unwrap();
                         assert!(

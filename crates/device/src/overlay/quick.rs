@@ -9,6 +9,8 @@
 
 use std::hash::Hash;
 use stepanova_core::profile::Clock;
+use stepanova_core::profile::Lamp;
+use stepanova_core::profile::STEPS;
 
 use crate::os::battery::Charge;
 use crate::os::clock::Now;
@@ -53,9 +55,6 @@ const TILES: [Tile; 6] = [
 ];
 const CARD: (i32, i32) = (640, 637);
 /// The light row's steps.
-pub(crate) const STEPS: u8 = 10;
-
-const NORMAL: f32 = 0.8;
 /// How wide a tile's name may be.
 const NAME: i32 = 152;
 
@@ -88,14 +87,6 @@ pub(crate) enum Tile {
 
 /* API STRUCTURES */
 
-/// The front light as the light row sets it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Lamp {
-    pub(crate) boost: bool,
-    pub(crate) step: u8,
-    pub(crate) on: bool,
-}
-
 /// What quick settings shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Facts {
@@ -103,45 +94,30 @@ pub(crate) struct Facts {
     pub(crate) charge: Option<Charge>,
     pub(crate) clock: Clock,
     pub(crate) link: Link,
+    pub(crate) locked: bool,
     pub(crate) lamp: Lamp,
     pub(crate) now: Now,
 }
 
 /* IMPLEMENTATIONS */
 
-impl Lamp {
-    /// The lamp at a brightness, given as a fraction of the maximum.
-    pub(crate) fn at(level: Option<f32>) -> Self {
-        let level = level.unwrap_or(0.0);
-        let steps = (level / NORMAL * f32::from(STEPS)).round() as u8;
-        Self {
-            step: steps.clamp(1, STEPS),
-            on: level > 0.0,
-            boost: false,
-        }
-    }
-
-    /// The brightness, as a fraction of the maximum. Boost raises the whole
-    /// step table to full brightness at the top step.
-    pub(crate) fn level(&self) -> f32 {
-        if !self.on {
-            return 0.0;
-        }
-        let top = if self.boost { 1.0 } else { NORMAL };
-        top * f32::from(self.step) / f32::from(STEPS)
-    }
-
-    /// Applies a tap on the light row.
-    pub(crate) fn tap(&mut self, id: Id) {
-        match id {
-            Id::Step(step) => {
-                self.step = step;
-                self.on = true;
-            },
-            Id::Boost => self.boost ^= true,
-            Id::Lamp => self.on ^= true,
-            _ => {},
-        }
+/// `lamp` after a tap on widget `id` of the light row.
+pub(crate) fn lit(lamp: Lamp, id: Id) -> Lamp {
+    match id {
+        Id::Boost => Lamp {
+            boost: !lamp.boost,
+            ..lamp
+        },
+        Id::Lamp => Lamp {
+            on: !lamp.on,
+            ..lamp
+        },
+        Id::Step(step) => Lamp {
+            on: true,
+            step,
+            ..lamp
+        },
+        _ => lamp,
     }
 }
 
@@ -170,6 +146,7 @@ where
             let on = match tile {
                 Tile::Airplane => facts.link == Link::Airplane,
                 Tile::Wifi => facts.link != Link::Airplane,
+                Tile::Rotation => facts.locked,
                 _ => false,
             };
             self::tile(scene, *tile, area, on);
@@ -399,7 +376,8 @@ mod test {
 
     fn facts() -> Facts {
         Facts {
-            lamp: Lamp::at(Some(0.48)),
+            lamp: Lamp::default(),
+            locked: false,
             charge: Some(Charge::Charging),
             clock: Clock::Full,
             now: Now::default(),
@@ -436,14 +414,14 @@ mod test {
 
     #[test]
     fn the_lamp_steps_and_boosts() {
-        let mut lamp = Lamp::at(Some(0.48));
-        assert_eq!((lamp.on, lamp.step), (true, 6));
-        lamp.tap(Id::Step(10));
-        assert!((lamp.level() - 0.8).abs() < 1e-6);
-        lamp.tap(Id::Boost);
-        assert!((lamp.level() - 1.0).abs() < 1e-6);
-        lamp.tap(Id::Lamp);
-        assert_eq!(lamp.level(), 0.0);
-        assert!(!Lamp::at(None).on);
+        let dark = Lamp::default();
+        assert_eq!(dark.level(), 0.0);
+        let bright = lit(dark, Id::Step(10));
+        assert!((bright.level() - 0.8).abs() < 1e-6);
+        let boosted = lit(bright, Id::Boost);
+        assert!((boosted.level() - 1.0).abs() < 1e-6);
+        let out = lit(boosted, Id::Lamp);
+        assert_eq!(out.level(), 0.0);
+        assert_eq!(lit(out, Id::Lamp), boosted, "as it was");
     }
 }

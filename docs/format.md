@@ -968,6 +968,16 @@ aside or `.old` files.
 | ------------ | ----------------------------------------------- |
 | `objects/`   | objects, laid out as in the device store        |
 | `server.db`  | SQLite tables, with its write-ahead log files   |
+| `id`         | the server's identity: 16 raw random bytes      |
+| `tls.der`    | its self-signed TLS certificate, DER            |
+| `tls.key`    | the certificate's private key, PKCS#8 DER, 0600 |
+
+`id`, `tls.der` and `tls.key` are made the first time the directory is
+opened, each written whole or not at all, and never again: a file that
+exists but cannot be read stops the server rather than make a new one,
+since a new identity makes every device take the server for another and
+send it everything again, and a new certificate is one no device has
+pinned. A device's fingerprint of the server is the hash of `tls.der`.
 
 The database runs with `journal_mode = WAL` and `synchronous = FULL`.
 `PRAGMA user_version` records the tables' layout (`LAYOUT` in
@@ -1007,6 +1017,13 @@ newer layout is refused.
 | `feed`  | `seq`  | INTEGER, key    | autoincrement                      |
 |         | `doc`  | BLOB            | `DocID`                            |
 |         | `item` | BLOB            | `Item`, unsealed                   |
+| `devices` | `device` | BLOB, key   | `DeviceID`, `raw 16`               |
+|         | `token` | BLOB           | `Hash` of the token it was granted |
+
+A device is answered once paired: pairing grants it a token, kept in
+`devices` as its hash under the device's identity, and the device sends
+the token with every request;
+`revoke` deletes its row.
 
 A stored `Card`, `Mint` or `Item` must decode with no bytes left over.
 

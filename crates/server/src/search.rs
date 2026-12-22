@@ -142,11 +142,13 @@ fn query(text: &str) -> Option<String> {
 }
 
 /// `snippet`, its matched words between [`OPEN`] and [`CLOSE`], as the
-/// snippet without them and the ranges of its characters they marked.
+/// snippet without them, on one line (each break in it a space), and the
+/// ranges of its characters they marked.
 fn marked(snippet: &str) -> (String, Vec<(u32, u32)>) {
     let text: String = snippet
         .chars()
         .filter(|ch| ![OPEN, CLOSE].contains(ch))
+        .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
         .collect();
     let mut start = None;
     let marks = snippet
@@ -174,8 +176,8 @@ mod test {
 
     #[test]
     fn snippets_give_their_matches_as_character_ranges() {
-        let (text, marks) = marked("an \u{2}outer\u{3} mésure \u{2}x\u{3}");
-        assert_eq!(text, "an outer mésure x");
+        let (text, marks) = marked("an \u{2}outer\u{3}\nmésure \u{2}x\u{3}");
+        assert_eq!(text, "an outer mésure x", "on one line");
         assert_eq!(marks, [(3, 8), (16, 17)]);
         assert_eq!(
             query("  outer \"measure "),

@@ -4,7 +4,9 @@
 //! indicator, centred, like every overlay. It shows the battery and the time,
 //! the light row (the lamp switch, ten equal steps, and boost), and six tiles:
 //! Wi-Fi, Airplane, Rotation lock, Refresh, Sync, and Settings. Filled means
-//! on: for the rotation lock, that the screen keeps its orientation.
+//! on: for the rotation lock, that the screen keeps its orientation. Wi-Fi's
+//! is wide, as it says which network the tablet is on and how it stands, and
+//! it leads to the others.
 //! While it is open the whole screen is chrome; a tap outside closes it.
 
 use std::hash::Hash;
@@ -25,6 +27,7 @@ use crate::ui::token::DISPLAY;
 use crate::ui::token::FILL_EMPTY;
 use crate::ui::token::FILL_INVERSE;
 use crate::ui::token::FILL_LEVEL;
+use crate::ui::token::HEADING;
 use crate::ui::token::ICON_DEFAULT;
 use crate::ui::token::ICON_INVERSE;
 use crate::ui::token::LINE_STRONG;
@@ -45,18 +48,22 @@ use crate::ui::widget;
 
 /* CONSTANTS */
 
-const TILES: [Tile; 6] = [
-    Tile::Wifi,
-    Tile::Airplane,
-    Tile::Rotation,
-    Tile::Refresh,
-    Tile::Sync,
-    Tile::Settings,
+/// The tiles but Wi-Fi's, each with its column and row.
+const TILES: [(Tile, i32, i32); 5] = [
+    (Tile::Airplane, 3, 0),
+    (Tile::Rotation, 0, 1),
+    (Tile::Refresh, 1, 1),
+    (Tile::Sync, 2, 1),
+    (Tile::Settings, 3, 1),
 ];
-const CARD: (i32, i32) = (640, 637);
-/// The light row's steps.
+const CARD: (i32, i32) = (800, 637);
+/// How big a tile is, and how far apart the columns are.
+const TILE: (i32, i32) = (173, 160);
+const COLUMN: i32 = 189;
+/// How far apart the light row's steps are.
+const STRIDE: f32 = 58.4;
 /// How wide a tile's name may be.
-const NAME: i32 = 152;
+const NAME: i32 = 140;
 
 /* ENUMERATIONS */
 
@@ -124,9 +131,14 @@ pub(crate) fn lit(lamp: Lamp, id: Id) -> Lamp {
     }
 }
 
-/// Adds quick settings over everything else on a `size` screen.
-pub(crate) fn view<I>(scene: &mut Scene<I>, size: (i32, i32), facts: &Facts)
-where
+/// Adds quick settings over everything else on a `size` screen, `wifi` the
+/// network the tablet is on, or Wi-Fi itself, and how it stands.
+pub(crate) fn view<I>(
+    scene: &mut Scene<I>,
+    size: (i32, i32),
+    facts: &Facts,
+    wifi: (&str, &str),
+) where
     I: Copy + Eq + Hash + From<Id>,
 {
     let x = (size.0 - CARD.0) / 2;
@@ -138,25 +150,21 @@ where
         |dx: i32, dy: i32, w: i32, h: i32| Area::sized(x + dx, y + dy, w, h);
     battery(scene, facts, &at);
     clock(scene, facts.now, facts.clock, &at);
-    fill(scene, id, at(30, 157, 580, 2), LINE_SUBTLE, 0.0);
+    fill(scene, id, at(30, 157, 740, 2), LINE_SUBTLE, 0.0);
     light(scene, facts.lamp, &at);
+    let place = |col, row| (30 + col * COLUMN, 267 + row * 176);
+    let (x, y) = place(0, 0);
+    network(scene, at(x, y, 2 * COLUMN + TILE.0, TILE.1), wifi);
     TILES
         .iter()
-        .enumerate()
-        .for_each(|(n, tile)| {
-            let (col, row) = (n as i32 % 3, n as i32 / 3);
-            let area = at(30 + col * 196, 267 + row * 176, 180, 160);
+        .for_each(|(tile, col, row)| {
+            let (x, y) = place(*col, *row);
             let on = match tile {
                 Tile::Airplane => facts.link == Link::Airplane,
-                Tile::Wifi => facts.link != Link::Airplane,
                 Tile::Rotation => facts.locked,
                 _ => false,
             };
-            let name = match tile {
-                Tile::Wifi if facts.seeks => "Joining\u{2026}",
-                tile => tile.label(),
-            };
-            self::tile(scene, (*tile, name), area, on);
+            self::tile(scene, *tile, at(x, y, TILE.0, TILE.1), on);
         });
 }
 
@@ -252,7 +260,7 @@ where
     label(
         scene,
         id,
-        at(380, 42, 230, 53),
+        at(540, 42, 230, 53),
         &time,
         TITLE,
         text,
@@ -262,7 +270,7 @@ where
     label(
         scene,
         id,
-        at(380, 99, 230, 27),
+        at(540, 99, 230, 27),
         &date,
         CAPTION,
         text,
@@ -287,8 +295,8 @@ where
         lamps,
     );
     (1..=STEPS).for_each(|step| {
-        let x = 114 + (f32::from(step - 1) * 42.44).round() as i32;
-        let area = at(x, 191, 30, 44);
+        let x = 114 + (f32::from(step - 1) * STRIDE).round() as i32;
+        let area = at(x, 191, 46, 44);
         let shade = match lamp.lights(step) {
             true => FILL_LEVEL,
             false => FILL_EMPTY,
@@ -297,7 +305,7 @@ where
         fill(scene, id, area, shade, RADIUS_S);
         scene.target(id, area.grow(6));
     });
-    let (x, y, _, _) = at(550, 183, 60, 60)
+    let (x, y, _, _) = at(710, 183, 60, 60)
         .bounds()
         .unwrap_or_default();
     let boosts = (Icon::BoostOn, Icon::Boost);
@@ -310,12 +318,30 @@ where
     );
 }
 
-fn tile<I>(
-    scene: &mut Scene<I>,
-    (tile, name): (Tile, &str),
-    area: Area,
-    on: bool,
-) where
+/// The Wi-Fi tile filling `area`: the network it is on, and how it stands.
+fn network<I>(scene: &mut Scene<I>, area: Area, (name, says): (&str, &str))
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let id = Id::Tile(Tile::Wifi).into();
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let wide = area.size().0 - 44;
+    fill(scene, id, area, PAPER, RADIUS_L);
+    ring(scene, id, area, LINE_SUBTLE, STROKE_DEFAULT);
+    let icon = Look::Icon {
+        color: ICON_DEFAULT,
+        icon: Tile::Wifi.icon(),
+    };
+    scene.push(id, Area::sized(x + 22, y + 22, 40, 40), icon);
+    let at = Area::sized(x + 22, y + 70, wide, 41);
+    widget::text(scene, id, at, name, HEADING, TEXT_PRIMARY);
+    let at = Area::sized(x + 22, y + 113, wide, 31);
+    widget::text(scene, id, at, says, SMALL, TEXT_SECONDARY);
+    scene.target(id, area);
+}
+
+fn tile<I>(scene: &mut Scene<I>, tile: Tile, area: Area, on: bool)
+where
     I: Copy + Eq + Hash + From<Id>,
 {
     let id = Id::Tile(tile).into();
@@ -340,7 +366,7 @@ fn tile<I>(
         Area::sized(x + inset, y + inset, 40, 40),
         icon,
     );
-    let lines = widget::wrap(name, kind, NAME, 2);
+    let lines = widget::wrap(tile.label(), kind, NAME, 2);
     lines
         .iter()
         .rev()
@@ -408,27 +434,36 @@ mod test {
     #[test]
     fn the_card_floats_centred_and_closes_from_outside() {
         let mut scene: Scene<Id> = Scene::new();
-        view(&mut scene, (1620, 2160), &facts());
+        let wifi = ("Home", "Connected");
+        view(&mut scene, (1620, 2160), &facts(), wifi);
         assert_eq!(scene.hit(Point::new(100, 100)), Some(Id::Outside));
         assert_eq!(scene.hit(Point::new(800, 900)), Some(Id::Card));
-        assert_eq!(scene.hit(Point::new(550, 975)), Some(Id::Lamp));
-        assert_eq!(scene.hit(Point::new(619, 975)), Some(Id::Step(1)));
-        assert_eq!(scene.hit(Point::new(1067, 975)), Some(Id::Boost));
-        let refresh = scene.hit(Point::new(610, 1286));
-        assert_eq!(refresh, Some(Id::Tile(Tile::Refresh)));
+        assert_eq!(scene.hit(Point::new(470, 975)), Some(Id::Lamp));
+        assert_eq!(scene.hit(Point::new(545, 975)), Some(Id::Step(1)));
+        assert_eq!(scene.hit(Point::new(1150, 975)), Some(Id::Boost));
+        let tile = |x, y| scene.hit(Point::new(x, y));
+        assert_eq!(tile(720, 1286), Some(Id::Tile(Tile::Refresh)));
+        assert_eq!(
+            tile(980, 1110),
+            Some(Id::Tile(Tile::Wifi)),
+            "it is wide"
+        );
+        assert_eq!(tile(1020, 1110), Some(Id::Tile(Tile::Airplane)));
         assert_eq!(scene.holes(), &[Area::sized(0, 0, 1620, 2160)]);
     }
 
     #[test]
     fn every_tiles_name_fits_it() {
-        TILES.iter().for_each(|tile| {
-            let lines = widget::wrap(tile.label(), SMALL_STRONG, NAME, 2);
-            assert_eq!(
-                lines.join(" "),
-                tile.label(),
-                "whole, in two lines"
-            );
-        });
+        TILES
+            .iter()
+            .for_each(|(tile, ..)| {
+                let lines = widget::wrap(tile.label(), SMALL_STRONG, NAME, 2);
+                assert_eq!(
+                    lines.join(" "),
+                    tile.label(),
+                    "whole, in two lines"
+                );
+            });
     }
 
     #[test]

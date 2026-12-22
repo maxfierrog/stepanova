@@ -310,7 +310,7 @@ fn grey(level: u8) -> u32 {
 /// longest cut that fits is found by bisection, so a long title is shaped
 /// a handful of times, not once per character.
 fn fit(text: &str, kind: Type, width: f32) -> Line {
-    let whole = Line::new(text, kind.size, kind.weight);
+    let whole = Line::set(kind.face, text, kind.size, kind.weight);
     if whole.width <= width {
         return whole;
     }
@@ -318,7 +318,7 @@ fn fit(text: &str, kind: Type, width: f32) -> Line {
     let cut = |n: usize| {
         let kept: String = chars[..n].iter().collect();
         let cut = format!("{}{ELLIPSIS}", kept.trim_end());
-        Line::new(&cut, kind.size, kind.weight)
+        Line::set(kind.face, &cut, kind.size, kind.weight)
     };
     let lengths: Vec<usize> = (0..chars.len()).collect();
     let fits = lengths.partition_point(|n| cut(*n).width <= width);

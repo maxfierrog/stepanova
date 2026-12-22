@@ -6,11 +6,11 @@
 //! applies a key to a line of text. Shift capitalises the next letter only,
 //! and its key is filled while on, as every toggle is. "123" switches to a
 //! layer of digits and symbols on the letters' grid, the period in Shift's
-//! place, and "ABC" back. The board around the keys takes the taps that
-//! miss them, so none falls through to what lies under it. [`Typing`] is
-//! what every field
-//! that types shares: the keyboard, whether it is up, and the room it
-//! leaves.
+//! place, "#+=" from there to the symbols left, and "ABC" back. The keys
+//! are centred on a screen wider than they are, and the board around them
+//! takes the taps that miss them, so none falls through to what lies under
+//! it. [`Typing`] is what every field that types shares: the keyboard,
+//! whether it is up, and the room it leaves.
 
 use std::hash::Hash;
 use std::mem;
@@ -37,9 +37,11 @@ pub(crate) const HEIGHT: i32 = 514;
 
 const SYMBOL: Type = Type::new(36.0, 400.0);
 const LETTER: Type = Type::new(40.0, 400.0);
-/// The letters' rows, and the digits' and symbols' in their places.
-const ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+/// The rows of each layer, those of the digits and the symbols in the
+/// letters' places: between them, every character of a password.
+const LETTERS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
 const DIGITS: [&str; 3] = ["1234567890", "-/:;()&@\"", ",?!'_[]"];
+const SYMBOLS: [&str; 3] = ["1234567890", "#$%^*+=~`", "\\|{}<>_"];
 const ACTION: f32 = 304.8;
 const SPACE: f32 = 859.2;
 const WIDE: f32 = 225.6;
@@ -48,6 +50,8 @@ const INDENT: f32 = 79.2;
 const TALL: i32 = 104;
 const SIDE: f32 = 24.0;
 const RULE: i32 = 2;
+/// How wide the keys are together, their margins with them.
+const BOARD: i32 = 1620;
 const TOP: i32 = 28;
 const GAP: f32 = 12.0;
 
@@ -64,11 +68,22 @@ pub(crate) enum Key {
     Back,
     /// Switches between letters, and digits and symbols.
     Digits,
+    /// Switches between the digits, and the symbols fewer lines need.
+    Symbols,
     Space,
     /// The screen's action, such as Search.
     Action,
     /// The board around the keys: types nothing.
     Board,
+}
+
+/// The characters the keys type.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Layer {
+    #[default]
+    Letters,
+    Symbols,
+    Digits,
 }
 
 /// What a press did to the line of text.
@@ -84,11 +99,11 @@ pub(crate) enum Typed {
 
 /* API STRUCTURES */
 
-/// The keyboard's state: whether it shows digits and symbols rather than
-/// letters, and whether the next letter is capitalised.
+/// The keyboard's state: what its keys type, and whether the next letter is
+/// capitalised.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Keyboard {
-    digits: bool,
+    layer: Layer,
     shift: bool,
 }
 
@@ -125,8 +140,9 @@ impl Keyboard {
                 self.shift = !self.shift;
                 Typed::Nothing
             },
-            Key::Digits => {
-                (self.digits, self.shift) = (!self.digits, false);
+            Key::Symbols | Key::Digits => {
+                self.layer = self.layer.after(key);
+                self.shift = false;
                 Typed::Nothing
             },
             Key::Action => Typed::Done,
@@ -154,10 +170,13 @@ impl Keyboard {
         scene.hole(board);
         let rule = Look::fill(LINE_DEFAULT, 0.0);
         scene.push(id, Area::sized(0, top, size.0, RULE), rule);
-        layout(self.digits)
+        let left = (size.0 - BOARD) / 2;
+        self.layer
+            .layout()
             .into_iter()
             .for_each(|(key, x, row, width)| {
-                let y = top + RULE + TOP + row * (TALL + GAP as i32);
+                let (x, y) = (left + x, row * (TALL + GAP as i32));
+                let y = top + RULE + TOP + y;
                 let area = Area::sized(x, y, width, TALL);
                 self.key(scene, wrap(key), key, area, action);
             });
@@ -173,8 +192,14 @@ impl Typing {
     /// Raises the keyboard on its digits and symbols if `digits`, else on
     /// its letters: as the field typed into is likeliest to need.
     pub(crate) fn open(&mut self, digits: bool) {
-        self.keyboard.digits = digits;
-        self.keyboard.shift = false;
+        let layer = match digits {
+            false => Layer::Letters,
+            true => Layer::Digits,
+        };
+        self.keyboard = Keyboard {
+            layer,
+            shift: false,
+        };
         self.up = true;
     }
 
@@ -254,8 +279,14 @@ impl Keyboard {
             Key::Char(c) => (c.to_string(), LETTER),
             Key::Shift => ("⇧".to_owned(), SYMBOL),
             Key::Back => ("⌫".to_owned(), SYMBOL),
-            Key::Digits if self.digits => ("ABC".to_owned(), BODY),
-            Key::Digits => ("123".to_owned(), BODY),
+            Key::Digits if self.layer == Layer::Letters => {
+                ("123".to_owned(), BODY)
+            },
+            Key::Symbols if self.layer == Layer::Symbols => {
+                ("123".to_owned(), BODY)
+            },
+            Key::Symbols => ("#+=".to_owned(), BODY),
+            Key::Digits => ("ABC".to_owned(), BODY),
             Key::Space => ("space".to_owned(), BODY),
             Key::Action => (action.to_owned(), BODY_STRONG),
             Key::Board => (String::new(), BODY),
@@ -269,57 +300,61 @@ impl Keyboard {
     }
 }
 
-/// Every key, letters or `digits` and symbols, with its left edge, its row
-/// from the top, and its width. Digits and symbols take the letters'
-/// places; the period, which addresses need most, takes Shift's.
-fn layout(digits: bool) -> Vec<(Key, i32, i32, i32)> {
-    let chars = if digits { DIGITS } else { ROWS };
-    let letters = |row: usize, start: f32| {
-        chars[row]
-            .chars()
-            .enumerate()
-            .map(move |(n, c)| {
-                (Key::Char(c), start + n as f32 * (KEY + GAP), KEY)
-            })
-    };
-    let third = SIDE + WIDE + GAP;
-    let back = third + 7.0 * (KEY + GAP);
-    let rows: [Vec<(Key, f32, f32)>; 4] = [
-        letters(0, SIDE).collect(),
-        letters(1, SIDE + INDENT).collect(),
-        [(
-            if digits { Key::Char('.') } else { Key::Shift },
-            SIDE,
-            WIDE,
-        )]
-        .into_iter()
-        .chain(letters(2, third))
-        .chain([(Key::Back, back, WIDE)])
-        .collect(),
-        vec![
-            (Key::Digits, SIDE, WIDE),
-            (
-                Key::Char(if digits { '#' } else { ':' }),
-                third,
-                KEY,
-            ),
-            (Key::Space, third + KEY + GAP, SPACE),
-            (
-                Key::Action,
-                third + KEY + SPACE + 2.0 * GAP,
-                ACTION,
-            ),
-        ],
-    ];
-    rows.into_iter()
-        .zip(0..)
-        .flat_map(|(keys, row)| {
-            keys.into_iter()
-                .map(move |(key, x, w)| {
-                    (key, x.round() as i32, row, w.round() as i32)
+impl Layer {
+    /// The layer after a press on `key`, one that switches between them.
+    fn after(self, key: Key) -> Self {
+        match (self, key) {
+            (Layer::Digits, Key::Symbols) => Layer::Symbols,
+            (_, Key::Symbols) | (Layer::Letters, _) => Layer::Digits,
+            _ => Layer::Letters,
+        }
+    }
+
+    /// Every key, with its left edge, its row from the top, and its width.
+    /// Digits and symbols take the letters' places; the period, which
+    /// addresses need most, takes Shift's.
+    fn layout(self) -> Vec<(Key, i32, i32, i32)> {
+        let (chars, corner, beside) = match self {
+            Layer::Letters => (LETTERS, Key::Shift, Key::Char(':')),
+            Layer::Symbols => (SYMBOLS, Key::Char('.'), Key::Symbols),
+            Layer::Digits => (DIGITS, Key::Char('.'), Key::Symbols),
+        };
+        let letters = |row: usize, start: f32| {
+            chars[row]
+                .chars()
+                .enumerate()
+                .map(move |(n, c)| {
+                    (Key::Char(c), start + n as f32 * (KEY + GAP), KEY)
                 })
-        })
-        .collect()
+        };
+        let third = SIDE + WIDE + GAP;
+        let back = third + 7.0 * (KEY + GAP);
+        let space = third + KEY + GAP;
+        let rows: [Vec<(Key, f32, f32)>; 4] = [
+            letters(0, SIDE).collect(),
+            letters(1, SIDE + INDENT).collect(),
+            [(corner, SIDE, WIDE)]
+                .into_iter()
+                .chain(letters(2, third))
+                .chain([(Key::Back, back, WIDE)])
+                .collect(),
+            vec![
+                (Key::Digits, SIDE, WIDE),
+                (beside, third, KEY),
+                (Key::Space, space, SPACE),
+                (Key::Action, space + SPACE + GAP, ACTION),
+            ],
+        ];
+        rows.into_iter()
+            .zip(0..)
+            .flat_map(|(keys, row)| {
+                keys.into_iter()
+                    .map(move |(key, x, w)| {
+                        (key, x.round() as i32, row, w.round() as i32)
+                    })
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -381,6 +416,46 @@ mod test {
         keyboard.press(Key::Digits, &mut line);
         keyboard.press(Key::Char('a'), &mut line);
         assert!(line.ends_with('a'), "letters again");
+    }
+
+    #[test]
+    fn every_character_of_a_password_can_be_typed() {
+        let keys: Vec<Key> = [Layer::Letters, Layer::Digits, Layer::Symbols]
+            .into_iter()
+            .flat_map(Layer::layout)
+            .map(|(key, ..)| key)
+            .collect();
+        (' '..='~')
+            .map(|c| c.to_ascii_lowercase())
+            .for_each(|c| {
+                let key = if c == ' ' { Key::Space } else { Key::Char(c) };
+                assert!(keys.contains(&key), "{c}");
+            });
+    }
+
+    #[test]
+    fn the_symbols_are_one_key_past_the_digits() {
+        let mut keyboard = Keyboard::default();
+        let mut line = String::new();
+        let mut layer = |key| {
+            keyboard.press(key, &mut line);
+            keyboard.layer
+        };
+        assert_eq!(layer(Key::Digits), Layer::Digits);
+        assert_eq!(layer(Key::Symbols), Layer::Symbols);
+        assert_eq!(layer(Key::Symbols), Layer::Digits, "and back");
+        layer(Key::Symbols);
+        assert_eq!(layer(Key::Digits), Layer::Letters);
+    }
+
+    #[test]
+    fn the_keys_are_centred_on_a_wide_screen() {
+        let mut scene: Scene<Key> = Scene::new();
+        Keyboard::default().view(&mut scene, (2160, 1620), "Search", |k| k);
+        let hit = |x| scene.hit(Point::new(x, 1620 - HEIGHT + 82));
+        assert_eq!(hit(270 + 24 + 73), Some(Key::Char('q')));
+        assert_eq!(hit(270 + 1596 - 73), Some(Key::Char('p')));
+        assert_eq!(hit(100), Some(Key::Board));
     }
 
     #[test]

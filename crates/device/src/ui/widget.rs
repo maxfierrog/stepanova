@@ -14,7 +14,6 @@ use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
-use crate::ui::text::Face;
 use crate::ui::text::Line;
 use crate::ui::token::BODY;
 use crate::ui::token::BODY_STRONG;
@@ -318,7 +317,7 @@ where
 /// Status indicator, at the top right of a screen `width` wide: the
 /// network's `icon`, and the battery's outline with the charge as a bare
 /// number, if it is known. It opens quick settings, so it is chrome on
-/// every screen.
+/// every screen, and answers fingers up to the corner and a little below.
 pub(crate) fn status<I>(
     scene: &mut Scene<I>,
     id: I,
@@ -345,7 +344,7 @@ pub(crate) fn status<I>(
         scene.push(id, outline, label);
     }
     scene.push(id, Area::sized(x + 97, y + 17, 3, 8), nub);
-    scene.target(id, area);
+    scene.target(id, Area::new(x - 8, 0, width, y + STATUS.1 + 14));
     scene.hole(area);
 }
 
@@ -1130,7 +1129,7 @@ pub(crate) fn wrap(
 
 /// The width `text` takes in `kind`, in whole pixels.
 pub(crate) fn measure(text: &str, kind: Type) -> i32 {
-    Line::measure(Face::Inter, text, kind.size, kind.weight).ceil() as i32
+    Line::measure(kind.face, text, kind.size, kind.weight).ceil() as i32
 }
 
 /// Floater: words and separators in a card at the bottom centre of a `size`

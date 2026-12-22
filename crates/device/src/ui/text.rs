@@ -10,8 +10,10 @@
 //! as paths for tiny-skia to fill.
 
 use harfrust::Buffer;
+use harfrust::Feature;
 use harfrust::ShapeOptions;
 use harfrust::ShaperFont;
+use harfrust::Tag;
 use harfrust::shape;
 use skrifa::DrawMemory;
 use skrifa::GlyphId;
@@ -42,6 +44,9 @@ pub(crate) enum Face {
     Italic,
     /// Literata, for reading.
     Serif,
+    /// Inter with every character told from every other, such as `l`, `I`
+    /// and `1`, or `O` and `0`: its disambiguation set.
+    Exact,
     /// Inter, the interface's.
     Inter,
     /// Noto Sans Math, for the symbols the others lack.
@@ -88,8 +93,11 @@ impl Line {
         face.runs(text)
             .into_iter()
             .for_each(|(run, by)| match by == face {
-                false => draw(&by.instance(size, weight), run, size, &mut sink),
-                true => draw(&font, run, size, &mut sink),
+                false => {
+                    let font = by.instance(size, weight);
+                    draw((by, &font), run, size, &mut sink);
+                },
+                true => draw((by, &font), run, size, &mut sink),
             });
         Line {
             path: sink.builder.finish(),
@@ -115,7 +123,7 @@ impl Line {
             .map(|(run, by)| {
                 let font = by.instance(size, weight);
                 let scale = size / f32::from(font.units_per_em());
-                glyphs(&font, run)
+                glyphs((by, &font), run)
                     .iter()
                     .map(|(_, advance)| *advance as f32 * scale)
                     .sum::<f32>()
@@ -168,7 +176,7 @@ impl Face {
         let optical = ("opsz", size * POINT);
         let axes = match self {
             Face::Italic | Face::Serif => vec![("wght", weight), optical],
-            Face::Inter => vec![("wght", weight)],
+            Face::Inter | Face::Exact => vec![("wght", weight)],
             Face::Math => Vec::new(),
         };
         self.font()
@@ -183,7 +191,7 @@ impl Face {
     fn runs(self, text: &str) -> Vec<(&str, Face)> {
         let after: &[Face] = match self {
             Face::Italic | Face::Serif => &[Face::Inter, Face::Math],
-            Face::Inter => &[Face::Math],
+            Face::Inter | Face::Exact => &[Face::Math],
             Face::Math => &[],
         };
         let maps: Vec<(Face, _)> = iter::once(self)
@@ -216,19 +224,20 @@ impl Face {
         let (cell, bytes) = match self {
             Face::Italic => (&ITALICS, ITALIC),
             Face::Serif => (&SERIFS, LITERATA),
-            Face::Inter => (&INTERS, INTER),
+            Face::Inter | Face::Exact => (&INTERS, INTER),
             Face::Math => (&MATHS, MATH),
         };
         cell.get_or_init(|| Font::new(bytes, 0).expect("a bundled font parses"))
     }
 }
 
-/// Shapes `text` in `font` at `size` pixels per em, drawing its outlines
-/// into `sink` from where its pen stands, and moving the pen past them.
-fn draw(font: &Font, text: &str, size: f32, sink: &mut Sink) {
+/// Shapes `text` in `font`, a face's, at `size` pixels per em, drawing its
+/// outlines into `sink` from where its pen stands, and moving the pen past
+/// them.
+fn draw((face, font): (Face, &Font), text: &str, size: f32, sink: &mut Sink) {
     let scale = size / f32::from(font.units_per_em());
     let scaler = ScalerFont::unhinted(font.clone(), Some(size));
-    glyphs(font, text)
+    glyphs((face, font), text)
         .into_iter()
         .for_each(|(glyph, advance)| {
             if let Some(outline) = scaler.outline(glyph) {
@@ -238,12 +247,18 @@ fn draw(font: &Font, text: &str, size: f32, sink: &mut Sink) {
         });
 }
 
-fn glyphs(font: &Font, text: &str) -> Vec<(GlyphId, i32)> {
+fn glyphs((face, font): (Face, &Font), text: &str) -> Vec<(GlyphId, i32)> {
     let shaper = ShaperFont::new(font);
     let mut buffer = Buffer::new();
     buffer.push_str(text);
     buffer.guess_segment_properties();
-    if shape(&shaper, &mut buffer, ShapeOptions::new()).is_err() {
+    let apart = Feature::new(Tag::new(b"ss02"), 1, ..);
+    let features = match face {
+        Face::Exact => &[apart][..],
+        _ => &[],
+    };
+    let options = ShapeOptions::new().features(features);
+    if shape(&shaper, &mut buffer, options).is_err() {
         return Vec::new();
     }
     buffer
@@ -274,6 +289,20 @@ mod test {
         assert!(line.path.is_some());
         assert!(line.width > 20.0 && line.width < 30.0);
         assert!((line.ascent - line.descent - 24.2).abs() < 0.5);
+    }
+
+    #[test]
+    fn exact_type_tells_every_character_from_every_other() {
+        let drawn = |face, text| Line::set(face, text, 40.0, 400.0).path;
+        ["l", "I", "0"]
+            .into_iter()
+            .for_each(|text| {
+                assert!(
+                    drawn(Face::Exact, text) != drawn(Face::Inter, text),
+                    "{text}"
+                );
+            });
+        assert!(drawn(Face::Exact, "a") == drawn(Face::Inter, "a"));
     }
 
     #[test]

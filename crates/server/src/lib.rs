@@ -241,9 +241,7 @@ impl Service {
     /// The tables, locked; as a panic left them, if one did, SQLite having
     /// rolled back its own work.
     pub(crate) fn tables(&self) -> MutexGuard<'_, Db> {
-        self.db
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        locked(&self.db)
     }
 
     fn answer(self: &Arc<Self>, request: Request) -> Result<Response> {
@@ -443,6 +441,13 @@ pub fn revoke(dir: &Path, prefix: &str) -> Result<String> {
     };
     db.revoke(device)?;
     Ok(device.to_string())
+}
+
+/// What `mutex` holds, locked, as a panic left it, if one did.
+pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

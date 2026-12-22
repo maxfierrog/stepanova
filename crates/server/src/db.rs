@@ -142,45 +142,35 @@ impl Db {
     /// The head of `doc`, if it has one, and the feed sequence it was set
     /// at.
     pub fn head(&self, doc: DocID) -> Result<Option<(Hash, u64)>> {
-        let row = self
-            .sql
-            .query_row(
-                "SELECT head, seq FROM docs WHERE doc = ?1",
-                params![doc.bytes().as_slice()],
-                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
-            )
-            .optional()?;
-        Ok(row.and_then(|(head, seq)| Some((whole(&head).ok()?, seq as u64))))
+        let row = self.sql.query_row(
+            "SELECT head, seq FROM docs WHERE doc = ?1",
+            [doc.bytes()],
+            |row| Ok((Hash::new(row.get(0)?), row.get(1)?)),
+        );
+        Ok(row.optional()?)
     }
 
     /// The card of `doc`, if it has one, and the feed sequence it was set
     /// at.
     pub fn card(&self, doc: DocID) -> Result<Option<(Card, u64)>> {
-        let row = self
-            .sql
-            .query_row(
-                "SELECT card, seq FROM cards WHERE doc = ?1",
-                params![doc.bytes().as_slice()],
-                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
-            )
-            .optional()?;
-        row.map(|(card, seq)| Ok((whole(&card)?, seq as u64)))
+        let row = self.sql.query_row(
+            "SELECT card, seq FROM cards WHERE doc = ?1",
+            [doc.bytes()],
+            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get(1)?)),
+        );
+        row.optional()?
+            .map(|(card, seq)| Ok((whole(&card)?, seq)))
             .transpose()
     }
 
     /// The versions of `doc`, oldest first, each with the feed sequence it
     /// was added at.
     pub fn mints(&self, doc: DocID) -> Result<Vec<(Mint, u64)>> {
-        let mut rows = self
-            .sql
-            .prepare("SELECT mint, seq FROM mints WHERE doc = ?1 ORDER BY n")?;
-        let rows = rows
-            .query_map(params![doc.bytes().as_slice()], |row| {
-                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
+        self.sql
+            .prepare("SELECT mint, seq FROM mints WHERE doc = ?1 ORDER BY n")?
+            .query_and_then([doc.bytes()], |row| {
+                Ok((whole(&row.get::<_, Vec<u8>>(0)?)?, row.get(1)?))
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter()
-            .map(|(mint, seq)| Ok((whole(&mint)?, seq as u64)))
             .collect()
     }
 
@@ -191,14 +181,10 @@ impl Db {
         step.execute(
             "INSERT INTO docs (doc, head, seq) VALUES (?1, ?2, ?3)
              ON CONFLICT (doc) DO UPDATE SET head = ?2, seq = ?3",
-            params![
-                doc.bytes().as_slice(),
-                head.bytes().as_slice(),
-                seq
-            ],
+            params![doc.bytes(), head.bytes(), seq],
         )?;
         step.commit()?;
-        Ok(seq as u64)
+        Ok(seq)
     }
 
     /// Makes `card` the card of `doc`. Returns the feed sequence.
@@ -209,10 +195,10 @@ impl Db {
         step.execute(
             "INSERT INTO cards (doc, card, seq) VALUES (?1, ?2, ?3)
              ON CONFLICT (doc) DO UPDATE SET card = ?2, seq = ?3",
-            params![doc.bytes().as_slice(), bytes, seq],
+            params![doc.bytes(), bytes, seq],
         )?;
         step.commit()?;
-        Ok(seq as u64)
+        Ok(seq)
     }
 
     /// Adds `mint` after the versions of `doc`. Returns the feed sequence.
@@ -228,32 +214,23 @@ impl Db {
         let seq = record(&step, doc, &Item::Mints { mints, doc })?;
         step.execute(
             "INSERT INTO mints (doc, n, mint, seq) VALUES (?1, ?2, ?3, ?4)",
-            params![doc.bytes().as_slice(), n, bytes, seq],
+            params![doc.bytes(), n, bytes, seq],
         )?;
         step.commit()?;
-        Ok(seq as u64)
+        Ok(seq)
     }
 
     /// The state of the job under `ticket`, if there is one, and the
     /// session it was asked from.
     pub fn job(&self, ticket: &Hash) -> Result<Option<(JobState, DocID)>> {
-        let row = self
-            .sql
-            .query_row(
-                "SELECT state, session FROM jobs WHERE ticket = ?1",
-                params![ticket.bytes().as_slice()],
-                |row| {
-                    Ok((
-                        row.get::<_, Vec<u8>>(0)?,
-                        row.get::<_, Vec<u8>>(1)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((state, session)) = row else {
-            return Ok(None);
-        };
-        Ok(Some((whole(&state)?, whole(&session)?)))
+        let row = self.sql.query_row(
+            "SELECT state, session FROM jobs WHERE ticket = ?1",
+            [ticket.bytes()],
+            |row| Ok((row.get::<_, Vec<u8>>(0)?, DocID::new(row.get(1)?))),
+        );
+        row.optional()?
+            .map(|(state, session)| Ok((whole(&state)?, session)))
+            .transpose()
     }
 
     /// Adds `tokens` to what tier `tier` cost on `day`, counted in days
@@ -262,7 +239,7 @@ impl Db {
         self.sql.execute(
             "INSERT INTO usage (day, tier, tokens) VALUES (?1, ?2, ?3)
              ON CONFLICT (day, tier) DO UPDATE SET tokens = tokens + ?3",
-            params![day as i64, tier.byte() as i64, tokens as i64],
+            params![day, tier.byte(), tokens],
         )?;
         Ok(())
     }
@@ -273,13 +250,13 @@ impl Db {
         Tier::ALL
             .into_iter()
             .map(|tier| {
-                let tokens: i64 = self.sql.query_row(
+                let tokens = self.sql.query_row(
                     "SELECT COALESCE(SUM(tokens), 0) FROM usage
                      WHERE day >= ?1 AND tier = ?2",
-                    params![since as i64, tier.byte() as i64],
+                    [since, tier.byte()],
                     |row| row.get(0),
                 )?;
-                Ok((tier, tokens as u64))
+                Ok((tier, tokens))
             })
             .collect()
     }
@@ -295,11 +272,7 @@ impl Db {
         self.sql.execute(
             "INSERT INTO jobs (ticket, session, state) VALUES (?1, ?2, ?3)
              ON CONFLICT (ticket) DO UPDATE SET state = ?3",
-            params![
-                ticket.bytes().as_slice(),
-                session.bytes().as_slice(),
-                bytes(&state),
-            ],
+            params![ticket.bytes(), session.bytes(), bytes(&state),],
         )?;
         Ok(())
     }
@@ -312,18 +285,14 @@ impl Db {
             "INSERT INTO jobs (ticket, session, state, tries)
              VALUES (?1, ?2, ?3, 1)
              ON CONFLICT (ticket) DO UPDATE SET state = ?3, tries = tries + 1",
-            params![
-                key.as_slice(),
-                session.bytes().as_slice(),
-                bytes(&JobState::Running),
-            ],
+            params![key, session.bytes(), bytes(&JobState::Running),],
         )?;
-        let tries: i64 = self.sql.query_row(
+        let tries = self.sql.query_row(
             "SELECT tries FROM jobs WHERE ticket = ?1",
-            params![key.as_slice()],
+            [key],
             |row| row.get(0),
         )?;
-        Ok(tries as u64)
+        Ok(tries)
     }
 
     /// Records that the index is made by the indexer's `version`,
@@ -382,10 +351,7 @@ impl Db {
     ) -> Result<()> {
         let key = doc.bytes();
         let step = self.sql.transaction()?;
-        step.execute(
-            "DELETE FROM words WHERE doc = ?1",
-            params![key.as_slice()],
-        )?;
+        step.execute("DELETE FROM words WHERE doc = ?1", [key])?;
         said.iter()
             .try_for_each(|(chain, text)| {
                 step.execute(
@@ -397,7 +363,7 @@ impl Db {
         step.execute(
             "INSERT INTO indexed (doc, head) VALUES (?1, ?2)
              ON CONFLICT (doc) DO UPDATE SET head = ?2",
-            params![key.as_slice(), head.bytes().as_slice()],
+            params![key, head.bytes()],
         )?;
         step.commit()?;
         Ok(())
@@ -417,7 +383,7 @@ impl Db {
         )?;
         let (open, close) = (OPEN.to_string(), CLOSE.to_string());
         let rows = rows
-            .query_map(params![query, open, close, limit as i64], |row| {
+            .query_map(params![query, open, close, limit], |row| {
                 Ok((
                     row.get::<_, Vec<u8>>(0)?,
                     row.get::<_, Vec<u8>>(1)?,
@@ -439,20 +405,11 @@ impl Db {
         let step = self.sql.transaction()?;
         let seq = record(&step, doc, &Item::Deleted(doc))?;
         let key = doc.bytes();
-        step.execute(
-            "DELETE FROM words WHERE doc = ?1",
-            params![key.as_slice()],
-        )?;
-        step.execute(
-            "DELETE FROM indexed WHERE doc = ?1",
-            params![key.as_slice()],
-        )?;
-        step.execute(
-            "DELETE FROM docs WHERE doc = ?1",
-            params![doc.bytes().as_slice()],
-        )?;
+        step.execute("DELETE FROM words WHERE doc = ?1", [key])?;
+        step.execute("DELETE FROM indexed WHERE doc = ?1", [key])?;
+        step.execute("DELETE FROM docs WHERE doc = ?1", [doc.bytes()])?;
         step.commit()?;
-        Ok(seq as u64)
+        Ok(seq)
     }
 
     /// Offers to pair a device by the code whose secret is `secret`, until
@@ -462,7 +419,7 @@ impl Db {
         work.execute("DELETE FROM codes", [])?;
         work.execute(
             "INSERT INTO codes (secret, until) VALUES (?1, ?2)",
-            params![secret.bytes().as_slice(), until as i64],
+            params![secret.bytes(), until],
         )?;
         work.commit()?;
         Ok(())
@@ -470,15 +427,12 @@ impl Db {
 
     /// The secret of the code that holds at `now`, if one does.
     pub fn offered(&self, now: u64) -> Result<Option<Hash>> {
-        let secret = self
-            .sql
-            .query_row(
-                "SELECT secret FROM codes WHERE until > ?1",
-                params![now as i64],
-                |row| row.get::<_, Vec<u8>>(0),
-            )
-            .optional()?;
-        Ok(secret.and_then(|secret| whole(&secret).ok()))
+        let secret = self.sql.query_row(
+            "SELECT secret FROM codes WHERE until > ?1",
+            [now],
+            |row| row.get(0).map(Hash::new),
+        );
+        Ok(secret.optional()?)
     }
 
     /// Answers `device` from now on, by the token whose hash is `token`,
@@ -488,10 +442,7 @@ impl Db {
         work.execute("DELETE FROM codes", [])?;
         work.execute(
             "INSERT OR REPLACE INTO devices (device, token) VALUES (?1, ?2)",
-            params![
-                device.bytes().as_slice(),
-                token.bytes().as_slice()
-            ],
+            params![device.bytes(), token.bytes()],
         )?;
         work.commit()?;
         Ok(())
@@ -499,23 +450,17 @@ impl Db {
 
     /// Every device paired with the server.
     pub fn devices(&self) -> Result<Vec<DeviceID>> {
-        let mut rows = self
-            .sql
-            .prepare("SELECT device FROM devices ORDER BY device")?;
-        let devices = rows
-            .query_map([], |row| row.get::<_, Vec<u8>>(0))?
-            .collect::<rusqlite::Result<Vec<Vec<u8>>>>()?;
-        Ok(devices
-            .into_iter()
-            .filter_map(|bytes| whole(&bytes).ok())
-            .collect())
+        self.sql
+            .prepare("SELECT device FROM devices ORDER BY device")?
+            .query_and_then([], |row| Ok(DeviceID::new(row.get(0)?)))?
+            .collect()
     }
 
     /// Unpairs `device`: its token is refused from now on.
     pub fn revoke(&mut self, device: DeviceID) -> Result<()> {
         self.sql.execute(
             "DELETE FROM devices WHERE device = ?1",
-            params![device.bytes().as_slice()],
+            [device.bytes()],
         )?;
         Ok(())
     }
@@ -524,7 +469,7 @@ impl Db {
     pub fn paired(&self, token: Hash) -> Result<bool> {
         let found: i64 = self.sql.query_row(
             "SELECT count(*) FROM devices WHERE token = ?1",
-            params![token.bytes().as_slice()],
+            [token.bytes()],
             |row| row.get(0),
         )?;
         Ok(found > 0)
@@ -539,13 +484,11 @@ impl Db {
             "SELECT seq, item FROM feed WHERE seq > ?1 ORDER BY seq",
         )?;
         let rows = rows
-            .query_map(params![since as i64], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .query_map([since], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(u64, Vec<u8>)>>>()?;
         let next = rows
             .last()
-            .map_or(since, |(seq, _)| *seq as u64);
+            .map_or(since, |(seq, _)| *seq);
         let items = rows
             .iter()
             .filter_map(|(seq, item)| {
@@ -565,26 +508,25 @@ impl Db {
 
     /// The last sequence the feed gave, whatever it holds still.
     pub fn tail(&self) -> Result<u64> {
-        let tail = self
-            .sql
-            .query_row(
-                "SELECT seq FROM sqlite_sequence WHERE name = 'feed'",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()?;
-        Ok(tail.unwrap_or_default() as u64)
+        let tail = self.sql.query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'feed'",
+            [],
+            |row| row.get(0),
+        );
+        Ok(tail
+            .optional()?
+            .unwrap_or_default())
     }
 }
 
 /// Adds `item`, about `doc`, to the feed within `step`. Returns its
 /// sequence.
-fn record(step: &Transaction<'_>, doc: DocID, item: &Item) -> Result<i64> {
+fn record(step: &Transaction<'_>, doc: DocID, item: &Item) -> Result<u64> {
     step.execute(
         "INSERT INTO feed (doc, item) VALUES (?1, ?2)",
-        params![doc.bytes().as_slice(), bytes(item)],
+        params![doc.bytes(), bytes(item)],
     )?;
-    Ok(step.last_insert_rowid())
+    Ok(step.last_insert_rowid() as u64)
 }
 
 #[cfg(test)]

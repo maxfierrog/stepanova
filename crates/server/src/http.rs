@@ -21,8 +21,6 @@ use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::MutexGuard;
-use std::sync::PoisonError;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -56,6 +54,7 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
 use crate::Service;
+use crate::locked;
 
 /* CONSTANTS */
 
@@ -146,12 +145,6 @@ impl Drop for Seat {
             seats.insert(self.peer, left - 1);
         }
     }
-}
-
-fn locked(crowd: &Crowd) -> MutexGuard<'_, HashMap<IpAddr, usize>> {
-    crowd
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Answers the requests that come over `tcp`, once through a handshake as

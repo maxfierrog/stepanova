@@ -17,7 +17,6 @@ use std::io::ErrorKind;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -60,6 +59,7 @@ use crate::agent::Prompt;
 use crate::agent::prompt;
 use crate::claude::Unanswered;
 use crate::db::Db;
+use crate::locked;
 use crate::reply::convert;
 
 /* CONSTANTS */
@@ -135,10 +135,7 @@ impl Service {
             return Ok(Response::Job(failed));
         }
         let stop = Arc::new(AtomicBool::new(false));
-        self.running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(ask.ticket, Arc::clone(&stop));
+        locked(&self.running).insert(ask.ticket, Arc::clone(&stop));
         drop(db);
         let service = Arc::clone(self);
         let answerer = Arc::clone(&agent.answerer);
@@ -150,12 +147,7 @@ impl Service {
     /// there is none, or it is recorded as running with no thread to run
     /// it, and so is to be started.
     fn settled(&self, db: &Db, ticket: &Hash) -> Result<Option<JobState>> {
-        let runs = || {
-            self.running
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains_key(ticket)
-        };
+        let runs = || locked(&self.running).contains_key(ticket);
         Ok(match db.job(ticket)? {
             Some((JobState::Running, _)) if !runs() => None,
             Some((state, _)) => Some(state),
@@ -169,10 +161,7 @@ impl Service {
         let Some(agent) = &self.agent else {
             return Ok(Response::Tiers(Vec::new()));
         };
-        let failing = self
-            .failing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let failing = locked(&self.failing);
         let tiers = db
             .usage(since)?
             .into_iter()
@@ -188,10 +177,7 @@ impl Service {
 
     /// Notes whether tier `tier`'s last answer came.
     fn note(&self, tier: Tier, came: bool) {
-        let mut failing = self
-            .failing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut failing = locked(&self.failing);
         if came {
             failing.remove(&tier);
         } else {
@@ -207,11 +193,7 @@ impl Service {
         if state != JobState::Running {
             return Ok(Response::Job(state));
         }
-        let running = self
-            .running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&ticket);
+        let running = locked(&self.running).remove(&ticket);
         if let Some(stop) = running {
             stop.store(true, Ordering::Relaxed);
         }
@@ -244,10 +226,7 @@ impl Service {
             Ok(Ok(answer)) => JobState::Done(answer),
         };
         let mut db = self.tables();
-        self.running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&ask.ticket);
+        locked(&self.running).remove(&ask.ticket);
         let running = matches!(
             db.job(&ask.ticket),
             Ok(Some((JobState::Running, _)))

@@ -171,6 +171,9 @@ impl Wifi {
             self.settle(outcome);
         }
         match (air, &mut self.air) {
+            (Some(new), Some(old)) if !new.looked => {
+                (old.current, old.stand) = (new.current, new.stand);
+            },
             (Some(new), Some(old)) if shown && !old.networks.is_empty() => {
                 merge(old, new);
             },
@@ -318,6 +321,13 @@ impl Wifi {
             .map_or(&[], |air| &air.networks)
     }
 
+    /// Whether the networks in reach have been looked for.
+    fn looked(&self) -> bool {
+        self.air
+            .as_ref()
+            .is_some_and(|air| air.looked)
+    }
+
     /// Takes `air` as it is ranked.
     fn take(&mut self, air: Air) {
         let known = air.networks.iter();
@@ -381,7 +391,7 @@ impl Wifi {
             (_, _, Some((Stand::Joined, on))) => Now::Joined(Some(on)),
             (_, _, Some((Stand::Joining, to))) => Now::Joining(to),
             (Link::Online, ..) => Now::Joined(None),
-            _ if self.air.is_none() || (seeks && hopes) => Now::Looking,
+            _ if !self.looked() || (seeks && hopes) => Now::Looking,
             _ => Now::Apart,
         }
     }
@@ -408,9 +418,6 @@ impl Wifi {
             (Now::Joining(name), _) => format!("Joining {name}\u{2026}"),
             (Now::Joined(Some(on)), _) => format!("Connected to {on}"),
             (Now::Joined(None), _) => "Connected".to_owned(),
-            (Now::Looking, _) if seeks => {
-                "Looking, about 10 seconds".to_owned()
-            },
             (Now::Looking, _) => "Looking\u{2026}".to_owned(),
             (Now::Off, _) => "Off, in airplane mode".to_owned(),
             (Now::Apart, _) if self.networks().is_empty() => {
@@ -541,6 +548,13 @@ impl Wifi {
     ) where
         I: Copy + Eq + Hash + From<Id>,
     {
+        if !self.looked() {
+            let at = Area::sized(LEFT, y + 22, right - LEFT, 36);
+            let says = "Looking for networks, about 8 seconds";
+            let id = Id::Air.into();
+            widget::text(scene, id, at, says, BODY, TEXT_SECONDARY);
+            return;
+        }
         let count = self.networks().len();
         let whole = y + PART + ROW * count as i32 <= floor;
         let room = floor - y - PART - if whole { 0 } else { 87 };
@@ -769,6 +783,7 @@ mod test {
         Air {
             current: Some(on.to_owned()),
             stand: Stand::Joined,
+            looked: true,
             networks,
         }
     }
@@ -964,6 +979,22 @@ mod test {
     }
 
     #[test]
+    fn which_network_it_is_on_is_told_before_what_is_in_reach() {
+        let glance = |on: &str| Air {
+            looked: false,
+            ..air(on, Vec::new())
+        };
+        let mut wifi = Wifi::default();
+        wifi.heard(Some(glance("Home")), None, true);
+        assert_eq!(state(&wifi), "Connected to Home");
+        assert!(!shows(&wifi, Id::Network(0)));
+        wifi.heard(Some(near(0)), None, true);
+        wifi.heard(Some(glance("Office")), None, true);
+        assert_eq!(state(&wifi), "Connected to Office");
+        assert_eq!(wifi.networks().len(), 5, "what was found is kept");
+    }
+
+    #[test]
     fn a_network_is_forgotten_once_its_page_is_left_unless_undone() {
         let mut wifi = found(0);
         assert_eq!(wifi.tap(Id::Network(0)), None, "it is on it");
@@ -1043,7 +1074,7 @@ mod test {
         assert_eq!(state, "Off, in airplane mode");
         assert_eq!(tile, "Wi-Fi: Off");
         let (state, tile) = told(&wifi, Link::Offline, true);
-        assert_eq!(state, "Looking, about 10 seconds");
+        assert_eq!(state, "Looking\u{2026}");
         assert_eq!(tile, "Wi-Fi: Looking\u{2026}");
         assert!(wifi.unsettled());
         let joining = Air {
@@ -1055,7 +1086,11 @@ mod test {
         assert_eq!(state, "Joining Home\u{2026}");
         assert_eq!(tile, "Home: Joining\u{2026}");
         assert!(wifi.unsettled());
-        wifi.heard(Some(Air::default()), None, false);
+        let none = Air {
+            looked: true,
+            ..Air::default()
+        };
+        wifi.heard(Some(none), None, false);
         let (state, tile) = told(&wifi, Link::Offline, false);
         assert_eq!(state, "Nothing in reach");
         assert_eq!(tile, "Wi-Fi: Not connected");

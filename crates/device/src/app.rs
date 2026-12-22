@@ -2370,6 +2370,7 @@ mod test {
         };
         let air = Air {
             networks: vec![network],
+            looked: true,
             ..Air::default()
         };
         act(&mut app, Report::Wifi(Some(air), None));

@@ -27,6 +27,8 @@ use crate::os::log::say;
 /* CONSTANTS */
 
 const TOOL: &str = "nmcli";
+/// Asks it which network each device is on.
+const DEVICES: [&str; 4] = ["-t", "-f", "TYPE,STATE,CONNECTION", "device"];
 /// How many seconds joining a network may take.
 const LIMIT: &str = "30";
 /// What the service's refusal holds when a password is wrong.
@@ -104,20 +106,27 @@ pub(crate) struct Bid {
 }
 
 /// The networks in reach, the one the tablet is on or joining first, then
-/// those it knows, the strongest first; and that one, and how it stands.
+/// those it knows, the strongest first, if they were looked for at all; and
+/// that one, and how it stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Air {
     pub(crate) networks: Vec<Network>,
     pub(crate) current: Option<String>,
     pub(crate) stand: Stand,
+    pub(crate) looked: bool,
 }
 
 /* IMPLEMENTATIONS */
 
-/// The networks in reach now, looked for again if that was a while ago.
+/// The network the tablet is on, at once: what is in reach is not looked
+/// for.
+pub(crate) fn glance() -> Result<Air> {
+    Ok(read("", &ask(&DEVICES)?, None))
+}
+
+/// The networks in reach now, looked for again if that was a while ago,
+/// which takes some seconds.
 pub(crate) fn look() -> Result<Air> {
-    let known = ask(&["-t", "-f", "TYPE,NAME", "connection", "show"])?;
-    let device = ask(&["-t", "-f", "TYPE,STATE,CONNECTION", "device"])?;
     let list = [
         "-t",
         "-f",
@@ -126,7 +135,9 @@ pub(crate) fn look() -> Result<Air> {
         "wifi",
         "list",
     ];
-    Ok(read(&known, &device, &ask(&list)?))
+    let seen = ask(&list)?;
+    let known = ask(&["-t", "-f", "TYPE,NAME", "connection", "show"])?;
+    Ok(read(&known, &ask(&DEVICES)?, Some(&seen)))
 }
 
 impl Air {
@@ -263,8 +274,8 @@ fn refused(why: &str) -> Refusal {
 }
 
 /// What the service lists as `known` connections, says of each `device`,
-/// and `seen` of the networks in reach.
-fn read(known: &str, device: &str, seen: &str) -> Air {
+/// and `seen` of the networks in reach, if they were looked for.
+fn read(known: &str, device: &str, seen: Option<&str>) -> Air {
     let known = names(known);
     let (stand, current) = device
         .lines()
@@ -289,7 +300,8 @@ fn read(known: &str, device: &str, seen: &str) -> Air {
         })
         .unwrap_or_default();
     let mut found: BTreeMap<String, Network> = BTreeMap::new();
-    seen.lines()
+    seen.unwrap_or_default()
+        .lines()
         .map(fields)
         .filter(|row| {
             row.first()
@@ -316,6 +328,7 @@ fn read(known: &str, device: &str, seen: &str) -> Air {
         });
     let mut air = Air {
         networks: found.into_values().collect(),
+        looked: seen.is_some(),
         current,
         stand,
     };
@@ -374,7 +387,7 @@ mod test {
     #[test]
     fn networks_are_listed_once_the_ones_known_first() {
         let device = "wifi:connected:Office\nethernet:unmanaged:\n";
-        let air = read(KNOWN, device, SEEN);
+        let air = read(KNOWN, device, Some(SEEN));
         let listed: Vec<(&str, u8, Lock, bool)> = air
             .networks
             .iter()
@@ -396,7 +409,7 @@ mod test {
 
     #[test]
     fn joining_is_told_from_joined_and_apart() {
-        let stand = |device: &str| read("", device, "").stand;
+        let stand = |device: &str| read("", device, None).stand;
         let joining = "wifi:connecting (getting IP configuration):Home\n";
         assert_eq!(stand(joining), Stand::Joining);
         assert_eq!(stand("wifi:disconnected:\n"), Stand::Apart);

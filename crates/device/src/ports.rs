@@ -529,7 +529,9 @@ impl Ports {
     }
 
     /// Runs `errand` with the network service, and looks for the networks in
-    /// reach, off the app's thread, which hears of both ([`Report::Wifi`]).
+    /// reach, off the app's thread, which hears first what came of it and
+    /// which network the tablet is on, and seconds later what is in reach
+    /// ([`Report::Wifi`]).
     pub(crate) fn wifi(&self, errand: Errand) {
         let Some((reports, _)) = self.reports.clone() else {
             return;
@@ -544,8 +546,12 @@ impl Ports {
                 },
                 Errand::Look => None,
             };
+            let glance = wifi::glance()
+                .inspect_err(told)
+                .ok();
+            let _ = reports.send(Report::Wifi(glance, joined));
             let air = wifi::look().inspect_err(told).ok();
-            let _ = reports.send(Report::Wifi(air, joined));
+            let _ = reports.send(Report::Wifi(air, None));
         });
     }
 

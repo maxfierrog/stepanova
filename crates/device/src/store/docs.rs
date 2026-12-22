@@ -89,6 +89,7 @@ use crate::store::backup::Acked;
 use crate::store::backup::Bond;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
+use crate::store::backup::discard;
 use crate::store::gc;
 use crate::store::gc::Known;
 use crate::store::journal::Journal;
@@ -663,7 +664,12 @@ impl Store {
                 self.task(*task);
                 Ok(())
             },
-            Task::Sync(..) => Ok(()),
+            Task::Sync(_, task) => {
+                if let Task::Pull { pulled, .. } = *task {
+                    discard(pulled.objects);
+                }
+                Ok(())
+            },
             Task::Epoch(epoch) => {
                 self.epoch = epoch;
                 Ok(())
@@ -2146,6 +2152,30 @@ mod test {
         assert_eq!(found, line(REVISION));
         fs::write(dir.join("FORMAT"), line(REVISION + 1)).unwrap();
         assert!(Store::open(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_pull_from_a_replaced_sync_thread_leaves_nothing_staged() {
+        let dir = root("stalepull");
+        let mut store = Store::open(&dir).unwrap();
+        store.task(Task::Epoch(1));
+        let bytes = b"a book";
+        let hash = Hash::of(bytes);
+        let staged = store
+            .objects
+            .stage(hash, &mut &bytes[..])
+            .unwrap();
+        let (reply, _answer) = asked();
+        let pulled = Pulled {
+            objects: vec![(hash, Kept::Staged(staged.clone()))],
+            ..Pulled::default()
+        };
+        let doc = fresh();
+        let pull = Task::Pull { reply, pulled, doc };
+        store.task(Task::Sync(0, Box::new(pull)));
+        assert!(!staged.exists(), "dropped with the pull");
+        assert!(!store.objects.has(&hash), "and not adopted");
         fs::remove_dir_all(dir).unwrap();
     }
 

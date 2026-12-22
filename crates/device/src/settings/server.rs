@@ -94,12 +94,13 @@ pub(crate) enum Pairing {
 /* API STRUCTURES */
 
 /// What the pane shows: the servers to choose from and the one chosen,
-/// the server paired with and its token, if any, or the one Unpair put
+/// the bond with the server paired with, if any, or the one Unpair put
 /// down, the address typed for another server and whether the keyboard
 /// types it rather than the code, the code typed, a line saying how
-/// pairing goes, whether the server is in reach, or why not, and its
-/// certificate's fingerprint and when the device last synced with it, if
-/// it has.
+/// pairing goes, whether the server is in reach, or why not, whether a
+/// sync asked for is under way, how many documents wait to be sent, and
+/// the server's version and when the device last synced with it, if it
+/// has.
 pub(crate) struct Server {
     synced: Option<(Option<String>, String, String)>,
     paired: Option<Bond>,
@@ -108,6 +109,7 @@ pub(crate) struct Server {
     said: Option<String>,
     waiting: Option<usize>,
     addressing: bool,
+    syncing: bool,
     typing: Typing,
     chosen: usize,
     typed: String,
@@ -139,6 +141,7 @@ impl Server {
             typed: String::new(),
             code: String::new(),
             addressing: false,
+            syncing: false,
             waiting: None,
             synced: None,
             reach: Reach::Down,
@@ -152,6 +155,7 @@ impl Server {
 
     /// Takes the server as in reach, or not.
     pub(crate) fn link(&mut self, reach: Reach) {
+        self.syncing &= reach == Reach::Up;
         self.reach = reach;
     }
 
@@ -164,6 +168,7 @@ impl Server {
         time: String,
     ) {
         self.synced = Some((print, version, time));
+        self.syncing = false;
     }
 
     /// Takes how many documents have something the server has yet to
@@ -208,7 +213,10 @@ impl Server {
                 self.typing.rest();
                 Some(Pairing::Undo(bond))
             },
-            Id::Sync => Some(Pairing::Sync),
+            Id::Sync => {
+                self.syncing = true;
+                Some(Pairing::Sync)
+            },
             Id::Address(_) => None,
         }
     }
@@ -430,6 +438,7 @@ impl Server {
         let pane = I::from(Id::Code);
         let address = &bond.address;
         let line = match (&self.synced, &self.reach) {
+            (_, Reach::Up) if self.syncing => "Syncing…".to_owned(),
             (Some((_, _, time)), Reach::Up) => format!("Synced {time}"),
             (_, reach) => said(reach).to_owned(),
         };
@@ -732,6 +741,9 @@ mod test {
         assert!(paired.find(Id::Unpair).is_some());
         assert!(paired.find(Id::Sync).is_some());
         assert_eq!(server.tap(Id::Sync), Some(Pairing::Sync));
+        assert!(server.syncing, "under way");
+        server.synced((None, "0.1.0".into()), "14:03".into());
+        assert!(!server.syncing, "done");
         assert_eq!(usb().shown(), "10.11.99.2");
     }
 }

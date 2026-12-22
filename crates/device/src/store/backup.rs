@@ -254,13 +254,16 @@ impl Store {
             discard(pulled.objects);
             return Ok(None);
         }
-        let mut objects = pulled.objects.clone().into_iter();
-        let kept = objects.try_for_each(|(hash, kept)| match kept {
-            Kept::Staged(path) => self.objects.adopt(&hash, &path),
-            Kept::Held(bytes) => self.objects.put(&bytes).map(drop),
-        });
+        let kept =
+            pulled
+                .objects
+                .iter()
+                .try_for_each(|(hash, kept)| match kept {
+                    Kept::Staged(path) => self.objects.adopt(hash, path),
+                    Kept::Held(bytes) => self.objects.put(bytes).map(drop),
+                });
         if let Err(e) = kept {
-            discard(objects.collect());
+            discard(pulled.objects);
             return Err(e.into());
         }
         if !self.dir(doc).join("meta").exists() {

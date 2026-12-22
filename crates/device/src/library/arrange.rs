@@ -9,11 +9,13 @@
 //! the bottom, shows the documents again, beside word of the other way.
 
 use std::hash::Hash;
+use std::iter;
 
 use stepanova_core::meta::Root;
 use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Order;
 use stepanova_core::shelves::Shelves;
+use stepanova_core::shelves::WHOLE;
 
 use crate::library::plots::Bar;
 use crate::library::plots::Plot;
@@ -64,6 +66,8 @@ const CAPTION: i32 = 116;
 const FOOT: i32 = 28;
 /// How far apart buttons are.
 const APART: i32 = 16;
+/// How far inside its room a section is outlined while it is resized.
+const GHOST: i32 = 14;
 
 /* ENUMERATIONS */
 
@@ -221,6 +225,32 @@ impl Arranging {
             return false;
         };
         shelves.share(bar.spot, bar.share(to))
+    }
+
+    /// Where the sections of `shelves` that a finger going from `from`,
+    /// now at `to`, resizes on a `size` screen would be, were it let go of
+    /// there, a little inside their rooms; none if it holds no separator.
+    pub(crate) fn landing(
+        &self,
+        (from, to): (Point, Point),
+        shelves: &Shelves,
+        size: (i32, i32),
+    ) -> Vec<Area> {
+        let (_, bars) = plots(shelves, size);
+        let Some(bar) = bars
+            .iter()
+            .find(|bar| bar.held(from))
+        else {
+            return Vec::new();
+        };
+        let mut moved = shelves.clone();
+        moved.share(bar.spot, bar.share(to));
+        let (plots, _) = plots(&moved, size);
+        plots
+            .iter()
+            .filter(|plot| within(plot.spot, bar.spot))
+            .map(|plot| plot.area.grow(-GHOST))
+            .collect()
     }
 
     /// Adds the page `shelves` divides, being arranged, on a `size` screen;
@@ -447,6 +477,12 @@ where
         })
 }
 
+/// Whether spot `at` is `spot`, or part of what it was divided into.
+fn within(at: u32, spot: u32) -> bool {
+    let up = |at: &u32| (*at > WHOLE).then_some(*at / 2);
+    iter::successors(Some(at), up).any(|at| at == spot)
+}
+
 /// The separator `bar`, with its grip.
 fn separator<I>(scene: &mut Scene<I>, bar: &Bar)
 where
@@ -501,9 +537,23 @@ mod test {
             (Filter::Kind(Root::Pdf), true)
         );
         let (from, to) = (Point::new(800, 1080), Point::new(800, 1400));
+        let ghosts = arranging.landing((from, to), &shelves, SIZE);
         assert!(arranging.drag((from, to), &mut shelves, SIZE));
         let (_, bars) = plots(&shelves, SIZE);
         assert!(bars[0].held(to), "the separator went along");
+        let (after, _) = plots(&shelves, SIZE);
+        let rooms: Vec<Area> = after
+            .iter()
+            .map(|plot| plot.area.grow(-GHOST))
+            .collect();
+        assert_eq!(ghosts, rooms, "where their ghosts were");
+        let off = (from, Point::new(800, 1500));
+        assert!(
+            arranging
+                .landing(off, &shelves, SIZE)
+                .is_empty(),
+            "no separator there any more"
+        );
         assert!(
             !arranging.drag((from, to), &mut shelves, SIZE),
             "gone"

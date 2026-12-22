@@ -775,8 +775,9 @@ impl App {
     }
 
     /// A finger moving from `from`, now at `to`: it drags the panel it
-    /// holds, or whose grip it started on, or else the page on view, unless
-    /// it is coming in from a side of the screen.
+    /// holds, or whose grip it started on, or the separator of the library's
+    /// sections, or else the page on view, unless it is coming in from a
+    /// side of the screen.
     fn dragging(&mut self, from: Point, to: Point) -> Damage {
         let held = self.grip.map(|grip| grip.edge);
         if let Some(edge) = held.or_else(|| self.gripped(from)) {
@@ -786,7 +787,22 @@ impl App {
             self.clear();
             return None;
         }
+        if self.view == View::Library {
+            return self.sizing(from, to);
+        }
         self.landing([from; 2], [to; 2])
+    }
+
+    /// Outlines the sections of the library a finger moving from `from`,
+    /// now at `to`, resizes, as they would be, were it lifted now.
+    fn sizing(&mut self, from: Point, to: Point) -> Damage {
+        let ghosts = self
+            .shelf
+            .landing((from, to), self.size);
+        if !self.quick && !ghosts.is_empty() {
+            self.outline(ghosts, Cue::Sheet);
+        }
+        None
     }
 
     /// Whether a finger moving from `from` to `to` comes in from a side of
@@ -811,7 +827,7 @@ impl App {
         let frame = self.desk.framed(edge, self.size)?;
         if moved {
             let area = frame.shift(at.x - from.x, at.y - from.y);
-            self.outline(area, Cue::Sheet);
+            self.outline(vec![area], Cue::Sheet);
         }
         None
     }
@@ -904,17 +920,21 @@ impl App {
     /// list by whole rows: at least one, more for a longer drag, against
     /// the finger's direction. Quick settings take none.
     fn drag(&mut self, from: Point, to: Point) -> Damage {
+        if self.view == View::Library && !self.quick {
+            let outcome = self
+                .shelf
+                .drag((from, to), &self.ports, self.size);
+            match &outcome {
+                Outcome::Shelve(Some(_)) => self.cover(),
+                _ => self.clear(),
+            }
+            return self.follow(outcome);
+        }
         if let Some(damage) = self.dock(from, to) {
             return damage;
         }
         match (self.view, self.quick) {
             (_, true) => None,
-            (View::Library, _) => {
-                let outcome =
-                    self.shelf
-                        .drag((from, to), &self.ports, self.size);
-                self.follow(outcome)
-            },
             (View::Note, _) if self.desk.editing() => None,
             (View::Note, _) if !self.desk.carded() => {
                 let still = from.gap(to) < SLIP || self.enters(from, to);
@@ -1021,10 +1041,7 @@ impl App {
             self.clear();
             return None;
         }
-        if mem::take(&mut self.outlined) {
-            self.ports
-                .show(Cmd::Outline(Outline::Drop));
-        }
+        self.cover();
         Some((self.area(), Class::Page))
     }
 
@@ -1035,14 +1052,23 @@ impl App {
             .desk
             .landing(from, to, self.size)
             .filter(|_| self.pages())?;
-        self.outline(area, cue);
+        self.outline(vec![area], cue);
         None
     }
 
-    fn outline(&mut self, area: Area, cue: Cue) {
+    fn outline(&mut self, areas: Vec<Area>, cue: Cue) {
         self.outlined = true;
         self.ports
-            .show(Cmd::Outline(Outline::Round(area, cue)));
+            .show(Cmd::Outline(Outline::Round(areas, cue)));
+    }
+
+    /// Lets the outline a gesture shows, if one does, go with the whole
+    /// frame that follows.
+    fn cover(&mut self) {
+        if mem::take(&mut self.outlined) {
+            self.ports
+                .show(Cmd::Outline(Outline::Drop));
+        }
     }
 
     /// Takes away the outline a gesture shows, if one does, and any trace
@@ -2096,10 +2122,10 @@ mod test {
         assert!(!shows(&app, tool), "with nothing in it");
         act(&mut app, Event::Dragging { from, to }.into());
         let shown = outlines(&rx);
-        let [Outline::Round(held, Cue::Sheet)] = shown[..] else {
+        let [Outline::Round(held, Cue::Sheet)] = &shown[..] else {
             panic!("the panel, under the finger: {shown:?}");
         };
-        assert!(held.contains(to));
+        assert!(held[0].contains(to));
         assert_ne!(places(&app), still, "and where it would dock");
         act(
             &mut app,
@@ -2186,6 +2212,40 @@ mod test {
             there.is_some() && there != Some(doc),
             "a document"
         );
+    }
+
+    #[test]
+    fn sections_are_outlined_where_they_will_be_while_they_are_resized() {
+        let (mut app, rx, _tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, swiped(Side::Left));
+        let blank = Point::new(1200, 1900);
+        act(&mut app, Event::Press(blank).into());
+        tap(&mut app, arrange::Id::Divide(1, true));
+        let (from, to) = (Point::new(800, 1080), Point::new(800, 1300));
+        act(&mut app, Event::Dragging { from, to }.into());
+        let shown = outlines(&rx);
+        let [Outline::Round(ghosts, Cue::Sheet)] = &shown[..] else {
+            panic!("an outline: {shown:?}");
+        };
+        assert_eq!(ghosts.len(), 2, "both sections");
+        let foot = ghosts[0].bounds().unwrap().3;
+        let top = ghosts[1].bounds().unwrap().1;
+        assert!(
+            foot < to.y && to.y < top,
+            "either side of the finger"
+        );
+        act(&mut app, Event::Drag { from, to }.into());
+        assert_eq!(outlines(&rx), [Outline::Drop], "the page follows");
+        act(
+            &mut app,
+            Event::Dragging { from: to, to: from }.into(),
+        );
+        act(&mut app, Event::Fingers(0).into());
+        assert_eq!(outlines(&rx).last(), Some(&Outline::Clear));
+        tap(&mut app, arrange::Id::Done);
+        act(&mut app, Event::Dragging { from, to }.into());
+        assert!(outlines(&rx).is_empty(), "only while arranged");
     }
 
     #[test]
@@ -3033,12 +3093,12 @@ mod test {
             .for_each(|(from, to, cue)| {
                 act(&mut app, Event::Pinching { from, to }.into());
                 let shown = outlines(&rx);
-                let [Outline::Round(area, drawn)] = shown[..] else {
+                let [Outline::Round(areas, drawn)] = &shown[..] else {
                     panic!("an outline: {shown:?}");
                 };
-                let (w, _) = area.size();
+                let (w, _) = areas[0].size();
                 assert!(half.contains(&w), "half the screen: {w}");
-                assert_eq!(drawn, cue, "which way it goes");
+                assert_eq!(*drawn, cue, "which way it goes");
             });
         act(&mut app, Event::Fingers(0).into());
         assert_eq!(outlines(&rx), [Outline::Clear], "at the lift");

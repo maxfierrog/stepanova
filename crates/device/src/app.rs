@@ -689,7 +689,10 @@ impl App {
             JobState::Failed(why) => Some(why.clone()),
             JobState::Done(_) | JobState::Cancelled | JobState::Running => None,
         };
-        let settled = sheet::closed(asked, state.ended()?, meta, &self.ports)?;
+        let (settled, meta) =
+            sheet::closed(asked, state.ended()?, meta, &self.ports)?;
+        self.shelf
+            .file(asked.doc, meta, None);
         let told = why.and_then(|why| Told::failed(why, &settled, asked.turn));
         self.desk
             .hear((asked.doc, asked.turn), told);
@@ -1602,6 +1605,7 @@ impl App {
         let changes = vec![
             Change::Opened(meta.opened),
             Change::Links(meta.links.clone()),
+            Change::Count(meta.count),
         ];
         self.shelf.file(doc, meta, None);
         self.ports.change(doc, changes);
@@ -1635,7 +1639,10 @@ impl App {
                 .last
                 .map(Change::Left)
                 .into_iter()
-                .chain([Change::Links(meta.links.clone())])
+                .chain([
+                    Change::Links(meta.links.clone()),
+                    Change::Count(meta.count),
+                ])
                 .collect();
             self.shelf.file(doc, meta, picture);
             self.ports.change(doc, changes);
@@ -3050,7 +3057,7 @@ mod test {
         let (media, arrange) = (book.media(), Arrange::Column);
         let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
         let meta = Meta {
-            pages: Some(1),
+            count: Some(1),
             ..Meta::new("Off".into(), Stamp(0))
         };
         let loaded = Loaded {

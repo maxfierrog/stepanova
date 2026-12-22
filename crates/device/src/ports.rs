@@ -407,7 +407,10 @@ impl Ports {
     /// Changes the catalog entry of `doc` as `changes` say.
     pub(crate) fn change(&self, doc: DocID, changes: Vec<Change>) {
         let shared = changes.iter().any(|change| {
-            !matches!(change, Change::Opened(_) | Change::Links(_))
+            !matches!(
+                change,
+                Change::Opened(_) | Change::Count(_) | Change::Links(_)
+            )
         });
         self.keep(Task::Entry { doc, changes });
         if shared {

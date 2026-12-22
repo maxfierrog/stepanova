@@ -619,7 +619,7 @@ fn words(text: &str, kind: Type, color: u8) -> Look {
 /// What the arrangement all documents of kind `root` share is called.
 fn shared(root: Root) -> &'static str {
     match root {
-        Root::Session => "All AI sessions",
+        Root::Session => "All AIS",
         Root::Canvas => "All notes",
         Root::Pdf => "All PDFs",
     }

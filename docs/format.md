@@ -138,7 +138,7 @@ Defined tags:
 | `Link`    | 2   | `OWNER`  | `GlyphID`                          |
 | `Meta`    | 2   | `HIDDEN` | empty                              |
 | `Meta`    | 4   | `LOCKED` | empty                              |
-| `Meta`    | 6   | `PAGES`  | `uint32`                           |
+| `Meta`    | 6   | `COUNT`  | `uint32`                           |
 | `Meta`    | 8   | `LAST`   | `Last`                             |
 | `Meta`    | 10  | `MINTS`  | `[Mint]`                           |
 | `Meta`    | 12  | `LINKS`  | `[Link]`                           |
@@ -234,7 +234,8 @@ keep. The store's `FORMAT` line carries it.
 | 25       | how far along its edge a panel is (`Profile` `PRESETS`,     |
 |          | `LAYOUTS`)                                                  |
 | 26       | quotations (`Highlight` in a `Snap`), and the page or turn  |
-|          | a link is on (`Link` `OWNER`)                               |
+|          | a link is on (`Link` `OWNER`); how many turns a session has |
+|          | (`Meta` `COUNT`)                                            |
 
 The device store opens revisions 1 to 25 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
@@ -671,7 +672,7 @@ Other tags are dropped.
 | --- | -------- | ----------------------------- | -------------------------- |
 | 2   | `HIDDEN` | hidden                        | empty                      |
 | 4   | `LOCKED` | locked                        | empty                      |
-| 6   | `PAGES`  | a PDF                         | page count, `uint32`       |
+| 6   | `COUNT`  | a PDF, or a session           | pages, or turns, `uint32`  |
 | 8   | `LAST`   | left at a screen              | `Last`                     |
 | 10  | `MINTS`  | it has versions               | `[Mint]`, oldest first     |
 | 12  | `LINKS`  | it holds links                | `[Link]`                   |
@@ -683,15 +684,15 @@ first, the server holds.
 
 `ROOT` holds the tag of the document's root body: 0 for a note (`Canvas`),
 2 for a PDF, 8 for a session. It is written only when the kind is not
-the one inferred without it: a PDF if `PAGES` is present, or else a note.
+the one inferred without it: a PDF if `COUNT` is present, or else a note.
 A value that does not read counts as absent and is kept as it was.
 
 Reading:
 
 - `HIDDEN` and `LOCKED` are set when present, whatever their value.
-- `PAGES`, `MINTS` and `LINKS` must read with no bytes left over. `LAST`
+- `COUNT`, `MINTS` and `LINKS` must read with no bytes left over. `LAST`
   and `SYNCED` ignore bytes after their value.
-- A `PAGES` or `LAST` value that does not read counts as absent, and the
+- A `COUNT` or `LAST` value that does not read counts as absent, and the
   tag is dropped on rewrite.
 - A `MINTS`, `LINKS` or `SYNCED` value that does not read counts as
   absent, and the tag is kept on rewrite as an unknown tag.
@@ -1454,9 +1455,9 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   refuses every odd tag. There is no list of known critical tags.
 - Tag values are read with different strictness: a bad `PLACE` refuses the
   whole tree, while bad `BASE`, `PRINT` and `Meta` values read as absent.
-  `LAST` and `SYNCED` ignore trailing bytes; `PLACE`, `PRINT`, `PAGES`,
+  `LAST` and `SYNCED` ignore trailing bytes; `PLACE`, `PRINT`, `COUNT`,
   `MINTS` and `LINKS` do not.
-- `Meta`'s doc comment says tags from newer builds are kept, but a `PAGES`
+- `Meta`'s doc comment says tags from newer builds are kept, but a `COUNT`
   or `LAST` value this build cannot read is dropped on rewrite, and a
   non-empty `HIDDEN` or `LOCKED` value is rewritten empty.
 - The `REVISION` history does not name `Mint` tag `PRINT`, nor the earlier

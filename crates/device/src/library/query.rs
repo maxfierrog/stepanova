@@ -13,6 +13,7 @@
 use std::ops::Range;
 
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
 use strsim::osa_distance;
 
 use crate::library::about;
@@ -227,7 +228,10 @@ fn narrows(token: &Token, meta: &Meta) -> bool {
     let value = fold(token.value.trim());
     let has = |text: &str| fold(text).contains(&value);
     match token.field {
-        Field::Type => has(meta.root.name()),
+        Field::Type => match meta.root {
+            Root::Session => has("AIS") || has("AI session"),
+            root => has(root.name()),
+        },
         Field::Location => has("on device"),
         Field::Date => has(&about::dates(meta)),
         Field::Title => has(&meta.title),
@@ -300,14 +304,12 @@ fn plain(c: char) -> char {
 mod test {
     use super::*;
 
-    use stepanova_core::meta::Root;
-
     use stepanova_core::version::Stamp;
 
-    fn meta(title: &str, pages: Option<u32>) -> Meta {
+    fn meta(title: &str, count: Option<u32>) -> Meta {
         Meta {
-            root: pages.map_or(Root::Canvas, |_| Root::Pdf),
-            pages,
+            root: count.map_or(Root::Canvas, |_| Root::Pdf),
+            count,
             ..Meta::new(title.into(), Stamp(0))
         }
     }

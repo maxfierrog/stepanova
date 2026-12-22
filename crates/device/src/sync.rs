@@ -2799,7 +2799,7 @@ mod test {
             _ => None,
         })
         .expect("restored");
-        assert_eq!((meta.mints.len(), meta.pages), (4, Some(3)));
+        assert_eq!((meta.mints.len(), meta.count), (4, Some(3)));
         assert_eq!(
             copies.load(Ordering::Relaxed),
             1,
@@ -2939,7 +2939,7 @@ mod test {
         assert_eq!(restored, doc);
         assert!(meta.hidden);
         assert_eq!(meta.mints, mints);
-        assert_eq!(meta.pages, Some(2));
+        assert_eq!(meta.count, Some(2));
         assert_eq!(seal(&load(&tasks, doc).doc.tree()), seal(&tree));
         let lacks = ask(&tasks, |reply| Task::Lacks {
             hashes: vec![png, mints[0].head],

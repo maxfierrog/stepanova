@@ -519,6 +519,23 @@ pub fn withdraw(doc: &Doc) -> Option<(Hash, Edit)> {
     Some((*ticket, cancel(doc, turn)?))
 }
 
+/// How many turns session `doc` has: its questions and its answers, but for
+/// one waiting to be written; nothing if it is no session.
+pub fn count(doc: &Doc) -> Option<u32> {
+    let session = doc.body(GlyphID::ROOT)?;
+    let blank = |id: &GlyphID| {
+        let open = matches!(doc.turn(*id), Some(Turn::Ask(Stage::Open)));
+        open && doc.kids(*id).is_empty()
+    };
+    let turns = || {
+        doc.kids(GlyphID::ROOT)
+            .iter()
+            .filter(|id| !blank(id))
+            .count() as u32
+    };
+    matches!(session, Body::Session(_)).then(turns)
+}
+
 /// What ends question `asked` of `doc` once its job ended with `answer`,
 /// or with none, as when it failed or was taken back: the answer placed
 /// under it; or the turn returned to its cutoff, or to being written if it

@@ -47,7 +47,7 @@ const FILTERS: [(Filter, &str); 5] = [
     (Filter::All, "All"),
     (Filter::Kind(Root::Canvas), "Notes"),
     (Filter::Kind(Root::Pdf), "PDFs"),
-    (Filter::Kind(Root::Session), "AI sessions"),
+    (Filter::Kind(Root::Session), "AIS"),
     (Filter::Hidden, "Hidden"),
 ];
 /// What its documents may be ordered by.

@@ -359,8 +359,8 @@ fn meta() -> impl Strategy<Value = Meta> {
         ext(),
     )
         .prop_map(
-            |(title, a, b, (hidden, locked), (last, pages, mints), ext)| {
-                let synced = pages.map(|mints| Synced {
+            |(title, a, b, (hidden, locked), (last, count, mints), ext)| {
+                let synced = count.map(|mints| Synced {
                     card: Card {
                         title: title.chars().rev().collect(),
                         created: Stamp(b),
@@ -378,7 +378,7 @@ fn meta() -> impl Strategy<Value = Meta> {
                     synced,
                     hidden,
                     locked,
-                    pages,
+                    count,
                     title,
                     last,
                     ext,

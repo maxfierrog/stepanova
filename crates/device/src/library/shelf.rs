@@ -1492,7 +1492,7 @@ mod test {
         let media = Digest::of(b"object");
         let doc = DocID::new([9; 16]);
         let meta = Meta {
-            pages: Some(1),
+            count: Some(1),
             ..Meta::new("Bad".into(), Stamp(1))
         };
         let (store, tasks) = channel();

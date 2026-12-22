@@ -649,7 +649,7 @@ mod test {
         let meta = |title: &str| Meta::new(title.into(), Stamp(0));
         let book = Meta {
             root: Root::Pdf,
-            pages: Some(608),
+            count: Some(608),
             ..meta("Probability and Measure")
         };
         vec![

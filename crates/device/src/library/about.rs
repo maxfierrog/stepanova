@@ -259,12 +259,18 @@ pub(crate) fn made(meta: &Meta) -> &'static str {
     }
 }
 
-/// A document's kind, and a PDF's size.
+/// A document's kind, and how many pages or turns it has.
 fn kind(meta: &Meta) -> String {
-    match (meta.root, meta.pages) {
-        (Root::Pdf, Some(1)) => "PDF · 1 page".to_owned(),
-        (Root::Pdf, Some(n)) => format!("PDF · {n} pages"),
-        (root, _) => root.name().to_owned(),
+    let name = meta.root.name();
+    let part = match meta.root {
+        Root::Session => "turn",
+        Root::Canvas => return name.to_owned(),
+        Root::Pdf => "page",
+    };
+    match meta.count {
+        Some(1) => format!("{name} · 1 {part}"),
+        Some(n) => format!("{name} · {n} {part}s"),
+        None => name.to_owned(),
     }
 }
 
@@ -273,6 +279,7 @@ mod test {
     use super::*;
 
     use crate::ui::geom::Point;
+    use stepanova_core::version::Stamp;
 
     fn about() -> About {
         About {
@@ -292,6 +299,22 @@ mod test {
             card.bounds()
                 .is_some_and(|b| b.3 <= 1529)
         );
+    }
+
+    #[test]
+    fn a_session_counts_its_turns_as_a_pdf_its_pages() {
+        let of = |root, count| {
+            kind(&Meta {
+                root,
+                count,
+                ..Meta::new("It".into(), Stamp(0))
+            })
+        };
+        assert_eq!(of(Root::Pdf, Some(15)), "PDF · 15 pages");
+        assert_eq!(of(Root::Session, Some(4)), "AIS · 4 turns");
+        assert_eq!(of(Root::Session, Some(1)), "AIS · 1 turn");
+        assert_eq!(of(Root::Session, None), "AIS");
+        assert_eq!(of(Root::Canvas, None), "Note");
     }
 
     #[test]

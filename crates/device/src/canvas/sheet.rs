@@ -555,9 +555,15 @@ impl Sheet {
             self.regroup();
         }
         self.entry.journal(edits, ports);
-        if let (true, Some(doc)) = (relinked, self.entry.doc) {
-            let links = self.entry.meta.links.clone();
-            ports.change(doc, vec![Change::Links(links)]);
+        let links = relinked.then(|| self.entry.meta.links.clone());
+        let count = self.entry.counted(self.note.doc());
+        let changes: Vec<Change> = links
+            .map(Change::Links)
+            .into_iter()
+            .chain(count)
+            .collect();
+        if let (false, Some(doc)) = (changes.is_empty(), self.entry.doc) {
+            ports.change(doc, changes);
         }
     }
 
@@ -650,6 +656,7 @@ impl Sheet {
         let (source, now) = (&self.entry.meta, stamp());
         let meta = Meta {
             links: Link::all(content),
+            count: session::count(content).or(source.count),
             ..source.copy(format!("{}, {}", source.title, day(now)), now)
         };
         let doc = fresh();
@@ -1326,6 +1333,17 @@ impl Entry {
         self.edited.map(|t| t + QUIET)
     }
 
+    /// Takes the count of the turns `content`, its session, has, if that is
+    /// what it is. Returns the change to the entry, if it changed.
+    fn counted(&mut self, content: &Doc) -> Option<Change> {
+        let count = session::count(content);
+        if count.is_none() || count == self.meta.count {
+            return None;
+        }
+        self.meta.count = count;
+        Some(Change::Count(count))
+    }
+
     /// Whether the note has been quiet long enough to checkpoint.
     pub(super) fn quiet(&self) -> bool {
         self.edited
@@ -1439,21 +1457,24 @@ pub(super) fn reach(arrival: &Arrival) -> Outcome {
 /// Ends question `asked` of a session not on the desk, filed as `meta`, as
 /// its job ended, with `answer` or without one: the session loaded through
 /// `ports`, changed, journaled and checkpointed, as an entry of its own.
-/// Returns the session as it now stands.
+/// Returns the session as it now stands, and its entry.
 pub(crate) fn closed(
     asked: &Asked,
     answer: Option<Answer>,
     meta: Meta,
     ports: &Ports,
-) -> Option<Doc> {
+) -> Option<(Doc, Meta)> {
     let loaded = ports.load(asked.doc)?;
     let mut entry = Entry::of(asked.doc, meta, &loaded);
     let mut content = loaded.doc;
     let edit = session::settle(&content, asked, answer)?;
     content.apply(&edit).ok()?;
     entry.journal(vec![edit], ports);
+    if let Some(count) = entry.counted(&content) {
+        ports.change(asked.doc, vec![count]);
+    }
     entry.checkpoint(&content, ports);
-    Some(content)
+    Some((content, entry.meta))
 }
 
 /// Whether `edit` may change the links a note holds, `held` saying

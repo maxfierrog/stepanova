@@ -154,7 +154,7 @@ impl Search {
         else {
             return false;
         };
-        content.hits = Some(hits);
+        (content.hits, content.skip) = (Some(hits), 0);
         true
     }
 
@@ -212,7 +212,16 @@ impl Search {
         catalog: &[(DocID, Meta)],
         size: (i32, i32),
     ) -> bool {
-        let (count, list) = (self.titled(catalog).len(), self.list(size));
+        let list = self.list(size);
+        let query = self.query.text.trim().to_owned();
+        let asked = self
+            .content
+            .as_mut()
+            .filter(|content| content.query == query);
+        if let Some(content) = asked {
+            return content.scroll(rows, catalog, list);
+        }
+        let count = self.titled(catalog).len();
         let before = self.first(count, list);
         self.skip = before.saturating_add_signed(rows as isize);
         self.skip = self.first(count, list);
@@ -327,6 +336,7 @@ impl Search {
         *content = Content {
             query: words.clone(),
             hits: None,
+            skip: 0,
         };
         Some(Chosen::Content(words))
     }

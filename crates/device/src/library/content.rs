@@ -6,7 +6,9 @@
 //! how many documents. Each document shows its title and how many matches
 //! it holds, then at most two of them, each a snippet of the text, its
 //! page first if it is on one, its matched words underlined; a line says
-//! how many more it holds. A tap on a match opens the document there.
+//! how many more it holds. A tap on a match opens the document there. A
+//! document the device does not hold is left out. The results scroll by
+//! documents, and one is shown only whole.
 
 use std::hash::Hash;
 use std::ops::Range;
@@ -52,12 +54,13 @@ pub(crate) type Hits = Result<Vec<Hit>, String>;
 
 /* API STRUCTURES */
 
-/// A search of content: the query asked, and what the server found, once
-/// it has answered.
+/// A search of content: the query asked, what the server found, once it
+/// has answered, and how many of its documents are scrolled past.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Content {
     pub(crate) hits: Option<Hits>,
     pub(crate) query: String,
+    pub(crate) skip: usize,
 }
 
 /* IMPLEMENTATIONS */
@@ -93,8 +96,12 @@ impl Content {
             Some(Err(why)) => return say(scene, why),
             Some(Ok(hits)) => hits,
         };
-        let groups = groups(hits);
-        say(scene, &counted(hits.len(), groups.len()));
+        let groups = groups(hits, catalog);
+        let matches = groups
+            .iter()
+            .map(|(_, found)| found.len())
+            .sum();
+        say(scene, &counted(matches, groups.len()));
         let title = |doc: &DocID| {
             catalog
                 .iter()
@@ -103,13 +110,43 @@ impl Content {
         };
         groups
             .iter()
-            .fold(y + 61, |top, (doc, found)| {
-                if top + HEAD > bottom {
-                    return top;
-                }
+            .skip(self.skip)
+            .scan(y + 61, |top, (doc, found)| {
+                let at = *top;
+                *top += height(found.len());
+                (*top <= bottom).then_some((at, doc, found))
+            })
+            .for_each(|(top, doc, found)| {
                 let group = (title(doc), found.as_slice());
-                self.group(scene, (top, x, right), group, hits)
+                self.group(scene, (top, x, right), group, hits);
             });
+    }
+
+    /// Scrolls the results by `rows` documents, of those `catalog` holds,
+    /// no further than shows the last whole in `list`: whether they moved.
+    pub(crate) fn scroll(
+        &mut self,
+        rows: i32,
+        catalog: &[(DocID, Meta)],
+        list: Area,
+    ) -> bool {
+        let Some(Ok(hits)) = &self.hits else {
+            return false;
+        };
+        let heights: Vec<i32> = groups(hits, catalog)
+            .iter()
+            .map(|(_, found)| height(found.len()))
+            .collect();
+        let (_, top, _, bottom) = list.bounds().unwrap_or_default();
+        let room = bottom - top - 61;
+        let last = (0..heights.len())
+            .find(|&n| heights[n..].iter().sum::<i32>() <= room)
+            .unwrap_or(heights.len().saturating_sub(1));
+        let before = self.skip;
+        self.skip = before
+            .saturating_add_signed(rows as isize)
+            .min(last);
+        self.skip != before
     }
 }
 
@@ -166,23 +203,39 @@ impl Content {
     }
 }
 
-/// The documents `hits` are in, in the order of their best match, each
-/// with the numbers of its matches.
-fn groups(hits: &[Hit]) -> Vec<(DocID, Vec<usize>)> {
-    hits.iter().enumerate().fold(
-        Vec::new(),
-        |mut groups: Vec<(DocID, Vec<usize>)>, (n, hit)| {
-            let doc = hit.path.doc;
-            match groups
-                .iter_mut()
-                .find(|(of, _)| *of == doc)
-            {
-                Some((_, found)) => found.push(n),
-                None => groups.push((doc, vec![n])),
-            }
-            groups
-        },
-    )
+/// How tall a document's results are, holding `found` matches: its
+/// heading, the matches shown, the line saying how many more, and its rule.
+fn height(found: usize) -> i32 {
+    let shown = found.min(SHOWN) as i32;
+    let more = if found > SHOWN { MORE } else { 0 };
+    HEAD + shown * ROW + more + 38
+}
+
+/// The documents `hits` are in, of those `catalog` holds, in the order of
+/// their best match, each with the numbers of its matches.
+fn groups(hits: &[Hit], catalog: &[(DocID, Meta)]) -> Vec<(DocID, Vec<usize>)> {
+    let held = |doc: &DocID| {
+        catalog
+            .iter()
+            .any(|(of, _)| of == doc)
+    };
+    hits.iter()
+        .enumerate()
+        .filter(|(_, hit)| held(&hit.path.doc))
+        .fold(
+            Vec::new(),
+            |mut groups: Vec<(DocID, Vec<usize>)>, (n, hit)| {
+                let doc = hit.path.doc;
+                match groups
+                    .iter_mut()
+                    .find(|(of, _)| *of == doc)
+                {
+                    Some((_, found)) => found.push(n),
+                    None => groups.push((doc, vec![n])),
+                }
+                groups
+            },
+        )
 }
 
 /// "N matches in M documents".
@@ -263,6 +316,61 @@ mod test {
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::path::Path;
     use stepanova_core::path::Selector;
+    use stepanova_core::version::Stamp;
+
+    #[test]
+    fn results_scroll_by_documents_and_show_each_whole() {
+        let hit = |doc: u8| Hit {
+            snippet: "outer".into(),
+            marks: Vec::new(),
+            path: Path {
+                chain: vec![GlyphID(1)],
+                sel: Selector::Whole,
+                doc: DocID::new([doc; 16]),
+            },
+        };
+        let docs = 1..=12u8;
+        let hits: Vec<Hit> = docs
+            .clone()
+            .flat_map(|doc| [hit(doc), hit(doc), hit(doc)])
+            .collect();
+        let catalog: Vec<(DocID, Meta)> = docs
+            .map(|doc| {
+                let meta = Meta::new(format!("Document {doc}"), Stamp(0));
+                (DocID::new([doc; 16]), meta)
+            })
+            .collect();
+        let mut content = Content {
+            hits: Some(Ok(hits)),
+            query: "outer".into(),
+            skip: 0,
+        };
+        let list = Area::sized(24, 372, 1572, 1648);
+        let drawn = |content: &Content| {
+            let mut scene: Scene<Id> = Scene::new();
+            content.view(&mut scene, list, &catalog);
+            scene
+        };
+        let first = drawn(&content);
+        let low = first
+            .nodes()
+            .iter()
+            .filter_map(|node| node.area.bounds())
+            .all(|(_, _, _, bottom)| bottom <= 2020);
+        assert!(low, "nothing below the list");
+        assert!(
+            first.find(Id::Hit(33)).is_none(),
+            "the last not yet"
+        );
+        assert!(content.scroll(100, &catalog, list), "scrolled");
+        assert!(
+            drawn(&content)
+                .find(Id::Hit(33))
+                .is_some(),
+            "the last"
+        );
+        assert!(!content.scroll(1, &catalog, list), "no further");
+    }
 
     #[test]
     fn matches_are_grouped_by_document_in_the_order_ranked() {
@@ -275,8 +383,15 @@ mod test {
                 doc: DocID::new([doc; 16]),
             },
         };
-        let hits = [hit(2), hit(1), hit(2)];
-        let groups = groups(&hits);
+        let hits = [hit(2), hit(1), hit(2), hit(3)];
+        let held = |doc: u8| {
+            (
+                DocID::new([doc; 16]),
+                Meta::new("Held".into(), Stamp(0)),
+            )
+        };
+        let catalog = [held(1), held(2)];
+        let groups = groups(&hits, &catalog);
         let docs: Vec<DocID> = groups
             .iter()
             .map(|(doc, _)| *doc)

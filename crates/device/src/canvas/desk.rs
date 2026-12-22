@@ -897,6 +897,19 @@ impl Desk {
         &self.sheet.entry.meta.mints
     }
 
+    /// Takes on `meta`, the entry of `doc` as another device left it, if
+    /// that is the document open: only what devices share, and not where
+    /// the person is in it.
+    pub(crate) fn filed(&mut self, doc: DocID, meta: &Meta) {
+        if self.doc() != Some(doc) {
+            return;
+        }
+        let ours = &mut self.sheet.entry.meta;
+        let last = ours.last;
+        *ours = ours.clone().carded(meta.card());
+        ours.last = last;
+    }
+
     /// Locks the note, as Lock in the library would.
     #[cfg(test)]
     pub(crate) fn lock(&mut self) {

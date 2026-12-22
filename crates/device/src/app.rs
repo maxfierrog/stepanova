@@ -672,6 +672,10 @@ impl App {
                 shown.filter(|_| self.view == View::Note)
             },
             Report::Filed(doc, meta) => {
+                self.desk.filed(doc, &meta);
+                if self.view == View::Note {
+                    self.desk.arm(&self.ports);
+                }
                 self.shelf.file(doc, *meta, None);
                 self.refile(doc)
             },
@@ -2651,7 +2655,6 @@ mod test {
     }
 
     #[test]
-    #[ignore = "R-6: leaving files the entry the note opened with"]
     fn leaving_a_note_keeps_the_entry_a_pull_filed_while_it_was_open() {
         let (mut app, dir) = stored("filedopen");
         act(&mut app, swiped(Side::Right));
@@ -2678,7 +2681,6 @@ mod test {
     }
 
     #[test]
-    #[ignore = "R-6: an open note never hears of a lock a pull filed"]
     fn a_note_a_pull_locks_while_open_takes_no_more_ink() {
         let (mut app, dir) = stored("lockedopen");
         act(&mut app, swiped(Side::Right));

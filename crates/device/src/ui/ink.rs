@@ -62,8 +62,12 @@ pub(crate) enum Color {
 /// What the pen does on the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Nib {
-    /// Lays down strokes.
+    /// Lays down strokes that stay on the page, as shapes if the pen
+    /// rests on them long enough.
     Mark(Mark),
+    /// Draws lines for an instrument that takes them for its own ends and
+    /// clears them away, such as a lasso.
+    Trace(Mark),
     /// Erases whole strokes.
     Erase,
     /// Does nothing to the page, which cannot change.

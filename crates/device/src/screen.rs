@@ -43,6 +43,7 @@ use crate::ui::paint::Strip;
 use crate::ui::pixels::BLACK;
 use crate::ui::pixels::Palette;
 use crate::ui::pixels::WHITE;
+use crate::ui::snap;
 use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
@@ -55,6 +56,9 @@ const THRESHOLD: i32 = 40;
 const SNAP: Duration = Duration::from_millis(600);
 /// How far the pen may wander, in pixels, and still count as resting.
 const STILL: f64 = 8.0;
+/// The least a shape's longer side may be, in pixels: over a centimetre,
+/// more than most letters.
+const LEAST: i32 = 120;
 /// How thick a landing outline is, in pixels.
 const EDGE: i32 = 2;
 
@@ -63,7 +67,7 @@ const EDGE: i32 = 2;
 /// What the pen's current contact with the panel is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Contact {
-    /// Down, its stroke finished by resting, until it lifts.
+    /// Down, its stroke handed over as a shape, until it lifts.
     Held,
     Erase,
     Mark,
@@ -76,7 +80,7 @@ enum Contact {
 /// The panel, the stroke being written, and the strokes in flight.
 pub(crate) struct Screen {
     under: Vec<(Area, Vec<u32>)>,
-    rest: Option<(Point, Instant)>,
+    rest: Option<Rest>,
     pending: Vec<(u32, Ink)>,
     latencies: Vec<Duration>,
     oldest: Option<Sample>,
@@ -93,7 +97,52 @@ pub(crate) struct Screen {
     seq: u32,
 }
 
+/* STRUCTURES */
+
+/// Where the pen rests, and for how long, by the samples' own times: a
+/// screen thread kept busy never takes a pen that moved for one at rest.
+#[derive(Clone, Copy, Debug)]
+struct Rest {
+    since: Duration,
+    last: Duration,
+    seen: Instant,
+    at: Point,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Rest {
+    /// A rest at `at`, begun with a sample made at `time`.
+    fn new(at: Point, time: Duration) -> Self {
+        Self {
+            seen: Instant::now(),
+            since: time,
+            last: time,
+            at,
+        }
+    }
+
+    /// The same rest with one more sample, at `at`, made at `time`: a new
+    /// one if the pen moved away.
+    fn with(self, at: Point, time: Duration) -> Self {
+        match self.at.gap(at) > STILL {
+            true => Self::new(at, time),
+            false => Self {
+                since: self.since,
+                at: self.at,
+                ..Self::new(at, time)
+            },
+        }
+    }
+
+    /// How long the pen has rested: between its samples, and since the
+    /// last was read, if none came after.
+    fn long(&self) -> Duration {
+        self.last
+            .saturating_sub(self.since)
+            + self.seen.elapsed()
+    }
+}
 
 impl Screen {
     /// Clears the panel with a full refresh and prepares to ink.
@@ -290,7 +339,7 @@ impl Screen {
     }
 
     fn ink(&mut self, sample: Sample) {
-        let Nib::Mark(mark) = self.nib else {
+        let (Nib::Mark(mark) | Nib::Trace(mark)) = self.nib else {
             return;
         };
         let here = Point::new(sample.x, sample.y);
@@ -306,29 +355,43 @@ impl Screen {
             .pixels()
             .segment(from, dot, op, &self.holes);
         self.dirty = self.dirty.join(area);
-        let moved = self
-            .rest
-            .is_none_or(|(at, _)| at.gap(here) > STILL);
-        if moved {
-            self.rest = Some((here, Instant::now()));
-        }
+        let rest = self.rest.take();
+        self.rest = Some(match rest {
+            Some(rest) => rest.with(here, sample.time),
+            None => Rest::new(here, sample.time),
+        });
         self.hold();
     }
 
-    /// Finishes the stroke being written as one to snap to a shape once
-    /// the pen has rested on it long enough; the contact is then spent
-    /// until the pen lifts.
+    /// Once the pen has rested on the stroke being written long enough,
+    /// hands it over as the shape it was meant as, if it is one, and the
+    /// contact is spent until the pen lifts. If it is none, the stroke
+    /// goes on as if the pen had never rested.
     fn hold(&mut self) {
-        let rested = self
+        let marks = matches!(self.nib, Nib::Mark(_));
+        let Some(rest) = self
             .rest
-            .is_some_and(|(_, since)| since.elapsed() >= SNAP);
-        if !rested || self.contact != Contact::Mark {
+            .take_if(|rest| marks && rest.long() >= SNAP)
+        else {
             return;
-        }
+        };
+        let least = self
+            .view
+            .sp(Point::new(LEAST, 0))
+            .x
+            - self.view.sp(Point::new(0, 0)).x;
+        let shape = self
+            .stroke
+            .as_ref()
+            .and_then(Ink::glyph)
+            .and_then(|wet| snap::shape(&wet, least));
+        let Some(shape) = shape else {
+            self.rest = Some(Rest::new(rest.at, rest.last));
+            return;
+        };
         self.contact = Contact::Held;
-        self.rest = None;
-        if let Some((seq, glyph)) = self.finish() {
-            self.tell(Report::Snap(seq, glyph));
+        if let Some((seq, wet)) = self.finish() {
+            self.tell(Report::Snap { shape, wet, seq });
         }
     }
 
@@ -437,6 +500,22 @@ fn wave(class: Class, palette: Palette) -> (Mode, Content) {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn a_rest_is_as_long_as_its_samples_say_and_ends_when_the_pen_moves() {
+        let at = |x| Point::new(x, 100);
+        let ms = Duration::from_millis;
+        let rest = Rest::new(at(100), ms(1_000)).with(at(103), ms(1_500));
+        let long = rest.long();
+        assert!((ms(500)..ms(600)).contains(&long), "{long:?}");
+        let moved = rest.with(at(120), ms(1_900));
+        assert!(moved.long() < ms(100), "begun again");
+        let queued = Rest::new(at(100), ms(1_000)).with(at(101), ms(1_002));
+        assert!(
+            queued.long() < ms(100),
+            "read late, and yet no rest"
+        );
+    }
 
     #[test]
     fn marks_are_fast_only_when_pure_black_and_white() {

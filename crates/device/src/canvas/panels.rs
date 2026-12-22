@@ -298,9 +298,9 @@ impl Kit {
         match self.held {
             Tool::Pen => Nib::Mark(Mark::ink(self.pen.width, self.pen.color)),
             Tool::Lasso | Tool::Rect | Tool::Paste => {
-                Nib::Mark(Mark::ink(Width::Thin, Color::Black))
+                Nib::Trace(Mark::ink(Width::Thin, Color::Black))
             },
-            Tool::Cutoff => Nib::Mark(Mark::ink(Width::Medium, Color::Black)),
+            Tool::Cutoff => Nib::Trace(Mark::ink(Width::Medium, Color::Black)),
             Tool::Highlighter => Nib::Mark(Mark::highlight(self.marker)),
             Tool::Eraser => Nib::Erase,
         }

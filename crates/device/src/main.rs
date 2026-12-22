@@ -26,7 +26,6 @@ mod canvas {
     pub(crate) mod selection;
     pub(crate) mod session;
     pub(crate) mod sheet;
-    pub(crate) mod snap;
 }
 mod library {
     pub(crate) mod about;
@@ -92,6 +91,7 @@ mod ui {
     pub(crate) mod paint;
     pub(crate) mod pixels;
     pub(crate) mod scene;
+    pub(crate) mod snap;
     pub(crate) mod text;
     pub(crate) mod token;
     pub(crate) mod viewport;

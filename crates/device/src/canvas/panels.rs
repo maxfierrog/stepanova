@@ -50,7 +50,9 @@ use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_S;
 use crate::ui::widget;
 use crate::ui::widget::Edge;
+use crate::ui::widget::INSET;
 use crate::ui::widget::Mode;
+use crate::ui::widget::STATUS;
 use stepanova_core::color::Color;
 
 /* CONSTANTS */
@@ -80,7 +82,9 @@ const TOOLS: [Tool; 4] = [
 const RULE: Slot<'static> = Slot::Item(Item::Rule);
 const THIN: f32 = 12.0;
 const PAGE: f32 = 72.0;
-const CORNER: i32 = 102;
+/// How far the top panel keeps from the corner beside it: clear of the
+/// status indicator, on whichever side that is.
+const CORNER: i32 = STATUS.0 + 2 * INSET.0 + 14;
 const OUTLINE: i32 = 2;
 const TAB: i32 = 40;
 
@@ -723,12 +727,12 @@ impl Edge {
         }
     }
 
-    /// The most items a panel on this edge may have, so that it stays on
-    /// the screen with a tool's parameters open, or a place between every
-    /// two items.
+    /// The most items a panel on this edge may have, so that it stays on the
+    /// screen, and off the status indicator, with a tool's parameters open, or
+    /// a place between every two items.
     pub(crate) fn most(self) -> usize {
         match self {
-            Edge::Left | Edge::Right => 16,
+            Edge::Left | Edge::Right => 15,
             Edge::Top => 11,
         }
     }
@@ -1263,13 +1267,13 @@ mod test {
         let paste = scene.hit(Point::new(33, 1188));
         assert_eq!(paste, Some(Id::Tool(Tool::Paste)));
         assert_eq!(eraser, Some(Id::Tool(Tool::Eraser)));
-        assert_eq!(scene.hit(Point::new(1235, 33)), Some(Id::Undo));
-        assert_eq!(scene.hit(Point::new(1297, 33)), Some(Id::Redo));
-        let lasso = scene.hit(Point::new(1359, 33));
+        assert_eq!(scene.hit(Point::new(1191, 33)), Some(Id::Undo));
+        assert_eq!(scene.hit(Point::new(1253, 33)), Some(Id::Redo));
+        let lasso = scene.hit(Point::new(1315, 33));
         assert_eq!(lasso, Some(Id::Tool(Tool::Lasso)));
-        let rect = scene.hit(Point::new(1421, 33));
+        let rect = scene.hit(Point::new(1377, 33));
         assert_eq!(rect, Some(Id::Tool(Tool::Rect)));
-        assert_eq!(scene.hit(Point::new(1483, 33)), Some(Id::Version));
+        assert_eq!(scene.hit(Point::new(1439, 33)), Some(Id::Version));
         let grip = scene.hit(Point::new(33, 954));
         assert_eq!(grip, Some(Id::Grip(Edge::Left)));
         assert_eq!(scene.hit(Point::new(800, 1000)), None);
@@ -1441,7 +1445,7 @@ mod test {
                 placing: true,
             }),
         ];
-        [Edge::Top, Edge::Left]
+        [Edge::Top, Edge::Left, Edge::Right]
             .into_iter()
             .for_each(|edge| {
                 let items = vec![Item::Tool(Tool::Pen); edge.most()];
@@ -1462,6 +1466,14 @@ mod test {
                             x >= -OUTLINE && y >= -OUTLINE,
                             "{edge:?} {x} {y}"
                         );
+                        let status = Area::sized(
+                            size.0 - INSET.0 - STATUS.0,
+                            0,
+                            STATUS.0 + INSET.0,
+                            INSET.1 + STATUS.1,
+                        );
+                        let clear = !frame.unwrap().meets(status);
+                        assert!(clear, "{edge:?} over the status");
                     });
             });
     }
@@ -1476,10 +1488,10 @@ mod test {
         let tab = scene.hit(Point::new(15, 954));
         assert_eq!(tab, Some(Id::Grip(Edge::Left)));
         assert_eq!(
-            scene.hit(Point::new(1184, 15)),
+            scene.hit(Point::new(1140, 15)),
             Some(Id::Grip(Edge::Top))
         );
-        assert_eq!(scene.hit(Point::new(1421, 33)), None);
+        assert_eq!(scene.hit(Point::new(1377, 33)), None);
     }
 
     /// A copy of a short stroke drawn `x` sp from the origin.

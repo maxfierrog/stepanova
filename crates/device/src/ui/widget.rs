@@ -46,8 +46,11 @@ use crate::ui::token::Type;
 
 /* CONSTANTS */
 
-/// The size of the status indicator.
-pub(crate) const STATUS: (i32, i32) = (64, 42);
+/// The size of the status indicator, the same whatever it shows, so that
+/// what keeps clear of it need not know.
+pub(crate) const STATUS: (i32, i32) = (108, 42);
+/// How far it is from the screen's right and top edges.
+pub(crate) const INSET: (i32, i32) = (12, 10);
 
 /// The size of a buffer entry's miniature.
 pub(crate) const MINI: (i32, i32) = (42, 36);
@@ -288,27 +291,36 @@ where
     scene.target(id, area);
 }
 
-/// Status indicator: the battery outline with the charge as a bare number.
-/// It opens quick settings, so it is chrome on every screen.
-pub(crate) fn status<I>(scene: &mut Scene<I>, id: I, area: Area, level: u8)
-where
+/// Status indicator, at the top right of a screen `width` wide: the
+/// network's `icon`, and the battery's outline with the charge as a bare
+/// number, if it is known. It opens quick settings, so it is chrome on
+/// every screen.
+pub(crate) fn status<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    width: i32,
+    (icon, level): (Icon, Option<u8>),
+) where
     I: Copy + Eq + Hash,
 {
-    let (x, y, _, _) = area.bounds().unwrap_or_default();
-    let outline = Area::sized(x + 8, y + 8, 44, 26);
-    let back = Look::fill(PAPER, RADIUS_M);
+    let (x, y) = (width - INSET.0 - STATUS.0, INSET.1);
+    let area = Area::sized(x, y, STATUS.0, STATUS.1);
+    let link = Look::Icon {
+        color: TEXT_PRIMARY,
+        icon,
+    };
+    let outline = Area::sized(x + 52, y + 8, 44, 26);
     let ring = Look::ring(LINE_STRONG, STROKE_THIN, RADIUS_S);
-    let label = Look::label(
-        &level.to_string(),
-        LEVEL,
-        TEXT_PRIMARY,
-        Align::Center,
-    );
     let nub = Look::fill(FILL_LEVEL, 1.5);
-    scene.push(id, area, back);
+    scene.push(id, area, Look::fill(PAPER, RADIUS_M));
+    scene.push(id, Area::sized(x + 8, y + 5, 32, 32), link);
     scene.push(id, outline, ring);
-    scene.push(id, outline, label);
-    scene.push(id, Area::sized(x + 53, y + 17, 3, 8), nub);
+    if let Some(level) = level {
+        let level = level.to_string();
+        let label = Look::label(&level, LEVEL, TEXT_PRIMARY, Align::Center);
+        scene.push(id, outline, label);
+    }
+    scene.push(id, Area::sized(x + 97, y + 17, 3, 8), nub);
     scene.target(id, area);
     scene.hole(area);
 }

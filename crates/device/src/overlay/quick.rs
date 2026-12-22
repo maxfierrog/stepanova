@@ -12,6 +12,7 @@ use stepanova_core::profile::Clock;
 
 use crate::os::battery::Charge;
 use crate::os::clock::Now;
+use crate::os::network::Link;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::scene::Align;
@@ -55,6 +56,8 @@ const CARD: (i32, i32) = (640, 637);
 pub(crate) const STEPS: u8 = 10;
 
 const NORMAL: f32 = 0.8;
+/// How wide a tile's name may be.
+const NAME: i32 = 152;
 
 /* ENUMERATIONS */
 
@@ -99,7 +102,7 @@ pub(crate) struct Facts {
     pub(crate) battery: Option<u8>,
     pub(crate) charge: Option<Charge>,
     pub(crate) clock: Clock,
-    pub(crate) wifi: bool,
+    pub(crate) link: Link,
     pub(crate) lamp: Lamp,
     pub(crate) now: Now,
 }
@@ -164,7 +167,11 @@ where
         .for_each(|(n, tile)| {
             let (col, row) = (n as i32 % 3, n as i32 / 3);
             let area = at(30 + col * 196, 267 + row * 176, 180, 160);
-            let on = *tile == Tile::Wifi && facts.wifi;
+            let on = match tile {
+                Tile::Airplane => facts.link == Link::Airplane,
+                Tile::Wifi => facts.link != Link::Airplane,
+                _ => false,
+            };
             self::tile(scene, *tile, area, on);
         });
 }
@@ -339,16 +346,15 @@ where
         Area::sized(x + inset, y + inset, 40, 40),
         icon,
     );
-    let name = Area::sized(x + inset, y + 111, 140, 31);
-    label(
-        scene,
-        id,
-        name,
-        tile.label(),
-        kind,
-        color,
-        Align::Start,
-    );
+    let lines = widget::wrap(tile.label(), kind, NAME, 2);
+    lines
+        .iter()
+        .rev()
+        .zip(0..)
+        .for_each(|(line, n)| {
+            let at = Area::sized(x + inset, y + 111 - 27 * n, NAME, 31);
+            label(scene, id, at, line, kind, color, Align::Start);
+        });
     scene.target(id, area);
 }
 
@@ -398,7 +404,7 @@ mod test {
             clock: Clock::Full,
             now: Now::default(),
             battery: Some(82),
-            wifi: true,
+            link: Link::Online,
         }
     }
 
@@ -414,6 +420,18 @@ mod test {
         let refresh = scene.hit(Point::new(610, 1286));
         assert_eq!(refresh, Some(Id::Tile(Tile::Refresh)));
         assert_eq!(scene.holes(), &[Area::sized(0, 0, 1620, 2160)]);
+    }
+
+    #[test]
+    fn every_tiles_name_fits_it() {
+        TILES.iter().for_each(|tile| {
+            let lines = widget::wrap(tile.label(), SMALL_STRONG, NAME, 2);
+            assert_eq!(
+                lines.join(" "),
+                tile.label(),
+                "whole, in two lines"
+            );
+        });
     }
 
     #[test]

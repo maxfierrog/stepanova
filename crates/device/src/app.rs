@@ -54,6 +54,7 @@ use crate::os::input::Event;
 use crate::os::input::Side;
 use crate::os::light;
 use crate::os::network;
+use crate::os::network::Link;
 use crate::overlay::destinations;
 use crate::overlay::editor;
 use crate::overlay::editor::Rearrangement;
@@ -79,6 +80,7 @@ use crate::settings::sidebar;
 use crate::store::backup::Bond;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
+use crate::ui::icon::Icon;
 use crate::ui::paint;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
@@ -92,12 +94,13 @@ use crate::ui::widget::Edge;
 const UNEXPECTED: &str =
     "The server gave an answer this build does not expect.";
 const TICK: Duration = Duration::from_secs(60);
+/// The same while the tablet looks for Wi-Fi.
+const TOCK: Duration = Duration::from_secs(10);
 /// How long after finding out which time zone the tablet is in to ask
 /// again, unless Wi-Fi comes up sooner.
 const SEEK: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long after it could not be found out.
 const SOON: Duration = Duration::from_secs(5 * 60);
-const MARGIN: (i32, i32) = (12, 10);
 const FINGERS: usize = 5;
 
 /* TYPE ALIASES */
@@ -171,8 +174,8 @@ struct Grip {
 struct Readings {
     charge: Option<Charge>,
     battery: Option<u8>,
-    taken: Instant,
-    wifi: bool,
+    stale: Instant,
+    link: Link,
     now: Now,
 }
 
@@ -389,7 +392,7 @@ impl App {
         &self,
         reports: &Receiver<Report>,
     ) -> Result<Report, RecvTimeoutError> {
-        let poll = self.readings.taken + TICK;
+        let poll = self.readings.stale;
         let minute = self
             .quick
             .then(|| Instant::now() + clock::turn());
@@ -404,13 +407,15 @@ impl App {
     /// Does what is due: fresh readings once they are stale, or once the
     /// shown clock has turned, and a checkpoint after a quiet minute.
     fn due(&mut self) {
-        let stale = self.readings.taken.elapsed() >= TICK;
+        let stale = Instant::now() >= self.readings.stale;
         let turned = self.quick && clock::now() != self.readings.now;
         if stale || turned {
-            let before = self.readings.wifi;
+            let before = self.readings.link;
             self.readings = Readings::take();
-            if self.readings.wifi && !before {
+            let online = self.readings.link == Link::Online;
+            if online && before != Link::Online {
                 self.seek = Instant::now();
+                self.ports.sync(self.shelf.docs());
             }
             self.frame(Vec::new());
         }
@@ -1031,7 +1036,14 @@ impl App {
                 self.frame(Vec::new());
                 self.ports.show(Cmd::Clean);
             },
-            quick::Id::Tile(_) | quick::Id::Card => {},
+            quick::Id::Tile(quick::Tile::Airplane | quick::Tile::Wifi) => {
+                network::fly(self.readings.link != Link::Airplane);
+                self.readings = Readings::take();
+            },
+            quick::Id::Tile(quick::Tile::Sync) => {
+                self.ports.sync(self.shelf.docs());
+            },
+            quick::Id::Tile(quick::Tile::Rotation) | quick::Id::Card => {},
             quick::Id::Outside => self.quick = false,
         }
         None
@@ -1086,13 +1098,20 @@ impl App {
 }
 
 impl Readings {
+    /// The facts now, to be read again after a while, and sooner while the
+    /// tablet looks for Wi-Fi.
     fn take() -> Self {
+        let link = network::link();
+        let tick = match link {
+            Link::Airplane | Link::Online => TICK,
+            Link::Offline => TOCK,
+        };
         Self {
             battery: battery::level(),
             charge: battery::charge(),
-            taken: Instant::now(),
-            wifi: network::wifi(),
+            stale: Instant::now() + tick,
             now: clock::now(),
+            link,
         }
     }
 }
@@ -1344,13 +1363,13 @@ impl App {
             View::Picker => picker::view(&mut scene, size),
             View::Note => self.desk.view(&mut scene, size),
         }
-        let status = self.view != View::Settings;
-        if let (true, Some(level)) = (status, self.readings.battery) {
-            let (w, h) = widget::STATUS;
-            let x = size.0 - MARGIN.0 - w;
-            let area = Area::sized(x, MARGIN.1, w, h);
-            widget::status(&mut scene, Id::Status, area, level);
-        }
+        let icon = match self.readings.link {
+            Link::Airplane => Icon::Airplane,
+            Link::Offline => Icon::Offline,
+            Link::Online => Icon::Network,
+        };
+        let status = (icon, self.readings.battery);
+        widget::status(&mut scene, Id::Status, size.0, status);
         if self.quick {
             quick::view(&mut scene, size, &self.facts());
         }
@@ -1362,7 +1381,7 @@ impl App {
             clock: self.settings.clock(),
             battery: self.readings.battery,
             charge: self.readings.charge,
-            wifi: self.readings.wifi,
+            link: self.readings.link,
             now: self.readings.now,
             lamp: self.lamp,
         }
@@ -1465,7 +1484,7 @@ mod test {
 
     const THUMB: Point = Point { x: 200, y: 300 };
     const BLANK: Point = Point { x: 200, y: 500 };
-    const UNDO: Point = Point { x: 1235, y: 33 };
+    const UNDO: Point = Point { x: 1191, y: 33 };
     const PEN: Point = Point { x: 33, y: 1002 };
 
     fn app() -> (App, Receiver<Input>, Receiver<Task>) {

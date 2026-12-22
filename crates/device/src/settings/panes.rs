@@ -461,7 +461,7 @@ impl Settings {
     ) where
         I: Copy + Eq + Hash + From<Id> + From<sidebar::Id> + From<server::Id>,
     {
-        sidebar::view(scene, size, self.group, facts);
+        sidebar::view(scene, size, self.group);
         let right = size.0 - MARGIN;
         let pane = Id::Pane.into();
         let title = Area::sized(LEFT, TOP, right - LEFT - 100, 53);
@@ -1041,6 +1041,7 @@ mod test {
 
     use crate::os::clock::Now;
     use crate::os::device::Disk;
+    use crate::os::network::Link;
     use crate::ui::geom::Point;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1075,7 +1076,7 @@ mod test {
             clock: Clock::Full,
             now: Now::default(),
             battery: Some(82),
-            wifi: false,
+            link: Link::Offline,
         }
     }
 

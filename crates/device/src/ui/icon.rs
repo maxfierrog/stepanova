@@ -84,6 +84,17 @@ const NETWORK: &[Piece] = &[
     ),
     ("M16 26H16.01", Part::Line),
 ];
+const OFFLINE: &[Piece] = &[
+    (
+        "M5 13C5.9 12.15 6.9 11.4 8 10.75M13 8.9C13.98 8.71 14.98 8.62 16 \
+     8.62C20.09 8.62 24.03 10.19 27 13M9 17.5C10.05 16.45 11.3 15.65 \
+     12.7 15.15M18.6 15.1C20.25 15.5 21.75 16.3 23 17.5M13 22C13.3754 \
+     21.5744 13.837 21.2335 14.3542 21C14.8715 20.7665 15.4325 20.6458 \
+     16 20.6458M6 6L26 26",
+        Part::Line,
+    ),
+    ("M16 26H16.01", Part::Line),
+];
 const AIRPLANE: &[Piece] = &[(
     "M20 5C21.25 5 22 6.5 22 8.125V16.25L32.5 22.5V25.75L22 \
      22.5V29.125L25.25 31.625V34.25L20 32.75L14.75 34.25V31.625L18 \
@@ -379,6 +390,8 @@ pub(crate) enum Icon {
     LampOff,
     BoostOn,
     Network,
+    /// Wi-Fi struck through: not connected.
+    Offline,
     Refresh,
     Contents,
     Server,
@@ -471,6 +484,7 @@ impl Icon {
             Icon::Previous | Icon::First | Icon::Contents => 32.0,
             Icon::Next | Icon::Last => 32.0,
             Icon::Parameters | Icon::Network | Icon::Sync => 32.0,
+            Icon::Offline => 32.0,
             Icon::Airplane | Icon::Refresh => 40.0,
             Icon::LampOff | Icon::BoostOn | Icon::LampOn => 40.0,
             Icon::Boost => 40.0,
@@ -493,7 +507,7 @@ impl Icon {
             Icon::Airplane => 3.125,
             Icon::Shutdown | Icon::Restart => 2.0625,
             Icon::Wave(width) => f32::from(width),
-            Icon::Network | Icon::Sync => 2.2,
+            Icon::Network | Icon::Offline | Icon::Sync => 2.2,
             Icon::Library | Icon::Input => 2.5,
             Icon::Previous | Icon::First | Icon::Contents => 2.5,
             Icon::Next | Icon::Last => 2.5,
@@ -545,6 +559,7 @@ impl Icon {
             Icon::LampOff => LAMP_OFF,
             Icon::BoostOn => BOOST_ON,
             Icon::Network => NETWORK,
+            Icon::Offline => OFFLINE,
             Icon::Refresh => REFRESH,
             Icon::LampOn => LAMP_ON,
             Icon::Boost => BOOST,
@@ -719,6 +734,7 @@ mod test {
             Icon::LampOff,
             Icon::BoostOn,
             Icon::Network,
+            Icon::Offline,
             Icon::Refresh,
             Icon::Chevron,
             Icon::Wave(4),

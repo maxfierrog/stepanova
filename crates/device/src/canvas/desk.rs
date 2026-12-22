@@ -10,6 +10,7 @@
 //! on view, nor on the desk once its note is left, until another is put on
 //! it: the pen rests, and late ink is wiped.
 
+use derive_more::From;
 use stepanova_core::geom;
 use stepanova_core::geom::Place;
 use stepanova_core::glyph::Doc;
@@ -136,7 +137,7 @@ pub(crate) type Carried = (Edge, Option<Point>);
 /* ENUMERATIONS */
 
 /// The widgets of a note: its panels, and the cards over it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, From)]
 pub(crate) enum Id {
     Versions(versions::Id),
     Outline(outline::Id),

@@ -11,6 +11,7 @@
 //! It never touches the panel itself, and the areas reach the screen and the
 //! store only through its ports.
 
+use derive_more::From;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Change;
@@ -134,17 +135,28 @@ type Damage = Option<(Area, Class)>;
 /* ENUMERATIONS */
 
 /// The widgets of every screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, From)]
 pub(crate) enum Id {
+    #[from]
     Sidebar(sidebar::Id),
+    #[from]
     Picker(picker::Id),
+    #[from]
     Quick(quick::Id),
     /// A widget of the lock.
+    #[from]
     Lock(lock::Id),
+    #[from(shelf::Id, about::Id, arrange::Id, grid::Id, search::Id)]
+    #[from(select::Id)]
     Library(shelf::Id),
+    #[from(desk::Id, panels::Id, outline::Id, versions::Id)]
+    #[from(destinations::Id, editor::Id, Act)]
     Canvas(desk::Id),
+    #[from]
     Pane(panes::Id),
+    #[from]
     Server(server::Id),
+    #[from]
     Wifi(wifi::Id),
     Status,
     Asleep,
@@ -219,126 +231,6 @@ struct Readings {
 }
 
 /* IMPLEMENTATIONS */
-
-impl From<panels::Id> for Id {
-    fn from(id: panels::Id) -> Self {
-        Id::Canvas(desk::Id::Panel(id))
-    }
-}
-
-impl From<arrange::Id> for Id {
-    fn from(id: arrange::Id) -> Self {
-        Id::Library(id.into())
-    }
-}
-
-impl From<grid::Id> for Id {
-    fn from(id: grid::Id) -> Self {
-        Id::Library(id.into())
-    }
-}
-
-impl From<select::Id> for Id {
-    fn from(id: select::Id) -> Self {
-        Id::Library(id.into())
-    }
-}
-
-impl From<lock::Id> for Id {
-    fn from(id: lock::Id) -> Self {
-        Id::Lock(id)
-    }
-}
-
-impl From<quick::Id> for Id {
-    fn from(id: quick::Id) -> Self {
-        Id::Quick(id)
-    }
-}
-
-impl From<sidebar::Id> for Id {
-    fn from(id: sidebar::Id) -> Self {
-        Id::Sidebar(id)
-    }
-}
-
-impl From<panes::Id> for Id {
-    fn from(id: panes::Id) -> Self {
-        Id::Pane(id)
-    }
-}
-
-impl From<server::Id> for Id {
-    fn from(id: server::Id) -> Self {
-        Id::Server(id)
-    }
-}
-
-impl From<wifi::Id> for Id {
-    fn from(id: wifi::Id) -> Self {
-        Id::Wifi(id)
-    }
-}
-
-impl From<destinations::Id> for Id {
-    fn from(id: destinations::Id) -> Self {
-        Id::Canvas(desk::Id::Destinations(id))
-    }
-}
-
-impl From<desk::Id> for Id {
-    fn from(id: desk::Id) -> Self {
-        Id::Canvas(id)
-    }
-}
-
-impl From<editor::Id> for Id {
-    fn from(id: editor::Id) -> Self {
-        Id::Canvas(desk::Id::Editor(id))
-    }
-}
-
-impl From<Act> for Id {
-    fn from(act: Act) -> Self {
-        Id::Canvas(desk::Id::Menu(act))
-    }
-}
-
-impl From<outline::Id> for Id {
-    fn from(id: outline::Id) -> Self {
-        Id::Canvas(desk::Id::Outline(id))
-    }
-}
-
-impl From<versions::Id> for Id {
-    fn from(id: versions::Id) -> Self {
-        Id::Canvas(desk::Id::Versions(id))
-    }
-}
-
-impl From<search::Id> for Id {
-    fn from(id: search::Id) -> Self {
-        Id::Library(id.into())
-    }
-}
-
-impl From<shelf::Id> for Id {
-    fn from(id: shelf::Id) -> Self {
-        Id::Library(id)
-    }
-}
-
-impl From<about::Id> for Id {
-    fn from(id: about::Id) -> Self {
-        Id::Library(id.into())
-    }
-}
-
-impl From<picker::Id> for Id {
-    fn from(id: picker::Id) -> Self {
-        Id::Picker(id)
-    }
-}
 
 impl App {
     /// The library of `catalog` on a `size` panel, reaching the screen, the

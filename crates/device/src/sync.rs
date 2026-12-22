@@ -66,6 +66,7 @@ use stepanova_core::wire::Response;
 
 use crate::os::log::say;
 use crate::os::map::Map;
+use crate::os::net::Failing;
 use crate::os::net::Key;
 use crate::os::net::Refused;
 use crate::os::net::Remote;
@@ -1126,9 +1127,12 @@ fn wait(
 
 /// Whether `e` ends a pass: the server or the store is lost, or the server
 /// takes nothing from the device until it is allowed again.
+/// Whether `e` ends a pass, the work it had left kept for the next: the
+/// server lost, refusing the device, or failing itself; or the store gone.
 fn fatal(e: &Error) -> bool {
     let denied = again(e) == Some(Again::Allowed);
-    lost(e) || denied || e.is::<Gone>()
+    let failing = e.is::<Failing>();
+    lost(e) || denied || failing || e.is::<Gone>()
 }
 
 /// What `items` say of each document, folded to the latest.
@@ -1743,6 +1747,14 @@ mod test {
             .write_all(head.as_bytes())
             .unwrap();
         stream.write_all(body).unwrap();
+    }
+
+    #[test]
+    fn a_server_failing_itself_ends_the_pass() {
+        assert!(
+            fatal(&Failing(500).into()),
+            "its work kept for the next"
+        );
     }
 
     #[test]
@@ -3073,7 +3085,7 @@ mod test {
         let sync = mirror.spawn(vec![Command::Push(doc)], 0);
         settled(&tasks, doc);
         assert!(
-            service.get(png).is_some(),
+            service.get(png).is_ok(),
             "the file went with its tree"
         );
         draw(&tasks, doc, (2, png));

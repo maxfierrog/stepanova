@@ -100,6 +100,11 @@ pub(crate) struct Refused {
     pub(crate) why: String,
 }
 
+/// Why a request failed though the server answered: it failed itself,
+/// with this status. Worth sending again later, as it is.
+#[derive(Debug)]
+pub(crate) struct Failing(pub(crate) u16);
+
 /* STRUCTURES */
 
 /// A check of a server's certificate against the one pinned, pinning the
@@ -355,6 +360,14 @@ impl fmt::Display for Refused {
 
 impl error::Error for Refused {}
 
+impl fmt::Display for Failing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "The server failed ({}).", self.0)
+    }
+}
+
+impl error::Error for Failing {}
+
 /// `e`, as a refusal until the device is allowed again if the server
 /// answered 401: it does not answer the device.
 fn denied(e: Error) -> anyhow::Error {
@@ -364,6 +377,7 @@ fn denied(e: Error) -> anyhow::Error {
             again: Again::Allowed,
         }
         .into(),
+        Error::Status(code @ 500..=599, _) => Failing(code).into(),
         e => e.into(),
     }
 }
@@ -399,4 +413,19 @@ fn read(reply: Reply) -> Result<Vec<u8>> {
         .into_reader()
         .read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn a_server_failing_itself_is_no_refusal_but_a_failure() {
+        let response = ureq::Response::new(503, "Unavailable", "").unwrap();
+        let e = denied(Error::Status(503, response));
+        assert!(e.is::<Failing>(), "{e:#}");
+        assert_eq!(again(&e), None, "not refused");
+        assert!(!lost(&e), "the server answered");
+        assert_eq!(told(&e), "The server failed (503).");
+    }
 }

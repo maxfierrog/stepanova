@@ -1265,14 +1265,22 @@ pub(super) fn sealed<T: Object>(value: &T) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The identity the device keeps in `root`, made at random the first
+/// time. It is made only when none was ever written: one that cannot be
+/// read fails, rather than give the device a new name its server does
+/// not know.
 fn device(root: &Path) -> Result<DeviceID> {
     let path = root.join("device");
-    if let Ok(bytes) = fs::read(&path) {
-        let raw: [u8; 16] = bytes
-            .try_into()
-            .ok()
-            .context("The device file is malformed.")?;
-        return Ok(DeviceID::new(raw));
+    match fs::read(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {},
+        Err(e) => bail!("{} cannot be read: {e}", path.display()),
+        Ok(bytes) => {
+            let raw: [u8; 16] = bytes
+                .try_into()
+                .ok()
+                .context("The device file is malformed.")?;
+            return Ok(DeviceID::new(raw));
+        },
     }
     let raw = random::bytes();
     replace(&path, &raw)?;
@@ -1363,6 +1371,22 @@ mod test {
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
     use crate::ui::viewport::Viewport;
+
+    #[test]
+    fn the_device_identity_is_never_made_anew_for_a_read_that_fails() {
+        let root = root("identity");
+        fs::create_dir_all(&root).unwrap();
+        let first = device(&root).unwrap();
+        assert_eq!(device(&root).unwrap(), first, "kept");
+        let path = root.join("device");
+        let mode = |m| fs::set_permissions(&path, Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        let unread = device(&root);
+        mode(0o600).unwrap();
+        assert!(unread.is_err(), "not made anew");
+        assert_eq!(device(&root).unwrap(), first, "still the same");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn root(name: &str) -> PathBuf {
         let dir =

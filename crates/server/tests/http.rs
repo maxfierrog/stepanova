@@ -3,7 +3,10 @@
 
 use std::env;
 use std::fs;
+use std::fs::Permissions;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::process;
 use std::sync::Arc;
 use std::thread;
@@ -23,10 +26,14 @@ use stepanova_server::http;
 use stepanova_server::tls;
 use tokio::runtime::Runtime;
 
+/// The directory of the server `served(name)` runs.
+fn folder(name: &str) -> PathBuf {
+    env::temp_dir().join(format!("stepanova-http-{name}-{}", process::id()))
+}
+
 /// A server on a free loopback port, and its address.
 fn served(name: &str) -> String {
-    let dir = env::temp_dir()
-        .join(format!("stepanova-http-{name}-{}", process::id()));
+    let dir = folder(name);
     let _ = fs::remove_dir_all(&dir);
     let service = Arc::new(Service::open(&dir).unwrap());
     let runtime = Runtime::new().unwrap();
@@ -157,6 +164,25 @@ fn objects_and_envelopes_cross_the_link_once_paired() {
         .read_to_end(&mut back)
         .unwrap();
     assert_eq!(back, bytes);
+    let name = hash.to_string();
+    let file = folder("link")
+        .join("objects")
+        .join(&name[..2])
+        .join(&name);
+    let mode = |m| fs::set_permissions(&file, Permissions::from_mode(m));
+    mode(0o000).unwrap();
+    let unread = bearing(client().get(&url), token).call();
+    mode(0o400).unwrap();
+    assert!(
+        matches!(unread, Err(ureq::Error::Status(500, _))),
+        "a read that fails is no absence: {unread:?}"
+    );
+    let absent = format!("{base}{OBJECTS}{}", Hash::of(b"absent"));
+    let missing = bearing(client().get(&absent), token).call();
+    assert!(matches!(
+        missing,
+        Err(ureq::Error::Status(404, _))
+    ));
     let large = vec![7; 8 << 20];
     let url = format!("{base}{OBJECTS}{}", Hash::of(&large));
     bearing(client().put(&url), token)
@@ -165,7 +191,7 @@ fn objects_and_envelopes_cross_the_link_once_paired() {
     let other = format!("{base}{OBJECTS}{}", Hash::of(b"else"));
     let wrong = bearing(client().put(&other), token).send_bytes(bytes);
     assert!(
-        wrong.is_err(),
+        matches!(wrong, Err(ureq::Error::Status(422, _))),
         "bytes that are not the object are refused"
     );
 }

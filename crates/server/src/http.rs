@@ -14,6 +14,7 @@
 //! from the same host does. The service's work runs off the network's
 //! threads.
 
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -169,17 +170,21 @@ async fn message(
     (StatusCode::OK, seal(&Message::Response(response)))
 }
 
-/// Object `hash`, if the server holds it.
+/// Object `hash`, if the server holds it: 404 only if it does not, and
+/// 500 if it cannot be read, which a device tries again.
 async fn fetch(
     State(service): State<Arc<Service>>,
     Path(hash): Path<String>,
 ) -> Result<Vec<u8>, StatusCode> {
     let hash = Hash::parse(&hash).ok_or(StatusCode::BAD_REQUEST)?;
     let found = task::spawn_blocking(move || service.get(hash)).await;
-    found
-        .ok()
-        .flatten()
-        .ok_or(StatusCode::NOT_FOUND)
+    match found {
+        Ok(Err(e)) if e.kind() == ErrorKind::NotFound => {
+            Err(StatusCode::NOT_FOUND)
+        },
+        Ok(Err(_)) | Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        Ok(Ok(bytes)) => Ok(bytes),
+    }
 }
 
 /// Stores the body as object `hash`, if it is that object.
@@ -193,9 +198,12 @@ async fn store(
     };
     let stored = task::spawn_blocking(move || service.put(hash, &body)).await;
     match stored {
-        Ok(Ok(())) => StatusCode::NO_CONTENT,
-        Ok(Err(_)) => StatusCode::UNPROCESSABLE_ENTITY,
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        Ok(Err(e)) if e.kind() == ErrorKind::StorageFull => {
+            StatusCode::INSUFFICIENT_STORAGE
+        },
+        Ok(Err(_)) | Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        Ok(Ok(false)) => StatusCode::UNPROCESSABLE_ENTITY,
+        Ok(Ok(true)) => StatusCode::NO_CONTENT,
     }
 }
 

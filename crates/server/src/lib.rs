@@ -26,6 +26,8 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
+use std::io;
+use std::io::ErrorKind;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -228,17 +230,18 @@ impl Service {
     }
 
     /// Stores `bytes`, refusing them unless they are object `hash`.
-    pub fn put(&self, hash: Hash, bytes: &[u8]) -> Result<()> {
+    pub fn put(&self, hash: Hash, bytes: &[u8]) -> io::Result<bool> {
         if Hash::of(bytes) != hash {
-            bail!("The bytes are not object {hash}.");
+            return Ok(false);
         }
         self.objects.put(bytes)?;
-        Ok(())
+        Ok(true)
     }
 
-    /// Object `hash`, if the server holds it.
-    pub fn get(&self, hash: Hash) -> Option<Vec<u8>> {
-        self.objects.read(&hash).ok()
+    /// Object `hash`: an error of kind `NotFound` if the server does not
+    /// hold it.
+    pub fn get(&self, hash: Hash) -> io::Result<Vec<u8>> {
+        self.objects.read(&hash)
     }
 
     /// The server's own hello.
@@ -462,14 +465,20 @@ fn hex(device: &DeviceID) -> String {
 }
 
 /// The identity the server keeps in `dir`, made at random the first time
-/// and written whole or not at all.
+/// and written whole or not at all. It is made only when none was ever
+/// written: one that cannot be read fails, rather than make every device
+/// take the server for a new one and send it everything again.
 fn identity(dir: &Path) -> Result<DeviceID> {
     let path = dir.join("id");
-    if let Ok(bytes) = fs::read(&path) {
-        let raw: [u8; 16] = bytes
-            .try_into()
-            .map_err(|_| anyhow!("The id file is malformed."))?;
-        return Ok(DeviceID::new(raw));
+    match fs::read(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {},
+        Err(e) => bail!("{} cannot be read: {e}", path.display()),
+        Ok(bytes) => {
+            let raw: [u8; 16] = bytes
+                .try_into()
+                .map_err(|_| anyhow!("The id file is malformed."))?;
+            return Ok(DeviceID::new(raw));
+        },
     }
     let raw: [u8; 16] = random(16)?
         .try_into()
@@ -486,6 +495,9 @@ fn identity(dir: &Path) -> Result<DeviceID> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
 
     use stepanova_core::glyph::Tree;
 
@@ -537,6 +549,23 @@ mod test {
             .put(Hash::of(&head), &head)
             .unwrap();
         Hash::of(&head)
+    }
+
+    #[test]
+    fn the_identity_is_never_made_anew_for_a_read_that_fails() {
+        let dir = env::temp_dir().join(format!("id-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let first = identity(&dir).unwrap();
+        assert_eq!(identity(&dir).unwrap(), first, "kept");
+        let path = dir.join("id");
+        let mode = |m| fs::set_permissions(&path, Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        let unread = identity(&dir);
+        mode(0o600).unwrap();
+        assert!(unread.is_err(), "not made anew");
+        assert_eq!(identity(&dir).unwrap(), first, "still the same");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -767,9 +796,10 @@ mod test {
             Response::Missing(vec![lacked])
         );
         assert!(
-            service
+            !service
                 .put(lacked, b"other bytes")
-                .is_err()
+                .unwrap(),
+            "not the object, not stored"
         );
         fs::remove_dir_all(dir).unwrap();
     }

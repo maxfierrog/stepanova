@@ -2,8 +2,7 @@
 //!
 //! The left column of Settings: the title, the groups in four unlabelled
 //! bands with the chosen one marked by a bar, and Exit to reMarkable at the
-//! bottom. Settings is all
-//! chrome: the pen taps it and never inks.
+//! bottom. Settings is all chrome: the pen taps it and never inks.
 
 use std::hash::Hash;
 
@@ -12,9 +11,7 @@ use crate::ui::icon::Icon;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
-use crate::ui::token::SMALL;
 use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
 use crate::ui::widget;
 
@@ -34,11 +31,6 @@ const GROUPS: [Group; 10] = [
     Group::Storage,
     Group::Security,
     Group::About,
-];
-/// How to come back after Exit.
-const BACK: [&str; 2] = [
-    "Five fingers on the screen, or",
-    "waking it, comes back here",
 ];
 const MARGIN: i32 = 60;
 const FIRST: i32 = 200;
@@ -140,15 +132,8 @@ where
             let on = group == chosen;
             widget::group(scene, id, area, group.icon(), name, on);
         });
-    let exit = (MARGIN, size.1 - 72 - widget::EXIT.1);
+    let exit = (MARGIN, size.1 - MARGIN - widget::EXIT.1);
     widget::exit(scene, Id::Exit.into(), exit);
-    BACK.iter()
-        .zip(0..)
-        .for_each(|(line, n)| {
-            let at = Area::sized(MARGIN, size.1 - 60 + 26 * n, 370, 26);
-            let look = Look::label(line, SMALL, TEXT_SECONDARY, Align::Start);
-            scene.push(title, at, look);
-        });
     let divider = Area::sized(WIDTH, 0, 2, size.1);
     widget::divider(scene, title, divider);
 }

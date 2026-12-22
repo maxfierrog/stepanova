@@ -35,6 +35,8 @@ use stepanova_core::wire::Response;
 
 use std::cell::Cell;
 use std::fs;
+use std::panic;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
@@ -72,6 +74,8 @@ pub(crate) use crate::store::docs::Minting;
 /* CONSTANTS */
 
 const PATIENCE: Duration = Duration::from_secs(10);
+/// What a question asked aside says when its thread failed.
+const FAILED: &str = "The device failed to ask.";
 
 /* ENUMERATIONS */
 
@@ -454,10 +458,12 @@ impl Ports {
         };
         let request = query.request(device);
         thread::spawn(move || {
-            let answer = match &remote {
+            let asked = AssertUnwindSafe(|| match &remote {
                 Some(remote) => sync::query(remote, device, request),
                 None => Err(NOT_PAIRED.to_owned()),
-            };
+            });
+            let answer = panic::catch_unwind(asked)
+                .unwrap_or_else(|_| Err(FAILED.to_owned()));
             let key = remote
                 .as_ref()
                 .and_then(Remote::key);

@@ -67,6 +67,9 @@ pub(crate) const UNTRUSTED: &str =
 pub(crate) const ELDER: &str = "The server is too old for this.";
 const CONNECT: Duration = Duration::from_secs(5);
 const READ: Duration = Duration::from_secs(30);
+/// How long one write of a request may wait on a link that stopped
+/// taking bytes, before the request fails as lost.
+const WRITE: Duration = Duration::from_secs(30);
 
 /* TYPE ALIASES */
 
@@ -136,6 +139,7 @@ impl Remote {
         };
         let agent = AgentBuilder::new()
             .timeout_connect(CONNECT)
+            .timeout_write(WRITE)
             .timeout_read(READ);
         let tls = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

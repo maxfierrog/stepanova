@@ -31,6 +31,7 @@ rustls.workspace = true
 
 [dev-dependencies]
 stepanova-server = { path = "../server" }
+tempfile = "3"
 tokio.workspace = true
 
 [lints]

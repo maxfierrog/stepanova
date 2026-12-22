@@ -964,9 +964,58 @@ fn name(file: &File) -> Option<String> {
 mod test {
     use super::*;
 
+    /// A touchscreen event, and the end of a report.
+    fn abs(code: u16, value: i32) -> [u8; SIZE] {
+        event(EV_ABS, code, value)
+    }
+
+    const SYN: [u8; SIZE] = [0; SIZE];
+
+    /// A finger landing in `slot` as contact `id`, at `(x, y)`.
+    fn down(slot: i32, id: i32, (x, y): (i32, i32)) -> [[u8; SIZE]; 4] {
+        [
+            abs(ABS_MT_SLOT, slot),
+            abs(ABS_MT_TRACKING_ID, id),
+            abs(ABS_MT_POSITION_X, x),
+            abs(ABS_MT_POSITION_Y, y),
+        ]
+    }
+
+    /// The samples a Paper Pro's pen makes of `frames`, its state read as
+    /// `now` when events were dropped.
+    fn sampled(
+        frames: &[[u8; SIZE]],
+        now: impl Fn() -> Option<State>,
+    ) -> Vec<Sample> {
+        let mut pen = Pen {
+            range: (PEN_MAX_X, PEN_MAX_Y),
+            ..Pen::default()
+        };
+        frames
+            .iter()
+            .map(decode)
+            .filter_map(|raw| pen_event(&mut pen, raw, (1620, 2160), &now))
+            .collect()
+    }
+
+    fn touching(samples: &[Sample]) -> Vec<bool> {
+        samples
+            .iter()
+            .map(|s| s.touching)
+            .collect()
+    }
+
+    /// The touchscreen of a Paper Pro.
+    fn touch() -> Touch {
+        Touch {
+            range: (1619, 2159),
+            size: (1620, 2160),
+            ..Touch::default()
+        }
+    }
+
     fn event(kind: u16, code: u16, value: i32) -> [u8; SIZE] {
         let mut bytes = [0u8; SIZE];
-        bytes[0..8].copy_from_slice(&5i64.to_le_bytes());
         bytes[16..18].copy_from_slice(&kind.to_le_bytes());
         bytes[18..20].copy_from_slice(&code.to_le_bytes());
         bytes[20..24].copy_from_slice(&value.to_le_bytes());
@@ -1022,111 +1071,65 @@ mod test {
 
     #[test]
     fn a_pinch_ends_where_both_fingers_were_when_one_lifted() {
-        let mut touch = Touch {
-            range: (1619, 2159),
-            size: (1620, 2160),
-            ..Touch::default()
-        };
-        let frames = [
-            event(EV_ABS, ABS_MT_SLOT, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, 1),
-            event(EV_ABS, ABS_MT_POSITION_X, 400),
-            event(EV_ABS, ABS_MT_POSITION_Y, 1000),
-            event(EV_ABS, ABS_MT_SLOT, 1),
-            event(EV_ABS, ABS_MT_TRACKING_ID, 2),
-            event(EV_ABS, ABS_MT_POSITION_X, 800),
-            event(EV_ABS, ABS_MT_POSITION_Y, 1000),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_SLOT, 0),
-            event(EV_ABS, ABS_MT_POSITION_X, 300),
-            event(EV_ABS, ABS_MT_SLOT, 1),
-            event(EV_ABS, ABS_MT_POSITION_X, 900),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_SLOT, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_SLOT, 1),
-            event(EV_ABS, ABS_MT_POSITION_X, 960),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
-        ];
-        let last = frames
-            .iter()
-            .map(|f| touch.apply(decode(f)))
-            .last()
-            .flatten();
-        let to = [Point::new(300, 1000), Point::new(900, 1000)];
-        let Some(Event::Pinch { to: end, .. }) = last else {
-            panic!("expected a pinch, got {last:?}");
-        };
+        let mut touch = touch();
+        let to = |slot, x| [abs(ABS_MT_SLOT, slot), abs(ABS_MT_POSITION_X, x)];
+        let lift = abs(ABS_MT_TRACKING_ID, -1);
+        let landing =
+            [down(0, 1, (400, 1000)), down(1, 2, (800, 1000))].concat();
+        fed(&mut touch, &landing);
+        let moving = [&[SYN][..], &to(0, 300), &to(1, 900), &[SYN]].concat();
+        let (from, to_) = (
+            [Point::new(400, 1000), Point::new(800, 1000)],
+            [Point::new(300, 1000), Point::new(900, 1000)],
+        );
+        let told = fed(&mut touch, &moving);
+        let pinching = Event::Pinching { from, to: to_ };
+        assert_eq!(told, Some(pinching), "while the fingers move");
+        let lifting = [&[abs(ABS_MT_SLOT, 0), lift, SYN][..], &to(1, 960)];
+        fed(&mut touch, &lifting.concat());
+        let made = fed(&mut touch, &[SYN, lift]);
         assert_eq!(
-            end, to,
+            made,
+            Some(Event::Pinch { from, to: to_ }),
             "the drift of the last finger does not count"
         );
     }
 
     #[test]
-    fn a_touch_held_under_half_a_second_is_a_tap() {
-        let mut touch = Touch {
-            range: (1619, 2159),
-            size: (1620, 2160),
-            ..Touch::default()
-        };
-        let timed = |kind, code, value, micros: i64| {
-            let mut frame = event(kind, code, value);
-            frame[8..16].copy_from_slice(&micros.to_le_bytes());
-            frame
-        };
-        let frames = [
-            timed(EV_ABS, ABS_MT_SLOT, 0, 0),
-            timed(EV_ABS, ABS_MT_TRACKING_ID, 7, 0),
-            timed(EV_ABS, ABS_MT_POSITION_X, 300, 0),
-            timed(EV_ABS, ABS_MT_POSITION_Y, 400, 0),
-            timed(EV_SYN, 0, 0, 0),
-            timed(EV_ABS, ABS_MT_TRACKING_ID, -1, 450_000),
-        ];
-        let last = frames
-            .iter()
-            .map(|f| touch.apply(decode(f)))
-            .last();
-        assert_eq!(last, Some(Some(Event::Tap(Point::new(300, 400)))));
+    fn a_touch_let_go_of_within_half_a_second_is_a_tap_and_else_a_press() {
+        let at = Point::new(300, 400);
+        [
+            (450_000i64, Event::Tap(at)),
+            (900_000, Event::Press(at)),
+        ]
+        .into_iter()
+        .for_each(|(after, made)| {
+            let (mut touch, _) = landed(&Arc::default());
+            let mut lift = abs(ABS_MT_TRACKING_ID, -1);
+            lift[8..16].copy_from_slice(&after.to_le_bytes());
+            assert_eq!(fed(&mut touch, &[lift]), Some(made), "{after}");
+        });
     }
 
     #[test]
     fn dropped_pen_events_lift_and_never_make_a_sample() {
-        let mut pen = Pen {
-            range: (PEN_MAX_X, PEN_MAX_Y),
-            ..Pen::default()
-        };
         let frames = [
             event(EV_KEY, BTN_TOUCH, 1),
             event(EV_ABS, ABS_X, 100),
             event(EV_ABS, ABS_Y, 100),
-            event(EV_SYN, SYN_REPORT, 0),
+            SYN,
             event(EV_ABS, ABS_X, 11180),
             event(EV_SYN, SYN_DROPPED, 0),
             event(EV_ABS, ABS_Y, 15340),
-            event(EV_SYN, SYN_REPORT, 0),
+            SYN,
         ];
-        let out: Vec<Sample> = frames
-            .iter()
-            .map(decode)
-            .filter_map(|raw| pen_event(&mut pen, raw, (1620, 2160), || None))
-            .collect();
-        let touching: Vec<bool> = out
-            .iter()
-            .map(|s| s.touching)
-            .collect();
-        assert_eq!(touching, [true, false]);
+        let out = sampled(&frames, || None);
+        assert_eq!(touching(&out), [true, false]);
         assert!(out.iter().all(|s| s.y < 100));
     }
 
     #[test]
     fn a_pen_still_down_after_a_drop_lands_again() {
-        let mut pen = Pen {
-            range: (PEN_MAX_X, PEN_MAX_Y),
-            ..Pen::default()
-        };
         let down = || {
             Some(State {
                 pressure: 900,
@@ -1139,22 +1142,14 @@ mod test {
         };
         let frames = [
             event(EV_KEY, BTN_TOUCH, 1),
-            event(EV_SYN, SYN_REPORT, 0),
+            SYN,
             event(EV_SYN, SYN_DROPPED, 0),
             event(EV_ABS, ABS_X, 5),
-            event(EV_SYN, SYN_REPORT, 0),
+            SYN,
         ];
-        let out: Vec<Sample> = frames
-            .iter()
-            .map(decode)
-            .filter_map(|raw| pen_event(&mut pen, raw, (1620, 2160), down))
-            .collect();
-        let touching: Vec<bool> = out
-            .iter()
-            .map(|s| s.touching)
-            .collect();
+        let out = sampled(&frames, down);
         assert_eq!(
-            touching,
+            touching(&out),
             [true, false, true],
             "lifted, then down again"
         );
@@ -1164,22 +1159,15 @@ mod test {
 
     #[test]
     fn decodes_and_scales_pen_report() {
-        let mut pen = Pen {
-            range: (PEN_MAX_X, PEN_MAX_Y),
-            ..Pen::default()
-        };
-        let frames = [
+        let mut frames = [
             event(EV_ABS, ABS_X, 11180),
             event(EV_ABS, ABS_Y, 0),
             event(EV_ABS, ABS_PRESSURE, 2048),
             event(EV_KEY, BTN_TOUCH, 1),
-            event(EV_SYN, 0, 0),
+            SYN,
         ];
-        let out: Vec<Sample> = frames
-            .iter()
-            .map(decode)
-            .filter_map(|raw| pen_event(&mut pen, raw, (1620, 2160), || None))
-            .collect();
+        frames[4][0] = 5;
+        let out = sampled(&frames, || None);
         let [sample] = out.as_slice() else {
             panic!("expected one pen sample, got {out:?}");
         };
@@ -1195,8 +1183,8 @@ mod test {
         let count = (0..5)
             .flat_map(|s| {
                 [
-                    event(EV_ABS, ABS_MT_SLOT, s),
-                    event(EV_ABS, ABS_MT_TRACKING_ID, s + 100),
+                    abs(ABS_MT_SLOT, s),
+                    abs(ABS_MT_TRACKING_ID, s + 100),
                 ]
             })
             .filter_map(|f| touch.apply(decode(&f)))
@@ -1204,153 +1192,57 @@ mod test {
         assert_eq!(count, Some(Event::Fingers(5)));
     }
 
-    fn contact(x: i32, y: i32, lift: (i32, i32)) -> Vec<Option<Event>> {
-        let mut touch = Touch {
-            range: (1619, 2159),
-            size: (1620, 2160),
-            ..Touch::default()
-        };
-        [
-            event(EV_ABS, ABS_MT_SLOT, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, 7),
-            event(EV_ABS, ABS_MT_POSITION_X, x),
-            event(EV_ABS, ABS_MT_POSITION_Y, y),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_POSITION_X, lift.0),
-            event(EV_ABS, ABS_MT_POSITION_Y, lift.1),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
-        ]
-        .iter()
-        .map(|f| touch.apply(decode(f)))
-        .collect()
+    fn contact(x: i32, y: i32, lift: (i32, i32)) -> Option<Event> {
+        let mut touch = touch();
+        let moved = [
+            SYN,
+            abs(ABS_MT_POSITION_X, lift.0),
+            abs(ABS_MT_POSITION_Y, lift.1),
+            SYN,
+            abs(ABS_MT_TRACKING_ID, -1),
+        ];
+        fed(
+            &mut touch,
+            &[&down(0, 7, (x, y))[..], &moved].concat(),
+        )
     }
 
     #[test]
     fn touch_recovers_from_dropped_events() {
-        let mut touch = Touch {
-            range: (1619, 2159),
-            size: (1620, 2160),
-            ..Touch::default()
-        };
+        let mut touch = touch();
         let lost = [
-            event(EV_ABS, ABS_MT_SLOT, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, 7),
-            event(EV_ABS, ABS_MT_POSITION_X, 100),
-            event(EV_SYN, 0, 0),
+            abs(ABS_MT_SLOT, 0),
+            abs(ABS_MT_TRACKING_ID, 7),
+            abs(ABS_MT_POSITION_X, 100),
+            SYN,
             event(EV_SYN, SYN_DROPPED, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
-            event(EV_SYN, 0, 0),
+            abs(ABS_MT_TRACKING_ID, -1),
+            SYN,
         ];
-        lost.iter().for_each(|f| {
-            let _ = touch.apply(decode(f));
-        });
+        fed(&mut touch, &lost);
         let tap = [
-            event(EV_ABS, ABS_MT_TRACKING_ID, 8),
-            event(EV_ABS, ABS_MT_POSITION_X, 300),
-            event(EV_ABS, ABS_MT_POSITION_Y, 400),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+            abs(ABS_MT_TRACKING_ID, 8),
+            abs(ABS_MT_POSITION_X, 300),
+            abs(ABS_MT_POSITION_Y, 400),
+            SYN,
+            abs(ABS_MT_TRACKING_ID, -1),
         ];
-        let events: Vec<Option<Event>> = tap
-            .iter()
-            .map(|f| touch.apply(decode(f)))
-            .collect();
         let at = Point::new(300, 400);
-        assert_eq!(events.last(), Some(&Some(Event::Tap(at))));
-    }
-
-    #[test]
-    fn two_fingers_moving_together_pinch() {
-        let mut touch = Touch {
-            range: (1619, 2159),
-            size: (1620, 2160),
-            ..Touch::default()
-        };
-        let finger = |slot, id, x, y| {
-            [
-                event(EV_ABS, ABS_MT_SLOT, slot),
-                event(EV_ABS, ABS_MT_TRACKING_ID, id),
-                event(EV_ABS, ABS_MT_POSITION_X, x),
-                event(EV_ABS, ABS_MT_POSITION_Y, y),
-            ]
-        };
-        let lift = |slot| {
-            [
-                event(EV_ABS, ABS_MT_SLOT, slot),
-                event(EV_ABS, ABS_MT_TRACKING_ID, -1),
-            ]
-        };
-        let frames: Vec<[u8; SIZE]> = finger(0, 1, 400, 1000)
-            .into_iter()
-            .chain(finger(1, 2, 600, 1000))
-            .chain([event(EV_SYN, 0, 0)])
-            .chain([event(EV_ABS, ABS_MT_SLOT, 0)])
-            .chain([event(EV_ABS, ABS_MT_POSITION_X, 300)])
-            .chain([event(EV_ABS, ABS_MT_SLOT, 1)])
-            .chain([event(EV_ABS, ABS_MT_POSITION_X, 700)])
-            .chain([event(EV_SYN, 0, 0)])
-            .chain(lift(0))
-            .chain(lift(1))
-            .collect();
-        let made: Vec<Event> = frames
-            .iter()
-            .filter_map(|f| touch.apply(decode(f)))
-            .collect();
-        let from = [Point::new(400, 1000), Point::new(600, 1000)];
-        let to = [Point::new(300, 1000), Point::new(700, 1000)];
-        assert!(
-            made.contains(&Event::Pinching { from, to }),
-            "told while the fingers move: {made:?}"
-        );
-        assert_eq!(made.last(), Some(&Event::Pinch { from, to }));
-    }
-
-    #[test]
-    fn resting_then_lifting_is_a_press() {
-        let mut touch = Touch {
-            range: (1619, 2159),
-            size: (1620, 2160),
-            ..Touch::default()
-        };
-        let at = |secs: i64, kind, code, value| {
-            let mut bytes = event(kind, code, value);
-            bytes[0..8].copy_from_slice(&secs.to_le_bytes());
-            bytes
-        };
-        let last = [
-            at(5, EV_ABS, ABS_MT_SLOT, 0),
-            at(5, EV_ABS, ABS_MT_TRACKING_ID, 9),
-            at(5, EV_ABS, ABS_MT_POSITION_X, 300),
-            at(5, EV_ABS, ABS_MT_POSITION_Y, 400),
-            at(5, EV_SYN, 0, 0),
-            at(6, EV_ABS, ABS_MT_TRACKING_ID, -1),
-        ]
-        .iter()
-        .filter_map(|f| touch.apply(decode(f)))
-        .last();
-        assert_eq!(last, Some(Event::Press(Point::new(300, 400))));
+        assert_eq!(fed(&mut touch, &tap), Some(Event::Tap(at)));
     }
 
     /// A finger landing at (300, 400) on a screen of Paper Pro size, the pen
     /// as `near` says, and what each event made.
     fn landed(near: &Arc<Near>) -> (Touch, Vec<Option<Event>>) {
         let mut touch = Touch {
-            range: (1619, 2159),
-            size: (1620, 2160),
             near: Arc::clone(near),
-            ..Touch::default()
+            ..touch()
         };
-        let made = [
-            event(EV_ABS, ABS_MT_SLOT, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, 9),
-            event(EV_ABS, ABS_MT_POSITION_X, 300),
-            event(EV_ABS, ABS_MT_POSITION_Y, 400),
-            event(EV_SYN, 0, 0),
-        ]
-        .iter()
-        .map(|f| touch.apply(decode(f)))
-        .collect();
+        let made = [&down(0, 9, (300, 400))[..], &[SYN]]
+            .concat()
+            .iter()
+            .map(|f| touch.apply(decode(f)))
+            .collect();
         (touch, made)
     }
 
@@ -1365,7 +1257,7 @@ mod test {
         let press = Some(Event::Press(Point::new(300, 400)));
         assert_eq!(touch.tick(), press, "pressed while still down");
         assert_eq!(touch.wait(), FOREVER, "once");
-        let lift = event(EV_ABS, ABS_MT_TRACKING_ID, -1);
+        let lift = abs(ABS_MT_TRACKING_ID, -1);
         let lifted = touch.apply(decode(&lift));
         assert_eq!(
             lifted,
@@ -1387,14 +1279,12 @@ mod test {
             "a palm resting makes no press"
         );
         let moved = [
-            event(EV_ABS, ABS_MT_POSITION_X, 900),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
-        ]
-        .iter()
-        .map(|f| touch.apply(decode(f)))
-        .last();
-        assert_eq!(moved, Some(Some(Event::Fingers(0))), "no drag");
+            abs(ABS_MT_POSITION_X, 900),
+            SYN,
+            abs(ABS_MT_TRACKING_ID, -1),
+        ];
+        let moved = fed(&mut touch, &moved);
+        assert_eq!(moved, Some(Event::Fingers(0)), "no drag");
     }
 
     #[test]
@@ -1430,7 +1320,7 @@ mod test {
         let near = Arc::new(Near::default());
         near.mark(true, false);
         let (mut touch, _) = landed(&near);
-        let lift = event(EV_ABS, ABS_MT_TRACKING_ID, -1);
+        let lift = abs(ABS_MT_TRACKING_ID, -1);
         let dab = Some(Event::Dab(Point::new(300, 400)));
         assert_eq!(fed(&mut touch, &[lift]), dab);
         let (mut touch, _) = landed(&near);
@@ -1448,12 +1338,7 @@ mod test {
     fn a_move_is_told_where_it_stops_and_taken_back_if_a_palms() {
         let near = Arc::new(Near::default());
         let (mut touch, _) = landed(&near);
-        let to = |x| {
-            [
-                event(EV_ABS, ABS_MT_POSITION_X, x),
-                event(EV_SYN, SYN_REPORT, 0),
-            ]
-        };
+        let to = |x| [abs(ABS_MT_POSITION_X, x), SYN];
         let from = Point::new(300, 400);
         let drag = |x| {
             let to = Point::new(x, 400);
@@ -1481,32 +1366,26 @@ mod test {
         };
         let (from, to) = (Point::new(300, 400), Point::new(900, 400));
         let mut touch = pressed();
-        let moving = [
-            event(EV_ABS, ABS_MT_POSITION_X, 900),
-            event(EV_SYN, 0, 0),
-        ];
+        let moving = [abs(ABS_MT_POSITION_X, 900), SYN];
         let told = fed(&mut touch, &moving);
         assert_eq!(
             told,
             Some(Event::Dragging { from, to }),
             "under way"
         );
-        let lift = event(EV_ABS, ABS_MT_TRACKING_ID, -1);
+        let lift = abs(ABS_MT_TRACKING_ID, -1);
         let made = fed(&mut touch, &[lift]);
         assert_eq!(made, Some(Event::Drag { from, to }));
         let mut touch = pressed();
         let joined = [
-            event(EV_ABS, ABS_MT_SLOT, 1),
-            event(EV_ABS, ABS_MT_TRACKING_ID, 10),
-            event(EV_ABS, ABS_MT_POSITION_X, 600),
-            event(EV_ABS, ABS_MT_POSITION_Y, 400),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_POSITION_X, 900),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
-            event(EV_ABS, ABS_MT_SLOT, 0),
+            SYN,
+            abs(ABS_MT_POSITION_X, 900),
+            SYN,
+            abs(ABS_MT_TRACKING_ID, -1),
+            abs(ABS_MT_SLOT, 0),
             lift,
         ];
+        let joined = [&down(1, 10, (600, 400))[..], &joined].concat();
         let made = fed(&mut touch, &joined);
         assert!(
             matches!(made, Some(Event::Pinch { .. })),
@@ -1519,15 +1398,15 @@ mod test {
         let near = Arc::new(Near::default());
         let (mut touch, _) = landed(&near);
         let palm = [
-            event(EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_PALM),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+            abs(ABS_MT_TOOL_TYPE, MT_TOOL_PALM),
+            SYN,
+            abs(ABS_MT_TRACKING_ID, -1),
         ];
         fed(&mut touch, &palm);
         let again = [
-            event(EV_ABS, ABS_MT_TRACKING_ID, 11),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+            abs(ABS_MT_TRACKING_ID, 11),
+            SYN,
+            abs(ABS_MT_TRACKING_ID, -1),
         ];
         let made = fed(&mut touch, &again);
         assert_eq!(
@@ -1536,10 +1415,10 @@ mod test {
             "no word: a palm still"
         );
         let finger = [
-            event(EV_ABS, ABS_MT_TRACKING_ID, 12),
-            event(EV_ABS, ABS_MT_TOOL_TYPE, 0),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+            abs(ABS_MT_TRACKING_ID, 12),
+            abs(ABS_MT_TOOL_TYPE, 0),
+            SYN,
+            abs(ABS_MT_TRACKING_ID, -1),
         ];
         let made = fed(&mut touch, &finger);
         assert!(matches!(made, Some(Event::Tap(_))), "{made:?}");
@@ -1555,15 +1434,10 @@ mod test {
             "a finger, at first"
         );
         near.mark(true, false);
-        let lifted = [
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
-        ]
-        .iter()
-        .map(|f| touch.apply(decode(f)))
-        .last();
+        let lifted = [SYN, abs(ABS_MT_TRACKING_ID, -1)];
+        let lifted = fed(&mut touch, &lifted);
         let dab = Event::Dab(Point::new(300, 400));
-        assert_eq!(lifted, Some(Some(dab)), "no tap");
+        assert_eq!(lifted, Some(dab), "no tap");
     }
 
     #[test]
@@ -1571,43 +1445,37 @@ mod test {
         let near = Arc::new(Near::default());
         let (mut touch, _) = landed(&near);
         let lifted = [
-            event(EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_PALM),
-            event(EV_SYN, 0, 0),
-            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
-        ]
-        .iter()
-        .map(|f| touch.apply(decode(f)))
-        .last();
-        assert_eq!(lifted, Some(Some(Event::Fingers(0))), "no tap");
+            abs(ABS_MT_TOOL_TYPE, MT_TOOL_PALM),
+            SYN,
+            abs(ABS_MT_TRACKING_ID, -1),
+        ];
+        let lifted = fed(&mut touch, &lifted);
+        assert_eq!(lifted, Some(Event::Fingers(0)), "no tap");
     }
 
     #[test]
     fn edge_drags_inward_are_swipes() {
-        let swiped = |events: &[Option<Event>], side| {
-            let last = events.last().copied().flatten();
+        let swiped = |last: Option<Event>, side| {
             let seen = last.map(|event| event.seen(Facing::Up, (1620, 2160)));
             matches!(seen, Some(Event::Swipe(s, _)) if s == side)
         };
         let left = contact(10, 900, (400, 920));
-        assert!(swiped(&left, Side::Left));
+        assert!(swiped(left, Side::Left));
         let (from, to) = (Point::new(10, 900), Point::new(400, 920));
-        assert_eq!(left.last(), Some(&Some(Event::Drag { from, to })));
+        assert_eq!(left, Some(Event::Drag { from, to }));
         let right = contact(1610, 900, (1200, 900));
-        assert!(swiped(&right, Side::Right));
+        assert!(swiped(right, Side::Right));
         let outward = contact(1610, 900, (1619, 900));
-        assert!(!swiped(&outward, Side::Right));
+        assert!(!swiped(outward, Side::Right));
     }
 
     #[test]
     fn a_short_touch_is_a_tap_and_a_long_one_a_drag() {
         let tap = contact(100, 200, (105, 198));
-        assert_eq!(
-            tap.last(),
-            Some(&Some(Event::Tap(Point::new(105, 198))))
-        );
+        assert_eq!(tap, Some(Event::Tap(Point::new(105, 198))));
         let drag = contact(100, 200, (300, 200));
         let from = Point::new(100, 200);
         let to = Point::new(300, 200);
-        assert_eq!(drag.last(), Some(&Some(Event::Drag { from, to })));
+        assert_eq!(drag, Some(Event::Drag { from, to }));
     }
 }

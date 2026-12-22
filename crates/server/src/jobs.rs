@@ -456,14 +456,15 @@ fn kept(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use tempfile::TempDir;
+
     use stepanova_core::session::Effort;
     use stepanova_core::session::Params;
+    use tempfile::tempdir;
 
-    use std::env;
     use std::fs;
     use std::path::Path;
-    use std::path::PathBuf;
-    use std::process;
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
     use std::time::Instant;
@@ -555,11 +556,38 @@ mod test {
             .unwrap()
     }
 
-    fn served(name: &str, answerer: Answerer) -> (Arc<Service>, PathBuf) {
-        let dir = env::temp_dir()
-            .join(format!("stepanova-jobs-{name}-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        (reopened(&dir, answerer), dir)
+    fn served(answerer: Answerer) -> (TempDir, Arc<Service>) {
+        let dir = tempdir().unwrap();
+        let service = reopened(dir.path(), answerer);
+        (dir, service)
+    }
+
+    /// A question of the version [`asked`] stores in `service`, called
+    /// `ticket`.
+    fn ask(service: &Service, ticket: &[u8]) -> Asked {
+        Asked {
+            doc: DocID::new([3; 16]),
+            ticket: Hash::of(ticket),
+            version: asked(service),
+            turn: GlyphID(1),
+        }
+    }
+
+    /// The answer to `ask` of `service`, or its failure, once it comes.
+    fn answered(service: &Arc<Service>, ask: &Asked) -> JobState {
+        service.handle(Request::Ask(*ask));
+        match settled(service, ask.ticket) {
+            Response::Job(state) => state,
+            other => panic!("a job: {other:?}"),
+        }
+    }
+
+    /// What each tier of `service` answered since day `since`.
+    fn tiers(service: &Arc<Service>, since: u64) -> Vec<TierState> {
+        match service.handle(Request::Tiers { since }) {
+            Response::Tiers(tiers) => tiers,
+            other => panic!("tiers: {other:?}"),
+        }
     }
 
     /// The server keeping its tables in `dir`, opened again, answering with
@@ -659,30 +687,16 @@ mod test {
                 _ => Err(anyhow::anyhow!("Overloaded.")),
             }
         });
-        let (service, dir) = served("tiers", answerer);
-        let version = asked(&service);
-        let ask = |ticket: &[u8]| Asked {
-            doc: DocID::new([3; 16]),
-            ticket: Hash::of(ticket),
-            turn: GlyphID(1),
-            version,
-        };
-        let tiers = |service: &Arc<Service>| match service
-            .handle(Request::Tiers { since: 0 })
-        {
-            Response::Tiers(tiers) => tiers,
-            other => panic!("tiers: {other:?}"),
-        };
-        let fresh = tiers(&service);
+        let (_dir, service) = served(answerer);
+        let fresh = tiers(&service, 0);
         assert_eq!(fresh.len(), 3, "every tier, before any answer");
         assert!(
             fresh
                 .iter()
                 .all(|tier| tier.up && tier.tokens == 0)
         );
-        service.handle(Request::Ask(ask(b"first")));
-        settled(&service, Hash::of(b"first"));
-        let strongest = |service| tiers(service)[2].clone();
+        answered(&service, &ask(&service, b"first"));
+        let strongest = |service| tiers(service, 0)[2].clone();
         assert_eq!(
             strongest(&service),
             TierState {
@@ -692,30 +706,20 @@ mod test {
                 up: true,
             }
         );
-        service.handle(Request::Ask(ask(b"second")));
-        settled(&service, Hash::of(b"second"));
+        answered(&service, &ask(&service, b"second"));
         assert!(!strongest(&service).up, "its last answer failed");
-        let later = Request::Tiers { since: today() + 1 };
-        let Response::Tiers(later) = service.handle(later) else {
-            panic!("tiers");
-        };
+        let later = tiers(&service, today() + 1);
         assert_eq!(
             later[2].tokens, 0,
             "nothing counted from tomorrow"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_question_the_server_stopped_answering_is_answered_after_a_restart() {
         let (waiting, release) = (Arc::default(), Arc::default());
-        let (first, dir) = served("restart", blocking(&waiting, &release));
-        let ask = Asked {
-            doc: DocID::new([3; 16]),
-            version: asked(&first),
-            ticket: Hash::of(b"restart"),
-            turn: GlyphID(1),
-        };
+        let (dir, first) = served(blocking(&waiting, &release));
+        let ask = ask(&first, b"restart");
         let asking = Request::Ask(ask);
         let running = Response::Job(JobState::Running);
         assert_eq!(
@@ -724,7 +728,7 @@ mod test {
             "before any answer"
         );
         waited(&waiting);
-        let again = reopened(&dir, answering("Yes."));
+        let again = reopened(dir.path(), answering("Yes."));
         assert_eq!(again.handle(asking), running, "started again");
         let Response::Job(JobState::Done(answer)) = settled(&again, ask.ticket)
         else {
@@ -732,14 +736,13 @@ mod test {
         };
         assert_eq!(answer.reply.source, "Yes.");
         release.store(true, Ordering::Relaxed);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_question_fails_once_the_days_tokens_are_spent() {
-        let (served, dir) = served("daily", answering("Yes."));
+        let (dir, served) = served(answering("Yes."));
         drop(served);
-        let service = Service::open(&dir)
+        let service = Service::open(dir.path())
             .unwrap()
             .answering(Agent {
                 answerer: answering("Yes."),
@@ -748,12 +751,6 @@ mod test {
                 budget: BUDGET,
             });
         let service = Arc::new(service);
-        let ask = |ticket: &[u8]| Asked {
-            doc: DocID::new([3; 16]),
-            version: asked(&service),
-            ticket: Hash::of(ticket),
-            turn: GlyphID(1),
-        };
         let spend = |tokens| {
             service
                 .tables()
@@ -761,45 +758,38 @@ mod test {
                 .unwrap()
         };
         spend(99);
-        let under = service.handle(Request::Ask(ask(b"under")));
+        let under = service.handle(Request::Ask(ask(&service, b"under")));
         assert_eq!(
             under,
             Response::Job(JobState::Running),
             "under it"
         );
         spend(1);
-        let over = service.handle(Request::Ask(ask(b"over")));
+        let over = service.handle(Request::Ask(ask(&service, b"over")));
         let failed = Response::Job(JobState::Failed(SPENT.into()));
         assert_eq!(over, failed, "past it");
         settled(&service, Hash::of(b"under"));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_question_is_started_twice_at_most() {
         let (waiting, release) = (Arc::default(), Arc::default());
-        let (first, dir) = served("tries", blocking(&waiting, &release));
-        let ask = Asked {
-            doc: DocID::new([3; 16]),
-            version: asked(&first),
-            ticket: Hash::of(b"tries"),
-            turn: GlyphID(1),
-        };
+        let (dir, first) = served(blocking(&waiting, &release));
+        let ask = ask(&first, b"tries");
         let asking = Request::Ask(ask);
         first.handle(asking.clone());
         waited(&waiting);
         let asked: Arc<AtomicBool> = Arc::default();
-        let second = reopened(&dir, blocking(&asked, &release));
+        let second = reopened(dir.path(), blocking(&asked, &release));
         let running = Response::Job(JobState::Running);
         assert_eq!(second.handle(asking.clone()), running);
         waited(&asked);
-        let third = reopened(&dir, answering("Yes."));
+        let third = reopened(dir.path(), answering("Yes."));
         let Response::Job(JobState::Failed(why)) = third.handle(asking) else {
             panic!("given up");
         };
         assert!(why.contains("twice"), "{why}");
         release.store(true, Ordering::Relaxed);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -808,29 +798,15 @@ mod test {
             let why = "The answer broke off.".into();
             Err(Unanswered { tokens: 9, why }.into())
         });
-        let (service, dir) = served("unanswered", failing);
-        let ask = Asked {
-            doc: DocID::new([3; 16]),
-            version: asked(&service),
-            ticket: Hash::of(b"unanswered"),
-            turn: GlyphID(1),
-        };
-        service.handle(Request::Ask(ask));
+        let (_dir, service) = served(failing);
+        let ask = ask(&service, b"unanswered");
         let failed = JobState::Failed("The answer broke off.".into());
+        assert_eq!(answered(&service, &ask), failed);
         assert_eq!(
-            settled(&service, ask.ticket),
-            Response::Job(failed)
-        );
-        let Response::Tiers(tiers) =
-            service.handle(Request::Tiers { since: 0 })
-        else {
-            panic!("tiers");
-        };
-        assert_eq!(
-            tiers[2].tokens, 9,
+            tiers(&service, 0)[2].tokens,
+            9,
             "the strongest tier asked, and paid"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -843,27 +819,18 @@ mod test {
                 cut: true,
             })
         });
-        let (service, dir) = served("cut", answerer);
-        let ask = Asked {
-            doc: DocID::new([3; 16]),
-            version: asked(&service),
-            ticket: Hash::of(b"ticket"),
-            turn: GlyphID(1),
-        };
-        service.handle(Request::Ask(ask));
-        let Response::Job(JobState::Done(answer)) =
-            settled(&service, ask.ticket)
-        else {
+        let (_dir, service) = served(answerer);
+        let ask = ask(&service, b"ticket");
+        let JobState::Done(answer) = answered(&service, &ask) else {
             panic!("an answer");
         };
         assert_eq!(answer.label, "strongest · high · cut short");
         assert_eq!(answer.reply.source, "It is");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_version_held_but_in_part_is_asked_once_it_is_whole() {
-        let (service, dir) = served("part", answering("Yes."));
+        let (_dir, service) = served(answering("Yes."));
         let svg = b"a formula's figure";
         let figure = Figure {
             object: Hash::of(svg),
@@ -919,7 +886,6 @@ mod test {
             ),
             "unreadable: {never:?}"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -933,13 +899,8 @@ mod test {
                 model: "claude-opus-5-5".into(),
             })
         });
-        let (service, dir) = served("answer", answerer);
-        let ask = Asked {
-            doc: DocID::new([3; 16]),
-            version: asked(&service),
-            ticket: Hash::of(b"ticket"),
-            turn: GlyphID(1),
-        };
+        let (_dir, service) = served(answerer);
+        let ask = ask(&service, b"ticket");
         let fed = |service: &Arc<Service>| {
             let since = Request::Feed(0, false);
             match service.handle(since) {
@@ -980,7 +941,6 @@ mod test {
             "a retry"
         );
         assert_eq!(fed(&service), before, "the answer is not fed");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1006,24 +966,17 @@ mod test {
                             model: "claude-opus-5-5".into(),
                         })
                     });
-                let (service, dir) = served(&format!("unheld-{n}"), answerer);
-                let ask = Asked {
-                    doc: DocID::new([3; 16]),
-                    version: asked(&service),
-                    ticket: Hash::of(&[n as u8]),
-                    turn: GlyphID(1),
-                };
-                service.handle(Request::Ask(ask));
-                let state = settled(&service, ask.ticket);
+                let (_dir, service) = served(answerer);
+                let ask = ask(&service, b"unheld");
+                let state = answered(&service, &ask);
                 assert!(
-                    matches!(state, Response::Job(JobState::Failed(_))),
+                    matches!(state, JobState::Failed(_)),
                     "answer {n}: {state:?}"
                 );
                 let feed = service.handle(Request::Feed(0, false));
                 assert!(matches!(feed, Response::Feed { .. }), "{feed:?}");
                 let again = service.handle(Request::Ask(ask));
                 assert!(matches!(again, Response::Job(_)), "not poisoned");
-                fs::remove_dir_all(dir).unwrap();
             });
     }
 
@@ -1040,13 +993,8 @@ mod test {
                 model: "claude-opus-5-5".into(),
             })
         });
-        let (service, dir) = served("cancel", answerer);
-        let ask = Asked {
-            doc: DocID::new([3; 16]),
-            version: asked(&service),
-            ticket: Hash::of(b"slow"),
-            turn: GlyphID(1),
-        };
+        let (_dir, service) = served(answerer);
+        let ask = ask(&service, b"slow");
         service.handle(Request::Ask(ask));
         let cancelled = service.handle(Request::Cancel(ask.ticket));
         assert_eq!(cancelled, Response::Job(JobState::Cancelled));
@@ -1057,6 +1005,5 @@ mod test {
             Response::Job(JobState::Cancelled),
             "the late answer is dropped"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }

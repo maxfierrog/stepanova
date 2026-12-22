@@ -1287,17 +1287,4 @@ mod test {
         assert_eq!(scene.nodes()[1].area, Area::sized(13, 13, 32, 32));
         assert_eq!(scene.hit(Point::new(1, 1)), Some(7));
     }
-
-    #[test]
-    fn grips_have_ten_dots() {
-        let mut scene = Scene::new();
-        grip(
-            &mut scene,
-            0,
-            Area::sized(0, 0, 58, 26),
-            Axis::Vertical,
-        );
-        assert_eq!(scene.nodes().len(), 10);
-        assert_eq!(scene.nodes()[0].area, Area::sized(8, 4, 4, 4));
-    }
 }

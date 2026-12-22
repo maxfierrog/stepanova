@@ -1311,6 +1311,11 @@ fn named(buffer: &Buffer) -> Vec<Named> {
 mod test {
     use super::*;
 
+    use tempfile::TempDir;
+    use tempfile::tempdir;
+
+    use std::thread::JoinHandle;
+
     use stepanova_core::wire::Address;
     use stepanova_core::wire::PROTOCOL;
 
@@ -1341,12 +1346,8 @@ mod test {
     use stepanova_core::portal::Portal;
     use stepanova_core::portal::Stamped;
 
-    use stepanova_core::codec::Ext;
-
-    use std::env;
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
-    use std::process;
     use std::sync::mpsc::channel;
     use std::thread;
 
@@ -1365,13 +1366,6 @@ mod test {
     use crate::ui::viewport::Viewport;
     use stepanova_core::color::Color;
 
-    fn root(name: &str) -> PathBuf {
-        let dir =
-            env::temp_dir().join(format!("store-{name}-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
-    }
-
     fn insert(doc: &Doc, x: i32) -> Edit {
         let mut ink = Ink::new(
             Mark::ink(Width::Medium, Color::Black),
@@ -1388,20 +1382,65 @@ mod test {
     }
 
     fn meta() -> Meta {
-        Meta {
-            title: "Note, 20 Dec 2026".into(),
-            ext: Ext::default(),
-            synced: None,
-            root: Root::Canvas,
-            links: Vec::new(),
-            mints: Vec::new(),
-            created: Stamp(1),
-            opened: Stamp(1),
-            hidden: false,
-            locked: false,
-            pages: None,
-            last: None,
+        Meta::new("Note, 20 Dec 2026".into(), Stamp(1))
+    }
+
+    /// What makes `doc`, a blank note.
+    fn created(doc: DocID) -> Task {
+        Task::Create {
+            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+            meta: meta(),
+            next: 1,
+            doc,
         }
+    }
+
+    fn checkpoint(doc: DocID, live: &Doc, seq: u64) -> Task {
+        Task::Checkpoint {
+            tree: live.tree(),
+            next: live.next(),
+            doc,
+            seq,
+        }
+    }
+
+    /// A store in a fresh directory, holding one blank note.
+    fn noted() -> (TempDir, Store, DocID) {
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let doc = fresh();
+        store.task(created(doc));
+        (dir, store, doc)
+    }
+
+    /// As [`noted`], a stroke in the note as record 1, and a record 3 that
+    /// never follows it: the store, the note, and what it holds.
+    fn gapped() -> (TempDir, Store, DocID, Doc) {
+        let (dir, mut store, doc) = noted();
+        let mut live = Doc::new(Body::Canvas);
+        let first = wrote(&mut live, 50);
+        store
+            .journal(doc, 1, &first)
+            .unwrap();
+        store
+            .journal(doc, 3, &insert(&live, 150))
+            .unwrap();
+        (dir, store, doc, live)
+    }
+
+    /// The thread keeping the store in `dir`, ending once nothing holds
+    /// its line, and its line.
+    fn kept(dir: &TempDir) -> (JoinHandle<()>, Sender<Task>) {
+        let store = Store::open(dir.path()).unwrap();
+        let (tasks, inbox) = channel();
+        (thread::spawn(move || store.run(inbox)), tasks)
+    }
+
+    /// Writes a stroke at `x` in `live`: the edit.
+    fn wrote(live: &mut Doc, x: i32) -> Edit {
+        let edit = insert(live, x);
+        live.apply(&edit).unwrap();
+        edit
     }
 
     /// A reply to hand the store, and where its answer comes.
@@ -1416,9 +1455,9 @@ mod test {
 
     #[test]
     fn questions_are_listed_as_their_turns_are_sent_taken_back_and_answered() {
-        let dir = root("asking");
+        let dir = tempdir().unwrap();
         let doc = fresh();
-        let mut store = Store::open(&dir).unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
         let mut live = Doc::new(Body::Session(Session { width: Sp(1 << 20) }));
         let open = Body::Turn(Box::new(Turn::open()));
         let first = Edit::Insert {
@@ -1491,7 +1530,7 @@ mod test {
         assert!(cancelling(&store).is_empty());
         let (two, edit) = session::send(&live, doc, version, 4).unwrap();
         journal(&mut store, &mut live, edit);
-        fs::remove_file(dir.join(ASKING)).unwrap();
+        fs::remove_file(dir.path().join(ASKING)).unwrap();
         assert!(store.asking().is_empty(), "the list was lost");
         store.load(doc).unwrap();
         assert_eq!(
@@ -1514,7 +1553,6 @@ mod test {
             cancelling(&store).is_empty(),
             "nothing to take back"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1539,8 +1577,8 @@ mod test {
 
     #[test]
     fn the_server_is_kept_and_its_address_outlives_its_token() {
-        let dir = root("bond");
-        let store = Store::open(&dir).unwrap();
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
         assert_eq!(store.bond().unwrap(), None);
         let paired = Bond {
             address: Address::parse("10.11.99.2").unwrap(),
@@ -1555,29 +1593,27 @@ mod test {
             ..paired
         };
         assert_eq!(store.bond().unwrap(), Some(unpaired));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_feed_read_by_a_build_of_older_protocols_is_read_again() {
-        let dir = root("cursor");
-        let store = Store::open(&dir).unwrap();
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
         assert_eq!(store.cursor(), 0);
         store.advance(5).unwrap();
         assert_eq!(store.cursor(), 5);
         let older = format!("5\n{}\n", PROTOCOL.1 - 1);
-        fs::write(dir.join("cursor"), older).unwrap();
+        fs::write(dir.path().join("cursor"), older).unwrap();
         assert_eq!(store.cursor(), 0);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_list_that_cannot_be_read_is_never_written_back_short() {
-        let dir = root("unread-list");
-        let store = Store::open(&dir).unwrap();
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
         let (one, two) = (fresh(), fresh());
         store.deleting(one, true).unwrap();
-        let path = dir.join("deleting");
+        let path = dir.path().join("deleting");
         let locked = fs::Permissions::from_mode(0o000);
         fs::set_permissions(&path, locked).unwrap();
         assert!(
@@ -1586,28 +1622,17 @@ mod test {
         );
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(store.pending(), [one], "still listed");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn documents_survive_journal_checkpoint_and_reopening() {
-        let dir = root("survive");
+        let dir = tempdir().unwrap();
         let doc = fresh();
-        let (tasks, inbox) = channel();
-        let store = Store::open(&dir).unwrap();
-        let worker = thread::spawn(move || store.run(inbox));
-        tasks
-            .send(Task::Create {
-                meta: meta(),
-                tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
-                next: 1,
-                doc,
-            })
-            .unwrap();
+        let (worker, tasks) = kept(&dir);
+        tasks.send(created(doc)).unwrap();
         let mut live = Doc::new(Body::Canvas);
         (1..=3).for_each(|seq| {
-            let edit = insert(&live, seq as i32 * 50);
-            live.apply(&edit).unwrap();
+            let edit = wrote(&mut live, seq as i32 * 50);
             tasks
                 .send(Task::Journal { edit, doc, seq })
                 .unwrap();
@@ -1615,15 +1640,8 @@ mod test {
         let loaded = load(&tasks, doc).unwrap();
         assert_eq!(loaded.seq, 3);
         assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
-        let tree = live.tree();
-        let next = live.next();
         tasks
-            .send(Task::Checkpoint {
-                tree,
-                doc,
-                next,
-                seq: 3,
-            })
+            .send(checkpoint(doc, &live, 3))
             .unwrap();
         let edit = Edit::Remove { id: GlyphID(1) };
         live.apply(&edit).unwrap();
@@ -1633,7 +1651,7 @@ mod test {
         drop(tasks);
         worker.join().unwrap();
 
-        let store = Store::open(&dir).unwrap();
+        let store = Store::open(dir.path()).unwrap();
         assert_eq!(store.catalog(), vec![(doc, meta())]);
         let (tasks, inbox) = channel();
         let worker = thread::spawn(move || store.run(inbox));
@@ -1643,27 +1661,16 @@ mod test {
         assert!(load(&tasks, fresh()).is_none());
         drop(tasks);
         worker.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_refused_record_keeps_what_came_before_it() {
-        let dir = root("refused");
+        let dir = tempdir().unwrap();
         let doc = fresh();
-        let (tasks, inbox) = channel();
-        let store = Store::open(&dir).unwrap();
-        let worker = thread::spawn(move || store.run(inbox));
-        tasks
-            .send(Task::Create {
-                meta: meta(),
-                tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
-                next: 1,
-                doc,
-            })
-            .unwrap();
+        let (worker, tasks) = kept(&dir);
+        tasks.send(created(doc)).unwrap();
         let mut live = Doc::new(Body::Canvas);
-        let edit = insert(&live, 50);
-        live.apply(&edit).unwrap();
+        let edit = wrote(&mut live, 50);
         let again = edit.clone();
         tasks
             .send(Task::Journal { edit, doc, seq: 1 })
@@ -1680,6 +1687,7 @@ mod test {
         drop(tasks);
         worker.join().unwrap();
         let folder = dir
+            .path()
             .join("docs")
             .join(doc.to_string());
         let aside = fs::read_dir(folder)
@@ -1697,14 +1705,13 @@ mod test {
                 > 0,
             "nothing lost"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn the_buffer_is_kept_and_what_it_names_outlives_sweeps() {
-        let dir = root("hold");
-        let store = Store::open(&dir).unwrap();
-        let objects = Objects::open(&dir.join("objects")).unwrap();
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let objects = Objects::open(&dir.path().join("objects")).unwrap();
         let (held, loose) = (
             objects.put(b"held").unwrap(),
             objects.put(b"loose").unwrap(),
@@ -1722,15 +1729,13 @@ mod test {
         let left = objects.list().unwrap();
         assert!(left.contains(&held), "held");
         assert!(!left.contains(&loose), "swept");
-        let store = Store::open(&dir).unwrap();
+        let store = Store::open(dir.path()).unwrap();
         assert_eq!(
             store.buffer().unwrap(),
             buffer,
             "kept across a restart"
         );
         assert_eq!(store.held, vec![Named::File(held)]);
-        drop(store);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     /// A tree naming file `png`: a raster showing it.
@@ -1746,42 +1751,28 @@ mod test {
 
     #[test]
     fn the_first_batch_after_opening_sweeps_what_no_head_reaches() {
-        let dir = root("sweep");
-        let doc = fresh();
-        let mut store = Store::open(&dir).unwrap();
-        store.task(Task::Create {
-            meta: meta(),
-            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
-            next: 1,
-            doc,
-        });
+        let (dir, mut store, doc) = noted();
         let mut live = Doc::new(Body::Canvas);
         (1..=3).for_each(|seq| {
-            let edit = insert(&live, seq as i32 * 40);
-            live.apply(&edit).unwrap();
+            let edit = wrote(&mut live, seq as i32 * 40);
             store.task(Task::Journal { edit, doc, seq });
-            let (tree, next) = (live.tree(), live.next());
-            store.task(Task::Checkpoint {
-                tree,
-                doc,
-                next,
-                seq,
-            });
+            store.task(checkpoint(doc, &live, seq));
         });
         store.sync();
         drop(store);
-        let objects = Objects::open(&dir.join("objects")).unwrap();
+        let objects = Objects::open(&dir.path().join("objects")).unwrap();
         assert_eq!(
             objects.list().unwrap().len(),
             8,
             "nothing swept yet"
         );
         let entry = dir
+            .path()
             .join("docs")
             .join(doc.to_string())
             .join("meta");
         fs::remove_file(entry).unwrap();
-        let store = Store::open(&dir).unwrap();
+        let store = Store::open(dir.path()).unwrap();
         assert_eq!(
             objects.list().unwrap().len(),
             8,
@@ -1800,27 +1791,16 @@ mod test {
              head and tree; the heads before it are not kept, as the server \
              never had the note"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_minted_version_outlives_sweeps_and_forks_into_a_new_document() {
-        let dir = root("mint");
+        let dir = tempdir().unwrap();
         let (doc, copy) = (fresh(), fresh());
-        let (tasks, inbox) = channel();
-        let store = Store::open(&dir).unwrap();
-        let worker = thread::spawn(move || store.run(inbox));
-        tasks
-            .send(Task::Create {
-                meta: meta(),
-                tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
-                next: 1,
-                doc,
-            })
-            .unwrap();
+        let (worker, tasks) = kept(&dir);
+        tasks.send(created(doc)).unwrap();
         let mut live = Doc::new(Body::Canvas);
-        let edit = insert(&live, 40);
-        live.apply(&edit).unwrap();
+        wrote(&mut live, 40);
         let mints = minted(&tasks, doc, &live, 1, "First").unwrap();
         assert_eq!(mints.len(), 1);
         let (head, then) = (mints[0].head, live.tree());
@@ -1829,16 +1809,9 @@ mod test {
             "nothing changed, nothing minted"
         );
         (2..=3).for_each(|seq| {
-            let edit = insert(&live, seq as i32 * 40);
-            live.apply(&edit).unwrap();
-            let (tree, next) = (live.tree(), live.next());
+            wrote(&mut live, seq as i32 * 40);
             tasks
-                .send(Task::Checkpoint {
-                    tree,
-                    doc,
-                    next,
-                    seq,
-                })
+                .send(checkpoint(doc, &live, seq))
                 .unwrap();
         });
         tasks
@@ -1849,7 +1822,7 @@ mod test {
             .unwrap();
         drop(tasks);
         worker.join().unwrap();
-        let store = Store::open(&dir).unwrap();
+        let store = Store::open(dir.path()).unwrap();
         let entry = store.catalog().remove(0).1;
         assert_eq!(
             entry.mints.len(),
@@ -1858,51 +1831,38 @@ mod test {
         );
         let (tasks, inbox) = channel();
         let worker = thread::spawn(move || store.run(inbox));
-        let (reply, answer) = asked();
-        tasks
-            .send(Task::Version { reply, head })
-            .unwrap();
-        let version = answer.recv().unwrap().unwrap();
+        let answer = ask(&tasks, |reply| Task::Version { reply, head });
+        let version = answer.unwrap().unwrap();
         assert_eq!(
             seal(&version.tree()),
             seal(&then),
             "kept by the sweep"
         );
-        let (reply, answer) = asked();
-        tasks
-            .send(Task::Fork {
-                tree: version.tree(),
-                next: version.next(),
-                meta: meta(),
-                doc: copy,
-                reply,
-            })
-            .unwrap();
-        assert_eq!(answer.recv().unwrap(), Some(()), "forked");
+        let answer = ask(&tasks, |reply| Task::Fork {
+            tree: version.tree(),
+            next: version.next(),
+            meta: meta(),
+            doc: copy,
+            reply,
+        });
+        assert_eq!(answer.unwrap(), Some(()), "forked");
         let forked = load(&tasks, copy).unwrap();
         assert_eq!(seal(&forked.doc.tree()), seal(&then));
         let latest = load(&tasks, doc).unwrap();
         assert_eq!(seal(&latest.doc.tree()), seal(&live.tree()));
         drop(tasks);
         worker.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     /// A note of three strokes, the first minted, each checkpointed, and
     /// swept, whose latest tree is then damaged: how many strokes it opens
     /// with, `base` checkpoints back being what the server acknowledged.
-    fn survives(name: &str, base: Option<usize>) -> Option<usize> {
-        let dir = root(name);
-        let doc = fresh();
-        let mut store = Store::open(&dir).unwrap();
-        store
-            .create(doc, &meta(), Body::Canvas)
-            .unwrap();
+    fn survives(base: Option<usize>) -> Option<usize> {
+        let (dir, mut store, doc) = noted();
         let mut live = Doc::new(Body::Canvas);
         let mut heads = Vec::new();
         (1..=3u64).for_each(|seq| {
-            let edit = insert(&live, seq as i32 * 40);
-            live.apply(&edit).unwrap();
+            wrote(&mut live, seq as i32 * 40);
             let (tree, next) = (live.tree(), live.next());
             match seq {
                 1 => {
@@ -1928,8 +1888,7 @@ mod test {
             .point(doc, &Refs { base, ..refs })
             .unwrap();
         let mut known = HashMap::new();
-        crate::store::gc::sweep(&dir, &store.objects, (&[], &mut known))
-            .unwrap();
+        gc::sweep(dir.path(), &store.objects, (&[], &mut known)).unwrap();
         let head: Head = open(
             &store
                 .objects
@@ -1940,23 +1899,22 @@ mod test {
         let tree = store.objects.path(&head.tree);
         fs::remove_file(&tree).unwrap();
         fs::write(&tree, b"damaged").unwrap();
-        let strokes = store.load(doc).ok().map(|loaded| {
+        let loaded = store.load(doc).ok()?;
+        Some(
             loaded
                 .doc
                 .kids(GlyphID::ROOT)
-                .len()
-        });
-        fs::remove_dir_all(dir).unwrap();
-        strokes
+                .len(),
+        )
     }
 
     #[test]
     fn a_damaged_note_opens_at_its_version_after_a_sweep() {
         let found = [
-            ("pushed", survives("sv0", Some(0))),
-            ("one behind", survives("sv1", Some(1))),
-            ("two behind", survives("sv2", Some(2))),
-            ("never pushed", survives("sv3", None)),
+            ("pushed", survives(Some(0))),
+            ("one behind", survives(Some(1))),
+            ("two behind", survives(Some(2))),
+            ("never pushed", survives(None)),
         ];
         assert!(
             found
@@ -1974,7 +1932,6 @@ mod test {
         seq: u64,
         message: &str,
     ) -> Option<Vec<Mint>> {
-        let (reply, answer) = asked();
         let minting = Minting {
             print: digest(live, GlyphID::ROOT).unwrap(),
             message: message.into(),
@@ -1983,27 +1940,17 @@ mod test {
             tree: live.tree(),
             seq,
         };
-        tasks
-            .send(Task::Mint {
-                minting,
-                reply,
-                doc,
-            })
-            .unwrap();
-        answer.recv().unwrap()
+        ask(tasks, |reply| Task::Mint {
+            minting,
+            reply,
+            doc,
+        })
+        .unwrap()
     }
 
     #[test]
     fn an_entry_never_overwrites_one_it_cannot_read() {
-        let dir = root("unread");
-        let doc = fresh();
-        let mut store = Store::open(&dir).unwrap();
-        store.task(Task::Create {
-            meta: meta(),
-            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
-            next: 1,
-            doc,
-        });
+        let (_dir, mut store, doc) = noted();
         let path = store.dir(doc).join("meta");
         fs::write(&path, b"damaged").unwrap();
         store.task(Task::Entry {
@@ -2015,32 +1962,20 @@ mod test {
             b"damaged",
             "left for repair"
         );
-        drop(store);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_link_keeps_its_version_after_its_source_is_deleted() {
-        let dir = root("link");
+        let dir = tempdir().unwrap();
         let (source, note) = (fresh(), fresh());
-        let (tasks, inbox) = channel();
-        let store = Store::open(&dir).unwrap();
-        let worker = thread::spawn(move || store.run(inbox));
+        let (worker, tasks) = kept(&dir);
         [source, note]
             .into_iter()
             .for_each(|doc| {
-                tasks
-                    .send(Task::Create {
-                        meta: meta(),
-                        tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
-                        next: 1,
-                        doc,
-                    })
-                    .unwrap();
+                tasks.send(created(doc)).unwrap();
             });
         let mut live = Doc::new(Body::Canvas);
-        let edit = insert(&live, 40);
-        live.apply(&edit).unwrap();
+        wrote(&mut live, 40);
         let head = minted(&tasks, source, &live, 1, "Linked").unwrap()[0].head;
         let copied = live.tree().kids.remove(0);
         let snap = Tree {
@@ -2089,64 +2024,41 @@ mod test {
             .unwrap();
         drop(tasks);
         worker.join().unwrap();
-        let objects = Objects::open(&dir.join("objects")).unwrap();
+        let objects = Objects::open(&dir.path().join("objects")).unwrap();
         assert!(objects.has(&head), "kept by the journal");
-        let store = Store::open(&dir).unwrap();
-        let (tasks, inbox) = channel();
-        let worker = thread::spawn(move || store.run(inbox));
-        let version = |tasks: &Sender<Task>| {
-            let (reply, answer) = asked();
-            tasks
-                .send(Task::Version { reply, head })
-                .unwrap();
-            answer.recv().unwrap()
-        };
+        let (worker, tasks) = kept(&dir);
         let loaded = load(&tasks, note).unwrap();
-        let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
         tasks
-            .send(Task::Checkpoint {
-                doc: note,
-                seq: 1,
-                tree,
-                next,
-            })
+            .send(checkpoint(note, &loaded.doc, 1))
             .unwrap();
         drop(tasks);
         worker.join().unwrap();
-        let store = Store::open(&dir).unwrap();
-        let (tasks, inbox) = channel();
-        let worker = thread::spawn(move || store.run(inbox));
+        let (worker, tasks) = kept(&dir);
         assert!(
-            version(&tasks).is_some(),
+            ask(&tasks, |reply| Task::Version { reply, head })
+                .unwrap()
+                .is_some(),
             "kept by the checkpoint"
         );
-        let (reply, answer) = asked();
-        tasks
-            .send(Task::Outbox { reply, doc: note })
-            .unwrap();
-        let outbox = answer
-            .recv()
-            .unwrap()
-            .flatten()
-            .unwrap();
+        let answer = ask(&tasks, |reply| Task::Outbox { reply, doc: note });
+        let outbox = answer.unwrap().flatten().unwrap();
         assert!(
             outbox.hashes.contains(&head),
             "and backed up with the note that links it"
         );
         drop(tasks);
         worker.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn an_imported_pdf_keeps_its_file_until_deleted() {
-        let dir = root("import");
-        let mut store = Store::open(&dir).unwrap();
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
         let doc = store
             .import(b"%PDF-1.4 bytes", &meta())
             .unwrap();
         drop(store);
-        let mut store = Store::open(&dir).unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
         let loaded = store.load(doc).unwrap();
         let Some(Body::Pdf(pdf)) = loaded.doc.body(GlyphID::ROOT) else {
             panic!("not a PDF");
@@ -2164,16 +2076,14 @@ mod test {
             !store.objects.has(&pdf.media),
             "freed by the next sweep"
         );
-        drop(store);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_failed_create_leaves_nothing_a_journal_could_fill() {
-        let dir = root("failed");
+        let dir = tempdir().unwrap();
         let doc = fresh();
-        let mut store = Store::open(&dir).unwrap();
-        let objects = dir.join("objects");
+        let mut store = Store::open(dir.path()).unwrap();
+        let objects = dir.path().join("objects");
         let mode = |m| fs::set_permissions(&objects, Permissions::from_mode(m));
         mode(0o555).unwrap();
         let created = store.create(doc, &meta(), Body::Canvas);
@@ -2189,55 +2099,28 @@ mod test {
     }
 
     #[test]
-    fn replay_stops_at_a_gap_in_the_records() {
-        let dir = root("gap");
-        let doc = fresh();
-        let mut store = Store::open(&dir).unwrap();
-        store
-            .create(doc, &meta(), Body::Canvas)
-            .unwrap();
-        let mut live = Doc::new(Body::Canvas);
-        let first = insert(&live, 50);
-        live.apply(&first).unwrap();
-        let unrelated = insert(&live, 150);
-        store
-            .journal(doc, 1, &first)
-            .unwrap();
-        store
-            .journal(doc, 3, &unrelated)
-            .unwrap();
-        let loaded = store.load(doc).unwrap();
-        assert_eq!(loaded.seq, 1, "record 3 never follows 1");
-        assert_eq!(
-            loaded
-                .doc
-                .kids(GlyphID::ROOT)
-                .len(),
-            1
-        );
-        drop(store);
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn older_revisions_open_and_are_marked_newer_ones_are_refused() {
-        let dir = root("revision");
-        Store::open(&dir).unwrap();
+        let dir = tempdir().unwrap();
+        Store::open(dir.path()).unwrap();
         let line =
             |r: u32| format!("stepanova-store {GENERATION} {r} blake3\n");
-        fs::write(dir.join("FORMAT"), line(1)).unwrap();
-        drop(Store::open(&dir).unwrap());
-        let found = fs::read_to_string(dir.join("FORMAT")).unwrap();
+        fs::write(dir.path().join("FORMAT"), line(1)).unwrap();
+        drop(Store::open(dir.path()).unwrap());
+        let found = fs::read_to_string(dir.path().join("FORMAT")).unwrap();
         assert_eq!(found, line(REVISION));
-        fs::write(dir.join("FORMAT"), line(REVISION + 1)).unwrap();
-        assert!(Store::open(&dir).is_err());
-        fs::remove_dir_all(dir).unwrap();
+        let other = "stepanova-store 9 1 blake3\n".to_owned();
+        [line(REVISION + 1), other]
+            .into_iter()
+            .for_each(|line| {
+                fs::write(dir.path().join("FORMAT"), &line).unwrap();
+                assert!(Store::open(dir.path()).is_err(), "{line}");
+            });
     }
 
     #[test]
     fn a_pull_from_a_replaced_sync_thread_leaves_nothing_staged() {
-        let dir = root("stalepull");
-        let mut store = Store::open(&dir).unwrap();
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
         store.task(Task::Epoch(1));
         let bytes = b"a book";
         let hash = Hash::of(bytes);
@@ -2255,14 +2138,13 @@ mod test {
         store.task(Task::Sync(0, Box::new(pull)));
         assert!(!staged.exists(), "dropped with the pull");
         assert!(!store.objects.has(&hash), "and not adopted");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn files_staged_for_a_document_deleted_meanwhile_are_dropped() {
-        let dir = root("staged");
+        let dir = tempdir().unwrap();
         let doc = fresh();
-        let mut store = Store::open(&dir).unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
         store.deleting(doc, true).unwrap();
         let bytes = b"a book";
         let hash = Hash::of(bytes);
@@ -2281,26 +2163,24 @@ mod test {
         );
         assert!(!staged.exists(), "nor left staged");
         assert!(!store.objects.has(&hash));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_note_that_cannot_be_saved_is_told_once_until_it_can_be() {
-        let dir = root("unsaved");
+        let dir = tempdir().unwrap();
         let doc = fresh();
         let (told, heard) = channel();
         let telling = Box::new(move |doc, why| {
             let _ = told.send((doc, why));
         });
-        let mut store = Store::open(&dir)
+        let mut store = Store::open(dir.path())
             .unwrap()
             .telling(telling);
         store
             .create(doc, &meta(), Body::Canvas)
             .unwrap();
         let mut live = Doc::new(Body::Canvas);
-        let first = insert(&live, 50);
-        live.apply(&first).unwrap();
+        let first = wrote(&mut live, 50);
         let folders = [store.dir(doc), store.dir(doc).join("journal")];
         let mode = |m| {
             folders
@@ -2328,26 +2208,11 @@ mod test {
             [(doc, Some(why)), (doc, None)],
             "once each"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_repair_that_cannot_be_written_still_opens_the_document() {
-        let dir = root("unrepaired");
-        let doc = fresh();
-        let mut store = Store::open(&dir).unwrap();
-        store
-            .create(doc, &meta(), Body::Canvas)
-            .unwrap();
-        let mut live = Doc::new(Body::Canvas);
-        let first = insert(&live, 50);
-        live.apply(&first).unwrap();
-        store
-            .journal(doc, 1, &first)
-            .unwrap();
-        store
-            .journal(doc, 3, &insert(&live, 150))
-            .unwrap();
+        let (_dir, mut store, doc, live) = gapped();
         let folder = store.dir(doc);
         let mode = |m| fs::set_permissions(&folder, Permissions::from_mode(m));
         mode(0o555).unwrap();
@@ -2371,20 +2236,11 @@ mod test {
                 .journal(doc, 2, &next)
                 .is_ok()
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn the_store_never_writes_a_tree_it_cannot_read_and_opens_past_one() {
-        let dir = root("readback");
-        let doc = fresh();
-        let mut store = Store::open(&dir).unwrap();
-        store.task(Task::Create {
-            meta: meta(),
-            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
-            next: 1,
-            doc,
-        });
+        let (_dir, mut store, doc) = noted();
         let before = store.load(doc).unwrap();
         let deep = (1..=80).rev().fold(
             Tree::leaf(GlyphID(81), Body::Snap),
@@ -2432,13 +2288,12 @@ mod test {
             head,
             "and repaired"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn the_footprint_counts_what_documents_take_of_the_disk() {
-        let dir = root("footprint");
-        let mut store = Store::open(&dir).unwrap();
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
         let empty = store.footprint().unwrap();
         store.task(Task::Create {
             meta: meta(),
@@ -2458,20 +2313,11 @@ mod test {
             disk.size > 0 && disk.used <= disk.size,
             "{disk:?}"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_folder_left_without_its_entry_is_made_again() {
-        let dir = root("halfmade");
-        let doc = fresh();
-        let mut store = Store::open(&dir).unwrap();
-        store.task(Task::Create {
-            meta: meta(),
-            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
-            next: 1,
-            doc,
-        });
+        let (_dir, mut store, doc) = noted();
         fs::remove_file(store.dir(doc).join("meta")).unwrap();
         let again = Meta {
             title: "Again".into(),
@@ -2485,7 +2331,6 @@ mod test {
         });
         let entry = fs::read(store.dir(doc).join("meta")).unwrap();
         assert_eq!(open::<Meta>(&entry).unwrap().title, "Again");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2529,64 +2374,48 @@ mod test {
 
     #[test]
     fn a_preview_that_stopped_two_runs_in_a_row_is_never_drawn_again() {
-        let dir = root("coverless");
+        let dir = tempdir().unwrap();
         let doc = fresh();
-        let store = Store::open(&dir).unwrap();
+        let store = Store::open(dir.path()).unwrap();
         assert!(store.coverless().is_empty());
         fs::write(store.mark(), doc.to_string()).unwrap();
         drop(store);
-        let store = Store::open(&dir).unwrap();
+        let store = Store::open(dir.path()).unwrap();
         assert!(
             store.coverless().is_empty(),
             "one stop is forgiven"
         );
         assert!(!store.mark().exists(), "the mark is taken up");
         drop(store);
-        let store = Store::open(&dir).unwrap();
+        let store = Store::open(dir.path()).unwrap();
         assert!(store.coverless().is_empty());
         fs::write(store.mark(), doc.to_string()).unwrap();
         drop(store);
-        let store = Store::open(&dir).unwrap();
+        let store = Store::open(dir.path()).unwrap();
         assert!(
             store.coverless().is_empty(),
             "a clean run in between"
         );
         fs::write(store.mark(), doc.to_string()).unwrap();
         drop(store);
-        let store = Store::open(&dir).unwrap();
+        let store = Store::open(dir.path()).unwrap();
         assert!(
             store.coverless().contains(&doc),
             "two in a row are not"
         );
         assert!(!store.mark().exists());
         drop(store);
-        let store = Store::open(&dir).unwrap();
+        let store = Store::open(dir.path()).unwrap();
         assert!(
             store.coverless().contains(&doc),
             "and stays listed"
         );
-        drop(store);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_repair_that_cannot_checkpoint_leaves_the_journal_in_place() {
-        let dir = root("ordered");
-        let doc = fresh();
-        let mut store = Store::open(&dir).unwrap();
-        store
-            .create(doc, &meta(), Body::Canvas)
-            .unwrap();
-        let mut live = Doc::new(Body::Canvas);
-        let first = insert(&live, 50);
-        live.apply(&first).unwrap();
-        store
-            .journal(doc, 1, &first)
-            .unwrap();
-        store
-            .journal(doc, 3, &insert(&live, 150))
-            .unwrap();
-        let objects = dir.join("objects");
+        let (dir, mut store, doc, _) = gapped();
+        let objects = dir.path().join("objects");
         let mode = |m| fs::set_permissions(&objects, Permissions::from_mode(m));
         mode(0o555).unwrap();
         let loaded = store.load(doc);
@@ -2598,7 +2427,7 @@ mod test {
             "the kept record stays"
         );
         drop(store);
-        let mut store = Store::open(&dir).unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
         let again = store.load(doc).unwrap();
         assert_eq!(
             again.seq, 1,
@@ -2613,23 +2442,19 @@ mod test {
                 .len(),
             1
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn the_passcode_persists_and_is_never_taken_for_none() {
-        let dir = root("passcode");
-        let mut store = Store::open(&dir).unwrap();
+        let (dir, mut store, _) = noted();
         assert_eq!(store.passcode().unwrap(), None);
         let code = Some(Passcode::new("0417"));
         store.task(Task::Passcode(code));
         assert_eq!(store.passcode().unwrap(), code);
-        fs::write(dir.join(PASSCODE), "junk").unwrap();
+        fs::write(dir.path().join(PASSCODE), "junk").unwrap();
         assert!(store.passcode().is_err(), "damaged, not gone");
         store.task(Task::Passcode(None));
         assert_eq!(store.passcode().unwrap(), None);
-        drop(store);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2647,15 +2472,15 @@ mod test {
 
     #[test]
     fn the_profile_persists_and_a_bad_one_is_kept_aside() {
-        let dir = root("profile");
-        let mut store = Store::open(&dir).unwrap();
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
         let read = |store: &Store| store.profile().unwrap();
         assert_eq!(read(&store), Profile::default());
         let mut profile = Profile::default();
         profile.settings.clock = Clock::Half;
         store.task(Task::Profile(profile.clone()));
         assert_eq!(read(&store), profile);
-        let path = dir.join("profile");
+        let path = dir.path().join("profile");
         let mode = |m| fs::set_permissions(&path, Permissions::from_mode(m));
         mode(0o000).unwrap();
         assert!(store.profile().is_err(), "not taken for none");
@@ -2663,27 +2488,19 @@ mod test {
         assert_eq!(read(&store), profile, "nor lost");
         fs::write(&path, b"junk").unwrap();
         assert_eq!(read(&store), Profile::default());
-        assert!(dir.join("profile.old").exists());
-        drop(store);
-        fs::remove_dir_all(dir).unwrap();
+        assert!(
+            dir.path()
+                .join("profile.old")
+                .exists()
+        );
     }
 
     #[test]
     fn a_second_store_on_the_same_directory_is_refused() {
-        let dir = root("lock");
-        let first = Store::open(&dir).unwrap();
-        assert!(Store::open(&dir).is_err());
+        let dir = tempdir().unwrap();
+        let first = Store::open(dir.path()).unwrap();
+        assert!(Store::open(dir.path()).is_err());
         drop(first);
-        assert!(Store::open(&dir).is_ok());
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn other_formats_are_refused() {
-        let dir = root("format");
-        Store::open(&dir).unwrap();
-        fs::write(dir.join("FORMAT"), "stepanova-store 9 1 blake3\n").unwrap();
-        assert!(Store::open(&dir).is_err());
-        fs::remove_dir_all(dir).unwrap();
+        assert!(Store::open(dir.path()).is_ok());
     }
 }

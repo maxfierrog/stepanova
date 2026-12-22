@@ -85,31 +85,32 @@ fn made(dir: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
 mod test {
     use super::*;
 
-    use std::env;
+    use tempfile::tempdir;
+
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
-    use std::process;
 
     #[test]
     fn the_certificate_is_made_once_and_never_anew_for_a_read_that_fails() {
-        let dir = env::temp_dir().join(format!("tls-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let (_, first) = kept(&dir).unwrap();
-        assert_eq!(kept(&dir).unwrap().1, first, "kept");
-        let path = dir.join(CERTIFICATE);
+        let dir = tempdir().unwrap();
+        let (_, first) = kept(dir.path()).unwrap();
+        assert_eq!(kept(dir.path()).unwrap().1, first, "kept");
+        let path = dir.path().join(CERTIFICATE);
         let mode = |m| fs::set_permissions(&path, Permissions::from_mode(m));
         mode(0o000).unwrap();
-        let unread = kept(&dir);
+        let unread = kept(dir.path());
         mode(0o600).unwrap();
         assert!(unread.is_err(), "not made anew");
-        assert_eq!(kept(&dir).unwrap().1, first, "still the same");
+        assert_eq!(
+            kept(dir.path()).unwrap().1,
+            first,
+            "still the same"
+        );
         fs::remove_file(&path).unwrap();
         assert_ne!(
-            kept(&dir).unwrap().1,
+            kept(dir.path()).unwrap().1,
             first,
             "made anew when missing"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }

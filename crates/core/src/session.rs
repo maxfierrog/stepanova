@@ -863,15 +863,14 @@ fn under(a: Point, b: Point, point: Point) -> bool {
 mod test {
     use super::*;
 
+    use crate::glyph::test::stroke;
+
     use crate::geom::Rect;
     use crate::glyph::Highlight;
     use crate::path::Quote;
     use crate::path::Span;
 
-    use crate::glyph::Brush;
     use crate::glyph::Paint;
-    use crate::glyph::Spot;
-    use crate::glyph::Stroke;
     use crate::richtext::Inline;
 
     fn cut() -> Cut {
@@ -888,17 +887,7 @@ mod test {
     }
 
     fn ink() -> Body {
-        let spots = [(0, 0), (40, 30)].map(|(x, y)| Spot {
-            at: Point::new(Sp(x), Sp(y)),
-            pressure: 100,
-        });
-        let brush = Brush {
-            version: 1,
-            min: Sp(10),
-            max: Sp(30),
-        };
-        let paint = Paint { tone: 0, color: 0 };
-        Body::Stroke(Stroke::new(brush, paint, &spots).unwrap())
+        ink_from((0, 0), (40, 30))
     }
 
     #[test]
@@ -1010,17 +999,7 @@ mod test {
 
     /// A stroke from `a` to `b`.
     fn ink_from(a: (i64, i64), b: (i64, i64)) -> Body {
-        let spots = [a, b].map(|(x, y)| Spot {
-            at: Point::new(Sp(x), Sp(y)),
-            pressure: 100,
-        });
-        let brush = Brush {
-            version: 1,
-            min: Sp(10),
-            max: Sp(30),
-        };
-        let paint = Paint { tone: 0, color: 0 };
-        Body::Stroke(Stroke::new(brush, paint, &spots).unwrap())
+        Body::Stroke(stroke(&[(a.0, a.1, 100), (b.0, b.1, 100)]))
     }
 
     fn point(x: i64, y: i64) -> Point {

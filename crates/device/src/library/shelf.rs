@@ -906,21 +906,18 @@ fn flags(meta: &Meta, batch: Batch) -> Vec<Change> {
 mod test {
     use super::*;
 
-    use stepanova_core::meta::Root;
+    use tempfile::tempdir;
 
     use crate::store::docs::Task;
 
-    use stepanova_core::codec::Ext;
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::Doc;
     use stepanova_core::glyph::Pdf;
     use stepanova_core::hash::Hash as Digest;
 
-    use std::env;
     use std::fs;
     use std::fs::File;
-    use std::process;
     use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
     use std::thread;
@@ -934,24 +931,12 @@ mod test {
 
     const DOC: DocID = DocID::new([7; 16]);
 
-    /// The library's widgets, as the app keys them.
-
     #[test]
     fn hiding_what_a_scrolled_grid_shows_keeps_the_rest_in_view() {
         let size = (1620, 2160);
-        let meta = |n: u8| Meta {
-            title: format!("Note {n}"),
-            ext: Ext::default(),
-            synced: None,
-            root: Root::Canvas,
-            links: Vec::new(),
-            mints: Vec::new(),
-            created: Stamp(1),
-            opened: Stamp(100 - i64::from(n)),
-            hidden: false,
-            locked: false,
-            pages: None,
-            last: None,
+        let meta = |n: u8| {
+            let opened = Stamp(100 - i64::from(n));
+            Meta::new(format!("Note {n}"), opened)
         };
         let catalog: Vec<(DocID, Meta)> = (0..16u8)
             .map(|n| (DocID::new([n; 16]), meta(n)))
@@ -983,20 +968,7 @@ mod test {
     fn shelf() -> (Shelf, Ports, Receiver<Task>) {
         let (screen, _cmds) = channel();
         let (store, tasks) = channel();
-        let meta = Meta {
-            synced: None,
-            root: Root::Canvas,
-            links: Vec::new(),
-            title: "Note".to_owned(),
-            ext: Ext::default(),
-            mints: Vec::new(),
-            created: Stamp(1),
-            opened: Stamp(1),
-            hidden: false,
-            locked: false,
-            pages: None,
-            last: None,
-        };
+        let meta = Meta::new("Note".into(), Stamp(1));
         let shelf = Shelf::new(vec![(DOC, meta)]);
         (
             shelf,
@@ -1021,7 +993,9 @@ mod test {
         shelf.press(DOC);
         shelf.choose(select::Id::Toggle(Action::Hide), &ports);
         shelf.choose(select::Id::Done, &ports);
+        assert_eq!(shelf.shown(), 0);
         shelf.choose(select::Id::Undo, &ports);
+        assert!(shelf.shown() == 1 && shelf.selecting());
         let changes: Vec<Vec<Change>> = tasks
             .try_iter()
             .filter_map(|task| match task {
@@ -1069,25 +1043,6 @@ mod test {
     }
 
     #[test]
-    fn hiding_from_multiselect_can_be_undone() {
-        let (mut shelf, ports, tasks) = shelf();
-        shelf.press(DOC);
-        assert!(shelf.selecting());
-        shelf.choose(select::Id::Toggle(Action::Hide), &ports);
-        shelf.choose(select::Id::Done, &ports);
-        assert!(shelf.shown() == 0);
-        let meta = tasks.try_recv();
-        let hidden = Change::Hidden(true);
-        let hides = |changes: &Vec<Change>| changes.contains(&hidden);
-        assert!(
-            matches!(meta, Ok(Task::Entry { changes, .. }) if hides(&changes))
-        );
-        shelf.choose(select::Id::Undo, &ports);
-        assert_eq!(shelf.shown(), 1);
-        assert!(shelf.selecting());
-    }
-
-    #[test]
     fn deleting_waits_until_undo_is_gone() {
         let (mut shelf, ports, tasks) = shelf();
         shelf.press(DOC);
@@ -1127,25 +1082,17 @@ mod test {
 
     #[test]
     fn the_mark_is_up_while_a_file_is_read_and_parsed() {
-        let dir = env::temp_dir().join(format!("mark-{}", process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let (file, mark) = (dir.join("object"), dir.join("covering"));
+        let dir = tempdir().unwrap();
+        let (file, mark) = (
+            dir.path().join("object"),
+            dir.path().join("covering"),
+        );
         fs::write(&file, letter(1)).unwrap();
         let media = Digest::of(b"object");
         let doc = DocID::new([9; 16]);
         let meta = Meta {
-            synced: None,
-            root: Root::Canvas,
-            links: Vec::new(),
-            title: "Bad".to_owned(),
-            ext: Ext::default(),
-            mints: Vec::new(),
-            created: Stamp(1),
-            opened: Stamp(1),
-            hidden: false,
-            locked: false,
             pages: Some(1),
-            last: None,
+            ..Meta::new("Bad".into(), Stamp(1))
         };
         let (store, tasks) = channel();
         let (seen, marks) = channel();
@@ -1178,7 +1125,6 @@ mod test {
         shelf.fill(&ports, (1620, 2160), Open::First);
         let drawn = shelf.previews.contains_key(&doc);
         let marked = marks.recv().unwrap();
-        fs::remove_dir_all(&dir).unwrap();
         assert!(drawn, "the preview is drawn");
         assert!(
             marked,

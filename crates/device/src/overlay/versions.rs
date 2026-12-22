@@ -589,30 +589,41 @@ mod test {
             .collect()
     }
 
+    const SIZE: (i32, i32) = (1620, 2160);
+
+    fn timeline(mints: &[Mint], changed: bool) -> Timeline<'_> {
+        Timeline {
+            title: "Lecture notes",
+            gone: false,
+            past: None,
+            changed,
+            mints,
+        }
+    }
+
+    fn drawn(versions: &mut Versions, timeline: &Timeline) -> Scene<Id> {
+        let mut scene = Scene::new();
+        versions.view(&mut scene, SIZE, timeline);
+        scene
+    }
+
     #[test]
     fn a_changed_working_copy_offers_the_next_numbers_and_mints() {
         let mints = mints(2);
-        let timeline = Timeline {
-            title: "Lecture notes",
-            mints: &mints,
-            changed: true,
-            gone: false,
-            past: None,
-        };
+        let timeline = timeline(&mints, true);
         let mut versions = Versions::default();
-        let mut scene: Scene<Id> = Scene::new();
-        versions.view(&mut scene, (1620, 2160), &timeline);
+        let scene = drawn(&mut versions, &timeline);
         assert!(
             scene
                 .find(Id::Bump(Bump::Patch))
                 .is_some()
         );
         assert!(scene.find(Id::Working).is_some());
-        versions.tap(Id::Message, (1620, 2160), &timeline);
+        versions.tap(Id::Message, SIZE, &timeline);
         "draft".chars().for_each(|c| {
-            versions.tap(Id::Key(Key::Char(c)), (1620, 2160), &timeline);
+            versions.tap(Id::Key(Key::Char(c)), SIZE, &timeline);
         });
-        let ask = versions.tap(Id::Bump(Bump::Minor), (1620, 2160), &timeline);
+        let ask = versions.tap(Id::Bump(Bump::Minor), SIZE, &timeline);
         assert_eq!(ask, Ask::Mint(Bump::Minor, "draft".to_owned()));
         assert!(versions.message.is_empty());
     }
@@ -620,16 +631,9 @@ mod test {
     #[test]
     fn versions_open_read_only_and_the_latest_unchanged_is_the_working_copy() {
         let mints = mints(3);
-        let mut timeline = Timeline {
-            title: "Lecture notes",
-            mints: &mints,
-            changed: false,
-            gone: false,
-            past: None,
-        };
+        let mut timeline = timeline(&mints, false);
         let mut versions = Versions::default();
-        let mut scene: Scene<Id> = Scene::new();
-        versions.view(&mut scene, (1620, 2160), &timeline);
+        let scene = drawn(&mut versions, &timeline);
         assert!(
             scene
                 .find(Id::Bump(Bump::Patch))
@@ -638,20 +642,20 @@ mod test {
         );
         assert!(scene.find(Id::Working).is_none());
         assert_eq!(
-            versions.tap(Id::Version(0), (1620, 2160), &timeline),
+            versions.tap(Id::Version(0), SIZE, &timeline),
             Ask::View(0)
         );
         assert_eq!(
-            versions.tap(Id::Version(2), (1620, 2160), &timeline),
+            versions.tap(Id::Version(2), SIZE, &timeline),
             Ask::Working
         );
         timeline.changed = true;
         assert_eq!(
-            versions.tap(Id::Version(2), (1620, 2160), &timeline),
+            versions.tap(Id::Version(2), SIZE, &timeline),
             Ask::View(2)
         );
         assert_eq!(
-            versions.tap(Id::Outside, (1620, 2160), &timeline),
+            versions.tap(Id::Outside, SIZE, &timeline),
             Ask::Close
         );
     }
@@ -659,20 +663,12 @@ mod test {
     #[test]
     fn every_version_can_be_reached_by_scrolling() {
         let mints = mints(30);
-        let timeline = Timeline {
-            title: "Lecture notes",
-            mints: &mints,
-            changed: true,
-            gone: false,
-            past: None,
-        };
-        let size = (1620, 2160);
+        let timeline = timeline(&mints, true);
         let mut versions = Versions::default();
         let mut seen = HashSet::new();
         let mut moved = true;
         while moved {
-            let mut scene: Scene<Id> = Scene::new();
-            versions.view(&mut scene, size, &timeline);
+            let scene = drawn(&mut versions, &timeline);
             (0..30)
                 .filter(|n| {
                     scene
@@ -686,11 +682,11 @@ mod test {
                 scene.find(Id::Working).is_some(),
                 "the working copy stays"
             );
-            moved = versions.drag(-ROW * 3, size, &timeline);
+            moved = versions.drag(-ROW * 3, SIZE, &timeline);
         }
         assert_eq!(seen.len(), 30, "every version");
         assert!(
-            !versions.drag(-ROW, size, &timeline),
+            !versions.drag(-ROW, SIZE, &timeline),
             "no further"
         );
     }
@@ -699,14 +695,10 @@ mod test {
     fn the_newest_version_comes_first() {
         let mints = mints(3);
         let timeline = Timeline {
-            title: "Lecture notes",
-            mints: &mints,
-            changed: false,
-            gone: false,
             past: Some(1),
+            ..timeline(&mints, false)
         };
-        let mut scene: Scene<Id> = Scene::new();
-        Versions::default().view(&mut scene, (1620, 2160), &timeline);
+        let scene = drawn(&mut Versions::default(), &timeline);
         let y = |n| {
             scene
                 .find(Id::Version(n))

@@ -1129,7 +1129,7 @@ fn valid(stroke: &Stroke) -> Result<()> {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     use crate::geom::Rect;
@@ -1434,7 +1434,9 @@ mod test {
         Highlight { span, paint }
     }
 
-    fn stroke(points: &[(i64, i64, u16)]) -> Stroke {
+    /// A stroke, 10 to 30 sp in radius, through `points`, each at a
+    /// pressure.
+    pub(crate) fn stroke(points: &[(i64, i64, u16)]) -> Stroke {
         let spots: Vec<Spot> = points
             .iter()
             .map(|&(x, y, pressure)| Spot {
@@ -1483,29 +1485,6 @@ mod test {
     }
 
     #[test]
-    fn edits_return_inverses_that_restore_the_tree() {
-        let mut doc = Doc::new(Body::Canvas);
-        let empty = seal(&doc.tree());
-        let a = insert(&doc, 1, stroke(&[(0, 0, 1)]));
-        let undo_a = doc.apply(&a).unwrap();
-        let b = insert(&doc, 2, stroke(&[(9, 9, 1), (10, 10, 2)]));
-        let undo_b = doc.apply(&b).unwrap();
-        let both = seal(&doc.tree());
-        let erase = Edit::Batch(vec![
-            Edit::Remove { id: GlyphID(1) },
-            Edit::Remove { id: GlyphID(2) },
-        ]);
-        let unerase = doc.apply(&erase).unwrap();
-        assert!(doc.kids(GlyphID::ROOT).is_empty());
-        doc.apply(&unerase).unwrap();
-        assert_eq!(seal(&doc.tree()), both);
-        doc.apply(&undo_b).unwrap();
-        doc.apply(&undo_a).unwrap();
-        assert_eq!(seal(&doc.tree()), empty);
-        assert_eq!(doc.next(), 3);
-    }
-
-    #[test]
     fn refusals_leave_the_document_unchanged() {
         let mut doc = Doc::new(Body::Canvas);
         doc.apply(&insert(&doc, 1, stroke(&[(0, 0, 1)])))
@@ -1534,16 +1513,6 @@ mod test {
             Err(Refusal::Missing(GlyphID(9)))
         );
         assert_eq!(seal(&doc.tree()), before);
-    }
-
-    #[test]
-    fn documents_rebuild_from_their_trees() {
-        let mut doc = Doc::new(Body::Canvas);
-        doc.apply(&insert(&doc, 4, stroke(&[(0, 0, 1)])))
-            .unwrap();
-        let copy = Doc::from(doc.tree(), doc.next()).unwrap();
-        assert_eq!(seal(&copy.tree()), seal(&doc.tree()));
-        assert_eq!(copy.next(), 5);
     }
 
     #[test]

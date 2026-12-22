@@ -7,9 +7,11 @@
 //! added, never re-blessed in place.
 
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::sync::Arc;
 
 use stepanova_core::codec::Ext;
+use stepanova_core::codec::Object;
 use stepanova_core::codec::REVISION;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
@@ -162,7 +164,27 @@ fn reply() -> Reply {
     }
 }
 
-fn samples() -> Vec<(&'static str, Vec<u8>)> {
+/// A sample's name, its encoding, and what its kind's decoder and encoder
+/// make of bytes.
+type Sample = (
+    &'static str,
+    Vec<u8>,
+    fn(&[u8]) -> Option<Vec<u8>>,
+);
+
+/// The sample `value`, called `name`, which must read back as it is.
+fn sample<T>(name: &'static str, value: &T) -> Sample
+where
+    T: Object + PartialEq + Debug,
+{
+    let bytes = seal(value);
+    assert_eq!(open::<T>(&bytes).as_ref(), Ok(value), "{name}");
+    (name, bytes, |bytes| {
+        Some(seal(&open::<T>(bytes).ok()?))
+    })
+}
+
+fn samples() -> Vec<Sample> {
     let note = Tree {
         place: Place::IDENTITY,
         kids: vec![Tree::leaf(GlyphID(1), Body::Stroke(stroke()))],
@@ -607,48 +629,46 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ..refs
     };
     vec![
-        ("note tree", seal(&note)),
-        ("pdf tree", seal(&pdf)),
-        ("insert", seal(&insert)),
-        ("remove", seal(&remove)),
-        ("batch", seal(&batch)),
-        ("meta", seal(&meta)),
-        ("profile", seal(&profile)),
-        ("head", seal(&head)),
-        ("refs", seal(&refs)),
-        ("versioned meta", seal(&versioned)),
-        ("printed meta", seal(&printed)),
-        ("placed tree", seal(&placed)),
-        ("portal tree", seal(&portal)),
-        ("linked meta", seal(&linked)),
-        ("raster tree", seal(&rastered)),
-        ("buffer", seal(&buffer)),
-        ("based refs", seal(&based)),
-        ("synced meta", seal(&synced)),
-        ("session tree", seal(&session)),
-        ("set", seal(&cutting)),
-        ("session meta", seal(&kinded)),
-        ("asking profile", seal(&asking)),
-        ("send", seal(&sending)),
+        sample("note tree", &note),
+        sample("pdf tree", &pdf),
+        sample("insert", &insert),
+        sample("remove", &remove),
+        sample("batch", &batch),
+        sample("meta", &meta),
+        sample("profile", &profile),
+        sample("head", &head),
+        sample("refs", &refs),
+        sample("versioned meta", &versioned),
+        sample("printed meta", &printed),
+        sample("placed tree", &placed),
+        sample("portal tree", &portal),
+        sample("linked meta", &linked),
+        sample("raster tree", &rastered),
+        sample("buffer", &buffer),
+        sample("based refs", &based),
+        sample("synced meta", &synced),
+        sample("session tree", &session),
+        sample("set", &cutting),
+        sample("session meta", &kinded),
+        sample("asking profile", &asking),
+        sample("send", &sending),
         (
             "formula",
             svg("M0 0L4 0Q5 1 4 2C3 3 2 3 1 2Z", (5.0, 3.0)).into_bytes(),
+            |bytes| outline(bytes).map(|(d, size)| svg(d, size).into_bytes()),
         ),
-        ("unknown tree", seal(&unknown)),
-        ("unread reply tree", seal(&unread)),
-        ("left-handed profile", seal(&left)),
-        ("preset profile", seal(&preset)),
-        ("arranged profile", seal(&laid)),
-        ("zoned profile", seal(&zoned)),
-        ("lit profile", seal(&lit)),
-        ("shelved profile", seal(&shelved)),
-        ("sleeping profile", seal(&sleeping)),
-        ("pdf row tree", seal(&arranged(Arrange::Row))),
-        (
-            "pdf spreads tree",
-            seal(&arranged(Arrange::Spreads)),
-        ),
-        ("hiding profile", seal(&hiding)),
+        sample("unknown tree", &unknown),
+        sample("unread reply tree", &unread),
+        sample("left-handed profile", &left),
+        sample("preset profile", &preset),
+        sample("arranged profile", &laid),
+        sample("zoned profile", &zoned),
+        sample("lit profile", &lit),
+        sample("shelved profile", &shelved),
+        sample("sleeping profile", &sleeping),
+        sample("pdf row tree", &arranged(Arrange::Row)),
+        sample("pdf spreads tree", &arranged(Arrange::Spreads)),
+        sample("hiding profile", &hiding),
     ]
 }
 
@@ -676,47 +696,6 @@ fn vectors() -> Vec<(&'static str, &'static str, &'static str)> {
         .collect()
 }
 
-/// The bytes the decoder for `name`'s kind writes back for `bytes`.
-fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
-    match name {
-        "note tree" | "pdf tree" | "pdf row tree" | "pdf spreads tree"
-        | "placed tree" | "portal tree" | "raster tree" | "session tree"
-        | "unknown tree" | "unread reply tree" => open::<Tree>(bytes)
-            .ok()
-            .map(|v| seal(&v)),
-        "insert" | "remove" | "batch" | "set" | "send" => open::<Edit>(bytes)
-            .ok()
-            .map(|v| seal(&v)),
-        "meta" | "versioned meta" | "printed meta" | "linked meta"
-        | "synced meta" | "session meta" => open::<Meta>(bytes)
-            .ok()
-            .map(|v| seal(&v)),
-        "profile"
-        | "asking profile"
-        | "left-handed profile"
-        | "preset profile"
-        | "arranged profile"
-        | "zoned profile"
-        | "lit profile"
-        | "shelved profile"
-        | "sleeping profile"
-        | "hiding profile" => { open::<Profile>(bytes) }
-            .ok()
-            .map(|v| seal(&v)),
-        "buffer" => open::<Buffer>(bytes)
-            .ok()
-            .map(|v| seal(&v)),
-        "head" => open::<Head>(bytes)
-            .ok()
-            .map(|v| seal(&v)),
-        "refs" | "based refs" => open::<Refs>(bytes)
-            .ok()
-            .map(|v| seal(&v)),
-        "formula" => outline(bytes).map(|(d, size)| svg(d, size).into_bytes()),
-        _ => None,
-    }
-}
-
 fn bytes(hex: &str) -> Vec<u8> {
     (0..hex.len())
         .step_by(2)
@@ -733,36 +712,26 @@ fn the_revision_is_the_one_the_vectors_pin() {
 }
 
 #[test]
-fn every_sample_encodes_as_pinned() {
+fn every_sample_encodes_as_pinned_and_decodes_back_the_same() {
     let samples = samples();
     let vectors = vectors();
     assert_eq!(samples.len(), vectors.len());
     samples
         .iter()
         .zip(vectors)
-        .for_each(|((name, encoded), (pinned, wanted, hash))| {
-            assert_eq!(*name, pinned);
-            assert_eq!(
-                hex(encoded),
-                wanted,
-                "{name}: the encoding changed"
-            );
-            assert_eq!(Hash::of(encoded).to_string(), hash, "{name}");
-        });
-}
-
-#[test]
-fn every_pinned_vector_decodes_and_encodes_back_the_same() {
-    vectors()
-        .iter()
-        .for_each(|(name, wanted, _)| {
-            let pinned = bytes(wanted);
-            assert_eq!(
-                again(name, &pinned),
-                Some(pinned.clone()),
-                "{name}"
-            );
-        });
+        .for_each(
+            |((name, encoded, again), (pinned, wanted, hash))| {
+                assert_eq!(*name, pinned);
+                assert_eq!(
+                    hex(encoded),
+                    wanted,
+                    "{name}: the encoding changed"
+                );
+                assert_eq!(Hash::of(encoded).to_string(), hash, "{name}");
+                let wanted = bytes(wanted);
+                assert_eq!(again(&wanted), Some(wanted), "{name}");
+            },
+        );
 }
 
 #[test]

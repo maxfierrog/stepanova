@@ -23,15 +23,14 @@ pub(crate) fn map(file: &File) -> io::Result<Mmap> {
 mod test {
     use super::*;
 
-    use std::env;
+    use tempfile::tempdir;
+
     use std::fs;
-    use std::process;
 
     #[test]
     fn maps_read_what_the_file_holds() {
-        let dir = env::temp_dir().join(format!("map-{}", process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let (full, empty) = (dir.join("full"), dir.join("empty"));
+        let dir = tempdir().unwrap();
+        let (full, empty) = (dir.path().join("full"), dir.path().join("empty"));
         fs::write(&full, b"%PDF-1.4 bytes").unwrap();
         fs::write(&empty, b"").unwrap();
         let held = map(&File::open(&full).unwrap()).unwrap();
@@ -39,6 +38,5 @@ mod test {
         assert_eq!(held.as_ref(), b"%PDF-1.4 bytes");
         let none = map(&File::open(&empty).unwrap()).unwrap();
         assert!(none.as_ref().is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

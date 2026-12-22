@@ -244,50 +244,45 @@ fn next(bytes: &[u8]) -> Option<(Record, usize)> {
 mod test {
     use super::*;
 
-    use std::env;
-    use std::process;
+    use tempfile::TempDir;
 
-    fn dir(name: &str) -> PathBuf {
-        let dir =
-            env::temp_dir().join(format!("journal-{name}-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+    use tempfile::tempdir;
+
+    /// A journal of `records`, numbered from 1, in a fresh directory.
+    fn kept(records: &[&[u8]]) -> (TempDir, Journal) {
+        let dir = tempdir().unwrap();
+        let mut journal = Journal::new(dir.path());
+        records
+            .iter()
+            .zip(1..)
+            .for_each(|(record, seq)| {
+                journal
+                    .append(seq, record)
+                    .unwrap();
+            });
+        journal.sync().unwrap();
+        (dir, journal)
     }
 
     #[test]
     fn records_replay_in_order_after_a_point() {
-        let dir = dir("order");
-        let mut journal = Journal::new(&dir);
-        (1..=3).for_each(|seq| {
-            journal
-                .append(seq, &[seq as u8; 5])
-                .unwrap()
-        });
+        let (dir, mut journal) = kept(&[&[1; 5], &[2; 5], &[3; 5]]);
         journal.roll().unwrap();
         journal.append(4, b"four").unwrap();
         journal.sync().unwrap();
-        let (records, _) = Journal::replay(&dir, 1).unwrap();
+        let (records, _) = Journal::replay(dir.path(), 1).unwrap();
         let seqs: Vec<u64> = records
             .iter()
             .map(|(s, _)| *s)
             .collect();
         assert_eq!(seqs, vec![2, 3, 4]);
         assert_eq!(records[2].1, b"four");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_torn_tail_is_cut_off() {
-        let dir = dir("torn");
-        let mut journal = Journal::new(&dir);
-        journal
-            .append(1, b"whole")
-            .unwrap();
-        journal
-            .append(2, b"torn record")
-            .unwrap();
-        journal.sync().unwrap();
-        let path = segments(&dir).unwrap()[0].clone();
+        let (dir, _) = kept(&[b"whole", b"torn record"]);
+        let path = segments(dir.path()).unwrap()[0].clone();
         let size = fs::metadata(&path).unwrap().len();
         OpenOptions::new()
             .write(true)
@@ -295,71 +290,39 @@ mod test {
             .unwrap()
             .set_len(size - 3)
             .unwrap();
-        let (records, rest) = Journal::replay(&dir, 0).unwrap();
+        let (records, rest) = Journal::replay(dir.path(), 0).unwrap();
         assert_eq!(records, vec![(1, b"whole".to_vec())]);
         assert!(!rest, "a cut tail leaves nothing unread");
         assert!(fs::metadata(&path).unwrap().len() < size - 3);
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn damage_to_a_length_mid_segment_is_kept_and_reported() {
-        let dir = dir("length");
-        let mut journal = Journal::new(&dir);
-        journal.append(1, b"one").unwrap();
-        journal.append(2, b"two").unwrap();
-        journal
-            .append(3, b"three")
-            .unwrap();
-        journal.sync().unwrap();
-        let path = segments(&dir).unwrap()[0].clone();
-        let mut bytes = fs::read(&path).unwrap();
-        let second = frame(1, b"one").len();
-        bytes[second + 3] ^= 0x01;
-        fs::write(&path, &bytes).unwrap();
-        let (records, rest) = Journal::replay(&dir, 0).unwrap();
-        let after = fs::read(&path).unwrap().len();
-        fs::remove_dir_all(dir).unwrap();
-        assert_eq!(records, vec![(1, b"one".to_vec())]);
-        assert_eq!(after, bytes.len(), "nothing cut");
-        assert!(rest, "something is left unread");
     }
 
     #[test]
     fn damage_mid_segment_is_kept_and_reported() {
-        let dir = dir("damaged");
-        let mut journal = Journal::new(&dir);
-        journal.append(1, b"one").unwrap();
-        journal.append(2, b"two").unwrap();
-        journal
-            .append(3, b"three")
-            .unwrap();
-        journal.sync().unwrap();
-        let path = segments(&dir).unwrap()[0].clone();
-        let mut bytes = fs::read(&path).unwrap();
-        let second = frame(1, b"one").len() + LEN;
-        bytes[second] ^= 0xff;
-        fs::write(&path, &bytes).unwrap();
-        let (records, rest) = Journal::replay(&dir, 0).unwrap();
-        assert_eq!(records, vec![(1, b"one".to_vec())]);
-        assert!(rest, "something is left unread");
-        assert_eq!(fs::read(&path).unwrap(), bytes, "nothing cut");
-        fs::remove_dir_all(dir).unwrap();
+        [(3, 0x01), (LEN, 0xff)]
+            .into_iter()
+            .for_each(|(at, flip)| {
+                let (dir, _) = kept(&[b"one", b"two", b"three"]);
+                let path = segments(dir.path()).unwrap()[0].clone();
+                let mut bytes = fs::read(&path).unwrap();
+                bytes[frame(1, b"one").len() + at] ^= flip;
+                fs::write(&path, &bytes).unwrap();
+                let (records, rest) = Journal::replay(dir.path(), 0).unwrap();
+                assert_eq!(records, [(1, b"one".to_vec())]);
+                assert!(rest, "something is left unread");
+                assert_eq!(fs::read(&path).unwrap(), bytes, "nothing cut");
+            });
     }
 
     #[test]
     fn pruning_drops_closed_segments() {
-        let dir = dir("prune");
-        let mut journal = Journal::new(&dir);
-        journal.append(1, b"one").unwrap();
+        let (dir, mut journal) = kept(&[b"one"]);
         journal.roll().unwrap();
         journal.prune().unwrap();
         assert!(
-            Journal::replay(&dir, 0)
+            Journal::replay(dir.path(), 0)
                 .unwrap()
                 .0
                 .is_empty()
         );
-        let _ = fs::remove_dir_all(dir);
     }
 }

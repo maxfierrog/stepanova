@@ -375,6 +375,7 @@ impl Pages {
 mod test {
     use super::*;
 
+    use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
 
     use stepanova_core::geom::Sp;
@@ -384,31 +385,44 @@ mod test {
     use crate::reader::pdf::test::letter;
     use crate::ui::geom::Point;
 
-    #[test]
-    fn pages_render_again_when_the_view_moves_by_part_of_a_pixel() {
-        let bytes = Bytes::new(letter(3));
-        let book = Book::open(bytes, Hash::of(b"3")).unwrap();
+    const FRAME: Area = Area::sized(0, 0, 1620, 2160);
+
+    /// The pages of a book of `count`, and where the jobs asked for go.
+    fn book(count: usize) -> (Pages, Ports, Receiver<Job>) {
+        let bytes = Bytes::new(letter(count));
+        let book = Book::open(bytes, Hash::of(b"book")).unwrap();
         let layout = Layout::column(&book.sizes());
-        let mut pages = Pages::new(book, layout);
         let (jobs, queue) = channel();
         let ports = Ports::new(channel().0, channel().0, jobs);
-        let frame = Area::sized(0, 0, 1620, 2160);
-        let view = Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
-        pages.prepare(&view, frame, &[], &ports);
-        queue.try_iter().for_each(|job| {
-            let book = pages.book();
-            let raster = book
-                .render(job.page, job.scale, job.window, job.shift)
-                .unwrap();
-            let (media, page, zoom) = (job.media, job.page, job.zoom);
-            pages.accept(Done {
-                raster,
-                media,
-                page,
-                zoom,
-            });
-        });
-        pages.prepare(&view, frame, &[], &ports);
+        (Pages::new(book, layout), ports, queue)
+    }
+
+    /// A Letter page at fit width on a Paper Pro.
+    fn fit() -> Viewport {
+        Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40))
+    }
+
+    /// Hands `pages` the pages waiting in `queue`, rendered: their numbers.
+    fn serve(pages: &mut Pages, queue: &Receiver<Job>) -> Vec<usize> {
+        queue
+            .try_iter()
+            .map(|job| {
+                let done = job
+                    .done(&pages.book().press())
+                    .unwrap();
+                pages.accept(done);
+                job.page
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pages_render_again_when_the_view_moves_by_part_of_a_pixel() {
+        let (mut pages, ports, queue) = book(3);
+        let view = fit();
+        pages.prepare(&view, FRAME, &[], &ports);
+        serve(&mut pages, &queue);
+        pages.prepare(&view, FRAME, &[], &ports);
         assert!(
             queue.try_recv().is_err(),
             "held pages are not asked again"
@@ -416,7 +430,7 @@ mod test {
         let pixel =
             view.sp(Point::new(0, 1)).y.0 - view.sp(Point::new(0, 0)).y.0;
         let nudged = view.within(geom::Point::new(Sp(0), Sp(pixel / 2)));
-        pages.prepare(&nudged, frame, &[], &ports);
+        pages.prepare(&nudged, FRAME, &[], &ports);
         assert!(
             queue.try_recv().is_ok(),
             "a half-pixel move renders again"
@@ -425,28 +439,22 @@ mod test {
 
     #[test]
     fn a_page_on_screen_still_waiting_is_asked_again_before_the_rest() {
-        let bytes = Bytes::new(letter(3));
-        let book = Book::open(bytes, Hash::of(b"3")).unwrap();
-        let layout = Layout::column(&book.sizes());
-        let mut pages = Pages::new(book, layout);
-        let (jobs, queue) = channel();
-        let ports = Ports::new(channel().0, channel().0, jobs);
-        let frame = Area::sized(0, 0, 1620, 2160);
-        let view = Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
+        let (mut pages, ports, queue) = book(3);
+        let view = fit();
         let down = view.top(pages.layout().corner(2).y, 40);
-        pages.prepare(&view, frame, &[(2, down)], &ports);
+        pages.prepare(&view, FRAME, &[(2, down)], &ports);
         let first: Vec<usize> = queue
             .try_iter()
             .map(|job| job.page)
             .collect();
         assert!(first.contains(&2), "asked ahead: {first:?}");
-        pages.prepare(&down, frame, &[], &ports);
+        pages.prepare(&down, FRAME, &[], &ports);
         let again: Vec<usize> = queue
             .try_iter()
             .map(|job| job.page)
             .collect();
         assert!(again.contains(&2), "the page now read: {again:?}");
-        pages.prepare(&down, frame, &[], &ports);
+        pages.prepare(&down, FRAME, &[], &ports);
         let more: Vec<usize> = queue
             .try_iter()
             .map(|job| job.page)
@@ -456,34 +464,13 @@ mod test {
 
     #[test]
     fn a_two_finger_pan_by_whole_pixels_renders_nothing_again() {
-        let bytes = Bytes::new(letter(3));
-        let book = Book::open(bytes, Hash::of(b"3")).unwrap();
-        let layout = Layout::column(&book.sizes());
-        let mut pages = Pages::new(book, layout);
-        let (jobs, queue) = channel();
-        let ports = Ports::new(channel().0, channel().0, jobs);
-        let frame = Area::sized(0, 0, 1620, 2160);
-        let mut view =
-            Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
-        let serve = |pages: &mut Pages, view: &Viewport| -> usize {
-            pages.prepare(view, frame, &[], &ports);
-            let asked: Vec<Job> = queue.try_iter().collect();
-            asked.iter().for_each(|job| {
-                let raster = pages
-                    .book()
-                    .render(job.page, job.scale, job.window, job.shift)
-                    .unwrap();
-                let (media, page, zoom) = (job.media, job.page, job.zoom);
-                pages.accept(Done {
-                    raster,
-                    media,
-                    page,
-                    zoom,
-                });
-            });
-            asked.len()
+        let (mut pages, ports, queue) = book(3);
+        let mut view = fit();
+        let mut asked = |view: &Viewport| {
+            pages.prepare(view, FRAME, &[], &ports);
+            serve(&mut pages, &queue).len()
         };
-        serve(&mut pages, &view);
+        asked(&view);
         let again: Vec<(i32, usize)> = (1..=12)
             .map(|dx| {
                 let from = [Point::new(700, 900), Point::new(700, 1300)];
@@ -492,7 +479,7 @@ mod test {
                     Point::new(700 + dx, 1300),
                 ];
                 view = view.pinch(from, to);
-                (dx, serve(&mut pages, &view))
+                (dx, asked(&view))
             })
             .filter(|(_, n)| *n > 0)
             .collect();
@@ -504,36 +491,23 @@ mod test {
 
     #[test]
     fn an_older_render_leaves_the_newer_request_open() {
-        let bytes = Bytes::new(letter(1));
-        let book = Book::open(bytes, Hash::of(b"1")).unwrap();
-        let layout = Layout::column(&book.sizes());
-        let mut pages = Pages::new(book, layout);
-        let (jobs, queue) = channel();
-        let ports = Ports::new(channel().0, channel().0, jobs);
-        let frame = Area::sized(0, 0, 1620, 2160);
-        let view = Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
-        pages.prepare(&view, frame, &[], &ports);
+        let (mut pages, ports, queue) = book(1);
+        let view = fit();
+        pages.prepare(&view, FRAME, &[], &ports);
         let old: Job = queue.recv().unwrap();
         let pixel =
             view.sp(Point::new(0, 1)).y.0 - view.sp(Point::new(0, 0)).y.0;
         let nudged = view.within(geom::Point::new(Sp(0), Sp(pixel / 2)));
-        pages.prepare(&nudged, frame, &[], &ports);
+        pages.prepare(&nudged, FRAME, &[], &ports);
         assert!(
             queue.try_recv().is_ok(),
             "asked again at the new shift"
         );
-        let raster = pages
-            .book()
-            .render(old.page, old.scale, old.window, old.shift)
+        let done = old
+            .done(&pages.book().press())
             .unwrap();
-        let (media, page, zoom) = (old.media, old.page, old.zoom);
-        pages.accept(Done {
-            raster,
-            media,
-            page,
-            zoom,
-        });
-        pages.prepare(&nudged, frame, &[], &ports);
+        pages.accept(done);
+        pages.prepare(&nudged, FRAME, &[], &ports);
         assert!(
             queue.try_recv().is_err(),
             "not asked a third time"
@@ -542,34 +516,24 @@ mod test {
 
     #[test]
     fn deep_zoom_asks_only_for_windows_near_the_screen() {
-        let book = Book::open(Bytes::new(letter(3)), Hash::of(b"3")).unwrap();
-        let layout = Layout::column(&book.sizes());
-        let mut pages = Pages::new(book, layout);
-        let (jobs, queue) = channel();
-        let ports = Ports::new(channel().0, channel().0, jobs);
-        let frame = Area::sized(0, 0, 1620, 2160);
+        let (mut pages, ports, queue) = book(3);
         let wide = Viewport::fit(Sp(612 * 65_536 / 8), 1380, Point::new(0, 0));
-        pages.prepare(&wide, frame, &[], &ports);
+        pages.prepare(&wide, FRAME, &[], &ports);
         let asked: Vec<Job> = queue.try_iter().collect();
         assert!(!asked.is_empty());
         assert!(asked.iter().all(|job| {
             let (_, _, w, h) = job.window;
             w <= 1620 && h <= 2 * 2160
         }));
-        pages.prepare(&wide, frame, &[], &ports);
+        pages.prepare(&wide, FRAME, &[], &ports);
         assert!(queue.try_recv().is_err(), "nothing asked twice");
     }
 
     #[test]
     fn at_fit_width_pages_are_asked_for_whole() {
-        let book = Book::open(Bytes::new(letter(3)), Hash::of(b"3")).unwrap();
-        let layout = Layout::column(&book.sizes());
-        let mut pages = Pages::new(book, layout);
-        let (jobs, queue) = channel();
-        let ports = Ports::new(channel().0, channel().0, jobs);
-        let frame = Area::sized(0, 0, 1620, 2160);
-        let fit = Viewport::fit(Sp(612 * 65_536), 1380, Point::new(120, 40));
-        pages.prepare(&fit, frame, &[], &ports);
+        let (mut pages, ports, queue) = book(3);
+        let fit = fit();
+        pages.prepare(&fit, FRAME, &[], &ports);
         let asked: Vec<Job> = queue.try_iter().collect();
         assert_eq!(asked.len(), 2);
         assert!(asked.iter().all(|job| {

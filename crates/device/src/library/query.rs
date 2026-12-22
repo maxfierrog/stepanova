@@ -302,26 +302,13 @@ mod test {
 
     use stepanova_core::meta::Root;
 
-    use stepanova_core::codec::Ext;
     use stepanova_core::version::Stamp;
 
     fn meta(title: &str, pages: Option<u32>) -> Meta {
         Meta {
-            title: title.into(),
-            ext: Ext::default(),
-            synced: None,
-            root: match pages {
-                Some(_) => Root::Pdf,
-                None => Root::Canvas,
-            },
-            links: Vec::new(),
-            mints: Vec::new(),
-            created: Stamp(0),
-            opened: Stamp(0),
-            hidden: false,
-            locked: false,
-            last: None,
+            root: pages.map_or(Root::Canvas, |_| Root::Pdf),
             pages,
+            ..Meta::new(title.into(), Stamp(0))
         }
     }
 

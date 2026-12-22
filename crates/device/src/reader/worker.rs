@@ -170,17 +170,24 @@ fn render<R: From<Done>>(
     job: Job,
     reply: &Sender<R>,
 ) -> Option<()> {
-    let Some(raster) = press.render(job.page, job.scale, job.window, job.shift)
-    else {
-        return Some(());
-    };
-    let done = Done {
-        media: job.media,
-        page: job.page,
-        zoom: job.zoom,
-        raster,
-    };
-    reply.send(done.into()).ok()
+    match job.done(press) {
+        Some(done) => reply.send(done.into()).ok(),
+        None => Some(()),
+    }
+}
+
+impl Job {
+    /// What it asks for, rendered with `press`, if it can be.
+    pub(crate) fn done(&self, press: &Press) -> Option<Done> {
+        let raster =
+            press.render(self.page, self.scale, self.window, self.shift)?;
+        Some(Done {
+            media: self.media,
+            page: self.page,
+            zoom: self.zoom,
+            raster,
+        })
+    }
 }
 
 #[cfg(test)]

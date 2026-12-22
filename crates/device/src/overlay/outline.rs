@@ -227,18 +227,40 @@ mod test {
 
     use crate::ui::geom::Point;
 
-    #[test]
-    fn a_drag_scrolls_the_outline_by_rows_within_its_ends() {
-        let entries: Vec<Heading> = (0..60)
+    /// Sixty chapters of ten pages, `depth` deep.
+    fn chapters(depth: u8) -> Vec<Heading> {
+        (0..60)
             .map(|n| Heading {
                 title: format!("Chapter {n}"),
-                page: Some(n),
-                depth: 0,
+                page: Some(n * 10),
+                depth,
             })
-            .collect();
+            .collect()
+    }
+
+    /// The card of `entries` on a Paper Pro, page `page` being read.
+    fn drawn(entries: &[Heading], page: usize) -> Scene<Id> {
+        let mut scene = Scene::new();
+        view(
+            &mut scene,
+            (1620, 2160),
+            "Book",
+            (entries, page, None),
+        );
+        scene
+    }
+
+    fn shown(scene: &Scene<Id>, entry: usize) -> bool {
+        scene
+            .find(Id::Entry(entry))
+            .is_some()
+    }
+
+    #[test]
+    fn a_drag_scrolls_the_outline_by_rows_within_its_ends() {
         let size = (1620, 2160);
         let shown = room(size) / ROW;
-        let at = |first, dy| scrolled((&entries, 0), size, (first, dy));
+        let at = |first, dy| scrolled((&chapters(0), 0), size, (first, dy));
         assert_eq!(
             at(None, -10 * ROW),
             10,
@@ -252,14 +274,7 @@ mod test {
 
     #[test]
     fn a_drag_shorter_than_a_row_scrolls_one_as_other_lists_do() {
-        let entries: Vec<Heading> = (0..60)
-            .map(|n| Heading {
-                title: format!("Chapter {n}"),
-                page: Some(n),
-                depth: 0,
-            })
-            .collect();
-        let at = |dy| scrolled((&entries, 0), (1620, 2160), (Some(10), dy));
+        let at = |dy| scrolled((&chapters(0), 0), (1620, 2160), (Some(10), dy));
         assert_eq!(
             at(-ROW * 3 / 4),
             11,
@@ -291,40 +306,10 @@ mod test {
 
     #[test]
     fn a_section_past_the_first_screenful_is_shown() {
-        let chapters: Vec<Heading> = (0..60)
-            .map(|n| Heading {
-                title: format!("Chapter {n}"),
-                page: Some(n * 10),
-                depth: 0,
-            })
-            .collect();
-        let mut scene: Scene<Id> = Scene::new();
-        view(
-            &mut scene,
-            (1620, 2160),
-            "Long",
-            (&chapters, 455, None),
-        );
-        let shown = |n| {
-            scene
-                .nodes()
-                .iter()
-                .any(|node| node.id == Id::Entry(n))
-        };
-        assert!(shown(45) && !shown(0));
-        let mut scene: Scene<Id> = Scene::new();
-        view(
-            &mut scene,
-            (1620, 2160),
-            "Long",
-            (&chapters, 5, None),
-        );
-        assert!(
-            scene
-                .nodes()
-                .iter()
-                .any(|node| node.id == Id::Entry(0))
-        );
+        let scene = drawn(&chapters(0), 455);
+        assert!(shown(&scene, 45) && !shown(&scene, 0));
+        let scene = drawn(&chapters(0), 5);
+        assert!(shown(&scene, 0));
     }
 
     #[test]
@@ -334,72 +319,31 @@ mod test {
             page: Some(0),
             depth: 0,
         };
-        let chapters = (0..60).map(|n| Heading {
-            title: format!("Chapter {n}"),
-            page: Some(n * 10),
-            depth: 1,
-        });
         let entries: Vec<Heading> = std::iter::once(root)
-            .chain(chapters)
+            .chain(chapters(1))
             .collect();
-        let mut scene: Scene<Id> = Scene::new();
-        view(
-            &mut scene,
-            (1620, 2160),
-            "Book",
-            (&entries, 455, None),
-        );
-        let shown = |n| {
-            scene
-                .nodes()
-                .iter()
-                .any(|node| node.id == Id::Entry(n))
-        };
+        let scene = drawn(&entries, 455);
         let count = (0..entries.len())
-            .filter(|n| shown(*n))
+            .filter(|n| shown(&scene, *n))
             .count();
         assert!(
-            shown(46),
+            shown(&scene, 46),
             "chapter 45 is in view ({count} entries shown)"
         );
     }
 
     #[test]
     fn the_last_chapter_of_a_long_outline_fills_the_card() {
-        let chapters: Vec<Heading> = (0..60)
-            .map(|n| Heading {
-                title: format!("Chapter {n}"),
-                page: Some(n * 10),
-                depth: 0,
-            })
-            .collect();
-        let mut scene: Scene<Id> = Scene::new();
-        view(
-            &mut scene,
-            (1620, 2160),
-            "Long",
-            (&chapters, 595, None),
-        );
+        let scene = drawn(&chapters(0), 595);
         let count = (0..60)
-            .filter(|n| {
-                scene
-                    .nodes()
-                    .iter()
-                    .any(|node| node.id == Id::Entry(*n))
-            })
+            .filter(|n| shown(&scene, *n))
             .count();
         assert!(count > 10, "only {count} entries shown");
     }
 
     #[test]
     fn entries_answer_taps_and_outside_closes() {
-        let mut scene: Scene<Id> = Scene::new();
-        view(
-            &mut scene,
-            (1620, 2160),
-            "Measure",
-            (&entries(), 3, None),
-        );
+        let scene = drawn(&entries(), 3);
         let card = HEADER + 2 * ROW + 2 * NESTED + FOOT;
         let top = (2160 - card) / 2 + HEADER;
         let hit = |y| scene.hit(Point::new(400, y));

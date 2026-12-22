@@ -449,13 +449,10 @@ pub fn revoke(dir: &Path, prefix: &str) -> Result<String> {
 mod test {
     use super::*;
 
-    use std::fs;
+    use tempfile::TempDir;
+    use tempfile::tempdir;
 
     use stepanova_core::glyph::Tree;
-
-    use std::env;
-    use std::path::PathBuf;
-    use std::process;
 
     use stepanova_core::codec::seal;
     use stepanova_core::geom::Point;
@@ -472,14 +469,10 @@ mod test {
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
 
-    fn service(name: &str) -> (Arc<Service>, PathBuf) {
-        let dir = env::temp_dir().join(format!(
-            "stepanova-server-{name}-{}",
-            process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        let service = Service::open(&dir).unwrap();
-        (Arc::new(service), dir)
+    fn service() -> (TempDir, Arc<Service>) {
+        let dir = tempdir().unwrap();
+        let service = Service::open(dir.path()).unwrap();
+        (dir, Arc::new(service))
     }
 
     /// Stores a checkpoint following `parent` and returns its hash.
@@ -505,7 +498,7 @@ mod test {
 
     #[test]
     fn what_a_session_answered_is_found_by_its_words() {
-        let (service, dir) = service("search");
+        let (_dir, service) = service();
         let mut session = session::new(Sp(1 << 20));
         let line = [
             Point::new(Sp(0), Sp(10)),
@@ -587,12 +580,11 @@ mod test {
             search("caratheodory").is_empty(),
             "nothing of a deleted one"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn heads_move_by_compare_and_swap_and_feed_back_in_order() {
-        let (service, dir) = service("commit");
+        let (_dir, service) = service();
         let doc = DocID::new([1; 16]);
         let first = checkpoint(&service, None, 1);
         let second = checkpoint(&service, Some(first), 2);
@@ -628,12 +620,11 @@ mod test {
                 next: later,
             }
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn cards_merge_field_by_field_and_versions_follow_in_order() {
-        let (service, dir) = service("cards");
+        let (_dir, service) = service();
         let doc = DocID::new([2; 16]);
         let card = Meta::new("Title".into(), Stamp(1)).card();
         let set = |card: &Card, fields| {
@@ -714,12 +705,11 @@ mod test {
                 doc,
             })
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn the_server_names_the_objects_it_lacks_and_refuses_wrong_bytes() {
-        let (service, dir) = service("have");
+        let (_dir, service) = service();
         let held = checkpoint(&service, None, 1);
         let lacked = Hash::of(b"lacked");
         assert_eq!(
@@ -732,6 +722,5 @@ mod test {
                 .unwrap(),
             "not the object, not stored"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }

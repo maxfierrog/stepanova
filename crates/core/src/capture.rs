@@ -241,37 +241,19 @@ fn numbered(tree: Tree, next: &mut u64) -> Tree {
 mod test {
     use super::*;
 
+    use crate::glyph::test::stroke;
+
     use crate::geom::Rect;
 
-    use crate::glyph::Brush;
-    use crate::glyph::Paint;
     use crate::glyph::Raster;
-    use crate::glyph::Spot;
-    use crate::glyph::Stroke;
     use crate::hash::Hash;
     use crate::session;
     use crate::session::Params;
     use crate::version::Semver;
 
     fn line(x: i64, y: i64) -> Body {
-        let spot = |x: i64| Spot {
-            at: Point::new(Sp(x), Sp(y)),
-            pressure: 100,
-        };
-        let brush = Brush {
-            version: 1,
-            min: Sp(100),
-            max: Sp(400),
-        };
-        let paint = Paint { tone: 0, color: 0 };
-        Body::Stroke(
-            Stroke::new(
-                brush,
-                paint,
-                &[spot(x), spot(x + 40), spot(x + 80)],
-            )
-            .unwrap(),
-        )
+        let points = [x, x + 40, x + 80].map(|x| (x, y, 100));
+        Body::Stroke(stroke(&points))
     }
 
     fn note(bodies: Vec<Body>) -> Doc {

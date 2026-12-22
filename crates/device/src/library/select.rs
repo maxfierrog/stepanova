@@ -281,28 +281,15 @@ fn slot(action: Action) -> usize {
 mod test {
     use super::*;
 
-    use stepanova_core::meta::Root;
-
-    use stepanova_core::codec::Ext;
-
     use stepanova_core::version::Stamp;
 
     use crate::ui::geom::Point;
 
     fn entry(n: u8, hidden: bool, locked: bool) -> (DocID, Meta) {
         let meta = Meta {
-            title: format!("Note {n}"),
-            ext: Ext::default(),
-            synced: None,
-            root: Root::Canvas,
-            links: Vec::new(),
-            mints: Vec::new(),
-            created: Stamp(0),
-            opened: Stamp(0),
-            pages: None,
-            last: None,
             hidden,
             locked,
+            ..Meta::new(format!("Note {n}"), Stamp(0))
         };
         (DocID::new([n; 16]), meta)
     }

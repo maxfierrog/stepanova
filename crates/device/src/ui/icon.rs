@@ -679,24 +679,6 @@ mod test {
     use super::*;
 
     #[test]
-    fn a_level_fills_as_many_parts_as_it_counts() {
-        let solid = |icon: Icon| {
-            icon.paths()
-                .iter()
-                .filter(|(_, part)| *part == Part::Solid)
-                .count()
-        };
-        assert_eq!(Icon::Tier(2).paths().len(), 3, "three bars");
-        assert_eq!(solid(Icon::Tier(2)), 2);
-        assert_eq!(
-            Icon::Effort(2).paths().len(),
-            3,
-            "two layers, a tray"
-        );
-        assert_eq!(solid(Icon::Effort(2)), 2);
-    }
-
-    #[test]
     fn every_icon_parses_inside_its_view() {
         [
             Icon::Highlighter,

@@ -104,35 +104,21 @@ fn print(body: &Body, kids: &[(Place, Print)]) -> Print {
 mod test {
     use super::*;
 
+    use crate::glyph::test::stroke;
+
     use crate::edit::Edit;
     use crate::geom::Point;
     use crate::geom::Sp;
-    use crate::glyph::Brush;
-    use crate::glyph::Paint;
-    use crate::glyph::Spot;
-    use crate::glyph::Stroke;
 
-    fn stroke(x: i64) -> Body {
-        let spot = |x: i64| Spot {
-            at: Point::new(Sp(x), Sp(10)),
-            pressure: 100,
-        };
-        let brush = Brush {
-            version: 1,
-            min: Sp(100),
-            max: Sp(400),
-        };
-        let paint = Paint { tone: 0, color: 0 };
-        Body::Stroke(
-            Stroke::new(brush, paint, &[spot(x), spot(x + 50)]).unwrap(),
-        )
+    fn ink(x: i64) -> Body {
+        Body::Stroke(stroke(&[(x, 10, 100), (x + 50, 10, 100)]))
     }
 
     fn note(xs: &[i64]) -> Doc {
         let mut doc = Doc::new(Body::Canvas);
         xs.iter().for_each(|x| {
             let edit = Edit::Insert {
-                tree: Tree::leaf(GlyphID(doc.next()), stroke(*x)),
+                tree: Tree::leaf(GlyphID(doc.next()), ink(*x)),
                 at: doc.kids(GlyphID::ROOT).len() as u32,
                 parent: GlyphID::ROOT,
             };

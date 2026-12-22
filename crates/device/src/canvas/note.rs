@@ -965,7 +965,6 @@ mod test {
     use stepanova_core::session::Cut;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Params;
-    use stepanova_core::session::Session;
     use stepanova_core::session::Stage;
     use stepanova_core::session::Tier;
     use stepanova_core::session::Turn;
@@ -993,15 +992,7 @@ mod test {
 
     #[test]
     fn a_step_that_can_no_longer_be_undone_walls_the_history() {
-        let width = Sp(1 << 24);
-        let mut doc = Doc::new(Body::Session(Session { width }));
-        let turn = Tree::leaf(GlyphID(1), Body::Turn(Box::new(Turn::open())));
-        doc.apply(&Edit::Insert {
-            parent: GlyphID::ROOT,
-            tree: turn,
-            at: 0,
-        })
-        .unwrap();
+        let doc = session::new(Sp(1 << 24));
         let mut note = Note::open(doc, None);
         let ink = Body::Stroke(line(black(), (10, 10), (90, 40)));
         note.record(Edit::Insert {
@@ -1079,104 +1070,24 @@ mod test {
     }
 
     #[test]
-    fn a_raster_paints_its_image_where_it_sits() {
+    fn a_raster_paints_its_image_where_it_sits_cut_to_its_lasso() {
         let mut note = Note::default();
-        let view = note.view();
-        let (from, to) = (
-            view.sp(Point::new(100, 100)),
-            view.sp(Point::new(200, 180)),
-        );
+        let corners = ((100, 100), (200, 180));
         let png = Hash::of(b"png");
-        let raster = Raster {
-            height: to.y - from.y,
-            width: to.x - from.x,
-            px: (4, 4),
-            png,
-        };
-        let shape = geom::Shape::Rect(geom::Rect { min: from, max: to });
-        let source = capture::Source {
-            version: Stamped {
-                number: Semver::default(),
-                head: Hash::of(b"head"),
-            },
-            doc: DocID::new([1; 16]),
-            cite: "Book".into(),
-            when: Stamp(0),
-        };
-        let under = (GlyphID::ROOT, Some(Body::Raster(raster)));
-        let entry =
-            capture::capture(note.doc(), under, (&shape, &[]), &source, false)
-                .unwrap();
-        let shown = note
-            .paste(&entry, Place::new(1, 1, from).unwrap())
-            .unwrap();
+        image(&mut note, corners, (png, 0), (1, 1));
+        let within = &[(100, 100), (100, 180), (200, 180)];
+        let mut cut = Note::default();
+        let shown = pictured(&mut cut, corners, within, (png, 0), (1, 1));
         assert!(
             shown.contains(Point::new(150, 140)),
             "its area repaints"
         );
-        assert_eq!(note.missing(), HashSet::from([png]));
-        let mut image = Pixmap::new(4, 4).unwrap();
-        image.fill(tiny_skia::Color::BLACK);
-        note.adopt(png, Some(image));
-        assert!(note.missing().is_empty());
-        let frame = Area::sized(0, 0, 400, 400);
-        let mut data = vec![WHITE; 400 * 400];
-        note.paint(&mut Pixels::new(&mut data, 400, frame));
-        assert_eq!(data[140 * 400 + 150], BLACK, "inside");
-        assert_eq!(data[300 * 400 + 300], WHITE, "outside");
-    }
-
-    #[test]
-    fn a_raster_is_cut_to_its_lasso() {
-        let mut note = Note::default();
-        let view = note.view();
-        let (from, to) = (
-            view.sp(Point::new(100, 100)),
-            view.sp(Point::new(200, 180)),
-        );
-        let png = Hash::of(b"png");
-        let raster = Raster {
-            height: to.y - from.y,
-            width: to.x - from.x,
-            px: (4, 4),
-            png,
-        };
-        let corner = view.sp(Point::new(100, 180));
-        let shape = geom::Shape::Lasso(vec![from, corner, to]);
-        let source = capture::Source {
-            version: Stamped {
-                number: Semver::default(),
-                head: Hash::of(b"head"),
-            },
-            doc: DocID::new([1; 16]),
-            cite: "Book".into(),
-            when: Stamp(0),
-        };
-        let under = (GlyphID::ROOT, Some(Body::Raster(raster)));
-        let entry =
-            capture::capture(note.doc(), under, (&shape, &[]), &source, false)
-                .unwrap();
-        let shown = note
-            .paste(&entry, Place::new(1, 1, from).unwrap())
-            .unwrap();
-        assert!(
-            shown.contains(Point::new(150, 140)),
-            "its area repaints"
-        );
-        assert_eq!(note.missing(), HashSet::from([png]));
-        let mut image = Pixmap::new(4, 4).unwrap();
-        image.fill(tiny_skia::Color::BLACK);
-        note.adopt(png, Some(image));
-        assert!(note.missing().is_empty());
-        let frame = Area::sized(0, 0, 400, 400);
-        let mut data = vec![WHITE; 400 * 400];
-        note.paint(&mut Pixels::new(&mut data, 400, frame));
-        assert_eq!(data[170 * 400 + 110], BLACK, "inside the lasso");
-        assert_eq!(
-            data[110 * 400 + 190],
-            WHITE,
-            "outside it, in its bounds"
-        );
+        let at = |note: &Note, x: usize, y: usize| painted(note)[y * 400 + x];
+        assert_eq!(at(&note, 150, 140), BLACK, "inside");
+        assert_eq!(at(&note, 300, 300), WHITE, "outside");
+        assert_eq!(at(&note, 190, 110), BLACK, "the whole box");
+        assert_eq!(at(&cut, 110, 170), BLACK, "inside the lasso");
+        assert_eq!(at(&cut, 190, 110), WHITE, "outside it");
     }
 
     #[test]
@@ -1190,20 +1101,11 @@ mod test {
             view.sp(Point::new(450, 150)),
         );
         let shape = geom::Shape::Rect(geom::Rect { min: from, max: to });
-        let source = capture::Source {
-            version: Stamped {
-                number: Semver::default(),
-                head: Hash::of(b"head"),
-            },
-            doc: DocID::new([1; 16]),
-            cite: "Note".into(),
-            when: Stamp(0),
-        };
         let entry = capture::capture(
             note.doc(),
             (GlyphID::ROOT, None),
             (&shape, &note.chosen(&shape).1),
-            &source,
+            &source("Note"),
             true,
         )
         .unwrap();
@@ -1275,9 +1177,11 @@ mod test {
     #[test]
     fn one_eraser_contact_is_one_undo_step() {
         let mut note = Note::default();
-        note.add(line(black(), (0, 0), (100, 0)));
-        note.add(line(black(), (0, 50), (100, 50)));
-        note.add(line(black(), (0, 100), (100, 100)));
+        [0, 50, 100]
+            .into_iter()
+            .for_each(|y| {
+                note.add(line(black(), (0, y), (100, y)));
+            });
         note.erase(Point::new(50, 0), &[]);
         note.erase(Point::new(50, 50), &[]);
         note.erase(Point::new(50, 100), &[]);
@@ -1298,9 +1202,11 @@ mod test {
     #[test]
     fn an_undo_mid_contact_closes_its_step() {
         let mut note = Note::default();
-        note.add(line(black(), (0, 0), (100, 0)));
-        note.add(line(black(), (0, 50), (100, 50)));
-        note.add(line(black(), (0, 100), (100, 100)));
+        [0, 50, 100]
+            .into_iter()
+            .for_each(|y| {
+                note.add(line(black(), (0, y), (100, y)));
+            });
         note.erase(Point::new(50, 0), &[]);
         note.lift();
         note.erase(Point::new(50, 50), &[]);
@@ -1380,43 +1286,70 @@ mod test {
         }
     }
 
+    /// The panel pixels, 400 a row, `note` paints from the origin.
+    fn painted(note: &Note) -> Vec<u32> {
+        let frame = Area::sized(0, 0, 400, 400);
+        let mut data = vec![WHITE; 400 * 400];
+        note.paint(&mut Pixels::new(&mut data, 400, frame));
+        data
+    }
+
     /// Pastes a capture of a page image, `png`, spanning panel pixels
     /// `from` to `to` at the default view, scaled by `num / den`, and gives
     /// the note that image in grey `level`. Returns the portal's id.
     fn image(
         note: &mut Note,
         (from, to): ((i32, i32), (i32, i32)),
-        (png, level): (Hash, u8),
-        (num, den): (u32, u32),
+        image: (Hash, u8),
+        scale: (u32, u32),
     ) -> GlyphID {
-        let view = Viewport::default();
-        let (from, to) = (
-            view.sp(Point::new(from.0, from.1)),
-            view.sp(Point::new(to.0, to.1)),
-        );
-        let raster = Raster {
-            height: to.y - from.y,
-            width: to.x - from.x,
-            px: (4, 4),
-            png,
-        };
-        let shape = geom::Shape::Rect(geom::Rect { min: from, max: to });
-        let under = (GlyphID::ROOT, Some(Body::Raster(raster)));
-        let taken = (&shape, &[][..]);
-        let entry =
-            capture::capture(note.doc(), under, taken, &source("Book"), false)
-                .unwrap();
-        note.paste(&entry, Place::new(num, den, from).unwrap());
-        let mut pixmap = Pixmap::new(4, 4).unwrap();
-        pixmap.fill(tiny_skia::Color::from_rgba8(
-            level, level, level, 255,
-        ));
-        note.adopt(png, Some(pixmap));
+        let around = &[from, (to.0, from.1), to, (from.0, to.1)];
+        pictured(note, (from, to), around, image, scale);
         *note
             .doc()
             .kids(GlyphID::ROOT)
             .last()
             .unwrap()
+    }
+
+    /// As [`image`], what is captured being what `lasso` holds: what
+    /// repaints.
+    fn pictured(
+        note: &mut Note,
+        (from, to): ((i32, i32), (i32, i32)),
+        lasso: &[(i32, i32)],
+        (png, level): (Hash, u8),
+        (num, den): (u32, u32),
+    ) -> Area {
+        let at = |(x, y): (i32, i32)| Viewport::default().sp(Point::new(x, y));
+        let raster = Raster {
+            height: at(to).y - at(from).y,
+            width: at(to).x - at(from).x,
+            px: (4, 4),
+            png,
+        };
+        let shape = geom::Shape::Lasso(
+            lasso
+                .iter()
+                .copied()
+                .map(at)
+                .collect(),
+        );
+        let under = (GlyphID::ROOT, Some(Body::Raster(raster)));
+        let taken = (&shape, &[][..]);
+        let entry =
+            capture::capture(note.doc(), under, taken, &source("Book"), false)
+                .unwrap();
+        let place = Place::new(num, den, at(from)).unwrap();
+        let shown = note.paste(&entry, place).unwrap();
+        assert_eq!(note.missing(), HashSet::from([png]));
+        let mut pixmap = Pixmap::new(4, 4).unwrap();
+        pixmap.fill(tiny_skia::Color::from_rgba8(
+            level, level, level, 255,
+        ));
+        note.adopt(png, Some(pixmap));
+        assert!(note.missing().is_empty());
+        shown
     }
 
     #[test]
@@ -1435,12 +1368,7 @@ mod test {
             (b, 128),
             (1, 1),
         );
-        let overlap = |note: &Note| {
-            let frame = Area::sized(0, 0, 400, 400);
-            let mut data = vec![WHITE; 400 * 400];
-            note.paint(&mut Pixels::new(&mut data, 400, frame));
-            data[160 * 400 + 175] & 0xff
-        };
+        let overlap = |note: &Note| painted(note)[160 * 400 + 175] & 0xff;
         assert_eq!(overlap(&note), 128, "b, pasted last, is on top");
         note.restack(b, Act::Bottom);
         assert_eq!(overlap(&note), 0, "a now covers b");

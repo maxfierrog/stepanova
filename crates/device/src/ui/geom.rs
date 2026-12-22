@@ -163,14 +163,14 @@ impl Point {
 
 impl Area {
     /// The rectangle from `(x0, y0)` to `(x1, y1)`, both inclusive.
-    pub(crate) fn new(x0: i32, y0: i32, x1: i32, y1: i32) -> Area {
+    pub(crate) const fn new(x0: i32, y0: i32, x1: i32, y1: i32) -> Area {
         Area {
             bounds: Some((x0, y0, x1, y1)),
         }
     }
 
     /// The `w` by `h` rectangle whose top left pixel is `(x, y)`.
-    pub(crate) fn sized(x: i32, y: i32, w: i32, h: i32) -> Area {
+    pub(crate) const fn sized(x: i32, y: i32, w: i32, h: i32) -> Area {
         Area::new(x, y, x + w - 1, y + h - 1)
     }
 

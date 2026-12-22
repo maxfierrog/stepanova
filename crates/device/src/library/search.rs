@@ -641,36 +641,41 @@ mod test {
     use stepanova_core::path::Selector;
     use stepanova_core::wire::Hit;
 
-    use stepanova_core::codec::Ext;
     use stepanova_core::version::Stamp;
 
     use crate::ui::geom::Point;
 
     fn catalog() -> Vec<(DocID, Meta)> {
-        let meta = |title: &str, pages| Meta {
-            title: title.into(),
-            ext: Ext::default(),
-            synced: None,
-            root: match pages {
-                Some(_) => Root::Pdf,
-                None => Root::Canvas,
-            },
-            links: Vec::new(),
-            mints: Vec::new(),
-            created: Stamp(0),
-            opened: Stamp(0),
-            hidden: false,
-            locked: false,
-            last: None,
-            pages,
+        let meta = |title: &str| Meta::new(title.into(), Stamp(0));
+        let book = Meta {
+            root: Root::Pdf,
+            pages: Some(608),
+            ..meta("Probability and Measure")
         };
         vec![
-            (
-                DocID::new([1; 16]),
-                meta("Probability and Measure", Some(608)),
-            ),
-            (DocID::new([2; 16]), meta("Reading notes", None)),
+            (DocID::new([1; 16]), book),
+            (DocID::new([2; 16]), meta("Reading notes")),
         ]
+    }
+
+    /// What `search` shows over `catalog` on a Paper Pro.
+    fn drawn(search: &mut Search, catalog: &[(DocID, Meta)]) -> Scene<Id> {
+        let mut scene = Scene::new();
+        search.view(&mut scene, (1620, 2160), catalog, |_| None);
+        scene
+    }
+
+    /// A match of "outer" on page 5 of `doc`.
+    fn hit(doc: DocID) -> Hit {
+        Hit {
+            snippet: "the outer measure".into(),
+            marks: vec![(4, 9)],
+            path: Path {
+                chain: vec![GlyphID::page(4), GlyphID(9)],
+                sel: Selector::Whole,
+                doc,
+            },
+        }
     }
 
     fn typed(search: &mut Search, text: &str) {
@@ -696,28 +701,21 @@ mod test {
         search.tap(Id::Query);
         let asked = search.tap(Id::Key(Key::Action));
         assert_eq!(asked, Some(Chosen::Content("outer".into())));
-        let path = Path {
-            chain: vec![GlyphID::page(4), GlyphID(9)],
-            sel: Selector::Whole,
-            doc: catalog[0].0,
-        };
-        let hit = Hit {
-            snippet: "the outer measure".into(),
-            marks: vec![(4, 9)],
-            path: path.clone(),
-        };
+        let hit = hit(catalog[0].0);
         assert!(
             !search.found("other", Ok(vec![hit.clone()])),
             "stale"
         );
-        assert!(search.found("outer", Ok(vec![hit])));
-        let mut scene: Scene<Id> = Scene::new();
-        search.view(&mut scene, (1620, 2160), &catalog, |_| None);
+        assert!(search.found("outer", Ok(vec![hit.clone()])));
+        let scene = drawn(&mut search, &catalog);
         let at = scene
             .find(Id::Hit(0))
             .expect("the match shows");
         assert_eq!(scene.hit(at), Some(Id::Hit(0)));
-        assert_eq!(search.tap(Id::Hit(0)), Some(Chosen::Place(path)));
+        assert_eq!(
+            search.tap(Id::Hit(0)),
+            Some(Chosen::Place(hit.path))
+        );
     }
 
     #[test]
@@ -728,23 +726,13 @@ mod test {
         search.tap(Id::Content);
         typed(&mut search, "outer");
         search.tap(Id::Key(Key::Action));
-        let path = Path {
-            chain: vec![GlyphID::page(4)],
-            sel: Selector::Whole,
-            doc: catalog[0].0,
-        };
-        let hit = Hit {
-            snippet: "the outer measure".into(),
-            marks: vec![(4, 9)],
-            path,
-        };
+        let hit = hit(catalog[0].0);
         search.found("outer", Ok(vec![hit]));
         search.link(false);
         search.tap(Id::Content);
         search.tap(Id::Clear);
         typed(&mut search, "reading");
-        let mut scene: Scene<Id> = Scene::new();
-        search.view(&mut scene, (1620, 2160), &catalog, |_| None);
+        let scene = drawn(&mut search, &catalog);
         assert!(
             scene.find(Id::Hit(0)).is_none(),
             "the old content shows"
@@ -785,11 +773,7 @@ mod test {
         search.tap(Id::Facet(Field::Type));
         typed(&mut search, "note");
         assert_eq!(search.titled(&catalog).len(), 1);
-        search.tap(Id::Key(Key::Back));
-        search.tap(Id::Key(Key::Back));
-        search.tap(Id::Key(Key::Back));
-        search.tap(Id::Key(Key::Back));
-        search.tap(Id::Key(Key::Back));
+        (0..5).for_each(|_| drop(search.tap(Id::Key(Key::Back))));
         assert!(
             search.query.is_empty(),
             "backing over the value drops the token"
@@ -814,8 +798,7 @@ mod test {
         );
         assert!(search.scroll(100, &catalog, size));
         assert!(!search.scroll(1, &catalog, size), "no further");
-        let mut scene: Scene<Id> = Scene::new();
-        search.view(&mut scene, size, &catalog, |_| None);
+        let scene = drawn(&mut search, &catalog);
         let last = Id::Result(DocID::new([29; 16]));
         let shown = (0..2160)
             .step_by(8)
@@ -836,8 +819,7 @@ mod test {
         let long = "probability and measure theory for the working \
                     mathematician second edition revised";
         typed(&mut search, long);
-        let mut scene: Scene<Id> = Scene::new();
-        search.view(&mut scene, (1620, 2160), &catalog, |_| None);
+        let scene = drawn(&mut search, &catalog);
         let right = SIDE + (1620 - 2 * SIDE - 4) - 1;
         let caret = scene
             .nodes()
@@ -858,8 +840,7 @@ mod test {
         let catalog = catalog();
         let mut search = Search::default();
         typed(&mut search, "measure");
-        let mut scene: Scene<Id> = Scene::new();
-        search.view(&mut scene, (1620, 2160), &catalog, |_| None);
+        let scene = drawn(&mut search, &catalog);
         let row = TOP + QUERY + GAP + 2 + HEADER + 61 + 40;
         let doc = DocID::new([1; 16]);
         assert_eq!(

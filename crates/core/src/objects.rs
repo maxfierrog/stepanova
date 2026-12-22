@@ -253,13 +253,12 @@ pub fn random<const N: usize>() -> io::Result<[u8; N]> {
 mod test {
     use super::*;
 
-    use std::env;
-    use std::process;
+    use tempfile::tempdir;
 
     #[test]
     fn an_identity_is_never_made_anew_for_a_read_that_fails() {
-        let path = env::temp_dir().join(format!("id-{}", process::id()));
-        let _ = fs::remove_file(&path);
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("id");
         let first = identity(&path).unwrap();
         assert_eq!(identity(&path).unwrap(), first, "kept");
         let mode = |m| fs::set_permissions(&path, Permissions::from_mode(m));
@@ -268,32 +267,28 @@ mod test {
         mode(0o600).unwrap();
         assert!(unread.is_err(), "not made anew");
         assert_eq!(identity(&path).unwrap(), first, "still the same");
-        fs::remove_file(path).unwrap();
     }
 
     #[test]
     fn a_write_that_fails_leaves_nothing_behind() {
-        let root = env::temp_dir().join(format!("failed-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let objects = Objects::open(&root).unwrap();
+        let root = tempdir().unwrap();
+        let objects = Objects::open(root.path()).unwrap();
         let shard = objects.path(&Hash::of(b"a"));
         fs::write(shard.parent().unwrap(), b"in the way").unwrap();
         assert!(objects.put(b"a").is_err());
-        let left = fs::read_dir(root.join("tmp")).unwrap();
+        let left = fs::read_dir(root.path().join("tmp")).unwrap();
         assert_eq!(left.count(), 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_staged_object_is_adopted_only_if_it_is_what_it_claims() {
-        let root = env::temp_dir().join(format!("staged-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let objects = Objects::open(&root).unwrap();
+        let root = tempdir().unwrap();
+        let objects = Objects::open(root.path()).unwrap();
         let bytes = b"a large file, in a small test";
         let hash = Hash::of(bytes);
         let wrong = objects.stage(Hash::of(b"else"), &mut &bytes[..]);
         assert!(wrong.is_err(), "refused");
-        let left = fs::read_dir(root.join("tmp"))
+        let left = fs::read_dir(root.path().join("tmp"))
             .unwrap()
             .count();
         assert_eq!(left, 0, "and removed");
@@ -312,13 +307,12 @@ mod test {
             .adopt(&hash, &again)
             .unwrap();
         assert!(!again.exists(), "a second copy dropped");
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn objects_are_named_by_content_and_written_once() {
-        let dir = env::temp_dir().join(format!("objects-{}", process::id()));
-        let objects = Objects::open(&dir).unwrap();
+        let dir = tempdir().unwrap();
+        let objects = Objects::open(dir.path()).unwrap();
         let hash = objects.put(b"hello").unwrap();
         assert_eq!(hash, Hash::of(b"hello"));
         assert_eq!(objects.put(b"hello").unwrap(), hash);
@@ -338,6 +332,5 @@ mod test {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, READONLY);
-        fs::remove_dir_all(dir).unwrap();
     }
 }

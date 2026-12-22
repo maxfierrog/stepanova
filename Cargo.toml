@@ -44,3 +44,7 @@ lto = "fat"
 inherits = "release"
 codegen-units = 16
 lto = "thin"
+
+# Pairing hashes a code over many times on purpose, too slowly unoptimised.
+[profile.dev.package.blake3]
+opt-level = 3

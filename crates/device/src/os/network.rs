@@ -86,14 +86,15 @@ fn switch(radios: &Path, flies: bool) {
 mod test {
     use super::*;
 
-    use std::env;
-    use std::process;
+    use tempfile::tempdir;
 
     #[test]
     fn airplane_mode_turns_off_the_radios_and_no_other_switch() {
-        let root = env::temp_dir().join(format!("radios-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let (nets, radios) = (root.join("net"), root.join("rfkill"));
+        let root = tempdir().unwrap();
+        let (nets, radios) = (
+            root.path().join("net"),
+            root.path().join("rfkill"),
+        );
         let file = |dir: &Path, name: &str, text: &str| {
             fs::create_dir_all(dir).unwrap();
             fs::write(dir.join(name), text).unwrap();
@@ -125,12 +126,11 @@ mod test {
         switch(&radios, false);
         file(&wlan, "operstate", "down\n");
         assert_eq!(linked(&nets, &radios), Link::Offline);
-        let none = root.join("none");
+        let none = root.path().join("none");
         assert_eq!(
             linked(&none, &none),
             Link::Offline,
             "no radio at all"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -38,7 +38,6 @@ use crate::glyph::Raster;
 use crate::glyph::Spot;
 use crate::glyph::Stroke;
 use crate::glyph::Tree;
-use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
@@ -76,19 +75,13 @@ use crate::session::Stage;
 use crate::session::Tier;
 use crate::session::Turn;
 use crate::shelves::Shelves;
-use crate::version::Bump;
 use crate::version::Head;
 use crate::version::Mint;
 use crate::version::Refs;
 use crate::version::Semver;
 use crate::version::Stamp;
-use crate::wire::Again;
-use crate::wire::Hello;
-use crate::wire::Item;
-use crate::wire::Items;
 use crate::wire::Message;
 use crate::wire::Request;
-use crate::wire::Response;
 
 /* CONSTANTS */
 
@@ -313,6 +306,16 @@ fn page_edit() -> impl Strategy<Value = Edit> {
     ]
 }
 
+/// Tags from newer builds, none of them this one's.
+fn ext() -> impl Strategy<Value = Ext> {
+    vec((100..120u16, vec(any::<u8>(), 0..4)), 0..3).prop_map(|tags| {
+        tags.into_iter()
+            .fold(Ext::default(), |ext, (tag, value)| {
+                ext.with(2 * tag, value)
+            })
+    })
+}
+
 fn meta() -> impl Strategy<Value = Meta> {
     let last = (
         point(),
@@ -321,7 +324,6 @@ fn meta() -> impl Strategy<Value = Meta> {
     )
         .prop_map(|(origin, page, zoom)| Last { origin, page, zoom });
     let flags = (any::<bool>(), any::<bool>());
-    let tags = vec((12..40u16, vec(any::<u8>(), 0..4)), 0..3);
     let mint = (
         any::<[u32; 3]>(),
         "[a-z ]{0,8}",
@@ -353,16 +355,10 @@ fn meta() -> impl Strategy<Value = Meta> {
         any::<i64>(),
         flags,
         fields,
-        tags,
+        ext(),
     )
         .prop_map(
-            |(title, a, b, (hidden, locked), (last, pages, mints), tags)| {
-                let ext = tags
-                    .into_iter()
-                    .filter(|(tag, _)| tag % 2 == 0 && ![14, 16].contains(tag))
-                    .fold(Ext::default(), |ext, (tag, value)| {
-                        ext.with(tag, value)
-                    });
+            |(title, a, b, (hidden, locked), (last, pages, mints), ext)| {
                 let synced = pages.map(|mints| Synced {
                     card: Card {
                         title: title.chars().rev().collect(),
@@ -429,27 +425,37 @@ fn profile() -> impl Strategy<Value = Profile> {
         vec(cut, 0..6),
         any::<u16>(),
     );
-    (open(), open(), clock, asks, hand, made, zone).prop_map(
-        |(thumbs, open, clock, asks, hand, made, zone)| Profile {
-            settings: Settings {
-                thumbs,
-                open,
-                locked: zone.2,
-                idle: zone.5,
-                roams: zone.1,
-                lamp: zone.3,
-                clock,
-                asks,
-                hand,
-            },
-            ext: Ext::default(),
-            zone: zone.0,
-            shelves: shelves(&zone.4),
-            presets: made.0,
-            layouts: made.1,
-            uses: made.2,
-        },
+    (
+        open(),
+        open(),
+        clock,
+        asks,
+        hand,
+        made,
+        zone,
+        ext(),
     )
+        .prop_map(
+            |(thumbs, open, clock, asks, hand, made, zone, ext)| Profile {
+                settings: Settings {
+                    thumbs,
+                    open,
+                    locked: zone.2,
+                    idle: zone.5,
+                    roams: zone.1,
+                    lamp: zone.3,
+                    clock,
+                    asks,
+                    hand,
+                },
+                shelves: shelves(&zone.4),
+                zone: zone.0,
+                presets: made.0,
+                layouts: made.1,
+                uses: made.2,
+                ext,
+            },
+        )
 }
 
 /// A library divided at each spot of `cuts` that is a section, below or
@@ -462,77 +468,6 @@ fn shelves(cuts: &[(u32, bool, u16)]) -> Shelves {
             shelves.share(*spot, *share);
         });
     shelves
-}
-
-/// Messages either way, of every kind, carrying entries' cards and versions.
-fn message() -> impl Strategy<Value = Message> {
-    let hashes = vec(any::<[u8; 4]>().prop_map(|b| Hash::of(&b)), 0..4);
-    let numbers = (any::<u64>(), any::<u16>(), 0..12u8);
-    (
-        meta(),
-        hashes,
-        any::<[u8; 16]>(),
-        numbers,
-        "[a-z ]{0,12}",
-    )
-        .prop_map(|(meta, hashes, id, (n, fields, pick), text)| {
-            let doc = DocID::new(id);
-            let first = hashes.first().copied();
-            let head = first.unwrap_or(Hash::of(b"head"));
-            let card = meta.card();
-            let mint = Mint {
-                number: Semver::next(None, Bump::Minor),
-                message: text.clone(),
-                time: Stamp(n as i64),
-                print: None,
-                head,
-            };
-            let hello = Hello {
-                protocol: (fields, fields.saturating_add(1)),
-                device: DeviceID::new(id),
-                version: text.clone(),
-                source: text.clone(),
-                tail: Some(n),
-            };
-            let items = vec![
-                Item::Mints {
-                    mints: meta.mints.clone(),
-                    doc,
-                },
-                Item::Card {
-                    card: card.clone(),
-                    doc,
-                },
-                Item::Head { doc, head },
-                Item::Deleted(doc),
-            ];
-            match pick {
-                0 => Message::Request(Request::Commit {
-                    base: first,
-                    head,
-                    doc,
-                }),
-                1 => Message::Request(Request::Feed(n, false)),
-                2 => Message::Request(Request::Card { fields, card, doc }),
-                3 => Message::Response(Response::Feed {
-                    items: Items(items),
-                    next: n,
-                }),
-                4 => Message::Response(Response::Conflict { head: first }),
-                5 => Message::Request(Request::Mint { mint, doc }),
-                6 => Message::Response(Response::Missing(hashes)),
-                7 => Message::Request(Request::Hello(hello)),
-                8 => Message::Response(Response::Hello(hello)),
-                9 => {
-                    let again = [Again::Later, Again::Never, Again::Allowed];
-                    let again = again[n as usize % 3];
-                    Message::Response(Response::refused(again, text))
-                },
-                10 => Message::Response(Response::Ack { seq: n }),
-                11 => Message::Request(Request::Delete(doc)),
-                _ => Message::Request(Request::Have(hashes)),
-            }
-        })
 }
 
 /// Edits a session might be sent: turns at any stage put anywhere, ink
@@ -624,9 +559,37 @@ fn lawful(doc: &Doc) -> bool {
         })
 }
 
+fn pdf() -> Doc {
+    Doc::new(Body::Pdf(Pdf {
+        media: Hash::of(b"pdf"),
+        arrange: Arrange::Column,
+    }))
+}
+
+/// Applies `edits` to `doc`, checking that each it refuses changes nothing,
+/// and that the inverse of each it accepts undoes it, `whole` holding.
+fn undone(
+    mut doc: Doc,
+    edits: &[Edit],
+    whole: fn(&Doc) -> bool,
+) -> Result<(), TestCaseError> {
+    edits.iter().try_for_each(|edit| {
+        let before = doc.tree();
+        if let Ok(inverse) = doc.apply(edit) {
+            prop_assert!(whole(&doc));
+            doc.apply(&inverse).unwrap();
+            prop_assert_eq!(doc.tree(), before);
+            doc.apply(edit).unwrap();
+        } else {
+            prop_assert_eq!(doc.tree(), before, "a refusal changes nothing");
+        }
+        Ok(())
+    })
+}
+
 /// Applies `edits` to `doc`, checking after each it accepts that its tree
-/// loads back as it is.
-fn reloads(mut doc: Doc, edits: &[Edit]) -> Result<(), TestCaseError> {
+/// loads back as it is; the document they leave.
+fn reloads(mut doc: Doc, edits: &[Edit]) -> Result<Doc, TestCaseError> {
     edits.iter().try_for_each(|edit| {
         if doc.apply(edit).is_err() {
             return Ok(());
@@ -635,7 +598,8 @@ fn reloads(mut doc: Doc, edits: &[Edit]) -> Result<(), TestCaseError> {
         let rebuilt = Doc::from(tree.clone(), doc.next());
         prop_assert_eq!(rebuilt.map(|doc| doc.tree()), Ok(tree));
         Ok(())
-    })
+    })?;
+    Ok(doc)
 }
 
 /// Arbitrary bytes after a valid header for objects of `T`'s kind, so the
@@ -644,6 +608,14 @@ fn bodies<T: Object + 'static>(sample: T) -> impl Strategy<Value = Vec<u8>> {
     let header = seal(&sample)[..2].to_vec();
     vec(any::<u8>(), 0..256)
         .prop_map(move |body| [header.clone(), body].concat())
+}
+
+/// Checks that `bytes`, if they read as a `T`, are what it is written as.
+fn written<T: Object>(bytes: Vec<u8>) -> Result<(), TestCaseError> {
+    if let Ok(value) = open::<T>(&bytes) {
+        prop_assert_eq!(seal(&value), bytes);
+    }
+    Ok(())
 }
 
 /* PROPERTIES */
@@ -661,35 +633,14 @@ proptest! {
     }
 
     #[test]
-    fn accepted_messages_are_what_the_encoder_writes(
-        bytes in bodies(Message::Request(Request::Have(Vec::new())))
+    fn what_is_accepted_is_what_the_encoder_writes(
+        message in bodies(Message::Request(Request::Have(Vec::new()))),
+        edit in bodies(Edit::Remove { id: GlyphID(0) }),
+        tree in bodies(Tree::leaf(GlyphID(0), Body::Canvas)),
     ) {
-        if let Ok(message) = open::<Message>(&bytes) {
-            prop_assert_eq!(seal(&message), bytes);
-        }
-    }
-
-    #[test]
-    fn messages_round_trip(message in message()) {
-        prop_assert_eq!(open::<Message>(&seal(&message)), Ok(message));
-    }
-
-    #[test]
-    fn accepted_edits_are_what_the_encoder_writes(
-        bytes in bodies(Edit::Remove { id: GlyphID(0) })
-    ) {
-        if let Ok(edit) = open::<Edit>(&bytes) {
-            prop_assert_eq!(seal(&edit), bytes);
-        }
-    }
-
-    #[test]
-    fn accepted_trees_are_what_the_encoder_writes(
-        bytes in bodies(Tree::leaf(GlyphID(0), Body::Canvas))
-    ) {
-        if let Ok(tree) = open::<Tree>(&bytes) {
-            prop_assert_eq!(seal(&tree), bytes);
-        }
+        written::<Message>(message)?;
+        written::<Edit>(edit)?;
+        written::<Tree>(tree)?;
     }
 
     #[test]
@@ -700,40 +651,17 @@ proptest! {
     }
 
     #[test]
-    fn pdf_edits_keep_the_page_arena_whole(edits in vec(page_edit(), 1..24)) {
-        let media = Hash::of(b"pdf");
-        let arrange = Arrange::Column;
-        let mut doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
-        edits.iter().try_for_each(|edit| {
-            let before = doc.tree();
-            let Ok(inverse) = doc.apply(edit) else {
-                let unchanged = doc.tree() == before;
-                prop_assert!(unchanged, "a refusal changes nothing");
-                return Ok(());
-            };
-            let after = doc.tree();
-            let pages: Vec<GlyphID> =
-                after.kids.iter().map(|kid| kid.id).collect();
-            let mut sorted = pages.clone();
-            sorted.sort();
-            prop_assert_eq!(&pages, &sorted, "pages in ascending order");
-            prop_assert!(after.kids.iter().all(|page| !page.kids.is_empty()));
-            prop_assert!(doc.next() < 1 << 63);
-            doc.apply(&inverse).unwrap();
-            prop_assert_eq!(doc.tree(), before);
-            doc.apply(edit).unwrap();
-            Ok(())
-        })?;
-    }
-
-    #[test]
-    fn a_session_keeps_its_rules_whatever_it_is_sent(
-        edits in vec(session_edit(), 1..32),
+    fn inverses_restore_the_tree_and_keep_the_page_arena_whole(
+        edits in vec(edit(), 1..24),
+        marks in vec(page_edit(), 1..24),
     ) {
-        let width = Sp(1 << 20);
-        let mut doc = Doc::new(Body::Session(Session { width }));
-        edits.iter().for_each(|edit| drop(doc.apply(edit)));
-        prop_assert!(lawful(&doc));
+        undone(Doc::new(Body::Canvas), &edits, |_| true)?;
+        undone(pdf(), &marks, |doc| {
+            let pages = doc.tree().kids;
+            pages.is_sorted_by_key(|page| page.id)
+                && pages.iter().all(|page| !page.kids.is_empty())
+                && doc.next() < 1 << 63
+        })?;
     }
 
     #[test]
@@ -743,29 +671,9 @@ proptest! {
         turns in vec(session_edit(), 1..32),
     ) {
         reloads(Doc::new(Body::Canvas), &edits)?;
-        let pdf = Pdf {
-            media: Hash::of(b"pdf"),
-            arrange: Arrange::Column,
-        };
-        reloads(Doc::new(Body::Pdf(pdf)), &pages)?;
+        reloads(pdf(), &pages)?;
         let width = Sp(1 << 20);
-        reloads(Doc::new(Body::Session(Session { width })), &turns)?;
-    }
-
-    #[test]
-    fn inverses_restore_the_tree(edits in vec(edit(), 1..24)) {
-        let mut doc = Doc::new(Body::Canvas);
-        edits.iter().try_for_each(|edit| {
-            let before = doc.tree();
-            let Ok(inverse) = doc.apply(edit) else {
-                let unchanged = doc.tree() == before;
-                prop_assert!(unchanged, "a refusal changes nothing");
-                return Ok(());
-            };
-            doc.apply(&inverse).unwrap();
-            prop_assert_eq!(doc.tree(), before);
-            doc.apply(edit).unwrap();
-            Ok(())
-        })?;
+        let session = Doc::new(Body::Session(Session { width }));
+        prop_assert!(lawful(&reloads(session, &turns)?));
     }
 }

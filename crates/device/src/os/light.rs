@@ -69,15 +69,13 @@ fn put(dir: &Path, fraction: f32) -> io::Result<()> {
 mod test {
     use super::*;
 
-    use std::env;
-    use std::process;
+    use tempfile::tempdir;
 
     #[test]
     fn the_front_light_is_powered_up_with_its_brightness_and_down_at_none() {
-        let root = env::temp_dir().join(format!("lights-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = tempdir().unwrap();
         let light = |name: &str, max: u32, power: u32| {
-            let dir = root.join(name);
+            let dir = root.path().join(name);
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("max_brightness"), max.to_string()).unwrap();
             fs::write(dir.join("brightness"), "0").unwrap();
@@ -86,7 +84,7 @@ mod test {
         };
         light("rm_keyboard_backlight", 255, ON);
         let front = light("rm_frontlight", 2047, OFF);
-        let dir = super::light(&root).unwrap();
+        let dir = super::light(root.path()).unwrap();
         assert_eq!(dir, front, "the front light, not the keyboard's");
         put(&dir, 0.5).unwrap();
         assert_eq!(number(&dir, "brightness"), Some(1024));
@@ -101,6 +99,5 @@ mod test {
             Some(OFF.into()),
             "powered down"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 }

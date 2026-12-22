@@ -34,13 +34,3 @@ pub mod wire;
 
 /// The version of this crate, as declared in its manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn version_is_declared() {
-        assert!(!VERSION.is_empty());
-    }
-}

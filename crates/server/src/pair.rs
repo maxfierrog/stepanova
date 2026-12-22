@@ -110,25 +110,17 @@ fn now() -> u64 {
 mod test {
     use super::*;
 
+    use tempfile::tempdir;
+
     use crate::devices;
     use crate::revoke;
 
-    use std::env;
-    use std::fs;
-    use std::path::PathBuf;
-    use std::process;
     use std::sync::Arc;
 
     use stepanova_core::wire::Request;
 
     const DEVICE: DeviceID = DeviceID::new([0xab; 16]);
     const FEED: Request = Request::Feed(0, false);
-
-    fn scratch(name: &str) -> PathBuf {
-        let dir = env::temp_dir().join(format!("{name}-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
-    }
 
     /// Pairs [`DEVICE`] with `service` by `code`, as a stranger does.
     fn paired(service: &Arc<Service>, code: &str) -> Response {
@@ -149,7 +141,8 @@ mod test {
 
     #[test]
     fn a_device_is_answered_once_paired_by_a_code_from_the_servers_folder() {
-        let dir = scratch("pair");
+        let root = tempdir().unwrap();
+        let dir = root.path().join("library");
         assert!(code(&dir).is_err(), "no library there");
         assert!(!dir.exists(), "and none made");
         let service = Arc::new(Service::open(&dir).unwrap());
@@ -210,12 +203,12 @@ mod test {
             open.allows(None).unwrap(),
             "an open server answers all"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_device_revoked_is_refused_at_once() {
-        let dir = scratch("revoke");
+        let root = tempdir().unwrap();
+        let dir = root.path().join("library");
         assert!(
             devices(&dir).is_err(),
             "no library, not no devices"
@@ -234,6 +227,5 @@ mod test {
                 .allows(Some(&token))
                 .unwrap()
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }

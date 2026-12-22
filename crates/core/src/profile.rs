@@ -400,59 +400,8 @@ fn listed<T: Encode>(list: &[T]) -> Option<Vec<u8>> {
 mod test {
     use super::*;
 
-    use crate::session::Effort;
-    use crate::session::Tier;
-    use crate::shelves::WHOLE;
-
     use crate::codec::open;
     use crate::codec::seal;
-
-    #[test]
-    fn profiles_round_trip_with_tags_from_newer_builds() {
-        let asks = Params {
-            effort: Effort::High,
-            tier: Tier::Strongest,
-        };
-        let settings = Settings {
-            thumbs: Open::Last,
-            open: Open::First,
-            clock: Clock::Half,
-            hand: Hand::Left,
-            locked: Some(3),
-            idle: 300,
-            roams: false,
-            lamp: Lamp {
-                boost: true,
-                step: 10,
-                on: true,
-            },
-            asks,
-        };
-        let profile = Profile {
-            ext: Ext::default().with(200, vec![1, 2, 3]),
-            zone: "Europe/Oslo".into(),
-            shelves: {
-                let mut shelves = Shelves::default();
-                shelves.divide(WHOLE, true);
-                shelves
-            },
-            presets: vec![Preset {
-                panels: vec![Docked {
-                    items: vec![1, 2, 3],
-                    edge: 2,
-                }],
-                name: "Lecture notes".into(),
-                id: 3,
-            }],
-            layouts: vec![Layout {
-                panels: Vec::new(),
-                root: Root::Session,
-            }],
-            uses: BTreeMap::from([(DocID::new([5; 16]), 3)]),
-            settings,
-        };
-        assert_eq!(open::<Profile>(&seal(&profile)), Ok(profile));
-    }
 
     #[test]
     fn arrangements_that_cannot_be_read_are_kept_until_others_are_made() {

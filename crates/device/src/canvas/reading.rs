@@ -176,7 +176,6 @@ mod test {
 
     use crate::reader::pdf::Bytes;
     use crate::reader::pdf::test::document;
-    use crate::reader::worker::Done;
     use crate::reader::worker::Job;
 
     fn slides() -> Reading {
@@ -196,6 +195,8 @@ mod test {
         assert_eq!(reading.turn(&next, Paging::Previous), Some(0));
         let end = reading.reach(&view, 5).unwrap();
         assert_eq!(reading.turn(&end, Paging::Next), None);
+        assert_eq!(reading.turn(&end, Paging::Last), None);
+        assert_eq!(reading.turn(&end, Paging::First), Some(0));
     }
 
     #[test]
@@ -215,18 +216,10 @@ mod test {
             "the next page"
         );
         asked.into_iter().for_each(|job| {
-            let raster = reading
-                .pages()
-                .book()
-                .render(job.page, job.scale, job.window, job.shift)
+            let done = job
+                .done(&reading.pages().book().press())
                 .unwrap();
-            let (media, page, zoom) = (job.media, job.page, job.zoom);
-            reading.pages_mut().accept(Done {
-                raster,
-                media,
-                page,
-                zoom,
-            });
+            reading.pages_mut().accept(done);
         });
         let next = reading.reach(&deep, 1).unwrap();
         reading.prepare(&next, frame, &ports);

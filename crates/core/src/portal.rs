@@ -117,6 +117,8 @@ record!(Stamped { number, head });
 mod test {
     use super::*;
 
+    use crate::glyph::test::stroke;
+
     use crate::geom::Point;
     use crate::glyph::Body;
     use crate::glyph::Doc;
@@ -128,26 +130,12 @@ mod test {
     use crate::edit::Refusal;
     use crate::geom::Place;
     use crate::geom::Sp;
-    use crate::glyph::Brush;
-    use crate::glyph::Paint;
-    use crate::glyph::Spot;
-    use crate::glyph::Stroke;
     use crate::glyph::Tree;
     use crate::hash::DocID;
     use crate::path::Selector;
 
-    fn stroke(id: u64) -> Tree {
-        let spot = |x: i64| Spot {
-            at: Point::new(Sp(x), Sp(10)),
-            pressure: 100,
-        };
-        let brush = Brush {
-            version: 1,
-            min: Sp(100),
-            max: Sp(400),
-        };
-        let paint = Paint { tone: 0, color: 0 };
-        let stroke = Stroke::new(brush, paint, &[spot(0), spot(50)]).unwrap();
+    fn ink(id: u64) -> Tree {
+        let stroke = stroke(&[(0, 10, 100), (50, 10, 100)]);
         Tree::leaf(GlyphID(id), Body::Stroke(stroke))
     }
 
@@ -185,12 +173,12 @@ mod test {
     /// annotation 4.
     fn note(linked: bool) -> Doc {
         let snap = Tree {
-            kids: vec![stroke(3)],
+            kids: vec![ink(3)],
             ..Tree::leaf(GlyphID(2), Body::Snap)
         };
         let body = Body::Portal(Box::new(portal(linked, 1)));
         let tree = Tree {
-            kids: vec![snap, stroke(4)],
+            kids: vec![snap, ink(4)],
             ..Tree::leaf(GlyphID(1), body)
         };
         let mut doc = Doc::new(Body::Canvas);
@@ -226,7 +214,7 @@ mod test {
         let mut doc = note(false);
         let before = Edit::Insert {
             parent: GlyphID(1),
-            tree: stroke(9),
+            tree: ink(9),
             at: 0,
         };
         assert!(
@@ -255,7 +243,7 @@ mod test {
         );
         let into = Edit::Insert {
             parent: GlyphID(2),
-            tree: stroke(9),
+            tree: ink(9),
             at: 0,
         };
         assert_eq!(doc.apply(&into), Err(Refusal::Frozen(GlyphID(2))));
@@ -297,7 +285,7 @@ mod test {
     fn a_link_inside_a_link_is_not_counted() {
         let inner = Tree {
             kids: vec![Tree {
-                kids: vec![stroke(13)],
+                kids: vec![ink(13)],
                 ..Tree::leaf(GlyphID(12), Body::Snap)
             }],
             ..Tree::leaf(

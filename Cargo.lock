@@ -1728,6 +1728,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "proptest",
+ "tempfile",
  "thiserror",
 ]
 
@@ -1747,6 +1748,7 @@ dependencies = [
  "stepanova-server",
  "strsim",
  "svgtypes",
+ "tempfile",
  "thiserror",
  "tiny-skia",
  "tokio",
@@ -1771,6 +1773,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "stepanova-core",
+ "tempfile",
  "thiserror",
  "tiny-skia",
  "tokio",

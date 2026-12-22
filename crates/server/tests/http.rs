@@ -1,13 +1,10 @@
 //! The server over real HTTP on loopback: pairing, envelopes and raw
 //! objects.
 
-use std::env;
 use std::fs;
 use std::fs::Permissions;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
-use std::process;
 use std::sync::Arc;
 use std::thread;
 
@@ -27,26 +24,22 @@ use stepanova_core::wire::Response;
 use stepanova_server::Service;
 use stepanova_server::http;
 use stepanova_server::pair::code;
+use tempfile::TempDir;
+use tempfile::tempdir;
 use tokio::runtime::Runtime;
 use ureq::AgentBuilder;
 
-/// The directory of the server `served(name)` runs.
-fn folder(name: &str) -> PathBuf {
-    env::temp_dir().join(format!("stepanova-http-{name}-{}", process::id()))
-}
-
-/// A server on a free loopback port, and its address.
-fn served(name: &str) -> String {
-    let dir = folder(name);
-    let _ = fs::remove_dir_all(&dir);
-    let service = Arc::new(Service::open(&dir).unwrap());
+/// A server on a free loopback port, in a fresh directory: both.
+fn served() -> (TempDir, String) {
+    let dir = tempdir().unwrap();
+    let service = Arc::new(Service::open(dir.path()).unwrap());
     let runtime = Runtime::new().unwrap();
     let listener = runtime
         .block_on(http::bind("127.0.0.1:0".parse().unwrap()))
         .unwrap();
     let address = listener.local_addr().unwrap();
     thread::spawn(move || runtime.block_on(http::serve(service, listener)));
-    format!("https://{address}")
+    (dir, format!("https://{address}"))
 }
 
 /// A client taking any server's certificate, as the server's is its own.
@@ -97,7 +90,7 @@ fn bearing(request: ureq::Request, token: Option<&str>) -> ureq::Request {
 
 #[test]
 fn what_a_browser_sends_and_envelopes_too_large_are_refused() {
-    let base = served("gate");
+    let (_dir, base) = served();
     let hello = seal(&Message::Request(hello()));
     let post = || client().post(&format!("{base}{MESSAGES}"));
     let headers = [
@@ -130,7 +123,7 @@ fn what_a_browser_sends_and_envelopes_too_large_are_refused() {
 
 #[test]
 fn objects_and_envelopes_cross_the_link_once_paired() {
-    let base = served("link");
+    let (dir, base) = served();
     let bytes = b"an object";
     let hash = Hash::of(bytes);
     let url = format!("{base}{OBJECTS}{hash}");
@@ -152,8 +145,8 @@ fn objects_and_envelopes_cross_the_link_once_paired() {
         unpaired,
         Err(ureq::Error::Status(401, _))
     ));
-    let code = code(&folder("link")).unwrap();
-    let der = fs::read(folder("link").join("tls.der")).unwrap();
+    let code = code(dir.path()).unwrap();
+    let der = fs::read(dir.path().join("tls.der")).unwrap();
     let proof = Secret::new(&code, Hash::of(&der)).asks(DEVICE);
     let pair = Request::Pair {
         device: DEVICE,
@@ -183,7 +176,8 @@ fn objects_and_envelopes_cross_the_link_once_paired() {
         .unwrap();
     assert_eq!(back, bytes);
     let name = hash.to_string();
-    let file = folder("link")
+    let file = dir
+        .path()
         .join("objects")
         .join(&name[..2])
         .join(&name);

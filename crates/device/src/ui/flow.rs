@@ -742,6 +742,30 @@ mod test {
         Inline::Text(words.into())
     }
 
+    /// Each run of text in `flow` that `blocks` says, where it starts, and
+    /// how far right it reaches.
+    fn words(blocks: &[Block], flow: &Flow) -> Vec<(f32, String, f32)> {
+        let plain: String = blocks
+            .iter()
+            .map(Block::plain)
+            .collect();
+        let plain: Vec<char> = plain.chars().collect();
+        flow.marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Text {
+                    at, chars, path, ..
+                } => {
+                    let (from, to) = (*chars)?;
+                    let said = &plain[from as usize..to as usize];
+                    let right = at.0 + path.bounds().right();
+                    Some((at.0, said.iter().collect(), right))
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     fn texts(flow: &Flow) -> Vec<(f32, f32)> {
         flow.marks
             .iter()
@@ -764,20 +788,11 @@ mod test {
             })
             .collect();
         let blocks = vec![Block::Para(runs)];
-        let plain: Vec<char> = blocks[0].plain().chars().collect();
         let laid = flow(&blocks, 1220.0, 30.0);
-        let starts: Vec<String> = laid
-            .marks
-            .iter()
-            .filter_map(|mark| match mark {
-                Mark::Text { at, chars, .. } if at.0 < 5.0 => *chars,
-                _ => None,
-            })
-            .map(|(from, to)| {
-                plain[from as usize..to as usize]
-                    .iter()
-                    .collect()
-            })
+        let starts: Vec<String> = words(&blocks, &laid)
+            .into_iter()
+            .filter(|(x, ..)| *x < 5.0)
+            .map(|(_, word, _)| word)
             .collect();
         assert!(starts.len() > 3, "several lines: {starts:?}");
         assert!(
@@ -835,26 +850,10 @@ mod test {
             text: code.into(),
         }];
         let laid = flow(&blocks, 1220.0, 30.0);
-        let plain: Vec<char> = code.chars().collect();
-        let words: Vec<(f32, String)> = laid
-            .marks
-            .iter()
-            .filter_map(|mark| match mark {
-                Mark::Text { at, chars, .. } => Some((at.0, (*chars)?)),
-                _ => None,
-            })
-            .map(|(x, (from, to))| {
-                (
-                    x,
-                    plain[from as usize..to as usize]
-                        .iter()
-                        .collect(),
-                )
-            })
-            .collect();
+        let words = words(&blocks, &laid);
         let said: Vec<&str> = words
             .iter()
-            .map(|(_, word)| word.as_str())
+            .map(|(_, word, _)| word.as_str())
             .collect();
         assert_eq!(said, ["fn", "f()", "{", "let", "x;", "x", "}"]);
         let space = Line::set(Face::Serif, " ", 30.0, REGULAR).width;
@@ -902,25 +901,10 @@ mod test {
                 ordered: false,
             },
         ];
-        let plain: Vec<char> = blocks
-            .iter()
-            .map(Block::plain)
-            .collect::<String>()
-            .chars()
-            .collect();
         let laid = flow(&blocks, 800.0, 30.0);
-        let words: Vec<String> = laid
-            .marks
-            .iter()
-            .filter_map(|mark| match mark {
-                Mark::Text { chars, .. } => *chars,
-                _ => None,
-            })
-            .map(|(from, to)| {
-                plain[from as usize..to as usize]
-                    .iter()
-                    .collect()
-            })
+        let words: Vec<String> = words(&blocks, &laid)
+            .into_iter()
+            .map(|(_, word, _)| word)
             .collect();
         assert_eq!(
             words,
@@ -963,33 +947,18 @@ mod test {
     fn a_word_wider_than_the_column_is_cut_to_fit() {
         let url = format!("https://example.org/{}", "segment/".repeat(30));
         let said = format!("see {url} here");
-        let flow = flow(&[Block::Para(vec![text(&said)])], 300.0, 20.0);
-        let rights: Vec<f32> = flow
-            .marks
-            .iter()
-            .filter_map(|mark| match mark {
-                Mark::Text { at, path, .. } => {
-                    Some(at.0 + path.bounds().right())
-                },
-                _ => None,
-            })
-            .collect();
-        assert!(rights.len() > 3, "the address in parts");
+        let blocks = vec![Block::Para(vec![text(&said)])];
+        let words = words(&blocks, &flow(&blocks, 300.0, 20.0));
+        assert!(words.len() > 3, "the address in parts");
         assert!(
-            rights
+            words
                 .iter()
-                .all(|right| *right <= 300.5),
-            "{rights:?}"
+                .all(|(_, _, right)| *right <= 300.5),
+            "{words:?}"
         );
-        let plain: Vec<char> = said.chars().collect();
-        let read: String = flow
-            .marks
-            .iter()
-            .filter_map(|mark| match mark {
-                Mark::Text { chars, .. } => *chars,
-                _ => None,
-            })
-            .flat_map(|(from, to)| plain[from as usize..to as usize].to_vec())
+        let read: String = words
+            .into_iter()
+            .map(|(_, word, _)| word)
             .collect();
         assert_eq!(
             read,

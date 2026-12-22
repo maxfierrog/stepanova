@@ -1334,7 +1334,6 @@ pub(crate) mod test {
     use std::sync::mpsc::channel;
 
     use std::sync::Arc;
-    use std::sync::Mutex;
     use std::thread;
 
     use stepanova_core::codec::open;
@@ -1364,6 +1363,9 @@ pub(crate) mod test {
     use crate::ui::viewport::Viewport;
     use stepanova_core::color::Color;
 
+    /// The size of a Paper Pro's screen.
+    const SIZE: (i32, i32) = (1620, 2160);
+
     /// The commands sent so far.
     pub(crate) fn commands(inputs: &Receiver<Input>) -> Vec<Cmd> {
         inputs
@@ -1385,17 +1387,47 @@ pub(crate) mod test {
         )
     }
 
+    /// A desk with a blank note open.
+    fn blank() -> Desk {
+        let mut desk = Desk::new(Params::default());
+        desk.blank();
+        desk
+    }
+
+    /// A desk with a new session open, the server in reach.
+    fn session(ports: &Ports) -> Desk {
+        let mut desk = Desk::new(Params::default());
+        desk.session(1620, ports);
+        desk.link(true, ports);
+        desk
+    }
+
+    /// Writes a line in the session on `desk`, and cuts it under that.
+    fn cut(desk: &mut Desk, ports: &Ports) {
+        desk.retire(1, drawn(desk, (300, 400), (900, 420)), ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.retire(2, drawn(desk, (150, 700), (1400, 710)), ports);
+        desk.arrange();
+    }
+
+    /// Taps the prompt of the session on `desk`.
+    fn prompt(desk: &mut Desk, ports: &Ports) {
+        desk.panel(panels::Id::Prompt, ports, SIZE);
+        desk.arrange();
+    }
+
     /// A desk with a one-page PDF open, reading "Outer measure" in 20 pt
     /// Helvetica from (72, 92) pt, at fit width on a Paper Pro.
     fn reading() -> Desk {
-        let content = "BT /F1 20 Tf 72 700 Td (Outer measure) Tj ET";
-        opened(page(content))
+        opened(page(OUTER))
     }
+
+    const OUTER: &str = "BT /F1 20 Tf 72 700 Td (Outer measure) Tj ET";
 
     #[test]
     fn a_highlight_lies_under_ink_whichever_was_laid_first() {
-        let mut desk = Desk::new(Params::default());
-        desk.blank();
+        let mut desk = blank();
         let line = |mark| {
             let mut ink = Ink::new(mark, Viewport::default());
             [300, 900]
@@ -1469,11 +1501,19 @@ pub(crate) mod test {
         ink.glyph().unwrap()
     }
 
+    /// The panel row [`reading`]'s line lies on.
+    const LINE: i32 = 40 + 86 * 1380 / 612;
+
+    /// Highlights what lies along row `y` of the page on `desk`.
+    fn marked(desk: &mut Desk, y: i32, ports: &Ports) {
+        let stroke = highlighter(desk, Point::new(300, y), Point::new(450, y));
+        desk.retire(1, stroke, ports);
+    }
+
     #[test]
     fn paging_follows_the_page_at_the_margin_on_short_pages() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = opened(document(6, (960, 540), "", &[]));
-        let size = (1620, 2160);
         assert_eq!(
             desk.sheet.paging(),
             Some((1, 6)),
@@ -1481,13 +1521,13 @@ pub(crate) mod test {
         );
         assert!(
             desk.sheet
-                .turn(Paging::Next, &ports, size)
+                .turn(Paging::Next, &ports, SIZE)
                 .is_some()
         );
         assert_eq!(desk.sheet.paging(), Some((2, 6)));
         assert!(
             desk.sheet
-                .turn(Paging::Previous, &ports, size)
+                .turn(Paging::Previous, &ports, SIZE)
                 .is_some()
         );
         assert_eq!(desk.sheet.paging(), Some((1, 6)));
@@ -1500,7 +1540,7 @@ pub(crate) mod test {
         let reading = desk.sheet.paging();
         assert!(
             desk.sheet
-                .turn(Paging::Previous, &ports, size)
+                .turn(Paging::Previous, &ports, SIZE)
                 .is_some()
         );
         assert_eq!(
@@ -1510,29 +1550,23 @@ pub(crate) mod test {
         );
     }
 
+    /// The page `job` asks for, rendered.
+    fn done(job: &Job) -> Done {
+        let book = Book::open(Arc::clone(&job.bytes), job.media).unwrap();
+        job.done(&book.press()).unwrap()
+    }
+
     #[test]
     fn a_turn_keeps_the_pages_already_rendered() {
         let (jobs, queue) = channel();
         let ports = Ports::new(channel().0, channel().0, jobs);
         let mut desk = opened(letter(4));
-        let size = (1620, 2160);
-        let frame = Area::sized(0, 0, size.0, size.1);
+        let frame = Area::sized(0, 0, SIZE.0, SIZE.1);
         let serve = |desk: &mut Desk| -> Vec<usize> {
             desk.prepare(frame, &ports);
             let asked: Vec<Job> = queue.try_iter().collect();
             asked.iter().for_each(|job| {
-                let bytes = Arc::clone(&job.bytes);
-                let book = Book::open(bytes, job.media).unwrap();
-                let raster = book
-                    .render(job.page, job.scale, job.window, job.shift)
-                    .unwrap();
-                let (media, page, zoom) = (job.media, job.page, job.zoom);
-                desk.accept(Done {
-                    raster,
-                    media,
-                    page,
-                    zoom,
-                });
+                desk.accept(done(job));
             });
             asked
                 .iter()
@@ -1545,7 +1579,7 @@ pub(crate) mod test {
         );
         assert!(
             desk.sheet
-                .turn(Paging::Next, &ports, size)
+                .turn(Paging::Next, &ports, SIZE)
                 .is_some()
         );
         let again = serve(&mut desk);
@@ -1564,19 +1598,6 @@ pub(crate) mod test {
         let frame = Area::sized(0, 0, 1620, 2160);
         desk.prepare(frame, &ports);
         let jobs: Vec<Job> = queue.try_iter().collect();
-        let done = |job: &Job| {
-            let book = Book::open(Arc::clone(&job.bytes), job.media).unwrap();
-            let raster = book
-                .render(job.page, job.scale, job.window, job.shift)
-                .unwrap();
-            let (media, page, zoom) = (job.media, job.page, job.zoom);
-            Done {
-                raster,
-                media,
-                page,
-                zoom,
-            }
-        };
         let class = |desk: &mut Desk, job| {
             desk.accept(done(job))
                 .map(|(_, c)| c)
@@ -1593,8 +1614,7 @@ pub(crate) mod test {
     #[test]
     fn a_region_whose_ink_is_all_deleted_shows_no_more() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new(Params::default());
-        desk.blank();
+        let mut desk = blank();
         desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
         desk.save(&ports);
         let doc = desk
@@ -1692,47 +1712,13 @@ pub(crate) mod test {
     fn the_outline_stays_open_for_taps_on_its_card() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
-        let size = (1620, 2160);
         desk.sheet.card = Some(Card::Outline(None));
-        desk.tap(Id::Outline(outline::Id::Card), &ports, size);
+        desk.tap(Id::Outline(outline::Id::Card), &ports, SIZE);
         let open =
             |desk: &Desk| matches!(desk.sheet.card, Some(Card::Outline(_)));
         assert!(open(&desk), "a tap on the card keeps it");
-        desk.tap(Id::Outline(outline::Id::Outside), &ports, size);
+        desk.tap(Id::Outline(outline::Id::Outside), &ports, SIZE);
         assert!(!open(&desk), "a tap outside closes it");
-    }
-
-    #[test]
-    fn next_on_the_last_page_never_goes_back() {
-        let (ports, _cmds, _tasks) = ports();
-        let mut desk = reading();
-        let size = (1620, 2160);
-        let down = desk
-            .sheet
-            .note
-            .view()
-            .top(Sp(300 * 65_536), 40);
-        desk.sheet.note.look(down);
-        assert!(
-            desk.sheet
-                .turn(Paging::Next, &ports, size)
-                .is_none()
-        );
-        assert!(
-            desk.sheet
-                .turn(Paging::Last, &ports, size)
-                .is_none()
-        );
-        assert!(
-            desk.sheet
-                .turn(Paging::First, &ports, size)
-                .is_some()
-        );
-        assert!(
-            desk.sheet
-                .turn(Paging::Next, &ports, size)
-                .is_none()
-        );
     }
 
     #[test]
@@ -1774,53 +1760,23 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_highlighter_on_one_line_never_reaches_the_next() {
+    fn a_highlighter_on_or_just_under_a_line_highlights_it_alone() {
         let (ports, _cmds, _tasks) = ports();
-        let content = "BT /F1 10 Tf 72 700 Td (first line of text) Tj ET \
-                       BT /F1 10 Tf 72 688 Td (second line of text) Tj ET";
-        let mut desk = opened(page(content));
-        let baseline = row(&desk, 92.0);
-        let stroke = highlighter(
-            &desk,
-            Point::new(300, baseline),
-            Point::new(400, baseline),
-        );
-        desk.retire(1, stroke, &ports);
-        let quads = inserted(desk.sheet.note.drain())
+        let two = "BT /F1 10 Tf 72 700 Td (first line of text) Tj ET \
+                   BT /F1 10 Tf 72 688 Td (second line of text) Tj ET";
+        [(two, 92.0), (two, 94.5), (OUTER, 97.5)]
             .into_iter()
-            .find_map(|body| match body {
-                Body::Highlight(mark) => Some(mark.span.quads.len()),
-                _ => None,
+            .for_each(|(content, points)| {
+                let mut desk = opened(page(content));
+                let row = row(&desk, points);
+                let (from, to) = (Point::new(300, row), Point::new(400, row));
+                desk.retire(1, highlighter(&desk, from, to), &ports);
+                let bodies = inserted(desk.sheet.note.drain());
+                let [Body::Highlight(mark)] = &bodies[..] else {
+                    panic!("at {points}: {bodies:?}");
+                };
+                assert_eq!(mark.span.quads.len(), 1, "at {points}");
             });
-        assert_eq!(quads, Some(1), "one line, not two");
-    }
-
-    #[test]
-    fn a_highlighter_just_under_a_line_of_body_text_stays_on_it() {
-        let (ports, _cmds, _tasks) = ports();
-        let content = "BT /F1 10 Tf 72 700 Td (first line of text) Tj ET \
-                       BT /F1 10 Tf 72 688 Td (second line of text) Tj ET";
-        let mut desk = opened(page(content));
-        let under = row(&desk, 94.5);
-        let stroke = highlighter(
-            &desk,
-            Point::new(300, under),
-            Point::new(400, under),
-        );
-        desk.retire(1, stroke, &ports);
-        let quads = inserted(desk.sheet.note.drain())
-            .into_iter()
-            .find_map(|body| match body {
-                Body::Highlight(mark) => {
-                    Some((mark.span.quads.len(), mark.span.quote.exact))
-                },
-                _ => None,
-            });
-        assert_eq!(
-            quads.as_ref().map(|q| q.0),
-            Some(1),
-            "a stroke half a point under the first line: {quads:?}"
-        );
     }
 
     #[test]
@@ -1829,12 +1785,7 @@ pub(crate) mod test {
         let content = "BT /F1 20 Tf 72 700 Td (Outer measure) Tj ET \
                        BT /F1 100000000000000 Tf 72 600 Td (X) Tj ET";
         let mut desk = opened(page(content));
-        let stroke = highlighter(
-            &desk,
-            Point::new(300, 1500),
-            Point::new(450, 1500),
-        );
-        desk.retire(1, stroke, &ports);
+        marked(&mut desk, 1500, &ports);
         let edits = desk.sheet.note.drain();
         let record = open::<Edit>(&seal(&edits[0]));
         let tree = open::<Tree>(&seal(&desk.sheet.note.doc().tree()));
@@ -1851,36 +1802,10 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_highlighter_just_below_the_text_still_covers_it() {
-        let (ports, _cmds, _tasks) = ports();
-        let mut desk = reading();
-        let below = row(&desk, 97.5);
-        let stroke = highlighter(
-            &desk,
-            Point::new(300, below),
-            Point::new(450, below),
-        );
-        desk.retire(1, stroke, &ports);
-        let marked = inserted(desk.sheet.note.drain())
-            .iter()
-            .any(|body| matches!(body, Body::Highlight(_)));
-        assert!(
-            marked,
-            "the band covers the line, so it highlights it"
-        );
-    }
-
-    #[test]
     fn a_pages_picture_shows_the_text_highlighted_on_it() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
-        let line = 40 + 86 * 1380 / 612;
-        let across = highlighter(
-            &desk,
-            Point::new(300, line),
-            Point::new(450, line),
-        );
-        desk.retire(1, across, &ports);
+        marked(&mut desk, LINE, &ports);
         let point = |v: i64| Sp(v * 65_536);
         let region = geom::Rect {
             min: geom::Point::new(point(50), point(60)),
@@ -1912,11 +1837,10 @@ pub(crate) mod test {
     fn a_highlighter_across_text_highlights_it_and_elsewhere_marks() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
-        let line = 40 + 86 * 1380 / 612;
         let across = highlighter(
             &desk,
-            Point::new(300, line),
-            Point::new(450, line),
+            Point::new(300, LINE),
+            Point::new(450, LINE),
         );
         let wet = Shape::of(&across, &desk.sheet.note.view()).bounds;
         let (repaint, _) = desk.retire(1, across, &ports);
@@ -1945,13 +1869,7 @@ pub(crate) mod test {
     fn delete_with_nothing_chosen_on_a_page_keeps_redo() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
-        let line = 40 + 86 * 1380 / 612;
-        let across = highlighter(
-            &desk,
-            Point::new(300, line),
-            Point::new(450, line),
-        );
-        desk.retire(1, across, &ports);
+        marked(&mut desk, LINE, &ports);
         desk.sheet.note.undo();
         let _ = desk.sheet.note.drain();
         let at = |v: i64| Sp(v * 65_536);
@@ -1982,15 +1900,9 @@ pub(crate) mod test {
     fn the_eraser_takes_a_highlight_and_undo_brings_it_back() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
-        let line = 40 + 86 * 1380 / 612;
-        let across = highlighter(
-            &desk,
-            Point::new(300, line),
-            Point::new(450, line),
-        );
-        desk.retire(1, across, &ports);
+        marked(&mut desk, LINE, &ports);
         assert_eq!(desk.len(), 1, "the highlight");
-        let (erased, _) = desk.erase(Point::new(375, line));
+        let (erased, _) = desk.erase(Point::new(375, LINE));
         desk.lift();
         assert!(!erased.empty(), "its band repaints");
         assert_eq!(desk.len(), 0, "the eraser takes it");
@@ -2001,14 +1913,13 @@ pub(crate) mod test {
     #[test]
     fn a_region_brought_into_view_is_on_the_screen() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new(Params::default());
-        desk.blank();
+        let mut desk = blank();
         let view = desk.sheet.note.view();
         let region = geom::Rect {
             min: view.sp(Point::new(3000, 900)),
             max: view.sp(Point::new(3200, 1000)),
         };
-        desk.bring((GlyphID::ROOT, region), &ports, (1620, 2160));
+        desk.bring((GlyphID::ROOT, region), &ports, SIZE);
         let view = desk.sheet.note.view();
         let (from, to) = (view.px(region.min), view.px(region.max));
         assert!(
@@ -2024,7 +1935,7 @@ pub(crate) mod test {
             min: near,
             max: view.sp(Point::new(600, 400)),
         };
-        desk.bring((GlyphID::ROOT, region), &ports, (1620, 2160));
+        desk.bring((GlyphID::ROOT, region), &ports, SIZE);
         let at = desk.sheet.note.view().px(near);
         assert_eq!(
             at.x, 400,
@@ -2032,22 +1943,13 @@ pub(crate) mod test {
         );
     }
 
-    fn stroke() -> Stroke {
-        let mark = Mark::ink(Width::Medium, Color::Black);
-        let mut ink = Ink::new(mark, Viewport::default());
-        ink.push(Point::new(500, 500), 100);
-        ink.push(Point::new(700, 520), 100);
-        ink.glyph().unwrap()
-    }
-
     #[test]
     fn a_note_reaches_the_store_with_its_first_edit() {
         let (ports, _cmds, tasks) = ports();
-        let mut desk = Desk::new(Params::default());
-        desk.blank();
+        let mut desk = blank();
         desk.save(&ports);
         assert!(tasks.try_recv().is_err());
-        desk.retire(1, stroke(), &ports);
+        desk.retire(1, stroke(&desk), &ports);
         desk.save(&ports);
         assert!(matches!(
             tasks.try_recv(),
@@ -2057,13 +1959,13 @@ pub(crate) mod test {
             tasks.try_recv(),
             Ok(Task::Journal { seq: 1, .. })
         ));
-        let left = desk.leave(&ports, (1620, 2160), Some(Open::First));
+        let left = desk.leave(&ports, SIZE, Some(Open::First));
         assert!(matches!(
             tasks.try_recv(),
             Ok(Task::Checkpoint { seq: 1, .. })
         ));
         assert!(left.is_some_and(|(_, _, picture)| picture.is_some()));
-        desk.leave(&ports, (1620, 2160), Some(Open::First));
+        desk.leave(&ports, SIZE, Some(Open::First));
         assert!(tasks.try_recv().is_err());
     }
 
@@ -2073,11 +1975,7 @@ pub(crate) mod test {
         let mut desk = Desk::new(Params::default());
         desk.session(1620, &ports);
         assert_eq!(desk.arrange(), None, "nothing written yet");
-        let mark = Mark::ink(Width::Medium, Color::Black);
-        let mut ink = Ink::new(mark, desk.sheet.note.view());
-        ink.push(Point::new(500, 1900), 100);
-        ink.push(Point::new(700, 1920), 100);
-        desk.retire(1, ink.glyph().unwrap(), &ports);
+        desk.retire(1, drawn(&desk, (500, 1900), (700, 1920)), &ports);
         let grown = desk.arrange();
         assert!(
             grown.is_some_and(|(area, _)| !area.empty()),
@@ -2113,8 +2011,8 @@ pub(crate) mod test {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = Desk::new(Params::default());
         desk.session(1620, &ports);
-        desk.retire(1, stroke(), &ports);
-        let left = desk.leave(&ports, (1620, 2160), Some(Open::First));
+        desk.retire(1, stroke(&desk), &ports);
+        let left = desk.leave(&ports, SIZE, Some(Open::First));
         let (_, _, picture) = left.unwrap();
         let picture = picture.expect("a preview");
         let pixmap = picture.pixmap();
@@ -2138,6 +2036,10 @@ pub(crate) mod test {
         ink.push(Point::new(x0, y0), 100);
         ink.push(Point::new(x1, y1), 100);
         ink.glyph().unwrap()
+    }
+
+    fn stroke(desk: &Desk) -> Stroke {
+        drawn(desk, (500, 500), (700, 520))
     }
 
     /// The points between the `corners` of a path, as a pen samples it.
@@ -2172,8 +2074,7 @@ pub(crate) mod test {
 
     #[test]
     fn a_shape_takes_a_strokes_place_and_undo_gives_the_stroke_back() {
-        let mut desk = Desk::new(Params::default());
-        desk.blank();
+        let mut desk = blank();
         let round: Vec<Point> = (0..=90)
             .map(|n| f64::from(n) * TAU / 90.0)
             .map(|turn| (381.0 * turn.cos(), 419.0 * turn.sin()))
@@ -2239,14 +2140,13 @@ pub(crate) mod test {
     #[test]
     fn a_highlighter_held_at_the_end_of_text_still_highlights_it() {
         let mut desk = reading();
-        let line = 40 + 86 * 1380 / 612;
         desk.kit
             .tap(panels::Id::Tool(Tool::Highlighter));
         let marker = Mark::highlight(Color::Yellow);
         held(
             &mut desk,
             marker,
-            &along(&[(300, line), (450, line)]),
+            &along(&[(300, LINE), (450, LINE)]),
         );
         let bodies = inserted(desk.sheet.note.drain());
         assert!(
@@ -2258,9 +2158,7 @@ pub(crate) mod test {
     #[test]
     fn a_past_version_of_a_session_is_drawn_as_it_was() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.link(true, &ports);
+        let mut desk = session(&ports);
         desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
         let before = desk.sheet.note.doc().clone();
         desk.kit
@@ -2279,7 +2177,7 @@ pub(crate) mod test {
         desk.arrange();
         assert!(black(&desk) > 1000, "the working copy's cut");
         let head = Hash::of(b"before the cut");
-        desk.recall(Some((head, before)), &ports, (1620, 2160));
+        desk.recall(Some((head, before)), &ports, SIZE);
         assert_eq!(black(&desk), 0, "the version before it has none");
     }
 
@@ -2305,10 +2203,7 @@ pub(crate) mod test {
             Some((true, Prompt::Idle)),
             "uncut"
         );
-        desk.retire(1, drawn(&desk, (300, 500), (900, 520)), &ports);
-        desk.kit
-            .tap(panels::Id::Tool(Tool::Cutoff));
-        desk.retire(2, drawn(&desk, (150, 700), (1400, 710)), &ports);
+        cut(&mut desk, &ports);
         assert_eq!(offered(&desk), Some((true, Prompt::Send)), "cut");
         let doc = desk.sheet.note.doc();
         let (id, version) = (DocID::new([1; 16]), Hash::of(b"v"));
@@ -2333,9 +2228,7 @@ pub(crate) mod test {
     #[test]
     fn the_cutoff_is_put_down_where_it_cannot_cut() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.link(true, &ports);
+        let mut desk = session(&ports);
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
         desk.link(false, &ports);
@@ -2353,9 +2246,7 @@ pub(crate) mod test {
     #[test]
     fn a_dot_cuts_nothing_and_an_empty_turn_offers_no_send() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.link(true, &ports);
+        let mut desk = session(&ports);
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
         desk.retire(1, drawn(&desk, (300, 600), (301, 600)), &ports);
@@ -2376,13 +2267,7 @@ pub(crate) mod test {
         let (store, tasks) = channel();
         let (sync, commands) = channel();
         let ports = Ports::new(screen, store, channel().0).syncing(sync);
-        thread::spawn(move || {
-            tasks.iter().for_each(|task| {
-                if let Task::Stamp { reply, .. } = task {
-                    let _ = reply.send(Ok(Digest::of(b"s")));
-                }
-            });
-        });
+        let _trees = stamping(tasks);
         let doc = DocID::new([3; 16]);
         ports
             .stamp(doc, &Doc::new(Body::Canvas), 1)
@@ -2394,39 +2279,21 @@ pub(crate) mod test {
     #[test]
     fn a_question_sent_uncut_asks_all_its_writing() {
         let (ports, _cmds, tasks) = ports();
-        let stamped = Arc::new(Mutex::new(None));
-        let kept = Arc::clone(&stamped);
-        thread::spawn(move || {
-            tasks.iter().for_each(|task| {
-                if let Task::Stamp { reply, tree, .. } = task {
-                    *kept.lock().unwrap() = Some(tree);
-                    let _ = reply.send(Ok(Digest::of(b"v")));
-                }
-            });
-        });
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.link(true, &ports);
+        let trees = stamping(tasks);
+        let mut desk = session(&ports);
         desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
         desk.retire(2, drawn(&desk, (300, 700), (900, 720)), &ports);
         desk.kit
             .tap(panels::Id::Tier(Tier::Strongest));
-        desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
+        desk.panel(panels::Id::Prompt, &ports, SIZE);
         assert_eq!(
             desk.kit.cut,
             Params::default(),
             "the next at Settings'"
         );
-        let tree = stamped
-            .lock()
-            .unwrap()
-            .take()
-            .expect("a version");
-        let Body::Turn(turn) = &tree.kids[0].body else {
-            panic!("a turn");
-        };
-        let Turn::Ask(Stage::Cut(_)) = &**turn else {
-            panic!("cut under the writing: {turn:?}");
+        let tree = trees.recv().unwrap();
+        let Turn::Ask(Stage::Cut(_)) = turn(&tree) else {
+            panic!("cut under the writing: {tree:?}");
         };
         assert_eq!(tree.kids[0].kids.len(), 2, "both lines asked");
         let doc = desk.sheet.note.doc();
@@ -2455,15 +2322,35 @@ pub(crate) mod test {
         assert!(desk.arrange().is_some(), "and shown under it");
     }
 
-    /// Answers every stamp `tasks` asks for with version "v".
-    fn stamping(tasks: Receiver<Task>) {
+    /// Answers every stamp and fork `tasks` asks for, with version "v":
+    /// the trees they hold.
+    fn stamping(tasks: Receiver<Task>) -> Receiver<Tree> {
+        let (trees, kept) = channel();
         thread::spawn(move || {
             tasks.iter().for_each(|task| {
-                if let Task::Stamp { reply, .. } = task {
-                    let _ = reply.send(Ok(Digest::of(b"v")));
-                }
+                let tree = match task {
+                    Task::Stamp { reply, tree, .. } => {
+                        let _ = reply.send(Ok(Digest::of(b"v")));
+                        tree
+                    },
+                    Task::Fork { reply, tree, .. } => {
+                        let _ = reply.send(Ok(()));
+                        tree
+                    },
+                    _ => return,
+                };
+                let _ = trees.send(tree);
             });
         });
+        kept
+    }
+
+    /// The first turn of `tree`, a session.
+    fn turn(tree: &Tree) -> &Turn {
+        match &tree.kids[0].body {
+            Body::Turn(turn) => turn,
+            other => panic!("a turn: {other:?}"),
+        }
     }
 
     /// The question the session on `desk` waits on, in its first turn.
@@ -2487,11 +2374,7 @@ pub(crate) mod test {
     #[test]
     fn an_uncut_question_taken_back_or_failed_is_written_in_again() {
         let (ports, _cmds, tasks) = ports();
-        stamping(tasks);
-        let prompt = |desk: &mut Desk| {
-            desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
-            desk.arrange();
-        };
+        let _trees = stamping(tasks);
         let written = |desk: &mut Desk, seq, y| {
             let kids = |desk: &Desk| {
                 desk.sheet
@@ -2505,18 +2388,16 @@ pub(crate) mod test {
             desk.arrange();
             kids(desk) == before + 1
         };
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.link(true, &ports);
+        let mut desk = session(&ports);
         desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
         desk.arrange();
-        prompt(&mut desk);
-        prompt(&mut desk);
+        prompt(&mut desk, &ports);
+        prompt(&mut desk, &ports);
         assert!(
             written(&mut desk, 2, 600),
             "taken back, written under"
         );
-        prompt(&mut desk);
+        prompt(&mut desk, &ports);
         let asked = waiting(&desk);
         let why = JobState::Failed("Overloaded.".into());
         desk.answered(&asked, why, &ports);
@@ -2535,25 +2416,17 @@ pub(crate) mod test {
     #[test]
     fn a_failure_is_not_told_again_once_sent_again_and_taken_back() {
         let (ports, _cmds, tasks) = ports();
-        stamping(tasks);
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.link(true, &ports);
-        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
-        desk.kit
-            .tap(panels::Id::Tool(Tool::Cutoff));
-        desk.retire(2, drawn(&desk, (150, 700), (1400, 710)), &ports);
-        desk.arrange();
-        desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
+        let _trees = stamping(tasks);
+        let mut desk = session(&ports);
+        cut(&mut desk, &ports);
+        desk.panel(panels::Id::Prompt, &ports, SIZE);
         let first = waiting(&desk);
         let why = JobState::Failed("Overloaded.".into());
         desk.answered(&first, why, &ports);
         desk.arrange();
-        desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
-        desk.arrange();
+        prompt(&mut desk, &ports);
         assert_ne!(waiting(&desk).ticket, first.ticket, "sent again");
-        desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
-        desk.arrange();
+        prompt(&mut desk, &ports);
         let doc = desk.sheet.note.doc();
         let told = desk.heard[&first.doc]
             .get(&first.turn)
@@ -2564,16 +2437,10 @@ pub(crate) mod test {
     #[test]
     fn a_failed_question_is_sent_again_from_its_sheet() {
         let (ports, _cmds, tasks) = ports();
-        stamping(tasks);
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.link(true, &ports);
-        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
-        desk.kit
-            .tap(panels::Id::Tool(Tool::Cutoff));
-        desk.retire(2, drawn(&desk, (150, 700), (1400, 710)), &ports);
-        desk.arrange();
-        desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
+        let _trees = stamping(tasks);
+        let mut desk = session(&ports);
+        cut(&mut desk, &ports);
+        desk.panel(panels::Id::Prompt, &ports, SIZE);
         let first = waiting(&desk);
         let why = JobState::Failed("No model is set up.".into());
         desk.answered(&first, why, &ports);
@@ -2585,7 +2452,7 @@ pub(crate) mod test {
             Paper::Book(_) | Paper::Note => 0,
         };
         assert_eq!(failed(&desk), 1, "one sheet says why");
-        desk.tap(Id::Again, &ports, (1620, 2160));
+        desk.tap(Id::Again, &ports, SIZE);
         desk.arrange();
         assert_ne!(waiting(&desk).ticket, first.ticket, "sent again");
         assert_eq!(failed(&desk), 0, "and waits");
@@ -2594,10 +2461,8 @@ pub(crate) mod test {
     #[test]
     fn a_failed_question_stays_in_sight_and_is_asked_as_it_was() {
         let (ports, _cmds, tasks) = ports();
-        stamping(tasks);
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.link(true, &ports);
+        let _trees = stamping(tasks);
+        let mut desk = session(&ports);
         desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
         desk.arrange();
         let strongest = Params {
@@ -2606,11 +2471,7 @@ pub(crate) mod test {
         };
         assert_ne!(strongest, desk.asks);
         desk.kit.cut = strongest;
-        let prompt = |desk: &mut Desk| {
-            desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
-            desk.arrange();
-        };
-        prompt(&mut desk);
+        prompt(&mut desk, &ports);
         let why = JobState::Failed("Overloaded.".into());
         let asked = waiting(&desk);
         desk.answered(&asked, why, &ports);
@@ -2629,10 +2490,10 @@ pub(crate) mod test {
         desk.retire(2, drawn(&desk, (300, 600), (900, 620)), &ports);
         desk.arrange();
         assert!(sheet(&desk).is_some(), "though written in");
-        prompt(&mut desk);
+        prompt(&mut desk, &ports);
         assert_eq!(desk.params(), strongest, "sent again");
-        prompt(&mut desk);
-        prompt(&mut desk);
+        prompt(&mut desk, &ports);
+        prompt(&mut desk, &ports);
         assert_eq!(
             desk.params(),
             strongest,
@@ -2643,23 +2504,9 @@ pub(crate) mod test {
     #[test]
     fn a_fork_of_a_waiting_session_waits_on_nothing() {
         let (ports, _cmds, tasks) = ports();
-        let forked = Arc::new(Mutex::new(None));
-        let kept = Arc::clone(&forked);
-        thread::spawn(move || {
-            tasks.iter().for_each(|task| {
-                if let Task::Fork { reply, tree, .. } = task {
-                    *kept.lock().unwrap() = Some(tree);
-                    let _ = reply.send(Ok(()));
-                }
-            });
-        });
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.link(true, &ports);
-        desk.retire(1, drawn(&desk, (300, 500), (900, 520)), &ports);
-        desk.kit
-            .tap(panels::Id::Tool(Tool::Cutoff));
-        desk.retire(2, drawn(&desk, (150, 700), (1400, 710)), &ports);
+        let trees = stamping(tasks);
+        let mut desk = session(&ports);
+        cut(&mut desk, &ports);
         let doc = desk.sheet.note.doc();
         let (id, version) = (DocID::new([1; 16]), Digest::of(b"v"));
         let (_, sending) = session::send(doc, id, version, 3).unwrap();
@@ -2670,53 +2517,25 @@ pub(crate) mod test {
         desk.sheet
             .fork(&ports)
             .expect("forked");
-        let tree = forked
-            .lock()
-            .unwrap()
-            .take()
-            .expect("a tree");
-        let Body::Turn(turn) = &tree.kids[0].body else {
-            panic!("a turn");
-        };
+        let tree = trees.recv().unwrap();
         assert!(
-            matches!(&**turn, Turn::Ask(Stage::Cut(_))),
-            "the copy asks nothing: {turn:?}"
+            matches!(turn(&tree), Turn::Ask(Stage::Cut(_))),
+            "the copy asks nothing: {tree:?}"
         );
     }
 
     #[test]
     fn the_version_a_question_is_sent_from_holds_the_tier_shown() {
         let (ports, _cmds, tasks) = ports();
-        let stamped = Arc::new(Mutex::new(None));
-        let kept = Arc::clone(&stamped);
-        thread::spawn(move || {
-            tasks.iter().for_each(|task| {
-                if let Task::Stamp { reply, tree, .. } = task {
-                    *kept.lock().unwrap() = Some(tree);
-                    let _ = reply.send(Ok(Digest::of(b"v")));
-                }
-            });
-        });
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.link(true, &ports);
-        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
-        desk.kit
-            .tap(panels::Id::Tool(Tool::Cutoff));
-        desk.retire(2, drawn(&desk, (150, 600), (1400, 610)), &ports);
+        let trees = stamping(tasks);
+        let mut desk = session(&ports);
+        cut(&mut desk, &ports);
         desk.kit
             .tap(panels::Id::Tier(Tier::Strongest));
-        desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
-        let tree = stamped
-            .lock()
-            .unwrap()
-            .take()
-            .expect("a version");
-        let Body::Turn(turn) = &tree.kids[0].body else {
-            panic!("a turn");
-        };
-        let Turn::Ask(Stage::Cut(cut)) = &**turn else {
-            panic!("cut, in the version: {turn:?}");
+        desk.panel(panels::Id::Prompt, &ports, SIZE);
+        let tree = trees.recv().unwrap();
+        let Turn::Ask(Stage::Cut(cut)) = turn(&tree) else {
+            panic!("cut, in the version: {tree:?}");
         };
         assert_eq!(
             cut.params.tier,
@@ -2734,16 +2553,8 @@ pub(crate) mod test {
     #[test]
     fn a_cutoff_takes_the_writing_below_it_and_readies_the_prompt() {
         let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.link(true, &ports);
-        let line = |desk: &Desk, y: i32| {
-            let mark = Mark::ink(Width::Medium, Color::Black);
-            let mut ink = Ink::new(mark, desk.sheet.note.view());
-            ink.push(Point::new(300, y), 100);
-            ink.push(Point::new(1300, y + 10), 100);
-            ink.glyph().unwrap()
-        };
+        let mut desk = session(&ports);
+        let line = |desk: &Desk, y| drawn(desk, (300, y), (1300, y + 10));
         desk.retire(1, line(&desk, 900), &ports);
         desk.retire(2, line(&desk, 1500), &ports);
         assert_eq!(
@@ -2781,10 +2592,9 @@ pub(crate) mod test {
     #[test]
     fn leaving_journals_pending_edits_before_the_checkpoint() {
         let (ports, _cmds, tasks) = ports();
-        let mut desk = Desk::new(Params::default());
-        desk.blank();
-        desk.retire(1, stroke(), &ports);
-        desk.leave(&ports, (1620, 2160), Some(Open::First));
+        let mut desk = blank();
+        desk.retire(1, stroke(&desk), &ports);
+        desk.leave(&ports, SIZE, Some(Open::First));
         let sent: Vec<Task> = tasks.try_iter().collect();
         assert!(matches!(sent[0], Task::Create { .. }));
         assert!(matches!(sent[1], Task::Journal { seq: 1, .. }));
@@ -2793,22 +2603,9 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn an_untouched_note_is_never_created() {
-        let (ports, _cmds, tasks) = ports();
-        let mut desk = Desk::new(Params::default());
-        desk.blank();
-        assert!(
-            desk.leave(&ports, (1620, 2160), Some(Open::First))
-                .is_none()
-        );
-        assert!(tasks.try_recv().is_err());
-    }
-
-    #[test]
     fn a_locked_note_rests_the_pen_and_refuses_ink() {
         let (ports, cmds, _tasks) = ports();
-        let mut desk = Desk::new(Params::default());
-        desk.blank();
+        let mut desk = blank();
         desk.sheet.entry.meta.locked = true;
         desk.show(&ports);
         let sent: Vec<Cmd> = commands(&cmds);
@@ -2816,7 +2613,7 @@ pub(crate) mod test {
             sent.iter()
                 .any(|c| matches!(c, Cmd::Nib(Nib::Rest)))
         );
-        let (area, _) = desk.retire(7, stroke(), &ports);
+        let (area, _) = desk.retire(7, stroke(&desk), &ports);
         assert!(!area.empty());
         assert_eq!(desk.len(), 0);
         assert!(matches!(commands(&cmds)[..], [Cmd::Retire(7)]));

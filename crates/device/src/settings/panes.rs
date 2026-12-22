@@ -1153,35 +1153,12 @@ fn made(presets: &mut Vec<Preset>, panels: Vec<Docked>) -> Option<u16> {
 mod test {
     use super::*;
 
+    use crate::app::Id as Both;
+
     use crate::os::clock::Now;
     use crate::os::device::Disk;
     use crate::os::network::Link;
     use crate::ui::geom::Point;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    enum Both {
-        Server(server::Id),
-        Side(sidebar::Id),
-        Pane(Id),
-    }
-
-    impl From<server::Id> for Both {
-        fn from(id: server::Id) -> Self {
-            Both::Server(id)
-        }
-    }
-
-    impl From<sidebar::Id> for Both {
-        fn from(id: sidebar::Id) -> Self {
-            Both::Side(id)
-        }
-    }
-
-    impl From<Id> for Both {
-        fn from(id: Id) -> Self {
-            Both::Pane(id)
-        }
-    }
 
     fn facts() -> Facts {
         Facts {
@@ -1205,7 +1182,7 @@ mod test {
             .tap(server::Id::Address(1));
         let mut scene: Scene<Both> = Scene::new();
         settings.view(&mut scene, (1620, 2160), &facts());
-        let exit = Some(Both::Side(sidebar::Id::Exit));
+        let exit = Some(Both::Sidebar(sidebar::Id::Exit));
         let hit = |x, y| scene.hit(Point::new(x, y));
         assert_ne!(hit(100, 2018), exit, "between the period and 123");
         assert_ne!(hit(256, 2040), exit, "between 123 and the colon");

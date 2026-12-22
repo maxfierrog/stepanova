@@ -1275,8 +1275,6 @@ mod test {
 
     use stepanova_core::wire::NOT_PAIRED;
 
-    use stepanova_core::meta::Root;
-
     use std::env;
     use std::fs;
     use std::io::BufRead;
@@ -1284,12 +1282,9 @@ mod test {
     use std::io::Read;
     use std::io::Write;
     use std::iter;
-    use std::net::SocketAddr;
     use std::net::TcpListener;
     use std::net::TcpStream;
     use std::path::Path;
-    use std::path::PathBuf;
-    use std::process;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicUsize;
@@ -1298,7 +1293,6 @@ mod test {
     use std::time::Duration;
     use std::time::Instant;
 
-    use stepanova_core::codec::Ext;
     use stepanova_core::codec::seal;
     use stepanova_core::digest::Print;
     use stepanova_core::geom;
@@ -1320,6 +1314,7 @@ mod test {
     use stepanova_core::wire::Item;
     use stepanova_core::wire::Items;
     use stepanova_core::wire::Message;
+    use stepanova_core::wire::PROTOCOL;
     use stepanova_server::Agent;
     use stepanova_server::Answerer;
     use stepanova_server::BUDGET;
@@ -1330,6 +1325,7 @@ mod test {
     use stepanova_server::http;
     use stepanova_server::pair::code;
     use stepanova_server::reply::Formula;
+    use tempfile::tempdir;
     use tokio::runtime::Runtime;
 
     use crate::os::random::fresh;
@@ -1398,35 +1394,44 @@ mod test {
             .unwrap()
     }
 
+    /// What `made` makes, asked until it does, or a while passes.
+    fn until<T>(mut made: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        iter::repeat_with(|| {
+            assert!(Instant::now() < deadline, "it never came");
+            thread::sleep(Duration::from_millis(20));
+            made()
+        })
+        .find_map(|made| made)
+        .unwrap()
+    }
+
     /// Waits until the store has nothing left to push for `doc`.
     fn settled(store: &Sender<Task>, doc: DocID) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while ask(store, |reply| Task::Outbox { reply, doc })
-            .unwrap()
-            .flatten()
-            .is_some()
-        {
-            assert!(Instant::now() < deadline, "the push never landed");
-            thread::sleep(Duration::from_millis(20));
+        until(|| {
+            outbox(store, doc)
+                .is_none()
+                .then_some(())
+        });
+    }
+
+    /// A thread, waited for once this is dropped.
+    struct Keeper(Option<JoinHandle<()>>);
+
+    impl Drop for Keeper {
+        fn drop(&mut self) {
+            let _ = self.0.take().map(JoinHandle::join);
         }
     }
 
-    /// A fresh directory for test `name`.
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            env::temp_dir().join(format!("sync-{name}-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
-    }
-
-    /// A store in `dir` on a thread of its own: its line, its device and
-    /// its thread.
-    fn kept(dir: &Path) -> (Sender<Task>, DeviceID, JoinHandle<()>) {
+    /// A store in `dir` on a thread of its own: its thread, ending once
+    /// nothing holds its line, its line and its device.
+    fn kept(dir: &Path) -> (Keeper, Sender<Task>, DeviceID) {
         let store = Store::open(dir).unwrap();
         let device = store.device();
         let (tasks, inbox) = channel();
         let keeper = thread::spawn(move || store.run(inbox));
-        (tasks, device, keeper)
+        (Keeper(Some(keeper)), tasks, device)
     }
 
     /// A new note titled `title` holding file `bytes`, checkpointed once:
@@ -1460,21 +1465,29 @@ mod test {
         store: &Sender<Task>,
         device: DeviceID,
     ) -> Mirror {
-        let (reports, _) = channel();
-        Mirror::new(Remote::new(base), store.clone(), reports, device)
+        hearing(base, store, device).0
     }
 
-    /// `address`, reached in the clear, as the servers these tests fake
-    /// are.
-    fn plain(address: SocketAddr) -> Address {
-        Address {
-            secure: false,
-            ..Address::from(address)
-        }
+    /// As [`mirrored`], and what the sync thread reports.
+    fn hearing(
+        base: &Address,
+        store: &Sender<Task>,
+        device: DeviceID,
+    ) -> (Mirror, Receiver<Report>) {
+        let (reports, heard) = channel();
+        let remote = Remote::new(base);
+        (
+            Mirror::new(remote, store.clone(), reports, device),
+            heard,
+        )
     }
 
     /// Mints version `n` of `doc`, its tree naming file `png`.
-    fn minted(store: &Sender<Task>, (doc, png): (DocID, Hash), n: u8) {
+    fn minted(
+        store: &Sender<Task>,
+        (doc, png): (DocID, Hash),
+        n: u8,
+    ) -> Vec<Mint> {
         let minting = Minting {
             print: Print::new([n; 32]),
             message: format!("Version {n}"),
@@ -1489,7 +1502,7 @@ mod test {
             doc,
         })
         .unwrap()
-        .unwrap();
+        .unwrap()
     }
 
     /// One pass of `mirror` over `commands`, pulling from `cursor`.
@@ -1604,29 +1617,48 @@ mod test {
         asked
     }
 
+    /// A new session in `store`, and the question it sent, from its first
+    /// cut.
+    fn asking(store: &Sender<Task>) -> (Asked, Doc) {
+        let (doc, mut live) = opened(store);
+        let head = recut(store, doc, &mut live, 100, Params::default(), 1);
+        (sent(store, doc, &mut live, head, 2), live)
+    }
+
+    /// Whether an answer, or its failure, is among what `answers` holds.
+    fn told(answers: &Receiver<Report>) -> bool {
+        answers
+            .try_iter()
+            .any(|report| matches!(report, Report::Answered(..)))
+    }
+
+    /// The first of `reports` to come that `of` makes something of.
+    fn first<T>(
+        reports: &Receiver<Report>,
+        of: impl Fn(Report) -> Option<T>,
+    ) -> Option<T> {
+        let within = Duration::from_secs(20);
+        iter::from_fn(|| reports.recv_timeout(within).ok()).find_map(of)
+    }
+
     /// Passes of `mirror`, the first over `commands`, until it reports an
-    /// answer or a while passes: the answer reported, if any.
+    /// answer: the answer reported.
     fn reported(
         mirror: &Mirror,
         commands: &[Command],
         answers: &Receiver<Report>,
-    ) -> Option<(Asked, JobState)> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+    ) -> (Asked, JobState) {
         let mut cursor = 0;
         passed(mirror, commands, &mut cursor).unwrap();
-        loop {
-            let reported = answers
+        until(|| {
+            passed(mirror, &[], &mut cursor).unwrap();
+            answers
                 .try_iter()
                 .find_map(|report| match report {
                     Report::Answered(asked, state) => Some((asked, state)),
                     _ => None,
-                });
-            if reported.is_some() || Instant::now() > deadline {
-                return reported;
-            }
-            thread::sleep(Duration::from_millis(20));
-            passed(mirror, &[], &mut cursor).unwrap();
-        }
+                })
+        })
     }
 
     /// What the store would push of `doc`.
@@ -1636,14 +1668,17 @@ mod test {
             .flatten()
     }
 
+    /// All the server `service` tells the devices paired with it.
+    fn fed(service: &Arc<Service>) -> Vec<Item> {
+        match service.handle(Request::Feed(0, false)) {
+            Response::Feed { items, .. } => items.0,
+            other => panic!("a feed: {other:?}"),
+        }
+    }
+
     /// The head the server `service` holds of `doc`, if any.
     fn held(service: &Arc<Service>, doc: DocID) -> Option<Hash> {
-        let request = Request::Feed(0, false);
-        let Response::Feed { items, .. } = service.handle(request) else {
-            panic!("a feed");
-        };
-        items
-            .0
+        fed(service)
             .into_iter()
             .rev()
             .find_map(|item| match item {
@@ -1652,28 +1687,14 @@ mod test {
             })
     }
 
-    /// A server that says hello once and is then gone; its address.
-    fn fleeting() -> Address {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            drop(listener);
-            let hello = Response::Hello(Hello::ours(DeviceID::new([9; 16])));
-            answer(&stream, &seal(&Message::Response(hello)));
-        });
-        plain(address)
-    }
-
-    /// A server that says hello, then refuses all else asked of it, worth
-    /// asking `again` then; its address.
-    fn refusing(again: Again) -> Address {
-        greeting(Response::refused(again, "Busy."))
-    }
-
-    /// A server that says hello, then answers all else asked of it with
-    /// `then`; its address.
-    fn greeting(then: Response) -> Address {
+    /// A server in the clear answering the request numbered `n`, from 0,
+    /// with what `answers` makes of both, and gone once that is nothing;
+    /// its address.
+    fn faked(
+        mut answers: impl FnMut(usize, Option<Message>) -> Option<Response>
+        + Send
+        + 'static,
+    ) -> Address {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::spawn(move || {
@@ -1681,79 +1702,32 @@ mod test {
                 .incoming()
                 .map_while(Result::ok)
                 .zip(0..)
-                .for_each(|(stream, n)| {
-                    let response = match n {
-                        0 => {
-                            Response::Hello(Hello::ours(DeviceID::new([9; 16])))
-                        },
-                        _ => then.clone(),
-                    };
-                    answer(&stream, &seal(&Message::Response(response)));
+                .try_for_each(|(stream, n)| {
+                    let request = open::<Message>(&heard(&stream)).ok();
+                    let response = Message::Response(answers(n, request)?);
+                    reply(&stream, &seal(&response));
+                    Some(())
                 });
         });
-        plain(address)
+        Address {
+            secure: false,
+            ..Address::from(address)
+        }
     }
 
-    /// A server speaking only protocol 3, which says hello and refuses all
-    /// else asked of it: its address, and how many requests but hellos
-    /// reached it.
-    fn elder() -> (Address, Arc<AtomicUsize>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let asked = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&asked);
-        thread::spawn(move || {
-            listener
-                .incoming()
-                .map_while(Result::ok)
-                .for_each(|stream| {
-                    let ours = Hello::ours(DeviceID::new([9; 16]));
-                    let response = match open::<Message>(&heard(&stream)) {
-                        Ok(Message::Request(Request::Hello(_))) => {
-                            let old = (3, 3);
-                            Response::Hello(Hello {
-                                protocol: old,
-                                ..ours
-                            })
-                        },
-                        _ => {
-                            counted.fetch_add(1, Ordering::SeqCst);
-                            Response::refused(Again::Never, "No.")
-                        },
-                    };
-                    reply(&stream, &seal(&Message::Response(response)));
-                });
-        });
-        (plain(address), asked)
+    /// What a faked server says hello with, speaking `protocol`.
+    fn hello(protocol: (u16, u16)) -> Response {
+        Response::Hello(Hello {
+            protocol,
+            ..Hello::ours(DeviceID::new([9; 16]))
+        })
     }
 
-    /// A server that says hello to everything, speaking only a protocol
-    /// no build speaks; its address.
-    fn foreign() -> Address {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        thread::spawn(move || {
-            listener
-                .incoming()
-                .map_while(Result::ok)
-                .for_each(|stream| {
-                    let ours = Hello::ours(DeviceID::new([9; 16]));
-                    let theirs = Hello {
-                        protocol: (99, 99),
-                        ..ours
-                    };
-                    let hello = Response::Hello(theirs);
-                    answer(&stream, &seal(&Message::Response(hello)));
-                });
-        });
-        plain(address)
-    }
-
-    /// Reads one request from `stream`, then answers it with `body` and
-    /// closes the connection.
-    fn answer(stream: &TcpStream, body: &[u8]) {
-        heard(stream);
-        reply(stream, body);
+    /// A server that says hello, then gives `answers`, one each, and is
+    /// then gone; its address.
+    fn greeting(answers: Vec<Response>) -> Address {
+        let mut answers = iter::once(hello(PROTOCOL)).chain(answers);
+        faked(move |_, _| answers.next())
     }
 
     /// The body of the request on `stream`.
@@ -1811,9 +1785,9 @@ mod test {
 
     #[test]
     fn a_recut_question_waits_for_its_version_and_is_answered_as_sent() {
-        let dir = scratch("recut");
-        let (service, base) = agent(&dir, answering("Yes."));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (service, base) = agent(dir.path(), answering("Yes."));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, mut live) = opened(&tasks);
         let first = Params {
             effort: Effort::Low,
@@ -1834,9 +1808,7 @@ mod test {
         };
         let v2 = recut(&tasks, doc, &mut live, 200, second, 2);
         let asked = sent(&tasks, doc, &mut live, v2, 3);
-        let (reports, answers) = channel();
-        let mirror =
-            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
+        let (mirror, answers) = hearing(&base, &tasks, device);
         passed(&mirror, &[], &mut cursor).unwrap();
         let early: Vec<Report> = answers
             .try_iter()
@@ -1864,27 +1836,22 @@ mod test {
             Response::refused(Again::Never, "No such job.")
         );
         let answered = reported(&mirror, &[], &answers);
-        let Some((_, JobState::Done(answer))) = answered else {
+        let (_, JobState::Done(answer)) = answered else {
             panic!("an answer: {answered:?}");
         };
         assert_eq!(
             answer.label, "strongest · high",
             "the answer is to the question the turn shows"
         );
-        drop((quiet, mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_question_is_asked_whatever_history_the_device_keeps() {
-        let dir = scratch("swept");
-        let (_service, base) = agent(&dir, answering("Yes."));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
-        let (doc, mut live) = opened(&tasks);
-        let params = Params::default();
-        let head = recut(&tasks, doc, &mut live, 100, params, 1);
-        let asked = sent(&tasks, doc, &mut live, head, 2);
+        let dir = tempdir().unwrap();
+        let (_service, base) = agent(dir.path(), answering("Yes."));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (asked, live) = asking(&tasks);
+        let doc = asked.doc;
         let stamp = |seq| {
             let (tree, next) = (live.tree(), live.next());
             ask(&tasks, |reply| Task::Stamp {
@@ -1900,50 +1867,43 @@ mod test {
         let between = stamp(2);
         stamp(2);
         let name = between.to_string();
-        let objects = dir.join("device").join("objects");
+        let objects = dir
+            .path()
+            .join("device")
+            .join("objects");
         fs::remove_file(
             objects
                 .join(&name[..2])
                 .join(&name),
         )
         .unwrap();
-        let (reports, answers) = channel();
-        let mirror =
-            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
+        let (mirror, answers) = hearing(&base, &tasks, device);
         let answered = reported(&mirror, &[Command::Push(doc)], &answers);
-        let Some((found, JobState::Done(_))) = answered else {
+        let (found, JobState::Done(_)) = answered else {
             panic!("answered, a checkpoint between swept: {answered:?}");
         };
         assert_eq!(found, asked);
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn an_answer_whose_figures_cannot_be_fetched_waits() {
-        let dir = scratch("figureless");
-        let (service, base) = agent(&dir, answering("It is $x$."));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
-        let (doc, mut live) = opened(&tasks);
-        let params = Params::default();
-        let head = recut(&tasks, doc, &mut live, 100, params, 1);
-        let asked = sent(&tasks, doc, &mut live, head, 2);
-        let (reports, answers) = channel();
-        let mirror =
-            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
+        let dir = tempdir().unwrap();
+        let (service, base) = agent(dir.path(), answering("It is $x$."));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (asked, _) = asking(&tasks);
+        let doc = asked.doc;
+        let (mirror, answers) = hearing(&base, &tasks, device);
         let mut cursor = 0;
         passed(&mirror, &[Command::Push(doc)], &mut cursor).unwrap();
         let job = || service.handle(Request::Ask(asked));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let answer = loop {
-            if let Response::Job(JobState::Done(answer)) = job() {
-                break answer;
-            }
-            assert!(Instant::now() < deadline, "never done");
-            thread::sleep(Duration::from_millis(20));
-        };
-        let objects = dir.join("server").join("objects");
+        let answer = until(|| match job() {
+            Response::Job(JobState::Done(answer)) => Some(answer),
+            _ => None,
+        });
+        let objects = dir
+            .path()
+            .join("server")
+            .join("objects");
         answer
             .reply
             .blocks
@@ -1960,22 +1920,17 @@ mod test {
             });
         let _ = answers.try_iter().count();
         passed(&mirror, &[], &mut cursor).unwrap();
-        let told = answers
-            .try_iter()
-            .any(|report| matches!(report, Report::Answered(..)));
+        let told = told(&answers);
         assert!(
             !told,
             "neither failed nor answered without its figures"
         );
         assert!(matches!(job(), Response::Job(JobState::Done(_))));
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_deleted_sessions_running_question_is_taken_back() {
-        let dir = scratch("abandon");
+        let dir = tempdir().unwrap();
         let answerer: Answerer = Arc::new(|_: &Prompt, stop: &AtomicBool| {
             let until = Instant::now() + Duration::from_secs(20);
             while !stop.load(Ordering::Relaxed) && Instant::now() < until {
@@ -1988,15 +1943,11 @@ mod test {
                 tokens: 0,
             })
         });
-        let (service, base) = agent(&dir, answerer);
-        let (tasks, device, keeper) = kept(&dir.join("device"));
-        let (doc, mut live) = opened(&tasks);
-        let params = Params::default();
-        let head = recut(&tasks, doc, &mut live, 100, params, 1);
-        let asked = sent(&tasks, doc, &mut live, head, 2);
-        let (reports, answers) = channel();
-        let mirror =
-            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
+        let (service, base) = agent(dir.path(), answerer);
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (asked, _) = asking(&tasks);
+        let doc = asked.doc;
+        let (mirror, answers) = hearing(&base, &tasks, device);
         let mut cursor = 0;
         passed(&mirror, &[Command::Push(doc)], &mut cursor).unwrap();
         let job = || service.handle(Request::Ask(asked));
@@ -2015,27 +1966,20 @@ mod test {
             "taken back"
         );
         passed(&mirror, &[], &mut cursor).unwrap();
-        let told = answers
-            .try_iter()
-            .any(|report| matches!(report, Report::Answered(..)));
+        let told = told(&answers);
         assert!(
             !told,
             "nothing reported of a session that is gone"
         );
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_question_restored_on_another_device_is_left_to_its_sender() {
-        let dir = scratch("restored");
-        let (_service, base) = agent(&dir, answering("Yes."));
-        let (one, first, keeper) = kept(&dir.join("one"));
-        let (doc, mut live) = opened(&one);
-        let params = Params::default();
-        let head = recut(&one, doc, &mut live, 100, params, 1);
-        let asked = sent(&one, doc, &mut live, head, 2);
+        let dir = tempdir().unwrap();
+        let (_service, base) = agent(dir.path(), answering("Yes."));
+        let (_keeper, one, first) = kept(&dir.path().join("one"));
+        let (asked, live) = asking(&one);
+        let doc = asked.doc;
         let (tree, next) = (live.tree(), live.next());
         ask(&one, |reply| Task::Stamp {
             reply,
@@ -2049,10 +1993,8 @@ mod test {
         let mut cursor = 0;
         let pushing = mirrored(&base, &one, first);
         passed(&pushing, &[Command::Push(doc)], &mut cursor).unwrap();
-        let (two, second, other) = kept(&dir.join("two"));
-        let (reports, answers) = channel();
-        let mirror =
-            Mirror::new(Remote::new(&base), two.clone(), reports, second);
+        let (_other, two, second) = kept(&dir.path().join("two"));
+        let (mirror, answers) = hearing(&base, &two, second);
         let mut pulled = 0;
         passed(&mirror, &[Command::Pull], &mut pulled).unwrap();
         passed(&mirror, &[], &mut pulled).unwrap();
@@ -2070,57 +2012,44 @@ mod test {
             listed.asking.is_empty(),
             "not its question to ask"
         );
-        let told = answers
-            .try_iter()
-            .any(|report| matches!(report, Report::Answered(..)));
+        let told = told(&answers);
         assert!(!told, "nor to seal");
-        let (reports, answers) = channel();
-        let sender =
-            Mirror::new(Remote::new(&base), one.clone(), reports, first);
+        let (sender, answers) = hearing(&base, &one, first);
         let answered = reported(&sender, &[], &answers);
         assert!(
-            matches!(answered, Some((at, JobState::Done(_))) if at == asked),
+            matches!(answered, (at, JobState::Done(_)) if at == asked),
             "its sender's: {answered:?}"
         );
-        drop((pushing, mirror, sender, one, two));
-        keeper.join().unwrap();
-        other.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn unreadable_question_lists_stop_no_pass_and_keep_no_deleted_note() {
-        let dir = scratch("unlisted");
-        let (service, base) = served(&dir);
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (service, base) = served(dir.path());
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, _) = opened(&tasks);
         let mirror = mirrored(&base, &tasks, device);
         passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
         assert!(held(&service, doc).is_some(), "backed up");
-        fs::write(dir.join("device/asking"), [0xff, 0xfe]).unwrap();
+        fs::write(dir.path().join("device/asking"), [0xff, 0xfe]).unwrap();
         tasks
             .send(Task::Delete { doc })
             .unwrap();
         let listed = ask(&tasks, Task::Questions).unwrap();
         assert_eq!(listed, None, "the lists cannot be read");
         let folder = dir
+            .path()
             .join("device/docs")
             .join(doc.to_string());
         assert!(!folder.exists(), "the note is gone all the same");
         let gone = [Command::Delete(doc)];
         passed(&mirror, &gone, &mut 0).expect("the pass goes on");
-        let request = Request::Feed(0, false);
-        let Response::Feed { items, .. } = service.handle(request) else {
-            panic!("a feed");
-        };
+        let items = fed(&service);
         assert_eq!(
-            items.0.last(),
+            items.last(),
             Some(&Item::Deleted(doc)),
             "and on the server"
         );
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2209,42 +2138,15 @@ mod test {
     }
 
     #[test]
-    fn a_search_of_content_reports_what_the_server_found() {
-        let dir = scratch("searched");
-        let (_service, base) = served(&dir);
-        let (tasks, device, keeper) = kept(&dir.join("device"));
-        let (reports, heard) = channel();
-        let mirror =
-            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
-        let search = Request::Search("outer measure".into());
-        let found = Remote::new(&base).answer(search);
-        assert_eq!(found, Ok(Response::Hits(Vec::new())));
-        passed(&mirror, &[], &mut 0).unwrap();
-        let synced = heard
-            .try_iter()
-            .any(|report| match report {
-                Report::Synced(_, version) => {
-                    version == env!("CARGO_PKG_VERSION")
-                },
-                _ => false,
-            });
-        assert!(
-            synced,
-            "a pass done says so, and the server's version"
-        );
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn a_server_this_build_cannot_talk_to_shows_the_link_down() {
-        let dir = scratch("foreign");
-        let (tasks, device, keeper) = kept(&dir.join("device"));
-        let (reports, heard) = channel();
-        let remote = Remote::new(&foreign());
-        let mirror = Mirror::new(remote, tasks.clone(), reports, device);
-        let commands = mirror.spawn(Vec::new(), 0);
+        let dir = tempdir().unwrap();
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (mirror, heard) = hearing(
+            &faked(|_, _| Some(hello((99, 99)))),
+            &tasks,
+            device,
+        );
+        let _commands = mirror.spawn(Vec::new(), 0);
         let link = heard
             .recv_timeout(Duration::from_secs(10))
             .ok();
@@ -2252,27 +2154,19 @@ mod test {
             matches!(link, Some(Report::Link(Reach::Unheard(_)))),
             "cannot be talked to"
         );
-        drop((commands, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_query_is_answered_by_the_server_paired_with_apart_from_backing_up() {
-        let dir = scratch("query");
-        let (_service, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (reports, heard) = channel();
         let mut ports = Ports::new(channel().0, tasks.clone(), channel().0)
             .reporting(reports, device);
         let search = Query::Search("outer".into());
         let answer = || {
-            iter::from_fn(|| {
-                heard
-                    .recv_timeout(Duration::from_secs(10))
-                    .ok()
-            })
-            .find_map(|report| match report {
+            first(&heard, |report| match report {
                 Report::Queried(query, answer, _) => Some((query, answer)),
                 _ => None,
             })
@@ -2293,14 +2187,19 @@ mod test {
             Some(found),
             "asked of the server paired with"
         );
-        drop((ports, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_request_newer_than_the_server_speaks_is_never_sent() {
-        let (address, asked) = elder();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&asked);
+        let address = faked(move |_, request| match request {
+            Some(Message::Request(Request::Hello(_))) => Some(hello((3, 3))),
+            _ => {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Some(Response::refused(Again::Never, "No."))
+            },
+        });
         let device = DeviceID::new([4; 16]);
         let key = Arc::new(Mutex::new(Some(Hash::of(b"certificate"))));
         let remote = Remote::keyed(&address, key);
@@ -2321,20 +2220,15 @@ mod test {
 
     #[test]
     fn pairing_keeps_the_certificate_it_was_shown() {
-        let dir = scratch("pairkey");
-        let (service, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (reports, heard) = channel();
         let ports = Ports::new(channel().0, tasks.clone(), channel().0)
             .reporting(reports, device);
-        let code = code(&dir.join("server")).unwrap();
+        let code = code(&dir.path().join("server")).unwrap();
         ports.query(Query::Pair(base, code));
-        let paired = iter::from_fn(|| {
-            heard
-                .recv_timeout(Duration::from_secs(10))
-                .ok()
-        })
-        .find_map(|report| match report {
+        let paired = first(&heard, |report| match report {
             Report::Queried(_, Ok(Response::Grant { .. }), key) => Some(key),
             _ => None,
         });
@@ -2343,9 +2237,6 @@ mod test {
             Some(Some(service.key())),
             "the server's own"
         );
-        drop((ports, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     /// Copies directory `from`, and all in it, to `to`.
@@ -2365,22 +2256,25 @@ mod test {
 
     #[test]
     fn a_server_restored_from_a_backup_takes_all_it_lost_again() {
-        let dir = scratch("setback");
-        let (_first, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (_first, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (old, png) = written(&tasks, "Old", letter(1));
         let mut mirror = mirrored(&base, &tasks, device);
         let mut cursor = 0;
         passed(&mirror, &[Command::Push(old)], &mut cursor).unwrap();
-        copied(&dir.join("server"), &dir.join("backup"));
+        copied(
+            &dir.path().join("server"),
+            &dir.path().join("backup"),
+        );
         let (new, _) = written(&tasks, "New", letter(2));
         (2..5).for_each(|seq| {
             draw(&tasks, old, (seq, png));
             let pushes = [Command::Push(old), Command::Push(new)];
             passed(&mirror, &pushes, &mut cursor).unwrap();
         });
-        fs::remove_file(dir.join("backup/LOCK")).unwrap();
-        let (second, base) = served(&dir.join("backup"));
+        fs::remove_file(dir.path().join("backup/LOCK")).unwrap();
+        let (second, base) = served(&dir.path().join("backup"));
         assert!(
             held(&second, new).is_none(),
             "written since the backup"
@@ -2401,16 +2295,13 @@ mod test {
             before,
             "and what is new after"
         );
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_note_the_server_cannot_take_for_now_waits_alone() {
-        let dir = scratch("stuck");
-        let (service, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (sick, _) = written(&tasks, "Sick", letter(1));
         let head = outbox(&tasks, sick)
             .unwrap()
@@ -2427,14 +2318,13 @@ mod test {
             .find(|doc| !shares(*doc))
             .unwrap();
         let blocked = dir
+            .path()
             .join("server/objects")
             .join(&head[..2]);
         let mode = |m| fs::set_permissions(&blocked, Permissions::from_mode(m));
         fs::create_dir_all(&blocked).unwrap();
         mode(0o500).unwrap();
-        let (reports, heard) = channel();
-        let remote = Remote::new(&base);
-        let mirror = Mirror::new(remote, tasks.clone(), reports, device);
+        let (mirror, heard) = hearing(&base, &tasks, device);
         let pushes = [sick, well]
             .map(Command::Push)
             .into();
@@ -2467,15 +2357,12 @@ mod test {
             .unwrap();
         assert!(left.commands.is_empty());
         assert!(held(&service, sick).is_some(), "once it can");
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_server_that_does_not_know_the_code_is_never_paired_with() {
-        let dir = scratch("impostor");
-        let service = Service::open(&dir.join("server")).unwrap();
+        let dir = tempdir().unwrap();
+        let service = Service::open(&dir.path().join("server")).unwrap();
         let (service, base) = listening(service);
         let device = DeviceID::new([4; 16]);
         let remote = Remote::new(&base);
@@ -2484,7 +2371,7 @@ mod test {
             "no code yet"
         );
         let elsewhere = Hash::of(b"the certificate of a machine between");
-        let code = code(&dir.join("server")).unwrap();
+        let code = code(&dir.path().join("server")).unwrap();
         let relayed = Request::Pair {
             proof: Secret::new(&code, elsewhere).asks(device),
             device,
@@ -2492,10 +2379,10 @@ mod test {
         let refused = remote.answer(relayed);
         assert_eq!(refused, Err("That is not the code.".to_owned()));
         let key = Arc::new(Mutex::new(Some(elsewhere)));
-        let granting = greeting(Response::Grant {
+        let granting = greeting(vec![Response::Grant {
             token: "token".into(),
             proof: elsewhere,
-        });
+        }]);
         let paired = pair(&Remote::keyed(&granting, key), device, &code);
         assert_eq!(paired, Err(IMPOSTOR.to_owned()));
         drop(service);
@@ -2503,62 +2390,11 @@ mod test {
     }
 
     #[test]
-    fn a_server_refusing_the_device_says_so() {
-        let dir = scratch("unpaired");
-        let service = Service::open(&dir.join("server")).unwrap();
-        let (_service, base) = listening(service);
-        let (tasks, device, keeper) = kept(&dir.join("device"));
-        let (reports, heard) = channel();
-        let remote = Remote::new(&base);
-        let mirror = Mirror::new(remote, tasks.clone(), reports, device);
-        let waiting = BTreeSet::from([Command::Pull]);
-        (0..2).for_each(|_| {
-            let failed = mirror.pass(&waiting, &mut 0, &mut Pace::default());
-            mirror.fell(&failed.unwrap_err());
-        });
-        let links: Vec<Reach> = heard
-            .try_iter()
-            .filter_map(|report| match report {
-                Report::Link(reach) => Some(reach),
-                _ => None,
-            })
-            .collect();
-        let refused = Reach::Refused(NOT_PAIRED.into());
-        assert_eq!(links, [Reach::Up, refused], "and not up again");
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_link_is_up_from_the_hello_not_from_the_whole_pass() {
-        let dir = scratch("hello");
-        let (tasks, device, keeper) = kept(&dir.join("device"));
-        let (reports, heard) = channel();
-        let remote = Remote::new(&fleeting());
-        let mirror = Mirror::new(remote, tasks.clone(), reports, device);
-        let waiting = BTreeSet::from([Command::Pull]);
-        let failed = mirror.pass(&waiting, &mut 0, &mut Pace::default());
-        mirror.fell(&failed.unwrap_err());
-        let links: Vec<Reach> = heard
-            .try_iter()
-            .filter_map(|report| match report {
-                Report::Link(reach) => Some(reach),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(links, [Reach::Up, Reach::Down]);
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn a_device_is_backed_up_once_paired_by_the_code_its_server_gave() {
-        let dir = scratch("paired");
-        let service = Service::open(&dir.join("server")).unwrap();
+        let dir = tempdir().unwrap();
+        let service = Service::open(&dir.path().join("server")).unwrap();
         let (service, base) = listening(service);
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let unpaired = mirrored(&base, &tasks, device);
         let refused = passed(&unpaired, &[Command::Pull], &mut 0).unwrap_err();
         assert_eq!(
@@ -2566,7 +2402,7 @@ mod test {
             Some(Again::Allowed),
             "not paired"
         );
-        let code = code(&dir.join("server")).unwrap();
+        let code = code(&dir.path().join("server")).unwrap();
         let remote = Remote::new(&base);
         let wrong = pair(&remote, device, "AAAAAAAA").unwrap_err();
         assert_eq!(wrong, "That is not the code.");
@@ -2580,37 +2416,26 @@ mod test {
         let (doc, _) = opened(&tasks);
         passed(&paired, &[Command::Push(doc)], &mut 0).unwrap();
         assert!(held(&service, doc).is_some(), "backed up");
-        drop((unpaired, paired, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_question_fails_only_when_the_server_refuses_it_for_good() {
-        let dir = scratch("refused");
-        let (_service, base) = served(&dir);
-        let (tasks, device, keeper) = kept(&dir.join("device"));
-        let (doc, mut live) = opened(&tasks);
-        let head = recut(&tasks, doc, &mut live, 100, Params::default(), 1);
-        let asked = sent(&tasks, doc, &mut live, head, 2);
-        let (reports, answers) = channel();
-        let mirror =
-            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
-        let answered = reported(&mirror, &[Command::Push(doc)], &answers);
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(dir.path());
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (asked, _) = asking(&tasks);
+        let (mirror, answers) = hearing(&base, &tasks, device);
+        let answered = reported(&mirror, &[Command::Push(asked.doc)], &answers);
         let failed = JobState::Failed("No model is set up.".into());
-        assert_eq!(
-            answered,
-            Some((asked, failed)),
-            "in the server's words"
-        );
+        assert_eq!(answered, (asked, failed), "in the server's words");
         let quiet = |when: Again| {
-            let (reports, answers) = channel();
-            let remote = Remote::new(&refusing(when));
-            let mirror = Mirror::new(remote, tasks.clone(), reports, device);
+            let (mirror, answers) = hearing(
+                &greeting(vec![Response::refused(when, "Busy."); 9]),
+                &tasks,
+                device,
+            );
             let passed = passed(&mirror, &[], &mut 0);
-            let told = answers
-                .try_iter()
-                .any(|report| matches!(report, Report::Answered(..)));
+            let told = told(&answers);
             (
                 passed
                     .err()
@@ -2626,26 +2451,19 @@ mod test {
             (Some(Again::Allowed), false),
             "the pass ends"
         );
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_question_is_answered_through_the_server_its_figures_kept() {
-        let dir = scratch("ask");
-        let (_service, base) = agent(&dir, answering("It is $x$."));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
-        let (doc, mut live) = opened(&tasks);
-        let params = Params::default();
-        let head = recut(&tasks, doc, &mut live, 100, params, 1);
-        let asked = sent(&tasks, doc, &mut live, head, 2);
-        let (reports, answers) = channel();
-        let mirror =
-            Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
+        let dir = tempdir().unwrap();
+        let (_service, base) = agent(dir.path(), answering("It is $x$."));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (asked, _) = asking(&tasks);
+        let doc = asked.doc;
+        let (mirror, answers) = hearing(&base, &tasks, device);
         let pushed = [Command::Push(doc)];
         let answered = reported(&mirror, &pushed, &answers);
-        let Some((answered, JobState::Done(answer))) = answered else {
+        let (answered, JobState::Done(answer)) = answered else {
             panic!("an answer: {answered:?}");
         };
         assert_eq!(answered, asked);
@@ -2674,41 +2492,31 @@ mod test {
         assert_eq!((since, tiers.len()), (0, 3));
         assert_eq!(tiers[2].tier, Tier::Strongest);
         assert_eq!(tiers[2].model, "model");
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     /// A server that cannot be reached fails every pass, and leaves the
     /// store open for the app's writing.
     #[test]
     fn an_unreachable_server_leaves_the_store_open() {
-        let dir = scratch("unreachable");
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, _) = written(&tasks, "Note", b"png".to_vec());
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        let (reports, _reports) = channel();
-        let remote = Remote::new(&plain(address));
-        let commands = Mirror::new(remote, tasks.clone(), reports, device)
-            .spawn(vec![Command::Push(doc)], 0);
+        let base = Address::parse("http://127.0.0.1:9").unwrap();
+        let mirror = mirrored(&base, &tasks, device);
+        let _commands = mirror.spawn(vec![Command::Push(doc)], 0);
         thread::sleep(Duration::from_secs(1));
         let loaded = ask(&tasks, |reply| Task::Load { reply, doc });
         assert!(
             matches!(loaded, Ok(Some(_))),
             "the store still answers the app"
         );
-        drop((commands, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_push_lands_after_the_acknowledgement_of_one_before_was_lost() {
-        let dir = scratch("lost");
-        let (service, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, png) = written(&tasks, "Lost", letter(1));
         let sent = outbox(&tasks, doc).unwrap();
         sent.hashes
@@ -2734,9 +2542,6 @@ mod test {
         let mirror = mirrored(&base, &tasks, device);
         passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
         let left = outbox(&tasks, doc);
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
         assert_eq!(
             left, None,
             "every push after it conflicts, for good"
@@ -2745,9 +2550,9 @@ mod test {
 
     #[test]
     fn backing_up_runs_only_while_paired_and_sends_the_deletes_left() {
-        let dir = scratch("backup");
-        let (_service, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, _) = written(&tasks, "Gone", letter(1));
         let mirror = mirrored(&base, &tasks, device);
         passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
@@ -2769,27 +2574,20 @@ mod test {
             ..unpaired
         };
         backup.start(&paired, Vec::new());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let left = iter::repeat_with(|| {
-            thread::sleep(Duration::from_millis(20));
+        until(|| {
             let resume = ask(&tasks, Task::Resume).unwrap();
-            resume.unwrap().1
-        })
-        .find(|left| left.is_empty() || Instant::now() > deadline);
-        assert_eq!(
-            left,
-            Some(Vec::new()),
-            "the server took the delete"
-        );
-        drop((backup, mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
+            resume
+                .unwrap()
+                .1
+                .is_empty()
+                .then_some(())
+        });
     }
 
     #[test]
     fn what_a_sync_thread_replaced_does_reaches_neither_store_nor_app() {
-        let dir = scratch("epoch");
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, png) = written(&tasks, "Epoch", letter(1));
         minted(&tasks, (doc, png), 1);
         tasks.send(Task::Epoch(1)).unwrap();
@@ -2827,16 +2625,13 @@ mod test {
         };
         replaced.tell(Report::Link(Reach::Up));
         assert!(heard.try_recv().is_err(), "the app told nothing");
-        drop((replaced, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_server_is_trusted_by_the_certificate_it_showed_first() {
-        let dir = scratch("pinned");
-        let (service, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let bond = Bond {
             token: Some("token".into()),
             address: base.clone(),
@@ -2848,21 +2643,17 @@ mod test {
         let (reports, _heard) = channel();
         let mut backup = Backup::new(tasks.clone(), reports, device);
         backup.start(&bond, Vec::new());
-        let path = dir.join("device").join("bond");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let pinned = iter::repeat_with(|| {
-            thread::sleep(Duration::from_millis(20));
-            let text = fs::read_to_string(&path).unwrap_or_default();
+        let path = dir
+            .path()
+            .join("device")
+            .join("bond");
+        let pinned = until(|| {
+            let text = fs::read_to_string(&path).ok()?;
             text.lines()
                 .nth(2)
                 .and_then(Hash::parse)
-        })
-        .find(|pin| pin.is_some() || Instant::now() > deadline);
-        assert_eq!(
-            pinned,
-            Some(Some(service.key())),
-            "the one it showed"
-        );
+        });
+        assert_eq!(pinned, service.key(), "the one it showed");
         let other = Some(Hash::of(b"another certificate"));
         let stranger = Remote::keyed(&base, Arc::new(Mutex::new(other)));
         let refused = query(&stranger, device, Request::Search("x".into()));
@@ -2871,16 +2662,13 @@ mod test {
             Err(UNTRUSTED.to_owned()),
             "another is not"
         );
-        drop((backup, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_document_waits_to_be_sent_until_the_server_takes_it() {
-        let dir = scratch("waiting");
-        let (_service, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, _) = written(&tasks, "Waiting", letter(1));
         let waiting = || {
             ask(&tasks, Task::Waiting)
@@ -2888,18 +2676,23 @@ mod test {
                 .unwrap()
         };
         assert_eq!(waiting(), 1, "never sent");
-        let mirror = mirrored(&base, &tasks, device);
+        let (mirror, heard) = hearing(&base, &tasks, device);
         passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
         assert_eq!(waiting(), 0, "taken");
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
+        let version = first(&heard, |report| match report {
+            Report::Synced(_, version) => Some(version),
+            _ => None,
+        });
+        assert_eq!(
+            version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
     }
 
     #[test]
     fn a_thread_run_again_starts_from_where_the_store_says() {
-        let dir = scratch("resumed");
-        let (tasks, device, keeper) = kept(&dir);
+        let dir = tempdir().unwrap();
+        let (_keeper, tasks, device) = kept(dir.path());
         let (doc, _) = written(&tasks, "Gone", letter(1));
         tasks
             .send(Task::Pulled(5))
@@ -2908,7 +2701,7 @@ mod test {
             .send(Task::Delete { doc })
             .unwrap();
         let mirror = mirrored(
-            &plain("127.0.0.1:9".parse().unwrap()),
+            &Address::parse("http://127.0.0.1:9").unwrap(),
             &tasks,
             device,
         );
@@ -2919,16 +2712,13 @@ mod test {
             Some((5, first)),
             "the cursor and the deletes left"
         );
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn an_acknowledgement_told_twice_skips_no_version() {
-        let dir = scratch("twice");
-        let (_service, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, png) = written(&tasks, "Twice", letter(1));
         minted(&tasks, (doc, png), 1);
         let mirror = mirrored(&base, &tasks, device);
@@ -2942,40 +2732,20 @@ mod test {
             .unwrap();
         minted(&tasks, (doc, png), 2);
         let left = outbox(&tasks, doc).expect("the second version");
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
         assert_eq!((left.sent, left.mints.len()), (1, 1));
     }
 
     #[test]
-    fn a_pass_that_loses_the_server_midway_is_tried_again() {
-        let dir = scratch("cut");
-        let (tasks, device, keeper) = kept(&dir);
-        let (doc, _) = written(&tasks, "Cut", letter(1));
-        let mirror = mirrored(&fleeting(), &tasks, device);
-        let pushed = passed(&mirror, &[Command::Push(doc)], &mut 0);
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
-        assert!(
-            pushed.is_err(),
-            "the push is dropped, never tried again"
-        );
-    }
-
-    #[test]
     fn a_file_the_device_cannot_stage_is_not_the_server_lost() {
-        let dir = scratch("unstaged");
-        let (_service, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, _) = written(&tasks, "Book", letter(2));
         let mirror = mirrored(&base, &tasks, device);
         passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        let (tasks, other, keeper) = kept(&dir.join("other"));
+        let (_keeper, tasks, other) = kept(&dir.path().join("other"));
         let tmp = dir
+            .path()
             .join("other")
             .join("objects")
             .join("tmp");
@@ -2984,9 +2754,6 @@ mod test {
         let mut cursor = 0;
         let pulled = passed(&mirror, &[Command::Pull], &mut cursor);
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
         assert!(pulled.is_ok(), "{pulled:?}");
         assert_ne!(
             cursor, 0,
@@ -2995,73 +2762,17 @@ mod test {
     }
 
     #[test]
-    fn a_server_lost_midway_through_a_pull_fails_the_pass() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let doc = DocID::new([7; 16]);
-        let head = Hash::of(b"a head the server never sends");
-        thread::spawn(move || {
-            let ours = Hello::ours(DeviceID::new([9; 16]));
-            let items = vec![Item::Head { doc, head }];
-            let answers = [
-                Response::Hello(ours),
-                Response::Feed {
-                    items: Items(items),
-                    next: 1,
-                },
-            ];
-            listener
-                .incoming()
-                .map_while(Result::ok)
-                .zip(answers)
-                .for_each(|(stream, response)| {
-                    answer(&stream, &seal(&Message::Response(response)));
-                });
-        });
-        let dir = scratch("lostpull");
-        let (tasks, device, keeper) = kept(&dir);
-        let mirror = mirrored(&plain(address), &tasks, device);
-        let mut cursor = 0;
-        let pulled = passed(&mirror, &[Command::Pull], &mut cursor);
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
-        assert!(
-            pulled.is_err(),
-            "the pass went through: {pulled:?}"
-        );
-    }
-
-    #[test]
     fn a_restore_fetches_a_book_once_whatever_its_versions() {
-        let dir = scratch("book");
-        let (_service, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let book = letter(3);
         let (doc, png) = written(&tasks, "Book", book.clone());
-        (0..4u8).for_each(|n| {
-            let minting = Minting {
-                print: Print::new([n + 1; 32]),
-                message: format!("Version {n}"),
-                tree: holding(png),
-                bump: Bump::Minor,
-                seq: 2 + u64::from(n),
-                next: 3,
-            };
-            ask(&tasks, |reply| Task::Mint {
-                reply,
-                minting,
-                doc,
-            })
-            .unwrap()
-            .unwrap();
-        });
+        (1..=4).for_each(|n| drop(minted(&tasks, (doc, png), n)));
         let mirror = mirrored(&base, &tasks, device);
         passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
         assert_eq!(outbox(&tasks, doc), None, "backed up");
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        let (tasks, other, keeper) = kept(&dir.join("other"));
+        let (_keeper, tasks, other) = kept(&dir.path().join("other"));
         let (proxy, inbox) = channel();
         let copies = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&copies);
@@ -3095,18 +2806,11 @@ mod test {
         passed(&mirror, &[Command::Pull], &mut 0).unwrap();
         drop(mirror);
         forward.join().unwrap();
-        drop(tasks);
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
-        let restored = filed
-            .try_iter()
-            .find_map(|report| match report {
-                Report::Filed(_, meta) => Some(meta),
-                _ => None,
-            });
-        let Some(meta) = restored else {
-            panic!("nothing restored");
-        };
+        let meta = first(&filed, |report| match report {
+            Report::Filed(_, meta) => Some(meta),
+            _ => None,
+        })
+        .expect("restored");
         assert_eq!((meta.mints.len(), meta.pages), (4, Some(3)));
         assert_eq!(
             copies.load(Ordering::Relaxed),
@@ -3117,9 +2821,9 @@ mod test {
 
     #[test]
     fn a_note_deleted_offline_stays_deleted_after_a_restart() {
-        let dir = scratch("back");
-        let (_service, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, png) = written(&tasks, "Diary", letter(1));
         let mirror = mirrored(&base, &tasks, device);
         let mut cursor = 0;
@@ -3130,9 +2834,8 @@ mod test {
         tasks
             .send(Task::Delete { doc })
             .unwrap();
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        let store = Store::open(&dir.join("device")).unwrap();
+        drop((mirror, tasks, keeper));
+        let store = Store::open(&dir.path().join("device")).unwrap();
         let docs: Vec<DocID> = store
             .catalog()
             .into_iter()
@@ -3146,41 +2849,33 @@ mod test {
         let pushes = docs.into_iter().map(Command::Push);
         let first: Vec<Command> = pushes.chain(deletes).collect();
         let (tasks, inbox) = channel();
-        let keeper = thread::spawn(move || store.run(inbox));
-        let (reports, filed) = channel();
-        let remote = Remote::new(&base);
-        let sync = Mirror::new(remote, tasks.clone(), reports, device)
-            .spawn(first, cursor);
-        let path = dir.join("device").join("cursor");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let pulled = || {
+        thread::spawn(move || store.run(inbox));
+        let (mirror, filed) = hearing(&base, &tasks, device);
+        let _commands = mirror.spawn(first, cursor);
+        let path = dir
+            .path()
+            .join("device")
+            .join("cursor");
+        until(|| {
             let text = fs::read_to_string(&path).unwrap();
-            text.lines()
-                .next()
-                .map(str::to_owned)
-        };
-        while pulled() == Some(cursor.to_string()) {
-            assert!(Instant::now() < deadline, "no pull");
-            thread::sleep(Duration::from_millis(20));
-        }
+            let pulled = text.lines().next()? != cursor.to_string();
+            pulled.then_some(())
+        });
         let back = filed
             .try_iter()
             .find_map(|report| match report {
                 Report::Filed(_, meta) => Some(meta.title),
                 _ => None,
             });
-        drop((sync, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
         assert_eq!(back, None, "the deleted note came back");
     }
 
     #[test]
     fn a_new_server_takes_every_note_again() {
-        let dir = scratch("moved");
-        let (_old, first) = served(&dir.join("old"));
-        let (new, second) = served(&dir.join("new"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let dir = tempdir().unwrap();
+        let (_old, first) = served(&dir.path().join("old"));
+        let (new, second) = served(&dir.path().join("new"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, png) = written(&tasks, "Moved", letter(1));
         let old = mirrored(&first, &tasks, device);
         passed(&old, &[Command::Push(doc)], &mut 0).unwrap();
@@ -3188,9 +2883,6 @@ mod test {
         let moved = mirrored(&second, &tasks, device);
         passed(&moved, &[Command::Push(doc)], &mut 0).unwrap();
         let head = held(&new, doc);
-        drop((old, moved, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
         assert!(
             head.is_some(),
             "the new server never gets the note"
@@ -3199,46 +2891,11 @@ mod test {
 
     #[test]
     fn a_library_backs_up_and_restores_with_its_cards_and_versions() {
-        let dir = env::temp_dir().join(format!("sync-push-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let (service, base) = served(&dir.join("server"));
-        let store = Store::open(&dir.join("device")).unwrap();
-        let device = store.device();
-        let (tasks, inbox) = channel();
-        let keeper = thread::spawn(move || store.run(inbox));
-        let doc = fresh();
-        let meta = Meta {
-            title: "Synced".into(),
-            ext: Ext::default(),
-            synced: None,
-            root: Root::Canvas,
-            links: Vec::new(),
-            mints: Vec::new(),
-            created: Stamp(1),
-            opened: Stamp(1),
-            hidden: false,
-            locked: false,
-            pages: None,
-            last: None,
-        };
-        tasks
-            .send(Task::Create {
-                meta,
-                tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
-                next: 1,
-                doc,
-            })
-            .unwrap();
-        let png = ask(&tasks, |reply| Task::Put {
-            bytes: letter(2),
-            reply,
-        })
-        .unwrap()
-        .unwrap();
-        draw(&tasks, doc, (1, png));
-        let (reports, _filed) = channel();
-        let remote = Remote::new(&base);
-        let mirror = Mirror::new(remote, tasks.clone(), reports, device);
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, png) = written(&tasks, "Synced", letter(2));
+        let (mirror, _filed) = hearing(&base, &tasks, device);
         let sync = mirror.spawn(vec![Command::Push(doc)], 0);
         settled(&tasks, doc);
         assert!(
@@ -3246,21 +2903,7 @@ mod test {
             "the file went with its tree"
         );
         draw(&tasks, doc, (2, png));
-        let minting = Minting {
-            print: Print::new([1; 32]),
-            message: "First".into(),
-            tree: holding(png),
-            bump: Bump::Minor,
-            next: 3,
-            seq: 2,
-        };
-        let mints = ask(&tasks, |reply| Task::Mint {
-            reply,
-            minting,
-            doc,
-        })
-        .unwrap()
-        .unwrap();
+        let mints = minted(&tasks, (doc, png), 1);
         let changes = vec![Change::Hidden(true)];
         tasks
             .send(Task::Entry { changes, doc })
@@ -3268,13 +2911,8 @@ mod test {
         sync.send(Command::Push(doc))
             .unwrap();
         settled(&tasks, doc);
-        let Response::Feed { items, .. } =
-            service.handle(Request::Feed(0, false))
-        else {
-            panic!("a feed");
-        };
+        let items = fed(&service);
         let heads: Vec<Hash> = items
-            .0
             .iter()
             .filter_map(|item| match item {
                 Item::Head { head, .. } => Some(*head),
@@ -3291,9 +2929,8 @@ mod test {
             mints: mints.clone(),
             doc,
         };
-        assert!(items.0.contains(&versions));
+        assert!(items.contains(&versions));
         let card = items
-            .0
             .iter()
             .rev()
             .find_map(|item| match item {
@@ -3301,32 +2938,16 @@ mod test {
                 _ => None,
             });
         assert_eq!(card, Some(true));
-        let latest = ask(&tasks, |reply| Task::Outbox { reply, doc }).unwrap();
-        assert_eq!(latest, Some(None), "nothing left to push");
+        assert_eq!(outbox(&tasks, doc), None, "nothing left to push");
         let tree = load(&tasks, doc).doc.tree();
-        drop((sync, tasks));
-        keeper.join().unwrap();
-
-        let store = Store::open(&dir.join("other")).unwrap();
-        let other = store.device();
-        let (tasks, inbox) = channel();
-        let keeper = thread::spawn(move || store.run(inbox));
-        let (reports, filed) = channel();
-        let remote = Remote::new(&base);
-        let mirror = Mirror::new(remote, tasks.clone(), reports, other);
-        let sync = mirror.spawn(Vec::new(), 0);
-        let restored = iter::from_fn(|| {
-            filed
-                .recv_timeout(Duration::from_secs(20))
-                .ok()
-        })
-        .find_map(|report| match report {
+        let (_keeper, tasks, other) = kept(&dir.path().join("other"));
+        let (mirror, filed) = hearing(&base, &tasks, other);
+        let _sync = mirror.spawn(Vec::new(), 0);
+        let (restored, meta) = first(&filed, |report| match report {
             Report::Filed(doc, meta) => Some((doc, meta)),
             _ => None,
-        });
-        let Some((restored, meta)) = restored else {
-            panic!("nothing restored");
-        };
+        })
+        .expect("restored");
         assert_eq!(restored, doc);
         assert!(meta.hidden);
         assert_eq!(meta.mints, mints);
@@ -3341,14 +2962,64 @@ mod test {
             Some(Vec::new()),
             "files and versions"
         );
-        let outbox = ask(&tasks, |reply| Task::Outbox { reply, doc });
+        assert_eq!(outbox(&tasks, doc), None, "nothing to push back");
+    }
+
+    /// What `heard` holds of how the link went.
+    fn links(heard: &Receiver<Report>) -> Vec<Reach> {
+        heard
+            .try_iter()
+            .filter_map(|report| match report {
+                Report::Link(reach) => Some(reach),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_server_refusing_the_device_says_so() {
+        let dir = tempdir().unwrap();
+        let service = Service::open(&dir.path().join("server")).unwrap();
+        let (_service, base) = listening(service);
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        let waiting = BTreeSet::from([Command::Pull]);
+        (0..2).for_each(|_| {
+            let failed = mirror.pass(&waiting, &mut 0, &mut Pace::default());
+            mirror.fell(&failed.unwrap_err());
+        });
+        let refused = Reach::Refused(NOT_PAIRED.into());
         assert_eq!(
-            outbox.unwrap(),
-            Some(None),
-            "nothing to push back"
+            links(&heard),
+            [Reach::Up, refused],
+            "and not up again"
         );
-        drop((sync, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_server_lost_midway_fails_the_pass_the_link_up_until_then() {
+        let dir = tempdir().unwrap();
+        let (_keeper, tasks, device) = kept(dir.path());
+        let (doc, _) = written(&tasks, "Cut", letter(1));
+        let head = Hash::of(b"a head the server never sends");
+        let items = vec![Item::Head { doc, head }];
+        [
+            (Command::Push(doc), Vec::new()),
+            (Command::Pull, Vec::new()),
+            (
+                Command::Pull,
+                vec![Response::Feed {
+                    items: Items(items),
+                    next: 1,
+                }],
+            ),
+        ]
+        .into_iter()
+        .for_each(|(command, answers)| {
+            let (mirror, heard) = hearing(&greeting(answers), &tasks, device);
+            let failed = passed(&mirror, &[command], &mut 0);
+            mirror.fell(&failed.expect_err("dropped, never tried again"));
+            assert_eq!(links(&heard), [Reach::Up, Reach::Down]);
+        });
     }
 }

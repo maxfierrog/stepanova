@@ -975,6 +975,39 @@ mod test {
         doc
     }
 
+    /// A question cut and sent, its answer awaited.
+    fn pending() -> Doc {
+        staged(vec![
+            Stage::Cut(cut(556)),
+            Stage::Pending {
+                version: Hash::of(b"version"),
+                cut: cut(556),
+                ticket: Hash::of(b"ticket"),
+            },
+        ])
+    }
+
+    /// `pending`, its question answered in one paragraph of `words`.
+    fn answered(pending: &Doc, words: &str) -> Doc {
+        let answer = Answer {
+            reply: Reply {
+                blocks: vec![Block::Para(vec![Inline::Text(words.into())])],
+                source: words.into(),
+            },
+            label: "balanced · medium".into(),
+            context: Hash::of(b"context"),
+        };
+        let mut doc = pending.clone();
+        let edit = session::answer(&doc, &Hash::of(b"ticket"), answer);
+        doc.apply(&edit.unwrap()).unwrap();
+        doc
+    }
+
+    /// The turns of `doc`, laid out afresh, nothing told of them.
+    fn drawn(doc: &Doc) -> Turns {
+        Turns::new(doc, None, &Heard::new()).unwrap()
+    }
+
     /// Where `turns`' boxes sit on a Paper Pro's screen at fit width: the
     /// top and foot of each, and whether it is outlined.
     fn shown(turns: &Turns) -> Vec<(i32, i32, bool)> {
@@ -1047,7 +1080,7 @@ mod test {
 
     #[test]
     fn a_new_session_is_one_open_turn_reaching_past_the_screen() {
-        let turns = Turns::new(&blank(), None, &Heard::new()).unwrap();
+        let turns = drawn(&blank());
         assert_eq!(
             shown(&turns),
             [(60, 2180, true)],
@@ -1073,7 +1106,7 @@ mod test {
             at: 0,
         })
         .unwrap();
-        let turns = Turns::new(&doc, None, &Heard::new()).unwrap();
+        let turns = drawn(&doc);
         assert_eq!(
             shown(&turns),
             [(60, 60 + OPEN as i32 + ROOM as i32, true)]
@@ -1082,15 +1115,7 @@ mod test {
 
     #[test]
     fn what_is_told_of_a_question_shows_under_it_while_it_holds() {
-        let ticket = Hash::of(b"ticket");
-        let pending = staged(vec![
-            Stage::Cut(cut(556)),
-            Stage::Pending {
-                version: Hash::of(b"version"),
-                cut: cut(556),
-                ticket,
-            },
-        ]);
+        let pending = pending();
         let label = |heard: &Heard| {
             let turns = Turns::new(&pending, None, heard).unwrap();
             match &turns.bubbles[1].inside {
@@ -1099,7 +1124,8 @@ mod test {
             }
         };
         let asked = cut(556).params.label();
-        let unbacked = Heard::from([(GlyphID(1), Told::Unbacked(ticket))]);
+        let unbacked =
+            Heard::from([(GlyphID(1), Told::Unbacked(Hash::of(b"ticket")))]);
         let waits = format!("{asked} · waiting to back up");
         assert_eq!(label(&unbacked), waits);
         let other = Told::Unbacked(Hash::of(b"another ticket"));
@@ -1124,16 +1150,8 @@ mod test {
 
     #[test]
     fn a_sent_turn_closes_under_its_cut_over_the_sheet_awaiting_its_answer() {
-        let ticket = Hash::of(b"ticket");
-        let pending = staged(vec![
-            Stage::Cut(cut(556)),
-            Stage::Pending {
-                version: Hash::of(b"version"),
-                cut: cut(556),
-                ticket,
-            },
-        ]);
-        let turns = Turns::new(&pending, None, &Heard::new()).unwrap();
+        let pending = pending();
+        let turns = drawn(&pending);
         assert_eq!(
             shown(&turns),
             [(60, 671, true), (687, 847, false)],
@@ -1154,32 +1172,13 @@ mod test {
 
     #[test]
     fn an_answer_is_set_on_a_sheet_as_tall_as_its_text() {
-        let ticket = Hash::of(b"ticket");
-        let pending = staged(vec![
-            Stage::Cut(cut(556)),
-            Stage::Pending {
-                version: Hash::of(b"version"),
-                cut: cut(556),
-                ticket,
-            },
-        ]);
+        let pending = pending();
         let words = "Cover the set with countably many intervals and add up \
                      their lengths, again and again and again and again.";
-        let blocks = vec![Block::Para(vec![Inline::Text(words.into())])];
-        let answer = Answer {
-            reply: Reply {
-                source: words.into(),
-                blocks,
-            },
-            label: "balanced · medium".into(),
-            context: Hash::of(b"context"),
-        };
-        let mut doc = pending.clone();
-        let edit = session::answer(&doc, &ticket, answer).unwrap();
-        doc.apply(&edit).unwrap();
-        let turns = Turns::new(&doc, None, &Heard::new()).unwrap();
+        let doc = answered(&pending, words);
+        let turns = drawn(&doc);
         let back = Turns::new(&pending, Some(&turns), &Heard::new()).unwrap();
-        let fresh = Turns::new(&pending, None, &Heard::new()).unwrap();
+        let fresh = drawn(&pending);
         assert!(back == fresh, "kept only while still answered");
         let sheet = &turns.bubbles[1];
         let tall = held(sheet).1.height;
@@ -1196,28 +1195,8 @@ mod test {
 
     #[test]
     fn a_highlighter_across_an_answer_marks_its_words() {
-        let ticket = Hash::of(b"ticket");
-        let mut doc = staged(vec![
-            Stage::Cut(cut(556)),
-            Stage::Pending {
-                version: Hash::of(b"version"),
-                cut: cut(556),
-                ticket,
-            },
-        ]);
-        let words = "Cover the set with intervals.";
-        let blocks = vec![Block::Para(vec![Inline::Text(words.into())])];
-        let answer = Answer {
-            reply: Reply {
-                source: words.into(),
-                blocks,
-            },
-            label: "balanced · medium".into(),
-            context: Hash::of(b"context"),
-        };
-        doc.apply(&session::answer(&doc, &ticket, answer).unwrap())
-            .unwrap();
-        let turns = Turns::new(&doc, None, &Heard::new()).unwrap();
+        let mut doc = answered(&pending(), "Cover the set with intervals.");
+        let turns = drawn(&doc);
         let sheet = &turns.bubbles[1];
         let (id, flow) = held(sheet);
         let (first, _) = turns
@@ -1253,7 +1232,7 @@ mod test {
             at,
         })
         .expect("a reply takes it");
-        let marked = Turns::new(&doc, None, &Heard::new()).unwrap();
+        let marked = drawn(&doc);
         let bands = marked.bands(&marked.bubbles[1]);
         let [(banded, band)] = &bands[..] else {
             panic!("one band: {bands:?}");
@@ -1307,7 +1286,7 @@ mod test {
     #[test]
     fn an_open_turn_takes_writing_in_its_own_space() {
         let doc = blank();
-        let turns = Turns::new(&doc, None, &Heard::new()).unwrap();
+        let turns = drawn(&doc);
         let mut note = Note::open(doc, Some(turns.shared()));
         assert!(note.add(stroke(200)).is_some());
         assert_eq!(note.doc().kids(GlyphID(1)).len(), 1);

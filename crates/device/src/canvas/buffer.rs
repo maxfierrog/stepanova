@@ -125,7 +125,7 @@ fn portal(tree: &Tree) -> Option<&Portal> {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     use stepanova_core::glyph::Body;
@@ -150,7 +150,7 @@ mod test {
     use stepanova_core::version::Stamp;
 
     /// A portal of a short stroke at `x`, linked if `linked`.
-    fn taken(x: i64, linked: bool) -> Tree {
+    pub(crate) fn taken(x: i64, linked: bool) -> Tree {
         let spot = |x: i64| Spot {
             at: Point::new(Sp(x), Sp(100)),
             pressure: 100,

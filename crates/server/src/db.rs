@@ -591,30 +591,23 @@ fn record(step: &Transaction<'_>, doc: DocID, item: &Item) -> Result<i64> {
 mod test {
     use super::*;
 
-    use std::env;
-    use std::fs;
-    use std::process;
+    use tempfile::tempdir;
 
     #[test]
     fn tables_from_before_layouts_are_refused() {
-        let dir = env::temp_dir().join(format!("layout-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("server.db");
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(TABLES);
         assert!(Db::open(&path).is_ok() && Db::open(&path).is_ok());
         let old = Connection::open(&path).unwrap();
         old.pragma_update(None, "user_version", 0)
             .unwrap();
         assert!(Db::open(&path).is_err());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_head_is_stale_until_indexed() {
-        let dir = env::temp_dir().join(format!("stale-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let mut db = Db::open(&dir.join("server.db")).unwrap();
+        let dir = tempdir().unwrap();
+        let mut db = Db::open(&dir.path().join("server.db")).unwrap();
         let (doc, head) = (DocID::new([1; 16]), Hash::of(b"head"));
         db.set(doc, head).unwrap();
         assert_eq!(db.stale().unwrap(), [(doc, head)]);
@@ -633,15 +626,12 @@ mod test {
             (found[0].0, &found[0].1),
             (doc, &vec![GlyphID(1)])
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn usage_adds_up_by_tier_from_a_day_on() {
-        let dir = env::temp_dir().join(format!("usage-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let mut db = Db::open(&dir.join("server.db")).unwrap();
+        let dir = tempdir().unwrap();
+        let mut db = Db::open(&dir.path().join("server.db")).unwrap();
         db.used(10, Tier::Fast, 100)
             .unwrap();
         db.used(12, Tier::Fast, 20)
@@ -663,6 +653,5 @@ mod test {
             (Tier::Fast, 123),
             "the earlier day too"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }

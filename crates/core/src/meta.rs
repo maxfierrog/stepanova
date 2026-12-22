@@ -409,7 +409,6 @@ mod test {
 
     use crate::codec::open;
     use crate::codec::seal;
-    use crate::geom::Sp;
 
     #[test]
     fn a_card_takes_only_the_fields_it_is_told_to() {
@@ -447,56 +446,14 @@ mod test {
     }
 
     #[test]
-    fn meta_round_trips_with_any_title() {
-        let meta = Meta {
-            links: Vec::new(),
-            synced: None,
-            root: Root::Canvas,
-            title: "Note, 20 Dec 2026 · ✎".into(),
-            ext: Ext::default(),
-            mints: Vec::new(),
-            created: Stamp(1),
-            opened: Stamp(2),
-            hidden: false,
-            locked: false,
-            pages: None,
-            last: None,
-        };
-        assert_eq!(open::<Meta>(&seal(&meta)), Ok(meta.clone()));
-        let origin = Point::new(Sp(-5), Sp(1 << 40));
-        let flagged = Meta {
-            last: Some(Last {
-                page: Some(3),
-                zoom: 70,
-                origin,
-            }),
-            pages: Some(608),
-            hidden: true,
-            locked: true,
-            ..meta
-        };
-        assert_eq!(open::<Meta>(&seal(&flagged)), Ok(flagged));
-    }
-
-    #[test]
     fn versions_this_build_cannot_read_survive_a_rewrite() {
         [vec![0], vec![1, 9], vec![2]]
             .into_iter()
             .for_each(|value| {
                 let ext = Ext::default().with(MINTS, value);
                 let meta = Meta {
-                    links: Vec::new(),
-                    synced: None,
-                    root: Root::Canvas,
-                    title: "Kept".into(),
                     ext: ext.clone(),
-                    mints: Vec::new(),
-                    created: Stamp(1),
-                    opened: Stamp(2),
-                    hidden: false,
-                    locked: false,
-                    pages: None,
-                    last: None,
+                    ..Meta::new("Kept".into(), Stamp(1))
                 };
                 let again = open::<Meta>(&seal(&meta)).unwrap();
                 assert_eq!(again.ext, ext);

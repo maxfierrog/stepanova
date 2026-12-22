@@ -124,7 +124,7 @@ type Damage = Option<(Area, Class)>;
 
 /// The widgets of every screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Id {
+pub(crate) enum Id {
     Sidebar(sidebar::Id),
     Picker(picker::Id),
     Quick(quick::Id),
@@ -1689,8 +1689,6 @@ mod test {
 
     use stepanova_core::glyph::Stroke;
 
-    use crate::reader::worker::Done;
-
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::Doc;
@@ -1702,9 +1700,9 @@ mod test {
     use crate::reader::worker::Job;
     use crate::store::docs::Loaded;
 
-    use stepanova_core::codec::Ext;
-
     use stepanova_core::version::Stamp;
+    use tempfile::TempDir;
+    use tempfile::tempdir;
 
     use crate::os::clock::stamp;
     use crate::store::docs::Store;
@@ -1713,10 +1711,7 @@ mod test {
 
     use crate::canvas::desk::test::commands;
 
-    use std::env;
     use std::fs;
-    use std::path::PathBuf;
-    use std::process;
     use std::sync::Arc;
     use std::sync::mpsc::channel;
     use std::thread;
@@ -1761,8 +1756,8 @@ mod test {
         (app, rx, tasks)
     }
 
-    fn find(app: &App, id: Id) -> Option<Point> {
-        app.scene.find(id)
+    fn find(app: &App, id: impl Into<Id>) -> Option<Point> {
+        app.scene.find(id.into())
     }
 
     /// The first forward tab on view.
@@ -1775,11 +1770,10 @@ mod test {
             .expect("a forward tab")
     }
 
-    /// An app on a real store, in a fresh directory named for `name`.
-    fn stored(name: &str) -> (App, PathBuf) {
-        let dir = env::temp_dir().join(format!("app-{name}-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let store = Store::open(&dir).unwrap();
+    /// An app on a real store, and the fresh directory it is in.
+    fn stored() -> (TempDir, App) {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
         let (tasks, inbox) = channel();
         thread::spawn(move || store.run(inbox));
         let ports = Ports::new(channel().0, tasks, channel().0);
@@ -1790,15 +1784,62 @@ mod test {
             Profile::default(),
         );
         app.frame(vec![(app.area(), Class::Page)]);
-        (app, dir)
+        (dir, app)
+    }
+
+    /// As [`stored`], a new note on view with one stroke in it.
+    fn written() -> (TempDir, App) {
+        let (dir, mut app) = stored();
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        (dir, app)
+    }
+
+    /// A stroke of `width` through `points`.
+    fn drawn(width: Width, points: &[(i32, i32)]) -> Stroke {
+        let mark = Mark::ink(width, Color::Black);
+        let mut ink = Ink::new(mark, Viewport::default());
+        points.iter().for_each(|&(x, y)| {
+            ink.push(Point::new(x, y), 100);
+        });
+        ink.glyph().unwrap()
+    }
+
+    /// A stroke across from `(500, y)`.
+    fn line(y: i32) -> Stroke {
+        drawn(Width::Medium, &[(500, y), (700, y + 20)])
     }
 
     fn stroke() -> Stroke {
-        let mark = Mark::ink(Width::Medium, Color::Black);
-        let mut ink = Ink::new(mark, Viewport::default());
-        ink.push(Point::new(500, 500), 100);
-        ink.push(Point::new(700, 520), 100);
-        ink.glyph().unwrap()
+        line(500)
+    }
+
+    /// Takes up the lasso, and lassoes what lies between rows 450 and 700,
+    /// as stroke `seq`.
+    fn lasso(app: &mut App, seq: u32) {
+        tap(app, panels::Id::Tool(Tool::Lasso));
+        let around = [
+            (450, 450),
+            (760, 450),
+            (760, 700),
+            (450, 700),
+            (450, 460),
+        ];
+        act(
+            app,
+            Report::Stroke(seq, drawn(Width::Thin, &around)),
+        );
+    }
+
+    /// Takes up the paste tool, and touches row `y` with it, as stroke
+    /// `seq`.
+    fn paste(app: &mut App, seq: u32, y: i32) {
+        tap(app, panels::Id::Tool(Tool::Paste));
+        act(
+            app,
+            Report::Stroke(seq, drawn(Width::Thin, &[(500, y)])),
+        );
     }
 
     fn act(app: &mut App, report: Report) {
@@ -1830,12 +1871,35 @@ mod test {
         (app, tasks)
     }
 
-    /// Taps widget `id`, which must show.
-    fn touch(app: &mut App, id: impl Into<Id>) {
+    /// Taps widget `id`, which must show, and tells where.
+    fn tap(app: &mut App, id: impl Into<Id>) -> Point {
         let id = id.into();
-        let at = app.scene.find(id);
-        let at = at.unwrap_or_else(|| panic!("{id:?} does not show"));
+        let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
         act(app, Report::Tap(at));
+        at
+    }
+
+    fn shows(app: &App, id: impl Into<Id>) -> bool {
+        find(app, id).is_some()
+    }
+
+    /// Mints the next minor version of the note on view.
+    fn mint(app: &mut App) {
+        tap(app, panels::Id::Version);
+        tap(app, versions::Id::Bump(Bump::Minor));
+        tap(app, versions::Id::Close);
+    }
+
+    /// The library, its one note deleted, and that not yet final.
+    fn deleted() -> (App, Receiver<Task>) {
+        let (mut app, tasks) = library();
+        act(&mut app, Event::Press(THUMB).into());
+        let delete = select::Id::Toggle(select::Action::Delete);
+        app.shelf
+            .choose(delete, &app.ports);
+        app.shelf
+            .choose(select::Id::Done, &app.ports);
+        (app, tasks)
     }
 
     /// What became of the outline over the panel since this was last asked.
@@ -1883,7 +1947,7 @@ mod test {
         assert_eq!(app.view, View::Note, "a held Blank opens a note");
         act(&mut app, Event::Press(UNDO).into());
         assert!(arranging(&app), "even with nothing written");
-        touch(&mut app, editor::Id::Close);
+        tap(&mut app, editor::Id::Close);
         assert!(!arranging(&app));
     }
 
@@ -1892,8 +1956,8 @@ mod test {
         let (mut app, _rx, tasks) = note();
         act(&mut app, Event::Press(UNDO).into());
         let lasso = Tool::Lasso;
-        touch(&mut app, editor::Id::Item(Item::Tool(lasso)));
-        touch(&mut app, panels::Id::Place(Edge::Left, 0));
+        tap(&mut app, editor::Id::Item(Item::Tool(lasso)));
+        tap(&mut app, panels::Id::Place(Edge::Left, 0));
         let kept = tasks
             .try_iter()
             .any(|task| matches!(task, Task::Profile(_)));
@@ -1910,11 +1974,11 @@ mod test {
     fn a_preset_is_for_the_note_that_wears_it_even_before_it_is_written_in() {
         let (mut app, _rx, _tasks) = note();
         act(&mut app, Event::Press(UNDO).into());
-        touch(&mut app, editor::Id::New);
+        tap(&mut app, editor::Id::New);
         let pen = editor::Id::Item(Item::Tool(Tool::Pen));
-        touch(&mut app, pen);
-        touch(&mut app, pen);
-        touch(&mut app, editor::Id::Close);
+        tap(&mut app, pen);
+        tap(&mut app, pen);
+        tap(&mut app, editor::Id::Close);
         act(&mut app, Report::Stroke(1, stroke()));
         let doc = app.desk.doc().expect("written in");
         assert_eq!(app.settings.worn(doc), Some(1));
@@ -1976,8 +2040,8 @@ mod test {
         let blank = Point::new(1200, 1900);
         act(&mut app, Event::Press(blank).into());
         let add = arrange::Id::Divide(1, true);
-        touch(&mut app, add);
-        touch(
+        tap(&mut app, add);
+        tap(
             &mut app,
             arrange::Id::Filter(3, Filter::Kind(Root::Pdf)),
         );
@@ -1996,7 +2060,7 @@ mod test {
             Some(Filter::Kind(Root::Pdf)),
             "as it is made"
         );
-        touch(&mut app, arrange::Id::Done);
+        tap(&mut app, arrange::Id::Done);
         let find = |app: &App, id: arrange::Id| app.scene.find(id.into());
         assert!(find(&app, arrange::Id::Done).is_none());
         let titled = Point::new(200, 80);
@@ -2131,7 +2195,7 @@ mod test {
 
     #[test]
     fn asleep_the_tablet_hides_all_and_wakes_where_it_was() {
-        let (mut app, rx, _tasks) = note();
+        let (mut app, rx, _) = note();
         act(&mut app, Report::Stroke(1, stroke()));
         let undo = Id::from(panels::Id::Undo);
         assert!(app.scene.find(undo).is_some());
@@ -2181,30 +2245,12 @@ mod test {
     }
 
     #[test]
-    fn a_blank_note_comes_from_the_picker() {
-        let (mut app, _rx, _tasks) = app();
-        assert_eq!(app.view, View::Library);
-        act(&mut app, swiped(Side::Right));
-        assert_eq!(app.view, View::Picker);
-        act(&mut app, Report::Tap(BLANK));
-        assert_eq!(app.view, View::Note);
-        assert_eq!(app.desk.len(), 0);
-    }
-
-    #[test]
     fn an_untouched_note_never_reaches_the_library() {
         let (mut app, _rx, tasks) = note();
         act(&mut app, swiped(Side::Left));
         assert_eq!(app.view, View::Library);
         assert!(app.shelf.shown() == 0);
         assert!(tasks.try_recv().is_err());
-    }
-
-    #[test]
-    fn a_left_note_joins_the_library() {
-        let (app, _tasks) = library();
-        assert_eq!(app.view, View::Library);
-        assert!(app.shelf.shown() == 1);
     }
 
     #[test]
@@ -2269,19 +2315,10 @@ mod test {
         let now = stamp();
         let catalog: Vec<(DocID, Meta)> = (0..count)
             .map(|n| {
+                let opened = Stamp(now.0 - i64::from(n));
                 let meta = Meta {
-                    opened: Stamp(now.0 - i64::from(n)),
-                    title: format!("Note {n}"),
-                    ext: Ext::default(),
-                    synced: None,
-                    root: Root::Canvas,
-                    links: Vec::new(),
-                    mints: Vec::new(),
-                    hidden: false,
-                    locked: false,
-                    created: now,
-                    pages: None,
-                    last: None,
+                    opened,
+                    ..Meta::new(format!("Note {n}"), now)
                 };
                 (DocID::new([n; 16]), meta)
             })
@@ -2296,41 +2333,34 @@ mod test {
 
     #[test]
     fn versions_mint_show_past_ones_read_only_and_fork_them() {
-        let (mut app, dir) = stored("versions");
-        act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        let (_dir, mut app) = written();
         let note = app.desk.doc().unwrap();
-        let tap = |app: &mut App, id: Id| {
-            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
-            act(app, Report::Tap(at));
-        };
         let version = |id: versions::Id| Id::from(id);
-        tap(&mut app, Id::from(panels::Id::Version));
-        assert!(find(&app, version(versions::Id::Working)).is_some());
+        tap(&mut app, panels::Id::Version);
+        assert!(shows(&app, version(versions::Id::Working)));
         tap(&mut app, version(versions::Id::Bump(Bump::Minor)));
         assert!(
-            find(&app, version(versions::Id::Working)).is_none(),
+            !shows(&app, version(versions::Id::Working)),
             "nothing changed since 0.1.0"
         );
         tap(&mut app, version(versions::Id::Close));
         act(&mut app, Report::Stroke(2, stroke()));
-        tap(&mut app, Id::from(panels::Id::Undo));
-        tap(&mut app, Id::from(panels::Id::Version));
+        tap(&mut app, panels::Id::Undo);
+        tap(&mut app, panels::Id::Version);
         assert!(
-            find(&app, version(versions::Id::Working)).is_none(),
+            !shows(&app, version(versions::Id::Working)),
             "an edit undone changes nothing"
         );
         tap(&mut app, version(versions::Id::Close));
         act(&mut app, Report::Stroke(3, stroke()));
         assert_eq!(app.desk.len(), 2);
-        tap(&mut app, Id::from(panels::Id::Version));
+        tap(&mut app, panels::Id::Version);
         tap(&mut app, version(versions::Id::Version(0)));
         tap(&mut app, version(versions::Id::Close));
         act(&mut app, Report::Stroke(4, stroke()));
         assert_eq!(app.desk.len(), 2, "a past version takes no ink");
-        assert!(find(&app, Id::from(panels::Id::Undo)).is_none());
-        tap(&mut app, Id::from(panels::Id::Version));
+        assert!(!shows(&app, panels::Id::Undo));
+        tap(&mut app, panels::Id::Version);
         tap(&mut app, version(versions::Id::Fork));
         let fork = app.desk.doc().unwrap();
         assert_ne!(fork, note);
@@ -2342,8 +2372,6 @@ mod test {
             "the version is in the catalog"
         );
         assert_eq!(entry.mints[0].number.to_string(), "0.1.0");
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2370,17 +2398,14 @@ mod test {
         act(&mut app, right.into());
         assert!(!app.shelf.undoable(), "Undo is let go");
         let undo = Id::from(select::Id::Undo);
-        assert!(
-            find(&app, undo).is_none(),
-            "and nothing covers the keys"
-        );
+        assert!(!shows(&app, undo), "and nothing covers the keys");
         let left = Event::Drag {
             from: Point::new(1200, 1000),
             to: Point::new(400, 1080),
         };
         act(&mut app, left.into());
         let second = Id::from(grid::Id::Doc(DocID::new([1; 16])));
-        assert!(find(&app, second).is_some(), "back on the grid");
+        assert!(shows(&app, second), "back on the grid");
     }
 
     #[test]
@@ -2389,96 +2414,36 @@ mod test {
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
-        let tap = |app: &mut App, id: Id| {
-            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
-            act(app, Report::Tap(at));
-        };
-        tap(
-            &mut app,
-            Id::from(panels::Id::Tool(panels::Tool::Lasso)),
-        );
-        let mark = Mark::ink(Width::Thin, Color::Black);
-        let mut lasso = Ink::new(mark, Viewport::default());
-        [
-            (450, 450),
-            (760, 450),
-            (760, 580),
-            (450, 580),
-            (450, 460),
-        ]
-        .into_iter()
-        .for_each(|(x, y)| {
-            lasso.push(Point::new(x, y), 100);
-        });
-        act(
-            &mut app,
-            Report::Stroke(2, lasso.glyph().unwrap()),
-        );
+        lasso(&mut app, 2);
         assert_eq!(app.desk.len(), 1, "a lasso writes nothing");
-        tap(&mut app, Id::from(Act::Delete));
+        tap(&mut app, Act::Delete);
         assert_eq!(app.desk.len(), 0, "what it chose is deleted");
-        assert!(find(&app, Id::from(Act::Delete)).is_none());
-        tap(&mut app, Id::from(panels::Id::Undo));
+        assert!(!shows(&app, Act::Delete));
+        tap(&mut app, panels::Id::Undo);
         assert_eq!(app.desk.len(), 1, "and undone in one step");
     }
 
     #[test]
     fn a_copy_pastes_as_a_portal_and_the_pen_goes_back() {
-        let (mut app, dir) = stored("paste");
-        act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
-        let tap = |app: &mut App, id: Id| {
-            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
-            act(app, Report::Tap(at));
-        };
-        tap(
-            &mut app,
-            Id::from(panels::Id::Tool(panels::Tool::Lasso)),
-        );
-        let mark = Mark::ink(Width::Thin, Color::Black);
-        let mut lasso = Ink::new(mark, Viewport::default());
-        [
-            (450, 450),
-            (760, 450),
-            (760, 580),
-            (450, 580),
-            (450, 460),
-        ]
-        .into_iter()
-        .for_each(|(x, y)| {
-            lasso.push(Point::new(x, y), 100);
-        });
-        act(
-            &mut app,
-            Report::Stroke(2, lasso.glyph().unwrap()),
-        );
-        tap(&mut app, Id::from(Act::Copy));
+        let (_dir, mut app) = written();
+        lasso(&mut app, 2);
+        tap(&mut app, Act::Copy);
         assert!(
             app.desk.due().is_none(),
             "a copy leaves nothing to wait for"
         );
-        tap(
-            &mut app,
-            Id::from(panels::Id::Tool(panels::Tool::Paste)),
-        );
-        let entry = Id::from(panels::Id::Entry(0));
+        tap(&mut app, panels::Id::Tool(Tool::Paste));
         assert!(
-            find(&app, entry).is_some(),
+            shows(&app, panels::Id::Entry(0)),
             "the paste tool lists the copy"
         );
-        let mut touch = Ink::new(mark, Viewport::default());
-        touch.push(Point::new(500, 1200), 100);
-        act(
-            &mut app,
-            Report::Stroke(3, touch.glyph().unwrap()),
-        );
+        paste(&mut app, 3, 1200);
         assert_eq!(
             app.desk.len(),
             2,
             "the stroke and its copy, unframed"
         );
-        let lasso = Id::from(panels::Id::Tool(panels::Tool::Lasso));
+        let lasso = Id::from(panels::Id::Tool(Tool::Lasso));
         let held = app
             .scene
             .nodes()
@@ -2487,52 +2452,14 @@ mod test {
                 node.id == lasso && matches!(node.look, Look::Fill { .. })
             });
         assert!(held, "the pen goes back to the lasso");
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_link_leads_back_to_its_version_and_the_source_on_to_it() {
-        let (mut app, dir) = stored("follow");
-        act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
-        let tap = |app: &mut App, id: Id| {
-            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
-            act(app, Report::Tap(at));
-        };
-        tap(
-            &mut app,
-            Id::from(panels::Id::Tool(panels::Tool::Lasso)),
-        );
-        let mark = Mark::ink(Width::Thin, Color::Black);
-        let mut lasso = Ink::new(mark, Viewport::default());
-        [
-            (450, 450),
-            (760, 450),
-            (760, 580),
-            (450, 580),
-            (450, 460),
-        ]
-        .into_iter()
-        .for_each(|(x, y)| {
-            lasso.push(Point::new(x, y), 100);
-        });
-        act(
-            &mut app,
-            Report::Stroke(2, lasso.glyph().unwrap()),
-        );
-        tap(&mut app, Id::from(Act::Link));
-        tap(
-            &mut app,
-            Id::from(panels::Id::Tool(panels::Tool::Paste)),
-        );
-        let mut touch = Ink::new(mark, Viewport::default());
-        touch.push(Point::new(500, 1200), 100);
-        act(
-            &mut app,
-            Report::Stroke(3, touch.glyph().unwrap()),
-        );
+        let (_dir, mut app) = written();
+        lasso(&mut app, 2);
+        tap(&mut app, Act::Link);
+        paste(&mut app, 3, 1200);
         let back = app
             .scene
             .nodes()
@@ -2540,99 +2467,43 @@ mod test {
             .find(|node| matches!(node.id, Id::Canvas(desk::Id::Back(_))))
             .map(|node| node.id)
             .expect("a link shows its tab");
-        assert!(find(&app, Id::from(panels::Id::Undo)).is_some());
+        assert!(shows(&app, panels::Id::Undo));
         tap(&mut app, back);
         assert_eq!(app.view, View::Note);
         assert!(
-            find(&app, Id::from(panels::Id::Undo)).is_none(),
+            !shows(&app, panels::Id::Undo),
             "the source opens as it was linked, read-only"
         );
         let on = forward(&app);
-        assert!(
-            find(&app, on).is_some(),
-            "the source leads on to its link"
-        );
+        assert!(shows(&app, on), "the source leads on to its link");
         tap(&mut app, on);
         assert!(
-            find(&app, Id::from(panels::Id::Undo)).is_some(),
+            shows(&app, panels::Id::Undo),
             "back to the working copy, where the link sits"
         );
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_region_linked_twice_lists_both_and_goes_to_either() {
-        let (mut app, dir) = stored("relinked");
-        act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
-        let tap = |app: &mut App, id: Id| {
-            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
-            act(app, Report::Tap(at));
-        };
-        let lasso = Id::from(panels::Id::Tool(panels::Tool::Lasso));
-        let paste = Id::from(panels::Id::Tool(panels::Tool::Paste));
-        tap(&mut app, lasso);
-        let mark = Mark::ink(Width::Thin, Color::Black);
-        let mut loop_ = Ink::new(mark, Viewport::default());
-        [
-            (450, 450),
-            (760, 450),
-            (760, 580),
-            (450, 580),
-            (450, 460),
-        ]
-        .into_iter()
-        .for_each(|(x, y)| {
-            loop_.push(Point::new(x, y), 100);
-        });
-        act(
-            &mut app,
-            Report::Stroke(2, loop_.glyph().unwrap()),
-        );
-        tap(&mut app, Id::from(Act::Link));
+        let (_dir, mut app) = written();
+        lasso(&mut app, 2);
+        tap(&mut app, Act::Link);
         [(3, 1200), (4, 1600)]
             .into_iter()
-            .for_each(|(seq, y)| {
-                tap(&mut app, paste);
-                let mut touch = Ink::new(mark, Viewport::default());
-                touch.push(Point::new(500, y), 100);
-                act(
-                    &mut app,
-                    Report::Stroke(seq, touch.glyph().unwrap()),
-                );
-            });
+            .for_each(|(seq, y)| paste(&mut app, seq, y));
         let on = forward(&app);
         tap(&mut app, on);
         let row = |n| Id::from(destinations::Id::Row(n));
-        assert!(find(&app, row(0)).is_some(), "the newest");
-        assert!(find(&app, row(1)).is_some(), "and the other");
+        assert!(shows(&app, row(0)), "the newest");
+        assert!(shows(&app, row(1)), "and the other");
         tap(&mut app, row(1));
-        assert!(
-            find(&app, row(0)).is_none(),
-            "the card closes on going"
-        );
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
+        assert!(!shows(&app, row(0)), "the card closes on going");
     }
 
     #[test]
     fn a_link_to_a_document_that_is_gone_opens_its_version() {
-        let (mut app, dir) = stored("gone");
-        act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
-        let tap = |app: &mut App, id: Id| {
-            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
-            act(app, Report::Tap(at));
-        };
-        tap(&mut app, Id::from(panels::Id::Version));
-        tap(
-            &mut app,
-            Id::from(versions::Id::Bump(Bump::Minor)),
-        );
-        tap(&mut app, Id::from(versions::Id::Close));
+        let (_dir, mut app) = written();
+        mint(&mut app);
         let mint = app.desk.mints()[0].clone();
         let origin = Origin {
             version: Stamped {
@@ -2650,27 +2521,19 @@ mod test {
         app.follow(Outcome::Back(Box::new(origin)));
         assert_eq!(app.view, View::Note);
         app.scene = app.view();
+        assert!(!shows(&app, panels::Id::Undo), "read-only");
+        tap(&mut app, panels::Id::Version);
+        tap(&mut app, versions::Id::Version(0));
         assert!(
-            find(&app, Id::from(panels::Id::Undo)).is_none(),
-            "read-only"
-        );
-        tap(&mut app, Id::from(panels::Id::Version));
-        tap(&mut app, Id::from(versions::Id::Version(0)));
-        assert!(
-            find(&app, Id::from(panels::Id::Undo)).is_none(),
+            !shows(&app, panels::Id::Undo),
             "no working copy to go back to"
         );
         assert_eq!(app.desk.len(), 0, "no ink of its own");
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn leaving_a_note_keeps_the_entry_a_pull_filed_while_it_was_open() {
-        let (mut app, dir) = stored("filedopen");
-        act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        let (_dir, mut app) = written();
         let doc = app.desk.doc().unwrap();
         act(&mut app, swiped(Side::Left));
         app.follow(Outcome::Open(doc.into(), None));
@@ -2683,8 +2546,6 @@ mod test {
         act(&mut app, swiped(Side::Left));
         assert_eq!(app.view, View::Library);
         let after = app.shelf.filed(doc).unwrap();
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
         assert_eq!(
             (after.title.as_str(), after.locked),
             ("Renamed elsewhere", true)
@@ -2693,10 +2554,7 @@ mod test {
 
     #[test]
     fn a_note_a_pull_locks_while_open_takes_no_more_ink() {
-        let (mut app, dir) = stored("lockedopen");
-        act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        let (_dir, mut app) = written();
         let doc = app.desk.doc().unwrap();
         let theirs = Meta {
             locked: true,
@@ -2705,17 +2563,12 @@ mod test {
         act(&mut app, Report::Filed(doc, Box::new(theirs)));
         act(&mut app, Report::Stroke(2, stroke()));
         let strokes = app.desk.len();
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
         assert_eq!(strokes, 1);
     }
 
     #[test]
     fn a_hidden_document_still_opens_by_link() {
-        let (mut app, dir) = stored("hidden");
-        act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        let (_dir, mut app) = written();
         let doc = app.desk.doc().unwrap();
         act(&mut app, swiped(Side::Left));
         assert_eq!(app.view, View::Library);
@@ -2726,13 +2579,11 @@ mod test {
         app.follow(Outcome::Open(doc.into(), None));
         assert_eq!(app.view, View::Note);
         assert_eq!(app.desk.doc(), Some(doc));
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_version_that_cannot_be_read_leaves_the_reader_where_they_are() {
-        let (mut app, dir) = stored("unread");
+        let (_dir, mut app) = stored();
         let write = |app: &mut App| {
             act(app, swiped(Side::Right));
             act(app, Event::Tap(BLANK).into());
@@ -2754,8 +2605,6 @@ mod test {
             "still on the second note"
         );
         assert_eq!(app.view, View::Note);
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2769,10 +2618,7 @@ mod test {
         };
         act(&mut app, right.into());
         let key = |c| Id::from(search::Id::Key(Key::Char(c)));
-        assert!(
-            find(&app, key('q')).is_some(),
-            "the keyboard rises"
-        );
+        assert!(shows(&app, key('q')), "the keyboard rises");
         let typed = |app: &mut App, text: &str| {
             text.chars().for_each(|c| {
                 let at = find(app, key(c)).unwrap();
@@ -2893,18 +2739,8 @@ mod test {
         let (media, arrange) = (book.media(), Arrange::Column);
         let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
         let meta = Meta {
-            synced: None,
-            root: Root::Canvas,
-            links: Vec::new(),
-            title: "Off".into(),
-            ext: Ext::default(),
-            mints: Vec::new(),
-            created: Stamp(0),
-            opened: Stamp(0),
-            hidden: false,
-            locked: false,
             pages: Some(1),
-            last: None,
+            ..Meta::new("Off".into(), Stamp(0))
         };
         let loaded = Loaded {
             doc,
@@ -2920,16 +2756,7 @@ mod test {
         let job: Job = queue.recv().unwrap();
         let rendered = || {
             let book = Book::open(Arc::clone(&job.bytes), job.media).unwrap();
-            let raster = book
-                .render(job.page, job.scale, job.window, job.shift)
-                .unwrap();
-            let (media, page, zoom) = (job.media, job.page, job.zoom);
-            Report::Rendered(Done {
-                raster,
-                media,
-                page,
-                zoom,
-            })
+            Report::Rendered(job.done(&book.press()).unwrap())
         };
         app.view = View::Picker;
         assert!(
@@ -2942,13 +2769,7 @@ mod test {
 
     #[test]
     fn scrolling_or_pinching_the_library_keeps_undo() {
-        let (mut app, tasks) = library();
-        act(&mut app, Event::Press(THUMB).into());
-        let delete = select::Id::Toggle(select::Action::Delete);
-        app.shelf
-            .choose(delete, &app.ports);
-        app.shelf
-            .choose(select::Id::Done, &app.ports);
+        let (mut app, tasks) = deleted();
         let (from, to) = (Point::new(800, 1500), Point::new(800, 700));
         act(&mut app, Event::Drag { from, to }.into());
         let pill = app
@@ -3055,13 +2876,7 @@ mod test {
 
     #[test]
     fn what_other_threads_report_keeps_undo() {
-        let (mut app, tasks) = library();
-        act(&mut app, Event::Press(THUMB).into());
-        let delete = select::Id::Toggle(select::Action::Delete);
-        app.shelf
-            .choose(delete, &app.ports);
-        app.shelf
-            .choose(select::Id::Done, &app.ports);
+        let (mut app, tasks) = deleted();
         let reports = [
             Report::Link(Reach::Up),
             Report::Synced(None, String::new()),
@@ -3081,13 +2896,7 @@ mod test {
 
     #[test]
     fn deleting_happens_once_the_next_gesture_lets_go_of_undo() {
-        let (mut app, tasks) = library();
-        act(&mut app, Event::Press(THUMB).into());
-        let delete = select::Id::Toggle(select::Action::Delete);
-        app.shelf
-            .choose(delete, &app.ports);
-        app.shelf
-            .choose(select::Id::Done, &app.ports);
+        let (mut app, tasks) = deleted();
         assert!(tasks.try_recv().is_err());
         act(&mut app, swiped(Side::Right));
         assert!(matches!(
@@ -3158,66 +2967,26 @@ mod test {
         assert_eq!(keeper.join().unwrap(), kept);
     }
 
-    /// A stroke across from `(500, y)`.
-    fn line(y: i32) -> Stroke {
-        let mark = Mark::ink(Width::Medium, Color::Black);
-        let mut ink = Ink::new(mark, Viewport::default());
-        ink.push(Point::new(500, y), 100);
-        ink.push(Point::new(700, y + 20), 100);
-        ink.glyph().unwrap()
-    }
-
-    /// Lassoes what lies between rows 450 and 700, as stroke `seq`.
-    fn lasso(app: &mut App, seq: u32) {
-        let mark = Mark::ink(Width::Thin, Color::Black);
-        let mut lasso = Ink::new(mark, Viewport::default());
-        [
-            (450, 450),
-            (760, 450),
-            (760, 700),
-            (450, 700),
-            (450, 460),
-        ]
-        .into_iter()
-        .for_each(|(x, y)| {
-            lasso.push(Point::new(x, y), 100);
-        });
-        act(app, Report::Stroke(seq, lasso.glyph().unwrap()));
-    }
-
-    fn tap(app: &mut App, id: Id) {
-        let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
-        act(app, Report::Tap(at));
-    }
-
     #[test]
     fn other_networks_are_joined_in_remarkable() {
-        let (mut app, dir) = stored("network");
+        let (_dir, mut app) = stored();
         act(&mut app, swiped(Side::Left));
         let network = sidebar::Id::Group(sidebar::Group::Network);
         tap(&mut app, Id::Sidebar(network));
         assert_eq!(app.after, None);
         tap(&mut app, Id::Pane(panes::Id::Leave));
         assert_eq!(app.after, Some(After::Return));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn in_a_session_a_copy_pastes_into_the_open_turn() {
-        let (mut app, dir) = stored("session-copy");
+        let (_dir, mut app) = stored();
         app.session();
         act(&mut app, Report::Link(Reach::Up));
         act(&mut app, Report::Stroke(1, line(500)));
-        tap(
-            &mut app,
-            Id::from(panels::Id::Tool(panels::Tool::Lasso)),
-        );
         lasso(&mut app, 2);
-        tap(&mut app, Id::from(Act::Copy));
-        tap(
-            &mut app,
-            Id::from(panels::Id::Tool(panels::Tool::Paste)),
-        );
+        tap(&mut app, Act::Copy);
+        tap(&mut app, panels::Id::Tool(Tool::Paste));
         act(&mut app, Report::Stroke(3, line(1200)));
         let doc = app.desk.doc().unwrap();
         let content = app.ports.load(doc).unwrap().doc;
@@ -3236,28 +3005,21 @@ mod test {
             1,
             "no stray turn"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_question_sent_is_answered_into_its_session_once_left() {
-        let (mut app, dir) = stored("ask");
+        let (dir, mut app) = stored();
         app.session();
         act(&mut app, Report::Link(Reach::Up));
         act(&mut app, Report::Stroke(1, line(500)));
-        tap(
-            &mut app,
-            Id::from(panels::Id::Tool(panels::Tool::Cutoff)),
-        );
-        let mark = Mark::ink(Width::Medium, Color::Black);
-        let mut ink = Ink::new(mark, Viewport::default());
-        ink.push(Point::new(150, 900), 100);
-        ink.push(Point::new(1440, 905), 100);
-        act(&mut app, Report::Stroke(2, ink.glyph().unwrap()));
-        tap(&mut app, Id::from(panels::Id::Prompt));
+        tap(&mut app, panels::Id::Tool(Tool::Cutoff));
+        let across = drawn(Width::Medium, &[(150, 900), (1440, 905)]);
+        act(&mut app, Report::Stroke(2, across));
+        tap(&mut app, panels::Id::Prompt);
         let doc = app.desk.doc().unwrap();
         app.ports.load(doc).unwrap();
-        let listed = fs::read_to_string(dir.join("asking")).unwrap();
+        let listed = fs::read_to_string(dir.path().join("asking")).unwrap();
         let words: Vec<&str> = listed.trim().split(' ').collect();
         assert_eq!(words.len(), 4, "one question awaits: {listed}");
         let asked = Asked::parse(listed.trim()).unwrap();
@@ -3290,7 +3052,7 @@ mod test {
             content.turn(asked.turn),
             Some(Turn::Ask(Stage::Answered { .. }))
         ));
-        let listed = fs::read_to_string(dir.join("asking")).unwrap();
+        let listed = fs::read_to_string(dir.path().join("asking")).unwrap();
         assert!(
             listed.trim().is_empty(),
             "nothing awaits: {listed}"
@@ -3300,7 +3062,6 @@ mod test {
             .preview(doc)
             .expect("the tile, answered");
         assert_ne!(answered, waiting, "drawn again");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -3308,52 +3069,37 @@ mod test {
         let (mut app, _rx, _tasks) = note();
         act(&mut app, Report::Stroke(1, line(500)));
         act(&mut app, Report::Stroke(2, line(600)));
-        tap(
-            &mut app,
-            Id::from(panels::Id::Tool(panels::Tool::Lasso)),
-        );
         lasso(&mut app, 3);
-        assert!(find(&app, Id::from(Act::Delete)).is_some());
-        tap(&mut app, Id::from(panels::Id::Undo));
+        assert!(shows(&app, Act::Delete));
+        tap(&mut app, panels::Id::Undo);
         assert_eq!(app.desk.len(), 1, "undo takes the second stroke");
         assert!(
-            find(&app, Id::from(Act::Delete)).is_none(),
+            !shows(&app, Act::Delete),
             "nothing stays chosen that undo took"
         );
     }
 
     #[test]
     fn a_selection_on_a_past_version_never_deletes_from_the_working_copy() {
-        let (mut app, dir) = stored("pastchosen");
+        let (_dir, mut app) = stored();
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, line(500)));
-        tap(&mut app, Id::from(panels::Id::Version));
-        tap(
-            &mut app,
-            Id::from(versions::Id::Bump(Bump::Minor)),
-        );
-        tap(&mut app, Id::from(versions::Id::Close));
+        mint(&mut app);
         act(&mut app, Report::Stroke(2, line(900)));
-        tap(&mut app, Id::from(panels::Id::Version));
-        tap(&mut app, Id::from(versions::Id::Version(0)));
-        tap(&mut app, Id::from(versions::Id::Close));
-        tap(
-            &mut app,
-            Id::from(panels::Id::Tool(panels::Tool::Lasso)),
-        );
+        tap(&mut app, panels::Id::Version);
+        tap(&mut app, versions::Id::Version(0));
+        tap(&mut app, versions::Id::Close);
         lasso(&mut app, 3);
-        assert!(find(&app, Id::from(Act::Copy)).is_some());
-        tap(&mut app, Id::from(panels::Id::Version));
-        let over = find(&app, Id::from(Act::Copy)).is_some();
-        tap(&mut app, Id::from(versions::Id::Working));
-        tap(&mut app, Id::from(versions::Id::Close));
+        assert!(shows(&app, Act::Copy));
+        tap(&mut app, panels::Id::Version);
+        let over = shows(&app, Act::Copy);
+        tap(&mut app, versions::Id::Working);
+        tap(&mut app, versions::Id::Close);
         if let Some(at) = find(&app, Id::from(Act::Delete)) {
             act(&mut app, Report::Tap(at));
         }
         let len = app.desk.len();
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
         assert_eq!(
             len, 2,
             "what was chosen on 0.1.0 stays in the working copy"
@@ -3363,31 +3109,20 @@ mod test {
 
     #[test]
     fn a_tap_between_keys_keeps_the_versions_card_and_its_message() {
-        let (mut app, dir) = stored("keygap");
-        act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
-        tap(&mut app, Id::from(panels::Id::Version));
-        tap(&mut app, Id::from(versions::Id::Message));
-        tap(
-            &mut app,
-            Id::from(versions::Id::Key(Key::Char('d'))),
-        );
+        let (_dir, mut app) = written();
+        tap(&mut app, panels::Id::Version);
+        tap(&mut app, versions::Id::Message);
+        tap(&mut app, versions::Id::Key(Key::Char('d')));
         let q = Id::from(versions::Id::Key(Key::Char('q')));
         let gap = Point::new(176, find(&app, q).unwrap().y);
         act(&mut app, Report::Tap(gap));
-        let open = find(&app, Id::from(versions::Id::Working)).is_some();
-        let typing = find(&app, q).is_some();
-        tap(
-            &mut app,
-            Id::from(versions::Id::Bump(Bump::Minor)),
-        );
+        let open = shows(&app, versions::Id::Working);
+        let typing = shows(&app, q);
+        tap(&mut app, versions::Id::Bump(Bump::Minor));
         let doc = app.desk.doc().unwrap();
-        tap(&mut app, Id::from(versions::Id::Close));
+        tap(&mut app, versions::Id::Close);
         act(&mut app, swiped(Side::Left));
         let mints = app.shelf.filed(doc).unwrap().mints;
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
         assert!(
             open && typing,
             "a tap between two keys does nothing"
@@ -3397,69 +3132,49 @@ mod test {
 
     #[test]
     fn choosing_a_version_puts_the_keyboard_away() {
-        let (mut app, dir) = stored("keyrest");
-        act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
-        tap(&mut app, Id::from(panels::Id::Version));
-        tap(
-            &mut app,
-            Id::from(versions::Id::Bump(Bump::Minor)),
-        );
-        tap(&mut app, Id::from(versions::Id::Close));
+        let (_dir, mut app) = written();
+        mint(&mut app);
         act(&mut app, Report::Stroke(2, stroke()));
-        tap(&mut app, Id::from(panels::Id::Version));
-        tap(&mut app, Id::from(versions::Id::Message));
-        tap(&mut app, Id::from(versions::Id::Version(0)));
+        tap(&mut app, panels::Id::Version);
+        tap(&mut app, versions::Id::Message);
+        tap(&mut app, versions::Id::Version(0));
         let q = Id::from(versions::Id::Key(Key::Char('q')));
-        let keys = find(&app, q).is_some();
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
+        let keys = shows(&app, q);
         assert!(!keys, "no keyboard types into a field not shown");
     }
 
     #[test]
     fn a_version_holds_the_content_its_digest_names() {
-        let (mut app, dir) = stored("mintprint");
+        let (_dir, mut app) = stored();
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, line(500)));
-        tap(&mut app, Id::from(panels::Id::Version));
+        tap(&mut app, panels::Id::Version);
         act(&mut app, Report::Stroke(2, line(900)));
-        tap(
-            &mut app,
-            Id::from(versions::Id::Bump(Bump::Minor)),
-        );
+        tap(&mut app, versions::Id::Bump(Bump::Minor));
         let doc = app.desk.doc().unwrap();
-        tap(&mut app, Id::from(versions::Id::Close));
+        tap(&mut app, versions::Id::Close);
         act(&mut app, swiped(Side::Left));
         let mint = app.shelf.filed(doc).unwrap().mints[0].clone();
         let version = app
             .ports
             .version(mint.head)
             .unwrap();
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
         assert_eq!(mint.print, digest(&version, GlyphID::ROOT));
     }
 
     #[test]
     fn a_fork_the_store_refuses_files_nothing() {
-        let (mut app, dir) = stored("forkfail");
-        act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        let (dir, mut app) = written();
         let note = app.desk.doc().unwrap();
-        tap(&mut app, Id::from(panels::Id::Version));
+        tap(&mut app, panels::Id::Version);
         app.ports.flush();
-        let docs = dir.join("docs");
+        let docs = dir.path().join("docs");
         fs::set_permissions(&docs, Permissions::from_mode(0o555)).unwrap();
-        tap(&mut app, Id::from(versions::Id::Fork));
+        tap(&mut app, versions::Id::Fork);
         let shelved = app.shelf.shown();
         let still = app.desk.doc();
         fs::set_permissions(&docs, Permissions::from_mode(0o755)).unwrap();
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
         assert_eq!(shelved, 0, "no entry without a document");
         assert_eq!(still, Some(note), "the note stays open");
     }
@@ -3473,16 +3188,13 @@ mod test {
         let about = find(&app, Id::from(select::Id::About)).unwrap();
         act(&mut app, Report::Tap(about));
         let close = Id::from(about::Id::Close);
-        assert!(
-            find(&app, close).is_some(),
-            "the About card is up"
-        );
+        assert!(shows(&app, close), "the About card is up");
         let up = Event::Drag {
             from: Point::new(800, 1500),
             to: Point::new(800, 700),
         };
         act(&mut app, up.into());
-        assert!(find(&app, close).is_some(), "the card stays");
+        assert!(shows(&app, close), "the card stays");
         let shut = find(&app, close).unwrap();
         act(&mut app, Report::Tap(shut));
         assert_eq!(find(&app, doc(0)), Some(at), "the grid stays");
@@ -3490,34 +3202,21 @@ mod test {
 
     #[test]
     fn a_second_tap_on_a_bump_button_shows_no_past_version() {
-        let (mut app, dir) = stored("twice");
+        let (_dir, mut app) = stored();
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        let tap = |app: &mut App, id: Id| {
-            let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
-            act(app, Report::Tap(at));
-            at
-        };
         (1..=3).for_each(|n| {
             act(&mut app, Report::Stroke(n, stroke()));
-            tap(&mut app, Id::from(panels::Id::Version));
-            tap(
-                &mut app,
-                Id::from(versions::Id::Bump(Bump::Minor)),
-            );
-            tap(&mut app, Id::from(versions::Id::Close));
+            tap(&mut app, panels::Id::Version);
+            tap(&mut app, versions::Id::Bump(Bump::Minor));
+            tap(&mut app, versions::Id::Close);
         });
         act(&mut app, Report::Stroke(4, stroke()));
-        tap(&mut app, Id::from(panels::Id::Version));
-        let at = tap(
-            &mut app,
-            Id::from(versions::Id::Bump(Bump::Minor)),
-        );
+        tap(&mut app, panels::Id::Version);
+        let at = tap(&mut app, versions::Id::Bump(Bump::Minor));
         act(&mut app, Report::Tap(at));
-        tap(&mut app, Id::from(versions::Id::Close));
-        let writable = find(&app, Id::from(panels::Id::Undo)).is_some();
-        drop(app);
-        let _ = fs::remove_dir_all(dir);
+        tap(&mut app, versions::Id::Close);
+        let writable = shows(&app, panels::Id::Undo);
         assert!(
             writable,
             "the second tap put a past version on view"

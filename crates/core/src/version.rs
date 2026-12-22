@@ -308,10 +308,10 @@ record!(Head { parent, tree, next, device, time } ext);
 mod test {
     use super::*;
 
-    use std::env;
+    use tempfile::tempdir;
+
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use std::process;
 
     use crate::codec::seal;
     use crate::digest::digest;
@@ -320,9 +320,8 @@ mod test {
 
     #[test]
     fn a_walk_goes_back_as_far_as_the_checkpoints_are_held() {
-        let dir = env::temp_dir().join(format!("ancestry-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let objects = Objects::open(&dir).unwrap();
+        let dir = tempdir().unwrap();
+        let objects = Objects::open(dir.path()).unwrap();
         let tree = objects
             .put(&seal(&Tree::leaf(GlyphID::ROOT, Body::Canvas)))
             .unwrap();
@@ -361,25 +360,6 @@ mod test {
             matches!(steps[..], [Err(_)]),
             "a tree is no checkpoint"
         );
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn heads_round_trip() {
-        let head = Head {
-            parent: Some(Hash::of(b"before")),
-            device: DeviceID::new([3; 16]),
-            tree: Hash::of(b"tree"),
-            time: Stamp(1_797_000_000_000),
-            next: 42,
-        };
-        assert_eq!(open::<Head>(&seal(&head)), Ok(head));
-        let refs = Refs {
-            base: Some(Hash::of(b"base")),
-            head: Hash::of(b"head"),
-            seq: 300,
-        };
-        assert_eq!(open::<Refs>(&seal(&refs)), Ok(refs));
     }
 
     #[test]

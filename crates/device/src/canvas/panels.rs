@@ -1108,22 +1108,7 @@ fn level<T: PartialEq>(all: &[T], item: T) -> u8 {
 mod test {
     use super::*;
 
-    use stepanova_core::capture;
-    use stepanova_core::edit::Edit;
-    use stepanova_core::geom;
-    use stepanova_core::geom::Sp;
-    use stepanova_core::glyph::Body;
-    use stepanova_core::glyph::Brush;
-    use stepanova_core::glyph::Doc;
-    use stepanova_core::glyph::GlyphID;
-    use stepanova_core::glyph::Paint;
-    use stepanova_core::glyph::Spot;
-    use stepanova_core::glyph::Stroke;
-    use stepanova_core::glyph::Tree;
-    use stepanova_core::hash::DocID;
-    use stepanova_core::portal::Stamped;
-    use stepanova_core::version::Semver;
-    use stepanova_core::version::Stamp;
+    use crate::canvas::buffer::test::taken;
 
     /// The panels of a document of kind `root`, as they are at first.
     fn drawn(
@@ -1489,45 +1474,6 @@ mod test {
         assert_eq!(scene.hit(Point::new(1377, 33)), None);
     }
 
-    /// A copy of a short stroke drawn `x` sp from the origin.
-    fn copied(x: i64) -> Tree {
-        let spot = |x: i64| Spot {
-            at: geom::Point::new(Sp(x), Sp(100)),
-            pressure: 100,
-        };
-        let brush = Brush {
-            version: 1,
-            min: Sp(10_000),
-            max: Sp(40_000),
-        };
-        let paint = Paint { tone: 0, color: 0 };
-        let stroke = Stroke::new(brush, paint, &[spot(x), spot(x + 9_000)]);
-        let mut doc = Doc::new(Body::Canvas);
-        let tree = Tree::leaf(GlyphID(1), Body::Stroke(stroke.unwrap()));
-        let parent = GlyphID::ROOT;
-        doc.apply(&Edit::Insert {
-            at: 0,
-            parent,
-            tree,
-        })
-        .unwrap();
-        let shape = geom::Shape::Rect(geom::Rect {
-            min: geom::Point::new(Sp(x - 100), Sp(0)),
-            max: geom::Point::new(Sp(x + 10_000), Sp(200)),
-        });
-        let source = capture::Source {
-            version: Stamped {
-                number: Semver::default(),
-                head: Digest::of(b"head"),
-            },
-            doc: DocID::new([1; 16]),
-            cite: "Note".into(),
-            when: Stamp(0),
-        };
-        let taken = (&shape, &[GlyphID(1)][..]);
-        capture::capture(&doc, (parent, None), taken, &source, false).unwrap()
-    }
-
     #[test]
     #[ignore = "R-7: the open markup panel is centred again as it grows"]
     fn the_held_pen_stays_under_the_finger_when_its_parameters_open() {
@@ -1547,7 +1493,7 @@ mod test {
     #[ignore = "R-7: the open markup panel is centred again as it grows"]
     fn paste_stays_under_the_finger_when_the_buffer_opens() {
         let mut buffer = Buffer::default();
-        (0..6).for_each(|n| buffer.take(copied(100_000 * n), None));
+        (0..6).for_each(|n| buffer.take(taken(100_000 * n, false), None));
         let mut kit = Kit::default();
         let at = Point::new(33, 1188);
         let draw = |kit: &Kit| drawn(kit, Root::Canvas, None, &buffer);

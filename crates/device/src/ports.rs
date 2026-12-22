@@ -104,6 +104,8 @@ pub(crate) enum Report {
     Synced(DeviceID),
     /// What the server answered a query, or why it answered nothing.
     Queried(Query, Result<Response, String>),
+    /// A document cannot be saved, and why; or can again (none).
+    Saving(DocID, Option<String>),
     /// The screen has stopped.
     Quit,
 }

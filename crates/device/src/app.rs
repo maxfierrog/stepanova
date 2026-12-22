@@ -428,6 +428,10 @@ impl App {
                 None
             },
             Report::Queried(query, answer) => self.heard(query, answer),
+            Report::Saving(doc, why) => {
+                self.desk.saving(doc, why);
+                None
+            },
             Report::Input(_) | Report::Quit => None,
         }
     }
@@ -755,6 +759,7 @@ impl App {
             | Report::Answered(..)
             | Report::Backing(..)
             | Report::Queried(..)
+            | Report::Saving(..)
             | Report::Synced(_)
             | Report::Link(_)
             | Report::Quit => false,
@@ -1986,6 +1991,30 @@ mod test {
             .into(),
         );
         assert!(tasks.try_recv().is_err(), "nothing deleted yet");
+    }
+
+    #[test]
+    fn a_note_that_cannot_be_saved_says_so_while_it_cannot() {
+        let (mut app, _rx, _tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        let doc = app.desk.doc().unwrap();
+        let shown = |app: &App| {
+            app.scene
+                .nodes()
+                .iter()
+                .any(|node| node.id == Id::Canvas(desk::Id::Unsaved))
+        };
+        assert!(!shown(&app));
+        let full = Some("the device is full".to_owned());
+        act(
+            &mut app,
+            Report::Saving(DocID::new([7; 16]), full.clone()),
+        );
+        assert!(!shown(&app), "another note's");
+        act(&mut app, Report::Saving(doc, full));
+        assert!(shown(&app), "its own");
+        act(&mut app, Report::Saving(doc, None));
+        assert!(!shown(&app), "saved again");
     }
 
     #[test]

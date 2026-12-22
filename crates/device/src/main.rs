@@ -168,6 +168,11 @@ fn main() -> Result<()> {
     let (reports, inbox) = channel();
     let (tasks, queue) = channel();
     listen(size.0, size.1, inputs.clone(), reports.clone())?;
+    let saving = reports.clone();
+    let telling = Box::new(move |doc, why| {
+        let _ = saving.send(Report::Saving(doc, why));
+    });
+    let store = store.telling(telling);
     let keeper = thread::spawn(move || store.run(queue));
     let jobs = worker::spawn(reports.clone());
     let farewell = Farewell(inputs.clone());

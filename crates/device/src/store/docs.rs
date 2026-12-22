@@ -62,6 +62,7 @@ use std::fmt;
 use std::fmt::Display;
 use std::fs;
 use std::fs::File;
+use std::io;
 use std::io::ErrorKind;
 use std::io::Write;
 use std::iter;
@@ -105,6 +106,12 @@ const COVERING: &str = "covering";
 const SUSPECT: &str = "suspect";
 const META: &str = "meta";
 const REFS: &str = "refs";
+
+/* TYPE ALIASES */
+
+/// How the store tells the app that a document cannot be saved, and why,
+/// or can again (none).
+pub(crate) type Telling = Box<dyn Fn(DocID, Option<String>) + Send>;
 
 /* ENUMERATIONS */
 
@@ -290,6 +297,7 @@ pub(crate) struct Store {
     device: DeviceID,
     known: Known,
     pub(super) holds: HashMap<Hash, Vec<Named>>,
+    telling: Option<Telling>,
     held: Vec<Named>,
     untidy: bool,
     epoch: u64,
@@ -346,6 +354,7 @@ impl Store {
             journals: HashMap::new(),
             blocked: HashSet::new(),
             root: root.to_path_buf(),
+            telling: None,
             untidy: true,
             epoch: 0,
             holds: HashMap::new(),
@@ -458,6 +467,15 @@ impl Store {
             let _ = fs::remove_file(suspect);
         }
         docs
+    }
+
+    /// The same store, telling the app through `telling` whenever a
+    /// document cannot be saved, and when it can again.
+    pub(crate) fn telling(self, telling: Telling) -> Self {
+        Self {
+            telling: Some(telling),
+            ..self
+        }
     }
 
     /// Does tasks in order until every sender is gone, making each batch
@@ -794,7 +812,7 @@ impl Store {
 
     fn delete(&mut self, doc: DocID) -> Result<()> {
         self.journals.remove(&doc);
-        self.blocked.remove(&doc);
+        self.unblock(doc);
         fs::remove_dir_all(self.dir(doc))?;
         File::open(self.root.join("docs"))?.sync_all()?;
         Ok(())
@@ -810,9 +828,10 @@ impl Store {
             .journals
             .entry(doc)
             .or_insert_with(|| Journal::new(&dir))
-            .append(seq, &record);
-        if appended.is_err() {
-            self.blocked.insert(doc);
+            .append(seq, &record)
+            .map_err(anyhow::Error::from);
+        if let Err(e) = &appended {
+            self.block(doc, e);
         }
         appended?;
         self.track(doc, edit)
@@ -835,7 +854,7 @@ impl Store {
             .or_insert_with(|| Journal::new(&dir.join("journal")))
             .roll()?;
         self.point(doc, &Refs { base, head, seq })?;
-        self.blocked.remove(&doc);
+        self.unblock(doc);
         let pruned = self
             .journals
             .get(&doc)
@@ -896,7 +915,7 @@ impl Store {
                     "stepanova: store: {doc}: repair failed: {e:#}; no \
                      journal records until a checkpoint"
                 ));
-                self.blocked.insert(doc);
+                self.block(doc, &e);
             }
         }
         self.reconciled(doc, &loaded.doc);
@@ -1060,11 +1079,52 @@ impl Store {
         }
     }
 
+    /// Makes every journal durable. One that cannot be is blocked, as a
+    /// record that failed: no more records until a checkpoint.
     fn sync(&mut self) {
-        self.journals
-            .values_mut()
-            .filter_map(|journal| journal.sync().err())
-            .for_each(|e| say(format_args!("stepanova: store: {e}")));
+        let failed: Vec<(DocID, anyhow::Error)> = self
+            .journals
+            .iter_mut()
+            .filter_map(|(doc, journal)| {
+                Some((*doc, journal.sync().err()?.into()))
+            })
+            .collect();
+        failed
+            .into_iter()
+            .for_each(|(doc, e)| {
+                say(format_args!("stepanova: store: {doc}: {e}"));
+                self.block(doc, &e);
+            });
+    }
+
+    /// Takes no more records for `doc` until a checkpoint, as `e`, a write
+    /// that failed, says; tells the app if it took them until now.
+    fn block(&mut self, doc: DocID, e: &anyhow::Error) {
+        if !self.blocked.insert(doc) {
+            return;
+        }
+        let full = e
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<io::Error>())
+            .any(|e| e.kind() == ErrorKind::StorageFull);
+        let why = match full {
+            true => "the device is full",
+            false => "the device could not write it",
+        };
+        if let Some(telling) = &self.telling {
+            telling(doc, Some(why.to_owned()));
+        }
+    }
+
+    /// Takes records for `doc` again; tells the app if it did not until
+    /// now.
+    fn unblock(&mut self, doc: DocID) {
+        if !self.blocked.remove(&doc) {
+            return;
+        }
+        if let Some(telling) = &self.telling {
+            telling(doc, None);
+        }
     }
 
     pub(super) fn dir(&self, doc: DocID) -> PathBuf {
@@ -2065,6 +2125,53 @@ mod test {
         assert_eq!(found, line(REVISION));
         fs::write(dir.join("FORMAT"), line(REVISION + 1)).unwrap();
         assert!(Store::open(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_note_that_cannot_be_saved_is_told_once_until_it_can_be() {
+        let dir = root("unsaved");
+        let doc = fresh();
+        let (told, heard) = channel();
+        let telling = Box::new(move |doc, why| {
+            let _ = told.send((doc, why));
+        });
+        let mut store = Store::open(&dir)
+            .unwrap()
+            .telling(telling);
+        store
+            .create(doc, &meta(), Body::Canvas)
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        let first = insert(&live, 50);
+        live.apply(&first).unwrap();
+        let folders = [store.dir(doc), store.dir(doc).join("journal")];
+        let mode = |m| {
+            folders
+                .iter()
+                .filter(|folder| folder.exists())
+                .for_each(|folder| {
+                    fs::set_permissions(folder, Permissions::from_mode(m))
+                        .unwrap();
+                });
+        };
+        mode(0o555);
+        let refused = [1, 2].map(|seq| store.journal(doc, seq, &first));
+        mode(0o755);
+        assert!(
+            refused.iter().all(Result::is_err),
+            "nothing written"
+        );
+        store
+            .checkpoint(doc, 1, live.tree(), live.next())
+            .unwrap();
+        let why = "the device could not write it".to_owned();
+        let heard: Vec<_> = heard.try_iter().collect();
+        assert_eq!(
+            heard,
+            [(doc, Some(why)), (doc, None)],
+            "once each"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

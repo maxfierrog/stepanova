@@ -79,20 +79,27 @@ use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
+use crate::ui::token::BODY;
 use crate::ui::widget;
 use crate::ui::widget::LINK;
+use crate::ui::widget::Mode;
+use crate::ui::widget::Slot;
 
 /* CONSTANTS */
 
 const TAB: (i32, i32) = (10, 23);
 const STEPS: u32 = 1024;
 const BOX: i32 = 24;
+/// The height of the line saying a note cannot be saved, and how far down
+/// the screen it sits.
+const UNSAVED: (i32, i32) = (88, 32);
 
 /* API STRUCTURES */
 
 /// The open note and the instruments, and what the device has heard of
 /// the questions of each session.
 pub(crate) struct Desk {
+    unsaved: BTreeMap<DocID, String>,
     heard: BTreeMap<DocID, Heard>,
     buffer: Buffer,
     asks: Params,
@@ -117,6 +124,8 @@ pub(crate) enum Id {
     Forward(Key),
     /// The card listing a region's destinations.
     Destinations(destinations::Id),
+    /// The line saying the note cannot be saved.
+    Unsaved,
 }
 
 /* STRUCTURES */
@@ -127,6 +136,7 @@ impl Desk {
     /// An empty desk with the pen in hand.
     pub(crate) fn new(asks: Params) -> Self {
         Self {
+            unsaved: BTreeMap::new(),
             heard: BTreeMap::new(),
             buffer: Buffer::default(),
             sheet: Sheet::default(),
@@ -278,6 +288,7 @@ impl Desk {
                 None => Outcome::Drawn(None),
             },
             Id::Destinations(id) => self.sheet.lead(id),
+            Id::Unsaved => Outcome::Drawn(None),
         }
     }
 
@@ -782,6 +793,13 @@ impl Desk {
                 self.sheet.changes(chosen) && !chosen.glyphs.is_empty();
             chosen.menu(scene, size, &self.sheet.note.view(), deletable);
         }
+        let unsaved = self
+            .sheet
+            .doc()
+            .and_then(|doc| self.unsaved.get(&doc));
+        if let Some(why) = unsaved {
+            unsaved_line(scene, size.0, why);
+        }
     }
 
     /// The note's versions, oldest first.
@@ -873,6 +891,15 @@ impl Desk {
         match told {
             Some(told) => heard.insert(turn, told),
             None => heard.remove(&turn),
+        };
+    }
+
+    /// Takes that `doc` cannot be saved, and `why`, or can again (none):
+    /// shown over it while it is open.
+    pub(crate) fn saving(&mut self, doc: DocID, why: Option<String>) {
+        match why {
+            Some(why) => self.unsaved.insert(doc, why),
+            None => self.unsaved.remove(&doc),
         };
     }
 
@@ -1007,6 +1034,24 @@ fn fitted(
         .round()
         .max(1.0) as u32;
     Place::new(num, STEPS, corner)
+}
+
+/// The line saying the open note cannot be saved, and `why`, at the top
+/// centre of a screen `width` wide: a card as floaters are, its words a
+/// label that answers no taps.
+fn unsaved_line<I>(scene: &mut Scene<I>, width: i32, why: &str)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let id = Id::Unsaved.into();
+    let slots = [Slot::Word {
+        text: format!("Not saved: {why}"),
+        mode: Mode::Label,
+        kind: BODY,
+        id,
+    }];
+    let at = ((width - widget::wide(&slots)) / 2, UNSAVED.1);
+    widget::bar(scene, id, at, UNSAVED.0, &slots);
 }
 
 #[cfg(test)]

@@ -263,6 +263,23 @@ impl Note {
         Some(if settles { area } else { Area::default() })
     }
 
+    /// Makes stroke `id` `shape`, drawn in document space, in the frame the
+    /// stroke is in and as a step of the history of its own, so that undoing
+    /// it gives the stroke back as drawn. Returns the area to repaint;
+    /// nothing if there is no such stroke.
+    pub(crate) fn reshape(
+        &mut self,
+        id: GlyphID,
+        shape: &Stroke,
+    ) -> Option<Area> {
+        let Some(Body::Stroke(_)) = self.doc.body(id) else {
+            return None;
+        };
+        let (_, offset) = self.top(id);
+        let body = Body::Stroke(shape.moved(-offset));
+        self.record(Edit::Set { id, body })
+    }
+
     /// Draws `stroke` as the cutoff of the session turn under its start,
     /// asking with `params`, if it is a line across that turn as
     /// [`line`] has it: what lies wholly below it goes, in one step of the

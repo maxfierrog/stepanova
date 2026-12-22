@@ -58,6 +58,9 @@ const THRESHOLD: i32 = 40;
 const SNAP: Duration = Duration::from_millis(600);
 /// How far the pen may wander, in pixels, and still count as resting.
 const STILL: f64 = 8.0;
+/// How far the pen goes from where it rested on a shape, in pixels, before
+/// it is writing again, rather than lifting.
+const MOVES: f64 = 3.0 * STILL;
 /// The least a shape's longer side may be, in pixels: over a centimetre,
 /// more than most letters.
 const LEAST: i32 = 120;
@@ -69,7 +72,7 @@ const EDGE: i32 = 2;
 /// What the pen's current contact with the panel is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Contact {
-    /// Down, its stroke handed over as a shape, until it lifts.
+    /// Down, its stroke handed over as a shape, until it lifts or moves on.
     Held,
     Erase,
     Mark,
@@ -378,7 +381,8 @@ impl Screen {
         let down = sample.touching && sample.pressure > THRESHOLD;
         let here = Point::new(sample.x, sample.y);
         match (down, self.contact) {
-            (true, Contact::Tap | Contact::Held) | (false, Contact::Up) => {},
+            (true, Contact::Tap) | (false, Contact::Up) => {},
+            (true, Contact::Held) => self.leave(sample),
             (true, Contact::Erase) => self.erase(here),
             (true, Contact::Mark) => self.ink(sample),
             (true, Contact::Up) => self.land(sample),
@@ -432,8 +436,8 @@ impl Screen {
     }
 
     /// Once the pen has rested on the stroke being written long enough,
-    /// hands it over as the shape it was meant as, if it is one, and the
-    /// contact is spent until the pen lifts. If it is none, the stroke
+    /// hands it over as the shape it was meant as, if it is one, and inks
+    /// no more until the pen lifts or moves on. If it is none, the stroke
     /// goes on as if the pen had never rested.
     fn hold(&mut self) {
         let marks = matches!(self.nib, Nib::Mark(_));
@@ -453,14 +457,33 @@ impl Screen {
             .as_ref()
             .and_then(Ink::glyph)
             .and_then(|wet| snap::shape(&wet, least));
+        self.rest = Some(Rest::new(rest.at, rest.last));
         let Some(shape) = shape else {
-            self.rest = Some(Rest::new(rest.at, rest.last));
             return;
         };
         self.contact = Contact::Held;
         if let Some((seq, wet)) = self.finish() {
             self.tell(Report::Snap { shape, wet, seq });
         }
+    }
+
+    /// Begins another stroke, from where the pen rested on a shape, once it
+    /// moves on: what is drawn after a pause at a corner is never lost.
+    fn leave(&mut self, sample: Sample) {
+        let here = Point::new(sample.x, sample.y);
+        let Some(rest) = self
+            .rest
+            .take_if(|rest| rest.at.gap(here) > MOVES)
+        else {
+            return;
+        };
+        self.contact = Contact::Mark;
+        self.ink(Sample {
+            x: rest.at.x,
+            y: rest.at.y,
+            ..sample
+        });
+        self.ink(sample);
     }
 
     /// The stroke being written, finished: numbered, and painted wet

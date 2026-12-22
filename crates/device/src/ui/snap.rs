@@ -60,6 +60,12 @@ const LEAN: f64 = 0.105;
 /// How near a right angle each corner of a rectangle must be, as the
 /// cosine of the angle between its sides: 15 degrees.
 const RIGHT: f64 = 0.26;
+/// How far apart the places a pen rests at the end of a stroke may lie, as
+/// a share of the least size: twice as far as it may wander and rest.
+const TREMBLE: f64 = 1.0 / 7.0;
+/// How far apart the spots of a shape are written, as a share of the least
+/// size: near enough that what holds part of it is told as for any stroke.
+const SPACING: f64 = 1.0 / 16.0;
 /// How many points an ellipse is drawn through.
 const ROUNDS: usize = 72;
 /// The most corners a line may break at.
@@ -87,10 +93,13 @@ pub(crate) fn shape(stroke: &Stroke, least: Sp) -> Option<Stroke> {
         .collect();
     let (min, max) = bounds(&points);
     let (wide, tall) = sub(max, min);
-    if wide.max(tall) < least.0 as f64 {
+    let least = least.0 as f64;
+    if wide.max(tall) < least {
         return None;
     }
-    let outline = outline(&even(&points, POINTS)?)?;
+    let path = rested(&points, least * TREMBLE)?;
+    let outline = outline(&even(&path, POINTS)?)?;
+    let outline = walked(&outline, least * SPACING);
     let pressure = pressure(&spots, &points);
     let spots: Vec<Spot> = outline
         .iter()
@@ -222,6 +231,35 @@ fn even(points: &[Xy], count: usize) -> Option<Vec<Xy>> {
         (from.0 + part * whole.0, from.1 + part * whole.1)
     });
     Some(spaced.collect())
+}
+
+/// `path` with more points along its sides, none farther than `step` from
+/// the last.
+fn walked(path: &[Xy], step: f64) -> Vec<Xy> {
+    path.windows(2)
+        .flat_map(|ends| {
+            let (from, whole) = (ends[0], sub(ends[1], ends[0]));
+            let count = (whole.0.hypot(whole.1) / step)
+                .ceil()
+                .max(1.0) as u32;
+            (0..count).map(move |n| {
+                let part = f64::from(n) / f64::from(count);
+                (from.0 + part * whole.0, from.1 + part * whole.1)
+            })
+        })
+        .chain(path.last().copied())
+        .collect()
+}
+
+/// `points` without the rest at their end, where a hand trembles within
+/// `near` of one place, a long way in all; none if they never leave it.
+fn rested(points: &[Xy], near: f64) -> Option<Vec<Xy>> {
+    let last = *points.last()?;
+    let left = points
+        .iter()
+        .rposition(|p| gap(*p, last) > near)?;
+    let path = points[..=left].iter().copied();
+    Some(path.chain([last]).collect())
 }
 
 /// The mean pressure along the stroke through `spots`, which are at
@@ -489,12 +527,16 @@ mod test {
     use stepanova_core::glyph::Paint;
 
     /// The least size the tests snap at.
-    const LEAST: Sp = Sp(1_000);
+    const LEAST: Sp = Sp(10_000);
 
-    /// What the exact shape of a stroke through `points` runs through, the
-    /// pen left resting at its end.
+    /// The points the exact shape of a stroke through `points` turns at,
+    /// and its ends, the pen left trembling at its end.
     fn snapped(points: &[Xy]) -> Option<Vec<Xy>> {
-        let rest = iter::repeat_n(points[points.len() - 1], 300);
+        let (x, y) = points[points.len() - 1];
+        let rest = (0..300).map(|n| {
+            let shake = if n % 2 == 0 { 250.0 } else { -250.0 };
+            (x + shake, y - shake)
+        });
         let spots: Vec<Spot> = points
             .iter()
             .copied()
@@ -511,11 +553,23 @@ mod test {
         };
         let paint = Paint { color: 0, tone: 0 };
         let stroke = Stroke::new(brush, paint, &spots).unwrap();
-        let path = shape(&stroke, LEAST)?
+        let path: Vec<Xy> = shape(&stroke, LEAST)?
             .spots()
             .map(|spot| (spot.at.x.0 as f64, spot.at.y.0 as f64))
             .collect();
-        Some(path)
+        let near = |ends: &[Xy]| gap(ends[0], ends[1]) <= LEAST.0 as f64;
+        assert!(path.windows(2).all(near), "no side without spots");
+        let turns = path
+            .windows(3)
+            .filter(|p| away(p[1], (p[0], p[2])) > 2.0)
+            .map(|p| p[1]);
+        let ends = [path[0], path[path.len() - 1]];
+        Some(
+            iter::once(ends[0])
+                .chain(turns)
+                .chain([ends[1]])
+                .collect(),
+        )
     }
 
     /// The path through `corners` as a hand draws it: slowly wandering off

@@ -542,18 +542,23 @@ impl Desk {
         }
     }
 
-    /// Takes `shape` in place of `wet`, the stroke it was drawn as, and
-    /// repaints where either is.
+    /// Takes `wet`, a stroke finished by resting the pen, as
+    /// [`Desk::retire`] does, and `shape`, the exact shape it was meant as,
+    /// in its place, if it stays on the page.
     pub(crate) fn snap(
         &mut self,
         seq: u32,
-        wet: &Stroke,
-        shape: Stroke,
+        (wet, shape): (Stroke, Stroke),
         ports: &Ports,
     ) -> (Area, Class) {
-        let drawn = Shape::of(wet, &self.sheet.note.view()).bounds;
-        let (area, class) = self.retire(seq, shape, ports);
-        (area.join(drawn), class)
+        match self.kit.held {
+            Tool::Highlighter | Tool::Pen => {
+                let damage = self.sheet.snap(wet, &shape);
+                ports.show(Cmd::Retire(seq));
+                damage
+            },
+            _ => self.retire(seq, wet, ports),
+        }
     }
 
     /// Takes `stroke` as the cutoff of the session turn it is drawn
@@ -1270,6 +1275,9 @@ where
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
+
+    use crate::ui::snap;
+    use std::f64::consts::TAU;
 
     use crate::canvas::preview;
     use tiny_skia::Color as Shade;
@@ -2105,19 +2113,119 @@ pub(crate) mod test {
         ink.glyph().unwrap()
     }
 
-    #[test]
-    fn a_shape_takes_the_place_of_the_stroke_it_was_drawn_as() {
+    /// The points between the `corners` of a path, as a pen samples it.
+    fn along(corners: &[(i32, i32)]) -> Vec<Point> {
+        corners
+            .windows(2)
+            .flat_map(|side| {
+                let ((x0, y0), (x1, y1)) = (side[0], side[1]);
+                (0..=20).map(move |n| {
+                    let part = |a, b| a + (b - a) * n / 20;
+                    Point::new(part(x0, x1), part(y0, y1))
+                })
+            })
+            .collect()
+    }
+
+    /// What `desk` repaints after a stroke of `mark` through `points`, held
+    /// at its end until it is the shape it was meant as.
+    fn held(desk: &mut Desk, mark: Mark, points: &[Point]) -> Area {
+        let view = desk.sheet.note.view();
+        let mut ink = Ink::new(mark, view);
+        points.iter().for_each(|at| {
+            ink.push(*at, 1500);
+        });
+        let wet = ink.glyph().unwrap();
+        let least = view.sp(Point::new(120, 0)).x - view.sp(Point::new(0, 0)).x;
+        let shape = snap::shape(&wet, least).expect("a shape");
         let (ports, _cmds, _tasks) = ports();
+        desk.snap(1, (wet, shape), &ports)
+            .0
+    }
+
+    #[test]
+    fn a_shape_takes_a_strokes_place_and_undo_gives_the_stroke_back() {
         let mut desk = Desk::new(Params::default());
         desk.blank();
-        let wet = drawn(&desk, (300, 400), (900, 480));
-        let shape = drawn(&desk, (300, 400), (900, 400));
+        let round: Vec<Point> = (0..=90)
+            .map(|n| f64::from(n) * TAU / 90.0)
+            .map(|turn| (381.0 * turn.cos(), 419.0 * turn.sin()))
+            .map(|(x, y)| Point::new(800 + x as i32, 1000 + y as i32))
+            .collect();
+        let pen = Mark::ink(Width::Medium, Color::Black);
+        let area = held(&mut desk, pen, &round);
+        let bounds = |desk: &Desk| {
+            let mut shapes = desk.sheet.note.shapes();
+            shapes
+                .next()
+                .map(|shape| shape.bounds)
+        };
+        let exact = bounds(&desk).unwrap();
+        assert_eq!(
+            area.join(exact),
+            area,
+            "all of the shape is painted"
+        );
+        desk.sheet.note.undo();
+        let drawn = bounds(&desk).unwrap();
+        assert_ne!(drawn, exact, "as it was drawn");
+        assert_eq!(area.join(drawn), area);
+        desk.sheet.note.undo();
+        assert_eq!(bounds(&desk), None);
+    }
+
+    #[test]
+    fn a_shape_stays_on_the_page_its_stroke_began_on() {
+        let mut desk = opened(letter(2));
         let view = desk.sheet.note.view();
-        let was = Shape::of(&wet, &view).bounds;
-        let (area, _) = desk.snap(1, &wet, shape.clone(), &ports);
-        assert_eq!(area.join(was), area, "what was drawn is cleared");
+        let layout = desk
+            .sheet
+            .paper
+            .layout()
+            .unwrap()
+            .clone();
+        let top = view
+            .px(layout
+                .offset(GlyphID::page(1))
+                .unwrap())
+            .y;
+        let corners = [
+            (300, top + 300),
+            (900, top + 303),
+            (903, top - 52),
+            (298, top - 50),
+            (300, top + 296),
+        ];
+        let pen = Mark::ink(Width::Medium, Color::Black);
+        held(&mut desk, pen, &along(&corners));
+        let kids = |n| {
+            let doc = desk.sheet.note.doc();
+            doc.kids(GlyphID::page(n)).len()
+        };
+        assert_eq!(
+            (kids(0), kids(1)),
+            (0, 1),
+            "though it reaches above it"
+        );
+    }
+
+    #[test]
+    fn a_highlighter_held_at_the_end_of_text_still_highlights_it() {
+        let mut desk = reading();
+        let line = 40 + 86 * 1380 / 612;
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Highlighter));
+        let marker = Mark::highlight(Color::Yellow);
+        held(
+            &mut desk,
+            marker,
+            &along(&[(300, line), (450, line)]),
+        );
         let bodies = inserted(desk.sheet.note.drain());
-        assert_eq!(bodies, [Body::Stroke(shape)], "the shape is kept");
+        assert!(
+            matches!(bodies[..], [Body::Highlight(_)]),
+            "{bodies:?}"
+        );
     }
 
     #[test]

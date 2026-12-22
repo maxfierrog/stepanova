@@ -415,12 +415,11 @@ impl App {
                 stroke,
                 &self.ports,
             )),
-            Report::Snap { shape, wet, seq } => {
-                Some(
-                    self.desk
-                        .snap(seq, &wet, shape, &self.ports),
-                )
-            },
+            Report::Snap { shape, wet, seq } => Some(self.desk.snap(
+                seq,
+                (wet, shape),
+                &self.ports,
+            )),
             Report::Input(Event::Tap(at)) | Report::Tap(at) => self.tap(at),
             Report::Input(Event::Pinch { from, to }) => self.pinch(from, to),
             Report::Input(Event::Pinching { from, to }) => {

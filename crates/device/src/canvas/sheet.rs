@@ -928,6 +928,25 @@ impl Sheet {
         }
     }
 
+    /// Takes `wet` as [`Sheet::ink`] does, and then, if it is kept as a
+    /// stroke, `shape` in its place: a highlighter that marked text did
+    /// what it was for.
+    pub(super) fn snap(
+        &mut self,
+        wet: Stroke,
+        shape: &Stroke,
+    ) -> (Area, Class) {
+        let id = GlyphID(self.note.doc().next());
+        let view = self.note.view();
+        let [drawn, exact] =
+            [&wet, shape].map(|stroke| Shape::of(stroke, &view).bounds);
+        let (area, class) = self.ink(wet);
+        match self.note.reshape(id, shape) {
+            Some(_) => (area.join(drawn).join(exact), Class::Ui),
+            None => (area, class),
+        }
+    }
+
     /// Adds a finished stroke. A highlighter stroke across a PDF's text
     /// becomes a highlight of that text, repainted over where the wet
     /// stroke was; elsewhere it stays a stroke.

@@ -29,7 +29,6 @@ use crate::ui::viewport::Viewport;
 /* CONSTANTS */
 
 const SENSOR: i32 = 4096;
-const HIGHLIGHT: u8 = 204;
 const MARKER: i64 = 14;
 const VERSION: u8 = 1;
 const SHADED: u8 = 8;
@@ -47,13 +46,15 @@ pub(crate) enum Width {
     Thin,
 }
 
-/// The pen's colours.
+/// The pen's colours, and the highlighter's, as tints.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Color {
+    Yellow,
     #[default]
     Black,
     Green,
     Grey,
+    Pink,
     Blue,
     Red,
 }
@@ -114,18 +115,36 @@ impl Color {
     /// The colour's pixel value.
     pub(crate) fn rgb(self) -> u32 {
         match self {
+            Color::Yellow => 0xffe0_a800,
             Color::Black => BLACK,
             Color::Green => 0xff2e_9e4f,
             Color::Grey => 0xff8c_8c8c,
+            Color::Pink => 0xffd8_3a8c,
             Color::Blue => 0xff2f_5bea,
             Color::Red => 0xffd9_3a2b,
         }
     }
 
+    /// The colour as a highlighter lays it under ink: light enough that
+    /// what it covers stays legible. Black has none of its own, and is
+    /// the grey every highlight had before highlights had colours.
+    pub(crate) fn tint(self) -> u32 {
+        match self {
+            Color::Black | Color::Grey => 0xffcc_cccc,
+            Color::Yellow => 0xffff_e14d,
+            Color::Green => 0xffa6_e3a1,
+            Color::Pink => 0xffff_a6d5,
+            Color::Blue => 0xffa9_c8ff,
+            Color::Red => 0xffff_a9a3,
+        }
+    }
+
     fn of(code: u8) -> Self {
         match code {
+            5 => Color::Yellow,
             4 => Color::Green,
             1 => Color::Grey,
+            6 => Color::Pink,
             2 => Color::Blue,
             3 => Color::Red,
             _ => Color::Black,
@@ -134,9 +153,11 @@ impl Color {
 
     fn code(self) -> u8 {
         match self {
+            Color::Yellow => 5,
             Color::Black => 0,
             Color::Green => 4,
             Color::Grey => 1,
+            Color::Pink => 6,
             Color::Blue => 2,
             Color::Red => 3,
         }
@@ -157,11 +178,11 @@ impl Mark {
         }
     }
 
-    /// A highlighter's band.
-    pub(crate) fn highlight() -> Self {
+    /// A highlighter's band, of `color`.
+    pub(crate) fn highlight(color: Color) -> Self {
         let paint = Paint {
+            color: color.code(),
             tone: BAND,
-            color: 0,
         };
         Self {
             brush: brush(MARKER, MARKER),
@@ -173,7 +194,7 @@ impl Mark {
 /// How a stroke of `paint` is stamped: `wet` while the pen is still down.
 pub(crate) fn op(paint: Paint, wet: bool) -> Op {
     match (paint.tone, Color::of(paint.color), wet) {
-        (BAND, _, false) => Op::Darken(HIGHLIGHT),
+        (BAND, color, false) => Op::Darken(color.tint()),
         (BAND, _, true) => Op::Dither(PALE),
         (_, Color::Black, _) => Op::Set(BLACK),
         (_, _, true) => Op::Dither(SHADED),
@@ -189,7 +210,7 @@ pub(crate) fn settles(paint: Paint) -> bool {
 /// The colour a stroke of `paint` settles to.
 pub(crate) fn rgb(paint: Paint) -> u32 {
     match paint.tone {
-        BAND => 0xff00_0000 | (u32::from(HIGHLIGHT) * 0x0001_0101),
+        BAND => Color::of(paint.color).tint(),
         _ => Color::of(paint.color).rgb(),
     }
 }
@@ -544,7 +565,7 @@ mod test {
 
     #[test]
     fn highlights_go_under_and_settle() {
-        let mark = ink(Mark::highlight(), &[(10, 10, 0)]);
+        let mark = ink(Mark::highlight(Color::Grey), &[(10, 10, 0)]);
         let shape = Shape::of(&mark.glyph().unwrap(), &Viewport::default());
         assert!(under(shape.paint) && settles(shape.paint));
         assert_eq!(shape.dots[0].1, MARKER as i32);

@@ -1246,7 +1246,10 @@ pub(crate) mod test {
     }
 
     fn highlighter(desk: &Desk, from: Point, to: Point) -> Stroke {
-        let mut ink = Ink::new(Mark::highlight(), desk.sheet.note.view());
+        let mut ink = Ink::new(
+            Mark::highlight(Color::Grey),
+            desk.sheet.note.view(),
+        );
         ink.push(from, 100);
         ink.push(to, 100);
         ink.glyph().unwrap()

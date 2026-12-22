@@ -2177,7 +2177,7 @@ mod test {
         let highlighter = Point::new(PEN.x, PEN.y + 62);
         act(&mut app, Report::Tap(highlighter));
         let cmds: Vec<Cmd> = commands(&rx);
-        let mark = Mark::highlight();
+        let mark = Mark::highlight(Color::Yellow);
         assert!(matches!(cmds[0], Cmd::Nib(Nib::Mark(m)) if m == mark));
         app.report(Report::Stroke(1, stroke()));
         let undone = app.tap(UNDO);

@@ -34,8 +34,8 @@ const COLOR: u32 = 0x00ff_ffff;
 pub(crate) enum Op {
     /// Sets black the pixels an ordered dither of this density (of 16) picks.
     Dither(u8),
-    /// Keeps the darker of each pixel and this grey level, channel by channel.
-    Darken(u8),
+    /// Keeps the darker of each pixel and this colour, channel by channel.
+    Darken(u32),
     /// Sets pixels to this value.
     Set(u32),
 }
@@ -239,9 +239,9 @@ impl Pixels<'_> {
                     BAYER[(y & 3) as usize][(x & 3) as usize] < level
                 })
                 .for_each(|(_, p)| *p = BLACK),
-            Op::Darken(grey) => cells
+            Op::Darken(color) => cells
                 .iter_mut()
-                .for_each(|p| *p = darken(*p, grey)),
+                .for_each(|p| *p = darken(*p, color)),
             Op::Set(value) => cells.fill(value),
         }
     }
@@ -253,12 +253,12 @@ fn cross(hole: Area, y: i32, run: (i32, i32)) -> Option<(i32, i32)> {
     hit.then_some((x0, x1))
 }
 
-fn darken(pixel: u32, grey: u8) -> u32 {
-    let level = u32::from(grey);
+fn darken(pixel: u32, color: u32) -> u32 {
+    let channel = |value: u32, shift: u32| (value >> shift) & 0xff;
     [16, 8, 0]
         .into_iter()
         .fold(OPAQUE, |acc, shift| {
-            acc | ((pixel >> shift) & 0xff).min(level) << shift
+            acc | channel(pixel, shift).min(channel(color, shift)) << shift
         })
 }
 
@@ -323,12 +323,23 @@ mod test {
 
     #[test]
     fn darken_is_idempotent_and_keeps_black() {
+        let yellow = 0xffff_e14d;
         assert_eq!(
-            darken(WHITE, 200),
-            darken(darken(WHITE, 200), 200)
+            darken(WHITE, yellow),
+            darken(darken(WHITE, yellow), yellow)
         );
-        assert_eq!(darken(BLACK, 200), BLACK);
-        assert_eq!(darken(WHITE, 200) & 0xff, 200);
+        assert_eq!(darken(BLACK, yellow), BLACK);
+        assert_eq!(
+            darken(WHITE, yellow),
+            yellow,
+            "white takes the tint"
+        );
+        let grey = 0xff80_8080;
+        assert_eq!(
+            darken(grey, yellow),
+            0xff80_804d,
+            "channel by channel"
+        );
     }
 
     #[test]

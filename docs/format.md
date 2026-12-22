@@ -397,11 +397,16 @@ figure's object, so sweeps keep them.
 | min    | `Sp`     | radius at no pressure                   |
 | max    | `Sp`     | radius at full pressure                 |
 | tone   | `uint8`  | 0 ink, 1 highlight under ink            |
-| color  | `uint8`  | 0 black                                 |
+| color  | `uint8`  | see below                               |
 | origin | `Point`  | where the first spot is                 |
 | spots  | `bytes`  | spot deltas                             |
 
 A stroke has no map of its own; the body's map follows it.
+
+A stroke's color is 0 black, 1 grey, 2 blue, 3 red, 4 green, 5 yellow or
+6 pink; any other value reads as black. A highlight (tone 1) lays its
+color as a light tint under ink, and black or grey as the light grey every
+highlight had before highlights had colors.
 
 The spots value holds one triple per spot, back to back, each an `int`:
 dx, dy, dp. Each is the change from the spot before; the first spot's is

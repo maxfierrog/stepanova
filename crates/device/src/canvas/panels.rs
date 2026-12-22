@@ -53,6 +53,13 @@ const COLORS: [Color; 5] = [
     Color::Green,
 ];
 const WIDTHS: [Width; 3] = [Width::Thin, Width::Medium, Width::Thick];
+/// The highlighter's colours.
+const TINTS: [Color; 4] = [
+    Color::Yellow,
+    Color::Green,
+    Color::Pink,
+    Color::Grey,
+];
 const TOOLS: [Tool; 4] = [
     Tool::Pen,
     Tool::Highlighter,
@@ -74,6 +81,8 @@ pub(crate) enum Id {
     Entry(usize),
     Width(Width),
     Color(Color),
+    /// A highlighter colour.
+    Tint(Color),
     Panel(Bar),
     Tool(Tool),
     Grip(Bar),
@@ -172,6 +181,7 @@ enum Slot<'a> {
     Entry(usize, &'a Entry, bool),
     Width(Width),
     Color(Color),
+    Tint(Color),
     Tool(Tool),
     Paging(Paging),
     Prompt(Prompt),
@@ -189,9 +199,10 @@ enum Slot<'a> {
 /* API STRUCTURES */
 
 /// The instruments, their settings, and what the panels show.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Kit {
     pub(crate) panels: Panels,
+    pub(crate) marker: Color,
     pub(crate) before: Tool,
     pub(crate) held: Tool,
     pub(crate) cut: Params,
@@ -218,6 +229,20 @@ pub(crate) struct Pen {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Default for Kit {
+    fn default() -> Self {
+        Self {
+            panels: Panels::default(),
+            marker: Color::Yellow,
+            before: Tool::default(),
+            held: Tool::default(),
+            cut: Params::default(),
+            hand: Hand::default(),
+            pen: Pen::default(),
+        }
+    }
+}
 
 impl Default for Panels {
     fn default() -> Self {
@@ -256,7 +281,7 @@ impl Kit {
                 Nib::Mark(Mark::ink(Width::Thin, Color::Black))
             },
             Tool::Cutoff => Nib::Mark(Mark::ink(Width::Medium, Color::Black)),
-            Tool::Highlighter => Nib::Mark(Mark::highlight()),
+            Tool::Highlighter => Nib::Mark(Mark::highlight(self.marker)),
             Tool::Eraser => Nib::Erase,
         }
     }
@@ -266,7 +291,8 @@ impl Kit {
     pub(crate) fn tap(&mut self, id: Id) -> Option<Nib> {
         match id {
             Id::Tool(tool) if tool == self.held => {
-                self.panels.params ^= tool == Tool::Pen;
+                let options = matches!(tool, Tool::Pen | Tool::Highlighter);
+                self.panels.params ^= options;
                 self.panels.cut ^= tool == Tool::Cutoff;
                 None
             },
@@ -282,6 +308,10 @@ impl Kit {
             Id::Color(color) => {
                 self.pen.color = color;
                 self.armed()
+            },
+            Id::Tint(color) => {
+                self.marker = color;
+                (self.held == Tool::Highlighter).then(|| self.nib())
             },
             Id::Grip(Bar::Markup) => {
                 self.panels.markup ^= true;
@@ -568,11 +598,18 @@ fn markup<I>(
         widget::tab(scene, grip, frame, edge, icon);
         return;
     }
+    let options: Vec<Slot> = match kit.held {
+        Tool::Highlighter => TINTS.map(Slot::Tint).to_vec(),
+        _ => WIDTHS
+            .map(Slot::Width)
+            .into_iter()
+            .chain([Slot::Rule])
+            .chain(COLORS.map(Slot::Color))
+            .collect(),
+    };
     let params = [Slot::Rule]
         .into_iter()
-        .chain(WIDTHS.map(Slot::Width))
-        .chain([Slot::Rule])
-        .chain(COLORS.map(Slot::Color))
+        .chain(options)
         .filter(|_| kit.panels.params && !past);
     let entries = buffer.entries();
     let chosen = buffer.chosen().map(|(n, _)| n);
@@ -695,6 +732,16 @@ fn place<I>(
                 chosen,
             );
         },
+        Slot::Tint(color) => {
+            let chosen = color == kit.marker;
+            widget::swatch(
+                scene,
+                Id::Tint(color).into(),
+                area,
+                color.tint(),
+                chosen,
+            );
+        },
         Slot::Undo => {
             let mode = live(Mode::Button);
             widget::item(scene, Id::Undo.into(), area, Icon::Undo, mode)
@@ -756,6 +803,8 @@ fn stack<'a>(axis: Axis, slots: impl Iterator<Item = Slot<'a>>) -> Stack {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use crate::ui::ink;
 
     use stepanova_core::capture;
     use stepanova_core::edit::Edit;
@@ -927,6 +976,29 @@ mod test {
         kit.tap(Id::Tool(Tool::Pen));
         kit.tap(Id::Tool(Tool::Pen));
         assert!(!kit.panels.params);
+    }
+
+    #[test]
+    fn the_highlighter_has_colours_of_its_own() {
+        let mut kit = Kit::default();
+        let nib = kit.tap(Id::Tool(Tool::Highlighter));
+        let yellow = Mark::highlight(Color::Yellow);
+        assert_eq!(nib, Some(Nib::Mark(yellow)), "yellow at first");
+        kit.tap(Id::Tool(Tool::Highlighter));
+        assert!(
+            kit.panels.params,
+            "tapped again, its colours show"
+        );
+        let pink = scene(&kit)
+            .find(Id::Tint(Color::Pink))
+            .is_some();
+        assert!(pink, "its own swatches");
+        let nib = kit.tap(Id::Tint(Color::Pink));
+        let mark = Mark::highlight(Color::Pink);
+        assert_eq!(nib, Some(Nib::Mark(mark)));
+        assert_eq!(kit.pen.color, Color::Black, "the pen's stays");
+        let paint = Mark::highlight(Color::Pink).paint;
+        assert_eq!(ink::rgb(paint), Color::Pink.tint(), "dries pink");
     }
 
     #[test]

@@ -1328,7 +1328,7 @@ mod test {
     #[test]
     fn only_highlights_settle() {
         let mut note = Note::default();
-        let mark = line(Mark::highlight(), (10, 10), (20, 10));
+        let mark = line(Mark::highlight(Color::Grey), (10, 10), (20, 10));
         assert!(!note.add(mark).unwrap().empty());
         assert!(
             note.add(line(black(), (0, 0), (1, 1)))

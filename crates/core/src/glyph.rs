@@ -411,6 +411,16 @@ impl Tree {
             .collect()
     }
 
+    /// How many glyphs deep it goes, itself included.
+    pub fn height(&self) -> usize {
+        1 + self
+            .kids
+            .iter()
+            .map(Tree::height)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// A glyph without kids.
     pub fn leaf(id: GlyphID, body: Body) -> Self {
         Self {
@@ -493,6 +503,59 @@ impl Doc {
             .map(|node| node.up)
     }
 
+    /// The bounds of glyph `id` in the space of what holds it: of a stroke,
+    /// its ink; of a copy or a link, its frame where it sits; of a
+    /// highlight, its text's boxes. Nothing for the rest.
+    pub fn extent(&self, id: GlyphID) -> Option<Rect> {
+        let node = self.nodes.get(&id)?;
+        match &node.body {
+            Body::Highlight(highlight) => highlight
+                .span
+                .quads
+                .iter()
+                .map(|(_, quad)| *quad)
+                .reduce(Rect::join),
+            Body::Portal(portal) => {
+                let frame = portal.frame()?;
+                Some(Rect {
+                    min: node.place.apply(frame.min),
+                    max: node.place.apply(frame.max),
+                })
+            },
+            Body::Stroke(stroke) => {
+                let reach = stroke.brush.max;
+                let reach = Point::new(reach, reach);
+                stroke
+                    .spots()
+                    .map(|spot| Rect {
+                        min: spot.at + -reach,
+                        max: spot.at + reach,
+                    })
+                    .reduce(Rect::join)
+            },
+            Body::Session(_)
+            | Body::Raster(_)
+            | Body::Opaque(_)
+            | Body::Reply(_)
+            | Body::Turn(_)
+            | Body::Canvas
+            | Body::Pdf(_)
+            | Body::Page
+            | Body::Snap => None,
+        }
+    }
+
+    /// How many glyphs hold glyph `id`, one in another, up to the root.
+    fn depth(&self, id: GlyphID) -> usize {
+        iter::successors(Some(id), |at| {
+            (*at != GlyphID::ROOT)
+                .then(|| self.up(*at))
+                .flatten()
+        })
+        .skip(1)
+        .count()
+    }
+
     /// The id the next new glyph takes.
     pub fn next(&self) -> u64 {
         self.next
@@ -568,7 +631,9 @@ impl Doc {
             true => holds(&host.body, at as usize, &tree.body),
             false => accepts(&host.body, at as usize, (&tree.body, tree.place)),
         };
+        let deep = self.depth(parent) + tree.height() >= usize::from(DEPTH);
         let fits = takes
+            && !deep
             && nests(tree)
             && placed
             && shifted
@@ -879,7 +944,7 @@ fn accepts(parent: &Body, at: usize, (kid, place): (&Body, Place)) -> bool {
         (Body::Portal(_), Body::Stroke(_)) => at > 0,
         (Body::Canvas | Body::Page | Body::Snap, Body::Portal(_)) => true,
         (Body::Canvas | Body::Page | Body::Snap, Body::Stroke(_)) => true,
-        (Body::Snap, Body::Raster(_)) => true,
+        (Body::Snap, Body::Raster(_) | Body::Highlight(_)) => true,
         (Body::Page, Body::Highlight(_)) | (Body::Pdf(_), Body::Page) => true,
         _ => false,
     }
@@ -887,7 +952,8 @@ fn accepts(parent: &Body, at: usize, (kid, place): (&Body, Place)) -> bool {
 
 /// Whether `body` belongs where `parent`, whose body is `host`, would hold
 /// it: a highlight covers some text, all of it on the page that holds it;
-/// or, on a reply, its plain text, with no boxes.
+/// or, on a reply, its plain text, with no boxes; or, in a snap, it is the
+/// words quoted, with none either.
 fn placed(body: &Body, (parent, host): (GlyphID, &Body)) -> bool {
     let Body::Highlight(highlight) = body else {
         return true;
@@ -896,6 +962,9 @@ fn placed(body: &Body, (parent, host): (GlyphID, &Body)) -> bool {
     if matches!(host, Body::Turn(turn) if matches!(**turn, Turn::Reply { .. }))
     {
         return quads.is_empty() && highlight.span.extractor == PLAIN;
+    }
+    if *host == Body::Snap {
+        return quads.is_empty();
     }
     let page = parent.number();
     let near = |sp: Sp| sp.0.unsigned_abs() < LIMIT.unsigned_abs();
@@ -1133,6 +1202,36 @@ pub(crate) mod test {
         let media = Hash::of(b"%PDF");
         let arrange = Arrange::Column;
         Doc::new(Body::Pdf(Pdf { media, arrange }))
+    }
+
+    /// A PDF whose first page holds one highlight, of the word "marked".
+    pub(crate) fn marked() -> Doc {
+        let quad = Rect {
+            min: Point::new(Sp(10), Sp(10)),
+            max: Point::new(Sp(60), Sp(20)),
+        };
+        let quote = Quote {
+            before: "a ".into(),
+            exact: "marked".into(),
+            after: " word".into(),
+        };
+        let span = Span {
+            extractor: Extractor::default(),
+            quads: vec![(0, quad)],
+            from: 2,
+            to: 8,
+            quote,
+        };
+        let paint = Paint { tone: 1, color: 0 };
+        let body = Body::Highlight(Highlight { span, paint });
+        let mut doc = pdf();
+        doc.apply(&Edit::Insert {
+            tree: Tree::leaf(GlyphID(1), body),
+            parent: GlyphID::page(0),
+            at: 0,
+        })
+        .unwrap();
+        doc
     }
 
     fn ink(doc: &mut Doc, page: u32, id: u64) -> Edit {

@@ -281,6 +281,29 @@ fn samples() -> Vec<Sample> {
         }],
         ..Tree::leaf(GlyphID(1), Body::Portal(Box::new(linked)))
     };
+    let words = Highlight {
+        span: Span {
+            quads: Vec::new(),
+            ..highlight().span
+        },
+        ..highlight()
+    };
+    let mut quoted = rastered.clone();
+    if let Body::Portal(portal) = &mut quoted.body {
+        portal.origin.path = Path {
+            chain: vec![GlyphID::page(0), GlyphID(2)],
+            sel: Selector::Whole,
+            ..portal.origin.path.clone()
+        };
+        portal.form = Form::Passage;
+    }
+    quoted.kids[0]
+        .kids
+        .push(Tree::leaf(GlyphID(4), Body::Highlight(words)));
+    let quoted = Tree {
+        kids: vec![quoted],
+        ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+    };
     let buffer = Buffer {
         entries: vec![rastered.clone()],
     };
@@ -476,8 +499,16 @@ fn samples() -> Vec<Sample> {
                 chain: Vec::new(),
                 doc: DocID::new([5; 16]),
             },
+            owner: GlyphID::ROOT,
             frame: rect,
             when: Stamp(6),
+        }],
+        ..printed.clone()
+    };
+    let placed_link = Meta {
+        links: vec![Link {
+            owner: GlyphID(9),
+            ..linked.links[0].clone()
         }],
         ..printed.clone()
     };
@@ -694,6 +725,8 @@ fn samples() -> Vec<Sample> {
         sample("hiding profile", &hiding),
         sample("paged profile", &paged),
         sample("slid profile", &slid),
+        sample("quoted tree", &quoted),
+        sample("paged link meta", &placed_link),
     ]
 }
 
@@ -705,7 +738,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 25;
+const PINNED: u32 = 26;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");

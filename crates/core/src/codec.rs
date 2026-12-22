@@ -24,7 +24,7 @@ use crate::hash::Hash;
 /// older build would not keep, so stores can tell old bytes and older
 /// builds refuse what they would misread. `docs/format.md` lists what each
 /// adds.
-pub const REVISION: u32 = 25;
+pub const REVISION: u32 = 26;
 
 const CRITICAL: u16 = 1;
 

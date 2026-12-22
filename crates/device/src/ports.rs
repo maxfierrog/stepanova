@@ -56,6 +56,7 @@ use crate::store::docs;
 use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
 use crate::store::docs::Task;
+use crate::sync;
 use crate::sync::Backup;
 use crate::sync::Command;
 use crate::ui::geom::Area;
@@ -441,7 +442,7 @@ impl Ports {
         let request = query.request(device);
         thread::spawn(move || {
             let answer = match remote {
-                Some(remote) => remote.answer(request),
+                Some(remote) => sync::query(&remote, device, request),
                 None => Err(NOT_PAIRED.to_owned()),
             };
             let _ = reports.send(Report::Queried(query, answer));

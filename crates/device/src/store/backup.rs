@@ -24,6 +24,7 @@ use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
 use stepanova_core::wire::Address;
+use stepanova_core::wire::PROTOCOL;
 
 use std::collections::HashSet;
 use std::fs;
@@ -96,10 +97,11 @@ pub(crate) struct Bond {
 /* IMPLEMENTATIONS */
 
 impl Store {
-    /// Records that the server's feed was pulled up to sequence `next`.
-    pub(super) fn advance(&self, next: u64) -> Result<()> {
-        let next = next.to_string();
-        replace(&self.root.join(CURSOR), next.as_bytes())
+    /// Records that the server's feed was pulled up to sequence `next`,
+    /// read under `protocol`.
+    pub(super) fn advance(&self, next: u64, protocol: u16) -> Result<()> {
+        let text = format!("{next}\n{protocol}\n");
+        replace(&self.root.join(CURSOR), text.as_bytes())
     }
 
     /// The documents deleted on the device that the server has yet to take
@@ -108,12 +110,20 @@ impl Store {
         self.told(DELETING, DocID::parse)
     }
 
-    /// The sequence of the server's feed the device has pulled up to.
-    pub(crate) fn cursor(&self) -> u64 {
-        fs::read_to_string(self.root.join(CURSOR))
-            .ok()
-            .and_then(|text| text.trim().parse().ok())
-            .unwrap_or(0)
+    /// The sequence of the server's feed the device has pulled up to, and
+    /// the protocol it was read under: the oldest this build speaks, if
+    /// the cursor does not say.
+    pub(crate) fn cursor(&self) -> (u64, u16) {
+        let text =
+            fs::read_to_string(self.root.join(CURSOR)).unwrap_or_default();
+        let mut lines = text.lines().map(str::trim);
+        let next = lines
+            .next()
+            .and_then(|line| line.parse().ok());
+        let protocol = lines
+            .next()
+            .and_then(|line| line.parse().ok());
+        (next.unwrap_or(0), protocol.unwrap_or(PROTOCOL.0))
     }
 
     /// The server the library backs up to, if one is set; as the two files
@@ -154,7 +164,7 @@ impl Store {
 
     /// Where backing up resumes: the sequence of the feed pulled up to,
     /// and the documents deleted that the server has yet to take as such.
-    pub(super) fn resume(&self) -> (u64, Vec<DocID>) {
+    pub(super) fn resume(&self) -> ((u64, u16), Vec<DocID>) {
         (self.cursor(), self.pending())
     }
 

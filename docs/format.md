@@ -777,8 +777,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `profile`                      | sealed `Profile`                         |
 | `profile.old`                  | a profile that did not open, moved aside |
 | `cursor`                       | the feed sequence pulled up to           |
-| `server`                       | the server's base URL                    |
-| `token`                        | the token pairing gave, if paired        |
+| `bond`                         | the server backed up to, and its token   |
 | `served`                       | the identity of the server synced with   |
 | `deleting`                     | documents the server has yet to delete   |
 | `asking`                       | questions awaiting their answers         |
@@ -792,12 +791,17 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 - `<doc>` is a `DocID` in 32 lowercase hex digits. Entries under `docs/`
   whose names do not parse as one are skipped.
 - `objects/` holds trees, heads, and files (PDFs and PNGs).
-- `cursor` is a decimal `u64` with no newline; read trimmed, and 0 when
-  missing or unreadable.
-- `server` is read from its first line, trimmed, as a URL such as
-  `http://10.11.99.2:7830`.
-- `token` is read from its first line, trimmed: the token the server gave
-  when the device was paired (Settings, Server), sent with every request.
+- `cursor` is two lines: the decimal `u64` sequence pulled up to, and the
+  decimal protocol the feed was read under. Each is read trimmed; a
+  missing or unreadable sequence is 0, and a missing protocol is the
+  oldest this build speaks (2), as builds before it wrote the sequence
+  alone.
+- `bond` is two lines: the server's address, as a URL such as
+  `http://10.11.99.2:7830`, and the token it gave when the device was
+  paired (Settings, Server), sent with every request; empty once
+  unpaired, the address kept. A sync thread runs only while there is a
+  token. Builds before it kept the two in files `server` and `token`;
+  those are read when `bond` is missing, and removed when it is written.
   Pairing writes it and `server`; Unpair removes it.
 - `served` holds the 16 bytes of the identity the server said in its last
   hello. When a hello says another, the device counts nothing as
@@ -1206,7 +1210,14 @@ and the server list `Tree` 1 and `Head` 1. The server's device id is its identit
 makes the first time it opens its directory and keeps there in a file
 `id`. Two hellos agree
 on the highest protocol in both ranges, if any; the device stops when
-there is none. The schema of a kind both read is the lower of the two
+there is none. The device keeps the protocol agreed for the requests that
+follow, and refuses itself, before sending, any request newer than it
+(`Request::since`), telling the person the server is too old for it.
+Every exchange starts with a hello, a pass's and each query's (pairing,
+a search, the tiers) alike. When the protocol agreed is newer than the
+one the device's `cursor` was read under, the device reads the feed
+again from the start, which merging makes harmless, so that items it
+passed over as unknown are read once it knows them. The schema of a kind both read is the lower of the two
 listed, and none if either side does not list it.
 
 ### Exchanges
@@ -1339,3 +1350,9 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   and whether a card alone carries the document's kind.
 - **PDF region text for the agent.** Captures hold only rasters; carry the
   text in the capture, or read the PDF on the server.
+- **Answers newer than the caller.** The server learns a device's
+  protocols only from its hello, which each request does not carry. Before
+  the server answers with a newer `Response` or `JobState`, decide how it
+  learns the caller's (a header, or an envelope field). Until then, a new
+  answer rides only a new request, which the device sends only to a
+  server that speaks it.

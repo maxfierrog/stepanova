@@ -36,10 +36,7 @@ use std::sync::atomic::AtomicBool;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
-use stepanova_core::codec::Kind;
-use stepanova_core::codec::Object;
 use stepanova_core::codec::open;
-use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -53,7 +50,6 @@ use stepanova_core::version::Mint;
 use stepanova_core::version::Semver;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Hello;
-use stepanova_core::wire::PROTOCOL;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 
@@ -223,16 +219,7 @@ impl Service {
 
     /// The server's own hello.
     pub fn hello(&self) -> Hello {
-        let schemas = vec![
-            (Kind::Tree, Tree::SCHEMA),
-            (Kind::Head, Head::SCHEMA),
-        ];
-        Hello {
-            source: SOURCE.to_owned(),
-            protocol: PROTOCOL,
-            device: self.id,
-            schemas,
-        }
+        Hello::ours(self.id, SOURCE)
     }
 }
 
@@ -434,6 +421,8 @@ fn identity(dir: &Path) -> Result<DeviceID> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use stepanova_core::glyph::Tree;
 
     use std::env;
     use std::path::PathBuf;

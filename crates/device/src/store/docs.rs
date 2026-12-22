@@ -184,9 +184,9 @@ pub(crate) enum Task {
     /// Forgets the token the server gave, so nothing is backed up.
     Unpair,
     /// Answers on the reply with where backing up resumes: the sequence of
-    /// the feed pulled up to, and the documents deleted that the server
-    /// has yet to take as such.
-    Resume(Reply<(u64, Vec<DocID>)>),
+    /// the feed pulled up to and the protocol it was read under, and the
+    /// documents deleted that the server has yet to take as such.
+    Resume(Reply<((u64, u16), Vec<DocID>)>),
     /// Reads a file stored for a document, such as a PDF, answering on
     /// `reply`.
     Media { reply: Reply<Map>, media: Hash },
@@ -225,9 +225,9 @@ pub(crate) enum Task {
         pulled: Pulled,
         doc: DocID,
     },
-    /// Records that the device has pulled the server's feed up to sequence
-    /// `next`.
-    Pulled(u64),
+    /// Records that the device has pulled the server's feed up to a
+    /// sequence, read under a protocol.
+    Pulled(u64, u16),
     /// Drops a question's ticket from those to take back: the server took
     /// it back, or had finished with it.
     Taken(Hash),
@@ -612,7 +612,7 @@ impl Store {
             Task::Pull { reply, pulled, doc } => {
                 reply.send(self.pull(doc, pulled))
             },
-            Task::Pulled(next) => self.advance(next),
+            Task::Pulled(next, protocol) => self.advance(next, protocol),
             Task::Buffer(buffer) => {
                 self.held = named(&buffer);
                 let path = self.root.join("buffer");

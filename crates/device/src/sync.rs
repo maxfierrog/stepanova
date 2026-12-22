@@ -15,6 +15,7 @@
 //! midway, is tried again whole, ever more slowly, until it can; between
 //! passes, the thread pulls now and then.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -37,8 +38,6 @@ use anyhow::Error;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
-use stepanova_core::codec::Kind;
-use stepanova_core::codec::Object;
 use stepanova_core::codec::open;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Tree;
@@ -66,6 +65,7 @@ use crate::os::net::Refused;
 use crate::os::net::Remote;
 use crate::os::net::again;
 use crate::os::net::lost;
+use crate::os::net::told;
 use crate::ports::Reach;
 use crate::ports::Report;
 use crate::reader::pdf::Book;
@@ -135,6 +135,7 @@ pub(crate) struct Backup {
 /// and who the device is.
 pub(crate) struct Mirror {
     linked: RefCell<Option<Reach>>,
+    read: Cell<u16>,
     current: Arc<AtomicU64>,
     reports: Sender<Report>,
     store: Sender<Task>,
@@ -180,6 +181,7 @@ impl Mirror {
         Self {
             current: Arc::new(AtomicU64::new(0)),
             linked: RefCell::new(None),
+            read: Cell::new(PROTOCOL.1),
             epoch: 0,
             reports,
             store,
@@ -235,7 +237,8 @@ impl Backup {
         let Some(token) = bond.token.clone() else {
             return;
         };
-        let Ok(Some((cursor, deletes))) = docs::ask(&self.store, Task::Resume)
+        let Ok(Some(((cursor, read), deletes))) =
+            docs::ask(&self.store, Task::Resume)
         else {
             return;
         };
@@ -254,6 +257,7 @@ impl Backup {
         let mirror = Mirror {
             current: Arc::clone(&self.current),
             epoch: self.current.load(Ordering::SeqCst),
+            read: Cell::new(read),
             ..Mirror::new(remote, store, reports, self.device)
         };
         self.commands = Some(mirror.spawn(first, cursor));
@@ -395,23 +399,11 @@ impl Mirror {
         cursor: &mut u64,
         pace: &mut Pace,
     ) -> Result<()> {
-        let ours = hello(self.device);
-        let request = Request::Hello(ours.clone());
-        let theirs = match self.remote.ask(request) {
-            Ok(Response::Hello(theirs)) if ours.agree(&theirs).is_some() => {
-                theirs
-            },
-            Ok(Response::Hello(_)) => {
-                let why = "The server speaks no protocol this build does.";
-                return Err(Unheard(why.to_owned()).into());
-            },
-            Ok(other) => {
-                let why = format!("The server did not say hello: {other:?}");
-                return Err(Unheard(why).into());
-            },
-            Err(e) if lost(&e) => return Err(e),
-            Err(e) => return Err(Unheard(format!("{e:#}")).into()),
-        };
+        let (theirs, agreed) = greet(&self.remote, self.device)?;
+        if agreed > self.read.get() {
+            *cursor = 0;
+            self.read.set(agreed);
+        }
         self.heard();
         let server = theirs.device;
         let served = self.ask(|reply| Task::Serve { reply, server })?;
@@ -798,7 +790,7 @@ impl Mirror {
         }
         if next != *cursor {
             *cursor = next;
-            self.keep(Task::Pulled(next));
+            self.keep(Task::Pulled(next, self.read.get()));
         }
         Ok(())
     }
@@ -1065,22 +1057,45 @@ fn taken(response: Response) -> Result<()> {
     }
 }
 
-/// This build's hello, as `device`.
-fn hello(device: DeviceID) -> Hello {
-    Hello {
-        schemas: vec![
-            (Kind::Tree, Tree::SCHEMA),
-            (Kind::Head, Head::SCHEMA),
-        ],
-        source: SOURCE.to_owned(),
-        protocol: PROTOCOL,
-        device,
-    }
+/// Says hello to the server at `remote` as `device`, and keeps the newest
+/// protocol both speak for its later requests: the server's hello, and
+/// that protocol. Fails as [`Unheard`] if it answers, but not as a server
+/// this build can talk to.
+pub(crate) fn greet(remote: &Remote, device: DeviceID) -> Result<(Hello, u16)> {
+    let ours = Hello::ours(device, SOURCE);
+    let theirs = match remote.ask(Request::Hello(ours.clone())) {
+        Ok(Response::Hello(theirs)) => theirs,
+        Ok(other) => {
+            let why = format!("The server did not say hello: {other:?}");
+            return Err(Unheard(why).into());
+        },
+        Err(e) if lost(&e) => return Err(e),
+        Err(e) => return Err(Unheard(format!("{e:#}")).into()),
+    };
+    let Some(agreed) = ours.agree(&theirs) else {
+        let why = "The server speaks no protocol this build does.";
+        return Err(Unheard(why.to_owned()).into());
+    };
+    remote.agree(agreed);
+    Ok((theirs, agreed))
+}
+
+/// The answer of the server at `remote` to `request` from `device`, asked
+/// after a hello, or why there is none, as a person reads it.
+pub(crate) fn query(
+    remote: &Remote,
+    device: DeviceID,
+    request: Request,
+) -> Result<Response, String> {
+    greet(remote, device).map_err(|e| told(&e))?;
+    remote.answer(request)
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use crate::os::net::ELDER;
 
     use crate::ports::Ports;
     use crate::ports::Query;
@@ -1473,7 +1488,8 @@ mod test {
         thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             drop(listener);
-            let hello = Response::Hello(hello(DeviceID::new([9; 16])));
+            let hello =
+                Response::Hello(Hello::ours(DeviceID::new([9; 16]), SOURCE));
             answer(&stream, &seal(&Message::Response(hello)));
         });
         Address::from(address)
@@ -1491,13 +1507,49 @@ mod test {
                 .zip(0..)
                 .for_each(|(stream, n)| {
                     let response = match n {
-                        0 => Response::Hello(hello(DeviceID::new([9; 16]))),
+                        0 => Response::Hello(Hello::ours(
+                            DeviceID::new([9; 16]),
+                            SOURCE,
+                        )),
                         _ => Response::refused(again, "Busy."),
                     };
                     answer(&stream, &seal(&Message::Response(response)));
                 });
         });
         Address::from(address)
+    }
+
+    /// A server speaking only protocol 2, which says hello and refuses all
+    /// else asked of it: its address, and how many requests but hellos
+    /// reached it.
+    fn elder() -> (Address, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&asked);
+        thread::spawn(move || {
+            listener
+                .incoming()
+                .map_while(Result::ok)
+                .for_each(|stream| {
+                    let ours = Hello::ours(DeviceID::new([9; 16]), SOURCE);
+                    let response = match open::<Message>(&heard(&stream)) {
+                        Ok(Message::Request(Request::Hello(_))) => {
+                            let old = (2, 2);
+                            Response::Hello(Hello {
+                                protocol: old,
+                                ..ours
+                            })
+                        },
+                        _ => {
+                            counted.fetch_add(1, Ordering::SeqCst);
+                            Response::refused(Again::Never, "No.")
+                        },
+                    };
+                    reply(&stream, &seal(&Message::Response(response)));
+                });
+        });
+        (Address::from(address), asked)
     }
 
     /// A server that says hello to everything, speaking only a protocol
@@ -1510,7 +1562,7 @@ mod test {
                 .incoming()
                 .map_while(Result::ok)
                 .for_each(|stream| {
-                    let ours = hello(DeviceID::new([9; 16]));
+                    let ours = Hello::ours(DeviceID::new([9; 16]), SOURCE);
                     let theirs = Hello {
                         protocol: (99, 99),
                         ..ours
@@ -1524,7 +1576,13 @@ mod test {
 
     /// Reads one request from `stream`, then answers it with `body` and
     /// closes the connection.
-    fn answer(mut stream: &TcpStream, body: &[u8]) {
+    fn answer(stream: &TcpStream, body: &[u8]) {
+        heard(stream);
+        reply(stream, body);
+    }
+
+    /// The body of the request on `stream`.
+    fn heard(stream: &TcpStream) -> Vec<u8> {
         let mut reader = BufReader::new(stream);
         let length = iter::from_fn(|| {
             let mut line = String::new();
@@ -1544,6 +1602,11 @@ mod test {
         reader
             .read_exact(&mut request)
             .unwrap();
+        request
+    }
+
+    /// Answers on `stream` with `body`, then closes it.
+    fn reply(mut stream: &TcpStream, body: &[u8]) {
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\
              Connection: close\r\n\r\n",
@@ -2039,6 +2102,69 @@ mod test {
     }
 
     #[test]
+    fn a_request_newer_than_the_server_speaks_is_never_sent() {
+        let (address, asked) = elder();
+        let device = DeviceID::new([4; 16]);
+        let remote = Remote::new(&address);
+        let paired = query(&remote, device, Request::Pairing);
+        assert_eq!(paired, Err(ELDER.to_owned()), "told why, at once");
+        let found = query(&remote, device, Request::Search("x".into()));
+        assert_eq!(
+            found,
+            Err("No.".to_owned()),
+            "an older one is sent"
+        );
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            1,
+            "the search alone"
+        );
+    }
+
+    #[test]
+    fn a_feed_read_under_an_older_protocol_is_read_again() {
+        let dir = scratch("reread");
+        let (_service, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, _) = written(&tasks, "Again", letter(1));
+        let mirror = mirrored(&base, &tasks, device);
+        let mut cursor = 0;
+        passed(&mirror, &[Command::Push(doc)], &mut cursor).unwrap();
+        passed(&mirror, &[Command::Pull], &mut cursor).unwrap();
+        let end = cursor;
+        let pulled = |read: u16| {
+            let mirror = Mirror {
+                read: Cell::new(read),
+                ..mirrored(&base, &tasks, device)
+            };
+            let mut cursor = 1000;
+            passed(&mirror, &[Command::Pull], &mut cursor).unwrap();
+            cursor
+        };
+        assert_eq!(
+            pulled(PROTOCOL.1),
+            1000,
+            "read on from where it was"
+        );
+        assert_eq!(
+            pulled(PROTOCOL.1 - 1),
+            end,
+            "read again from the start"
+        );
+        let resume = ask(&tasks, Task::Resume)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            resume.0,
+            (end, PROTOCOL.1),
+            "as read, and under what"
+        );
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_server_refusing_the_device_says_so() {
         let dir = scratch("unpaired");
         let service = Service::open(&dir.join("server")).unwrap();
@@ -2506,7 +2632,7 @@ mod test {
             .into_iter()
             .map(|(doc, _)| doc)
             .collect();
-        let (device, cursor) = (store.device(), store.cursor());
+        let (device, (cursor, _)) = (store.device(), store.cursor());
         let deletes = store
             .pending()
             .into_iter()
@@ -2521,7 +2647,13 @@ mod test {
             .spawn(first, cursor);
         let path = dir.join("device").join("cursor");
         let deadline = Instant::now() + Duration::from_secs(20);
-        while fs::read_to_string(&path).unwrap() == cursor.to_string() {
+        let pulled = || {
+            let text = fs::read_to_string(&path).unwrap();
+            text.lines()
+                .next()
+                .map(str::to_owned)
+        };
+        while pulled() == Some(cursor.to_string()) {
             assert!(Instant::now() < deadline, "no pull");
             thread::sleep(Duration::from_millis(20));
         }

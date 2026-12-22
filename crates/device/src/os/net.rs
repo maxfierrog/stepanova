@@ -4,6 +4,7 @@
 //! envelopes on one route and raw objects on another. One agent keeps one
 //! connection alive across a sync pass.
 
+use std::cell::Cell;
 use std::error;
 use std::fmt;
 use std::io;
@@ -34,6 +35,9 @@ pub(crate) const NOT_PAIRED: &str =
     "This device is not paired with the server.";
 /// Why the server answered nothing, when it could not be reached.
 const UNREACHED: &str = "The server cannot be reached.";
+/// Why a request was not sent: the server does not speak a protocol that
+/// has it.
+pub(crate) const ELDER: &str = "The server is too old for this.";
 const CONNECT: Duration = Duration::from_secs(5);
 const READ: Duration = Duration::from_secs(30);
 
@@ -41,6 +45,7 @@ const READ: Duration = Duration::from_secs(30);
 
 /// The server, at an address such as `http://10.11.99.2:7830`.
 pub(crate) struct Remote {
+    agreed: Cell<Option<u16>>,
     token: Option<String>,
     agent: Agent,
     base: String,
@@ -59,6 +64,7 @@ impl Remote {
     /// The server at `address`.
     pub(crate) fn new(address: &Address) -> Self {
         Self {
+            agreed: Cell::new(None),
             token: None,
             base: address.to_string(),
             agent: AgentBuilder::new()
@@ -77,16 +83,30 @@ impl Remote {
     /// reads it: the server's reason, if it refused.
     pub(crate) fn answer(&self, request: Request) -> Result<Response, String> {
         self.ask(request)
-            .map_err(|e| match e.downcast_ref::<Refused>() {
-                Some(refused) => refused.why.clone(),
-                None if lost(&e) => UNREACHED.to_owned(),
-                None => format!("{e:#}"),
-            })
+            .map_err(|e| told(&e))
+    }
+
+    /// Keeps `protocol` as the one both sides speak, as their hellos
+    /// agreed: no request newer is sent from now on.
+    pub(crate) fn agree(&self, protocol: u16) {
+        self.agreed.set(Some(protocol));
     }
 
     /// Sends `request` and reads the answer, failing with [`Refused`] if the
     /// server refuses it.
     pub(crate) fn ask(&self, request: Request) -> Result<Response> {
+        let agreed = self
+            .agreed
+            .get()
+            .unwrap_or(u16::MAX);
+        if request.since() > agreed {
+            let why = ELDER.to_owned();
+            return Err(Refused {
+                again: Again::Never,
+                why,
+            }
+            .into());
+        }
         let body = seal(&Message::Request(request));
         let url = format!("{}{MESSAGES}", self.base);
         let reply = self
@@ -152,6 +172,16 @@ fn denied(e: Error) -> anyhow::Error {
         }
         .into(),
         e => e.into(),
+    }
+}
+
+/// Why a request failed with `e`, as a person reads it: the server's
+/// reason, if it refused.
+pub(crate) fn told(e: &anyhow::Error) -> String {
+    match e.downcast_ref::<Refused>() {
+        Some(refused) => refused.why.clone(),
+        None if lost(e) => UNREACHED.to_owned(),
+        None => format!("{e:#}"),
     }
 }
 

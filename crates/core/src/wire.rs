@@ -25,6 +25,7 @@ use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
 use crate::glyph::GlyphID;
+use crate::glyph::Tree;
 use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
@@ -32,6 +33,7 @@ use crate::meta::Card;
 use crate::path::Path;
 use crate::session::Answer;
 use crate::session::Tier;
+use crate::version::Head;
 use crate::version::Mint;
 
 /* CONSTANTS */
@@ -381,6 +383,20 @@ impl fmt::Display for Address {
 }
 
 impl Hello {
+    /// This build's hello, as `device`, its source at `source`: the
+    /// protocols it speaks, and the newest schema of each kind it writes.
+    pub fn ours(device: DeviceID, source: &str) -> Hello {
+        Hello {
+            schemas: vec![
+                (Kind::Tree, Tree::SCHEMA),
+                (Kind::Head, Head::SCHEMA),
+            ],
+            source: source.to_owned(),
+            protocol: PROTOCOL,
+            device,
+        }
+    }
+
     /// The newest protocol both this and `other` speak, if any.
     pub fn agree(&self, other: &Hello) -> Option<u16> {
         let low = self
@@ -763,6 +779,17 @@ impl Decode for Again {
     }
 }
 
+impl Request {
+    /// The oldest protocol that has this request: one newer than the
+    /// protocol both sides agreed on is never sent.
+    pub fn since(&self) -> u16 {
+        match self {
+            Request::Pair { .. } | Request::Pairing => 3,
+            _ => PROTOCOL.0,
+        }
+    }
+}
+
 impl Response {
     /// A refusal of a request worth sending `again` then, saying `why`.
     pub fn refused(again: Again, why: impl Into<String>) -> Self {
@@ -960,6 +987,30 @@ fn byte(r: &mut Reader<'_>) -> Result<u8> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn a_request_is_sent_only_under_a_protocol_that_has_it() {
+        let ours = Hello::ours(DeviceID::new([1; 16]), "source");
+        let elder = Hello {
+            protocol: (2, 2),
+            ..ours.clone()
+        };
+        let agreed = ours.agree(&elder);
+        assert_eq!(agreed, Some(2));
+        assert!(
+            Request::Pairing.since() > 2,
+            "pairing came after 2"
+        );
+        let feed = Request::Feed {
+            since: 0,
+            wait: false,
+        };
+        assert!(feed.since() <= 2);
+        assert_eq!(
+            ours.schema(&elder, Kind::Tree),
+            Some(Tree::SCHEMA)
+        );
+    }
 
     #[test]
     fn an_address_parses_as_typed_and_as_written() {

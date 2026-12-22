@@ -833,8 +833,7 @@ impl Desk {
             });
         let view = self.sheet.note.view();
         self.sheet
-            .regions
-            .iter()
+            .live()
             .for_each(|region| {
                 let links = &region.arrivals;
                 let (min, max) =
@@ -1530,6 +1529,50 @@ pub(crate) mod test {
             Some(Class::Ui),
             "no flash"
         );
+    }
+
+    #[test]
+    fn a_region_whose_ink_is_all_deleted_shows_no_more() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = Desk::new(Params::default());
+        desk.blank();
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.save(&ports);
+        let doc = desk
+            .sheet
+            .entry
+            .doc
+            .expect("a document once written");
+        let view = desk.sheet.note.view();
+        let corner = |x, y| view.sp(Point::new(x, y));
+        let rect = geom::Rect {
+            min: corner(250, 350),
+            max: corner(950, 470),
+        };
+        let link = Link {
+            path: Path {
+                sel: Selector::Shape(geom::Shape::Rect(rect)),
+                chain: Vec::new(),
+                doc,
+            },
+            frame: rect,
+            when: Stamp(0),
+        };
+        desk.arrive(vec![Arrival {
+            title: "Elsewhere".into(),
+            from: DocID::new([4; 16]),
+            root: Root::Canvas,
+            link,
+        }]);
+        assert_eq!(desk.sheet.live().count(), 1, "marked");
+        let all: Vec<GlyphID> = desk
+            .sheet
+            .note
+            .doc()
+            .kids(GlyphID::ROOT)
+            .to_vec();
+        desk.sheet.note.remove(&all);
+        assert_eq!(desk.sheet.live().count(), 0, "its ink deleted");
     }
 
     #[test]

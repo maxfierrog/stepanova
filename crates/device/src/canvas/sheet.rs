@@ -655,11 +655,34 @@ impl Sheet {
             .collect();
     }
 
-    /// The region links lead to under `key`, if the note has one.
+    /// The region links lead to under `key`, if the note has one that
+    /// still holds what they took.
     pub(super) fn region(&self, key: Key) -> Option<&Region> {
+        self.live()
+            .find(|region| region.key == key)
+    }
+
+    /// The regions links lead to that still hold what the links took: a
+    /// page always does; elsewhere, once every glyph a region covered is
+    /// deleted, its links lead to nothing there, and it shows no more.
+    pub(super) fn live(&self) -> impl Iterator<Item = &Region> {
+        let doc = self.note.doc();
         self.regions
             .iter()
-            .find(|region| region.key == key)
+            .filter(move |region| {
+                let page = region.key.leaf.number().is_some();
+                let shape = region
+                    .arrivals
+                    .first()
+                    .map(|arrival| &arrival.link.path.sel);
+                let held = |shape: &geom::Shape| {
+                    !capture::covers(doc, region.key.leaf, shape).is_empty()
+                };
+                match shape {
+                    Some(Selector::Shape(shape)) => page || held(shape),
+                    _ => true,
+                }
+            })
     }
 
     /// Applies a tap on the card of a region's destinations.

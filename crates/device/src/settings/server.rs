@@ -57,6 +57,9 @@ pub(crate) enum Id {
     Key(Key),
     /// The code's boxes: a tap starts typing.
     Code,
+    /// The address typed, once "Another address" is chosen: a tap starts
+    /// typing it.
+    Typed,
     Unpair,
     Undo,
     Sync,
@@ -90,17 +93,21 @@ pub(crate) enum Pairing {
 
 /// What the pane shows: the servers to choose from and the one chosen,
 /// the server paired with and its token, if any, or the one Unpair put
-/// down, the code typed, a line saying how pairing goes, whether the
-/// server is in reach, or why not, and its identity and when the device
-/// last synced with it, if it has.
+/// down, the address typed for another server and whether the keyboard
+/// types it rather than the code, the code typed, a line saying how
+/// pairing goes, whether the server is in reach, or why not, and its
+/// certificate's fingerprint and when the device last synced with it, if
+/// it has.
 pub(crate) struct Server {
     synced: Option<(Option<String>, String)>,
     paired: Option<(Address, String)>,
     undo: Option<(Address, String)>,
     addresses: Vec<Address>,
     said: Option<String>,
+    addressing: bool,
     typing: Typing,
     chosen: usize,
+    typed: String,
     reach: Reach,
     code: String,
 }
@@ -123,7 +130,9 @@ impl Server {
             });
         Self {
             typing: Typing::default(),
+            typed: String::new(),
             code: String::new(),
+            addressing: false,
             synced: None,
             reach: Reach::Down,
             said: None,
@@ -156,11 +165,17 @@ impl Server {
     /// Applies a tap on widget `id`: what it asks of the app, if anything.
     pub(crate) fn tap(&mut self, id: Id) -> Option<Pairing> {
         match id {
-            Id::Address(n) if n < self.addresses.len() => {
+            Id::Address(n) if n <= self.addresses.len() => {
                 self.chosen = n;
+                self.addressing = n == self.addresses.len();
+                match self.addressing {
+                    true => self.typing.focus(),
+                    false => self.typing.rest(),
+                }
                 None
             },
-            Id::Code => {
+            Id::Typed | Id::Code => {
+                self.addressing = id == Id::Typed;
                 self.typing.focus();
                 None
             },
@@ -219,6 +234,11 @@ impl Server {
     /// Applies `key` to the code: letters only, six at most; the sixth asks
     /// to pair.
     fn press(&mut self, key: Key) -> Option<Pairing> {
+        if self.addressing {
+            self.typing
+                .press(key, &mut self.typed);
+            return None;
+        }
         let key = match key {
             Key::Char(c) if !c.is_ascii_alphabetic() => return None,
             Key::Char(_) if self.code.len() >= LENGTH => return None,
@@ -233,11 +253,11 @@ impl Server {
             return None;
         }
         self.typing.rest();
+        let Some(address) = self.address() else {
+            self.said = Some("Choose a server, or type its address.".into());
+            return None;
+        };
         self.said = Some("Pairing…".to_owned());
-        let address = self
-            .addresses
-            .get(self.chosen)?
-            .clone();
         let code = self.code.clone();
         Some(Pairing::Pair { address, code })
     }
@@ -269,13 +289,20 @@ impl Server {
                 let id = I::from(Id::Address(n));
                 widget::radio(scene, id, (area, INDENT), row);
             });
-        y += 68 * self.addresses.len() as i32 + 8;
+        let another = self.addresses.len();
+        let at = y + 68 * another as i32;
+        let area = Area::sized(LEFT, at, right - LEFT, 60);
+        let row = ("Another address", "", self.chosen == another);
+        let id = I::from(Id::Address(another));
+        widget::radio(scene, id, (area, INDENT), row);
+        y = at + 68 + 8;
+        if self.chosen == another {
+            y = self.field(scene, (y, right));
+        }
         y = step(scene, (y, pane), 2, "Run on the computer");
         let address = self
-            .addresses
-            .get(self.chosen)
-            .map(Address::shown)
-            .unwrap_or_default();
+            .address()
+            .map_or_else(|| "…".to_owned(), |address| address.shown());
         let command = format!("stepanova-server pair {address}");
         let area = Area::sized(LEFT + INDENT, y + 8, right - LEFT - INDENT, 91);
         widget::boxed(scene, pane, area, LINE_DEFAULT);
@@ -288,6 +315,38 @@ impl Server {
         let line = Area::sized(LEFT + INDENT, y + 141, right - LEFT, 36);
         let said = self.said.as_deref().unwrap_or("");
         widget::text(scene, pane, line, said, BODY, TEXT_SECONDARY);
+    }
+
+    /// The server chosen: one listed, or the address typed, if it parses.
+    fn address(&self) -> Option<Address> {
+        match self.addresses.get(self.chosen) {
+            Some(address) => Some(address.clone()),
+            None => Address::parse(&self.typed),
+        }
+    }
+
+    /// The field the address is typed in, from `y` down to `right`, its
+    /// hint shown until something is typed; where what follows starts.
+    fn field<I>(&self, scene: &mut Scene<I>, (y, right): (i32, i32)) -> i32
+    where
+        I: Copy + Eq + Hash + From<Id>,
+    {
+        let id = I::from(Id::Typed);
+        let x = LEFT + INDENT;
+        let area = Area::sized(x, y, right - x, 71);
+        let ring = match self.addressing && self.typing.up() {
+            true => LINE_STRONG,
+            false => LINE_DEFAULT,
+        };
+        widget::boxed(scene, id, area, ring);
+        let (text, ink) = match self.typed.is_empty() {
+            true => ("Address, such as 192.168.1.20", TEXT_SECONDARY),
+            false => (self.typed.as_str(), TEXT_PRIMARY),
+        };
+        let at = Area::sized(x + 20, y + 17, right - x - 40, 36);
+        widget::text(scene, id, at, text, BODY, ink);
+        scene.target(id, area);
+        y + 71 + 24
     }
 
     /// The code's two boxes of three letters, from `y` down.
@@ -480,6 +539,28 @@ mod test {
         server.tap(Id::Unpair);
         server.leave();
         assert_eq!(server.tap(Id::Undo), None, "not once left");
+    }
+
+    #[test]
+    fn another_server_is_paired_with_at_the_address_typed() {
+        let mut server = Server::new(None, None);
+        let type_in = |server: &mut Server, text: &str| {
+            text.chars().for_each(|c| {
+                server.tap(Id::Key(Key::Char(c)));
+            });
+        };
+        server.tap(Id::Address(1));
+        assert!(server.typing.up(), "typing the address");
+        server.tap(Id::Key(Key::Digits));
+        type_in(&mut server, "192.168.1.20");
+        assert_eq!(server.typed, "192.168.1.20");
+        server.tap(Id::Code);
+        server.tap(Id::Key(Key::Digits));
+        type_in(&mut server, "kqmxa");
+        let asked = server.tap(Id::Key(Key::Char('b')));
+        let address = Address::parse("192.168.1.20").unwrap();
+        let code = "KQMXAB".to_owned();
+        assert_eq!(asked, Some(Pairing::Pair { address, code }));
     }
 
     #[test]

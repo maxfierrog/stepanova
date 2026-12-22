@@ -34,7 +34,9 @@ pub(crate) const HEIGHT: i32 = 514;
 
 const SYMBOL: Type = Type::new(36.0, 400.0);
 const LETTER: Type = Type::new(40.0, 400.0);
+/// The letters' rows, and the digits' and symbols' in their places.
 const ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+const DIGITS: [&str; 3] = ["1234567890", "-/:;()&@\"", ",?!'_[]"];
 const ACTION: f32 = 304.8;
 const SPACE: f32 = 859.2;
 const WIDE: f32 = 225.6;
@@ -57,7 +59,7 @@ pub(crate) enum Key {
     Shift,
     /// Deletes the last character.
     Back,
-    /// Switches to digits, which have no design yet.
+    /// Switches between letters, and digits and symbols.
     Digits,
     Space,
     /// The screen's action, such as Search.
@@ -77,9 +79,11 @@ pub(crate) enum Typed {
 
 /* API STRUCTURES */
 
-/// The keyboard's state: whether the next letter is capitalised.
+/// The keyboard's state: whether it shows digits and symbols rather than
+/// letters, and whether the next letter is capitalised.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Keyboard {
+    digits: bool,
     shift: bool,
 }
 
@@ -116,8 +120,11 @@ impl Keyboard {
                 self.shift = !self.shift;
                 Typed::Nothing
             },
+            Key::Digits => {
+                (self.digits, self.shift) = (!self.digits, false);
+                Typed::Nothing
+            },
             Key::Action => Typed::Done,
-            Key::Digits => Typed::Nothing,
         }
     }
 
@@ -140,7 +147,7 @@ impl Keyboard {
         scene.hole(board);
         let rule = Look::fill(LINE_DEFAULT, 0.0);
         scene.push(id, Area::sized(0, top, size.0, RULE), rule);
-        layout()
+        layout(self.digits)
             .into_iter()
             .for_each(|(key, x, row, width)| {
                 let y = top + RULE + TOP + row * (TALL + GAP as i32);
@@ -232,6 +239,7 @@ impl Keyboard {
             Key::Char(c) => (c.to_string(), LETTER),
             Key::Shift => ("⇧".to_owned(), SYMBOL),
             Key::Back => ("⌫".to_owned(), SYMBOL),
+            Key::Digits if self.digits => ("ABC".to_owned(), BODY),
             Key::Digits => ("123".to_owned(), BODY),
             Key::Space => ("space".to_owned(), BODY),
             Key::Action => (action.to_owned(), BODY_STRONG),
@@ -245,10 +253,13 @@ impl Keyboard {
     }
 }
 
-/// Every key, with its left edge, its row from the top, and its width.
-fn layout() -> Vec<(Key, i32, i32, i32)> {
+/// Every key, letters or `digits` and symbols, with its left edge, its row
+/// from the top, and its width. Digits and symbols take the letters'
+/// places; the period, which addresses need most, takes Shift's.
+fn layout(digits: bool) -> Vec<(Key, i32, i32, i32)> {
+    let chars = if digits { DIGITS } else { ROWS };
     let letters = |row: usize, start: f32| {
-        ROWS[row]
+        chars[row]
             .chars()
             .enumerate()
             .map(move |(n, c)| {
@@ -260,14 +271,22 @@ fn layout() -> Vec<(Key, i32, i32, i32)> {
     let rows: [Vec<(Key, f32, f32)>; 4] = [
         letters(0, SIDE).collect(),
         letters(1, SIDE + INDENT).collect(),
-        [(Key::Shift, SIDE, WIDE)]
-            .into_iter()
-            .chain(letters(2, third))
-            .chain([(Key::Back, back, WIDE)])
-            .collect(),
+        [(
+            if digits { Key::Char('.') } else { Key::Shift },
+            SIDE,
+            WIDE,
+        )]
+        .into_iter()
+        .chain(letters(2, third))
+        .chain([(Key::Back, back, WIDE)])
+        .collect(),
         vec![
             (Key::Digits, SIDE, WIDE),
-            (Key::Char(':'), third, KEY),
+            (
+                Key::Char(if digits { '#' } else { ':' }),
+                third,
+                KEY,
+            ),
             (Key::Space, third + KEY + GAP, SPACE),
             (
                 Key::Action,
@@ -322,6 +341,30 @@ mod test {
             keyboard.press(Key::Digits, &mut line),
             Typed::Nothing
         );
+    }
+
+    #[test]
+    fn an_address_is_typed_on_the_digits() {
+        let mut keyboard = Keyboard::default();
+        let mut line = String::new();
+        keyboard.press(Key::Shift, &mut line);
+        keyboard.press(Key::Digits, &mut line);
+        let mut scene: Scene<Key> = Scene::new();
+        keyboard.view(&mut scene, (1620, 2160), "Done", |k| k);
+        let top = 2160 - HEIGHT;
+        let hit = |x, y| scene.hit(Point::new(x, top + y));
+        assert_eq!(hit(24 + 73, 30 + 52), Some(Key::Char('1')));
+        assert_eq!(hit(24 + 100, 262 + 52), Some(Key::Char('.')));
+        assert_eq!(hit(1596 - 100, 262 + 52), Some(Key::Back));
+        "10.11.99.2:7830"
+            .chars()
+            .for_each(|c| {
+                keyboard.press(Key::Char(c), &mut line);
+            });
+        assert_eq!(line, "10.11.99.2:7830", "no shift carried over");
+        keyboard.press(Key::Digits, &mut line);
+        keyboard.press(Key::Char('a'), &mut line);
+        assert!(line.ends_with('a'), "letters again");
     }
 
     #[test]

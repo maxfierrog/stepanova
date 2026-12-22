@@ -415,10 +415,7 @@ impl App {
                 None
             },
             Report::Link(reach) => {
-                let up = reach == Reach::Up;
-                self.desk.link(up, &self.ports);
-                self.settings.server().link(reach);
-                self.shelf.link(up);
+                self.reach(reach);
                 None
             },
             Report::Synced(key) => {
@@ -646,6 +643,7 @@ impl App {
             Pairing::Unpair => {
                 self.ports.unpaired();
                 self.ports.disconnect();
+                self.reach(Reach::Down);
             },
             Pairing::Sync => self.ports.sync(self.shelf.docs()),
         }
@@ -691,6 +689,15 @@ impl App {
             },
             (Query::Tiers(_), _) => None,
         }
+    }
+
+    /// Takes whether the server can be reached, as everything that asks
+    /// it shows: Send and content search only while it is up.
+    fn reach(&mut self, reach: Reach) {
+        let up = reach == Reach::Up;
+        self.desk.link(up, &self.ports);
+        self.settings.server().link(reach);
+        self.shelf.link(up);
     }
 
     /// Backs up to the server at `address` from now on, sending `token`:

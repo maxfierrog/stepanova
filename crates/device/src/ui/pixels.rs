@@ -142,25 +142,44 @@ impl<'a> Pixels<'a> {
         });
     }
 
-    pub(crate) fn blit(&mut self, area: Area, src: &[u32]) -> Palette {
+    /// Copies `src`, laid out row by row as `area`, over the pixels it
+    /// covers. Returns the part whose pixels changed, which alone needs a
+    /// refresh, and the most its pixels hold, before and after.
+    pub(crate) fn blit(&mut self, area: Area, src: &[u32]) -> (Palette, Area) {
         let Some((x0, y0, x1, y1)) = area.clip(self.frame).bounds() else {
-            return Palette::Mono;
+            return (Palette::Mono, Area::default());
         };
         let (ax, ay, _, _) = area.bounds().unwrap_or_default();
         let (width, _) = area.size();
-        (y0..=y1).fold(Palette::Mono, |most, y| {
+        let start = (Palette::Mono, Area::default());
+        let (before, changed) = (y0..=y1).fold(start, |(most, changed), y| {
             let start = ((y - ay) * width + x0 - ax) as usize;
             let from = &src[start..start + (x1 - x0 + 1) as usize];
             let to = self.span(y, x0, x1);
-            let row = to
-                .iter()
-                .chain(from)
-                .map(|p| kind(*p))
-                .max()
-                .unwrap_or(Palette::Mono);
+            let (row, span) = differ(to, from);
             to.copy_from_slice(from);
-            most.max(row)
-        })
+            let span = span.map_or(Area::default(), |(first, last)| {
+                Area::sized(x0 + first as i32, y, (last - first + 1) as i32, 1)
+            });
+            (most.max(row), changed.join(span))
+        });
+        (before.max(self.palette(changed)), changed)
+    }
+
+    /// The most the pixels of `area` hold.
+    pub(crate) fn palette(&mut self, area: Area) -> Palette {
+        let Some((x0, y0, x1, y1)) = area.clip(self.frame).bounds() else {
+            return Palette::Mono;
+        };
+        (y0..=y1)
+            .filter_map(|y| {
+                self.span(y, x0, x1)
+                    .iter()
+                    .map(|p| kind(*p))
+                    .max()
+            })
+            .max()
+            .unwrap_or(Palette::Mono)
     }
 
     /// The writable pixels of row `y` from `x0` to `x1`, both inclusive,
@@ -232,6 +251,22 @@ fn darken(pixel: u32, grey: u8) -> u32 {
         })
 }
 
+/// The most the pixels of `old` that `new` changes held, and where the
+/// first and last of them are.
+fn differ(old: &[u32], new: &[u32]) -> (Palette, Option<(usize, usize)>) {
+    old.iter()
+        .zip(new)
+        .enumerate()
+        .filter(|(_, (a, b))| (**a ^ **b) & COLOR != 0)
+        .fold(
+            (Palette::Mono, None),
+            |(most, span), (i, (a, _))| {
+                let span = span.map_or((i, i), |(first, _)| (first, i));
+                (most.max(kind(*a)), Some(span))
+            },
+        )
+}
+
 fn kind(pixel: u32) -> Palette {
     let [b, g, r, _] = pixel.to_le_bytes();
     match (pixel & COLOR, r == g && g == b) {
@@ -291,17 +326,41 @@ mod test {
         let frame = Area::sized(0, 0, 4, 4);
         let area = Area::sized(1, 1, 2, 2);
         let mono = [BLACK, WHITE, WHITE, BLACK];
-        let out = Pixels::new(&mut data, 4, frame).blit(area, &mono);
+        let (out, _) = Pixels::new(&mut data, 4, frame).blit(area, &mono);
         assert_eq!(out, Palette::Mono);
         assert_eq!(data[5], BLACK);
         let grey = [0xff80_8080, WHITE, WHITE, WHITE];
-        let out = Pixels::new(&mut data, 4, frame).blit(area, &grey);
+        let (out, _) = Pixels::new(&mut data, 4, frame).blit(area, &grey);
         assert_eq!(out, Palette::Gray);
-        let out = Pixels::new(&mut data, 4, frame).blit(area, &mono);
+        let (out, _) = Pixels::new(&mut data, 4, frame).blit(area, &mono);
         assert_eq!(out, Palette::Gray);
         let red = [0xffd9_3a2b, WHITE, WHITE, WHITE];
-        let out = Pixels::new(&mut data, 4, frame).blit(area, &red);
+        let (out, _) = Pixels::new(&mut data, 4, frame).blit(area, &red);
         assert_eq!(out, Palette::Color);
+    }
+
+    #[test]
+    fn blit_reports_only_what_changed() {
+        let mut data = canvas(4, 4);
+        let frame = Area::sized(0, 0, 4, 4);
+        let grey = 0xff80_8080;
+        data[0] = grey;
+        let area = Area::sized(0, 0, 4, 4);
+        let mut same: Vec<u32> = data.clone();
+        let (out, changed) = Pixels::new(&mut data, 4, frame).blit(area, &same);
+        assert!(
+            changed.empty(),
+            "nothing changed, nothing to refresh"
+        );
+        assert_eq!(
+            out,
+            Palette::Mono,
+            "the grey that stays is no matter"
+        );
+        same[10] = BLACK;
+        let (out, changed) = Pixels::new(&mut data, 4, frame).blit(area, &same);
+        assert_eq!(changed, Area::sized(2, 2, 1, 1));
+        assert_eq!(out, Palette::Mono, "ink on white is quick");
     }
 
     #[test]

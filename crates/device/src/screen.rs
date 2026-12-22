@@ -174,18 +174,32 @@ impl Screen {
             .for_each(|strip| self.show(strip));
     }
 
+    /// Lays `strip` on the panel and refreshes what changed: nothing when
+    /// the strip holds what the panel already shows, as a stroke drawn wet
+    /// does once dry. A page is refreshed whole, with the waveform all of
+    /// it needs.
     fn show(&mut self, strip: &Strip) {
         let mut pixels = self.display.pixels();
-        let palette = pixels.blit(strip.area, &strip.pixels);
+        let (palette, changed) = pixels.blit(strip.area, &strip.pixels);
+        let (area, palette) = match strip.class {
+            Class::Page => {
+                let whole = pixels.palette(strip.area);
+                (strip.area, whole.max(palette))
+            },
+            _ => (changed, palette),
+        };
         let mut clip = pixels.within(strip.area);
         self.pending
             .iter()
             .map(|(_, stroke)| stroke)
             .chain(self.stroke.as_ref())
             .for_each(|stroke| stroke.paint(&mut clip, &self.holes));
+        if changed.empty() {
+            return;
+        }
         let (mode, content) = wave(strip.class, palette);
         self.display
-            .refresh(strip.area, mode, content, false);
+            .refresh(area, mode, content, false);
     }
 }
 

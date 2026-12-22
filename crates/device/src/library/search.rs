@@ -503,7 +503,6 @@ impl Search {
     }
 }
 
-/// The chips that start tokens, then the content box, from `at`.
 /// The facet chips, and the box choosing content, `on` or not and live
 /// or not, from `at`, `width` wide.
 fn facets_row<I>(

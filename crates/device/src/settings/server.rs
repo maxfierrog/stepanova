@@ -1,14 +1,15 @@
 //! # Server Module
 //!
 //! The Server pane, as in the design (Figma 6e and 6d). While the device
-//! is not paired, three steps: choose a server, from the one it is set to
-//! and the computer at the end of its USB link; run the pair command shown
-//! on that computer; and type the code it prints, in two halves of three
-//! letters. Six letters typed pair the device, and a line under the code
-//! says how that goes. Once paired: the server's address, whether it is in
-//! reach, and Unpair, which acts at once and offers Undo while the pane
-//! shows. Wi-Fi servers and other addresses wait for backing up over
-//! Wi-Fi, and the keyboard's digits.
+//! is not paired, a hint to start the server first, then three steps:
+//! choose a server, from the one it is set to, the computer at the end of
+//! its USB link, or an address typed; run the pair command shown on that
+//! computer; and type the code it prints, in two halves of three letters.
+//! Six letters typed pair the device, and a line under the code says how
+//! that goes. Once paired: the server's address, whether it is in reach
+//! (or why not), its version, the fingerprint of the certificate the device
+//! pinned, how many documents wait to be sent, Sync now, and Unpair, which
+//! acts at once and offers Undo while the pane shows.
 
 use std::hash::Hash;
 

@@ -796,7 +796,8 @@ impl Mirror {
     /// Pulls what changed on the server after sequence `cursor`, then moves
     /// the cursor past it. A document that cannot be taken is logged and
     /// passed over, until it changes again; if the server is lost midway,
-    /// the pass fails, to be tried again, and the cursor stays.
+    /// or refuses the device, the pass fails there, to be tried again, and
+    /// the cursor stays.
     fn pull(&self, cursor: &mut u64) -> Result<()> {
         let request = Request::Feed {
             since: *cursor,

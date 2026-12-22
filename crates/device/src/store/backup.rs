@@ -207,7 +207,6 @@ impl Store {
         (self.cursor(), self.pending())
     }
 
-    /// The first line of the root file `name`, if it has one.
     /// Keeps `bond` as the server backed up to, in one file, in place of
     /// any before.
     pub(super) fn bind(&self, bond: &Bond) -> Result<()> {
@@ -232,6 +231,7 @@ impl Store {
         Ok(())
     }
 
+    /// The first line of the root file `name`, if it has one.
     fn line(&self, name: &str) -> Option<String> {
         let text = fs::read_to_string(self.root.join(name)).ok()?;
         let line = text.lines().next()?.trim();

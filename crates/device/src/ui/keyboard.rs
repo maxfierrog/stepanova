@@ -4,8 +4,11 @@
 //! under a rule, risen from the bottom of the screen while text is entered.
 //! It draws itself as a view and answers taps as keys; [`Keyboard::press`]
 //! applies a key to a line of text. Shift capitalises the next letter only,
-//! and its key is filled while on, as every toggle is. The digits layout has
-//! no design yet, so its key does nothing. [`Typing`] is what every field
+//! and its key is filled while on, as every toggle is. "123" switches to a
+//! layer of digits and symbols on the letters' grid, the period in Shift's
+//! place, and "ABC" back. The board around the keys takes the taps that
+//! miss them, so none falls through to what lies under it. [`Typing`] is
+//! what every field
 //! that types shares: the keyboard, whether it is up, and the room it
 //! leaves.
 

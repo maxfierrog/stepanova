@@ -76,7 +76,7 @@ pub(crate) type Key = Arc<Mutex<Option<Hash>>>;
 
 /* API STRUCTURES */
 
-/// The server, at an address such as `http://10.11.99.2:7830`.
+/// The server, at an address such as `https://10.11.99.2:7830`.
 pub(crate) struct Remote {
     agreed: Cell<Option<u16>>,
     untrusted: Arc<AtomicBool>,
@@ -245,7 +245,6 @@ impl Remote {
         Ok(())
     }
 
-    /// `request` carrying the device's token, if it has one.
     /// `e`, a request's failure, as a refusal if the server showed a
     /// certificate other than the one pinned.
     fn failed(&self, e: anyhow::Error) -> anyhow::Error {
@@ -262,6 +261,7 @@ impl Remote {
         }
     }
 
+    /// `request` carrying the device's token, if it has one.
     fn bearing(&self, request: ureq::Request) -> ureq::Request {
         match &self.token {
             Some(token) => {

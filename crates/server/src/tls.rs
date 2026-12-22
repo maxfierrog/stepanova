@@ -15,6 +15,7 @@ use std::fs::File;
 use std::fs::OpenOptions;
 use std::future;
 use std::io;
+use std::io::ErrorKind;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::os::unix::fs::OpenOptionsExt;
@@ -26,6 +27,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::bail;
 use axum::serve::Listener;
 use rcgen::generate_simple_self_signed;
 use rustls::ClientConfig;
@@ -184,14 +186,21 @@ impl ServerCertVerifier for Any {
 }
 
 /// The server's TLS, from the certificate and key kept in `dir`, made the
-/// first time; and the certificate's fingerprint.
+/// first time; and the certificate's fingerprint. They are made only when
+/// no certificate was ever written, which no device can have pinned; one
+/// that cannot be read fails, rather than unpair every device.
 pub(crate) fn kept(dir: &Path) -> Result<(Arc<ServerConfig>, Hash)> {
-    let (certificate, key) = match (
-        fs::read(dir.join(CERTIFICATE)),
-        fs::read(dir.join(KEY)),
-    ) {
-        (Ok(certificate), Ok(key)) => (certificate, key),
-        _ => made(dir)?,
+    let path = dir.join(CERTIFICATE);
+    let (certificate, key) = match fs::read(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => made(dir)?,
+        Err(e) => bail!("{} cannot be read: {e}", path.display()),
+        Ok(certificate) => {
+            let path = dir.join(KEY);
+            let key = fs::read(&path).with_context(|| {
+                format!("{} cannot be read", path.display())
+            })?;
+            (certificate, key)
+        },
     };
     let fingerprint = Hash::of(&certificate);
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key));
@@ -256,4 +265,37 @@ fn kept_as(path: &Path, bytes: &[u8]) -> Result<()> {
 /// The cryptography every TLS of the server's uses.
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(ring::default_provider())
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::env;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process;
+
+    #[test]
+    fn the_certificate_is_made_once_and_never_anew_for_a_read_that_fails() {
+        let dir = env::temp_dir().join(format!("tls-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (_, first) = kept(&dir).unwrap();
+        assert_eq!(kept(&dir).unwrap().1, first, "kept");
+        let path = dir.join(CERTIFICATE);
+        let mode = |m| fs::set_permissions(&path, Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        let unread = kept(&dir);
+        mode(0o600).unwrap();
+        assert!(unread.is_err(), "not made anew");
+        assert_eq!(kept(&dir).unwrap().1, first, "still the same");
+        fs::remove_file(&path).unwrap();
+        assert_ne!(
+            kept(&dir).unwrap().1,
+            first,
+            "made anew when missing"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

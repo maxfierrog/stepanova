@@ -334,6 +334,7 @@ impl App {
                 break;
             }
         }
+        self.shelf.name(&self.ports);
         self.forget();
         let strokes = self.desk.len();
         self.leave(false);

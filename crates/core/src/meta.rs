@@ -44,6 +44,8 @@ pub enum Change {
     Links(Vec<Link>),
     /// Kept out of the library, or not.
     Hidden(bool),
+    /// What it is called.
+    Title(String),
     /// Its content cannot change, or can.
     Locked(bool),
     /// When it was last opened.
@@ -268,6 +270,7 @@ impl Meta {
     pub fn apply(&mut self, change: &Change) {
         match change {
             Change::Links(links) => self.links = links.clone(),
+            Change::Title(title) => self.title = title.clone(),
             Change::Hidden(hidden) => self.hidden = *hidden,
             Change::Locked(locked) => self.locked = *locked,
             Change::Opened(opened) => self.opened = *opened,

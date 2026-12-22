@@ -219,10 +219,10 @@ pub(crate) enum Cue {
 }
 
 /// What becomes of the outline over the panel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Outline {
-    /// It is drawn round this, in place of the one before.
-    Round(Area, Cue),
+    /// It is drawn round each of these, in place of the one before.
+    Round(Vec<Area>, Cue),
     /// It goes, and what it covers shows again.
     Clear,
     /// It goes with the whole frame that follows.

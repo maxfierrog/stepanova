@@ -390,6 +390,26 @@ impl Shelf {
         }
     }
 
+    /// Where the sections a finger going from `from`, now at `to`, resizes
+    /// while they are arranged would be, were it let go of there, on a
+    /// `size` screen; none if it resizes none.
+    pub(crate) fn landing(
+        &self,
+        (from, to): (Point, Point),
+        size: (i32, i32),
+    ) -> Vec<Area> {
+        let arranging = self
+            .arranging
+            .as_ref()
+            .filter(|_| self.about.is_none());
+        let layout = self
+            .pages
+            .layout(self.screen, size);
+        arranging.map_or(Vec::new(), |arranging| {
+            arranging.landing((from, to), &layout, size)
+        })
+    }
+
     /// Applies a drag from `from` to `to` on a `size` screen: across, it
     /// turns screens; along, it scrolls what it started on, a section
     /// repainted whole and the search results as their rows change. While

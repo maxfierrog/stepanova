@@ -141,12 +141,12 @@ struct Held {
     moved: bool,
 }
 
-/// The outline over the panel while fingers move: what it is `round`, and
-/// the pixels under its sides.
+/// The outline over the panel while fingers move: what it is `round`, one
+/// thing or more, and the pixels under its sides.
 #[derive(Default)]
 struct Guide {
     under: Vec<(Area, Vec<u32>)>,
-    round: Option<(Area, Cue)>,
+    round: Option<(Vec<Area>, Cue)>,
 }
 
 /* IMPLEMENTATIONS */
@@ -164,19 +164,22 @@ impl Guide {
             .collect()
     }
 
-    /// Draws the outline round `area` as `cue` is, as far as it falls on
-    /// `screen`, keeping the pixels under it; where.
+    /// Draws the outline round each of `areas` as `cue` is, as far as it
+    /// falls on `screen`, keeping the pixels under it; where.
     fn draw(
         &mut self,
         pixels: &mut Pixels,
-        (area, cue): (Area, Cue),
+        (areas, cue): (&[Area], Cue),
         screen: Area,
     ) -> Vec<Area> {
-        let sides = match cue {
-            Cue::Closer => corners(area, screen),
-            Cue::Sheet => sides(area, EDGE, screen),
-            Cue::Whole => sides(area, BOLD, screen),
-        };
+        let sides: Vec<Area> = areas
+            .iter()
+            .flat_map(|area| match cue {
+                Cue::Closer => corners(*area, screen),
+                Cue::Sheet => sides(*area, EDGE, screen),
+                Cue::Whole => sides(*area, BOLD, screen),
+            })
+            .collect();
         self.under = sides
             .iter()
             .map(|side| (*side, pixels.copy(*side)))
@@ -188,7 +191,6 @@ impl Guide {
                 Cue::Sheet => dashes(*side).collect(),
             })
             .for_each(|dash| pixels.fill(dash, BLACK));
-        self.round = Some((area, cue));
         sides
     }
 }
@@ -327,14 +329,14 @@ impl Screen {
     fn present(&mut self, strips: Vec<Strip>, holes: Vec<Area>) {
         self.holes = holes;
         self.wall();
-        let round = self.guide.round;
+        let round = self.guide.round.take();
         self.guide
             .lift(&mut self.display.pixels());
         strips
             .into_iter()
             .for_each(|strip| self.show(strip));
-        if let Some((area, cue)) = round {
-            self.outline(Outline::Round(area, cue));
+        if let Some((areas, cue)) = round {
+            self.outline(Outline::Round(areas, cue));
         }
     }
 
@@ -391,31 +393,43 @@ impl Screen {
 impl Screen {
     /// Moves the outline over the panel, or takes it away, quickly, with a
     /// waveform that shows only black and white, and leaves traces: the
-    /// panel is to be flashed once the outline is gone.
+    /// panel is to be flashed once the outline is gone. A side that stays
+    /// where it was is not refreshed.
     fn outline(&mut self, outline: Outline) {
         let screen = self.display.screen();
         let mut pixels = self.display.pixels();
-        let mut quick = match outline {
+        let gone = match outline {
             Outline::Drop => Vec::new(),
             _ => self.guide.lift(&mut pixels),
         };
-        match outline {
-            Outline::Round(area, cue) => {
-                let area = self.turn.area(area, PANEL);
-                quick.extend(
+        let drawn = match outline {
+            Outline::Round(areas, cue) => {
+                let turned: Vec<Area> = areas
+                    .iter()
+                    .map(|area| self.turn.area(*area, PANEL))
+                    .collect();
+                let drawn =
                     self.guide
-                        .draw(&mut pixels, (area, cue), screen),
-                );
+                        .draw(&mut pixels, (&turned, cue), screen);
+                self.guide.round = Some((areas, cue));
+                drawn
             },
-            Outline::Clear => {},
+            Outline::Clear => Vec::new(),
             Outline::Drop => {
                 self.stained = true;
                 self.guide = Guide::default();
+                Vec::new()
             },
-        }
-        quick.into_iter().for_each(|edge| {
+        };
+        let left = gone
+            .iter()
+            .filter(|side| !drawn.contains(side));
+        let fresh = drawn
+            .iter()
+            .filter(|side| !gone.contains(side));
+        left.chain(fresh).for_each(|side| {
             self.display
-                .refresh(edge, Mode::Pen, Content::Mono, false);
+                .refresh(*side, Mode::Pen, Content::Mono, false);
         });
     }
 }
@@ -809,20 +823,23 @@ mod test {
         let first = Area::sized(5, 5, 20, 20);
         assert_eq!(
             guide
-                .draw(&mut pixels, (first, Cue::Sheet), screen)
+                .draw(&mut pixels, (&[first], Cue::Sheet), screen)
                 .len(),
             4
         );
         guide.lift(&mut pixels);
         let beyond = Area::sized(10, 30, 60, 60);
-        guide.draw(&mut pixels, (beyond, Cue::Whole), screen);
+        guide.draw(&mut pixels, (&[beyond], Cue::Whole), screen);
         assert_eq!(guide.lift(&mut pixels).len(), 2, "on the screen");
-        guide.draw(&mut pixels, (first, Cue::Closer), screen);
+        guide.draw(&mut pixels, (&[first], Cue::Closer), screen);
         assert_eq!(
             guide.lift(&mut pixels).len(),
             8,
             "two arms a corner"
         );
+        let both = [first, Area::sized(0, 20, 40, 10)];
+        guide.draw(&mut pixels, (&both, Cue::Sheet), screen);
+        assert_eq!(guide.lift(&mut pixels).len(), 8, "round each");
         assert_eq!(data, before);
     }
 

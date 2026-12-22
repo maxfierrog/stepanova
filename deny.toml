@@ -20,6 +20,12 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# The certificate authorities that browsers trust: a list, not code, under
+# a permissive licence made for data.
+[[licenses.exceptions]]
+allow = ["CDLA-Permissive-2.0"]
+crate = "webpki-roots"
+
 [licenses.private]
 ignore = true
 

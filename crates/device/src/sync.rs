@@ -2494,11 +2494,20 @@ mod test {
         let (service, base) = served(&dir.join("server"));
         let (tasks, device, keeper) = kept(&dir.join("device"));
         let (sick, _) = written(&tasks, "Sick", letter(1));
-        let (well, _) = written(&tasks, "Well", letter(2));
         let head = outbox(&tasks, sick)
             .unwrap()
             .head
             .to_string();
+        let shares = |doc: DocID| {
+            let needs = outbox(&tasks, doc).unwrap().hashes;
+            needs
+                .iter()
+                .any(|hash| hash.to_string()[..2] == head[..2])
+        };
+        let well = (2..)
+            .map(|pages| written(&tasks, "Well", letter(pages)).0)
+            .find(|doc| !shares(*doc))
+            .unwrap();
         let blocked = dir
             .join("server/objects")
             .join(&head[..2]);

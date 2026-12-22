@@ -185,12 +185,6 @@ impl Desk {
         self.kit.hand = hand;
     }
 
-    /// The same desk, for a person writing with `hand`.
-    pub(crate) fn holding(mut self, hand: Hand) -> Self {
-        self.hand(hand);
-        self
-    }
-
     /// Starts new questions with `asks`, as Settings now say.
     pub(crate) fn ask(&mut self, asks: Params) {
         self.asks = asks;

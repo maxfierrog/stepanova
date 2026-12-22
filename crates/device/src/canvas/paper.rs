@@ -154,19 +154,13 @@ impl Paper {
 
     /// Whether the agent works on it: in a session.
     pub(crate) fn agent(&self) -> bool {
-        match self {
-            Paper::Session(_) => true,
-            Paper::Book(_) | Paper::Note => false,
-        }
+        matches!(self, Paper::Session(_))
     }
 
     /// Whether what is chosen on it may be a page whole, enclosing nothing
     /// else, and nothing pastes on it: on a book.
     pub(crate) fn whole(&self) -> bool {
-        match self {
-            Paper::Book(_) => true,
-            Paper::Session(_) | Paper::Note => false,
-        }
+        matches!(self, Paper::Book(_))
     }
 
     /// The preview of `note`, on this paper, as its view shows it on a

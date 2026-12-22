@@ -113,7 +113,7 @@ pub(crate) struct Shelf {
     catalog: Catalog,
     select: Option<Selection>,
     failed: HashSet<DocID>,
-    spared: HashSet<DocID>,
+    pub(crate) spared: HashSet<DocID>,
     about: Option<DocID>,
     undo: Option<Undo>,
     search: Search,
@@ -512,11 +512,6 @@ impl Shelf {
         self.pages
             .scroll(self.screen, spot, skip);
         (skip != before).then_some(area)
-    }
-
-    /// Never draws the previews of `docs`.
-    pub(crate) fn spare(&mut self, docs: HashSet<DocID>) {
-        self.spared = docs;
     }
 
     /// Whether `doc`'s previews are never drawn.

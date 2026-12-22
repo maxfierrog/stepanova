@@ -88,6 +88,7 @@ use crate::settings::server;
 use crate::settings::server::Pairing;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
+use crate::settings::sidebar::Group;
 use crate::settings::wifi;
 use crate::settings::wifi::Wish;
 use crate::store::backup::Bond;
@@ -340,19 +341,6 @@ impl From<picker::Id> for Id {
 }
 
 impl App {
-    /// The app, never drawing the previews of `docs`.
-    pub(crate) fn spare(mut self, docs: HashSet<DocID>) -> Self {
-        self.shelf.spare(docs);
-        self
-    }
-
-    /// The same app, with `kept` as the selection buffer.
-    pub(crate) fn keeping(mut self, kept: Buffer) -> Self {
-        self.desk
-            .restore(kept, &self.ports);
-        self
-    }
-
     /// The library of `catalog` on a `size` panel, reaching the screen, the
     /// store, and the page worker through `ports`, with the device as
     /// `profile` left it.
@@ -363,13 +351,13 @@ impl App {
         profile: Profile,
     ) -> Self {
         let shelf = Shelf::new(catalog).paged(profile.pages.clone());
+        let mut desk = Desk::new(profile.settings.asks);
+        desk.hand(profile.settings.hand);
         Self {
             ports,
             felt: Facing::Up,
             turn: Facing::Up,
             panel: size,
-            desk: Desk::new(profile.settings.asks)
-                .holding(profile.settings.hand),
             settings: Settings::new(profile),
             shelf,
             readings: Readings::take(false),
@@ -389,13 +377,23 @@ impl App {
             grip: None,
             quick: false,
             after: None,
+            desk,
             size,
         }
     }
 
-    /// The same app, its Server pane as `server` has it.
-    pub(crate) fn serving(mut self, server: Server) -> Self {
-        self.settings.serving(server);
+    /// The same app, its Server pane as `server` has it, never drawing the
+    /// previews of `docs`, and with `kept` as the selection buffer.
+    pub(crate) fn resuming(
+        mut self,
+        server: Server,
+        docs: HashSet<DocID>,
+        kept: Buffer,
+    ) -> Self {
+        self.settings.server = server;
+        self.shelf.spared = docs;
+        self.desk
+            .restore(kept, &self.ports);
         self
     }
 
@@ -732,7 +730,7 @@ impl App {
                 let time = clock::now().time(self.settings.clock());
                 let print = key.as_ref().map(Hash::fingerprint);
                 self.settings
-                    .server()
+                    .server
                     .synced((print, version), time);
                 if self.view == View::Settings {
                     self.count();
@@ -746,7 +744,7 @@ impl App {
                     None => "Something waits".to_owned(),
                 };
                 self.settings
-                    .server()
+                    .server
                     .stuck(format!("{what}: {why}"));
                 if self.view == View::Settings {
                     self.count();
@@ -764,7 +762,7 @@ impl App {
             Report::Wifi(air, joined) => {
                 let shown = self.airing();
                 self.settings
-                    .wifi()
+                    .wifi
                     .heard(air, joined, shown);
                 if shown {
                     self.settings.open();
@@ -1205,7 +1203,7 @@ impl App {
                 self.desk.ask(asks);
             },
             panes::Id::Period(period) => {
-                self.settings.over(period);
+                self.settings.period = period;
                 self.fill();
             },
             panes::Id::Pane => {},
@@ -1216,15 +1214,14 @@ impl App {
     /// Applies a tap on the Server pane's widget `id`, pairing, unpairing
     /// or pairing again as it asks.
     fn serve(&mut self, id: server::Id) -> Damage {
-        match self.settings.server().tap(id)? {
+        match self.settings.server.tap(id)? {
             Pairing::Pair { address, code } => {
                 self.ports
                     .query(Query::Pair(address, code));
             },
             Pairing::Undo(bond) => self.bond(&bond),
             Pairing::Unpair => {
-                self.ports.unpaired();
-                self.ports.disconnect();
+                self.ports.unpair();
                 self.reach(Reach::Down);
             },
             Pairing::Sync => self.ports.sync(self.shelf.docs()),
@@ -1265,9 +1262,7 @@ impl App {
                 if let Ok(bond) = &paired {
                     self.bond(bond);
                 }
-                self.settings
-                    .server()
-                    .paired(paired);
+                self.settings.server.paired(paired);
                 None
             },
             (Query::Tiers(since), Ok(Response::Tiers(tiers))) => {
@@ -1283,7 +1278,7 @@ impl App {
     fn reach(&mut self, reach: Reach) {
         let up = reach == Reach::Up;
         self.desk.link(up, &self.ports);
-        self.settings.server().link(reach);
+        self.settings.server.link(reach);
         self.shelf.link(up);
     }
 
@@ -1297,7 +1292,7 @@ impl App {
 
     /// Whether the pane that lists the networks shows.
     fn airing(&self) -> bool {
-        self.view == View::Settings && self.settings.airing()
+        self.view == View::Settings && self.settings.group == Group::Network
     }
 
     /// Has the network service look for networks, if quick settings are
@@ -1308,7 +1303,7 @@ impl App {
             return;
         }
         if link == Link::Offline {
-            self.settings.wifi().doubt();
+            self.settings.wifi.doubt();
         }
         self.ports.wifi(Errand::Look);
     }
@@ -1318,7 +1313,7 @@ impl App {
     fn relook(&mut self) {
         let shows = self.quick || self.airing();
         let on = self.readings.link != Link::Airplane;
-        let again = shows && on && self.settings.wifi().unsettled();
+        let again = shows && on && self.settings.wifi.unsettled();
         self.look = again.then(|| Instant::now() + AGAIN);
     }
 
@@ -1335,7 +1330,7 @@ impl App {
     fn tune(&mut self, id: wifi::Id) -> Damage {
         let on = self.readings.link != Link::Airplane;
         if id != wifi::Id::Radio(on) {
-            let wish = self.settings.wifi().tap(id);
+            let wish = self.settings.wifi.tap(id);
             self.grant(wish);
         }
         None
@@ -1359,9 +1354,8 @@ impl App {
     /// Backs up to the server `bond` names from now on: keeps that it does,
     /// and starts with every document.
     fn bond(&mut self, bond: &Bond) {
-        self.ports.paired(bond);
         let docs = self.shelf.docs();
-        self.ports.connect(bond, docs);
+        self.ports.pair(bond, docs);
     }
 
     fn end(&mut self, after: After) -> Damage {
@@ -1471,36 +1465,12 @@ impl App {
             | Report::Tap(at) => !self
                 .hit(*at)
                 .is_some_and(|id| floater.contains(&id)),
-            Report::Input(
-                Event::Fingers(_)
-                | Event::Turn(_)
-                | Event::Cover(_)
-                | Event::Leave
-                | Event::Power
-                | Event::Wake
-                | Event::Drag { .. }
-                | Event::Pinch { .. }
-                | Event::Palm
-                | Event::Pinching { .. }
-                | Event::Dragging { .. },
-            ) => false,
             Report::Stroke(..)
             | Report::Snap { .. }
             | Report::Erase(_)
-            | Report::Erased => true,
-            Report::Input(Event::Swipe(..)) => true,
-            Report::Rendered(_)
-            | Report::Filed(..)
-            | Report::Answered(..)
-            | Report::Backing(..)
-            | Report::Queried(..)
-            | Report::Saving(..)
-            | Report::Zoned(_)
-            | Report::Wifi(..)
-            | Report::Synced(..)
-            | Report::Stuck(..)
-            | Report::Link(_)
-            | Report::Quit => false,
+            | Report::Erased
+            | Report::Input(Event::Swipe(..)) => true,
+            _ => false,
         }
     }
 }
@@ -1537,12 +1507,12 @@ impl App {
             self.ports
                 .query(Query::Tiers(since));
         }
-        if self.settings.airing() {
+        if self.settings.group == Group::Network {
             self.ports.wifi(Errand::Look);
         }
-        if self.settings.measuring() {
+        if self.settings.group == Group::Storage {
             let footprint = self.ports.footprint();
-            self.settings.measured(footprint);
+            self.settings.footprint = footprint;
         }
         self.count();
     }
@@ -1551,10 +1521,10 @@ impl App {
     /// chosen: the count has the store read every entry, so it is asked
     /// for only as the pane shows.
     fn count(&mut self) {
-        if self.settings.counting() {
+        if self.settings.group == Group::Server {
             let waiting = self.ports.waiting();
             self.settings
-                .server()
+                .server
                 .waiting(waiting);
         }
     }

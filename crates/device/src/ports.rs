@@ -584,19 +584,16 @@ impl Ports {
         self.keep(Task::Passcode(code));
     }
 
-    /// Keeps, in the store, that the device backs up to the server `bond`
-    /// names, trusting the certificate it pins.
-    pub(crate) fn paired(&self, bond: &Bond) {
+    /// Backs up to the server `bond` names from now on, as
+    /// [`Ports::connect`] does, the store keeping that it does.
+    pub(crate) fn pair(&mut self, bond: &Bond, docs: Vec<DocID>) {
         self.keep(Task::Pair(bond.clone()));
+        self.connect(bond, docs);
     }
 
-    /// Forgets, in the store, the token the server gave.
-    pub(crate) fn unpaired(&self) {
+    /// Stops backing up, the store forgetting the token the server gave.
+    pub(crate) fn unpair(&mut self) {
         self.keep(Task::Unpair);
-    }
-
-    /// Stops backing up: the sync thread ends once it hears nothing more.
-    pub(crate) fn disconnect(&mut self) {
         if let Some(backup) = &mut self.backup {
             backup.stop();
         }

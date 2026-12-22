@@ -84,6 +84,7 @@ use crate::os::device::Disk;
 use crate::os::log::say;
 use crate::os::map::map;
 use crate::os::random::fresh;
+use crate::ports::Report;
 use crate::store::asks::Questions;
 use crate::store::backup::Acked;
 use crate::store::backup::Bond;
@@ -110,12 +111,6 @@ const COVERING: &str = "covering";
 const SUSPECT: &str = "suspect";
 const META: &str = "meta";
 const REFS: &str = "refs";
-
-/* TYPE ALIASES */
-
-/// How the store tells the app that a document cannot be saved, and why,
-/// or can again (none).
-pub(crate) type Telling = Box<dyn Fn(DocID, Option<String>) + Send>;
 
 /* ENUMERATIONS */
 
@@ -313,7 +308,7 @@ pub(crate) struct Store {
     device: DeviceID,
     known: Known,
     pub(super) holds: HashMap<Hash, Vec<Named>>,
-    telling: Option<Telling>,
+    telling: Option<Sender<Report>>,
     held: Vec<Named>,
     untidy: bool,
     epoch: u64,
@@ -492,7 +487,7 @@ impl Store {
 
     /// The same store, telling the app through `telling` whenever a
     /// document cannot be saved, and when it can again.
-    pub(crate) fn telling(self, telling: Telling) -> Self {
+    pub(crate) fn telling(self, telling: Sender<Report>) -> Self {
         Self {
             telling: Some(telling),
             ..self
@@ -1164,7 +1159,7 @@ impl Store {
             false => "the device could not write it",
         };
         if let Some(telling) = &self.telling {
-            telling(doc, Some(why.to_owned()));
+            let _ = telling.send(Report::Saving(doc, Some(why.to_owned())));
         }
     }
 
@@ -1175,7 +1170,7 @@ impl Store {
             return;
         }
         if let Some(telling) = &self.telling {
-            telling(doc, None);
+            let _ = telling.send(Report::Saving(doc, None));
         }
     }
 
@@ -2169,10 +2164,7 @@ mod test {
     fn a_note_that_cannot_be_saved_is_told_once_until_it_can_be() {
         let dir = tempdir().unwrap();
         let doc = fresh();
-        let (told, heard) = channel();
-        let telling = Box::new(move |doc, why| {
-            let _ = told.send((doc, why));
-        });
+        let (telling, heard) = channel();
         let mut store = Store::open(dir.path())
             .unwrap()
             .telling(telling);
@@ -2202,7 +2194,13 @@ mod test {
             .checkpoint(doc, 1, live.tree(), live.next())
             .unwrap();
         let why = "the device could not write it".to_owned();
-        let heard: Vec<_> = heard.try_iter().collect();
+        let heard: Vec<_> = heard
+            .try_iter()
+            .map(|report| match report {
+                Report::Saving(doc, why) => (doc, why),
+                _ => panic!("only that"),
+            })
+            .collect();
         assert_eq!(
             heard,
             [(doc, Some(why)), (doc, None)],

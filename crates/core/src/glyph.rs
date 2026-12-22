@@ -369,17 +369,7 @@ impl Body {
     pub fn portal(&self) -> Option<&Portal> {
         match self {
             Body::Portal(portal) => Some(portal),
-            Body::Highlight(_)
-            | Body::Session(_)
-            | Body::Raster(_)
-            | Body::Stroke(_)
-            | Body::Reply(_)
-            | Body::Turn(_)
-            | Body::Canvas
-            | Body::Pdf(_)
-            | Body::Page
-            | Body::Opaque(_)
-            | Body::Snap => None,
+            _ => None,
         }
     }
 }

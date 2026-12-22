@@ -195,11 +195,7 @@ fn main() -> Result<()> {
     let (tasks, queue) = channel();
     listen(size.0, size.1, inputs.clone(), reports.clone())?;
     rotation::listen(reports.clone());
-    let saving = reports.clone();
-    let telling = Box::new(move |doc, why| {
-        let _ = saving.send(Report::Saving(doc, why));
-    });
-    let store = store.telling(telling);
+    let store = store.telling(reports.clone());
     let keeper = thread::spawn(move || store.run(queue));
     let jobs = worker::spawn(reports.clone());
     let farewell = Farewell(inputs.clone());
@@ -217,10 +213,8 @@ fn main() -> Result<()> {
     let app = thread::spawn(move || {
         let _farewell = farewell;
         App::new(ports, size, catalog, profile)
-            .serving(Server::new(bond))
             .guarded(passcode)
-            .spare(coverless)
-            .keeping(buffer)
+            .resuming(Server::new(bond), coverless, buffer)
             .run(inbox)
     });
     let screen = Screen::new(display, reports.clone());

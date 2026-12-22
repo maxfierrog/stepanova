@@ -150,15 +150,15 @@ pub(crate) enum Id {
 /// What Settings shows and remembers: with the server's tiers, the day
 /// their usage was asked from, and the day it was counted from.
 pub(crate) struct Settings {
-    footprint: Option<Footprint>,
-    server: Server,
+    pub(crate) footprint: Option<Footprint>,
+    pub(crate) server: Server,
     tiers: Vec<TierState>,
     profile: Profile,
-    wifi: Wifi,
-    period: Period,
+    pub(crate) wifi: Wifi,
+    pub(crate) period: Period,
     counted: u64,
     system: System,
-    group: Group,
+    pub(crate) group: Group,
     since: u64,
 }
 
@@ -194,42 +194,11 @@ impl Settings {
         }
     }
 
-    /// Whether the shown pane counts what waits to be sent: Server does.
-    pub(crate) fn counting(&self) -> bool {
-        self.group == Group::Server
-    }
-
-    /// Whether the shown pane needs the store's footprint: Storage does.
-    pub(crate) fn measuring(&self) -> bool {
-        self.group == Group::Storage
-    }
-
-    /// Whether the shown pane lists the Wi-Fi networks in reach: Network
-    /// does.
-    pub(crate) fn airing(&self) -> bool {
-        self.group == Group::Network
-    }
-
-    /// The Wi-Fi part of the Network pane.
-    pub(crate) fn wifi(&mut self) -> &mut Wifi {
-        &mut self.wifi
-    }
-
     /// The network the tablet is on, or Wi-Fi itself, and how it stands, in
     /// two lines, given `facts`.
     pub(crate) fn told(&self, facts: &Facts) -> (String, &'static str) {
         self.wifi
             .told(facts.link, facts.seeks)
-    }
-
-    /// Takes what the store takes of its disk, if it could tell.
-    pub(crate) fn measured(&mut self, footprint: Option<Footprint>) {
-        self.footprint = footprint;
-    }
-
-    /// Counts usage over `period`.
-    pub(crate) fn over(&mut self, period: Period) {
-        self.period = period;
     }
 
     /// The first day the shown pane needs usage counted from, if it shows
@@ -276,16 +245,6 @@ impl Settings {
             .flatten();
         self.group = group;
         wish
-    }
-
-    /// The Server pane, as `server` has it.
-    pub(crate) fn serving(&mut self, server: Server) {
-        self.server = server;
-    }
-
-    /// The Server pane.
-    pub(crate) fn server(&mut self) -> &mut Server {
-        &mut self.server
     }
 
     /// How the clock counts hours.
@@ -1222,7 +1181,7 @@ mod test {
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Server);
         settings
-            .server()
+            .server
             .tap(server::Id::Address(1));
         let mut scene: Scene<Both> = Scene::new();
         settings.view(&mut scene, (1620, 2160), &facts());
@@ -1273,12 +1232,7 @@ mod test {
         assert_eq!(volume(12_500), "12 kB");
         assert_eq!(volume(900), "900 B");
         let mut settings = Settings::new(Profile::default());
-        assert!(
-            !settings.measuring(),
-            "Display needs no footprint"
-        );
         settings.choose(Group::Storage);
-        assert!(settings.measuring());
         let drawn = |settings: &Settings| {
             let mut scene: Scene<Both> = Scene::new();
             settings.view(&mut scene, (1620, 2160), &facts());
@@ -1290,7 +1244,7 @@ mod test {
             used: 8_400_000_000,
         };
         let documents = 6_100_000_000;
-        settings.measured(Some(Footprint { documents, disk }));
+        settings.footprint = Some(Footprint { documents, disk });
         assert!(
             drawn(&settings) > bare,
             "the disk, its bar and legend"
@@ -1352,7 +1306,7 @@ mod test {
         );
         settings.tiers(since + 1, Vec::new());
         assert_eq!(drawn(&settings), (true, counted), "kept");
-        settings.over(Period::Today);
+        settings.period = Period::Today;
         assert_eq!(settings.asking(), Some(since + 6));
         let (_, waiting) = drawn(&settings);
         assert!(waiting < counted, "no bars until told");

@@ -29,6 +29,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
+use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
@@ -265,6 +266,23 @@ where
     }
     let file = open(Source::Power)?;
     thread::spawn(move || read_power(file, keys));
+    Ok(())
+}
+
+/// Starts reading the touchscreen of a `size` panel alone, its events going
+/// to `keys`, the pen telling only whether a hand rests by it.
+pub(crate) fn fingers<T>(size: (i32, i32), keys: Sender<T>) -> Result<()>
+where
+    T: From<Event> + Send + 'static,
+{
+    let near = Arc::new(Near::default());
+    let (pen, samples) = channel::<Sample>();
+    let (file, seen) = (open(Source::Pen)?, Arc::clone(&near));
+    thread::spawn(move || read_pen(file, pen, size, &seen));
+    thread::spawn(move || samples.iter().for_each(drop));
+    let file = open(Source::Touch)?;
+    let touch = Touch::new(&file, size, near);
+    thread::spawn(move || read_touch(file, keys, touch));
     Ok(())
 }
 

@@ -96,6 +96,7 @@ pub(crate) struct Facts {
     pub(crate) link: Link,
     pub(crate) guarded: bool,
     pub(crate) locked: bool,
+    pub(crate) seeks: bool,
     pub(crate) lamp: Lamp,
     pub(crate) now: Now,
 }
@@ -110,13 +111,14 @@ pub(crate) fn lit(lamp: Lamp, id: Id) -> Lamp {
             ..lamp
         },
         Id::Lamp => Lamp {
-            on: !lamp.on,
+            on: !lamp.shines(),
+            boost: false,
             ..lamp
         },
         Id::Step(step) => Lamp {
+            boost: false,
             on: true,
             step,
-            ..lamp
         },
         _ => lamp,
     }
@@ -150,7 +152,11 @@ where
                 Tile::Rotation => facts.locked,
                 _ => false,
             };
-            self::tile(scene, *tile, area, on);
+            let name = match tile {
+                Tile::Wifi if facts.seeks => "Joining\u{2026}",
+                tile => tile.label(),
+            };
+            self::tile(scene, (*tile, name), area, on);
         });
 }
 
@@ -273,11 +279,17 @@ where
         .bounds()
         .unwrap_or_default();
     let lamps = (Icon::LampOn, Icon::LampOff);
-    widget::switch(scene, Id::Lamp.into(), (x, y), lamp.on, lamps);
+    widget::switch(
+        scene,
+        Id::Lamp.into(),
+        (x, y),
+        lamp.shines(),
+        lamps,
+    );
     (1..=STEPS).for_each(|step| {
         let x = 114 + (f32::from(step - 1) * 42.44).round() as i32;
         let area = at(x, 191, 30, 44);
-        let shade = match lamp.on && step <= lamp.step {
+        let shade = match lamp.lights(step) {
             true => FILL_LEVEL,
             false => FILL_EMPTY,
         };
@@ -298,8 +310,12 @@ where
     );
 }
 
-fn tile<I>(scene: &mut Scene<I>, tile: Tile, area: Area, on: bool)
-where
+fn tile<I>(
+    scene: &mut Scene<I>,
+    (tile, name): (Tile, &str),
+    area: Area,
+    on: bool,
+) where
     I: Copy + Eq + Hash + From<Id>,
 {
     let id = Id::Tile(tile).into();
@@ -324,7 +340,7 @@ where
         Area::sized(x + inset, y + inset, 40, 40),
         icon,
     );
-    let lines = widget::wrap(tile.label(), kind, NAME, 2);
+    let lines = widget::wrap(name, kind, NAME, 2);
     lines
         .iter()
         .rev()
@@ -385,6 +401,7 @@ mod test {
             now: Now::default(),
             battery: Some(82),
             link: Link::Online,
+            seeks: false,
         }
     }
 
@@ -420,10 +437,15 @@ mod test {
         assert_eq!(dark.level(), 0.0);
         let bright = lit(dark, Id::Step(10));
         assert!((bright.level() - 0.8).abs() < 1e-6);
-        let boosted = lit(bright, Id::Boost);
-        assert!((boosted.level() - 1.0).abs() < 1e-6);
+        let low = lit(bright, Id::Step(3));
+        let boosted = lit(low, Id::Boost);
+        assert_eq!(boosted.level(), 1.0, "past every step");
+        assert!((1..=STEPS).all(|step| boosted.lights(step)));
+        assert_eq!(lit(boosted, Id::Boost), low, "as it was before");
+        assert_eq!(lit(boosted, Id::Step(4)), lit(low, Id::Step(4)));
+        assert_eq!(lit(lit(dark, Id::Boost), Id::Boost), dark);
         let out = lit(boosted, Id::Lamp);
         assert_eq!(out.level(), 0.0);
-        assert_eq!(lit(out, Id::Lamp), boosted, "as it was");
+        assert_eq!(lit(out, Id::Lamp), low);
     }
 }

@@ -342,6 +342,10 @@ impl Shelf {
                 self.choose(id, ports);
                 Outcome::Drawn(None)
             },
+            Id::Grid(grid::Id::Blank) if self.selecting() => {
+                self.choose(select::Id::Done, ports);
+                Outcome::Drawn(None)
+            },
             Id::About(about::Id::Close | about::Id::Outside) => {
                 self.close();
                 Outcome::Drawn(None)
@@ -1011,6 +1015,19 @@ mod test {
             ],
             "an untouched Lock toggle changes nothing"
         );
+    }
+
+    #[test]
+    fn a_tap_on_blank_space_ends_choosing_as_done_does() {
+        let (mut shelf, ports, _tasks) = shelf();
+        let blank = Id::Grid(grid::Id::Blank);
+        shelf.press(DOC);
+        shelf.choose(select::Id::Toggle(Action::Hide), &ports);
+        shelf.tap(blank, &ports, (1620, 2160));
+        assert!(!shelf.selecting() && shelf.undoable());
+        assert_eq!(shelf.shown(), 0, "what was chosen is done");
+        shelf.tap(blank, &ports, (1620, 2160));
+        assert_eq!(shelf.shown(), 0, "and nothing more by the next");
     }
 
     #[test]

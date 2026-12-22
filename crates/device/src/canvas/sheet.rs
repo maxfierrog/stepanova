@@ -317,12 +317,7 @@ impl Sheet {
         if matches!(self.paper, Paper::Note) {
             return;
         }
-        let ends = |wide| [Point::new(0, 0), Point::new(wide, 0)];
-        let view = self
-            .note
-            .view()
-            .pinch(ends(from), ends(to));
-        self.look(view);
+        self.look(self.note.view().across(from, to));
     }
 
     /// Paints over the strip a book's pages, or a session's ground and

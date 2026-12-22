@@ -208,14 +208,25 @@ impl Default for Lamp {
 }
 
 impl Lamp {
-    /// Its brightness, as a fraction of the most it can. Boost raises every
-    /// step, up to full brightness at the last.
+    /// Its brightness, as a fraction of the most it can: the most under
+    /// boost, which goes past every step, whatever it was set to before and
+    /// goes back to after.
     pub fn level(&self) -> f32 {
-        let top = if self.boost { 1.0 } else { USUAL };
-        match self.on {
-            true => top * f32::from(self.step) / f32::from(STEPS),
-            false => 0.0,
+        match (self.boost, self.on) {
+            (true, _) => 1.0,
+            (_, true) => USUAL * f32::from(self.step) / f32::from(STEPS),
+            _ => 0.0,
         }
+    }
+
+    /// Whether it shines at all.
+    pub fn shines(&self) -> bool {
+        self.boost || self.on
+    }
+
+    /// Whether step `step` of it is lit.
+    pub fn lights(&self, step: u8) -> bool {
+        self.boost || (self.on && step <= self.step)
     }
 }
 

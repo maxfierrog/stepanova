@@ -115,6 +115,10 @@ const OUTLINE: f32 = 2.5;
 const CORNER: f32 = 12.0;
 const BELOW: i32 = 476;
 const REACH: i32 = 12;
+/// How tall a meter is.
+const METER: i32 = 30;
+/// How far round a grip a finger still takes hold of it.
+const ROUND: i32 = 14;
 const GLYPH: i32 = 32;
 const SPILL: i32 = 6;
 const DOT: i32 = 4;
@@ -172,12 +176,7 @@ pub(crate) fn panel<I>(scene: &mut Scene<I>, id: I, frame: Area, edge: Edge)
 where
     I: Copy + Eq + Hash,
 {
-    let (x0, y0, x1, y1) = frame.bounds().unwrap_or_default();
-    let back = match edge {
-        Edge::Right => Area::new(x0, y0, x1 + REACH, y1),
-        Edge::Left => Area::new(x0 - REACH, y0, x1, y1),
-        Edge::Top => Area::new(x0, y0 - REACH, x1, y1),
-    };
+    let back = backed(frame, edge);
     let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, CORNER);
     let fill = Look::fill(PAPER, CORNER);
     scene.push(id, back, fill);
@@ -186,8 +185,32 @@ where
     scene.hole(frame);
 }
 
+/// The place of a panel while panels are moved: its edges dashed, and
+/// nothing in it.
+pub(crate) fn place<I>(scene: &mut Scene<I>, id: I, frame: Area, edge: Edge)
+where
+    I: Copy + Eq + Hash,
+{
+    let dashes = Look::Dashes {
+        width: STROKE_CHOSEN,
+        color: LINE_STRONG,
+        radius: CORNER,
+    };
+    scene.push(id, backed(frame, edge), dashes);
+}
+
+/// The panel of `frame` with its corners at `edge` past the screen's.
+fn backed(frame: Area, edge: Edge) -> Area {
+    let (x0, y0, x1, y1) = frame.bounds().unwrap_or_default();
+    match edge {
+        Edge::Right => Area::new(x0, y0, x1 + REACH, y1),
+        Edge::Left => Area::new(x0 - REACH, y0, x1, y1),
+        Edge::Top => Area::new(x0, y0 - REACH, x1, y1),
+    }
+}
+
 /// Panel grip: the two rows of dots at the head of a panel running along
-/// `axis`.
+/// `axis`. It is small, so it answers fingers a little way round it too.
 pub(crate) fn grip<I>(scene: &mut Scene<I>, id: I, area: Area, axis: Axis)
 where
     I: Copy + Eq + Hash,
@@ -206,7 +229,7 @@ where
             Area::sized(x, y, DOT, DOT)
         })
         .for_each(|dot| scene.push(id, dot, Look::Disc { color: ICON_MUTED }));
-    scene.target(id, area);
+    scene.target(id, area.grow(ROUND));
 }
 
 /// Tool item: an icon on a tile, filled only while its instrument is held
@@ -731,6 +754,27 @@ where
         false => Look::ring(LINE_STRONG, STROKE_DEFAULT, 8.0),
     };
     scene.push(id, Area::sized(at.0, at.1, 16, 16), look);
+}
+
+/// A meter from the top left corner `x`, `y`, `wide` across, `filled` of it:
+/// what fills it keeps to its round ends, and is a dot at the least.
+pub(crate) fn meter<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    (x, y, wide): (i32, i32, i32),
+    filled: i32,
+) where
+    I: Copy + Eq + Hash,
+{
+    let round = METER as f32 / 2.0;
+    let level = Area::sized(x, y, filled.clamp(METER, wide), METER);
+    scene.push(id, level, Look::fill(FILL_LEVEL, round));
+    let whole = Area::sized(x, y, wide, METER);
+    scene.push(
+        id,
+        whole,
+        Look::ring(LINE_STRONG, STROKE_DEFAULT, round),
+    );
 }
 
 /// Radio row: across `row`, 60 pixels tall, a circle `indent` in, filled

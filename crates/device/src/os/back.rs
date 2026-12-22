@@ -1,0 +1,225 @@
+//! # Back Module
+//!
+//! The way back into Stepanova from the stock interface. Once Stepanova has
+//! given the screen back, the process that watched over it becomes this one,
+//! `stepanova wait`, which changes nothing of the stock interface and only
+//! waits: for five fingers held on the screen, or for a person to wake the
+//! tablet after it slept. Then it becomes Stepanova again. The tablet also
+//! wakes by itself now and then, by its clock, which counts for nothing.
+
+use anyhow::Result;
+use libc::CLOCK_MONOTONIC;
+use libc::SIGTERM;
+use libc::clock_gettime;
+use libc::clockid_t;
+use libc::kill;
+use libc::timespec;
+
+use std::env;
+use std::fs;
+use std::fs::OpenOptions;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::channel;
+use std::time::Duration;
+use std::time::Instant;
+
+use crate::os::input;
+use crate::os::input::Event;
+use crate::os::log::say;
+use crate::os::sysfs::listed;
+use crate::os::sysfs::number;
+use crate::os::sysfs::read;
+
+/* CONSTANTS */
+
+/// What the program is told, to wait.
+pub(crate) const WAIT: &str = "wait";
+/// The file naming the process that waits.
+const WAITS: &str = "/run/stepanova.wait";
+/// Where Stepanova's log goes once it is back.
+const LOG: &str = "/home/root/stepanova.log";
+/// Where the kernel counts what may wake the tablet.
+const SOURCES: &str = "/sys/class/wakeup";
+/// What a person wakes it by: the button, the cover, the pen taken off.
+const PEOPLE: [&str; 3] = ["powerkey", "FOLIO_OPENED", "UNDOCKED_PEN"];
+/// How many fingers call Stepanova back, and for how long.
+const FINGERS: usize = 5;
+const HOLD: Duration = Duration::from_millis(700);
+/// How often it looks whether the tablet slept.
+const TICK: Duration = Duration::from_secs(1);
+/// The least that counts as sleep.
+const DOZE: Duration = Duration::from_millis(500);
+/// The clock that also counts sleep.
+#[cfg(target_os = "linux")]
+const BOOT: clockid_t = libc::CLOCK_BOOTTIME;
+#[cfg(not(target_os = "linux"))]
+const BOOT: clockid_t = CLOCK_MONOTONIC;
+
+/* STRUCTURES */
+
+/// What tells whether a person woke the tablet: how long it has slept in
+/// all, how often a person was counted before it last did, and whether it
+/// has slept since that was read.
+struct Watch {
+    slept: Duration,
+    people: u64,
+    dozed: bool,
+}
+
+/* IMPLEMENTATIONS */
+
+/// Waits until Stepanova is called back, and becomes it. Returns only if it
+/// cannot.
+pub(crate) fn wait(panel: (i32, i32)) -> Result<()> {
+    fs::write(WAITS, process::id().to_string())?;
+    let (events, heard) = channel();
+    input::fingers(panel, events)?;
+    let mut watch = Watch {
+        people: people(Path::new(SOURCES)),
+        slept: slept(),
+        dozed: false,
+    };
+    let mut since: Option<Instant> = None;
+    loop {
+        let left = since.map_or(TICK, |at| HOLD.saturating_sub(at.elapsed()));
+        match heard.recv_timeout(left) {
+            Ok(Event::Fingers(n)) if n >= FINGERS => {
+                since.get_or_insert(Instant::now());
+            },
+            Ok(_) => since = None,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) => {},
+        }
+        let held = since.is_some_and(|at| at.elapsed() >= HOLD);
+        if held || watch.woken(slept(), people(Path::new(SOURCES))) {
+            break;
+        }
+    }
+    let why = if since.is_some() { "five fingers" } else { "woken" };
+    say!("back: {why}");
+    let log = |_| {
+        OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(LOG)
+    };
+    let [out, err] = [0, 1].map(|n| log(n).map_or(Stdio::null(), Stdio::from));
+    let itself = env::args_os()
+        .next()
+        .unwrap_or_default();
+    let failed = Command::new(itself)
+        .stdout(out)
+        .stderr(err)
+        .exec();
+    Err(failed.into())
+}
+
+/// Ends the process that waits, if there is one and it is not this one: the
+/// screen is taken again.
+pub(crate) fn relieve() {
+    let waits = fs::read_to_string(WAITS).ok();
+    let _ = fs::remove_file(WAITS);
+    let Some(pid) = waits.and_then(|pid| pid.parse::<i32>().ok()) else {
+        return;
+    };
+    let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let waiting = line
+        .split(|byte| *byte == 0)
+        .any(|word| word == WAIT.as_bytes());
+    if waiting && pid != process::id() as i32 {
+        unsafe { kill(pid, SIGTERM) };
+    }
+}
+
+/* Utilities for wait */
+
+impl Watch {
+    /// Whether a person has woken the tablet, which has `slept` so long in
+    /// all, `people` counted so often.
+    fn woken(&mut self, slept: Duration, people: u64) -> bool {
+        self.dozed |= slept > self.slept + DOZE;
+        self.slept = slept;
+        if !self.dozed {
+            self.people = people;
+        }
+        people != self.people
+    }
+}
+
+/// How often a person did what may wake the tablet, as counted in `root`.
+fn people(root: &Path) -> u64 {
+    listed(root)
+        .iter()
+        .filter(|dir| {
+            read(dir, "name").is_some_and(|name| {
+                PEOPLE
+                    .iter()
+                    .any(|p| name.contains(p))
+            })
+        })
+        .filter_map(|dir| number(dir, "event_count"))
+        .sum()
+}
+
+/// How long the tablet has slept since it started.
+fn slept() -> Duration {
+    now(BOOT).saturating_sub(now(CLOCK_MONOTONIC))
+}
+
+fn now(clock: clockid_t) -> Duration {
+    let mut at = timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe { clock_gettime(clock, &mut at) };
+    Duration::new(at.tv_sec as u64, at.tv_nsec as u32)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use tempfile::tempdir;
+
+    #[test]
+    fn only_a_person_waking_it_after_sleep_calls_stepanova_back() {
+        let hour = |n: u64| Duration::from_secs(3600 * n);
+        let mut watch = Watch {
+            slept: hour(1),
+            dozed: false,
+            people: 4,
+        };
+        assert!(!watch.woken(hour(1), 4));
+        assert!(
+            !watch.woken(hour(1), 5),
+            "the button, going to sleep"
+        );
+        assert!(!watch.woken(hour(2), 5), "its clock woke it");
+        assert!(!watch.woken(hour(2), 5));
+        assert!(!watch.woken(hour(3), 5), "and again");
+        assert!(watch.woken(hour(3), 6), "a person did");
+    }
+
+    #[test]
+    fn people_are_counted_and_nothing_else_that_wakes_the_tablet() {
+        let root = tempdir().unwrap();
+        [
+            ("wakeup0", "30370000.snvs:snvs-powerkey", "2"),
+            ("wakeup1", "RM_HWMON_WS_FOLIO_OPENED", "37"),
+            ("wakeup2", "snvs-rtc", "42"),
+        ]
+        .into_iter()
+        .for_each(|(dir, name, count)| {
+            let dir = root.path().join(dir);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("name"), name).unwrap();
+            fs::write(dir.join("event_count"), count).unwrap();
+        });
+        assert_eq!(people(root.path()), 39);
+    }
+}

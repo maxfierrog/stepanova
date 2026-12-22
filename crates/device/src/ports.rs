@@ -52,6 +52,9 @@ use crate::os::input::Sample;
 use crate::os::log::say;
 use crate::os::net::Remote;
 use crate::os::sleep;
+use crate::os::wifi;
+use crate::os::wifi::Air;
+use crate::os::wifi::Refusal;
 use crate::os::zone;
 use crate::overlay::editor::Rearrangement;
 use crate::reader::pdf::Book;
@@ -131,6 +134,9 @@ pub(crate) enum Report {
     Queried(Query, Result<Response, String>, Option<Hash>),
     /// The time zone the tablet is in, by name, if it could be told.
     Zoned(Option<String>),
+    /// The Wi-Fi networks in reach, if they could be looked for, and why
+    /// the one asked for was not joined, if one was and was not.
+    Wifi(Option<Air>, Option<Refusal>),
     /// A document cannot be saved, and why; or can again (none).
     Saving(DocID, Option<String>),
     /// The screen has stopped.
@@ -518,6 +524,24 @@ impl Ports {
         if let Some((reports, _)) = self.reports.clone() {
             sleep::begin(asleep, reports);
         }
+    }
+
+    /// Joins a Wi-Fi network, if `join` names one, with its password if it
+    /// has one, and looks for those in reach, off the app's thread, which
+    /// hears of both ([`Report::Wifi`]).
+    pub(crate) fn wifi(&self, join: Option<(String, Option<String>)>) {
+        let Some((reports, _)) = self.reports.clone() else {
+            return;
+        };
+        thread::spawn(move || {
+            let refusal = join.and_then(|(name, password)| {
+                wifi::join(&name, password.as_deref()).err()
+            });
+            let air = wifi::look()
+                .inspect_err(|e| say!("wifi: {e:#}"))
+                .ok();
+            let _ = reports.send(Report::Wifi(air, refusal));
+        });
     }
 
     /// Finds out which time zone the tablet is in, off the app's thread,

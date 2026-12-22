@@ -29,6 +29,7 @@ use signal_hook::consts::SIGINT;
 use signal_hook::consts::SIGTERM;
 use signal_hook::flag;
 
+use std::env;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
@@ -42,6 +43,8 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
+use crate::os::back;
+use crate::os::back::WAIT;
 use crate::os::log::say;
 use crate::os::power::systemctl;
 
@@ -73,6 +76,7 @@ impl Takeover {
             .try_for_each(|s| flag::register(s, stop.clone()).map(drop))
             .context("Failed to register signal handlers.")?;
         let _ = fs::write(LOCK, NAME);
+        back::relieve();
         let pipe = watchdog().context("Failed to start the watchdog.")?;
         if let Err(e) = systemctl("stop xochitl") {
             say!("{e:#}");
@@ -138,13 +142,21 @@ pub(crate) fn bound(after: Duration) {
 
 /* Utilities for Takeover */
 
+/// Starts the process that outlives this one: once it is gone, however it
+/// went, the stock UI starts again, or a locked tablet restarts, and the
+/// process waits to be called back.
 fn watchdog() -> Result<ChildStdin> {
     let script = format!(
-        "read _; if [ -e {SEAL} ]; then systemctl reboot; \
-         else systemctl start xochitl; fi; echo {NAME} > {UNLOCK}"
+        "read _; if [ -e {SEAL} ]; then exec systemctl reboot; fi; \
+         systemctl start xochitl; echo {NAME} > {UNLOCK}; exec \"$0\" {WAIT}"
     );
     let mut child = Command::new("sh")
         .args(["-c", &script])
+        .arg(
+            env::args_os()
+                .next()
+                .unwrap_or_default(),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

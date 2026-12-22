@@ -57,8 +57,9 @@ pub(crate) fn disk(path: &Path) -> Option<Disk> {
         return None;
     }
     let block = stats.f_frsize;
-    let size = u64::from(stats.f_blocks) * block;
-    let free = u64::from(stats.f_bfree) * block;
+    #[allow(clippy::useless_conversion, reason = "narrower on a Mac")]
+    let [size, free] =
+        [stats.f_blocks, stats.f_bfree].map(|n| u64::from(n) * block);
     Some(Disk {
         used: size.saturating_sub(free),
         size,

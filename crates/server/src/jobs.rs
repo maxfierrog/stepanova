@@ -740,8 +740,7 @@ mod test {
 
     #[test]
     fn a_question_fails_once_the_days_tokens_are_spent() {
-        let (dir, served) = served(answering("Yes."));
-        drop(served);
+        let dir = tempdir().unwrap();
         let service = Service::open(dir.path())
             .unwrap()
             .answering(Agent {

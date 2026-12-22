@@ -153,7 +153,7 @@ Defined tags:
 | `Profile` | 16  | `LAYOUTS`| each kind of document's own panels |
 | `Profile` | 18  | `ZONE`   | the time zone's name, UTF-8        |
 | `Profile` | 20  | `STAYS`  | `[1]`: the zone does not follow    |
-| `Profile` | 22  | `LAMP`   | step 1 to 10, lit, boost: a byte each |
+| `Profile` | 22  | `LAMP`   | step 1 to 10, lit, boost: a byte each; boost shines, lit or not |
 | `Profile` | 24  | `LOCKED` | quarter turns, 0 to 3, a byte      |
 | `Profile` | 26  | `SHELVES`| the library's sections, as below   |
 | `Profile` | 28  | `SLEEPS` | minutes left alone before sleep, `u16`, little-endian; 0 never |

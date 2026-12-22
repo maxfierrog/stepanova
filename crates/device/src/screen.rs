@@ -68,6 +68,9 @@ const MOVES: f64 = 3.0 * STILL;
 const LEAST: i32 = 120;
 /// How thick a landing outline is, in pixels.
 const EDGE: i32 = 2;
+/// How long its dashes are, and from one to the next: faint, so that little
+/// of it is left where it was.
+const DASH: (i32, i32) = (6, 18);
 
 /* ENUMERATIONS */
 
@@ -100,6 +103,7 @@ pub(crate) struct Screen {
     flushed: Instant,
     view: Viewport,
     dirty: Area,
+    stained: bool,
     lost: bool,
     turn: Facing,
     nib: Nib,
@@ -118,14 +122,12 @@ struct Rest {
     at: Point,
 }
 
-/// The outline over the panel while fingers move: what it is `round`, the
-/// pixels under its sides, and every side it ever had since it came,
-/// refreshed with a waveform that shows only black and white.
+/// The outline over the panel while fingers move: what it is `round`, and
+/// the pixels under its sides.
 #[derive(Default)]
 struct Guide {
     under: Vec<(Area, Vec<u32>)>,
     round: Option<Area>,
-    sides: Vec<Area>,
 }
 
 /* IMPLEMENTATIONS */
@@ -158,20 +160,10 @@ impl Guide {
             .collect();
         sides
             .iter()
-            .for_each(|side| pixels.fill(*side, BLACK));
-        self.sides.extend(&sides);
+            .flat_map(|side| dashes(*side))
+            .for_each(|dash| pixels.fill(dash, BLACK));
         self.round = Some(area);
         sides
-    }
-
-    /// Where the outline passed over greys or colours, which show as black
-    /// and white since, with what each place holds; none from now on.
-    fn rough(&mut self, pixels: &mut Pixels) -> Vec<(Area, Palette)> {
-        mem::take(&mut self.sides)
-            .into_iter()
-            .map(|side| (side, pixels.palette(side)))
-            .filter(|(_, palette)| *palette != Palette::Mono)
-            .collect()
     }
 }
 
@@ -231,6 +223,7 @@ impl Screen {
             rest: None,
             stroke: None,
             oldest: None,
+            stained: false,
             lost: false,
             seq: 0,
             display,
@@ -289,12 +282,13 @@ impl Screen {
             Cmd::Outline(outline) => self.outline(outline),
             Cmd::Clean => {
                 let screen = self.display.screen();
-                self.display.refresh(
-                    screen,
-                    Mode::Content,
-                    Content::Gray,
-                    true,
-                );
+                let palette = self
+                    .display
+                    .pixels()
+                    .palette(screen);
+                let (mode, content) = wave(Class::Page, palette);
+                self.display
+                    .refresh(screen, mode, content, true);
             },
             Cmd::Nib(nib) => self.nib = nib,
             Cmd::Quit => return false,
@@ -319,7 +313,8 @@ impl Screen {
     /// Lays `strip` on the panel and refreshes what changed: nothing when
     /// the strip holds what the panel already shows, as a stroke drawn wet
     /// does once dry, or lies under one still wet. A page is refreshed
-    /// whole, with the waveform all of it needs.
+    /// whole, with the waveform all of it needs, and flashed if an outline
+    /// moved over the one before, which leaves no trace of it.
     fn show(&mut self, mut strip: Strip) {
         self.pending
             .iter()
@@ -346,17 +341,18 @@ impl Screen {
             return;
         }
         let (mode, content) = wave(strip.class, palette);
+        let flash = strip.class == Class::Page && mem::take(&mut self.stained);
         self.display
-            .refresh(area, mode, content, false);
+            .refresh(area, mode, content, flash);
     }
 }
 
 /* Utilities for Screen: the landing outline */
 
 impl Screen {
-    /// Moves the outline over the panel, or takes it away, quickly: what
-    /// that waveform cannot show, greys and colours, shows as it is once
-    /// the outline is gone.
+    /// Moves the outline over the panel, or takes it away, quickly, with a
+    /// waveform that shows only black and white, and leaves traces: the
+    /// panel is to be flashed once the outline is gone.
     fn outline(&mut self, outline: Outline) {
         let screen = self.display.screen();
         let mut pixels = self.display.pixels();
@@ -364,7 +360,6 @@ impl Screen {
             Outline::Drop => Vec::new(),
             _ => self.guide.lift(&mut pixels),
         };
-        let mut slow = Vec::new();
         match outline {
             Outline::Round(area) => {
                 let area = self.turn.area(area, PANEL);
@@ -373,19 +368,16 @@ impl Screen {
                         .draw(&mut pixels, area, screen),
                 );
             },
-            Outline::Clear => slow = self.guide.rough(&mut pixels),
-            Outline::Drop => self.guide = Guide::default(),
+            Outline::Clear => {},
+            Outline::Drop => {
+                self.stained = true;
+                self.guide = Guide::default();
+            },
         }
         quick.into_iter().for_each(|edge| {
             self.display
                 .refresh(edge, Mode::Pen, Content::Mono, false);
         });
-        slow.into_iter()
-            .for_each(|(edge, palette)| {
-                let (mode, content) = wave(Class::Ui, palette);
-                self.display
-                    .refresh(edge, mode, content, false);
-            });
     }
 }
 
@@ -618,6 +610,19 @@ fn sides(area: Area, screen: Area) -> Vec<Area> {
     .collect()
 }
 
+/// The dashes of `side`, along it.
+fn dashes(side: Area) -> impl Iterator<Item = Area> {
+    let (x, y, _, _) = side.bounds().unwrap_or_default();
+    let (w, h) = side.size();
+    (0..)
+        .map(move |n| match w >= h {
+            true => Area::sized(x + n * DASH.1, y, DASH.0, h),
+            false => Area::sized(x, y + n * DASH.1, w, DASH.0),
+        })
+        .map(move |dash| dash.clip(side))
+        .take_while(|dash| !dash.empty())
+}
+
 fn wave(class: Class, palette: Palette) -> (Mode, Content) {
     match (class, palette) {
         (_, Palette::Color) => (Mode::Content, Content::Color),
@@ -648,17 +653,24 @@ mod test {
                 .len(),
             4
         );
-        assert_eq!(
-            pixels.palette(Area::sized(5, 20, 1, 1)),
-            Palette::Mono
-        );
         guide.lift(&mut pixels);
         guide.draw(&mut pixels, Area::sized(10, 30, 60, 60), screen);
         assert_eq!(guide.lift(&mut pixels).len(), 2, "on the screen");
-        let rough = guide.rough(&mut pixels);
-        assert_eq!(rough.len(), 3, "the sides that crossed the grey");
-        assert!(guide.rough(&mut pixels).is_empty(), "told once");
         assert_eq!(data, before);
+    }
+
+    #[test]
+    fn an_outline_is_dashed_and_leaves_most_of_a_side_as_it_is() {
+        let inked = |side: Area| -> i32 {
+            dashes(side)
+                .map(|dash| dash.size().0 * dash.size().1)
+                .sum()
+        };
+        let across = Area::sized(10, 5, 900, EDGE);
+        let down = Area::sized(5, 10, EDGE, 900);
+        assert_eq!(inked(across), 900 * EDGE / 3);
+        assert_eq!(inked(down), 900 * EDGE / 3);
+        assert!(dashes(across).all(|dash| dash.clip(across) == dash));
     }
 
     #[test]

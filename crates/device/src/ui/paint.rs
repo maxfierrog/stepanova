@@ -16,6 +16,7 @@ use tiny_skia::Pixmap;
 use tiny_skia::PixmapPaint;
 use tiny_skia::Rect;
 use tiny_skia::Stroke;
+use tiny_skia::StrokeDash;
 use tiny_skia::Transform;
 
 use std::hash::Hash;
@@ -36,6 +37,8 @@ use crate::ui::token::Type;
 
 /* CONSTANTS */
 
+/// How long the dashes of a dashed ring are, and the gaps between.
+const DASH: [f32; 2] = [10.0, 10.0];
 const OPAQUE: u32 = 0xff00_0000;
 const KAPPA: f32 = 0.447_715;
 const SLACK: i64 = 13;
@@ -145,7 +148,15 @@ impl Layer {
                 radius,
                 width,
                 color,
-            } => self.ring(at, *radius, *width, *color),
+            } => self.ring(at, (*radius, *width), *color, None),
+            Look::Dashes {
+                radius,
+                width,
+                color,
+            } => {
+                let dash = StrokeDash::new(DASH.to_vec(), 0.0);
+                self.ring(at, (*radius, *width), *color, dash);
+            },
             Look::Fill { radius, color } => {
                 self.fill(rounded(at, *radius), *color, self.base)
             },
@@ -170,7 +181,13 @@ impl Layer {
         }
     }
 
-    fn ring(&mut self, at: Rect, radius: f32, width: f32, color: u8) {
+    fn ring(
+        &mut self,
+        at: Rect,
+        (radius, width): (f32, f32),
+        color: u8,
+        dash: Option<StrokeDash>,
+    ) {
         let half = width / 2.0;
         let inner = Rect::from_ltrb(
             at.left() + half,
@@ -179,7 +196,7 @@ impl Layer {
             at.bottom() - half,
         );
         let path = inner.and_then(|r| rounded(r, radius - half));
-        self.stroke(path, color, width, self.base);
+        self.stroke(path, color, (width, dash), self.base);
     }
 
     fn icon(&mut self, icon: Icon, color: u8, at: Rect) {
@@ -200,7 +217,7 @@ impl Layer {
                     Part::Blank => self.fill(Some(path.clone()), PAPER, at),
                     Part::Line => {},
                 }
-                self.stroke(Some(path), color, width, at);
+                self.stroke(Some(path), color, (width, None), at);
             });
     }
 
@@ -267,7 +284,7 @@ impl Layer {
         &mut self,
         path: Option<Path>,
         color: u8,
-        width: f32,
+        (width, dash): (f32, Option<StrokeDash>),
         at: Transform,
     ) {
         let Some(path) = path else {
@@ -277,6 +294,7 @@ impl Layer {
             line_join: LineJoin::Round,
             line_cap: LineCap::Round,
             width,
+            dash,
             ..Stroke::default()
         };
         self.pixmap

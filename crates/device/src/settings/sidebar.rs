@@ -12,7 +12,9 @@ use crate::ui::icon::Icon;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
+use crate::ui::token::SMALL;
 use crate::ui::token::TEXT_PRIMARY;
+use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
 use crate::ui::widget;
 
@@ -32,6 +34,11 @@ const GROUPS: [Group; 10] = [
     Group::Storage,
     Group::Security,
     Group::About,
+];
+/// How to come back after Exit.
+const BACK: [&str; 2] = [
+    "Five fingers on the screen, or",
+    "waking it, comes back here",
 ];
 const MARGIN: i32 = 60;
 const FIRST: i32 = 200;
@@ -135,6 +142,13 @@ where
         });
     let exit = (MARGIN, size.1 - 72 - widget::EXIT.1);
     widget::exit(scene, Id::Exit.into(), exit);
+    BACK.iter()
+        .zip(0..)
+        .for_each(|(line, n)| {
+            let at = Area::sized(MARGIN, size.1 - 60 + 26 * n, 370, 26);
+            let look = Look::label(line, SMALL, TEXT_SECONDARY, Align::Start);
+            scene.push(title, at, look);
+        });
     let divider = Area::sized(WIDTH, 0, 2, size.1);
     widget::divider(scene, title, divider);
 }

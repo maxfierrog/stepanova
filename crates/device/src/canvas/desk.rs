@@ -118,6 +118,7 @@ const UNSAVED: (i32, i32) = (88, 32);
 pub(crate) struct Desk {
     unsaved: BTreeMap<DocID, String>,
     editor: Option<Editor>,
+    carried: Option<Carried>,
     panels: Vec<Panel>,
     heard: BTreeMap<DocID, Heard>,
     buffer: Buffer,
@@ -126,6 +127,10 @@ pub(crate) struct Desk {
     sheet: Sheet,
     kit: Kit,
 }
+
+/// The panel in hand: the edge it is docked to, and the point of the screen
+/// it is over, once it moved.
+pub(crate) type Carried = (Edge, Option<Point>);
 
 /* ENUMERATIONS */
 
@@ -163,6 +168,7 @@ impl Desk {
             heard: BTreeMap::new(),
             panels: panels::arranged(Root::Canvas),
             editor: None,
+            carried: None,
             buffer: Buffer::default(),
             sheet: Sheet::default(),
             kit: Kit::default(),
@@ -813,6 +819,10 @@ impl Desk {
             scene.push(outside, screen, Look::fill(PAPER, 0.0));
             scene.hole(screen);
             scene.target(outside, screen);
+            if self.carried.is_some() {
+                self.places(scene, size);
+                return;
+            }
             panels::view(scene, size, kit, &state);
             editor.view(scene, size);
             return;
@@ -853,7 +863,10 @@ impl Desk {
                 .filter_map(Area::bounds)
                 .for_each(|bounds| again(scene, bounds));
         }
-        panels::view(scene, size, kit, &state);
+        match self.carried {
+            Some(_) => self.places(scene, size),
+            None => panels::view(scene, size, kit, &state),
+        }
         let title = &self.sheet.entry.meta.title;
         match (&self.sheet.card, self.sheet.paper.book()) {
             (Some(Card::Versions(overlay)), _) => {
@@ -1117,25 +1130,27 @@ impl Desk {
         panels::docked(&self.panels, from, edge)
     }
 
-    /// Where the panel on `from` would show on a `size` screen, docked
-    /// where `to` is nearest, or where it is if it would stay.
-    pub(crate) fn dock(
-        &self,
-        from: Edge,
-        to: Point,
-        size: (i32, i32),
-    ) -> Option<Area> {
-        let Some(moved) = self.docked(from, to, size) else {
-            return self.framed(from, size);
-        };
-        let edge = panels::nearest(&self.kit, to, size);
-        panels::frame(size, (&self.kit, &moved), &self.state(), edge)
-    }
-
     /// Where the panel on `edge` shows on a `size` screen, or would, open.
     pub(crate) fn framed(&self, edge: Edge, size: (i32, i32)) -> Option<Area> {
         let kit = (&self.kit, self.panels.as_slice());
         panels::frame(size, kit, &self.state(), edge)
+    }
+
+    /// The edge of the panel that shows at `at` on a `size` screen, open.
+    pub(crate) fn paneled(&self, at: Point, size: (i32, i32)) -> Option<Edge> {
+        self.panels
+            .iter()
+            .map(|panel| panel.edge)
+            .find(|edge| {
+                self.framed(*edge, size)
+                    .is_some_and(|frame| frame.contains(at))
+            })
+    }
+
+    /// Has a panel in hand, or none: while one is, panels show only their
+    /// places, the one in hand where it would dock.
+    pub(crate) fn carry(&mut self, carried: Option<Carried>) {
+        self.carried = carried;
     }
 
     /// Opens the panel on `from`, about to be docked where `to` is nearest
@@ -1143,6 +1158,26 @@ impl Desk {
     pub(crate) fn unshut(&mut self, from: Edge, to: Point, size: (i32, i32)) {
         let edge = panels::nearest(&self.kit, to, size);
         self.kit.panels.open([from, edge]);
+    }
+
+    /// The places of the panels on a `size` screen, with the one in hand.
+    fn places<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
+    where
+        I: Copy + Eq + Hash + From<panels::Id>,
+    {
+        let moved = self
+            .carried
+            .and_then(|(edge, at)| self.docked(edge, at?, size));
+        let panels = moved
+            .as_deref()
+            .unwrap_or(&self.panels);
+        let kit = (&self.kit, panels);
+        panels.iter().for_each(|panel| {
+            let edge = panel.edge;
+            let frame = panels::frame(size, kit, &self.state(), edge);
+            let id = panels::Id::Panel(edge).into();
+            widget::place(scene, id, frame.unwrap_or_default(), edge);
+        });
     }
 
     /// What the panels show of the note on view.
@@ -1719,6 +1754,24 @@ pub(crate) mod test {
         assert!(open(&desk), "a tap on the card keeps it");
         desk.tap(Id::Outline(outline::Id::Outside), &ports, SIZE);
         assert!(!open(&desk), "a tap outside closes it");
+    }
+
+    #[test]
+    fn next_on_the_last_page_never_goes_back() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let view = desk.sheet.note.view();
+        desk.sheet
+            .note
+            .look(view.top(Sp(300 * 65_536), 40));
+        let mut turned = |to| {
+            desk.sheet
+                .turn(to, &ports, SIZE)
+                .is_some()
+        };
+        assert!(!turned(Paging::Next) && !turned(Paging::Last));
+        assert!(turned(Paging::First));
+        assert!(!turned(Paging::Next));
     }
 
     #[test]

@@ -42,6 +42,7 @@ mod library {
 }
 #[allow(unsafe_code)]
 mod os {
+    pub(crate) mod back;
     pub(crate) mod battery;
     pub(crate) mod clock;
     pub(crate) mod device;
@@ -59,6 +60,7 @@ mod os {
     pub(crate) mod sysfs;
     pub(crate) mod takeover;
     mod vendor;
+    pub(crate) mod wifi;
     pub(crate) mod zone;
 }
 mod overlay {
@@ -80,6 +82,7 @@ mod settings {
     pub(crate) mod panes;
     pub(crate) mod server;
     pub(crate) mod sidebar;
+    pub(crate) mod wifi;
 }
 mod sync;
 mod store {
@@ -119,6 +122,8 @@ use std::time::Duration;
 
 use app::After;
 use app::App;
+use os::back;
+use os::back::WAIT;
 use os::clock;
 use os::display::Display;
 use os::input::listen;
@@ -162,6 +167,9 @@ fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(String::as_str) == Some("import") {
         return import::run(Path::new(STORE), &args[2..]);
+    }
+    if args.get(1).map(String::as_str) == Some(WAIT) {
+        return back::wait(PANEL);
     }
     say!("{VERSION}");
     let store = Store::open(Path::new(STORE))?;

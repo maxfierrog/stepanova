@@ -57,6 +57,7 @@ use crate::os::clock::Now;
 use crate::os::input::Event;
 use crate::os::input::Side;
 use crate::os::light;
+use crate::os::log::say;
 use crate::os::network;
 use crate::os::network::Link;
 use crate::os::takeover;
@@ -86,6 +87,8 @@ use crate::settings::server;
 use crate::settings::server::Pairing;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
+use crate::settings::wifi;
+use crate::settings::wifi::Wish;
 use crate::store::backup::Bond;
 use crate::store::passcode::Guard;
 use crate::store::passcode::Passcode;
@@ -109,6 +112,12 @@ const UNEXPECTED: &str =
 const TICK: Duration = Duration::from_secs(60);
 /// The same while the tablet looks for Wi-Fi.
 const TOCK: Duration = Duration::from_secs(10);
+/// The same just after its radio went on, or a network was asked for, for
+/// as long as joining one may take.
+const PULSE: Duration = Duration::from_secs(1);
+const JOINS: Duration = Duration::from_secs(40);
+/// How soon to look again what is in reach, until the tablet is on one.
+const AGAIN: Duration = Duration::from_secs(3);
 /// How long after finding out which time zone the tablet is in to ask
 /// again, unless Wi-Fi comes up sooner.
 const SEEK: Duration = Duration::from_secs(6 * 60 * 60);
@@ -134,6 +143,7 @@ pub(crate) enum Id {
     Canvas(desk::Id),
     Pane(panes::Id),
     Server(server::Id),
+    Wifi(wifi::Id),
     Status,
     Asleep,
 }
@@ -163,6 +173,7 @@ pub(crate) struct App {
     grip: Option<Grip>,
     worn: Option<u16>,
     outlined: bool,
+    flash: bool,
     after: Option<After>,
     asleep: Option<Arc<AtomicBool>>,
     lock: Option<Lock>,
@@ -170,6 +181,8 @@ pub(crate) struct App {
     readings: Readings,
     seek: Instant,
     used: Instant,
+    look: Option<Instant>,
+    tuned: Option<Instant>,
     settings: Settings,
     scene: Scene<Id>,
     size: (i32, i32),
@@ -190,6 +203,7 @@ pub(crate) struct App {
 struct Grip {
     edge: Edge,
     moved: bool,
+    at: Point,
 }
 
 /// The device facts the interface shows, as last read.
@@ -197,6 +211,7 @@ struct Readings {
     charge: Option<Charge>,
     battery: Option<u8>,
     stale: Instant,
+    seeks: bool,
     link: Link,
     now: Now,
 }
@@ -254,6 +269,12 @@ impl From<panes::Id> for Id {
 impl From<server::Id> for Id {
     fn from(id: server::Id) -> Self {
         Id::Server(id)
+    }
+}
+
+impl From<wifi::Id> for Id {
+    fn from(id: wifi::Id) -> Self {
+        Id::Wifi(id)
     }
 }
 
@@ -350,7 +371,9 @@ impl App {
                 .holding(profile.settings.hand),
             settings: Settings::new(profile),
             shelf,
-            readings: Readings::take(),
+            readings: Readings::take(false),
+            tuned: None,
+            look: None,
             seek: Instant::now(),
             used: Instant::now(),
             asleep: None,
@@ -360,6 +383,7 @@ impl App {
             scene: Scene::new(),
             view: View::Library,
             outlined: false,
+            flash: false,
             worn: None,
             grip: None,
             quick: false,
@@ -405,6 +429,10 @@ impl App {
             let stop = batch
                 .iter()
                 .position(|report| self.exits(report));
+            let last = stop.and_then(|n| batch.get(n));
+            if let Some(Report::Input(event)) = last {
+                say!("leaving: {event:?}");
+            }
             let taken = batch
                 .into_iter()
                 .take(stop.unwrap_or(usize::MAX));
@@ -449,7 +477,7 @@ impl App {
         let minute = self
             .quick
             .then(|| Instant::now() + clock::turn());
-        let deadline = [Some(poll), minute, self.desk.due()]
+        let deadline = [Some(poll), minute, self.look, self.desk.due()]
             .into_iter()
             .flatten()
             .min()
@@ -464,7 +492,7 @@ impl App {
         let turned = self.quick && clock::now() != self.readings.now;
         if stale || turned {
             let before = self.readings.link;
-            self.readings = Readings::take();
+            self.read();
             let online = self.readings.link == Link::Online;
             if online && before != Link::Online {
                 self.seek = Instant::now();
@@ -473,6 +501,13 @@ impl App {
             self.frame(Vec::new());
         }
         self.seek();
+        if self
+            .look
+            .is_some_and(|look| Instant::now() >= look)
+        {
+            self.look = None;
+            self.ports.wifi(None);
+        }
         self.desk.idle(&self.ports);
         let alone = self
             .settings
@@ -489,7 +524,7 @@ impl App {
     fn sleep(&mut self) -> Damage {
         self.clear();
         self.quick = false;
-        self.grip = None;
+        self.loosen();
         self.desk.save(&self.ports);
         self.ports.flush();
         light::set(0.0);
@@ -574,7 +609,8 @@ impl App {
         if self.lock.is_none() {
             self.desk.arm(&self.ports);
         }
-        self.readings = Readings::take();
+        self.tuned = Some(Instant::now());
+        self.read();
         self.seek = Instant::now();
         Some((self.area(), Class::Page))
     }
@@ -651,8 +687,9 @@ impl App {
             Report::Input(Event::Turn(turn)) => self.turned(turn),
             Report::Input(Event::Power | Event::Cover(true)) => self.sleep(),
             Report::Input(Event::Palm) => {
-                self.grip = None;
+                self.loosen();
                 self.clear();
+                self.flash = false;
                 None
             },
             Report::Input(Event::Drag { from, to }) => self.drag(from, to),
@@ -723,6 +760,14 @@ impl App {
                 None
             },
             Report::Zoned(zone) => self.zoned(zone),
+            Report::Wifi(air, refusal) => {
+                self.settings
+                    .wifi()
+                    .heard(air, refusal);
+                self.read();
+                self.relook();
+                None
+            },
             Report::Input(_) | Report::Quit => None,
         }
     }
@@ -767,7 +812,7 @@ impl App {
         match self.hit(at)? {
             Id::Status => {
                 self.quick ^= true;
-                self.readings = Readings::take();
+                self.read();
                 None
             },
             Id::Sidebar(sidebar::Id::Group(group)) => {
@@ -778,6 +823,7 @@ impl App {
             Id::Sidebar(sidebar::Id::Exit) => self.end(After::Return),
             Id::Pane(id) => self.adjust(id),
             Id::Server(id) => self.serve(id),
+            Id::Wifi(id) => self.tune(id),
             Id::Picker(picker::Id::Session) => self.session(),
             Id::Picker(picker::Id::Blank) => self.blank(),
             Id::Canvas(id) => {
@@ -797,18 +843,14 @@ impl App {
         }
     }
 
-    /// A finger held at `at`: on a panel's grip it takes hold of the
-    /// panel, to drag it or, let go there, to edit the panels, as holding
-    /// any other of their items does; in the library it chooses; and
-    /// elsewhere it is a tap.
+    /// A finger held at `at`: anywhere on a panel it takes hold of it, to
+    /// drag it or, let go there, to edit the panels; in the library it
+    /// chooses; and elsewhere it is a tap.
     fn press(&mut self, at: Point) -> Damage {
+        if let Some(edge) = self.paneled(at) {
+            return self.hold(edge, at, false);
+        }
         match self.hit(at) {
-            Some(Id::Canvas(desk::Id::Panel(id))) if !self.desk.editing() => {
-                match id {
-                    panels::Id::Grip(edge) => self.hold(edge, at, false),
-                    _ => self.edit(),
-                }
-            },
             Some(Id::Library(id)) => {
                 let outcome = self
                     .shelf
@@ -841,44 +883,75 @@ impl App {
         self.hold(edge, to, true)
     }
 
-    /// Holds the panel on `edge` at `at`, outlined where it would dock.
+    /// Holds the panel on `edge`, the finger at `at`: every panel shows its
+    /// place alone, and once it moved, an outline of the one in hand goes
+    /// with the finger.
     fn hold(&mut self, edge: Edge, at: Point, moved: bool) -> Damage {
-        self.grip = Some(Grip { edge, moved });
-        let area = match moved {
-            true => self.desk.dock(edge, at, self.size),
-            false => self.desk.framed(edge, self.size),
-        };
-        self.outline(area?);
+        self.grip = Some(Grip { edge, moved, at });
+        self.desk
+            .carry(Some((edge, moved.then_some(at))));
+        let (w, h) = self
+            .desk
+            .framed(edge, self.size)?
+            .size();
+        if moved {
+            self.outline(Area::sized(at.x - w / 2, at.y - h / 2, w, h));
+        }
         None
     }
 
-    /// The fingers lifted without a gesture: a panel held and never moved
-    /// is let go of to edit the panels.
-    fn release(&mut self) -> Damage {
-        self.clear();
+    /// Lets go of the panel in hand, if there is one: which, and all shows
+    /// again as it is, without a trace of what moved.
+    fn loosen(&mut self) -> Option<Grip> {
+        self.desk.carry(None);
         let grip = self.grip.take()?;
-        (!grip.moved).then(|| self.edit())?
+        self.flash = true;
+        Some(grip)
     }
 
-    /// The edge of the panel whose grip is at `at`, in an open note.
-    fn gripped(&self, at: Point) -> Option<Edge> {
+    /// The fingers lifted without a gesture: a panel held and never moved
+    /// is let go of to edit the panels, or, if they are being edited, is
+    /// tapped.
+    fn release(&mut self) -> Damage {
+        self.clear();
+        let grip = self.loosen()?;
+        match (grip.moved, self.desk.editing()) {
+            (true, _) => None,
+            (false, true) => {
+                self.scene = self.view();
+                self.tap(grip.at)
+            },
+            (false, false) => self.edit(),
+        }
+    }
+
+    /// The edge of the panel at `at`, in an open note.
+    fn paneled(&self, at: Point) -> Option<Edge> {
         match (self.view, self.hit(at)) {
-            (
-                View::Note,
-                Some(Id::Canvas(desk::Id::Panel(panels::Id::Grip(edge)))),
-            ) => Some(edge),
+            (View::Note, Some(Id::Canvas(desk::Id::Panel(id)))) => match id {
+                panels::Id::Grip(edge) => Some(edge),
+                _ => self.desk.paneled(at, self.size),
+            },
             _ => None,
         }
+    }
+
+    /// The edge of the panel a finger moving from `at` takes hold of at
+    /// once: by its grip, or, while panels are edited, anywhere.
+    fn gripped(&self, at: Point) -> Option<Edge> {
+        let grip = matches!(
+            self.hit(at),
+            Some(Id::Canvas(desk::Id::Panel(panels::Id::Grip(_))))
+        );
+        self.paneled(at)
+            .filter(|_| grip || self.desk.editing())
     }
 
     /// Docks the panel a drag from `from` to `to` moved by its grip, if it
     /// did; whether it did, and what to repaint.
     fn dock(&mut self, from: Point, to: Point) -> Option<Damage> {
         self.clear();
-        let held = self
-            .grip
-            .take()
-            .map(|grip| grip.edge);
+        let held = self.loosen().map(|grip| grip.edge);
         let edge = held.or_else(|| self.gripped(from))?;
         let Some(panels) = self
             .desk
@@ -1021,7 +1094,7 @@ impl App {
     }
 
     fn pinch(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
-        self.grip = None;
+        self.loosen();
         let moved = self.pages()
             && self
                 .desk
@@ -1054,9 +1127,11 @@ impl App {
             .show(Cmd::Outline(Outline::Round(area)));
     }
 
-    /// Takes away the outline a gesture shows, if one does.
+    /// Takes away the outline a gesture shows, if one does, and any trace
+    /// of it.
     fn clear(&mut self) {
         if mem::take(&mut self.outlined) {
+            self.flash = true;
             self.ports
                 .show(Cmd::Outline(Outline::Clear));
         }
@@ -1126,7 +1201,6 @@ impl App {
                 self.settings.over(period);
                 self.fill();
             },
-            panes::Id::Leave => return self.end(After::Return),
             panes::Id::Pane => {},
         }
         None
@@ -1206,6 +1280,45 @@ impl App {
         self.shelf.link(up);
     }
 
+    /// Reads the tablet's facts afresh.
+    fn read(&mut self) {
+        let joins = self
+            .tuned
+            .is_some_and(|at| at.elapsed() < JOINS);
+        self.readings = Readings::take(joins);
+    }
+
+    /// Looks for networks again soon, while the pane listing them shows and
+    /// the tablet is on none.
+    fn relook(&mut self) {
+        let showing = self.view == View::Settings && self.settings.airing();
+        let again = showing && self.settings.wifi().unsettled();
+        self.look = again.then(|| Instant::now() + AGAIN);
+    }
+
+    /// Turns the radios on, or off: once on, the tablet joins a network it
+    /// knows by itself, which takes it some seconds.
+    fn radio(&mut self, on: bool) {
+        network::fly(!on);
+        self.tuned = on.then(Instant::now);
+        self.read();
+        self.relook();
+    }
+
+    /// Applies a tap on widget `id` of the Wi-Fi pane.
+    fn tune(&mut self, id: wifi::Id) -> Damage {
+        match self.settings.wifi().tap(id)? {
+            Wish::Join(name, password) => {
+                self.tuned = Some(Instant::now());
+                self.read();
+                self.ports
+                    .wifi(Some((name, password)));
+            },
+            Wish::Radio(on) => self.radio(on),
+        }
+        None
+    }
+
     /// Backs up to the server `bond` names from now on: keeps that it does,
     /// and starts with every document.
     fn bond(&mut self, bond: &Bond) {
@@ -1215,6 +1328,7 @@ impl App {
     }
 
     fn end(&mut self, after: After) -> Damage {
+        say!("leaving: tapped {after:?}");
         self.after = Some(after);
         None
     }
@@ -1255,7 +1369,7 @@ impl App {
         self.turn = turn;
         self.size = turn.size(self.panel);
         self.outlined = false;
-        self.grip = None;
+        self.loosen();
         self.ports.show(Cmd::Turn(turn));
         self.desk.widen(wide, &self.ports);
         let thumbs = self.settings.thumbs();
@@ -1279,8 +1393,8 @@ impl App {
                 self.ports.show(Cmd::Clean);
             },
             quick::Id::Tile(quick::Tile::Airplane | quick::Tile::Wifi) => {
-                network::fly(self.readings.link != Link::Airplane);
-                self.readings = Readings::take();
+                self.radio(self.readings.link == Link::Airplane);
+                self.read();
             },
             quick::Id::Tile(quick::Tile::Sync) => {
                 self.ports.sync(self.shelf.docs());
@@ -1336,6 +1450,7 @@ impl App {
             | Report::Queried(..)
             | Report::Saving(..)
             | Report::Zoned(_)
+            | Report::Wifi(..)
             | Report::Synced(..)
             | Report::Stuck(..)
             | Report::Link(_)
@@ -1347,13 +1462,16 @@ impl App {
 impl Readings {
     /// The facts now, to be read again after a while, and sooner while the
     /// tablet looks for Wi-Fi.
-    fn take() -> Self {
+    fn take(joins: bool) -> Self {
         let link = network::link();
+        let seeks = joins && link == Link::Offline;
         let tick = match link {
             Link::Airplane | Link::Online => TICK,
+            Link::Offline if seeks => PULSE,
             Link::Offline => TOCK,
         };
         Self {
+            seeks,
             battery: battery::level(),
             charge: battery::charge(),
             stale: Instant::now() + tick,
@@ -1372,6 +1490,9 @@ impl App {
         if let Some(since) = self.settings.asking() {
             self.ports
                 .query(Query::Tiers(since));
+        }
+        if self.settings.airing() {
+            self.ports.wifi(None);
         }
         if self.settings.measuring() {
             let footprint = self.ports.footprint();
@@ -1396,7 +1517,7 @@ impl App {
         if matches!(view, View::Library | View::Settings) {
             self.leave(Some(self.settings.thumbs()));
         }
-        self.settings.server().leave();
+        self.settings.leave();
         self.desk.settle();
         self.shelf.settle();
         self.quick = false;
@@ -1407,7 +1528,7 @@ impl App {
                     .fill(&self.ports, self.size, thumbs);
             },
             View::Settings => {
-                self.readings = Readings::take();
+                self.read();
                 self.settings.open();
                 self.fill();
             },
@@ -1563,6 +1684,9 @@ impl App {
             self.wear();
         }
         self.frame(damage);
+        if mem::take(&mut self.flash) {
+            self.ports.show(Cmd::Clean);
+        }
     }
 }
 
@@ -1639,6 +1763,7 @@ impl App {
             battery: self.readings.battery,
             charge: self.readings.charge,
             link: self.readings.link,
+            seeks: self.readings.seeks,
             now: self.readings.now,
             locked: self.settings.locked().is_some(),
             guarded: self.guard.code.is_some(),
@@ -1676,6 +1801,9 @@ mod test {
     use stepanova_core::shelves::Filter;
 
     use crate::canvas::reading::Reading;
+    use crate::os::wifi::Air;
+    use crate::os::wifi::Network;
+    use crate::settings::sidebar::Group;
     use stepanova_core::session;
     use stepanova_core::session::Answer;
     use stepanova_core::session::Stage;
@@ -1871,6 +1999,12 @@ mod test {
         (app, tasks)
     }
 
+    /// Holds a finger at `at`, and lets go there.
+    fn held(app: &mut App, at: Point) {
+        act(app, Event::Press(at).into());
+        act(app, Event::Fingers(0).into());
+    }
+
     /// Taps widget `id`, which must show, and tells where.
     fn tap(app: &mut App, id: impl Into<Id>) -> Point {
         let id = id.into();
@@ -1945,7 +2079,7 @@ mod test {
         assert_eq!(app.view, View::Picker);
         act(&mut app, Event::Press(BLANK).into());
         assert_eq!(app.view, View::Note, "a held Blank opens a note");
-        act(&mut app, Event::Press(UNDO).into());
+        held(&mut app, UNDO);
         assert!(arranging(&app), "even with nothing written");
         tap(&mut app, editor::Id::Close);
         assert!(!arranging(&app));
@@ -1954,7 +2088,7 @@ mod test {
     #[test]
     fn what_is_arranged_in_a_note_is_worn_by_every_note_at_once() {
         let (mut app, _rx, tasks) = note();
-        act(&mut app, Event::Press(UNDO).into());
+        held(&mut app, UNDO);
         let lasso = Tool::Lasso;
         tap(&mut app, editor::Id::Item(Item::Tool(lasso)));
         tap(&mut app, panels::Id::Place(Edge::Left, 0));
@@ -1973,7 +2107,7 @@ mod test {
     #[test]
     fn a_preset_is_for_the_note_that_wears_it_even_before_it_is_written_in() {
         let (mut app, _rx, _tasks) = note();
-        act(&mut app, Event::Press(UNDO).into());
+        held(&mut app, UNDO);
         tap(&mut app, editor::Id::New);
         let pen = editor::Id::Item(Item::Tool(Tool::Pen));
         tap(&mut app, pen);
@@ -1991,28 +2125,42 @@ mod test {
     }
 
     #[test]
-    fn a_panel_held_by_its_grip_is_dragged_or_let_go_of_to_be_edited() {
+    fn a_panel_held_anywhere_is_dragged_or_let_go_of_to_be_edited() {
         let (mut app, rx, _tasks) = note();
-        let grip = Id::from(panels::Id::Grip(Edge::Left));
-        let from = app
-            .scene
-            .find(grip)
-            .expect("the markup grip");
-        let to = Point::new(1600, 1000);
+        let tool = panels::Id::Tool(Tool::Highlighter);
+        let from = find(&app, tool).expect("a tool, not the grip");
+        let to = Point::new(1500, 1000);
         act(&mut app, Event::Press(from).into());
+        assert!(outlines(&rx).is_empty(), "no outline yet");
+        let places = |app: &App| -> Vec<Area> {
+            app.scene
+                .nodes()
+                .iter()
+                .filter(|node| matches!(node.look, Look::Dashes { .. }))
+                .map(|node| node.area)
+                .collect()
+        };
+        let still = places(&app);
+        assert_eq!(still.len(), 2, "every panel is a place");
+        assert!(!shows(&app, tool), "with nothing in it");
         act(&mut app, Event::Dragging { from, to }.into());
         let shown = outlines(&rx);
-        let [Outline::Round(held), Outline::Round(over)] = shown[..] else {
-            panic!("where it is, then where it would dock: {shown:?}");
+        let [Outline::Round(held)] = shown[..] else {
+            panic!("the panel, under the finger: {shown:?}");
         };
-        assert!(held.bounds().unwrap().0 < 0, "on the left");
-        assert!(over.bounds().unwrap().2 >= 1619, "on the right");
+        assert!(held.contains(to));
+        assert_ne!(places(&app), still, "and where it would dock");
         act(
             &mut app,
             Event::Swipe(Side::Left, [from, to]).into(),
         );
-        assert_eq!(outlines(&rx), [Outline::Clear]);
         assert_eq!(app.view, View::Note, "no swipe to the library");
+        let ended: Vec<Cmd> = commands(&rx);
+        assert!(matches!(
+            ended[..],
+            [Cmd::Outline(Outline::Clear), .., Cmd::Clean]
+        ));
+        assert!(places(&app).is_empty() && shows(&app, tool));
         assert!(!arranging(&app));
         let grip = Id::from(panels::Id::Grip(Edge::Right));
         let at = app
@@ -2120,6 +2268,43 @@ mod test {
             app.size,
             (1620, 2160),
             "unlocked, it follows at once"
+        );
+    }
+
+    #[test]
+    fn wifi_coming_back_is_told_and_networks_are_joined_from_settings() {
+        let (mut app, _rx, _tasks) = app();
+        app.readings.link = Link::Offline;
+        app.radio(true);
+        assert!(
+            app.readings.seeks,
+            "it says so while it takes seconds"
+        );
+        app.tuned = Instant::now().checked_sub(JOINS);
+        app.read();
+        assert!(!app.readings.seeks, "but not for ever");
+        app.go(View::Settings);
+        app.settings.choose(Group::Network);
+        let network = Network {
+            name: "Home".into(),
+            strength: 60,
+            secured: true,
+            known: false,
+        };
+        let air = Air {
+            networks: vec![network],
+            ..Air::default()
+        };
+        act(&mut app, Report::Wifi(Some(air), None));
+        assert!(app.look.is_some(), "on none, it looks again");
+        tap(&mut app, wifi::Id::Network(0));
+        assert!(shows(&app, wifi::Id::Password), "without leaving");
+        app.go(View::Library);
+        app.go(View::Settings);
+        app.scene = app.view();
+        assert!(
+            !shows(&app, wifi::Id::Password),
+            "nor left behind"
         );
     }
 
@@ -2677,7 +2862,7 @@ mod test {
     #[test]
     fn taps_in_one_batch_hit_what_the_one_before_left() {
         let (mut app, _rx, _tasks) = note();
-        act(&mut app, Event::Press(UNDO).into());
+        held(&mut app, UNDO);
         let close = app
             .scene
             .find(Id::from(editor::Id::Close))
@@ -2974,7 +3159,7 @@ mod test {
         let network = sidebar::Id::Group(sidebar::Group::Network);
         tap(&mut app, Id::Sidebar(network));
         assert_eq!(app.after, None);
-        tap(&mut app, Id::Pane(panes::Id::Leave));
+        tap(&mut app, Id::Sidebar(sidebar::Id::Exit));
         assert_eq!(app.after, Some(After::Return));
     }
 

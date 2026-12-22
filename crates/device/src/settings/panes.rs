@@ -46,6 +46,8 @@ use crate::settings::server;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
 use crate::settings::sidebar::Group;
+use crate::settings::wifi;
+use crate::settings::wifi::Wifi;
 use crate::store::docs::Footprint;
 use crate::ui::geom::Area;
 use crate::ui::geom::Facing;
@@ -65,7 +67,6 @@ use crate::ui::token::RADIUS_L;
 use crate::ui::token::RADIUS_S;
 use crate::ui::token::SMALL;
 use crate::ui::token::STROKE_CHOSEN;
-use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
@@ -137,8 +138,6 @@ pub(crate) enum Id {
     Period(Period),
     /// A choice of how many minutes left alone the tablet sleeps after.
     Idle(u16),
-    /// The way to other networks, through reMarkable's own settings.
-    Leave,
     Shutdown,
     Restart,
     /// Everything that only informs.
@@ -154,6 +153,7 @@ pub(crate) struct Settings {
     server: Server,
     tiers: Vec<TierState>,
     profile: Profile,
+    wifi: Wifi,
     period: Period,
     counted: u64,
     system: System,
@@ -181,6 +181,7 @@ impl Settings {
     pub(crate) fn new(profile: Profile) -> Self {
         Self {
             server: Server::new(None),
+            wifi: Wifi::default(),
             system: System::default(),
             period: Period::default(),
             footprint: None,
@@ -200,6 +201,17 @@ impl Settings {
     /// Whether the shown pane needs the store's footprint: Storage does.
     pub(crate) fn measuring(&self) -> bool {
         self.group == Group::Storage
+    }
+
+    /// Whether the shown pane lists the Wi-Fi networks in reach: Network
+    /// does.
+    pub(crate) fn airing(&self) -> bool {
+        self.group == Group::Network
+    }
+
+    /// The Wi-Fi part of the Network pane.
+    pub(crate) fn wifi(&mut self) -> &mut Wifi {
+        &mut self.wifi
     }
 
     /// Takes what the store takes of its disk, if it could tell.
@@ -237,10 +249,16 @@ impl Settings {
         self.system = System::read();
     }
 
-    /// Shows `group`, leaving the Server pane if it showed.
+    /// Leaves the pane shown: what was being typed in it is dropped.
+    pub(crate) fn leave(&mut self) {
+        self.server.leave();
+        self.wifi.leave();
+    }
+
+    /// Shows `group`, leaving the pane that showed.
     pub(crate) fn choose(&mut self, group: Group) {
         if group != self.group {
-            self.server.leave();
+            self.leave();
         }
         self.group = group;
     }
@@ -532,7 +550,13 @@ impl Settings {
         size: (i32, i32),
         facts: &Facts,
     ) where
-        I: Copy + Eq + Hash + From<Id> + From<sidebar::Id> + From<server::Id>,
+        I: Copy
+            + Eq
+            + Hash
+            + From<Id>
+            + From<sidebar::Id>
+            + From<server::Id>
+            + From<wifi::Id>,
     {
         sidebar::view(scene, size, self.group);
         let right = size.0 - MARGIN;
@@ -563,7 +587,14 @@ impl Settings {
             Group::Agent => agent(scene, y, right, self),
             Group::Security => security(scene, (y, right), facts.guarded),
             Group::Storage => storage(scene, y, right, self.footprint),
-            Group::Network => network(scene, y, right, &self.system),
+            Group::Network => {
+                let y = self
+                    .wifi
+                    .view(scene, (y, right), size, facts.link);
+                if let Some(y) = y {
+                    network(scene, y, right, &self.system);
+                }
+            },
             Group::About => about(scene, y, right, &self.system),
             Group::Server => self
                 .server
@@ -819,16 +850,9 @@ fn storage<I>(
     let of = format!("of {}", volume(disk.size));
     let at = Area::sized(LEFT + width + 16, y + 33, 400, 36);
     widget::text(scene, pane, at, &of, BODY, TEXT_SECONDARY);
-    let bar = Area::sized(LEFT, y + 92, right - LEFT, 30);
-    scene.push(
-        pane,
-        bar,
-        Look::ring(LINE_STRONG, STROKE_DEFAULT, 15.0),
-    );
-    let room = u64::try_from(right - LEFT - 12).unwrap_or(0);
-    let width = (room * documents / disk.size.max(1)) as i32;
-    let filled = Area::sized(LEFT + 6, y + 98, width.max(4), 22);
-    scene.push(pane, filled, Look::fill(FILL_LEVEL, 11.0));
+    let whole = u64::try_from(right - LEFT).unwrap_or(0);
+    let filled = (whole * documents / disk.size.max(1)) as i32;
+    widget::meter(scene, pane, (LEFT, y + 92, right - LEFT), filled);
     let swatch = Area::sized(LEFT, y + 143, 20, 20);
     scene.push(pane, swatch, Look::fill(FILL_LEVEL, 5.0));
     let name = "Documents";
@@ -1012,27 +1036,12 @@ where
     );
 }
 
-/// Network, as in the design (6g), but for what needs the system's Wi-Fi:
-/// the way to other networks, through reMarkable's own settings, then the
-/// Wi-Fi and USB addresses and whether SSH is served.
+/// The rest of Network: the Wi-Fi and USB addresses, and whether SSH is
+/// served.
 fn network<I>(scene: &mut Scene<I>, y: i32, right: i32, system: &System)
 where
     I: Copy + Eq + Hash + From<Id>,
 {
-    let leave = Id::Leave.into();
-    label(scene, leave, y, 88, "Other network");
-    let look = Look::label(
-        "In reMarkable \u{203a}",
-        BODY,
-        TEXT_SECONDARY,
-        Align::End,
-    );
-    scene.push(
-        leave,
-        Area::sized(right - 400, y + 26, 400, 36),
-        look,
-    );
-    scene.target(leave, Area::sized(LEFT, y, right - LEFT, 88));
     let ssh = if system.ssh { "On" } else { "Off" };
     let facts = [
         (
@@ -1044,7 +1053,7 @@ where
         ("USB", system.usb.map(|a| a.to_string())),
         ("SSH", Some(ssh.to_owned())),
     ];
-    let top = rule(scene, Id::Pane.into(), (y + 88 + GAP, right)) + GAP + 12;
+    let top = rule(scene, Id::Pane.into(), (y + 8, right)) + GAP + 12;
     listing(scene, (top, right), &facts);
 }
 
@@ -1082,11 +1091,17 @@ where
 {
     let id = |part| Id::Light(part).into();
     let lamps = (Icon::LampOn, Icon::LampOff);
-    widget::switch(scene, id(quick::Id::Lamp), at, lamp.on, lamps);
+    widget::switch(
+        scene,
+        id(quick::Id::Lamp),
+        at,
+        lamp.shines(),
+        lamps,
+    );
     (1..=STEPS).for_each(|step| {
         let x = at.0 + 72 + 40 * i32::from(step - 1);
         let area = Area::sized(x, at.1 + 10, 28, 40);
-        let color = match lamp.on && step <= lamp.step {
+        let color = match lamp.lights(step) {
             true => FILL_LEVEL,
             false => FILL_EMPTY,
         };
@@ -1170,6 +1185,7 @@ mod test {
             now: Now::default(),
             battery: Some(82),
             link: Link::Offline,
+            seeks: false,
         }
     }
 

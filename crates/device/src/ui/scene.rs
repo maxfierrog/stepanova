@@ -35,6 +35,8 @@ pub(crate) enum Look {
     },
     /// A stroke along the inside of the area's rounded rectangle.
     Ring { radius: f32, width: f32, color: u8 },
+    /// The same, dashed.
+    Dashes { radius: f32, width: f32, color: u8 },
     /// The area's rounded rectangle, filled.
     Fill { radius: f32, color: u8 },
     /// An icon scaled to fill the area.

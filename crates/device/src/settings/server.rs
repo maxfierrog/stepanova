@@ -17,6 +17,8 @@ use stepanova_core::wire::Address;
 use stepanova_core::wire::PORT;
 
 use crate::ports::Reach;
+use crate::settings::panes::LEFT;
+use crate::settings::panes::rule;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::keyboard::Key;
@@ -28,7 +30,6 @@ use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
 use crate::ui::token::CAPTION;
 use crate::ui::token::DISPLAY;
-use crate::ui::token::FILL_INVERSE;
 use crate::ui::token::LINE_DEFAULT;
 use crate::ui::token::LINE_STRONG;
 use crate::ui::token::STROKE_DEFAULT;
@@ -43,8 +44,6 @@ use crate::ui::widget;
 const USB: &str = "10.11.99.2";
 /// How many letters a code has.
 const LENGTH: usize = 6;
-/// Where the pane's content starts, across.
-const LEFT: i32 = 520;
 /// How far rows under a step are set in.
 const INDENT: i32 = 60;
 
@@ -253,7 +252,8 @@ impl Server {
         let state = (up, "Not paired", said(&self.reach));
         let mut y = status(scene, (y, pane), state);
         if self.undo.is_some() {
-            button(scene, I::from(Id::Undo), (LEFT, y + 8), "Undo");
+            let undo = I::from(Id::Undo);
+            widget::button(scene, undo, (LEFT, y + 8), "Undo");
             y += 88;
         }
         y = step(scene, (y, pane), 1, "Choose a server");
@@ -265,7 +265,9 @@ impl Server {
                 let kind = if *address == usb() { "USB" } else { "" };
                 let shown = address.shown();
                 let row = (shown.as_str(), kind, n == self.chosen);
-                radio(scene, I::from(Id::Address(n)), (at, right), row);
+                let area = Area::sized(LEFT, at, right - LEFT, 60);
+                let id = I::from(Id::Address(n));
+                widget::radio(scene, id, (area, INDENT), row);
             });
         y += 68 * self.addresses.len() as i32 + 8;
         y = step(scene, (y, pane), 2, "Run on the computer");
@@ -336,7 +338,7 @@ impl Server {
         let shown = address.shown();
         let state = (up, shown.as_str(), line.as_str());
         let y = status(scene, (y, pane), state);
-        button(
+        widget::button(
             scene,
             I::from(Id::Sync),
             (LEFT, y + 8),
@@ -369,27 +371,13 @@ impl Server {
             pane,
             (top + 6 + 42 * rows.count() as i32, right),
         );
-        button(
+        widget::button(
             scene,
             I::from(Id::Unpair),
             (LEFT, low + 8),
             "Unpair",
         );
     }
-}
-
-/// A rule across the pane at `y`, up to `right`; where what follows starts.
-fn rule<I>(scene: &mut Scene<I>, id: I, (y, right): (i32, i32)) -> i32
-where
-    I: Copy + Eq + Hash,
-{
-    let look = Look::fill(LINE_DEFAULT, 0.0);
-    scene.push(
-        id,
-        Area::sized(LEFT, y + 24, right - LEFT, 2),
-        look,
-    );
-    y + 50
 }
 
 /// Whether the server is in reach, as the status says it, or why not if
@@ -440,12 +428,7 @@ where
     scene.push(id, Area::sized(LEFT, y + 32, 64, 64), icon);
     let at = Area::sized(LEFT + 92, y + 16, 900, 53);
     widget::text(scene, id, at, title, TITLE, TEXT_PRIMARY);
-    let dot = Area::sized(LEFT + 92, y + 87, 16, 16);
-    let look = match online {
-        true => Look::fill(FILL_INVERSE, 8.0),
-        false => Look::ring(LINE_STRONG, STROKE_DEFAULT, 8.0),
-    };
-    scene.push(id, dot, look);
+    widget::dot(scene, id, (LEFT + 92, y + 87), online);
     let at = Area::sized(LEFT + 120, y + 77, 900, 36);
     widget::text(scene, id, at, line, BODY, TEXT_SECONDARY);
     y + 133
@@ -466,51 +449,6 @@ where
     let at = Area::sized(LEFT + 60, y + 18, 600, 36);
     widget::text(scene, id, at, name, BODY, TEXT_PRIMARY);
     y + 76
-}
-
-/// A radio row at `y`, `right` its right edge: `name`, chosen or not,
-/// with `kind` at the right.
-fn radio<I>(
-    scene: &mut Scene<I>,
-    id: I,
-    (y, right): (i32, i32),
-    (name, kind, chosen): (&str, &str, bool),
-) where
-    I: Copy + Eq + Hash,
-{
-    let x = LEFT + INDENT;
-    let circle = Area::sized(x, y + 12, 36, 36);
-    scene.push(
-        id,
-        circle,
-        Look::ring(LINE_STRONG, STROKE_DEFAULT, 18.0),
-    );
-    if chosen {
-        let dot = Look::fill(FILL_INVERSE, 9.0);
-        scene.push(id, Area::sized(x + 9, y + 21, 18, 18), dot);
-    }
-    let at = Area::sized(x + 60, y + 12, right - x - 160, 36);
-    widget::text(scene, id, at, name, BODY, TEXT_PRIMARY);
-    let look = Look::label(kind, CAPTION, TEXT_SECONDARY, Align::End);
-    scene.push(
-        id,
-        Area::sized(right - 100, y + 14, 100, 31),
-        look,
-    );
-    scene.target(id, Area::sized(LEFT, y, right - LEFT, 60));
-}
-
-/// An outlined button reading `label`, its top left at `at`.
-fn button<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), label: &str)
-where
-    I: Copy + Eq + Hash,
-{
-    let width = widget::measure(label, BODY) + 50;
-    let area = Area::sized(at.0, at.1, width, 71);
-    widget::boxed(scene, id, area, LINE_STRONG);
-    let look = Look::label(label, BODY, TEXT_PRIMARY, Align::Center);
-    scene.push(id, area, look);
-    scene.target(id, area);
 }
 
 #[cfg(test)]

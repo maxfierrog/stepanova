@@ -60,7 +60,7 @@ use crate::ui::widget;
 const COMMIT: &str = env!("STEPANOVA_COMMIT");
 const LICENCE: &str = "AGPL-3.0";
 const MARGIN: i32 = 80;
-const LEFT: i32 = 520;
+pub(super) const LEFT: i32 = 520;
 const TOP: i32 = 60;
 const GAP: i32 = 8;
 /// The width of a usage bar at its fullest.
@@ -333,7 +333,7 @@ where
     let pane = Id::Pane.into();
     label(scene, pane, y, 92, "Light");
     light(scene, (right - 532, y + 16), facts.lamp);
-    let y = rule(scene, y + 92 + GAP, right);
+    let y = rule(scene, Id::Pane.into(), (y + 92 + GAP, right)) + GAP;
     label(scene, pane, y, 97, "Clock");
     let clock = facts.clock;
     let options = [
@@ -396,19 +396,14 @@ where
     if settings.tiers.is_empty() {
         return;
     }
-    let top = rule(scene, y + 202 + GAP, right);
+    let top = rule(scene, Id::Pane.into(), (y + 202 + GAP, right)) + GAP;
     let rows = (0..).map(|n| top + 68 * n);
     settings
         .tiers
         .iter()
         .zip(rows)
         .for_each(|(tier, y)| {
-            let dot = Area::sized(LEFT, y + 26, 16, 16);
-            let look = match tier.up {
-                true => Look::fill(FILL_INVERSE, 8.0),
-                false => Look::ring(LINE_STRONG, STROKE_CHOSEN, 8.0),
-            };
-            scene.push(pane, dot, look);
+            widget::dot(scene, pane, (LEFT, y + 26), tier.up);
             let at = Area::sized(LEFT + 32, y + 16, 400, 36);
             let name = tier.tier.name();
             widget::text(scene, pane, at, name, BODY, TEXT_PRIMARY);
@@ -421,7 +416,11 @@ where
             );
         });
     let count = settings.tiers.len() as i32;
-    let y = rule(scene, top + 68 * count + GAP, right);
+    let y = rule(
+        scene,
+        Id::Pane.into(),
+        (top + 68 * count + GAP, right),
+    ) + GAP;
     let periods = [
         (Period::Today, "Today"),
         (Period::Week, "7 days"),
@@ -611,7 +610,7 @@ fn power<I>(
         BODY,
         TEXT_SECONDARY,
     );
-    let y = rule(scene, y + 140 + GAP, right) + 16;
+    let y = rule(scene, Id::Pane.into(), (y + 140 + GAP, right)) + GAP + 16;
     let restart = Id::Restart.into();
     let width = widget::pill(
         scene,
@@ -649,7 +648,7 @@ where
         ("SSH", Some(ssh.to_owned())),
     ];
     let end = listing(scene, (y + 113 + GAP + 12, right), &facts);
-    let y = rule(scene, end + GAP, right);
+    let y = rule(scene, Id::Pane.into(), (end + GAP, right)) + GAP;
     label(scene, pane, y, 88, "Licences");
     let look = Look::label(LICENCE, BODY, TEXT_SECONDARY, Align::End);
     scene.push(
@@ -691,7 +690,7 @@ where
         ("USB", system.usb.map(|a| a.to_string())),
         ("SSH", Some(ssh.to_owned())),
     ];
-    let top = rule(scene, y + 88 + GAP, right) + 12;
+    let top = rule(scene, Id::Pane.into(), (y + 88 + GAP, right)) + GAP + 12;
     listing(scene, (top, right), &facts);
 }
 
@@ -762,14 +761,19 @@ where
     widget::text(scene, id, at, name, BODY, TEXT_PRIMARY);
 }
 
-/// A rule between groups of rows at `y`; returns where the next row starts.
-fn rule<I>(scene: &mut Scene<I>, y: i32, right: i32) -> i32
+/// A rule across a pane at `y`, up to `right`, as widget `id`; where what
+/// follows starts.
+pub(super) fn rule<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    (y, right): (i32, i32),
+) -> i32
 where
-    I: Copy + Eq + Hash + From<Id>,
+    I: Copy + Eq + Hash,
 {
     let area = Area::sized(LEFT, y + 24, right - LEFT, 2);
-    widget::divider(scene, Id::Pane.into(), area);
-    y + 50 + GAP
+    widget::divider(scene, id, area);
+    y + 50
 }
 
 #[cfg(test)]

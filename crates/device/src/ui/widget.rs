@@ -700,6 +700,70 @@ pub(crate) fn switch<I>(
     scene.target(id, area);
 }
 
+/// Status dot: 16 pixels, its top left at `at`, filled while `on` (in
+/// reach, up) and a ring while not.
+pub(crate) fn dot<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), on: bool)
+where
+    I: Copy + Eq + Hash,
+{
+    let look = match on {
+        true => Look::fill(FILL_INVERSE, 8.0),
+        false => Look::ring(LINE_STRONG, STROKE_DEFAULT, 8.0),
+    };
+    scene.push(id, Area::sized(at.0, at.1, 16, 16), look);
+}
+
+/// Radio row: across `row`, 60 pixels tall, a circle `indent` in, filled
+/// if `chosen`, `name` beside it, and `kind` at the right. The whole row
+/// answers taps.
+pub(crate) fn radio<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    (row, indent): (Area, i32),
+    (name, kind, chosen): (&str, &str, bool),
+) where
+    I: Copy + Eq + Hash,
+{
+    let (left, y, right, _) = row.bounds().unwrap_or_default();
+    let x = left + indent;
+    let circle = Area::sized(x, y + 12, 36, 36);
+    scene.push(
+        id,
+        circle,
+        Look::ring(LINE_STRONG, STROKE_DEFAULT, 18.0),
+    );
+    if chosen {
+        let dot = Look::fill(FILL_INVERSE, 9.0);
+        scene.push(id, Area::sized(x + 9, y + 21, 18, 18), dot);
+    }
+    let at = Area::sized(x + 60, y + 12, right - x - 160, 36);
+    text(scene, id, at, name, BODY, TEXT_PRIMARY);
+    let look = Look::label(kind, CAPTION, TEXT_SECONDARY, Align::End);
+    scene.push(
+        id,
+        Area::sized(right - 100, y + 14, 100, 31),
+        look,
+    );
+    scene.target(id, row);
+}
+
+/// Button: outlined, reading `label`, its top left at `at`.
+pub(crate) fn button<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    label: &str,
+) where
+    I: Copy + Eq + Hash,
+{
+    let width = measure(label, BODY) + 50;
+    let area = Area::sized(at.0, at.1, width, 71);
+    boxed(scene, id, area, LINE_STRONG);
+    let look = Look::label(label, BODY, TEXT_PRIMARY, Align::Center);
+    scene.push(id, area, look);
+    scene.target(id, area);
+}
+
 /// A thin subtle line filling `area`, between groups of rows or columns.
 pub(crate) fn divider<I>(scene: &mut Scene<I>, id: I, area: Area)
 where

@@ -1021,12 +1021,19 @@ view of the history stays as it was.
 
 ### Transport
 
-Plain HTTP. The device's base URL is the first line of its `server` file,
-with any trailing `/` removed. The server listens on `127.0.0.1:7830`
-unless given `--address`.
+HTTP over TLS (rustls, ring). The device's base URL is the first line of
+its `bond` file; an address typed with `http://` is reached in the clear,
+which only tests do. The server listens on `127.0.0.1:7830` unless given
+`--address`. Its certificate is self-signed, kept in its directory, and
+pinned by the device the first time it is shown (the bond's third line);
+the device refuses any other, saying the server's key is not the one
+paired with.
 
-A paired device sends its token, the first line of its `token` file, as
-`Authorization: Bearer <token>` on every request. The server answers a
+A paired device sends its token, the bond's second line, as
+`Authorization: Bearer <token>` on every request. One gate runs before
+any request's body is read: it refuses with 403 a request carrying
+`Origin` or `Sec-Fetch-Site`, which browsers send and devices never do,
+and caps an envelope at 16 MB. The server answers a
 device only if the token is one it gave (it keeps each token's BLAKE3
 hash under the device), or if it was started `--open`. To any other, it
 answers `Hello`, `Pair` and `Pairing` alone, refuses every other request

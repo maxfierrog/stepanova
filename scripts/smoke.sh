@@ -5,7 +5,8 @@
 #
 # Fails unless Stepanova takes over the panel (xochitl stops), a blank note
 # opens from the document picker, a pen stroke visibly changes the screen, the
-# signal ends it, and xochitl returns. Starts from an empty store.
+# signal ends it, and xochitl returns; and unless it ends in order too when
+# the signal comes as soon as it is up. Starts from an empty store.
 set -eu
 
 emu=$1
@@ -24,11 +25,15 @@ await() {
     done
 }
 
+launch() {
+    rmemu ssh 'rm -f /tmp/stepanova.log; (nohup /home/root/stepanova > /tmp/stepanova.log 2>&1 &)'
+    await '! running xochitl && rmemu ssh "grep -q \"stepanova: ready\" /tmp/stepanova.log"'
+}
+
 rmemu push "$binary" /home/root/stepanova >/dev/null
 rmemu ssh 'rm -rf /home/root/.local/share/stepanova'
-rmemu ssh 'chmod +x /home/root/stepanova; rm -f /tmp/stepanova.log; (nohup /home/root/stepanova > /tmp/stepanova.log 2>&1 &)'
-
-await '! running xochitl && rmemu ssh "grep -q \"stepanova: ready\" /tmp/stepanova.log"'
+rmemu ssh 'chmod +x /home/root/stepanova'
+launch
 rmemu wait --idle 1000 >/dev/null
 echo "smoke: takeover ok"
 
@@ -53,4 +58,12 @@ echo "smoke: exit ok, xochitl restored"
 
 rmemu ssh 'cat /tmp/stepanova.log' | grep -E 'stepanova: [1-9][0-9]* refreshes' \
     || fail "no latency report in log"
+
+# The vendor engine answers the signal too, by freeing the screen.
+for _ in 1 2 3; do
+    launch
+    rmemu ssh 'killall -TERM stepanova'
+    await 'rmemu ssh "grep -q \"stepanova: 0 strokes\" /tmp/stepanova.log"'
+done
+echo "smoke: ends in order as soon as it is up"
 echo "smoke: PASS"

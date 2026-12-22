@@ -14,6 +14,11 @@
 //! is asked for, [`bound`] ends the process if it is still running a few
 //! seconds later, so a stalled thread can never keep the panel. It ends it
 //! with `_exit`, which runs no destructors that could hang.
+//!
+//! Signals that end the process are blocked in every thread, and one thread
+//! waits for them, rather than handled: the vendor engine puts a handler of
+//! its own in place of any other, from its own thread, and answers a signal
+//! by freeing the framebuffer under whoever is still drawing.
 
 use anyhow::Context;
 use anyhow::Result;
@@ -21,22 +26,29 @@ use libc::_exit;
 use libc::F_GETFL;
 use libc::F_SETFL;
 use libc::O_NONBLOCK;
+use libc::SIG_BLOCK;
+use libc::SIGHUP;
+use libc::SIGINT;
+use libc::SIGTERM;
 use libc::STDERR_FILENO;
 use libc::fcntl;
+use libc::pthread_sigmask;
+use libc::sigaddset;
+use libc::sigemptyset;
+use libc::sigwait;
 use libc::write;
-use signal_hook::consts::SIGHUP;
-use signal_hook::consts::SIGINT;
-use signal_hook::consts::SIGTERM;
-use signal_hook::flag;
 
 use std::env;
 use std::fs;
+use std::io;
 use std::io::ErrorKind;
+use std::mem::zeroed;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::ChildStdin;
 use std::process::Command;
 use std::process::Stdio;
+use std::ptr::null_mut;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -68,16 +80,14 @@ pub(crate) struct Takeover {
 /* IMPLEMENTATIONS */
 
 impl Takeover {
-    /// Stops the stock UI and starts watching for termination signals.
+    /// Stops the stock UI and starts watching for termination signals. No
+    /// other thread may have started: one that had would still take them.
+    /// The watchdog starts first, so that it can still be ended by one.
     pub(crate) fn begin() -> Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
-        [SIGTERM, SIGINT, SIGHUP]
-            .into_iter()
-            .try_for_each(|s| flag::register(s, stop.clone()).map(drop))
-            .context("Failed to register signal handlers.")?;
         let _ = fs::write(LOCK, NAME);
         back::relieve();
         let pipe = watchdog().context("Failed to start the watchdog.")?;
+        let stop = heed().context("Failed to wait for signals.")?;
         if let Err(e) = systemctl("stop xochitl") {
             say!("{e:#}");
         }
@@ -141,6 +151,33 @@ pub(crate) fn bound(after: Duration) {
 }
 
 /* Utilities for Takeover */
+
+/// Blocks the signals that end the process, in this thread and in those it
+/// starts from now on, and waits for one on a thread of its own: whether
+/// one came. Processes started from now on inherit the block.
+fn heed() -> io::Result<Arc<AtomicBool>> {
+    let signals = unsafe {
+        let mut set = zeroed();
+        sigemptyset(&mut set);
+        [SIGTERM, SIGINT, SIGHUP]
+            .into_iter()
+            .for_each(|signal| {
+                sigaddset(&mut set, signal);
+            });
+        match pthread_sigmask(SIG_BLOCK, &set, null_mut()) {
+            0 => set,
+            e => return Err(io::Error::from_raw_os_error(e)),
+        }
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let came = Arc::clone(&stop);
+    thread::spawn(move || {
+        let mut signal = 0;
+        while unsafe { sigwait(&signals, &mut signal) } != 0 {}
+        came.store(true, Ordering::Relaxed);
+    });
+    Ok(stop)
+}
 
 /// Starts the process that outlives this one: once it is gone, however it
 /// went, the stock UI starts again, or a locked tablet restarts, and the

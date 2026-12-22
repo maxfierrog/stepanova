@@ -55,6 +55,7 @@ use crate::canvas::sheet::Card;
 use crate::canvas::sheet::Entry;
 use crate::canvas::sheet::Past;
 use crate::canvas::sheet::Sheet;
+use crate::canvas::sheet::Viewing;
 use crate::canvas::sheet::reach;
 use crate::os::clock::ago;
 use crate::os::clock::stamp;
@@ -161,7 +162,7 @@ impl Desk {
     /// Puts a new, empty note on the desk. Leave the old one first.
     pub(crate) fn blank(&mut self) {
         self.sheet = Sheet {
-            open: true,
+            viewing: Viewing::Working,
             ..Sheet::default()
         };
     }
@@ -179,7 +180,7 @@ impl Desk {
             ..Entry::blank(Root::Session)
         };
         self.sheet = Sheet {
-            open: true,
+            viewing: Viewing::Working,
             paper,
             entry,
             note,
@@ -215,7 +216,7 @@ impl Desk {
             .filter(|_| matches!(open, Open::Last));
         let note = paper.note(loaded.doc, paper.start(last, width));
         self.sheet = Sheet {
-            open: true,
+            viewing: Viewing::Working,
             paper,
             entry,
             note,
@@ -321,14 +322,13 @@ impl Desk {
         let view = paper.start(None, width);
         let note = paper.note(version, view);
         let head = origin.version.head;
+        let past = Past {
+            paper: None,
+            note,
+            head,
+        };
         self.sheet = Sheet {
-            past: Some(Past {
-                paper: None,
-                note,
-                head,
-            }),
-            open: true,
-            gone: true,
+            viewing: Viewing::Ghost(past),
             paper,
             entry,
             ..Sheet::default()
@@ -453,7 +453,7 @@ impl Desk {
             .is_some_and(|agent| agent.cuts);
         self.kit.suit(cuts);
         let live = self.sheet.access().writable() || self.kit.held.selects();
-        let nib = match live && self.sheet.open {
+        let nib = match live && self.sheet.viewing.open() {
             true => self.kit.nib(),
             false => Nib::Rest,
         };
@@ -987,7 +987,8 @@ impl Desk {
         let head = version
             .as_ref()
             .map(|(head, _)| *head);
-        if self.sheet.shows(head) || (head.is_none() && self.sheet.gone) {
+        let gone = self.sheet.viewing.gone();
+        if self.sheet.shows(head) || (head.is_none() && gone) {
             return None;
         }
         let past = version.map(|(head, doc)| {
@@ -999,7 +1000,11 @@ impl Desk {
                 .note(doc, view);
             Past { paper, note, head }
         });
-        self.sheet.past = past;
+        self.sheet.viewing = match (past, gone) {
+            (Some(past), true) => Viewing::Ghost(past),
+            (Some(past), false) => Viewing::Past(past),
+            (None, _) => Viewing::Working,
+        };
         self.sheet.chosen = None;
         self.arm(ports);
         Some((Area::sized(0, 0, size.0, size.1), Class::Page))

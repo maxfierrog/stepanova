@@ -100,22 +100,31 @@ pub(super) enum Card {
 /// the note is left: the note and its entry, the past version on view, the
 /// kind of paper it is, the card over it, what is chosen on it, the links
 /// that lead to it, how many of its edits, and what heard of its questions,
-/// a session's turns were last arranged with, and whether it is open at
-/// all, or gone with no working copy.
+/// a session's turns were last arranged with, and what of it is on view.
 #[derive(Default)]
 pub(super) struct Sheet {
     pub(super) arrivals: Vec<Arrival>,
-    pub(super) heard: Heard,
     pub(super) chosen: Option<Selection>,
-    pub(super) paper: Paper,
     pub(super) regions: Vec<Region>,
     pub(super) card: Option<Card>,
-    pub(super) past: Option<Past>,
+    pub(super) viewing: Viewing,
     pub(super) arranged: u64,
+    pub(super) heard: Heard,
+    pub(super) paper: Paper,
     pub(super) entry: Entry,
     pub(super) note: Note,
-    pub(super) open: bool,
-    pub(super) gone: bool,
+}
+
+/// What of the note is on view: nothing, as no note is open; its working
+/// copy; a past version, read-only, in its place; or a past version of a
+/// note with no working copy, gone.
+#[derive(Default)]
+pub(super) enum Viewing {
+    #[default]
+    Closed,
+    Working,
+    Past(Past),
+    Ghost(Past),
 }
 
 /// A past version on view, read-only, in place of the working copy: what
@@ -162,14 +171,14 @@ impl Sheet {
     /// Fetches the images the note on view's rasters show and it lacks, and
     /// asks for the pages the open PDF shows in `frame` and is missing.
     pub(super) fn prepare(&mut self, frame: Area, ports: &Ports) {
-        match &mut self.past {
+        match self.viewing.past_mut() {
             Some(past) => past.note.develop(ports),
             None => self.note.develop(ports),
         }
         let view = self.note.view();
         self.paper
             .prepare(&view, frame, ports);
-        let past = self.past.as_mut();
+        let past = self.viewing.past_mut();
         if let Some(paper) = past.and_then(|past| past.paper.as_mut()) {
             paper.prepare(&view, frame, ports);
         }
@@ -259,7 +268,7 @@ impl Sheet {
     /// boxes, then stamps the strokes.
     pub(super) fn paint(&self, strip: &mut Strip) {
         let view = self.note.view();
-        let past = self.past.as_ref();
+        let past = self.viewing.past();
         past.and_then(|past| past.paper.as_ref())
             .unwrap_or(&self.paper)
             .paint(&view, strip);
@@ -310,11 +319,13 @@ impl Sheet {
 
     /// What may be done to the note on view.
     pub(super) fn access(&self) -> Access {
-        match (&self.past, self.open, self.entry.meta.locked) {
-            (Some(past), ..) => Access::Past(past.head),
-            (None, false, _) => Access::Closed,
-            (None, true, true) => Access::Locked,
-            (None, true, false) => Access::Write,
+        match (&self.viewing, self.entry.meta.locked) {
+            (Viewing::Past(past) | Viewing::Ghost(past), _) => {
+                Access::Past(past.head)
+            },
+            (Viewing::Working, true) => Access::Locked,
+            (Viewing::Working, false) => Access::Write,
+            (Viewing::Closed, _) => Access::Closed,
         }
     }
 
@@ -322,25 +333,53 @@ impl Sheet {
     /// view, if any.
     pub(super) fn look(&mut self, view: Viewport) {
         self.note.look(view);
-        if let Some(past) = &mut self.past {
+        if let Some(past) = self.viewing.past_mut() {
             past.note.look(view);
         }
     }
 
     /// The note on view: the past version, or else the working copy.
     pub(super) fn shown(&self) -> &Note {
-        self.past
-            .as_ref()
+        self.viewing
+            .past()
             .map_or(&self.note, |past| &past.note)
     }
 
     /// Whether `head` is the version on view, or the working copy is if
     /// none.
     pub(super) fn shows(&self, head: Option<Digest>) -> bool {
-        self.past
-            .as_ref()
+        self.viewing
+            .past()
             .map(|past| past.head)
             == head
+    }
+}
+
+impl Viewing {
+    /// The past version on view, if one is.
+    pub(super) fn past(&self) -> Option<&Past> {
+        match self {
+            Viewing::Past(past) | Viewing::Ghost(past) => Some(past),
+            Viewing::Working | Viewing::Closed => None,
+        }
+    }
+
+    /// The past version on view, if one is, to change.
+    pub(super) fn past_mut(&mut self) -> Option<&mut Past> {
+        match self {
+            Viewing::Past(past) | Viewing::Ghost(past) => Some(past),
+            Viewing::Working | Viewing::Closed => None,
+        }
+    }
+
+    /// Whether a note is open.
+    pub(super) fn open(&self) -> bool {
+        !matches!(self, Viewing::Closed)
+    }
+
+    /// Whether the note has no working copy.
+    pub(super) fn gone(&self) -> bool {
+        matches!(self, Viewing::Ghost(_))
     }
 }
 
@@ -349,7 +388,7 @@ impl Sheet {
 impl Sheet {
     /// Whether `doc` is the note on the desk.
     pub(super) fn holds(&self, doc: DocID) -> bool {
-        self.open && self.entry.doc == Some(doc)
+        self.viewing.open() && self.entry.doc == Some(doc)
     }
 
     /// Ends question `asked` of the session on the desk as `state` says
@@ -451,15 +490,15 @@ impl Sheet {
             .is_some_and(|(_, print)| !version::fresh(&print, mints));
         Timeline {
             past: self
-                .past
-                .as_ref()
+                .viewing
+                .past()
                 .and_then(|past| {
                     mints
                         .iter()
                         .position(|mint| mint.head == past.head)
                 }),
             title: &self.entry.meta.title,
-            gone: self.gone,
+            gone: self.viewing.gone(),
             changed,
             mints,
         }
@@ -673,7 +712,7 @@ impl Sheet {
         let doc = self.entry.doc?;
         let ground = self.ground(chosen, ports)?;
         let mints = &self.entry.meta.mints;
-        let version = match &self.past {
+        let version = match self.viewing.past() {
             Some(past) => {
                 let mint = mints
                     .iter()
@@ -1013,4 +1052,38 @@ fn relinks(edit: &Edit, held: bool) -> bool {
 fn linked(tree: &Tree) -> bool {
     let own = matches!(&tree.body, Body::Portal(portal) if portal.linked);
     own || tree.kids.iter().any(linked)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn what_may_be_done_follows_what_is_on_view() {
+        let head = Digest::of(b"a version");
+        let past = || Past {
+            paper: None,
+            note: Note::default(),
+            head,
+        };
+        let access = |viewing: Viewing, locked: bool| {
+            let mut sheet = Sheet {
+                viewing,
+                ..Sheet::default()
+            };
+            sheet.entry.meta.locked = locked;
+            sheet.access()
+        };
+        assert_eq!(access(Viewing::Closed, false), Access::Closed);
+        assert_eq!(access(Viewing::Working, false), Access::Write);
+        assert_eq!(access(Viewing::Working, true), Access::Locked);
+        assert_eq!(
+            access(Viewing::Past(past()), true),
+            Access::Past(head)
+        );
+        assert_eq!(
+            access(Viewing::Ghost(past()), false),
+            Access::Past(head)
+        );
+    }
 }

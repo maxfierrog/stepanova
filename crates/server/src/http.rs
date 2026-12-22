@@ -1,8 +1,9 @@
 //! # HTTP Module
 //!
-//! The server on the network: envelopes on one route, each a sealed request
-//! answered by a sealed response, and raw objects on another, read by hash
-//! and written to their hash, refused if their bytes are not that object.
+//! The server on the network, over TLS (see the TLS module): envelopes on
+//! one route, each a sealed request answered by a sealed response, and raw
+//! objects on another, read by hash and written to their hash, refused if
+//! their bytes are not that object.
 //! A device carries its token as a bearer token. One gate resolves who
 //! sent each request before its body is read: it refuses any a browser
 //! sent, as a page could, since devices never send the headers browsers
@@ -50,6 +51,7 @@ use tokio::task;
 
 use crate::Caller;
 use crate::Service;
+use crate::tls::Secured;
 
 /* CONSTANTS */
 
@@ -70,10 +72,15 @@ pub struct Link {
 
 /* IMPLEMENTATIONS */
 
-impl Connected<IncomingStream<'_, TcpListener>> for Link {
-    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+impl Connected<IncomingStream<'_, Secured>> for Link {
+    fn connect_info(stream: IncomingStream<'_, Secured>) -> Self {
         Link {
-            local: stream.io().local_addr().ok(),
+            local: stream
+                .io()
+                .get_ref()
+                .0
+                .local_addr()
+                .ok(),
             peer: *stream.remote_addr(),
         }
     }
@@ -100,6 +107,7 @@ pub async fn serve(service: Arc<Service>, listener: TcpListener) -> Result<()> {
         .route(&objects, get(fetch).put(store))
         .layer(DefaultBodyLimit::disable());
     let gated = from_fn_with_state(Arc::clone(&service), gate);
+    let listener = Secured::new(listener, service.tls())?;
     let routes = envelopes
         .merge(raw)
         .layer(gated)

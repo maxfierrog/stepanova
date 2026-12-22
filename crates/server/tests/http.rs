@@ -20,6 +20,7 @@ use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 use stepanova_server::Service;
 use stepanova_server::http;
+use stepanova_server::tls;
 use tokio::runtime::Runtime;
 
 /// A server on a free loopback port, and its address.
@@ -34,14 +35,19 @@ fn served(name: &str) -> String {
         .unwrap();
     let address = listener.local_addr().unwrap();
     thread::spawn(move || runtime.block_on(http::serve(service, listener)));
-    format!("http://{address}")
+    format!("https://{address}")
+}
+
+/// A client taking any server's certificate, as the server's is its own.
+fn client() -> ureq::Agent {
+    tls::client().unwrap().0
 }
 
 /// Sends `request` to the server at `base`, carrying `token` if any, and
 /// reads its answer.
 fn ask(base: &str, token: Option<&str>, request: Request) -> Response {
     let body = seal(&Message::Request(request));
-    let reply = bearing(ureq::post(&format!("{base}{MESSAGES}")), token)
+    let reply = bearing(client().post(&format!("{base}{MESSAGES}")), token)
         .send_bytes(&body)
         .unwrap();
     let mut bytes = Vec::new();
@@ -67,7 +73,7 @@ fn bearing(request: ureq::Request, token: Option<&str>) -> ureq::Request {
 fn what_a_browser_sends_and_envelopes_too_large_are_refused() {
     let base = served("gate");
     let hello = seal(&Message::Request(Request::Pairing));
-    let post = || ureq::post(&format!("{base}{MESSAGES}"));
+    let post = || client().post(&format!("{base}{MESSAGES}"));
     let headers = [
         ("Origin", "http://example.org"),
         ("Sec-Fetch-Site", "cross-site"),
@@ -116,7 +122,9 @@ fn objects_and_envelopes_cross_the_link_once_paired() {
         ),
         "not paired: {refused:?}"
     );
-    let unpaired = ureq::put(&url).send_bytes(bytes);
+    let unpaired = client()
+        .put(&url)
+        .send_bytes(bytes);
     assert!(matches!(
         unpaired,
         Err(ureq::Error::Status(401, _))
@@ -134,7 +142,7 @@ fn objects_and_envelopes_cross_the_link_once_paired() {
         ask(&base, token, Request::Have(vec![hash])),
         Response::Missing(vec![hash])
     );
-    bearing(ureq::put(&url), token)
+    bearing(client().put(&url), token)
         .send_bytes(bytes)
         .unwrap();
     assert_eq!(
@@ -142,7 +150,7 @@ fn objects_and_envelopes_cross_the_link_once_paired() {
         Response::Missing(Vec::new())
     );
     let mut back = Vec::new();
-    bearing(ureq::get(&url), token)
+    bearing(client().get(&url), token)
         .call()
         .unwrap()
         .into_reader()
@@ -151,11 +159,11 @@ fn objects_and_envelopes_cross_the_link_once_paired() {
     assert_eq!(back, bytes);
     let large = vec![7; 8 << 20];
     let url = format!("{base}{OBJECTS}{}", Hash::of(&large));
-    bearing(ureq::put(&url), token)
+    bearing(client().put(&url), token)
         .send_bytes(&large)
         .expect("a file larger than a request body usually is");
     let other = format!("{base}{OBJECTS}{}", Hash::of(b"else"));
-    let wrong = bearing(ureq::put(&other), token).send_bytes(bytes);
+    let wrong = bearing(client().put(&other), token).send_bytes(bytes);
     assert!(
         wrong.is_err(),
         "bytes that are not the object are refused"

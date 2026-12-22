@@ -144,18 +144,27 @@ cargo run -p stepanova-server -- pair 10.11.99.2
 computer; a code is six letters, holds ten minutes, and serves once. The
 device keeps the server's address and the token pairing gave in the `bond`
 file of its store (`/home/root/.local/share/stepanova/bond`), and backs up
-from then on; Unpair forgets the token and keeps the address. Over USB the computer has an address on
-the `10.11.99.*` network (the device is `10.11.99.1`; `ifconfig` on the
-computer shows its own), so the address reads like `http://10.11.99.2:7830`;
-from the emulator's container it is `http://host.docker.internal:7830`.
+from then on; Unpair forgets the token and keeps the address. Over USB
+the computer has an address on the `10.11.99.*` network (the device is
+`10.11.99.1`; `ifconfig` on the computer shows its own), so the address
+reads like `https://10.11.99.2:7830`; from the emulator's container it is
+`https://host.docker.internal:7830`.
 Without a server the device keeps to itself. It pushes every document at
 start and after each checkpoint, and pulls at start and every fifteen
 minutes, so a wiped store paired again restores the library.
 
+The server speaks only TLS. The first time it opens its directory it
+makes a self-signed certificate and keeps it there (`tls.der`, and its key
+in `tls.key`, readable by its owner alone); it prints the certificate's
+fingerprint as it starts, and `pair` prints it again. No authority signs
+it: the device pins the first certificate the server shows it, refuses
+any other after ("not the one paired with"), and shows the pinned one's
+fingerprint under Settings, Server, to compare with what `pair` printed.
+Deleting `tls.der` and `tls.key` makes a new certificate, which paired
+devices then refuse until paired again.
+
 `serve --open` answers every device, paired or not: for the emulator, or a
-link no one else is on. The server speaks plain HTTP (TLS comes with Wi-Fi),
-so serve it on the USB link's address or on loopback, and use `0.0.0.0`
-only on a machine no one else's traffic reaches.
+link no one else is on.
 
 The agent answers sessions' questions when `ANTHROPIC_API_KEY` is set for
 `serve`. The tiers' models are `--strongest`, `--balanced` and `--fast`

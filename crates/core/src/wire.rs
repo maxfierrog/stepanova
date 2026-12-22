@@ -52,8 +52,10 @@ pub const MESSAGES: &str = "/v1/message";
 /// The port a server answers on unless told otherwise.
 pub const PORT: u16 = 7830;
 
-/// How an address names the way a server is reached.
-const SCHEME: &str = "http://";
+/// How an address names a server reached over TLS, as every server is.
+const SECURE: &str = "https://";
+/// How an address names a server reached in the clear: only one typed so.
+const PLAIN: &str = "http://";
 
 /* ENUMERATIONS */
 
@@ -299,13 +301,16 @@ pub struct Hello {
     pub device: DeviceID,
 }
 
-/// Where a server answers: a host, by name or IP address, and a port. It
+/// Where a server answers: a host, by name or IP address, a port, and
+/// whether it is reached over TLS, as it is unless typed otherwise. It
 /// reads as the base of the URLs its routes are under, and parses from
 /// that, or from a host alone, or a host and a port, as a person types it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
     /// The host, an IPv6 address without its brackets.
     pub host: String,
+    /// Whether it is reached over TLS.
+    pub secure: bool,
     /// The port.
     pub port: u16,
 }
@@ -318,8 +323,10 @@ impl Address {
     /// unless it says otherwise.
     pub fn parse(text: &str) -> Option<Address> {
         let text = text.trim();
-        let text = text
-            .strip_prefix(SCHEME)
+        let plain = text.strip_prefix(PLAIN);
+        let secure = plain.is_none();
+        let text = plain
+            .or_else(|| text.strip_prefix(SECURE))
             .unwrap_or(text);
         let text = text
             .strip_suffix('/')
@@ -339,6 +346,7 @@ impl Address {
         let named = !host.is_empty() && !host.contains(odd);
         named.then(|| Address {
             host: host.to_owned(),
+            secure,
             port,
         })
     }
@@ -372,13 +380,15 @@ impl From<SocketAddr> for Address {
         Address {
             host: address.ip().to_string(),
             port: address.port(),
+            secure: true,
         }
     }
 }
 
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{SCHEME}{}", self.authority())
+        let scheme = if self.secure { SECURE } else { PLAIN };
+        write!(f, "{scheme}{}", self.authority())
     }
 }
 
@@ -1016,14 +1026,15 @@ mod test {
     fn an_address_parses_as_typed_and_as_written() {
         let at = |host: &str, port| Address {
             host: host.to_owned(),
+            secure: true,
             port,
         };
         let parsed = [
             ("10.11.99.2", at("10.11.99.2", PORT)),
             ("studio.local:8000", at("studio.local", 8000)),
-            ("http://10.11.99.2:7830", at("10.11.99.2", PORT)),
+            ("https://10.11.99.2:7830", at("10.11.99.2", PORT)),
             (
-                "http://studio.local:8000/",
+                "https://studio.local:8000/",
                 at("studio.local", 8000),
             ),
             ("[::1]:9000", at("::1", 9000)),
@@ -1052,8 +1063,11 @@ mod test {
         assert_eq!(at("::1", 9000).shown(), "[::1]:9000");
         assert_eq!(
             at("10.11.99.2", PORT).to_string(),
-            "http://10.11.99.2:7830"
+            "https://10.11.99.2:7830"
         );
+        let plain = Address::parse("http://127.0.0.1:9").unwrap();
+        assert!(!plain.secure, "in the clear only if typed so");
+        assert_eq!(plain.to_string(), "http://127.0.0.1:9");
     }
 
     use crate::path::Selector;

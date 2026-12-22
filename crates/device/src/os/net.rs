@@ -1,18 +1,40 @@
 //! # Net Module
 //!
-//! The device's line to the server: plain HTTP on the USB link, sealed
-//! envelopes on one route and raw objects on another. One agent keeps one
-//! connection alive across a sync pass.
+//! The device's line to the server: sealed envelopes on one route and raw
+//! objects on another, over TLS. No authority signs a server's certificate:
+//! the device pins the first it is shown, and refuses any other after, as
+//! a server it is not paired with. A connection in the clear is made only
+//! to an address typed so. One agent keeps one connection alive across a
+//! sync pass.
 
 use std::cell::Cell;
 use std::error;
 use std::fmt;
 use std::io;
 use std::io::Read;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::Result;
 use anyhow::bail;
+use rustls::ClientConfig;
+use rustls::DigitallySignedStruct;
+use rustls::Error as Handshake;
+use rustls::SignatureScheme;
+use rustls::client::danger::HandshakeSignatureValid;
+use rustls::client::danger::ServerCertVerified;
+use rustls::client::danger::ServerCertVerifier;
+use rustls::crypto::CryptoProvider;
+use rustls::crypto::ring;
+use rustls::crypto::verify_tls12_signature;
+use rustls::crypto::verify_tls13_signature;
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::ServerName;
+use rustls::pki_types::UnixTime;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::hash::Hash;
@@ -35,20 +57,32 @@ pub(crate) const NOT_PAIRED: &str =
     "This device is not paired with the server.";
 /// Why the server answered nothing, when it could not be reached.
 const UNREACHED: &str = "The server cannot be reached.";
+/// Why a server is refused: it showed a certificate other than the one
+/// pinned.
+pub(crate) const UNTRUSTED: &str =
+    "The server's key is not the one paired with; pair again if it changed.";
 /// Why a request was not sent: the server does not speak a protocol that
 /// has it.
 pub(crate) const ELDER: &str = "The server is too old for this.";
 const CONNECT: Duration = Duration::from_secs(5);
 const READ: Duration = Duration::from_secs(30);
 
+/* TYPE ALIASES */
+
+/// The certificate a server is trusted by, by fingerprint: pinned the
+/// first time one is shown, shared by every line to that server.
+pub(crate) type Key = Arc<Mutex<Option<Hash>>>;
+
 /* API STRUCTURES */
 
 /// The server, at an address such as `http://10.11.99.2:7830`.
 pub(crate) struct Remote {
     agreed: Cell<Option<u16>>,
+    untrusted: Arc<AtomicBool>,
     token: Option<String>,
     agent: Agent,
     base: String,
+    key: Key,
 }
 
 /// Why the server refused a request, and when it is worth sending again.
@@ -58,20 +92,66 @@ pub(crate) struct Refused {
     pub(crate) why: String,
 }
 
+/* STRUCTURES */
+
+/// A check of a server's certificate against the one pinned, pinning the
+/// first shown; one other is refused, and said so.
+#[derive(Debug)]
+struct Pin {
+    provider: Arc<CryptoProvider>,
+    untrusted: Arc<AtomicBool>,
+    key: Key,
+}
+
 /* IMPLEMENTATIONS */
 
 impl Remote {
-    /// The server at `address`.
+    /// The server at `address`, trusted by the first certificate it shows.
     pub(crate) fn new(address: &Address) -> Self {
+        Self::keyed(address, Key::default())
+    }
+
+    /// The server at `address`, trusted by `key`: the certificate pinned
+    /// there, or else the first it shows, pinned there.
+    pub(crate) fn keyed(address: &Address, key: Key) -> Self {
+        let untrusted = Arc::new(AtomicBool::new(false));
+        let provider = Arc::new(ring::default_provider());
+        let pin = Pin {
+            provider: Arc::clone(&provider),
+            untrusted: Arc::clone(&untrusted),
+            key: Arc::clone(&key),
+        };
+        let agent = AgentBuilder::new()
+            .timeout_connect(CONNECT)
+            .timeout_read(READ);
+        let tls = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map(|tls| {
+                tls.dangerous()
+                    .with_custom_certificate_verifier(Arc::new(pin))
+                    .with_no_client_auth()
+            });
+        let agent = match tls {
+            Ok(tls) => agent.tls_config(Arc::new(tls)),
+            Err(_) => agent,
+        };
         Self {
             agreed: Cell::new(None),
-            token: None,
             base: address.to_string(),
-            agent: AgentBuilder::new()
-                .timeout_connect(CONNECT)
-                .timeout_read(READ)
-                .build(),
+            agent: agent.build(),
+            token: None,
+            untrusted,
+            key,
         }
+    }
+
+    /// The fingerprint of the certificate the server is trusted by, once
+    /// it has shown one.
+    pub(crate) fn key(&self) -> Option<Hash> {
+        *self
+            .key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The same server, sending `token`, if any, with every request.
@@ -111,7 +191,8 @@ impl Remote {
         let url = format!("{}{MESSAGES}", self.base);
         let reply = self
             .bearing(self.agent.post(&url))
-            .send_bytes(&body)?;
+            .send_bytes(&body)
+            .map_err(|e| self.failed(e.into()))?;
         match open::<Message>(&read(reply)?)? {
             Message::Response(Response::Refused { why, again }) => {
                 Err(Refused { again, why }.into())
@@ -129,7 +210,7 @@ impl Remote {
             .bearing(self.agent.get(&url))
             .call();
         Ok(reply
-            .map_err(denied)?
+            .map_err(|e| self.failed(denied(e)))?
             .into_reader())
     }
 
@@ -139,7 +220,7 @@ impl Remote {
         let reply = self
             .bearing(self.agent.get(&url))
             .call();
-        let bytes = read(reply.map_err(denied)?)?;
+        let bytes = read(reply.map_err(|e| self.failed(denied(e)))?)?;
         if Hash::of(&bytes) != hash {
             bail!("The server sent other bytes for {hash}.");
         }
@@ -151,11 +232,27 @@ impl Remote {
         let url = format!("{}{OBJECTS}{hash}", self.base);
         self.bearing(self.agent.put(&url))
             .send_bytes(bytes)
-            .map_err(denied)?;
+            .map_err(|e| self.failed(denied(e)))?;
         Ok(())
     }
 
     /// `request` carrying the device's token, if it has one.
+    /// `e`, a request's failure, as a refusal if the server showed a
+    /// certificate other than the one pinned.
+    fn failed(&self, e: anyhow::Error) -> anyhow::Error {
+        match self
+            .untrusted
+            .swap(false, Ordering::SeqCst)
+        {
+            true => Refused {
+                why: UNTRUSTED.into(),
+                again: Again::Allowed,
+            }
+            .into(),
+            false => e,
+        }
+    }
+
     fn bearing(&self, request: ureq::Request) -> ureq::Request {
         match &self.token {
             Some(token) => {
@@ -163,6 +260,64 @@ impl Remote {
             },
             None => request,
         }
+    }
+}
+
+impl ServerCertVerifier for Pin {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, Handshake> {
+        let shown = Hash::of(end_entity.as_ref());
+        let mut key = self
+            .key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match *key {
+            Some(pinned) if pinned != shown => {
+                self.untrusted
+                    .store(true, Ordering::SeqCst);
+                Err(Handshake::General(UNTRUSTED.into()))
+            },
+            _ => {
+                *key = Some(shown);
+                Ok(ServerCertVerified::assertion())
+            },
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Handshake> {
+        let algorithms = &self
+            .provider
+            .signature_verification_algorithms;
+        verify_tls12_signature(message, cert, signed, algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Handshake> {
+        let algorithms = &self
+            .provider
+            .signature_verification_algorithms;
+        verify_tls13_signature(message, cert, signed, algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 

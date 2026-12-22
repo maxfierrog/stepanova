@@ -21,7 +21,10 @@ serde_json.workspace = true
 usvg.workspace = true
 base64.workspace = true
 native-tls.workspace = true
-ureq = { workspace = true, features = ["native-tls"] }
+ureq = { workspace = true, features = ["native-tls", "tls"] }
+rustls.workspace = true
+tokio-rustls.workspace = true
+rcgen.workspace = true
 
 [lints]
 workspace = true

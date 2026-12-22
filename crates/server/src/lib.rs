@@ -20,6 +20,7 @@ pub mod math;
 mod pair;
 pub mod reply;
 mod search;
+pub mod tls;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -36,6 +37,7 @@ use std::sync::atomic::AtomicBool;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
+use rustls::ServerConfig;
 use stepanova_core::codec::open;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
@@ -103,12 +105,14 @@ pub struct Service {
     running: Mutex<HashMap<Hash, Arc<AtomicBool>>>,
     failing: Mutex<HashSet<Tier>>,
     pairing: Mutex<Option<Code>>,
+    tls: Arc<ServerConfig>,
     agent: Option<Agent>,
     math: Option<Draw>,
     objects: Objects,
     db: Mutex<Db>,
     id: DeviceID,
     open: bool,
+    key: Hash,
 }
 
 /// Who sent a request, as the network tells: whether the server answers
@@ -129,6 +133,7 @@ impl Service {
         fs::create_dir_all(dir)?;
         let id = identity(dir)?;
         let db = Db::open(&dir.join("server.db"))?;
+        let (tls, key) = tls::kept(dir)?;
         let service = Service {
             objects: Objects::open(&dir.join("objects"))?,
             running: Mutex::new(HashMap::new()),
@@ -138,6 +143,8 @@ impl Service {
             agent: None,
             open: false,
             math: None,
+            tls,
+            key,
             id,
         };
         service.reindex()?;
@@ -150,6 +157,17 @@ impl Service {
             agent: Some(agent),
             ..self
         }
+    }
+
+    /// The fingerprint of the server's certificate, which a device pins
+    /// once it reaches the server.
+    pub fn key(&self) -> Hash {
+        self.key
+    }
+
+    /// The server's TLS, as connections take it.
+    pub(crate) fn tls(&self) -> Arc<ServerConfig> {
+        Arc::clone(&self.tls)
     }
 
     /// The same server, answering every device, paired or not.

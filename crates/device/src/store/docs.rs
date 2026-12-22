@@ -190,6 +190,8 @@ pub(crate) enum Task {
     Pair { server: Address, token: String },
     /// Forgets the token the server gave, so nothing is backed up.
     Unpair,
+    /// Pins the fingerprint of the certificate the server showed first.
+    Pin(Hash),
     /// Answers on the reply with where backing up resumes: the sequence of
     /// the feed pulled up to and the protocol it was read under, and the
     /// documents deleted that the server has yet to take as such.
@@ -584,6 +586,7 @@ impl Store {
             Task::Pair { server, token } => self.pair(&server, &token),
             Task::Resume(reply) => reply.send(Ok(self.resume())),
             Task::Unpair => self.unpair(),
+            Task::Pin(key) => self.pin(key),
             Task::Hold {
                 objects,
                 reply,
@@ -1530,12 +1533,14 @@ mod test {
         fs::write(dir.join("server"), "http://10.11.99.2:7830\n").unwrap();
         let address = Address::parse("10.11.99.2").unwrap();
         let unpaired = Bond {
+            pin: None,
             address: address.clone(),
             token: None,
         };
         assert_eq!(store.bond(), Some(unpaired.clone()), "as before");
         fs::write(dir.join("token"), "t0\n").unwrap();
         let paired = Bond {
+            pin: None,
             token: Some("t0".into()),
             ..unpaired.clone()
         };

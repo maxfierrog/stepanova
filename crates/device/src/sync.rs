@@ -25,6 +25,7 @@ use std::fs::File;
 use std::panic;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
@@ -64,6 +65,7 @@ use stepanova_core::wire::Response;
 
 use crate::os::log::say;
 use crate::os::map::Map;
+use crate::os::net::Key;
 use crate::os::net::Refused;
 use crate::os::net::Remote;
 use crate::os::net::again;
@@ -135,12 +137,14 @@ pub(crate) struct Backup {
     store: Sender<Task>,
     bond: Option<Bond>,
     device: DeviceID,
+    key: Key,
 }
 
 /// The sync thread's lines: to the server, to the store, and to the app,
 /// and who the device is.
 pub(crate) struct Mirror {
     linked: RefCell<Option<Reach>>,
+    pin: Cell<Option<Hash>>,
     read: Cell<u16>,
     current: Arc<AtomicU64>,
     reports: Sender<Report>,
@@ -188,6 +192,7 @@ impl Mirror {
             current: Arc::new(AtomicU64::new(0)),
             linked: RefCell::new(None),
             read: Cell::new(PROTOCOL.1),
+            pin: Cell::new(None),
             epoch: 0,
             reports,
             store,
@@ -226,6 +231,7 @@ impl Backup {
     ) -> Self {
         Self {
             current: Arc::new(AtomicU64::new(0)),
+            key: Key::default(),
             commands: None,
             bond: None,
             reports,
@@ -257,13 +263,16 @@ impl Backup {
                     .map(Command::Delete),
             )
             .collect();
-        let remote = Remote::new(&bond.address).carrying(Some(token));
+        self.key = Arc::new(Mutex::new(bond.pin));
+        let key = Arc::clone(&self.key);
+        let remote = Remote::keyed(&bond.address, key).carrying(Some(token));
         self.bond = Some(bond.clone());
         let (store, reports) = (self.store.clone(), self.reports.clone());
         let mirror = Mirror {
             current: Arc::clone(&self.current),
             epoch: self.current.load(Ordering::SeqCst),
             read: Cell::new(read),
+            pin: Cell::new(bond.pin),
             ..Mirror::new(remote, store, reports, self.device)
         };
         self.commands = Some(mirror.spawn(first, cursor));
@@ -284,7 +293,8 @@ impl Backup {
     /// device is paired with it.
     pub(crate) fn remote(&self) -> Option<Remote> {
         let bond = self.bond.as_ref()?;
-        let remote = Remote::new(&bond.address);
+        let key = Arc::clone(&self.key);
+        let remote = Remote::keyed(&bond.address, key);
         Some(remote.carrying(bond.token.clone()))
     }
 
@@ -306,6 +316,7 @@ impl Backup {
             current: Arc::new(AtomicU64::new(0)),
             commands: Some(commands),
             reports: channel().0,
+            key: Key::default(),
             bond: None,
             device: DeviceID::new([0; 16]),
             store,
@@ -411,6 +422,7 @@ impl Mirror {
             self.read.set(agreed);
         }
         self.heard();
+        self.pinned();
         let server = theirs.device;
         let served = self.ask(|reply| Task::Serve { reply, server })?;
         let Some(rebased) = served else {
@@ -437,7 +449,7 @@ impl Mirror {
         pick(|command| matches!(command, Command::Delete(_)))
             .chain(pick(|command| matches!(command, Command::Pull)))
             .try_for_each(|command| self.perform(command, cursor))?;
-        self.tell(Report::Synced(server));
+        self.tell(Report::Synced(self.remote.key()));
         Ok(())
     }
 
@@ -448,6 +460,17 @@ impl Mirror {
         let refused = matches!(*self.linked.borrow(), Some(Reach::Refused(_)));
         if !refused {
             self.reach(Reach::Up);
+        }
+    }
+
+    /// Has the store pin the certificate the server showed, the first time
+    /// it shows one.
+    fn pinned(&self) {
+        let key = self.remote.key();
+        if key.is_some() && key != self.pin.get() {
+            self.pin.set(key);
+            key.into_iter()
+                .for_each(|key| self.keep(Task::Pin(key)));
         }
     }
 
@@ -1104,7 +1127,8 @@ fn taken(response: Response) -> Result<()> {
 /// Says hello to the server at `remote` as `device`, and keeps the newest
 /// protocol both speak for its later requests: the server's hello, and
 /// that protocol. Fails as [`Unheard`] if it answers, but not as a server
-/// this build can talk to.
+/// this build can talk to; as refused if it is not the server the device
+/// trusts.
 pub(crate) fn greet(remote: &Remote, device: DeviceID) -> Result<(Hello, u16)> {
     let ours = Hello::ours(device, SOURCE);
     let theirs = match remote.ask(Request::Hello(ours.clone())) {
@@ -1113,7 +1137,7 @@ pub(crate) fn greet(remote: &Remote, device: DeviceID) -> Result<(Hello, u16)> {
             let why = format!("The server did not say hello: {other:?}");
             return Err(Unheard(why).into());
         },
-        Err(e) if lost(&e) => return Err(e),
+        Err(e) if lost(&e) || e.is::<Refused>() => return Err(e),
         Err(e) => return Err(Unheard(format!("{e:#}")).into()),
     };
     let Some(agreed) = ours.agree(&theirs) else {
@@ -1139,6 +1163,8 @@ pub(crate) fn query(
 mod test {
     use super::*;
 
+    use crate::os::net::UNTRUSTED;
+
     use crate::os::net::ELDER;
 
     use crate::ports::Ports;
@@ -1157,6 +1183,7 @@ mod test {
     use std::io::Read;
     use std::io::Write;
     use std::iter;
+    use std::net::SocketAddr;
     use std::net::TcpListener;
     use std::net::TcpStream;
     use std::path::Path;
@@ -1342,6 +1369,15 @@ mod test {
         match Remote::new(address).ask(request)? {
             Response::Grant(token) => Ok(token),
             other => bail!("Unexpected answer: {other:?}"),
+        }
+    }
+
+    /// `address`, reached in the clear, as the servers these tests fake
+    /// are.
+    fn plain(address: SocketAddr) -> Address {
+        Address {
+            secure: false,
+            ..Address::from(address)
         }
     }
 
@@ -1537,7 +1573,7 @@ mod test {
                 Response::Hello(Hello::ours(DeviceID::new([9; 16]), SOURCE));
             answer(&stream, &seal(&Message::Response(hello)));
         });
-        Address::from(address)
+        plain(address)
     }
 
     /// A server that says hello, then refuses all else asked of it, worth
@@ -1561,7 +1597,7 @@ mod test {
                     answer(&stream, &seal(&Message::Response(response)));
                 });
         });
-        Address::from(address)
+        plain(address)
     }
 
     /// A server speaking only protocol 2, which says hello and refuses all
@@ -1594,7 +1630,7 @@ mod test {
                     reply(&stream, &seal(&Message::Response(response)));
                 });
         });
-        (Address::from(address), asked)
+        (plain(address), asked)
     }
 
     /// A server that says hello to everything, speaking only a protocol
@@ -1616,7 +1652,7 @@ mod test {
                     answer(&stream, &seal(&Message::Response(hello)));
                 });
         });
-        Address::from(address)
+        plain(address)
     }
 
     /// Reads one request from `stream`, then answers it with `body` and
@@ -2130,6 +2166,7 @@ mod test {
         let unpaired = (search.clone(), Err(NOT_PAIRED.to_owned()));
         assert_eq!(answer(), Some(unpaired), "nowhere to ask");
         let bond = Bond {
+            pin: None,
             token: Some("token".into()),
             address: base,
         };
@@ -2396,7 +2433,7 @@ mod test {
         let address = listener.local_addr().unwrap();
         drop(listener);
         let (reports, _reports) = channel();
-        let remote = Remote::new(&Address::from(address));
+        let remote = Remote::new(&plain(address));
         let commands = Mirror::new(remote, tasks.clone(), reports, device)
             .spawn(vec![Command::Push(doc)], 0);
         thread::sleep(Duration::from_secs(1));
@@ -2463,12 +2500,14 @@ mod test {
         let (reports, _heard) = channel();
         let mut backup = Backup::new(tasks.clone(), reports, device);
         let unpaired = Bond {
+            pin: None,
             address: base.clone(),
             token: None,
         };
         backup.start(&unpaired, Vec::new());
         assert!(backup.commands.is_none(), "nothing runs unpaired");
         let paired = Bond {
+            pin: None,
             token: Some("token".into()),
             ..unpaired
         };
@@ -2532,6 +2571,52 @@ mod test {
         replaced.tell(Report::Link(Reach::Up));
         assert!(heard.try_recv().is_err(), "the app told nothing");
         drop((replaced, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_server_is_trusted_by_the_certificate_it_showed_first() {
+        let dir = scratch("pinned");
+        let (service, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let token = "token".to_owned();
+        let server = base.clone();
+        tasks
+            .send(Task::Pair { server, token })
+            .unwrap();
+        let (reports, _heard) = channel();
+        let mut backup = Backup::new(tasks.clone(), reports, device);
+        let bond = Bond {
+            token: Some("token".into()),
+            address: base.clone(),
+            pin: None,
+        };
+        backup.start(&bond, Vec::new());
+        let path = dir.join("device").join("bond");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pinned = iter::repeat_with(|| {
+            thread::sleep(Duration::from_millis(20));
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            text.lines()
+                .nth(2)
+                .and_then(Hash::parse)
+        })
+        .find(|pin| pin.is_some() || Instant::now() > deadline);
+        assert_eq!(
+            pinned,
+            Some(Some(service.key())),
+            "the one it showed"
+        );
+        let other = Some(Hash::of(b"another certificate"));
+        let stranger = Remote::keyed(&base, Arc::new(Mutex::new(other)));
+        let refused = query(&stranger, device, Request::Search("x".into()));
+        assert_eq!(
+            refused,
+            Err(UNTRUSTED.to_owned()),
+            "another is not"
+        );
+        drop((backup, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
     }

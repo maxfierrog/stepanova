@@ -37,6 +37,18 @@ impl Hash {
         &self.0
     }
 
+    /// Its first eight bytes, as four groups of four hex digits: enough
+    /// for a person to tell two apart, as when comparing a server's key
+    /// as two screens show it.
+    pub fn fingerprint(&self) -> String {
+        self.0
+            .chunks(2)
+            .take(4)
+            .map(|pair| format!("{:02x}{:02x}", pair[0], pair[1]))
+            .collect::<Vec<String>>()
+            .join(" ")
+    }
+
     /// Parses 64 lowercase hex digits.
     pub fn parse(text: &str) -> Option<Self> {
         unhex(text)?

@@ -100,6 +100,7 @@ pub(crate) enum Kept {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Bond {
     pub(crate) token: Option<String>,
+    pub(crate) pin: Option<Hash>,
     pub(crate) address: Address,
 }
 
@@ -136,12 +137,21 @@ impl Store {
     }
 
     /// The server the library backs up to, if one is set; as the two files
-    /// that named it before say, if it was set before they became one.
+    /// that named it before say, if it was set before they became one,
+    /// reached over TLS as every server now is.
     pub(crate) fn bond(&self) -> Option<Bond> {
         let Ok(text) = fs::read_to_string(self.root.join(BOND)) else {
-            let address = Address::parse(&self.line(SERVER)?)?;
+            let older = Address::parse(&self.line(SERVER)?)?;
+            let address = Address {
+                secure: true,
+                ..older
+            };
             let token = self.line(TOKEN);
-            return Some(Bond { token, address });
+            return Some(Bond {
+                pin: None,
+                address,
+                token,
+            });
         };
         let mut lines = text.lines().map(str::trim);
         let address = Address::parse(lines.next()?)?;
@@ -149,7 +159,12 @@ impl Store {
             .next()
             .filter(|token| !token.is_empty())
             .map(str::to_owned);
-        Some(Bond { token, address })
+        let pin = lines.next().and_then(Hash::parse);
+        Some(Bond {
+            address,
+            token,
+            pin,
+        })
     }
 
     /// Backs up to the server at `server`, sending `token`, from now on.
@@ -157,6 +172,7 @@ impl Store {
         self.bind(&Bond {
             token: Some(token.to_owned()),
             address: server.clone(),
+            pin: None,
         })
     }
 
@@ -165,6 +181,18 @@ impl Store {
         match self.bond() {
             Some(bond) => self.bind(&Bond {
                 token: None,
+                ..bond
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Pins `key`, the fingerprint of the certificate the server showed
+    /// first, as the one it is trusted by from now on.
+    pub(super) fn pin(&self, key: Hash) -> Result<()> {
+        match self.bond() {
+            Some(bond) => self.bind(&Bond {
+                pin: Some(key),
                 ..bond
             }),
             None => Ok(()),
@@ -185,7 +213,11 @@ impl Store {
             .token
             .as_deref()
             .unwrap_or_default();
-        let text = format!("{}\n{token}\n", bond.address);
+        let pin = bond
+            .pin
+            .map(|pin| pin.to_string())
+            .unwrap_or_default();
+        let text = format!("{}\n{token}\n{pin}\n", bond.address);
         replace(&self.root.join(BOND), text.as_bytes())?;
         [SERVER, TOKEN]
             .into_iter()

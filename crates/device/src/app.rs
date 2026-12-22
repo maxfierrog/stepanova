@@ -12,6 +12,7 @@
 //! store only through its ports.
 
 use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::portal::Buffer;
@@ -420,11 +421,12 @@ impl App {
                 self.shelf.link(up);
                 None
             },
-            Report::Synced(server) => {
+            Report::Synced(key) => {
                 let time = clock::now().time(self.settings.clock());
+                let print = key.as_ref().map(Hash::fingerprint);
                 self.settings
                     .server()
-                    .synced(server, time);
+                    .synced(print, time);
                 None
             },
             Report::Queried(query, answer) => self.heard(query, answer),
@@ -698,6 +700,7 @@ impl App {
         let bond = Bond {
             token: Some(token.to_owned()),
             address: address.clone(),
+            pin: None,
         };
         let docs = self.shelf.docs();
         self.ports.connect(&bond, docs);
@@ -1050,8 +1053,6 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
-    use stepanova_core::hash::DeviceID;
-
     use stepanova_core::meta::Root;
 
     use crate::canvas::reading::Reading;
@@ -1074,7 +1075,6 @@ mod test {
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::Doc;
     use stepanova_core::glyph::Pdf;
-    use stepanova_core::hash::Hash;
 
     use crate::reader::pdf::Book;
     use crate::reader::pdf::Bytes;
@@ -2026,10 +2026,9 @@ mod test {
             .choose(delete, &app.ports);
         app.shelf
             .choose(select::Id::Done, &app.ports);
-        let server = DeviceID::new([9; 16]);
         let reports = [
             Report::Link(Reach::Up),
-            Report::Synced(server),
+            Report::Synced(None),
             Report::Queried(Query::Tiers(0), Err("Offline".into())),
             Report::Queried(
                 Query::Search("outer".into()),

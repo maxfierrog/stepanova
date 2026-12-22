@@ -99,9 +99,9 @@ pub(crate) enum Report {
     Backing(Asked, bool),
     /// Whether the server can be reached, and if not, why.
     Link(Reach),
-    /// A pass over the server, which is the one with this identity, ended
-    /// well: everything asked of it is done.
-    Synced(DeviceID),
+    /// A pass over the server ended well: everything asked of it is done.
+    /// With the fingerprint of the certificate it is trusted by, over TLS.
+    Synced(Option<Hash>),
     /// What the server answered a query, or why it answered nothing.
     Queried(Query, Result<Response, String>),
     /// A document cannot be saved, and why; or can again (none).

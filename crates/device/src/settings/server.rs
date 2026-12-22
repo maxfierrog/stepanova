@@ -12,7 +12,6 @@
 
 use std::hash::Hash;
 
-use stepanova_core::hash::DeviceID;
 use stepanova_core::wire::Address;
 use stepanova_core::wire::PORT;
 
@@ -95,7 +94,7 @@ pub(crate) enum Pairing {
 /// server is in reach, or why not, and its identity and when the device
 /// last synced with it, if it has.
 pub(crate) struct Server {
-    synced: Option<(DeviceID, String)>,
+    synced: Option<(Option<String>, String)>,
     paired: Option<(Address, String)>,
     undo: Option<(Address, String)>,
     addresses: Vec<Address>,
@@ -140,10 +139,11 @@ impl Server {
         self.reach = reach;
     }
 
-    /// Takes that the device synced with the server whose identity is
-    /// `server` at `time`, as the clock reads it.
-    pub(crate) fn synced(&mut self, server: DeviceID, time: String) {
-        self.synced = Some((server, time));
+    /// Takes that the device synced with the server at `time`, as the
+    /// clock reads it, the server trusted by the certificate whose
+    /// fingerprint is `print`, over TLS.
+    pub(crate) fn synced(&mut self, print: Option<String>, time: String) {
+        self.synced = Some((print, time));
     }
 
     /// Leaves the pane: the keyboard goes down, and Unpair can no longer
@@ -349,7 +349,7 @@ impl Server {
         let print = self
             .synced
             .as_ref()
-            .map(|(server, _)| fingerprint(server));
+            .and_then(|(print, _)| print.clone());
         let rows = [
             ("Address", Some(address.as_str())),
             ("Fingerprint", print.as_deref()),
@@ -390,22 +390,11 @@ fn said(reach: &Reach) -> &str {
     }
 }
 
-/// The first eight bytes of the server's identity, as four groups of hex
-/// digits, for a person to tell servers apart.
-fn fingerprint(server: &DeviceID) -> String {
-    server
-        .bytes()
-        .chunks(2)
-        .take(4)
-        .map(|pair| format!("{:02x}{:02x}", pair[0], pair[1]))
-        .collect::<Vec<String>>()
-        .join(" ")
-}
-
 /// The computer at the end of the USB link, as the device reaches it.
 fn usb() -> Address {
     Address {
         host: USB.to_owned(),
+        secure: true,
         port: PORT,
     }
 }
@@ -515,10 +504,5 @@ mod test {
         assert!(paired.find(Id::Sync).is_some());
         assert_eq!(server.tap(Id::Sync), Some(Pairing::Sync));
         assert_eq!(usb().shown(), "10.11.99.2");
-        let id = DeviceID::new([
-            0x3f, 0x9a, 0x71, 0xc0, 0x8e, 0x2d, 0xc2, 0x1e, 0, 0, 0, 0, 0, 0,
-            0, 0,
-        ]);
-        assert_eq!(fingerprint(&id), "3f9a 71c0 8e2d c21e");
     }
 }

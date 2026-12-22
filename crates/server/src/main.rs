@@ -13,6 +13,7 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -41,6 +42,7 @@ use stepanova_server::claude::Completion;
 use stepanova_server::claude::Models;
 use stepanova_server::http;
 use stepanova_server::math::MathJax;
+use stepanova_server::tls;
 
 /* CONSTANTS */
 
@@ -190,7 +192,8 @@ async fn main() -> Result<()> {
             };
             let service = Arc::new(service);
             let listener = http::bind(address).await?;
-            println!("stepanova-server {VERSION} on {address}");
+            let print = service.key().fingerprint();
+            println!("stepanova-server {VERSION} on {address}, key {print}");
             http::serve(service, listener).await
         },
     }
@@ -205,8 +208,13 @@ fn pair(address: &str) -> Result<()> {
         );
     };
     let body = seal(&Message::Request(Request::Pairing));
-    let reply =
-        ureq::post(&format!("{address}{MESSAGES}")).send_bytes(&body)?;
+    let (agent, shown) = tls::client()?;
+    let reply = agent
+        .post(&format!("{address}{MESSAGES}"))
+        .send_bytes(&body)?;
+    let key = *shown
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut bytes = Vec::new();
     reply
         .into_reader()
@@ -219,6 +227,11 @@ fn pair(address: &str) -> Result<()> {
                 "Enter it on the device within {} minutes.",
                 holds / 60
             );
+            if let Some(key) = key {
+                let print = key.fingerprint();
+                println!("The server's key is {print}: Settings, Server, on");
+                println!("the device, shows the same once it is paired.");
+            }
             Ok(())
         },
         Message::Response(Response::Refused { why, .. }) => bail!("{why}"),

@@ -796,13 +796,15 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   missing or unreadable sequence is 0, and a missing protocol is the
   oldest this build speaks (2), as builds before it wrote the sequence
   alone.
-- `bond` is two lines: the server's address, as a URL such as
-  `http://10.11.99.2:7830`, and the token it gave when the device was
-  paired (Settings, Server), sent with every request; empty once
-  unpaired, the address kept. A sync thread runs only while there is a
-  token. Builds before it kept the two in files `server` and `token`;
-  those are read when `bond` is missing, and removed when it is written.
-  Pairing writes it and `server`; Unpair removes it.
+- `bond` is three lines: the server's address, as a URL such as
+  `https://10.11.99.2:7830` (`http://` only for a server typed so); the
+  token it gave when the device was paired (Settings, Server), sent with
+  every request, empty once unpaired, the address kept; and the hex
+  fingerprint (BLAKE3) of the certificate the server is trusted by, empty
+  until it first shows one, and again after each pairing. A sync thread
+  runs only while there is a token. Builds before it kept the address and
+  token in files `server` and `token`; those are read, as `https`, when
+  `bond` is missing, and removed when it is written.
 - `served` holds the 16 bytes of the identity the server said in its last
   hello. When a hello says another, the device counts nothing as
   acknowledged (every `Refs.base` and `Meta.synced` cleared), sets

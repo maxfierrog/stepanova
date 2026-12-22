@@ -60,7 +60,7 @@ pub(crate) struct Selection {
 }
 
 /// What Done changes: a flag set or cleared everywhere, or left alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Batch {
     pub(crate) hide: Option<bool>,
     pub(crate) lock: Option<bool>,
@@ -154,10 +154,7 @@ impl Batch {
             .flatten()
             .collect(),
         };
-        match deeds.is_empty() {
-            true => format!("{noun} unchanged"),
-            false => format!("{noun} {}", deeds.join(", ")),
-        }
+        format!("{noun} {}", deeds.join(", "))
     }
 }
 

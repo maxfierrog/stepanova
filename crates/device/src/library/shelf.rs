@@ -32,6 +32,7 @@ use std::hash::Hash;
 use crate::canvas::paper::Paper;
 use crate::library::about;
 use crate::library::about::About;
+use crate::library::about::Opened;
 use crate::library::arrange;
 use crate::library::arrange::Arranging;
 use crate::library::arrange::Stand;
@@ -116,7 +117,7 @@ pub(crate) struct Shelf {
     select: Option<Selection>,
     failed: HashSet<DocID>,
     pub(crate) spared: HashSet<DocID>,
-    about: Option<DocID>,
+    about: Option<Opened>,
     undo: Option<Undo>,
     search: Search,
     screen: usize,
@@ -331,8 +332,8 @@ impl Shelf {
                 self.choose(select::Id::Done, ports);
                 Outcome::Drawn(None)
             },
-            Id::About(about::Id::Close | about::Id::Outside) => {
-                self.close();
+            Id::About(id) => {
+                self.retitle(id, ports, size);
                 Outcome::Drawn(None)
             },
             Id::Search(id) => match self.search.tap(id) {
@@ -357,7 +358,7 @@ impl Shelf {
                 self.arranging = Some(Arranging::default());
                 Outcome::Shelve(Some(page(size)))
             },
-            Id::About(_) | Id::Grid(_) | Id::Indicator => Outcome::Drawn(None),
+            Id::Grid(_) | Id::Indicator => Outcome::Drawn(None),
         }
     }
 
@@ -540,11 +541,29 @@ impl Shelf {
                     selection.tap(action);
                 }
             },
-            select::Id::About => self.about = self.single(),
+            select::Id::About => self.about = self.single().map(Opened::new),
             select::Id::Done => self.apply(ports),
             select::Id::Undo => self.revert(ports),
             select::Id::Count | select::Id::Bar => {},
         }
+    }
+
+    /// Gives the document of the About card the title typed over its own,
+    /// if one is.
+    pub(crate) fn name(&mut self, ports: &Ports) {
+        let Some(open) = &mut self.about else {
+            return;
+        };
+        let (doc, named) = (open.doc(), open.named());
+        let meta = self.catalog.get(doc);
+        let changed =
+            |title: &String| meta.is_some_and(|meta| meta.title != *title);
+        let Some(title) = named.filter(changed) else {
+            return;
+        };
+        self.catalog
+            .change(&[doc], |meta| meta.title = title.clone());
+        ports.change(doc, vec![Change::Title(title)]);
     }
 
     /// Closes the About card, back to multiselect.
@@ -774,23 +793,45 @@ impl Shelf {
             let line = Look::fill(LINE_DEFAULT, 0.0);
             scene.push(grid::Id::Blank.into(), bar.area, line);
         });
-        if let Some(card) = self
-            .about
-            .and_then(|doc| self.card_of(doc, size))
+        if let Some(open) = &self.about
+            && let Some((thumb, about)) = self.card_of(open.doc(), size)
         {
-            let (thumb, about) = card;
-            about::view(scene, size, thumb, &about);
+            about::view(scene, size, thumb, (&about, open));
         } else if let Some(selection) = &self.select {
             select::bar(scene, size, selection);
         }
     }
 
+    /// Applies a tap on the About card, on a `size` screen: typing goes on
+    /// until a tap that is neither a key nor the title. A document that
+    /// moves out of sight for its new title takes its card with it.
+    fn retitle(&mut self, id: about::Id, ports: &Ports, size: (i32, i32)) {
+        let Some(open) = &mut self.about else {
+            return;
+        };
+        let doc = open.doc();
+        match (id, self.catalog.get(doc)) {
+            (about::Id::Title, Some(meta)) => open.begin(&meta.title),
+            (about::Id::Key(key), _) if open.press(key) => {},
+            _ => self.name(ports),
+        }
+        let closed = matches!(id, about::Id::Close | about::Id::Outside);
+        if closed || self.card_of(doc, size).is_none() {
+            self.close();
+        }
+    }
+
+    /// Ends the multiselect, doing what its toggles say; what was done can
+    /// be undone, if anything was.
     fn apply(&mut self, ports: &Ports) {
         let Some(selection) = self.select.take() else {
             return;
         };
         self.about = None;
         let batch = selection.batch();
+        if batch == Batch::default() {
+            return;
+        }
         let chosen: Vec<DocID> = selection.docs().collect();
         let before = self
             .catalog
@@ -1036,6 +1077,7 @@ mod test {
     use crate::os::map::map;
     use crate::reader::pdf::test::letter;
     use crate::store::docs::Loaded;
+    use crate::ui::keyboard::Key;
 
     const DOC: DocID = DocID::new([7; 16]);
 
@@ -1132,6 +1174,15 @@ mod test {
         assert_eq!(shelf.shown(), 0, "what was chosen is done");
         shelf.tap(blank, &ports, (1620, 2160));
         assert_eq!(shelf.shown(), 0, "and nothing more by the next");
+    }
+
+    #[test]
+    fn choosing_that_did_nothing_leaves_nothing_to_undo() {
+        let (mut shelf, ports, tasks) = shelf();
+        shelf.press(DOC);
+        shelf.choose(select::Id::Done, &ports);
+        assert!(!shelf.selecting() && !shelf.undoable());
+        assert!(tasks.try_recv().is_err());
     }
 
     #[test]
@@ -1301,12 +1352,105 @@ mod test {
         shelf.press(DOC);
         shelf.choose(select::Id::About, &ports);
         let (thumb, about) = shelf
-            .card_of(shelf.about.unwrap(), (1620, 2160))
+            .card_of(shelf.about.as_ref().unwrap().doc(), (1620, 2160))
             .unwrap();
         assert_eq!(thumb.bounds().map(|b| b.0), Some(60));
         assert_eq!(about.title, "Note");
         shelf.close();
         assert!(shelf.about.is_none() && shelf.selecting());
+    }
+
+    #[test]
+    fn a_title_typed_over_is_kept_however_the_typing_ends() {
+        let size = (1620, 2160);
+        let ends = [
+            about::Id::Key(Key::Action),
+            about::Id::Outside,
+            about::Id::Close,
+            about::Id::Card,
+        ];
+        ends.into_iter().for_each(|end| {
+            let (mut shelf, ports, tasks) = shelf();
+            shelf.press(DOC);
+            shelf.choose(select::Id::About, &ports);
+            let mut tap = |id: about::Id| {
+                shelf.tap(id.into(), &ports, size);
+            };
+            tap(about::Id::Title);
+            "on rivers "
+                .chars()
+                .for_each(|c| tap(about::Id::Key(Key::Char(c))));
+            assert!(
+                tasks.try_recv().is_err(),
+                "nothing kept meanwhile"
+            );
+            tap(end);
+            let title = shelf
+                .catalog
+                .get(DOC)
+                .map(|meta| meta.title.clone());
+            assert_eq!(title.as_deref(), Some("on rivers"), "{end:?}");
+            let kept = vec![Change::Title("on rivers".into())];
+            assert!(matches!(
+                tasks.try_recv(),
+                Ok(Task::Entry { changes, .. }) if changes == kept
+            ));
+            assert!(shelf.selecting(), "still selected");
+            let closes = matches!(end, about::Id::Outside | about::Id::Close);
+            assert_eq!(shelf.about.is_none(), closes, "{end:?}");
+        });
+    }
+
+    #[test]
+    fn a_title_tapped_twice_is_added_to() {
+        let size = (1620, 2160);
+        let (mut shelf, ports, _tasks) = shelf();
+        shelf.press(DOC);
+        shelf.choose(select::Id::About, &ports);
+        [
+            about::Id::Title,
+            about::Id::Title,
+            about::Id::Key(Key::Back),
+            about::Id::Key(Key::Char('h')),
+            about::Id::Card,
+        ]
+        .into_iter()
+        .for_each(|id| drop(shelf.tap(id.into(), &ports, size)));
+        assert_eq!(
+            shelf
+                .catalog
+                .get(DOC)
+                .unwrap()
+                .title,
+            "Noth"
+        );
+    }
+
+    #[test]
+    fn a_title_rubbed_out_or_left_alone_changes_nothing() {
+        let size = (1620, 2160);
+        [0, 1]
+            .into_iter()
+            .for_each(|rubbed| {
+                let (mut shelf, ports, tasks) = shelf();
+                shelf.press(DOC);
+                shelf.choose(select::Id::About, &ports);
+                shelf.tap(about::Id::Title.into(), &ports, size);
+                (0..rubbed).for_each(|_| {
+                    let back = about::Id::Key(Key::Back);
+                    shelf.tap(back.into(), &ports, size);
+                });
+                shelf.name(&ports);
+                assert!(tasks.try_recv().is_err());
+                assert_eq!(
+                    shelf
+                        .catalog
+                        .get(DOC)
+                        .unwrap()
+                        .title,
+                    "Note"
+                );
+            });
     }
 
     #[test]

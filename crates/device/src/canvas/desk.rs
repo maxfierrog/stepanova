@@ -557,7 +557,8 @@ impl Desk {
     /// cutoff was drawn, cut under its writing first, and open to writing
     /// again if the version cannot be stamped. Checkpoints the session,
     /// marks the turn waiting under a ticket of that version and the record
-    /// marking it, forgets what was told of it, and poses the question.
+    /// marking it, forgets what was told of it, and poses the question. The
+    /// next question starts at Settings' tier and effort again.
     fn send(&mut self, ports: &Ports) -> Option<(Area, Class)> {
         let doc = self.sheet.note.doc();
         let closed = session::close(doc, self.kit.cut);
@@ -587,6 +588,7 @@ impl Desk {
         self.sheet.save(ports);
         ports.pose(asked.doc);
         self.hear((asked.doc, asked.turn), None);
+        self.kit.cut = self.asks;
         Some((area, Class::Ui))
     }
 
@@ -1935,7 +1937,14 @@ pub(crate) mod test {
         desk.link(true, &ports);
         desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
         desk.retire(2, drawn(&desk, (300, 700), (900, 720)), &ports);
+        desk.kit
+            .tap(panels::Id::Tier(Tier::Strongest));
         desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
+        assert_eq!(
+            desk.kit.cut,
+            Params::default(),
+            "the next at Settings'"
+        );
         let tree = stamped
             .lock()
             .unwrap()

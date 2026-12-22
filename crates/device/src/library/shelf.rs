@@ -53,7 +53,6 @@ use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_L;
 use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::widget;
 
 /* CONSTANTS */
@@ -695,7 +694,6 @@ where
     I: Copy + Eq + Hash + From<Id>,
 {
     let kind = |n| if n == current { BODY_STRONG } else { BODY };
-    let ink = |n| if n == current { TEXT_PRIMARY } else { TEXT_SECONDARY };
     let widths: Vec<i32> = (0..SCREENS)
         .map(|n| match n {
             0 => MARK,
@@ -730,13 +728,18 @@ where
             0 => (
                 Area::sized(left, middle - MARK / 2, MARK, MARK),
                 Look::Icon {
-                    color: if n == current { ICON_DEFAULT } else { ink(n) },
+                    color: ICON_DEFAULT,
                     icon: Icon::Search,
                 },
             ),
             n => (
                 Area::sized(left, middle - 18, *w, 36),
-                Look::label(&n.to_string(), kind(n), ink(n), Align::Center),
+                Look::label(
+                    &n.to_string(),
+                    kind(n),
+                    TEXT_PRIMARY,
+                    Align::Center,
+                ),
             ),
         };
         scene.push(id, area, look);

@@ -66,6 +66,7 @@ use crate::ui::token::LINE_DEFAULT;
 use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_L;
 use crate::ui::token::STROKE_DEFAULT;
+use crate::ui::token::TEXT_DISABLED;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::Type;
 use crate::ui::viewport::Viewport;
@@ -96,8 +97,8 @@ const AFTER: i64 = 16;
 const CUT: i32 = 1;
 /// How far a sheet's grey line and progress mark are set in.
 const INSET: i64 = 60;
-/// The progress mark's dots, darkest first; the last is no token's grey.
-const DOTS: [u8; 3] = [ICON_DEFAULT, ICON_MUTED, 199];
+/// The progress mark's dots, darkest first.
+const DOTS: [u8; 3] = [ICON_DEFAULT, ICON_MUTED, TEXT_DISABLED];
 /// The size of an answer's text, in pixels to the em.
 const TEXT: f32 = 30.0;
 /// The room above an answer's text.

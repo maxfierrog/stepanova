@@ -8,39 +8,40 @@
 
 /* CONSTANTS */
 
-const GREY_10: u8 = 26;
-const GREY_28: u8 = 71;
-const GREY_45: u8 = 115;
-const GREY_55: u8 = 140;
-const GREY_72: u8 = 184;
-const GREY_80: u8 = 204;
-const GREY_88: u8 = 224;
-const GREY_94: u8 = 240;
+/// Marks come in three levels only, all dark enough to read on the panel
+/// at a glance: black, and two greys for what matters less.
+const BLACK: u8 = 0;
+/// The dark grey: secondary text and muted icons.
+const DARK: u8 = 64;
+/// The middle grey: disabled text, outlines and rules, empty fills.
+const MID: u8 = 128;
+/// The ground pages lie on: a surface, never a mark.
+const LIGHT: u8 = 240;
 const WHITE: u8 = 255;
 
 /// `color/fill/inverse`: the instrument in hand, toggles that are on.
-pub(crate) const FILL_INVERSE: u8 = GREY_10;
+pub(crate) const FILL_INVERSE: u8 = BLACK;
 
 /// `color/text/secondary`.
-pub(crate) const TEXT_SECONDARY: u8 = GREY_45;
+pub(crate) const TEXT_SECONDARY: u8 = DARK;
 
 /// `color/icon/default`.
-pub(crate) const ICON_DEFAULT: u8 = GREY_10;
+pub(crate) const ICON_DEFAULT: u8 = BLACK;
 
 /// `color/text/primary`.
-pub(crate) const TEXT_PRIMARY: u8 = GREY_10;
+pub(crate) const TEXT_PRIMARY: u8 = BLACK;
 
 /// `color/text/disabled`.
-pub(crate) const TEXT_DISABLED: u8 = GREY_72;
+pub(crate) const TEXT_DISABLED: u8 = MID;
 
 /// `color/line/default`: unchosen chips, fields, buttons, thumbnails.
-pub(crate) const LINE_DEFAULT: u8 = GREY_80;
+pub(crate) const LINE_DEFAULT: u8 = MID;
 
 /// `color/line/strong`: floaters, cards, panels, chosen options.
-pub(crate) const LINE_STRONG: u8 = GREY_10;
+pub(crate) const LINE_STRONG: u8 = BLACK;
 
 /// `color/line/subtle`: rules, dividers, hints.
-pub(crate) const LINE_SUBTLE: u8 = GREY_88;
+pub(crate) const LINE_SUBTLE: u8 = MID;
 
 /// `color/icon/inverse`: marks on a fill.
 pub(crate) const ICON_INVERSE: u8 = WHITE;
@@ -49,16 +50,16 @@ pub(crate) const ICON_INVERSE: u8 = WHITE;
 pub(crate) const TEXT_INVERSE: u8 = WHITE;
 
 /// `color/fill/empty`: the empty part of levels and bars.
-pub(crate) const FILL_EMPTY: u8 = GREY_88;
+pub(crate) const FILL_EMPTY: u8 = MID;
 
 /// `color/fill/level`: the filled part of levels and bars.
-pub(crate) const FILL_LEVEL: u8 = GREY_28;
+pub(crate) const FILL_LEVEL: u8 = BLACK;
 
 /// `color/icon/muted`.
-pub(crate) const ICON_MUTED: u8 = GREY_55;
+pub(crate) const ICON_MUTED: u8 = DARK;
 
 /// `color/ground`: the ground pages lie on while reading.
-pub(crate) const GROUND: u8 = GREY_94;
+pub(crate) const GROUND: u8 = LIGHT;
 
 /// `color/paper`: surfaces that carry text.
 pub(crate) const PAPER: u8 = WHITE;

@@ -27,6 +27,8 @@ use std::sync::Arc;
 
 use crate::ui::text::Face;
 use crate::ui::text::Line;
+use crate::ui::token::LINE_SUBTLE;
+use crate::ui::token::TEXT_SECONDARY;
 
 /* CONSTANTS */
 
@@ -48,8 +50,6 @@ const HEAVY: f32 = 650.0;
 const HEADING: f32 = 500.0;
 /// The weight of the rest.
 const REGULAR: f32 = 400.0;
-/// The tone of code: 0 is black, 255 white.
-const GREY: u8 = 96;
 /// How many spaces wide a tab's gap is.
 const TAB: f32 = 4.0;
 /// What parts words in a line.
@@ -185,7 +185,10 @@ fn one(
             list(items, *ordered, span, (size, at), marks)
         },
         Block::Code { text, .. } => {
-            let style = Style { tone: GREY, ..body };
+            let style = Style {
+                tone: TEXT_SECONDARY,
+                ..body
+            };
             let room = span.1 - span.0;
             let laid = indented(words(text.trim_end(), style, (at, room)));
             lines(&laid, span, style, marks)
@@ -212,7 +215,10 @@ fn one(
             let tall = stack(blocks, inner, (size, at), marks);
             let bar =
                 Rect::from_xywh(span.0 + 0.3 * size, 0.0, 0.15 * size, tall);
-            marks.extend(bar.map(|area| Mark::Bar { area, tone: 160 }));
+            marks.extend(bar.map(|area| Mark::Bar {
+                area,
+                tone: LINE_SUBTLE,
+            }));
             tall
         },
         Block::Para(text) => {
@@ -327,7 +333,10 @@ fn table(
                     .map(|mark| moved(mark, top)),
             );
             let rule = Rect::from_xywh(left, below, right - left, 1.0);
-            marks.extend(rule.map(|area| Mark::Bar { area, tone: 160 }));
+            marks.extend(rule.map(|area| Mark::Bar {
+                area,
+                tone: LINE_SUBTLE,
+            }));
             below + 0.4 * style.size
         })
 }
@@ -369,7 +378,7 @@ fn pieces(runs: &[Inline], style: Style, at: u32, room: f32) -> Vec<Piece> {
             Inline::Code(text) => words(
                 text,
                 Style {
-                    tone: GREY,
+                    tone: TEXT_SECONDARY,
                     ..style
                 },
                 (at, room),

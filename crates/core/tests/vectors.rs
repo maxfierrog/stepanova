@@ -75,6 +75,7 @@ use stepanova_core::session::Session;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Tier;
 use stepanova_core::session::Turn;
+use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Order;
 use stepanova_core::shelves::Section;
 use stepanova_core::shelves::Shelves;
@@ -555,13 +556,20 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
     if let Some(section) = shelves.section(3) {
         *section = Section {
             title: "Reading".into(),
-            kind: Some(Root::Pdf),
+            filter: Filter::Kind(Root::Pdf),
             order: Order::Title,
             rows: true,
         };
     }
     let shelved = Profile {
         shelves,
+        ..profile.clone()
+    };
+    let hiding = Profile {
+        shelves: Shelves::Section(Section {
+            filter: Filter::Hidden,
+            ..Section::default()
+        }),
         ..profile.clone()
     };
     let sleeping = Profile {
@@ -640,6 +648,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             "pdf spreads tree",
             seal(&arranged(Arrange::Spreads)),
         ),
+        ("hiding profile", seal(&hiding)),
     ]
 }
 
@@ -651,7 +660,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 22;
+const PINNED: u32 = 23;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -690,7 +699,8 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         | "zoned profile"
         | "lit profile"
         | "shelved profile"
-        | "sleeping profile" => { open::<Profile>(bytes) }
+        | "sleeping profile"
+        | "hiding profile" => { open::<Profile>(bytes) }
             .ok()
             .map(|v| seal(&v)),
         "buffer" => open::<Buffer>(bytes)

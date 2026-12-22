@@ -702,7 +702,7 @@ impl App {
                 None
             },
             Report::Stuck(doc, why) => {
-                let entry = doc.and_then(|doc| self.shelf.entry(doc));
+                let entry = doc.and_then(|doc| self.shelf.filed(doc));
                 let what = match entry {
                     Some(entry) => format!("“{}” waits", entry.title),
                     None => "Something waits".to_owned(),
@@ -955,6 +955,9 @@ impl App {
                 let shelves = self.shelf.shelves().clone();
                 self.ports
                     .profile(self.settings.shelve(shelves));
+                let thumbs = self.settings.thumbs();
+                self.shelf
+                    .fill(&self.ports, self.size, thumbs);
                 damage
             },
             Outcome::Drawn(damage) => damage,
@@ -1670,6 +1673,7 @@ mod test {
     use super::*;
 
     use stepanova_core::meta::Root;
+    use stepanova_core::shelves::Filter;
 
     use crate::canvas::reading::Reading;
     use stepanova_core::session;
@@ -1973,18 +1977,25 @@ mod test {
         act(&mut app, Event::Press(blank).into());
         let add = arrange::Id::Divide(1, true);
         touch(&mut app, add);
-        touch(&mut app, arrange::Id::Kind(3, Some(Root::Pdf)));
+        touch(
+            &mut app,
+            arrange::Id::Filter(3, Filter::Kind(Root::Pdf)),
+        );
         let kept = tasks
             .try_iter()
             .filter_map(|task| match task {
                 Task::Profile(mut profile) => {
                     let section = profile.shelves.section(3)?;
-                    Some(section.kind)
+                    Some(section.filter)
                 },
                 _ => None,
             })
             .last();
-        assert_eq!(kept, Some(Some(Root::Pdf)), "as it is made");
+        assert_eq!(
+            kept,
+            Some(Filter::Kind(Root::Pdf)),
+            "as it is made"
+        );
         touch(&mut app, arrange::Id::Done);
         let find = |app: &App, id: arrange::Id| app.scene.find(id.into());
         assert!(find(&app, arrange::Id::Done).is_none());
@@ -2324,7 +2335,7 @@ mod test {
         let fork = app.desk.doc().unwrap();
         assert_ne!(fork, note);
         assert_eq!(app.desk.len(), 1, "the fork holds version 0.1.0");
-        let entry = app.shelf.entry(note).unwrap();
+        let entry = app.shelf.filed(note).unwrap();
         assert_eq!(
             entry.mints.len(),
             1,
@@ -2711,7 +2722,7 @@ mod test {
         let mut meta = app.shelf.filed(doc).unwrap();
         meta.hidden = true;
         app.shelf.file(doc, meta, None);
-        assert!(app.shelf.entry(doc).is_none(), "off the grid");
+        assert!(app.shelf.shown() == 0, "off the grid");
         app.follow(Outcome::Open(doc.into(), None));
         assert_eq!(app.view, View::Note);
         assert_eq!(app.desk.doc(), Some(doc));
@@ -3374,7 +3385,7 @@ mod test {
         let doc = app.desk.doc().unwrap();
         tap(&mut app, Id::from(versions::Id::Close));
         act(&mut app, swiped(Side::Left));
-        let mints = app.shelf.entry(doc).unwrap().mints;
+        let mints = app.shelf.filed(doc).unwrap().mints;
         drop(app);
         let _ = fs::remove_dir_all(dir);
         assert!(
@@ -3422,7 +3433,7 @@ mod test {
         let doc = app.desk.doc().unwrap();
         tap(&mut app, Id::from(versions::Id::Close));
         act(&mut app, swiped(Side::Left));
-        let mint = app.shelf.entry(doc).unwrap().mints[0].clone();
+        let mint = app.shelf.filed(doc).unwrap().mints[0].clone();
         let version = app
             .ports
             .version(mint.head)

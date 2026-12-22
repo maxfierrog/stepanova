@@ -21,6 +21,7 @@ pub(crate) struct Catalog {
     inbound: HashMap<DocID, Vec<Arrival>>,
     entries: BTreeMap<DocID, Meta>,
     recent: Vec<(DocID, Meta)>,
+    hidden: Vec<(DocID, Meta)>,
 }
 
 /* IMPLEMENTATIONS */
@@ -32,6 +33,7 @@ impl Catalog {
             entries: entries.into_iter().collect(),
             inbound: HashMap::new(),
             recent: Vec::new(),
+            hidden: Vec::new(),
         };
         catalog.order();
         catalog
@@ -55,6 +57,11 @@ impl Catalog {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The hidden entries, newest opened first.
+    pub(crate) fn hidden(&self) -> &[(DocID, Meta)] {
+        &self.hidden
     }
 
     /// The visible entries, newest opened first.
@@ -102,14 +109,15 @@ impl Catalog {
 
 impl Catalog {
     fn order(&mut self) {
-        self.recent = self
+        let mut all: Vec<(DocID, Meta)> = self
             .entries
             .iter()
-            .filter(|(_, meta)| !meta.hidden)
             .map(|(doc, meta)| (*doc, meta.clone()))
             .collect();
-        self.recent
-            .sort_by_key(|(_, meta)| Reverse(meta.opened));
+        all.sort_by_key(|(_, meta)| Reverse(meta.opened));
+        (self.hidden, self.recent) = all
+            .into_iter()
+            .partition(|(_, meta)| meta.hidden);
         self.inbound = HashMap::new();
         self.entries
             .iter()
@@ -154,12 +162,7 @@ mod test {
         let before = catalog.change(&[doc(1)], |meta| meta.hidden = true);
         assert!(!before[0].1.hidden);
         assert_eq!(order(&catalog), [doc(2)]);
-        assert!(
-            catalog
-                .get(doc(1))
-                .is_some_and(|m| m.hidden),
-            "kept"
-        );
+        assert_eq!(catalog.hidden()[0].0, doc(1), "kept");
         catalog.remove(doc(1));
         assert!(catalog.get(doc(1)).is_none());
     }

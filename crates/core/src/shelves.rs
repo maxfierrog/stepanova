@@ -34,6 +34,18 @@ pub enum Shelves {
     Split(Box<Split>),
 }
 
+/// Which documents a section shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Filter {
+    /// Those of one kind.
+    Kind(Root),
+    /// Those hidden, which no other shows.
+    Hidden,
+    /// All that are not hidden.
+    #[default]
+    All,
+}
+
 /// What a section's documents are ordered by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Order {
@@ -51,8 +63,8 @@ pub enum Order {
 /// A section of the library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
-    /// The one kind of document it shows; none for all.
-    pub kind: Option<Root>,
+    /// Which documents it shows.
+    pub filter: Filter,
     /// Its title.
     pub title: String,
     /// What its documents are ordered by.
@@ -80,9 +92,9 @@ impl Default for Section {
     fn default() -> Self {
         Self {
             title: "All documents".to_owned(),
+            filter: Filter::All,
             order: Order::Opened,
             rows: false,
-            kind: None,
         }
     }
 }
@@ -214,9 +226,13 @@ impl Decode for Shelves {
 impl Encode for Section {
     fn encode(&self, w: &mut Writer) {
         w.str(&self.title);
-        w.bool(self.kind.is_some());
-        if let Some(kind) = self.kind {
-            w.uint(kind.tag());
+        match self.filter {
+            Filter::Kind(kind) => {
+                w.uint(1);
+                w.uint(kind.tag());
+            },
+            Filter::Hidden => w.uint(2),
+            Filter::All => w.uint(0),
         }
         w.uint(match self.order {
             Order::Created => 1,
@@ -231,9 +247,11 @@ impl Decode for Section {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
             title: r.str()?,
-            kind: match r.bool()? {
-                true => Some(Root::read(r)?),
-                false => None,
+            filter: match r.uint()? {
+                0 => Filter::All,
+                1 => Filter::Kind(Root::read(r)?),
+                2 => Filter::Hidden,
+                _ => return Err(Error::Range),
             },
             order: match r.uint()? {
                 0 => Order::Opened,

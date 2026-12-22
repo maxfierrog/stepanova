@@ -10,6 +10,7 @@
 use std::hash::Hash;
 
 use stepanova_core::meta::Root;
+use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Order;
 use stepanova_core::shelves::Shelves;
 
@@ -35,12 +36,13 @@ use crate::ui::widget;
 
 /* CONSTANTS */
 
-/// The kinds of document a section may show.
-const KINDS: [(Option<Root>, &str); 4] = [
-    (None, "All"),
-    (Some(Root::Canvas), "Notes"),
-    (Some(Root::Pdf), "PDFs"),
-    (Some(Root::Session), "AI sessions"),
+/// The documents a section may show.
+const FILTERS: [(Filter, &str); 5] = [
+    (Filter::All, "All"),
+    (Filter::Kind(Root::Canvas), "Notes"),
+    (Filter::Kind(Root::Pdf), "PDFs"),
+    (Filter::Kind(Root::Session), "AI sessions"),
+    (Filter::Hidden, "Hidden"),
 ];
 /// What its documents may be ordered by.
 const ORDERS: [(Order, &str); 3] = [
@@ -63,7 +65,7 @@ const FOOT: i32 = 28;
 /// separator go by their spots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Id {
-    Kind(u32, Option<Root>),
+    Filter(u32, Filter),
     Divide(u32, bool),
     Order(u32, Order),
     Rows(u32, bool),
@@ -112,15 +114,15 @@ impl Arranging {
                 self.typing.open(false);
                 false
             },
-            Id::Kind(spot, kind) => {
+            Id::Filter(spot, filter) => {
                 let section = shelves.section(spot);
                 section
-                    .filter(|section| section.kind != kind)
+                    .filter(|section| section.filter != filter)
                     .map(|section| {
-                        if section.title == titled(section.kind) {
-                            section.title = titled(kind).to_owned();
+                        if section.title == titled(section.filter) {
+                            section.title = titled(filter).to_owned();
                         }
-                        section.kind = kind;
+                        section.filter = filter;
                     })
                     .is_some()
             },
@@ -237,11 +239,11 @@ impl Arranging {
     }
 }
 
-/// What a section showing `kind` is titled until the person titles it.
-fn titled(kind: Option<Root>) -> &'static str {
-    KINDS
+/// What a section showing `filter` is titled until the person titles it.
+fn titled(filter: Filter) -> &'static str {
+    FILTERS
         .iter()
-        .find(|(shown, _)| kind.is_some() && *shown == kind)
+        .find(|(shown, _)| filter != Filter::All && *shown == filter)
         .map_or("All documents", |(_, name)| name)
 }
 
@@ -272,11 +274,11 @@ where
         TEXT_PRIMARY,
     );
     scene.target(id, field);
-    let kinds = KINDS.map(|(kind, name)| {
+    let filters = FILTERS.map(|(filter, name)| {
         (
-            Id::Kind(spot, kind).into(),
+            Id::Filter(spot, filter).into(),
             name,
-            section.kind == kind,
+            section.filter == filter,
         )
     });
     let orders = ORDERS.map(|(order, name)| {
@@ -293,10 +295,9 @@ where
             section.rows == rows,
         )
     });
-    let (top, step) = (y + TOP.0, TOP.1);
-    chips(scene, (x, top), "Show", &kinds);
-    chips(scene, (x, top + step), "Sort by", &orders);
-    chips(scene, (x, top + 2 * step), "As", &faces);
+    let y = chips(scene, (x, y + TOP.0), wide, ("Show", &filters));
+    let y = chips(scene, (x, y), wide, ("Sort by", &orders));
+    let y = chips(scene, (x, y), wide, ("As", &faces));
     let ways = [
         (
             Id::Divide(spot, false),
@@ -313,31 +314,45 @@ where
     ways.into_iter()
         .filter(|(_, _, live)| *live)
         .fold(x, |x, (id, name, _)| {
-            let at = (x, top + 3 * step + 12);
+            let at = (x, y + 12);
             x + widget::button(scene, I::from(id), at, name) + 16
         });
 }
 
 /// Choice chips from the left, after what they choose, `name`, their row's
-/// top left at `at`.
+/// top left at `x` and `y`, in as many rows as it takes to keep them within
+/// `wide`. Returns where the next row starts.
 fn chips<I>(
     scene: &mut Scene<I>,
     (x, y): (i32, i32),
-    name: &str,
-    options: &[(I, &str, bool)],
-) where
+    wide: i32,
+    (name, options): (&str, &[(I, &str, bool)]),
+) -> i32
+where
     I: Copy + Eq + Hash + From<Id>,
 {
     let id = I::from(Id::Blank);
     let at = Area::sized(x, y + 17, CAPTION, 31);
     widget::text(scene, id, at, name, SMALL, TEXT_SECONDARY);
-    let kind = |chosen| if chosen { BODY_STRONG } else { BODY };
-    let wide: i32 = options
-        .iter()
-        .map(|(_, name, chosen)| widget::measure(name, kind(*chosen)) + 64)
-        .sum();
-    let end = x + CAPTION + wide - 12;
-    widget::choices(scene, (end, y), options);
+    let width = |(_, name, chosen): &(I, &str, bool)| {
+        let kind = if *chosen { BODY_STRONG } else { BODY };
+        widget::measure(name, kind) + 64
+    };
+    let mut used = options.first().map_or(0, width);
+    options
+        .chunk_by(|_, next| {
+            used += width(next);
+            let fits = CAPTION + used - 12 <= wide;
+            if !fits {
+                used = width(next);
+            }
+            fits
+        })
+        .fold(y, |y, row| {
+            let end = x + CAPTION + row.iter().map(width).sum::<i32>() - 12;
+            widget::choices(scene, (end, y), row);
+            y + TOP.1
+        })
 }
 
 /// The separator `bar`, with its grip.
@@ -364,7 +379,10 @@ mod test {
         let changed = Upshot::Changed;
         assert_eq!(tap(Id::Divide(1, true), &mut shelves), changed);
         assert_eq!(
-            tap(Id::Kind(3, Some(Root::Pdf)), &mut shelves),
+            tap(
+                Id::Filter(3, Filter::Kind(Root::Pdf)),
+                &mut shelves
+            ),
             changed
         );
         assert_eq!(
@@ -379,13 +397,16 @@ mod test {
         );
         assert_eq!(tap(Id::Title(3), &mut shelves), Upshot::Drawn);
         tap(Id::Key(Key::Char('!')), &mut shelves);
-        tap(Id::Kind(3, None), &mut shelves);
-        tap(Id::Kind(3, Some(Root::Pdf)), &mut shelves);
+        tap(Id::Filter(3, Filter::All), &mut shelves);
+        tap(
+            Id::Filter(3, Filter::Kind(Root::Pdf)),
+            &mut shelves,
+        );
         let section = shelves.section(3).unwrap();
         assert_eq!(section.title, "PDFs!", "the person's own stays");
         assert_eq!(
-            (section.kind, section.rows),
-            (Some(Root::Pdf), true)
+            (section.filter, section.rows),
+            (Filter::Kind(Root::Pdf), true)
         );
         let (from, to) = (Point::new(800, 1080), Point::new(800, 1400));
         assert!(arranging.drag((from, to), &mut shelves, SIZE));
@@ -421,10 +442,41 @@ mod test {
             "too narrow"
         );
         assert!(shown(&shelves, Id::Divide(2, true)));
-        KINDS
+        FILTERS
             .iter()
-            .for_each(|(kind, name)| {
-                assert!(shown(&shelves, Id::Kind(3, *kind)), "{name}");
+            .for_each(|(filter, name)| {
+                assert!(shown(&shelves, Id::Filter(3, *filter)), "{name}");
+            });
+    }
+
+    #[test]
+    fn the_choices_keep_within_the_least_a_section_may_be() {
+        let mut shelves = Shelves::default();
+        shelves.divide(1, false);
+        shelves.share(1, 433);
+        shelves.divide(2, true);
+        shelves.share(2, 297);
+        let mut scene: Scene<Id> = Scene::new();
+        Arranging::default().view(&mut scene, &shelves, SIZE);
+        let (plots, _) = plots(&shelves, SIZE);
+        let first = plots
+            .iter()
+            .find(|plot| plot.spot == 4)
+            .unwrap();
+        let ids: Vec<Id> = FILTERS
+            .iter()
+            .map(|(filter, _)| Id::Filter(4, *filter))
+            .chain([Id::Rows(4, true), Id::Remove(4)])
+            .collect();
+        ids.iter()
+            .for_each(|id| assert!(scene.find(*id).is_some(), "{id:?}"));
+        scene
+            .nodes()
+            .iter()
+            .filter(|node| ids.contains(&node.id))
+            .for_each(|node| {
+                let kept = node.area.clip(first.inner);
+                assert_eq!(kept, node.area, "{:?}", node.id);
             });
     }
 }

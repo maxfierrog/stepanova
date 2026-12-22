@@ -16,6 +16,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::profile::Open;
+use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Order;
 use stepanova_core::shelves::Section;
 use stepanova_core::shelves::Shelves;
@@ -187,6 +188,7 @@ impl Shelf {
         self.catalog
             .recent()
             .iter()
+            .chain(self.catalog.hidden())
             .map(|(doc, _)| *doc)
             .collect()
     }
@@ -235,14 +237,6 @@ impl Shelf {
         self.catalog.get(doc).cloned()
     }
 
-    /// The catalog entry of `doc`, if the grid shows it.
-    pub(crate) fn entry(&self, doc: DocID) -> Option<Meta> {
-        self.catalog
-            .get(doc)
-            .filter(|meta| !meta.hidden)
-            .cloned()
-    }
-
     /// Files `doc` under `meta`, replacing its old entry, with `picture` as
     /// its preview if there is one.
     pub(crate) fn file(
@@ -282,10 +276,20 @@ impl Shelf {
         size: (i32, i32),
         thumbs: Open,
     ) {
+        let (plots, _) = plots(&self.shelves, size);
+        let hidden = plots
+            .iter()
+            .any(|plot| plot.section.filter == Filter::Hidden);
         let missing: Vec<(DocID, Meta)> = self
             .catalog
             .recent()
             .iter()
+            .chain(
+                self.catalog
+                    .hidden()
+                    .iter()
+                    .filter(|_| hidden),
+            )
             .filter(|(doc, _)| {
                 let drawn = self.previews.contains_key(doc);
                 let skip =
@@ -499,7 +503,7 @@ impl Shelf {
 
     /// Starts a multiselect with `doc`, unless one is in progress.
     pub(crate) fn press(&mut self, doc: DocID) {
-        if self.entry(doc).is_none() {
+        if self.catalog.get(doc).is_none() {
             return;
         }
         if self.select.is_none() {
@@ -510,7 +514,7 @@ impl Shelf {
     /// Selects or deselects `doc`, ending the multiselect once nothing is
     /// selected.
     pub(crate) fn pick(&mut self, doc: DocID) {
-        if self.entry(doc).is_none() {
+        if self.catalog.get(doc).is_none() {
             return;
         }
         let Some(selection) = self.select.as_mut() else {
@@ -742,14 +746,15 @@ impl Shelf {
 
     /// The documents `section` shows, in its order.
     fn stock(&self, section: &Section) -> Vec<(DocID, &Meta)> {
-        let mut stock: Vec<(DocID, &Meta)> = self
-            .catalog
-            .recent()
+        let all = match section.filter {
+            Filter::Hidden => self.catalog.hidden(),
+            _ => self.catalog.recent(),
+        };
+        let mut stock: Vec<(DocID, &Meta)> = all
             .iter()
-            .filter(|(_, meta)| {
-                section
-                    .kind
-                    .is_none_or(|kind| kind == meta.root)
+            .filter(|(_, meta)| match section.filter {
+                Filter::Kind(kind) => kind == meta.root,
+                Filter::Hidden | Filter::All => true,
             })
             .map(|(doc, meta)| (*doc, meta))
             .collect();
@@ -1032,6 +1037,35 @@ mod test {
             ],
             "an untouched Lock toggle changes nothing"
         );
+    }
+
+    #[test]
+    fn a_hidden_document_is_backed_up_and_a_section_of_them_unhides_it() {
+        let size = (1620, 2160);
+        let (mut shelf, ports, _tasks) = shelf();
+        let toggle = |shelf: &mut Shelf| {
+            shelf.press(DOC);
+            shelf.choose(select::Id::Toggle(Action::Hide), &ports);
+            shelf.choose(select::Id::Done, &ports);
+        };
+        let shown = |shelf: &Shelf| {
+            let mut scene: Scene<Id> = Scene::new();
+            shelf.view(&mut scene, size);
+            scene
+                .find(Id::Grid(grid::Id::Doc(DOC)))
+                .is_some()
+        };
+        toggle(&mut shelf);
+        assert!(!shown(&shelf), "off the grid");
+        assert_eq!(shelf.docs(), [DOC], "but still backed up");
+        shelf.shelves = Shelves::Section(Section {
+            filter: Filter::Hidden,
+            ..Section::default()
+        });
+        assert!(shown(&shelf), "in a section of the hidden");
+        toggle(&mut shelf);
+        assert!(!shown(&shelf), "hidden no more");
+        assert_eq!(shelf.shown(), 1);
     }
 
     #[test]

@@ -192,7 +192,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 22. It is bumped by every change to any encoder, and
+`codec::REVISION` is 23. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -226,8 +226,9 @@ keep. The store's `FORMAT` line carries it.
 |          | `LOCKED`)                                                   |
 | 21       | the library's sections (`Profile` `SHELVES`)                |
 | 22       | when the tablet sleeps by itself (`Profile` `SLEEPS`)       |
+| 23       | a section of hidden documents (`Profile` `SHELVES`)         |
 
-The device store opens revisions 1 to 21 unchanged (`READS` in
+The device store opens revisions 1 to 22 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -780,12 +781,12 @@ until the person makes another. Unknown tags are kept.
 
 `SHELVES` is how the library is divided (`core::shelves`), written unless it
 is one section, "All documents". A part is a `bool`: false, then a section,
-its title `str`, whether it shows one kind of document `bool` and if so that
-kind's root body tag `uint`, its order `uint` (0 last opened, 1 last created,
-2 title) and whether it shows rows `bool`; or true, then a split, whether the
-second part is below the first `bool`, how much the first takes `uint` (of
-1,000, held within 100 and 900), and its two parts. A part more than 8 deep
-is refused.
+its title `str`, which documents it shows `uint` (0 all but the hidden, 1 one
+kind, whose root body tag `uint` follows, 2 the hidden), its order `uint` (0
+last opened, 1 last created, 2 title) and whether it shows rows `bool`; or
+true, then a split, whether the second part is below the first `bool`, how
+much the first takes `uint` (of 1,000, held within 100 and 900), and its two
+parts. A part more than 8 deep is refused.
 
 ## Content digests
 
@@ -914,16 +915,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 22:
+revision, `blake3`, and a newline. At revision 23:
 
 ```
-stepanova-store 1 22 blake3
+stepanova-store 1 23 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-21 | rewritten for 22, then opens |
+| the line for a revision in `READS`, 1-22 | rewritten for 23, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 

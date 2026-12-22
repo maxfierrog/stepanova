@@ -53,8 +53,11 @@ const PASSWORD: Type = Type::new(40.0, 400.0).exact();
 pub(super) const FOOT: i32 = 144;
 /// How far a network's ring reaches past its row on each side.
 const REACH: i32 = 24;
-/// How much further apart those known and the others are.
-const PART: i32 = 26;
+/// How far a rule is from the row above it and the one below: a ring in a
+/// row is as far from it as the switch is.
+const EDGE: i32 = 32;
+/// How much further apart those known and the others are: a rule parts them.
+const PART: i32 = EDGE + 2 + EDGE;
 /// How far apart networks are.
 const ROW: i32 = 80;
 /// How wide the bars of a signal are together.
@@ -281,21 +284,21 @@ impl Wifi {
         let (state, news) = self.state(link, seeks);
         let color = if news { TEXT_PRIMARY } else { TEXT_SECONDARY };
         widget::text(scene, id, at, &state, BODY, color);
-        rule(scene, id, (y + 105, right));
+        rule(scene, id, (y + 90, right));
         let now = self.now(link, seeks);
         match &self.page {
             Page::Known(name, gone) => {
-                self.known(scene, (y + 171, right), name, *gone);
+                self.known(scene, (y + 156, right), name, *gone);
             },
             Page::Password(name) => {
-                self.password(scene, (y + 171, right), name);
+                self.password(scene, (y + 156, right), name);
                 let key = |key| I::from(Id::Key(key));
                 self.typing
                     .view(scene, size, "Join", key);
             },
             Page::List if on => {
                 let floor = size.1 - FOOT - 16;
-                self.list(scene, (y + 163, right, floor), now);
+                self.list(scene, (y + 116 + EDGE, right, floor), now);
             },
             Page::List => {},
         }
@@ -571,7 +574,7 @@ impl Wifi {
                 self.row(scene, (y, right), (n, network), now);
             });
         if parts {
-            let y = y + ROW * (self.head - self.skip) as i32 + PART / 2 - 1;
+            let y = y + ROW * (self.head - self.skip) as i32 + EDGE;
             let area = Area::sized(LEFT, y, right - LEFT, 2);
             widget::divider(scene, Id::Air.into(), area);
         }

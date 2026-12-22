@@ -381,9 +381,8 @@ impl Editor {
             return Upshot::Drawn;
         }
         if long.is_none() {
-            let items = Vec::new();
             self.panels
-                .push(Panel { items, edge });
+                .push(Panel::new(Vec::new(), edge));
         }
         taken
             .from
@@ -717,10 +716,7 @@ mod test {
     #[test]
     fn the_last_panel_stays_and_a_full_one_takes_no_more() {
         let mut editor = editor(None);
-        let panel = |edge, n| Panel {
-            items: vec![Item::Undo; n],
-            edge,
-        };
+        let panel = |edge, n| Panel::new(vec![Item::Undo; n], edge);
         editor.panels = vec![panel(Edge::Top, 1)];
         editor.touch(panels::Id::Item(Edge::Top, 0));
         editor.tap(Id::Item(Item::Undo));

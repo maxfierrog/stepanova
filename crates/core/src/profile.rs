@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use crate::codec::Decode;
 use crate::codec::Encode;
+use crate::codec::Error;
 use crate::codec::Ext;
 use crate::codec::Kind;
 use crate::codec::Object;
@@ -142,7 +143,11 @@ pub struct Layout {
 pub struct Docked {
     /// Its items, in order.
     pub items: Vec<u16>,
-    /// The edge it docks to.
+    /// How far along the edge it is, in thousandths of the room it has to
+    /// move, from the top or the left; none if the person left it where the
+    /// design puts it.
+    pub place: Option<u16>,
+    /// The edge it docks to, at most 3.
     pub edge: u8,
 }
 
@@ -388,16 +393,25 @@ record!(Layout { root, panels });
 
 impl Encode for Docked {
     fn encode(&self, w: &mut Writer) {
-        w.uint(u64::from(self.edge));
+        let place = self
+            .place
+            .map_or(0, |place| u64::from(place) + 1);
+        w.uint((place << 2) | u64::from(self.edge & 3));
         w.put(&self.items);
     }
 }
 
 impl Decode for Docked {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let at: u32 = r.small()?;
+        let place = match at >> 2 {
+            0 => None,
+            place => Some(u16::try_from(place - 1).map_err(|_| Error::Range)?),
+        };
         Ok(Docked {
-            edge: r.small()?,
+            edge: (at & 3) as u8,
             items: r.get()?,
+            place,
         })
     }
 }

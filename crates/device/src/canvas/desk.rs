@@ -131,9 +131,9 @@ pub(crate) struct Desk {
     kit: Kit,
 }
 
-/// The panel in hand: the edge it is docked to, and the point of the screen
-/// it is over, once it moved.
-pub(crate) type Carried = (Edge, Option<Point>);
+/// The panel in hand: the edge it is docked to, and the points of the
+/// screen the finger took hold of it at and is at, once it moved.
+pub(crate) type Carried = (Edge, Option<(Point, Point)>);
 
 /* ENUMERATIONS */
 
@@ -1128,17 +1128,17 @@ impl Desk {
         })
     }
 
-    /// The panels with the one on `from` docked where `to`, a point on a
-    /// `size` screen, is nearest; none if it is there already or does not
-    /// fit there.
+    /// The panels with the one on `from`, that a finger took hold of at
+    /// `start` on a `size` screen, let go of at `to`; none if that moves
+    /// nothing.
     pub(crate) fn docked(
         &self,
         from: Edge,
-        to: Point,
+        (start, to): (Point, Point),
         size: (i32, i32),
     ) -> Option<Vec<Panel>> {
-        let edge = panels::nearest(&self.kit, to, size);
-        panels::docked(&self.panels, from, edge)
+        let kit = (&self.kit, self.panels.as_slice());
+        panels::docked(size, kit, &self.state(), from, (start, to))
     }
 
     /// Where the panel on `edge` shows on a `size` screen, or would, open.
@@ -1165,10 +1165,13 @@ impl Desk {
     }
 
     /// Opens the panel on `from`, about to be docked where `to` is nearest
-    /// on a `size` screen, and the one there, if either is shut.
+    /// on a `size` screen, and the one there, if either is shut and they are
+    /// not the same.
     pub(crate) fn unshut(&mut self, from: Edge, to: Point, size: (i32, i32)) {
-        let edge = panels::nearest(&self.kit, to, size);
-        self.kit.panels.open([from, edge]);
+        let edge = panels::nearest(&self.kit, from, to, size);
+        if edge != from {
+            self.kit.panels.open([from, edge]);
+        }
     }
 
     /// The places of the panels on a `size` screen, with the one in hand.
@@ -1178,7 +1181,7 @@ impl Desk {
     {
         let moved = self
             .carried
-            .and_then(|(edge, at)| self.docked(edge, at?, size));
+            .and_then(|(edge, path)| self.docked(edge, path?, size));
         let panels = moved
             .as_deref()
             .unwrap_or(&self.panels);

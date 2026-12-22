@@ -94,6 +94,15 @@ const CORNER: i32 = STATUS.0 + 2 * INSET.0 + 14;
 const OUTLINE: i32 = 2;
 /// The least a panel on a side keeps from the top and the bottom.
 const CLEAR: i32 = 8;
+/// The least one on the right keeps from the top, where the status
+/// indicator is, and one at the top from the sides, where other panels
+/// are.
+const UNDER: i32 = STATUS.1 + INSET.1 + 14 + CLEAR;
+const BESIDE: i32 = 96;
+/// How near where the design puts it a panel let go of goes back there.
+const HOME: i32 = 24;
+/// How finely a panel's place along its edge is kept.
+const PARTS: i32 = 1000;
 const TAB: i32 = 40;
 
 /* ENUMERATIONS */
@@ -258,6 +267,17 @@ pub(crate) struct Editing {
     pub(crate) placing: bool,
 }
 
+/// Where along the edge it is seen on a panel can be, shut to its items: it
+/// is `long`, starts no nearer the top or the left than `first`, ends by
+/// `end`, and starts at `home` until it is moved.
+#[derive(Clone, Copy)]
+struct Track {
+    first: i32,
+    long: i32,
+    home: i32,
+    end: i32,
+}
+
 /// A panel laid out on the screen: what it shows and where, its frame, and
 /// the edge it is seen on.
 struct Laid<'a> {
@@ -291,12 +311,14 @@ pub(crate) struct Panels {
     shut: u8,
 }
 
-/// A panel as it is arranged: its items in order, and the edge the
-/// design docks it to for a right hand, which also names it: an edge has
-/// one panel at most.
+/// A panel as it is arranged: its items in order, how far along its edge
+/// the person put it, in thousandths of the room it has there, if they did,
+/// and the edge the design docks it to for a right hand, which also names
+/// it: an edge has one panel at most.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Panel {
     pub(crate) items: Vec<Item>,
+    pub(crate) place: Option<u16>,
     pub(crate) edge: Edge,
 }
 
@@ -465,8 +487,13 @@ pub(crate) fn view<I>(
                     .all(|p| p.edge != *edge)
         })
         .for_each(|edge| {
-            let items = Vec::new();
-            draw(scene, size, kit, &Panel { items, edge }, state);
+            draw(
+                scene,
+                size,
+                kit,
+                &Panel::new(Vec::new(), edge),
+                state,
+            );
         });
 }
 
@@ -511,7 +538,7 @@ pub(crate) fn arranged(root: Root) -> Vec<Panel> {
     [markup, (Edge::Top, edit), (Edge::Right, own)]
         .into_iter()
         .filter(|(_, items)| !items.is_empty())
-        .map(|(edge, items)| Panel { items, edge })
+        .map(|(edge, items)| Panel::new(items, edge))
         .collect()
 }
 
@@ -534,39 +561,72 @@ pub(crate) fn completed(mut panels: Vec<Panel>, root: Root) -> Vec<Panel> {
     panels
 }
 
-/// The edge nearest `to` on a `size` screen, never the bottom, as the
-/// design names it, for the hand `kit` writes with.
-pub(crate) fn nearest(kit: &Kit, to: Point, size: (i32, i32)) -> Edge {
+/// The edge a panel on `from` goes to when it is let go of at `to` on a
+/// `size` screen, as the design names it, for the hand `kit` writes with:
+/// its own while the finger keeps along it, up to the corners, and
+/// otherwise the nearest, never the bottom.
+pub(crate) fn nearest(
+    kit: &Kit,
+    from: Edge,
+    to: Point,
+    size: (i32, i32),
+) -> Edge {
     let gaps = [
         (to.x, Edge::Left),
         (size.0 - to.x, Edge::Right),
         (to.y, Edge::Top),
-    ];
-    let (_, shown) = gaps
-        .into_iter()
-        .min_by_key(|(gap, _)| *gap)
-        .unwrap_or((0, Edge::Left));
-    side(kit, shown)
+    ]
+    .map(|(gap, shown)| (gap, side(kit, shown)));
+    let along = gaps
+        .iter()
+        .any(|(gap, edge)| *edge == from && *gap < BESIDE);
+    match along {
+        true => from,
+        false => gaps
+            .into_iter()
+            .min_by_key(|(gap, _)| *gap)
+            .map_or(from, |(_, edge)| edge),
+    }
 }
 
-/// `panels` with the one on `from` docked to `edge`: at the end of the
-/// panel already there, if any. None if it is there already, or that panel
-/// would run off the screen.
+/// `panels`, as they show on a `size` screen, with the one on `from` where
+/// a finger that took hold of it at `start` let go of it at `to`: as far
+/// along its edge as it was dragged, or, if another is nearer, docked there,
+/// at the end of the panel on it, if any. None if it is there already, or
+/// that panel would run off the screen.
 pub(crate) fn docked(
-    panels: &[Panel],
+    size: (i32, i32),
+    (kit, panels): (&Kit, &[Panel]),
+    state: &State<'_>,
     from: Edge,
-    edge: Edge,
+    (start, to): (Point, Point),
 ) -> Option<Vec<Panel>> {
+    let edge = nearest(kit, from, to, size);
     let (moving, mut rest): (Vec<Panel>, Vec<Panel>) = panels
         .iter()
         .cloned()
         .partition(|panel| panel.edge == from);
-    let items = moving.into_iter().next()?.items;
-    merge(&mut rest, Panel { items, edge });
+    let was = moving.into_iter().next()?;
+    let moved = Panel {
+        edge,
+        ..was.clone()
+    };
+    let track = Track::of(size, kit, &moved, state);
+    let along = |p: Point| match edge.axis() {
+        Axis::Horizontal => p.x,
+        Axis::Vertical => p.y,
+    };
+    let at = match edge == from {
+        true => track.start(was.place) + along(to) - along(start),
+        false => along(to) - track.long / 2,
+    };
+    let place = track.place(at);
+    let still = edge == from && place == was.place;
+    merge(&mut rest, Panel { place, ..moved });
     let fits = rest
         .iter()
         .all(|panel| panel.items.len() <= LONGEST);
-    (edge != from && fits).then_some(rest)
+    (!still && fits).then_some(rest)
 }
 
 /// Adds `panel` to `panels`, its items at the end of the panel on its
@@ -623,8 +683,8 @@ fn draw<I>(
 /// can use, and the parameters of the instrument in hand; or, while it is
 /// edited, every item, between the places the one in hand can go. Opening
 /// the parameters moves no item from under the finger, unless the panel
-/// would leave the screen: they follow the items, or come before them where
-/// the panel ends at the corner.
+/// would leave the screen: they follow the items, or come before them if
+/// there is too little room after them and more before.
 fn laid<'a>(
     size: (i32, i32),
     kit: &Kit,
@@ -633,37 +693,46 @@ fn laid<'a>(
 ) -> Laid<'a> {
     let edge = side(kit, panel.edge);
     let axis = panel.edge.axis();
-    let stack = |slots: &[Slot]| {
-        let sizes: Vec<(f32, f32)> = slots
-            .iter()
-            .map(|slot| slot.size(axis))
-            .collect();
-        Stack::new(axis, widget::PAD, widget::GAP, &sizes)
-    };
     let mut slots = vec![Slot::Grip];
     slots.extend(listed(panel, state));
-    let shut = stack(&slots).size;
     let mut options = match state.editing {
         None => extension(panel, kit, state),
         Some(_) => Vec::new(),
     };
-    match (edge, kit.hand) {
-        (Edge::Top, Hand::Right) if !options.is_empty() => {
+    let track = Track::of(size, kit, panel, state);
+    let start = track.start(panel.place);
+    let added = lengths(&options, axis);
+    let (before, after) = (
+        start - track.first,
+        track.end - start - track.long,
+    );
+    let start = match added > after && before > after {
+        false => {
+            slots.extend(options);
+            start
+        },
+        true => {
             options.rotate_left(1);
             slots.splice(1..1, options);
+            start - added
         },
-        _ => slots.extend(options),
-    }
-    let stack = stack(&slots);
+    };
+    let stack = Stack::new(
+        axis,
+        widget::PAD,
+        widget::GAP,
+        &sizes(&slots, axis),
+    );
     let (w, h) = stack.size;
-    let down = ((size.1 - shut.1) / 2)
-        .min(size.1 - h - CLEAR)
-        .max(CLEAR);
-    let (x, y) = match (edge, kit.hand) {
-        (Edge::Top, Hand::Right) => (size.0 - CORNER - w, -OUTLINE),
-        (Edge::Top, Hand::Left) => (CORNER, -OUTLINE),
-        (Edge::Right, _) => (size.0 - w + OUTLINE, down),
-        (Edge::Left, _) => (-OUTLINE, down),
+    let at = |long| {
+        start
+            .max(track.first)
+            .min(track.end - long)
+    };
+    let (x, y) = match edge {
+        Edge::Right => (size.0 - w + OUTLINE, at(h)),
+        Edge::Left => (-OUTLINE, at(h)),
+        Edge::Top => (at(w), -OUTLINE),
     };
     Laid {
         frame: Area::sized(x, y, w, h),
@@ -671,6 +740,26 @@ fn laid<'a>(
         slots,
         edge,
     }
+}
+
+/// How large `slots` are in a panel that runs along `axis`.
+fn sizes(slots: &[Slot], axis: Axis) -> Vec<(f32, f32)> {
+    slots
+        .iter()
+        .map(|slot| slot.size(axis))
+        .collect()
+}
+
+/// How much longer `slots` make a panel that runs along `axis`.
+fn lengths(slots: &[Slot], axis: Axis) -> i32 {
+    let long: f32 = sizes(slots, axis)
+        .into_iter()
+        .map(|(w, h)| match axis {
+            Axis::Horizontal => w + widget::GAP,
+            Axis::Vertical => h + widget::GAP,
+        })
+        .sum();
+    long.round() as i32
 }
 
 /// The items `panel` shows: those the note can use; or, while the panels
@@ -817,7 +906,77 @@ impl Edge {
     }
 }
 
+impl Track {
+    /// Where `panel` can be along its edge on a `size` screen: from corner
+    /// to corner, clear of the status indicator and of the panels on other
+    /// edges. The design puts one on a side in its middle, and one at the
+    /// top by the corner on the side of the writing hand.
+    fn of(
+        size: (i32, i32),
+        kit: &Kit,
+        panel: &Panel,
+        state: &State<'_>,
+    ) -> Self {
+        let axis = panel.edge.axis();
+        let mut slots = vec![Slot::Grip];
+        slots.extend(listed(panel, state));
+        let (w, h) = Stack::new(
+            axis,
+            widget::PAD,
+            widget::GAP,
+            &sizes(&slots, axis),
+        )
+        .size;
+        let (long, first, end) = match side(kit, panel.edge) {
+            Edge::Right => (h, UNDER, size.1 - CLEAR),
+            Edge::Left => (h, CLEAR, size.1 - CLEAR),
+            Edge::Top => (w, BESIDE, size.0 - CORNER),
+        };
+        let home = match (axis, kit.hand) {
+            (Axis::Horizontal, Hand::Right) => end - long,
+            (Axis::Horizontal, Hand::Left) => CORNER,
+            (Axis::Vertical, _) => (size.1 - long) / 2,
+        };
+        Self {
+            first,
+            long,
+            home,
+            end,
+        }
+    }
+
+    /// How far the panel can move.
+    fn room(&self) -> i32 {
+        (self.end - self.first - self.long).max(1)
+    }
+
+    /// Where a panel at `place` starts.
+    fn start(&self, place: Option<u16>) -> i32 {
+        place.map_or(self.home, |place| {
+            let parts = i32::from(place).min(PARTS);
+            self.first + (self.room() * parts + PARTS / 2) / PARTS
+        })
+    }
+
+    /// The place of a panel let go of where it would start at `at`: none if
+    /// that is about where the design puts it.
+    fn place(&self, at: i32) -> Option<u16> {
+        let along = (at - self.first).clamp(0, self.room());
+        let home = (self.first + along - self.home).abs() < HOME;
+        (!home).then_some((along * PARTS / self.room()) as u16)
+    }
+}
+
 impl Panel {
+    /// A panel of `items` where the design puts it on `edge`.
+    pub(crate) fn new(items: Vec<Item>, edge: Edge) -> Self {
+        Self {
+            place: None,
+            items,
+            edge,
+        }
+    }
+
     /// The panel `docked` keeps, if it names an edge: its items this
     /// build does not know left out.
     pub(crate) fn kept(docked: &Docked) -> Option<Self> {
@@ -832,7 +991,11 @@ impl Panel {
             .iter()
             .filter_map(|code| Item::of(*code))
             .collect();
-        Some(Self { items, edge })
+        Some(Self {
+            place: docked.place,
+            items,
+            edge,
+        })
     }
 
     /// The panel as a preset keeps it.
@@ -847,7 +1010,11 @@ impl Panel {
             .iter()
             .map(|item| item.code())
             .collect();
-        Docked { items, edge }
+        Docked {
+            place: self.place,
+            items,
+            edge,
+        }
     }
 }
 
@@ -1438,10 +1605,48 @@ mod test {
         assert_eq!(Item::of(19), None);
     }
 
+    const SIZE: (i32, i32) = (1620, 2160);
+
+    /// `panels` once the one on `from` is dragged from `start` to `to`.
+    fn dragged(
+        panels: &[Panel],
+        from: Edge,
+        (start, to): (Point, Point),
+    ) -> Option<Vec<Panel>> {
+        let buffer = Buffer::default();
+        let kit = Kit::default();
+        let state = shown(&buffer);
+        docked(SIZE, (&kit, panels), &state, from, (start, to))
+    }
+
+    fn shown(buffer: &Buffer) -> State<'_> {
+        State {
+            pages: Some((1, 9)),
+            editing: None,
+            agent: None,
+            past: false,
+            buffer,
+        }
+    }
+
+    /// Where the panel of `panels` on `edge` shows with `kit`.
+    fn framed(kit: &Kit, panels: &[Panel], edge: Edge) -> Area {
+        let buffer = Buffer::default();
+        frame(SIZE, (kit, panels), &shown(&buffer), edge).unwrap()
+    }
+
     #[test]
     fn a_panel_docks_at_an_edge_or_merges_if_both_fit() {
+        let at = |edge| match edge {
+            Edge::Left => Point::new(20, 1000),
+            Edge::Right => Point::new(1600, 1000),
+            Edge::Top => Point::new(800, 20),
+        };
+        let dock = |panels: &[Panel], from, to| {
+            dragged(panels, from, (at(from), at(to)))
+        };
         let note = arranged(Root::Canvas);
-        let merged = docked(&note, Edge::Left, Edge::Top).unwrap();
+        let merged = dock(&note, Edge::Left, Edge::Top).unwrap();
         assert_eq!(merged.len(), 1, "one panel: {merged:?}");
         assert_eq!(merged[0].items.len(), 9);
         assert_eq!(
@@ -1449,39 +1654,132 @@ mod test {
             Item::Tool(Tool::Pen),
             "at the end"
         );
-        let moved = docked(&note, Edge::Left, Edge::Right).unwrap();
+        let moved = dock(&note, Edge::Left, Edge::Right).unwrap();
         assert_eq!(moved[1].edge, Edge::Right, "{moved:?}");
-        assert_eq!(
-            docked(&note, Edge::Left, Edge::Left),
-            None,
-            "there"
-        );
-        let book = docked(&arranged(Root::Pdf), Edge::Left, Edge::Top);
-        let full = docked(&book.unwrap(), Edge::Right, Edge::Top);
+        assert_eq!(dock(&note, Edge::Left, Edge::Left), None, "there");
+        let book = dock(&arranged(Root::Pdf), Edge::Left, Edge::Top);
+        let full = dock(&book.unwrap(), Edge::Right, Edge::Top);
         assert_eq!(full, None, "it would run off the screen");
     }
 
     #[test]
+    fn a_panel_goes_along_its_edge_as_far_as_it_is_dragged() {
+        let kit = Kit::default();
+        let book = arranged(Root::Pdf);
+        let slid = |edge, (dx, dy)| {
+            let start = framed(&kit, &book, edge)
+                .bounds()
+                .map(|(x, y, ..)| Point::new(x + 20, y + 20))
+                .unwrap();
+            let to = Point::new(start.x + dx, start.y + dy);
+            let panels = dragged(&book, edge, (start, to))?;
+            assert_eq!(panels.len(), 3, "none is merged");
+            let (was, is) = (
+                framed(&kit, &book, edge),
+                framed(&kit, &panels, edge),
+            );
+            let ((x, y, ..), (nx, ny, ..)) =
+                (was.bounds().unwrap(), is.bounds().unwrap());
+            Some((nx - x, ny - y))
+        };
+        let near = |by: Option<(i32, i32)>, (dx, dy): (i32, i32)| {
+            let (x, y) = by.unwrap();
+            assert!(
+                (x - dx).abs() < 3 && (y - dy).abs() < 3,
+                "{x} {y}"
+            );
+        };
+        near(slid(Edge::Left, (0, 300)), (0, 300));
+        near(slid(Edge::Left, (30, -400)), (0, -400));
+        near(slid(Edge::Right, (0, 200)), (0, 200));
+        near(slid(Edge::Top, (-500, 0)), (-500, 0));
+        assert_eq!(slid(Edge::Left, (0, 10)), None, "hardly moved");
+        let far = |edge, by| {
+            let start = framed(&kit, &book, edge)
+                .bounds()
+                .map(|(x, y, ..)| Point::new(x + 20, y + 20))
+                .unwrap();
+            let to = Point::new(start.x, start.y + by);
+            let panels = dragged(&book, edge, (start, to)).unwrap();
+            framed(&kit, &panels, edge)
+                .bounds()
+                .unwrap()
+        };
+        let (_, top, ..) = far(Edge::Left, -940);
+        assert_eq!(top, CLEAR, "up to the corner");
+        let (.., low) = far(Edge::Left, 1100);
+        assert!(
+            (low + 1 + CLEAR - 2160).abs() < 2,
+            "or down: {low}"
+        );
+        let (_, top, ..) = far(Edge::Right, -830);
+        assert_eq!(top, UNDER, "under the status indicator");
+    }
+
+    #[test]
+    fn a_panel_dragged_back_is_where_the_design_puts_it() {
+        let kit = Kit::default();
+        let note = arranged(Root::Canvas);
+        let at = |y| Point::new(20, y);
+        let down = dragged(&note, Edge::Left, (at(1000), at(1500))).unwrap();
+        assert!(
+            down.iter()
+                .any(|panel| panel.place.is_some())
+        );
+        let mut back =
+            dragged(&down, Edge::Left, (at(1500), at(1010))).unwrap();
+        back.sort_by_key(|panel| panel.edge.bit());
+        let mut first = note.clone();
+        first.sort_by_key(|panel| panel.edge.bit());
+        assert_eq!(back, first);
+        let kept: Vec<Panel> = down
+            .iter()
+            .filter_map(|panel| Panel::kept(&panel.docked()))
+            .collect();
+        assert_eq!(kept, down, "and is kept where it is put");
+        let mut open = kit;
+        open.tap(Id::Tool(Tool::Pen));
+        let low = dragged(&note, Edge::Left, (at(1000), at(2100))).unwrap();
+        let pen = |kit: &Kit| {
+            let mut scene = Scene::new();
+            let buffer = Buffer::default();
+            view(&mut scene, SIZE, (kit, &low), &shown(&buffer));
+            scene
+                .find(Id::Tool(Tool::Pen))
+                .unwrap()
+        };
+        let moved = pen(&kit).gap(pen(&open));
+        assert!(moved < 2.0, "still under the finger: {moved}");
+    }
+
+    #[test]
     fn the_nearest_edge_is_the_designs_for_the_writing_hand() {
-        let near = |hand, x, y| {
+        let near = |hand, from, x, y| {
             let kit = Kit {
                 hand,
                 ..Kit::default()
             };
-            nearest(&kit, Point::new(x, y), (1620, 2160))
+            nearest(&kit, from, Point::new(x, y), SIZE)
         };
-        assert_eq!(near(Hand::Right, 20, 1000), Edge::Left);
+        let (left, right) = (Hand::Left, Hand::Right);
+        assert_eq!(near(right, Edge::Top, 20, 1000), Edge::Left);
         assert_eq!(
-            near(Hand::Left, 20, 1000),
+            near(left, Edge::Top, 20, 1000),
             Edge::Right,
             "mirrored"
         );
-        assert_eq!(near(Hand::Left, 800, 30), Edge::Top);
+        assert_eq!(near(left, Edge::Right, 800, 30), Edge::Top);
         assert_eq!(
-            near(Hand::Right, 900, 2150),
+            near(right, Edge::Top, 900, 2150),
             Edge::Right,
             "no bottom"
         );
+        assert_eq!(
+            near(right, Edge::Left, 60, 20),
+            Edge::Left,
+            "along its own, into the corner"
+        );
+        assert_eq!(near(right, Edge::Left, 200, 20), Edge::Top);
     }
 
     #[test]
@@ -1490,10 +1788,7 @@ mod test {
         let session = completed(note.clone(), Root::Session);
         assert_eq!(session, arranged(Root::Session), "sent questions");
         assert_eq!(completed(note.clone(), Root::Canvas), note);
-        let only = vec![Panel {
-            items: vec![Item::Prompt],
-            edge: Edge::Top,
-        }];
+        let only = vec![Panel::new(vec![Item::Prompt], Edge::Top)];
         assert_eq!(
             completed(only.clone(), Root::Session),
             only,
@@ -1551,7 +1846,7 @@ mod test {
             .flat_map(|edge| sizes.map(|size| (edge, size)))
             .for_each(|(edge, size)| {
                 let items = vec![Item::Tool(Tool::Pen); LONGEST];
-                let panel = [Panel { items, edge }];
+                let panel = [Panel::new(items, edge)];
                 held.into_iter()
                     .for_each(|editing| {
                         let state = State {

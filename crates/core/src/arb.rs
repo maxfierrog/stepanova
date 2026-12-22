@@ -399,8 +399,8 @@ fn profile() -> impl Strategy<Value = Profile> {
     let hand = prop_oneof![Just(Hand::Right), Just(Hand::Left)];
     let panels = || {
         let items = vec(any::<u16>(), 0..6);
-        let docked = (any::<u8>(), items)
-            .prop_map(|(edge, items)| Docked { items, edge });
+        let docked = (0..4u8, any::<Option<u16>>(), items)
+            .prop_map(|(edge, place, items)| Docked { items, place, edge });
         vec(docked, 0..4)
     };
     let preset = (any::<u16>(), ".{0,12}", panels())

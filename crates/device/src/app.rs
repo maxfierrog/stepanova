@@ -590,10 +590,17 @@ impl App {
         }
     }
 
-    /// A quick touch at `at` while the pen was near: a tap if it lands on
-    /// anything that answers one, and otherwise likely a palm's.
+    /// A quick touch at `at` while the pen was near: likely the other
+    /// hand's if it lands on an instrument, Undo or Redo, which it then
+    /// taps, and otherwise a palm's, which does nothing: least of all send
+    /// a question.
     fn dab(&mut self, at: Point) -> Damage {
-        self.hit(at)?;
+        let Some(Id::Canvas(desk::Id::Panel(
+            panels::Id::Tool(_) | panels::Id::Undo | panels::Id::Redo,
+        ))) = self.hit(at)
+        else {
+            return None;
+        };
         self.tap(at)
     }
 
@@ -1640,6 +1647,17 @@ mod test {
         assert_eq!(app.desk.len(), 1);
         act(&mut app, Event::Dab(UNDO).into());
         assert_eq!(app.desk.len(), 0, "undone by the other hand");
+        let grip = Id::from(panels::Id::Grip(Edge::Left));
+        let grip = app
+            .scene
+            .find(grip)
+            .expect("a grip");
+        act(&mut app, Event::Dab(grip).into());
+        let still = Id::from(panels::Id::Tool(Tool::Pen));
+        assert!(
+            app.scene.find(still).is_some(),
+            "nothing else answers"
+        );
     }
 
     #[test]

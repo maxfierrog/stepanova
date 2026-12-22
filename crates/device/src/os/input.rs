@@ -78,6 +78,9 @@ const HOVER: Duration = Duration::from_secs(3);
 /// The longest a touch may last to count as a finger's while the pen is
 /// near: palms rest.
 const DAB: Duration = Duration::from_millis(250);
+/// How long after the pen touched the screen its hand still counts as
+/// writing: no touch is a finger's then, however quick.
+const WRITES: Duration = Duration::from_millis(500);
 /// A wait with no end.
 const FOREVER: Duration = Duration::MAX;
 /// How often a gesture is told while the fingers still move.
@@ -208,10 +211,12 @@ struct Touch {
 
 /// Whether the pen is near the screen, as its reader last saw it, for the
 /// touchscreen's reader: the time of its last event, in milliseconds of
-/// the monotonic clock, and whether it was then in range.
+/// the monotonic clock, whether it was then in range, and when it last
+/// touched the screen.
 #[derive(Default)]
 struct Near {
     range: AtomicBool,
+    wrote: AtomicU64,
     seen: AtomicU64,
 }
 
@@ -330,12 +335,26 @@ impl Source {
 }
 
 impl Near {
-    /// Notes an event of the pen's, and whether it is in range.
-    fn mark(&self, range: bool) {
+    /// Notes an event of the pen's, whether it is in range, and whether it
+    /// touches the screen.
+    fn mark(&self, range: bool, touches: bool) {
+        let now = millis();
         self.seen
-            .store(millis(), Ordering::Relaxed);
+            .store(now, Ordering::Relaxed);
         self.range
             .store(range, Ordering::Relaxed);
+        if touches {
+            self.wrote
+                .store(now, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the pen touches the screen, or did a moment ago, as between
+    /// the strokes of a word.
+    fn writes(&self) -> bool {
+        let wrote = self.wrote.load(Ordering::Relaxed);
+        let ago = Duration::from_millis(millis().saturating_sub(wrote));
+        wrote > 0 && ago < WRITES
     }
 
     /// Whether the pen is in range, or was a moment ago. One that stays in
@@ -564,7 +583,8 @@ impl Touch {
         let far = self.size.0 - 1 - EDGE;
         if self.by {
             let quick = self.peak == 1 && near && held < DAB;
-            return quick.then_some(Event::Dab(here));
+            let dabs = quick && !self.near.writes();
+            return dabs.then_some(Event::Dab(here));
         }
         match (self.peak, from.x) {
             (1, _) if near && self.pressed => None,
@@ -620,7 +640,7 @@ where
         };
         let sample = pen_event(&mut pen, raw, size, || state(fd));
         if raw.kind == EV_SYN {
-            near.mark(pen.near());
+            near.mark(pen.near(), pen.touching);
         }
         let sent = sample.is_none_or(|s| tx.send(s.into()).is_ok());
         sent.then_some(FOREVER)
@@ -1218,7 +1238,7 @@ mod test {
     #[test]
     fn touches_while_the_pen_is_near_are_a_palms() {
         let near = Arc::new(Near::default());
-        near.mark(true);
+        near.mark(true, false);
         let (mut touch, made) = landed(&near);
         assert!(made.iter().all(Option::is_none), "{made:?}");
         touch.since = Instant::now().checked_sub(PRESS);
@@ -1246,12 +1266,12 @@ mod test {
                 .store(millis() - ms, Ordering::Relaxed);
         };
         assert!(!near.near(), "never seen");
-        near.mark(true);
+        near.mark(true, false);
         ago(2_000);
         assert!(near.near(), "in range, holding still");
         ago(4_000);
         assert!(!near.near(), "in range, and silent: laid down");
-        near.mark(false);
+        near.mark(false, false);
         assert!(near.near(), "a moment after it leaves");
         ago(1_000);
         assert!(!near.near(), "later");
@@ -1269,7 +1289,7 @@ mod test {
     #[test]
     fn a_quick_touch_while_the_pen_is_near_is_a_dab() {
         let near = Arc::new(Near::default());
-        near.mark(true);
+        near.mark(true, false);
         let (mut touch, _) = landed(&near);
         let lift = event(EV_ABS, ABS_MT_TRACKING_ID, -1);
         let dab = Some(Event::Dab(Point::new(300, 400)));
@@ -1279,6 +1299,10 @@ mod test {
         late[8..16].copy_from_slice(&400_000i64.to_le_bytes());
         let rested = fed(&mut touch, &[late]);
         assert_eq!(rested, Some(Event::Fingers(0)), "a palm rests");
+        near.mark(true, true);
+        let (mut touch, _) = landed(&near);
+        let wrote = fed(&mut touch, &[lift]);
+        assert_eq!(wrote, Some(Event::Fingers(0)), "a palm, writing");
     }
 
     #[test]
@@ -1365,7 +1389,7 @@ mod test {
             Some(Event::Fingers(1)),
             "a finger, at first"
         );
-        near.mark(true);
+        near.mark(true, false);
         let lifted = [
             event(EV_SYN, 0, 0),
             event(EV_ABS, ABS_MT_TRACKING_ID, -1),

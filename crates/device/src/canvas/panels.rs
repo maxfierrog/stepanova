@@ -769,7 +769,7 @@ impl Panel {
 }
 
 impl Item {
-    /// Every item, in the order of their codes.
+    /// Every item.
     const ALL: [Item; 18] = [
         Item::Tool(Tool::Pen),
         Item::Tool(Tool::Highlighter),
@@ -791,19 +791,36 @@ impl Item {
         Item::Paging(Paging::Last),
     ];
 
-    /// The item's code in a kept preset, from 1.
+    /// The item's code in a kept preset, which never changes, and is never
+    /// another's.
     fn code(self) -> u16 {
-        let at = Self::ALL
-            .iter()
-            .position(|item| *item == self)
-            .unwrap_or_default();
-        at as u16 + 1
+        match self {
+            Item::Tool(Tool::Highlighter) => 2,
+            Item::Paging(Paging::Previous) => 16,
+            Item::Tool(Tool::Eraser) => 3,
+            Item::Tool(Tool::Cutoff) => 7,
+            Item::Paging(Paging::First) => 15,
+            Item::Paging(Paging::Next) => 17,
+            Item::Paging(Paging::Last) => 18,
+            Item::Tool(Tool::Paste) => 4,
+            Item::Tool(Tool::Lasso) => 5,
+            Item::Tool(Tool::Rect) => 6,
+            Item::Tool(Tool::Pen) => 1,
+            Item::Contents => 12,
+            Item::Version => 10,
+            Item::Prompt => 11,
+            Item::Undo => 8,
+            Item::Redo => 9,
+            Item::Page => 13,
+            Item::Rule => 14,
+        }
     }
 
     /// The item `code` stands for, if this build knows it.
     fn of(code: u16) -> Option<Self> {
-        let at = usize::from(code).checked_sub(1)?;
-        Self::ALL.get(at).copied()
+        Self::ALL
+            .into_iter()
+            .find(|item| item.code() == code)
     }
 
     /// What the item is called, as the preset editor lists it.
@@ -1301,6 +1318,20 @@ mod test {
         assert_eq!(kit.pen.color, Color::Black, "the pen's stays");
         let paint = Mark::highlight(Color::Pink).paint;
         assert_eq!(paint.shown(), Color::Pink.tint(), "dries pink");
+    }
+
+    #[test]
+    fn every_item_keeps_the_code_it_is_stored_as() {
+        let codes = Item::ALL.map(Item::code);
+        let pinned: Vec<u16> = (1..=18).collect();
+        assert_eq!(
+            codes.to_vec(),
+            pinned,
+            "as docs/format.md lists them"
+        );
+        let read = codes.map(Item::of);
+        assert_eq!(read, Item::ALL.map(Some));
+        assert_eq!(Item::of(19), None);
     }
 
     #[test]

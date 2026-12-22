@@ -755,8 +755,10 @@ panels of all documents of a kind: a `uint` count, then for each its
 root body tag (`uint`: 0 note, 2 PDF, 8 session) and its panels. Panels
 are a `uint` count, then for each its edge (`uint`, 0 left, 1 right, 2
 top, as the design docks it for a right hand) and a `uint` count of
-items, each a `uint` the device reads; codes and edges it does not know
-are left out. `USES` holds the preset each document wears: a `uint`
+items, each a `uint`: 1 pen, 2 highlighter, 3 eraser, 4 paste, 5 lasso, 6
+rectangle, 7 cutoff, 8 undo, 9 redo, 10 versions, 11 send, 12 outline, 13
+page, 14 separator, 15 first page, 16 previous, 17 next, 18 last. Codes
+and edges a device does not know are left out. `USES` holds the preset each document wears: a `uint`
 count, then for each its raw 16-byte identity and its preset's id. All
 three are written only when not empty. A document missing from `USES`, or
 naming no preset, wears its kind's layout, and one whose kind has none

@@ -232,7 +232,7 @@ fn narrows(token: &Token, meta: &Meta) -> bool {
             Root::Session => has("AIS") || has("AI session"),
             root => has(root.name()),
         },
-        Field::Location => has("on device"),
+        Field::Location => has(about::home(meta)),
         Field::Date => has(&about::dates(meta)),
         Field::Title => has(&meta.title),
         Field::Author | Field::Tag => false,

@@ -32,6 +32,7 @@ const COUNT: u16 = 6;
 const SYNCED: u16 = 14;
 const ROOT: u16 = 16;
 const LAST: u16 = 8;
+const HOME: u16 = 18;
 
 /* ENUMERATIONS */
 
@@ -67,6 +68,19 @@ pub enum Root {
     Pdf,
 }
 
+/// Where a document's content is: its entry, its preview and the links it
+/// holds stay on the device either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Home {
+    /// On the device, and on the server too once it is backed up.
+    #[default]
+    Device,
+    /// On the server alone, and to come back once that is in reach.
+    Wanted,
+    /// On the server alone.
+    Server,
+}
+
 /* API STRUCTURES */
 
 /// A document's catalog entry. The flags, the count, the last screen,
@@ -98,6 +112,8 @@ pub struct Meta {
     pub synced: Option<Synced>,
     /// What kind of document it is.
     pub root: Root,
+    /// Where its content is.
+    pub home: Home,
     /// The links it holds, as the working copy was last saved.
     pub links: Vec<Link>,
     /// Tags this build does not know.
@@ -227,6 +243,7 @@ impl Meta {
             ext: Ext::default(),
             links: Vec::new(),
             mints: Vec::new(),
+            home: Home::Device,
             root: Root::Canvas,
             synced: None,
             created: now,
@@ -307,12 +324,14 @@ impl Encode for Meta {
         let root = self.root != Root::inferred(self.count);
         let mints = !self.mints.is_empty();
         let links = !self.links.is_empty();
+        let away = self.home != Home::Device;
         let ext = [
             (HIDDEN, flag(self.hidden)),
             (LOCKED, flag(self.locked)),
             (MINTS, mints.then(|| bytes(&self.mints))),
             (LINKS, links.then(|| bytes(&self.links))),
             (COUNT, self.count.as_ref().map(bytes)),
+            (HOME, away.then(|| bytes(&self.home))),
             (LAST, self.last.as_ref().map(bytes)),
             (ROOT, root.then(|| bytes(&self.root))),
             (SYNCED, self.synced.as_ref().map(bytes)),
@@ -336,6 +355,7 @@ impl Decode for Meta {
         let (links, ext) = ext.take(LINKS, listed);
         let (synced, ext) = ext.take(SYNCED, start);
         let (root, ext) = ext.take(ROOT, start);
+        let (home, ext) = ext.take(HOME, start);
         let count = ext
             .get(COUNT)
             .and_then(|bytes| whole(bytes).ok());
@@ -346,6 +366,7 @@ impl Decode for Meta {
             last: ext.get(LAST).and_then(start),
             mints: mints.unwrap_or_default(),
             links: links.unwrap_or_default(),
+            home: home.unwrap_or_default(),
             hidden: ext.has(HIDDEN),
             locked: ext.has(LOCKED),
             ext: ext
@@ -361,6 +382,8 @@ impl Decode for Meta {
 }
 
 tagged!(Root { 0 => Canvas, 2 => Pdf, 8 => Session });
+
+tagged!(Home { 0 => Device, 1 => Wanted, 2 => Server });
 
 record!(Synced { card, mints });
 

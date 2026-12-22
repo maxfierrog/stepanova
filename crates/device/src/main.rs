@@ -76,6 +76,7 @@ mod overlay {
     pub(crate) mod versions;
     pub(crate) mod quick;
     pub(crate) mod asleep;
+    pub(crate) mod awaited;
     pub(crate) mod lock;
 }
 mod reader {
@@ -93,6 +94,7 @@ mod settings {
 mod sync;
 mod store {
     pub(crate) mod asks;
+    pub(crate) mod away;
     pub(crate) mod backup;
     pub(crate) mod docs;
     pub(crate) mod passcode;

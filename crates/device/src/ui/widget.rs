@@ -1140,6 +1140,14 @@ pub(crate) fn wrap(
     kept
 }
 
+/// The first `most` characters of `text`, and an ellipsis if there are more.
+pub(crate) fn cut(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.to_owned(),
+    }
+}
+
 /// The width `text` takes in `kind`, in whole pixels.
 pub(crate) fn measure(text: &str, kind: Type) -> i32 {
     Line::measure(kind.face, text, kind.size, kind.weight).ceil() as i32

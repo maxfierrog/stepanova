@@ -11,6 +11,7 @@
 
 use stepanova_core::VERSION;
 use stepanova_core::hash::DocID;
+use stepanova_core::meta::Home;
 use stepanova_core::meta::Root;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Docked;
@@ -55,11 +56,13 @@ use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
+use crate::ui::token::BODY_STRONG;
 use crate::ui::token::CAPTION;
 use crate::ui::token::DISPLAY;
 use crate::ui::token::FILL_EMPTY;
 use crate::ui::token::FILL_INVERSE;
 use crate::ui::token::FILL_LEVEL;
+use crate::ui::token::HEADING;
 use crate::ui::token::LINE_STRONG;
 use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_L;
@@ -88,6 +91,13 @@ const IDLE: [(u16, &str); 4] = [
     (20, "20 min"),
     (60, "1 h"),
     (0, "Never"),
+];
+/// The height of a row of a document to unload.
+const ROW: i32 = 108;
+/// What unloading does and does not do.
+const UNLOADING: [&str; 2] = [
+    "Big documents left unopened, which the server holds. They stay in the",
+    "library, and come back when you open them with the server in reach.",
 ];
 /// What the passcode does and does not do.
 const SECURITY: [&str; 3] = [
@@ -137,6 +147,10 @@ pub(crate) enum Id {
     Period(Period),
     /// A choice of how many minutes left alone the tablet sleeps after.
     Idle(u16),
+    /// Unloads a document.
+    Unload(DocID),
+    /// Has a document unloaded come back.
+    Recall(DocID),
     Shutdown,
     Restart,
     /// Everything that only informs.
@@ -149,6 +163,7 @@ pub(crate) enum Id {
 /// their usage was asked from, and the day it was counted from.
 pub(crate) struct Settings {
     pub(crate) footprint: Option<Footprint>,
+    pub(crate) idle: Vec<Idle>,
     pub(crate) server: Server,
     tiers: Vec<TierState>,
     pub(crate) profile: Profile,
@@ -158,6 +173,17 @@ pub(crate) struct Settings {
     system: System,
     pub(crate) group: Group,
     since: u64,
+}
+
+/// A document Storage suggests to unload: what it is, and the bytes that
+/// would free.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Idle {
+    pub(crate) title: String,
+    pub(crate) facts: String,
+    pub(crate) home: Home,
+    pub(crate) freed: u64,
+    pub(crate) doc: DocID,
 }
 
 /* STRUCTURES */
@@ -176,6 +202,15 @@ struct System {
 /* IMPLEMENTATIONS */
 
 impl Settings {
+    /// Takes the content of `doc`, if it is among those suggested to be
+    /// unloaded, as being at `home`.
+    pub(crate) fn house(&mut self, doc: DocID, home: Home) {
+        self.idle
+            .iter_mut()
+            .filter(|idle| idle.doc == doc)
+            .for_each(|idle| idle.home = home);
+    }
+
     /// Settings on Display, as `profile` has them.
     pub(crate) fn new(profile: Profile) -> Self {
         Self {
@@ -184,6 +219,7 @@ impl Settings {
             system: System::default(),
             period: Period::default(),
             footprint: None,
+            idle: Vec::new(),
             group: Group::Display,
             tiers: Vec::new(),
             counted: 0,
@@ -441,7 +477,10 @@ impl Settings {
             Group::Input => input(scene, y, right, self.profile.settings.hand),
             Group::Agent => agent(scene, y, right, self),
             Group::Security => security(scene, (y, right), facts.guarded),
-            Group::Storage => storage(scene, y, right, self.footprint),
+            Group::Storage => {
+                storage(scene, y, right, self.footprint);
+                idle(scene, (y + 205, size.1), right, &self.idle);
+            },
             Group::Network => {
                 let link = (facts.link, facts.seeks);
                 self.wifi
@@ -699,11 +738,11 @@ fn storage<I>(
         return;
     };
     let pane = Id::Pane.into();
-    let used = volume(disk.used);
+    let used = device::volume(disk.used);
     let width = widget::measure(&used, DISPLAY);
     let at = Area::sized(LEFT, y + 8, width, 68);
     widget::text(scene, pane, at, &used, DISPLAY, TEXT_PRIMARY);
-    let of = format!("of {}", volume(disk.size));
+    let of = format!("of {}", device::volume(disk.size));
     let at = Area::sized(LEFT + width + 16, y + 33, 400, 36);
     widget::text(scene, pane, at, &of, BODY, TEXT_SECONDARY);
     let whole = u64::try_from(right - LEFT).unwrap_or(0);
@@ -716,18 +755,91 @@ fn storage<I>(
     widget::text(scene, pane, at, name, SMALL, TEXT_PRIMARY);
     let x = LEFT + 44 + widget::measure(name, SMALL);
     let at = Area::sized(x, y + 138, 300, 31);
-    let taken = &volume(documents);
+    let taken = &device::volume(documents);
     widget::text(scene, pane, at, taken, SMALL, TEXT_SECONDARY);
 }
 
-/// `bytes` as Storage labels them: "8.4 GB", "340 MB", "12 kB", or "900 B".
-fn volume(bytes: u64) -> String {
-    match bytes {
-        1_000_000_000.. => format!("{:.1} GB", bytes as f64 / 1e9),
-        1_000_000.. => format!("{} MB", bytes / 1_000_000),
-        1_000.. => format!("{} kB", bytes / 1_000),
-        _ => format!("{bytes} B"),
+/// The documents Storage suggests to unload, `idle`, best first, as many as
+/// fit from `y.0` down to `y.1`: each with the bytes that would free, and a
+/// button to do it, or to have it come back once done.
+fn idle<I>(scene: &mut Scene<I>, y: (i32, i32), right: i32, idle: &[Idle])
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let pane = Id::Pane.into();
+    let mut top = rule(scene, pane, (y.0, right));
+    let heading = Area::sized(LEFT, top + 8, right - LEFT, 41);
+    let name = "Unload to make room";
+    widget::text(scene, pane, heading, name, HEADING, TEXT_PRIMARY);
+    top += 58;
+    UNLOADING.iter().for_each(|line| {
+        let at = Area::sized(LEFT, top, right - LEFT, 32);
+        widget::text(scene, pane, at, line, SMALL, TEXT_SECONDARY);
+        top += 36;
+    });
+    top += 12;
+    if idle.is_empty() {
+        let at = Area::sized(LEFT, top + 12, right - LEFT, 36);
+        let none = "Nothing here is both big and on the server.";
+        widget::text(scene, pane, at, none, BODY, TEXT_PRIMARY);
     }
+    let fits = (y.1 - MARGIN - top) / ROW;
+    idle.iter()
+        .take(fits.max(0) as usize)
+        .zip(0..)
+        .for_each(|(idle, n)| {
+            row(scene, (top + n * ROW, right), idle);
+        });
+}
+
+/// The row of `idle`, at `y`, up to `right`.
+fn row<I>(scene: &mut Scene<I>, (y, right): (i32, i32), idle: &Idle)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let pane = Id::Pane.into();
+    let (id, name) = match idle.home {
+        Home::Wanted => (Id::Unload(idle.doc), "Coming back"),
+        Home::Device => (Id::Unload(idle.doc), "Unload"),
+        Home::Server => (Id::Recall(idle.doc), "Get back"),
+    };
+    let wide = widget::breadth("Coming back");
+    let edge = right - wide;
+    let middle = y + (ROW - widget::BUTTON) / 2;
+    let button = Area::sized(edge, middle, wide, widget::BUTTON);
+    widget::boxed(scene, id.into(), button, LINE_STRONG);
+    let look = Look::label(name, BODY, TEXT_PRIMARY, Align::Center);
+    scene.push(id.into(), button, look);
+    scene.target(id.into(), button);
+    let freed = device::volume(idle.freed);
+    let taken = widget::measure(&freed, BODY_STRONG);
+    let at = Area::sized(edge - 28 - taken, y + (ROW - 36) / 2, taken, 36);
+    let color = match idle.home {
+        Home::Server | Home::Wanted => TEXT_SECONDARY,
+        Home::Device => TEXT_PRIMARY,
+    };
+    widget::text(scene, pane, at, &freed, BODY_STRONG, color);
+    let room = edge - 28 - taken - 32 - LEFT;
+    let title = Area::sized(LEFT, y + 18, room, 36);
+    widget::text(
+        scene,
+        pane,
+        title,
+        &idle.title,
+        BODY_STRONG,
+        TEXT_PRIMARY,
+    );
+    let facts = Area::sized(LEFT, y + 58, room, 32);
+    widget::text(
+        scene,
+        pane,
+        facts,
+        &idle.facts,
+        SMALL,
+        TEXT_SECONDARY,
+    );
+    let line = Area::sized(LEFT, y + ROW - 1, right - LEFT, 2);
+    widget::divider(scene, pane, line);
 }
 
 /// `tokens` as the usage bars label them: "1.2 M", "40 k", or "900".
@@ -1108,10 +1220,10 @@ mod test {
 
     #[test]
     fn storage_shows_the_disk_once_measured() {
-        assert_eq!(volume(46_300_000_000), "46.3 GB");
-        assert_eq!(volume(340_000_000), "340 MB");
-        assert_eq!(volume(12_500), "12 kB");
-        assert_eq!(volume(900), "900 B");
+        assert_eq!(device::volume(46_300_000_000), "46.3 GB");
+        assert_eq!(device::volume(340_000_000), "340 MB");
+        assert_eq!(device::volume(12_500), "12 kB");
+        assert_eq!(device::volume(900), "900 B");
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Storage);
         let drawn = |settings: &Settings| {
@@ -1130,6 +1242,39 @@ mod test {
             drawn(&settings) > bare,
             "the disk, its bar and legend"
         );
+    }
+
+    #[test]
+    fn storage_lists_what_to_unload_as_far_as_it_fits() {
+        let size = (1620, 2160);
+        let mut settings = Settings::new(Profile::default());
+        settings.choose(Group::Storage);
+        let idle = |n: u8| Idle {
+            facts: "PDF · 300 pages · Opened 2 Dec 2026".into(),
+            title: format!("Book {n}"),
+            doc: DocID::new([n; 16]),
+            home: Home::Device,
+            freed: 14_000_000,
+        };
+        settings.idle = (0..40).map(idle).collect();
+        let shown = |settings: &Settings, id: Id| {
+            let mut scene: Scene<Both> = Scene::new();
+            settings.view(&mut scene, size, &facts());
+            scene.find(id.into())
+        };
+        let doc = DocID::new([0; 16]);
+        assert!(shown(&settings, Id::Unload(doc)).is_some());
+        let fit = (0..40)
+            .filter_map(|n| {
+                let doc = DocID::new([n; 16]);
+                shown(&settings, Id::Unload(doc))
+            })
+            .inspect(|at| assert!(at.y < size.1 - 80, "{at:?}"))
+            .count();
+        assert!((8..40).contains(&fit), "{fit}");
+        settings.house(doc, Home::Server);
+        assert!(shown(&settings, Id::Unload(doc)).is_none());
+        assert!(shown(&settings, Id::Recall(doc)).is_some());
     }
 
     #[test]

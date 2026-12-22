@@ -16,6 +16,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::link::Link;
 use stepanova_core::meta::Card;
+use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
@@ -190,8 +191,11 @@ impl Store {
         self.catalog()
             .iter()
             .filter(|(doc, meta)| {
-                self.refs(*doc)
-                    .is_ok_and(|refs| owes(&refs, meta))
+                self.refs(*doc).is_ok_and(|refs| {
+                    let here = meta.home == Home::Device;
+                    let held = refs.base == Some(refs.head);
+                    (here || held) && owes(&refs, meta)
+                })
             })
             .count()
     }
@@ -232,28 +236,34 @@ impl Store {
             discard(pulled.objects);
             return Ok(None);
         }
-        let kept =
-            pulled
-                .objects
-                .iter()
-                .try_for_each(|(hash, kept)| match kept {
-                    Kept::Staged(path) => self.objects.adopt(hash, path),
-                    Kept::Held(bytes) => self.objects.put(bytes).map(drop),
-                });
-        if let Err(e) = kept {
-            discard(pulled.objects);
-            return Err(e.into());
-        }
+        self.adopt(pulled.objects.clone())?;
         if !self.dir(doc).join("meta").exists() {
             return self.restore(doc, pulled);
         }
         let meta = self.entry(doc)?;
+        if let (true, Some(head)) = (meta.home != Home::Device, pulled.head) {
+            self.follow(doc, head)?;
+        }
         let merged = merged(meta.clone(), pulled.card, pulled.mints);
         if merged == meta {
             return Ok(None);
         }
         self.file(doc, &merged)?;
         Ok(Some(merged))
+    }
+
+    /// Stores `objects`, pulled; or none of those staged, if any cannot be.
+    pub(super) fn adopt(&self, objects: Vec<(Hash, Kept)>) -> Result<()> {
+        let kept = objects
+            .iter()
+            .try_for_each(|(hash, kept)| match kept {
+                Kept::Staged(path) => self.objects.adopt(hash, path),
+                Kept::Held(bytes) => self.objects.put(bytes).map(drop),
+            });
+        if kept.is_err() {
+            discard(objects);
+        }
+        Ok(kept?)
     }
 
     /// Writes document `doc`, which the device lacks, as the server holds
@@ -361,11 +371,15 @@ impl Store {
     /// take, and every object the server may need for them: the
     /// checkpoints back to the base, as far as they are kept, and the
     /// latest and every unsent version's checkpoint, tree, and the files
-    /// that tree names. Nothing if the server has everything.
+    /// that tree names. Of a document whose content is on the server
+    /// alone, only the entry. Nothing if the server has everything, or if
+    /// it is not known to hold that content, as after it changed.
     pub(super) fn outbox(&self, doc: DocID) -> Result<Option<Outbox>> {
         let refs = self.refs(doc)?;
         let meta = self.entry(doc)?;
-        if !owes(&refs, &meta) {
+        let away = meta.home != Home::Device;
+        let lost = away && refs.base != Some(refs.head);
+        if !owes(&refs, &meta) || lost {
             return Ok(None);
         }
         let card = meta.card();
@@ -381,9 +395,13 @@ impl Store {
                 .to_vec(),
             true => Vec::new(),
         };
-        let mut hashes = self.chain(&refs)?;
+        let mut hashes = match away {
+            false => self.chain(&refs)?,
+            true => Vec::new(),
+        };
         iter::once(refs.head)
             .chain(mints.iter().map(|mint| mint.head))
+            .filter(|_| !away)
             .try_for_each(|head| {
                 hashes.extend(self.shown(head)?);
                 anyhow::Ok(())
@@ -530,7 +548,7 @@ pub(super) fn merged(
 /// Whether the document `meta` describes, at `refs`, has something the
 /// server has yet to take: a head it does not hold, card fields changed
 /// since it took the card, or versions it has not taken.
-fn owes(refs: &Refs, meta: &Meta) -> bool {
+pub(super) fn owes(refs: &Refs, meta: &Meta) -> bool {
     let synced = meta.synced.as_ref();
     let card = meta.card();
     let fields = synced.map_or(Card::ALL, |synced| synced.card.differs(&card));

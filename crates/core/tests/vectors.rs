@@ -40,6 +40,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::link::Link;
 use stepanova_core::meta::Card;
+use stepanova_core::meta::Home;
 use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
@@ -443,8 +444,17 @@ fn samples() -> Vec<Sample> {
         ext,
         links: Vec::new(),
         mints: Vec::new(),
+        home: Home::Device,
         root: Root::Pdf,
         synced: None,
+    };
+    let away = Meta {
+        home: Home::Server,
+        ..meta.clone()
+    };
+    let wanted = Meta {
+        home: Home::Wanted,
+        ..meta.clone()
     };
     let versioned = Meta {
         mints: vec![
@@ -693,6 +703,8 @@ fn samples() -> Vec<Sample> {
         sample("head", &head),
         sample("refs", &refs),
         sample("versioned meta", &versioned),
+        sample("away meta", &away),
+        sample("wanted meta", &wanted),
         sample("printed meta", &printed),
         sample("placed tree", &placed),
         sample("portal tree", &portal),

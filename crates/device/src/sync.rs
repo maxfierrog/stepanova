@@ -42,6 +42,7 @@ use anyhow::anyhow;
 use anyhow::bail;
 use stepanova_core::codec::open;
 use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
@@ -77,6 +78,7 @@ use crate::ports::Reach;
 use crate::ports::Report;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
+use crate::store::away::Wanted;
 use crate::store::backup::Acked;
 use crate::store::backup::Bond;
 use crate::store::backup::Kept;
@@ -101,7 +103,7 @@ const RETRY: Duration = Duration::from_secs(5);
 /// The first gap before a question is asked again.
 const ASKING: Duration = Duration::from_secs(3);
 /// The longest gap before a question is asked again, and the longest wait
-/// after a failed pass while questions are listed.
+/// after a failed pass while questions are listed or documents wanted back.
 const WAITING: Duration = Duration::from_secs(60);
 
 /* TYPE ALIASES */
@@ -127,6 +129,8 @@ pub(crate) enum Command {
     Delete(DocID),
     /// Pulls what changed on the server.
     Pull,
+    /// Wakes the thread to the documents the store wants back.
+    Fetch,
     /// Wakes the thread to the questions the store lists.
     Asks,
 }
@@ -181,6 +185,15 @@ struct Pace {
 #[derive(Debug, Error)]
 #[error("{0}")]
 struct Unheard(String);
+
+/// What is fetched for one document: the objects, staged in the store's; and
+/// the documents whose content is to stay on the server, versions of which
+/// are not fetched for the links that stamp them.
+struct Haul {
+    away: BTreeSet<DocID>,
+    fetched: Fetched,
+    objects: Objects,
+}
 
 /// What the feed says of one document, folded to the latest.
 #[derive(Default)]
@@ -400,8 +413,13 @@ impl Mirror {
             let next = pace
                 .next(&tickets, Instant::now())
                 .min(pull);
-            let questions = !tickets.is_empty();
-            match inbox.recv_timeout(wait(failed, backoff, questions, next)) {
+            let wanted = self
+                .ask(Task::Wanted)
+                .ok()
+                .flatten();
+            let awaited = wanted.is_some_and(|wanted| !wanted.is_empty());
+            let urgent = awaited || !tickets.is_empty();
+            match inbox.recv_timeout(wait(failed, backoff, urgent, next)) {
                 Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) if pulled.elapsed() >= POLL => {
                     waiting.insert(Command::Pull);
@@ -437,7 +455,8 @@ impl Mirror {
     }
 
     /// One pass over the server, in phases: a hello; the pushes among
-    /// `commands`; the questions the store lists that `pace` says are due,
+    /// `commands`; the documents the store wants back; the questions it lists
+    /// that `pace` says are due,
     /// taken back, then asked; then the deletes among `commands`; and a
     /// pull, if asked for or if anything was sent, so that the feed is read
     /// up to its end: a server whose feed ends before went back to an
@@ -491,6 +510,7 @@ impl Mirror {
         pushes
             .into_iter()
             .try_for_each(|command| self.perform(command, cursor, &mut left))?;
+        self.fetches(&mut left)?;
         tolerate(self.questions(pace), "questions")?;
         let pull = sends || commands.contains(&Command::Pull);
         deletes
@@ -563,7 +583,7 @@ impl Mirror {
             Command::Delete(doc) => self.remove(*doc),
             Command::Push(doc) => self.push(*doc),
             Command::Pull => self.pull(cursor),
-            Command::Asks => Ok(()),
+            Command::Asks | Command::Fetch => Ok(()),
         };
         let Err(e) = done else {
             return Ok(());
@@ -574,7 +594,7 @@ impl Mirror {
         say!("sync: {command:?}: {e:#}");
         let doc = match &command {
             Command::Delete(doc) | Command::Push(doc) => Some(*doc),
-            Command::Asks | Command::Pull => None,
+            Command::Asks | Command::Fetch | Command::Pull => None,
         };
         left.why
             .get_or_insert_with(|| (doc, told(&e)));
@@ -582,6 +602,67 @@ impl Mirror {
             left.commands.insert(command);
         }
         Ok(())
+    }
+
+    /// Fetches every document the store wants back, and tells the app how
+    /// each went. One the server cannot send for now is tried again; one it
+    /// refuses, or does not have, is wanted no longer.
+    fn fetches(&self, left: &mut Left) -> Result<()> {
+        let wanted = self
+            .ask(Task::Wanted)?
+            .unwrap_or_default();
+        wanted
+            .into_iter()
+            .try_for_each(|wanted| {
+                let doc = wanted.doc;
+                let landed = match self.land(wanted) {
+                    Ok(true) => Ok(()),
+                    Err(e) if fatal(&e) => return Err(e),
+                    Ok(false) => return Ok(()),
+                    Err(e) => {
+                        say!("sync: fetch {doc}: {e:#}");
+                        match passing(&e) {
+                            true => drop(
+                                left.commands
+                                    .insert(Command::Fetch),
+                            ),
+                            false => {
+                                let wanted = false;
+                                self.keep(Task::Want { doc, wanted });
+                            },
+                        }
+                        Err((told(&e), passing(&e)))
+                    },
+                };
+                self.tell(Report::Landed(doc, landed));
+                Ok(())
+            })
+    }
+
+    /// Fetches the content of the document `wanted`, and hands it to the
+    /// store. Returns whether it is still wanted by then.
+    fn land(&self, wanted: Wanted) -> Result<bool> {
+        let mut haul = self.haul(wanted.doc)?;
+        let fetched = wanted
+            .heads
+            .iter()
+            .try_for_each(|head| {
+                self.shown(*head, &mut haul)
+                    .map(drop)
+            })
+            .and_then(|()| self.linked(wanted.stamps, &mut haul));
+        let objects = haul.fetched.into_iter().collect();
+        if let Err(e) = fetched {
+            discard(objects);
+            return Err(e);
+        }
+        let doc = wanted.doc;
+        self.ask(|reply| Task::Land {
+            reply,
+            objects,
+            doc,
+        })?
+        .ok_or_else(|| anyhow!("The tablet could not store it."))
     }
 
     /// Takes back every question the store lists to take back, then asks
@@ -857,26 +938,27 @@ impl Mirror {
     }
 
     /// Hands the store what the server holds of `doc`, with the objects the
-    /// device lacks for it, each fetched once. Returns its entry if that
-    /// changed.
+    /// device lacks for it, each fetched once; or without them, if its
+    /// content is to stay on the server. Returns its entry if that changed.
     fn take(&self, doc: DocID, latest: Latest) -> Result<Option<Meta>> {
         let Latest {
             mints, card, head, ..
         } = latest;
-        let objects = self
-            .ask(Task::Objects)?
-            .ok_or_else(|| anyhow!("The store has no objects to stage in."))?;
-        let mut fetched = Fetched::new();
-        let gathered = self.gather((head, &mints), &objects, &mut fetched);
+        let mut haul = self.haul(doc)?;
+        let gathered = match haul.away.contains(&doc) {
+            false => self.gather((head, &mints), &mut haul),
+            true => Ok(None),
+        };
+        let objects = haul.fetched.into_iter().collect();
         let pages = match gathered {
             Ok(pages) => pages,
             Err(e) => {
-                discard(fetched.into_iter().collect());
+                discard(objects);
                 return Err(e);
             },
         };
         let pulled = Pulled {
-            objects: fetched.into_iter().collect(),
+            objects,
             mints,
             pages,
             card,
@@ -886,93 +968,112 @@ impl Mirror {
             .ok_or_else(|| anyhow!("The store could not take {doc}."))
     }
 
-    /// Fetches into `fetched` what the device lacks of checkpoint `head`
-    /// and of versions `mints`, staging files in `objects`: the page count
-    /// of the book `head` holds, if the device lacked it.
+    /// Nothing fetched yet for `doc`.
+    fn haul(&self, doc: DocID) -> Result<Haul> {
+        let objects = self
+            .ask(Task::Objects)?
+            .ok_or_else(|| anyhow!("The store has no room to fetch {doc}."))?;
+        let away = self
+            .ask(Task::Away)?
+            .unwrap_or_default();
+        Ok(Haul {
+            fetched: Fetched::new(),
+            objects,
+            away,
+        })
+    }
+
+    /// Fetches into `haul` what the device lacks of checkpoint `head` and of
+    /// versions `mints`: the page count of the book `head` holds, if the
+    /// device lacked it.
     fn gather(
         &self,
         (head, mints): (Option<Hash>, &Option<Vec<Mint>>),
-        objects: &Objects,
-        fetched: &mut Fetched,
+        haul: &mut Haul,
     ) -> Result<Option<u32>> {
         let pages = match head {
-            Some(head) => self.fetch(head, objects, fetched)?,
+            Some(head) => self.fetch(head, haul)?,
             None => None,
         };
         let versions = mints
             .iter()
             .flatten()
             .map(|mint| mint.head)
-            .filter(|version| !fetched.contains_key(version));
+            .filter(|version| !haul.fetched.contains_key(version));
         self.lacks(versions.collect())?
             .into_iter()
-            .try_for_each(|version| {
-                self.shown(version, objects, fetched)
-                    .map(drop)
-            })?;
+            .try_for_each(|version| self.shown(version, haul).map(drop))?;
         Ok(pages)
     }
 
-    /// Fetches into `fetched` checkpoint `head` as [`Mirror::shown`] does,
-    /// if the device lacks it: the page count of the book it holds, if any.
-    fn fetch(
-        &self,
-        head: Hash,
-        objects: &Objects,
-        fetched: &mut Fetched,
-    ) -> Result<Option<u32>> {
+    /// Fetches into `haul` checkpoint `head` as [`Mirror::shown`] does, if
+    /// the device lacks it: the page count of the book it holds, if any.
+    fn fetch(&self, head: Hash, haul: &mut Haul) -> Result<Option<u32>> {
         if self.lacks(vec![head])?.is_empty() {
             return Ok(None);
         }
-        let tree = self.shown(head, objects, fetched)?;
+        let tree = self.shown(head, haul)?;
         Ok(match &tree.body {
-            Body::Pdf(pdf) => self.pages(pdf.media, fetched),
+            Body::Pdf(pdf) => self.pages(pdf.media, &haul.fetched),
             _ => None,
         })
     }
 
-    /// Fetches into `fetched` checkpoint `head` and its tree, held, and the
-    /// files that tree names which neither the device nor `fetched` holds,
-    /// staged in `objects` as they arrive; then the same of the versions
-    /// its links stamp, as far as the server holds them. Returns the tree.
-    fn shown(
-        &self,
-        head: Hash,
-        objects: &Objects,
-        fetched: &mut Fetched,
-    ) -> Result<Tree> {
+    /// Fetches into `haul` checkpoint `head` and its tree, held, and the
+    /// files that tree names which neither the device nor `haul` holds,
+    /// staged as they arrive; then the same of the versions its links
+    /// stamp, but for those of documents whose content is to stay on the
+    /// server. Returns the tree.
+    fn shown(&self, head: Hash, haul: &mut Haul) -> Result<Tree> {
         let checkpoint = self.remote.get(head)?;
         let name = open::<Head>(&checkpoint)?.tree;
         let bytes = self.remote.get(name)?;
         let tree: Tree = open(&bytes)?;
         let held = [(head, checkpoint), (name, bytes)];
-        fetched.extend(held.map(|(hash, bytes)| (hash, Kept::Held(bytes))));
+        haul.fetched
+            .extend(held.map(|(hash, bytes)| (hash, Kept::Held(bytes))));
         let files = tree
             .files()
             .into_iter()
-            .filter(|file| !fetched.contains_key(file))
+            .filter(|file| !haul.fetched.contains_key(file))
             .collect();
         self.lacks(files)?
             .into_iter()
             .try_for_each(|file| {
-                let staged = self.staged(file, objects)?;
-                fetched.insert(file, Kept::Staged(staged));
+                let staged = self.staged(file, &haul.objects)?;
+                haul.fetched
+                    .insert(file, Kept::Staged(staged));
                 anyhow::Ok(())
             })?;
-        let linked = tree
-            .heads()
+        let heads = tree
+            .sourced()
             .into_iter()
-            .filter(|linked| !fetched.contains_key(linked))
+            .filter(|(source, _)| {
+                !source.is_some_and(|source| haul.away.contains(&source))
+            })
+            .filter_map(|(_, named)| match named {
+                Named::Head(head) => Some(head),
+                Named::File(_) => None,
+            })
             .collect();
-        self.lacks(linked)?
-            .into_iter()
-            .try_for_each(|linked| {
-                match self.shown(linked, objects, fetched) {
-                    Err(e) if fatal(&e) => Err(e),
-                    _ => Ok(()),
-                }
-            })?;
+        self.linked(heads, haul)?;
         Ok(tree)
+    }
+
+    /// Fetches into `haul` those of `heads`, which links stamp, that neither
+    /// the device nor `haul` holds, as [`Mirror::shown`] does, as far as the
+    /// server holds them.
+    fn linked(&self, heads: BTreeSet<Hash>, haul: &mut Haul) -> Result<()> {
+        let heads = heads
+            .into_iter()
+            .filter(|head| !haul.fetched.contains_key(head))
+            .collect();
+        self.lacks(heads)?
+            .into_iter()
+            .try_for_each(|head| match self.shown(head, haul) {
+                Err(e) if fatal(&e) => Err(e),
+                _ => Ok(()),
+            })
     }
 
     /// Streams file `file` from the server into `objects`: where it is
@@ -1107,16 +1208,16 @@ impl Pace {
 }
 
 /// How long the sync thread waits for a command before its next pass,
-/// `questions` saying whether the store lists any: after a failed pass,
-/// `backoff`, but no more than [`WAITING`] while questions wait; else until
-/// `next`, when a question or the pull is next due.
+/// `urgent` saying whether the store lists questions or wants documents back:
+/// after a failed pass, `backoff`, but no more than [`WAITING`] while it
+/// does; else until `next`, when a question or the pull is next due.
 fn wait(
     failed: bool,
     backoff: Duration,
-    questions: bool,
+    urgent: bool,
     next: Duration,
 ) -> Duration {
-    match (failed, questions) {
+    match (failed, urgent) {
         (true, true) => backoff.min(WAITING),
         (true, false) => backoff,
         (false, _) => next,
@@ -1292,6 +1393,7 @@ mod test {
     use stepanova_core::hash::Hash;
     use stepanova_core::meta::Change;
     use stepanova_core::meta::Meta;
+    use stepanova_core::portal::Buffer;
     use stepanova_core::session;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Params;
@@ -2804,6 +2906,118 @@ mod test {
             copies.load(Ordering::Relaxed),
             1,
             "copies of the book fetched and held at once"
+        );
+    }
+
+    /// Unloads `doc`, and has it swept from the device.
+    fn unloaded(store: &Sender<Task>, doc: DocID) {
+        store
+            .send(Task::Buffer(Buffer::default()))
+            .unwrap();
+        let cover = None;
+        ask(store, |reply| Task::Unload { reply, cover, doc })
+            .unwrap()
+            .expect("the server holds it whole");
+        ask(store, Task::Footprint).unwrap();
+    }
+
+    /// What the store lists as away.
+    fn away(store: &Sender<Task>) -> BTreeSet<DocID> {
+        ask(store, Task::Away)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_document_unloaded_comes_back_from_the_server_once_wanted() {
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, png) = written(&tasks, "Book", letter(3));
+        minted(&tasks, (doc, png), 1);
+        draw(&tasks, doc, (3, png));
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        let mut cursor = 0;
+        let both = [Command::Push(doc), Command::Pull];
+        passed(&mirror, &both, &mut cursor).unwrap();
+        let tree = load(&tasks, doc).doc.tree();
+        unloaded(&tasks, doc);
+        let lacks = || {
+            let hashes = vec![png];
+            ask(&tasks, |reply| Task::Lacks { hashes, reply })
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(lacks(), vec![png], "gone from the device");
+        passed(&mirror, &[Command::Pull], &mut 0).unwrap();
+        assert_eq!(lacks(), vec![png], "and left there by a pull");
+        let wanted = true;
+        tasks
+            .send(Task::Want { doc, wanted })
+            .unwrap();
+        passed(&mirror, &[Command::Fetch], &mut cursor).unwrap();
+        let landed = first(&heard, |report| match report {
+            Report::Landed(of, landed) => Some((of, landed)),
+            _ => None,
+        });
+        assert_eq!(landed, Some((doc, Ok(()))));
+        assert_eq!(seal(&load(&tasks, doc).doc.tree()), seal(&tree));
+        assert_eq!(lacks(), Vec::new());
+        assert_eq!(away(&tasks), BTreeSet::new());
+        assert_eq!(outbox(&tasks, doc), None);
+    }
+
+    #[test]
+    fn a_document_the_server_does_not_have_is_wanted_no_longer() {
+        let dir = tempdir().unwrap();
+        let (_old, first_base) = served(&dir.path().join("old"));
+        let (_new, second) = served(&dir.path().join("new"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, _) = written(&tasks, "Moved", letter(1));
+        let old = mirrored(&first_base, &tasks, device);
+        passed(&old, &[Command::Push(doc)], &mut 0).unwrap();
+        unloaded(&tasks, doc);
+        let wanted = true;
+        tasks
+            .send(Task::Want { doc, wanted })
+            .unwrap();
+        let (moved, heard) = hearing(&second, &tasks, device);
+        passed(&moved, &[Command::Push(doc)], &mut 0).unwrap();
+        let landed = first(&heard, |report| match report {
+            Report::Landed(_, landed) => Some(landed),
+            _ => None,
+        });
+        assert!(
+            matches!(landed, Some(Err((_, false)))),
+            "{landed:?}"
+        );
+        let listed = ask(&tasks, Task::Wanted);
+        assert_eq!(listed.unwrap(), Some(Vec::new()));
+        assert_eq!(
+            away(&tasks),
+            BTreeSet::from([doc]),
+            "still listed"
+        );
+    }
+
+    #[test]
+    fn a_link_in_a_note_pulled_does_not_bring_a_book_back() {
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, png) = written(&tasks, "Book", letter(2));
+        let mints = minted(&tasks, (doc, png), 1);
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        unloaded(&tasks, doc);
+        let mut haul = mirror.haul(fresh()).unwrap();
+        assert_eq!(haul.away, BTreeSet::from([doc]));
+        mirror
+            .shown(mints[0].head, &mut haul)
+            .unwrap();
+        assert!(
+            haul.fetched.contains_key(&png),
+            "asked for by itself"
         );
     }
 

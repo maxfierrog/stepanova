@@ -65,6 +65,11 @@ impl Trail {
         self.traces.pop()
     }
 
+    /// Whether there is nowhere to go back to.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.traces.is_empty()
+    }
+
     /// Lets go of it all. Returns the area of a `size` screen to repaint.
     pub(crate) fn clear(&mut self, size: (i32, i32)) -> Area {
         let area = self
@@ -95,10 +100,7 @@ impl Trail {
 
 /// What the floater leading back to `trace` says, as widget `id`.
 fn slots<I>(trace: &Trace, id: I) -> [Slot<I>; 1] {
-    let name = match trace.name.char_indices().nth(LONG) {
-        Some((end, _)) => format!("{}…", trace.name[..end].trim_end()),
-        None => trace.name.clone(),
-    };
+    let name = widget::cut(&trace.name, LONG);
     [Slot::Word {
         text: format!("Back to {name}"),
         mode: Mode::Button,

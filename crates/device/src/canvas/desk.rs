@@ -1426,6 +1426,11 @@ impl Desk {
         self.trail.push(trace);
     }
 
+    /// Whether there is a link to go back along.
+    pub(crate) fn returns(&self) -> bool {
+        !self.trail.is_empty()
+    }
+
     /// Lets go of where links were followed from.
     pub(crate) fn stray(&mut self, size: (i32, i32)) {
         self.trail.clear(size);

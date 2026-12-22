@@ -144,6 +144,7 @@ Defined tags:
 | `Meta`    | 12  | `LINKS`  | `[Link]`                           |
 | `Meta`    | 14  | `SYNCED` | `Card`, then `uint32`              |
 | `Meta`    | 16  | `ROOT`   | `uint`: the root body's tag        |
+| `Meta`    | 18  | `HOME`   | `uint`: where its content is       |
 | `Profile` | 2   | `THUMBS` | one raw byte                       |
 | `Profile` | 4   | `OPEN`   | one raw byte                       |
 | `Profile` | 6   | `TIER`   | one raw byte                       |
@@ -235,7 +236,8 @@ keep. The store's `FORMAT` line carries it.
 |          | `LAYOUTS`)                                                  |
 | 26       | quotations (`Highlight` in a `Snap`), and the page or turn  |
 |          | a link is on (`Link` `OWNER`); how many turns a session has |
-|          | (`Meta` `COUNT`)                                            |
+|          | (`Meta` `COUNT`); documents whose content is on the server  |
+|          | alone (`Meta` `HOME`)                                       |
 
 The device store opens revisions 1 to 25 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
@@ -678,6 +680,7 @@ Other tags are dropped.
 | 12  | `LINKS`  | it holds links                | `[Link]`                   |
 | 14  | `SYNCED` | the server acknowledged it    | `Card`, version count      |
 | 16  | `ROOT`   | its kind is not the inferred  | root body tag, `uint`      |
+| 18  | `HOME`   | its content is not here       | `uint`, as below           |
 
 The `SYNCED` version count is a `uint32`: how many of the versions, oldest
 first, the server holds.
@@ -687,6 +690,13 @@ first, the server holds.
 the one inferred without it: a PDF if `COUNT` is present, or else a note.
 A value that does not read counts as absent and is kept as it was.
 
+`HOME` says that the document's content is on the server alone, all of it
+acknowledged: 2, or 1 if it is to be fetched once the server is in reach.
+The store then holds neither its latest checkpoint nor its versions, those
+that links in other documents stamp included, nor a journal; its preview is
+kept beside its entry, in `docs/<doc>/cover`, a PNG. `HOME` is the device's
+own, and never sent. 0, the content being on the device, is not written.
+
 Reading:
 
 - `HIDDEN` and `LOCKED` are set when present, whatever their value.
@@ -694,7 +704,7 @@ Reading:
   and `SYNCED` ignore bytes after their value.
 - A `COUNT` or `LAST` value that does not read counts as absent, and the
   tag is dropped on rewrite.
-- A `MINTS`, `LINKS` or `SYNCED` value that does not read counts as
+- A `MINTS`, `LINKS`, `SYNCED` or `HOME` value that does not read counts as
   absent, and the tag is kept on rewrite as an unknown tag.
 - A `MINTS` list of no versions does not read.
 - While a `MINTS` tag is kept unread, the device adds no version to the
@@ -855,6 +865,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `docs/<doc>/meta`              | sealed `Meta`                            |
 | `docs/<doc>/journal/<seq>`     | a journal segment                        |
 | `docs/<doc>/journal.<s>.<ms>/` | a journal set aside                      |
+| `docs/<doc>/cover`             | a PNG, its preview while it is unloaded  |
 | `buffer`                       | sealed `Buffer`                          |
 | `buffer.old`                   | a buffer that did not open, moved aside  |
 | `profile`                      | sealed `Profile`                         |
@@ -921,8 +932,8 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 ### Writes
 
 `FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `cursor`,
-`served`, `deleting`, `asking`, `cancelling`, `coverless` and `suspect`
-are replaced whole: written to `<name>.tmp`,
+`served`, `deleting`, `asking`, `cancelling`, `coverless`, `suspect` and
+`cover` are replaced whole: written to `<name>.tmp`,
 synced, renamed over the file, and the directory synced. The app writes
 `covering` in place and deletes it when done.
 
@@ -1000,9 +1011,10 @@ its versions that does.
 The sweep (`crates/device/src/store/gc.rs`) removes every object not kept.
 It keeps:
 
-- for each `docs/<doc>/` with `refs`: `refs.head`, the head of every
-  version in `meta`, and what the trees inserted by journal records after
-  `refs.seq`, and the bodies set by them, name;
+- for each `docs/<doc>/` with `refs`, unless its `meta` has a `HOME`:
+  `refs.head`, the head of every version in `meta`, and what the trees
+  inserted by journal records after `refs.seq`, and the bodies set by them,
+  name;
 - the checkpoints from `refs.head` back to, not including, `refs.base`, as
   heads alone (none when there is no base);
 - what the selection buffer's entries name, and the files the app stored
@@ -1012,11 +1024,13 @@ It keeps:
 From what it keeps it follows: a head keeps its tree; a tree keeps what
 its glyphs name: a `Pdf`'s media, a `Raster`'s PNG, a reply's figures, a
 linked portal's origin head, and a pending question's version, followed
-in turn. A push sends what the latest checkpoint names the same way, so a
-pending question's version reaches the server with any later checkpoint. A
-missing object keeps nothing. The sweep removes nothing if a `refs`, `meta`, head or tree it reads does not open,
-or if a `meta` holds an unread `MINTS` tag. It does not read journals set
-aside or `.old` files.
+in turn. It does not follow a linked portal whose origin is a document with
+a `HOME`: the server holds that version. A push sends what the latest
+checkpoint names the same way, so a pending question's version reaches the
+server with any later checkpoint. A missing object keeps nothing. The sweep
+removes nothing if a `refs`, `meta`, head or tree it reads does not open, or
+if a `meta` holds an unread `MINTS` tag. It does not read journals set aside
+or `.old` files.
 
 ## Server store
 

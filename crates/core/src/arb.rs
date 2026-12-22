@@ -41,6 +41,7 @@ use crate::glyph::Tree;
 use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
+use crate::meta::Home;
 use crate::meta::Last;
 use crate::meta::Meta;
 use crate::meta::Root;
@@ -371,8 +372,10 @@ fn meta() -> impl Strategy<Value = Meta> {
                     mints,
                 });
                 let roots = [Root::Canvas, Root::Pdf, Root::Session];
+                let homes = [Home::Device, Home::Wanted, Home::Server];
                 Meta {
                     root: roots[a.rem_euclid(3) as usize],
+                    home: homes[b.rem_euclid(3) as usize],
                     created: Stamp(a),
                     opened: Stamp(b),
                     synced,

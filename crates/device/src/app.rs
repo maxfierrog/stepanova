@@ -15,6 +15,7 @@ use derive_more::From;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Change;
+use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
@@ -54,6 +55,7 @@ use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::clock;
 use crate::os::clock::Now;
+use crate::os::clock::stamp;
 use crate::os::input::EDGE;
 use crate::os::input::Event;
 use crate::os::input::Side;
@@ -64,6 +66,8 @@ use crate::os::network::Link;
 use crate::os::takeover;
 use crate::os::wifi::Errand;
 use crate::overlay::asleep;
+use crate::overlay::awaited;
+use crate::overlay::awaited::Awaited;
 use crate::overlay::destinations;
 use crate::overlay::editor;
 use crate::overlay::editor::Rearrangement;
@@ -77,6 +81,7 @@ use crate::overlay::quick::Facts;
 use crate::overlay::versions;
 use crate::ports::Cmd;
 use crate::ports::Cue;
+use crate::ports::Landed;
 use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Outline;
@@ -162,6 +167,8 @@ pub(crate) enum Id {
     Server(server::Id),
     #[from]
     Wifi(wifi::Id),
+    #[from]
+    Awaited(awaited::Id),
     Status,
     Asleep,
 }
@@ -194,6 +201,7 @@ pub(crate) struct App {
     flash: bool,
     after: Option<After>,
     asleep: Option<Arc<AtomicBool>>,
+    awaited: Option<Awaited>,
     lock: Option<Lock>,
     guard: Guard,
     readings: Readings,
@@ -207,6 +215,7 @@ pub(crate) struct App {
     ports: Ports,
     shelf: Shelf,
     quick: bool,
+    online: bool,
     under: View,
     panel: (i32, i32),
     felt: Facing,
@@ -262,6 +271,7 @@ impl App {
             seek: Instant::now(),
             used: Instant::now(),
             asleep: None,
+            awaited: None,
             guard: Guard::default(),
             lock: None,
             under: View::Library,
@@ -272,6 +282,7 @@ impl App {
             worn: None,
             grip: None,
             quick: false,
+            online: false,
             after: None,
             desk,
             size,
@@ -560,6 +571,7 @@ impl App {
         }
         match report {
             Report::Stroke(seq, stroke) => {
+                self.awaited = None;
                 Some(
                     self.desk
                         .retire(seq, stroke, &self.ports, self.size),
@@ -613,6 +625,7 @@ impl App {
                 self.shelf.file(doc, *meta, None);
                 self.refile(doc)
             },
+            Report::Landed(doc, landed) => self.landed(doc, landed),
             Report::Answered(asked, state) => self.answered(&asked, state),
             Report::Backing(asked, waits) => {
                 let told = waits.then_some(Told::Unbacked(asked.ticket));
@@ -740,8 +753,14 @@ impl App {
                     Outcome::Open(_, None) | Outcome::Back(_)
                 );
                 let damage = self.follow(outcome);
-                if let (true, Some(trace), Some(_)) = (follows, trace, damage) {
-                    self.desk.mark(trace);
+                match (trace, damage, &mut self.awaited) {
+                    (Some(trace), Some(_), _) if follows => {
+                        self.desk.mark(trace);
+                    },
+                    (trace, None, Some(awaited)) if follows => {
+                        awaited.trace = trace;
+                    },
+                    _ => {},
                 }
                 damage
             },
@@ -752,6 +771,10 @@ impl App {
                 self.follow(outcome)
             },
             Id::Quick(id) => self.settle(id),
+            Id::Awaited(awaited::Id::Stop) => {
+                self.stop();
+                None
+            },
             _ => None,
         }
     }
@@ -765,6 +788,7 @@ impl App {
         }
         match self.hit(at) {
             Some(Id::Library(id)) => {
+                self.awaited = None;
                 let outcome = self
                     .shelf
                     .hold(id, &self.ports, self.size);
@@ -1143,6 +1167,34 @@ impl App {
                 self.settings.period = period;
                 self.pane();
             },
+            panes::Id::Unload(doc) => {
+                let thumbs = self.chosen().thumbs;
+                self.shelf
+                    .develop(doc, &self.ports, self.size.0, thumbs);
+                let home = match self.shelf.away(doc) {
+                    true => {
+                        self.ports.want(doc, false);
+                        self.shelf
+                            .house(&[doc], Home::Server);
+                        Home::Server
+                    },
+                    false if self.shelf.unload(doc, &self.ports) => {
+                        self.desk
+                            .forget(&[doc], &self.ports);
+                        Home::Server
+                    },
+                    false => Home::Device,
+                };
+                self.settings.house(doc, home);
+                self.measure();
+            },
+            panes::Id::Recall(doc) => {
+                self.ports.want(doc, true);
+                self.shelf
+                    .house(&[doc], Home::Wanted);
+                self.settings
+                    .house(doc, Home::Wanted);
+            },
             panes::Id::Pane => {},
         }
         None
@@ -1214,6 +1266,7 @@ impl App {
     /// it shows: Send and content search only while it is up.
     fn reach(&mut self, reach: Reach) {
         let up = reach == Reach::Up;
+        self.online = up;
         self.desk.link(up, &self.ports);
         self.settings.server.link(reach);
         self.shelf.link(up);
@@ -1468,10 +1521,19 @@ impl App {
             self.ports.wifi(Errand::Look);
         }
         if self.settings.group == Group::Storage {
-            let footprint = self.ports.footprint();
-            self.settings.footprint = footprint;
+            let (spare, now) = (self.ports.spare(), stamp());
+            let open = self.desk.doc();
+            self.settings.idle = self.shelf.idle(&spare, open, now);
         }
+        self.measure();
         self.count();
+    }
+
+    /// Measures the disk again, if Storage is the pane chosen.
+    fn measure(&mut self) {
+        if self.settings.group == Group::Storage {
+            self.settings.footprint = self.ports.footprint();
+        }
     }
 
     /// Counts again what waits to be sent, if the Server pane is the one
@@ -1480,9 +1542,9 @@ impl App {
     fn count(&mut self) {
         if self.settings.group == Group::Server {
             let waiting = self.ports.waiting();
-            self.settings
-                .server
-                .waiting(waiting);
+            let server = &mut self.settings.server;
+            server.waiting(waiting);
+            server.away = self.shelf.unloaded();
         }
     }
 
@@ -1503,6 +1565,7 @@ impl App {
             let wish = self.settings.leave();
             self.grant(wish);
         }
+        self.awaited = None;
         self.desk.settle();
         self.shelf.settle();
         self.quick = false;
@@ -1541,8 +1604,14 @@ impl App {
     /// Goes to `to`: opens its document unless it is open, shows the
     /// version it names, if any, read-only, and brings its region into
     /// view. What it needs is gathered first: if the version cannot be
-    /// read, the reader stays where they are.
+    /// read, the reader stays where they are; and if its content is on the
+    /// server alone, they do until it has come back.
     fn open(&mut self, to: Location) -> Damage {
+        self.awaited = None;
+        if self.shelf.away(to.doc) {
+            self.fetch(to);
+            return None;
+        }
         let version = match to.version {
             Some(head) => Some((head, self.ports.version(head)?)),
             None => None,
@@ -1557,6 +1626,70 @@ impl App {
         if let Some(region) = to.region {
             self.desk
                 .bring(region, &self.ports, self.size);
+        }
+        Some(damage)
+    }
+
+    /// Has the document of `to` come back from the server, to go to `to`
+    /// once it has.
+    fn fetch(&mut self, to: Location) {
+        let Some(meta) = self.shelf.filed(to.doc) else {
+            return;
+        };
+        self.awaited = Some(Awaited::new(to, &meta.title));
+        self.shelf
+            .house(&[to.doc], Home::Wanted);
+        self.ports.want(to.doc, true);
+    }
+
+    /// Stops waiting for a document, which stays on the server if it has
+    /// not come yet.
+    fn stop(&mut self) {
+        let doc = self
+            .awaited
+            .take()
+            .map(|awaited| awaited.to.doc)
+            .filter(|doc| self.shelf.away(*doc));
+        if let Some(doc) = doc {
+            self.shelf
+                .house(&[doc], Home::Server);
+            self.ports.want(doc, false);
+        }
+    }
+
+    /// Takes `doc` as having come back from the server, and opens it if the
+    /// person still waits for it; or as staying there, as `landed` says.
+    fn landed(&mut self, doc: DocID, landed: Landed) -> Damage {
+        let home = match &landed {
+            Err((_, true)) => return None,
+            Err((_, false)) => Home::Server,
+            Ok(()) => Home::Device,
+        };
+        self.shelf.house(&[doc], home);
+        self.settings.house(doc, home);
+        if self.view == View::Settings {
+            self.measure();
+        }
+        let waits = |awaited: &mut Awaited| awaited.to.doc == doc;
+        if let Err((why, _)) = landed {
+            let awaited = self.awaited.as_mut();
+            if let Some(awaited) = awaited.filter(|a| a.to.doc == doc) {
+                awaited.why = Some(why);
+            }
+            return None;
+        }
+        let Some(awaited) = self.awaited.take_if(waits) else {
+            return self.refile(doc);
+        };
+        let whole = Location {
+            version: None,
+            ..awaited.to
+        };
+        let damage = self
+            .open(awaited.to)
+            .or_else(|| self.open(whole))?;
+        if let Some(trace) = awaited.trace {
+            self.desk.mark(trace);
         }
         Some(damage)
     }
@@ -1615,9 +1748,11 @@ impl App {
     /// Deletes for good what the library deleted, and lets go of what the
     /// buffer took from it.
     fn forget(&mut self) {
-        let gone = self.shelf.forget(&self.ports);
+        let (gone, unloaded) = self.shelf.forget(&self.ports);
         self.desk
             .forget(&gone, &self.ports);
+        self.desk
+            .forget(&unloaded, &self.ports);
         if self.settings.undress(&gone) {
             self.keep();
         }
@@ -1666,6 +1801,7 @@ impl App {
         if self.view == View::Note {
             self.wear();
         }
+        self.shelf.awaits = self.awaited.is_some();
         self.frame(damage);
         if mem::take(&mut self.flash) {
             self.ports.show(Cmd::Clean);
@@ -1726,6 +1862,12 @@ impl App {
             View::Library => self.shelf.view(&mut scene, size),
             View::Picker => picker::view(&mut scene, size),
             View::Note => self.desk.view(&mut scene, size),
+        }
+        if let Some(awaited) = &self.awaited {
+            let returns = self.view == View::Note && self.desk.returns();
+            let lift = if returns { awaited::LIFT } else { 0 };
+            let above = (size.0, size.1 - lift);
+            awaited.view(&mut scene, above, self.online);
         }
         let icon = match self.readings.link {
             Link::Airplane => Icon::Airplane,
@@ -2839,6 +2981,65 @@ mod test {
         act(&mut app, Report::Stroke(2, stroke()));
         let strokes = app.desk.len();
         assert_eq!(strokes, 1);
+    }
+
+    /// The library of a real store, its one note marked as on the server
+    /// alone, and that note tapped.
+    fn sought() -> (TempDir, App, DocID) {
+        let (dir, mut app) = written();
+        act(&mut app, swiped(Side::Left));
+        let doc = app.shelf.docs()[0];
+        app.shelf
+            .house(&[doc], Home::Server);
+        act(&mut app, Report::Tap(THUMB));
+        assert_eq!(app.view, View::Library, "nothing to open yet");
+        assert!(shows(&app, awaited::Id::Stop));
+        (dir, app, doc)
+    }
+
+    #[test]
+    fn a_document_on_the_server_opens_once_it_has_come_back() {
+        let (_dir, mut app, doc) = sought();
+        let later = Err(("The server is busy.".to_owned(), true));
+        act(&mut app, Report::Landed(doc, later));
+        assert!(
+            app.awaited
+                .as_ref()
+                .unwrap()
+                .why
+                .is_none()
+        );
+        act(&mut app, Report::Landed(doc, Ok(())));
+        assert_eq!(app.view, View::Note);
+        assert_eq!(app.desk.doc(), Some(doc));
+        assert!(!shows(&app, awaited::Id::Stop));
+        assert!(!app.shelf.away(doc));
+    }
+
+    #[test]
+    fn a_document_waited_for_no_longer_does_not_open_by_itself() {
+        let (_dir, mut app, doc) = sought();
+        tap(&mut app, awaited::Id::Stop);
+        assert!(!shows(&app, awaited::Id::Stop));
+        act(&mut app, Report::Landed(doc, Ok(())));
+        assert_eq!(app.view, View::Library);
+    }
+
+    #[test]
+    fn a_document_the_server_refuses_says_why_and_stays_away() {
+        let (_dir, mut app, doc) = sought();
+        let gone = Err(("It is not there.".to_owned(), false));
+        act(&mut app, Report::Landed(doc, gone));
+        let why = app
+            .awaited
+            .as_ref()
+            .unwrap()
+            .why
+            .clone();
+        assert_eq!(why.as_deref(), Some("It is not there."));
+        assert_eq!(app.view, View::Library);
+        tap(&mut app, awaited::Id::Stop);
+        assert!(app.awaited.is_none() && app.shelf.away(doc));
     }
 
     #[test]

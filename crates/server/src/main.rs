@@ -5,7 +5,8 @@
 //! Anthropic API key in `ANTHROPIC_API_KEY`, puts sessions' questions to
 //! Claude; or, for trying a device without spending API credit, answers
 //! each with the same canned Markdown. `pair`, run on the server's own
-//! computer, asks the running server for a code to pair a device with.
+//! computer, asks the running server for a code to pair a device with, and
+//! `import` files PDFs for the devices to pull.
 
 #![forbid(unsafe_code)]
 
@@ -34,6 +35,7 @@ use stepanova_server::claude::Completion;
 use stepanova_server::claude::Models;
 use stepanova_server::devices;
 use stepanova_server::http;
+use stepanova_server::import::import;
 use stepanova_server::math::MathJax;
 use stepanova_server::pair::HOLDS;
 use stepanova_server::pair::code;
@@ -101,6 +103,17 @@ enum Command {
         #[arg(long)]
         dir: PathBuf,
     },
+    /// Files PDFs into the library in `dir`, each as a new document titled
+    /// by its file name, for devices to pull; whether a server is running
+    /// on it or not.
+    Import {
+        /// Where the library is kept.
+        #[arg(long)]
+        dir: PathBuf,
+        /// The PDFs.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
     /// Lists the devices paired with the server keeping its library in
     /// `dir`, by identity.
     Devices {
@@ -143,6 +156,11 @@ async fn main() -> Result<()> {
             println!("Type it on the tablet within {holds} minutes.");
             Ok(())
         },
+        Command::Import { dir, files } => files.iter().try_for_each(|file| {
+            let (doc, title) = import(&dir, file)?;
+            println!("{doc} {title}");
+            Ok(())
+        }),
         Command::Devices { dir } => {
             let devices = devices(&dir)?;
             if devices.is_empty() {

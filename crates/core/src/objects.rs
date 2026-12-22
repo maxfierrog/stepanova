@@ -22,6 +22,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -52,7 +53,9 @@ struct Tee<'a>(&'a mut File, &'a mut blake3::Hasher);
 impl Objects {
     /// The objects under `root`, which is created if missing. Temporary
     /// files that failed or interrupted writes left are removed, so only one
-    /// process may write the objects at a time.
+    /// process keeps the objects at a time; others write [`beside`] it.
+    ///
+    /// [`beside`]: Objects::beside
     pub fn open(root: &Path) -> io::Result<Self> {
         let tmp = root.join("tmp");
         let _ = fs::remove_dir_all(&tmp);
@@ -60,6 +63,14 @@ impl Objects {
         Ok(Self {
             root: root.to_path_buf(),
         })
+    }
+
+    /// The objects under `root`, which another process may be keeping
+    /// meanwhile: nothing there is made or cleared away.
+    pub fn beside(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+        }
     }
 
     /// Stores `bytes` durably and returns their name. Bytes already stored
@@ -95,7 +106,7 @@ impl Objects {
         let tmp = self
             .root
             .join("tmp")
-            .join(format!("{hash}.{n}"));
+            .join(format!("{hash}.{}.{n}", process::id()));
         let staged = File::create(&tmp).and_then(|mut file| {
             let mut hasher = blake3::Hasher::new();
             let mut tee = Tee(&mut file, &mut hasher);

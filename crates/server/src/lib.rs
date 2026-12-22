@@ -16,6 +16,7 @@ pub mod agent;
 pub mod claude;
 mod db;
 pub mod http;
+pub mod import;
 mod ink;
 mod jobs;
 pub mod math;

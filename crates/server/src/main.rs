@@ -40,8 +40,10 @@ use stepanova_server::agent::Prompt;
 use stepanova_server::claude::Claude;
 use stepanova_server::claude::Completion;
 use stepanova_server::claude::Models;
+use stepanova_server::devices;
 use stepanova_server::http;
 use stepanova_server::math::MathJax;
+use stepanova_server::revoke;
 use stepanova_server::tls;
 
 /* CONSTANTS */
@@ -106,6 +108,22 @@ enum Command {
         /// none is given.
         address: String,
     },
+    /// Lists the devices paired with the server keeping its library in
+    /// `dir`, by identity.
+    Devices {
+        /// Where the library is kept.
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// Unpairs a device, as for a tablet lost: its token is refused from
+    /// now on, even by the server running.
+    Revoke {
+        /// Where the library is kept.
+        #[arg(long)]
+        dir: PathBuf,
+        /// The start of the device's identity, as `devices` lists it.
+        device: String,
+    },
 }
 
 /* API STRUCTURES */
@@ -125,6 +143,21 @@ async fn main() -> Result<()> {
     let Line { command } = Line::parse();
     match command {
         Command::Pair { address } => pair(&address),
+        Command::Devices { dir } => {
+            let devices = devices(&dir)?;
+            if devices.is_empty() {
+                println!("No device is paired.");
+            }
+            devices
+                .iter()
+                .for_each(|device| println!("{device}"));
+            Ok(())
+        },
+        Command::Revoke { dir, device } => {
+            let device = revoke(&dir, &device)?;
+            println!("Unpaired {device}: it is refused from now on.");
+            Ok(())
+        },
         Command::Serve {
             daily_tokens,
             long_cache,

@@ -166,6 +166,12 @@ devices then refuse until paired again.
 `serve --open` answers every device, paired or not: for the emulator, or a
 link no one else is on.
 
+`devices --dir ~/stepanova-library` lists the devices paired with the
+server by identity, and `revoke --dir ~/stepanova-library <start of one>`
+unpairs one, as for a lost tablet: its token is refused from then on,
+even by the server already running. Unpair on the device keeps its token
+for Undo; revoking is the server's side.
+
 The agent answers sessions' questions when `ANTHROPIC_API_KEY` is set for
 `serve`. The tiers' models are `--strongest`, `--balanced` and `--fast`
 (Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5 unless given). Formulas in its

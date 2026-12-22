@@ -420,6 +420,47 @@ impl Service {
     }
 }
 
+/// Every device paired with the server keeping its tables in `dir`, by
+/// identity, in hex.
+pub fn devices(dir: &Path) -> Result<Vec<String>> {
+    let db = Db::open(&dir.join("server.db"))?;
+    Ok(db
+        .devices()?
+        .iter()
+        .map(hex)
+        .collect())
+}
+
+/// Unpairs the device paired with the server keeping its tables in `dir`
+/// whose identity, in hex, starts with `prefix`, if only one does: its
+/// identity. Its token is refused from now on, even by a server running.
+pub fn revoke(dir: &Path, prefix: &str) -> Result<String> {
+    let mut db = Db::open(&dir.join("server.db"))?;
+    let prefix = prefix.trim().to_ascii_lowercase();
+    let found: Vec<DeviceID> = db
+        .devices()?
+        .into_iter()
+        .filter(|device| hex(device).starts_with(&prefix))
+        .collect();
+    let [device] = found[..] else {
+        bail!(
+            "{} devices start with {prefix:?}; give more of one.",
+            found.len()
+        );
+    };
+    db.revoke(device)?;
+    Ok(hex(&device))
+}
+
+/// `device`'s identity in hex.
+fn hex(device: &DeviceID) -> String {
+    device
+        .bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// The identity the server keeps in `dir`, made at random the first time
 /// and written whole or not at all.
 fn identity(dir: &Path) -> Result<DeviceID> {

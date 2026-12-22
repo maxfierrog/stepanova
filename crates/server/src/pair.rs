@@ -129,12 +129,54 @@ pub(crate) fn random(count: usize) -> Result<Vec<u8>> {
 mod test {
     use super::*;
 
+    use crate::devices;
+    use crate::revoke;
+
     use std::env;
     use std::fs;
     use std::process;
     use std::sync::Arc;
 
     use stepanova_core::wire::Request;
+
+    #[test]
+    fn a_device_revoked_is_refused_at_once() {
+        let dir = env::temp_dir().join(format!("revoke-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let service = Arc::new(Service::open(&dir).unwrap());
+        let near = service.caller(None, true);
+        let Response::Code { code, .. } =
+            service.serve(Request::Pairing, &near)
+        else {
+            panic!("a code");
+        };
+        let device = DeviceID::new([0xab; 16]);
+        let pair = Request::Pair { code, device };
+        let Response::Grant(token) = service.serve(pair, &near) else {
+            panic!("a token");
+        };
+        let listed = devices(&dir).unwrap();
+        assert_eq!(listed, ["ab".repeat(16)]);
+        assert!(revoke(&dir, "ff").is_err(), "none starts so");
+        assert_eq!(revoke(&dir, "ABAB").unwrap(), "ab".repeat(16));
+        let feed = Request::Feed {
+            since: 0,
+            wait: false,
+        };
+        let paired = service.caller(Some(&token), false);
+        let refused = service.serve(feed, &paired);
+        assert!(
+            matches!(
+                refused,
+                Response::Refused {
+                    again: Again::Allowed,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_device_is_answered_once_paired_by_a_code_from_the_server() {

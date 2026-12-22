@@ -448,6 +448,29 @@ impl Db {
         Ok(())
     }
 
+    /// Every device paired with the server.
+    pub fn devices(&self) -> Result<Vec<DeviceID>> {
+        let mut rows = self
+            .sql
+            .prepare("SELECT device FROM devices ORDER BY device")?;
+        let devices = rows
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))?
+            .collect::<rusqlite::Result<Vec<Vec<u8>>>>()?;
+        Ok(devices
+            .into_iter()
+            .filter_map(|bytes| Some(DeviceID::new(bytes.try_into().ok()?)))
+            .collect())
+    }
+
+    /// Unpairs `device`: its token is refused from now on.
+    pub fn revoke(&mut self, device: DeviceID) -> Result<()> {
+        self.sql.execute(
+            "DELETE FROM devices WHERE device = ?1",
+            params![device.bytes().as_slice()],
+        )?;
+        Ok(())
+    }
+
     /// Whether a device was given the token whose hash is `token`.
     pub fn paired(&self, token: Hash) -> Result<bool> {
         let found: i64 = self.sql.query_row(

@@ -747,13 +747,15 @@ pub(crate) fn radio<I>(
     scene.target(id, row);
 }
 
-/// Button: outlined, reading `label`, its top left at `at`.
+/// Button: outlined, reading `label`, its top left at `at`. Returns its
+/// width.
 pub(crate) fn button<I>(
     scene: &mut Scene<I>,
     id: I,
     at: (i32, i32),
     label: &str,
-) where
+) -> i32
+where
     I: Copy + Eq + Hash,
 {
     let width = measure(label, BODY) + 50;
@@ -762,6 +764,7 @@ pub(crate) fn button<I>(
     let look = Look::label(label, BODY, TEXT_PRIMARY, Align::Center);
     scene.push(id, area, look);
     scene.target(id, area);
+    width
 }
 
 /// A thin subtle line filling `area`, between groups of rows or columns.

@@ -70,6 +70,8 @@ pub(crate) enum Id {
     Unpair,
     Undo,
     Sync,
+    /// How many documents wait to be sent: their list is to come.
+    Waiting,
 }
 
 /// What the pane asks of the app.
@@ -217,7 +219,7 @@ impl Server {
                 self.syncing = true;
                 Some(Pairing::Sync)
             },
-            Id::Address(_) => None,
+            Id::Address(_) | Id::Waiting => None,
         }
     }
 
@@ -456,12 +458,18 @@ impl Server {
         let shown = address.shown();
         let state = (up, shown.as_str(), line.as_str());
         let y = status(scene, (y, pane), state);
-        widget::button(
-            scene,
-            I::from(Id::Sync),
-            (LEFT, y + 8),
-            "Sync now",
-        );
+        let waiting = self
+            .waiting
+            .filter(|waiting| *waiting > 0)
+            .map(|waiting| format!("{waiting} waiting"));
+        let x = match &waiting {
+            Some(label) => {
+                let id = I::from(Id::Waiting);
+                LEFT + widget::button(scene, id, (LEFT, y + 8), label) + 16
+            },
+            None => LEFT,
+        };
+        widget::button(scene, I::from(Id::Sync), (x, y + 8), "Sync now");
         let top = rule(scene, pane, (y + 103, right));
         let address = address.authority();
         let (shown, version) = match &self.synced {
@@ -474,18 +482,10 @@ impl Server {
         let print = pinned.or(shown);
         let print = print.as_deref();
         let version = (!version.is_empty()).then_some(version);
-        let waiting = self
-            .waiting
-            .map(|waiting| match waiting {
-                0 => "Nothing to send".to_owned(),
-                1 => "1 document to send".to_owned(),
-                n => format!("{n} documents to send"),
-            });
         let rows = [
             ("Address", Some(address.as_str())),
             ("Version", version),
             ("Fingerprint", print),
-            ("Waiting", waiting.as_deref()),
         ];
         let rows = rows
             .into_iter()

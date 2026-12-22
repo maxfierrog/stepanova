@@ -561,7 +561,7 @@ fn input<I>(scene: &mut Scene<I>, y: i32, right: i32, hand: Hand)
 where
     I: Copy + Eq + Hash + From<Id>,
 {
-    label(scene, Id::Pane.into(), y, 97, "Writing hand");
+    label(scene, Id::Pane.into(), y, 97, "Hand");
     let options = [
         (
             Id::Hand(Hand::Right).into(),

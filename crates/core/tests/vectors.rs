@@ -692,3 +692,15 @@ fn the_sample_reply_reads_as_pinned_for_highlights() {
         "Answer\nIt is \u{fffc}, roughly.\n"
     );
 }
+
+#[test]
+fn the_revision_is_the_one_documented() {
+    let format = include_str!("../../../docs/format.md");
+    [
+        format!("`codec::REVISION` is {REVISION}."),
+        format!("At revision {REVISION}:"),
+        format!("| {REVISION}       | "),
+    ]
+    .iter()
+    .for_each(|said| assert!(format.contains(said), "{said}"));
+}

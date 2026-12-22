@@ -374,7 +374,7 @@ impl Store {
             objects,
             device,
         };
-        store.held = named(&store.buffer());
+        store.held = named(&store.buffer()?);
         Ok(store)
     }
 
@@ -413,12 +413,12 @@ impl Store {
     }
 
     /// The selection buffer as kept, or an empty one.
-    pub(crate) fn buffer(&self) -> Buffer {
+    pub(crate) fn buffer(&self) -> Result<Buffer> {
         self.kept("buffer")
     }
 
     /// The device's profile, or a fresh one if there is none yet.
-    pub(crate) fn profile(&self) -> Profile {
+    pub(crate) fn profile(&self) -> Result<Profile> {
         self.kept("profile")
     }
 
@@ -1017,19 +1017,24 @@ impl Store {
     }
 
     /// The root file `name`, sealed, as kept, or the default if there is
-    /// none. One this build cannot read is moved aside to `<name>.old`, not
-    /// lost.
-    fn kept<T: Object + Default>(&self, name: &str) -> T {
+    /// none. One that does not decode is moved aside to `<name>.old`, not
+    /// lost; one that cannot be read at all fails, rather than be written
+    /// over later as if it had been empty.
+    fn kept<T: Object + Default>(&self, name: &str) -> Result<T> {
         let path = self.root.join(name);
-        stored(&path)
-            .unwrap_or_else(|e| {
+        match stored(&path) {
+            Err(e) if e.is::<io::Error>() => {
+                Err(e.context(format!("{} cannot be read", path.display())))
+            },
+            Err(e) => {
                 say(format_args!(
                     "stepanova: store: unreadable {name} ({e}); kept aside"
                 ));
-                let _ = fs::rename(&path, path.with_extension("old"));
-                None
-            })
-            .unwrap_or_default()
+                fs::rename(&path, path.with_extension("old"))?;
+                Ok(T::default())
+            },
+            Ok(kept) => Ok(kept.unwrap_or_default()),
+        }
     }
 
     /// What the root file `name` lists, a line each, as `parse` reads the
@@ -1253,8 +1258,6 @@ fn format(root: &Path) -> Result<()> {
         ),
     }
 }
-/// The sealed bytes of `value`, refused unless they open again: the store
-/// never writes what it could not read back.
 /// The sealed file at `path`, if there is one.
 pub(super) fn stored<T: Object>(path: &Path) -> Result<Option<T>> {
     match fs::read(path) {
@@ -1264,6 +1267,8 @@ pub(super) fn stored<T: Object>(path: &Path) -> Result<Option<T>> {
     }
 }
 
+/// The sealed bytes of `value`, refused unless they open again: the store
+/// never writes what it could not read back.
 pub(super) fn sealed<T: Object>(value: &T) -> Result<Vec<u8>> {
     let bytes = seal(value);
     open::<T>(&bytes).context("It would not read back")?;
@@ -1569,7 +1574,7 @@ mod test {
     fn the_server_and_its_token_are_kept_as_one_and_read_as_before() {
         let dir = root("bond");
         let store = Store::open(&dir).unwrap();
-        assert_eq!(store.bond(), None);
+        assert_eq!(store.bond().unwrap(), None);
         fs::write(dir.join("server"), "http://10.11.99.2:7830\n").unwrap();
         let address = Address::parse("10.11.99.2").unwrap();
         let unpaired = Bond {
@@ -1577,16 +1582,28 @@ mod test {
             address: address.clone(),
             token: None,
         };
-        assert_eq!(store.bond(), Some(unpaired.clone()), "as before");
+        assert_eq!(
+            store.bond().unwrap(),
+            Some(unpaired.clone()),
+            "as before"
+        );
         fs::write(dir.join("token"), "t0\n").unwrap();
         let paired = Bond {
             pin: None,
             token: Some("t0".into()),
             ..unpaired.clone()
         };
-        assert_eq!(store.bond(), Some(paired), "with its token");
+        assert_eq!(
+            store.bond().unwrap(),
+            Some(paired),
+            "with its token"
+        );
         store.unpair().unwrap();
-        assert_eq!(store.bond(), Some(unpaired), "its address kept");
+        assert_eq!(
+            store.bond().unwrap(),
+            Some(unpaired),
+            "its address kept"
+        );
         assert!(!dir.join("server").exists() && !dir.join("token").exists());
         let bond = Bond {
             token: Some("t1".into()),
@@ -1598,6 +1615,7 @@ mod test {
         let again = Store::open(&dir)
             .unwrap()
             .bond()
+            .unwrap()
             .unwrap();
         assert_eq!(again.token.as_deref(), Some("t1"));
         fs::remove_dir_all(dir).unwrap();
@@ -1755,7 +1773,11 @@ mod test {
         assert!(left.contains(&held), "held");
         assert!(!left.contains(&loose), "swept");
         let store = Store::open(&dir).unwrap();
-        assert_eq!(store.buffer(), buffer, "kept across a restart");
+        assert_eq!(
+            store.buffer().unwrap(),
+            buffer,
+            "kept across a restart"
+        );
         assert_eq!(store.held, vec![Named::File(held)]);
         drop(store);
         fs::remove_dir_all(dir).unwrap();
@@ -2567,16 +2589,36 @@ mod test {
     }
 
     #[test]
+    fn the_revisions_opened_are_the_ones_documented() {
+        let format = include_str!("../../../../docs/format.md");
+        let (first, last) = (READS.start(), READS.end());
+        assert_eq!(*last, REVISION - 1);
+        [
+            format!("opens revisions {first} to {last} unchanged"),
+            format!("in `READS`, {first}-{last} |"),
+        ]
+        .iter()
+        .for_each(|said| assert!(format.contains(said), "{said}"));
+    }
+
+    #[test]
     fn the_profile_persists_and_a_bad_one_is_kept_aside() {
         let dir = root("profile");
         let mut store = Store::open(&dir).unwrap();
-        assert_eq!(store.profile(), Profile::default());
+        let read = |store: &Store| store.profile().unwrap();
+        assert_eq!(read(&store), Profile::default());
         let mut profile = Profile::default();
         profile.settings.clock = Clock::Half;
         store.task(Task::Profile(profile.clone()));
-        assert_eq!(store.profile(), profile);
-        fs::write(dir.join("profile"), b"junk").unwrap();
-        assert_eq!(store.profile(), Profile::default());
+        assert_eq!(read(&store), profile);
+        let path = dir.join("profile");
+        let mode = |m| fs::set_permissions(&path, Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        assert!(store.profile().is_err(), "not taken for none");
+        mode(0o600).unwrap();
+        assert_eq!(read(&store), profile, "nor lost");
+        fs::write(&path, b"junk").unwrap();
+        assert_eq!(read(&store), Profile::default());
         assert!(dir.join("profile.old").exists());
         drop(store);
         fs::remove_dir_all(dir).unwrap();

@@ -11,7 +11,9 @@
 //! while answering, once. What each attempt cost is counted, whether the
 //! answer came or not.
 
+use std::cell::Cell;
 use std::io;
+use std::io::ErrorKind;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
@@ -232,7 +234,7 @@ impl Service {
             .map_or(BUDGET, |agent| agent.budget);
         let answered = catch_unwind(AssertUnwindSafe(|| {
             let prompt = self
-                .drawn(version, ask.turn)
+                .drawn(version, ask.turn)?
                 .ok_or_else(|| anyhow!("That turn asks nothing."))?;
             self.answered(&prompt.within(budget), answerer, stop)
         }));
@@ -338,20 +340,31 @@ impl Service {
 
     /// Turn `turn` of `version` as the model reads it, drawn with the
     /// images, stored questions and facts of quoted sources the server
-    /// holds; nothing if it asks nothing.
-    fn drawn(&self, version: &Doc, turn: GlyphID) -> Option<Prompt> {
-        let image = |png: &Hash| {
-            let bytes = self.objects.read(png).ok()?;
-            Pixmap::decode_png(&bytes).ok()
+    /// holds; nothing if it asks nothing. Fails if one of them cannot be
+    /// read, rather than ask without it.
+    fn drawn(&self, version: &Doc, turn: GlyphID) -> Result<Option<Prompt>> {
+        let failed = Cell::new(None);
+        let read = |name: &Hash| match self.objects.read(name) {
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => {
+                failed.set(Some(anyhow!("{name} cannot be read: {e}")));
+                None
+            },
+            Ok(bytes) => Some(bytes),
         };
-        let stored = |context: &Hash| self.kept(context);
+        let image = |png: &Hash| Pixmap::decode_png(&read(png)?).ok();
+        let stored = |context: &Hash| kept(context, &read);
         let facts = |origin: &Origin| self.fact(origin);
         let look = Lookups {
             image: &image,
             stored: &stored,
             facts: &facts,
         };
-        prompt(version, turn, &look)
+        let drawn = prompt(version, turn, &look);
+        match failed.take() {
+            Some(e) => Err(e),
+            None => Ok(drawn),
+        }
     }
 
     /// Stores `parts`, a question as the model reads it: each image as an
@@ -386,23 +399,6 @@ impl Service {
         }
     }
 
-    /// The question stored under `context`, if it is, whole.
-    fn kept(&self, context: &Hash) -> Option<Vec<Part>> {
-        let bytes = self.objects.read(context).ok()?;
-        let list: Value = serde_json::from_slice(&bytes).ok()?;
-        list["parts"]
-            .as_array()?
-            .iter()
-            .map(|part| {
-                if let Some(text) = part["text"].as_str() {
-                    return Some(Part::Text(text.to_owned()));
-                }
-                let name = Hash::parse(part["image"].as_str()?)?;
-                Some(Part::Image(self.objects.read(&name).ok()?))
-            })
-            .collect()
-    }
-
     /// The document checkpoint `head` holds, if the server holds all of it
     /// a question is drawn from: the checkpoint, its tree, and every file
     /// the tree names, such as a quoted image. The versions its links stamp
@@ -435,6 +431,26 @@ fn today() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     now.as_secs() / 86_400
+}
+
+/// The question stored under `context`, if it is, whole, as `read` reads
+/// objects.
+fn kept(
+    context: &Hash,
+    read: &impl Fn(&Hash) -> Option<Vec<u8>>,
+) -> Option<Vec<Part>> {
+    let list: Value = serde_json::from_slice(&read(context)?).ok()?;
+    list["parts"]
+        .as_array()?
+        .iter()
+        .map(|part| {
+            if let Some(text) = part["text"].as_str() {
+                return Some(Part::Text(text.to_owned()));
+            }
+            let name = Hash::parse(part["image"].as_str()?)?;
+            Some(Part::Image(read(&name)?))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -939,9 +955,8 @@ mod test {
             panic!("an answer");
         };
         assert_eq!(answer.label, "strongest · high");
-        let read = service
-            .kept(&answer.context)
-            .unwrap();
+        let object = |name: &Hash| service.objects.read(name).ok();
+        let read = kept(&answer.context, &object).unwrap();
         assert!(
             matches!(read[..], [Part::Image(_)]),
             "the question as the model read it, kept as the context"

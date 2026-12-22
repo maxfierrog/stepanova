@@ -19,17 +19,8 @@ use crate::hash::Hash;
 
 /// Bumped by every change to any encoder, and by every new reference an
 /// older build would not keep, so stores can tell old bytes and older
-/// builds refuse what they would misread. Revision 2 adds highlights
-/// (`Body::Highlight`, `Rect`, and `Span`); revision 3 adds versions to
-/// catalog entries, whose heads an older build would sweep away; revision
-/// 4 adds a glyph's place in its parent; revision 5 adds portals and their
-/// snaps; 6, the links in catalog entries; 7, rasters; 8, the selection
-/// buffer; 9, the checkpoint the server last acknowledged, in refs; 10,
-/// what the server last acknowledged of an entry, in the entry; 11,
-/// sessions, their turns and replies, and edits that set a body; 12, the
-/// kind of document an entry is; 13, the profile's model parameters; 14,
-/// the version a pending question was sent from; 15, the frames kept for
-/// glyphs, rich text and selectors of kinds added after the format froze.
+/// builds refuse what they would misread. `docs/format.md` lists what each
+/// adds.
 pub const REVISION: u32 = 18;
 
 const CRITICAL: u16 = 1;

@@ -186,7 +186,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 15. It is bumped by every change to any encoder, and
+`codec::REVISION` is 18. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -888,16 +888,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 15:
+revision, `blake3`, and a newline. At revision 18:
 
 ```
-stepanova-store 1 15 blake3
+stepanova-store 1 18 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-14 | rewritten for 15, then opens |
+| the line for a revision in `READS`, 1-17 | rewritten for 18, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 

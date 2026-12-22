@@ -155,11 +155,11 @@ fn main() -> Result<()> {
     say(format_args!("stepanova {VERSION}"));
     let store = Store::open(Path::new(STORE))?;
     let catalog = store.catalog();
-    let profile = store.profile();
-    let buffer = store.buffer();
+    let profile = store.profile()?;
+    let buffer = store.buffer()?;
     let coverless = store.coverless();
     let mark = store.mark();
-    let bond = store.bond();
+    let bond = store.bond()?;
     let device = store.device();
     let takeover = Takeover::begin()?;
     let display = Display::open()?;

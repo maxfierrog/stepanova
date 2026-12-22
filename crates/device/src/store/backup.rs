@@ -106,6 +106,24 @@ pub(crate) struct Bond {
 
 /* IMPLEMENTATIONS */
 
+impl Bond {
+    /// The bond `text` holds, a line for each part, if it names a server.
+    fn read(text: &str) -> Option<Self> {
+        let mut lines = text.lines().map(str::trim);
+        let address = Address::parse(lines.next()?)?;
+        let token = lines
+            .next()
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned);
+        let pin = lines.next().and_then(Hash::parse);
+        Some(Self {
+            address,
+            token,
+            pin,
+        })
+    }
+}
+
 impl Store {
     /// Records that the server's feed was pulled up to sequence `next`,
     /// read under `protocol`.
@@ -139,37 +157,32 @@ impl Store {
     /// The server the library backs up to, if one is set; as the two files
     /// that named it before say, if it was set before they became one,
     /// reached over TLS as every server now is.
-    pub(crate) fn bond(&self) -> Option<Bond> {
-        let Ok(text) = fs::read_to_string(self.root.join(BOND)) else {
-            let older = Address::parse(&self.line(SERVER)?)?;
-            let address = Address {
-                secure: true,
-                ..older
-            };
-            let token = self.line(TOKEN);
-            return Some(Bond {
-                pin: None,
-                address,
-                token,
-            });
-        };
-        let mut lines = text.lines().map(str::trim);
-        let address = Address::parse(lines.next()?)?;
-        let token = lines
-            .next()
-            .filter(|token| !token.is_empty())
-            .map(str::to_owned);
-        let pin = lines.next().and_then(Hash::parse);
+    /// A bond that cannot be read fails, rather than read as never paired.
+    pub(crate) fn bond(&self) -> Result<Option<Bond>> {
+        let path = self.root.join(BOND);
+        match fs::read_to_string(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(self.older()),
+            Err(e) => bail!("{} cannot be read: {e}", path.display()),
+            Ok(text) => Ok(Bond::read(&text)),
+        }
+    }
+
+    /// The server as the two files that named it before one did say.
+    fn older(&self) -> Option<Bond> {
+        let address = Address::parse(&self.line(SERVER)?)?;
         Some(Bond {
-            address,
-            token,
-            pin,
+            address: Address {
+                secure: true,
+                ..address
+            },
+            token: self.line(TOKEN),
+            pin: None,
         })
     }
 
     /// Forgets the token the server gave, keeping its address.
     pub(super) fn unpair(&self) -> Result<()> {
-        match self.bond() {
+        match self.bond()? {
             Some(bond) => self.bind(&Bond {
                 token: None,
                 ..bond
@@ -181,7 +194,7 @@ impl Store {
     /// Pins `key`, the fingerprint of the certificate the server showed
     /// first, as the one it is trusted by from now on.
     pub(super) fn pin(&self, key: Hash) -> Result<()> {
-        match self.bond() {
+        match self.bond()? {
             Some(bond) => self.bind(&Bond {
                 pin: Some(key),
                 ..bond

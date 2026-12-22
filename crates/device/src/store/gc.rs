@@ -141,7 +141,6 @@ fn unpushed(dir: &Path, objects: &Objects) -> Result<Vec<Hash>> {
         return Ok(Vec::new());
     }
     Ok(version::ancestry(objects, refs.head)
-        .skip(1)
         .map(|step| step.map(|(hash, _)| hash))
         .take_while(
             |step| !matches!(step, Ok(hash) if Some(*hash) == refs.base),

@@ -969,7 +969,8 @@ whole was followed by another, the document is checkpointed as loaded
 and `journal/` is renamed `journal.<s>.<ms>`: `<s>` is the last record
 applied and `<ms>` the time as a `Stamp`. The same happens when the latest
 checkpoint does not open: the document loads from the newest ancestor
-checkpoint, along `Head.parent`, that does.
+checkpoint, along `Head.parent`, that does, or else from the latest of
+its versions that does.
 
 ### Sweep
 
@@ -979,9 +980,8 @@ It keeps:
 - for each `docs/<doc>/` with `refs`: `refs.head`, the head of every
   version in `meta`, and what the trees inserted by journal records after
   `refs.seq`, and the bodies set by them, name;
-- the checkpoints from the parent of `refs.head` back to, not including,
-  `refs.base` (to the first checkpoint when there is no base), as heads
-  alone;
+- the checkpoints from `refs.head` back to, not including, `refs.base`, as
+  heads alone (none when there is no base);
 - what the selection buffer's entries name, and the files the app stored
   outside any document since the buffer was last replaced or the store
   opened.
@@ -990,8 +990,8 @@ From what it keeps it follows: a head keeps its tree; a tree keeps what
 its glyphs name: a `Pdf`'s media, a `Raster`'s PNG, a reply's figures, a
 linked portal's origin head, and a pending question's version, followed
 in turn. A push sends what the latest checkpoint names the same way, so a
-pending question's version reaches the server with any later checkpoint. A missing object keeps nothing. The sweep
-removes nothing if a `refs`, `meta`, head or tree it reads does not open,
+pending question's version reaches the server with any later checkpoint. A
+missing object keeps nothing. The sweep removes nothing if a `refs`, `meta`, head or tree it reads does not open,
 or if a `meta` holds an unread `MINTS` tag. It does not read journals set
 aside or `.old` files.
 

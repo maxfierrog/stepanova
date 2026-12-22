@@ -767,17 +767,24 @@ impl Store {
         self.found(doc, meta, &content)
     }
 
-    /// The document the newest checkpoint from `head` back holds that can
-    /// be read, and whether that is an older one than `head`.
-    fn newest(&self, head: Hash) -> Result<(Doc, bool)> {
+    /// What the newest checkpoint of `doc` that can be read holds, from
+    /// `head` back and then of its versions, and whether that is an older
+    /// one than `head`.
+    fn newest(&self, doc: DocID, head: Hash) -> Result<(Doc, bool)> {
         let latest = self.version(head);
         let Err(unread) = latest else {
             return Ok((latest?, false));
         };
+        let mints = self
+            .entry(doc)
+            .map(|meta| meta.mints)
+            .unwrap_or_default();
         version::ancestry(&self.objects, head)
             .skip(1)
             .map_while(Result::ok)
-            .find_map(|(hash, _)| self.version(hash).ok())
+            .map(|(hash, _)| hash)
+            .chain(mints.iter().rev().map(|m| m.head))
+            .find_map(|hash| self.version(hash).ok())
             .map(|content| (content, true))
             .ok_or(unread)
     }
@@ -910,7 +917,7 @@ impl Store {
 
     fn load(&mut self, doc: DocID) -> Result<Loaded> {
         let refs = self.refs(doc)?;
-        let (content, fell) = self.newest(refs.head)?;
+        let (content, fell) = self.newest(doc, refs.head)?;
         let mut loaded = Loaded {
             doc: content,
             kept: refs.seq,
@@ -1965,6 +1972,84 @@ mod test {
         drop(tasks);
         worker.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A note of three strokes, the first minted, each checkpointed, and
+    /// swept, whose latest tree is then damaged: how many strokes it opens
+    /// with, `base` checkpoints back being what the server acknowledged.
+    fn survives(name: &str, base: Option<usize>) -> Option<usize> {
+        let dir = root(name);
+        let doc = fresh();
+        let mut store = Store::open(&dir).unwrap();
+        store
+            .create(doc, &meta(), Body::Canvas)
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        let mut heads = Vec::new();
+        (1..=3u64).for_each(|seq| {
+            let edit = insert(&live, seq as i32 * 40);
+            live.apply(&edit).unwrap();
+            let (tree, next) = (live.tree(), live.next());
+            match seq {
+                1 => {
+                    let minting = Minting {
+                        print: digest(&live, GlyphID::ROOT).unwrap(),
+                        message: "First".into(),
+                        bump: Bump::Minor,
+                        next,
+                        tree,
+                        seq,
+                    };
+                    store.mint(doc, minting).unwrap();
+                },
+                _ => store
+                    .checkpoint(doc, seq, tree, next)
+                    .unwrap(),
+            }
+            heads.push(store.refs(doc).unwrap().head);
+        });
+        let refs = store.refs(doc).unwrap();
+        let base = base.map(|back| heads[heads.len() - 1 - back]);
+        store
+            .point(doc, &Refs { base, ..refs })
+            .unwrap();
+        let mut known = HashMap::new();
+        crate::store::gc::sweep(&dir, &store.objects, (&[], &mut known))
+            .unwrap();
+        let head: Head = open(
+            &store
+                .objects
+                .read(&heads[2])
+                .unwrap(),
+        )
+        .unwrap();
+        let tree = store.objects.path(&head.tree);
+        fs::remove_file(&tree).unwrap();
+        fs::write(&tree, b"damaged").unwrap();
+        let strokes = store.load(doc).ok().map(|loaded| {
+            loaded
+                .doc
+                .kids(GlyphID::ROOT)
+                .len()
+        });
+        fs::remove_dir_all(dir).unwrap();
+        strokes
+    }
+
+    #[test]
+    fn a_damaged_note_opens_at_its_version_after_a_sweep() {
+        let found = [
+            ("pushed", survives("sv0", Some(0))),
+            ("one behind", survives("sv1", Some(1))),
+            ("two behind", survives("sv2", Some(2))),
+            ("never pushed", survives("sv3", None)),
+        ];
+        assert!(
+            found
+                .iter()
+                .all(|(_, n)| *n == Some(1)),
+            "{found:?}"
+        );
     }
 
     /// Mints `live` as journal record `seq` of `doc`, called `message`.

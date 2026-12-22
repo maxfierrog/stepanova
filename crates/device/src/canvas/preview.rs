@@ -406,7 +406,7 @@ mod test {
         let picture = preview(&note, note.view(), 1620).unwrap();
         let pixmap = picture.pixmap();
         let at = |x: u32, y: u32| pixmap.pixel(x, y).unwrap().alpha();
-        assert!(at(170, 213) > 0);
+        assert!(at(155, 194) > 0);
         assert_eq!(at(170, 100), 0);
     }
 }

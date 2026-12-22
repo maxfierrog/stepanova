@@ -455,7 +455,7 @@ mod test {
         shelves.divide(1, false);
         shelves.share(1, 433);
         shelves.divide(2, true);
-        shelves.share(2, 297);
+        shelves.share(2, 338);
         let mut scene: Scene<Id> = Scene::new();
         Arranging::default().view(&mut scene, &shelves, SIZE);
         let (plots, _) = plots(&shelves, SIZE);

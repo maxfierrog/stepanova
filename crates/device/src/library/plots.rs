@@ -13,16 +13,15 @@ use crate::ui::geom::Point;
 
 /* CONSTANTS */
 
-/// How far a section's documents keep from the screen's sides.
+/// How far a section's documents keep from the screen's sides, and from a
+/// separator beside them.
 const SIDE: i32 = 60;
-/// How far they keep from a separator beside them.
-const GUTTER: i32 = 16;
 /// How thick a separator is.
 const THICK: i32 = 2;
 /// How near a separator a finger takes hold of it.
 const HOLD: i32 = 40;
 /// The least a section may measure across and down once divided.
-const LEAST: (i32, i32) = (700, 640);
+const LEAST: (i32, i32) = (700, 730);
 
 /* API STRUCTURES */
 
@@ -66,7 +65,7 @@ pub(crate) fn plots(
                 bars.push(bar);
             },
             Shelves::Section(section) => {
-                plots.push(Plot::new(section, (spot, room), size.0));
+                plots.push(Plot::new(section, (spot, room)));
             },
         }
     }
@@ -74,12 +73,10 @@ pub(crate) fn plots(
 }
 
 impl<'a> Plot<'a> {
-    fn new(section: &'a Section, (spot, area): (u32, Area), wide: i32) -> Self {
+    fn new(section: &'a Section, (spot, area): (u32, Area)) -> Self {
         let (x0, y0, x1, y1) = area.bounds().unwrap_or_default();
-        let left = if x0 == 0 { SIDE } else { GUTTER };
-        let right = if x1 == wide - 1 { SIDE } else { GUTTER };
         Self {
-            inner: Area::new(x0 + left, y0, x1 - right, y1),
+            inner: Area::new(x0 + SIDE, y0, x1 - SIDE, y1),
             section,
             area,
             spot,

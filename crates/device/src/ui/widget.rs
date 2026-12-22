@@ -79,11 +79,12 @@ pub(crate) const PAD: f32 = 6.0;
 /// The space between a panel's items.
 pub(crate) const GAP: f32 = 4.0;
 
-/// The size of a document thumbnail, caption included.
-pub(crate) const THUMB: (i32, i32) = (345, 617);
+/// The size of a document thumbnail, caption included: two go side by side,
+/// a margin apart, in half an upright screen.
+pub(crate) const THUMB: (i32, i32) = (314, 576);
 
 /// The size of a thumbnail's preview.
-pub(crate) const PREVIEW: (i32, i32) = (345, 460);
+pub(crate) const PREVIEW: (i32, i32) = (314, 419);
 
 /// The side of a close button.
 pub(crate) const CLOSE: i32 = 56;
@@ -113,7 +114,7 @@ const FLOAT_PAD: i32 = 18;
 const GRIP: (f32, f32) = (58.0, 26.0);
 const OUTLINE: f32 = 2.5;
 const CORNER: f32 = 12.0;
-const BELOW: i32 = 476;
+const BELOW: i32 = PREVIEW.1 + 16;
 const REACH: i32 = 12;
 /// How tall a meter is.
 const METER: i32 = 30;
@@ -458,16 +459,13 @@ where
     let frame = Area::sized(at.0, at.1, PREVIEW.0, PREVIEW.1);
     page(scene, id, frame);
     let plus = Look::fill(ICON_MUTED, 1.0);
-    scene.push(
-        id,
-        Area::sized(at.0 + 154, at.1 + 229, 36, 2),
-        plus.clone(),
-    );
-    scene.push(
-        id,
-        Area::sized(at.0 + 171, at.1 + 212, 2, 36),
-        plus,
-    );
+    let (x, y) = (at.0 + PREVIEW.0 / 2, at.1 + PREVIEW.1 / 2);
+    [
+        Area::sized(x - 18, y - 1, 36, 2),
+        Area::sized(x - 1, y - 18, 2, 36),
+    ]
+    .into_iter()
+    .for_each(|bar| scene.push(id, bar, plus.clone()));
     let caption = Area::sized(at.0, at.1 + BELOW, PREVIEW.0, 36);
     text(
         scene,

@@ -27,8 +27,9 @@ use crate::ui::widget::THUMB;
 
 /* CONSTANTS */
 
-/// The gaps between thumbnails, across and down.
-const GAP: (i32, i32) = (40, 73);
+/// The least gaps between thumbnails, across and down: across, they are
+/// spread from one margin to the other.
+const GAP: (i32, i32) = (56, 72);
 /// How far down a section its documents start.
 const TOP: i32 = 149;
 
@@ -63,6 +64,8 @@ pub(crate) struct Grid {
     pub(crate) fits: (usize, usize),
     /// How far one is below the last.
     pub(crate) step: i32,
+    /// How far one is beside the last.
+    along: i32,
     rows: bool,
     room: Area,
 }
@@ -83,8 +86,13 @@ impl Grid {
                 THUMB.1 + GAP.1,
             ),
         };
+        let along = match across {
+            0 | 1 => THUMB.0 + GAP.0,
+            across => (wide - THUMB.0) / (across - 1),
+        };
         Self {
             fits: (across.max(1) as usize, down.max(0) as usize),
+            along,
             room: plot.inner,
             step,
             rows,
@@ -102,7 +110,7 @@ impl Grid {
         Some(match self.rows {
             true => Area::sized(x, y, self.room.size().0, RESULT),
             false => {
-                let x = x + (n % across) as i32 * (THUMB.0 + GAP.0);
+                let x = x + (n % across) as i32 * self.along;
                 Area::sized(x, y, THUMB.0, THUMB.1)
             },
         })
@@ -213,6 +221,34 @@ mod test {
         assert_eq!(scene.hit(Point::new(100, 900)), doc(4));
         assert_eq!(scene.hit(Point::new(1300, 1600)), doc(11));
         assert_eq!(scene.hit(Point::new(420, 200)), None);
+    }
+
+    #[test]
+    fn columns_run_from_margin_to_margin_and_never_crowd() {
+        let size = (1620, 2160);
+        let mut half = Shelves::default();
+        half.divide(1, false);
+        [(Shelves::default(), 4), (half, 2)]
+            .iter()
+            .for_each(|(shelves, across)| {
+                let (plots, _) = plots(shelves, size);
+                plots.iter().for_each(|plot| {
+                    let grid = Grid::of(plot);
+                    assert_eq!(grid.fits.0, *across);
+                    let (left, _, right, _) = plot.area.bounds().unwrap();
+                    let place = |n| {
+                        grid.place(n)
+                            .unwrap()
+                            .bounds()
+                            .unwrap()
+                    };
+                    assert_eq!(place(0).0 - left, 60, "a margin");
+                    let end = right - place(across - 1).2;
+                    assert!((60..64).contains(&end), "the same: {end}");
+                    let apart = place(1).0 - place(0).2;
+                    assert!(apart >= 58, "nothing crowds: {apart}");
+                });
+            });
     }
 
     #[test]

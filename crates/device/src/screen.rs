@@ -29,6 +29,7 @@ use crate::os::input::Sample;
 use crate::os::log::say;
 use crate::os::takeover::Takeover;
 use crate::ports::Cmd;
+use crate::ports::Cue;
 use crate::ports::Input;
 use crate::ports::Outline;
 use crate::ports::Report;
@@ -67,6 +68,10 @@ const STILL: f64 = 8.0;
 const LEAST: i32 = 170;
 /// How thick a landing outline is, in pixels.
 const EDGE: i32 = 2;
+/// How thick the marks that say what will fill the screen are.
+const BOLD: i32 = 4;
+/// How long the marks at its corners are.
+const ARM: i32 = 72;
 /// How long its dashes are, and from one to the next: faint, so that little
 /// of it is left where it was.
 const DASH: (i32, i32) = (6, 18);
@@ -141,7 +146,7 @@ struct Held {
 #[derive(Default)]
 struct Guide {
     under: Vec<(Area, Vec<u32>)>,
-    round: Option<Area>,
+    round: Option<(Area, Cue)>,
 }
 
 /* IMPLEMENTATIONS */
@@ -159,24 +164,31 @@ impl Guide {
             .collect()
     }
 
-    /// Draws the outline round `area`, as far as it falls on `screen`,
-    /// keeping the pixels under it; where.
+    /// Draws the outline round `area` as `cue` is, as far as it falls on
+    /// `screen`, keeping the pixels under it; where.
     fn draw(
         &mut self,
         pixels: &mut Pixels,
-        area: Area,
+        (area, cue): (Area, Cue),
         screen: Area,
     ) -> Vec<Area> {
-        let sides = sides(area, screen);
+        let sides = match cue {
+            Cue::Closer => corners(area, screen),
+            Cue::Sheet => sides(area, EDGE, screen),
+            Cue::Whole => sides(area, BOLD, screen),
+        };
         self.under = sides
             .iter()
             .map(|side| (*side, pixels.copy(*side)))
             .collect();
         sides
             .iter()
-            .flat_map(|side| dashes(*side))
+            .flat_map(|side| match cue {
+                Cue::Closer | Cue::Whole => vec![*side],
+                Cue::Sheet => dashes(*side).collect(),
+            })
             .for_each(|dash| pixels.fill(dash, BLACK));
-        self.round = Some(area);
+        self.round = Some((area, cue));
         sides
     }
 }
@@ -321,8 +333,8 @@ impl Screen {
         strips
             .into_iter()
             .for_each(|strip| self.show(strip));
-        if let Some(area) = round {
-            self.outline(Outline::Round(area));
+        if let Some((area, cue)) = round {
+            self.outline(Outline::Round(area, cue));
         }
     }
 
@@ -388,11 +400,11 @@ impl Screen {
             _ => self.guide.lift(&mut pixels),
         };
         match outline {
-            Outline::Round(area) => {
+            Outline::Round(area, cue) => {
                 let area = self.turn.area(area, PANEL);
                 quick.extend(
                     self.guide
-                        .draw(&mut pixels, area, screen),
+                        .draw(&mut pixels, (area, cue), screen),
                 );
             },
             Outline::Clear => {},
@@ -706,18 +718,45 @@ impl Screen {
     }
 }
 
-/// The four sides of an outline of `area`, `EDGE` pixels thick, as far as
+/// The marks at the corners of `area`, as far as they fall on `screen`: an
+/// arm along each side from each, `ARM` long, or a third of a short side.
+fn corners(area: Area, screen: Area) -> Vec<Area> {
+    let Some((x0, y0, x1, y1)) = area.bounds() else {
+        return Vec::new();
+    };
+    let (w, h) = (
+        ARM.min((x1 - x0 + 1) / 3),
+        ARM.min((y1 - y0 + 1) / 3),
+    );
+    let (right, low) = (x1 + 1 - BOLD, y1 + 1 - BOLD);
+    [
+        Area::sized(x1 + 1 - w, y0, w, BOLD),
+        Area::sized(x1 + 1 - w, low, w, BOLD),
+        Area::sized(right, y1 + 1 - h, BOLD, h),
+        Area::sized(x0, y1 + 1 - h, BOLD, h),
+        Area::sized(right, y0, BOLD, h),
+        Area::sized(x0, low, w, BOLD),
+        Area::sized(x0, y0, w, BOLD),
+        Area::sized(x0, y0, BOLD, h),
+    ]
+    .into_iter()
+    .map(|arm| arm.clip(screen))
+    .filter(|arm| !arm.empty())
+    .collect()
+}
+
+/// The four sides of an outline of `area`, `thick` pixels thick, as far as
 /// they fall on `screen`.
-fn sides(area: Area, screen: Area) -> Vec<Area> {
+fn sides(area: Area, thick: i32, screen: Area) -> Vec<Area> {
     let Some((x0, y0, x1, y1)) = area.bounds() else {
         return Vec::new();
     };
     let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
     [
-        Area::sized(x0, y0, w, EDGE),
-        Area::sized(x0, y1 + 1 - EDGE, w, EDGE),
-        Area::sized(x0, y0, EDGE, h),
-        Area::sized(x1 + 1 - EDGE, y0, EDGE, h),
+        Area::sized(x0, y0, w, thick),
+        Area::sized(x0, y1 + 1 - thick, w, thick),
+        Area::sized(x0, y0, thick, h),
+        Area::sized(x1 + 1 - thick, y0, thick, h),
     ]
     .into_iter()
     .map(|side| side.clip(screen))
@@ -770,13 +809,20 @@ mod test {
         let first = Area::sized(5, 5, 20, 20);
         assert_eq!(
             guide
-                .draw(&mut pixels, first, screen)
+                .draw(&mut pixels, (first, Cue::Sheet), screen)
                 .len(),
             4
         );
         guide.lift(&mut pixels);
-        guide.draw(&mut pixels, Area::sized(10, 30, 60, 60), screen);
+        let beyond = Area::sized(10, 30, 60, 60);
+        guide.draw(&mut pixels, (beyond, Cue::Whole), screen);
         assert_eq!(guide.lift(&mut pixels).len(), 2, "on the screen");
+        guide.draw(&mut pixels, (first, Cue::Closer), screen);
+        assert_eq!(
+            guide.lift(&mut pixels).len(),
+            8,
+            "two arms a corner"
+        );
         assert_eq!(data, before);
     }
 

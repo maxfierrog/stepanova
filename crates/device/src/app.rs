@@ -54,6 +54,7 @@ use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::clock;
 use crate::os::clock::Now;
+use crate::os::input::EDGE;
 use crate::os::input::Event;
 use crate::os::input::Side;
 use crate::os::light;
@@ -75,6 +76,7 @@ use crate::overlay::quick;
 use crate::overlay::quick::Facts;
 use crate::overlay::versions;
 use crate::ports::Cmd;
+use crate::ports::Cue;
 use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Outline;
@@ -126,6 +128,9 @@ const SEEK: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long after it could not be found out.
 const SOON: Duration = Duration::from_secs(5 * 60);
 const FINGERS: usize = 5;
+/// The least one finger drags the page, in pixels: less is a tap that
+/// slipped.
+const SLIP: f64 = 48.0;
 
 /* TYPE ALIASES */
 
@@ -770,11 +775,25 @@ impl App {
     }
 
     /// A finger moving from `from`, now at `to`: it drags the panel it
-    /// holds, or whose grip it started on.
+    /// holds, or whose grip it started on, or else the page on view, unless
+    /// it is coming in from a side of the screen.
     fn dragging(&mut self, from: Point, to: Point) -> Damage {
         let held = self.grip.map(|grip| grip.edge);
-        let edge = held.or_else(|| self.gripped(from))?;
-        self.hold(edge, to, true)
+        if let Some(edge) = held.or_else(|| self.gripped(from)) {
+            return self.hold(edge, to, true);
+        }
+        if self.enters(from, to) {
+            self.clear();
+            return None;
+        }
+        self.landing([from; 2], [to; 2])
+    }
+
+    /// Whether a finger moving from `from` to `to` comes in from a side of
+    /// the screen, to go to another one.
+    fn enters(&self, from: Point, to: Point) -> bool {
+        let beside = from.x < EDGE || from.x >= self.size.0 - EDGE;
+        beside && (to.x - from.x).abs() > (to.y - from.y).abs()
     }
 
     /// Holds the panel on `edge`, the finger at `at`: every panel shows its
@@ -789,7 +808,8 @@ impl App {
             .framed(edge, self.size)?
             .size();
         if moved {
-            self.outline(Area::sized(at.x - w / 2, at.y - h / 2, w, h));
+            let area = Area::sized(at.x - w / 2, at.y - h / 2, w, h);
+            self.outline(area, Cue::Sheet);
         }
         None
     }
@@ -877,9 +897,9 @@ impl App {
         }
     }
 
-    /// A drag scrolls a list by whole rows: at least one, more for a
-    /// longer drag, against the finger's direction. Quick settings take
-    /// none.
+    /// A drag moves the page on view, unless it is hardly one. It scrolls a
+    /// list by whole rows: at least one, more for a longer drag, against
+    /// the finger's direction. Quick settings take none.
     fn drag(&mut self, from: Point, to: Point) -> Damage {
         if let Some(damage) = self.dock(from, to) {
             return damage;
@@ -893,6 +913,11 @@ impl App {
                 self.follow(outcome)
             },
             (View::Note, _) if self.desk.editing() => None,
+            (View::Note, _) if !self.desk.carded() => {
+                let still = from.gap(to) < SLIP || self.enters(from, to);
+                let to = if still { from } else { to };
+                self.pinch([from; 2], [to; 2])
+            },
             (View::Note, _) => {
                 self.desk
                     .drag(to.y - from.y, self.size);
@@ -988,7 +1013,7 @@ impl App {
         let moved = self.pages()
             && self
                 .desk
-                .pinch(from, to, &self.ports);
+                .pinch(from, to, &self.ports, self.size);
         if !moved {
             self.clear();
             return None;
@@ -1003,18 +1028,18 @@ impl App {
     /// Outlines what the pinch from `from` to `to` would do, were it to end
     /// now, over the page as it is.
     fn landing(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
-        let area = self
+        let (area, cue) = self
             .desk
             .landing(from, to, self.size)
             .filter(|_| self.pages())?;
-        self.outline(area);
+        self.outline(area, cue);
         None
     }
 
-    fn outline(&mut self, area: Area) {
+    fn outline(&mut self, area: Area, cue: Cue) {
         self.outlined = true;
         self.ports
-            .show(Cmd::Outline(Outline::Round(area)));
+            .show(Cmd::Outline(Outline::Round(area, cue)));
     }
 
     /// Takes away the outline a gesture shows, if one does, and any trace
@@ -2068,7 +2093,7 @@ mod test {
         assert!(!shows(&app, tool), "with nothing in it");
         act(&mut app, Event::Dragging { from, to }.into());
         let shown = outlines(&rx);
-        let [Outline::Round(held)] = shown[..] else {
+        let [Outline::Round(held, Cue::Sheet)] = shown[..] else {
             panic!("the panel, under the finger: {shown:?}");
         };
         assert!(held.contains(to));
@@ -3000,16 +3025,17 @@ mod test {
         let near = [Point::new(700, 1000), Point::new(900, 1000)];
         let far = [Point::new(600, 1000), Point::new(1000, 1000)];
         let half = 805..=815;
-        [(near, far), (far, near)]
+        [(near, far, Cue::Closer), (far, near, Cue::Sheet)]
             .into_iter()
-            .for_each(|(from, to)| {
+            .for_each(|(from, to, cue)| {
                 act(&mut app, Event::Pinching { from, to }.into());
                 let shown = outlines(&rx);
-                let [Outline::Round(area)] = shown[..] else {
+                let [Outline::Round(area, drawn)] = shown[..] else {
                     panic!("an outline: {shown:?}");
                 };
                 let (w, _) = area.size();
                 assert!(half.contains(&w), "half the screen: {w}");
+                assert_eq!(drawn, cue, "which way it goes");
             });
         act(&mut app, Event::Fingers(0).into());
         assert_eq!(outlines(&rx), [Outline::Clear], "at the lift");
@@ -3020,6 +3046,44 @@ mod test {
             outlines(&rx)[1..],
             [Outline::Drop],
             "a page follows"
+        );
+    }
+
+    #[test]
+    fn one_finger_moves_the_page_and_a_slip_does_not() {
+        let (mut app, rx, _tasks) = note();
+        let from = Point::new(800, 1000);
+        let drag = |app: &mut App, to: Point| {
+            act(app, Event::Dragging { from, to }.into());
+            act(app, Event::Drag { from, to }.into());
+        };
+        let views = |rx: &Receiver<Input>| -> Vec<Viewport> {
+            commands(rx)
+                .into_iter()
+                .filter_map(|cmd| match cmd {
+                    Cmd::Viewport(view) => Some(view),
+                    _ => None,
+                })
+                .collect()
+        };
+        drag(&mut app, Point::new(830, 1000));
+        assert!(views(&rx).is_empty(), "a tap that slipped");
+        drag(&mut app, Point::new(840, 400));
+        let moved = views(&rx);
+        assert_eq!(moved.len(), 1);
+        let top = Viewport::default().sp(Point::new(0, 600));
+        assert_eq!(moved[0].px(top), Point::new(0, 0), "straight up");
+        let edge = Point::new(10, 1000);
+        let to = Point::new(120, 1000);
+        act(
+            &mut app,
+            Event::Dragging { from: edge, to }.into(),
+        );
+        act(&mut app, Event::Drag { from: edge, to }.into());
+        let shown = outlines(&rx);
+        assert!(
+            shown.is_empty(),
+            "coming in from a side: {shown:?}"
         );
     }
 

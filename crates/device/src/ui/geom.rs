@@ -9,6 +9,12 @@
 /// draws lies within it.
 pub(crate) const PANEL: (i32, i32) = (1620, 2160);
 
+/// How tall the screen is while it is `wide` across: the panel is one way
+/// up or the other.
+pub(crate) const fn tall(wide: i32) -> i32 {
+    PANEL.0 + PANEL.1 - wide
+}
+
 /* TYPE ALIASES */
 
 /// A point with a radius, in pixels: one stamp of a stroke.

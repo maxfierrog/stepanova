@@ -26,8 +26,10 @@ use crate::canvas::session::Heard;
 use crate::canvas::session::Turns;
 use crate::ports::Ports;
 use crate::ui::geom::Area;
+use crate::ui::geom::Point;
 use crate::ui::paint::Strip;
 use crate::ui::scene::Picture;
+use crate::ui::viewport::FULL;
 use crate::ui::viewport::Viewport;
 
 /* ENUMERATIONS */
@@ -206,18 +208,42 @@ impl Paper {
         }
     }
 
+    /// The zoom that one of what is `at` a point of the document stops at,
+    /// on a screen `width` across: where the page there fills it in a book,
+    /// where a session opens, and a note's own scale.
+    pub(crate) fn stop(&self, at: geom::Point, width: i32) -> u32 {
+        match self {
+            Paper::Session(turns) => turns.fit(width).zoom(),
+            Paper::Book(reading) => reading.stop(reading.layout().page(at)),
+            Paper::Note => FULL,
+        }
+    }
+
+    /// The view after a pinch over `view` from `from` to `to`, a zoom
+    /// stopping at `stop`.
+    pub(crate) fn pinch(
+        &self,
+        view: &Viewport,
+        (from, to): ([Point; 2], [Point; 2]),
+        stop: u32,
+    ) -> Viewport {
+        match self {
+            Paper::Session(_) | Paper::Note => view.pinch(from, to, stop),
+            Paper::Book(reading) => reading.pinch(view, (from, to), stop),
+        }
+    }
+
     /// Where it opens on a `width` pixel screen: at `last`, a screen left
-    /// before, if given; otherwise a book with its pages fitted to the
-    /// screen's width, as in the reading design, a session with its turns
-    /// fitted the same way, as in the session design, and a note at its
-    /// origin.
-    pub(crate) fn start(&self, last: Option<Last>, width: i32) -> Viewport {
+    /// before, if given; otherwise a book with its first page as wide as
+    /// the screen, a session with its turns fitted beside its panels, and a
+    /// note at its origin.
+    pub(crate) fn start(&mut self, last: Option<Last>, width: i32) -> Viewport {
         let origin = geom::Point::default();
         match (self, last) {
             (Paper::Session(_) | Paper::Note, Some(last)) => {
                 Viewport::from(last, origin)
             },
-            (Paper::Book(reading), Some(last)) => reading.resume(last),
+            (Paper::Book(reading), Some(last)) => reading.resume(last, width),
             (Paper::Session(turns), None) => turns.fit(width),
             (Paper::Book(reading), None) => reading.fit(width),
             (Paper::Note, None) => Viewport::default(),
@@ -243,7 +269,7 @@ mod test {
         assert!(matches!(of(&session), Some(Paper::Session(_))));
         assert!(matches!(of(&note), Some(Paper::Note)));
         assert!(of(&stray).is_none(), "a root no document has");
-        let (sessions, notes) = (of(&session).unwrap(), Paper::Note);
+        let (mut sessions, notes) = (of(&session).unwrap(), Paper::Note);
         assert!(
             sessions.again(&session).is_some(),
             "a version's own turns"

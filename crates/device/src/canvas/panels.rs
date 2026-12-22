@@ -150,6 +150,25 @@ pub(crate) enum Tool {
     Pen,
 }
 
+/// What a panel holds, one place each, as it is arranged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Item {
+    Paging(Paging),
+    Tool(Tool),
+    /// The outline item.
+    Contents,
+    /// The version item.
+    Version,
+    /// The prompt item.
+    Prompt,
+    Undo,
+    Redo,
+    /// The page item: the page on view, of how many.
+    Page,
+    /// A separator between groups of items.
+    Rule,
+}
+
 /// What the prompt item does in a session, as its glyph shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Prompt {
@@ -187,13 +206,22 @@ enum Slot<'a> {
     Prompt(Prompt),
     Effort(Effort),
     Tier(Tier),
+    Page(usize, usize),
     Contents,
     Version,
-    Page,
     Grip,
     Rule,
     Undo,
     Redo,
+}
+
+/// What the panels show of the note on view: its buffer, its page and
+/// count if a book, its agent if a session, and whether it is past.
+struct State<'a> {
+    pages: Option<(usize, usize)>,
+    agent: Option<Agent>,
+    buffer: &'a Buffer,
+    past: bool,
 }
 
 /* API STRUCTURES */
@@ -210,15 +238,22 @@ pub(crate) struct Kit {
     pub(crate) pen: Pen,
 }
 
-/// What the panels show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the panels show: which are shut to their tabs, and whether the
+/// parameters of the pen or highlighter, and of the cutoff, are open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Panels {
-    pub(crate) reading: bool,
     pub(crate) params: bool,
-    pub(crate) markup: bool,
-    pub(crate) agent: bool,
-    pub(crate) edit: bool,
     pub(crate) cut: bool,
+    shut: u8,
+}
+
+/// A panel as it is arranged: its items in order, the edge the design
+/// docks it to for a right hand, and which panel it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Panel {
+    pub(crate) items: Vec<Item>,
+    pub(crate) edge: Edge,
+    pub(crate) bar: Bar,
 }
 
 /// The pen's settings.
@@ -240,19 +275,6 @@ impl Default for Kit {
             cut: Params::default(),
             hand: Hand::default(),
             pen: Pen::default(),
-        }
-    }
-}
-
-impl Default for Panels {
-    fn default() -> Self {
-        Self {
-            reading: true,
-            params: false,
-            markup: true,
-            agent: true,
-            edit: true,
-            cut: false,
         }
     }
 }
@@ -313,20 +335,8 @@ impl Kit {
                 self.marker = color;
                 (self.held == Tool::Highlighter).then(|| self.nib())
             },
-            Id::Grip(Bar::Markup) => {
-                self.panels.markup ^= true;
-                None
-            },
-            Id::Grip(Bar::Edit) => {
-                self.panels.edit ^= true;
-                None
-            },
-            Id::Grip(Bar::Reading) => {
-                self.panels.reading ^= true;
-                None
-            },
-            Id::Grip(Bar::Agent) => {
-                self.panels.agent ^= true;
+            Id::Grip(bar) => {
+                self.panels.shut ^= bar.bit();
                 None
             },
             Id::Effort(effort) => {
@@ -344,9 +354,9 @@ impl Kit {
     }
 }
 
-/// Adds the panels of a note on a `size` screen; a PDF at page `current`
-/// of `total` also gets the reading panel, and a session, whose prompt
-/// item does `prompt`, the agent panel.
+/// Adds the panels of a note on a `size` screen, as its kind arranges
+/// them: a PDF at page `current` of `total` also gets the reading panel,
+/// and a session, whose prompt item does `prompt`, the agent panel.
 pub(crate) fn view<I>(
     scene: &mut Scene<I>,
     size: (i32, i32),
@@ -357,17 +367,188 @@ pub(crate) fn view<I>(
     I: Copy + Eq + Hash + From<Id>,
 {
     let past = matches!(access, Access::Past(_));
-    markup(scene, size, kit, buffer, past);
-    edit(scene, size, kit, past);
-    if let Some(pages) = pages {
-        reading(scene, size, kit, pages);
-    }
-    if let Some(offered) = agent {
-        self::agent(scene, size, kit, offered, past);
-    }
+    let state = State {
+        buffer,
+        pages,
+        agent,
+        past,
+    };
+    arranged(pages.is_some(), agent.is_some())
+        .iter()
+        .for_each(|panel| draw(scene, size, kit, panel, &state));
+}
+
+/// The panels a document has by default, by its kind: a note's markup
+/// and edit panels, and a book's reading panel or a session's agent panel
+/// beside them.
+pub(crate) fn arranged(book: bool, session: bool) -> Vec<Panel> {
+    let markup = Panel {
+        items: TOOLS.map(Item::Tool).to_vec(),
+        edge: Edge::Left,
+        bar: Bar::Markup,
+    };
+    let edit = Panel {
+        items: vec![
+            Item::Undo,
+            Item::Redo,
+            Item::Tool(Tool::Lasso),
+            Item::Tool(Tool::Rect),
+            Item::Version,
+        ],
+        edge: Edge::Top,
+        bar: Bar::Edit,
+    };
+    let reading = Panel {
+        items: vec![
+            Item::Paging(Paging::First),
+            Item::Paging(Paging::Previous),
+            Item::Page,
+            Item::Paging(Paging::Next),
+            Item::Paging(Paging::Last),
+            Item::Rule,
+            Item::Contents,
+        ],
+        edge: Edge::Right,
+        bar: Bar::Reading,
+    };
+    let agent = Panel {
+        items: vec![Item::Tool(Tool::Cutoff), Item::Prompt],
+        edge: Edge::Right,
+        bar: Bar::Agent,
+    };
+    [
+        Some(markup),
+        Some(edit),
+        book.then_some(reading),
+        session.then_some(agent),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /* Utilities for view */
+
+/// Adds `panel` on a `size` screen: open, its grip first and the
+/// parameters of the instrument in hand it holds last, or shut to a tab.
+fn draw<I>(
+    scene: &mut Scene<I>,
+    size: (i32, i32),
+    kit: &Kit,
+    panel: &Panel,
+    state: &State<'_>,
+) where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let axis = match panel.edge {
+        Edge::Left | Edge::Right => Axis::Vertical,
+        Edge::Top => Axis::Horizontal,
+    };
+    let items: Vec<Slot> = [Slot::Grip]
+        .into_iter()
+        .chain(
+            panel
+                .items
+                .iter()
+                .map(|item| item.slot(state)),
+        )
+        .collect();
+    let closed = stack(axis, items.iter().copied());
+    let slots: Vec<Slot> = items
+        .iter()
+        .copied()
+        .chain(extension(panel, kit, state))
+        .collect();
+    let stack = stack(axis, slots.iter().copied());
+    let edge = match panel.edge {
+        Edge::Top => Edge::Top,
+        edge => side(kit, edge),
+    };
+    let (w, h) = stack.size;
+    let grip = Id::Grip(panel.bar).into();
+    if kit.panels.shut(panel.bar) {
+        let holds = panel
+            .items
+            .contains(&Item::Tool(kit.held));
+        let icon = holds.then(|| kit.held.icon());
+        let frame = match edge {
+            Edge::Top => {
+                Area::sized(top(kit, w, size.0), -OUTLINE, TAB, TAB + OUTLINE)
+            },
+            edge => tab(edge, (size.1 - closed.size.1) / 2, size.0),
+        };
+        widget::tab(scene, grip, frame, edge, icon);
+        return;
+    }
+    let (x, y) = match edge {
+        Edge::Top => (top(kit, w, size.0), -OUTLINE),
+        edge => (across(edge, w, size.0), (size.1 - h) / 2),
+    };
+    let frame = Area::sized(x, y, w, h);
+    widget::panel(scene, Id::Panel(panel.bar).into(), frame, edge);
+    slots
+        .iter()
+        .zip(stack.at(x, y).items)
+        .for_each(|(slot, area)| {
+            place(scene, *slot, area, kit, (panel.bar, axis), state)
+        });
+}
+
+/// The parameters of the instrument in hand, if `panel` holds it and they
+/// are open: the pen's widths and colours, the highlighter's colours, the
+/// buffer to paste from, or, while the cutoff's are open, the tiers and
+/// efforts to ask with; after a rule.
+fn extension<'a>(panel: &Panel, kit: &Kit, state: &State<'a>) -> Vec<Slot<'a>> {
+    let holds = |tool| {
+        panel
+            .items
+            .contains(&Item::Tool(tool))
+    };
+    let held = holds(kit.held).then_some(kit.held);
+    let entries = state.buffer.entries();
+    let chosen = state
+        .buffer
+        .chosen()
+        .map(|(n, _)| n);
+    let options: Vec<Slot> = match held {
+        Some(Tool::Pen) if kit.panels.params => WIDTHS
+            .map(Slot::Width)
+            .into_iter()
+            .chain([Slot::Rule])
+            .chain(COLORS.map(Slot::Color))
+            .collect(),
+        Some(Tool::Highlighter) if kit.panels.params => {
+            TINTS.map(Slot::Tint).to_vec()
+        },
+        Some(tool) if tool.places() => entries
+            .iter()
+            .enumerate()
+            .map(|(n, e)| Slot::Entry(n, e, chosen == Some(n)))
+            .collect(),
+        _ if holds(Tool::Cutoff) && kit.panels.cut => Tier::ALL
+            .map(Slot::Tier)
+            .into_iter()
+            .chain([Slot::Rule])
+            .chain(Effort::ALL.map(Slot::Effort))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let shown = !state.past && !options.is_empty();
+    [Slot::Rule]
+        .into_iter()
+        .chain(options)
+        .filter(|_| shown)
+        .collect()
+}
+
+/// Where a panel `w` wide docked to the top starts across a screen
+/// `width` wide: clear of the status corner, on the side of the hand.
+fn top(kit: &Kit, w: i32, width: i32) -> i32 {
+    match kit.hand {
+        Hand::Right => width - CORNER - w,
+        Hand::Left => CORNER,
+    }
+}
 
 /// The edge a panel the design docks to `edge` docks to, for the hand
 /// `kit` writes with: the other side for a left hand.
@@ -401,6 +582,45 @@ fn tab(edge: Edge, y: i32, width: i32) -> Area {
 impl Kit {
     fn armed(&self) -> Option<Nib> {
         (self.held == Tool::Pen).then(|| self.nib())
+    }
+}
+
+impl Panels {
+    /// Whether panel `bar` is shut to its tab.
+    pub(crate) fn shut(&self, bar: Bar) -> bool {
+        self.shut & bar.bit() != 0
+    }
+}
+
+impl Bar {
+    fn bit(self) -> u8 {
+        match self {
+            Bar::Reading => 1,
+            Bar::Markup => 2,
+            Bar::Agent => 4,
+            Bar::Edit => 8,
+        }
+    }
+}
+
+impl Item {
+    /// The place this item takes in a panel, as `state` shows it.
+    fn slot<'a>(self, state: &State<'a>) -> Slot<'a> {
+        let prompt = state
+            .agent
+            .map_or(Prompt::Idle, |a| a.prompt);
+        let (current, total) = state.pages.unwrap_or((0, 0));
+        match self {
+            Item::Paging(turn) => Slot::Paging(turn),
+            Item::Page => Slot::Page(current, total),
+            Item::Prompt => Slot::Prompt(prompt),
+            Item::Tool(tool) => Slot::Tool(tool),
+            Item::Contents => Slot::Contents,
+            Item::Version => Slot::Version,
+            Item::Undo => Slot::Undo,
+            Item::Redo => Slot::Redo,
+            Item::Rule => Slot::Rule,
+        }
     }
 }
 
@@ -463,252 +683,42 @@ impl Paging {
 
 impl Slot<'_> {
     fn size(self, axis: Axis) -> (f32, f32) {
-        match self {
-            Slot::Grip => widget::grip_size(axis),
-            Slot::Page => (widget::ITEM, PAGE),
-            Slot::Rule => RULE,
+        match (self, axis) {
+            (Slot::Rule, Axis::Horizontal) => (RULE.1, RULE.0),
+            (Slot::Page(..), _) => (widget::ITEM, PAGE),
+            (Slot::Grip, _) => widget::grip_size(axis),
+            (Slot::Rule, _) => RULE,
             _ => (widget::ITEM, widget::ITEM),
         }
     }
 }
 
-fn reading<I>(
-    scene: &mut Scene<I>,
-    size: (i32, i32),
-    kit: &Kit,
-    pages: (usize, usize),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let slots = [
-        Slot::Grip,
-        Slot::Paging(Paging::First),
-        Slot::Paging(Paging::Previous),
-        Slot::Page,
-        Slot::Paging(Paging::Next),
-        Slot::Paging(Paging::Last),
-        Slot::Rule,
-        Slot::Contents,
-    ];
-    let stack = stack(Axis::Vertical, slots.into_iter());
-    let (w, h) = stack.size;
-    let grip = Id::Grip(Bar::Reading).into();
-    let edge = side(kit, Edge::Right);
-    if !kit.panels.reading {
-        let y = (size.1 - h) / 2;
-        widget::tab(scene, grip, tab(edge, y, size.0), edge, None);
-        return;
-    }
-    let (x, y) = (across(edge, w, size.0), (size.1 - h) / 2);
-    let frame = Area::sized(x, y, w, h);
-    widget::panel(scene, Id::Panel(Bar::Reading).into(), frame, edge);
-    slots
-        .iter()
-        .zip(stack.at(x, y).items)
-        .for_each(|(slot, area)| match slot {
-            Slot::Paging(turn) => {
-                let id = Id::Paging(*turn).into();
-                widget::item(scene, id, area, turn.icon(), Mode::Button);
-            },
-            Slot::Page => {
-                let (current, total) = pages;
-                widget::paging(scene, Id::Page.into(), area, current, total);
-            },
-            Slot::Contents => {
-                let id = Id::Contents.into();
-                widget::item(scene, id, area, Icon::Contents, Mode::Button);
-            },
-            Slot::Rule => {
-                let id = Id::Panel(Bar::Reading).into();
-                widget::rule(scene, id, area);
-            },
-            _ => widget::grip(scene, grip, area, Axis::Vertical),
-        });
-}
-
-fn agent<I>(
-    scene: &mut Scene<I>,
-    size: (i32, i32),
-    kit: &Kit,
-    agent: Agent,
-    past: bool,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let tools = [
-        Slot::Grip,
-        Slot::Tool(Tool::Cutoff),
-        Slot::Prompt(agent.prompt),
-    ];
-    let params = [Slot::Rule]
-        .into_iter()
-        .chain(Tier::ALL.map(Slot::Tier))
-        .chain([Slot::Rule])
-        .chain(Effort::ALL.map(Slot::Effort))
-        .filter(|_| kit.panels.cut && !past);
-    let slots: Vec<Slot> = tools
-        .into_iter()
-        .chain(params)
-        .collect();
-    let closed = stack(Axis::Vertical, tools.into_iter());
-    let stack = stack(Axis::Vertical, slots.iter().copied());
-    let (w, h) = stack.size;
-    let grip = Id::Grip(Bar::Agent).into();
-    let edge = side(kit, Edge::Right);
-    if !kit.panels.agent {
-        let y = (size.1 - closed.size.1) / 2;
-        let icon = (kit.held == Tool::Cutoff).then_some(Icon::Cutoff);
-        widget::tab(scene, grip, tab(edge, y, size.0), edge, icon);
-        return;
-    }
-    let (x, y) = (across(edge, w, size.0), (size.1 - h) / 2);
-    let frame = Area::sized(x, y, w, h);
-    let panel = Id::Panel(Bar::Agent).into();
-    widget::panel(scene, panel, frame, edge);
-    let stack = stack.at(x, y);
-    slots
-        .iter()
-        .zip(stack.items)
-        .for_each(|(slot, area)| {
-            let prompt = matches!(slot, Slot::Prompt(_));
-            let greyed = past || (!agent.cuts && !prompt);
-            place(scene, *slot, area, kit, Bar::Agent, greyed)
-        });
-}
-
-fn markup<I>(
-    scene: &mut Scene<I>,
-    size: (i32, i32),
-    kit: &Kit,
-    buffer: &Buffer,
-    past: bool,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let tools = [Slot::Grip]
-        .into_iter()
-        .chain(TOOLS.map(Slot::Tool));
-    let closed = stack(Axis::Vertical, tools.clone());
-    let edge = side(kit, Edge::Left);
-    if !kit.panels.markup {
-        let y = (size.1 - closed.size.1) / 2;
-        let frame = tab(edge, y, size.0);
-        let icon = Some(kit.held.icon());
-        let grip = Id::Grip(Bar::Markup).into();
-        widget::tab(scene, grip, frame, edge, icon);
-        return;
-    }
-    let options: Vec<Slot> = match kit.held {
-        Tool::Highlighter => TINTS.map(Slot::Tint).to_vec(),
-        _ => WIDTHS
-            .map(Slot::Width)
-            .into_iter()
-            .chain([Slot::Rule])
-            .chain(COLORS.map(Slot::Color))
-            .collect(),
-    };
-    let params = [Slot::Rule]
-        .into_iter()
-        .chain(options)
-        .filter(|_| kit.panels.params && !past);
-    let entries = buffer.entries();
-    let chosen = buffer.chosen().map(|(n, _)| n);
-    let pasting = kit.held.places() && !past && !entries.is_empty();
-    let buffer = [Slot::Rule]
-        .into_iter()
-        .chain(
-            entries
-                .iter()
-                .enumerate()
-                .map(|(n, e)| Slot::Entry(n, e, chosen == Some(n))),
-        )
-        .filter(|_| pasting);
-    let slots: Vec<Slot> = tools
-        .chain(params)
-        .chain(buffer)
-        .collect();
-    let stack = stack(Axis::Vertical, slots.iter().copied());
-    let (w, h) = stack.size;
-    let (x, y) = (across(edge, w, size.0), (size.1 - h) / 2);
-    let frame = Area::sized(x, y, w, h);
-    let panel = Id::Panel(Bar::Markup).into();
-    widget::panel(scene, panel, frame, edge);
-    let stack = stack.at(x, y);
-    slots
-        .iter()
-        .zip(stack.items)
-        .for_each(|(slot, area)| {
-            place(scene, *slot, area, kit, Bar::Markup, past)
-        });
-}
-
-fn edit<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit, past: bool)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let slots = [
-        Slot::Grip,
-        Slot::Undo,
-        Slot::Redo,
-        Slot::Tool(Tool::Lasso),
-        Slot::Tool(Tool::Rect),
-        Slot::Version,
-    ];
-    let stack = stack(Axis::Horizontal, slots.into_iter());
-    let (w, h) = stack.size;
-    let x = match kit.hand {
-        Hand::Right => size.0 - CORNER - w,
-        Hand::Left => CORNER,
-    };
-    let y = -OUTLINE;
-    if !kit.panels.edit {
-        let frame = Area::sized(x, y, TAB, TAB + OUTLINE);
-        widget::tab(
-            scene,
-            Id::Grip(Bar::Edit).into(),
-            frame,
-            Edge::Top,
-            None,
-        );
-        return;
-    }
-    let frame = Area::sized(x, y, w, h);
-    widget::panel(
-        scene,
-        Id::Panel(Bar::Edit).into(),
-        frame,
-        Edge::Top,
-    );
-    let stack = stack.at(x, y);
-    slots
-        .iter()
-        .zip(stack.items)
-        .for_each(|(slot, area)| {
-            place(scene, *slot, area, kit, Bar::Edit, past)
-        });
-}
-
-/// Adds `slot` in `area` of panel `bar`, greyed where a past version on
-/// view, if `past`, allows nothing.
+/// Adds `slot` in `area` of panel `bar`, running along `axis`, as
+/// `state` has it: what changes the note greyed while a past version is on
+/// view, and the cutoff while it cannot cut.
 fn place<I>(
     scene: &mut Scene<I>,
     slot: Slot<'_>,
     area: Area,
     kit: &Kit,
-    bar: Bar,
-    past: bool,
+    (bar, axis): (Bar, Axis),
+    state: &State<'_>,
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
+    let cuts = state
+        .agent
+        .is_some_and(|agent| agent.cuts);
+    let past = state.past;
     let live = |mode| if past { Mode::Greyed } else { mode };
-    let axis = match bar {
-        Bar::Reading | Bar::Markup | Bar::Agent => Axis::Vertical,
-        Bar::Edit => Axis::Horizontal,
-    };
     match slot {
         Slot::Tool(tool) => {
             let held = Mode::Toggle(tool == kit.held);
-            let held = if tool.selects() { held } else { live(held) };
+            let held = match tool {
+                Tool::Lasso | Tool::Rect => held,
+                Tool::Cutoff if !cuts => Mode::Greyed,
+                _ => live(held),
+            };
             let id = Id::Tool(tool).into();
             widget::item(scene, id, area, tool.icon(), held);
         },
@@ -774,6 +784,17 @@ fn place<I>(
             let icon = Icon::Tier(level(&Tier::ALL, tier));
             widget::option(scene, Id::Tier(tier).into(), area, icon, chosen);
         },
+        Slot::Paging(turn) => {
+            let id = Id::Paging(turn).into();
+            widget::item(scene, id, area, turn.icon(), Mode::Button);
+        },
+        Slot::Page(current, total) => {
+            widget::paging(scene, Id::Page.into(), area, current, total);
+        },
+        Slot::Contents => {
+            let id = Id::Contents.into();
+            widget::item(scene, id, area, Icon::Contents, Mode::Button);
+        },
         Slot::Grip => widget::grip(scene, Id::Grip(bar).into(), area, axis),
         Slot::Rule => widget::rule(scene, Id::Panel(bar).into(), area),
         Slot::Entry(n, entry, chosen) => {
@@ -781,7 +802,6 @@ fn place<I>(
             let mini = (entry.mini.as_ref(), entry.linked());
             widget::entry(scene, id, area, mini, chosen);
         },
-        Slot::Paging(_) | Slot::Page | Slot::Contents => {},
     }
 }
 

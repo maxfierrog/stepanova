@@ -11,9 +11,9 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::portal;
 use stepanova_core::portal::Portal;
-use tiny_skia::Pixmap;
 
 use crate::canvas::preview;
+use crate::canvas::preview::Images;
 use crate::ui::scene::Picture;
 use crate::ui::widget::MINI;
 
@@ -42,9 +42,9 @@ pub(crate) struct Entry {
 /* IMPLEMENTATIONS */
 
 impl Buffer {
-    /// Puts `tree`, a portal, first; `under` is the image its raster shows,
-    /// if it has one, for its miniature.
-    pub(crate) fn take(&mut self, tree: Tree, under: Option<&Pixmap>) {
+    /// Puts `tree`, a portal, first; `images` are what its rasters show, for
+    /// its miniature.
+    pub(crate) fn take(&mut self, tree: Tree, images: &Images) {
         let new = portal(&tree).map(|p| (p.origin.path.clone(), p.linked));
         self.entries.retain(|entry| {
             let old = entry
@@ -52,7 +52,7 @@ impl Buffer {
                 .map(|p| (p.origin.path.clone(), p.linked));
             old.is_none() || old != new
         });
-        let mini = preview::miniature(&tree, MINI, under);
+        let mini = preview::miniature(&tree, MINI, images);
         self.entries
             .insert(0, Entry { mini, tree });
         self.entries.truncate(SIZE);
@@ -191,19 +191,21 @@ pub(crate) mod test {
     #[test]
     fn the_same_selection_again_moves_to_the_front() {
         let mut buffer = Buffer::default();
-        buffer.take(taken(0, true), None);
-        buffer.take(taken(50_000, true), None);
-        buffer.take(taken(0, false), None);
+        buffer.take(taken(0, true), &Images::new());
+        buffer.take(taken(50_000, true), &Images::new());
+        buffer.take(taken(0, false), &Images::new());
         assert_eq!(
             buffer.entries().len(),
             3,
             "a copy is not the link"
         );
-        buffer.take(taken(0, true), None);
+        buffer.take(taken(0, true), &Images::new());
         assert_eq!(buffer.entries().len(), 3);
         assert!(buffer.entries()[0].linked(), "moved to the front");
         assert!(buffer.entries()[0].mini.is_some(), "drawn small");
-        (1..=10).for_each(|n| buffer.take(taken(100_000 * n, false), None));
+        (1..=10).for_each(|n| {
+            buffer.take(taken(100_000 * n, false), &Images::new())
+        });
         assert_eq!(buffer.entries().len(), SIZE, "the newest six");
         buffer.choose(2);
         assert_eq!(buffer.chosen().map(|(n, _)| n), Some(2), "chosen");
@@ -213,7 +215,7 @@ pub(crate) mod test {
             Some(2),
             "none past the end"
         );
-        buffer.take(taken(9_000_000, false), None);
+        buffer.take(taken(9_000_000, false), &Images::new());
         assert_eq!(
             buffer.chosen().map(|(n, _)| n),
             Some(0),

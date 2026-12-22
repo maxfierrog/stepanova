@@ -17,6 +17,8 @@ use stepanova_core::digest::Print;
 use stepanova_core::digest::digest;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom;
+use stepanova_core::geom::Scale;
+use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
@@ -38,11 +40,12 @@ use stepanova_core::portal::Stamped;
 use stepanova_core::session;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
+use stepanova_core::session::Turn;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::wire::JobState;
-use tiny_skia::Pixmap;
 
+use std::iter;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -52,7 +55,12 @@ use crate::canvas::panels::Paging;
 use crate::canvas::panels::Rubber;
 use crate::canvas::paper::Paper;
 use crate::canvas::preview;
+use crate::canvas::quote;
+use crate::canvas::selection::Act;
+use crate::canvas::selection::Kind;
+use crate::canvas::selection::Offer;
 use crate::canvas::selection::Selection;
+use crate::canvas::selection::Whole;
 use crate::canvas::session::Heard;
 use crate::canvas::session::Turns;
 use crate::os::clock::day;
@@ -84,6 +92,10 @@ use crate::ui::viewport::middle;
 
 const QUIET: Duration = Duration::from_secs(60);
 const DPI: f32 = 229.0 / 72.0;
+/// How far around ink or something pasted its outline goes, and around a
+/// highlight, whose lines are close, in panel pixels.
+const ROUND: i64 = 12;
+const CLOSE: i64 = 4;
 /// How far past the screen an outline of it lies: what stays at its edge
 /// is not drawn.
 const BESIDE: i32 = 8;
@@ -151,21 +163,19 @@ pub(super) struct Entry {
     pub(super) seq: u64,
 }
 
-/// A region of the note that links lead to: their shared key, where the
-/// region lies in document space, and the links, newest first.
+/// What of the note links lead to, a region of it or a whole glyph: their
+/// shared key, and the links, newest first.
 pub(super) struct Region {
     pub(super) arrivals: Vec<Arrival>,
-    pub(super) rect: geom::Rect,
     pub(super) key: Key,
 }
 
 /* STRUCTURES */
 
 /// What a capture is taken over: the shape in the space of what it was
-/// chosen from, and what lies under it, if anything: a page's raster, with
-/// its image.
+/// chosen from, and what lies under it, if anything: the raster of a page
+/// or an answer.
 struct Ground {
-    image: Option<Pixmap>,
     under: Option<Body>,
     shape: geom::Shape,
 }
@@ -345,7 +355,7 @@ impl Sheet {
     }
 
     /// The paper of what is on view: a past version's own, if it has one.
-    fn beneath(&self) -> &Paper {
+    pub(super) fn beneath(&self) -> &Paper {
         self.viewing
             .past()
             .and_then(|past| past.paper.as_ref())
@@ -666,8 +676,8 @@ impl Sheet {
     }
 
     /// Gathers the links that lead to the note, from other documents and
-    /// from this one, by the region they lead to, newest first, each
-    /// region placed in document space.
+    /// from this one, by the region or the glyph they lead to, newest
+    /// first.
     fn regroup(&mut self) {
         let Some(doc) = self.entry.doc else {
             self.regions = Vec::new();
@@ -695,59 +705,117 @@ impl Sheet {
             .collect();
         self.regions = link::groups(all, |arrival| &arrival.link)
             .into_iter()
-            .filter_map(|(key, arrivals)| {
-                let path = &arrivals.first()?.link.path;
-                let Selector::Shape(shape) = &path.sel else {
-                    return None;
-                };
-                let rect = shape
-                    .bounds()
-                    .moved(self.corner(key.leaf)?);
-                Some(Region {
-                    arrivals,
-                    rect,
-                    key,
-                })
-            })
+            .map(|(key, arrivals)| Region { arrivals, key })
             .collect();
     }
 
-    /// The region links lead to under `key`, if the note has one that
-    /// still holds what they took.
-    pub(super) fn region(&self, key: Key) -> Option<&Region> {
+    /// What links lead to under `key`, and where it lies, if the note still
+    /// holds what they took.
+    pub(super) fn region(&self, key: Key) -> Option<(&Region, geom::Rect)> {
         self.live()
-            .find(|region| region.key == key)
+            .find(|(region, _)| region.key == key)
     }
 
-    /// The regions links lead to that, in the note on view, still hold
-    /// what the links took: a page always does; elsewhere, once every
-    /// glyph a region covered is deleted, its links lead to nothing there,
-    /// and it shows no more.
-    pub(super) fn live(&self) -> impl Iterator<Item = &Region> {
+    /// What links lead to that, in the note on view, still holds what the
+    /// links took, each with where it lies in document space: a glyph while
+    /// it is there, a region of a page or of an answer always, and one
+    /// elsewhere until every glyph it covered is deleted: its links then
+    /// lead to nothing there, and it shows no more.
+    pub(super) fn live(&self) -> impl Iterator<Item = (&Region, geom::Rect)> {
         let note = self.shown();
-        let (doc, view) = (note.doc(), note.view());
+        let doc = note.doc();
         self.regions
             .iter()
-            .filter(move |region| {
-                let page = region.key.leaf.number().is_some();
-                let shape = region
-                    .arrivals
-                    .first()
-                    .map(|arrival| &arrival.link.path.sel);
-                let (min, max) =
-                    (view.px(region.rect.min), view.px(region.rect.max));
-                let area = Area::new(min.x, min.y, max.x, max.y);
-                let held = |shape: &geom::Shape| {
-                    doc.kids(region.key.leaf)
+            .filter_map(move |region| {
+                let leaf = region.key.leaf;
+                let Selector::Shape(shape) = region.sel()? else {
+                    return Some((region, self.outline(leaf)?));
+                };
+                let rect = shape
+                    .bounds()
+                    .moved(self.corner(leaf)?);
+                let area = note.area(rect);
+                let held = || {
+                    doc.kids(leaf)
                         .iter()
                         .filter(|kid| note.near(**kid, area))
                         .any(|kid| capture::covered(doc, *kid, shape))
                 };
-                match shape {
-                    Some(Selector::Shape(shape)) => page || held(shape),
-                    _ => true,
-                }
+                let there = self.beneath().shows(doc, leaf) || held();
+                there.then_some((region, rect))
             })
+    }
+
+    /// The room there is to paste in at `at`, in document space: the page of
+    /// a book that is there; elsewhere as wide as the turn there, or as a
+    /// screen `width` pixels wide shows of a note at its own size, and
+    /// without end down.
+    pub(super) fn sheet(&self, at: geom::Point, width: i32) -> geom::Rect {
+        let page = self
+            .note
+            .layout()
+            .and_then(|layout| layout.rect(layout.under(at)?.0));
+        let endless = Sp(i64::MAX / 4);
+        match (page, self.paper.book()) {
+            (Some(page), Some(_)) => page,
+            (Some(turn), None) => geom::Rect {
+                max: geom::Point::new(turn.max.x, endless),
+                min: turn.min,
+            },
+            (None, _) => geom::Rect {
+                max: geom::Point::new(
+                    Scale::PANEL.sp(i64::from(width)),
+                    endless,
+                ),
+                min: geom::Point::default(),
+            },
+        }
+    }
+
+    /// Where glyph `id` of the note on view lies, in document space: a page
+    /// or a turn in its room, the whole document in the room of all of it,
+    /// anything else by its bounds; nothing if it is not there, or empty.
+    pub(super) fn extent(&self, id: GlyphID) -> Option<geom::Rect> {
+        let note = self.shown();
+        match (id, note.layout()) {
+            (GlyphID::ROOT, Some(layout)) => layout.bounds(),
+            (GlyphID::ROOT, None) => note
+                .doc()
+                .kids(id)
+                .iter()
+                .filter_map(|kid| note.spot(*kid))
+                .reduce(geom::Rect::join),
+            (_, layout) => layout
+                .and_then(|layout| layout.rect(id))
+                .or_else(|| note.spot(id))
+                .or_else(|| self.beneath().turns()?.band(id)),
+        }
+    }
+
+    /// Where what is taken of glyph `id` of the note on view ends, chosen
+    /// whole: where it lies, and a little around it if it is something on
+    /// the paper, or a note.
+    pub(super) fn outline(&self, id: GlyphID) -> Option<geom::Rect> {
+        let extent = self.extent(id)?;
+        let by = match self.shown().doc().body(id)? {
+            Body::Stroke(_) | Body::Portal(_) | Body::Canvas => ROUND,
+            Body::Highlight(_) => CLOSE,
+            _ => return Some(extent),
+        };
+        let by = Scale::PANEL.sp(by);
+        let by = geom::Point::new(by, by);
+        Some(geom::Rect {
+            min: extent.min + -by,
+            max: extent.max + by,
+        })
+    }
+
+    /// The highlight on an answer that `at` on the panel is on, if any.
+    pub(super) fn marked(&self, at: Point) -> Option<GlyphID> {
+        self.beneath()
+            .turns()?
+            .marked(at, 0, &self.note.view())
+            .pop()
     }
 
     /// Applies a tap on the card of a region's destinations.
@@ -795,18 +863,33 @@ impl Sheet {
     }
 
     /// Scrolls the note so that `region`, in the space of the glyph it lies
-    /// in, sits in the middle of a `size` screen, or at its top if it is
-    /// taller; sideways too, if it is not already across the screen.
+    /// in, or all of that glyph, or of what holds it if it has no place of
+    /// its own, sits in the middle of a `size` screen, or
+    /// at its top if it is taller; sideways too, if it is not already across
+    /// the screen.
     pub(super) fn bring(
         &mut self,
-        (owner, region): (GlyphID, geom::Rect),
+        (owner, region): (GlyphID, Option<geom::Rect>),
         ports: &Ports,
         size: (i32, i32),
     ) {
-        let Some(corner) = self.corner(owner) else {
+        let region = match region {
+            Some(region) => self
+                .corner(owner)
+                .map(|corner| region.moved(corner)),
+            None => {
+                let doc = self.shown().doc();
+                let up = |id: &GlyphID| {
+                    (*id != GlyphID::ROOT)
+                        .then(|| doc.up(*id))
+                        .flatten()
+                };
+                iter::successors(Some(owner), up).find_map(|id| self.extent(id))
+            },
+        };
+        let Some(region) = region else {
             return;
         };
-        let region = region.moved(corner);
         let view = self.note.view();
         let (wide, tall) = (
             view.length(region.max.x - region.min.x),
@@ -828,30 +911,66 @@ impl Sheet {
 
 impl Sheet {
     /// A portal of what is chosen, linked if `linked`, stamped with the
-    /// version it comes from: the past version on view; for a link, the
-    /// latest version, minted first if the note changed since; for a copy,
-    /// a checkpoint taken now under the latest version's number. With it,
-    /// the image of the page it holds, if it was taken from one.
+    /// version it comes from (see [`Sheet::stamped`]): of a highlight, or,
+    /// linked, of a page or the document, a citation; of a link or a copy,
+    /// copied, the same once more; of the rest, what it looks like.
     pub(super) fn capture(
         &mut self,
         chosen: &Selection,
         linked: bool,
         ports: &Ports,
-    ) -> Option<(Tree, Option<Pixmap>)> {
+    ) -> Option<Tree> {
+        self.save(ports);
         let doc = self.entry.doc?;
+        let whole = chosen.whole;
+        if let (Some(whole), false) = (whole, linked)
+            && whole.kind == Kind::Pasted
+        {
+            return capture::again(self.shown().doc(), whole.id);
+        }
+        let source = Source {
+            version: self.stamped(linked, ports)?,
+            cite: self.entry.meta.title.clone(),
+            when: stamp(),
+            doc,
+        };
+        let cited = whole.filter(|whole| match whole.kind {
+            Kind::Document | Kind::Page => linked,
+            Kind::Highlight => true,
+            Kind::Drawing | Kind::Pasted | Kind::Stroke => false,
+        });
+        if let Some(whole) = cited {
+            return self.quote(whole.id, &source, linked, ports);
+        }
         let ground = self.ground(chosen, ports)?;
+        let content = self.shown().doc();
+        let owner = (chosen.owner, ground.under);
+        let taken = (&ground.shape, chosen.glyphs.as_slice());
+        let entry = capture::capture(content, owner, taken, &source, linked)?;
+        let one = whole.filter(|whole| whole.kind != Kind::Drawing);
+        Some(match one {
+            Some(whole) => capture::whole(entry, content, whole.id),
+            None => entry,
+        })
+    }
+
+    /// The version what is taken now comes from: the past version on view;
+    /// for a link, the latest version, minted first if the note changed
+    /// since; for a copy, a checkpoint taken now under the latest version's
+    /// number.
+    fn stamped(&mut self, linked: bool, ports: &Ports) -> Option<Stamped> {
         let mints = &self.entry.meta.mints;
-        let version = match self.viewing.past() {
+        match self.viewing.past() {
             Some(past) => {
                 let mint = mints
                     .iter()
                     .find(|mint| mint.head == past.head)?;
-                Stamped {
+                Some(Stamped {
                     number: mint.number,
                     head: past.head,
-                }
+                })
             },
-            None if linked => self.latest(ports)?,
+            None if linked => self.latest(ports),
             None => {
                 self.save(ports);
                 let content = self.note.doc();
@@ -860,20 +979,108 @@ impl Sheet {
                 let number = last
                     .map(|mint| mint.number)
                     .unwrap_or_default();
-                Stamped { number, head }
+                Some(Stamped { number, head })
             },
+        }
+    }
+
+    /// A portal citing glyph `id`, taken from `source`, linked if `linked`:
+    /// a highlight's words, or a page or the document by name, set as an
+    /// image, which is put in the store.
+    fn quote(
+        &self,
+        id: GlyphID,
+        source: &Source,
+        linked: bool,
+        ports: &Ports,
+    ) -> Option<Tree> {
+        let doc = self.shown().doc();
+        let words = match doc.body(id) {
+            Some(Body::Highlight(highlight)) => {
+                Some(highlight.span.quote.exact.as_str())
+            },
+            _ => None,
         };
-        let source = Source {
-            cite: self.entry.meta.title.clone(),
-            when: stamp(),
-            version,
-            doc,
+        let page = match words {
+            Some(_) => doc.up(id)?,
+            None => id,
         };
-        let content = self.shown().doc();
-        let owner = (chosen.owner, ground.under);
-        let taken = (&ground.shape, chosen.glyphs.as_slice());
-        let entry = capture::capture(content, owner, taken, &source, linked)?;
-        Some((entry, ground.image))
+        let cite = match page.number() {
+            Some(n) => format!("{}, page {}", source.cite, n + 1),
+            None => source.cite.clone(),
+        };
+        let (image, size) = quote::picture(words, &cite)?;
+        let raster = Raster {
+            px: (image.width(), image.height()),
+            png: ports.put(image.encode_png().ok()?)?,
+            height: size.y,
+            width: size.x,
+        };
+        capture::quote(doc, id, raster, source, linked)
+    }
+
+    /// What may be done to what is chosen.
+    pub(super) fn offer(&self, chosen: &Selection) -> Offer {
+        let doc = self.shown().doc();
+        let kind = chosen
+            .whole
+            .map(|whole| whole.kind);
+        let fits = capture::fits(doc, &chosen.glyphs);
+        let note = self.shown().layout().is_none();
+        let some = !chosen.glyphs.is_empty();
+        let changes = some && self.changes(chosen);
+        let turn = chosen
+            .whole
+            .filter(|whole| changes && whole.kind == Kind::Pasted)
+            .and_then(|whole| {
+                let linked = doc
+                    .body(whole.id)?
+                    .portal()?
+                    .linked;
+                match linked {
+                    true => Some(Act::Unlink),
+                    false => capture::relink(doc, whole.id, true)
+                        .map(|_| Act::Relink),
+                }
+            });
+        Offer {
+            links: fits || kind.is_some_and(Kind::paper),
+            copies: match kind {
+                Some(Kind::Document) => fits && note,
+                Some(Kind::Pasted) => true,
+                _ => fits,
+            },
+            deletes: changes && !kind.is_some_and(Kind::paper),
+            name: chosen
+                .whole
+                .map(|whole| self.named(whole, doc)),
+            turn,
+        }
+    }
+
+    /// What `whole`, picked from `doc`, is, in words.
+    fn named(&self, whole: Whole, doc: &Doc) -> String {
+        let linked = doc
+            .body(whole.id)
+            .and_then(Body::portal)
+            .is_some_and(|portal| portal.linked);
+        match whole.kind {
+            Kind::Page => match (whole.id.number(), doc.turn(whole.id)) {
+                (Some(n), _) => format!("Page {}", n + 1),
+                (None, Some(Turn::Reply { .. })) => "Answer".into(),
+                (None, _) => "Question".into(),
+            },
+            Kind::Document => match self.entry.meta.root {
+                Root::Session => "Whole session".into(),
+                Root::Canvas => "Whole note".into(),
+                Root::Pdf => "Whole book".into(),
+            },
+            Kind::Pasted if linked => "Pasted link".into(),
+            Kind::Pasted => "Pasted copy".into(),
+            Kind::Highlight => "Highlight".into(),
+            Kind::Drawing => "Drawing".into(),
+            Kind::Stroke => "Stroke".into(),
+        }
     }
 
     /// Whether what is chosen may change: the note may, and nothing chosen
@@ -888,39 +1095,43 @@ impl Sheet {
     }
 
     /// What a capture of `chosen` is taken over: its shape in the space of
-    /// what it was chosen from, and on a page, an image of what the page
-    /// shows within it, its highlighted text included, put in the store.
+    /// what it was chosen from, and on a page or an answer, an image of what
+    /// that shows within it, its highlighted text included, put in the
+    /// store.
     fn ground(&self, chosen: &Selection, ports: &Ports) -> Option<Ground> {
         let corner = self.corner(chosen.owner)?;
-        let back = -corner;
-        let shape = chosen.shape.moved(back);
-        let (Some(reading), Some(page)) =
-            (self.paper.book(), chosen.owner.number())
-        else {
-            return Some(Ground {
-                image: None,
-                under: None,
-                shape,
-            });
-        };
+        let shape = chosen.shape.moved(-corner);
+        let (note, view) = (self.shown(), self.note.view());
+        if !self
+            .beneath()
+            .shows(note.doc(), chosen.owner)
+        {
+            return Some(Ground { under: None, shape });
+        }
         let region = shape.bounds();
-        let scale = DPI.max(self.note.view().density());
-        let book = reading.pages().book();
-        let mut image = book.picture(page as usize, region, scale)?;
-        let doc = self.note.doc();
-        preview::highlight(&mut image, doc, chosen.owner, region);
-        let png = image.encode_png().ok()?;
+        let image = match (self.paper.book(), chosen.owner.number()) {
+            (Some(reading), Some(page)) => {
+                let scale = DPI.max(view.density());
+                let book = reading.pages().book();
+                let mut image = book.picture(page as usize, region, scale)?;
+                let doc = note.doc();
+                preview::highlight(&mut image, doc, chosen.owner, region);
+                image
+            },
+            _ => {
+                let turns = self.beneath().turns()?;
+                let region = chosen.shape.bounds();
+                turns.picture(chosen.owner, region, view)?
+            },
+        };
         let raster = Raster {
             height: region.max.y - region.min.y,
             width: region.max.x - region.min.x,
             px: (image.width(), image.height()),
-            png: ports.put(png)?,
+            png: ports.put(image.encode_png().ok()?)?,
         };
-        Some(Ground {
-            under: Some(Body::Raster(raster)),
-            image: Some(image),
-            shape,
-        })
+        let under = Some(Body::Raster(raster));
+        Some(Ground { under, shape })
     }
 
     /// Lets go of what is chosen, as an edit, another instrument, or
@@ -1187,11 +1398,38 @@ impl Entry {
     }
 }
 
+impl Region {
+    /// What of the note its links took.
+    fn sel(&self) -> Option<&Selector> {
+        let arrival = self.arrivals.first()?;
+        Some(&arrival.link.path.sel)
+    }
+
+    /// Whether it is all of what is written on: a page, a turn, or the
+    /// document, which `doc` is.
+    pub(super) fn paper(&self, doc: &Doc) -> bool {
+        let shape = matches!(self.sel(), Some(Selector::Shape(_)));
+        let body = doc.body(self.key.leaf);
+        let some = matches!(
+            body,
+            Some(
+                Body::Session(_)
+                    | Body::Turn(_)
+                    | Body::Canvas
+                    | Body::Pdf(_)
+                    | Body::Page
+            )
+        );
+        !shape && (some || self.key.leaf.number().is_some())
+    }
+}
+
 /// Goes to `arrival`: the frame its link sits in, on the working copy
 /// of the document holding it.
 pub(super) fn reach(arrival: &Arrival) -> Outcome {
+    let link = &arrival.link;
     let to = Location {
-        region: Some((GlyphID::ROOT, arrival.link.frame)),
+        region: Some((link.owner, Some(link.frame))),
         version: None,
         doc: arrival.from,
     };

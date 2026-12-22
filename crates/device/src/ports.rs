@@ -248,11 +248,11 @@ pub(crate) enum Outcome {
 /* API STRUCTURES */
 
 /// Where the reader can be: a document, the version of it on view, if not
-/// the working copy, and the region to bring into view, if any, in the
-/// space of the glyph it lies in, such as a page.
+/// the working copy, and what to bring into view, if anything: a region, in
+/// the space of the glyph it lies in, such as a page, or all of a glyph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Location {
-    pub(crate) region: Option<(GlyphID, Rect)>,
+    pub(crate) region: Option<(GlyphID, Option<Rect>)>,
     pub(crate) version: Option<Hash>,
     pub(crate) doc: DocID,
 }
@@ -310,20 +310,18 @@ impl From<&Origin> for Location {
 
 impl From<&Path> for Location {
     /// Where `path` leads, in the working copy: to the region its shape
-    /// selects of its glyph, or, for all of a glyph, to the corner of the
-    /// glyph at its top, a page or a turn.
+    /// selects of its glyph, or to all of its glyph, unless that is the
+    /// whole document.
     fn from(path: &Path) -> Self {
-        let owner = path
-            .chain
-            .last()
-            .copied()
-            .unwrap_or(GlyphID::ROOT);
+        let leaf = path.chain.last().copied();
         let region = match &path.sel {
-            Selector::Shape(shape) => Some((owner, shape.bounds())),
-            Selector::Whole | Selector::Unknown { .. } => path
-                .chain
-                .first()
-                .map(|top| (*top, Rect::default())),
+            Selector::Shape(shape) => {
+                let owner = leaf.unwrap_or(GlyphID::ROOT);
+                Some((owner, Some(shape.bounds())))
+            },
+            Selector::Whole | Selector::Unknown { .. } => {
+                leaf.map(|leaf| (leaf, None))
+            },
         };
         Self {
             doc: path.doc,

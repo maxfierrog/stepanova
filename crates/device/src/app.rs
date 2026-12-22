@@ -559,16 +559,18 @@ impl App {
             self.forget();
         }
         match report {
-            Report::Stroke(seq, stroke) => Some(self.desk.retire(
-                seq,
-                stroke,
-                &self.ports,
-            )),
-            Report::Snap { shape, wet, seq } => Some(self.desk.snap(
-                seq,
-                (wet, shape),
-                &self.ports,
-            )),
+            Report::Stroke(seq, stroke) => {
+                Some(
+                    self.desk
+                        .retire(seq, stroke, &self.ports, self.size),
+                )
+            },
+            Report::Snap { shape, wet, seq } => {
+                Some(
+                    self.desk
+                        .snap(seq, (wet, shape), &self.ports, self.size),
+                )
+            },
             Report::Input(Event::Tap(at)) | Report::Tap(at) => self.tap(at),
             Report::Input(Event::Pinch { from, to }) => self.pinch(from, to),
             Report::Input(Event::Pinching { from, to }) => {

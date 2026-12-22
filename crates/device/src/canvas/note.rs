@@ -32,6 +32,7 @@ use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::Hash;
+use stepanova_core::portal::Form;
 use stepanova_core::session;
 use stepanova_core::session::Params;
 use tiny_skia::Pixmap;
@@ -56,6 +57,8 @@ const ARC: usize = 4;
 /// How far a link's frame reaches to either side of its line, in pixels:
 /// what it holds is what shows.
 const HAIR: i32 = 0;
+/// How far apart strokes of one drawing may be, in panel pixels.
+const BESIDE: i64 = 40;
 /// How far past the panel an image's scaling reaches, and the grid its
 /// window snaps out to, in pixels: a pan within it scales nothing again.
 const MARGIN: i32 = 256;
@@ -360,6 +363,117 @@ impl Note {
             .unwrap_or((GlyphID::ROOT, geom::Point::default()))
     }
 
+    /// The glyph on the canvas, a page, or a turn that `at` on the panel
+    /// is on, the topmost first: ink within `reach` of it, or something
+    /// pasted; a highlight only if there is nothing else.
+    pub(crate) fn hit(&self, at: Point, reach: i32) -> Option<GlyphID> {
+        let order = self.order();
+        let near = |id: &GlyphID, reach| {
+            self.shapes
+                .get(id)
+                .is_some_and(|shape| shape.near(at, reach))
+        };
+        let topmost = |on: &dyn Fn(&GlyphID) -> bool| {
+            order
+                .iter()
+                .rev()
+                .map(|(id, _)| *id)
+                .find(|id| on(id))
+        };
+        let over = |id: &GlyphID| match self.doc.body(*id) {
+            Some(Body::Stroke(_)) => near(id, reach),
+            Some(Body::Portal(_)) => self
+                .spot(*id)
+                .is_some_and(|rect| self.area(rect).contains(at)),
+            _ => false,
+        };
+        let marked = |id: &GlyphID| {
+            let highlight = self.doc.body(*id);
+            matches!(highlight, Some(Body::Highlight(_))) && near(id, 0)
+        };
+        topmost(&over).or_else(|| topmost(&marked))
+    }
+
+    /// The strokes beside stroke `id`, and beside those in turn: the word,
+    /// the line, or the drawing it is part of, in layer order.
+    pub(crate) fn cluster(&self, id: GlyphID) -> Vec<GlyphID> {
+        let kids = self
+            .doc
+            .up(id)
+            .map_or(&[][..], |parent| self.doc.kids(parent));
+        let mut left: Vec<(GlyphID, Area)> = kids
+            .iter()
+            .filter(|kid| matches!(self.doc.body(**kid), Some(Body::Stroke(_))))
+            .filter_map(|kid| Some((*kid, self.shapes.get(kid)?.bounds)))
+            .collect();
+        let by = self
+            .view
+            .length(Scale::PANEL.sp(BESIDE));
+        let mut found = BTreeSet::from([id]);
+        let mut edge: Vec<Area> = self
+            .shapes
+            .get(&id)
+            .map(|shape| shape.bounds)
+            .into_iter()
+            .collect();
+        while let Some(from) = edge.pop() {
+            let round = from.grow(by);
+            let (near, rest): (Vec<_>, Vec<_>) = left
+                .into_iter()
+                .partition(|(_, bounds)| bounds.meets(round));
+            left = rest;
+            near.into_iter()
+                .for_each(|(id, bounds)| {
+                    found.insert(id);
+                    edge.push(bounds);
+                });
+        }
+        kids.iter()
+            .filter(|kid| found.contains(kid))
+            .copied()
+            .collect()
+    }
+
+    /// The bounds of glyph `id` in document space, out of all that holds
+    /// it; nothing for a glyph without any, or one that is not there.
+    pub(crate) fn spot(&self, id: GlyphID) -> Option<geom::Rect> {
+        let up = |at: &GlyphID| {
+            (*at != GlyphID::ROOT)
+                .then(|| self.doc.up(*at))
+                .flatten()
+        };
+        let extent = self.doc.extent(id)?;
+        let spot = iter::successors(Some(id), up)
+            .skip(1)
+            .fold(extent, |rect, at| match self.frame(at) {
+                Some(corner) => rect.moved(corner),
+                None => {
+                    let place = self
+                        .doc
+                        .place(at)
+                        .unwrap_or(Place::IDENTITY);
+                    geom::Rect {
+                        min: place.apply(rect.min),
+                        max: place.apply(rect.max),
+                    }
+                },
+            });
+        Some(spot)
+    }
+
+    /// Where `rect`, in document space, is on the panel.
+    pub(crate) fn area(&self, rect: geom::Rect) -> Area {
+        let (a, b) = (self.view.px(rect.min), self.view.px(rect.max));
+        Area::new(a.x, a.y, b.x, b.y)
+    }
+
+    /// Makes portal `id` a link, if `linked`, or a copy, as one undo step.
+    /// Returns the area to repaint; nothing if it may not become that.
+    pub(crate) fn relink(&mut self, id: GlyphID, linked: bool) -> Option<Area> {
+        let edit = capture::relink(&self.doc, id, linked)?;
+        self.record(edit)
+    }
+
     /// The glyphs `shape`, drawn in document space, covers on what it takes
     /// from, with that.
     pub(crate) fn chosen(
@@ -423,7 +537,12 @@ impl Note {
             Act::Lower => at.saturating_sub(1),
             Act::Top => last,
             Act::Bottom => 0,
-            Act::Copy | Act::Link | Act::Delete | Act::Menu => at,
+            Act::Unlink
+            | Act::Relink
+            | Act::Delete
+            | Act::Copy
+            | Act::Link
+            | Act::Menu => at,
         };
         let Some(tree) = self.doc.tree_of(id) else {
             return Area::default();
@@ -899,8 +1018,9 @@ impl Note {
     /// What glyph `id` draws, its parent's frame at `frame` in document
     /// space, seen at `view`, in paint order: a stroke's or a highlight's
     /// ink; a raster's image, cut to `mask`, the mask of the portal holding
-    /// it, in that portal's space; or a link's frame and then what a portal
-    /// holds, moved to where it sits.
+    /// it, in that portal's space; or a link's frame, unless it is a
+    /// quotation, which has none, and then what a portal holds, moved to
+    /// where it sits.
     fn drawn(
         &self,
         id: GlyphID,
@@ -934,9 +1054,10 @@ impl Note {
                     .place(id)
                     .unwrap_or(Place::IDENTITY);
                 let scaled = view.placed(at, place.scale());
+                let framed = portal.linked && portal.form == Form::Region;
                 let outline = portal
                     .frame()
-                    .filter(|_| portal.linked)
+                    .filter(|_| framed)
                     .and_then(|bounds| {
                         ink::outline(&rounded(bounds), HAIR, &scaled)
                     });
@@ -959,16 +1080,28 @@ impl Note {
         }
     }
 
-    /// The links on view, each with where its frame lands on the panel.
+    /// The links on the note that no other link holds, each with where its
+    /// frame lands on the panel.
     pub(crate) fn links(&self) -> Vec<(GlyphID, Area)> {
-        self.shapes
-            .iter()
-            .filter(|(id, _)| {
-                let body = self.doc.body(**id);
-                matches!(body, Some(Body::Portal(portal)) if portal.linked)
-            })
-            .map(|(id, shape)| (*id, shape.bounds))
+        self.order()
+            .into_iter()
+            .flat_map(|(id, _)| self.outermost(id))
+            .filter_map(|id| Some((id, self.area(self.spot(id)?))))
             .collect()
+    }
+
+    /// The links that glyph `id` is, or, of a copy, holds, but for those a
+    /// link of these holds.
+    fn outermost(&self, id: GlyphID) -> Vec<GlyphID> {
+        match self.doc.body(id) {
+            Some(Body::Portal(portal)) if portal.linked => vec![id],
+            Some(Body::Portal(_)) => self
+                .held(id)
+                .into_iter()
+                .flat_map(|kid| self.outermost(kid))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// Where glyph `id`, its parent's frame at `frame` in document space,

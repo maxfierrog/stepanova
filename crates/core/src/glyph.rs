@@ -545,6 +545,16 @@ impl Doc {
         }
     }
 
+    /// How many glyphs deep glyph `id` goes, itself included.
+    pub fn height(&self, id: GlyphID) -> usize {
+        1 + self
+            .kids(id)
+            .iter()
+            .map(|kid| self.height(*kid))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// How many glyphs hold glyph `id`, one in another, up to the root.
     fn depth(&self, id: GlyphID) -> usize {
         iter::successors(Some(id), |at| {

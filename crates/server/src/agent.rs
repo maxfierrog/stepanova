@@ -283,8 +283,8 @@ fn above(doc: &Doc, id: GlyphID, stage: &Stage) -> Vec<GlyphID> {
 
 /// A line for each portal among `kids` of `doc`, and for each portal in
 /// theirs in turn, indented `depth` deep: its source as cited, the version
-/// quoted, where in the source it was taken, and what `facts` says of the
-/// source now.
+/// quoted, where in the source it was taken, what `facts` says of the
+/// source now, and the words it quotes, if it is of a highlight.
 fn quotes(
     doc: &Doc,
     kids: &[GlyphID],
@@ -310,17 +310,27 @@ fn quotes(
                 Fact::Deleted => " It has been deleted.",
                 Fact::Same => "",
             };
-            let indent = "  ".repeat(depth);
-            let line = format!(
-                "{indent}- \"{}\", version {}{page}.{fact}",
-                origin.cite, origin.version.number
-            );
             let snap: Vec<GlyphID> = doc
                 .kids(id)
                 .iter()
                 .filter(|kid| doc.body(**kid) == Some(&Body::Snap))
                 .flat_map(|snap| doc.kids(*snap).to_vec())
                 .collect();
+            let words = snap
+                .iter()
+                .find_map(|kid| match doc.body(*kid) {
+                    Some(Body::Highlight(highlight)) => {
+                        let words = &highlight.span.quote.exact;
+                        Some(format!(" It reads: \"{words}\""))
+                    },
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let indent = "  ".repeat(depth);
+            let line = format!(
+                "{indent}- \"{}\", version {}{page}.{fact}{words}",
+                origin.cite, origin.version.number
+            );
             iter::once(line).chain(quotes(doc, &snap, facts, depth + 1))
         })
         .collect()
@@ -426,11 +436,18 @@ mod test {
     use stepanova_core::capture;
     use stepanova_core::capture::Source;
     use stepanova_core::edit::Edit;
+    use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Brush;
+    use stepanova_core::glyph::Highlight;
     use stepanova_core::glyph::Paint;
+    use stepanova_core::glyph::Pdf;
+    use stepanova_core::glyph::Raster;
     use stepanova_core::glyph::Spot;
     use stepanova_core::glyph::Tree;
     use stepanova_core::hash::DocID;
+    use stepanova_core::path::Extractor;
+    use stepanova_core::path::Quote;
+    use stepanova_core::path::Span;
     use stepanova_core::portal::Stamped;
     use stepanova_core::session;
     use stepanova_core::session::Cut;
@@ -461,17 +478,9 @@ mod test {
         Body::Turn(Box::new(turn))
     }
 
-    #[test]
-    fn a_quoted_portal_is_named_with_its_source_and_what_became_of_it() {
-        let mut source = Doc::new(Body::Canvas);
-        source
-            .apply(&Edit::Insert {
-                tree: Tree::leaf(GlyphID(1), ink((0, 0), (40, 30))),
-                parent: GlyphID::ROOT,
-                at: 0,
-            })
-            .unwrap();
-        let taken = Source {
+    /// What a capture in these tests is taken from.
+    fn taken() -> Source {
+        Source {
             version: Stamped {
                 number: Semver::next(None, Bump::Minor),
                 head: Hash::of(b"then"),
@@ -479,19 +488,12 @@ mod test {
             cite: "Billingsley, Probability and Measure".into(),
             doc: DocID::new([4; 16]),
             when: Stamp(1),
-        };
-        let around = Shape::Rect(Rect {
-            min: Point::new(Sp(-10), Sp(-10)),
-            max: Point::new(Sp(100 << 16), Sp(100 << 16)),
-        });
-        let entry = capture::capture(
-            &source,
-            (GlyphID::ROOT, None),
-            (&around, &[GlyphID(1)]),
-            &taken,
-            true,
-        )
-        .unwrap();
+        }
+    }
+
+    /// What the model is told of `entry`, pasted in a question, its source
+    /// changed since.
+    fn told(entry: &Tree) -> String {
         let mut doc = Doc::new(Body::Session(Session {
             width: Sp(500 << 16),
         }));
@@ -502,14 +504,8 @@ mod test {
         })
         .unwrap();
         let place = Place::new(1, 1, Point::new(Sp(0), Sp(0))).unwrap();
-        doc.apply(&capture::paste(
-            &doc,
-            GlyphID(1),
-            0,
-            &entry,
-            place,
-        ))
-        .unwrap();
+        doc.apply(&capture::paste(&doc, GlyphID(1), 0, entry, place))
+            .unwrap();
         let line = vec![
             Point::new(Sp(0), Sp(900 << 16)),
             Point::new(Sp(500 << 16), Sp(900 << 16)),
@@ -531,6 +527,85 @@ mod test {
         let Some(Part::Text(quoted)) = said.last() else {
             panic!("a line for the portal: {said:?}");
         };
+        quoted.clone()
+    }
+
+    #[test]
+    fn a_quoted_highlight_is_told_in_words() {
+        let mut source = Doc::new(Body::Pdf(Pdf {
+            arrange: Arrange::Column,
+            media: Hash::of(b"book"),
+        }));
+        let quote = Quote {
+            exact: "Every set has an outer measure".into(),
+            ..Quote::default()
+        };
+        let span = Span {
+            extractor: Extractor {
+                version: 1,
+                engine: 1,
+            },
+            quads: vec![(
+                2,
+                Rect {
+                    max: Point::new(Sp(90 << 16), Sp(12 << 16)),
+                    min: Point::new(Sp(0), Sp(0)),
+                },
+            )],
+            from: 0,
+            to: 30,
+            quote,
+        };
+        let highlight = Highlight {
+            paint: Paint { tone: 1, color: 0 },
+            span,
+        };
+        source
+            .apply(&Edit::Insert {
+                tree: Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
+                parent: GlyphID::page(2),
+                at: 0,
+            })
+            .unwrap();
+        let picture = Raster {
+            width: Sp(400 << 16),
+            height: Sp(40 << 16),
+            png: Hash::of(b"set"),
+            px: (400, 40),
+        };
+        let of = (&source, GlyphID(1));
+        let entry = capture::quote(of.0, of.1, picture, &taken(), true);
+        assert_eq!(
+            told(&entry.unwrap()),
+            "The page above quotes:\n- \"Billingsley, Probability and \
+             Measure\", version 0.1.0, page 3. It has changed since. It \
+             reads: \"Every set has an outer measure\""
+        );
+    }
+
+    #[test]
+    fn a_quoted_portal_is_named_with_its_source_and_what_became_of_it() {
+        let mut source = Doc::new(Body::Canvas);
+        source
+            .apply(&Edit::Insert {
+                tree: Tree::leaf(GlyphID(1), ink((0, 0), (40, 30))),
+                parent: GlyphID::ROOT,
+                at: 0,
+            })
+            .unwrap();
+        let around = Shape::Rect(Rect {
+            min: Point::new(Sp(-10), Sp(-10)),
+            max: Point::new(Sp(100 << 16), Sp(100 << 16)),
+        });
+        let entry = capture::capture(
+            &source,
+            (GlyphID::ROOT, None),
+            (&around, &[GlyphID(1)]),
+            &taken(),
+            true,
+        )
+        .unwrap();
+        let quoted = told(&entry);
         assert_eq!(
             quoted,
             "The page above quotes:\n- \"Billingsley, Probability and \

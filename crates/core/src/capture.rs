@@ -171,6 +171,24 @@ pub fn quote(
     portal((kids, mask), path, form, source)
 }
 
+/// Portal `id` of `doc` once more, to be pasted: the same source, and what
+/// is written over it.
+pub fn again(doc: &Doc, id: GlyphID) -> Option<Tree> {
+    doc.body(id)?.portal()?;
+    let tree = Tree {
+        place: Place::IDENTITY,
+        ..doc.tree_of(id)?
+    };
+    Some(numbered(tree, &mut 1))
+}
+
+/// Whether `glyphs` of `doc` nest no deeper than what is captured may.
+pub fn fits(doc: &Doc, glyphs: &[GlyphID]) -> bool {
+    glyphs
+        .iter()
+        .all(|id| doc.height(*id) + 2 <= DEEPEST)
+}
+
 /// The edit that makes portal `id` of `doc` a link, if `linked`, or else a
 /// copy, where it sits and with all it holds; none if it is one already, or
 /// if it is a copy changed since it was taken, which is no longer what its
@@ -697,6 +715,9 @@ mod test {
                 .linked
         );
         let back = relink(&into, id, true).unwrap();
+        let same = again(&into, id).unwrap();
+        assert_eq!(held(&same).origin, held(&entry).origin);
+        assert_eq!(same.id, GlyphID(1), "ready to be pasted");
         let mut linked = into.clone();
         linked.apply(&back).unwrap();
         assert_eq!(linked.tree(), before, "as it was, where it was");

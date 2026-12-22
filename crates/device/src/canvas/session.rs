@@ -42,8 +42,10 @@ use stepanova_core::session::Session;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use tiny_skia::Path;
+use tiny_skia::Pixmap;
 
 use crate::canvas::layout::Layout;
+use crate::canvas::preview::screen;
 use crate::ports::Ports;
 use crate::ui::flow::Flow;
 use crate::ui::flow::Mark;
@@ -52,6 +54,7 @@ use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::icon;
 use crate::ui::ink::Shape;
+use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::pixels::BLACK;
 use crate::ui::pixels::Op;
@@ -114,6 +117,11 @@ const LINE: i64 = 27;
 const FOOT: i64 = 68;
 /// Where a waiting sheet's grey line sits below its top.
 const LABEL: i64 = 40;
+/// The zooms an answer's image is taken at, if it may, and at the least.
+const CLOSE: u32 = 200;
+const FAR: u32 = 25;
+/// How many pixels an answer's image may have.
+const MOST: i64 = 12_000_000;
 /// How many characters a highlight quotes on either side of its text.
 const CONTEXT: usize = 32;
 
@@ -537,6 +545,66 @@ impl Turns {
             .collect()
     }
 
+    /// Where highlight `id` on an answer lies, in document space.
+    pub(crate) fn band(&self, id: GlyphID) -> Option<Rect> {
+        self.bubbles
+            .iter()
+            .flat_map(|bubble| self.bands(bubble))
+            .find(|(band, _)| *band == id)?
+            .1
+            .span
+            .quads
+            .into_iter()
+            .map(|(_, rect)| rect)
+            .reduce(Rect::join)
+    }
+
+    /// What answer turn `id` shows within `region`, in document space, as
+    /// an image, seen from `view` or, if that is large, from further away;
+    /// nothing if it is no answer.
+    pub(crate) fn picture(
+        &self,
+        id: GlyphID,
+        region: Rect,
+        view: Viewport,
+    ) -> Option<Pixmap> {
+        let bubble = self
+            .bubbles
+            .iter()
+            .find(|bubble| match bubble.inside {
+                Inside::Answer { id: turn, .. } => turn == id,
+                _ => false,
+            })?;
+        let size = |view: &Viewport| {
+            let (from, to) = (region.min, region.max);
+            (
+                view.length(to.x - from.x).max(1),
+                view.length(to.y - from.y).max(1),
+            )
+        };
+        let zoom = view.zoom().max(CLOSE);
+        let view = iter::successors(Some(zoom), |zoom| Some(zoom / 2))
+            .take_while(|zoom| *zoom >= FAR)
+            .map(|zoom| view.zoomed(zoom, 0))
+            .find(|view| {
+                let (w, h) = size(view);
+                i64::from(w) * i64::from(h) <= MOST
+            })?
+            .top(region.min.y, 0)
+            .left(region.min.x, 0);
+        let (w, h) = size(&view);
+        let mut strip = Strip::new(Area::sized(0, 0, w, h), Class::Page);
+        let mut scene = Scene::new();
+        self.mark(bubble, &view, &mut scene);
+        self.text(bubble, &view, &mut scene);
+        strip.draw(&scene);
+        let px = &mut strip.pixels();
+        self.bands(bubble)
+            .into_iter()
+            .for_each(|(_, band)| Shape::bands(&band, &view).paint(px));
+        screen(&strip.pixels, (w, h))
+    }
+
     /// The words of `flow`, set on the answer `bubble` holds: each one's
     /// box in document space, as tall as its line, and its characters in
     /// the answer's plain text.
@@ -928,7 +996,7 @@ fn area(view: &Viewport, rect: Rect) -> Area {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     /// How near the eraser what it takes lies.
@@ -977,7 +1045,7 @@ mod test {
     }
 
     /// A question cut and sent, its answer awaited.
-    fn pending() -> Doc {
+    pub(crate) fn pending() -> Doc {
         staged(vec![
             Stage::Cut(cut(556)),
             Stage::Pending {
@@ -989,7 +1057,7 @@ mod test {
     }
 
     /// `pending`, its question answered in one paragraph of `words`.
-    fn answered(pending: &Doc, words: &str) -> Doc {
+    pub(crate) fn answered(pending: &Doc, words: &str) -> Doc {
         let answer = Answer {
             reply: Reply {
                 blocks: vec![Block::Para(vec![Inline::Text(words.into())])],

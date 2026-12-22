@@ -9,12 +9,8 @@
 use std::cmp::Reverse;
 use std::iter;
 
-use crate::codec::Decode;
-use crate::codec::Encode;
-use crate::codec::Ext;
-use crate::codec::Reader;
-use crate::codec::Result;
 use crate::codec::Writer;
+use crate::codec::record;
 use crate::geom::Point;
 use crate::geom::Rect;
 use crate::glyph::Body;
@@ -103,24 +99,7 @@ pub fn groups<T>(
     groups
 }
 
-impl Encode for Link {
-    fn encode(&self, w: &mut Writer) {
-        w.put(&self.path);
-        w.put(&self.frame);
-        w.put(&self.when);
-        w.put(&Ext::default());
-    }
-}
-
-impl Decode for Link {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let path: Path = r.get()?;
-        let frame: Rect = r.get()?;
-        let when: Stamp = r.get()?;
-        r.get::<Ext>()?;
-        Ok(Link { frame, path, when })
-    }
-}
+record!(Link { path, frame, when } ext);
 
 /// The links glyph `id` of `doc` and what it holds are.
 fn held(doc: &Doc, id: GlyphID) -> Vec<Link> {

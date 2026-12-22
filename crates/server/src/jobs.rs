@@ -941,9 +941,9 @@ mod test {
             turn: GlyphID(1),
         };
         let fed = |service: &Arc<Service>| {
-            let since = Request::Feed(0);
+            let since = Request::Feed(0, false);
             match service.handle(since) {
-                Response::Feed { items, .. } => items.len(),
+                Response::Feed { items, .. } => items.0.len(),
                 other => panic!("a feed: {other:?}"),
             }
         };
@@ -1019,7 +1019,7 @@ mod test {
                     matches!(state, Response::Job(JobState::Failed(_))),
                     "answer {n}: {state:?}"
                 );
-                let feed = service.handle(Request::Feed(0));
+                let feed = service.handle(Request::Feed(0, false));
                 assert!(matches!(feed, Response::Feed { .. }), "{feed:?}");
                 let again = service.handle(Request::Ask(ask));
                 assert!(matches!(again, Response::Job(_)), "not poisoned");

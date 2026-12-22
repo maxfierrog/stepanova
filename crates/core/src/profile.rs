@@ -14,18 +14,18 @@ use std::collections::BTreeMap;
 
 use crate::codec::Decode;
 use crate::codec::Encode;
-use crate::codec::Error;
 use crate::codec::Ext;
 use crate::codec::Kind;
 use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::codec::bytes;
+use crate::codec::record;
+use crate::codec::whole;
 use crate::hash::DocID;
 use crate::meta::Root;
-use crate::session::Effort;
 use crate::session::Params;
-use crate::session::Tier;
 use crate::shelves::Shelves;
 
 /* CONSTANTS */
@@ -236,59 +236,54 @@ impl Encode for Profile {
             Open::Last => vec![1],
         };
         let asks = self.settings.asks;
-        let ext = self
-            .ext
-            .clone()
-            .with(THUMBS, choice(self.settings.thumbs))
-            .with(OPEN, choice(self.settings.open));
-        let ext = match asks == Params::default() {
-            true => ext,
-            false => ext
-                .with(TIER, vec![asks.tier.byte() as u8])
-                .with(EFFORT, vec![asks.effort.byte() as u8]),
-        };
-        let ext = match self.settings.hand {
-            Hand::Left => ext.with(HAND, vec![1]),
-            Hand::Right => ext,
-        };
-        let ext = match self.presets.is_empty() {
-            false => ext.with(PRESETS, presets(&self.presets)),
-            true => ext,
-        };
-        let ext = match self.uses.is_empty() {
-            false => ext.with(USES, uses(&self.uses)),
-            true => ext,
-        };
-        let ext = match self.layouts.is_empty() {
-            false => ext.with(LAYOUTS, layouts(&self.layouts)),
-            true => ext,
-        };
-        let ext = match self.zone.is_empty() {
-            false => ext.with(ZONE, self.zone.clone().into_bytes()),
-            true => ext,
-        };
-        let ext = match self.settings.roams {
-            false => ext.with(STAYS, vec![1]),
-            true => ext,
-        };
-        let Lamp { step, on, boost } = self.settings.lamp;
-        let ext = match self.settings.lamp == Lamp::default() {
-            false => ext.with(LAMP, vec![step, on.into(), boost.into()]),
-            true => ext,
-        };
-        let ext = match self.settings.locked {
-            Some(turns) => ext.with(LOCKED, vec![turns]),
-            None => ext,
-        };
-        let ext = match self.shelves == Shelves::default() {
-            false => ext.with(SHELVES, shelved(&self.shelves)),
-            true => ext,
-        };
-        let idle = self.settings.idle;
-        let ext = match idle == IDLE {
-            false => ext.with(SLEEPS, idle.to_le_bytes().to_vec()),
-            true => ext,
-        };
+        let uses: Vec<(DocID, u16)> = self
+            .uses
+            .iter()
+            .map(|(doc, id)| (*doc, *id))
+            .collect();
+        let Settings {
+            thumbs,
+            open,
+            hand,
+            roams,
+            locked,
+            idle,
+            lamp,
+            ..
+        } = self.settings;
+        let asked = asks != Params::default();
+        let lit = lamp != Lamp::default();
+        let divided = self.shelves != Shelves::default();
+        let ext = [
+            (THUMBS, Some(choice(thumbs))),
+            (OPEN, Some(choice(open))),
+            (TIER, asked.then(|| bytes(&asks.tier))),
+            (EFFORT, asked.then(|| bytes(&asks.effort))),
+            (HAND, (hand == Hand::Left).then(|| vec![1])),
+            (PRESETS, listed(&self.presets)),
+            (LAYOUTS, listed(&self.layouts)),
+            (USES, listed(&uses)),
+            (
+                ZONE,
+                (!self.zone.is_empty()).then(|| self.zone.clone().into()),
+            ),
+            (STAYS, (!roams).then(|| vec![1])),
+            (
+                LAMP,
+                lit.then(|| vec![lamp.step, lamp.on.into(), lamp.boost.into()]),
+            ),
+            (LOCKED, locked.map(|turns| vec![turns])),
+            (SHELVES, divided.then(|| bytes(&self.shelves))),
+            (
+                SLEEPS,
+                (idle != IDLE).then(|| idle.to_le_bytes().to_vec()),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(tag, value)| Some((tag, value?)))
+        .fold(self.ext.clone(), |ext, (tag, value)| {
+            ext.with(tag, value)
+        });
         w.put(&ext);
     }
 }
@@ -305,18 +300,10 @@ impl Decode for Profile {
             Some([1]) => Open::Last,
             _ => default,
         };
-        let level = |tag| match ext.get(tag) {
-            Some([byte]) => Some(u64::from(*byte)),
-            _ => None,
+        let asks = Params {
+            effort: read(&ext, EFFORT),
+            tier: read(&ext, TIER),
         };
-        let tier = Tier::ALL
-            .into_iter()
-            .find(|tier| level(TIER) == Some(tier.byte()))
-            .unwrap_or_default();
-        let effort = Effort::ALL
-            .into_iter()
-            .find(|effort| level(EFFORT) == Some(effort.byte()))
-            .unwrap_or_default();
         let hand = match ext.get(HAND) {
             Some([1]) => Hand::Left,
             _ => Hand::Right,
@@ -345,7 +332,7 @@ impl Decode for Profile {
             roams: ext.get(STAYS) != Some(&[1]),
             thumbs: choice(THUMBS, Open::First),
             open: choice(OPEN, Open::Last),
-            asks: Params { effort, tier },
+            asks,
             clock,
             hand,
         };
@@ -360,172 +347,61 @@ impl Decode for Profile {
             .without(LAMP)
             .without(ZONE)
             .without(HAND);
-        let (presets, ext) = taken(ext, PRESETS, arranged);
-        let (layouts, ext) = taken(ext, LAYOUTS, laid);
-        let (uses, ext) = taken(ext, USES, used);
-        let (shelves, ext) = taken(ext, SHELVES, |bytes| {
-            let mut r = Reader::new(bytes);
-            let shelves = r.get()?;
-            r.end()?;
-            Ok(shelves)
-        });
+        let (presets, ext) = ext.take(PRESETS, |bytes| whole(bytes).ok());
+        let (layouts, ext) = ext.take(LAYOUTS, |bytes| whole(bytes).ok());
+        let (shelves, ext) = ext.take(SHELVES, |bytes| whole(bytes).ok());
+        let (uses, ext) = ext.take(USES, |bytes| whole(bytes).ok());
+        let uses: Vec<(DocID, u16)> = uses.unwrap_or_default();
         Ok(Profile {
             settings,
-            presets,
-            layouts,
-            shelves,
-            uses,
+            presets: presets.unwrap_or_default(),
+            layouts: layouts.unwrap_or_default(),
+            shelves: shelves.unwrap_or_default(),
+            uses: uses.into_iter().collect(),
             zone,
             ext,
         })
     }
 }
 
-/// What `read` makes of `tag` in `ext`, and `ext` without it; or, if it
-/// cannot be read whole, nothing, and `ext` as it is, the tag kept.
-fn taken<T: Default>(
-    ext: Ext,
-    tag: u16,
-    read: fn(&[u8]) -> Result<T>,
-) -> (T, Ext) {
-    match ext.get(tag).map(read) {
-        Some(Ok(value)) => (value, ext.without(tag)),
-        Some(Err(_)) | None => (T::default(), ext),
+record!(Preset { id, name, panels });
+
+record!(Layout { root, panels });
+
+impl Encode for Docked {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(u64::from(self.edge));
+        w.put(&self.items);
     }
 }
 
-/// The bytes of `SHELVES`.
-fn shelved(shelves: &Shelves) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.put(shelves);
-    w.finish()
-}
-
-/// The bytes of `PRESETS`: the count, then each preset's id, name and
-/// panels.
-fn presets(presets: &[Preset]) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.uint(presets.len() as u64);
-    presets.iter().for_each(|preset| {
-        w.uint(u64::from(preset.id));
-        w.str(&preset.name);
-        put(&mut w, &preset.panels);
-    });
-    w.finish()
-}
-
-/// The presets the bytes of `PRESETS` hold.
-fn arranged(bytes: &[u8]) -> Result<Vec<Preset>> {
-    let mut r = Reader::new(bytes);
-    let count = r.count()?;
-    let presets = (0..count)
-        .map(|_| {
-            let id = small(r.uint()?)?;
-            let name = r.str()?;
-            let panels = panels(&mut r)?;
-            Ok(Preset { panels, name, id })
+impl Decode for Docked {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Docked {
+            edge: r.small()?,
+            items: r.get()?,
         })
-        .collect::<Result<Vec<Preset>>>()?;
-    r.end()?;
-    Ok(presets)
+    }
 }
 
-/// The bytes of `LAYOUTS`: the count, then each kind's root body tag and
-/// panels.
-fn layouts(layouts: &[Layout]) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.uint(layouts.len() as u64);
-    layouts.iter().for_each(|layout| {
-        w.uint(layout.root.tag());
-        put(&mut w, &layout.panels);
-    });
-    w.finish()
+/// The value of tag `tag` of `ext`, or the default if it does not read.
+fn read<T: Decode + Default>(ext: &Ext, tag: u16) -> T {
+    ext.get(tag)
+        .and_then(|bytes| whole(bytes).ok())
+        .unwrap_or_default()
 }
 
-/// The layouts the bytes of `LAYOUTS` hold.
-fn laid(bytes: &[u8]) -> Result<Vec<Layout>> {
-    let mut r = Reader::new(bytes);
-    let count = r.count()?;
-    let layouts = (0..count)
-        .map(|_| {
-            let root = Root::read(&mut r)?;
-            let panels = panels(&mut r)?;
-            Ok(Layout { panels, root })
-        })
-        .collect::<Result<Vec<Layout>>>()?;
-    r.end()?;
-    Ok(layouts)
-}
-
-/// Writes a count of `panels`, then each one's edge and items.
-fn put(w: &mut Writer, panels: &[Docked]) {
-    w.uint(panels.len() as u64);
-    panels.iter().for_each(|panel| {
-        w.uint(u64::from(panel.edge));
-        w.uint(panel.items.len() as u64);
-        panel
-            .items
-            .iter()
-            .for_each(|item| w.uint(u64::from(*item)));
-    });
-}
-
-/// The panels `put` wrote.
-fn panels(r: &mut Reader<'_>) -> Result<Vec<Docked>> {
-    let count = r.count()?;
-    (0..count)
-        .map(|_| docked(r))
-        .collect()
-}
-
-/// One panel, as `put` wrote it.
-fn docked(r: &mut Reader<'_>) -> Result<Docked> {
-    let edge = u8::try_from(r.uint()?).map_err(|_| Error::Range)?;
-    let count = r.count()?;
-    let items = (0..count)
-        .map(|_| small(r.uint()?))
-        .collect::<Result<Vec<u16>>>()?;
-    Ok(Docked { items, edge })
-}
-
-/// The bytes of `USES`: the count, then each document's raw identity and
-/// the id of the preset it uses.
-fn uses(uses: &BTreeMap<DocID, u16>) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.uint(uses.len() as u64);
-    uses.iter().for_each(|(doc, id)| {
-        w.raw(doc.bytes());
-        w.uint(u64::from(*id));
-    });
-    w.finish()
-}
-
-/// The preset each document uses, as the bytes of `USES` hold them.
-fn used(bytes: &[u8]) -> Result<BTreeMap<DocID, u16>> {
-    let mut r = Reader::new(bytes);
-    let count = r.count()?;
-    let uses = (0..count)
-        .map(|_| {
-            let raw: [u8; 16] = r
-                .raw(16)?
-                .try_into()
-                .map_err(|_| Error::Truncated)?;
-            Ok((DocID::new(raw), small(r.uint()?)?))
-        })
-        .collect::<Result<BTreeMap<DocID, u16>>>()?;
-    r.end()?;
-    Ok(uses)
-}
-
-/// `value` as a `u16`, refusing more.
-fn small(value: u64) -> Result<u16> {
-    u16::try_from(value).map_err(|_| Error::Range)
+/// The bytes of `list`, unless it is empty.
+fn listed<T: Encode>(list: &[T]) -> Option<Vec<u8>> {
+    (!list.is_empty()).then(|| bytes(list))
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
 
+    use crate::session::Effort;
+    use crate::session::Tier;
     use crate::shelves::WHOLE;
 
     use crate::codec::open;

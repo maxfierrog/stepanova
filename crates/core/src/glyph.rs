@@ -28,6 +28,10 @@ use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::codec::bytes;
+use crate::codec::record;
+use crate::codec::tagged;
+use crate::codec::whole;
 use crate::edit::Edit;
 use crate::edit::Outcome;
 use crate::edit::Refusal;
@@ -51,18 +55,6 @@ use crate::session::Turn;
 /// Full pen pressure.
 pub const PRESSURE: u16 = u16::MAX;
 
-const HIGHLIGHT: u64 = 4;
-const CANVAS: u64 = 0;
-const STROKE: u64 = 1;
-const PORTAL: u64 = 5;
-const PAGE: u64 = 3;
-const SNAP: u64 = 6;
-const PDF: u64 = 2;
-const SESSION: u64 = 8;
-const RASTER: u64 = 7;
-const REPLY: u64 = 10;
-const TURN: u64 = 9;
-const OPAQUE: u64 = 11;
 const PAGES: u64 = 1 << 63;
 const DEPTH: u8 = 64;
 const PLACE: u16 = 2;
@@ -903,16 +895,6 @@ fn accepts(parent: &Body, at: usize, (kid, place): (&Body, Place)) -> bool {
     }
 }
 
-/// A paint: its tone, then its colour.
-fn paint(r: &mut Reader<'_>) -> Result<Paint> {
-    let byte =
-        |r: &mut Reader<'_>| u8::try_from(r.uint()?).map_err(|_| Error::Range);
-    Ok(Paint {
-        tone: byte(r)?,
-        color: byte(r)?,
-    })
-}
-
 /// Whether `body` belongs where `parent`, whose body is `host`, would hold
 /// it: a highlight covers some text, all of it on the page that holds it;
 /// or, on a reply, its plain text, with no boxes.
@@ -999,18 +981,11 @@ impl Object for Tree {
 
 impl Encode for Tree {
     fn encode(&self, w: &mut Writer) {
-        w.uint(self.id.0);
+        w.put(&self.id);
         w.put(&self.body);
-        w.uint(self.kids.len() as u64);
-        self.kids
-            .iter()
-            .for_each(|k| w.put(k));
+        w.put(&self.kids);
         let ext = match self.place == Place::IDENTITY {
-            false => {
-                let mut place = Writer::new();
-                place.put(&self.place);
-                Ext::default().with(PLACE, place.finish())
-            },
+            false => Ext::default().with(PLACE, bytes(&self.place)),
             true => Ext::default(),
         };
         w.put(&ext);
@@ -1023,159 +998,43 @@ impl Decode for Tree {
     }
 }
 
-impl Encode for Body {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            Body::Highlight(highlight) => {
-                w.uint(HIGHLIGHT);
-                w.put(&highlight.span);
-                w.uint(u64::from(highlight.paint.tone));
-                w.uint(u64::from(highlight.paint.color));
-            },
-            Body::Stroke(stroke) => {
-                w.uint(STROKE);
-                w.put(stroke);
-            },
-            Body::Pdf(pdf) => {
-                w.uint(PDF);
-                w.hash(&pdf.media);
-                w.uint(match pdf.arrange {
-                    Arrange::Column => 0,
-                    Arrange::Row => 1,
-                    Arrange::Spreads => 2,
-                });
-            },
-            Body::Portal(portal) => {
-                w.uint(PORTAL);
-                w.put(portal.as_ref());
-            },
-            Body::Raster(raster) => {
-                w.uint(RASTER);
-                w.hash(&raster.png);
-                w.put(&raster.width);
-                w.put(&raster.height);
-                w.uint(u64::from(raster.px.0));
-                w.uint(u64::from(raster.px.1));
-            },
-            Body::Session(session) => {
-                w.uint(SESSION);
-                w.put(session);
-            },
-            Body::Reply(reply) => {
-                w.uint(REPLY);
-                w.put(reply.as_ref());
-            },
-            Body::Turn(turn) => {
-                w.uint(TURN);
-                w.put(turn.as_ref());
-            },
-            Body::Opaque(opaque) => {
-                w.uint(OPAQUE);
-                w.put(opaque.as_ref());
-            },
-            Body::Canvas => w.uint(CANVAS),
-            Body::Page => w.uint(PAGE),
-            Body::Snap => w.uint(SNAP),
-        }
-        w.put(&Ext::default());
-    }
-}
+tagged!(Body {
+    0 => Canvas,
+    1 => Stroke(stroke),
+    2 => Pdf(pdf),
+    3 => Page,
+    4 => Highlight(highlight),
+    5 => Portal(portal),
+    6 => Snap,
+    7 => Raster(raster),
+    8 => Session(session),
+    9 => Turn(turn),
+    10 => Reply(reply),
+    11 => Opaque(opaque),
+} ext);
 
-impl Decode for Body {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let body = match r.uint()? {
-            HIGHLIGHT => Body::Highlight(Highlight {
-                span: r.get()?,
-                paint: paint(r)?,
-            }),
-            STROKE => Body::Stroke(r.get()?),
-            PDF => Body::Pdf(Pdf {
-                media: r.hash()?,
-                arrange: match r.uint()? {
-                    0 => Arrange::Column,
-                    1 => Arrange::Row,
-                    2 => Arrange::Spreads,
-                    _ => return Err(Error::Range),
-                },
-            }),
-            PORTAL => Body::Portal(Box::new(r.get()?)),
-            RASTER => {
-                let png = r.hash()?;
-                let width: Sp = r.get()?;
-                let height: Sp = r.get()?;
-                let pixels = |r: &mut Reader<'_>| {
-                    u32::try_from(r.uint()?).map_err(|_| Error::Range)
-                };
-                let px = (pixels(r)?, pixels(r)?);
-                Body::Raster(Raster {
-                    height,
-                    width,
-                    png,
-                    px,
-                })
-            },
-            SESSION => Body::Session(r.get()?),
-            REPLY => Body::Reply(Arc::new(r.get()?)),
-            TURN => Body::Turn(Box::new(r.get()?)),
-            OPAQUE => Body::Opaque(Box::new(r.get()?)),
-            CANVAS => Body::Canvas,
-            PAGE => Body::Page,
-            SNAP => Body::Snap,
-            _ => return Err(Error::Range),
-        };
-        r.get::<Ext>()?;
-        Ok(body)
-    }
-}
+tagged!(Arrange { 0 => Column, 1 => Row, 2 => Spreads });
 
-impl Encode for Opaque {
-    fn encode(&self, w: &mut Writer) {
-        w.uint(self.kind);
-        w.uint(self.named.len() as u64);
-        self.named
-            .iter()
-            .for_each(|named| match named {
-                Named::Head(hash) => {
-                    w.uint(0);
-                    w.hash(hash);
-                },
-                Named::File(hash) => {
-                    w.uint(1);
-                    w.hash(hash);
-                },
-            });
-        w.bytes(&self.bytes);
-    }
-}
+record!(Pdf { media, arrange });
 
-impl Decode for Opaque {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let kind = r.uint()?;
-        let count = r.count()?;
-        let named = (0..count)
-            .map(|_| {
-                Ok(match r.uint()? {
-                    0 => Named::Head(r.hash()?),
-                    1 => Named::File(r.hash()?),
-                    _ => return Err(Error::Range),
-                })
-            })
-            .collect::<Result<Vec<Named>>>()?;
-        Ok(Opaque {
-            bytes: r.bytes()?.to_vec(),
-            named,
-            kind,
-        })
-    }
-}
+record!(Highlight { span, paint });
+
+record!(Raster {
+    png,
+    width,
+    height,
+    px
+});
+
+record!(Opaque { kind, named, bytes });
+
+tagged!(Named { 0 => Head(hash), 1 => File(hash) });
 
 impl Encode for Stroke {
     fn encode(&self, w: &mut Writer) {
         w.uint(u64::from(self.brush.version));
-        w.put(&self.brush.min);
-        w.put(&self.brush.max);
-        w.uint(u64::from(self.paint.tone));
-        w.uint(u64::from(self.paint.color));
+        w.put(&(self.brush.min, self.brush.max));
+        w.put(&self.paint);
         w.put(&self.origin);
         w.bytes(&self.spots);
     }
@@ -1183,24 +1042,44 @@ impl Encode for Stroke {
 
 impl Decode for Stroke {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let byte = |r: &mut Reader<'_>| {
-            u8::try_from(r.uint()?).map_err(|_| Error::Range)
-        };
-        let version = byte(r)?;
-        let min: Sp = r.get()?;
-        let max: Sp = r.get()?;
-        let paint = paint(r)?;
-        let origin: Point = r.get()?;
-        let brush = Brush { version, min, max };
-        let spots: Arc<[u8]> = r.bytes()?.into();
+        let version = r.small()?;
+        let (min, max) = r.get()?;
         let stroke = Stroke {
-            origin,
-            brush,
-            paint,
-            spots,
+            brush: Brush { version, min, max },
+            paint: r.get()?,
+            origin: r.get()?,
+            spots: r.bytes()?.into(),
         };
         valid(&stroke)?;
         Ok(stroke)
+    }
+}
+
+impl Encode for Paint {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(u64::from(self.tone));
+        w.uint(u64::from(self.color));
+    }
+}
+
+impl Decode for Paint {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Paint {
+            tone: r.small()?,
+            color: r.small()?,
+        })
+    }
+}
+
+impl Encode for GlyphID {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(self.0);
+    }
+}
+
+impl Decode for GlyphID {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        r.uint().map(GlyphID)
     }
 }
 
@@ -1208,20 +1087,12 @@ fn tree(r: &mut Reader<'_>, depth: u8) -> Result<Tree> {
     if depth >= DEPTH {
         return Err(Error::Range);
     }
-    let id = GlyphID(r.uint()?);
-    let body: Body = r.get()?;
-    let count = r.count()?;
-    let kids = (0..count)
-        .map(|_| tree(r, depth + 1))
-        .collect::<Result<Vec<Tree>>>()?;
+    let id = r.get()?;
+    let body = r.get()?;
+    let kids = r.list(|r| tree(r, depth + 1))?;
     let ext: Ext = r.get()?;
     let place = match ext.get(PLACE) {
-        Some(bytes) => {
-            let mut tag = Reader::new(bytes);
-            let place = tag.get::<Place>()?;
-            tag.end()?;
-            place
-        },
+        Some(bytes) => whole(bytes)?,
         None => Place::IDENTITY,
     };
     if ext.has(PLACE) && place == Place::IDENTITY {

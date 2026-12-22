@@ -95,7 +95,7 @@ impl Encode for Edit {
         match self {
             Edit::Insert { parent, tree, at } => {
                 w.uint(INSERT);
-                w.uint(parent.0);
+                w.put(parent);
                 w.uint(u64::from(*at));
                 w.put(tree);
             },
@@ -105,8 +105,7 @@ impl Encode for Edit {
             },
             Edit::Batch(edits) => {
                 w.uint(BATCH);
-                w.uint(edits.len() as u64);
-                edits.iter().for_each(|e| w.put(e));
+                w.put(edits);
             },
             Edit::Set { body, id } => {
                 w.uint(SET);
@@ -128,26 +127,17 @@ impl Decode for Edit {
 /// crafted record cannot nest batches deep enough to overflow the stack.
 fn edit(r: &mut Reader<'_>, nested: bool) -> Result<Edit> {
     let edit = match r.uint()? {
-        INSERT => {
-            let parent = GlyphID(r.uint()?);
-            let at = u32::try_from(r.uint()?).map_err(|_| Malformed::Range)?;
-            let tree = r.get()?;
-            Edit::Insert { parent, tree, at }
+        INSERT => Edit::Insert {
+            parent: r.get()?,
+            at: r.get()?,
+            tree: r.get()?,
         },
-        REMOVE => Edit::Remove {
-            id: GlyphID(r.uint()?),
-        },
+        REMOVE => Edit::Remove { id: r.get()? },
         SET => Edit::Set {
-            id: GlyphID(r.uint()?),
+            id: r.get()?,
             body: r.get()?,
         },
-        BATCH if !nested => {
-            let count = r.count()?;
-            let edits = (0..count)
-                .map(|_| edit(r, true))
-                .collect::<Result<Vec<Edit>>>()?;
-            Edit::Batch(edits)
-        },
+        BATCH if !nested => Edit::Batch(r.list(|r| edit(r, true))?),
         _ => return Err(Malformed::Range),
     };
     r.get::<Ext>()?;

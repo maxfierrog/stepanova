@@ -85,6 +85,7 @@ use crate::version::Stamp;
 use crate::wire::Again;
 use crate::wire::Hello;
 use crate::wire::Item;
+use crate::wire::Items;
 use crate::wire::Message;
 use crate::wire::Request;
 use crate::wire::Response;
@@ -511,9 +512,12 @@ fn message() -> impl Strategy<Value = Message> {
                     head,
                     doc,
                 }),
-                1 => Message::Request(Request::Feed(n)),
+                1 => Message::Request(Request::Feed(n, false)),
                 2 => Message::Request(Request::Card { fields, card, doc }),
-                3 => Message::Response(Response::Feed { items, next: n }),
+                3 => Message::Response(Response::Feed {
+                    items: Items(items),
+                    next: n,
+                }),
                 4 => Message::Response(Response::Conflict { head: first }),
                 5 => Message::Request(Request::Mint { mint, doc }),
                 6 => Message::Response(Response::Missing(hashes)),

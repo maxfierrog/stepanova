@@ -17,10 +17,11 @@ use std::sync::Arc;
 use crate::codec::Decode;
 use crate::codec::Encode;
 use crate::codec::Error;
-use crate::codec::Ext;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::codec::record;
+use crate::codec::tagged;
 use crate::edit::Edit;
 use crate::geom::Place;
 use crate::geom::Point;
@@ -33,8 +34,6 @@ use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::path::Extractor;
 use crate::richtext::Block;
-use crate::richtext::blocks_from;
-use crate::richtext::blocks_to;
 
 /* CONSTANTS */
 
@@ -338,14 +337,6 @@ impl Effort {
             Effort::Low => "low",
         }
     }
-
-    pub(crate) fn byte(self) -> u64 {
-        match self {
-            Effort::Medium => 1,
-            Effort::High => 2,
-            Effort::Low => 0,
-        }
-    }
 }
 
 impl Params {
@@ -629,17 +620,14 @@ pub fn answer(doc: &Doc, ticket: &Hash, answer: Answer) -> Option<Edit> {
     ]))
 }
 
-impl Encode for Session {
-    fn encode(&self, w: &mut Writer) {
-        w.put(&self.width);
-    }
-}
+record!(Session { width });
 
-impl Decode for Session {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(Session { width: r.get()? })
-    }
-}
+record!(Asked {
+    doc,
+    version,
+    ticket,
+    turn
+});
 
 impl Encode for Turn {
     fn encode(&self, w: &mut Writer) {
@@ -691,98 +679,37 @@ impl Decode for Turn {
 
 impl Encode for Cut {
     fn encode(&self, w: &mut Writer) {
-        w.uint(self.line.len() as u64);
-        self.line
-            .iter()
-            .for_each(|point| w.put(point));
-        w.put(&self.params.tier);
-        w.put(&self.params.effort);
-        w.put(&Ext::default());
+        w.put(&self.line);
+        w.put(&self.params);
+        w.ext();
     }
 }
 
 impl Decode for Cut {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let count = r.count()?;
-        let line = (0..count)
-            .map(|_| r.get::<Point>())
-            .collect::<Result<Vec<Point>>>()?;
+        let line: Vec<Point> = r.get()?;
         if line.len() < 2 {
             return Err(Error::Range);
         }
-        let tier = r.get()?;
-        let effort = r.get()?;
-        r.get::<Ext>()?;
-        let params = Params { effort, tier };
+        let params = r.get()?;
+        r.ext()?;
         Ok(Cut { line, params })
     }
 }
 
-impl Encode for Tier {
-    fn encode(&self, w: &mut Writer) {
-        w.uint(self.byte());
-    }
-}
+record!(Params { tier, effort });
 
-impl Decode for Tier {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let byte = r.uint()?;
-        Tier::ALL
-            .into_iter()
-            .find(|tier| tier.byte() == byte)
-            .ok_or(Error::Range)
-    }
-}
+tagged!(Tier { 0 => Fast, 1 => Balanced, 2 => Strongest });
 
-impl Encode for Effort {
-    fn encode(&self, w: &mut Writer) {
-        w.uint(self.byte());
-    }
-}
+tagged!(Effort { 0 => Low, 1 => Medium, 2 => High });
 
-impl Decode for Effort {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let byte = r.uint()?;
-        Effort::ALL
-            .into_iter()
-            .find(|effort| effort.byte() == byte)
-            .ok_or(Error::Range)
-    }
-}
+record!(Answer {
+    reply,
+    label,
+    context
+});
 
-impl Encode for Answer {
-    fn encode(&self, w: &mut Writer) {
-        w.put(&self.reply);
-        w.str(&self.label);
-        w.hash(&self.context);
-    }
-}
-
-impl Decode for Answer {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(Answer {
-            reply: r.get()?,
-            label: r.str()?,
-            context: r.hash()?,
-        })
-    }
-}
-
-impl Encode for Reply {
-    fn encode(&self, w: &mut Writer) {
-        blocks_to(w, &self.blocks);
-        w.str(&self.source);
-    }
-}
-
-impl Decode for Reply {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(Reply {
-            blocks: blocks_from(r)?,
-            source: r.str()?,
-        })
-    }
-}
+record!(Reply { blocks, source });
 
 /// The edit that makes turn `id` `turn`.
 fn set(id: GlyphID, turn: Turn) -> Edit {
@@ -824,9 +751,7 @@ fn stage_to(w: &mut Writer, stage: &Stage) {
 /// Reads the sealed state: a question answered, its context and cut both
 /// there, or nothing, as a reply has.
 fn sealed(r: &mut Reader<'_>) -> Result<Option<Stage>> {
-    let context = if r.bool()? { Some(r.hash()?) } else { None };
-    let cut = if r.bool()? { Some(r.get()?) } else { None };
-    match (context, cut) {
+    match r.get()? {
         (Some(context), Some(cut)) => {
             Ok(Some(Stage::Answered { context, cut }))
         },

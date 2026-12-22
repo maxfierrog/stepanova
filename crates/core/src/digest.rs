@@ -74,11 +74,7 @@ impl Encode for Print {
 
 impl Decode for Print {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let raw: [u8; 32] = r
-            .raw(32)?
-            .try_into()
-            .unwrap_or([0; 32]);
-        Ok(Print(raw))
+        Ok(Print(r.array()?))
     }
 }
 
@@ -92,22 +88,13 @@ fn print(body: &Body, kids: &[(Place, Print)]) -> Print {
             content.uint(u64::MAX);
             content.put(&portal.origin.path);
             content.str(&portal.origin.cite);
-            content.uint(portal.mask.len() as u64);
-            portal
-                .mask
-                .iter()
-                .for_each(|shape| content.put(shape));
+            content.put(&portal.mask);
             content.bool(portal.form == Form::Region);
             content.bool(portal.linked);
         },
         body => content.put(body),
     }
-    content.uint(kids.len() as u64);
-    kids.iter()
-        .for_each(|(place, kid)| {
-            content.put(place);
-            content.put(kid);
-        });
+    content.put(kids);
     let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
     hasher.update(&content.finish());
     Print(*hasher.finalize().as_bytes())

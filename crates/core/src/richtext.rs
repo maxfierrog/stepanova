@@ -13,6 +13,7 @@ use crate::codec::Error;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::codec::record;
 use crate::geom::Sp;
 use crate::hash::Hash;
 
@@ -205,160 +206,81 @@ impl Encode for Block {
             Block::Heading { text, level } => {
                 w.uint(0);
                 w.uint(u64::from(*level));
-                runs_to(w, text);
+                w.put(text);
             },
-            Block::Para(text) => {
-                w.uint(1);
-                runs_to(w, text);
-            },
+            Block::Para(text) => tag(w, 1, text),
             Block::List { items, ordered } => {
                 w.uint(2);
                 w.bool(*ordered);
-                w.uint(items.len() as u64);
-                items
-                    .iter()
-                    .for_each(|item| blocks_to(w, item));
+                w.put(items);
             },
-            Block::Quote(blocks) => {
-                w.uint(3);
-                blocks_to(w, blocks);
-            },
+            Block::Quote(blocks) => tag(w, 3, blocks),
             Block::Code { lang, text } => {
                 w.uint(4);
                 w.str(lang);
                 w.str(text);
             },
-            Block::Table(rows) => {
-                w.uint(5);
-                w.uint(rows.len() as u64);
-                rows.iter().for_each(|row| {
-                    w.uint(row.len() as u64);
-                    row.iter()
-                        .for_each(|cell| runs_to(w, cell));
-                });
-            },
-            Block::Math(figure) => {
-                w.uint(6);
-                w.put(figure);
-            },
-            Block::Image(figure) => {
-                w.uint(7);
-                w.put(figure);
-            },
-            Block::Unknown(unknown) => {
-                w.uint(8);
-                w.put(unknown);
-            },
+            Block::Table(rows) => tag(w, 5, rows),
+            Block::Math(figure) => tag(w, 6, figure),
+            Block::Image(figure) => tag(w, 7, figure),
+            Block::Unknown(unknown) => tag(w, 8, unknown),
         }
+    }
+}
+
+impl Decode for Block {
+    /// Refuses blocks nested `DEPTH` deep.
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        block(r, 0)
     }
 }
 
 impl Encode for Inline {
     fn encode(&self, w: &mut Writer) {
         match self {
-            Inline::Text(text) => {
-                w.uint(0);
-                w.str(text);
-            },
-            Inline::Emph(runs) => {
-                w.uint(1);
-                runs_to(w, runs);
-            },
-            Inline::Strong(runs) => {
-                w.uint(2);
-                runs_to(w, runs);
-            },
-            Inline::Code(text) => {
-                w.uint(3);
-                w.str(text);
-            },
+            Inline::Text(text) => tag(w, 0, text),
+            Inline::Emph(runs) => tag(w, 1, runs),
+            Inline::Strong(runs) => tag(w, 2, runs),
+            Inline::Code(text) => tag(w, 3, text),
             Inline::Math { figure, depth } => {
-                w.uint(4);
-                w.put(figure);
+                tag(w, 4, figure);
                 w.put(depth);
             },
-            Inline::Unknown(unknown) => {
-                w.uint(5);
-                w.put(unknown);
-            },
+            Inline::Unknown(unknown) => tag(w, 5, unknown),
         }
     }
 }
 
-impl Encode for Unknown {
-    fn encode(&self, w: &mut Writer) {
-        w.uint(self.kind);
-        w.str(&self.plain);
-        w.uint(self.figures.len() as u64);
-        self.figures
-            .iter()
-            .for_each(|figure| w.hash(figure));
-        w.bytes(&self.bytes);
-    }
-}
+record!(Unknown {
+    kind,
+    plain,
+    figures,
+    bytes
+});
 
-impl Decode for Unknown {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let kind = r.uint()?;
-        let plain = r.str()?;
-        let count = r.count()?;
-        let figures = (0..count)
-            .map(|_| r.hash())
-            .collect::<Result<Vec<Hash>>>()?;
-        Ok(Unknown {
-            bytes: r.bytes()?.to_vec(),
-            figures,
-            plain,
-            kind,
-        })
-    }
-}
+record!(Figure {
+    object,
+    width,
+    height
+});
 
-impl Encode for Figure {
-    fn encode(&self, w: &mut Writer) {
-        w.hash(&self.object);
-        w.put(&self.width);
-        w.put(&self.height);
-    }
-}
-
-impl Decode for Figure {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(Figure {
-            object: r.hash()?,
-            width: r.get()?,
-            height: r.get()?,
-        })
-    }
-}
-
-/// Writes `blocks`, counted.
-pub fn blocks_to(w: &mut Writer, blocks: &[Block]) {
-    w.uint(blocks.len() as u64);
-    blocks
-        .iter()
-        .for_each(|block| w.put(block));
-}
-
-/// Reads counted blocks, refusing them nested `DEPTH` deep.
-pub fn blocks_from(r: &mut Reader<'_>) -> Result<Vec<Block>> {
-    blocks(r, 0)
+/// Writes `tag`, then `value`.
+fn tag<T: Encode>(w: &mut Writer, tag: u64, value: &T) {
+    w.uint(tag);
+    w.put(value);
 }
 
 fn blocks(r: &mut Reader<'_>, depth: u8) -> Result<Vec<Block>> {
-    if depth >= DEPTH {
-        return Err(Error::Range);
+    match depth < DEPTH {
+        true => r.list(|r| block(r, depth)),
+        false => Err(Error::Range),
     }
-    let count = r.count()?;
-    (0..count)
-        .map(|_| block(r, depth))
-        .collect()
 }
 
 fn block(r: &mut Reader<'_>, depth: u8) -> Result<Block> {
     Ok(match r.uint()? {
         0 => {
-            let level = u8::try_from(r.uint()?).map_err(|_| Error::Range)?;
+            let level = r.small()?;
             if !(1..=6).contains(&level) {
                 return Err(Error::Range);
             }
@@ -368,31 +290,16 @@ fn block(r: &mut Reader<'_>, depth: u8) -> Result<Block> {
             }
         },
         1 => Block::Para(runs(r, depth + 1)?),
-        2 => {
-            let ordered = r.bool()?;
-            let count = r.count()?;
-            let items = (0..count)
-                .map(|_| blocks(r, depth + 1))
-                .collect::<Result<Vec<Vec<Block>>>>()?;
-            Block::List { items, ordered }
+        2 => Block::List {
+            ordered: r.bool()?,
+            items: r.list(|r| blocks(r, depth + 1))?,
         },
         3 => Block::Quote(blocks(r, depth + 1)?),
         4 => Block::Code {
             lang: r.str()?,
             text: r.str()?,
         },
-        5 => {
-            let count = r.count()?;
-            let rows = (0..count)
-                .map(|_| {
-                    let cells = r.count()?;
-                    (0..cells)
-                        .map(|_| runs(r, depth + 1))
-                        .collect::<Result<Vec<Vec<Inline>>>>()
-                })
-                .collect::<Result<Vec<Vec<Vec<Inline>>>>>()?;
-            Block::Table(rows)
-        },
+        5 => Block::Table(r.list(|r| r.list(|r| runs(r, depth + 1)))?),
         6 => Block::Math(r.get()?),
         7 => Block::Image(r.get()?),
         8 => Block::Unknown(r.get()?),
@@ -400,21 +307,11 @@ fn block(r: &mut Reader<'_>, depth: u8) -> Result<Block> {
     })
 }
 
-/// Writes `runs`, counted.
-fn runs_to(w: &mut Writer, runs: &[Inline]) {
-    w.uint(runs.len() as u64);
-    runs.iter()
-        .for_each(|run| w.put(run));
-}
-
 fn runs(r: &mut Reader<'_>, depth: u8) -> Result<Vec<Inline>> {
-    if depth >= DEPTH {
-        return Err(Error::Range);
+    match depth < DEPTH {
+        true => r.list(|r| run(r, depth)),
+        false => Err(Error::Range),
     }
-    let count = r.count()?;
-    (0..count)
-        .map(|_| run(r, depth))
-        .collect()
 }
 
 fn run(r: &mut Reader<'_>, depth: u8) -> Result<Inline> {
@@ -518,10 +415,10 @@ mod test {
     fn rich_text_round_trips_and_names_its_figures() {
         let blocks = sample();
         let mut w = Writer::new();
-        blocks_to(&mut w, &blocks);
+        w.put(&blocks);
         let bytes = w.finish();
         let mut r = Reader::new(&bytes);
-        assert_eq!(blocks_from(&mut r), Ok(blocks.clone()));
+        assert_eq!(r.get(), Ok(blocks.clone()));
         assert!(r.done());
         let figures: Vec<Hash> = blocks
             .iter()
@@ -550,10 +447,10 @@ mod test {
         let deep =
             (0..DEPTH).fold(Vec::new(), |inner, _| vec![Block::Quote(inner)]);
         let mut w = Writer::new();
-        blocks_to(&mut w, &deep);
+        w.put(&deep);
         let bytes = w.finish();
         assert_eq!(
-            blocks_from(&mut Reader::new(&bytes)),
+            Reader::new(&bytes).get::<Vec<Block>>(),
             Err(Error::Range)
         );
     }

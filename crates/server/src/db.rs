@@ -11,16 +11,13 @@
 use std::path::Path;
 
 use anyhow::Result;
-use anyhow::anyhow;
 use anyhow::bail;
 use rusqlite::Connection;
 use rusqlite::OptionalExtension;
 use rusqlite::Transaction;
 use rusqlite::params;
-use stepanova_core::codec::Decode;
-use stepanova_core::codec::Encode;
-use stepanova_core::codec::Reader;
-use stepanova_core::codec::Writer;
+use stepanova_core::codec::bytes;
+use stepanova_core::codec::whole;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
@@ -153,7 +150,7 @@ impl Db {
                 |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
             )
             .optional()?;
-        Ok(row.and_then(|(head, seq)| Some((hash(&head)?, seq as u64))))
+        Ok(row.and_then(|(head, seq)| Some((whole(&head).ok()?, seq as u64))))
     }
 
     /// The card of `doc`, if it has one, and the feed sequence it was set
@@ -167,7 +164,7 @@ impl Db {
                 |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
             )
             .optional()?;
-        row.map(|(card, seq)| Ok((value(&card)?, seq as u64)))
+        row.map(|(card, seq)| Ok((whole(&card)?, seq as u64)))
             .transpose()
     }
 
@@ -183,7 +180,7 @@ impl Db {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
-            .map(|(mint, seq)| Ok((value(&mint)?, seq as u64)))
+            .map(|(mint, seq)| Ok((whole(&mint)?, seq as u64)))
             .collect()
     }
 
@@ -256,10 +253,7 @@ impl Db {
         let Some((state, session)) = row else {
             return Ok(None);
         };
-        let session = session
-            .try_into()
-            .map_err(|_| anyhow!("A job names no session."))?;
-        Ok(Some((value(&state)?, DocID::new(session))))
+        Ok(Some((whole(&state)?, whole(&session)?)))
     }
 
     /// Adds `tokens` to what tier `tier` cost on `day`, counted in days
@@ -373,7 +367,7 @@ impl Db {
         Ok(rows
             .into_iter()
             .filter_map(|(doc, head)| {
-                Some((DocID::new(doc.try_into().ok()?), hash(&head)?))
+                Some((whole(&doc).ok()?, whole(&head).ok()?))
             })
             .collect())
     }
@@ -396,7 +390,7 @@ impl Db {
             .try_for_each(|(chain, text)| {
                 step.execute(
                     "INSERT INTO words (text, doc, chain) VALUES (?1, ?2, ?3)",
-                    params![text, key.as_slice(), chained(chain)],
+                    params![text, key.as_slice(), bytes(chain)],
                 )
                 .map(drop)
             })?;
@@ -434,8 +428,7 @@ impl Db {
         Ok(rows
             .into_iter()
             .filter_map(|(doc, chain, snippet)| {
-                let doc = DocID::new(doc.try_into().ok()?);
-                Some((doc, unchained(&chain)?, snippet))
+                Some((whole(&doc).ok()?, whole(&chain).ok()?, snippet))
             })
             .collect())
     }
@@ -485,7 +478,7 @@ impl Db {
                 |row| row.get::<_, Vec<u8>>(0),
             )
             .optional()?;
-        Ok(secret.and_then(|secret| hash(&secret)))
+        Ok(secret.and_then(|secret| whole(&secret).ok()))
     }
 
     /// Answers `device` from now on, by the token whose hash is `token`,
@@ -514,7 +507,7 @@ impl Db {
             .collect::<rusqlite::Result<Vec<Vec<u8>>>>()?;
         Ok(devices
             .into_iter()
-            .filter_map(|bytes| Some(DeviceID::new(bytes.try_into().ok()?)))
+            .filter_map(|bytes| whole(&bytes).ok())
             .collect())
     }
 
@@ -592,45 +585,6 @@ fn record(step: &Transaction<'_>, doc: DocID, item: &Item) -> Result<i64> {
         params![doc.bytes().as_slice(), bytes(item)],
     )?;
     Ok(step.last_insert_rowid())
-}
-
-/// The bytes of `value`.
-fn bytes(value: &impl Encode) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.put(value);
-    w.finish()
-}
-
-/// The value `bytes` hold.
-fn value<T: Decode>(bytes: &[u8]) -> Result<T> {
-    let mut r = Reader::new(bytes);
-    let value = r.get()?;
-    r.end()?;
-    Ok(value)
-}
-
-/// `chain` as the index stores it: its count, then each id.
-fn chained(chain: &[GlyphID]) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.uint(chain.len() as u64);
-    chain
-        .iter()
-        .for_each(|id| w.uint(id.0));
-    w.finish()
-}
-
-/// The chain `bytes` hold, as [`chained`] writes it.
-fn unchained(bytes: &[u8]) -> Option<Vec<GlyphID>> {
-    let mut r = Reader::new(bytes);
-    let count = r.count().ok()?;
-    (0..count)
-        .map(|_| r.uint().ok().map(GlyphID))
-        .collect()
-}
-
-/// The hash stored as `bytes`, if they hold one.
-fn hash(bytes: &[u8]) -> Option<Hash> {
-    Some(Hash::new(bytes.try_into().ok()?))
 }
 
 #[cfg(test)]

@@ -10,15 +10,10 @@
 //! may be edited and that only remembers its origin. Ink written over a
 //! portal is its annotation, its kids after the snap.
 
-use crate::codec::Decode;
-use crate::codec::Encode;
-use crate::codec::Error;
-use crate::codec::Ext;
 use crate::codec::Kind;
 use crate::codec::Object;
-use crate::codec::Reader;
-use crate::codec::Result;
-use crate::codec::Writer;
+use crate::codec::record;
+use crate::codec::tagged;
 use crate::digest::Print;
 use crate::geom::Rect;
 use crate::geom::Shape;
@@ -93,26 +88,7 @@ impl Object for Buffer {
     const SCHEMA: u8 = 1;
 }
 
-impl Encode for Buffer {
-    fn encode(&self, w: &mut Writer) {
-        w.uint(self.entries.len() as u64);
-        self.entries
-            .iter()
-            .for_each(|entry| w.put(entry));
-        w.put(&Ext::default());
-    }
-}
-
-impl Decode for Buffer {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let count = r.count()?;
-        let entries = (0..count)
-            .map(|_| r.get::<Tree>())
-            .collect::<Result<Vec<Tree>>>()?;
-        r.get::<Ext>()?;
-        Ok(Buffer { entries })
-    }
-}
+record!(Buffer { entries } ext);
 
 impl Portal {
     /// Its frame, in the space of its snap: the bounds of its mask.
@@ -124,73 +100,18 @@ impl Portal {
     }
 }
 
-impl Encode for Portal {
-    fn encode(&self, w: &mut Writer) {
-        w.put(&self.origin);
-        w.uint(self.mask.len() as u64);
-        self.mask
-            .iter()
-            .for_each(|shape| w.put(shape));
-        w.put(&self.taken);
-        w.uint(match self.form {
-            Form::Region => 0,
-            Form::Passage => 1,
-        });
-        w.bool(self.linked);
-        w.put(&Ext::default());
-    }
-}
+record!(Portal { origin, mask, taken, form, linked } ext);
 
-impl Decode for Portal {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let origin: Origin = r.get()?;
-        let count = r.count()?;
-        let mask = (0..count)
-            .map(|_| r.get::<Shape>())
-            .collect::<Result<Vec<Shape>>>()?;
-        let taken: Print = r.get()?;
-        let form = match r.uint()? {
-            0 => Form::Region,
-            1 => Form::Passage,
-            _ => return Err(Error::Range),
-        };
-        let linked = r.bool()?;
-        r.get::<Ext>()?;
-        Ok(Portal {
-            origin,
-            linked,
-            taken,
-            mask,
-            form,
-        })
-    }
-}
+tagged!(Form { 0 => Region, 1 => Passage });
 
-impl Encode for Origin {
-    fn encode(&self, w: &mut Writer) {
-        w.put(&self.path);
-        w.str(&self.cite);
-        w.put(&self.version.number);
-        w.hash(&self.version.head);
-        w.put(&self.when);
-    }
-}
+record!(Origin {
+    path,
+    cite,
+    version,
+    when
+});
 
-impl Decode for Origin {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let path: Path = r.get()?;
-        let cite = r.str()?;
-        let number: Semver = r.get()?;
-        let head = r.hash()?;
-        let when: Stamp = r.get()?;
-        Ok(Origin {
-            version: Stamped { number, head },
-            cite,
-            path,
-            when,
-        })
-    }
-}
+record!(Stamped { number, head });
 
 #[cfg(test)]
 mod test {

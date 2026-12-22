@@ -133,7 +133,7 @@ mod test {
     use stepanova_core::wire::Request;
 
     const DEVICE: DeviceID = DeviceID::new([0xab; 16]);
-    const FEED: Request = Request::Feed(0);
+    const FEED: Request = Request::Feed(0, false);
 
     fn scratch(name: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!("{name}-{}", process::id()));

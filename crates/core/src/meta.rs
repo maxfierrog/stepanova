@@ -12,6 +12,10 @@ use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::codec::bytes;
+use crate::codec::record;
+use crate::codec::tagged;
+use crate::codec::whole;
 use crate::geom::Point;
 use crate::glyph::Body;
 use crate::link::Link;
@@ -209,24 +213,6 @@ impl Root {
             None => Root::Canvas,
         }
     }
-
-    /// The tag its root body is written with.
-    pub(crate) fn tag(self) -> u64 {
-        match self {
-            Root::Session => 8,
-            Root::Canvas => 0,
-            Root::Pdf => 2,
-        }
-    }
-
-    /// The root whose body's tag is next in `r`.
-    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Root> {
-        let tag = r.uint()?;
-        [Root::Session, Root::Canvas, Root::Pdf]
-            .into_iter()
-            .find(|root| root.tag() == tag)
-            .ok_or(Error::Range)
-    }
 }
 
 impl Meta {
@@ -311,109 +297,47 @@ impl Encode for Meta {
         w.str(&self.title);
         w.put(&self.created);
         w.put(&self.opened);
-        let flag = |ext: Ext, tag, on| match on {
-            true => ext.with(tag, Vec::new()),
-            false => ext,
-        };
-        let ext = flag(self.ext.clone(), HIDDEN, self.hidden);
-        let ext = flag(ext, LOCKED, self.locked);
-        let ext = match self.pages {
-            Some(pages) => {
-                let mut count = Writer::new();
-                count.uint(u64::from(pages));
-                ext.with(PAGES, count.finish())
-            },
-            None => ext,
-        };
-        let ext = match self.mints.is_empty() {
-            false => {
-                let mut list = Writer::new();
-                list.uint(self.mints.len() as u64);
-                self.mints
-                    .iter()
-                    .for_each(|mint| list.put(mint));
-                ext.with(MINTS, list.finish())
-            },
-            true => ext,
-        };
-        let ext = match self.links.is_empty() {
-            false => {
-                let mut list = Writer::new();
-                list.uint(self.links.len() as u64);
-                self.links
-                    .iter()
-                    .for_each(|link| list.put(link));
-                ext.with(LINKS, list.finish())
-            },
-            true => ext,
-        };
-        let ext = match self.last {
-            Some(last) => {
-                let mut view = Writer::new();
-                view.put(&last);
-                ext.with(LAST, view.finish())
-            },
-            None => ext,
-        };
-        let ext = match self.root == Root::inferred(self.pages) {
-            false => {
-                let mut kind = Writer::new();
-                kind.uint(self.root.tag());
-                ext.with(ROOT, kind.finish())
-            },
-            true => ext,
-        };
-        let ext = match &self.synced {
-            Some(synced) => {
-                let mut state = Writer::new();
-                state.put(&synced.card);
-                state.uint(u64::from(synced.mints));
-                ext.with(SYNCED, state.finish())
-            },
-            None => ext,
-        };
+        let flag = |on: bool| on.then(Vec::new);
+        let root = self.root != Root::inferred(self.pages);
+        let mints = !self.mints.is_empty();
+        let links = !self.links.is_empty();
+        let ext = [
+            (HIDDEN, flag(self.hidden)),
+            (LOCKED, flag(self.locked)),
+            (MINTS, mints.then(|| bytes(&self.mints))),
+            (LINKS, links.then(|| bytes(&self.links))),
+            (PAGES, self.pages.as_ref().map(bytes)),
+            (LAST, self.last.as_ref().map(bytes)),
+            (ROOT, root.then(|| bytes(&self.root))),
+            (SYNCED, self.synced.as_ref().map(bytes)),
+        ]
+        .into_iter()
+        .filter_map(|(tag, value)| Some((tag, value?)))
+        .fold(self.ext.clone(), |ext, (tag, value)| {
+            ext.with(tag, value)
+        });
         w.put(&ext);
     }
 }
 
 impl Decode for Meta {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let title = r.str()?;
-        let created: Stamp = r.get()?;
-        let opened: Stamp = r.get()?;
+        let title = r.get()?;
+        let created = r.get()?;
+        let opened = r.get()?;
         let ext: Ext = r.get()?;
-        let mints = ext
-            .get(MINTS)
-            .and_then(mints)
-            .filter(|list| !list.is_empty());
-        let ext = match mints {
-            Some(_) => ext.without(MINTS),
-            None => ext,
-        };
-        let links = ext
-            .get(LINKS)
-            .and_then(links)
-            .filter(|list| !list.is_empty());
-        let ext = match links {
-            Some(_) => ext.without(LINKS),
-            None => ext,
-        };
-        let synced = ext.get(SYNCED).and_then(synced);
-        let ext = match synced {
-            Some(_) => ext.without(SYNCED),
-            None => ext,
-        };
-        let pages = ext.get(PAGES).and_then(pages);
-        let kind = ext.get(ROOT).and_then(root);
-        let ext = match kind {
-            Some(_) => ext.without(ROOT),
-            None => ext,
-        };
+        let (mints, ext) = ext.take(MINTS, listed);
+        let (links, ext) = ext.take(LINKS, listed);
+        let (synced, ext) = ext.take(SYNCED, start);
+        let (root, ext) = ext.take(ROOT, start);
+        let pages = ext
+            .get(PAGES)
+            .and_then(|bytes| whole(bytes).ok());
         Ok(Meta {
             pages,
             synced,
-            root: kind.unwrap_or(Root::inferred(pages)),
-            last: ext.get(LAST).and_then(last),
+            root: root.unwrap_or(Root::inferred(pages)),
+            last: ext.get(LAST).and_then(start),
             mints: mints.unwrap_or_default(),
             links: links.unwrap_or_default(),
             hidden: ext.has(HIDDEN),
@@ -430,21 +354,25 @@ impl Decode for Meta {
     }
 }
 
+tagged!(Root { 0 => Canvas, 2 => Pdf, 8 => Session });
+
+record!(Synced { card, mints });
+
 impl Encode for Last {
     fn encode(&self, w: &mut Writer) {
+        let page = self
+            .page
+            .map_or(0, |n| u64::from(n) + 1);
         w.put(&self.origin);
-        w.uint(u64::from(self.zoom));
-        w.uint(
-            self.page
-                .map_or(0, |n| u64::from(n) + 1),
-        );
+        w.put(&self.zoom);
+        w.put(&page);
     }
 }
 
 impl Decode for Last {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let origin: Point = r.get()?;
-        let zoom = u32::try_from(r.uint()?).map_err(|_| Error::Range)?;
+        let origin = r.get()?;
+        let zoom = r.get()?;
         let page = match r.uint()? {
             0 => None,
             n => Some(u32::try_from(n - 1).map_err(|_| Error::Range)?),
@@ -453,87 +381,18 @@ impl Decode for Last {
     }
 }
 
-impl Encode for Card {
-    fn encode(&self, w: &mut Writer) {
-        w.str(&self.title);
-        w.put(&self.created);
-        w.bool(self.hidden);
-        w.bool(self.locked);
-        w.bool(self.last.is_some());
-        if let Some(last) = &self.last {
-            w.put(last);
-        }
-        w.put(&Ext::default());
-    }
+record!(Card { title, created, hidden, locked, last } ext);
+
+/// The list `bytes` hold: an empty one is never written, so does not read.
+fn listed<T: Decode>(bytes: &[u8]) -> Option<Vec<T>> {
+    whole(bytes)
+        .ok()
+        .filter(|list: &Vec<T>| !list.is_empty())
 }
 
-impl Decode for Card {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let title = r.str()?;
-        let created = r.get()?;
-        let hidden = r.bool()?;
-        let locked = r.bool()?;
-        let last = match r.bool()? {
-            true => Some(r.get()?),
-            false => None,
-        };
-        r.get::<Ext>()?;
-        Ok(Card {
-            created,
-            hidden,
-            locked,
-            title,
-            last,
-        })
-    }
-}
-
-/// A page count tag, if it reads as one.
-fn pages(bytes: &[u8]) -> Option<u32> {
-    let mut count = Reader::new(bytes);
-    let pages = u32::try_from(count.uint().ok()?).ok()?;
-    count.end().ok()?;
-    Some(pages)
-}
-
-/// A version list tag, if it reads as one. An empty list is never written,
-/// so one does not read.
-fn mints(bytes: &[u8]) -> Option<Vec<Mint>> {
-    let mut list = Reader::new(bytes);
-    let count = list.count().ok()?;
-    let mints = (0..count)
-        .map(|_| list.get::<Mint>().ok())
-        .collect::<Option<Vec<Mint>>>()?;
-    list.end().ok()?;
-    Some(mints)
-}
-
-/// A link list tag, if it reads as one.
-fn links(bytes: &[u8]) -> Option<Vec<Link>> {
-    let mut list = Reader::new(bytes);
-    let count = list.count().ok()?;
-    let links = (0..count)
-        .map(|_| list.get::<Link>().ok())
-        .collect::<Option<Vec<Link>>>()?;
-    list.end().ok()?;
-    Some(links)
-}
-
-/// A last screen tag, if it reads as one. A newer build may append fields,
-/// which are ignored; the first shape, without a page, is not read.
-fn last(bytes: &[u8]) -> Option<Last> {
+/// The value `bytes` start with: a newer build may append to it.
+fn start<T: Decode>(bytes: &[u8]) -> Option<T> {
     Reader::new(bytes).get().ok()
-}
-
-fn root(bytes: &[u8]) -> Option<Root> {
-    Root::read(&mut Reader::new(bytes)).ok()
-}
-
-fn synced(bytes: &[u8]) -> Option<Synced> {
-    let mut state = Reader::new(bytes);
-    let card = state.get().ok()?;
-    let mints = u32::try_from(state.uint().ok()?).ok()?;
-    Some(Synced { card, mints })
 }
 
 /// `theirs` if `take`, else `ours`.

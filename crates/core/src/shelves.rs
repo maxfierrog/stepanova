@@ -12,6 +12,8 @@ use crate::codec::Error;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::codec::record;
+use crate::codec::tagged;
 use crate::meta::Root;
 
 /* CONSTANTS */
@@ -223,46 +225,16 @@ impl Decode for Shelves {
     }
 }
 
-impl Encode for Section {
-    fn encode(&self, w: &mut Writer) {
-        w.str(&self.title);
-        match self.filter {
-            Filter::Kind(kind) => {
-                w.uint(1);
-                w.uint(kind.tag());
-            },
-            Filter::Hidden => w.uint(2),
-            Filter::All => w.uint(0),
-        }
-        w.uint(match self.order {
-            Order::Created => 1,
-            Order::Opened => 0,
-            Order::Title => 2,
-        });
-        w.bool(self.rows);
-    }
-}
+record!(Section {
+    title,
+    filter,
+    order,
+    rows
+});
 
-impl Decode for Section {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(Self {
-            title: r.str()?,
-            filter: match r.uint()? {
-                0 => Filter::All,
-                1 => Filter::Kind(Root::read(r)?),
-                2 => Filter::Hidden,
-                _ => return Err(Error::Range),
-            },
-            order: match r.uint()? {
-                0 => Order::Opened,
-                1 => Order::Created,
-                2 => Order::Title,
-                _ => return Err(Error::Range),
-            },
-            rows: r.bool()?,
-        })
-    }
-}
+tagged!(Filter { 0 => All, 1 => Kind(kind), 2 => Hidden });
+
+tagged!(Order { 0 => Opened, 1 => Created, 2 => Title });
 
 #[cfg(test)]
 mod test {

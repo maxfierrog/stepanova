@@ -12,7 +12,10 @@
 use thiserror::Error;
 
 use std::mem;
+use std::sync::Arc;
 
+use crate::hash::DeviceID;
+use crate::hash::DocID;
 use crate::hash::Hash;
 
 /* CONSTANTS */
@@ -135,6 +138,90 @@ pub trait Object: Encode + Decode {
     const SCHEMA: u8;
 }
 
+/// The encoding of a structure, as `record!(Name { fields })`: its fields in
+/// the order given; then, if `ext` follows, a map with no defined tags. The
+/// order is the format, as `docs/format.md` has it: it is never sorted.
+macro_rules! record {
+    ($name:ident { $($field:ident),+ } $($ext:ident)?) => {
+        impl $crate::codec::Encode for $name {
+            fn encode(&self, w: &mut $crate::codec::Writer) {
+                $(w.put(&self.$field);)+
+                $(w.$ext();)?
+            }
+        }
+
+        impl $crate::codec::Decode for $name {
+            fn decode(
+                r: &mut $crate::codec::Reader<'_>,
+            ) -> $crate::codec::Result<Self> {
+                $(let $field = r.get()?;)+
+                $(r.$ext()?;)?
+                Ok($name { $($field),+ })
+            }
+        }
+    };
+}
+
+/// The encoding of an enumeration, as `tagged!(Name { tag => Variant })`:
+/// the variant's tag, then what it holds in the order given; then, if `ext`
+/// follows, a map with no defined tags. Any other tag is refused. The tags,
+/// and the order of what a variant holds, are the format: they never change.
+macro_rules! tagged {
+    ($name:ident { $($tag:literal => $variant:ident
+        $(($($value:ident),+))? $({ $($field:ident),+ })?),+ $(,)?
+    } $($ext:ident)?) => {
+        impl $crate::codec::Encode for $name {
+            fn encode(&self, w: &mut $crate::codec::Writer) {
+                match self {
+                    $($name::$variant $(($($value),+))?
+                        $({ $($field),+ })? => {
+                        w.uint($tag);
+                        $($(w.put($value);)+)?
+                        $($(w.put($field);)+)?
+                    })+
+                }
+                $(w.$ext();)?
+            }
+        }
+
+        impl $crate::codec::Decode for $name {
+            fn decode(
+                r: &mut $crate::codec::Reader<'_>,
+            ) -> $crate::codec::Result<Self> {
+                let value = match r.uint()? {
+                    $($tag => {
+                        $($(let $value = r.get()?;)+)?
+                        $($(let $field = r.get()?;)+)?
+                        $name::$variant $(($($value),+))?
+                            $({ $($field),+ })?
+                    })+
+                    _ => return Err($crate::codec::Error::Range),
+                };
+                $(r.$ext()?;)?
+                Ok(value)
+            }
+        }
+    };
+}
+
+pub(crate) use record;
+pub(crate) use tagged;
+
+/// The bytes of `value` alone.
+pub fn bytes<T: Encode + ?Sized>(value: &T) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.put(value);
+    w.finish()
+}
+
+/// The value `bytes` hold, and nothing more.
+pub fn whole<T: Decode>(bytes: &[u8]) -> Result<T> {
+    let mut r = Reader::new(bytes);
+    let value = r.get()?;
+    r.end()?;
+    Ok(value)
+}
+
 /// The sealed bytes of `value`: kind, schema, then the body.
 pub fn seal<T: Object>(value: &T) -> Vec<u8> {
     let mut w = Writer::new();
@@ -147,12 +234,12 @@ pub fn seal<T: Object>(value: &T) -> Vec<u8> {
 /// Opens sealed bytes as a `T`, consuming all of them.
 pub fn open<T: Object>(bytes: &[u8]) -> Result<T> {
     let mut r = Reader::new(bytes);
-    let found = u8::try_from(r.uint()?).map_err(|_| Error::Range)?;
+    let found: u8 = r.small()?;
     if found != T::KIND as u8 {
         let expected = T::KIND as u8;
         return Err(Error::Kind { expected, found });
     }
-    let schema = u8::try_from(r.uint()?).map_err(|_| Error::Range)?;
+    let schema = r.small()?;
     if schema != T::SCHEMA {
         return Err(Error::Schema(schema));
     }
@@ -213,8 +300,13 @@ impl Writer {
         self.buf.extend_from_slice(value);
     }
 
+    /// A map with no tags, as ends a record that defines none.
+    pub fn ext(&mut self) {
+        self.put(&Ext::default());
+    }
+
     /// Any encodable value.
-    pub fn put<T: Encode>(&mut self, value: &T) {
+    pub fn put<T: Encode + ?Sized>(&mut self, value: &T) {
         value.encode(self);
     }
 }
@@ -268,6 +360,11 @@ impl<'a> Reader<'a> {
         Ok(value)
     }
 
+    /// An unsigned varint that fits in a `T`.
+    pub fn small<T: TryFrom<u64>>(&mut self) -> Result<T> {
+        T::try_from(self.uint()?).map_err(|_| Error::Range)
+    }
+
     /// A zigzagged signed varint.
     pub fn int(&mut self) -> Result<i64> {
         let raw = self.uint()?;
@@ -276,11 +373,22 @@ impl<'a> Reader<'a> {
 
     /// A count of items, at most the number of bytes left.
     pub fn count(&mut self) -> Result<usize> {
-        let count = usize::try_from(self.uint()?).map_err(|_| Error::Range)?;
+        let count = self.small()?;
         match count <= self.bytes.len() {
             true => Ok(count),
             false => Err(Error::Truncated),
         }
+    }
+
+    /// A list: its count, then each item as `item` reads it.
+    pub fn list<T>(
+        &mut self,
+        mut item: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        let count = self.count()?;
+        (0..count)
+            .map(|_| item(self))
+            .collect()
     }
 
     /// A boolean byte, which must be 0 or 1.
@@ -306,11 +414,7 @@ impl<'a> Reader<'a> {
 
     /// A hash, from its 32 raw bytes.
     pub fn hash(&mut self) -> Result<Hash> {
-        let bytes = self.raw(32)?;
-        let array: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| Error::Truncated)?;
-        Ok(Hash::new(array))
+        Ok(Hash::new(self.array()?))
     }
 
     /// Exactly `len` raw bytes.
@@ -321,6 +425,18 @@ impl<'a> Reader<'a> {
         let (head, rest) = self.bytes.split_at(len);
         self.bytes = rest;
         Ok(head)
+    }
+
+    /// Exactly `N` raw bytes.
+    pub fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let raw = self.raw(N)?;
+        raw.try_into()
+            .map_err(|_| Error::Truncated)
+    }
+
+    /// A map whose tags are dropped, as ends a record that defines none.
+    pub fn ext(&mut self) -> Result<()> {
+        self.get::<Ext>().map(drop)
     }
 
     /// Every byte left.
@@ -348,6 +464,20 @@ impl Ext {
             .iter()
             .find(|(t, _)| *t == tag)
             .map(|(_, value)| value.as_slice())
+    }
+
+    /// What `read` makes of tag `tag`, and the extension without it; or, if
+    /// it is not there or does not read, nothing, and the extension as it
+    /// is, the tag kept.
+    pub fn take<T>(
+        self,
+        tag: u16,
+        read: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> (Option<T>, Self) {
+        match self.get(tag).and_then(read) {
+            Some(value) => (Some(value), self.without(tag)),
+            None => (None, self),
+        }
     }
 
     /// The extension without tag `tag`.
@@ -392,7 +522,7 @@ impl Decode for Ext {
         let mut last: Option<Vec<u8>> = None;
         let tags = (0..count)
             .map(|_| {
-                let tag = u16::try_from(r.uint()?).map_err(|_| Error::Range)?;
+                let tag: u16 = r.small()?;
                 let encoded = key(tag);
                 if last
                     .as_ref()
@@ -411,15 +541,147 @@ impl Decode for Ext {
     }
 }
 
-impl Encode for Hash {
+impl Encode for bool {
     fn encode(&self, w: &mut Writer) {
-        w.hash(self);
+        w.bool(*self);
     }
 }
 
-impl Decode for Hash {
+impl Decode for bool {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        r.hash()
+        r.bool()
+    }
+}
+
+/// Numbers, as varints. Not bytes: a list of them is [`Writer::bytes`].
+macro_rules! numbers {
+    ($($number:ident)+) => {$(
+        impl Encode for $number {
+            fn encode(&self, w: &mut Writer) {
+                w.uint(u64::from(*self));
+            }
+        }
+
+        impl Decode for $number {
+            fn decode(r: &mut Reader<'_>) -> Result<Self> {
+                r.small()
+            }
+        }
+    )+};
+}
+
+numbers!(u16 u32 u64);
+
+/// Values written by the names a type has for its raw bytes.
+macro_rules! raws {
+    ($($name:ident)+) => {$(
+        impl Encode for $name {
+            fn encode(&self, w: &mut Writer) {
+                w.raw(self.bytes());
+            }
+        }
+
+        impl Decode for $name {
+            fn decode(r: &mut Reader<'_>) -> Result<Self> {
+                Ok($name::new(r.array()?))
+            }
+        }
+    )+};
+}
+
+raws!(Hash DocID DeviceID);
+
+/// Values written as what they hold.
+macro_rules! held {
+    ($($name:ident)+) => {$(
+        impl<T: Encode> Encode for $name<T> {
+            fn encode(&self, w: &mut Writer) {
+                w.put(self.as_ref());
+            }
+        }
+
+        impl<T: Decode> Decode for $name<T> {
+            fn decode(r: &mut Reader<'_>) -> Result<Self> {
+                Ok($name::new(r.get()?))
+            }
+        }
+    )+};
+}
+
+held!(Box Arc);
+
+impl Encode for String {
+    fn encode(&self, w: &mut Writer) {
+        w.str(self);
+    }
+}
+
+impl Decode for String {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        r.str()
+    }
+}
+
+impl Encode for Vec<u8> {
+    fn encode(&self, w: &mut Writer) {
+        w.bytes(self);
+    }
+}
+
+impl Decode for Vec<u8> {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(r.bytes()?.to_vec())
+    }
+}
+
+/// A list: its count, then each item.
+impl<T: Encode> Encode for [T] {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(self.len() as u64);
+        self.iter()
+            .for_each(|item| w.put(item));
+    }
+}
+
+impl<T: Encode> Encode for Vec<T> {
+    fn encode(&self, w: &mut Writer) {
+        w.put(self.as_slice());
+    }
+}
+
+impl<T: Decode> Decode for Vec<T> {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        r.list(Reader::get)
+    }
+}
+
+/// Whether there is a value, then the value if so.
+impl<T: Encode> Encode for Option<T> {
+    fn encode(&self, w: &mut Writer) {
+        w.bool(self.is_some());
+        self.iter()
+            .for_each(|value| w.put(value));
+    }
+}
+
+impl<T: Decode> Decode for Option<T> {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        r.bool()?
+            .then(|| r.get())
+            .transpose()
+    }
+}
+
+impl<A: Encode, B: Encode> Encode for (A, B) {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.0);
+        w.put(&self.1);
+    }
+}
+
+impl<A: Decode, B: Decode> Decode for (A, B) {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok((r.get()?, r.get()?))
     }
 }
 

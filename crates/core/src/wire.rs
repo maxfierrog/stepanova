@@ -17,14 +17,16 @@ use std::net::SocketAddr;
 
 use crate::codec::Decode;
 use crate::codec::Encode;
-use crate::codec::Error;
 use crate::codec::Ext;
 use crate::codec::Kind;
 use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
-use crate::glyph::GlyphID;
+use crate::codec::bytes;
+use crate::codec::record;
+use crate::codec::tagged;
+use crate::codec::whole;
 use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
@@ -107,8 +109,8 @@ pub enum Request {
         /// The document.
         doc: DocID,
     },
-    /// What changed since a sequence.
-    Feed(u64),
+    /// What changed since a sequence; and a flag never used.
+    Feed(u64, bool),
     /// Deletes `doc`.
     Delete(DocID),
     /// Sets the `fields` of `doc`'s card to those of `card`.
@@ -171,7 +173,7 @@ pub enum Response {
     /// What changed, and the sequence to ask from next.
     Feed {
         /// The changes, oldest first.
-        items: Vec<Item>,
+        items: Items,
         /// The sequence to ask from next.
         next: u64,
     },
@@ -227,6 +229,10 @@ pub enum Item {
         doc: DocID,
     },
 }
+
+/// The changes a feed carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Items(pub Vec<Item>);
 
 /// Where an agent's job is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -409,291 +415,61 @@ impl Object for Message {
     const SCHEMA: u8 = 1;
 }
 
-impl Encode for Message {
+tagged!(Message { 0 => Request(request), 1 => Response(response) } ext);
+
+tagged!(Request {
+    0 => Hello(hello),
+    1 => Have(hashes),
+    2 => Commit { doc, base, head },
+    3 => Feed(since, wait),
+    4 => Delete(doc),
+    5 => Card { doc, fields, card },
+    6 => Mint { doc, mint },
+    7 => Ask(asked),
+    9 => Cancel(ticket),
+    10 => Tiers { since },
+    11 => Search(text),
+    14 => Pair { device, proof },
+});
+
+tagged!(Response {
+    0 => Hello(hello),
+    1 => Missing(hashes),
+    2 => Ack { seq },
+    3 => Conflict { head },
+    4 => Feed { items, next },
+    5 => Refused { again, why },
+    6 => Job(state),
+    7 => Tiers(tiers),
+    8 => Hits(hits),
+    11 => Grant { token, proof },
+});
+
+tagged!(Item {
+    0 => Head { doc, head },
+    1 => Deleted(doc),
+    2 => Card { doc, card },
+    3 => Mints { doc, mints },
+});
+
+/// Each item is framed with its length, and one whose tag this build does
+/// not know is passed over.
+impl Encode for Items {
     fn encode(&self, w: &mut Writer) {
-        match self {
-            Message::Request(request) => {
-                w.uint(0);
-                request.encode(w);
-            },
-            Message::Response(response) => {
-                w.uint(1);
-                response.encode(w);
-            },
-        }
-        w.put(&Ext::default());
+        let frames: Vec<Vec<u8>> = self.0.iter().map(bytes).collect();
+        w.put(&frames);
     }
 }
 
-impl Decode for Message {
+impl Decode for Items {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let message = match r.uint()? {
-            0 => Message::Request(r.get()?),
-            1 => Message::Response(r.get()?),
-            _ => return Err(Error::Range),
-        };
-        r.get::<Ext>()?;
-        Ok(message)
-    }
-}
-
-impl Encode for Request {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            Request::Hello(hello) => {
-                w.uint(0);
-                w.put(hello);
-            },
-            Request::Have(hashes) => {
-                w.uint(1);
-                hashes_to(w, hashes);
-            },
-            Request::Commit { base, head, doc } => {
-                w.uint(2);
-                w.raw(doc.bytes());
-                w.bool(base.is_some());
-                if let Some(base) = base {
-                    w.hash(base);
-                }
-                w.hash(head);
-            },
-            Request::Feed(since) => {
-                w.uint(3);
-                w.uint(*since);
-                w.bool(false);
-            },
-            Request::Delete(doc) => {
-                w.uint(4);
-                w.raw(doc.bytes());
-            },
-            Request::Card { fields, card, doc } => {
-                w.uint(5);
-                w.raw(doc.bytes());
-                w.uint(u64::from(*fields));
-                w.put(card);
-            },
-            Request::Mint { mint, doc } => {
-                w.uint(6);
-                w.raw(doc.bytes());
-                w.put(mint);
-            },
-            Request::Ask(ask) => {
-                w.uint(7);
-                w.raw(ask.doc.bytes());
-                w.hash(&ask.version);
-                w.hash(&ask.ticket);
-                w.uint(ask.turn.0);
-            },
-            Request::Cancel(ticket) => {
-                w.uint(9);
-                w.hash(ticket);
-            },
-            Request::Tiers { since } => {
-                w.uint(10);
-                w.uint(*since);
-            },
-            Request::Search(text) => {
-                w.uint(11);
-                w.str(text);
-            },
-            Request::Pair { device, proof } => {
-                w.uint(14);
-                w.raw(device.bytes());
-                w.hash(proof);
-            },
-        }
-    }
-}
-
-impl Decode for Request {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(match r.uint()? {
-            0 => Request::Hello(r.get()?),
-            1 => Request::Have(hashes_from(r)?),
-            2 => {
-                let doc = doc(r)?;
-                let base = match r.bool()? {
-                    true => Some(r.hash()?),
-                    false => None,
-                };
-                let head = r.hash()?;
-                Request::Commit { base, head, doc }
-            },
-            3 => {
-                let since = r.uint()?;
-                r.bool()?;
-                Request::Feed(since)
-            },
-            4 => Request::Delete(doc(r)?),
-            5 => Request::Card {
-                doc: doc(r)?,
-                fields: u16::try_from(r.uint()?).map_err(|_| Error::Range)?,
-                card: r.get()?,
-            },
-            6 => Request::Mint {
-                doc: doc(r)?,
-                mint: r.get()?,
-            },
-            7 => Request::Ask(Asked {
-                doc: doc(r)?,
-                version: r.hash()?,
-                ticket: r.hash()?,
-                turn: GlyphID(r.uint()?),
-            }),
-            9 => Request::Cancel(r.hash()?),
-            10 => Request::Tiers { since: r.uint()? },
-            11 => Request::Search(r.str()?),
-            14 => Request::Pair {
-                device: device(r)?,
-                proof: r.hash()?,
-            },
-            _ => return Err(Error::Range),
-        })
-    }
-}
-
-impl Encode for Response {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            Response::Hello(hello) => {
-                w.uint(0);
-                w.put(hello);
-            },
-            Response::Missing(hashes) => {
-                w.uint(1);
-                hashes_to(w, hashes);
-            },
-            Response::Ack { seq } => {
-                w.uint(2);
-                w.uint(*seq);
-            },
-            Response::Conflict { head } => {
-                w.uint(3);
-                w.bool(head.is_some());
-                if let Some(head) = head {
-                    w.hash(head);
-                }
-            },
-            Response::Feed { items, next } => {
-                w.uint(4);
-                w.uint(items.len() as u64);
-                items.iter().for_each(|item| {
-                    let mut framed = Writer::new();
-                    framed.put(item);
-                    w.bytes(&framed.finish());
-                });
-                w.uint(*next);
-            },
-            Response::Refused { why, again } => {
-                w.uint(5);
-                w.put(again);
-                w.str(why);
-            },
-            Response::Job(state) => {
-                w.uint(6);
-                w.put(state);
-            },
-            Response::Tiers(tiers) => {
-                w.uint(7);
-                w.uint(tiers.len() as u64);
-                tiers
-                    .iter()
-                    .for_each(|tier| w.put(tier));
-            },
-            Response::Hits(hits) => {
-                w.uint(8);
-                w.uint(hits.len() as u64);
-                hits.iter()
-                    .for_each(|hit| w.put(hit));
-            },
-            Response::Grant { token, proof } => {
-                w.uint(11);
-                w.str(token);
-                w.hash(proof);
-            },
-        }
-    }
-}
-
-impl Decode for Response {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(match r.uint()? {
-            0 => Response::Hello(r.get()?),
-            1 => Response::Missing(hashes_from(r)?),
-            2 => Response::Ack { seq: r.uint()? },
-            3 => Response::Conflict {
-                head: match r.bool()? {
-                    true => Some(r.hash()?),
-                    false => None,
-                },
-            },
-            4 => {
-                let count = r.count()?;
-                let items = (0..count)
-                    .map(|_| Item::read(r.bytes()?))
-                    .collect::<Result<Vec<Option<Item>>>>()?;
-                Response::Feed {
-                    items: items
-                        .into_iter()
-                        .flatten()
-                        .collect(),
-                    next: r.uint()?,
-                }
-            },
-            5 => Response::Refused {
-                again: r.get()?,
-                why: r.str()?,
-            },
-            6 => Response::Job(r.get()?),
-            7 => {
-                let count = r.count()?;
-                let tiers = (0..count)
-                    .map(|_| r.get::<TierState>())
-                    .collect::<Result<Vec<TierState>>>()?;
-                Response::Tiers(tiers)
-            },
-            8 => {
-                let count = r.count()?;
-                let hits = (0..count)
-                    .map(|_| r.get::<Hit>())
-                    .collect::<Result<Vec<Hit>>>()?;
-                Response::Hits(hits)
-            },
-            11 => Response::Grant {
-                token: r.str()?,
-                proof: r.hash()?,
-            },
-            _ => return Err(Error::Range),
-        })
-    }
-}
-
-impl Encode for Item {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            Item::Head { doc, head } => {
-                w.uint(0);
-                w.raw(doc.bytes());
-                w.hash(head);
-            },
-            Item::Deleted(doc) => {
-                w.uint(1);
-                w.raw(doc.bytes());
-            },
-            Item::Card { card, doc } => {
-                w.uint(2);
-                w.raw(doc.bytes());
-                w.put(card);
-            },
-            Item::Mints { mints, doc } => {
-                w.uint(3);
-                w.raw(doc.bytes());
-                w.uint(mints.len() as u64);
-                mints
-                    .iter()
-                    .for_each(|mint| w.put(mint));
-            },
-        }
+        let items = r.list(|r| Item::read(r.bytes()?))?;
+        Ok(Items(
+            items
+                .into_iter()
+                .flatten()
+                .collect(),
+        ))
     }
 }
 
@@ -701,29 +477,10 @@ impl Item {
     /// The item `bytes` hold, and nothing more; none if its tag is one this
     /// build does not know, whatever follows the tag.
     pub fn read(bytes: &[u8]) -> Result<Option<Item>> {
-        let r = &mut Reader::new(bytes);
-        let item = match r.uint()? {
-            0 => Item::Head {
-                doc: doc(r)?,
-                head: r.hash()?,
-            },
-            1 => Item::Deleted(doc(r)?),
-            2 => Item::Card {
-                doc: doc(r)?,
-                card: r.get()?,
-            },
-            3 => {
-                let doc = doc(r)?;
-                let count = r.count()?;
-                let mints = (0..count)
-                    .map(|_| r.get::<Mint>())
-                    .collect::<Result<Vec<Mint>>>()?;
-                Item::Mints { mints, doc }
-            },
-            _ => return Ok(None),
-        };
-        r.end()?;
-        Ok(Some(item))
+        match Reader::new(bytes).uint()? {
+            0..=3 => whole(bytes).map(Some),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -765,7 +522,7 @@ impl Request {
             | Request::Cancel(_)
             | Request::Hello(_)
             | Request::Have(_)
-            | Request::Feed(_)
+            | Request::Feed(..)
             | Request::Ask(_) => PROTOCOL.0,
             Request::Pair { .. } => 4,
         }
@@ -794,99 +551,30 @@ impl JobState {
     }
 }
 
-impl Encode for JobState {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            JobState::Running => w.uint(0),
-            JobState::Done(answer) => {
-                w.uint(1);
-                w.put(answer);
-            },
-            JobState::Failed(why) => {
-                w.uint(2);
-                w.str(why);
-            },
-            JobState::Cancelled => w.uint(3),
-        }
-    }
-}
+tagged!(JobState {
+    0 => Running,
+    1 => Done(answer),
+    2 => Failed(why),
+    3 => Cancelled,
+});
 
-impl Decode for JobState {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(match r.uint()? {
-            0 => JobState::Running,
-            1 => JobState::Done(r.get()?),
-            2 => JobState::Failed(r.str()?),
-            3 => JobState::Cancelled,
-            _ => return Err(Error::Range),
-        })
-    }
-}
+record!(Hit {
+    path,
+    snippet,
+    marks
+});
 
-impl Encode for Hit {
-    fn encode(&self, w: &mut Writer) {
-        w.put(&self.path);
-        w.str(&self.snippet);
-        w.uint(self.marks.len() as u64);
-        self.marks
-            .iter()
-            .for_each(|(from, to)| {
-                w.uint(u64::from(*from));
-                w.uint(u64::from(*to));
-            });
-    }
-}
-
-impl Decode for Hit {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let path = r.get()?;
-        let snippet = r.str()?;
-        let count = r.count()?;
-        let marks = (0..count)
-            .map(|_| {
-                let from =
-                    u32::try_from(r.uint()?).map_err(|_| Error::Range)?;
-                let to = u32::try_from(r.uint()?).map_err(|_| Error::Range)?;
-                Ok((from, to))
-            })
-            .collect::<Result<Vec<(u32, u32)>>>()?;
-        Ok(Hit {
-            snippet,
-            marks,
-            path,
-        })
-    }
-}
-
-impl Encode for TierState {
-    fn encode(&self, w: &mut Writer) {
-        w.put(&self.tier);
-        w.str(&self.model);
-        w.uint(self.tokens);
-        w.bool(self.up);
-    }
-}
-
-impl Decode for TierState {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let tier = r.get()?;
-        let model = r.str()?;
-        let tokens = r.uint()?;
-        let up = r.bool()?;
-        Ok(TierState {
-            model,
-            tokens,
-            tier,
-            up,
-        })
-    }
-}
+record!(TierState {
+    tier,
+    model,
+    tokens,
+    up
+});
 
 impl Encode for Hello {
     fn encode(&self, w: &mut Writer) {
-        w.raw(self.device.bytes());
-        w.uint(u64::from(self.protocol.0));
-        w.uint(u64::from(self.protocol.1));
+        w.put(&self.device);
+        w.put(&self.protocol);
         w.uint(0);
         w.str(&self.source);
         let version = self.version.as_bytes().to_vec();
@@ -904,14 +592,8 @@ impl Encode for Hello {
 
 impl Decode for Hello {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let raw: [u8; 16] = r
-            .raw(16)?
-            .try_into()
-            .map_err(|_| Error::Range)?;
-        let short = |r: &mut Reader<'_>| {
-            u16::try_from(r.uint()?).map_err(|_| Error::Range)
-        };
-        let protocol = (short(r)?, short(r)?);
+        let device = r.get()?;
+        let protocol = r.get()?;
         let count = r.count()?;
         (0..2 * count).try_for_each(|_| r.uint().map(drop))?;
         let source = r.str()?;
@@ -925,46 +607,13 @@ impl Decode for Hello {
             .and_then(|bytes| bytes.try_into().ok())
             .map(u64::from_le_bytes);
         Ok(Hello {
-            device: DeviceID::new(raw),
+            device,
             protocol,
             version,
             source,
             tail,
         })
     }
-}
-
-/// Writes `hashes`, counted.
-fn hashes_to(w: &mut Writer, hashes: &[Hash]) {
-    w.uint(hashes.len() as u64);
-    hashes
-        .iter()
-        .for_each(|hash| w.hash(hash));
-}
-
-/// Reads counted hashes.
-fn hashes_from(r: &mut Reader<'_>) -> Result<Vec<Hash>> {
-    let count = r.count()?;
-    (0..count)
-        .map(|_| r.hash())
-        .collect()
-}
-
-/// Reads a document id.
-fn device(r: &mut Reader<'_>) -> Result<DeviceID> {
-    let raw: [u8; 16] = r
-        .raw(16)?
-        .try_into()
-        .map_err(|_| Error::Range)?;
-    Ok(DeviceID::new(raw))
-}
-
-fn doc(r: &mut Reader<'_>) -> Result<DocID> {
-    let raw: [u8; 16] = r
-        .raw(16)?
-        .try_into()
-        .map_err(|_| Error::Range)?;
-    Ok(DocID::new(raw))
 }
 
 #[cfg(test)]
@@ -987,7 +636,7 @@ mod test {
             proof: Hash::of(b"proof"),
         };
         assert!(pair.since() > 3, "pairing came after 3");
-        assert!(Request::Feed(0).since() <= 3);
+        assert!(Request::Feed(0, false).since() <= 3);
     }
 
     #[test]
@@ -1038,6 +687,7 @@ mod test {
         assert_eq!(plain.to_string(), "http://127.0.0.1:9");
     }
 
+    use crate::glyph::GlyphID;
     use crate::path::Selector;
 
     use crate::codec::open;
@@ -1101,7 +751,7 @@ mod test {
         let feed: Response = Reader::new(&w.finish())
             .get()
             .unwrap();
-        let items = vec![Item::Deleted(doc); 2];
+        let items = Items(vec![Item::Deleted(doc); 2]);
         assert_eq!(feed, Response::Feed { items, next: 7 });
         let mut w = Writer::new();
         w.uint(5);
@@ -1145,7 +795,7 @@ mod test {
                 head: b,
                 doc,
             }),
-            Message::Request(Request::Feed(41)),
+            Message::Request(Request::Feed(41, false)),
             Message::Request(Request::Delete(doc)),
             Message::Request(Request::Card {
                 fields: Card::TITLE | Card::LAST,
@@ -1195,7 +845,7 @@ mod test {
             Message::Response(Response::Ack { seq: 42 }),
             Message::Response(Response::Conflict { head: None }),
             Message::Response(Response::Feed {
-                items: vec![
+                items: Items(vec![
                     Item::Head { doc, head: a },
                     Item::Deleted(doc),
                     Item::Card { card, doc },
@@ -1203,7 +853,7 @@ mod test {
                         mints: vec![mint.clone(), mint],
                         doc,
                     },
-                ],
+                ]),
                 next: 43,
             }),
             Message::Request(Request::Pair {
@@ -1260,7 +910,7 @@ mod test {
             Message::Request(request) => match request {
                 Request::Commit { .. } => 2,
                 Request::Tiers { .. } => 10,
-                Request::Feed(_) => 3,
+                Request::Feed(..) => 3,
                 Request::Card { .. } => 5,
                 Request::Mint { .. } => 6,
                 Request::Pair { .. } => 12,

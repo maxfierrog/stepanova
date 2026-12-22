@@ -12,10 +12,11 @@
 use crate::codec::Decode;
 use crate::codec::Encode;
 use crate::codec::Error;
-use crate::codec::Ext;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::codec::record;
+use crate::codec::tagged;
 use crate::geom::Rect;
 use crate::geom::Shape;
 use crate::glyph::GlyphID;
@@ -94,104 +95,36 @@ pub struct Extractor {
 
 /* IMPLEMENTATIONS */
 
-impl Encode for Path {
-    fn encode(&self, w: &mut Writer) {
-        w.raw(self.doc.bytes());
-        w.uint(self.chain.len() as u64);
-        self.chain
-            .iter()
-            .for_each(|id| w.uint(id.0));
-        w.put(&self.sel);
-        w.put(&Ext::default());
-    }
-}
+record!(Path { doc, chain, sel } ext);
 
-impl Encode for Selector {
-    fn encode(&self, w: &mut Writer) {
-        match self {
-            Selector::Whole => w.uint(0),
-            Selector::Shape(shape) => {
-                w.uint(1);
-                w.put(shape);
-            },
-            Selector::Unknown { bytes, kind } => {
-                w.uint(2);
-                w.uint(*kind);
-                w.bytes(bytes);
-            },
-        }
-    }
-}
-
-impl Decode for Path {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let raw: [u8; 16] = r
-            .raw(16)?
-            .try_into()
-            .unwrap_or_default();
-        let count = r.count()?;
-        let chain = (0..count)
-            .map(|_| Ok(GlyphID(r.uint()?)))
-            .collect::<Result<Vec<GlyphID>>>()?;
-        let sel = match r.uint()? {
-            0 => Selector::Whole,
-            1 => Selector::Shape(r.get()?),
-            2 => Selector::Unknown {
-                kind: r.uint()?,
-                bytes: r.bytes()?.to_vec(),
-            },
-            _ => return Err(Error::Range),
-        };
-        r.get::<Ext>()?;
-        Ok(Path {
-            doc: DocID::new(raw),
-            chain,
-            sel,
-        })
-    }
-}
+tagged!(Selector {
+    0 => Whole,
+    1 => Shape(shape),
+    2 => Unknown { kind, bytes },
+});
 
 impl Encode for Span {
     fn encode(&self, w: &mut Writer) {
-        w.uint(u64::from(self.from));
-        w.uint(u64::from(self.to));
-        w.uint(self.quads.len() as u64);
-        self.quads
-            .iter()
-            .for_each(|(page, quad)| {
-                w.uint(u64::from(*page));
-                w.put(quad);
-            });
-        w.str(&self.quote.before);
-        w.str(&self.quote.exact);
-        w.str(&self.quote.after);
+        w.put(&(self.from, self.to));
+        w.put(&self.quads);
+        w.put(&self.quote);
         w.uint(u64::from(self.extractor.engine));
-        w.uint(u64::from(self.extractor.version));
+        w.put(&self.extractor.version);
     }
 }
 
 impl Decode for Span {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let (from, to) = (small(r)?, small(r)?);
+        let (from, to): (u32, u32) = r.get()?;
         if from > to {
             return Err(Error::Range);
         }
-        let count = r.count()?;
-        let quads = (0..count)
-            .map(|_| Ok((small(r)?, r.get()?)))
-            .collect::<Result<Vec<(u32, Rect)>>>()?;
-        let quote = Quote {
-            before: r.str()?,
-            exact: r.str()?,
-            after: r.str()?,
-        };
-        let engine = u8::try_from(r.uint()?).map_err(|_| Error::Range)?;
-        let extractor = Extractor {
-            version: small(r)?,
-            engine,
-        };
+        let quads = r.get()?;
+        let quote = r.get()?;
+        let engine = r.small()?;
+        let version = r.get()?;
         Ok(Span {
-            extractor,
+            extractor: Extractor { version, engine },
             quads,
             quote,
             from,
@@ -200,9 +133,11 @@ impl Decode for Span {
     }
 }
 
-fn small(r: &mut Reader<'_>) -> Result<u32> {
-    u32::try_from(r.uint()?).map_err(|_| Error::Range)
-}
+record!(Quote {
+    before,
+    exact,
+    after
+});
 
 #[cfg(test)]
 mod test {

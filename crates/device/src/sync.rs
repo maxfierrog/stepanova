@@ -861,12 +861,12 @@ impl Mirror {
     /// it was, to be tried again, as it does at once if the server is lost
     /// midway or refuses the device.
     fn pull(&self, cursor: &mut u64) -> Result<()> {
-        let request = Request::Feed(*cursor);
+        let request = Request::Feed(*cursor, false);
         let Response::Feed { items, next } = self.remote.ask(request)? else {
             bail!("The server sent no feed.");
         };
         let mut late = None;
-        let fell = latest(items)
+        let fell = latest(items.0)
             .into_iter()
             .filter(|(_, latest)| !latest.deleted)
             .find_map(|(doc, latest)| match self.take(doc, latest) {
@@ -1336,6 +1336,7 @@ mod test {
     use stepanova_core::version::Bump;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
+    use stepanova_core::wire::Items;
     use stepanova_core::wire::Message;
     use stepanova_server::Agent;
     use stepanova_server::Answerer;
@@ -1655,11 +1656,12 @@ mod test {
 
     /// The head the server `service` holds of `doc`, if any.
     fn held(service: &Arc<Service>, doc: DocID) -> Option<Hash> {
-        let request = Request::Feed(0);
+        let request = Request::Feed(0, false);
         let Response::Feed { items, .. } = service.handle(request) else {
             panic!("a feed");
         };
         items
+            .0
             .into_iter()
             .rev()
             .find_map(|item| match item {
@@ -2125,12 +2127,12 @@ mod test {
         assert!(!folder.exists(), "the note is gone all the same");
         let gone = [Command::Delete(doc)];
         passed(&mirror, &gone, &mut 0).expect("the pass goes on");
-        let request = Request::Feed(0);
+        let request = Request::Feed(0, false);
         let Response::Feed { items, .. } = service.handle(request) else {
             panic!("a feed");
         };
         assert_eq!(
-            items.last(),
+            items.0.last(),
             Some(&Item::Deleted(doc)),
             "and on the server"
         );
@@ -3021,7 +3023,10 @@ mod test {
             let items = vec![Item::Head { doc, head }];
             let answers = [
                 Response::Hello(ours),
-                Response::Feed { items, next: 1 },
+                Response::Feed {
+                    items: Items(items),
+                    next: 1,
+                },
             ];
             listener
                 .incoming()
@@ -3281,11 +3286,13 @@ mod test {
         sync.send(Command::Push(doc))
             .unwrap();
         settled(&tasks, doc);
-        let Response::Feed { items, .. } = service.handle(Request::Feed(0))
+        let Response::Feed { items, .. } =
+            service.handle(Request::Feed(0, false))
         else {
             panic!("a feed");
         };
         let heads: Vec<Hash> = items
+            .0
             .iter()
             .filter_map(|item| match item {
                 Item::Head { head, .. } => Some(*head),
@@ -3302,8 +3309,9 @@ mod test {
             mints: mints.clone(),
             doc,
         };
-        assert!(items.contains(&versions));
+        assert!(items.0.contains(&versions));
         let card = items
+            .0
             .iter()
             .rev()
             .find_map(|item| match item {

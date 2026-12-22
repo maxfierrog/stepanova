@@ -23,7 +23,10 @@ use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::codec::bytes;
 use crate::codec::open;
+use crate::codec::record;
+use crate::codec::whole;
 use crate::digest::Print;
 use crate::edit::Refusal;
 use crate::glyph::Doc;
@@ -213,27 +216,11 @@ pub fn fresh(print: &Print, mints: &[Mint]) -> bool {
         .is_some_and(|last| last == *print)
 }
 
-impl Encode for Semver {
-    fn encode(&self, w: &mut Writer) {
-        w.uint(u64::from(self.major));
-        w.uint(u64::from(self.minor));
-        w.uint(u64::from(self.patch));
-    }
-}
-
-impl Decode for Semver {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let mut part = || -> Result<u32> {
-            u32::try_from(r.uint()?).map_err(|_| Error::Range)
-        };
-        let (major, minor, patch) = (part()?, part()?, part()?);
-        Ok(Semver {
-            major,
-            minor,
-            patch,
-        })
-    }
-}
+record!(Semver {
+    major,
+    minor,
+    patch
+});
 
 impl Encode for Mint {
     fn encode(&self, w: &mut Writer) {
@@ -242,11 +229,7 @@ impl Encode for Mint {
         w.str(&self.message);
         w.put(&self.time);
         let ext = match self.print {
-            Some(print) => {
-                let mut value = Writer::new();
-                value.put(&print);
-                Ext::default().with(PRINT, value.finish())
-            },
+            Some(print) => Ext::default().with(PRINT, bytes(&print)),
             None => Ext::default(),
         };
         w.put(&ext);
@@ -255,17 +238,14 @@ impl Encode for Mint {
 
 impl Decode for Mint {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let number: Semver = r.get()?;
-        let head = r.hash()?;
-        let message = r.str()?;
-        let time: Stamp = r.get()?;
+        let number = r.get()?;
+        let head = r.get()?;
+        let message = r.get()?;
+        let time = r.get()?;
         let ext: Ext = r.get()?;
-        let print = ext.get(PRINT).and_then(|bytes| {
-            let mut tag = Reader::new(bytes);
-            let print = tag.get::<Print>().ok()?;
-            tag.end().ok()?;
-            Some(print)
-        });
+        let print = ext
+            .get(PRINT)
+            .and_then(|bytes| whole(bytes).ok());
         Ok(Mint {
             message,
             number,
@@ -300,7 +280,7 @@ impl Decode for Refs {
         let ext: Ext = r.get()?;
         let base = ext
             .get(BASE)
-            .and_then(|bytes| Some(Hash::new(bytes.try_into().ok()?)));
+            .and_then(|bytes| whole(bytes).ok());
         Ok(Refs { base, head, seq })
     }
 }
@@ -322,44 +302,7 @@ impl Decode for Stamp {
     }
 }
 
-impl Encode for Head {
-    fn encode(&self, w: &mut Writer) {
-        w.bool(self.parent.is_some());
-        self.parent
-            .iter()
-            .for_each(|p| w.hash(p));
-        w.hash(&self.tree);
-        w.uint(self.next);
-        w.raw(self.device.bytes());
-        w.put(&self.time);
-        w.put(&Ext::default());
-    }
-}
-
-impl Decode for Head {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let parent = match r.bool()? {
-            true => Some(r.hash()?),
-            false => None,
-        };
-        let tree = r.hash()?;
-        let next = r.uint()?;
-        let raw: [u8; 16] = r
-            .raw(16)?
-            .try_into()
-            .unwrap_or_default();
-        let device = DeviceID::new(raw);
-        let time: Stamp = r.get()?;
-        r.get::<Ext>()?;
-        Ok(Head {
-            parent,
-            device,
-            time,
-            tree,
-            next,
-        })
-    }
-}
+record!(Head { parent, tree, next, device, time } ext);
 
 #[cfg(test)]
 mod test {

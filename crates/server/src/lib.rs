@@ -58,6 +58,7 @@ use stepanova_core::version::Mint;
 use stepanova_core::version::Semver;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Hello;
+use stepanova_core::wire::Items;
 use stepanova_core::wire::NOT_PAIRED;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
@@ -281,9 +282,12 @@ impl Service {
                     },
                 }
             },
-            Request::Feed(since) => {
+            Request::Feed(since, _) => {
                 let (items, next) = db.feed(since)?;
-                Response::Feed { items, next }
+                Response::Feed {
+                    items: Items(items),
+                    next,
+                }
             },
             Request::Delete(doc) => Response::Ack {
                 seq: db.delete(doc)?,
@@ -667,11 +671,11 @@ mod test {
             service.handle(commit(Some(second), unrelated)),
             Response::Refused { .. }
         ));
-        let feed = service.handle(Request::Feed(seq));
+        let feed = service.handle(Request::Feed(seq, false));
         assert_eq!(
             feed,
             Response::Feed {
-                items: vec![Item::Head { doc, head: second }],
+                items: Items(vec![Item::Head { doc, head: second }]),
                 next: later,
             }
         );
@@ -745,16 +749,17 @@ mod test {
             add(mint(patch, second)),
             Response::Ack { .. }
         ));
-        let Response::Feed { items, .. } = service.handle(Request::Feed(0))
+        let Response::Feed { items, .. } =
+            service.handle(Request::Feed(0, false))
         else {
             panic!("a feed");
         };
-        assert!(items.contains(&Item::Card {
+        assert!(items.0.contains(&Item::Card {
             card: expected,
             doc
         }));
         assert_eq!(
-            items.last(),
+            items.0.last(),
             Some(&Item::Mints {
                 mints: vec![mint(one, first), mint(patch, second)],
                 doc,

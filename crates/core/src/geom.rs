@@ -16,6 +16,7 @@ use crate::codec::Error;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::codec::record;
 
 /* CONSTANTS */
 
@@ -177,18 +178,15 @@ impl Place {
 
 impl Encode for Place {
     fn encode(&self, w: &mut Writer) {
-        w.uint(u64::from(self.num));
-        w.uint(u64::from(self.den));
-        w.put(&self.dx);
-        w.put(&self.dy);
+        w.put(&(self.num, self.den));
+        w.put(&(self.dx, self.dy));
     }
 }
 
 impl Decode for Place {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let mut part = || u32::try_from(r.uint()?).map_err(|_| Error::Range);
-        let (num, den) = (part()?, part()?);
-        let (dx, dy): (Sp, Sp) = (r.get()?, r.get()?);
+        let (num, den): (u32, u32) = r.get()?;
+        let (dx, dy) = r.get()?;
         let canonical = num > 0 && den > 0 && gcd(num, den) == 1;
         match canonical {
             true => Ok(Place { num, den, dx, dy }),
@@ -213,18 +211,7 @@ impl Decode for Sp {
     }
 }
 
-impl Encode for Point {
-    fn encode(&self, w: &mut Writer) {
-        w.put(&self.x);
-        w.put(&self.y);
-    }
-}
-
-impl Decode for Point {
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(Point::new(r.get()?, r.get()?))
-    }
-}
+record!(Point { x, y });
 
 impl Add for Sp {
     type Output = Sp;
@@ -384,10 +371,7 @@ impl Encode for Shape {
         match self {
             Shape::Lasso(points) => {
                 w.uint(0);
-                w.uint(points.len() as u64);
-                points
-                    .iter()
-                    .for_each(|p| w.put(p));
+                w.put(points);
             },
             Shape::Rect(rect) => {
                 w.uint(1);
@@ -401,10 +385,7 @@ impl Decode for Shape {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         match r.uint()? {
             0 => {
-                let count = r.count()?;
-                let points = (0..count)
-                    .map(|_| r.get::<Point>())
-                    .collect::<Result<Vec<Point>>>()?;
+                let points: Vec<Point> = r.get()?;
                 match points.len() >= 3 {
                     true => Ok(Shape::Lasso(points)),
                     false => Err(Error::Range),
@@ -425,7 +406,7 @@ impl Encode for Rect {
 
 impl Decode for Rect {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let (min, max): (Point, Point) = (r.get()?, r.get()?);
+        let (min, max): (Point, Point) = r.get()?;
         match min.x <= max.x && min.y <= max.y {
             true => Ok(Rect { min, max }),
             false => Err(Error::Range),

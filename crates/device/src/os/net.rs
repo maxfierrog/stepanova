@@ -43,6 +43,7 @@ use stepanova_core::wire::Address;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::MESSAGES;
 use stepanova_core::wire::Message;
+use stepanova_core::wire::NOT_PAIRED;
 use stepanova_core::wire::OBJECTS;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
@@ -54,8 +55,6 @@ use ureq::Response as Reply;
 /* CONSTANTS */
 
 /// Why the server takes nothing from a device it does not know.
-pub(crate) const NOT_PAIRED: &str =
-    "This device is not paired with the server.";
 /// Why the server answered nothing, when it could not be reached.
 const UNREACHED: &str = "The server cannot be reached.";
 /// Why a server is refused: it showed a certificate other than the one

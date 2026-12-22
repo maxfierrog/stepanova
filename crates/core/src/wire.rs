@@ -42,6 +42,11 @@ use crate::version::Mint;
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
 pub const PROTOCOL: (u16, u16) = (2, 3);
+/// Where this build's source is, as both sides tell in their hellos.
+pub const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
+/// Why a server refuses a device it has not paired with, as both sides
+/// say it.
+pub const NOT_PAIRED: &str = "This device is not paired with the server.";
 
 /// The route raw objects travel on, followed by an object's hex hash.
 pub const OBJECTS: &str = "/v1/object/";
@@ -398,16 +403,16 @@ impl fmt::Display for Address {
 }
 
 impl Hello {
-    /// This build's hello, as `device`, its source at `source`: the
-    /// protocols it speaks, and the newest schema of each kind it writes.
-    pub fn ours(device: DeviceID, source: &str) -> Hello {
+    /// This build's hello, as `device`: the protocols it speaks, its source,
+    /// and the newest schema of each kind it writes.
+    pub fn ours(device: DeviceID) -> Hello {
         Hello {
             schemas: vec![
                 (Kind::Tree, Tree::SCHEMA),
                 (Kind::Head, Head::SCHEMA),
             ],
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            source: source.to_owned(),
+            source: SOURCE.to_owned(),
             protocol: PROTOCOL,
             device,
         }
@@ -798,10 +803,24 @@ impl Decode for Again {
 impl Request {
     /// The oldest protocol that has this request: one newer than the
     /// protocol both sides agreed on is never sent.
+    /// Every request is listed: one added later must say which protocol
+    /// brought it, or a device would send it to a server that answers it
+    /// as a malformed message.
     pub fn since(&self) -> u16 {
         match self {
+            Request::Commit { .. }
+            | Request::Tiers { .. }
+            | Request::Feed { .. }
+            | Request::Card { .. }
+            | Request::Mint { .. }
+            | Request::Search(_)
+            | Request::Delete(_)
+            | Request::Cancel(_)
+            | Request::Hello(_)
+            | Request::Have(_)
+            | Request::Ask(_)
+            | Request::Job(_) => PROTOCOL.0,
             Request::Pair { .. } | Request::Pairing => 3,
-            _ => PROTOCOL.0,
         }
     }
 }
@@ -1014,9 +1033,11 @@ fn byte(r: &mut Reader<'_>) -> Result<u8> {
 mod test {
     use super::*;
 
+    use std::collections::BTreeSet;
+
     #[test]
     fn a_request_is_sent_only_under_a_protocol_that_has_it() {
-        let ours = Hello::ours(DeviceID::new([1; 16]), "source");
+        let ours = Hello::ours(DeviceID::new([1; 16]));
         let elder = Hello {
             protocol: (2, 2),
             ..ours.clone()
@@ -1289,6 +1310,10 @@ mod test {
             Message::Response(Response::refused(Again::Later, "no")),
             Message::Response(Response::refused(Again::Never, "no")),
             Message::Response(Response::refused(Again::Allowed, "no")),
+            Message::Response(Response::Hello(hello(
+                PROTOCOL,
+                vec![(Kind::Tree, 1)],
+            ))),
         ];
         messages
             .iter()
@@ -1296,5 +1321,51 @@ mod test {
                 let again = open::<Message>(&seal(message)).unwrap();
                 assert_eq!(&again, message);
             });
+        let kinds: BTreeSet<u8> = messages.iter().map(kind).collect();
+        assert_eq!(
+            kinds,
+            (0..KINDS).collect(),
+            "every kind is listed"
+        );
+    }
+
+    /// How many kinds of message there are.
+    const KINDS: u8 = 25;
+
+    /// The kind of `message`, numbered over requests and then responses.
+    /// Every kind is named, so a new one fails to compile here until it
+    /// is numbered, and the round trip then fails until it is listed.
+    fn kind(message: &Message) -> u8 {
+        match message {
+            Message::Request(request) => match request {
+                Request::Commit { .. } => 2,
+                Request::Tiers { .. } => 10,
+                Request::Feed { .. } => 3,
+                Request::Card { .. } => 5,
+                Request::Mint { .. } => 6,
+                Request::Pair { .. } => 12,
+                Request::Search(_) => 11,
+                Request::Delete(_) => 4,
+                Request::Cancel(_) => 9,
+                Request::Hello(_) => 0,
+                Request::Pairing => 13,
+                Request::Have(_) => 1,
+                Request::Ask(_) => 7,
+                Request::Job(_) => 8,
+            },
+            Message::Response(response) => match response {
+                Response::Conflict { .. } => 17,
+                Response::Refused { .. } => 19,
+                Response::Feed { .. } => 18,
+                Response::Code { .. } => 24,
+                Response::Missing(_) => 15,
+                Response::Ack { .. } => 16,
+                Response::Tiers(_) => 21,
+                Response::Hello(_) => 14,
+                Response::Grant(_) => 23,
+                Response::Hits(_) => 22,
+                Response::Job(_) => 20,
+            },
+        }
     }
 }

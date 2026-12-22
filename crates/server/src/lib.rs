@@ -10,6 +10,8 @@
 //! sessions' questions to the model, each a job of its own. A retried write
 //! gets the answer the first got.
 
+#![forbid(unsafe_code)]
+
 pub mod agent;
 pub mod claude;
 mod db;
@@ -54,6 +56,7 @@ use stepanova_core::version::Mint;
 use stepanova_core::version::Semver;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Hello;
+use stepanova_core::wire::NOT_PAIRED;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 
@@ -73,8 +76,6 @@ pub const BUDGET: u64 = 100_000;
 /// How many tokens the tiers may spend in a day, all told, unless the
 /// server is told otherwise.
 pub const DAILY: u64 = 5_000_000;
-
-const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 
 /* TYPE ALIASES */
 
@@ -212,10 +213,7 @@ impl Service {
                 _,
             )
             | (_, Ok(true)) => self.handle(request),
-            (_, Ok(false)) => Response::refused(
-                Again::Allowed,
-                "This device is not paired with the server.",
-            ),
+            (_, Ok(false)) => Response::refused(Again::Allowed, NOT_PAIRED),
             (_, Err(why)) => Response::refused(Again::Later, why.clone()),
         }
     }
@@ -246,7 +244,7 @@ impl Service {
 
     /// The server's own hello.
     pub fn hello(&self) -> Hello {
-        Hello::ours(self.id, SOURCE)
+        Hello::ours(self.id)
     }
 }
 

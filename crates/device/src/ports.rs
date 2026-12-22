@@ -30,6 +30,7 @@ use stepanova_core::session::Asked;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::Address;
 use stepanova_core::wire::JobState;
+use stepanova_core::wire::NOT_PAIRED;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 
@@ -47,7 +48,6 @@ use crate::os::input::Event;
 use crate::os::input::Sample;
 use crate::os::log::say;
 use crate::os::map::Map;
-use crate::os::net::NOT_PAIRED;
 use crate::os::net::Remote;
 use crate::overlay::editor::Rearrangement;
 use crate::reader::pdf::Book;
@@ -80,7 +80,8 @@ const FAILED: &str = "The device failed to ask.";
 
 /* ENUMERATIONS */
 
-/// What the app hears about, from the screen and the input readers.
+/// What the app hears about from the other threads: the screen, the input
+/// readers, the store, the sync thread and those asking aside.
 pub(crate) enum Report {
     /// A finished stroke, numbered by the screen.
     Stroke(u32, Stroke),

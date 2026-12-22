@@ -90,7 +90,6 @@ use crate::store::docs::Task;
 
 /* CONSTANTS */
 
-const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 const LONGEST: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_secs(15 * 60);
 const RETRY: Duration = Duration::from_secs(5);
@@ -429,8 +428,8 @@ impl Mirror {
 
     /// One pass over the server, in phases: a hello; the pushes among
     /// `commands`; the questions the store lists that `pace` says are due,
-    /// taken back, then asked; then the deletes, the pull and the tiers
-    /// among `commands`. What the server refuses, and lists of questions
+    /// taken back, then asked; then the deletes and the pull among
+    /// `commands`. What the server refuses, and lists of questions
     /// that cannot be read, are logged and passed over; once done, it says
     /// so, with the server's identity. Fails, for the whole pass to be
     /// tried again, if the server or the store cannot be reached or
@@ -1175,7 +1174,7 @@ fn taken(response: Response) -> Result<()> {
 /// this build can talk to; as refused if it is not the server the device
 /// trusts.
 pub(crate) fn greet(remote: &Remote, device: DeviceID) -> Result<(Hello, u16)> {
-    let ours = Hello::ours(device, SOURCE);
+    let ours = Hello::ours(device);
     let theirs = match remote.ask(Request::Hello(ours.clone())) {
         Ok(Response::Hello(theirs)) => theirs,
         Ok(other) => {
@@ -1222,7 +1221,7 @@ mod test {
 
     use stepanova_core::wire::Address;
 
-    use crate::os::net::NOT_PAIRED;
+    use stepanova_core::wire::NOT_PAIRED;
 
     use stepanova_core::meta::Root;
 
@@ -1619,8 +1618,7 @@ mod test {
         thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             drop(listener);
-            let hello =
-                Response::Hello(Hello::ours(DeviceID::new([9; 16]), SOURCE));
+            let hello = Response::Hello(Hello::ours(DeviceID::new([9; 16])));
             answer(&stream, &seal(&Message::Response(hello)));
         });
         plain(address)
@@ -1638,10 +1636,9 @@ mod test {
                 .zip(0..)
                 .for_each(|(stream, n)| {
                     let response = match n {
-                        0 => Response::Hello(Hello::ours(
-                            DeviceID::new([9; 16]),
-                            SOURCE,
-                        )),
+                        0 => {
+                            Response::Hello(Hello::ours(DeviceID::new([9; 16])))
+                        },
                         _ => Response::refused(again, "Busy."),
                     };
                     answer(&stream, &seal(&Message::Response(response)));
@@ -1663,7 +1660,7 @@ mod test {
                 .incoming()
                 .map_while(Result::ok)
                 .for_each(|stream| {
-                    let ours = Hello::ours(DeviceID::new([9; 16]), SOURCE);
+                    let ours = Hello::ours(DeviceID::new([9; 16]));
                     let response = match open::<Message>(&heard(&stream)) {
                         Ok(Message::Request(Request::Hello(_))) => {
                             let old = (2, 2);
@@ -1693,7 +1690,7 @@ mod test {
                 .incoming()
                 .map_while(Result::ok)
                 .for_each(|stream| {
-                    let ours = Hello::ours(DeviceID::new([9; 16]), SOURCE);
+                    let ours = Hello::ours(DeviceID::new([9; 16]));
                     let theirs = Hello {
                         protocol: (99, 99),
                         ..ours
@@ -2847,7 +2844,7 @@ mod test {
         let doc = DocID::new([7; 16]);
         let head = Hash::of(b"a head the server never sends");
         thread::spawn(move || {
-            let ours = Hello::ours(DeviceID::new([9; 16]), SOURCE);
+            let ours = Hello::ours(DeviceID::new([9; 16]));
             let items = vec![Item::Head { doc, head }];
             let answers = [
                 Response::Hello(ours),

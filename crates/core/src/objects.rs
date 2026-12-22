@@ -191,7 +191,6 @@ impl Objects {
     }
 }
 
-/// Writes `bytes` to a new read-only file at `path`, durably.
 impl Write for Tee<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let n = self.0.write(bytes)?;
@@ -204,6 +203,7 @@ impl Write for Tee<'_> {
     }
 }
 
+/// Writes `bytes` to a new read-only file at `path`, durably.
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create(path)?;
     file.write_all(bytes)?;

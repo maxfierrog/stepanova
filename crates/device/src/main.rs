@@ -7,6 +7,8 @@
 //! the app, and the store writes on its own thread, so the app never waits
 //! for the disk.
 
+#![deny(unsafe_code)]
+
 mod app;
 mod import;
 mod ports;
@@ -37,6 +39,7 @@ mod library {
     pub(crate) mod select;
     pub(crate) mod shelf;
 }
+#[allow(unsafe_code)]
 mod os {
     pub(crate) mod battery;
     pub(crate) mod clock;

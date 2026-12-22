@@ -7,6 +7,8 @@
 //! each with the same canned Markdown. `pair`, run on the server's own
 //! computer, asks the running server for a code to pair a device with.
 
+#![forbid(unsafe_code)]
+
 use std::env;
 use std::fs;
 use std::io::Read;

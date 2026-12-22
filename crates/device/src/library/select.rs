@@ -72,7 +72,6 @@ pub(crate) struct Batch {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Toggle {
     touched: bool,
-    start: bool,
     on: bool,
 }
 
@@ -252,10 +251,7 @@ impl Selection {
             .iter_mut()
             .zip(starts)
             .filter(|(toggle, _)| !toggle.touched)
-            .for_each(|(toggle, start)| {
-                toggle.start = start;
-                toggle.on = start;
-            });
+            .for_each(|(toggle, start)| toggle.on = start);
     }
 }
 

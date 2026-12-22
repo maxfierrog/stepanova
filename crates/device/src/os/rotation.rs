@@ -19,6 +19,7 @@ use std::time::Duration;
 use crate::os::input::Event;
 use crate::os::sysfs;
 use crate::os::sysfs::listed;
+use crate::ports::Report;
 use crate::ui::geom::Facing;
 
 /* CONSTANTS */
@@ -45,10 +46,7 @@ type Pull = [f64; 3];
 
 /// Starts reading the accelerometer, if there is one, sending each new
 /// way the tablet is held to `keys`.
-pub(crate) fn listen<T>(keys: Sender<T>)
-where
-    T: From<Event> + Send + 'static,
-{
+pub(crate) fn listen(keys: Sender<Report>) {
     let Some(dir) = accelerometer() else {
         return;
     };

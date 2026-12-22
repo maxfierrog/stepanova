@@ -34,6 +34,7 @@ use crate::os::log::say;
 use crate::os::sysfs::listed;
 use crate::os::sysfs::number;
 use crate::os::sysfs::read;
+use crate::ports::Report;
 
 /* CONSTANTS */
 
@@ -88,7 +89,7 @@ pub(crate) fn wait(panel: (i32, i32)) -> Result<()> {
     loop {
         let left = since.map_or(TICK, |at| HOLD.saturating_sub(at.elapsed()));
         match heard.recv_timeout(left) {
-            Ok(Event::Fingers(n)) if n >= FINGERS => {
+            Ok(Report::Input(Event::Fingers(n))) if n >= FINGERS => {
                 since.get_or_insert(Instant::now());
             },
             Ok(_) => since = None,

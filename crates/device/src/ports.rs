@@ -9,6 +9,7 @@
 //! writing into the void.
 
 use anyhow::Error;
+use derive_more::From;
 use memmap2::Mmap;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom::Rect;
@@ -93,6 +94,7 @@ const FAILED: &str = "The device failed to ask.";
 
 /// What the app hears about from the other threads: the screen, the input
 /// readers, the store, the sync thread and those asking aside.
+#[derive(From)]
 pub(crate) enum Report {
     /// A finished stroke, numbered by the screen.
     Stroke(u32, Stroke),
@@ -104,6 +106,7 @@ pub(crate) enum Report {
         seq: u32,
     },
     /// Something from the touchscreen or the buttons.
+    #[from]
     Input(Event),
     /// The eraser touched the page here.
     Erase(Point),
@@ -112,6 +115,7 @@ pub(crate) enum Report {
     /// The pen tapped chrome here.
     Tap(Point),
     /// The page worker rendered a page.
+    #[from]
     Rendered(Done),
     /// The server restored a document, or changed its entry, which is now
     /// this.
@@ -172,6 +176,7 @@ pub(crate) enum Reach {
 }
 
 /// What reaches the screen: a pen sample or a command from the app.
+#[derive(From)]
 pub(crate) enum Input {
     Pen(Sample),
     Cmd(Cmd),
@@ -324,30 +329,6 @@ impl From<DocID> for Location {
             region: None,
             doc,
         }
-    }
-}
-
-impl From<Event> for Report {
-    fn from(event: Event) -> Self {
-        Report::Input(event)
-    }
-}
-
-impl From<Done> for Report {
-    fn from(done: Done) -> Self {
-        Report::Rendered(done)
-    }
-}
-
-impl From<Sample> for Input {
-    fn from(sample: Sample) -> Self {
-        Input::Pen(sample)
-    }
-}
-
-impl From<Cmd> for Input {
-    fn from(cmd: Cmd) -> Self {
-        Input::Cmd(cmd)
     }
 }
 
@@ -584,19 +565,16 @@ impl Ports {
         self.keep(Task::Passcode(code));
     }
 
-    /// Keeps, in the store, that the device backs up to the server `bond`
-    /// names, trusting the certificate it pins.
-    pub(crate) fn paired(&self, bond: &Bond) {
+    /// Backs up to the server `bond` names from now on, as
+    /// [`Ports::connect`] does, the store keeping that it does.
+    pub(crate) fn pair(&mut self, bond: &Bond, docs: Vec<DocID>) {
         self.keep(Task::Pair(bond.clone()));
+        self.connect(bond, docs);
     }
 
-    /// Forgets, in the store, the token the server gave.
-    pub(crate) fn unpaired(&self) {
+    /// Stops backing up, the store forgetting the token the server gave.
+    pub(crate) fn unpair(&mut self) {
         self.keep(Task::Unpair);
-    }
-
-    /// Stops backing up: the sync thread ends once it hears nothing more.
-    pub(crate) fn disconnect(&mut self) {
         if let Some(backup) = &mut self.backup {
             backup.stop();
         }

@@ -22,9 +22,7 @@ use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::STEPS;
 use stepanova_core::session::Effort;
-use stepanova_core::session::Params;
 use stepanova_core::session::Tier;
-use stepanova_core::shelves::Page;
 use stepanova_core::wire::TierState;
 
 use std::hash::Hash;
@@ -150,15 +148,15 @@ pub(crate) enum Id {
 /// What Settings shows and remembers: with the server's tiers, the day
 /// their usage was asked from, and the day it was counted from.
 pub(crate) struct Settings {
-    footprint: Option<Footprint>,
-    server: Server,
+    pub(crate) footprint: Option<Footprint>,
+    pub(crate) server: Server,
     tiers: Vec<TierState>,
-    profile: Profile,
-    wifi: Wifi,
-    period: Period,
+    pub(crate) profile: Profile,
+    pub(crate) wifi: Wifi,
+    pub(crate) period: Period,
     counted: u64,
     system: System,
-    group: Group,
+    pub(crate) group: Group,
     since: u64,
 }
 
@@ -194,42 +192,11 @@ impl Settings {
         }
     }
 
-    /// Whether the shown pane counts what waits to be sent: Server does.
-    pub(crate) fn counting(&self) -> bool {
-        self.group == Group::Server
-    }
-
-    /// Whether the shown pane needs the store's footprint: Storage does.
-    pub(crate) fn measuring(&self) -> bool {
-        self.group == Group::Storage
-    }
-
-    /// Whether the shown pane lists the Wi-Fi networks in reach: Network
-    /// does.
-    pub(crate) fn airing(&self) -> bool {
-        self.group == Group::Network
-    }
-
-    /// The Wi-Fi part of the Network pane.
-    pub(crate) fn wifi(&mut self) -> &mut Wifi {
-        &mut self.wifi
-    }
-
     /// The network the tablet is on, or Wi-Fi itself, and how it stands, in
     /// two lines, given `facts`.
     pub(crate) fn told(&self, facts: &Facts) -> (String, &'static str) {
         self.wifi
             .told(facts.link, facts.seeks)
-    }
-
-    /// Takes what the store takes of its disk, if it could tell.
-    pub(crate) fn measured(&mut self, footprint: Option<Footprint>) {
-        self.footprint = footprint;
-    }
-
-    /// Counts usage over `period`.
-    pub(crate) fn over(&mut self, period: Period) {
-        self.period = period;
     }
 
     /// The first day the shown pane needs usage counted from, if it shows
@@ -278,31 +245,6 @@ impl Settings {
         wish
     }
 
-    /// The Server pane, as `server` has it.
-    pub(crate) fn serving(&mut self, server: Server) {
-        self.server = server;
-    }
-
-    /// The Server pane.
-    pub(crate) fn server(&mut self) -> &mut Server {
-        &mut self.server
-    }
-
-    /// How the clock counts hours.
-    pub(crate) fn clock(&self) -> Clock {
-        self.profile.settings.clock
-    }
-
-    /// What library thumbnails show.
-    pub(crate) fn thumbs(&self) -> Open {
-        self.profile.settings.thumbs
-    }
-
-    /// Where documents open.
-    pub(crate) fn opens(&self) -> Open {
-        self.profile.settings.open
-    }
-
     /// What a document of kind `root` that wears `worn` can wear.
     pub(crate) fn wardrobe(&self, worn: Option<u16>, root: Root) -> Wardrobe {
         let uses = |id: u16| {
@@ -335,29 +277,25 @@ impl Settings {
             .copied()
     }
 
-    /// Has `doc` wear preset `worn`, or what all of its kind share, and
-    /// returns the profile to keep, unless it does already.
-    pub(crate) fn dress(
-        &mut self,
-        doc: DocID,
-        worn: Option<u16>,
-    ) -> Option<Profile> {
+    /// Has `doc` wear preset `worn`, or what all of its kind share; whether
+    /// that is news.
+    pub(crate) fn dress(&mut self, doc: DocID, worn: Option<u16>) -> bool {
         let uses = &mut self.profile.uses;
         let before = match worn {
             Some(id) => uses.insert(doc, id),
             None => uses.remove(&doc),
         };
-        (before != worn).then(|| self.profile.clone())
+        before != worn
     }
 
     /// Makes `change` to what a document of kind `root` that wears `worn`
-    /// wears, and returns what it wears then, and the profile to keep.
+    /// wears, and returns what it wears then.
     pub(crate) fn arrange(
         &mut self,
         worn: Option<u16>,
         root: Root,
         change: Rearrangement,
-    ) -> (Option<u16>, Profile) {
+    ) -> Option<u16> {
         let docked = |panels: Vec<Panel>| {
             panels
                 .iter()
@@ -373,7 +311,7 @@ impl Settings {
         let mut preset = presets
             .iter_mut()
             .find(|preset| Some(preset.id) == worn);
-        let worn = match (change, &mut preset) {
+        match (change, &mut preset) {
             (Rearrangement::Wear(worn), _) => worn,
             (Rearrangement::New(panels), _) => {
                 let panels = docked(panels);
@@ -403,8 +341,7 @@ impl Settings {
                 None
             },
             (Rearrangement::Name(_), None) => None,
-        };
-        (worn, self.profile.clone())
+        }
     }
 
     /// The panels of a document of kind `root` that wears `worn`: its
@@ -436,62 +373,13 @@ impl Settings {
             .unwrap_or_else(|| panels::arranged(root))
     }
 
-    /// Forgets what the documents `gone` wore, and returns the profile to
-    /// keep if any wore a preset.
-    pub(crate) fn undress(&mut self, gone: &[DocID]) -> Option<Profile> {
+    /// Forgets what the documents `gone` wore; whether any wore a preset.
+    pub(crate) fn undress(&mut self, gone: &[DocID]) -> bool {
         let before = self.profile.uses.len();
         self.profile
             .uses
             .retain(|doc, _| !gone.contains(doc));
-        let fewer = self.profile.uses.len() < before;
-        fewer.then(|| self.profile.clone())
-    }
-
-    /// The hand the person writes with.
-    pub(crate) fn hand(&self) -> Hand {
-        self.profile.settings.hand
-    }
-
-    /// Takes `hand` as the one the person writes with, and returns the
-    /// profile to keep.
-    pub(crate) fn write(&mut self, hand: Hand) -> Profile {
-        self.profile.settings.hand = hand;
-        self.profile.clone()
-    }
-
-    /// Makes thumbnails show `thumbs`, and returns the profile to keep.
-    pub(crate) fn show(&mut self, thumbs: Open) -> Profile {
-        self.profile.settings.thumbs = thumbs;
-        self.profile.clone()
-    }
-
-    /// Makes documents open at `open`, and returns the profile to keep.
-    pub(crate) fn start(&mut self, open: Open) -> Profile {
-        self.profile.settings.open = open;
-        self.profile.clone()
-    }
-
-    /// The model parameters new questions start with.
-    pub(crate) fn asks(&self) -> Params {
-        self.profile.settings.asks
-    }
-
-    /// Starts new questions with `asks`, and returns the profile to keep.
-    pub(crate) fn ask(&mut self, asks: Params) -> Profile {
-        self.profile.settings.asks = asks;
-        self.profile.clone()
-    }
-
-    /// The front light, as the person set it.
-    pub(crate) fn lamp(&self) -> Lamp {
-        self.profile.settings.lamp
-    }
-
-    /// Takes `lamp` as how the person set the front light, and returns the
-    /// profile to keep.
-    pub(crate) fn light(&mut self, lamp: Lamp) -> Profile {
-        self.profile.settings.lamp = lamp;
-        self.profile.clone()
+        self.profile.uses.len() < before
     }
 
     /// The way the screen is locked to, if it is.
@@ -502,60 +390,11 @@ impl Settings {
             .copied()
     }
 
-    /// Locks the screen the way `turn` has it, or has it follow the way the
-    /// tablet is held, and returns the profile to keep.
-    pub(crate) fn lock(&mut self, turn: Option<Facing>) -> Profile {
-        self.profile.settings.locked = turn.map(|turn| turn as u8);
-        self.profile.clone()
-    }
-
-    /// Takes `pages` as the library's, as the person divided them, and
-    /// returns the profile to keep.
-    pub(crate) fn shelve(&mut self, pages: Vec<Page>) -> Profile {
-        self.profile.pages = pages;
-        self.profile.clone()
-    }
-
     /// How long the tablet may be left alone before it sleeps, unless it
     /// never does.
     pub(crate) fn idles(&self) -> Option<Duration> {
         let minutes = u64::from(self.profile.settings.idle);
         (minutes > 0).then(|| Duration::from_secs(60 * minutes))
-    }
-
-    /// Takes how many minutes the tablet may be left alone before it
-    /// sleeps, 0 for always, and returns the profile to keep.
-    pub(crate) fn idle(&mut self, minutes: u16) -> Profile {
-        self.profile.settings.idle = minutes;
-        self.profile.clone()
-    }
-
-    /// Whether the time zone follows where the tablet is.
-    pub(crate) fn roams(&self) -> bool {
-        self.profile.settings.roams
-    }
-
-    /// Has the time zone follow where the tablet is, or stay as it is, and
-    /// returns the profile to keep.
-    pub(crate) fn roam(&mut self, roams: bool) -> Profile {
-        self.profile.settings.roams = roams;
-        self.profile.clone()
-    }
-
-    /// Takes `zone` as the time zone the tablet is in, and returns the
-    /// profile to keep, if that is news.
-    pub(crate) fn zoned(&mut self, zone: String) -> Option<Profile> {
-        if self.profile.zone == zone {
-            return None;
-        }
-        self.profile.zone = zone;
-        Some(self.profile.clone())
-    }
-
-    /// Counts the clock's hours as `clock`, and returns the profile to keep.
-    pub(crate) fn count(&mut self, clock: Clock) -> Profile {
-        self.profile.settings.clock = clock;
-        self.profile.clone()
     }
 
     /// Adds Settings on a `size` screen.
@@ -591,14 +430,15 @@ impl Settings {
                 display(scene, (y, right), facts, &self.profile);
             },
             Group::Library => {
-                let choices = (self.thumbs(), self.opens());
+                let chosen = &self.profile.settings;
+                let choices = (chosen.thumbs, chosen.open);
                 library(scene, y, right, choices);
             },
             Group::Power => {
                 let idle = self.profile.settings.idle;
                 power(scene, (y, right), facts, (&self.system, idle));
             },
-            Group::Input => input(scene, y, right, self.hand()),
+            Group::Input => input(scene, y, right, self.profile.settings.hand),
             Group::Agent => agent(scene, y, right, self),
             Group::Security => security(scene, (y, right), facts.guarded),
             Group::Storage => storage(scene, y, right, self.footprint),
@@ -754,7 +594,7 @@ where
     I: Copy + Eq + Hash + From<Id>,
 {
     let pane = Id::Pane.into();
-    let asks = settings.asks();
+    let asks = settings.profile.settings.asks;
     let tiers = Tier::ALL.map(|tier| {
         let chosen = tier == asks.tier;
         (Id::Tier(tier).into(), tier.name(), chosen)
@@ -1222,7 +1062,7 @@ mod test {
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Server);
         settings
-            .server()
+            .server
             .tap(server::Id::Address(1));
         let mut scene: Scene<Both> = Scene::new();
         settings.view(&mut scene, (1620, 2160), &facts());
@@ -1262,7 +1102,7 @@ mod test {
         assert!(find(Id::Restart) && find(Id::Shutdown));
         assert!(find(Id::Idle(20)) && find(Id::Idle(0)));
         assert_eq!(settings.idles(), Some(Duration::from_secs(1200)));
-        settings.idle(0);
+        settings.profile.settings.idle = 0;
         assert_eq!(settings.idles(), None, "never");
     }
 
@@ -1273,12 +1113,7 @@ mod test {
         assert_eq!(volume(12_500), "12 kB");
         assert_eq!(volume(900), "900 B");
         let mut settings = Settings::new(Profile::default());
-        assert!(
-            !settings.measuring(),
-            "Display needs no footprint"
-        );
         settings.choose(Group::Storage);
-        assert!(settings.measuring());
         let drawn = |settings: &Settings| {
             let mut scene: Scene<Both> = Scene::new();
             settings.view(&mut scene, (1620, 2160), &facts());
@@ -1290,7 +1125,7 @@ mod test {
             used: 8_400_000_000,
         };
         let documents = 6_100_000_000;
-        settings.measured(Some(Footprint { documents, disk }));
+        settings.footprint = Some(Footprint { documents, disk });
         assert!(
             drawn(&settings) > bare,
             "the disk, its bar and legend"
@@ -1352,7 +1187,7 @@ mod test {
         );
         settings.tiers(since + 1, Vec::new());
         assert_eq!(drawn(&settings), (true, counted), "kept");
-        settings.over(Period::Today);
+        settings.period = Period::Today;
         assert_eq!(settings.asking(), Some(since + 6));
         let (_, waiting) = drawn(&settings);
         assert!(waiting < counted, "no bars until told");
@@ -1372,12 +1207,5 @@ mod test {
         };
         assert!(shows(&settings, Id::Tier(Tier::Strongest)));
         assert!(shows(&settings, Id::Effort(Effort::High)));
-        let asks = Params {
-            effort: Effort::High,
-            tier: Tier::Strongest,
-        };
-        let kept = settings.ask(asks);
-        assert_eq!(kept.settings.asks, asks, "kept in the profile");
-        assert_eq!(settings.asks(), asks);
     }
 }

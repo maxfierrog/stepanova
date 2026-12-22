@@ -14,6 +14,7 @@
 //! multiselect, its Undo, the About card or the keyboard is up; holding a
 //! page's number there, then tapping another, has the two trade places.
 
+use derive_more::From;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
@@ -89,7 +90,7 @@ const MARK: i32 = 30;
 /* ENUMERATIONS */
 
 /// The widgets of the screen indicator.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, From)]
 pub(crate) enum Id {
     Search(search::Id),
     Select(select::Id),
@@ -98,6 +99,7 @@ pub(crate) enum Id {
     Arrange(arrange::Id),
     /// The indicator's mark for the screen with this number: search is 0,
     /// a page its number, and the empty one after the last.
+    #[from(skip)]
     Screen(usize),
     /// Adds a section to the empty screen, which makes it a page.
     Add,
@@ -113,7 +115,7 @@ pub(crate) struct Shelf {
     catalog: Catalog,
     select: Option<Selection>,
     failed: HashSet<DocID>,
-    spared: HashSet<DocID>,
+    pub(crate) spared: HashSet<DocID>,
     about: Option<DocID>,
     undo: Option<Undo>,
     search: Search,
@@ -141,36 +143,6 @@ struct Undo {
 }
 
 /* IMPLEMENTATIONS */
-
-impl From<search::Id> for Id {
-    fn from(id: search::Id) -> Self {
-        Id::Search(id)
-    }
-}
-
-impl From<select::Id> for Id {
-    fn from(id: select::Id) -> Self {
-        Id::Select(id)
-    }
-}
-
-impl From<about::Id> for Id {
-    fn from(id: about::Id) -> Self {
-        Id::About(id)
-    }
-}
-
-impl From<arrange::Id> for Id {
-    fn from(id: arrange::Id) -> Self {
-        Self::Arrange(id)
-    }
-}
-
-impl From<grid::Id> for Id {
-    fn from(id: grid::Id) -> Self {
-        Id::Grid(id)
-    }
-}
 
 impl Preview {
     /// The preview `full`, with its copy for search results.
@@ -512,11 +484,6 @@ impl Shelf {
         self.pages
             .scroll(self.screen, spot, skip);
         (skip != before).then_some(area)
-    }
-
-    /// Never draws the previews of `docs`.
-    pub(crate) fn spare(&mut self, docs: HashSet<DocID>) {
-        self.spared = docs;
     }
 
     /// Whether `doc`'s previews are never drawn.

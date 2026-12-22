@@ -52,16 +52,6 @@ pub(crate) enum Id {
     Card,
 }
 
-/// What a tap on the card asks of the note.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Ask {
-    /// Go to the destination at this place.
-    Go(usize),
-    /// Close the card.
-    Close,
-    Nothing,
-}
-
 /* API STRUCTURES */
 
 /// The card's own state: the key of the region whose destinations it
@@ -89,22 +79,15 @@ impl Destinations {
         Self { key, page: 0 }
     }
 
-    /// Applies a tap on `id`, with `count` destinations listed.
-    pub(crate) fn tap(&mut self, id: Id, count: usize) -> Ask {
-        let pages = count.div_ceil(PAGE);
-        match id {
-            Id::Row(n) => Ask::Go(n),
-            Id::Previous => {
-                self.page = self.page.saturating_sub(1);
-                Ask::Nothing
-            },
-            Id::Next => {
-                self.page = (self.page + 1).min(pages.saturating_sub(1));
-                Ask::Nothing
-            },
-            Id::Outside => Ask::Close,
-            Id::Card => Ask::Nothing,
-        }
+    /// Shows the page after, if `next`, or before, of `count` destinations.
+    pub(crate) fn turn(&mut self, next: bool, count: usize) {
+        let last = count
+            .div_ceil(PAGE)
+            .saturating_sub(1);
+        self.page = match next {
+            true => (self.page + 1).min(last),
+            false => self.page.saturating_sub(1),
+        };
     }
 
     /// Adds the card listing `rows` on a `size` screen, its top right
@@ -283,12 +266,10 @@ mod test {
             scene.find(Id::Previous).is_none(),
             "nothing before"
         );
-        assert_eq!(card.tap(Id::Next, rows.len()), Ask::Nothing);
+        card.turn(true, rows.len());
         let scene = view(&card);
         assert!(scene.find(Id::Row(6)).is_some());
         assert!(scene.find(Id::Next).is_none(), "nothing after");
-        assert_eq!(card.tap(Id::Row(6), rows.len()), Ask::Go(6));
-        assert_eq!(card.tap(Id::Outside, rows.len()), Ask::Close);
     }
 
     #[test]

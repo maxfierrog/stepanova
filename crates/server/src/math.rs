@@ -19,7 +19,6 @@ use std::process::ChildStdout;
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
@@ -41,6 +40,7 @@ use usvg::Resolvers;
 use usvg::Tree;
 use usvg::tiny_skia_path::PathSegment;
 
+use crate::locked;
 use crate::reply::Formula;
 
 /* CONSTANTS */
@@ -81,10 +81,7 @@ impl MathJax {
     /// Formula `tex`, set apart if `display`, drawn; nothing if it cannot
     /// be.
     pub fn draw(&self, tex: &str, display: bool) -> Option<Formula> {
-        let mut running = self
-            .running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut running = locked(&self.running);
         if running.is_none() {
             *running = self.start().ok();
         }

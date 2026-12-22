@@ -19,6 +19,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::fmt;
 use std::fs::File;
 use std::panic;
 use std::panic::AssertUnwindSafe;
@@ -490,11 +491,7 @@ impl Mirror {
         pushes
             .into_iter()
             .try_for_each(|command| self.perform(command, cursor, &mut left))?;
-        match self.questions(pace) {
-            Err(e) if fatal(&e) => return Err(e),
-            Err(e) => say!("sync: questions: {e:#}"),
-            Ok(()) => {},
-        }
+        tolerate(self.questions(pace), "questions")?;
         let pull = sends || commands.contains(&Command::Pull);
         deletes
             .cloned()
@@ -604,14 +601,7 @@ impl Mirror {
             .try_for_each(|ticket| {
                 let cancelled = self.cancel(*ticket);
                 pace.asked((*ticket, true), Instant::now(), false);
-                match cancelled {
-                    Err(e) if fatal(&e) => Err(e),
-                    Err(e) => {
-                        say!("sync: cancel {ticket}: {e:#}");
-                        Ok(())
-                    },
-                    Ok(()) => Ok(()),
-                }
+                tolerate(cancelled, format_args!("cancel {ticket}")).map(drop)
             })?;
         listed
             .asking
@@ -626,15 +616,10 @@ impl Mirror {
                 let working = self.asked(*asked);
                 let busy = matches!(working, Ok(true));
                 pace.asked((asked.ticket, false), Instant::now(), busy);
-                match working {
-                    Err(e) if fatal(&e) => Err(e),
-                    Err(e) => {
-                        say!("sync: ask {asked}: {e:#}");
-                        self.refused(*asked, &e);
-                        Ok(())
-                    },
-                    Ok(_) => Ok(()),
-                }
+                let told = working
+                    .map(drop)
+                    .inspect_err(|e| self.refused(*asked, e));
+                tolerate(told, format_args!("ask {asked}")).map(drop)
             })
     }
 
@@ -671,13 +656,7 @@ impl Mirror {
         let waits = !lacks.is_empty();
         self.tell(Report::Backing(asked, waits));
         if waits {
-            match self.push(doc) {
-                Err(e) if fatal(&e) => return Err(e),
-                Err(e) => {
-                    say!("sync: push {doc}: {e:#}")
-                },
-                Ok(()) => {},
-            }
+            tolerate(self.push(doc), format_args!("push {doc}"))?;
             return Ok(false);
         }
         let state = match self
@@ -695,13 +674,8 @@ impl Mirror {
             JobState::Failed(_) | JobState::Cancelled => Ok(()),
             JobState::Running => Ok(()),
         };
-        match held {
-            Err(e) if fatal(&e) => return Err(e),
-            Err(e) => {
-                say!("sync: hold {asked}: {e:#}");
-                return Ok(false);
-            },
-            Ok(()) => {},
+        if !tolerate(held, format_args!("hold {asked}"))? {
+            return Ok(false);
         }
         self.tell(Report::Answered(asked, state));
         Ok(false)
@@ -1158,6 +1132,19 @@ fn fatal(e: &Error) -> bool {
         .downcast_ref::<Failing>()
         .is_some_and(|failing| failing.0 == FULL);
     lost(e) || denied || full || e.is::<Gone>()
+}
+
+/// Whether `done` went well; if not, says why, as of `what`, and passes over
+/// it, unless it ends the pass.
+fn tolerate(done: Result<()>, what: impl fmt::Display) -> Result<bool> {
+    let Err(e) = done else {
+        return Ok(true);
+    };
+    if fatal(&e) {
+        return Err(e);
+    }
+    say!("sync: {what}: {e:#}");
+    Ok(false)
 }
 
 /// Whether what failed with `e` is worth trying again as it is: the server

@@ -131,8 +131,6 @@ pub(crate) enum Id {
     /// first was.
     Drop,
     New,
-    /// The keyboard, between its keys.
-    Board,
     /// Everything outside the card and the panels.
     Outside,
     /// The card itself.
@@ -243,7 +241,7 @@ impl Editor {
     /// Applies a tap on widget `id`. A tap off the keyboard while a name
     /// is typed keeps the name, and does no more.
     pub(crate) fn tap(&mut self, id: Id) -> Upshot {
-        if self.typing.up() && !matches!(id, Id::Key(_) | Id::Board) {
+        if self.typing.up() && !matches!(id, Id::Key(_)) {
             self.typing.rest();
             return self.named();
         }
@@ -269,7 +267,7 @@ impl Editor {
                 Upshot::Drawn
             },
             Id::Close => Upshot::Close,
-            Id::Outside | Id::Board | Id::Card => Upshot::Drawn,
+            Id::Outside | Id::Card => Upshot::Drawn,
         }
     }
 
@@ -305,10 +303,6 @@ impl Editor {
         self.header(scene, (x + LIST + 2, y));
         self.library(scene, (x + LIST + 2 + MARGIN, y + LIBRARY));
         let wrap = |key| Id::Key(key).into();
-        if self.typing.up() {
-            let board = Area::sized(0, floor, size.0, size.1 - floor);
-            scene.target(Id::Board.into(), board);
-        }
         self.typing
             .view(scene, size, "Done", wrap);
     }

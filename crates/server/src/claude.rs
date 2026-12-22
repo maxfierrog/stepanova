@@ -193,7 +193,7 @@ impl Claude {
                     let text = reply
                         .into_string()
                         .unwrap_or_default();
-                    bail!("The model's API answered {code}: {text}")
+                    bail!(complaint(code, &text))
                 },
                 Err(other) => return Err(other.into()),
             }
@@ -284,6 +284,19 @@ fn passing(code: u16) -> bool {
     matches!(code, 408 | 409 | 429) || code >= 500
 }
 
+/// Why the API answered a request with status `code` and `body`, in its own
+/// words if it gives any.
+fn complaint(code: u16, body: &str) -> String {
+    let error = serde_json::from_str::<Value>(body).unwrap_or_default();
+    let why = error["error"]["message"]
+        .as_str()
+        .unwrap_or(body);
+    match code {
+        401 => format!("The server's API key was refused: {why}"),
+        _ => format!("The model's API answered {code}: {why}"),
+    }
+}
+
 /// Waits `wait`, failing at once if `stop` is set meanwhile.
 fn pause(wait: Duration, stop: &AtomicBool) -> Result<()> {
     let steps = (wait.as_millis() / STEP.as_millis()).max(1);
@@ -298,8 +311,9 @@ fn pause(wait: Duration, stop: &AtomicBool) -> Result<()> {
 
 /// The answer the event stream `events` carries, read until it ends, or
 /// until `stop` is set. It is an answer only if the stream ends where the
-/// model ended its turn, or at its length limit, cut short: a stream that
-/// breaks off, a declined question and an error event all fail.
+/// model ended its turn, or, cut short, at its length limit or at as much
+/// as the model can take in: a stream that breaks off, a declined question
+/// and an error event all fail.
 fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
     let mut said = Said::default();
     let heard = events
@@ -315,8 +329,15 @@ fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
     }
     match (said.stopped, said.ended.as_deref()) {
         (false, _) => unanswered("The answer broke off."),
-        (true, Some(end @ ("end_turn" | "max_tokens"))) => Ok(Completion {
-            cut: end == "max_tokens",
+        (
+            true,
+            Some(
+                end @ ("end_turn"
+                | "max_tokens"
+                | "model_context_window_exceeded"),
+            ),
+        ) => Ok(Completion {
+            cut: end != "end_turn",
             markdown: said.markdown,
             model: said.model,
             tokens,
@@ -379,7 +400,10 @@ impl Said {
             },
             Some("message_stop") => self.stopped = true,
             Some("error") => {
-                bail!("The model failed: {}", event["error"]["message"])
+                let why = event["error"]["message"]
+                    .as_str()
+                    .unwrap_or("it does not say why");
+                bail!("The model failed: {why}")
             },
             _ => {},
         }
@@ -419,6 +443,20 @@ mod test {
                 tier: Tier::Strongest,
             },
         }
+    }
+
+    #[test]
+    fn what_the_api_refuses_is_told_in_its_own_words() {
+        let body = r#"{"type":"error","error":{"type":"authentication_error",
+            "message":"invalid x-api-key"},"request_id":"req_1"}"#;
+        assert_eq!(
+            complaint(401, body),
+            "The server's API key was refused: invalid x-api-key"
+        );
+        assert_eq!(
+            complaint(502, "Bad gateway"),
+            "The model's API answered 502: Bad gateway"
+        );
     }
 
     #[test]

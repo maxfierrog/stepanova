@@ -765,7 +765,10 @@ impl Desk {
                     self.kit.cut = self.params();
                     self.sheet.retract(ports)
                 },
-                Prompt::Send => self.send(ports),
+                Prompt::Send => {
+                    let sent = self.send(ports)?;
+                    Some(self.attend(sent, ports, (size, i32::MAX)))
+                },
                 Prompt::Idle => None,
             },
             panels::Id::Undo => {
@@ -1002,13 +1005,15 @@ impl Desk {
         self.sheet.holds(doc)
     }
 
-    /// As [`Sheet::answered`], hearing why the question failed, if it did:
-    /// asked again, it is asked of the same tier.
+    /// As [`Sheet::answered`], hearing why the question failed, if it did,
+    /// and showing it on the `size` screen, unless the person has gone
+    /// half a screen from it: asked again, it is asked of the same tier.
     pub(crate) fn answered(
         &mut self,
         asked: &Asked,
         state: JobState,
         ports: &Ports,
+        size: (i32, i32),
     ) -> Option<(Area, Class)> {
         let why = match &state {
             JobState::Failed(why) => Some(why.clone()),
@@ -1018,13 +1023,32 @@ impl Desk {
         let damage = self
             .sheet
             .answered(asked, state, ports);
-        if why.is_some() && damage.is_some() {
-            self.kit.cut = params;
-        }
+        let failed = why.is_some();
         let doc = self.sheet.note.doc();
         let told = why.and_then(|why| Told::failed(why, doc, asked.turn));
         self.hear((asked.doc, asked.turn), told);
-        damage
+        let damage = damage?;
+        if !failed {
+            return Some(damage);
+        }
+        self.kit.cut = params;
+        Some(self.attend(damage, ports, (size, size.1 / 2)))
+    }
+
+    /// Arranges the session, `damage` done to it, and brings the sheet its
+    /// last question waits on, or failed with, into sight, as
+    /// [`Sheet::attend`] does. Returns the area to repaint for it all.
+    fn attend(
+        &mut self,
+        (area, class): (Area, Class),
+        ports: &Ports,
+        within: ((i32, i32), i32),
+    ) -> (Area, Class) {
+        let grown = self.arrange();
+        let area = grown.map_or(area, |(grown, _)| area.join(grown));
+        self.sheet
+            .attend(ports, within)
+            .unwrap_or((area, class))
     }
 
     /// As [`Sheet::prepare`].
@@ -3194,7 +3218,7 @@ pub(crate) mod test {
         desk.arrange();
         let why = JobState::Failed("No model is set up.".into());
         assert!(
-            desk.answered(&asked, why, &ports)
+            desk.answered(&asked, why, &ports, SIZE)
                 .is_some()
         );
         let told = &desk.heard[&asked.doc][&asked.turn];
@@ -3202,7 +3226,11 @@ pub(crate) mod test {
             told.holds(desk.sheet.note.doc(), asked.turn),
             "told"
         );
-        assert!(desk.arrange().is_some(), "and shown under it");
+        let Paper::Session(turns) = &desk.sheet.paper else {
+            panic!("a session");
+        };
+        let shown = turns.failed(&desk.sheet.note.view());
+        assert_eq!(shown.len(), 1, "and shown under it");
     }
 
     /// Answers every stamp and fork `tasks` asks for, with version "v":
@@ -3293,7 +3321,7 @@ pub(crate) mod test {
         prompt(&mut desk, &ports);
         let asked = waiting(&desk);
         let why = JobState::Failed("Overloaded.".into());
-        desk.answered(&asked, why, &ports);
+        desk.answered(&asked, why, &ports, SIZE);
         desk.arrange();
         let shown = match &desk.sheet.paper {
             Paper::Session(turns) => format!("{turns:?}"),
@@ -3306,6 +3334,69 @@ pub(crate) mod test {
         );
     }
 
+    /// The rows the sheet of `desk`'s last question, waiting or failed,
+    /// shows on.
+    fn rows(desk: &Desk) -> (i32, i32) {
+        let Paper::Session(turns) = &desk.sheet.paper else {
+            panic!("a session");
+        };
+        let view = desk.sheet.note.view();
+        let (_, top, _, foot) = turns
+            .told(&view)
+            .and_then(|area| area.bounds())
+            .expect("a sheet under the question");
+        (top, foot)
+    }
+
+    #[test]
+    fn a_question_sent_from_anywhere_shows_waiting_and_then_why_it_failed() {
+        [(2040, 0), (300, 1400), (300, 0)]
+            .into_iter()
+            .for_each(|(y, scrolled)| {
+                let (ports, _cmds, tasks) = ports();
+                let _trees = stamping(tasks);
+                let mut desk = session(&ports);
+                let line = drawn(&desk, (300, y), (900, y + 20));
+                desk.retire(1, line, &ports, SIZE);
+                let view = desk
+                    .sheet
+                    .note
+                    .view()
+                    .shift(0, scrolled);
+                desk.sheet.look(view);
+                prompt(&mut desk, &ports);
+                let (top, foot) = rows(&desk);
+                assert!(top > 0 && foot < SIZE.1, "waits: {top} to {foot}");
+                let why = JobState::Failed("Overloaded.".into());
+                let asked = waiting(&desk);
+                desk.answered(&asked, why, &ports, SIZE);
+                let (top, foot) = rows(&desk);
+                assert!(
+                    top > 0 && foot < SIZE.1,
+                    "failed: {top} to {foot}"
+                );
+            });
+    }
+
+    #[test]
+    fn one_looking_elsewhere_is_left_there_when_a_question_fails() {
+        let (ports, _cmds, tasks) = ports();
+        let _trees = stamping(tasks);
+        let mut desk = session(&ports);
+        cut(&mut desk, &ports);
+        prompt(&mut desk, &ports);
+        let away = desk
+            .sheet
+            .note
+            .view()
+            .shift(0, 4000);
+        desk.sheet.look(away);
+        let why = JobState::Failed("Overloaded.".into());
+        let asked = waiting(&desk);
+        desk.answered(&asked, why, &ports, SIZE);
+        assert_eq!(desk.sheet.note.view(), away);
+    }
+
     #[test]
     fn a_failure_is_not_told_again_once_sent_again_and_taken_back() {
         let (ports, _cmds, tasks) = ports();
@@ -3315,7 +3406,7 @@ pub(crate) mod test {
         desk.panel(panels::Id::Prompt, &ports, SIZE);
         let first = waiting(&desk);
         let why = JobState::Failed("Overloaded.".into());
-        desk.answered(&first, why, &ports);
+        desk.answered(&first, why, &ports, SIZE);
         desk.arrange();
         prompt(&mut desk, &ports);
         assert_ne!(waiting(&desk).ticket, first.ticket, "sent again");
@@ -3336,7 +3427,7 @@ pub(crate) mod test {
         desk.panel(panels::Id::Prompt, &ports, SIZE);
         let first = waiting(&desk);
         let why = JobState::Failed("No model is set up.".into());
-        desk.answered(&first, why, &ports);
+        desk.answered(&first, why, &ports, SIZE);
         desk.arrange();
         let failed = |desk: &Desk| match &desk.sheet.paper {
             Paper::Session(turns) => turns
@@ -3372,7 +3463,7 @@ pub(crate) mod test {
         prompt(&mut desk, &ports);
         let why = JobState::Failed("Overloaded.".into());
         let asked = waiting(&desk);
-        desk.answered(&asked, why, &ports);
+        desk.answered(&asked, why, &ports, SIZE);
         desk.arrange();
         let sheet = |desk: &Desk| match &desk.sheet.paper {
             Paper::Session(turns) => {

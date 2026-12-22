@@ -88,7 +88,7 @@ impl Service {
             return Ok(Response::Job(state));
         }
         let Some(agent) = &self.agent else {
-            let why = "No model is set up.";
+            let why = "The server has no API key, so it cannot answer.";
             return Ok(Response::refused(Again::Never, why));
         };
         let version = match self.whole(ask.version) {
@@ -225,6 +225,9 @@ impl Service {
             Ok(Err(e)) => JobState::Failed(format!("{e:#}")),
             Ok(Ok(answer)) => JobState::Done(answer),
         };
+        if let JobState::Failed(why) = &state {
+            eprintln!("stepanova-server: job {}: {why}", ask.ticket);
+        }
         let mut db = self.tables();
         locked(&self.running).remove(&ask.ticket);
         let running = matches!(

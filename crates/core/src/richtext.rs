@@ -17,6 +17,8 @@ use crate::codec::record;
 use crate::geom::Sp;
 use crate::hash::Hash;
 
+use std::num::NonZeroU32;
+
 /* CONSTANTS */
 
 const DEPTH: u8 = 16;
@@ -37,8 +39,8 @@ pub enum Block {
     List {
         /// Its items, each its own blocks.
         items: Vec<Vec<Block>>,
-        /// Whether they are numbered.
-        ordered: bool,
+        /// The number of the first, if they are numbered.
+        first: Option<NonZeroU32>,
     },
     /// Code, as written.
     Code {
@@ -209,9 +211,9 @@ impl Encode for Block {
                 w.put(text);
             },
             Block::Para(text) => tag(w, 1, text),
-            Block::List { items, ordered } => {
+            Block::List { items, first } => {
                 w.uint(2);
-                w.bool(*ordered);
+                w.uint(first.map_or(0, |first| u64::from(first.get())));
                 w.put(items);
             },
             Block::Quote(blocks) => tag(w, 3, blocks),
@@ -291,7 +293,7 @@ fn block(r: &mut Reader<'_>, depth: u8) -> Result<Block> {
         },
         1 => Block::Para(runs(r, depth + 1)?),
         2 => Block::List {
-            ordered: r.bool()?,
+            first: NonZeroU32::new(r.small()?),
             items: r.list(|r| blocks(r, depth + 1))?,
         },
         3 => Block::Quote(blocks(r, depth + 1)?),
@@ -396,7 +398,7 @@ mod test {
                     .into_iter()
                     .map(|text| vec![Block::Para(text)])
                     .collect(),
-                ordered: true,
+                first: NonZeroU32::new(3),
             },
             Block::Quote(vec![Block::Math(figure)]),
             Block::Code {
@@ -440,6 +442,21 @@ mod test {
             plain,
             "Title\nLet \u{fffc} be x\na\nb\n\u{fffc}\nfn f() {}\nh\nc\n\u{fffc}\n"
         );
+    }
+
+    #[test]
+    fn a_list_is_written_with_the_number_of_its_first_item() {
+        let written = |first| {
+            let mut w = Writer::new();
+            w.put(&Block::List {
+                first: NonZeroU32::new(first),
+                items: Vec::new(),
+            });
+            w.finish()
+        };
+        assert_eq!(written(0), [2, 0, 0], "not numbered");
+        assert_eq!(written(1), [2, 1, 0], "as numbered lists were");
+        assert_eq!(written(300), [2, 0xac, 2, 0], "from any number");
     }
 
     #[test]

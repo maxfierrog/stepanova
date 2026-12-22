@@ -692,9 +692,9 @@ impl App {
     /// failed, if it did.
     fn answered(&mut self, asked: &Asked, state: JobState) -> Damage {
         if self.desk.holds(asked.doc) {
-            let damage = self
-                .desk
-                .answered(asked, state, &self.ports);
+            let damage =
+                self.desk
+                    .answered(asked, state, &self.ports, self.size);
             return damage.filter(|_| self.view == View::Note);
         }
         let meta = self.shelf.filed(asked.doc)?;

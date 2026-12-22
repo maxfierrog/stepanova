@@ -18,6 +18,8 @@ use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
 use stepanova_core::richtext::Inline;
 
+use std::num::NonZeroU32;
+
 /* ENUMERATIONS */
 
 /// What a flow of blocks becomes once its tag closes.
@@ -59,7 +61,7 @@ enum Frame {
     /// A list's items.
     List {
         items: Vec<Vec<Block>>,
-        ordered: bool,
+        first: Option<NonZeroU32>,
     },
     /// Code, as written.
     Code { lang: String, text: String },
@@ -163,8 +165,8 @@ impl Builder<'_> {
                 role,
             } => self.flowed(flushed(blocks, loose), role),
             Frame::Runs { runs, mark } => self.marked(runs, mark),
-            Frame::List { items, ordered } => {
-                self.block(Block::List { items, ordered });
+            Frame::List { items, first } => {
+                self.block(Block::List { items, first });
             },
             Frame::Heading { runs, level } => {
                 self.block(Block::Heading { text: runs, level })
@@ -277,6 +279,15 @@ impl Builder<'_> {
     }
 }
 
+/// `start`, the number a list starts at, as it is stored: 1 if it is 0 or
+/// past what fits.
+fn counted(start: u64) -> NonZeroU32 {
+    u32::try_from(start)
+        .ok()
+        .and_then(NonZeroU32::new)
+        .unwrap_or(NonZeroU32::MIN)
+}
+
 /// The frame tag `tag` opens.
 fn opened(tag: Tag<'_>) -> Frame {
     match tag {
@@ -292,7 +303,7 @@ fn opened(tag: Tag<'_>) -> Frame {
             runs: Vec::new(),
         },
         Tag::List(start) => Frame::List {
-            ordered: start.is_some(),
+            first: start.map(counted),
             items: Vec::new(),
         },
         Tag::Paragraph | Tag::FootnoteDefinition(_) => flow(Role::Splice),
@@ -362,6 +373,24 @@ mod test {
     }
 
     #[test]
+    fn a_list_goes_on_from_the_number_it_starts_at() {
+        let firsts = |markdown: &str| -> Vec<Option<u32>> {
+            convert(markdown, &drawn)
+                .blocks
+                .iter()
+                .filter_map(|block| match block {
+                    Block::List { first, .. } => Some(first.map(u32::from)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let parted = "1. one\n\n```\ncode\n```\n\n2. two\n3. three\n";
+        assert_eq!(firsts(parted), [Some(1), Some(2)]);
+        assert_eq!(firsts("0. none\n"), [Some(1)], "never from zero");
+        assert_eq!(firsts("- one\n"), [None]);
+    }
+
+    #[test]
     fn markdown_becomes_the_supported_rich_text() {
         let markdown = "# Title\n\nSome *very **strong** words* and `code`, \
                         with $x^2$ and a [link](http://example.org).\n\n\
@@ -405,14 +434,14 @@ mod test {
                         vec![Block::Para(vec![text("one")])],
                         vec![Block::Para(vec![text("two")])],
                     ],
-                    ordered: false,
+                    first: None,
                 },
                 Block::List {
                     items: vec![vec![
                         Block::Para(vec![text("first")]),
                         Block::Quote(vec![Block::Para(vec![text("quoted")])]),
                     ]],
-                    ordered: true,
+                    first: Some(NonZeroU32::MIN),
                 },
                 Block::Code {
                     lang: "rust".into(),

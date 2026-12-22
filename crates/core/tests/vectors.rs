@@ -186,6 +186,13 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             arrange: Arrange::Column,
         }),
     };
+    let arranged = |arrange| Tree {
+        body: Body::Pdf(Pdf {
+            media: Hash::of(b"pdf"),
+            arrange,
+        }),
+        ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+    };
     let placed = Tree {
         place: Place::new(2, 3, point(-40, 1 << 20)).unwrap(),
         ..Tree::leaf(GlyphID(1), Body::Stroke(stroke()))
@@ -628,6 +635,11 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("lit profile", seal(&lit)),
         ("shelved profile", seal(&shelved)),
         ("sleeping profile", seal(&sleeping)),
+        ("pdf row tree", seal(&arranged(Arrange::Row))),
+        (
+            "pdf spreads tree",
+            seal(&arranged(Arrange::Spreads)),
+        ),
     ]
 }
 
@@ -658,9 +670,9 @@ fn vectors() -> Vec<(&'static str, &'static str, &'static str)> {
 /// The bytes the decoder for `name`'s kind writes back for `bytes`.
 fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     match name {
-        "note tree" | "pdf tree" | "placed tree" | "portal tree"
-        | "raster tree" | "session tree" | "unknown tree"
-        | "unread reply tree" => open::<Tree>(bytes)
+        "note tree" | "pdf tree" | "pdf row tree" | "pdf spreads tree"
+        | "placed tree" | "portal tree" | "raster tree" | "session tree"
+        | "unknown tree" | "unread reply tree" => open::<Tree>(bytes)
             .ok()
             .map(|v| seal(&v)),
         "insert" | "remove" | "batch" | "set" | "send" => open::<Edit>(bytes)

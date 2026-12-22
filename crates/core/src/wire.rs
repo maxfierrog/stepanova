@@ -1224,7 +1224,7 @@ mod test {
         };
         let messages = [
             Message::Request(Request::Hello(hello(
-                PROTOCOL,
+                (2, 4),
                 vec![(Kind::Tree, 1)],
             ))),
             Message::Request(Request::Have(vec![a, b])),
@@ -1315,7 +1315,7 @@ mod test {
             Message::Response(Response::refused(Again::Never, "no")),
             Message::Response(Response::refused(Again::Allowed, "no")),
             Message::Response(Response::Hello(hello(
-                PROTOCOL,
+                (2, 4),
                 vec![(Kind::Tree, 1)],
             ))),
         ];
@@ -1325,6 +1325,18 @@ mod test {
                 let again = open::<Message>(&seal(message)).unwrap();
                 assert_eq!(&again, message);
             });
+        let hex = |message| -> String {
+            seal(message)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
+        let written: Vec<String> = messages.iter().map(hex).collect();
+        let pinned: Vec<&str> = PINNED.lines().collect();
+        assert_eq!(
+            written, pinned,
+            "what a peer of another build reads"
+        );
         let kinds: BTreeSet<u8> = messages.iter().map(kind).collect();
         assert_eq!(
             kinds,
@@ -1332,6 +1344,10 @@ mod test {
             "every kind is listed"
         );
     }
+
+    /// Each message of the round trip, encoded, in hex, one per line. A line
+    /// changes only with the protocol: a peer of another build reads these.
+    const PINNED: &str = include_str!("../tests/messages.txt");
 
     /// How many kinds of message there are.
     const KINDS: u8 = 23;

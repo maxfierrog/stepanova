@@ -213,12 +213,21 @@ impl Root {
     }
 
     /// The tag its root body is written with.
-    fn tag(self) -> u64 {
+    pub(crate) fn tag(self) -> u64 {
         match self {
             Root::Session => 8,
             Root::Canvas => 0,
             Root::Pdf => 2,
         }
+    }
+
+    /// The root whose body's tag is next in `r`.
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Root> {
+        let tag = r.uint()?;
+        [Root::Session, Root::Canvas, Root::Pdf]
+            .into_iter()
+            .find(|root| root.tag() == tag)
+            .ok_or(Error::Range)
     }
 }
 
@@ -520,10 +529,7 @@ fn last(bytes: &[u8]) -> Option<Last> {
 }
 
 fn root(bytes: &[u8]) -> Option<Root> {
-    let tag = Reader::new(bytes).uint().ok()?;
-    [Root::Session, Root::Canvas, Root::Pdf]
-        .into_iter()
-        .find(|root| root.tag() == tag)
+    Root::read(&mut Reader::new(bytes)).ok()
 }
 
 fn synced(bytes: &[u8]) -> Option<Synced> {

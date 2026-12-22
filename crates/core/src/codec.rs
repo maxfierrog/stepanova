@@ -30,7 +30,7 @@ use crate::hash::Hash;
 /// kind of document an entry is; 13, the profile's model parameters; 14,
 /// the version a pending question was sent from; 15, the frames kept for
 /// glyphs, rich text and selectors of kinds added after the format froze.
-pub const REVISION: u32 = 17;
+pub const REVISION: u32 = 18;
 
 const CRITICAL: u16 = 1;
 

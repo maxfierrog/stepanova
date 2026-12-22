@@ -55,6 +55,7 @@ use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Docked;
 use stepanova_core::profile::Hand;
+use stepanova_core::profile::Layout;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
@@ -497,6 +498,22 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         uses: BTreeMap::from([(DocID::new([7; 16]), 1)]),
         ..profile.clone()
     };
+    let laid = Profile {
+        layouts: vec![
+            Layout {
+                panels: vec![Docked {
+                    items: vec![1, 2, 3, 4, 8, 9],
+                    edge: 1,
+                }],
+                root: Root::Canvas,
+            },
+            Layout {
+                panels: Vec::new(),
+                root: Root::Session,
+            },
+        ],
+        ..profile.clone()
+    };
     let asking = Profile {
         settings: Settings {
             asks: Params {
@@ -556,6 +573,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("unread reply tree", seal(&unread)),
         ("left-handed profile", seal(&left)),
         ("preset profile", seal(&preset)),
+        ("arranged profile", seal(&laid)),
     ]
 }
 
@@ -567,7 +585,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 17;
+const PINNED: u32 = 18;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -601,7 +619,8 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         "profile"
         | "asking profile"
         | "left-handed profile"
-        | "preset profile" => { open::<Profile>(bytes) }
+        | "preset profile"
+        | "arranged profile" => { open::<Profile>(bytes) }
             .ok()
             .map(|v| seal(&v)),
         "buffer" => open::<Buffer>(bytes)

@@ -6,6 +6,7 @@
 //! writes for what it read, an edit's inverse restores the tree, and every
 //! edit a document accepts leaves a tree that loads back as it is.
 
+use proptest::collection::btree_map;
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -55,8 +56,11 @@ use crate::portal::Origin;
 use crate::portal::Portal;
 use crate::portal::Stamped;
 use crate::profile::Clock;
+use crate::profile::Docked;
 use crate::profile::Hand;
+use crate::profile::Layout;
 use crate::profile::Open;
+use crate::profile::Preset;
 use crate::profile::Profile;
 use crate::profile::Settings;
 use crate::richtext::Block;
@@ -392,8 +396,26 @@ fn profile() -> impl Strategy<Value = Profile> {
         tier: Tier::ALL[tier],
     });
     let hand = prop_oneof![Just(Hand::Right), Just(Hand::Left)];
-    (open(), open(), clock, asks, hand).prop_map(
-        |(thumbs, open, clock, asks, hand)| Profile {
+    let panels = || {
+        let items = vec(any::<u16>(), 0..6);
+        let docked = (any::<u8>(), items)
+            .prop_map(|(edge, items)| Docked { items, edge });
+        vec(docked, 0..4)
+    };
+    let preset = (any::<u16>(), ".{0,12}", panels())
+        .prop_map(|(id, name, panels)| Preset { panels, name, id });
+    let layout = (0..3usize, panels()).prop_map(|(root, panels)| Layout {
+        root: [Root::Canvas, Root::Pdf, Root::Session][root],
+        panels,
+    });
+    let uses = btree_map(
+        any::<[u8; 16]>().prop_map(DocID::new),
+        any::<u16>(),
+        0..4,
+    );
+    let made = (vec(preset, 0..4), vec(layout, 0..4), uses);
+    (open(), open(), clock, asks, hand, made).prop_map(
+        |(thumbs, open, clock, asks, hand, made)| Profile {
             settings: Settings {
                 thumbs,
                 open,
@@ -402,7 +424,9 @@ fn profile() -> impl Strategy<Value = Profile> {
                 hand,
             },
             ext: Ext::default(),
-            ..Profile::default()
+            presets: made.0,
+            layouts: made.1,
+            uses: made.2,
         },
     )
 }

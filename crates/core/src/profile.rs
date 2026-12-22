@@ -7,7 +7,8 @@
 //! when absent, and tags written by a newer build are kept when an older
 //! one rewrites the profile. A setting whose value this build
 //! does not know, which a newer build may write, reads as its default, so
-//! one such value never costs the rest.
+//! one such value never costs the rest. Arrangements of panels this build
+//! cannot read are kept as they were too, until the person makes others.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +22,7 @@ use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
 use crate::hash::DocID;
+use crate::meta::Root;
 use crate::session::Effort;
 use crate::session::Params;
 use crate::session::Tier;
@@ -34,6 +36,7 @@ const EFFORT: u16 = 8;
 const HAND: u16 = 10;
 const PRESETS: u16 = 12;
 const USES: u16 = 14;
+const LAYOUTS: u16 = 16;
 
 /* ENUMERATIONS */
 
@@ -73,8 +76,11 @@ pub enum Open {
 /// The device's state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Profile {
+    /// How the person arranged the panels of all documents of a kind, for
+    /// each kind they did; the others are arranged as the device has them.
+    pub layouts: Vec<Layout>,
     /// The preset each document uses, by its id, for those that use one;
-    /// the others use the default for their kind.
+    /// the others are arranged as all of their kind.
     pub uses: BTreeMap<DocID, u16>,
     /// The presets the person made.
     pub presets: Vec<Preset>,
@@ -94,6 +100,15 @@ pub struct Preset {
     pub name: String,
     /// What documents call it by.
     pub id: u16,
+}
+
+/// How the person arranged the panels of all documents of a kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    /// The panels.
+    pub panels: Vec<Docked>,
+    /// The kind.
+    pub root: Root,
 }
 
 /// A panel as a preset keeps it: the edge it docks to and its items, in
@@ -175,6 +190,10 @@ impl Encode for Profile {
             false => ext.with(USES, uses(&self.uses)),
             true => ext,
         };
+        let ext = match self.layouts.is_empty() {
+            false => ext.with(LAYOUTS, layouts(&self.layouts)),
+            true => ext,
+        };
         w.put(&ext);
     }
 }
@@ -214,50 +233,47 @@ impl Decode for Profile {
             clock,
             hand,
         };
-        let presets = ext
-            .get(PRESETS)
-            .and_then(|bytes| arranged(bytes).ok())
-            .unwrap_or_default();
-        let uses = ext
-            .get(USES)
-            .and_then(|bytes| used(bytes).ok())
-            .unwrap_or_default();
+        let ext = ext
+            .without(THUMBS)
+            .without(OPEN)
+            .without(TIER)
+            .without(EFFORT)
+            .without(HAND);
+        let (presets, ext) = taken(ext, PRESETS, arranged);
+        let (layouts, ext) = taken(ext, LAYOUTS, laid);
+        let (uses, ext) = taken(ext, USES, used);
         Ok(Profile {
-            ext: ext
-                .without(THUMBS)
-                .without(OPEN)
-                .without(TIER)
-                .without(EFFORT)
-                .without(HAND)
-                .without(PRESETS)
-                .without(USES),
             settings,
             presets,
+            layouts,
             uses,
+            ext,
         })
     }
 }
 
+/// What `read` makes of `tag` in `ext`, and `ext` without it; or, if it
+/// cannot be read whole, nothing, and `ext` as it is, the tag kept.
+fn taken<T: Default>(
+    ext: Ext,
+    tag: u16,
+    read: fn(&[u8]) -> Result<T>,
+) -> (T, Ext) {
+    match ext.get(tag).map(read) {
+        Some(Ok(value)) => (value, ext.without(tag)),
+        Some(Err(_)) | None => (T::default(), ext),
+    }
+}
+
 /// The bytes of `PRESETS`: the count, then each preset's id, name and
-/// panels, each panel its edge and its items.
+/// panels.
 fn presets(presets: &[Preset]) -> Vec<u8> {
     let mut w = Writer::new();
     w.uint(presets.len() as u64);
     presets.iter().for_each(|preset| {
         w.uint(u64::from(preset.id));
         w.str(&preset.name);
-        w.uint(preset.panels.len() as u64);
-        preset
-            .panels
-            .iter()
-            .for_each(|panel| {
-                w.uint(u64::from(panel.edge));
-                w.uint(panel.items.len() as u64);
-                panel
-                    .items
-                    .iter()
-                    .for_each(|item| w.uint(u64::from(*item)));
-            });
+        put(&mut w, &preset.panels);
     });
     w.finish()
 }
@@ -270,10 +286,7 @@ fn arranged(bytes: &[u8]) -> Result<Vec<Preset>> {
         .map(|_| {
             let id = small(r.uint()?)?;
             let name = r.str()?;
-            let panels = r.count()?;
-            let panels = (0..panels)
-                .map(|_| docked(&mut r))
-                .collect::<Result<Vec<Docked>>>()?;
+            let panels = panels(&mut r)?;
             Ok(Preset { panels, name, id })
         })
         .collect::<Result<Vec<Preset>>>()?;
@@ -281,7 +294,55 @@ fn arranged(bytes: &[u8]) -> Result<Vec<Preset>> {
     Ok(presets)
 }
 
-/// One panel of a preset, as `PRESETS` holds it.
+/// The bytes of `LAYOUTS`: the count, then each kind's root body tag and
+/// panels.
+fn layouts(layouts: &[Layout]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.uint(layouts.len() as u64);
+    layouts.iter().for_each(|layout| {
+        w.uint(layout.root.tag());
+        put(&mut w, &layout.panels);
+    });
+    w.finish()
+}
+
+/// The layouts the bytes of `LAYOUTS` hold.
+fn laid(bytes: &[u8]) -> Result<Vec<Layout>> {
+    let mut r = Reader::new(bytes);
+    let count = r.count()?;
+    let layouts = (0..count)
+        .map(|_| {
+            let root = Root::read(&mut r)?;
+            let panels = panels(&mut r)?;
+            Ok(Layout { panels, root })
+        })
+        .collect::<Result<Vec<Layout>>>()?;
+    r.end()?;
+    Ok(layouts)
+}
+
+/// Writes a count of `panels`, then each one's edge and items.
+fn put(w: &mut Writer, panels: &[Docked]) {
+    w.uint(panels.len() as u64);
+    panels.iter().for_each(|panel| {
+        w.uint(u64::from(panel.edge));
+        w.uint(panel.items.len() as u64);
+        panel
+            .items
+            .iter()
+            .for_each(|item| w.uint(u64::from(*item)));
+    });
+}
+
+/// The panels `put` wrote.
+fn panels(r: &mut Reader<'_>) -> Result<Vec<Docked>> {
+    let count = r.count()?;
+    (0..count)
+        .map(|_| docked(r))
+        .collect()
+}
+
+/// One panel, as `put` wrote it.
 fn docked(r: &mut Reader<'_>) -> Result<Docked> {
     let edge = u8::try_from(r.uint()?).map_err(|_| Error::Range)?;
     let count = r.count()?;
@@ -355,10 +416,42 @@ mod test {
                 name: "Lecture notes".into(),
                 id: 3,
             }],
+            layouts: vec![Layout {
+                panels: Vec::new(),
+                root: Root::Session,
+            }],
             uses: BTreeMap::from([(DocID::new([5; 16]), 3)]),
             settings,
         };
         assert_eq!(open::<Profile>(&seal(&profile)), Ok(profile));
+    }
+
+    #[test]
+    fn arrangements_that_cannot_be_read_are_kept_until_others_are_made() {
+        let odd = vec![9, 9, 9];
+        let profile = Profile {
+            ext: Ext::default()
+                .with(PRESETS, odd.clone())
+                .with(LAYOUTS, odd.clone()),
+            ..Profile::default()
+        };
+        let mut read = open::<Profile>(&seal(&profile)).unwrap();
+        assert!(read.presets.is_empty());
+        read.settings.hand = Hand::Left;
+        let again = open::<Profile>(&seal(&read)).unwrap();
+        assert_eq!(
+            again.ext.get(PRESETS),
+            Some(odd.as_slice()),
+            "kept"
+        );
+        read.presets.push(Preset {
+            panels: Vec::new(),
+            name: "Mine".into(),
+            id: 1,
+        });
+        let again = open::<Profile>(&seal(&read)).unwrap();
+        assert_eq!(again.presets, read.presets, "made anew");
+        assert_eq!(again.ext.get(LAYOUTS), Some(odd.as_slice()));
     }
 
     #[test]

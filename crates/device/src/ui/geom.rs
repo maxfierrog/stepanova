@@ -119,19 +119,30 @@ impl Facing {
         panel: (i32, i32),
     ) -> (Area, Vec<u32>) {
         let turned = self.area(area, panel);
-        let (Some((ax, ay, ..)), Some((x0, y0, x1, y1))) =
+        let (Some((ax, ay, ..)), Some((x0, y0, ..))) =
             (area.bounds(), turned.bounds())
         else {
             return (turned, Vec::new());
         };
         let width = area.size().0;
-        let pixels = (y0..=y1)
-            .flat_map(|y| (x0..=x1).map(move |x| Point::new(x, y)))
-            .map(|p| {
-                let s = self.screen(p, panel);
-                src[((s.y - ay) * width + s.x - ax) as usize]
-            })
-            .collect();
+        let at = |x, y| {
+            let on = self.screen(Point::new(x, y), panel);
+            (on.y - ay) * width + on.x - ax
+        };
+        let (wide, tall) = turned.size();
+        let mut pixels = vec![0; (wide * tall) as usize];
+        pixels
+            .chunks_mut(wide as usize)
+            .zip(y0..)
+            .for_each(|(row, y)| {
+                let (from, next) = (at(x0, y), at(x0 + 1, y));
+                let step = (next - from) as isize;
+                row.iter_mut()
+                    .zip(0..)
+                    .for_each(|(pixel, n)| {
+                        *pixel = src[(from as isize + n * step) as usize];
+                    });
+            });
         (turned, pixels)
     }
 }

@@ -150,11 +150,13 @@ impl<'a> Pixels<'a> {
             let start = ((y - ay) * width + x0 - ax) as usize;
             let from = &src[start..start + (x1 - x0 + 1) as usize];
             let to = self.span(y, x0, x1);
-            let (row, span) = differ(to, from);
+            let Some((first, last)) = differ(to, from) else {
+                return (most, changed);
+            };
+            let row = holds(&to[first..=last]);
             to.copy_from_slice(from);
-            let span = span.map_or(Area::default(), |(first, last)| {
-                Area::sized(x0 + first as i32, y, (last - first + 1) as i32, 1)
-            });
+            let (first, last) = (x0 + first as i32, x0 + last as i32);
+            let span = Area::new(first, y, last, y);
             (most.max(row), changed.join(span))
         });
         (before.max(self.palette(changed)), changed)
@@ -177,12 +179,7 @@ impl<'a> Pixels<'a> {
             return Palette::Mono;
         };
         (y0..=y1)
-            .filter_map(|y| {
-                self.span(y, x0, x1)
-                    .iter()
-                    .map(|p| kind(*p))
-                    .max()
-            })
+            .map(|y| holds(self.span(y, x0, x1)))
             .max()
             .unwrap_or(Palette::Mono)
     }
@@ -287,28 +284,40 @@ fn darken(pixel: u32, color: u32) -> u32 {
         })
 }
 
-/// The most the pixels of `old` that `new` changes held, and where the
-/// first and last of them are.
-fn differ(old: &[u32], new: &[u32]) -> (Palette, Option<(usize, usize)>) {
-    old.iter()
+/// Where the first and the last of the pixels are that `new` changes in
+/// `old`, if it changes any: most rows change none, which comparing them
+/// whole tells at once.
+fn differ(old: &[u32], new: &[u32]) -> Option<(usize, usize)> {
+    if old == new {
+        return None;
+    }
+    let differs = |(a, b): (&u32, &u32)| (a ^ b) & COLOR != 0;
+    let first = old
+        .iter()
         .zip(new)
-        .enumerate()
-        .filter(|(_, (a, b))| (**a ^ **b) & COLOR != 0)
-        .fold(
-            (Palette::Mono, None),
-            |(most, span), (i, (a, _))| {
-                let span = span.map_or((i, i), |(first, _)| (first, i));
-                (most.max(kind(*a)), Some(span))
-            },
-        )
+        .position(differs)?;
+    let last = old
+        .iter()
+        .zip(new)
+        .rposition(differs)?;
+    Some((first, last))
 }
 
-fn kind(pixel: u32) -> Palette {
-    let [b, g, r, _] = pixel.to_le_bytes();
-    match (pixel & COLOR, r == g && g == b) {
-        (0 | COLOR, _) => Palette::Mono,
-        (_, true) => Palette::Gray,
-        (_, false) => Palette::Color,
+/// The most `pixels` hold, told without a branch for each, so that many
+/// are looked at together.
+fn holds(pixels: &[u32]) -> Palette {
+    let (hue, tone) = pixels
+        .iter()
+        .map(|pixel| pixel & COLOR)
+        .fold((0, false), |(hue, tone), color| {
+            let grey = (color & 0xff) * 0x0001_0101;
+            let mono = (color == 0) | (color == COLOR);
+            (hue | (color ^ grey), tone | !mono)
+        });
+    match (hue, tone) {
+        (0, false) => Palette::Mono,
+        (0, true) => Palette::Gray,
+        _ => Palette::Color,
     }
 }
 
@@ -319,6 +328,58 @@ fn isqrt(n: i32) -> i32 {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use crate::ui::geom::Facing;
+    use std::time::Instant;
+
+    #[test]
+    fn a_row_holds_the_most_of_its_pixels() {
+        let (grey, red) = (0xff80_8080, 0xffd9_3a2b);
+        let rows: [(&[u32], Palette); 5] = [
+            (&[BLACK, WHITE, 0x0000_0000], Palette::Mono),
+            (&[BLACK, grey, WHITE], Palette::Gray),
+            (&[grey, red, WHITE], Palette::Color),
+            (&[0xffff_ff00], Palette::Color),
+            (&[], Palette::Mono),
+        ];
+        rows.into_iter()
+            .for_each(|(row, most)| assert_eq!(holds(row), most, "{row:x?}"));
+        let old = [WHITE, BLACK, WHITE, BLACK];
+        assert_eq!(differ(&old, &old), None);
+        let clear = old.map(|pixel| pixel & COLOR);
+        assert_eq!(differ(&old, &clear), None, "alike to the eye");
+        let new = [WHITE, WHITE, WHITE, WHITE];
+        assert_eq!(differ(&old, &new), Some((1, 3)));
+    }
+
+    #[test]
+    #[ignore = "a measure, not a test: run it in a release build"]
+    fn how_long_a_page_takes() {
+        let (w, h) = (1620, 2160);
+        let area = Area::sized(0, 0, w, h);
+        let page = |shift: usize| -> Vec<u32> {
+            (0..(w * h) as usize)
+                .map(|n| if (n / 7 + shift) % 23 < 3 { BLACK } else { WHITE })
+                .collect()
+        };
+        let (one, two) = (page(0), page(5));
+        let mut data = one.clone();
+        let mut laid = |src: &[u32]| {
+            let since = Instant::now();
+            Pixels::new(&mut data, w as usize, area).blit(area, src);
+            since.elapsed()
+        };
+        let changed = laid(&two);
+        let same = laid(&two);
+        let since = Instant::now();
+        let wide = Area::sized(0, 0, h, w);
+        let turned = Facing::Right.pixels(wide, &one, (w, h));
+        println!(
+            "another page {changed:?}, the same {same:?}, turned {:?}: {}",
+            since.elapsed(),
+            turned.1.len()
+        );
+    }
 
     #[test]
     fn a_segment_stamps_what_shows_of_it_however_long_it_is() {

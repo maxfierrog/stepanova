@@ -747,7 +747,7 @@ impl App {
     /// chooses; and elsewhere it is a tap.
     fn press(&mut self, at: Point) -> Damage {
         if let Some(edge) = self.paneled(at) {
-            return self.hold(edge, at, false);
+            return self.hold(edge, (at, at), false);
         }
         match self.hit(at) {
             Some(Id::Library(id)) => {
@@ -780,7 +780,7 @@ impl App {
     fn dragging(&mut self, from: Point, to: Point) -> Damage {
         let held = self.grip.map(|grip| grip.edge);
         if let Some(edge) = held.or_else(|| self.gripped(from)) {
-            return self.hold(edge, to, true);
+            return self.hold(edge, (from, to), true);
         }
         if self.enters(from, to) {
             self.clear();
@@ -796,19 +796,21 @@ impl App {
         beside && (to.x - from.x).abs() > (to.y - from.y).abs()
     }
 
-    /// Holds the panel on `edge`, the finger at `at`: every panel shows its
-    /// place alone, and once it moved, an outline of the one in hand goes
-    /// with the finger.
-    fn hold(&mut self, edge: Edge, at: Point, moved: bool) -> Damage {
+    /// Holds the panel on `edge`, which the finger, now at `at`, took hold
+    /// of at `from`: every panel shows its place alone, and once it moved,
+    /// an outline of the one in hand goes with the finger.
+    fn hold(
+        &mut self,
+        edge: Edge,
+        (from, at): (Point, Point),
+        moved: bool,
+    ) -> Damage {
         self.grip = Some(Grip { edge, moved, at });
         self.desk
-            .carry(Some((edge, moved.then_some(at))));
-        let (w, h) = self
-            .desk
-            .framed(edge, self.size)?
-            .size();
+            .carry(Some((edge, moved.then_some((from, at)))));
+        let frame = self.desk.framed(edge, self.size)?;
         if moved {
-            let area = Area::sized(at.x - w / 2, at.y - h / 2, w, h);
+            let area = frame.shift(at.x - from.x, at.y - from.y);
             self.outline(area, Cue::Sheet);
         }
         None
@@ -861,15 +863,16 @@ impl App {
             .filter(|_| grip || self.desk.editing())
     }
 
-    /// Docks the panel a drag from `from` to `to` moved by its grip, if it
-    /// did; whether it did, and what to repaint.
+    /// Moves the panel a drag from `from` to `to` moved by its grip along
+    /// its edge, or docks it to another, if it did; whether it did, and what
+    /// to repaint.
     fn dock(&mut self, from: Point, to: Point) -> Option<Damage> {
         self.clear();
         let held = self.loosen().map(|grip| grip.edge);
         let edge = held.or_else(|| self.gripped(from))?;
         let Some(panels) = self
             .desk
-            .docked(edge, to, self.size)
+            .docked(edge, (from, to), self.size)
         else {
             return Some(None);
         };

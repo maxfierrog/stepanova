@@ -193,7 +193,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 24. It is bumped by every change to any encoder, and
+`codec::REVISION` is 25. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -230,8 +230,10 @@ keep. The store's `FORMAT` line carries it.
 | 23       | a section of hidden documents (`Profile` `SHELVES`)         |
 | 24       | the library's pages, each divided upright, sideways or both |
 |          | (`Profile` `PAGES`, in place of `SHELVES`)                  |
+| 25       | how far along its edge a panel is (`Profile` `PRESETS`,     |
+|          | `LAYOUTS`)                                                  |
 
-The device store opens revisions 1 to 23 unchanged (`READS` in
+The device store opens revisions 1 to 24 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -769,9 +771,12 @@ value reads as the right. Panels keep to the other side.
 (`str`), and its panels. `LAYOUTS` holds how the person arranged the
 panels of all documents of a kind: a `uint` count, then for each its
 root body tag (`uint`: 0 note, 2 PDF, 8 session) and its panels. Panels
-are a `uint` count, then for each its edge (`uint`, 0 left, 1 right, 2
-top, as the design docks it for a right hand) and a `uint` count of
-items, each a `uint`: 1 pen, 2 highlighter, 3 eraser, 4 paste, 5 lasso, 6
+are a `uint` count, then for each a `uint` of where it is and a `uint`
+count of items. The low two bits of where it is are its edge: 0 left, 1
+right, 2 top, as the design docks it for a right hand. The bits above
+them are 0 for a panel where the design puts it, or one more than how far
+along the edge it is, from the top or the left, in thousandths of the
+room it has to move (at most 65535). Each item is a `uint`: 1 pen, 2 highlighter, 3 eraser, 4 paste, 5 lasso, 6
 rectangle, 7 cutoff, 8 undo, 9 redo, 10 versions, 11 send, 12 outline, 13
 page, 14 separator, 15 first page, 16 previous, 17 next, 18 last. Codes
 and edges a device does not know are left out. `USES` holds the preset each document wears: a `uint`
@@ -921,16 +926,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 24:
+revision, `blake3`, and a newline. At revision 25:
 
 ```
-stepanova-store 1 24 blake3
+stepanova-store 1 25 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-23 | rewritten for 24, then opens |
+| the line for a revision in `READS`, 1-24 | rewritten for 25, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 

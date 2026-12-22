@@ -524,10 +524,12 @@ fn samples() -> Vec<Sample> {
             panels: vec![
                 Docked {
                     items: vec![1, 2, 3, 4],
+                    place: None,
                     edge: 0,
                 },
                 Docked {
                     items: vec![8, 9, 5, 6, 10],
+                    place: None,
                     edge: 2,
                 },
             ],
@@ -542,6 +544,7 @@ fn samples() -> Vec<Sample> {
             Layout {
                 panels: vec![Docked {
                     items: vec![1, 2, 3, 4, 8, 9],
+                    place: None,
                     edge: 1,
                 }],
                 root: Root::Canvas,
@@ -551,6 +554,17 @@ fn samples() -> Vec<Sample> {
                 root: Root::Session,
             },
         ],
+        ..profile.clone()
+    };
+    let slid = Profile {
+        layouts: vec![Layout {
+            panels: vec![Docked {
+                items: vec![1, 2, 3, 4],
+                place: Some(250),
+                edge: 0,
+            }],
+            root: Root::Canvas,
+        }],
         ..profile.clone()
     };
     let zoned = Profile {
@@ -679,6 +693,7 @@ fn samples() -> Vec<Sample> {
         sample("pdf spreads tree", &arranged(Arrange::Spreads)),
         sample("hiding profile", &hiding),
         sample("paged profile", &paged),
+        sample("slid profile", &slid),
     ]
 }
 
@@ -690,7 +705,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 24;
+const PINNED: u32 = 25;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");

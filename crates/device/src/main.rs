@@ -21,12 +21,16 @@ mod canvas {
     pub(crate) mod pages;
     pub(crate) mod paper;
     pub(crate) mod panels;
+    mod pick;
     pub(crate) mod preview;
+    mod quote;
     pub(crate) mod reading;
     mod rub;
     pub(crate) mod selection;
     pub(crate) mod session;
     pub(crate) mod sheet;
+    mod tabs;
+    pub(crate) mod trail;
 }
 mod library {
     pub(crate) mod about;

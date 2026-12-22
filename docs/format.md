@@ -135,6 +135,7 @@ Defined tags:
 | `Tree`    | 2   | `PLACE`  | `Place`                            |
 | `Refs`    | 2   | `BASE`   | `raw 32`, a hash                   |
 | `Mint`    | 2   | `PRINT`  | `raw 32`, a `Print`                |
+| `Link`    | 2   | `OWNER`  | `GlyphID`                          |
 | `Meta`    | 2   | `HIDDEN` | empty                              |
 | `Meta`    | 4   | `LOCKED` | empty                              |
 | `Meta`    | 6   | `PAGES`  | `uint32`                           |
@@ -193,7 +194,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 25. It is bumped by every change to any encoder, and
+`codec::REVISION` is 26. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -232,8 +233,10 @@ keep. The store's `FORMAT` line carries it.
 |          | (`Profile` `PAGES`, in place of `SHELVES`)                  |
 | 25       | how far along its edge a panel is (`Profile` `PRESETS`,     |
 |          | `LAYOUTS`)                                                  |
+| 26       | quotations (`Highlight` in a `Snap`), and the page or turn  |
+|          | a link is on (`Link` `OWNER`)                               |
 
-The device store opens revisions 1 to 24 unchanged (`READS` in
+The device store opens revisions 1 to 25 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -477,7 +480,9 @@ from the origin at pressure 0. Full pressure is 65535. Decoding refuses:
 | linked | `bool`    |                                 |
 | ext    | `ext`     | no defined tags; dropped        |
 
-Any other form is `Range`.
+Any other form is `Range`. The mask's first shape is the one that selected
+what the snap holds, and cuts its rasters; one after it, a rectangle, is
+there when something in the snap reaches out of the first, and holds it all.
 
 ### Origin
 
@@ -525,7 +530,7 @@ anything in it, is held anywhere and taken nowhere.
 | --------- | ------------------------------------------ |
 | `Canvas`  | `Stroke`, `Portal`                         |
 | `Page`    | `Stroke`, `Portal`, `Highlight`            |
-| `Snap`    | `Stroke`, `Portal`, `Raster`               |
+| `Snap`    | `Stroke`, `Portal`, `Raster`, `Highlight`  |
 | `Pdf`     | `Page`                                     |
 | `Portal`  | `Snap` as kid 0 only, `Stroke` after it    |
 | `Session` | `Turn`                                     |
@@ -567,6 +572,10 @@ or failed, it returns to that cut and then to open (one batch of two
   apart as U+FFFC then `\n`. A run's plain text is its text, a formula
   in it being U+FFFC; emphasis and strength add nothing. The vectors pin
   the sample reply's plain text.
+- A highlight in a snap has no quads. It is the words a quotation keeps as
+  text; the snap's raster shows them.
+- No glyph lies more than 63 below the root. An edit that would put one
+  there is refused.
 - A `Snap` is never inserted or removed by itself. Nothing in a linked
   portal's snap is inserted or removed.
 
@@ -731,9 +740,10 @@ Card fields are named by bits of a `uint16`, which are not extension tags:
 | Field | Encoding | Notes                                          |
 | ----- | -------- | ---------------------------------------------- |
 | path  | `Path`   | what the link shows, in which source           |
-| frame | `Rect`   | its mask's bounds, in the space of the root    |
+| frame | `Rect`   | its mask's bounds, in the space of its owner   |
 | when  | `Stamp`  | when it was taken                              |
-| ext   | `ext`    | no defined tags; dropped                       |
+| ext   | `ext`    | `OWNER`, the page or the turn it is on, absent |
+|       |          | for the root; others dropped                   |
 
 ## Selection buffer (kind 7)
 
@@ -926,16 +936,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 25:
+revision, `blake3`, and a newline. At revision 26:
 
 ```
-stepanova-store 1 25 blake3
+stepanova-store 1 26 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-24 | rewritten for 25, then opens |
+| the line for a revision in `READS`, 1-25 | rewritten for 26, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 

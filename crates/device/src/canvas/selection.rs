@@ -1,11 +1,14 @@
 //! # Selection Module
 //!
 //! What a lasso or a rectangle chose on the note: the shape drawn, in
-//! document space, and the glyphs it covers. The lasso's shape is the loop
-//! its stroke traced; the rectangle's spans the stroke's first and last
-//! points. The selection is drawn as its outline over the note, and its
-//! menu floats below it, or above it when there is no room: Copy and Link,
-//! then, set apart, Delete, greyed where the note cannot change.
+//! document space, and the glyphs it covers; or, tapped, the whole of what
+//! was under it. The lasso's shape is the loop its stroke traced; the
+//! rectangle's spans the stroke's first and last points. The selection is
+//! drawn as its outline over the note, and its menu floats below it, or
+//! above it when there is no room, or, for something as large as a page,
+//! below where it was tapped: what was tapped, Copy and Link, Unlink or
+//! Relink for something pasted, then Delete, each greyed where it cannot
+//! be done.
 
 use std::hash::Hash;
 
@@ -23,6 +26,7 @@ use crate::ui::icon::Icon;
 use crate::ui::ink;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
+use crate::ui::token::BODY;
 use crate::ui::token::BODY_STRONG;
 use crate::ui::token::ICON_DEFAULT;
 use crate::ui::token::ICON_MUTED;
@@ -39,6 +43,8 @@ const ICON: i32 = 64;
 const EDGE: i32 = 16;
 const RULE: i32 = 2;
 const GAP: i32 = 24;
+/// How far around a tap its menu keeps clear, to be tapped again.
+const TAP: i32 = 48;
 /// How far the outline reaches to either side of its line, in pixels.
 const LINE: i32 = 1;
 
@@ -51,6 +57,10 @@ pub(crate) enum Act {
     Copy,
     /// Makes a link for the buffer.
     Link,
+    /// Makes the link chosen a copy, which leads nowhere.
+    Unlink,
+    /// Makes the copy chosen, unchanged since, a link to its source.
+    Relink,
     /// Deletes it.
     Delete,
     /// Brings the one glyph chosen one layer forward.
@@ -65,6 +75,23 @@ pub(crate) enum Act {
     Menu,
 }
 
+/// What a tap picked whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A highlight of text.
+    Highlight,
+    /// The document: all of a note, of a book, or of a session.
+    Document,
+    /// The strokes near a stroke, and near those.
+    Drawing,
+    /// A link or a copy.
+    Pasted,
+    /// One stroke.
+    Stroke,
+    /// A page of a book, or a turn of a session.
+    Page,
+}
+
 /* API STRUCTURES */
 
 /// What a selecting instrument chose.
@@ -72,13 +99,47 @@ pub(crate) enum Act {
 pub(crate) struct Selection {
     /// The glyphs chosen, in z-order.
     pub(crate) glyphs: Vec<GlyphID>,
-    /// The shape drawn, in document space.
+    /// What a tap picked, or nothing if a shape was drawn.
+    pub(crate) whole: Option<Whole>,
+    /// The shape drawn, or the outline of what was tapped, in document
+    /// space.
     pub(crate) shape: Shape,
     /// What the glyphs are kids of: the canvas, or a page.
     pub(crate) owner: GlyphID,
 }
 
+/// Something a tap picked whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Whole {
+    pub(crate) kind: Kind,
+    /// The glyph, or the one tapped of a drawing.
+    pub(crate) id: GlyphID,
+    /// Where it was tapped, in document space.
+    pub(crate) at: Point,
+}
+
+/// What the menu of a selection offers.
+pub(crate) struct Offer {
+    /// What was tapped, in words.
+    pub(crate) name: Option<String>,
+    /// Unlink or Relink, if it may be either.
+    pub(crate) turn: Option<Act>,
+    /// Whether it may be deleted.
+    pub(crate) deletes: bool,
+    /// Whether a copy of it may be made.
+    pub(crate) copies: bool,
+    /// Whether a link to it may be made.
+    pub(crate) links: bool,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Kind {
+    /// Whether it is what is written on, rather than something on it.
+    pub(crate) fn paper(self) -> bool {
+        matches!(self, Kind::Document | Kind::Page)
+    }
+}
 
 impl Selection {
     /// The shape `stroke` drew with `tool`: its loop for the lasso, the
@@ -113,14 +174,24 @@ impl Selection {
         ink::outline(&corners, LINE, view)
     }
 
-    /// Adds the menu by the selection, seen at `view`, on a `size` screen;
-    /// Delete is greyed unless `deletable`.
+    /// The one glyph chosen, if it is one that lies over others.
+    pub(crate) fn single(&self) -> Option<GlyphID> {
+        let kind = self.whole.map(|whole| whole.kind);
+        let lies = matches!(kind, None | Some(Kind::Pasted | Kind::Stroke));
+        match self.glyphs.as_slice() {
+            [id] if lies => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Adds the menu by the selection, seen at `view`, on a `size` screen,
+    /// with what `offer` says it may do.
     pub(crate) fn menu<I>(
         &self,
         scene: &mut Scene<I>,
         size: (i32, i32),
         view: &Viewport,
-        deletable: bool,
+        offer: &Offer,
     ) where
         I: Copy + Eq + Hash + From<Act>,
     {
@@ -130,18 +201,37 @@ impl Selection {
             id: act.into(),
             mode,
         };
-        let delete = if deletable { Mode::Button } else { Mode::Greyed };
-        let slots = [
-            word("Copy", Act::Copy, Mode::Button),
-            Slot::Rule,
-            word("Link", Act::Link, Mode::Button),
-            Slot::Rule,
-            word("Delete", Act::Delete, delete),
-        ];
+        let may = |may| if may { Mode::Button } else { Mode::Greyed };
+        let name = offer
+            .name
+            .as_ref()
+            .map(|name| Slot::Word {
+                text: name.clone(),
+                id: Act::Menu.into(),
+                mode: Mode::Label,
+                kind: BODY,
+            });
+        let turn = offer.turn.map(|act| {
+            let text = if act == Act::Unlink { "Unlink" } else { "Relink" };
+            word(text, act, Mode::Button)
+        });
+        let words = name
+            .into_iter()
+            .chain([
+                word("Copy", Act::Copy, may(offer.copies)),
+                word("Link", Act::Link, may(offer.links)),
+            ])
+            .chain(turn)
+            .chain([word("Delete", Act::Delete, may(offer.deletes))]);
+        let slots: Vec<Slot<I>> = words
+            .flat_map(|word| [Slot::Rule, word])
+            .skip(1)
+            .collect();
+        let deletable = offer.deletes;
         let width = widget::wide(&slots);
-        let single = self.glyphs.len() == 1;
+        let single = self.single().is_some();
         let tall = if single { MENU + RULE + LAYERS } else { MENU };
-        let bounds = self.area(view);
+        let bounds = self.anchor(view);
         let (x0, y0, x1, y1) = bounds.bounds().unwrap_or_default();
         let x =
             ((x0 + x1 - width) / 2).clamp(GAP, (size.0 - width - GAP).max(GAP));
@@ -180,6 +270,18 @@ impl Selection {
                     scene.target(act.into(), area);
                 }
             });
+    }
+
+    /// What the menu keeps clear of: the selection's shape, or, of what is
+    /// written on, where it was tapped.
+    fn anchor(&self, view: &Viewport) -> Area {
+        match self.whole {
+            Some(whole) if whole.kind.paper() => {
+                let at = view.px(whole.at);
+                Area::around(at.x, at.y, TAP)
+            },
+            _ => self.area(view),
+        }
     }
 
     /// Where the selection's shape lands on the panel at `view`.

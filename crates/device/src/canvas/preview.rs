@@ -12,9 +12,10 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
-use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Tree;
+use stepanova_core::hash::Hash;
+use stepanova_core::portal::Form;
 use tiny_skia::BlendMode;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
@@ -30,8 +31,11 @@ use tiny_skia::PixmapPaint;
 use tiny_skia::Stroke;
 use tiny_skia::Transform;
 
+use std::collections::HashMap;
+
 use crate::canvas::note::Note;
 use crate::canvas::session::Turns;
+use crate::ports::Ports;
 use crate::reader::pdf::Book;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -45,6 +49,13 @@ use crate::ui::widget::PREVIEW;
 /* CONSTANTS */
 
 const SPAN: i32 = 1380;
+/// How small a quotation may be drawn and its first words still be read.
+const LEGIBLE: f32 = 0.42;
+
+/* TYPE ALIASES */
+
+/// Decoded images, by the PNG each is.
+pub(crate) type Images = HashMap<Hash, Pixmap>;
 
 /* IMPLEMENTATIONS */
 
@@ -84,9 +95,9 @@ pub(crate) fn session(
     shrunk(&strip.pixels, size)
 }
 
-/// The preview of a screen painted as `pixels`, opaque RGB32 values row
-/// by row, `size` pixels wide and tall, shrunk to the thumbnail's width.
-fn shrunk(pixels: &[u32], size: (i32, i32)) -> Option<Picture> {
+/// A screen painted as `pixels`, opaque RGB32 values row by row, `size`
+/// pixels wide and tall.
+pub(crate) fn screen(pixels: &[u32], size: (i32, i32)) -> Option<Pixmap> {
     let bytes: Vec<u8> = pixels
         .iter()
         .flat_map(|px| {
@@ -95,7 +106,24 @@ fn shrunk(pixels: &[u32], size: (i32, i32)) -> Option<Picture> {
         })
         .collect();
     let screen = IntSize::from_wh(size.0 as u32, size.1 as u32)?;
-    let screen = Pixmap::from_vec(bytes, screen)?;
+    Pixmap::from_vec(bytes, screen)
+}
+
+/// The images the rasters of `tree` show, from the store.
+pub(crate) fn images(tree: &Tree, ports: &Ports) -> Images {
+    tree.files()
+        .into_iter()
+        .filter_map(|png| {
+            let map = ports.media(png)?;
+            Some((png, Pixmap::decode_png(map.as_ref()).ok()?))
+        })
+        .collect()
+}
+
+/// The preview of a screen painted as `pixels`, `size` pixels wide and
+/// tall, as [`screen`] has it, shrunk to the thumbnail's width.
+fn shrunk(pixels: &[u32], size: (i32, i32)) -> Option<Picture> {
+    let screen = screen(pixels, size)?;
     let (w, h) = PREVIEW;
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
     let scale = w as f32 / size.0 as f32;
@@ -131,28 +159,21 @@ pub(crate) fn cover(book: &Book, doc: &Doc, page: usize) -> Option<Picture> {
 }
 
 /// The miniature of `entry`, a portal: what it holds, as a note would show
-/// it, with `under` as the image of its raster if it has one, fitted into
-/// a box of `size` pixels and centred in it.
+/// it, its rasters by their `images`, fitted into a box of `size` pixels
+/// and centred in it; of a quotation, how it starts, large enough to read.
 pub(crate) fn miniature(
     entry: &Tree,
     size: (i32, i32),
-    under: Option<&Pixmap>,
+    images: &Images,
 ) -> Option<Picture> {
     let doc = Doc::new(Body::Canvas);
     let edit = capture::paste(&doc, GlyphID::ROOT, 0, entry, Place::IDENTITY);
     let mut doc = doc;
     doc.apply(&edit).ok()?;
     let mut note = Note::open(doc, None);
-    let png = entry
-        .named()
-        .into_iter()
-        .find_map(|named| match named {
-            Named::File(png) => Some(png),
-            Named::Head(_) => None,
-        });
-    if let (Some(png), Some(image)) = (png, under) {
-        note.adopt(png, Some(image.clone()));
-    }
+    images
+        .iter()
+        .for_each(|(png, image)| note.adopt(*png, Some(image.clone())));
     let view = Viewport::default();
     let bounds = note
         .shapes_at(view)
@@ -166,9 +187,18 @@ pub(crate) fn miniature(
         .fold(Area::default(), Area::join);
     let (x0, y0, x1, y1) = bounds.bounds()?;
     let (w, h) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
-    let scale = (size.0 as f32 / w).min(size.1 as f32 / h);
-    let dx = (size.0 as f32 - w * scale) / 2.0 - x0 as f32 * scale;
-    let dy = (size.1 as f32 - h * scale) / 2.0 - y0 as f32 * scale;
+    let quoted = entry
+        .body
+        .portal()
+        .is_some_and(|portal| portal.form == Form::Passage);
+    let least = if quoted { LEGIBLE } else { 0.0 };
+    let scale = (size.0 as f32 / w)
+        .min(size.1 as f32 / h)
+        .max(least);
+    let beside =
+        |room: i32, long: f32| ((room as f32 - long * scale) / 2.0).max(0.0);
+    let dx = beside(size.0, w) - x0 as f32 * scale;
+    let dy = beside(size.1, h) - y0 as f32 * scale;
     let at = Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
     let mut pixmap = Pixmap::new(size.0 as u32, size.1 as u32)?;
     show(&mut pixmap, &note, &view, (at, scale));

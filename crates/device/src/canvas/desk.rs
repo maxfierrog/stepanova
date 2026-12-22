@@ -13,9 +13,11 @@
 use derive_more::From;
 use stepanova_core::geom;
 use stepanova_core::geom::Place;
+use stepanova_core::geom::Scale;
+use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
-use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash as Digest;
@@ -24,6 +26,7 @@ use stepanova_core::link::Link;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::portal;
+use stepanova_core::portal::Form;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Hand;
 use stepanova_core::profile::Open;
@@ -34,7 +37,6 @@ use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::JobState;
-use tiny_skia::Pixmap;
 
 use std::collections::BTreeMap;
 use std::hash::Hash;
@@ -51,6 +53,8 @@ use crate::canvas::panels::Prompt;
 use crate::canvas::panels::State;
 use crate::canvas::panels::Tool;
 use crate::canvas::paper::Paper;
+use crate::canvas::pick;
+use crate::canvas::preview;
 use crate::canvas::selection::Act;
 use crate::canvas::selection::Selection;
 use crate::canvas::session::Heard;
@@ -62,6 +66,9 @@ use crate::canvas::sheet::Past;
 use crate::canvas::sheet::Sheet;
 use crate::canvas::sheet::Viewing;
 use crate::canvas::sheet::reach;
+use crate::canvas::tabs;
+use crate::canvas::trail::Trace;
+use crate::canvas::trail::Trail;
 use crate::os::clock::ago;
 use crate::os::clock::stamp;
 use crate::overlay::destinations;
@@ -78,6 +85,7 @@ use crate::ports::Arrival;
 use crate::ports::Cmd;
 use crate::ports::Cue;
 use crate::ports::Loaded;
+use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::reader::worker::Done;
@@ -103,6 +111,9 @@ use crate::ui::widget::Slot;
 
 const TAB: (i32, i32) = (10, 23);
 const STEPS: u32 = 1024;
+/// How far a stroke with a selecting instrument may stray and be a tap, in
+/// pixels.
+const STILL: f64 = 14.0;
 const BOX: i32 = 24;
 
 /// How far the button sending a failed question again keeps from the
@@ -125,6 +136,7 @@ pub(crate) struct Desk {
     panels: Vec<Panel>,
     heard: BTreeMap<DocID, Heard>,
     buffer: Buffer,
+    trail: Trail,
     asks: Params,
     online: bool,
     sheet: Sheet,
@@ -153,6 +165,8 @@ pub(crate) enum Id {
     Destinations(destinations::Id),
     /// The line saying the note cannot be saved.
     Unsaved,
+    /// The way back to where the last link was followed from.
+    Return,
     /// The preset editor.
     Editor(editor::Id),
     /// The button under a question that failed, sending it again.
@@ -160,6 +174,15 @@ pub(crate) enum Id {
 }
 
 /* STRUCTURES */
+
+/// The tab of a link, or of what links lead to: where it shows, and around
+/// what brackets go, if anything.
+struct Tab {
+    framed: Option<Area>,
+    count: Option<usize>,
+    area: Area,
+    id: Id,
+}
 
 /* IMPLEMENTATIONS */
 
@@ -174,6 +197,7 @@ impl Desk {
             carried: None,
             rubbed: None,
             buffer: Buffer::default(),
+            trail: Trail::default(),
             sheet: Sheet::default(),
             kit: Kit::default(),
             online: false,
@@ -275,18 +299,8 @@ impl Desk {
             .into_iter()
             .rev()
             .for_each(|tree| {
-                let png =
-                    tree.named()
-                        .into_iter()
-                        .find_map(|named| match named {
-                            Named::File(png) => Some(png),
-                            Named::Head(_) => None,
-                        });
-                let image = png
-                    .and_then(|png| ports.media(png))
-                    .and_then(|map| Pixmap::decode_png(map.as_ref()).ok());
-                self.buffer
-                    .take(tree, image.as_ref());
+                let images = preview::images(&tree, ports);
+                self.buffer.take(tree, &images);
             });
     }
 
@@ -324,7 +338,7 @@ impl Desk {
                 None => Outcome::Drawn(None),
             },
             Id::Forward(key) => match self.sheet.region(key) {
-                Some(region) if region.arrivals.len() == 1 => {
+                Some((region, _)) if region.arrivals.len() == 1 => {
                     reach(&region.arrivals[0])
                 },
                 Some(_) => {
@@ -340,6 +354,10 @@ impl Desk {
             },
             Id::Destinations(id) => self.sheet.lead(id),
             Id::Unsaved => Outcome::Drawn(None),
+            Id::Return => match self.trail.pop() {
+                Some(trace) => Outcome::Return(Box::new(trace)),
+                None => Outcome::Drawn(None),
+            },
         }
     }
 
@@ -387,24 +405,26 @@ impl Desk {
     }
 
     /// Chooses what `stroke`, drawn with the selecting instrument in hand,
-    /// encloses, which on a PDF's page is never nothing, as the page itself
-    /// is there to take; the stroke itself is wiped. Returns the area to
-    /// repaint.
+    /// encloses, which on a PDF's page or an answer is never nothing, as
+    /// that itself is there to take; or, for a tap, what [`pick::tapped`]
+    /// says; the stroke itself is wiped. Returns the area to repaint.
     fn select(&mut self, stroke: &Stroke) -> (Area, Class) {
         let view = self.sheet.note.view();
         let wet = Shape::of(stroke, &view).bounds;
         let before = self.sheet.outlined();
-        self.sheet.chosen =
-            Selection::drawn(stroke, self.kit.held).and_then(|shape| {
-                let (owner, glyphs) = self.sheet.shown().chosen(&shape);
-                let page = self.sheet.paper.whole();
-                let some = page || !glyphs.is_empty();
-                some.then_some(Selection {
-                    glyphs,
-                    shape,
-                    owner,
-                })
-            });
+        let spots: Vec<Point> = stroke
+            .spots()
+            .map(|spot| view.px(spot.at))
+            .collect();
+        let tap = spots.first().filter(|first| {
+            spots
+                .iter()
+                .all(|spot| spot.gap(**first) <= STILL)
+        });
+        self.sheet.chosen = match tap {
+            Some(at) => pick::tapped(&self.sheet, *at),
+            None => self.enclosed(stroke),
+        };
         (
             wet.join(before)
                 .join(self.sheet.outlined()),
@@ -412,10 +432,30 @@ impl Desk {
         )
     }
 
+    /// What `stroke`, drawn with the selecting instrument in hand, encloses.
+    fn enclosed(&self, stroke: &Stroke) -> Option<Selection> {
+        let shape = Selection::drawn(stroke, self.kit.held)?;
+        let note = self.sheet.shown();
+        let (owner, glyphs) = note.chosen(&shape);
+        let shows = self
+            .sheet
+            .beneath()
+            .shows(note.doc(), owner);
+        let some = shows || !glyphs.is_empty();
+        some.then_some(Selection {
+            whole: None,
+            glyphs,
+            shape,
+            owner,
+        })
+    }
+
     /// Pastes the buffer entry chosen where `stroke` touched the page: at
-    /// its natural size where it was tapped, or fitted into the box it was
+    /// its natural size where it was tapped, moved as little as keeps it
+    /// on the page and on the `size` screen, a quotation with room for its
+    /// tab beside it, or fitted into the box it was
     /// drawn as, keeping its proportions. Returns the area to repaint.
-    fn paste(&mut self, stroke: &Stroke) -> Option<Area> {
+    fn paste(&mut self, stroke: &Stroke, size: (i32, i32)) -> Option<Area> {
         let spots: Vec<geom::Point> = stroke
             .spots()
             .map(|spot| spot.at)
@@ -433,13 +473,24 @@ impl Desk {
         let view = self.sheet.note.view();
         let (a, b) = (view.px(*first), view.px(*last));
         let drawn = (a.x - b.x).abs() > BOX && (a.y - b.y).abs() > BOX;
-        let frame = entry
-            .body
-            .portal()
-            .and_then(|portal| portal.frame());
+        let portal = entry.body.portal()?;
+        let frame = portal.frame();
         let place = match (drawn, frame) {
             (true, Some(frame)) => fitted(frame, (*first, *last)),
-            _ => Place::new(1, 1, *first),
+            (false, Some(mut frame)) => {
+                if portal.form == Form::Passage {
+                    let beside = i64::from(TAB.0 + LINK.0 + TAB.0);
+                    let edge = frame.max.x.0 + Scale::PANEL.sp(beside).0;
+                    frame.max.x = Sp(edge);
+                }
+                let screen = geom::Rect {
+                    max: view.sp(Point::new(size.0, size.1)),
+                    min: view.sp(Point::new(0, 0)),
+                };
+                let page = self.sheet.sheet(*first, size.0);
+                rested(frame, *first, (page, screen))
+            },
+            (_, None) => Place::new(1, 1, *first),
         };
         self.sheet
             .note
@@ -468,18 +519,30 @@ impl Desk {
                 let entry =
                     self.sheet
                         .capture(&chosen, act == Act::Link, ports);
-                if let Some((entry, image)) = entry {
-                    self.buffer
-                        .take(entry, image.as_ref());
+                if let Some(entry) = entry {
+                    let images = preview::images(&entry, ports);
+                    self.buffer.take(entry, &images);
                     ports.buffer(self.buffer.kept());
                 }
                 Some((outline, Class::Mark))
             },
             Act::Delete => Some((outline, Class::Mark)),
+            Act::Unlink | Act::Relink => {
+                let linked = act == Act::Relink;
+                let turned = self
+                    .sheet
+                    .changes(&chosen)
+                    .then(|| chosen.single())
+                    .flatten()
+                    .and_then(|id| self.sheet.note.relink(id, linked));
+                self.sheet.chosen = Some(chosen);
+                let area = turned.unwrap_or_default();
+                Some((area.join(outline), Class::Mark))
+            },
             Act::Raise | Act::Lower | Act::Top | Act::Bottom => {
                 let writable = self.sheet.changes(&chosen);
-                let moved = match (writable, chosen.glyphs.as_slice()) {
-                    (true, [id]) => self.sheet.note.restack(*id, act),
+                let moved = match (writable, chosen.single()) {
+                    (true, Some(id)) => self.sheet.note.restack(id, act),
                     _ => Area::default(),
                 };
                 self.sheet.chosen = Some(chosen);
@@ -515,23 +578,24 @@ impl Desk {
         ports.show(Cmd::Nib(nib));
     }
 
-    /// Takes a finished stroke from the screen, which stops painting it wet.
-    /// Returns the area to repaint: where a highlight settles, or where a
+    /// Takes a finished stroke from the `size` screen, which stops painting
+    /// it wet. Returns the area to repaint: where a highlight settles, or where a
     /// refused stroke must be wiped.
     pub(crate) fn retire(
         &mut self,
         seq: u32,
         stroke: Stroke,
         ports: &Ports,
+        size: (i32, i32),
     ) -> (Area, Class) {
         let retired = |ports: &Ports| ports.show(Cmd::Retire(seq));
         match self.kit.held {
             Tool::Highlighter | Tool::Eraser | Tool::Pen => {
-                let damage = self
+                let (damage, class) = self
                     .sheet
                     .ink(stroke, !self.kit.marker.free);
                 retired(ports);
-                damage
+                (damage.join(self.trail.clear(size)), class)
             },
             Tool::Lasso | Tool::Rect => {
                 retired(ports);
@@ -545,7 +609,7 @@ impl Desk {
             Tool::Paste => {
                 retired(ports);
                 let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
-                let Some(placed) = self.paste(&stroke) else {
+                let Some(placed) = self.paste(&stroke, size) else {
                     return (wet, Class::Mark);
                 };
                 self.kit.held = self.kit.before;
@@ -563,6 +627,7 @@ impl Desk {
         seq: u32,
         (wet, shape): (Stroke, Stroke),
         ports: &Ports,
+        size: (i32, i32),
     ) -> (Area, Class) {
         match self.kit.held {
             Tool::Highlighter | Tool::Pen => {
@@ -571,7 +636,7 @@ impl Desk {
                 ports.show(Cmd::Retire(seq));
                 damage
             },
-            _ => self.retire(seq, wet, ports),
+            _ => self.retire(seq, wet, ports, size),
         }
     }
 
@@ -744,6 +809,8 @@ impl Desk {
         });
         let picture = shown.and_then(|shown| {
             sheet.note.look(shown);
+            sheet.note.develop(ports);
+            sheet.paper.develop(ports);
             sheet
                 .paper
                 .cover(&sheet.note, size.0)
@@ -829,32 +896,20 @@ impl Desk {
             editor.view(scene, size);
             return;
         }
-        self.sheet
-            .shown()
-            .links()
-            .into_iter()
-            .filter_map(|(id, area)| Some((id, area.bounds()?)))
-            .for_each(|(id, (_, y0, x1, _))| {
-                let at = (x1 + TAB.0, y0 - TAB.1);
-                let id = Id::Back(id).into();
-                widget::link(scene, id, at, Icon::Backlink, None);
-            });
+        let tabs = self.tabs(size);
+        tabs.iter().for_each(|tab| {
+            if let Some(area) = tab.framed {
+                widget::brackets(scene, tab.id.into(), area);
+            }
+        });
+        tabs.iter().for_each(|tab| {
+            let icon = match tab.id {
+                Id::Back(_) => Icon::Backlink,
+                _ => Icon::Forward,
+            };
+            widget::link(scene, tab.id.into(), tab.area, icon, tab.count);
+        });
         let view = self.sheet.note.view();
-        self.sheet
-            .live()
-            .for_each(|region| {
-                let links = &region.arrivals;
-                let (min, max) =
-                    (view.px(region.rect.min), view.px(region.rect.max));
-                let id = Id::Forward(region.key).into();
-                widget::brackets(
-                    scene,
-                    id,
-                    Area::new(min.x, min.y, max.x, max.y),
-                );
-                let at = (max.x + TAB.0, min.y - TAB.1);
-                widget::link(scene, id, at, Icon::Forward, Some(links.len()));
-            });
         let sends = state
             .agent
             .is_some_and(|agent| agent.prompt == Prompt::Send);
@@ -880,23 +935,28 @@ impl Desk {
                 outline::view(scene, size, title, (entries, page, *first));
             },
             (Some(Card::Destinations(card)), _) => {
-                if let Some(region) = self.sheet.region(card.key) {
-                    let (region, arrivals) = (region.rect, &region.arrivals);
-                    let view = self.sheet.note.view();
-                    let corner = geom::Point::new(region.max.x, region.min.y);
-                    let at = view.px(corner);
-                    let tab = (at.x + TAB.0, at.y - TAB.1 + LINK.1);
-                    let rows: Vec<Row> = arrivals.iter().map(row).collect();
-                    card.view(scene, size, tab, &rows);
+                if let Some((region, _)) = self.sheet.region(card.key) {
+                    let (_, _, right, foot) = tabs
+                        .iter()
+                        .find(|tab| tab.id == Id::Forward(card.key))
+                        .and_then(|tab| tab.area.bounds())
+                        .unwrap_or_default();
+                    let rows: Vec<Row> = region
+                        .arrivals
+                        .iter()
+                        .map(row)
+                        .collect();
+                    card.view(scene, size, (right + 1, foot + 1), &rows);
                 }
             },
             _ => {},
         }
         if let (Some(chosen), None) = (&self.sheet.chosen, &self.sheet.card) {
-            let deletable =
-                self.sheet.changes(chosen) && !chosen.glyphs.is_empty();
-            chosen.menu(scene, size, &self.sheet.note.view(), deletable);
+            let offer = self.sheet.offer(chosen);
+            chosen.menu(scene, size, &view, &offer);
         }
+        self.trail
+            .view(scene, Id::Return.into(), size);
         let unsaved = self
             .sheet
             .doc()
@@ -979,7 +1039,7 @@ impl Desk {
     /// As [`Sheet::bring`].
     pub(crate) fn bring(
         &mut self,
-        (owner, region): (GlyphID, geom::Rect),
+        (owner, region): (GlyphID, Option<geom::Rect>),
         ports: &Ports,
         size: (i32, i32),
     ) {
@@ -1141,6 +1201,87 @@ impl Desk {
         panels::docked(size, kit, &self.state(), from, (start, to))
     }
 
+    /// The tabs of the links on the note and of what links lead to on it,
+    /// where they show on a `size` screen: those whose corner is on it, at
+    /// that corner, a quotation's beside it, a highlight's at the edge of
+    /// its page, in line with it, and a page's or the whole document's just
+    /// inside it; all kept off the open panels, the status indicator, and
+    /// each other.
+    fn tabs(&self, size: (i32, i32)) -> Vec<Tab> {
+        let note = self.sheet.shown();
+        let doc = note.doc();
+        let screen = Area::sized(0, 0, size.0, size.1);
+        let corner = |area: Area| {
+            let (_, top, right, _) = area.bounds()?;
+            let shows = area.meets(screen) && (0..size.1).contains(&top);
+            shows.then_some((right, top))
+        };
+        let back = note
+            .links()
+            .into_iter()
+            .filter_map(|(id, area)| {
+                let (right, top) = corner(area)?;
+                let form = doc.body(id)?.portal()?.form;
+                let at = match form {
+                    Form::Passage => (right + TAB.0 + LINK.0, top),
+                    Form::Region => (right + TAB.0, top - TAB.1),
+                };
+                Some(Tab {
+                    area: widget::linked(at, None),
+                    id: Id::Back(id),
+                    framed: None,
+                    count: None,
+                })
+            });
+        let forward = self
+            .sheet
+            .live()
+            .filter_map(|(region, rect)| {
+                let area = note.area(rect);
+                let (right, top) = corner(area)?;
+                let paper = region.paper(doc);
+                let leaf = region.key.leaf;
+                let page = doc
+                    .up(leaf)
+                    .filter(|_| {
+                        matches!(doc.body(leaf), Some(Body::Highlight(_)))
+                    })
+                    .and_then(|page| self.sheet.extent(page))
+                    .and_then(|page| note.area(page).bounds());
+                let at = match page {
+                    Some((_, _, edge, _)) => {
+                        let line = top + (area.size().1 - LINK.1) / 2;
+                        (edge - TAB.0, line)
+                    },
+                    None if paper => (right - TAB.0, top + TAB.0),
+                    None => (right + TAB.0, top - TAB.1),
+                };
+                let count = Some(region.arrivals.len());
+                Some(Tab {
+                    area: widget::linked(at, count),
+                    framed: (!paper).then_some(area),
+                    id: Id::Forward(region.key),
+                    count,
+                })
+            });
+        let tabs: Vec<Tab> = back.chain(forward).collect();
+        let open = self
+            .panels
+            .iter()
+            .filter(|panel| !self.kit.panels.shut(panel.edge))
+            .filter_map(|panel| self.framed(panel.edge, size))
+            .chain([widget::corner(size.0)])
+            .collect();
+        let wanted: Vec<Area> = tabs
+            .iter()
+            .map(|tab| tab.area)
+            .collect();
+        tabs.into_iter()
+            .zip(tabs::placed(&wanted, size, open))
+            .map(|(tab, area)| Tab { area, ..tab })
+            .collect()
+    }
+
     /// Where the panel on `edge` shows on a `size` screen, or would, open.
     pub(crate) fn framed(&self, edge: Edge, size: (i32, i32)) -> Option<Area> {
         let kit = (&self.kit, self.panels.as_slice());
@@ -1254,6 +1395,47 @@ impl Desk {
         self.recall(version, ports, size)
     }
 
+    /// Where the reader is, on a screen `wide` across, to come back to; none
+    /// on a version of a document that is gone.
+    pub(crate) fn trace(&self, wide: i32) -> Option<Trace> {
+        let view = self.sheet.note.view();
+        let title = &self.sheet.entry.meta.title;
+        let past = self.sheet.viewing.past();
+        let name = match self.sheet.paper.book() {
+            Some(reading) => {
+                format!("{title}, page {}", reading.current(&view) + 1)
+            },
+            None => title.clone(),
+        };
+        let to = Location {
+            version: past.map(|past| past.head),
+            doc: self.sheet.doc()?,
+            region: None,
+        };
+        Some(Trace {
+            name,
+            view,
+            wide,
+            to,
+        })
+    }
+
+    /// Remembers `trace` as where a link was followed from.
+    pub(crate) fn mark(&mut self, trace: Trace) {
+        self.trail.push(trace);
+    }
+
+    /// Lets go of where links were followed from.
+    pub(crate) fn stray(&mut self, size: (i32, i32)) {
+        self.trail.clear(size);
+    }
+
+    /// Sees the note as `trace` saw it, on a screen now `wide` across.
+    pub(crate) fn retrace(&mut self, trace: &Trace, wide: i32) {
+        self.sheet
+            .look(trace.view.across(trace.wide, wide));
+    }
+
     /// Puts `version`, a version of the note and its checkpoint, on view,
     /// read-only, or the working copy if none. Returns the area to
     /// repaint, if the view changed.
@@ -1291,16 +1473,70 @@ impl Desk {
 }
 
 /// `arrival` as a row of the card listing destinations: the title of the
-/// document holding it, over where in it and when it was taken.
+/// document holding it, over what that is, the page it is on, if it has
+/// pages, and when it was taken.
 fn row(arrival: &Arrival) -> Row {
+    let page = arrival
+        .link
+        .owner
+        .number()
+        .map(|n| format!(", page {}", n + 1))
+        .unwrap_or_default();
     Row {
         title: arrival.title.clone(),
         line: format!(
-            "{} · {}",
+            "{}{page} · {}",
             arrival.root.name(),
             ago(arrival.link.when)
         ),
     }
+}
+
+/// The place of `frame`, a portal's in its own space, set down at `at` in
+/// document space: at its natural size, or smaller to fit the page, whose
+/// room is `page`, and moved as little as keeps it on that and, where it
+/// fits, on the `screen`.
+fn rested(
+    frame: geom::Rect,
+    at: geom::Point,
+    (page, screen): (geom::Rect, geom::Rect),
+) -> Option<Place> {
+    let span = |rect: geom::Rect| {
+        (
+            rect.max.x.0 - rect.min.x.0,
+            rect.max.y.0 - rect.min.y.0,
+        )
+    };
+    let (wide, tall) = span(frame);
+    let (room, high) = span(page);
+    let fits = |long: i64, room: i64| room as f64 / long.max(1) as f64;
+    let scale = fits(wide, room)
+        .min(fits(tall, high))
+        .min(1.0);
+    let num = ((scale * f64::from(STEPS)).floor()).max(1.0) as u32;
+    let long = |long: i64| long * i64::from(num) / i64::from(STEPS);
+    let kept = |at: Sp, long: i64, room: [(Sp, Sp); 2]| {
+        room.into_iter()
+            .fold(at.0, |at, (from, to)| {
+                match to.0 - long >= from.0 {
+                    true => at.clamp(from.0, to.0 - long),
+                    false => at,
+                }
+            })
+    };
+    let across = [
+        (screen.min.x, screen.max.x),
+        (page.min.x, page.max.x),
+    ];
+    let down = [
+        (screen.min.y, screen.max.y),
+        (page.min.y, page.max.y),
+    ];
+    let corner = geom::Point::new(
+        Sp(kept(at.x, long(wide), across)),
+        Sp(kept(at.y, long(tall), down)),
+    );
+    Place::new(num, STEPS, corner)
 }
 
 /// The place that fits `frame`, a portal's in its own space, into the box
@@ -1357,6 +1593,8 @@ where
 pub(crate) mod test {
     use super::*;
 
+    use std::collections::HashMap;
+
     use crate::canvas::buffer::test::taken;
     use crate::ui::snap;
     use std::f64::consts::TAU;
@@ -1366,8 +1604,15 @@ pub(crate) mod test {
     use tiny_skia::Pixmap;
 
     use stepanova_core::path::Selector;
+    use stepanova_core::portal::Portal;
+    use tempfile::TempDir;
+    use tempfile::tempdir;
 
     use crate::canvas::panels::Paging;
+    use crate::canvas::selection::Kind;
+    use crate::canvas::session::test::answered;
+    use crate::canvas::session::test::pending;
+    use crate::store::docs::Store;
 
     use crate::ui::pixels::BLACK;
 
@@ -1396,7 +1641,6 @@ pub(crate) mod test {
     use stepanova_core::edit::Edit;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Arrange;
-    use stepanova_core::glyph::Body;
     use stepanova_core::glyph::Doc;
     use stepanova_core::glyph::Pdf;
     use stepanova_core::glyph::Tree;
@@ -1459,10 +1703,20 @@ pub(crate) mod test {
 
     /// Writes a line in the session on `desk`, and cuts it under that.
     fn cut(desk: &mut Desk, ports: &Ports) {
-        desk.retire(1, drawn(desk, (300, 400), (900, 420)), ports);
+        desk.retire(
+            1,
+            drawn(desk, (300, 400), (900, 420)),
+            ports,
+            SIZE,
+        );
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
-        desk.retire(2, drawn(desk, (150, 700), (1400, 710)), ports);
+        desk.retire(
+            2,
+            drawn(desk, (150, 700), (1400, 710)),
+            ports,
+            SIZE,
+        );
         desk.arrange();
     }
 
@@ -1564,7 +1818,7 @@ pub(crate) mod test {
     /// Highlights what lies along row `y` of the page on `desk`.
     fn marked(desk: &mut Desk, y: i32, ports: &Ports) {
         let stroke = highlighter(desk, Point::new(206, y), Point::new(384, y));
-        desk.retire(1, stroke, ports);
+        desk.retire(1, stroke, ports, SIZE);
     }
 
     #[test]
@@ -1672,7 +1926,12 @@ pub(crate) mod test {
     fn a_region_whose_ink_is_all_deleted_shows_no_more() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = blank();
-        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.retire(
+            1,
+            drawn(&desk, (300, 400), (900, 420)),
+            &ports,
+            SIZE,
+        );
         desk.save(&ports);
         let doc = desk
             .sheet
@@ -1691,6 +1950,7 @@ pub(crate) mod test {
                 chain: Vec::new(),
                 doc,
             },
+            owner: GlyphID::ROOT,
             frame: rect,
             when: Stamp(0),
         };
@@ -1725,6 +1985,7 @@ pub(crate) mod test {
                 chain: vec![GlyphID::page(1)],
                 doc: DocID::new([3; 16]),
             },
+            owner: GlyphID::ROOT,
             frame: rect,
             when: Stamp(0),
         };
@@ -1742,11 +2003,12 @@ pub(crate) mod test {
             .layout()
             .clone();
         assert_eq!(desk.sheet.regions.len(), 1);
-        assert_eq!(
-            desk.sheet.regions[0].rect.min,
-            layout.corner(1),
-            "on page 2"
-        );
+        let (_, rect) = desk
+            .sheet
+            .live()
+            .next()
+            .expect("a region");
+        assert_eq!(rect.min, layout.corner(1), "on page 2");
     }
 
     #[test]
@@ -1754,7 +2016,7 @@ pub(crate) mod test {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = opened(letter(2));
         desk.buffer
-            .take(taken(0, false), None);
+            .take(taken(0, false), &HashMap::new());
         desk.kit.held = Tool::Paste;
         let place = desk
             .sheet
@@ -1769,7 +2031,12 @@ pub(crate) mod test {
                 .view()
                 .top(place.y, 40),
         );
-        desk.retire(3, drawn(&desk, (400, 600), (401, 601)), &ports);
+        desk.retire(
+            3,
+            drawn(&desk, (400, 600), (401, 601)),
+            &ports,
+            SIZE,
+        );
         let doc = desk.sheet.note.doc();
         let kids = doc.kids(GlyphID::page(1));
         assert_eq!(kids.len(), 1, "on the second page");
@@ -1777,6 +2044,355 @@ pub(crate) mod test {
             matches!(doc.body(kids[0]), Some(Body::Portal(_))),
             "a copy"
         );
+    }
+
+    /// Ports to a real store, and the fresh directory it is in.
+    fn stocked() -> (TempDir, Ports) {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (tasks, inbox) = channel();
+        thread::spawn(move || store.run(inbox));
+        (dir, Ports::new(channel().0, tasks, channel().0))
+    }
+
+    /// As [`reading`], the PDF in the store behind `ports`, its text
+    /// highlighted.
+    fn shelved(ports: &Ports) -> Desk {
+        let file = page(OUTER);
+        let media = ports.put(file.clone()).unwrap();
+        let book = Book::open(Bytes::new(file), media).unwrap();
+        let arrange = Arrange::Column;
+        let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
+        let meta = Meta {
+            pages: Some(1),
+            root: Root::Pdf,
+            ..Meta::new("Measure".into(), Stamp(0))
+        };
+        let id = DocID::new([3; 16]);
+        ports.create(id, meta.clone(), (doc.tree(), doc.next()));
+        let loaded = ports.load(id).unwrap();
+        let mut desk = Desk::new(Params::default());
+        let paper = Paper::Book(Box::new(Reading::new(book)));
+        desk.open(id, meta, loaded, paper, 1620, Open::First);
+        marked(&mut desk, LINE, ports);
+        desk
+    }
+
+    /// Taps `at` with the lasso, and says what is chosen then.
+    fn tapped(
+        desk: &mut Desk,
+        at: (i32, i32),
+        ports: &Ports,
+    ) -> Option<(Kind, usize)> {
+        desk.kit.held = Tool::Lasso;
+        let near = (at.0 + 3, at.1 + 2);
+        desk.retire(9, drawn(desk, at, near), ports, SIZE);
+        let chosen = desk.sheet.chosen.as_ref()?;
+        Some((chosen.whole?.kind, chosen.glyphs.len()))
+    }
+
+    /// Links to what is chosen, and touches `at` with the paste tool. The
+    /// portal it left.
+    fn linked(desk: &mut Desk, at: (i32, i32), ports: &Ports) -> GlyphID {
+        assert!(
+            desk.act(Act::Link, ports)
+                .is_some()
+        );
+        put(desk, at, ports)
+    }
+
+    /// Touches `at` with the paste tool. The portal it left.
+    fn put(desk: &mut Desk, at: (i32, i32), ports: &Ports) -> GlyphID {
+        desk.kit.held = Tool::Paste;
+        let next = GlyphID(desk.sheet.note.doc().next());
+        desk.retire(9, drawn(desk, at, at), ports, SIZE);
+        let doc = desk.sheet.note.doc();
+        let left = matches!(doc.body(next), Some(Body::Portal(_)));
+        assert!(left, "something is pasted");
+        desk.save(ports);
+        next
+    }
+
+    /// The portal `id` of the note on `desk`.
+    fn portal(desk: &Desk, id: GlyphID) -> &Portal {
+        let doc = desk.sheet.note.doc();
+        doc.body(id)
+            .and_then(Body::portal)
+            .expect("a portal")
+    }
+
+    #[test]
+    fn a_tap_picks_what_is_under_it_and_taps_again_climb() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = blank();
+        [(400, 420), (450, 470), (1500, 1520)]
+            .into_iter()
+            .for_each(|(from, to)| {
+                let line = drawn(&desk, (300, from), (900, to));
+                desk.retire(1, line, &ports, SIZE);
+            });
+        let on = (600, 410);
+        let climbed: Vec<_> = (0..4)
+            .map(|_| tapped(&mut desk, on, &ports))
+            .collect();
+        let whole = [
+            Some((Kind::Stroke, 1)),
+            Some((Kind::Drawing, 2)),
+            Some((Kind::Document, 3)),
+            Some((Kind::Stroke, 1)),
+        ];
+        assert_eq!(climbed, whole, "and from the largest, the first");
+        let paper = (600, 1000);
+        assert_eq!(tapped(&mut desk, paper, &ports), None, "let go");
+        let note = Some((Kind::Document, 3));
+        assert_eq!(tapped(&mut desk, paper, &ports), note);
+        assert_eq!(tapped(&mut blank(), paper, &ports), None, "empty");
+    }
+
+    #[test]
+    fn a_highlight_a_page_and_a_book_are_linked_whole() {
+        let (_dir, ports) = stocked();
+        let mut desk = shelved(&ports);
+        let on = (300, LINE);
+        let quotes = [Kind::Highlight, Kind::Page, Kind::Document];
+        let made: Vec<GlyphID> = quotes
+            .into_iter()
+            .enumerate()
+            .map(|(n, kind)| {
+                desk.sheet.chosen = None;
+                let climbed = (0..=n)
+                    .filter_map(|_| tapped(&mut desk, on, &ports))
+                    .last();
+                assert_eq!(climbed.map(|(kind, _)| kind), Some(kind));
+                linked(&mut desk, (400, 800 + 300 * n as i32), &ports)
+            })
+            .collect();
+        let doc = desk.sheet.note.doc();
+        made.iter().for_each(|id| {
+            let portal = portal(&desk, *id);
+            assert_eq!(portal.form, Form::Passage);
+            assert_eq!(portal.origin.path.sel, Selector::Whole);
+            assert!(portal.linked);
+        });
+        let chain = |n: usize| {
+            let path = &portal(&desk, made[n]).origin.path;
+            path.chain.clone()
+        };
+        assert_eq!(chain(0)[0], GlyphID::page(0));
+        assert_eq!(chain(0).len(), 2, "the highlight on its page");
+        assert_eq!(chain(1), [GlyphID::page(0)]);
+        assert_eq!(chain(2), [], "the book");
+        let snap = doc.kids(made[0])[0];
+        let words = doc
+            .kids(snap)
+            .iter()
+            .find_map(|kid| match doc.body(*kid) {
+                Some(Body::Highlight(mark)) => Some(&mark.span.quote.exact),
+                _ => None,
+            });
+        assert_eq!(words.map(String::as_str), Some("Outer me"));
+        let live: Vec<GlyphID> = desk
+            .sheet
+            .live()
+            .map(|(region, _)| region.key.leaf)
+            .collect();
+        assert_eq!(live.len(), 3, "each source leads on to its link");
+        let quoted = chain(0)[1];
+        desk.sheet.note.remove(&[quoted]);
+        assert_eq!(
+            desk.sheet.live().count(),
+            2,
+            "the highlight is gone"
+        );
+        let tabs = desk.tabs(SIZE);
+        assert_eq!(tabs.len(), 5);
+        let apart = tabs
+            .iter()
+            .enumerate()
+            .all(|(n, tab)| {
+                tabs[n + 1..]
+                    .iter()
+                    .all(|other| !other.area.meets(tab.area))
+            });
+        assert!(apart, "no tab is over another");
+    }
+
+    #[test]
+    fn links_link_to_links_and_copies_stay_as_deep_as_they_are() {
+        let (_dir, ports) = stocked();
+        let mut desk = blank();
+        let line = drawn(&desk, (300, 400), (900, 420));
+        desk.retire(1, line, &ports, SIZE);
+        assert!(tapped(&mut desk, (600, 410), &ports).is_some());
+        let first = linked(&mut desk, (300, 600), &ports);
+        let last = (1..4).fold(first, |on, n| {
+            let area = desk
+                .sheet
+                .note
+                .area(desk.sheet.note.spot(on).unwrap());
+            let (x, y, ..) = area.bounds().unwrap();
+            let picked = tapped(&mut desk, (x + 60, y + 14), &ports);
+            assert_eq!(picked, Some((Kind::Pasted, 1)), "link {n}");
+            linked(&mut desk, (300, 600 + 200 * n), &ports)
+        });
+        let path = |id| {
+            portal(&desk, id)
+                .origin
+                .path
+                .clone()
+        };
+        assert_eq!(path(first).chain.len(), 1, "to the stroke");
+        let doc = desk.sheet.note.doc();
+        assert_eq!(doc.height(last), doc.height(first) + 3 * 2);
+        assert_eq!(
+            desk.sheet.note.links().len(),
+            4,
+            "not those inside"
+        );
+        assert_eq!(desk.sheet.live().count(), 4, "each leads on");
+        desk.kit.held = Tool::Lasso;
+        let area = desk
+            .sheet
+            .note
+            .area(desk.sheet.note.spot(last).unwrap());
+        let (x, y, ..) = area.bounds().unwrap();
+        tapped(&mut desk, (x + 60, y + 14), &ports);
+        desk.act(Act::Copy, &ports);
+        let copy = put(&mut desk, (300, 1700), &ports);
+        let doc = desk.sheet.note.doc();
+        assert_eq!(doc.height(copy), doc.height(last), "no deeper");
+        let origin = |id| {
+            portal(&desk, id)
+                .origin
+                .path
+                .clone()
+        };
+        assert_eq!(origin(copy), origin(last), "to the same source");
+    }
+
+    #[test]
+    fn an_answer_is_taken_by_the_part_the_highlight_and_whole() {
+        let (_dir, ports) = stocked();
+        let words = "Solve et coagula, over and over again. ".repeat(12);
+        let doc = answered(&pending(), &words);
+        let meta = Meta {
+            root: Root::Session,
+            ..Meta::new("Alchemy".into(), Stamp(0))
+        };
+        let id = DocID::new([5; 16]);
+        ports.create(id, meta.clone(), (doc.tree(), doc.next()));
+        let loaded = ports.load(id).unwrap();
+        let mut desk = Desk::new(Params::default());
+        let paper = Paper::of(&loaded.doc, &ports).unwrap();
+        desk.open(id, meta, loaded, paper, 1620, Open::First);
+        desk.arrange();
+        let turn = desk
+            .sheet
+            .note
+            .doc()
+            .kids(GlyphID::ROOT)[1];
+        let sheet = desk.sheet.extent(turn).unwrap();
+        let area = desk.sheet.note.area(sheet);
+        let (x, y, ..) = area.bounds().unwrap();
+        let (left, line) = (x + 200, y + 68);
+        desk.kit.held = Tool::Rect;
+        let (from, to) = ((left, y + 10), (left + 700, y + 160));
+        desk.retire(1, drawn(&desk, from, to), &ports, SIZE);
+        let chosen = desk
+            .sheet
+            .chosen
+            .clone()
+            .expect("the answer");
+        assert_eq!((chosen.owner, chosen.whole), (turn, None));
+        desk.act(Act::Link, &ports);
+        let entry = desk
+            .buffer
+            .chosen()
+            .unwrap()
+            .1
+            .tree
+            .clone();
+        let png = entry.files()[0];
+        let map = ports.media(png).unwrap();
+        let image = Pixmap::decode_png(map.as_ref()).unwrap();
+        let dark = image
+            .pixels()
+            .iter()
+            .filter(|p| p.red() < 100)
+            .count();
+        assert!(dark > 500, "{dark} pixels of its text");
+        desk.kit.held = Tool::Highlighter;
+        let across =
+            [(left, line), (left + 300, line)].map(|(x, y)| Point::new(x, y));
+        let stroke = highlighter(&desk, across[0], across[1]);
+        desk.retire(2, stroke, &ports, SIZE);
+        desk.arrange();
+        let on = (left + 100, line);
+        let climbed: Vec<_> = (0..3)
+            .filter_map(|_| tapped(&mut desk, on, &ports))
+            .map(|(kind, _)| kind)
+            .collect();
+        let whole = [Kind::Highlight, Kind::Page, Kind::Document];
+        assert_eq!(climbed, whole);
+        tapped(&mut desk, on, &ports);
+        desk.act(Act::Link, &ports);
+        let entry = desk
+            .buffer
+            .chosen()
+            .unwrap()
+            .1
+            .tree
+            .clone();
+        let quoted = entry.kids[0]
+            .kids
+            .iter()
+            .find_map(|kid| match &kid.body {
+                Body::Highlight(mark) => Some(&mark.span.quote.exact),
+                _ => None,
+            })
+            .expect("its words");
+        assert!(words.contains(quoted.as_str()), "{quoted}");
+    }
+
+    #[test]
+    fn a_link_is_unlinked_and_linked_again_where_it_is() {
+        let (_dir, ports) = stocked();
+        let mut desk = blank();
+        let line = drawn(&desk, (300, 400), (900, 420));
+        desk.retire(1, line, &ports, SIZE);
+        tapped(&mut desk, (600, 410), &ports);
+        let link = linked(&mut desk, (300, 600), &ports);
+        tapped(&mut desk, (360, 614), &ports);
+        let turn = |desk: &Desk| {
+            let chosen = desk.sheet.chosen.as_ref().unwrap();
+            desk.sheet.offer(chosen).turn
+        };
+        assert_eq!(turn(&desk), Some(Act::Unlink));
+        desk.act(Act::Unlink, &ports);
+        desk.save(&ports);
+        assert!(!portal(&desk, link).linked);
+        assert_eq!(desk.tabs(SIZE).len(), 0, "it leads nowhere");
+        assert_eq!(turn(&desk), Some(Act::Relink), "still chosen");
+        desk.act(Act::Relink, &ports);
+        desk.save(&ports);
+        assert!(portal(&desk, link).linked);
+        assert_eq!(desk.tabs(SIZE).len(), 2, "there and back");
+    }
+
+    #[test]
+    fn a_paste_near_an_edge_stays_on_the_screen() {
+        let (_dir, ports) = stocked();
+        let mut desk = blank();
+        let line = drawn(&desk, (300, 400), (900, 420));
+        desk.retire(1, line, &ports, SIZE);
+        tapped(&mut desk, (600, 410), &ports);
+        let link = linked(&mut desk, (1500, 2140), &ports);
+        let note = &desk.sheet.note;
+        let area = note.area(note.spot(link).unwrap());
+        let screen = Area::sized(0, 0, SIZE.0 + 1, SIZE.1 + 1);
+        assert_eq!(area.clip(screen), area);
+        let (x0, _, x1, _) = area.bounds().unwrap();
+        assert!(x1 - x0 > 600, "at its own size");
     }
 
     #[test]
@@ -1849,7 +2465,7 @@ pub(crate) mod test {
             Point::new(300, bottom),
             Point::new(300, next),
         );
-        desk.retire(1, stroke, &ports);
+        desk.retire(1, stroke, &ports, SIZE);
         let pages: Vec<u32> = inserted(desk.sheet.note.drain())
             .into_iter()
             .filter_map(|body| match body {
@@ -1875,7 +2491,7 @@ pub(crate) mod test {
                 let mut desk = opened(page(content));
                 let row = row(&desk, points);
                 let (from, to) = (Point::new(206, row), Point::new(325, row));
-                desk.retire(1, highlighter(&desk, from, to), &ports);
+                desk.retire(1, highlighter(&desk, from, to), &ports, SIZE);
                 let bodies = inserted(desk.sheet.note.drain());
                 let [Body::Highlight(mark)] = &bodies[..] else {
                     panic!("at {points}: {bodies:?}");
@@ -1975,7 +2591,7 @@ pub(crate) mod test {
             Point::new(384, LINE),
         );
         let wet = Shape::of(&across, &desk.sheet.note.view()).bounds;
-        let (repaint, _) = desk.retire(1, across, &ports);
+        let (repaint, _) = desk.retire(1, across, &ports, SIZE);
         assert_eq!(
             repaint.join(wet),
             repaint,
@@ -1983,7 +2599,7 @@ pub(crate) mod test {
         );
         let blank =
             highlighter(&desk, Point::new(300, 900), Point::new(450, 900));
-        desk.retire(2, blank, &ports);
+        desk.retire(2, blank, &ports, SIZE);
         let bodies = inserted(desk.sheet.note.drain());
         let [Body::Highlight(mark), Body::Stroke(_)] = bodies.as_slice() else {
             panic!("expected a highlight then a stroke, got {bodies:?}");
@@ -2012,6 +2628,7 @@ pub(crate) mod test {
         desk.sheet.chosen = Some(Selection {
             owner: GlyphID::page(0),
             glyphs: Vec::new(),
+            whole: None,
             shape,
         });
         desk.act(Act::Delete, &ports);
@@ -2051,7 +2668,7 @@ pub(crate) mod test {
             min: view.sp(Point::new(3000, 900)),
             max: view.sp(Point::new(3200, 1000)),
         };
-        desk.bring((GlyphID::ROOT, region), &ports, SIZE);
+        desk.bring((GlyphID::ROOT, Some(region)), &ports, SIZE);
         let view = desk.sheet.note.view();
         let (from, to) = (view.px(region.min), view.px(region.max));
         assert!(
@@ -2067,7 +2684,7 @@ pub(crate) mod test {
             min: near,
             max: view.sp(Point::new(600, 400)),
         };
-        desk.bring((GlyphID::ROOT, region), &ports, SIZE);
+        desk.bring((GlyphID::ROOT, Some(region)), &ports, SIZE);
         let at = desk.sheet.note.view().px(near);
         assert_eq!(
             at.x, 400,
@@ -2081,7 +2698,7 @@ pub(crate) mod test {
         let mut desk = blank();
         desk.save(&ports);
         assert!(tasks.try_recv().is_err());
-        desk.retire(1, stroke(&desk), &ports);
+        desk.retire(1, stroke(&desk), &ports, SIZE);
         desk.save(&ports);
         assert!(matches!(
             tasks.try_recv(),
@@ -2107,7 +2724,12 @@ pub(crate) mod test {
         let mut desk = Desk::new(Params::default());
         desk.session(1620, &ports);
         assert_eq!(desk.arrange(), None, "nothing written yet");
-        desk.retire(1, drawn(&desk, (500, 1900), (700, 1920)), &ports);
+        desk.retire(
+            1,
+            drawn(&desk, (500, 1900), (700, 1920)),
+            &ports,
+            SIZE,
+        );
         let grown = desk.arrange();
         assert!(
             grown.is_some_and(|(area, _)| !area.empty()),
@@ -2143,7 +2765,7 @@ pub(crate) mod test {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = Desk::new(Params::default());
         desk.session(1620, &ports);
-        desk.retire(1, stroke(&desk), &ports);
+        desk.retire(1, stroke(&desk), &ports, SIZE);
         let left = desk.leave(&ports, SIZE, Some(Open::First));
         let (_, _, picture) = left.unwrap();
         let picture = picture.expect("a preview");
@@ -2201,7 +2823,7 @@ pub(crate) mod test {
         let exact = snap::exact(&wet, least).expect("a shape");
         let shape = exact.stroke(None).unwrap();
         let (ports, _cmds, _tasks) = ports();
-        desk.snap(1, (wet, shape), &ports)
+        desk.snap(1, (wet, shape), &ports, SIZE)
             .0
     }
 
@@ -2318,7 +2940,7 @@ pub(crate) mod test {
             .for_each(|(y, x)| {
                 ink.push(Point::new(x, row(&desk, y)), 100);
             });
-        desk.retire(1, ink.glyph().unwrap(), &ports);
+        desk.retire(1, ink.glyph().unwrap(), &ports, SIZE);
         let quoted = quoted(&mut desk);
         assert_eq!(quoted.len(), 1, "{quoted:?}");
         assert!(
@@ -2345,7 +2967,7 @@ pub(crate) mod test {
             ink.glyph().unwrap()
         };
         let (wet, shape) = (mark(206), mark(419));
-        desk.snap(1, (wet, shape), &ports);
+        desk.snap(1, (wet, shape), &ports, SIZE);
         let quoted = quoted(&mut desk);
         assert_eq!(
             quoted,
@@ -2375,11 +2997,21 @@ pub(crate) mod test {
     fn a_past_version_of_a_session_is_drawn_as_it_was() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = session(&ports);
-        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.retire(
+            1,
+            drawn(&desk, (300, 400), (900, 420)),
+            &ports,
+            SIZE,
+        );
         let before = desk.sheet.note.doc().clone();
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
-        desk.retire(2, drawn(&desk, (150, 700), (1400, 700)), &ports);
+        desk.retire(
+            2,
+            drawn(&desk, (150, 700), (1400, 700)),
+            &ports,
+            SIZE,
+        );
         let black = |desk: &Desk| {
             let area = Area::sized(0, 690, 1620, 20);
             let mut strip = Strip::new(area, Class::Page);
@@ -2455,7 +3087,12 @@ pub(crate) mod test {
         desk.blank();
         desk.show(&ports);
         assert_eq!(desk.kit.held, Tool::Pen, "on a note, once shown");
-        desk.retire(1, drawn(&desk, (300, 500), (900, 520)), &ports);
+        desk.retire(
+            1,
+            drawn(&desk, (300, 500), (900, 520)),
+            &ports,
+            SIZE,
+        );
         assert_eq!(desk.len(), 1, "which takes the ink");
     }
 
@@ -2465,10 +3102,20 @@ pub(crate) mod test {
         let mut desk = session(&ports);
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
-        desk.retire(1, drawn(&desk, (300, 600), (301, 600)), &ports);
+        desk.retire(
+            1,
+            drawn(&desk, (300, 600), (301, 600)),
+            &ports,
+            SIZE,
+        );
         let doc = desk.sheet.note.doc();
         assert_eq!(doc.turn(GlyphID(1)), Some(&Turn::open()), "a dot");
-        desk.retire(2, drawn(&desk, (150, 600), (1400, 610)), &ports);
+        desk.retire(
+            2,
+            drawn(&desk, (150, 600), (1400, 610)),
+            &ports,
+            SIZE,
+        );
         assert_eq!(
             desk.agent()
                 .map(|agent| agent.prompt),
@@ -2497,8 +3144,18 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let trees = stamping(tasks);
         let mut desk = session(&ports);
-        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
-        desk.retire(2, drawn(&desk, (300, 700), (900, 720)), &ports);
+        desk.retire(
+            1,
+            drawn(&desk, (300, 400), (900, 420)),
+            &ports,
+            SIZE,
+        );
+        desk.retire(
+            2,
+            drawn(&desk, (300, 700), (900, 720)),
+            &ports,
+            SIZE,
+        );
         desk.kit
             .tap(panels::Id::Tier(Tier::Strongest));
         desk.panel(panels::Id::Prompt, &ports, SIZE);
@@ -2600,12 +3257,22 @@ pub(crate) mod test {
                     .len()
             };
             let before = kids(desk);
-            desk.retire(seq, drawn(desk, (300, y), (900, y + 20)), &ports);
+            desk.retire(
+                seq,
+                drawn(desk, (300, y), (900, y + 20)),
+                &ports,
+                SIZE,
+            );
             desk.arrange();
             kids(desk) == before + 1
         };
         let mut desk = session(&ports);
-        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.retire(
+            1,
+            drawn(&desk, (300, 400), (900, 420)),
+            &ports,
+            SIZE,
+        );
         desk.arrange();
         prompt(&mut desk, &ports);
         prompt(&mut desk, &ports);
@@ -2679,7 +3346,12 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let _trees = stamping(tasks);
         let mut desk = session(&ports);
-        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.retire(
+            1,
+            drawn(&desk, (300, 400), (900, 420)),
+            &ports,
+            SIZE,
+        );
         desk.arrange();
         let strongest = Params {
             tier: Tier::Strongest,
@@ -2703,7 +3375,12 @@ pub(crate) mod test {
         };
         let (_, _, _, bottom) = sheet(&desk).expect("a sheet saying why");
         assert!(bottom < 2160, "on the screen: {bottom}");
-        desk.retire(2, drawn(&desk, (300, 600), (900, 620)), &ports);
+        desk.retire(
+            2,
+            drawn(&desk, (300, 600), (900, 620)),
+            &ports,
+            SIZE,
+        );
         desk.arrange();
         assert!(sheet(&desk).is_some(), "though written in");
         prompt(&mut desk, &ports);
@@ -2771,8 +3448,8 @@ pub(crate) mod test {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = session(&ports);
         let line = |desk: &Desk, y| drawn(desk, (300, y), (1300, y + 10));
-        desk.retire(1, line(&desk, 900), &ports);
-        desk.retire(2, line(&desk, 1500), &ports);
+        desk.retire(1, line(&desk, 900), &ports, SIZE);
+        desk.retire(2, line(&desk, 1500), &ports, SIZE);
         assert_eq!(
             desk.agent()
                 .map(|agent| agent.prompt),
@@ -2783,7 +3460,7 @@ pub(crate) mod test {
             .tap(panels::Id::Tool(Tool::Cutoff));
         desk.kit
             .tap(panels::Id::Tier(Tier::Strongest));
-        desk.retire(3, line(&desk, 1200), &ports);
+        desk.retire(3, line(&desk, 1200), &ports, SIZE);
         let doc = desk.sheet.note.doc();
         let Some(Turn::Ask(Stage::Cut(cut))) = doc.turn(GlyphID(1)) else {
             panic!("a fresh cutoff");
@@ -2809,7 +3486,7 @@ pub(crate) mod test {
     fn leaving_journals_pending_edits_before_the_checkpoint() {
         let (ports, _cmds, tasks) = ports();
         let mut desk = blank();
-        desk.retire(1, stroke(&desk), &ports);
+        desk.retire(1, stroke(&desk), &ports, SIZE);
         desk.leave(&ports, SIZE, Some(Open::First));
         let sent: Vec<Task> = tasks.try_iter().collect();
         assert!(matches!(sent[0], Task::Create { .. }));
@@ -2829,7 +3506,7 @@ pub(crate) mod test {
             sent.iter()
                 .any(|c| matches!(c, Cmd::Nib(Nib::Rest)))
         );
-        let (area, _) = desk.retire(7, stroke(&desk), &ports);
+        let (area, _) = desk.retire(7, stroke(&desk), &ports, SIZE);
         assert!(!area.empty());
         assert_eq!(desk.len(), 0);
         assert!(matches!(commands(&cmds)[..], [Cmd::Retire(7)]));

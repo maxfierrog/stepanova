@@ -314,6 +314,12 @@ where
     scene.target(id, area);
 }
 
+/// Where the status indicator is on a screen `width` wide.
+pub(crate) fn corner(width: i32) -> Area {
+    let x = width - INSET.0 - STATUS.0;
+    Area::sized(x, INSET.1, STATUS.0, STATUS.1)
+}
+
 /// Status indicator, at the top right of a screen `width` wide: the
 /// network's `icon`, and the battery's outline with the charge as a bare
 /// number, if it is known. It opens quick settings, so it is chrome on
@@ -327,7 +333,7 @@ pub(crate) fn status<I>(
     I: Copy + Eq + Hash,
 {
     let (x, y) = (width - INSET.0 - STATUS.0, INSET.1);
-    let area = Area::sized(x, y, STATUS.0, STATUS.1);
+    let area = corner(width);
     let link = Look::Icon {
         color: TEXT_PRIMARY,
         icon,
@@ -973,23 +979,28 @@ where
     scene.push(id, Area::sized(at.0 + 8, at.1 + 8, 32, 32), look);
 }
 
-/// A link's tab: `icon` on a small rounded square of paper, outlined, its
-/// top right at `at`, followed by `count` if there is one.
+/// The room a link's tab takes, its top right at `at`, showing `count` if
+/// there is one.
+pub(crate) fn linked(at: (i32, i32), count: Option<usize>) -> Area {
+    let wide = count.map_or(0, |n| {
+        measure(&n.to_string(), CAPTION_STRONG) + LINK_GAP
+    });
+    Area::sized(at.0 - LINK.0 - wide, at.1, LINK.0 + wide, LINK.1)
+}
+
+/// A link's tab: `icon` on a small rounded square of paper, outlined, in
+/// `area`, the room [`linked`] says it takes, followed by `count` if there is
+/// one.
 pub(crate) fn link<I>(
     scene: &mut Scene<I>,
     id: I,
-    at: (i32, i32),
+    area: Area,
     icon: Icon,
     count: Option<usize>,
 ) where
     I: Copy + Eq + Hash,
 {
-    let text = count.map(|n| n.to_string());
-    let wide = text
-        .as_ref()
-        .map_or(0, |text| measure(text, CAPTION_STRONG) + LINK_GAP);
-    let x = at.0 - LINK.0 - wide;
-    let area = Area::sized(x, at.1, LINK.0 + wide, LINK.1);
+    let (x, y, right, _) = area.bounds().unwrap_or_default();
     scene.push(id, area, Look::fill(PAPER, RADIUS_M));
     scene.push(
         id,
@@ -1000,9 +1011,11 @@ pub(crate) fn link<I>(
         color: ICON_DEFAULT,
         icon,
     };
-    scene.push(id, Area::sized(x + 14, at.1 + 10, 26, 26), look);
-    if let Some(text) = text {
-        let label = Area::sized(x + 14 + 26 + LINK_GAP, at.1, wide, LINK.1);
+    scene.push(id, Area::sized(x + 14, y + 10, 26, 26), look);
+    if let Some(count) = count {
+        let text = count.to_string();
+        let from = x + 14 + 26 + LINK_GAP;
+        let label = Area::sized(from, y, right - from, LINK.1);
         let look =
             Look::label(&text, CAPTION_STRONG, TEXT_PRIMARY, Align::Start);
         scene.push(id, label, look);

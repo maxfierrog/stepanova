@@ -1390,6 +1390,7 @@ mod test {
     use super::*;
 
     use crate::canvas::buffer::test::taken;
+    use std::collections::HashMap;
 
     /// The panels of a document of kind `root`, as they are at first.
     fn drawn(
@@ -1907,7 +1908,9 @@ mod test {
     #[test]
     fn paste_stays_under_the_finger_when_the_buffer_opens() {
         let mut buffer = Buffer::default();
-        (0..6).for_each(|n| buffer.take(taken(100_000 * n, false), None));
+        (0..6).for_each(|n| {
+            buffer.take(taken(100_000 * n, false), &HashMap::new())
+        });
         let mut kit = Kit::default();
         let at = Point::new(33, 1188);
         let draw = |kit: &Kit| drawn(kit, Root::Canvas, None, &buffer);

@@ -15,6 +15,7 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::meta::Last;
+use stepanova_core::session::Turn;
 
 use crate::canvas::layout::Layout;
 use crate::canvas::note::Note;
@@ -159,10 +160,24 @@ impl Paper {
         matches!(self, Paper::Session(_))
     }
 
-    /// Whether what is chosen on it may be a page whole, enclosing nothing
-    /// else: on a book.
-    pub(crate) fn whole(&self) -> bool {
-        matches!(self, Paper::Book(_))
+    /// Whether glyph `owner` of `doc` shows something of its own, there to
+    /// be taken whatever is written on it: a book's page, or an answer.
+    pub(crate) fn shows(&self, doc: &Doc, owner: GlyphID) -> bool {
+        match self {
+            Paper::Session(_) => {
+                matches!(doc.turn(owner), Some(Turn::Reply { .. }))
+            },
+            Paper::Book(_) => owner.number().is_some(),
+            Paper::Note => false,
+        }
+    }
+
+    /// The session's turns, if it is one.
+    pub(crate) fn turns(&self) -> Option<&Turns> {
+        match self {
+            Paper::Session(turns) => Some(turns),
+            Paper::Book(_) | Paper::Note => None,
+        }
     }
 
     /// The preview of `note`, on this paper, as its view shows it on a
@@ -275,9 +290,10 @@ mod test {
             "a version's own turns"
         );
         assert!(notes.again(&note).is_none());
+        let root = GlyphID::ROOT;
         assert!(
-            !sessions.whole() && !notes.whole(),
-            "only a book's pages"
+            !sessions.shows(&session, root) && !notes.shows(&note, root),
+            "only a book's pages and answers"
         );
         let wide = 1620;
         let view = sessions.start(None, wide);

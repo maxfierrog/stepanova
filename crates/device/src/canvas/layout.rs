@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use stepanova_core::geom::Point;
+use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::GlyphID;
 
@@ -107,6 +108,23 @@ impl Layout {
         Some(*size)
     }
 
+    /// The room of frame `id`, if it is a frame.
+    pub(crate) fn rect(&self, id: GlyphID) -> Option<Rect> {
+        let (at, (w, h)) = (self.offset(id)?, self.size(id)?);
+        Some(Rect {
+            max: Point::new(Sp(at.x.0 + w.0), Sp(at.y.0 + h.0)),
+            min: at,
+        })
+    }
+
+    /// The room all the frames take, if there are any.
+    pub(crate) fn bounds(&self) -> Option<Rect> {
+        self.frames
+            .iter()
+            .filter_map(|(id, ..)| self.rect(*id))
+            .reduce(Rect::join)
+    }
+
     /// The top left corner of page `n` of a book, whose frames are its
     /// pages.
     pub(crate) fn corner(&self, n: usize) -> Point {
@@ -171,6 +189,18 @@ mod test {
         assert_eq!(second.x.0, 106 * 65_536);
         assert_eq!(second.y.0, (792 + 18) * 65_536);
         assert_eq!(layout.usual(), LETTER.0);
+        let narrow = layout
+            .rect(GlyphID::page(1))
+            .unwrap();
+        assert_eq!(narrow.min, second);
+        assert_eq!(narrow.max.x.0, 506 * 65_536);
+        let all = layout.bounds().unwrap();
+        assert_eq!((all.min, all.max.x), (Point::default(), LETTER.0));
+        assert!(
+            layout
+                .rect(GlyphID::page(3))
+                .is_none()
+        );
     }
 
     #[test]

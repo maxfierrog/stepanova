@@ -68,13 +68,15 @@ pub(crate) fn preview(
 }
 
 /// The preview of a session, its turns `turns` and its writing `note`, as
-/// `note`'s view shows them on a `size` screen: painted as the desk paints
-/// a session, ground and all, and shrunk.
+/// `note`'s view shows them on a screen `wide` pixels wide: painted as the
+/// desk paints a session, ground and all, as far down as the thumbnail
+/// goes, and shrunk.
 pub(crate) fn session(
     turns: &Turns,
     note: &Note,
-    size: (i32, i32),
+    wide: i32,
 ) -> Option<Picture> {
+    let size = (wide, wide * PREVIEW.1 / PREVIEW.0);
     let area = Area::sized(0, 0, size.0, size.1);
     let mut strip = Strip::new(area, Class::Page);
     turns.paint(&note.view(), &mut strip);

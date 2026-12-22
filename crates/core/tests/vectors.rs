@@ -79,6 +79,7 @@ use stepanova_core::session::Tier;
 use stepanova_core::session::Turn;
 use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Order;
+use stepanova_core::shelves::Page;
 use stepanova_core::shelves::Section;
 use stepanova_core::shelves::Shelves;
 use stepanova_core::version::Head;
@@ -583,15 +584,23 @@ fn samples() -> Vec<Sample> {
             rows: true,
         };
     }
+    let hidden = Shelves::Section(Section {
+        filter: Filter::Hidden,
+        ..Section::default()
+    });
+    let paged = Profile {
+        pages: vec![
+            Page::Each(shelves.clone(), Shelves::default()),
+            Page::Sideways(hidden.clone()),
+        ],
+        ..profile.clone()
+    };
     let shelved = Profile {
-        shelves,
+        pages: vec![Page::Upright(shelves)],
         ..profile.clone()
     };
     let hiding = Profile {
-        shelves: Shelves::Section(Section {
-            filter: Filter::Hidden,
-            ..Section::default()
-        }),
+        pages: vec![Page::Upright(hidden)],
         ..profile.clone()
     };
     let sleeping = Profile {
@@ -669,6 +678,7 @@ fn samples() -> Vec<Sample> {
         sample("pdf row tree", &arranged(Arrange::Row)),
         sample("pdf spreads tree", &arranged(Arrange::Spreads)),
         sample("hiding profile", &hiding),
+        sample("paged profile", &paged),
     ]
 }
 
@@ -680,7 +690,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 23;
+const PINNED: u32 = 24;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -701,6 +711,19 @@ fn bytes(hex: &str) -> Vec<u8> {
         .step_by(2)
         .map(|n| u8::from_str_radix(&hex[n..n + 2], 16).unwrap())
         .collect()
+}
+
+#[test]
+fn a_library_divided_before_it_had_pages_is_its_first_page() {
+    let before = "060101030201010401001a2301018005000d416c6c20646f63756d656e74\
+                  73000000000752656164696e6701020201";
+    let (_, now, _) = vectors()
+        .into_iter()
+        .find(|(name, ..)| *name == "shelved profile")
+        .unwrap();
+    let read = |hex: &str| open::<Profile>(&bytes(hex)).unwrap();
+    assert_eq!(read(before), read(now));
+    assert_eq!(read(before).pages.len(), 1);
 }
 
 #[test]

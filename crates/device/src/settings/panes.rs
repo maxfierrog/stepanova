@@ -24,7 +24,7 @@ use stepanova_core::profile::STEPS;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
 use stepanova_core::session::Tier;
-use stepanova_core::shelves::Shelves;
+use stepanova_core::shelves::Page;
 use stepanova_core::wire::TierState;
 
 use std::hash::Hash;
@@ -494,10 +494,10 @@ impl Settings {
         self.profile.clone()
     }
 
-    /// Takes `shelves` as how the person divided the library, and returns
-    /// the profile to keep.
-    pub(crate) fn shelve(&mut self, shelves: Shelves) -> Profile {
-        self.profile.shelves = shelves;
+    /// Takes `pages` as the library's, as the person divided them, and
+    /// returns the profile to keep.
+    pub(crate) fn shelve(&mut self, pages: Vec<Page>) -> Profile {
+        self.profile.pages = pages;
         self.profile.clone()
     }
 

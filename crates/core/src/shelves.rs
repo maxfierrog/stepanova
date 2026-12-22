@@ -1,10 +1,11 @@
 //! # Shelves Module
 //!
-//! How the person divided the library: a section, or two parts beside or
-//! above each other, each divided again or not. A section shows the
-//! documents of a kind, or all, in an order, as thumbnails or as rows. A
-//! part is called by its spot: 1 for the whole, and for the parts of spot
-//! n, 2n and 2n + 1.
+//! How the person divided the library: into pages, and each of these into
+//! a section, or two parts beside or above each other, each divided again
+//! or not. A page may be divided one way with the screen upright and
+//! another with it sideways. A section shows the documents of a kind, or
+//! all, in an order, as thumbnails or as rows. A part is called by its
+//! spot: 1 for the whole, and for the parts of spot n, 2n and 2n + 1.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -18,7 +19,7 @@ use crate::meta::Root;
 
 /* CONSTANTS */
 
-/// The whole library's spot.
+/// A whole page's spot.
 pub const WHOLE: u32 = 1;
 /// The least and the most of a split its first part may take, of 1,000.
 pub const SHARES: (u16, u16) = (100, 900);
@@ -27,7 +28,18 @@ const DEPTH: u32 = 8;
 
 /* ENUMERATIONS */
 
-/// The library, or a part of it.
+/// A page of the library, by the ways the person divided it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// Upright only: sideways, it follows that.
+    Upright(Shelves),
+    /// Sideways only: upright, it follows that.
+    Sideways(Shelves),
+    /// Upright, and sideways.
+    Each(Shelves, Shelves),
+}
+
+/// A page of the library, or a part of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shelves {
     /// Undivided.
@@ -101,9 +113,70 @@ impl Default for Section {
     }
 }
 
+impl Default for Page {
+    fn default() -> Self {
+        Self::Upright(Shelves::default())
+    }
+}
+
 impl Default for Shelves {
     fn default() -> Self {
         Self::Section(Section::default())
+    }
+}
+
+impl Page {
+    /// How the person divided it with the screen `sideways`, or upright;
+    /// none if it follows the other there.
+    pub fn own(&self, sideways: bool) -> Option<&Shelves> {
+        match (self, sideways) {
+            (Page::Upright(shelves) | Page::Each(shelves, _), false) => {
+                Some(shelves)
+            },
+            (Page::Sideways(shelves) | Page::Each(_, shelves), true) => {
+                Some(shelves)
+            },
+            _ => None,
+        }
+    }
+
+    /// How it is divided with the screen `sideways`, or upright, or else
+    /// what it follows there.
+    pub fn base(&self, sideways: bool) -> &Shelves {
+        match (self, sideways) {
+            (Page::Each(_, shelves), true) => shelves,
+            (
+                Page::Sideways(shelves)
+                | Page::Upright(shelves)
+                | Page::Each(shelves, _),
+                _,
+            ) => shelves,
+        }
+    }
+
+    /// The page divided as `shelves` with the screen `sideways`, or
+    /// upright, and the other way as it was.
+    pub fn with(self, sideways: bool, shelves: Shelves) -> Self {
+        match (self, sideways) {
+            (Page::Sideways(other) | Page::Each(_, other), false) => {
+                Page::Each(shelves, other)
+            },
+            (Page::Upright(other) | Page::Each(other, _), true) => {
+                Page::Each(other, shelves)
+            },
+            (Page::Upright(_), false) => Page::Upright(shelves),
+            (Page::Sideways(_), true) => Page::Sideways(shelves),
+        }
+    }
+
+    /// The page following with the screen `sideways`, or upright, how it
+    /// is divided the other way, if it is.
+    pub fn follow(self, sideways: bool) -> Self {
+        match (self, sideways) {
+            (Page::Each(_, other), false) => Page::Sideways(other),
+            (Page::Each(other, _), true) => Page::Upright(other),
+            (page, _) => page,
+        }
     }
 }
 
@@ -182,6 +255,14 @@ impl Shelves {
         split.share != before
     }
 
+    /// Puts the second part of the split at `spot` below the first, if it
+    /// is beside it, or beside, if it is below.
+    pub fn flip(&mut self, spot: u32) {
+        if let Some(Shelves::Split(split)) = self.at(spot) {
+            split.below = !split.below;
+        }
+    }
+
     /// Reads a part at `depth`.
     fn read(r: &mut Reader<'_>, depth: u32) -> Result<Self> {
         if depth > DEPTH {
@@ -225,6 +306,12 @@ impl Decode for Shelves {
     }
 }
 
+tagged!(Page {
+    0 => Upright(shelves),
+    1 => Sideways(shelves),
+    2 => Each(upright, sideways),
+});
+
 record!(Section {
     title,
     filter,
@@ -245,6 +332,39 @@ mod test {
             title: title.into(),
             ..Section::default()
         })
+    }
+
+    #[test]
+    fn a_page_follows_itself_until_divided_the_other_way_too() {
+        let [one, two, three] = ["One", "Two", "Three"].map(named);
+        let page = Page::Upright(one.clone());
+        assert_eq!(
+            (page.own(false), page.own(true)),
+            (Some(&one), None)
+        );
+        assert_eq!(page.base(true), &one, "sideways follows upright");
+        let page = page.with(false, two.clone());
+        assert_eq!(page, Page::Upright(two.clone()));
+        let page = page.with(true, three.clone());
+        assert_eq!(page.own(false), Some(&two), "upright stays");
+        assert_eq!(page.base(true), &three);
+        let turned = page.clone().follow(false);
+        assert_eq!(turned, Page::Sideways(three.clone()));
+        assert_eq!(
+            turned.base(false),
+            &three,
+            "upright follows sideways"
+        );
+        assert_eq!(
+            turned.clone().follow(true),
+            turned,
+            "it has no other"
+        );
+        assert_eq!(
+            turned.with(false, one.clone()),
+            Page::Each(one, three)
+        );
+        assert_eq!(page.follow(true), Page::Upright(two));
     }
 
     #[test]

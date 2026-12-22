@@ -74,6 +74,7 @@ use crate::session::Session;
 use crate::session::Stage;
 use crate::session::Tier;
 use crate::session::Turn;
+use crate::shelves::Page;
 use crate::shelves::Shelves;
 use crate::version::Head;
 use crate::version::Mint;
@@ -448,7 +449,7 @@ fn profile() -> impl Strategy<Value = Profile> {
                     asks,
                     hand,
                 },
-                shelves: shelves(&zone.4),
+                pages: pages(&zone.4),
                 zone: zone.0,
                 presets: made.0,
                 layouts: made.1,
@@ -458,7 +459,22 @@ fn profile() -> impl Strategy<Value = Profile> {
         )
 }
 
-/// A library divided at each spot of `cuts` that is a section, below or
+/// No page, or pages divided as `cuts` says: one upright, one sideways, and
+/// one each way.
+fn pages(cuts: &[(u32, bool, u16)]) -> Vec<Page> {
+    let shelves = shelves(cuts);
+    let each = Page::Each(shelves.clone(), Shelves::default());
+    let all = [
+        Page::Upright(shelves.clone()),
+        Page::Sideways(shelves),
+        each,
+    ];
+    all.into_iter()
+        .take(cuts.len())
+        .collect()
+}
+
+/// A page divided at each spot of `cuts` that is a section, below or
 /// beside, its first part given a share.
 fn shelves(cuts: &[(u32, bool, u16)]) -> Shelves {
     let mut shelves = Shelves::default();

@@ -749,7 +749,7 @@ impl Desk {
             sheet.note.look(shown);
             sheet
                 .paper
-                .cover(&sheet.note, size)
+                .cover(&sheet.note, size.0)
         });
         let meta = Meta {
             last: Some(last),

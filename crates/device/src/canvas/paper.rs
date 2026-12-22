@@ -170,13 +170,9 @@ impl Paper {
     }
 
     /// The preview of `note`, on this paper, as its view shows it on a
-    /// `size` screen: a book's page as its cover, a session painted as the
-    /// desk paints it, or a note's strokes.
-    pub(crate) fn cover(
-        &self,
-        note: &Note,
-        size: (i32, i32),
-    ) -> Option<Picture> {
+    /// screen `wide` pixels wide: a book's page as its cover, a session
+    /// painted as the desk paints it, or a note's strokes.
+    pub(crate) fn cover(&self, note: &Note, wide: i32) -> Option<Picture> {
         let view = note.view();
         match self {
             Paper::Book(reading) => {
@@ -186,8 +182,8 @@ impl Paper {
                     .unwrap_or(0) as usize;
                 cover(reading.pages().book(), note.doc(), page)
             },
-            Paper::Session(turns) => preview::session(turns, note, size),
-            Paper::Note => preview(note, view, size.0),
+            Paper::Session(turns) => preview::session(turns, note, wide),
+            Paper::Note => preview(note, view, wide),
         }
     }
 
@@ -263,18 +259,18 @@ mod test {
             !sessions.whole() && !notes.whole(),
             "only a book's pages"
         );
-        let size = (1620, 2160);
-        let view = sessions.start(None, size.0);
+        let wide = 1620;
+        let view = sessions.start(None, wide);
         let shown = sessions.note(session, view);
         assert!(
             sessions
-                .cover(&shown, size)
+                .cover(&shown, wide)
                 .is_some()
         );
         let written = notes.note(note, Viewport::default());
         assert!(
             notes
-                .cover(&written, size)
+                .cover(&written, wide)
                 .is_some()
         );
     }

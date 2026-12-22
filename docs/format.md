@@ -155,8 +155,9 @@ Defined tags:
 | `Profile` | 20  | `STAYS`  | `[1]`: the zone does not follow    |
 | `Profile` | 22  | `LAMP`   | step 1 to 10, lit, boost: a byte each; boost shines, lit or not |
 | `Profile` | 24  | `LOCKED` | quarter turns, 0 to 3, a byte      |
-| `Profile` | 26  | `SHELVES`| the library's sections, as below   |
+| `Profile` | 26  | `SHELVES`| read only: the one page, before 24 |
 | `Profile` | 28  | `SLEEPS` | minutes left alone before sleep, `u16`, little-endian; 0 never |
+| `Profile` | 30  | `PAGES`  | the library's pages, as below      |
 
 `Body`, `Edit`, `Head`, `Card`, `Link`, `Path`, `Portal`, `Buffer`,
 `Message` and `Hello` end with a map that has no defined tags.
@@ -192,7 +193,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 23. It is bumped by every change to any encoder, and
+`codec::REVISION` is 24. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -227,8 +228,10 @@ keep. The store's `FORMAT` line carries it.
 | 21       | the library's sections (`Profile` `SHELVES`)                |
 | 22       | when the tablet sleeps by itself (`Profile` `SLEEPS`)       |
 | 23       | a section of hidden documents (`Profile` `SHELVES`)         |
+| 24       | the library's pages, each divided upright, sideways or both |
+|          | (`Profile` `PAGES`, in place of `SHELVES`)                  |
 
-The device store opens revisions 1 to 22 unchanged (`READS` in
+The device store opens revisions 1 to 23 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -744,7 +747,7 @@ Card fields are named by bits of a `uint16`, which are not extension tags:
 | clock | `uint`   | 0 hours 0 to 23, 1 hours 1 to 12; else 0          |
 | ext   | `ext`    | tags `THUMBS`, `OPEN`, `TIER`, `EFFORT`, `HAND`,  |
 |       |          | `PRESETS`, `USES`, `LAYOUTS`, `ZONE`, `STAYS`,    |
-|       |          | `LAMP`, `LOCKED`, `SHELVES`, `SLEEPS`             |
+|       |          | `LAMP`, `LOCKED`, `SHELVES`, `SLEEPS`, `PAGES`    |
 
 `THUMBS` (what library thumbnails show) and `OPEN` (where documents open)
 each hold one raw byte: 0 for the first screen, 1 for the last. Both are
@@ -779,8 +782,13 @@ wears what the device has at first, which is never stored. A tag of
 these that does not read whole counts as absent but is kept as it is,
 until the person makes another. Unknown tags are kept.
 
-`SHELVES` is how the library is divided (`core::shelves`), written unless it
-is one section, "All documents". A part is a `bool`: false, then a section,
+`PAGES` is the library's pages in order, written unless the person left the
+library as it was, one section, "All documents": a `uint` count, then for
+each page how it is divided (`core::shelves`), `uint` 0 and that upright, 1
+and that sideways, or 2 and both, upright first; the way not given follows
+the one that is. `SHELVES`, last written at revision 23, held one page's
+division and is read as an upright page if there is no `PAGES`. A page's
+division is a part, and a part is a `bool`: false, then a section,
 its title `str`, which documents it shows `uint` (0 all but the hidden, 1 one
 kind, whose root body tag `uint` follows, 2 the hidden), its order `uint` (0
 last opened, 1 last created, 2 title) and whether it shows rows `bool`; or
@@ -913,16 +921,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 23:
+revision, `blake3`, and a newline. At revision 24:
 
 ```
-stepanova-store 1 23 blake3
+stepanova-store 1 24 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-22 | rewritten for 23, then opens |
+| the line for a revision in `READS`, 1-23 | rewritten for 24, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 

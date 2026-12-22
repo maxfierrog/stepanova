@@ -361,7 +361,7 @@ impl App {
         catalog: Vec<(DocID, Meta)>,
         profile: Profile,
     ) -> Self {
-        let shelf = Shelf::new(catalog).divided(profile.shelves.clone());
+        let shelf = Shelf::new(catalog).paged(profile.pages.clone());
         Self {
             ports,
             felt: Facing::Up,
@@ -1025,9 +1025,9 @@ impl App {
             },
             Outcome::Arrange(change) => self.arrange(change),
             Outcome::Shelve(damage) => {
-                let shelves = self.shelf.shelves().clone();
+                let pages = self.shelf.pages();
                 self.ports
-                    .profile(self.settings.shelve(shelves));
+                    .profile(self.settings.shelve(pages));
                 let thumbs = self.settings.thumbs();
                 self.shelf
                     .fill(&self.ports, self.size, thumbs);
@@ -2196,9 +2196,13 @@ mod test {
         let kept = tasks
             .try_iter()
             .filter_map(|task| match task {
-                Task::Profile(mut profile) => {
-                    let section = profile.shelves.section(3)?;
-                    Some(section.filter)
+                Task::Profile(profile) => {
+                    let mut page = profile
+                        .pages
+                        .first()?
+                        .base(false)
+                        .clone();
+                    Some(page.section(3)?.filter)
                 },
                 _ => None,
             })
@@ -2832,11 +2836,13 @@ mod test {
             to: Point::new(400, 1080),
         };
         act(&mut app, left.into());
-        assert_eq!(
-            app.scene.hit(cell),
-            grid,
-            "no screen past the last"
+        let add = Id::Library(shelf::Id::Add);
+        assert!(
+            find(&app, add).is_some(),
+            "an empty one past the last"
         );
+        act(&mut app, left.into());
+        assert!(find(&app, add).is_some(), "and none past that");
     }
 
     #[test]

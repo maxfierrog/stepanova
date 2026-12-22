@@ -26,6 +26,7 @@ use crate::codec::whole;
 use crate::hash::DocID;
 use crate::meta::Root;
 use crate::session::Params;
+use crate::shelves::Page;
 use crate::shelves::Shelves;
 
 /* CONSTANTS */
@@ -42,8 +43,10 @@ const ZONE: u16 = 18;
 const STAYS: u16 = 20;
 const LAMP: u16 = 22;
 const LOCKED: u16 = 24;
+/// How the library's one page is divided, until revision 24.
 const SHELVES: u16 = 26;
 const SLEEPS: u16 = 28;
+const PAGES: u16 = 30;
 
 /// How many minutes left alone the tablet goes to sleep after, unless the
 /// person says otherwise.
@@ -105,8 +108,9 @@ pub struct Profile {
     /// The time zone the tablet was last known to be in, by its name, such
     /// as "America/New_York"; empty if it never was.
     pub zone: String,
-    /// How the person divided the library.
-    pub shelves: Shelves,
+    /// The library's pages, as the person divided them; empty while it has
+    /// one, undivided.
+    pub pages: Vec<Page>,
     /// Tags this build does not know, kept as they were.
     pub ext: Ext,
 }
@@ -264,7 +268,6 @@ impl Encode for Profile {
         } = self.settings;
         let asked = asks != Params::default();
         let lit = lamp != Lamp::default();
-        let divided = self.shelves != Shelves::default();
         let ext = [
             (THUMBS, Some(choice(thumbs))),
             (OPEN, Some(choice(open))),
@@ -273,6 +276,7 @@ impl Encode for Profile {
             (HAND, (hand == Hand::Left).then(|| vec![1])),
             (PRESETS, listed(&self.presets)),
             (LAYOUTS, listed(&self.layouts)),
+            (PAGES, listed(&self.pages)),
             (USES, listed(&uses)),
             (
                 ZONE,
@@ -284,7 +288,6 @@ impl Encode for Profile {
                 lit.then(|| vec![lamp.step, lamp.on.into(), lamp.boost.into()]),
             ),
             (LOCKED, locked.map(|turns| vec![turns])),
-            (SHELVES, divided.then(|| bytes(&self.shelves))),
             (
                 SLEEPS,
                 (idle != IDLE).then(|| idle.to_le_bytes().to_vec()),
@@ -360,14 +363,18 @@ impl Decode for Profile {
             .without(HAND);
         let (presets, ext) = ext.take(PRESETS, |bytes| whole(bytes).ok());
         let (layouts, ext) = ext.take(LAYOUTS, |bytes| whole(bytes).ok());
-        let (shelves, ext) = ext.take(SHELVES, |bytes| whole(bytes).ok());
+        let (pages, ext) = ext.take(PAGES, |bytes| whole(bytes).ok());
+        let (lone, ext) = ext.take(SHELVES, |bytes| {
+            let shelves: Shelves = whole(bytes).ok()?;
+            Some(vec![Page::Upright(shelves)])
+        });
         let (uses, ext) = ext.take(USES, |bytes| whole(bytes).ok());
         let uses: Vec<(DocID, u16)> = uses.unwrap_or_default();
         Ok(Profile {
             settings,
             presets: presets.unwrap_or_default(),
             layouts: layouts.unwrap_or_default(),
-            shelves: shelves.unwrap_or_default(),
+            pages: pages.or(lone).unwrap_or_default(),
             uses: uses.into_iter().collect(),
             zone,
             ext,

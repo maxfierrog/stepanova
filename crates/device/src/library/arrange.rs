@@ -1,11 +1,12 @@
 //! # Arrange Module
 //!
-//! Arranging the library, once blank space or a section's title is held:
-//! in place of its documents, each section shows what it shows and how, a
-//! choice of each, ways to put another section beside or below it, and to
-//! remove it; its title is typed over once tapped; and each separator has
-//! a grip at its middle, to drag it by. Every change is made at once. Done,
-//! at the bottom, shows the documents again.
+//! Arranging a page of the library, once blank space or a section's title
+//! is held: in place of its documents, each section shows what it shows and
+//! how, a choice of each, ways to put another section beside or below it,
+//! and to remove it, or, if it is alone, the page; its title is typed over
+//! once tapped; and each separator has a grip at its middle, to drag it by.
+//! Every change is made at once, for the way round the screen is. Done, at
+//! the bottom, shows the documents again, beside word of the other way.
 
 use std::hash::Hash;
 
@@ -29,7 +30,10 @@ use crate::ui::token::FILL_INVERSE;
 use crate::ui::token::HEADING;
 use crate::ui::token::LINE_DEFAULT;
 use crate::ui::token::LINE_STRONG;
+use crate::ui::token::PAPER;
+use crate::ui::token::RADIUS_L;
 use crate::ui::token::SMALL;
+use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::widget;
@@ -58,6 +62,8 @@ const TOP: (i32, i32) = (170, 92);
 const CAPTION: i32 = 116;
 /// How far from the screen's foot Done is.
 const FOOT: i32 = 28;
+/// How far apart buttons are.
+const APART: i32 = 16;
 
 /* ENUMERATIONS */
 
@@ -71,6 +77,10 @@ pub(crate) enum Id {
     Rows(u32, bool),
     Remove(u32),
     Title(u32),
+    /// Removes the page.
+    Discard,
+    /// Has the page follow how it is divided the other way round.
+    Follow,
     /// All else.
     Blank,
     Key(Key),
@@ -80,8 +90,12 @@ pub(crate) enum Id {
 /// What came of a tap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Upshot {
-    /// The library is divided otherwise.
+    /// The page is divided otherwise.
     Changed,
+    /// The page goes.
+    Discarded,
+    /// The page follows how it is divided the other way round.
+    Followed,
     /// Only how it looks while arranged changed.
     Drawn,
     Done,
@@ -97,7 +111,46 @@ pub(crate) struct Arranging {
     typing: Typing,
 }
 
+/// How the page being arranged stands to the rest of the library.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Stand {
+    /// What to say of how it is divided the other way round, if anything.
+    pub(crate) says: Option<&'static str>,
+    /// What the button is called that has it follow that, if it can.
+    pub(crate) follows: Option<&'static str>,
+    /// Whether it can be removed.
+    pub(crate) goes: bool,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Stand {
+    /// How a page stands that the person divided the way round the screen
+    /// is or not, `here`, and the other or not, `there`, on a `wide` screen
+    /// or an upright one; it can be removed if `goes`.
+    pub(crate) fn of(
+        (here, there): (bool, bool),
+        wide: bool,
+        goes: bool,
+    ) -> Self {
+        let (says, follows) = match (here, there, wide) {
+            (false, true, false) => (Some("Sideways stays as it is"), None),
+            (false, true, true) => (Some("Upright stays as it is"), None),
+            (true, true, false) => {
+                (Some("Only while upright"), Some("Match sideways"))
+            },
+            (true, true, true) => {
+                (Some("Only while sideways"), Some("Match upright"))
+            },
+            _ => (None, None),
+        };
+        Self {
+            goes: goes && !(here && there),
+            follows,
+            says,
+        }
+    }
+}
 
 impl Arranging {
     /// Applies a tap on widget `id` to `shelves`.
@@ -140,6 +193,8 @@ impl Arranging {
                     .map(|section| section.rows = rows)
                     .is_some()
             },
+            Id::Discard => return Upshot::Discarded,
+            Id::Follow => return Upshot::Followed,
             Id::Done => return Upshot::Done,
             Id::Blank => false,
         };
@@ -168,21 +223,25 @@ impl Arranging {
         shelves.share(bar.spot, bar.share(to))
     }
 
-    /// Adds the library `shelves` divides, being arranged, on a `size`
-    /// screen.
+    /// Adds the page `shelves` divides, being arranged, on a `size` screen;
+    /// it stands to the rest of the library as `stand` says.
     pub(crate) fn view<I>(
         &self,
         scene: &mut Scene<I>,
-        shelves: &Shelves,
+        (shelves, stand): (&Shelves, Stand),
         size: (i32, i32),
     ) where
         I: Copy + Eq + Hash + From<Id>,
     {
         let (plots, bars) = plots(shelves, size);
-        let alone = plots.len() == 1;
+        let remover = |spot| match (plots.len(), stand.goes) {
+            (1, true) => Some((Id::Discard, "Remove page")),
+            (1, false) => None,
+            _ => Some((Id::Remove(spot), "Remove")),
+        };
         plots
             .iter()
-            .for_each(|plot| section(scene, plot, alone));
+            .for_each(|plot| section(scene, plot, remover(plot.spot)));
         bars.iter()
             .for_each(|bar| separator(scene, bar));
         let blank = I::from(Id::Blank);
@@ -203,11 +262,7 @@ impl Arranging {
                 self.typing
                     .view(scene, size, "Done", key);
             },
-            None => {
-                let x = (size.0 - widget::breadth("Done")) / 2;
-                let at = (x, size.1 - FOOT - widget::BUTTON);
-                widget::button(scene, I::from(Id::Done), at, "Done");
-            },
+            None => foot(scene, stand, size),
         }
         scene.hole(Area::sized(0, 0, size.0, size.1));
     }
@@ -247,10 +302,51 @@ fn titled(filter: Filter) -> &'static str {
         .map_or("All documents", |(_, name)| name)
 }
 
-/// The section of `plot`, to arrange, its remover left out if it is
-/// `alone`.
-fn section<I>(scene: &mut Scene<I>, plot: &Plot<'_>, alone: bool)
+/// Done, at the foot of a `size` screen, after what `stand` says of the
+/// other way round, and the button to follow that.
+fn foot<I>(scene: &mut Scene<I>, stand: Stand, size: (i32, i32))
 where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let buttons = [
+        (Id::Follow, stand.follows),
+        (Id::Done, Some("Done")),
+    ];
+    let buttons = buttons
+        .into_iter()
+        .filter_map(|(id, name)| Some((id, name?)));
+    let across: i32 = buttons
+        .clone()
+        .map(|(_, name)| widget::breadth(name) + APART)
+        .sum();
+    let y = size.1 - FOOT - widget::BUTTON;
+    let said = stand
+        .says
+        .map(|says| (says, widget::measure(says, BODY) + 2 * APART));
+    let words = said.map_or(0, |(_, wide)| wide);
+    let x = (size.0 - words - across + APART) / 2;
+    if let Some((says, wide)) = said {
+        let id = I::from(Id::Blank);
+        let card = Area::sized(x, y, wide + across - APART, widget::BUTTON)
+            .grow(APART);
+        scene.push(id, card, Look::fill(PAPER, RADIUS_L));
+        let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L);
+        scene.push(id, card, ring);
+        let at = Area::sized(x + APART, y + 17, wide, 36);
+        widget::text(scene, id, at, says, BODY, TEXT_PRIMARY);
+    }
+    buttons.fold(x + words, |x, (id, name)| {
+        x + widget::button(scene, I::from(id), (x, y), name) + APART
+    });
+}
+
+/// The section of `plot`, to arrange, with the button `remover`, if there is
+/// one.
+fn section<I>(
+    scene: &mut Scene<I>,
+    plot: &Plot<'_>,
+    remover: Option<(Id, &str)>,
+) where
     I: Copy + Eq + Hash + From<Id>,
 {
     let Plot {
@@ -298,25 +394,21 @@ where
     let y = chips(scene, (x, y + TOP.0), wide, ("Show", &filters));
     let y = chips(scene, (x, y), wide, ("Sort by", &orders));
     let y = chips(scene, (x, y), wide, ("As", &faces));
-    let ways = [
-        (
-            Id::Divide(spot, false),
-            "Add beside",
-            plot.divides(false),
-        ),
-        (
-            Id::Divide(spot, true),
-            "Add below",
-            plot.divides(true),
-        ),
-        (Id::Remove(spot), "Remove", !alone),
-    ];
-    ways.into_iter()
-        .filter(|(_, _, live)| *live)
-        .fold(x, |x, (id, name, _)| {
-            let at = (x, y + 12);
-            x + widget::button(scene, I::from(id), at, name) + 16
-        });
+    let add = |below, name| {
+        plot.divides(below)
+            .then_some((Id::Divide(spot, below), name))
+    };
+    [
+        add(false, "Add beside"),
+        add(true, "Add below"),
+        remover,
+    ]
+    .into_iter()
+    .flatten()
+    .fold(x, |x, (id, name)| {
+        let at = (x, y + 12);
+        x + widget::button(scene, I::from(id), at, name) + APART
+    });
 }
 
 /// Choice chips from the left, after what they choose, `name`, their row's
@@ -426,7 +518,11 @@ mod test {
     fn only_what_there_is_room_for_is_offered() {
         let shown = |shelves: &Shelves, id: Id| {
             let mut scene: Scene<Id> = Scene::new();
-            Arranging::default().view(&mut scene, shelves, SIZE);
+            Arranging::default().view(
+                &mut scene,
+                (shelves, Stand::default()),
+                SIZE,
+            );
             scene.find(id).is_some()
         };
         let mut shelves = Shelves::default();
@@ -457,7 +553,11 @@ mod test {
         shelves.divide(2, true);
         shelves.share(2, 338);
         let mut scene: Scene<Id> = Scene::new();
-        Arranging::default().view(&mut scene, &shelves, SIZE);
+        Arranging::default().view(
+            &mut scene,
+            (&shelves, Stand::default()),
+            SIZE,
+        );
         let (plots, _) = plots(&shelves, SIZE);
         let first = plots
             .iter()

@@ -34,6 +34,7 @@ mod library {
     pub(crate) mod catalog;
     pub(crate) mod content;
     pub(crate) mod grid;
+    pub(crate) mod pages;
     pub(crate) mod picker;
     pub(crate) mod plots;
     pub(crate) mod query;

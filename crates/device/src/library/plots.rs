@@ -72,6 +72,51 @@ pub(crate) fn plots(
     (plots, bars)
 }
 
+/// Moves the separators of `shelves` that leave a section less than it may
+/// measure on a `size` screen, as little as gives all of them that, or, if
+/// there is not so much, a like part of it. Returns whether there was.
+pub(crate) fn fit(shelves: &mut Shelves, size: (i32, i32)) -> bool {
+    let (wide, tall) = least(shelves);
+    let screen = Area::sized(0, 0, size.0, size.1);
+    let mut left = vec![(shelves, screen)];
+    while let Some((part, room)) = left.pop() {
+        let Shelves::Split(split) = part else {
+            continue;
+        };
+        let (first, second) = (least(&split.first), least(&split.second));
+        let (whole, a, b) = match split.below {
+            false => (room.size().0, first.0, second.0),
+            true => (room.size().1, first.1, second.1),
+        };
+        let share = match a + b <= whole {
+            true => i32::from(split.share)
+                .min((whole - b) * 1000 / whole.max(1))
+                .max((a * 1000 + whole - 1) / whole.max(1)),
+            false => a * 1000 / (a + b),
+        };
+        let share = u16::try_from(share).unwrap_or(500);
+        split.share = share.clamp(SHARES.0, SHARES.1);
+        let bar = Bar::new((WHOLE, room), split.below, split.share);
+        let [before, after] = bar.sides();
+        left.push((&mut split.first, before));
+        left.push((&mut split.second, after));
+    }
+    wide <= size.0 && tall <= size.1
+}
+
+/// The least `shelves` may measure for each of its sections to measure what
+/// it may.
+fn least(shelves: &Shelves) -> (i32, i32) {
+    let Shelves::Split(split) = shelves else {
+        return LEAST;
+    };
+    let (first, second) = (least(&split.first), least(&split.second));
+    match split.below {
+        false => (first.0 + second.0, first.1.max(second.1)),
+        true => (first.0.max(second.0), first.1 + second.1),
+    }
+}
+
 impl<'a> Plot<'a> {
     fn new(section: &'a Section, (spot, area): (u32, Area)) -> Self {
         let (x0, y0, x1, y1) = area.bounds().unwrap_or_default();

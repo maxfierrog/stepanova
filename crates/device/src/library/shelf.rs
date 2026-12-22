@@ -6,11 +6,13 @@
 //! the newest opened first, in the sections the person divided it into.
 //! Deleting waits until Undo is gone. With one document selected, the About
 //! card can open over the grid, and the bar hides while it is open. The
-//! library has screens: search, then the grid. Holding blank space or a
-//! section's title there arranges the sections (see the arrange module).
-//! A floating indicator at the bottom centre shows them, the current one
-//! marked, unless a multiselect, its Undo, the About card or the keyboard
-//! is up.
+//! library has screens: search, then its pages, and, unless there are as
+//! many as may be, an empty one, which becomes a page once a section is
+//! added to it. Holding blank space or a section's title on a page arranges
+//! its sections (see the arrange module). A floating indicator at the
+//! bottom centre shows the screens, the current one marked, unless a
+//! multiselect, its Undo, the About card or the keyboard is up; holding a
+//! page's number there, then tapping another, has the two trade places.
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Change;
@@ -18,8 +20,8 @@ use stepanova_core::meta::Meta;
 use stepanova_core::profile::Open;
 use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Order;
+use stepanova_core::shelves::Page;
 use stepanova_core::shelves::Section;
-use stepanova_core::shelves::Shelves;
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -31,12 +33,14 @@ use crate::library::about;
 use crate::library::about::About;
 use crate::library::arrange;
 use crate::library::arrange::Arranging;
+use crate::library::arrange::Stand;
 use crate::library::arrange::Upshot;
 use crate::library::catalog::Catalog;
 use crate::library::content::Hits;
 use crate::library::grid;
 use crate::library::grid::Card;
 use crate::library::grid::Grid;
+use crate::library::pages::Pages;
 use crate::library::plots::Plot;
 use crate::library::plots::plots;
 use crate::library::search;
@@ -60,19 +64,22 @@ use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
 use crate::ui::token::BODY_STRONG;
+use crate::ui::token::FILL_INVERSE;
+use crate::ui::token::HEADING;
 use crate::ui::token::ICON_DEFAULT;
 use crate::ui::token::LINE_DEFAULT;
 use crate::ui::token::LINE_STRONG;
 use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_L;
+use crate::ui::token::RADIUS_S;
 use crate::ui::token::STROKE_DEFAULT;
+use crate::ui::token::TEXT_INVERSE;
 use crate::ui::token::TEXT_PRIMARY;
+use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::widget;
 
 /* CONSTANTS */
 
-/// The library's screens: search, then the grid.
-const SCREENS: usize = 2;
 const INDICATOR: i32 = 88;
 const FOOT: i32 = 28;
 const PAD: i32 = 40;
@@ -89,8 +96,11 @@ pub(crate) enum Id {
     About(about::Id),
     Grid(grid::Id),
     Arrange(arrange::Id),
-    /// The indicator's mark for the screen with this number; search is 0.
+    /// The indicator's mark for the screen with this number: search is 0,
+    /// a page its number, and the empty one after the last.
     Screen(usize),
+    /// Adds a section to the empty screen, which makes it a page.
+    Add,
     /// The indicator itself.
     Indicator,
 }
@@ -109,8 +119,8 @@ pub(crate) struct Shelf {
     search: Search,
     screen: usize,
     arranging: Option<Arranging>,
-    skips: HashMap<u32, usize>,
-    shelves: Shelves,
+    moving: Option<usize>,
+    pages: Pages,
 }
 
 /* STRUCTURES */
@@ -205,25 +215,28 @@ impl Shelf {
             undo: None,
             screen: 1,
             catalog: Catalog::new(catalog),
-            shelves: Shelves::default(),
-            skips: HashMap::new(),
+            pages: Pages::default(),
             arranging: None,
+            moving: None,
         }
     }
 
-    /// The same library, divided as `shelves` says.
-    pub(crate) fn divided(self, shelves: Shelves) -> Self {
-        Self { shelves, ..self }
+    /// The same library, with `pages`.
+    pub(crate) fn paged(self, pages: Vec<Page>) -> Self {
+        let pages = Pages::new(pages);
+        Self { pages, ..self }
     }
 
-    /// How the library is divided.
-    pub(crate) fn shelves(&self) -> &Shelves {
-        &self.shelves
+    /// The library's pages, to keep.
+    pub(crate) fn pages(&self) -> Vec<Page> {
+        self.pages.kept()
     }
 
-    /// Shows documents again, if the library was being arranged.
+    /// Shows documents again, if the library was being arranged, and lets
+    /// go of a page in hand.
     pub(crate) fn settle(&mut self) {
         self.arranging = None;
+        self.moving = None;
     }
 
     /// The links other documents hold to `doc`, each with the document
@@ -276,10 +289,7 @@ impl Shelf {
         size: (i32, i32),
         thumbs: Open,
     ) {
-        let (plots, _) = plots(&self.shelves, size);
-        let hidden = plots
-            .iter()
-            .any(|plot| plot.section.filter == Filter::Hidden);
+        let hidden = self.pages.unhides();
         let missing: Vec<(DocID, Meta)> = self
             .catalog
             .recent()
@@ -312,7 +322,7 @@ impl Shelf {
                     let mut note = paper.note(loaded.doc, view);
                     note.develop(ports);
                     paper.develop(ports);
-                    paper.cover(&note, size)
+                    paper.cover(&note, size.0)
                 });
                 ports.covering(None);
                 match picture {
@@ -332,6 +342,9 @@ impl Shelf {
         ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
+        if let Some(from) = self.moving.take() {
+            return self.trade(from, id);
+        }
         match id {
             Id::Grid(grid::Id::Doc(doc)) if self.selecting() => {
                 self.pick(doc);
@@ -367,13 +380,19 @@ impl Shelf {
                 self.turned(moved, ports, size)
             },
             Id::Arrange(id) => self.arrange(id, size),
+            Id::Add => {
+                self.pages.add();
+                self.arranging = Some(Arranging::default());
+                Outcome::Shelve(Some(page(size)))
+            },
             Id::About(_) | Id::Grid(_) | Id::Indicator => Outcome::Drawn(None),
         }
     }
 
     /// Applies a touch held on the library's widgets: on a document, it
     /// starts a multiselect; on blank space or a title, arranging the
-    /// sections; anywhere else it is a tap.
+    /// sections; on a page's number, moving the page, if there are others;
+    /// anywhere else it is a tap.
     pub(crate) fn hold(
         &mut self,
         id: Id,
@@ -385,10 +404,14 @@ impl Shelf {
                 self.press(doc);
                 Outcome::Drawn(None)
             },
-            Id::Grid(grid::Id::Blank) if !self.selecting() => {
+            Id::Grid(grid::Id::Blank) if self.arrangeable() => {
                 self.forget(ports);
                 self.arranging = Some(Arranging::default());
                 Outcome::Drawn(Some(page(size)))
+            },
+            Id::Screen(n) if self.movable(n) => {
+                self.moving = Some(n);
+                Outcome::Drawn(None)
             },
             id => self.tap(id, ports, size),
         }
@@ -408,11 +431,18 @@ impl Shelf {
             return Outcome::Drawn(None);
         }
         if let Some(arranging) = &mut self.arranging {
-            return match arranging.drag((from, to), &mut self.shelves, size) {
-                true => Outcome::Shelve(Some(page(size))),
-                false => Outcome::Drawn(None),
-            };
+            let layout = self
+                .pages
+                .layout(self.screen, size);
+            let mut shelves = layout.into_owned();
+            if !arranging.drag((from, to), &mut shelves, size) {
+                return Outcome::Drawn(None);
+            }
+            self.pages
+                .divide(self.screen, size, shelves);
+            return Outcome::Shelve(Some(page(size)));
         }
+        self.moving = None;
         let (dx, dy) = (to.x - from.x, to.y - from.y);
         if dy.abs() <= dx.abs() {
             let moved = self.turn(dx < 0);
@@ -432,7 +462,8 @@ impl Shelf {
     /// screen; coming to search raises the keyboard. Returns whether it
     /// changed.
     fn show(&mut self, n: usize) -> bool {
-        let moved = n < SCREENS && n != self.screen && self.select.is_none();
+        let there = n < self.screens();
+        let moved = there && n != self.screen && self.select.is_none();
         if moved {
             self.screen = n;
             match n {
@@ -462,7 +493,10 @@ impl Shelf {
         dy: i32,
         size: (i32, i32),
     ) -> Option<Area> {
-        let (plots, _) = plots(&self.shelves, size);
+        let shelves = self
+            .pages
+            .layout(self.screen, size);
+        let (plots, _) = plots(&shelves, size);
         let plot = plots
             .iter()
             .find(|plot| plot.area.contains(from))?;
@@ -475,7 +509,8 @@ impl Shelf {
         let skip = top.saturating_add_signed(rows as isize) * columns;
         let (spot, area) = (plot.spot, plot.area);
         let skip = skip.min(last(&grid, count));
-        self.skips.insert(spot, skip);
+        self.pages
+            .scroll(self.screen, spot, skip);
         (skip != before).then_some(area)
     }
 
@@ -596,9 +631,16 @@ impl Shelf {
                 self.search
                     .view(scene, size, self.catalog.recent(), minis);
             },
-            _ => match &self.arranging {
+            n if n > self.pages.count() => blank(scene, size),
+            n => match &self.arranging {
                 Some(arranging) => {
-                    arranging.view(scene, &self.shelves, size);
+                    let shelves = self.pages.layout(n, size);
+                    let stand = Stand::of(
+                        self.pages.owns(n, size),
+                        size.0 > size.1,
+                        self.pages.count() > 1,
+                    );
+                    arranging.view(scene, (&shelves, stand), size);
                     return;
                 },
                 None => self.grid(scene, size),
@@ -609,7 +651,7 @@ impl Shelf {
         if let Some(undo) = &self.undo {
             select::undo(scene, size, &undo.summary);
         } else if !busy {
-            indicator(scene, size, self.screen);
+            self.indicator(scene, size);
         }
     }
 }
@@ -617,6 +659,116 @@ impl Shelf {
 /* Utilities for Shelf */
 
 impl Shelf {
+    /// How many screens there are.
+    fn screens(&self) -> usize {
+        1 + self.pages.count() + usize::from(self.pages.grows())
+    }
+
+    /// Whether what shows is a page whose sections may be arranged.
+    fn arrangeable(&self) -> bool {
+        self.screen <= self.pages.count() && !self.selecting()
+    }
+
+    /// Whether screen `n` is a page that may trade places with another.
+    fn movable(&self, n: usize) -> bool {
+        let count = self.pages.count();
+        count > 1 && (1..=count).contains(&n)
+    }
+
+    /// Has page `from` trade places with the one whose number was tapped,
+    /// if `id` is that; the page that shows stays the one that shows.
+    fn trade(&mut self, from: usize, id: Id) -> Outcome {
+        let to = match id {
+            Id::Screen(n) if n != from && self.movable(n) => n,
+            _ => return Outcome::Drawn(None),
+        };
+        self.pages.swap(from, to);
+        self.screen = match self.screen {
+            shown if shown == from => to,
+            shown if shown == to => from,
+            shown => shown,
+        };
+        Outcome::Shelve(None)
+    }
+
+    /// The screen indicator at the bottom centre of a `size` screen: a mark
+    /// for each screen, a line under the current one, and one page's number
+    /// the other way about while that page is in hand.
+    fn indicator<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
+    where
+        I: Copy + Eq + Hash + From<Id>,
+    {
+        let count = self.screens();
+        let widths: Vec<i32> = (0..count)
+            .map(|n| match self.sign(n) {
+                Some(_) => MARK,
+                None => widget::measure(&n.to_string(), BODY_STRONG),
+            })
+            .collect();
+        let inner = widths.iter().sum::<i32>() + GAP * (count as i32 - 1);
+        let width = inner + 2 * PAD;
+        let (x, y) = ((size.0 - width) / 2, size.1 - FOOT - INDICATOR);
+        let card = Area::sized(x, y, width, INDICATOR);
+        let id = Id::Indicator.into();
+        let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L);
+        scene.push(id, card, Look::fill(PAPER, RADIUS_L));
+        scene.push(id, card, ring);
+        scene.target(id, card);
+        scene.hole(card);
+        widths
+            .iter()
+            .enumerate()
+            .fold(x + PAD, |left, (n, wide)| {
+                let reach =
+                    Area::sized(left - GAP / 2, y, wide + GAP, INDICATOR);
+                self.mark(scene, n, reach);
+                scene.target(Id::Screen(n).into(), reach);
+                left + wide + GAP
+            });
+    }
+
+    /// The icon of screen `n` in the indicator, if it is not a number.
+    fn sign(&self, n: usize) -> Option<Icon> {
+        match n {
+            0 => Some(Icon::Search),
+            n if n > self.pages.count() => Some(Icon::Plus),
+            _ => None,
+        }
+    }
+
+    /// The indicator's mark for screen `n`, in the middle of `area`.
+    fn mark<I>(&self, scene: &mut Scene<I>, n: usize, area: Area)
+    where
+        I: Copy + Eq + Hash + From<Id>,
+    {
+        let id = Id::Screen(n).into();
+        let (x, y, _, _) = area.bounds().unwrap_or_default();
+        let middle = y + INDICATOR / 2;
+        let (wide, _) = area.size();
+        let inner = Area::sized(x + GAP / 2, middle + 24, wide - GAP, 4);
+        if n == self.screen {
+            scene.push(id, inner, Look::fill(LINE_STRONG, 2.0));
+        }
+        let held = self.moving == Some(n);
+        if held {
+            let chip = Area::sized(x + 6, middle - 32, wide - 12, 64);
+            scene.push(id, chip, Look::fill(FILL_INVERSE, RADIUS_S));
+        }
+        let color = if held { TEXT_INVERSE } else { TEXT_PRIMARY };
+        let current = n == self.screen || held;
+        let kind = if current { BODY_STRONG } else { BODY };
+        let look = match self.sign(n) {
+            Some(icon) => Look::Icon {
+                color: ICON_DEFAULT,
+                icon,
+            },
+            None => Look::label(&n.to_string(), kind, color, Align::Center),
+        };
+        let tall = if self.sign(n).is_some() { MARK } else { 36 };
+        let at = Area::sized(x + GAP / 2, middle - tall / 2, wide - GAP, tall);
+        scene.push(id, at, look);
+    }
+
     /// The whole `size` screen, redrawn as a page, if the library `moved`
     /// to another screen; Undo goes with the screen it was on.
     fn turned(
@@ -643,7 +795,10 @@ impl Shelf {
         let screen = Area::sized(0, 0, size.0, size.1);
         scene.target(grid::Id::Blank.into(), screen);
         scene.hole(screen);
-        let (plots, bars) = plots(&self.shelves, size);
+        let shelves = self
+            .pages
+            .layout(self.screen, size);
+        let (plots, bars) = plots(&shelves, size);
         plots.iter().for_each(|plot| {
             let cards = self.cards(plot);
             grid::view(scene, plot, &cards, plots.len() == 1);
@@ -724,7 +879,10 @@ impl Shelf {
     /// Where `doc` shows on a `size` screen, in the first section showing
     /// it, and what its About card says.
     fn card_of(&self, doc: DocID, size: (i32, i32)) -> Option<(Area, About)> {
-        let (plots, _) = plots(&self.shelves, size);
+        let shelves = self
+            .pages
+            .layout(self.screen, size);
+        let (plots, _) = plots(&shelves, size);
         plots.iter().find_map(|plot| {
             let stock = self.stock(plot.section);
             let n = stock
@@ -743,8 +901,8 @@ impl Shelf {
     /// The first of `count` documents the section of `plot` shows: its
     /// scroll, held within the last screenful as documents come and go.
     fn first(&self, plot: &Plot<'_>, count: usize) -> usize {
-        let skip = self.skips.get(&plot.spot);
-        skip.map_or(0, |skip| *skip)
+        self.pages
+            .skip(self.screen, plot.spot)
             .min(last(&Grid::of(plot), count))
     }
 
@@ -779,10 +937,25 @@ impl Shelf {
         let Some(arranging) = &mut self.arranging else {
             return Outcome::Drawn(None);
         };
-        match arranging.tap(id, &mut self.shelves) {
+        let n = self.screen;
+        let mut shelves = self
+            .pages
+            .layout(n, size)
+            .into_owned();
+        match arranging.tap(id, &mut shelves) {
             Upshot::Changed => {
-                self.skips.clear();
+                self.pages.divide(n, size, shelves);
                 Outcome::Shelve(None)
+            },
+            Upshot::Followed => {
+                self.pages.follow(n, size);
+                Outcome::Shelve(Some(page(size)))
+            },
+            Upshot::Discarded => {
+                self.arranging = None;
+                self.pages.remove(n);
+                self.screen = n.min(self.pages.count());
+                Outcome::Shelve(Some(page(size)))
             },
             Upshot::Drawn => Outcome::Drawn(None),
             Upshot::Done => {
@@ -829,65 +1002,28 @@ fn page(size: (i32, i32)) -> (Area, Class) {
     (Area::sized(0, 0, size.0, size.1), Class::Page)
 }
 
-/// The screen indicator at the bottom centre of a `size` screen, the
-/// `current` screen marked: search's icon, then the numbers.
-fn indicator<I>(scene: &mut Scene<I>, size: (i32, i32), current: usize)
+/// The empty screen after the last page of a `size` screen: what adding a
+/// section to it does, and the button that adds one.
+fn blank<I>(scene: &mut Scene<I>, size: (i32, i32))
 where
     I: Copy + Eq + Hash + From<Id>,
 {
-    let kind = |n| if n == current { BODY_STRONG } else { BODY };
-    let widths: Vec<i32> = (0..SCREENS)
-        .map(|n| match n {
-            0 => MARK,
-            n => widget::measure(&n.to_string(), kind(n)),
-        })
-        .collect();
-    let inner = widths.iter().sum::<i32>() + GAP * (SCREENS as i32 - 1);
-    let width = inner + 2 * PAD;
-    let (x, y) = ((size.0 - width) / 2, size.1 - FOOT - INDICATOR);
-    let card = Area::sized(x, y, width, INDICATOR);
     let id = Id::Indicator.into();
-    let fill = Look::fill(PAPER, RADIUS_L);
-    let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L);
-    scene.push(id, card, fill);
-    scene.push(id, card, ring);
-    scene.target(id, card);
-    scene.hole(card);
-    let middle = y + INDICATOR / 2;
-    let lefts = widths
-        .iter()
-        .scan(x + PAD, |left, w| {
-            let at = *left;
-            *left += w + GAP;
-            Some(at)
-        });
-    let marks = lefts
-        .zip(widths.iter())
-        .enumerate();
-    marks.for_each(|(n, (left, w))| {
-        let id = Id::Screen(n).into();
-        let (area, look) = match n {
-            0 => (
-                Area::sized(left, middle - MARK / 2, MARK, MARK),
-                Look::Icon {
-                    color: ICON_DEFAULT,
-                    icon: Icon::Search,
-                },
-            ),
-            n => (
-                Area::sized(left, middle - 18, *w, 36),
-                Look::label(
-                    &n.to_string(),
-                    kind(n),
-                    TEXT_PRIMARY,
-                    Align::Center,
-                ),
-            ),
-        };
-        scene.push(id, area, look);
-        let reach = Area::sized(left - GAP / 2, y, w + GAP, INDICATOR);
-        scene.target(id, reach);
-    });
+    let screen = Area::sized(0, 0, size.0, size.1);
+    scene.target(id, screen);
+    scene.hole(screen);
+    let middle = size.1 / 2;
+    let mut line = |y, words, kind, color| {
+        let at = Area::sized(0, y, size.0, 48);
+        let look = Look::label(words, kind, color, Align::Center);
+        scene.push(id, at, look);
+    };
+    line(middle - 150, "A new page", HEADING, TEXT_PRIMARY);
+    let says = "It shows what you choose, and is kept once you add a section";
+    line(middle - 84, says, BODY, TEXT_SECONDARY);
+    let name = "Add a section";
+    let x = (size.0 - widget::breadth(name)) / 2;
+    widget::button(scene, Id::Add.into(), (x, middle), name);
 }
 
 /// The changes that give an entry the flags `meta` has, of those `batch`
@@ -919,6 +1055,7 @@ mod test {
     use stepanova_core::glyph::Doc;
     use stepanova_core::glyph::Pdf;
     use stepanova_core::hash::Hash as Digest;
+    use stepanova_core::shelves::Shelves;
 
     use std::fs;
     use std::fs::File;
@@ -1049,14 +1186,130 @@ mod test {
         toggle(&mut shelf);
         assert!(!shown(&shelf), "off the grid");
         assert_eq!(shelf.docs(), [DOC], "but still backed up");
-        shelf.shelves = Shelves::Section(Section {
+        let hidden = Shelves::Section(Section {
             filter: Filter::Hidden,
             ..Section::default()
         });
+        shelf.pages.divide(1, size, hidden);
         assert!(shown(&shelf), "in a section of the hidden");
         toggle(&mut shelf);
         assert!(!shown(&shelf), "hidden no more");
         assert_eq!(shelf.shown(), 1);
+    }
+
+    const UPRIGHT: (i32, i32) = (1620, 2160);
+    const SIDEWAYS: (i32, i32) = (2160, 1620);
+
+    fn drawn(shelf: &Shelf, size: (i32, i32)) -> Scene<Id> {
+        let mut scene = Scene::new();
+        shelf.view(&mut scene, size);
+        scene
+    }
+
+    #[test]
+    fn past_the_last_page_is_an_empty_one_kept_once_it_has_a_section() {
+        let (mut shelf, ports, _tasks) = shelf();
+        let next = (Point::new(1200, 900), Point::new(500, 900));
+        shelf.drag(next, &ports, UPRIGHT);
+        assert_eq!(shelf.screen, 2);
+        let scene = drawn(&shelf, UPRIGHT);
+        assert!(scene.find(Id::Add).is_some());
+        assert!(
+            scene.find(Id::Screen(3)).is_none(),
+            "one empty at most"
+        );
+        shelf.drag(next, &ports, UPRIGHT);
+        assert_eq!(shelf.screen, 2, "nor is it swiped past");
+        assert_eq!(shelf.pages().len(), 1, "it is not kept yet");
+        let added = shelf.tap(Id::Add, &ports, UPRIGHT);
+        assert!(matches!(added, Outcome::Shelve(Some(_))));
+        assert_eq!(shelf.pages().len(), 2);
+        let remove = Id::Arrange(arrange::Id::Discard);
+        assert!(
+            drawn(&shelf, UPRIGHT)
+                .find(remove)
+                .is_some(),
+            "its one section goes with it"
+        );
+        shelf.tap(Id::Arrange(arrange::Id::Done), &ports, UPRIGHT);
+        let scene = drawn(&shelf, UPRIGHT);
+        assert!(
+            scene.find(Id::Screen(3)).is_some(),
+            "and another is there"
+        );
+        shelf.hold(Id::Grid(grid::Id::Blank), &ports, UPRIGHT);
+        shelf.tap(remove, &ports, UPRIGHT);
+        assert_eq!((shelf.pages().len(), shelf.screen), (1, 1));
+        shelf.hold(Id::Grid(grid::Id::Blank), &ports, UPRIGHT);
+        let scene = drawn(&shelf, UPRIGHT);
+        assert!(
+            scene.find(remove).is_none(),
+            "the last page stays"
+        );
+    }
+
+    #[test]
+    fn a_page_held_by_its_number_trades_places_with_the_one_tapped() {
+        let (mut shelf, ports, _tasks) = shelf();
+        shelf.hold(Id::Screen(1), &ports, UPRIGHT);
+        assert_eq!(
+            shelf.moving, None,
+            "a lone page has nowhere to go"
+        );
+        shelf.pages.add();
+        shelf.pages.add();
+        let mut split = Shelves::default();
+        split.divide(1, true);
+        shelf
+            .pages
+            .divide(1, UPRIGHT, split.clone());
+        shelf.hold(Id::Screen(1), &ports, UPRIGHT);
+        assert_eq!(shelf.moving, Some(1));
+        shelf.tap(Id::Grid(grid::Id::Blank), &ports, UPRIGHT);
+        assert_eq!(shelf.moving, None, "let go of anywhere else");
+        shelf.hold(Id::Screen(1), &ports, UPRIGHT);
+        let traded = shelf.tap(Id::Screen(3), &ports, UPRIGHT);
+        assert!(matches!(traded, Outcome::Shelve(None)));
+        assert_eq!(shelf.pages()[2], Page::Upright(split));
+        assert_eq!(shelf.screen, 3, "what shows still does");
+    }
+
+    #[test]
+    fn arranging_a_page_sideways_leaves_it_as_it_was_upright() {
+        let (mut shelf, ports, _tasks) = shelf();
+        let arrange = |id| Id::Arrange(id);
+        let follow = arrange(arrange::Id::Follow);
+        shelf.hold(Id::Grid(grid::Id::Blank), &ports, UPRIGHT);
+        shelf.tap(
+            arrange(arrange::Id::Divide(1, true)),
+            &ports,
+            UPRIGHT,
+        );
+        let before = shelf.pages();
+        assert!(
+            drawn(&shelf, SIDEWAYS)
+                .find(follow)
+                .is_none()
+        );
+        shelf.tap(arrange(arrange::Id::Title(2)), &ports, SIDEWAYS);
+        assert_eq!(shelf.pages(), before, "nothing is divided yet");
+        shelf.tap(
+            arrange(arrange::Id::Divide(2, false)),
+            &ports,
+            SIDEWAYS,
+        );
+        let [Page::Each(upright, sideways)] = &shelf.pages()[..] else {
+            panic!("divided each way");
+        };
+        assert_eq!(Page::Upright(upright.clone()), before[0]);
+        assert_ne!(upright, sideways);
+        assert!(
+            drawn(&shelf, SIDEWAYS)
+                .find(follow)
+                .is_some()
+        );
+        shelf.tap(follow, &ports, SIDEWAYS);
+        assert_eq!(shelf.pages(), before);
     }
 
     #[test]

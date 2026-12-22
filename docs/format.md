@@ -1014,6 +1014,7 @@ newer layout is refused.
 |         |        |                 | `uint`, from the root's kid        |
 | `indexed` | `doc` | BLOB, key      | `DocID`                            |
 |         | `head` | BLOB            | the head `words` holds of it       |
+| `scheme` | `version` | INTEGER     | the indexer's version, one row     |
 | `feed`  | `seq`  | INTEGER, key    | autoincrement                      |
 |         | `doc`  | BLOB            | `DocID`                            |
 |         | `item` | BLOB            | `Item`, unsealed                   |
@@ -1042,7 +1043,11 @@ text, and for each highlight, the text it quotes, with the glyph's chain.
 Setting a head indexes its version in place of what `words` held of the
 document, and records the head in `indexed`; the server indexes every
 document whose head `indexed` does not hold when it starts, and deleting
-a document drops its rows. Neither is fed.
+a document drops its rows. Neither is fed. `scheme` holds the version
+of the indexer that made the index (`SCHEME` in
+`crates/server/src/search.rs`, 1); a server whose indexer is of another
+version empties `indexed` when it starts, so it indexes every document
+again.
 
 | Write         | Feed item                   | Table change                  |
 | ------------- | --------------------------- | ----------------------------- |

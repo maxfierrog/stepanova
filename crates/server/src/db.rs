@@ -95,6 +95,9 @@ const SCHEMA: &str = "
         doc BLOB PRIMARY KEY,
         head BLOB NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS scheme (
+        version INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS feed (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         doc BLOB NOT NULL,
@@ -325,6 +328,28 @@ impl Db {
             |row| row.get(0),
         )?;
         Ok(tries as u64)
+    }
+
+    /// Records that the index is made by the indexer's `version`,
+    /// forgetting what it holds if it was made by another, so that every
+    /// document is indexed again. Returns whether it was.
+    pub fn scheme(&mut self, version: i64) -> Result<bool> {
+        let kept: Option<i64> = self
+            .sql
+            .query_row("SELECT version FROM scheme", [], |row| row.get(0))
+            .optional()?;
+        if kept == Some(version) {
+            return Ok(false);
+        }
+        let step = self.sql.transaction()?;
+        step.execute("DELETE FROM indexed", [])?;
+        step.execute("DELETE FROM scheme", [])?;
+        step.execute(
+            "INSERT INTO scheme (version) VALUES (?1)",
+            [version],
+        )?;
+        step.commit()?;
+        Ok(true)
     }
 
     /// The documents whose latest head the index does not hold, with that
@@ -627,6 +652,12 @@ mod test {
         db.index(doc, head, &[(vec![GlyphID(1)], "words".into())])
             .unwrap();
         assert!(db.stale().unwrap().is_empty());
+        assert!(db.scheme(1).unwrap(), "the first scheme");
+        assert_eq!(db.stale().unwrap(), [(doc, head)], "indexed anew");
+        db.index(doc, head, &[(vec![GlyphID(1)], "words".into())])
+            .unwrap();
+        assert!(!db.scheme(1).unwrap(), "the same scheme");
+        assert!(db.stale().unwrap().is_empty(), "and kept");
         let found = db.search("\"word\"*", 5).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(

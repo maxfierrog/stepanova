@@ -28,6 +28,9 @@ use crate::db::Db;
 
 /// The most hits a search gives.
 const HITS: usize = 50;
+/// The indexer's version: bumped whenever what it takes from a version
+/// changes, so that every document is indexed again.
+const SCHEME: i64 = 1;
 /// What starts a matched word in a snippet the tables give.
 pub(crate) const OPEN: char = '\u{2}';
 /// What ends it.
@@ -51,6 +54,7 @@ impl Service {
     /// server starts.
     pub(crate) fn reindex(&self) -> Result<()> {
         let mut db = self.tables();
+        db.scheme(SCHEME)?;
         db.stale()?
             .into_iter()
             .for_each(|(doc, head)| self.index(&mut db, doc, head));

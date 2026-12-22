@@ -743,7 +743,7 @@ impl Note {
                     .frame()
                     .filter(|_| portal.linked)
                     .and_then(|bounds| {
-                        let mark = Mark::ink(Width::Thin, Color::Grey);
+                        let mark = Mark::ink(Width::Thin, Color::Black);
                         ink::outline(&rounded(bounds), mark, &scaled)
                     });
                 let mask = portal.mask.first();

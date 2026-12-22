@@ -7,8 +7,6 @@
 //! the API offers it, a question a model declines on safety grounds is
 //! answered by the fallback the API picks, server-side.
 
-use std::error;
-use std::fmt;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::sync::Arc;
@@ -25,6 +23,7 @@ use native_tls::TlsConnector;
 use serde_json::Value;
 use serde_json::json;
 use stepanova_core::session::Tier;
+use thiserror::Error;
 use ureq::Agent;
 use ureq::AgentBuilder;
 
@@ -53,7 +52,8 @@ const STEP: Duration = Duration::from_millis(100);
 
 /// An answer that did not come, as `why` says, and the tokens the model
 /// had read and written by then, which are paid for all the same.
-#[derive(Debug)]
+#[derive(Debug, Error)]
+#[error("{why}")]
 pub struct Unanswered {
     /// Why it did not come.
     pub why: String,
@@ -386,14 +386,6 @@ impl Said {
         Ok(())
     }
 }
-
-impl fmt::Display for Unanswered {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.why)
-    }
-}
-
-impl error::Error for Unanswered {}
 
 #[cfg(test)]
 mod test {

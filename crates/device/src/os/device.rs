@@ -21,6 +21,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
 
+use crate::os::sysfs::listed;
+use crate::os::sysfs::read;
+
 /* CONSTANTS */
 
 const MODELS: [(&str, &str); 2] = [
@@ -87,13 +90,10 @@ pub(crate) fn model() -> Option<&'static str> {
 
 /// Whether an SSH server is running.
 pub(crate) fn ssh() -> bool {
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return false;
-    };
-    entries
-        .filter_map(|entry| entry.ok())
-        .filter_map(|entry| fs::read_to_string(entry.path().join("comm")).ok())
-        .any(|name| SHELLS.contains(&name.trim()))
+    listed("/proc")
+        .iter()
+        .filter_map(|dir| read(dir, "comm"))
+        .any(|name| SHELLS.contains(&name.as_str()))
 }
 
 /// The IPv4 address of the wireless interface, if it has one.
@@ -126,21 +126,14 @@ fn ipv4(name: &str) -> Option<Ipv4Addr> {
 /* Utilities for address */
 
 fn wireless() -> Option<String> {
-    fs::read_dir(NETS)
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .find(|entry| {
-            entry
-                .path()
-                .join("wireless")
-                .exists()
-        })
-        .and_then(|entry| {
-            entry
-                .file_name()
-                .into_string()
-                .ok()
-        })
+    let dir = listed(NETS)
+        .into_iter()
+        .find(|dir| dir.join("wireless").exists())?;
+    Some(
+        dir.file_name()?
+            .to_str()?
+            .to_owned(),
+    )
 }
 
 /// The IPv4 address `entry` holds, if it holds one.

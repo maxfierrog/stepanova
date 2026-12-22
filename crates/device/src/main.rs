@@ -56,6 +56,7 @@ mod os {
     pub(crate) mod random;
     pub(crate) mod rotation;
     pub(crate) mod sleep;
+    pub(crate) mod sysfs;
     pub(crate) mod takeover;
     mod vendor;
     pub(crate) mod zone;
@@ -162,7 +163,7 @@ fn main() -> Result<()> {
     if args.get(1).map(String::as_str) == Some("import") {
         return import::run(Path::new(STORE), &args[2..]);
     }
-    say(format_args!("stepanova {VERSION}"));
+    say!("{VERSION}");
     let store = Store::open(Path::new(STORE))?;
     let catalog = store.catalog();
     let profile = store.profile()?;
@@ -177,9 +178,7 @@ fn main() -> Result<()> {
     let display = Display::open()?;
     let size = (display.width(), display.height());
     if size != PANEL {
-        say(format_args!(
-            "stepanova: a {size:?} panel; images assume {PANEL:?}"
-        ));
+        say!("a {size:?} panel; images assume {PANEL:?}");
     }
     let (inputs, arrivals) = channel();
     let (reports, inbox) = channel();
@@ -215,20 +214,20 @@ fn main() -> Result<()> {
             .run(inbox)
     });
     let screen = Screen::new(display, reports.clone());
-    say(format_args!("stepanova: ready"));
+    say!("ready");
     screen.run(&takeover, arrivals);
     takeover::bound(ESCAPE);
     let _ = reports.send(Report::Quit);
     let (after, strokes) = app
         .join()
         .unwrap_or((After::Return, 0));
-    say(format_args!("stepanova: {strokes} strokes"));
+    say!("{strokes} strokes");
     let _ = closing.send(Task::Close);
     let _ = keeper.join();
     drop(takeover);
     match after {
-        After::Restart => power::restart()?,
-        After::Shutdown => power::shutdown()?,
+        After::Restart => power::systemctl("reboot")?,
+        After::Shutdown => power::systemctl("poweroff")?,
         After::Return => {},
     }
     Ok(())

@@ -13,6 +13,7 @@
 use std::ops::Range;
 
 use stepanova_core::meta::Meta;
+use strsim::osa_distance;
 
 use crate::library::about;
 
@@ -249,36 +250,8 @@ fn cost(word: &str, candidate: &str) -> Option<usize> {
         n if n >= SHORT => 1,
         _ => 0,
     };
-    let edits = distance(word, candidate);
+    let edits = osa_distance(word, candidate);
     (edits <= allowed).then_some(1 + edits)
-}
-
-/// The edits (insertions, deletions, substitutions, and swaps of two
-/// neighbours) that turn `a` into `b`.
-fn distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) =
-        (a.chars().collect(), b.chars().collect());
-    let width = b.len() + 1;
-    let mut table: Vec<usize> = (0..=b.len()).collect();
-    let mut before: Vec<usize> = Vec::new();
-    (1..=a.len()).for_each(|i| {
-        let above = table.clone();
-        table[0] = i;
-        (1..width).for_each(|j| {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            let best = (above[j] + 1)
-                .min(table[j - 1] + 1)
-                .min(above[j - 1] + cost);
-            let swapped =
-                i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1];
-            table[j] = match swapped {
-                true => best.min(before[j - 2] + 1),
-                false => best,
-            };
-        });
-        before = above;
-    });
-    table[b.len()]
 }
 
 /// The words of `text`, each with its range of characters.

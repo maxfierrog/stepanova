@@ -16,9 +16,7 @@
 //! with `_exit`, which runs no destructors that could hang.
 
 use anyhow::Context;
-use anyhow::Error;
 use anyhow::Result;
-use anyhow::bail;
 use libc::_exit;
 use libc::F_GETFL;
 use libc::F_SETFL;
@@ -45,7 +43,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::os::log::say;
-use crate::os::power;
+use crate::os::power::systemctl;
 
 /* CONSTANTS */
 
@@ -76,8 +74,8 @@ impl Takeover {
             .context("Failed to register signal handlers.")?;
         let _ = fs::write(LOCK, NAME);
         let pipe = watchdog().context("Failed to start the watchdog.")?;
-        if let Err(e) = systemctl("stop") {
-            say(format_args!("stepanova: {e:#}"));
+        if let Err(e) = systemctl("stop xochitl") {
+            say!("{e:#}");
         }
         LOCKFILES
             .iter()
@@ -94,11 +92,11 @@ impl Takeover {
 impl Drop for Takeover {
     fn drop(&mut self) {
         let back = match Path::new(SEAL).exists() {
-            true => power::restart().map_err(Error::from),
-            false => systemctl("start"),
+            true => systemctl("reboot"),
+            false => systemctl("start xochitl"),
         };
         if let Err(e) = back {
-            say(format_args!("stepanova: {e:#}"));
+            say!("{e:#}");
         }
         let _ = fs::write(UNLOCK, NAME);
     }
@@ -114,7 +112,7 @@ pub(crate) fn seal(locked: bool) {
         ErrorKind::NotFound => Ok(()),
         _ => Err(e),
     }) {
-        say(format_args!("stepanova: lock: {e}"));
+        say!("lock: {e}");
     }
 }
 
@@ -156,15 +154,4 @@ fn watchdog() -> Result<ChildStdin> {
         .stdin
         .take()
         .context("The watchdog has no input pipe.")
-}
-
-fn systemctl(action: &str) -> Result<()> {
-    let status = Command::new("systemctl")
-        .args([action, "xochitl"])
-        .status()
-        .with_context(|| format!("Failed to run systemctl {action}."))?;
-    if !status.success() {
-        bail!("systemctl {action} xochitl exited with {status}.");
-    }
-    Ok(())
 }

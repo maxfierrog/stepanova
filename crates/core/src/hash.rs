@@ -7,17 +7,62 @@ use std::fmt;
 
 /* API STRUCTURES */
 
-/// A BLAKE3 hash: the name of an object, derived from its bytes.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Hash([u8; 32]);
+/// A name of `len` raw bytes, read and shown as lowercase hex digits.
+macro_rules! named {
+    ($($(#[$doc:meta])+ $name:ident($len:literal);)+) => {$(
+        $(#[$doc])+
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name([u8; $len]);
 
-/// A document's identity: random bytes assigned when it is created.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DocID([u8; 16]);
+        impl $name {
+            /// The one with these raw bytes.
+            pub const fn new(bytes: [u8; $len]) -> Self {
+                Self(bytes)
+            }
 
-/// A device's identity: random bytes assigned once per installation.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DeviceID([u8; 16]);
+            /// The raw bytes.
+            pub fn bytes(&self) -> &[u8; $len] {
+                &self.0
+            }
+
+            /// Parses its hex digits, all of them, in lower case.
+            pub fn parse(text: &str) -> Option<Self> {
+                let bytes = (0..text.len())
+                    .step_by(2)
+                    .map(|at| {
+                        let pair = text.get(at..at + 2)?;
+                        u8::from_str_radix(pair, 16).ok()
+                    })
+                    .collect::<Option<Vec<u8>>>()?;
+                let parsed = Self(bytes.try_into().ok()?);
+                (parsed.to_string() == text).then_some(parsed)
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0
+                    .iter()
+                    .try_for_each(|byte| write!(f, "{byte:02x}"))
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({self})", stringify!($name))
+            }
+        }
+    )+};
+}
+
+named! {
+    /// A BLAKE3 hash: the name of an object, derived from its bytes.
+    Hash(32);
+    /// A document's identity: random bytes assigned when it is created.
+    DocID(16);
+    /// A device's identity: random bytes assigned once per installation.
+    DeviceID(16);
+}
 
 /* IMPLEMENTATIONS */
 
@@ -25,16 +70,6 @@ impl Hash {
     /// The hash of `bytes`.
     pub fn of(bytes: &[u8]) -> Self {
         Self(*blake3::hash(bytes).as_bytes())
-    }
-
-    /// The hash with these raw bytes.
-    pub fn new(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// The raw bytes.
-    pub fn bytes(&self) -> &[u8; 32] {
-        &self.0
     }
 
     /// Its first eight bytes, as four groups of four hex digits: enough
@@ -48,103 +83,6 @@ impl Hash {
             .collect::<Vec<String>>()
             .join(" ")
     }
-
-    /// Parses 64 lowercase hex digits.
-    pub fn parse(text: &str) -> Option<Self> {
-        unhex(text)?
-            .try_into()
-            .ok()
-            .map(Self)
-    }
-}
-
-impl DocID {
-    /// The identity with these raw bytes.
-    pub const fn new(bytes: [u8; 16]) -> Self {
-        Self(bytes)
-    }
-
-    /// The raw bytes.
-    pub fn bytes(&self) -> &[u8; 16] {
-        &self.0
-    }
-
-    /// Parses 32 lowercase hex digits.
-    pub fn parse(text: &str) -> Option<Self> {
-        unhex(text)?
-            .try_into()
-            .ok()
-            .map(Self)
-    }
-}
-
-impl DeviceID {
-    /// The identity with these raw bytes.
-    pub const fn new(bytes: [u8; 16]) -> Self {
-        Self(bytes)
-    }
-
-    /// The raw bytes.
-    pub fn bytes(&self) -> &[u8; 16] {
-        &self.0
-    }
-}
-
-impl fmt::Display for Hash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&hex(&self.0))
-    }
-}
-
-impl fmt::Debug for Hash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Hash({self})")
-    }
-}
-
-impl fmt::Display for DocID {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&hex(&self.0))
-    }
-}
-
-impl fmt::Debug for DocID {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "DocID({self})")
-    }
-}
-
-impl fmt::Debug for DeviceID {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "DeviceID({})", hex(&self.0))
-    }
-}
-
-/* Utilities for Hash */
-
-fn hex(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    let digits = text.as_bytes();
-    if !digits.len().is_multiple_of(2) {
-        return None;
-    }
-    digits
-        .chunks(2)
-        .map(|pair| {
-            let high = (pair[0] as char).to_digit(16)?;
-            let low = (pair[1] as char).to_digit(16)?;
-            let lower = pair
-                .iter()
-                .all(|c| !c.is_ascii_uppercase());
-            lower.then_some((high * 16 + low) as u8)
-        })
-        .collect()
 }
 
 #[cfg(test)]

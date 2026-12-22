@@ -182,16 +182,13 @@ struct Raw {
 #[derive(Default)]
 struct Pen {
     range: (i64, i64),
-    pressure: i32,
-    touching: bool,
     dropped: bool,
-    eraser: bool,
-    hover: bool,
-    x: i64,
-    y: i64,
+    now: State,
 }
 
-/// The pen as the device reports it on demand, after events were dropped.
+/// Where the pen is and what it does, as its events say, or as the device
+/// reports on demand after some were dropped.
+#[derive(Clone, Copy, Default)]
 struct State {
     pressure: i32,
     touching: bool,
@@ -338,37 +335,28 @@ impl Sample {
 impl Pen {
     fn apply(&mut self, raw: Raw) {
         match (raw.kind, raw.code) {
-            (EV_KEY, BTN_TOOL_RUBBER) => self.eraser = raw.value != 0,
-            (EV_KEY, BTN_TOOL_PEN) => self.hover = raw.value != 0,
-            (EV_KEY, BTN_TOUCH) => self.touching = raw.value != 0,
-            (EV_ABS, ABS_PRESSURE) => self.pressure = raw.value,
-            (EV_ABS, ABS_X) => self.x = raw.value.into(),
-            (EV_ABS, ABS_Y) => self.y = raw.value.into(),
+            (EV_KEY, BTN_TOOL_RUBBER) => self.now.eraser = raw.value != 0,
+            (EV_KEY, BTN_TOOL_PEN) => self.now.hover = raw.value != 0,
+            (EV_KEY, BTN_TOUCH) => self.now.touching = raw.value != 0,
+            (EV_ABS, ABS_PRESSURE) => self.now.pressure = raw.value,
+            (EV_ABS, ABS_X) => self.now.x = raw.value.into(),
+            (EV_ABS, ABS_Y) => self.now.y = raw.value.into(),
             _ => {},
         }
     }
 
-    fn settle(&mut self, state: State) {
-        self.pressure = state.pressure;
-        self.touching = state.touching;
-        self.eraser = state.eraser;
-        self.hover = state.hover;
-        self.x = state.x;
-        self.y = state.y;
-    }
-
     /// Whether the pen is in range of the screen.
     fn near(&self) -> bool {
-        self.hover || self.eraser || self.touching
+        self.now.hover || self.now.eraser || self.now.touching
     }
 
     fn sample(&self, time: Duration, width: i32, height: i32) -> Sample {
-        let x = self.x * i64::from(width - 1) / self.range.0.max(1);
-        let y = self.y * i64::from(height - 1) / self.range.1.max(1);
+        let x = self.now.x * i64::from(width - 1) / self.range.0.max(1);
+        let y = self.now.y * i64::from(height - 1) / self.range.1.max(1);
         Sample {
-            pressure: self.pressure,
-            touching: self.touching,
-            eraser: self.eraser,
+            pressure: self.now.pressure,
+            touching: self.now.touching,
+            eraser: self.now.eraser,
             x: x as i32,
             y: y as i32,
             time,
@@ -696,7 +684,7 @@ where
     let mut pen = Pen::new(&file);
     let fd = file.as_raw_fd();
     if let Some(now) = state(fd) {
-        pen.settle(now);
+        pen.now = now;
     }
     stream(file, |raw| {
         let Some(raw) = raw else {
@@ -704,7 +692,7 @@ where
         };
         let sample = pen_event(&mut pen, raw, size, || state(fd));
         if raw.kind == EV_SYN {
-            near.mark(pen.near(), pen.touching);
+            near.mark(pen.near(), pen.now.touching);
         }
         let sent = sample.is_none_or(|s| tx.send(s.into()).is_ok());
         sent.then_some(FOREVER)
@@ -847,16 +835,14 @@ fn pen_event(
     let (w, h) = size;
     match (raw.kind, raw.code) {
         (EV_SYN, SYN_DROPPED) => {
-            say(format_args!(
-                "stepanova: input: pen events dropped"
-            ));
-            pen.touching = false;
+            say!("input: pen events dropped");
+            pen.now.touching = false;
             pen.dropped = true;
             Some(pen.sample(raw.time, w, h))
         },
         (EV_SYN, SYN_REPORT) if pen.dropped => {
             pen.dropped = false;
-            pen.settle(query()?);
+            pen.now = query()?;
             Some(pen.sample(raw.time, w, h))
         },
         (EV_SYN, SYN_REPORT) => Some(pen.sample(raw.time, w, h)),

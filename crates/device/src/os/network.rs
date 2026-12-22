@@ -10,6 +10,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use crate::os::log::say;
+use crate::os::sysfs::listed;
+use crate::os::sysfs::read;
 
 /* CONSTANTS */
 
@@ -77,21 +79,7 @@ fn switch(radios: &Path, flies: bool) {
             read(dir, "type").is_some_and(|kind| FLIES.contains(&kind.as_str()))
         })
         .filter_map(|dir| fs::write(dir.join("soft"), value).err())
-        .for_each(|e| say(format_args!("stepanova: radio: {e}")));
-}
-
-fn listed(dir: &Path) -> Vec<PathBuf> {
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .collect()
-}
-
-fn read(dir: &Path, name: &str) -> Option<String> {
-    let text = fs::read_to_string(dir.join(name)).ok()?;
-    Some(text.trim().to_owned())
+        .for_each(|e| say!("radio: {e}"));
 }
 
 #[cfg(test)]

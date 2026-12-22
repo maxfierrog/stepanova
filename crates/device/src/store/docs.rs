@@ -26,6 +26,7 @@
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use memmap2::Mmap;
 use stepanova_core::codec::Object;
 use stepanova_core::codec::REVISION;
 use stepanova_core::codec::open;
@@ -55,11 +56,10 @@ use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
 use stepanova_core::version::Semver;
+use thiserror::Error;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::error;
-use std::fmt;
 use std::fmt::Display;
 use std::fs;
 use std::fs::File;
@@ -82,7 +82,7 @@ use crate::os::clock::stamp;
 use crate::os::device;
 use crate::os::device::Disk;
 use crate::os::log::say;
-use crate::os::map::Map;
+use crate::os::map::map;
 use crate::os::random::fresh;
 use crate::store::asks::Questions;
 use crate::store::backup::Acked;
@@ -208,7 +208,7 @@ pub(crate) enum Task {
     Resume(Reply<(u64, Vec<DocID>)>),
     /// Reads a file stored for a document, such as a PDF, answering on
     /// `reply`.
-    Media { reply: Reply<Map>, media: Hash },
+    Media { reply: Reply<Mmap>, media: Hash },
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
     /// Answers on the reply with the store's objects, for the sync thread
@@ -282,7 +282,8 @@ pub(crate) struct Footprint {
 
 /// Why asking the store failed: it is gone, and nothing more can be asked
 /// of it.
-#[derive(Debug)]
+#[derive(Debug, Error)]
+#[error("The store is gone.")]
 pub(crate) struct Gone;
 
 /// A document as loaded, with the number of its last journal record, and
@@ -325,14 +326,6 @@ pub(crate) struct Store {
 pub(crate) struct Reply<T>(Sender<Option<T>>);
 
 /* IMPLEMENTATIONS */
-
-impl fmt::Display for Gone {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("The store is gone.")
-    }
-}
-
-impl error::Error for Gone {}
 
 impl<T> Reply<T> {
     /// Answers with what `result` holds, or nothing, handing back its
@@ -396,9 +389,7 @@ impl Store {
                 let doc = DocID::parse(entry.file_name().to_str()?)?;
                 let bytes = fs::read(entry.path().join("meta")).ok()?;
                 let meta = open::<Meta>(&bytes).inspect_err(|e| {
-                    say(format_args!(
-                        "stepanova: store: meta {doc}: {e:?}"
-                    ));
+                    say!("store: meta {doc}: {e:?}");
                 });
                 Some((doc, meta.ok()?))
             })
@@ -474,19 +465,19 @@ impl Store {
             return docs;
         };
         if named(&suspect) != Some(doc) {
-            say(format_args!(
-                "stepanova: store: drawing {doc}'s preview stopped the last \
+            say!(
+                "store: drawing {doc}'s preview stopped the last \
                  run; it is tried once more"
-            ));
+            );
             if replace(&suspect, doc.to_string().as_bytes()).is_ok() {
                 let _ = fs::remove_file(mark);
             }
             return docs;
         }
-        say(format_args!(
-            "stepanova: store: drawing {doc}'s preview stopped the last two \
+        say!(
+            "store: drawing {doc}'s preview stopped the last two \
              runs; its previews are no longer drawn"
-        ));
+        );
         docs.insert(doc);
         let listed: Vec<DocID> = docs.iter().copied().collect();
         if self
@@ -527,7 +518,7 @@ impl Store {
                 Err(RecvTimeoutError::Timeout) => {
                     let swept = catch_unwind(AssertUnwindSafe(|| self.tidy()));
                     if swept.is_err() {
-                        say(format_args!("stepanova: store: a sweep panicked"));
+                        say!("store: a sweep panicked");
                         self.known = Known::new();
                     }
                     continue;
@@ -543,7 +534,7 @@ impl Store {
             batch.into_iter().for_each(|task| {
                 let done = catch_unwind(AssertUnwindSafe(|| self.task(task)));
                 if done.is_err() {
-                    say(format_args!("stepanova: store: a task panicked"));
+                    say!("store: a task panicked");
                     self.sync();
                     self.journals.clear();
                 }
@@ -644,7 +635,7 @@ impl Store {
             } => reply.send(self.mint(doc, minting)),
             Task::Media { reply, media } => {
                 let file = self.objects.file(&media);
-                let read = file.and_then(|f| Map::new(&f));
+                let read = file.and_then(|f| map(&f));
                 reply.send(read.with_context(|| format!("media {media}")))
             },
             Task::Profile(profile) => {
@@ -702,7 +693,7 @@ impl Store {
             },
         };
         if let Err(e) = outcome {
-            say(format_args!("stepanova: store: {e:#}"));
+            say!("store: {e:#}");
         }
     }
 
@@ -853,9 +844,7 @@ impl Store {
     fn discard(&mut self, doc: DocID) -> Result<()> {
         self.deleting(doc, true)?;
         if let Err(e) = self.abandon(doc) {
-            say(format_args!(
-                "stepanova: store: questions of {doc}: {e:#}"
-            ));
+            say!("store: questions of {doc}: {e:#}");
         }
         self.delete(doc)
     }
@@ -910,9 +899,7 @@ impl Store {
             .get(&doc)
             .map(Journal::prune);
         if let Some(Err(e)) = pruned {
-            say(format_args!(
-                "store: {doc} kept old journal files: {e}"
-            ));
+            say!("store: {doc} kept old journal files: {e}");
         }
         Ok(())
     }
@@ -927,11 +914,11 @@ impl Store {
         };
         if fell {
             let aside = format!("journal.{}.{}", loaded.seq, stamp().0);
-            say(format_args!(
-                "stepanova: store: {doc}: its latest checkpoint cannot be \
+            say!(
+                "store: {doc}: its latest checkpoint cannot be \
                  read; opened at the newest that can, the journal set aside \
                  as {aside}"
-            ));
+            );
             self.repair(doc, &aside, &loaded)?;
             self.reconciled(doc, &loaded.doc);
             return Ok(loaded);
@@ -955,16 +942,16 @@ impl Store {
             .count();
         if applied < total || rest {
             let aside = format!("journal.{}.{}", loaded.seq, stamp().0);
-            say(format_args!(
-                "stepanova: store: {doc}: kept {applied} of {total} journal \
+            say!(
+                "store: {doc}: kept {applied} of {total} journal \
                  records{}; the journal is set aside as {aside}",
                 if rest { " and left a damaged part unread" } else { "" }
-            ));
+            );
             if let Err(e) = self.repair(doc, &aside, &loaded) {
-                say(format_args!(
-                    "stepanova: store: {doc}: repair failed: {e:#}; no \
+                say!(
+                    "store: {doc}: repair failed: {e:#}; no \
                      journal records until a checkpoint"
-                ));
+                );
                 self.block(doc, &e);
             }
         }
@@ -976,9 +963,7 @@ impl Store {
     /// restored, saying why if it cannot.
     pub(super) fn reconciled(&mut self, doc: DocID, content: &Doc) {
         if let Err(e) = self.reconcile(doc, content) {
-            say(format_args!(
-                "stepanova: store: {doc}: questions: {e:#}"
-            ));
+            say!("store: {doc}: questions: {e:#}");
         }
     }
 
@@ -1071,9 +1056,7 @@ impl Store {
                 Err(e.context(format!("{} cannot be read", path.display())))
             },
             Err(e) => {
-                say(format_args!(
-                    "stepanova: store: unreadable {name} ({e}); kept aside"
-                ));
+                say!("store: unreadable {name} ({e}); kept aside");
                 fs::rename(&path, path.with_extension("old"))?;
                 Ok(T::default())
             },
@@ -1109,7 +1092,7 @@ impl Store {
     ) -> Vec<T> {
         self.listed(name, parse)
             .unwrap_or_else(|e| {
-                say(format_args!("stepanova: store: {name}: {e:#}"));
+                say!("store: {name}: {e:#}");
                 Vec::new()
             })
     }
@@ -1143,10 +1126,8 @@ impl Store {
             .collect();
         match gc::sweep(&self.root, &self.objects, (&held, known)) {
             Ok(0) => {},
-            Ok(n) => say(format_args!(
-                "stepanova: store: swept {n} old objects"
-            )),
-            Err(e) => say(format_args!("stepanova: store: no sweep: {e:#}")),
+            Ok(n) => say!("store: swept {n} old objects"),
+            Err(e) => say!("store: no sweep: {e:#}"),
         }
     }
 
@@ -1163,7 +1144,7 @@ impl Store {
         failed
             .into_iter()
             .for_each(|(doc, e)| {
-                say(format_args!("stepanova: store: {doc}: {e}"));
+                say!("store: {doc}: {e}");
                 self.block(doc, &e);
             });
     }
@@ -1246,9 +1227,7 @@ fn asked<T>(
     match answered {
         Ok(answer) => Ok(answer),
         Err(RecvTimeoutError::Timeout) => {
-            say(format_args!(
-                "stepanova: the store did not answer"
-            ));
+            say!("the store did not answer");
             Ok(None)
         },
         Err(RecvTimeoutError::Disconnected) => Ok(None),

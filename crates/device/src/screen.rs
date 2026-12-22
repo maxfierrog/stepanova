@@ -555,9 +555,7 @@ impl Screen {
 
     fn tell(&mut self, report: Report) {
         if self.app.send(report).is_err() && !self.lost {
-            say(format_args!(
-                "stepanova: the app stopped; quitting"
-            ));
+            say!("the app stopped; quitting");
             self.lost = true;
         }
     }
@@ -590,14 +588,14 @@ impl Screen {
         self.latencies.sort();
         let at =
             |q: usize| self.latencies[(self.latencies.len() - 1) * q / 100];
-        say(format_args!(
-            "stepanova: {} refreshes, event-to-submit \
+        say!(
+            "{} refreshes, event-to-submit \
              p50 {:?} p95 {:?} max {:?}",
             self.latencies.len(),
             at(50),
             at(95),
-            at(100),
-        ));
+            at(100)
+        );
     }
 }
 

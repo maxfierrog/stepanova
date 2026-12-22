@@ -9,7 +9,6 @@
 //! meanwhile. While it charges the tablet stays up behind its sleep screen,
 //! still backing up, and is suspended once it no longer does.
 
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -23,6 +22,7 @@ use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::input::Event;
 use crate::os::log::say;
+use crate::os::power::systemctl;
 
 /* CONSTANTS */
 
@@ -68,18 +68,15 @@ fn charging() -> bool {
 /// slept at all.
 fn suspend() -> bool {
     let (day, awake) = (SystemTime::now(), Instant::now());
-    let done = Command::new("systemctl")
-        .args(["start", "systemd-suspend.service"])
-        .status();
-    if let Err(e) = done {
-        say(format_args!("stepanova: sleep: {e}"));
+    if let Err(e) = systemctl("start systemd-suspend.service") {
+        say!("sleep: {e:#}");
     }
     let passed = day.elapsed().unwrap_or_default();
     let slept = passed.saturating_sub(awake.elapsed());
-    say(format_args!(
-        "stepanova: slept {} s of {} s",
+    say!(
+        "slept {} s of {} s",
         slept.as_secs(),
         passed.as_secs()
-    ));
+    );
     slept >= SLEPT
 }

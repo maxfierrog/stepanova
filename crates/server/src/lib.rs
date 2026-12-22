@@ -416,7 +416,7 @@ pub fn devices(dir: &Path) -> Result<Vec<String>> {
     Ok(db
         .devices()?
         .iter()
-        .map(hex)
+        .map(DeviceID::to_string)
         .collect())
 }
 
@@ -429,7 +429,11 @@ pub fn revoke(dir: &Path, prefix: &str) -> Result<String> {
     let found: Vec<DeviceID> = db
         .devices()?
         .into_iter()
-        .filter(|device| hex(device).starts_with(&prefix))
+        .filter(|device| {
+            device
+                .to_string()
+                .starts_with(&prefix)
+        })
         .collect();
     let [device] = found[..] else {
         bail!(
@@ -438,16 +442,7 @@ pub fn revoke(dir: &Path, prefix: &str) -> Result<String> {
         );
     };
     db.revoke(device)?;
-    Ok(hex(&device))
-}
-
-/// `device`'s identity in hex.
-fn hex(device: &DeviceID) -> String {
-    device
-        .bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    Ok(device.to_string())
 }
 
 #[cfg(test)]

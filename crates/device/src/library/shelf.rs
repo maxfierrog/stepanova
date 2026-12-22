@@ -928,7 +928,7 @@ mod test {
     use stepanova_core::version::Stamp;
 
     use crate::library::select::Action;
-    use crate::os::map::Map;
+    use crate::os::map::map;
     use crate::reader::pdf::test::letter;
     use crate::store::docs::Loaded;
 
@@ -1166,8 +1166,7 @@ mod test {
                     },
                     Task::Media { reply, .. } => {
                         let _ = seen.send(watch.exists());
-                        let map =
-                            Map::new(&File::open(&path).unwrap()).unwrap();
+                        let map = map(&File::open(&path).unwrap()).unwrap();
                         let _ = reply.send(Ok(map));
                     },
                     _ => {},

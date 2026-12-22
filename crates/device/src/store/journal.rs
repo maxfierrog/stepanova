@@ -190,9 +190,7 @@ fn read(path: &Path) -> io::Result<(Vec<Record>, End)> {
             .open(path)
             .and_then(|file| file.set_len(good as u64));
         if let Err(e) = cut {
-            say(format_args!(
-                "stepanova: journal: torn tail kept: {e}"
-            ));
+            say!("journal: torn tail kept: {e}");
         }
     }
     Ok((records, end))

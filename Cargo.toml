@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 stepanova-core = { path = "crates/core" }
 anyhow = "1"
+thiserror = "2.0.21"
 rusqlite = { version = "0.32", features = ["bundled"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

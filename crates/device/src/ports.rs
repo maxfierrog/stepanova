@@ -8,6 +8,7 @@
 //! cannot reach the store, the app counts as broken and stops, rather than
 //! writing into the void.
 
+use memmap2::Mmap;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom::Rect;
 use stepanova_core::glyph::Doc;
@@ -49,7 +50,6 @@ use std::time::Duration;
 use crate::os::input::Event;
 use crate::os::input::Sample;
 use crate::os::log::say;
-use crate::os::map::Map;
 use crate::os::net::Remote;
 use crate::os::sleep;
 use crate::os::zone;
@@ -528,7 +528,7 @@ impl Ports {
         };
         thread::spawn(move || {
             let zone = zone::locate()
-                .inspect_err(|e| say(format_args!("stepanova: zone: {e:#}")))
+                .inspect_err(|e| say!("zone: {e:#}"))
                 .ok();
             let _ = reports.send(Report::Zoned(zone));
         });
@@ -591,7 +591,7 @@ impl Ports {
     }
 
     /// The stored file `media`, such as a PDF.
-    pub(crate) fn media(&self, media: Hash) -> Option<Map> {
+    pub(crate) fn media(&self, media: Hash) -> Option<Mmap> {
         self.ask(|reply| Task::Media { reply, media })
     }
 
@@ -724,9 +724,7 @@ impl Ports {
     /// Counts the app as broken once the store is gone.
     fn lost(&self) {
         if !self.broken.replace(true) {
-            say(format_args!(
-                "stepanova: the store stopped; quitting"
-            ));
+            say!("the store stopped; quitting");
         }
     }
 }

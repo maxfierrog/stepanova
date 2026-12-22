@@ -19,8 +19,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::error;
-use std::fmt;
 use std::fs::File;
 use std::panic;
 use std::panic::AssertUnwindSafe;
@@ -63,9 +61,10 @@ use stepanova_core::wire::Item;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
+use thiserror::Error;
 
 use crate::os::log::say;
-use crate::os::map::Map;
+use crate::os::map::map;
 use crate::os::net::Failing;
 use crate::os::net::Key;
 use crate::os::net::Refused;
@@ -178,7 +177,8 @@ struct Pace {
 
 /// Why a pass ended at its hello though the server answered: not as one
 /// this build can talk to. The link counts as down.
-#[derive(Debug)]
+#[derive(Debug, Error)]
+#[error("{0}")]
 struct Unheard(String);
 
 /// What the feed says of one document, folded to the latest.
@@ -356,7 +356,7 @@ impl Mirror {
                         .cloned()
                 })
                 .unwrap_or_default();
-            say(format_args!("stepanova: sync: panicked: {why}"));
+            say!("sync: panicked: {why}");
             thread::sleep(wait);
             wait = (wait * 2).min(LONGEST);
             from = self.resumed().unwrap_or(from);
@@ -426,7 +426,7 @@ impl Mirror {
                 },
                 Err(e) if e.is::<Gone>() => return,
                 Err(e) => {
-                    say(format_args!("stepanova: sync: {e:#}"));
+                    say!("sync: {e:#}");
                     self.fell(&e);
                     failed = true;
                     backoff = (backoff * 2).min(LONGEST);
@@ -492,7 +492,7 @@ impl Mirror {
             .try_for_each(|command| self.perform(command, cursor, &mut left))?;
         match self.questions(pace) {
             Err(e) if fatal(&e) => return Err(e),
-            Err(e) => say(format_args!("stepanova: sync: questions: {e:#}")),
+            Err(e) => say!("sync: questions: {e:#}"),
             Ok(()) => {},
         }
         let pull = sends || commands.contains(&Command::Pull);
@@ -574,9 +574,7 @@ impl Mirror {
         if fatal(&e) {
             return Err(e);
         }
-        say(format_args!(
-            "stepanova: sync: {command:?}: {e:#}"
-        ));
+        say!("sync: {command:?}: {e:#}");
         let doc = match &command {
             Command::Delete(doc) | Command::Push(doc) => Some(*doc),
             Command::Asks | Command::Pull => None,
@@ -609,9 +607,7 @@ impl Mirror {
                 match cancelled {
                     Err(e) if fatal(&e) => Err(e),
                     Err(e) => {
-                        say(format_args!(
-                            "stepanova: sync: cancel {ticket}: {e:#}"
-                        ));
+                        say!("sync: cancel {ticket}: {e:#}");
                         Ok(())
                     },
                     Ok(()) => Ok(()),
@@ -633,9 +629,7 @@ impl Mirror {
                 match working {
                     Err(e) if fatal(&e) => Err(e),
                     Err(e) => {
-                        say(format_args!(
-                            "stepanova: sync: ask {asked}: {e:#}"
-                        ));
+                        say!("sync: ask {asked}: {e:#}");
                         self.refused(*asked, &e);
                         Ok(())
                     },
@@ -680,7 +674,7 @@ impl Mirror {
             match self.push(doc) {
                 Err(e) if fatal(&e) => return Err(e),
                 Err(e) => {
-                    say(format_args!("stepanova: sync: push {doc}: {e:#}"))
+                    say!("sync: push {doc}: {e:#}")
                 },
                 Ok(()) => {},
             }
@@ -704,9 +698,7 @@ impl Mirror {
         match held {
             Err(e) if fatal(&e) => return Err(e),
             Err(e) => {
-                say(format_args!(
-                    "stepanova: sync: hold {asked}: {e:#}"
-                ));
+                say!("sync: hold {asked}: {e:#}");
                 return Ok(false);
             },
             Ok(()) => {},
@@ -1026,7 +1018,7 @@ impl Mirror {
     fn pages(&self, media: Hash, fetched: &Fetched) -> Option<u32> {
         let bytes = match fetched.get(&media) {
             Some(Kept::Staged(path)) => {
-                Bytes::new(Map::new(&File::open(path).ok()?).ok()?)
+                Bytes::new(map(&File::open(path).ok()?).ok()?)
             },
             Some(Kept::Held(bytes)) => Bytes::new(bytes.clone()),
             None => Bytes::new(
@@ -1048,7 +1040,7 @@ impl Mirror {
     /// could not be taken.
     fn filed(&self, doc: DocID, taken: Result<Option<Meta>>) {
         match taken {
-            Err(e) => say(format_args!("stepanova: sync: pull {doc}: {e:#}")),
+            Err(e) => say!("sync: pull {doc}: {e:#}"),
             Ok(Some(meta)) => {
                 self.tell(Report::Filed(doc, Box::new(meta)));
             },
@@ -1088,14 +1080,6 @@ impl Mirror {
         self.current.load(Ordering::SeqCst) != self.epoch
     }
 }
-
-impl fmt::Display for Unheard {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl error::Error for Unheard {}
 
 impl Pace {
     /// Those of `listed`, every question listed, that are due `now`; every
@@ -1225,9 +1209,7 @@ pub(crate) fn greet(remote: &Remote, device: DeviceID) -> Result<Hello> {
     let theirs = match remote.ask(Request::Hello(ours.clone())) {
         Ok(Response::Hello(theirs)) => theirs,
         Ok(other) => {
-            say(format_args!(
-                "stepanova: sync: not a hello: {other:?}"
-            ));
+            say!("sync: not a hello: {other:?}");
             let why = "The server did not say hello.".to_owned();
             return Err(Unheard(why).into());
         },

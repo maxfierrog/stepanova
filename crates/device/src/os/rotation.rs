@@ -10,7 +10,6 @@
 //! next, the way it was stays. A tablet without an accelerometer keeps its
 //! screen upright.
 
-use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -18,6 +17,8 @@ use std::thread;
 use std::time::Duration;
 
 use crate::os::input::Event;
+use crate::os::sysfs;
+use crate::os::sysfs::listed;
 use crate::ui::geom::Facing;
 
 /* CONSTANTS */
@@ -98,23 +99,17 @@ fn felt(pull: Pull, now: Facing) -> Facing {
 
 /// The first iio device that names itself an accelerometer.
 fn accelerometer() -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = fs::read_dir(DEVICES)
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .collect();
-    dirs.sort();
-    dirs.into_iter().find(|dir| {
-        fs::read_to_string(dir.join("name"))
-            .is_ok_and(|name| name.trim().ends_with(ACCEL))
-    })
+    listed(DEVICES)
+        .into_iter()
+        .find(|dir| {
+            sysfs::read(dir, "name").is_some_and(|n| n.ends_with(ACCEL))
+        })
 }
 
 /// The mount matrix of the accelerometer `dir`, rows of three, or none.
 fn mount(dir: &Path) -> [Pull; 3] {
     let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let text = fs::read_to_string(dir.join("in_accel_mount_matrix"));
-    text.ok()
+    sysfs::read(dir, "in_accel_mount_matrix")
         .and_then(|text| matrix(&text))
         .unwrap_or(identity)
 }
@@ -139,10 +134,7 @@ fn matrix(text: &str) -> Option<[Pull; 3]> {
 /// `matrix`.
 fn read(dir: &Path, matrix: &[Pull; 3]) -> Option<Pull> {
     let axis = |name: &str| -> Option<f64> {
-        let path = dir.join(format!("in_accel_{name}_raw"));
-        fs::read_to_string(path)
-            .ok()?
-            .trim()
+        sysfs::read(dir, &format!("in_accel_{name}_raw"))?
             .parse()
             .ok()
     };

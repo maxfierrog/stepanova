@@ -9,8 +9,6 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::error;
-use std::fmt;
 use std::io;
 use std::io::ErrorKind;
 use std::io::Read;
@@ -49,6 +47,7 @@ use stepanova_core::wire::NOT_PAIRED;
 use stepanova_core::wire::OBJECTS;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
+use thiserror::Error as Failure;
 use ureq::Agent;
 use ureq::AgentBuilder;
 use ureq::Error;
@@ -108,7 +107,8 @@ pub(crate) struct Body {
 }
 
 /// Why the server refused a request, and when it is worth sending again.
-#[derive(Debug)]
+#[derive(Debug, Failure)]
+#[error("Refused: {why}")]
 pub(crate) struct Refused {
     pub(crate) again: Again,
     pub(crate) why: String,
@@ -116,7 +116,8 @@ pub(crate) struct Refused {
 
 /// Why a request failed though the server answered: it failed itself,
 /// with this status. Worth sending again later, as it is.
-#[derive(Debug)]
+#[derive(Debug, Failure)]
+#[error("The server failed ({0}).")]
 pub(crate) struct Failing(pub(crate) u16);
 
 /* STRUCTURES */
@@ -375,22 +376,6 @@ impl ServerCertVerifier for Pin {
             .supported_schemes()
     }
 }
-
-impl fmt::Display for Refused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Refused: {}", self.why)
-    }
-}
-
-impl error::Error for Refused {}
-
-impl fmt::Display for Failing {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "The server failed ({}).", self.0)
-    }
-}
-
-impl error::Error for Failing {}
 
 /// `e`, as a refusal until the device is allowed again if the server
 /// answered 401: it does not answer the device.

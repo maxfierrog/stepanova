@@ -13,6 +13,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use crate::os::log::say;
+use crate::os::sysfs::listed;
+use crate::os::sysfs::number;
 
 /* CONSTANTS */
 
@@ -34,7 +36,7 @@ pub(crate) fn set(fraction: f32) {
         return;
     };
     if let Err(e) = put(&dir, fraction) {
-        say(format_args!("stepanova: light: {e}"));
+        say!("light: {e}");
     }
 }
 
@@ -42,37 +44,25 @@ pub(crate) fn set(fraction: f32) {
 
 /// The front light among the backlights in `root`, or else the first.
 fn light(root: &Path) -> Option<PathBuf> {
-    let mut lights: Vec<PathBuf> = fs::read_dir(root)
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .collect();
-    lights.sort();
-    let front = lights.iter().position(|path| {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.contains(FRONT))
+    let lights = listed(root);
+    let front = lights.iter().find(|dir| {
+        dir.file_name()
+            .is_some_and(|name| {
+                name.to_string_lossy()
+                    .contains(FRONT)
+            })
     });
-    let at = front.unwrap_or_default();
-    (at < lights.len()).then(|| lights.swap_remove(at))
+    front.or(lights.first()).cloned()
 }
 
 /// Sets the backlight `dir` to `fraction` of its maximum: the brightness
 /// first, then the power, so it never shows the brightness before.
 fn put(dir: &Path, fraction: f32) -> io::Result<()> {
-    let max = read(dir, "max_brightness").unwrap_or_default();
+    let max = number(dir, "max_brightness").unwrap_or_default();
     let value = (fraction.clamp(0.0, 1.0) * max as f32).round() as u32;
     let power = if value > 0 { ON } else { OFF };
     fs::write(dir.join("brightness"), value.to_string())?;
     fs::write(dir.join("bl_power"), power.to_string())
-}
-
-fn read(dir: &Path, name: &str) -> Option<u32> {
-    fs::read_to_string(dir.join(name))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
 }
 
 #[cfg(test)]
@@ -99,10 +89,18 @@ mod test {
         let dir = super::light(&root).unwrap();
         assert_eq!(dir, front, "the front light, not the keyboard's");
         put(&dir, 0.5).unwrap();
-        assert_eq!(read(&dir, "brightness"), Some(1024));
-        assert_eq!(read(&dir, "bl_power"), Some(ON), "powered up");
+        assert_eq!(number(&dir, "brightness"), Some(1024));
+        assert_eq!(
+            number(&dir, "bl_power"),
+            Some(ON.into()),
+            "powered up"
+        );
         put(&dir, 0.0).unwrap();
-        assert_eq!(read(&dir, "bl_power"), Some(OFF), "powered down");
+        assert_eq!(
+            number(&dir, "bl_power"),
+            Some(OFF.into()),
+            "powered down"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

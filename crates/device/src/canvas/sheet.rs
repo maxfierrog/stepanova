@@ -58,7 +58,6 @@ use crate::os::clock::day;
 use crate::os::clock::stamp;
 use crate::os::random::fresh;
 use crate::overlay::destinations;
-use crate::overlay::destinations::Ask as Lead;
 use crate::overlay::destinations::Destinations;
 use crate::overlay::outline;
 use crate::overlay::versions::Timeline;
@@ -721,18 +720,18 @@ impl Sheet {
             .iter()
             .find(|region| region.key == key)
             .map_or(&[][..], |region| &region.arrivals);
-        match card.tap(id, arrivals.len()) {
-            Lead::Go(n) => {
-                let to = arrivals.get(n).map(reach);
-                self.card = None;
-                to.unwrap_or(Outcome::Drawn(None))
+        let to = match id {
+            destinations::Id::Row(n) => arrivals.get(n).map(reach),
+            destinations::Id::Previous | destinations::Id::Next => {
+                let next = id == destinations::Id::Next;
+                card.turn(next, arrivals.len());
+                return Outcome::Drawn(None);
             },
-            Lead::Close => {
-                self.card = None;
-                Outcome::Drawn(None)
-            },
-            Lead::Nothing => Outcome::Drawn(None),
-        }
+            destinations::Id::Card => return Outcome::Drawn(None),
+            destinations::Id::Outside => None,
+        };
+        self.card = None;
+        to.unwrap_or(Outcome::Drawn(None))
     }
 
     /// Where link `id` on view came from.

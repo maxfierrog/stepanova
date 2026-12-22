@@ -83,8 +83,6 @@ pub(crate) enum Id {
     Message,
     /// Everything outside the card.
     Outside,
-    /// The keyboard, between its keys.
-    Board,
     Close,
     Fork,
     /// The card itself.
@@ -160,11 +158,15 @@ impl Versions {
         timeline: &Timeline,
     ) -> Ask {
         let card = self.card(size, timeline);
-        if !matches!(id, Id::Key(_) | Id::Board | Id::Message) {
+        if !matches!(id, Id::Key(_) | Id::Message) {
             self.typing.rest();
         }
         match id {
-            Id::Key(key) => self.press(key),
+            Id::Key(key) => {
+                self.typing
+                    .press(key, &mut self.message);
+                Ask::Nothing
+            },
             Id::Bump(bump) => {
                 self.held = Some(card);
                 Ask::Mint(bump, mem::take(&mut self.message))
@@ -182,7 +184,7 @@ impl Versions {
             Id::Outside | Id::Close => Ask::Close,
             Id::Working => Ask::Working,
             Id::Fork => Ask::Fork,
-            Id::Card | Id::Board => Ask::Nothing,
+            Id::Card => Ask::Nothing,
         }
     }
 
@@ -228,9 +230,6 @@ impl Versions {
                 .map(|m| m.number);
             self.actions(scene, (x, top + ROW), last);
         }
-        let keys = self.typing.bottom(size, size.1);
-        let board = Area::sized(0, keys, size.0, size.1 - keys);
-        scene.target(Id::Board.into(), board);
         let wrap = |key| Id::Key(key).into();
         self.typing
             .view(scene, size, "Done", wrap);
@@ -326,12 +325,6 @@ impl Versions {
             None => bottom - MARGIN - HEADER - actions - 2 * TOP,
         };
         ((room.max(ROW) / ROW) as usize, usize::from(acts))
-    }
-
-    fn press(&mut self, key: Key) -> Ask {
-        self.typing
-            .press(key, &mut self.message);
-        Ask::Nothing
     }
 
     /// The message field and the bump buttons, from `at`, for versions

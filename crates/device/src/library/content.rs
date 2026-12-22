@@ -159,16 +159,14 @@ impl Content {
 
 impl Content {
     /// Adds the document titled `title`, holding matches `found` of
-    /// `hits`, from `top` down between `x` and `right`; where the next
-    /// starts.
+    /// `hits`, from `top` down between `x` and `right`.
     fn group<I>(
         &self,
         scene: &mut Scene<I>,
         (top, x, right): (i32, i32, i32),
         (title, found): (&str, &[usize]),
         hits: &[Hit],
-    ) -> i32
-    where
+    ) where
         I: Copy + Eq + Hash + From<Id>,
     {
         let head = Id::Heading.into();
@@ -204,7 +202,6 @@ impl Content {
         }
         let rule = Area::sized(x, end + 12, right - x, 2);
         scene.push(head, rule, Look::fill(LINE_DEFAULT, 0.0));
-        end + 38
     }
 }
 

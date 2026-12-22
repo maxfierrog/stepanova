@@ -27,6 +27,7 @@ use crate::os::log::say;
 use crate::os::power::systemctl;
 use crate::os::sysfs::listed;
 use crate::os::sysfs::number;
+use crate::ports::Report;
 
 /* CONSTANTS */
 
@@ -49,10 +50,7 @@ const LONGEST: Duration = Duration::from_secs(60);
 
 /// Suspends the tablet once the sleep screen shows, for as long as
 /// `asleep` holds, and tells `keys` once it wakes.
-pub(crate) fn begin<T>(asleep: Arc<AtomicBool>, keys: Sender<T>)
-where
-    T: From<Event> + Send + 'static,
-{
+pub(crate) fn begin(asleep: Arc<AtomicBool>, keys: Sender<Report>) {
     thread::spawn(move || {
         thread::sleep(SETTLE + held(Path::new(CHIPS)));
         while asleep.load(Ordering::SeqCst) {

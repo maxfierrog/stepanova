@@ -18,6 +18,7 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
 
+use crate::ports::Report;
 use crate::reader::pdf::Bitmap;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
@@ -54,10 +55,7 @@ pub(crate) struct Done {
 
 /// Starts the worker, which answers on `reply`, and returns where to send
 /// it jobs.
-pub(crate) fn spawn<R>(reply: Sender<R>) -> Sender<Job>
-where
-    R: From<Done> + Send + 'static,
-{
+pub(crate) fn spawn(reply: Sender<Report>) -> Sender<Job> {
     let (jobs, queue) = channel();
     thread::spawn(move || work(&queue, &reply));
     jobs
@@ -97,7 +95,7 @@ fn latest(mut jobs: Vec<Job>) -> Vec<Job> {
     jobs
 }
 
-fn work<R: From<Done>>(queue: &Receiver<Job>, reply: &Sender<R>) {
+fn work(queue: &Receiver<Job>, reply: &Sender<Report>) {
     let mut waiting = next(queue);
     while let Some(jobs) = waiting.take() {
         let Some(first) = jobs.first() else {
@@ -128,11 +126,11 @@ fn next(queue: &Receiver<Job>) -> Option<Vec<Job>> {
 /// dropped, until jobs for another file arrive, which it returns, none
 /// arrive for a while, when it lets the file and its press go, or the app
 /// is gone.
-fn serve<R: From<Done>>(
+fn serve(
     book: &Book,
     mut jobs: Vec<Job>,
     queue: &Receiver<Job>,
-    reply: &Sender<R>,
+    reply: &Sender<Report>,
 ) -> Option<Vec<Job>> {
     let press = book.press();
     let media = book.media();
@@ -165,11 +163,7 @@ fn wait(queue: &Receiver<Job>) -> Option<Vec<Job>> {
 
 /// Renders `job` with `press` and sends it back; nothing if the app is
 /// gone.
-fn render<R: From<Done>>(
-    press: &Press,
-    job: Job,
-    reply: &Sender<R>,
-) -> Option<()> {
+fn render(press: &Press, job: Job, reply: &Sender<Report>) -> Option<()> {
     match job.done(press) {
         Some(done) => reply.send(done.into()).ok(),
         None => Some(()),

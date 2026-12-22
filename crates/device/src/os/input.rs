@@ -36,6 +36,8 @@ use std::time::Instant;
 
 use crate::os::log::say;
 use crate::os::takeover;
+use crate::ports::Input;
+use crate::ports::Report;
 use crate::ui::geom::Facing;
 use crate::ui::geom::Point;
 
@@ -241,16 +243,12 @@ struct Near {
 
 /// Starts one reader per input device. Pen samples, scaled to a `width` by
 /// `height` screen, go to `pen`; touch and button events go to `keys`.
-pub(crate) fn listen<P, T>(
+pub(crate) fn listen(
     width: i32,
     height: i32,
-    pen: Sender<P>,
-    keys: Sender<T>,
-) -> Result<()>
-where
-    P: From<Sample> + Send + 'static,
-    T: From<Event> + Send + 'static,
-{
+    pen: Sender<Input>,
+    keys: Sender<Report>,
+) -> Result<()> {
     let size = (width, height);
     let near = Arc::new(Near::default());
     let file = open(Source::Pen)?;
@@ -271,12 +269,9 @@ where
 
 /// Starts reading the touchscreen of a `size` panel alone, its events going
 /// to `keys`, the pen telling only whether a hand rests by it.
-pub(crate) fn fingers<T>(size: (i32, i32), keys: Sender<T>) -> Result<()>
-where
-    T: From<Event> + Send + 'static,
-{
+pub(crate) fn fingers(size: (i32, i32), keys: Sender<Report>) -> Result<()> {
     let near = Arc::new(Near::default());
-    let (pen, samples) = channel::<Sample>();
+    let (pen, samples) = channel();
     let (file, seen) = (open(Source::Pen)?, Arc::clone(&near));
     thread::spawn(move || read_pen(file, pen, size, &seen));
     thread::spawn(move || samples.iter().for_each(drop));
@@ -695,10 +690,7 @@ fn open(source: Source) -> Result<File> {
 
 /// Reads the pen, sending its samples to `tx`, and telling `near` how
 /// near it is at each report.
-fn read_pen<P>(file: File, tx: Sender<P>, size: (i32, i32), near: &Near)
-where
-    P: From<Sample>,
-{
+fn read_pen(file: File, tx: Sender<Input>, size: (i32, i32), near: &Near) {
     let mut pen = Pen::new(&file);
     let fd = file.as_raw_fd();
     if let Some(now) = state(fd) {
@@ -719,10 +711,7 @@ where
 
 /// Reads the touchscreen, sending its events to `tx`; a lone finger
 /// resting still makes a press while it is still down.
-fn read_touch<T>(file: File, tx: Sender<T>, mut touch: Touch)
-where
-    T: From<Event>,
-{
+fn read_touch(file: File, tx: Sender<Report>, mut touch: Touch) {
     let fd = file.as_raw_fd();
     stream(file, |raw| {
         let dropped = touch.dropped;
@@ -740,10 +729,7 @@ where
 
 /// Reads the power button, sending its events to `tx`. Held, it bounds the
 /// exit it asks for, so that it works even when the app thread is stalled.
-fn read_power<T>(file: File, tx: Sender<T>)
-where
-    T: From<Event>,
-{
+fn read_power(file: File, tx: Sender<Report>) {
     let mut since = None;
     stream(file, |raw| {
         let event = pressed(&mut since, raw.map(|raw| (raw, Instant::now())));
@@ -777,10 +763,7 @@ fn pressed(
 }
 
 /// Reads the sensor that tells the cover, sending its events to `tx`.
-fn read_cover<T>(file: File, tx: Sender<T>)
-where
-    T: From<Event>,
-{
+fn read_cover(file: File, tx: Sender<Report>) {
     stream(file, |raw| {
         let event = raw
             .filter(|raw| (raw.kind, raw.code) == (EV_SW, SW_LID))

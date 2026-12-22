@@ -18,10 +18,9 @@ use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
-use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
+use stepanova_core::profile::Settings as Chosen;
 use stepanova_core::session::Asked;
-use stepanova_core::session::Params;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
 
@@ -302,14 +301,12 @@ impl App {
     /// to quit. Returns what should happen next, and how many strokes the
     /// open note held.
     pub(crate) fn run(mut self, reports: Receiver<Report>) -> (After, usize) {
-        light::set(self.settings.lamp().level());
+        light::set(self.chosen().lamp.level());
         self.desk.arm(&self.ports);
         self.turned(self.felt);
         self.seek();
         self.frame(vec![(self.area(), Class::Page)]);
-        let thumbs = self.settings.thumbs();
-        self.shelf
-            .fill(&self.ports, self.size, thumbs);
+        self.fill();
         self.frame(Vec::new());
         while !self.ports.broken()
             && let Some(first) = self.wait(&reports)
@@ -339,7 +336,7 @@ impl App {
         }
         self.forget();
         let strokes = self.desk.len();
-        self.leave(None);
+        self.leave(false);
         self.ports.flush();
         self.ports.show(Cmd::Quit);
         let after = self.after.unwrap_or(After::Return);
@@ -496,7 +493,7 @@ impl App {
         );
         let asleep = self.asleep.take_if(|_| wakes)?;
         asleep.store(false, Ordering::SeqCst);
-        light::set(self.settings.lamp().level());
+        light::set(self.chosen().lamp.level());
         if self.lock.is_none() {
             self.desk.arm(&self.ports);
         }
@@ -510,7 +507,7 @@ impl App {
     /// follow it and it is time to: at first, once Wi-Fi comes up, and
     /// every while, since a tablet travels.
     fn seek(&mut self) {
-        if self.settings.roams() && Instant::now() >= self.seek {
+        if self.chosen().roams && Instant::now() >= self.seek {
             self.seek = Instant::now() + SEEK;
             self.ports.locate();
         }
@@ -520,15 +517,16 @@ impl App {
     /// the clock still follows where the tablet is; asks again before long
     /// if there is none, as while the network is still coming up.
     fn zoned(&mut self, zone: Option<String>) -> Damage {
-        if !self.settings.roams() {
+        if !self.chosen().roams {
             return None;
         }
         let Some(zone) = zone.filter(|zone| clock::settle(zone)) else {
             self.seek = Instant::now() + SOON;
             return None;
         };
-        if let Some(profile) = self.settings.zoned(zone) {
-            self.ports.profile(profile);
+        if self.settings.profile.zone != zone {
+            self.settings.profile.zone = zone;
+            self.keep();
         }
         self.readings.now = clock::now();
         None
@@ -619,7 +617,7 @@ impl App {
                 None
             },
             Report::Synced(key, version) => {
-                let time = clock::now().time(self.settings.clock());
+                let time = clock::now().time(self.chosen().clock);
                 let print = key.as_ref().map(Hash::fingerprint);
                 self.settings
                     .server
@@ -696,9 +694,7 @@ impl App {
     fn refile(&mut self, doc: DocID) -> Damage {
         self.shelf.stale(doc);
         if self.view == View::Library {
-            let thumbs = self.settings.thumbs();
-            self.shelf
-                .fill(&self.ports, self.size, thumbs);
+            self.fill();
         }
         None
     }
@@ -714,7 +710,7 @@ impl App {
             Id::Sidebar(sidebar::Id::Group(group)) => {
                 let wish = self.settings.choose(group);
                 self.grant(wish);
-                self.fill();
+                self.pane();
                 None
             },
             Id::Sidebar(sidebar::Id::Exit) => self.end(After::Return),
@@ -922,12 +918,9 @@ impl App {
             },
             Outcome::Arrange(change) => self.arrange(change),
             Outcome::Shelve(damage) => {
-                let pages = self.shelf.pages();
-                self.ports
-                    .profile(self.settings.shelve(pages));
-                let thumbs = self.settings.thumbs();
-                self.shelf
-                    .fill(&self.ports, self.size, thumbs);
+                self.settings.profile.pages = self.shelf.pages();
+                self.keep();
+                self.fill();
                 damage
             },
             Outcome::Drawn(damage) => damage,
@@ -948,11 +941,10 @@ impl App {
     /// what it wears then.
     fn arrange(&mut self, change: Rearrangement) -> Damage {
         let root = self.desk.root();
-        let (worn, profile) = self
+        self.worn = self
             .settings
             .arrange(self.worn, root, change);
-        self.ports.profile(profile);
-        self.worn = worn;
+        self.keep();
         self.dress();
         let class = match self.desk.editing() {
             false => Class::Page,
@@ -979,9 +971,9 @@ impl App {
     /// and that is news.
     fn wear(&mut self) {
         let doc = self.desk.doc();
-        let news = doc.and_then(|doc| self.settings.dress(doc, self.worn));
-        news.into_iter()
-            .for_each(|profile| self.ports.profile(profile));
+        if doc.is_some_and(|doc| self.settings.dress(doc, self.worn)) {
+            self.keep();
+        }
     }
 
     /// Whether two fingers move the page on view: not under quick settings
@@ -1041,10 +1033,7 @@ impl App {
             },
             panes::Id::Shutdown => self.after = Some(After::Shutdown),
             panes::Id::Restart => self.after = Some(After::Restart),
-            panes::Id::Clock(clock) => {
-                let profile = self.settings.count(clock);
-                self.ports.profile(profile);
-            },
+            panes::Id::Clock(clock) => self.set(|s| s.clock = clock),
             panes::Id::Guard(guards) => {
                 return match (guards, self.guard.code) {
                     (false, Some(_)) => self.ask(Aim::Remove),
@@ -1053,50 +1042,31 @@ impl App {
                 };
             },
             panes::Id::Recode => return self.ask(Aim::Change),
-            panes::Id::Idle(minutes) => {
-                let profile = self.settings.idle(minutes);
-                self.ports.profile(profile);
-            },
+            panes::Id::Idle(minutes) => self.set(|s| s.idle = minutes),
             panes::Id::Roams(roams) => {
-                let profile = self.settings.roam(roams);
-                self.ports.profile(profile);
+                self.set(|s| s.roams = roams);
                 self.seek = Instant::now();
             },
             panes::Id::Thumbs(thumbs) => {
-                let profile = self.settings.show(thumbs);
-                self.ports.profile(profile);
+                self.set(|s| s.thumbs = thumbs);
                 self.shelf.redraw();
             },
-            panes::Id::Open(open) => {
-                let profile = self.settings.start(open);
-                self.ports.profile(profile);
-            },
+            panes::Id::Open(open) => self.set(|s| s.open = open),
             panes::Id::Hand(hand) => {
-                let profile = self.settings.write(hand);
-                self.ports.profile(profile);
+                self.set(|s| s.hand = hand);
                 self.desk.hand(hand);
             },
             panes::Id::Tier(tier) => {
-                let asks = Params {
-                    tier,
-                    ..self.settings.asks()
-                };
-                self.ports
-                    .profile(self.settings.ask(asks));
-                self.desk.ask(asks);
+                self.set(|s| s.asks.tier = tier);
+                self.desk.ask(self.chosen().asks);
             },
             panes::Id::Effort(effort) => {
-                let asks = Params {
-                    effort,
-                    ..self.settings.asks()
-                };
-                self.ports
-                    .profile(self.settings.ask(asks));
-                self.desk.ask(asks);
+                self.set(|s| s.asks.effort = effort);
+                self.desk.ask(self.chosen().asks);
             },
             panes::Id::Period(period) => {
                 self.settings.period = period;
-                self.fill();
+                self.pane();
             },
             panes::Id::Pane => {},
         }
@@ -1258,21 +1228,43 @@ impl App {
 
     /// Sets the front light as a tap on `id` of the light row has it.
     fn light(&mut self, id: quick::Id) {
-        let lamp = quick::lit(self.settings.lamp(), id);
+        let lamp = quick::lit(self.chosen().lamp, id);
         light::set(lamp.level());
+        self.set(|s| s.lamp = lamp);
+    }
+
+    /// What the person chose in Settings.
+    fn chosen(&self) -> &Chosen {
+        &self.settings.profile.settings
+    }
+
+    /// Changes what the person chose as `change` does, and keeps it.
+    fn set(&mut self, change: impl FnOnce(&mut Chosen)) {
+        change(&mut self.settings.profile.settings);
+        self.keep();
+    }
+
+    /// Has the store keep the profile as it now is.
+    fn keep(&self) {
         self.ports
-            .profile(self.settings.light(lamp));
+            .profile(self.settings.profile.clone());
+    }
+
+    /// Draws the library's missing previews.
+    fn fill(&mut self) {
+        let thumbs = self.chosen().thumbs;
+        self.shelf
+            .fill(&self.ports, self.size, thumbs);
     }
 
     /// Locks the screen as it is turned, or lets it follow the way the
     /// tablet is held again, which turns it at once.
     fn lock(&mut self) -> Damage {
         let turn = match self.settings.locked() {
-            None => Some(self.turn),
+            None => Some(self.turn as u8),
             Some(_) => None,
         };
-        self.ports
-            .profile(self.settings.lock(turn));
+        self.set(|s| s.locked = turn);
         self.turned(self.felt)
     }
 
@@ -1295,9 +1287,7 @@ impl App {
         self.loosen();
         self.ports.show(Cmd::Turn(turn));
         self.desk.widen(wide, &self.ports);
-        let thumbs = self.settings.thumbs();
-        self.shelf
-            .fill(&self.ports, self.size, thumbs);
+        self.fill();
         Some((self.area(), Class::Page))
     }
 
@@ -1394,7 +1384,7 @@ impl Readings {
 impl App {
     /// Fills the shown settings pane with what it shows from elsewhere:
     /// the server's tiers for Agent, the store's footprint for Storage.
-    fn fill(&mut self) {
+    fn pane(&mut self) {
         if let Some(since) = self.settings.asking() {
             self.ports
                 .query(Query::Tiers(since));
@@ -1425,9 +1415,7 @@ impl App {
     /// back to.
     fn go(&mut self, view: View) -> Damage {
         match (self.view, view) {
-            (_, View::Library) => {
-                self.leave(Some(self.settings.thumbs()));
-            },
+            (_, View::Library) => self.leave(true),
             (View::Library | View::Note, View::Settings) => {
                 self.under = self.view;
             },
@@ -1441,15 +1429,11 @@ impl App {
         self.shelf.settle();
         self.quick = false;
         match view {
-            View::Library => {
-                let thumbs = self.settings.thumbs();
-                self.shelf
-                    .fill(&self.ports, self.size, thumbs);
-            },
+            View::Library => self.fill(),
             View::Settings => {
                 self.read();
                 self.settings.open();
-                self.fill();
+                self.pane();
             },
             View::Note => {
                 let doc = self.desk.doc();
@@ -1464,13 +1448,13 @@ impl App {
     }
 
     fn blank(&mut self) -> Damage {
-        self.leave(Some(self.settings.thumbs()));
+        self.leave(true);
         self.desk.blank();
         self.go(View::Note)
     }
 
     fn session(&mut self) -> Damage {
-        self.leave(Some(self.settings.thumbs()));
+        self.leave(true);
         self.desk
             .session(self.size.0, &self.ports);
         self.go(View::Note)
@@ -1514,7 +1498,7 @@ impl App {
             .ports
             .version(origin.version.head)?;
         let paper = Paper::of(&version, &self.ports)?;
-        self.leave(Some(self.settings.thumbs()));
+        self.leave(true);
         let pages = (paper, self.size.0);
         self.desk
             .ghost(origin, version, pages);
@@ -1532,9 +1516,9 @@ impl App {
         self.shelf.filed(doc)?;
         let loaded = self.ports.load(doc)?;
         let paper = Paper::of(&loaded.doc, &self.ports)?;
-        self.leave(Some(self.settings.thumbs()));
+        self.leave(true);
         let meta = self.shelf.filed(doc)?;
-        let (width, open) = (self.size.0, self.settings.opens());
+        let (width, open) = (self.size.0, self.chosen().open);
         let meta = self
             .desk
             .open(doc, meta, loaded, paper, width, open);
@@ -1555,18 +1539,16 @@ impl App {
         let gone = self.shelf.forget(&self.ports);
         self.desk
             .forget(&gone, &self.ports);
-        let undressed = self.settings.undress(&gone);
-        undressed
-            .into_iter()
-            .for_each(|profile| self.ports.profile(profile));
+        if self.settings.undress(&gone) {
+            self.keep();
+        }
     }
 
-    /// Leaves the open note, if any, filing it with a preview showing what
-    /// `thumbs` says, or none.
-    fn leave(&mut self, thumbs: Option<Open>) {
+    /// Leaves the open note, if any, filing it, with a preview if `drawn`.
+    fn leave(&mut self, drawn: bool) {
         let doc = self.desk.doc();
         let spared = doc.is_some_and(|doc| self.shelf.spares(doc));
-        let thumbs = thumbs.filter(|_| !spared);
+        let thumbs = (drawn && !spared).then_some(self.chosen().thumbs);
         self.ports
             .covering(doc.filter(|_| thumbs.is_some()));
         let left = self
@@ -1681,7 +1663,7 @@ impl App {
 
     fn facts(&self) -> Facts {
         Facts {
-            clock: self.settings.clock(),
+            clock: self.chosen().clock,
             battery: self.readings.battery,
             charge: self.readings.charge,
             link: self.readings.link,
@@ -1689,7 +1671,7 @@ impl App {
             now: self.readings.now,
             locked: self.settings.locked().is_some(),
             guarded: self.guard.code.is_some(),
-            lamp: self.settings.lamp(),
+            lamp: self.chosen().lamp,
         }
     }
 
@@ -1720,6 +1702,11 @@ mod test {
     use super::*;
 
     use stepanova_core::meta::Root;
+    use stepanova_core::profile::Clock;
+    use stepanova_core::profile::Hand;
+    use stepanova_core::profile::Open;
+    use stepanova_core::session::Effort;
+    use stepanova_core::session::Tier;
     use stepanova_core::shelves::Filter;
 
     use crate::canvas::reading::Reading;
@@ -2279,10 +2266,10 @@ mod test {
             return;
         };
         app.used = then;
-        app.settings.idle(0);
+        app.settings.profile.settings.idle = 0;
         app.due();
         assert!(app.asleep.is_none(), "never");
-        app.settings.idle(20);
+        app.settings.profile.settings.idle = 20;
         act(&mut app, Report::Stroke(1, stroke()));
         app.due();
         assert!(app.asleep.is_none(), "written in just now");
@@ -2850,6 +2837,47 @@ mod test {
     }
 
     #[test]
+    fn every_choice_in_settings_is_kept_as_it_is_made() {
+        let (mut app, tasks) = library();
+        app.go(View::Settings);
+        app.frame(Vec::new());
+        let mut chosen = Chosen::default();
+        let mut choose =
+            |group: Group, id: panes::Id, change: fn(&mut Chosen)| {
+                tap(&mut app, sidebar::Id::Group(group));
+                tap(&mut app, id);
+                change(&mut chosen);
+                let kept = tasks
+                    .try_iter()
+                    .filter_map(|task| match task {
+                        Task::Profile(profile) => Some(profile.settings),
+                        _ => None,
+                    })
+                    .last();
+                assert_eq!(kept, Some(chosen), "{id:?}");
+            };
+        let on = panes::Id::Light(quick::Id::Lamp);
+        choose(Group::Display, on, |s| s.lamp.on = true);
+        let half = panes::Id::Clock(Clock::Half);
+        choose(Group::Display, half, |s| s.clock = Clock::Half);
+        let fixed = panes::Id::Roams(false);
+        choose(Group::Display, fixed, |s| s.roams = false);
+        let left = panes::Id::Hand(Hand::Left);
+        choose(Group::Input, left, |s| s.hand = Hand::Left);
+        let thumbs = panes::Id::Thumbs(Open::Last);
+        choose(Group::Library, thumbs, |s| s.thumbs = Open::Last);
+        let opens = panes::Id::Open(Open::First);
+        choose(Group::Library, opens, |s| s.open = Open::First);
+        let tier = panes::Id::Tier(Tier::Fast);
+        choose(Group::Agent, tier, |s| s.asks.tier = Tier::Fast);
+        let effort = panes::Id::Effort(Effort::High);
+        choose(Group::Agent, effort, |s| {
+            s.asks.effort = Effort::High
+        });
+        choose(Group::Power, panes::Id::Idle(0), |s| s.idle = 0);
+    }
+
+    #[test]
     fn the_clock_follows_the_tablet_only_where_there_is_a_zone() {
         let (mut app, _rx, tasks) = app();
         let kept = |tasks: &Receiver<Task>| {
@@ -2871,7 +2899,7 @@ mod test {
             Some(zone),
             "remembered while offline"
         );
-        app.settings.roam(false);
+        app.settings.profile.settings.roams = false;
         act(&mut app, Report::Zoned(Some("Asia/Tokyo".into())));
         assert_eq!(kept(&tasks), None, "fixed: it stays");
     }
@@ -3182,7 +3210,7 @@ mod test {
         let asked = Asked::parse(listed.trim()).unwrap();
         assert_eq!(asked.doc, doc);
         assert_eq!(words[0], doc.to_string());
-        app.leave(None);
+        app.leave(false);
         app.go(View::Library);
         let waiting = app
             .shelf

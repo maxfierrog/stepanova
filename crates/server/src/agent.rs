@@ -358,7 +358,9 @@ fn mark(
         .chain(chain.iter().copied())
         .collect();
     match doc.body(id) {
-        Some(Body::Stroke(stroke)) => vec![Mark::Ink(dabs(stroke, &outer))],
+        Some(Body::Stroke(stroke)) => {
+            vec![Mark::Ink(dabs(stroke, &outer), stroke.paint)]
+        },
         Some(Body::Raster(raster)) => {
             let corner = Point::new(raster.width, raster.height);
             let area = Rect {

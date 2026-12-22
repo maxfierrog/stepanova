@@ -35,7 +35,6 @@ use crate::canvas::session::Turns;
 use crate::reader::pdf::Book;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
-use crate::ui::ink;
 use crate::ui::ink::Shape;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
@@ -292,10 +291,10 @@ fn cut(
 fn layers(pixmap: &mut Pixmap, shapes: &[&Shape], scale: f32, at: Transform) {
     let under = shapes
         .iter()
-        .filter(|s| ink::under(s.paint));
+        .filter(|s| s.paint.under());
     let over = shapes
         .iter()
-        .filter(|s| !ink::under(s.paint));
+        .filter(|s| !s.paint.under());
     under
         .chain(over)
         .for_each(|shape| draw(pixmap, shape, scale, at));
@@ -318,6 +317,30 @@ fn strokes(pixmap: &mut Pixmap, doc: &Doc, page: usize, width: Sp) {
         scale,
         Transform::from_scale(scale, scale),
     );
+}
+
+/// Lays the highlights on page `page` of `doc` on `image`, which shows
+/// `region` of that page.
+pub(crate) fn highlight(
+    image: &mut Pixmap,
+    doc: &Doc,
+    page: GlyphID,
+    region: geom::Rect,
+) {
+    let view = Viewport::default();
+    let from = view.px(region.min);
+    let wide = view.length(region.max.x - region.min.x);
+    let scale = image.width() as f32 / wide.max(1) as f32;
+    let shapes: Vec<Shape> = doc
+        .kids(page)
+        .iter()
+        .filter_map(|id| Shape::glyph(doc.body(*id)?, &view))
+        .filter(|shape| shape.apart)
+        .collect();
+    let shapes: Vec<&Shape> = shapes.iter().collect();
+    let at = Transform::from_translate(-from.x as f32, -from.y as f32)
+        .post_scale(scale, scale);
+    layers(image, &shapes, scale, at);
 }
 
 fn draw(pixmap: &mut Pixmap, shape: &Shape, scale: f32, at: Transform) {
@@ -349,11 +372,11 @@ fn draw(pixmap: &mut Pixmap, shape: &Shape, scale: f32, at: Transform) {
         line_cap: LineCap::Round,
         ..Stroke::default()
     };
-    let [b, g, r, _] = ink::rgb(shape.paint).to_le_bytes();
+    let [b, g, r, _] = shape.paint.shown().to_le_bytes();
     let mut paint = Paint::default();
     paint.set_color(Color::from_rgba8(r, g, b, 255));
     paint.anti_alias = true;
-    if ink::under(shape.paint) {
+    if shape.paint.under() {
         paint.blend_mode = BlendMode::Darken;
     }
     pixmap.stroke_path(&path, &paint, &stroke, at, None);
@@ -364,11 +387,11 @@ mod test {
     use super::*;
 
     use crate::ui::geom::Point;
-    use crate::ui::ink::Color;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
     use crate::ui::viewport::Viewport;
+    use stepanova_core::color::Color;
 
     #[test]
     fn previews_show_ink_small_and_nothing_else() {

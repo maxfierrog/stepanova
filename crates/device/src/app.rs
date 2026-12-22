@@ -1373,7 +1373,6 @@ mod test {
 
     use crate::canvas::panels::Item;
     use crate::canvas::panels::Tool;
-    use crate::ui::ink::Color;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Nib;
@@ -1383,6 +1382,7 @@ mod test {
     use crate::ui::scene::Node;
     use crate::ui::viewport::Viewport;
     use crate::ui::widget::Edge;
+    use stepanova_core::color::Color;
 
     use stepanova_core::digest::digest;
     use stepanova_core::glyph::GlyphID;

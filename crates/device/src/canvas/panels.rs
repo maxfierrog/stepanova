@@ -35,7 +35,6 @@ use crate::canvas::buffer::Entry;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
-use crate::ui::ink::Color;
 use crate::ui::ink::Mark;
 use crate::ui::ink::Nib;
 use crate::ui::ink::Width;
@@ -52,6 +51,7 @@ use crate::ui::token::RADIUS_S;
 use crate::ui::widget;
 use crate::ui::widget::Edge;
 use crate::ui::widget::Mode;
+use stepanova_core::color::Color;
 
 /* CONSTANTS */
 
@@ -1093,8 +1093,6 @@ fn level<T: PartialEq>(all: &[T], item: T) -> u8 {
 mod test {
     use super::*;
 
-    use crate::ui::ink;
-
     use stepanova_core::capture;
     use stepanova_core::edit::Edit;
     use stepanova_core::geom;
@@ -1302,7 +1300,7 @@ mod test {
         assert_eq!(nib, Some(Nib::Mark(mark)));
         assert_eq!(kit.pen.color, Color::Black, "the pen's stays");
         let paint = Mark::highlight(Color::Pink).paint;
-        assert_eq!(ink::rgb(paint), Color::Pink.tint(), "dries pink");
+        assert_eq!(paint.shown(), Color::Pink.tint(), "dries pink");
     }
 
     #[test]

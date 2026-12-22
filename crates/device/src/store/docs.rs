@@ -1366,11 +1366,11 @@ mod test {
     use stepanova_core::version::Semver;
 
     use crate::ui::geom::Point;
-    use crate::ui::ink::Color;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
     use crate::ui::viewport::Viewport;
+    use stepanova_core::color::Color;
 
     #[test]
     fn the_device_identity_is_never_made_anew_for_a_read_that_fails() {

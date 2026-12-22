@@ -1,14 +1,15 @@
 //! # Server Module
 //!
-//! The Server pane, as in the design (Figma 6e and 6d). While the device
-//! is not paired, a hint to start the server first, then three steps:
-//! choose a server, from the one it is set to, the computer at the end of
-//! its USB link, or an address typed; run the pair command shown on that
-//! computer; and type the code it prints, in two halves. Its last letter
-//! typed pairs the device, and a line under the code says how that goes. Once paired: the server's address, whether it is in reach
-//! (or why not), its version, the fingerprint of the certificate the device
-//! pinned, how many documents wait to be sent, Sync now, and Unpair, which
-//! acts at once and offers Undo while the pane shows.
+//! The Server pane, as in the design (Figma 6e and 6d). While the device is
+//! not paired, a hint to start the server first, then three steps: choose a
+//! server, from the one it is set to, the computer at the end of its USB link,
+//! or an address typed; run the pair command shown on that computer; and type
+//! the code it prints, in two halves. Its last letter typed pairs the device,
+//! and a line under the code says how that goes. Once paired: the server's
+//! address, whether it is in reach (or why not), its version, the fingerprint
+//! of the certificate the device pinned, how many documents wait to be sent,
+//! Sync now, and Unpair, which acts at once and offers Undo while the pane
+//! shows.
 
 use std::hash::Hash;
 
@@ -261,8 +262,8 @@ impl Server {
 /* Utilities for Server */
 
 impl Server {
-    /// Applies `key` to the code: letters only, as many as one has; the last asks
-    /// to pair.
+    /// Applies `key` to the code: letters only, as many as one has; the last
+    /// asks to pair.
     fn press(&mut self, key: Key) -> Option<Pairing> {
         if self.addressing {
             self.typing

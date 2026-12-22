@@ -34,7 +34,6 @@ use crate::ports::Outline;
 use crate::ports::Report;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
-use crate::ui::ink::Color;
 use crate::ui::ink::Ink;
 use crate::ui::ink::Mark;
 use crate::ui::ink::Nib;
@@ -47,6 +46,7 @@ use crate::ui::pixels::Pixels;
 use crate::ui::pixels::WHITE;
 use crate::ui::snap;
 use crate::ui::viewport::Viewport;
+use stepanova_core::color::Color;
 
 /* CONSTANTS */
 

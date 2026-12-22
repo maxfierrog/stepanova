@@ -1,22 +1,24 @@
 //! # Ink Module
 //!
-//! Pictures of what a turn holds, for the agent to read: handwriting is
-//! sent as an image, never transcribed. Strokes are drawn black on white,
-//! each segment as wide as its spots' pressure makes it, and images are
-//! laid where they sit; the picture is cut to what it shows, with a
-//! margin, at about a hundred dots per inch, its width never past what the
-//! model reads well. A taller picture is cut into pages that high, top
-//! first, so every turn reaches the model at the same density.
+//! Pictures of what a turn holds, for the agent to read: handwriting is sent
+//! as an image, never transcribed. Strokes are drawn on white in their
+//! colours, each segment as wide as its spots' pressure makes it, over
+//! highlights, over images laid where they sit; the picture is cut to what it
+//! shows, with a margin, at about a hundred dots per inch, its width never
+//! past what the model reads well. A taller picture is cut into pages that
+//! high, top first, so every turn reaches the model at the same density.
 
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Paint;
+use tiny_skia::BlendMode;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
 use tiny_skia::FilterQuality;
 use tiny_skia::LineCap;
 use tiny_skia::Mask;
-use tiny_skia::Paint;
+use tiny_skia::Paint as Fill;
 use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
 use tiny_skia::PixmapPaint;
@@ -53,8 +55,9 @@ pub enum Mark {
         /// Where it is laid.
         area: Rect,
     },
-    /// A stroke: its spots, each with the width it is drawn at there.
-    Ink(Vec<Dab>),
+    /// A stroke: its spots, each with the width it is drawn at there, and
+    /// what it lays down.
+    Ink(Vec<Dab>, Paint),
 }
 
 /* IMPLEMENTATIONS */
@@ -99,8 +102,14 @@ fn page_of(
         let y = (p.y.0 - bounds.min.y.0) as f64 / POINT * scale + MARGIN;
         (x as f32, y as f32 - top as f32)
     };
-    marks
-        .iter()
+    let mut layers: Vec<&Mark> = marks.iter().collect();
+    layers.sort_by_key(|mark| match mark {
+        Mark::Ink(_, paint) if paint.under() => 1,
+        Mark::Image { .. } => 0,
+        Mark::Ink(..) => 2,
+    });
+    layers
+        .into_iter()
         .for_each(|mark| match mark {
             Mark::Image { pixels, area, mask } => {
                 let clip = mask
@@ -119,7 +128,9 @@ fn page_of(
                 let clip = clip.as_ref();
                 out.draw_pixmap(0, 0, pixels.as_ref(), &paint, place, clip);
             },
-            Mark::Ink(spots) => ink(&mut out, spots, &at, scale),
+            Mark::Ink(spots, paint) => {
+                ink(&mut out, (spots, *paint), &at, scale);
+            },
         });
     out.encode_png().ok()
 }
@@ -155,16 +166,21 @@ fn clip(
     Some(mask)
 }
 
-/// Draws `spots` on `out`, mapped by `at`, `scale` pixels to the point.
+/// Draws `spots` on `out` in `paint`, mapped by `at`, `scale` pixels to the
+/// point.
 fn ink(
     out: &mut Pixmap,
-    spots: &[Dab],
+    (spots, paint): (&[Dab], Paint),
     at: &dyn Fn(Point) -> (f32, f32),
     scale: f64,
 ) {
-    let mut paint = Paint::default();
-    paint.set_color(Color::BLACK);
-    paint.anti_alias = true;
+    let [b, g, r, a] = paint.shown().to_le_bytes();
+    let mut fill = Fill::default();
+    fill.set_color_rgba8(r, g, b, a);
+    fill.anti_alias = true;
+    if paint.under() {
+        fill.blend_mode = BlendMode::Darken;
+    }
     let pairs: Vec<(&Dab, &Dab)> = match spots {
         [only] => vec![(only, only)],
         _ => spots
@@ -188,7 +204,7 @@ fn ink(
             if let Some(path) = path.finish() {
                 out.stroke_path(
                     &path,
-                    &paint,
+                    &fill,
                     &stroke,
                     Transform::identity(),
                     None,
@@ -201,7 +217,7 @@ fn ink(
 fn bounds(mark: &Mark) -> Option<Rect> {
     match mark {
         Mark::Image { area, .. } => Some(*area),
-        Mark::Ink(spots) => spots
+        Mark::Ink(spots, _) => spots
             .iter()
             .map(|(at, width)| {
                 let half = Sp(width.0 / 2 + 1);
@@ -218,6 +234,10 @@ fn bounds(mark: &Mark) -> Option<Rect> {
 mod test {
     use super::*;
 
+    use stepanova_core::color::Color as Hue;
+
+    const BLACK: Paint = Paint { color: 0, tone: 0 };
+
     fn pt(x: i64, y: i64) -> Point {
         Point::new(Sp(x * 65_536), Sp(y * 65_536))
     }
@@ -225,8 +245,10 @@ mod test {
     #[test]
     fn ink_is_drawn_black_on_white_cut_to_what_it_shows() {
         let width = Sp(4 * 65_536);
-        let stroke =
-            Mark::Ink(vec![(pt(100, 100), width), (pt(300, 200), width)]);
+        let stroke = Mark::Ink(
+            vec![(pt(100, 100), width), (pt(300, 200), width)],
+            BLACK,
+        );
         let pages = pictures(&[stroke]);
         assert_eq!(pages.len(), 1);
         let pixels = Pixmap::decode_png(&pages[0]).unwrap();
@@ -255,6 +277,45 @@ mod test {
     }
 
     #[test]
+    fn a_highlight_colours_what_it_covers_and_leaves_it_legible() {
+        let line = |y, width: i64, paint| {
+            let width = Sp(width * 65_536);
+            Mark::Ink(
+                vec![(pt(0, y), width), (pt(200, y), width)],
+                paint,
+            )
+        };
+        let paint = |tone, color: Hue| Paint {
+            color: color.code(),
+            tone,
+        };
+        let marks = [
+            line(50, 4, paint(0, Hue::Blue)),
+            line(50, 30, paint(1, Hue::Yellow)),
+            line(90, 4, BLACK),
+        ];
+        let page = &pictures(&marks)[0];
+        let pixels = Pixmap::decode_png(page).unwrap();
+        let count = |rgb: u32| {
+            let [b, g, r, _] = rgb.to_le_bytes();
+            pixels
+                .pixels()
+                .iter()
+                .filter(|p| (p.red(), p.green(), p.blue()) == (r, g, b))
+                .count()
+        };
+        let [blue, yellow, black] = [
+            Hue::Blue.rgb(),
+            Hue::Yellow.tint(),
+            Hue::Black.rgb(),
+        ]
+        .map(count);
+        assert!(blue > 1000, "the ink, though laid first: {blue}");
+        assert!(yellow > 4 * blue, "the band round it: {yellow}");
+        assert!(black > 1000, "{black}");
+    }
+
+    #[test]
     fn a_masked_image_shows_only_inside_its_mask() {
         let mut pixels = Pixmap::new(100, 100).unwrap();
         pixels.fill(Color::BLACK);
@@ -279,7 +340,10 @@ mod test {
     #[test]
     fn a_wide_picture_keeps_its_width_within_bounds() {
         let width = Sp(65_536);
-        let stroke = Mark::Ink(vec![(pt(0, 0), width), (pt(5000, 100), width)]);
+        let stroke = Mark::Ink(
+            vec![(pt(0, 0), width), (pt(5000, 100), width)],
+            BLACK,
+        );
         let pages = pictures(&[stroke]);
         let pixels = Pixmap::decode_png(&pages[0]).unwrap();
         assert!(pixels.width() as f64 <= LONGEST + 1.0);
@@ -288,7 +352,10 @@ mod test {
     #[test]
     fn a_tall_turn_is_cut_into_pages_at_the_same_density() {
         let width = Sp(4 * 65_536);
-        let stroke = Mark::Ink(vec![(pt(0, 0), width), (pt(300, 2500), width)]);
+        let stroke = Mark::Ink(
+            vec![(pt(0, 0), width), (pt(300, 2500), width)],
+            BLACK,
+        );
         let pages = pictures(&[stroke]);
         let tall = (2504.0 * DENSITY + 2.0 * MARGIN).ceil();
         assert_eq!(pages.len(), (tall / LONGEST).ceil() as usize);

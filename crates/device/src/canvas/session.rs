@@ -949,10 +949,10 @@ mod test {
     use stepanova_core::session::Tier;
 
     use crate::canvas::note::Note;
-    use crate::ui::ink::Color;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
+    use stepanova_core::color::Color;
 
     /// `n` pixels at 100 % zoom, in sp.
     fn px(n: i64) -> Sp {

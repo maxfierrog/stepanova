@@ -9,6 +9,7 @@
 
 use std::hash::Hash;
 
+use stepanova_core::color::Color;
 use stepanova_core::geom;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
@@ -108,7 +109,7 @@ impl Selection {
     /// shape, closed.
     pub(crate) fn outline(&self, view: &Viewport) -> Option<ink::Shape> {
         let corners = self.shape.corners();
-        let mark = ink::Mark::ink(ink::Width::Thin, ink::Color::Black);
+        let mark = ink::Mark::ink(ink::Width::Thin, Color::Black);
         ink::outline(&corners, mark, view)
     }
 

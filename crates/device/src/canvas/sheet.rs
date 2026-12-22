@@ -50,6 +50,7 @@ use crate::canvas::note::REACH;
 use crate::canvas::panels::Access;
 use crate::canvas::panels::Paging;
 use crate::canvas::paper::Paper;
+use crate::canvas::preview;
 use crate::canvas::selection::Selection;
 use crate::canvas::session::Heard;
 use crate::canvas::session::Turns;
@@ -72,7 +73,6 @@ use crate::ports::Ports;
 use crate::reader::worker::Done;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
-use crate::ui::ink;
 use crate::ui::ink::Shape;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
@@ -829,7 +829,7 @@ impl Sheet {
 
     /// What a capture of `chosen` is taken over: its shape in the space of
     /// what it was chosen from, and on a page, an image of what the page
-    /// shows within it, put in the store.
+    /// shows within it, its highlighted text included, put in the store.
     fn ground(&self, chosen: &Selection, ports: &Ports) -> Option<Ground> {
         let corner = self.corner(chosen.owner)?;
         let back = -corner;
@@ -846,7 +846,10 @@ impl Sheet {
         let region = shape.bounds();
         let scale = DPI.max(self.note.view().density());
         let book = reading.pages().book();
-        let (png, image) = book.png(page as usize, region, scale)?;
+        let mut image = book.picture(page as usize, region, scale)?;
+        let doc = self.note.doc();
+        preview::highlight(&mut image, doc, chosen.owner, region);
+        let png = image.encode_png().ok()?;
         let raster = Raster {
             height: region.max.y - region.min.y,
             width: region.max.x - region.min.x,
@@ -930,7 +933,7 @@ impl Sheet {
     /// stroke was; elsewhere it stays a stroke.
     fn add(&mut self, stroke: Stroke) -> Option<Area> {
         let doc = self.note.doc();
-        let marks = match ink::under(stroke.paint) {
+        let marks = match stroke.paint.under() {
             true => self.paper.highlight(&stroke, doc),
             false => Vec::new(),
         };

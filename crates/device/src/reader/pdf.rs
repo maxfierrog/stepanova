@@ -187,15 +187,15 @@ impl Book {
             .render(n, scale, window, shift)
     }
 
-    /// The PNG of what page `n` shows within `region`, in the page's space,
-    /// at `scale` pixels per point, or less so that no edge is longer than
-    /// 4,096 pixels: its bytes, and the image they encode.
-    pub(crate) fn png(
+    /// What page `n` shows within `region`, in the page's space, at `scale`
+    /// pixels per point, or less so that no edge is longer than 4,096
+    /// pixels.
+    pub(crate) fn picture(
         &self,
         n: usize,
         region: Rect,
         scale: f32,
-    ) -> Option<(Vec<u8>, Sheet)> {
+    ) -> Option<Sheet> {
         let points = |sp: Sp| sp.0 as f32 / BP as f32;
         let wide = points(region.max.x - region.min.x);
         let tall = points(region.max.y - region.min.y);
@@ -203,10 +203,8 @@ impl Book {
         let px = |v: f32| (v * scale).round() as i32;
         let (x, y) = (px(points(region.min.x)), px(points(region.min.y)));
         let (w, h) = (px(wide).max(1), px(tall).max(1));
-        let bitmap = self.render(n, scale, (x, y, w, h), (0.0, 0.0))?;
-        let sheet = bitmap.sheet()?;
-        let png = sheet.encode_png().ok()?;
-        Some((png, sheet))
+        self.render(n, scale, (x, y, w, h), (0.0, 0.0))?
+            .sheet()
     }
 
     /// A press for rendering its pages one after another.
@@ -467,7 +465,7 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_region_of_a_page_encodes_as_a_png_no_wider_than_the_cap() {
+    fn a_region_of_a_page_is_pictured_no_wider_than_the_cap() {
         let bytes = Bytes::new(letter(1));
         let book = Book::open(bytes, Hash::of(b"letter")).unwrap();
         let point = |x: i64, y: i64| Point::new(Sp(x * 65_536), Sp(y * 65_536));
@@ -475,11 +473,10 @@ pub(crate) mod test {
             min: point(100, 492),
             max: point(150, 532),
         };
-        let (png, image) = book.png(0, region, 2.0).unwrap();
-        let px = (image.width(), image.height());
-        assert_eq!(px, (100, 80));
-        let sheet = Sheet::decode_png(&png).unwrap();
-        assert_eq!((sheet.width(), sheet.height()), px);
+        let sheet = book
+            .picture(0, region, 2.0)
+            .unwrap();
+        assert_eq!((sheet.width(), sheet.height()), (100, 80));
         let dark = sheet
             .pixels()
             .iter()
@@ -489,7 +486,9 @@ pub(crate) mod test {
             min: point(100, 492),
             max: point(150, 493),
         };
-        let (_, wide) = book.png(0, strip, 100.0).unwrap();
+        let wide = book
+            .picture(0, strip, 100.0)
+            .unwrap();
         assert_eq!(wide.width(), 4096, "capped");
     }
 

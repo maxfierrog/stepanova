@@ -1271,6 +1271,10 @@ where
 pub(crate) mod test {
     use super::*;
 
+    use crate::canvas::preview;
+    use tiny_skia::Color as Shade;
+    use tiny_skia::Pixmap;
+
     use stepanova_core::path::Selector;
 
     use crate::canvas::panels::Paging;
@@ -1319,11 +1323,11 @@ pub(crate) mod test {
     use crate::reader::worker::Done;
     use crate::reader::worker::Job;
     use crate::store::docs::Loaded;
-    use crate::ui::ink::Color;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
     use crate::ui::viewport::Viewport;
+    use stepanova_core::color::Color;
 
     /// The commands sent so far.
     pub(crate) fn commands(inputs: &Receiver<Input>) -> Vec<Cmd> {
@@ -1351,6 +1355,28 @@ pub(crate) mod test {
     fn reading() -> Desk {
         let content = "BT /F1 20 Tf 72 700 Td (Outer measure) Tj ET";
         opened(page(content))
+    }
+
+    #[test]
+    fn a_highlight_lies_under_ink_whichever_was_laid_first() {
+        let mut desk = Desk::new(Params::default());
+        desk.blank();
+        let line = |mark| {
+            let mut ink = Ink::new(mark, Viewport::default());
+            [300, 900]
+                .into_iter()
+                .for_each(|x| {
+                    ink.push(Point::new(x, 400), 4096);
+                });
+            ink.glyph().unwrap()
+        };
+        desk.sheet
+            .ink(line(Mark::ink(Width::Thick, Color::Blue)));
+        desk.sheet
+            .ink(line(Mark::highlight(Color::Yellow)));
+        let mut strip = Strip::new(Area::sized(600, 400, 1, 1), Class::Page);
+        desk.paint(&mut strip);
+        assert_eq!(strip.pixels, [Color::Blue.rgb()]);
     }
 
     /// A desk with the PDF in `file` open at fit width on a Paper Pro.
@@ -1806,6 +1832,44 @@ pub(crate) mod test {
         assert!(
             marked,
             "the band covers the line, so it highlights it"
+        );
+    }
+
+    #[test]
+    fn a_pages_picture_shows_the_text_highlighted_on_it() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let line = 40 + 86 * 1380 / 612;
+        let across = highlighter(
+            &desk,
+            Point::new(300, line),
+            Point::new(450, line),
+        );
+        desk.retire(1, across, &ports);
+        let point = |v: i64| Sp(v * 65_536);
+        let region = geom::Rect {
+            min: geom::Point::new(point(50), point(60)),
+            max: geom::Point::new(point(350), point(120)),
+        };
+        let mut picture = Pixmap::new(600, 120).unwrap();
+        picture.fill(Shade::WHITE);
+        let doc = desk.sheet.note.doc();
+        preview::highlight(&mut picture, doc, GlyphID::page(0), region);
+        let [tint, ..] = Color::Grey.tint().to_le_bytes();
+        let marked: Vec<(usize, usize)> = picture
+            .pixels()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.red() == tint)
+            .map(|(n, _)| (n % 600, n / 600))
+            .collect();
+        assert!(marked.len() > 1000, "{} pixels", marked.len());
+        let at = |(x, y): &(usize, usize)| {
+            (40..400).contains(x) && (20..90).contains(y)
+        };
+        assert!(
+            marked.iter().all(at),
+            "over \"Outer m\", at 72, 92 pt"
         );
     }
 

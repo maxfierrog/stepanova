@@ -44,12 +44,12 @@ use crate::ui::geom::Area;
 use crate::ui::geom::PANEL;
 use crate::ui::geom::Point;
 use crate::ui::ink;
-use crate::ui::ink::Color;
 use crate::ui::ink::Mark;
 use crate::ui::ink::Shape;
 use crate::ui::ink::Width;
 use crate::ui::pixels::Pixels;
 use crate::ui::viewport::Viewport;
+use stepanova_core::color::Color;
 
 /* CONSTANTS */
 
@@ -504,7 +504,8 @@ impl Note {
         self.undone.clear();
     }
 
-    /// Paints the rasters and the strokes in the pixels' frame.
+    /// Paints the rasters and the strokes in the pixels' frame, highlights
+    /// under the rest.
     pub(crate) fn paint(&self, px: &mut Pixels) {
         let frame = px.frame();
         self.sunk
@@ -515,7 +516,12 @@ impl Note {
                     px.lay(sunk.seen(), pixels);
                 }
             });
-        self.shapes()
+        [true, false]
+            .into_iter()
+            .flat_map(|under| {
+                self.shapes()
+                    .filter(move |shape| shape.paint.under() == under)
+            })
             .filter(|shape| shape.bounds.meets(frame))
             .for_each(|shape| shape.paint(px));
     }
@@ -941,13 +947,13 @@ mod test {
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
 
-    use crate::ui::ink::Color;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
     use crate::ui::pixels::BLACK;
     use crate::ui::pixels::WHITE;
     use crate::ui::viewport::Viewport;
+    use stepanova_core::color::Color;
 
     fn black() -> Mark {
         Mark::ink(Width::Medium, Color::Black)

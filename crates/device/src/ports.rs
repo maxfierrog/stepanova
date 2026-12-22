@@ -49,6 +49,7 @@ use crate::os::input::Sample;
 use crate::os::log::say;
 use crate::os::map::Map;
 use crate::os::net::Remote;
+use crate::os::zone;
 use crate::overlay::editor::Rearrangement;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
@@ -123,6 +124,8 @@ pub(crate) enum Report {
     /// What the server answered a query, or why it answered nothing, and
     /// the fingerprint of the certificate it showed, over TLS.
     Queried(Query, Result<Response, String>, Option<Hash>),
+    /// The time zone the tablet is in, by name, if it could be told.
+    Zoned(Option<String>),
     /// A document cannot be saved, and why; or can again (none).
     Saving(DocID, Option<String>),
     /// The screen has stopped.
@@ -496,6 +499,20 @@ impl Ports {
                 .as_ref()
                 .and_then(Remote::key);
             let _ = reports.send(Report::Queried(query, answer, key));
+        });
+    }
+
+    /// Finds out which time zone the tablet is in, off the app's thread,
+    /// which hears it ([`Report::Zoned`]).
+    pub(crate) fn locate(&self) {
+        let Some((reports, _)) = self.reports.clone() else {
+            return;
+        };
+        thread::spawn(move || {
+            let zone = zone::locate()
+                .inspect_err(|e| say(format_args!("stepanova: zone: {e:#}")))
+                .ok();
+            let _ = reports.send(Report::Zoned(zone));
         });
     }
 

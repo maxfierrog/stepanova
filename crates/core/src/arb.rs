@@ -414,16 +414,19 @@ fn profile() -> impl Strategy<Value = Profile> {
         0..4,
     );
     let made = (vec(preset, 0..4), vec(layout, 0..4), uses);
-    (open(), open(), clock, asks, hand, made).prop_map(
-        |(thumbs, open, clock, asks, hand, made)| Profile {
+    let zone = (".{0,12}", any::<bool>());
+    (open(), open(), clock, asks, hand, made, zone).prop_map(
+        |(thumbs, open, clock, asks, hand, made, zone)| Profile {
             settings: Settings {
                 thumbs,
                 open,
+                roams: zone.1,
                 clock,
                 asks,
                 hand,
             },
             ext: Ext::default(),
+            zone: zone.0,
             presets: made.0,
             layouts: made.1,
             uses: made.2,

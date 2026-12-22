@@ -1,8 +1,8 @@
 //! # Picker Module
 //!
-//! The document picker: a full screen headed "New", with a close button and
-//! one band per kind of document, notes then AI sessions, a line between.
-//! Each band starts with its Blank tile.
+//! The document picker: a full screen headed "New", with one band per kind
+//! of document, notes then AI sessions, a line between. Each band starts
+//! with its Blank tile. A swipe in from the left edge leaves it.
 
 use std::hash::Hash;
 
@@ -12,7 +12,6 @@ use crate::ui::token::HEADING;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TITLE;
 use crate::ui::widget;
-use crate::ui::widget::CLOSE;
 
 /* CONSTANTS */
 
@@ -27,8 +26,6 @@ pub(crate) enum Id {
     Session,
     /// A new blank note.
     Blank,
-    /// The close button.
-    Close,
     /// Everything else.
     Page,
 }
@@ -43,11 +40,6 @@ where
     let id = Id::Page.into();
     let title = Area::sized(MARGIN, 60, size.0 / 2, 53);
     widget::text(scene, id, title, "New", TITLE, TEXT_PRIMARY);
-    widget::close(
-        scene,
-        Id::Close.into(),
-        (size.0 - MARGIN - CLOSE + 20, 56),
-    );
     let band = Area::sized(MARGIN, 185, size.0 / 2, 41);
     widget::text(scene, id, band, "Note", HEADING, TEXT_PRIMARY);
     widget::tile(scene, Id::Blank.into(), (MARGIN, 269), "Blank");
@@ -72,7 +64,7 @@ mod test {
     use crate::ui::geom::Point;
 
     #[test]
-    fn blank_is_the_top_left_tile_and_close_is_top_right() {
+    fn each_band_starts_with_its_blank_tile() {
         let mut scene: Scene<Id> = Scene::new();
         view(&mut scene, (1620, 2160));
         assert_eq!(scene.hit(Point::new(200, 500)), Some(Id::Blank));
@@ -80,7 +72,7 @@ mod test {
             scene.hit(Point::new(200, 1500)),
             Some(Id::Session)
         );
-        assert_eq!(scene.hit(Point::new(1552, 84)), Some(Id::Close));
+        assert_eq!(scene.hit(Point::new(1552, 84)), None, "no close");
         assert_eq!(scene.hit(Point::new(800, 900)), None);
     }
 }

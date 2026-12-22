@@ -54,6 +54,7 @@ mod os {
     pub(crate) mod random;
     pub(crate) mod takeover;
     mod vendor;
+    pub(crate) mod zone;
 }
 mod overlay {
     pub(crate) mod destinations;
@@ -110,6 +111,7 @@ use std::time::Duration;
 
 use app::After;
 use app::App;
+use os::clock;
 use os::display::Display;
 use os::input::listen;
 use os::log::say;
@@ -156,6 +158,7 @@ fn main() -> Result<()> {
     let store = Store::open(Path::new(STORE))?;
     let catalog = store.catalog();
     let profile = store.profile()?;
+    clock::settle(&profile.zone);
     let buffer = store.buffer()?;
     let coverless = store.coverless();
     let mark = store.mark();

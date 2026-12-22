@@ -23,6 +23,7 @@ skrifa = "0.50.0"
 svgtypes = "0.16.2"
 taffy = { version = "0.17.0", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 tiny-skia.workspace = true
+tz-rs = "0.7.3"
 ureq = { workspace = true, features = ["tls"] }
 rustls.workspace = true
 

@@ -1,13 +1,13 @@
 //! # Panes Module
 //!
-//! Settings: the column of groups, and on the right the chosen group's
-//! title, its rows, and the close button. A row is a label on the left and
-//! its control on the right; groups of rows are separated by thin rules;
-//! read-only facts are plain text, and changes apply at once. Only rows that
-//! work are shown, so a group whose features are still to come shows its
-//! title alone, the Agent pane shows the server's tiers and their usage
-//! only once the server has told them, and Storage shows the disk only once
-//! the store has measured it.
+//! Settings: the column of groups, and on the right the chosen group's title
+//! and its rows; a swipe in from the right edge leaves it. A row is a label on
+//! the left and its control on the right; groups of rows are separated by thin
+//! rules; read-only facts are plain text, and changes apply at once. Only rows
+//! that work are shown, so a group whose features are still to come shows its
+//! title alone, the Agent pane shows the server's tiers and their usage only
+//! once the server has told them, and Storage shows the disk only once the
+//! store has measured it.
 
 use stepanova_core::VERSION;
 use stepanova_core::hash::DocID;
@@ -98,6 +98,8 @@ pub(crate) enum Id {
     Light(quick::Id),
     /// A choice of how the clock counts hours.
     Clock(Clock),
+    /// A choice of whether the time zone follows where the tablet is.
+    Roams(bool),
     /// A choice of what library thumbnails show.
     Thumbs(Open),
     /// A choice of where documents open.
@@ -114,7 +116,6 @@ pub(crate) enum Id {
     Leave,
     Shutdown,
     Restart,
-    Close,
     /// Everything that only informs.
     Pane,
 }
@@ -423,6 +424,28 @@ impl Settings {
         self.profile.clone()
     }
 
+    /// Whether the time zone follows where the tablet is.
+    pub(crate) fn roams(&self) -> bool {
+        self.profile.settings.roams
+    }
+
+    /// Has the time zone follow where the tablet is, or stay as it is, and
+    /// returns the profile to keep.
+    pub(crate) fn roam(&mut self, roams: bool) -> Profile {
+        self.profile.settings.roams = roams;
+        self.profile.clone()
+    }
+
+    /// Takes `zone` as the time zone the tablet is in, and returns the
+    /// profile to keep, if that is news.
+    pub(crate) fn zoned(&mut self, zone: String) -> Option<Profile> {
+        if self.profile.zone == zone {
+            return None;
+        }
+        self.profile.zone = zone;
+        Some(self.profile.clone())
+    }
+
     /// Counts the clock's hours as `clock`, and returns the profile to keep.
     pub(crate) fn count(&mut self, clock: Clock) -> Profile {
         self.profile.settings.clock = clock;
@@ -439,8 +462,6 @@ impl Settings {
         I: Copy + Eq + Hash + From<Id> + From<sidebar::Id> + From<server::Id>,
     {
         sidebar::view(scene, size, self.group, facts);
-        let close = (size.0 - MARGIN - widget::CLOSE + 40, TOP - 4);
-        widget::close(scene, Id::Close.into(), close);
         let right = size.0 - MARGIN;
         let pane = Id::Pane.into();
         let title = Area::sized(LEFT, TOP, right - LEFT - 100, 53);
@@ -454,7 +475,9 @@ impl Settings {
         );
         let y = TOP + 85 + GAP;
         match self.group {
-            Group::Display => display(scene, y, right, facts),
+            Group::Display => {
+                display(scene, (y, right), facts, &self.profile);
+            },
             Group::Library => {
                 let choices = (self.thumbs(), self.opens());
                 library(scene, y, right, choices);
@@ -501,8 +524,12 @@ impl System {
 /* Utilities for view */
 
 /// Display: the light row, then the clock.
-fn display<I>(scene: &mut Scene<I>, y: i32, right: i32, facts: &Facts)
-where
+fn display<I>(
+    scene: &mut Scene<I>,
+    (y, right): (i32, i32),
+    facts: &Facts,
+    profile: &Profile,
+) where
     I: Copy + Eq + Hash + From<Id>,
 {
     let pane = Id::Pane.into();
@@ -522,6 +549,22 @@ where
             "12 h",
             clock == Clock::Half,
         ),
+    ];
+    widget::choices(scene, (right, y + 16), &options);
+    let y = y + 97;
+    label(scene, pane, y, 97, "Time zone");
+    let city = profile
+        .zone
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .replace('_', " ");
+    let at = Area::sized(LEFT + 200, y + (97 - 36) / 2, 420, 36);
+    widget::text(scene, pane, at, &city, BODY, TEXT_SECONDARY);
+    let roams = profile.settings.roams;
+    let options = [
+        (Id::Roams(true).into(), "Automatic", roams),
+        (Id::Roams(false).into(), "Fixed", !roams),
     ];
     widget::choices(scene, (right, y + 16), &options);
 }
@@ -1061,7 +1104,8 @@ mod test {
         assert_eq!(hit(1038, 199), part(quick::Id::Lamp));
         assert_eq!(hit(1094, 199), part(quick::Id::Step(1)));
         assert_eq!(hit(1510, 199), part(quick::Id::Boost));
-        assert_eq!(hit(1552, 84), Some(Both::Pane(Id::Close)));
+        let stays = Some(Both::Pane(Id::Roams(false)));
+        assert_eq!(hit(1500, 432), stays);
         let half = Some(Both::Pane(Id::Clock(Clock::Half)));
         assert_eq!(hit(1500, 335), half);
     }

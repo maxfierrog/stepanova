@@ -1748,6 +1748,7 @@ dependencies = [
  "taffy",
  "tiny-skia",
  "tokio",
+ "tz-rs",
  "ureq",
 ]
 
@@ -2002,6 +2003,12 @@ checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "tz-rs"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fc6c929ffa10fb34f4a3c7e9a73620a83ef2e85e47f9ec3381b8289e6762f42"
 
 [[package]]
 name = "unarray"

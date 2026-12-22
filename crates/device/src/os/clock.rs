@@ -1,8 +1,10 @@
 //! # Clock Module
 //!
-//! Local times and dates, in the system's time zone, with the one set of
-//! day and month names the interface uses: the time of day, a short date,
-//! and the day of a stored time.
+//! Local times and dates, with the one set of day and month names the
+//! interface uses: the time of day, a short date, and the day of a stored
+//! time. They are in the time zone the app settled on, whose rules are read
+//! from the system's tables, and until it settles on one, in the system's,
+//! which the tablet leaves at universal time.
 
 use libc::localtime_r;
 use libc::time;
@@ -10,9 +12,15 @@ use libc::time_t;
 use libc::tm;
 use stepanova_core::profile::Clock;
 use stepanova_core::version::Stamp;
+use tz::DateTime;
+use tz::TimeZone;
 
+use std::fs;
 use std::mem;
+use std::path::Path;
 use std::ptr;
+use std::sync::PoisonError;
+use std::sync::RwLock;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -25,6 +33,12 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
     "Nov", "Dec",
 ];
+
+/// Where the system keeps the rules of every time zone, by name.
+const ZONES: &str = "/usr/share/zoneinfo";
+
+/// The time zone the app settled on, if it has.
+static ZONE: RwLock<Option<TimeZone>> = RwLock::new(None);
 
 /* API STRUCTURES */
 
@@ -150,8 +164,52 @@ pub(crate) fn ago(at: Stamp) -> String {
     }
 }
 
+/// Tells local times in the time zone named `zone`, such as
+/// "America/New_York", from now on. Returns whether the system knows one by
+/// that name; if not, nothing changes.
+pub(crate) fn settle(zone: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/_+-".contains(c);
+    if zone.is_empty() || !zone.chars().all(plain) {
+        return false;
+    }
+    let rules = fs::read(Path::new(ZONES).join(zone))
+        .ok()
+        .and_then(|bytes| TimeZone::from_tz_data(&bytes).ok());
+    let Some(rules) = rules else {
+        return false;
+    };
+    *ZONE
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(rules);
+    true
+}
+
 /// The local time `seconds` after the epoch.
 fn local(seconds: time_t) -> Now {
+    let zone = ZONE
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    match &*zone {
+        Some(zone) => told(seconds, zone).unwrap_or_default(),
+        None => system(seconds),
+    }
+}
+
+/// The time `seconds` after the epoch in `zone`, if it has a rule for it.
+fn told(seconds: time_t, zone: &TimeZone) -> Option<Now> {
+    let at = DateTime::from_timespec(seconds, 0, zone.as_ref()).ok()?;
+    Some(Now {
+        weekday: at.week_day(),
+        month: at.month() - 1,
+        day: at.month_day(),
+        minute: at.minute(),
+        year: at.year(),
+        hour: at.hour(),
+    })
+}
+
+/// The time `seconds` after the epoch in the system's time zone.
+fn system(seconds: time_t) -> Now {
     let mut out: tm = unsafe { mem::zeroed() };
     let done = unsafe { localtime_r(&seconds, &mut out) };
     if done.is_null() {
@@ -183,6 +241,28 @@ mod test {
         assert_eq!(now.time(Clock::Half), "2:02 PM");
         let midnight = Now::default();
         assert_eq!(midnight.time(Clock::Half), "12:00 AM");
+    }
+
+    #[test]
+    fn a_time_zone_tells_its_own_time_summer_and_winter() {
+        let bytes = fs::read(Path::new(ZONES).join("America/New_York"));
+        let zone = TimeZone::from_tz_data(&bytes.unwrap()).unwrap();
+        let time = |seconds| {
+            let now = told(seconds, &zone).unwrap();
+            format!("{} {}", now.date(), now.time(Clock::Full))
+        };
+        assert_eq!(time(1_797_917_160), "Tue 22 Dec 00:26");
+        assert_eq!(
+            time(1_814_000_000),
+            "Sat 26 Jun 04:53",
+            "daylight time"
+        );
+        let known = ["", "../../../etc/passwd", "Nowhere/Land", "a b"];
+        assert!(
+            known
+                .iter()
+                .all(|name| !settle(name))
+        );
     }
 
     #[test]

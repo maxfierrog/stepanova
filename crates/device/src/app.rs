@@ -92,6 +92,11 @@ use crate::ui::widget::Edge;
 const UNEXPECTED: &str =
     "The server gave an answer this build does not expect.";
 const TICK: Duration = Duration::from_secs(60);
+/// How long after finding out which time zone the tablet is in to ask
+/// again, unless Wi-Fi comes up sooner.
+const SEEK: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long after it could not be found out.
+const SOON: Duration = Duration::from_secs(5 * 60);
 const MARGIN: (i32, i32) = (12, 10);
 const FINGERS: usize = 5;
 
@@ -141,6 +146,7 @@ pub(crate) struct App {
     outlined: bool,
     after: Option<After>,
     readings: Readings,
+    seek: Instant,
     settings: Settings,
     scene: Scene<Id>,
     size: (i32, i32),
@@ -305,6 +311,7 @@ impl App {
             settings: Settings::new(profile),
             shelf: Shelf::new(catalog),
             readings: Readings::take(),
+            seek: Instant::now(),
             under: View::Library,
             scene: Scene::new(),
             view: View::Library,
@@ -329,6 +336,7 @@ impl App {
     /// open note held.
     pub(crate) fn run(mut self, reports: Receiver<Report>) -> (After, usize) {
         self.desk.arm(&self.ports);
+        self.seek();
         self.frame(vec![(self.area(), Class::Page)]);
         let thumbs = self.settings.thumbs();
         self.shelf
@@ -399,10 +407,43 @@ impl App {
         let stale = self.readings.taken.elapsed() >= TICK;
         let turned = self.quick && clock::now() != self.readings.now;
         if stale || turned {
+            let before = self.readings.wifi;
             self.readings = Readings::take();
+            if self.readings.wifi && !before {
+                self.seek = Instant::now();
+            }
             self.frame(Vec::new());
         }
+        self.seek();
         self.desk.idle(&self.ports);
+    }
+
+    /// Finds out which time zone the tablet is in, if the clock is to
+    /// follow it and it is time to: at first, once Wi-Fi comes up, and
+    /// every while, since a tablet travels.
+    fn seek(&mut self) {
+        if self.settings.roams() && Instant::now() >= self.seek {
+            self.seek = Instant::now() + SEEK;
+            self.ports.locate();
+        }
+    }
+
+    /// Tells the time of `zone` from now on, if there is such a zone and
+    /// the clock still follows where the tablet is; asks again before long
+    /// if there is none, as while the network is still coming up.
+    fn zoned(&mut self, zone: Option<String>) -> Damage {
+        if !self.settings.roams() {
+            return None;
+        }
+        let Some(zone) = zone.filter(|zone| clock::settle(zone)) else {
+            self.seek = Instant::now() + SOON;
+            return None;
+        };
+        if let Some(profile) = self.settings.zoned(zone) {
+            self.ports.profile(profile);
+        }
+        self.readings.now = clock::now();
+        None
     }
 
     fn report(&mut self, report: Report) -> Damage {
@@ -498,6 +539,7 @@ impl App {
                 self.desk.saving(doc, why);
                 None
             },
+            Report::Zoned(zone) => self.zoned(zone),
             Report::Input(_) | Report::Quit => None,
         }
     }
@@ -551,7 +593,6 @@ impl App {
                 None
             },
             Id::Sidebar(sidebar::Id::Exit) => self.end(After::Return),
-            Id::Picker(picker::Id::Close) => self.go(self.under),
             Id::Pane(id) => self.adjust(id),
             Id::Server(id) => self.serve(id),
             Id::Picker(picker::Id::Session) => self.session(),
@@ -841,6 +882,11 @@ impl App {
                 let profile = self.settings.count(clock);
                 self.ports.profile(profile);
             },
+            panes::Id::Roams(roams) => {
+                let profile = self.settings.roam(roams);
+                self.ports.profile(profile);
+                self.seek = Instant::now();
+            },
             panes::Id::Thumbs(thumbs) => {
                 let profile = self.settings.show(thumbs);
                 self.ports.profile(profile);
@@ -878,7 +924,6 @@ impl App {
                 self.fill();
             },
             panes::Id::Leave => return self.end(After::Return),
-            panes::Id::Close => return self.go(View::Library),
             panes::Id::Pane => {},
         }
         None
@@ -1031,6 +1076,7 @@ impl App {
             | Report::Backing(..)
             | Report::Queried(..)
             | Report::Saving(..)
+            | Report::Zoned(_)
             | Report::Synced(..)
             | Report::Stuck(..)
             | Report::Link(_)
@@ -1732,6 +1778,8 @@ mod test {
         act(&mut app, Report::Tap(Point::new(1000, 1280)));
         assert_eq!(app.view, View::Settings);
         act(&mut app, Report::Tap(Point::new(1552, 84)));
+        assert_eq!(app.view, View::Settings, "no close button");
+        act(&mut app, swiped(Side::Right));
         assert_eq!(app.view, View::Library);
         assert!(app.shelf.shown() == 1);
     }
@@ -2316,24 +2364,47 @@ mod test {
 
     #[test]
     fn taps_in_one_batch_hit_what_the_one_before_left() {
-        let (mut app, _rx, _tasks) = app();
-        act(&mut app, swiped(Side::Right));
-        assert_eq!(app.view, View::Picker);
+        let (mut app, _rx, _tasks) = note();
+        act(&mut app, Event::Press(UNDO).into());
         let close = app
             .scene
-            .nodes()
-            .iter()
-            .find(|node| node.id == Id::Picker(picker::Id::Close))
-            .and_then(|node| node.area.bounds())
-            .map(|(x, y, _, _)| Point::new(x + 20, y + 20))
+            .find(Id::from(editor::Id::Close))
             .unwrap();
         app.report(Report::Tap(close));
-        app.report(Report::Tap(BLANK));
+        app.report(Report::Stroke(1, stroke()));
+        app.report(Report::Tap(UNDO));
         assert_eq!(
-            app.view,
-            View::Library,
-            "the second tap hit the library"
+            app.desk.len(),
+            0,
+            "the last tap hit Undo, not the card"
         );
+    }
+
+    #[test]
+    fn the_clock_follows_the_tablet_only_where_there_is_a_zone() {
+        let (mut app, _rx, tasks) = app();
+        let kept = |tasks: &Receiver<Task>| {
+            tasks
+                .try_iter()
+                .filter_map(|task| match task {
+                    Task::Profile(profile) => Some(profile.zone),
+                    _ => None,
+                })
+                .last()
+        };
+        act(&mut app, Report::Zoned(None));
+        act(&mut app, Report::Zoned(Some("Not/A_Zone".into())));
+        assert_eq!(kept(&tasks), None);
+        let zone = "Etc/UTC".to_owned();
+        act(&mut app, Report::Zoned(Some(zone.clone())));
+        assert_eq!(
+            kept(&tasks),
+            Some(zone),
+            "remembered while offline"
+        );
+        app.settings.roam(false);
+        act(&mut app, Report::Zoned(Some("Asia/Tokyo".into())));
+        assert_eq!(kept(&tasks), None, "fixed: it stays");
     }
 
     #[test]

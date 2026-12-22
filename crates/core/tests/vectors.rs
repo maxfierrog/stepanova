@@ -468,6 +468,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             open: Open::First,
             clock: Clock::Half,
             hand: Hand::Right,
+            roams: true,
         },
         ext: Ext::default(),
         ..Profile::default()
@@ -512,6 +513,14 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                 root: Root::Session,
             },
         ],
+        ..profile.clone()
+    };
+    let zoned = Profile {
+        settings: Settings {
+            roams: false,
+            ..profile.settings
+        },
+        zone: "America/New_York".into(),
         ..profile.clone()
     };
     let asking = Profile {
@@ -574,6 +583,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("left-handed profile", seal(&left)),
         ("preset profile", seal(&preset)),
         ("arranged profile", seal(&laid)),
+        ("zoned profile", seal(&zoned)),
     ]
 }
 
@@ -585,7 +595,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 18;
+const PINNED: u32 = 19;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -620,7 +630,8 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         | "asking profile"
         | "left-handed profile"
         | "preset profile"
-        | "arranged profile" => { open::<Profile>(bytes) }
+        | "arranged profile"
+        | "zoned profile" => { open::<Profile>(bytes) }
             .ok()
             .map(|v| seal(&v)),
         "buffer" => open::<Buffer>(bytes)

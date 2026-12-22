@@ -37,6 +37,8 @@ const HAND: u16 = 10;
 const PRESETS: u16 = 12;
 const USES: u16 = 14;
 const LAYOUTS: u16 = 16;
+const ZONE: u16 = 18;
+const STAYS: u16 = 20;
 
 /* ENUMERATIONS */
 
@@ -86,6 +88,9 @@ pub struct Profile {
     pub presets: Vec<Preset>,
     /// The settings.
     pub settings: Settings,
+    /// The time zone the tablet was last known to be in, by its name, such
+    /// as "America/New_York"; empty if it never was.
+    pub zone: String,
     /// Tags this build does not know, kept as they were.
     pub ext: Ext,
 }
@@ -134,6 +139,8 @@ pub struct Settings {
     pub clock: Clock,
     /// The hand the person writes with.
     pub hand: Hand,
+    /// Whether the time zone follows where the tablet is.
+    pub roams: bool,
 }
 
 /* IMPLEMENTATIONS */
@@ -146,6 +153,7 @@ impl Default for Settings {
             hand: Hand::Right,
             clock: Clock::Full,
             open: Open::Last,
+            roams: true,
         }
     }
 }
@@ -194,6 +202,14 @@ impl Encode for Profile {
             false => ext.with(LAYOUTS, layouts(&self.layouts)),
             true => ext,
         };
+        let ext = match self.zone.is_empty() {
+            false => ext.with(ZONE, self.zone.clone().into_bytes()),
+            true => ext,
+        };
+        let ext = match self.settings.roams {
+            false => ext.with(STAYS, vec![1]),
+            true => ext,
+        };
         w.put(&ext);
     }
 }
@@ -226,7 +242,12 @@ impl Decode for Profile {
             Some([1]) => Hand::Left,
             _ => Hand::Right,
         };
+        let zone = ext
+            .get(ZONE)
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .unwrap_or_default();
         let settings = Settings {
+            roams: ext.get(STAYS) != Some(&[1]),
             thumbs: choice(THUMBS, Open::First),
             open: choice(OPEN, Open::Last),
             asks: Params { effort, tier },
@@ -238,6 +259,8 @@ impl Decode for Profile {
             .without(OPEN)
             .without(TIER)
             .without(EFFORT)
+            .without(STAYS)
+            .without(ZONE)
             .without(HAND);
         let (presets, ext) = taken(ext, PRESETS, arranged);
         let (layouts, ext) = taken(ext, LAYOUTS, laid);
@@ -247,6 +270,7 @@ impl Decode for Profile {
             presets,
             layouts,
             uses,
+            zone,
             ext,
         })
     }
@@ -404,10 +428,12 @@ mod test {
             open: Open::First,
             clock: Clock::Half,
             hand: Hand::Left,
+            roams: false,
             asks,
         };
         let profile = Profile {
-            ext: Ext::default().with(20, vec![1, 2, 3]),
+            ext: Ext::default().with(200, vec![1, 2, 3]),
+            zone: "Europe/Oslo".into(),
             presets: vec![Preset {
                 panels: vec![Docked {
                     items: vec![1, 2, 3],
@@ -474,6 +500,7 @@ mod test {
             open: Open::First,
             hand: Hand::Right,
             clock: Clock::Full,
+            roams: true,
         };
         assert_eq!(settings, expected);
     }

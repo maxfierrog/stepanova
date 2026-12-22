@@ -1,0 +1,550 @@
+//! # Backup Module
+//!
+//! What the store keeps of the library's backup on the server: what a push
+//! of a document carries and what the server took of it, what the server
+//! holds that the device lacks or changed, and the device-root files that
+//! track the backup: the documents deleting, the feed's cursor, the server
+//! served, and its address.
+
+use anyhow::Result;
+use anyhow::bail;
+use stepanova_core::codec::open;
+use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DeviceID;
+use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
+use stepanova_core::link::Link;
+use stepanova_core::meta::Card;
+use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
+use stepanova_core::meta::Synced;
+use stepanova_core::objects::replace;
+use stepanova_core::version;
+use stepanova_core::version::Head;
+use stepanova_core::version::Mint;
+use stepanova_core::version::Refs;
+use stepanova_core::wire::Address;
+use stepanova_core::wire::PROTOCOL;
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::ErrorKind;
+use std::iter;
+use std::path::PathBuf;
+
+use crate::os::clock::stamp;
+use crate::store::docs::Store;
+
+/* CONSTANTS */
+
+const UNTITLED: &str = "Untitled";
+const DELETING: &str = "deleting";
+const CURSOR: &str = "cursor";
+const SERVED: &str = "served";
+/// The file naming the server backed up to, and the token it gave.
+const BOND: &str = "bond";
+
+/* API STRUCTURES */
+
+/// What a push of a document carries: the base the server last
+/// acknowledged and the latest checkpoint to commit, the card's changed
+/// fields, the versions to add after the ones it was sent before, and the
+/// objects the server may need, by hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Outbox {
+    pub(crate) card: Option<(Card, u16)>,
+    pub(crate) base: Option<Hash>,
+    pub(crate) hashes: Vec<Hash>,
+    pub(crate) mints: Vec<Mint>,
+    pub(crate) head: Hash,
+    pub(crate) sent: u32,
+}
+
+/// What the server took of a push: its new head, the card it now holds,
+/// and how many of the document's versions it now holds, in all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Acked {
+    pub(crate) card: Option<Card>,
+    pub(crate) head: Option<Hash>,
+    pub(crate) mints: u32,
+}
+
+/// What the server holds of a document, as a pull brings it: its latest
+/// checkpoint, card and versions, each if it has one, the objects the
+/// device lacked for them, by name, and, for a book the device lacked, its
+/// page count, read from its file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pulled {
+    pub(crate) objects: Vec<(Hash, Kept)>,
+    pub(crate) mints: Option<Vec<Mint>>,
+    pub(crate) pages: Option<u32>,
+    pub(crate) card: Option<Card>,
+    pub(crate) head: Option<Hash>,
+}
+
+/// An object pulled: its bytes, held, if it is small; or, if it is a
+/// file, where it was staged ([`Objects::stage`]), to adopt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Kept {
+    Staged(PathBuf),
+    Held(Vec<u8>),
+}
+
+/// The server the library backs up to: its address, and the token it
+/// gave the device when they were paired, while they are. Unpair keeps
+/// the address, to pair with again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Bond {
+    pub(crate) token: Option<String>,
+    pub(crate) pin: Option<Hash>,
+    pub(crate) address: Address,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Bond {
+    /// The bond `text` holds, a line for each part, if it names a server.
+    fn read(text: &str) -> Option<Self> {
+        let mut lines = text.lines().map(str::trim);
+        let address = Address::parse(lines.next()?)?;
+        let token = lines
+            .next()
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned);
+        let pin = lines.next().and_then(Hash::parse);
+        Some(Self {
+            address,
+            token,
+            pin,
+        })
+    }
+}
+
+impl Store {
+    /// Records that the server's feed was pulled up to sequence `next`, by
+    /// a build that speaks up to the newest protocol of this one.
+    pub(super) fn advance(&self, next: u64) -> Result<()> {
+        let text = format!("{next}\n{}\n", PROTOCOL.1);
+        Ok(replace(&self.root.join(CURSOR), text.as_bytes())?)
+    }
+
+    /// The documents deleted on the device that the server has yet to take
+    /// as deleted.
+    pub(crate) fn pending(&self) -> Vec<DocID> {
+        self.told(DELETING, DocID::parse)
+    }
+
+    /// The sequence of the server's feed the device has pulled up to: none,
+    /// so that it is read again, if a build that spoke only older protocols
+    /// did, which passed over the items newer ones brought.
+    pub(crate) fn cursor(&self) -> u64 {
+        let text =
+            fs::read_to_string(self.root.join(CURSOR)).unwrap_or_default();
+        let mut lines = text
+            .lines()
+            .map(|line| line.trim().parse::<u64>().ok());
+        let next = lines.next().flatten();
+        let read = lines.next().flatten();
+        next.filter(|_| read >= Some(PROTOCOL.1.into()))
+            .unwrap_or_default()
+    }
+
+    /// The server the library backs up to, if one is set.
+    /// A bond that cannot be read fails, rather than read as never paired.
+    pub(crate) fn bond(&self) -> Result<Option<Bond>> {
+        let path = self.root.join(BOND);
+        match fs::read_to_string(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => bail!("{} cannot be read: {e}", path.display()),
+            Ok(text) => Ok(Bond::read(&text)),
+        }
+    }
+
+    /// Forgets the token the server gave, keeping its address.
+    pub(super) fn unpair(&self) -> Result<()> {
+        match self.bond()? {
+            Some(bond) => self.bind(&Bond {
+                token: None,
+                ..bond
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Pins `key`, the fingerprint of the certificate the server showed
+    /// first, as the one it is trusted by from now on.
+    pub(super) fn pin(&self, key: Hash) -> Result<()> {
+        match self.bond()? {
+            Some(bond) => self.bind(&Bond {
+                pin: Some(key),
+                ..bond
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// How many documents have something the server has yet to take.
+    pub(super) fn waiting(&self) -> usize {
+        self.catalog()
+            .iter()
+            .filter(|(doc, meta)| {
+                self.refs(*doc)
+                    .is_ok_and(|refs| owes(&refs, meta))
+            })
+            .count()
+    }
+
+    /// Where backing up resumes: the sequence of the feed pulled up to,
+    /// and the documents deleted that the server has yet to take as such.
+    pub(super) fn resume(&self) -> (u64, Vec<DocID>) {
+        (self.cursor(), self.pending())
+    }
+
+    /// Keeps `bond` as the server backed up to, in place of any before.
+    pub(super) fn bind(&self, bond: &Bond) -> Result<()> {
+        let token = bond
+            .token
+            .as_deref()
+            .unwrap_or_default();
+        let pin = bond
+            .pin
+            .map(|pin| pin.to_string())
+            .unwrap_or_default();
+        let text = format!("{}\n{token}\n{pin}\n", bond.address);
+        Ok(replace(&self.root.join(BOND), text.as_bytes())?)
+    }
+
+    /// Takes what the server holds of `doc`: stores the objects pulled for
+    /// it, then restores the document if the device lacks it, or else takes
+    /// what the server holds of its entry, as `merged` says. Returns the
+    /// entry if it changed.
+    pub(super) fn pull(
+        &mut self,
+        doc: DocID,
+        pulled: Pulled,
+    ) -> Result<Option<Meta>> {
+        if self
+            .listed(DELETING, DocID::parse)?
+            .contains(&doc)
+        {
+            discard(pulled.objects);
+            return Ok(None);
+        }
+        let kept =
+            pulled
+                .objects
+                .iter()
+                .try_for_each(|(hash, kept)| match kept {
+                    Kept::Staged(path) => self.objects.adopt(hash, path),
+                    Kept::Held(bytes) => self.objects.put(bytes).map(drop),
+                });
+        if let Err(e) = kept {
+            discard(pulled.objects);
+            return Err(e.into());
+        }
+        if !self.dir(doc).join("meta").exists() {
+            return self.restore(doc, pulled);
+        }
+        let meta = self.entry(doc)?;
+        let merged = merged(meta.clone(), pulled.card, pulled.mints);
+        if merged == meta {
+            return Ok(None);
+        }
+        self.file(doc, &merged)?;
+        Ok(Some(merged))
+    }
+
+    /// Writes document `doc`, which the device lacks, as the server holds
+    /// it: its latest checkpoint, stored already, as both its head and its
+    /// base, and an entry made of its card and versions, all acknowledged;
+    /// a question it waits on is listed.
+    fn restore(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
+        let Pulled {
+            mints,
+            pages,
+            card,
+            head,
+            ..
+        } = pulled;
+        let Some(head) = head else {
+            return Ok(None);
+        };
+        let content = self.version(head)?;
+        let mints = mints.unwrap_or_default();
+        let card =
+            card.unwrap_or_else(|| Meta::new(UNTITLED.into(), stamp()).card());
+        let synced = Some(Synced {
+            mints: mints.len() as u32,
+            card: card.clone(),
+        });
+        let root = content
+            .body(GlyphID::ROOT)
+            .and_then(Root::of)
+            .unwrap_or(Root::Canvas);
+        let meta = Meta {
+            links: Link::all(&content),
+            synced,
+            pages,
+            mints,
+            root,
+            ..Meta::new(String::new(), card.created).carded(card)
+        };
+        self.settle(doc, &meta, |_| {
+            Ok(Refs {
+                base: Some(head),
+                seq: 0,
+                head,
+            })
+        })?;
+        self.reconciled(doc, &content);
+        Ok(Some(meta))
+    }
+
+    /// Lists `doc` as deleting, or not, durably.
+    pub(super) fn deleting(&self, doc: DocID, listed: bool) -> Result<()> {
+        let mut docs = self.listed(DELETING, DocID::parse)?;
+        docs.retain(|kept| *kept != doc);
+        if listed {
+            docs.push(doc);
+        }
+        self.list(DELETING, &docs)
+    }
+
+    /// Records `server` as the server the device syncs with. If it is a
+    /// new one, or went `back` to an earlier state, nothing counts as
+    /// acknowledged any more and the feed is read from the start: returns
+    /// every document to push again.
+    pub(super) fn serve(
+        &self,
+        server: DeviceID,
+        back: bool,
+    ) -> Result<Option<Vec<DocID>>> {
+        let path = self.root.join(SERVED);
+        let known = match fs::read(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            read => read? == server.bytes(),
+        };
+        if known && !back {
+            return Ok(None);
+        }
+        let docs: Vec<DocID> = self
+            .catalog()
+            .into_iter()
+            .map(|(doc, _)| doc)
+            .collect();
+        docs.iter()
+            .try_for_each(|doc| self.unsynced(*doc))?;
+        replace(&self.root.join(CURSOR), b"0")?;
+        replace(&path, server.bytes())?;
+        Ok(Some(docs))
+    }
+
+    /// Makes nothing of `doc` count as acknowledged by the server.
+    fn unsynced(&self, doc: DocID) -> Result<()> {
+        let refs = Refs {
+            base: None,
+            ..self.refs(doc)?
+        };
+        self.point(doc, &refs)?;
+        let meta = Meta {
+            synced: None,
+            ..self.entry(doc)?
+        };
+        self.file(doc, &meta)
+    }
+
+    /// What a push of `doc` carries: the base the server last
+    /// acknowledged and the latest checkpoint, the card's fields that
+    /// changed since the server last took it, the versions it has yet to
+    /// take, and every object the server may need for them: the
+    /// checkpoints back to the base, as far as they are kept, and the
+    /// latest and every unsent version's checkpoint, tree, and the files
+    /// that tree names. Nothing if the server has everything.
+    pub(super) fn outbox(&self, doc: DocID) -> Result<Option<Outbox>> {
+        let refs = self.refs(doc)?;
+        let meta = self.entry(doc)?;
+        if !owes(&refs, &meta) {
+            return Ok(None);
+        }
+        let card = meta.card();
+        let synced = meta.synced.as_ref();
+        let fields =
+            synced.map_or(Card::ALL, |synced| synced.card.differs(&card));
+        let sent = synced.map_or(0, |synced| synced.mints as usize);
+        let mints = match meta.unread() {
+            false => meta
+                .mints
+                .get(sent..)
+                .unwrap_or_default()
+                .to_vec(),
+            true => Vec::new(),
+        };
+        let mut hashes = self.chain(&refs)?;
+        iter::once(refs.head)
+            .chain(mints.iter().map(|mint| mint.head))
+            .try_for_each(|head| {
+                hashes.extend(self.shown(head)?);
+                anyhow::Ok(())
+            })?;
+        hashes.sort();
+        hashes.dedup();
+        Ok(Some(Outbox {
+            card: (fields != 0).then_some((card, fields)),
+            base: refs.base,
+            sent: sent as u32,
+            head: refs.head,
+            hashes,
+            mints,
+        }))
+    }
+
+    /// The checkpoints from the latest back to the base, as far as they
+    /// are kept.
+    fn chain(&self, refs: &Refs) -> Result<Vec<Hash>> {
+        Ok(version::ancestry(&self.objects, refs.head)
+            .map(|step| step.map(|(hash, _)| hash))
+            .take_while(
+                |step| !matches!(step, Ok(hash) if Some(*hash) == refs.base),
+            )
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Checkpoint `head`, its tree, the files the tree names, and the same
+    /// of every version its links stamp, and theirs in turn, as far as the
+    /// store holds them.
+    fn shown(&self, head: Hash) -> Result<Vec<Hash>> {
+        let mut seen = HashSet::new();
+        let mut work = vec![head];
+        let mut shown = Vec::new();
+        while let Some(head) = work.pop() {
+            if !seen.insert(head) {
+                continue;
+            }
+            let Some((name, tree)) = self.checkpointed(head) else {
+                continue;
+            };
+            shown.extend(
+                [head, name]
+                    .into_iter()
+                    .chain(tree.files()),
+            );
+            work.extend(tree.heads());
+        }
+        if !seen.is_empty() && shown.is_empty() {
+            bail!("Checkpoint {head} cannot be read.");
+        }
+        Ok(shown)
+    }
+
+    /// The name of checkpoint `head`'s tree, and the tree, if the store
+    /// holds them and they read.
+    fn checkpointed(&self, head: Hash) -> Option<(Hash, Tree)> {
+        let checkpoint: Head = open(&self.objects.read(&head).ok()?).ok()?;
+        let tree = open(
+            &self
+                .objects
+                .read(&checkpoint.tree)
+                .ok()?,
+        )
+        .ok()?;
+        Some((checkpoint.tree, tree))
+    }
+
+    /// Records what the server took of a push of `doc`: its new base, and
+    /// the card and versions it now holds.
+    pub(super) fn pushed(&self, doc: DocID, acked: Acked) -> Result<()> {
+        if let Some(head) = acked.head {
+            let refs = Refs {
+                base: Some(head),
+                ..self.refs(doc)?
+            };
+            self.point(doc, &refs)?;
+        }
+        let mut meta = self.entry(doc)?;
+        let synced = meta.synced.take();
+        let mints = synced
+            .as_ref()
+            .map_or(0, |synced| synced.mints);
+        let card = acked
+            .card
+            .or(synced.map(|synced| synced.card));
+        let Some(card) = card else {
+            return Ok(());
+        };
+        meta.synced = Some(Synced {
+            mints: mints.max(acked.mints),
+            card,
+        });
+        self.file(doc, &meta)
+    }
+}
+
+/// The versions of `meta` once the server holds `theirs`, and how many of
+/// them the server holds: theirs if they extend the device's, or else the
+/// device's own, of which the server holds as many as it shares.
+fn versions(meta: &Meta, theirs: Vec<Mint>, count: u32) -> (Vec<Mint>, u32) {
+    let ahead = !meta.unread() && theirs.starts_with(&meta.mints);
+    let behind = meta.mints.starts_with(&theirs);
+    let held = theirs.len() as u32;
+    match (ahead, behind) {
+        (false, true) => (meta.mints.clone(), held),
+        (false, false) => (meta.mints.clone(), count),
+        (true, _) => (theirs, held),
+    }
+}
+
+/// `meta` with what the server holds of it: each field of `card` the
+/// device has not changed since the server last had it, and `mints` if
+/// they extend the device's versions. What the server holds becomes what it
+/// last acknowledged.
+pub(super) fn merged(
+    meta: Meta,
+    card: Option<Card>,
+    mints: Option<Vec<Mint>>,
+) -> Meta {
+    let ours = meta.card();
+    let synced = meta.synced.clone();
+    let dirty = synced
+        .as_ref()
+        .map_or(Card::ALL, |synced| synced.card.differs(&ours));
+    let count = synced
+        .as_ref()
+        .map_or(0, |synced| synced.mints);
+    let shared = card.or(synced.map(|synced| synced.card));
+    let (mints, count) = match mints {
+        Some(theirs) => versions(&meta, theirs, count),
+        None => (meta.mints.clone(), count),
+    };
+    let meta = match &shared {
+        Some(theirs) => meta.carded(theirs.clone().with(&ours, dirty)),
+        None => meta,
+    };
+    Meta {
+        synced: shared.map(|card| Synced { mints: count, card }),
+        mints,
+        ..meta
+    }
+}
+/// Whether the document `meta` describes, at `refs`, has something the
+/// server has yet to take: a head it does not hold, card fields changed
+/// since it took the card, or versions it has not taken.
+fn owes(refs: &Refs, meta: &Meta) -> bool {
+    let synced = meta.synced.as_ref();
+    let card = meta.card();
+    let fields = synced.map_or(Card::ALL, |synced| synced.card.differs(&card));
+    let sent = synced.map_or(0, |synced| synced.mints as usize);
+    let unsent = !meta.unread() && meta.mints.len() > sent;
+    refs.base != Some(refs.head) || fields != 0 || unsent
+}
+
+/// Removes the files staged among `objects`, which were not adopted.
+pub(crate) fn discard(objects: Vec<(Hash, Kept)>) {
+    objects
+        .into_iter()
+        .for_each(|(_, kept)| {
+            if let Kept::Staged(path) = kept {
+                let _ = fs::remove_file(path);
+            }
+        });
+}

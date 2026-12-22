@@ -1,0 +1,414 @@
+//! # Preview Module
+//!
+//! A document's thumbnail. A note's is its first screen, drawn small with
+//! smooth strokes on a transparent ground, so the thumbnail's own page
+//! shows under it; a PDF's is its first page, with what is written on it;
+//! an AI session's is its first screen as painted, ground and all, shrunk.
+
+use stepanova_core::capture;
+use stepanova_core::geom;
+use stepanova_core::geom::Place;
+use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Named;
+use stepanova_core::glyph::Raster;
+use stepanova_core::glyph::Tree;
+use tiny_skia::BlendMode;
+use tiny_skia::Color;
+use tiny_skia::FillRule;
+use tiny_skia::FilterQuality;
+use tiny_skia::IntSize;
+use tiny_skia::LineCap;
+use tiny_skia::LineJoin;
+use tiny_skia::Mask;
+use tiny_skia::Paint;
+use tiny_skia::PathBuilder;
+use tiny_skia::Pixmap;
+use tiny_skia::PixmapPaint;
+use tiny_skia::Stroke;
+use tiny_skia::Transform;
+
+use crate::canvas::note::Note;
+use crate::canvas::session::Turns;
+use crate::reader::pdf::Book;
+use crate::ui::geom::Area;
+use crate::ui::geom::Point;
+use crate::ui::ink::Shape;
+use crate::ui::paint::Class;
+use crate::ui::paint::Strip;
+use crate::ui::scene::Picture;
+use crate::ui::viewport::Viewport;
+use crate::ui::widget::PREVIEW;
+
+/* CONSTANTS */
+
+const SPAN: i32 = 1380;
+
+/* IMPLEMENTATIONS */
+
+/// The preview of `note`: its screen at `view`, `screen` pixels wide, its
+/// rasters under its ink.
+pub(crate) fn preview(
+    note: &Note,
+    view: Viewport,
+    screen: i32,
+) -> Option<Picture> {
+    let (w, h) = PREVIEW;
+    let mut pixmap = Pixmap::new(w as u32, h as u32)?;
+    let scale = w as f32 / screen as f32;
+    show(
+        &mut pixmap,
+        note,
+        &view,
+        (Transform::from_scale(scale, scale), scale),
+    );
+    Some(Picture::new(pixmap))
+}
+
+/// The preview of a session, its turns `turns` and its writing `note`, as
+/// `note`'s view shows them on a screen `wide` pixels wide: painted as the
+/// desk paints a session, ground and all, as far down as the thumbnail
+/// goes, and shrunk.
+pub(crate) fn session(
+    turns: &Turns,
+    note: &Note,
+    wide: i32,
+) -> Option<Picture> {
+    let size = (wide, wide * PREVIEW.1 / PREVIEW.0);
+    let area = Area::sized(0, 0, size.0, size.1);
+    let mut strip = Strip::new(area, Class::Page);
+    turns.paint(&note.view(), &mut strip);
+    note.paint(&mut strip.pixels());
+    shrunk(&strip.pixels, size)
+}
+
+/// The preview of a screen painted as `pixels`, opaque RGB32 values row
+/// by row, `size` pixels wide and tall, shrunk to the thumbnail's width.
+fn shrunk(pixels: &[u32], size: (i32, i32)) -> Option<Picture> {
+    let bytes: Vec<u8> = pixels
+        .iter()
+        .flat_map(|px| {
+            let [_, r, g, b] = px.to_be_bytes();
+            [r, g, b, 255]
+        })
+        .collect();
+    let screen = IntSize::from_wh(size.0 as u32, size.1 as u32)?;
+    let screen = Pixmap::from_vec(bytes, screen)?;
+    let (w, h) = PREVIEW;
+    let mut pixmap = Pixmap::new(w as u32, h as u32)?;
+    let scale = w as f32 / size.0 as f32;
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bicubic,
+        ..PixmapPaint::default()
+    };
+    let at = Transform::from_scale(scale, scale);
+    pixmap.draw_pixmap(0, 0, screen.as_ref(), &paint, at, None);
+    Some(Picture::new(pixmap))
+}
+
+/// The preview of a PDF, `book`, written on in `doc`: page `page` with its
+/// ink, as wide as the thumbnail.
+pub(crate) fn cover(book: &Book, doc: &Doc, page: usize) -> Option<Picture> {
+    let (w, h) = PREVIEW;
+    let (width, _) = *book.sizes().get(page)?;
+    let scale = w as f32 * 65_536.0 / width.0 as f32;
+    let raster = book.render(page, scale, (0, 0, w, h), (0.0, 0.0))?;
+    let mut pixmap = Pixmap::new(w as u32, h as u32)?;
+    let sheet = raster.sheet()?;
+    let paint = PixmapPaint::default();
+    pixmap.draw_pixmap(
+        0,
+        0,
+        sheet.as_ref(),
+        &paint,
+        Transform::identity(),
+        None,
+    );
+    strokes(&mut pixmap, doc, page, width);
+    Some(Picture::new(pixmap))
+}
+
+/// The miniature of `entry`, a portal: what it holds, as a note would show
+/// it, with `under` as the image of its raster if it has one, fitted into
+/// a box of `size` pixels and centred in it.
+pub(crate) fn miniature(
+    entry: &Tree,
+    size: (i32, i32),
+    under: Option<&Pixmap>,
+) -> Option<Picture> {
+    let doc = Doc::new(Body::Canvas);
+    let edit = capture::paste(&doc, GlyphID::ROOT, 0, entry, Place::IDENTITY);
+    let mut doc = doc;
+    doc.apply(&edit).ok()?;
+    let mut note = Note::open(doc, None);
+    let png = entry
+        .named()
+        .into_iter()
+        .find_map(|named| match named {
+            Named::File(png) => Some(png),
+            Named::Head(_) => None,
+        });
+    if let (Some(png), Some(image)) = (png, under) {
+        note.adopt(png, Some(image.clone()));
+    }
+    let view = Viewport::default();
+    let bounds = note
+        .shapes_at(view)
+        .iter()
+        .map(|shape| shape.bounds)
+        .chain(
+            note.rasters(&view)
+                .iter()
+                .map(|sunk| sunk.area),
+        )
+        .fold(Area::default(), Area::join);
+    let (x0, y0, x1, y1) = bounds.bounds()?;
+    let (w, h) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
+    let scale = (size.0 as f32 / w).min(size.1 as f32 / h);
+    let dx = (size.0 as f32 - w * scale) / 2.0 - x0 as f32 * scale;
+    let dy = (size.1 as f32 - h * scale) / 2.0 - y0 as f32 * scale;
+    let at = Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
+    let mut pixmap = Pixmap::new(size.0 as u32, size.1 as u32)?;
+    show(&mut pixmap, &note, &view, (at, scale));
+    Some(Picture::new(pixmap))
+}
+
+/// Draws `note` as seen from `view` onto `pixmap` through `at`, which
+/// takes panel pixels to the pixmap's at `scale`: its rasters' images that
+/// it has, cut to their masks, then its ink, highlights under the rest.
+fn show(
+    pixmap: &mut Pixmap,
+    note: &Note,
+    view: &Viewport,
+    (at, scale): (Transform, f32),
+) {
+    note.rasters(view)
+        .iter()
+        .filter_map(|sunk| Some((note.image(&sunk.raster.png)?, sunk)))
+        .for_each(|(image, sunk)| {
+            let (x, y, _, _) = sunk
+                .area
+                .bounds()
+                .unwrap_or_default();
+            let (w, h) = sunk.area.size();
+            let fit = at
+                .pre_translate(x as f32, y as f32)
+                .pre_scale(
+                    w as f32 / image.width() as f32,
+                    h as f32 / image.height() as f32,
+                );
+            let cut = (&sunk.raster, sunk.mask.as_ref());
+            spread(pixmap, image, cut, fit);
+        });
+    let shapes = note.shapes_at(*view);
+    let shapes: Vec<&Shape> = shapes.iter().collect();
+    layers(pixmap, &shapes, scale, at);
+}
+
+/// The pixels of `window` of `sheet`, the image of `raster`, scaled to a
+/// `size` area and cut to `mask`, in the raster's space, if there is one;
+/// the window is in the area's own pixels. Nothing if the window is empty.
+pub(crate) fn fitted(
+    sheet: &Pixmap,
+    (size, window): ((i32, i32), Area),
+    (raster, mask): (&Raster, Option<&geom::Shape>),
+) -> Option<Vec<u32>> {
+    let (x, y, _, _) = window.bounds()?;
+    let (w, h) = window.size();
+    let mut out = Pixmap::new(w as u32, h as u32)?;
+    let at = Transform::from_scale(
+        size.0.max(1) as f32 / sheet.width() as f32,
+        size.1.max(1) as f32 / sheet.height() as f32,
+    )
+    .post_translate(-x as f32, -y as f32);
+    spread(&mut out, sheet, (raster, mask), at);
+    let pixels = out
+        .pixels()
+        .iter()
+        .map(|p| {
+            let c = p.demultiply();
+            u32::from_le_bytes([c.blue(), c.green(), c.red(), c.alpha()])
+        })
+        .collect();
+    Some(pixels)
+}
+
+/// Draws `image`, the image of `raster`, onto `pixmap` through `at`, which
+/// takes the image's pixels to the pixmap's, cut to `mask`, in the
+/// raster's space, if there is one.
+fn spread(
+    pixmap: &mut Pixmap,
+    image: &Pixmap,
+    (raster, mask): (&Raster, Option<&geom::Shape>),
+    at: Transform,
+) {
+    let size = (pixmap.width(), pixmap.height());
+    let clip = mask.and_then(|mask| cut(mask, raster, image, size, at));
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, at, clip.as_ref());
+}
+
+/// The mask that cuts `sheet`, the image of `raster`, drawn on a `size`
+/// pixmap through `at`, to `shape`, in the raster's space.
+fn cut(
+    shape: &geom::Shape,
+    raster: &Raster,
+    sheet: &Pixmap,
+    size: (u32, u32),
+    at: Transform,
+) -> Option<Mask> {
+    let sx = sheet.width() as f32 / raster.width.0.max(1) as f32;
+    let sy = sheet.height() as f32 / raster.height.0.max(1) as f32;
+    let point = |p: &geom::Point| (p.x.0 as f32 * sx, p.y.0 as f32 * sy);
+    let corners = match shape {
+        geom::Shape::Lasso(points) => points.iter().map(point).collect(),
+        geom::Shape::Rect(rect) => {
+            let (a, b) = (point(&rect.min), point(&rect.max));
+            vec![a, (b.0, a.1), b, (a.0, b.1)]
+        },
+    };
+    let mut path = PathBuilder::new();
+    corners
+        .iter()
+        .enumerate()
+        .for_each(|(n, (x, y))| match n {
+            0 => path.move_to(*x, *y),
+            _ => path.line_to(*x, *y),
+        });
+    path.close();
+    let path = path.finish()?;
+    let mut mask = Mask::new(size.0, size.1)?;
+    mask.fill_path(&path, FillRule::EvenOdd, true, at);
+    Some(mask)
+}
+
+/* Utilities for preview */
+
+/// Draws `shapes`, highlights under the rest, at `scale`.
+fn layers(pixmap: &mut Pixmap, shapes: &[&Shape], scale: f32, at: Transform) {
+    let under = shapes
+        .iter()
+        .filter(|s| s.paint.under());
+    let over = shapes
+        .iter()
+        .filter(|s| !s.paint.under());
+    under
+        .chain(over)
+        .for_each(|shape| draw(pixmap, shape, scale, at));
+}
+
+/// Draws the strokes on a PDF's page `page`, `width` sp wide, at the
+/// thumbnail's width.
+fn strokes(pixmap: &mut Pixmap, doc: &Doc, page: usize, width: Sp) {
+    let view = Viewport::fit(width, SPAN, Point::new(0, 0));
+    let scale = PREVIEW.0 as f32 / view.length(width).max(1) as f32;
+    let shapes: Vec<Shape> = doc
+        .kids(GlyphID::page(page as u32))
+        .iter()
+        .filter_map(|id| Shape::glyph(doc.body(*id)?, &view))
+        .collect();
+    let shapes: Vec<&Shape> = shapes.iter().collect();
+    layers(
+        pixmap,
+        &shapes,
+        scale,
+        Transform::from_scale(scale, scale),
+    );
+}
+
+/// Lays the highlights on page `page` of `doc` on `image`, which shows
+/// `region` of that page.
+pub(crate) fn highlight(
+    image: &mut Pixmap,
+    doc: &Doc,
+    page: GlyphID,
+    region: geom::Rect,
+) {
+    let view = Viewport::default();
+    let from = view.px(region.min);
+    let wide = view.length(region.max.x - region.min.x);
+    let scale = image.width() as f32 / wide.max(1) as f32;
+    let shapes: Vec<Shape> = doc
+        .kids(page)
+        .iter()
+        .filter_map(|id| Shape::glyph(doc.body(*id)?, &view))
+        .filter(|shape| shape.apart)
+        .collect();
+    let shapes: Vec<&Shape> = shapes.iter().collect();
+    let at = Transform::from_translate(-from.x as f32, -from.y as f32)
+        .post_scale(scale, scale);
+    layers(image, &shapes, scale, at);
+}
+
+fn draw(pixmap: &mut Pixmap, shape: &Shape, scale: f32, at: Transform) {
+    let mut builder = PathBuilder::new();
+    let starts = |n: usize| n == 0 || (shape.apart && n.is_multiple_of(2));
+    shape
+        .dots
+        .iter()
+        .enumerate()
+        .for_each(|(n, (p, _))| {
+            let (x, y) = (p.x as f32, p.y as f32);
+            if starts(n) {
+                builder.move_to(x, y);
+            }
+            builder.line_to(x, y);
+        });
+    let Some(path) = builder.finish() else {
+        return;
+    };
+    let total: i32 = shape
+        .dots
+        .iter()
+        .map(|(_, r)| r)
+        .sum();
+    let mean = total as f32 / shape.dots.len().max(1) as f32;
+    let stroke = Stroke {
+        width: (2.0 * mean).max(1.0 / scale),
+        line_join: LineJoin::Round,
+        line_cap: LineCap::Round,
+        ..Stroke::default()
+    };
+    let [b, g, r, _] = shape.paint.shown().to_le_bytes();
+    let mut paint = Paint::default();
+    paint.set_color(Color::from_rgba8(r, g, b, 255));
+    paint.anti_alias = true;
+    if shape.paint.under() {
+        paint.blend_mode = BlendMode::Darken;
+    }
+    pixmap.stroke_path(&path, &paint, &stroke, at, None);
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::ui::geom::Point;
+    use crate::ui::ink::Ink;
+    use crate::ui::ink::Mark;
+    use crate::ui::ink::Width;
+    use crate::ui::viewport::Viewport;
+    use stepanova_core::color::Color;
+
+    #[test]
+    fn previews_show_ink_small_and_nothing_else() {
+        let mut note = Note::default();
+        let mut ink = Ink::new(
+            Mark::ink(Width::Medium, Color::Black),
+            Viewport::default(),
+        );
+        ink.push(Point::new(0, 1000), 4096);
+        ink.push(Point::new(1600, 1000), 4096);
+        note.add(ink.glyph().unwrap());
+        let picture = preview(&note, note.view(), 1620).unwrap();
+        let pixmap = picture.pixmap();
+        let at = |x: u32, y: u32| pixmap.pixel(x, y).unwrap().alpha();
+        assert!(at(155, 194) > 0);
+        assert_eq!(at(170, 100), 0);
+    }
+}

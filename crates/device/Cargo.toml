@@ -15,8 +15,24 @@ path = "src/main.rs"
 [dependencies]
 stepanova-core.workspace = true
 anyhow.workspace = true
+thiserror.workspace = true
+harfrust = "0.16.2"
+hayro = "=0.10.0"
 libc = "0.2.191"
+memmap2 = "0.9.12"
 signal-hook = "0.4.6"
+strsim = "0.11.1"
+skrifa = "0.50.0"
+svgtypes = "0.16.2"
+tiny-skia.workspace = true
+tz-rs = "0.7.3"
+ureq = { workspace = true, features = ["tls"] }
+rustls.workspace = true
+
+[dev-dependencies]
+stepanova-server = { path = "../server" }
+tempfile = "3"
+tokio.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,482 @@
+//! # Meta Module
+//!
+//! A document's entry in the device's catalog: what the library shows about
+//! it without opening it.
+
+use crate::codec::Decode;
+use crate::codec::Encode;
+use crate::codec::Error;
+use crate::codec::Ext;
+use crate::codec::Kind;
+use crate::codec::Object;
+use crate::codec::Reader;
+use crate::codec::Result;
+use crate::codec::Writer;
+use crate::codec::bytes;
+use crate::codec::record;
+use crate::codec::tagged;
+use crate::codec::whole;
+use crate::geom::Point;
+use crate::glyph::Body;
+use crate::link::Link;
+use crate::version::Mint;
+use crate::version::Stamp;
+
+/* CONSTANTS */
+
+const HIDDEN: u16 = 2;
+const LOCKED: u16 = 4;
+const MINTS: u16 = 10;
+const LINKS: u16 = 12;
+const PAGES: u16 = 6;
+const SYNCED: u16 = 14;
+const ROOT: u16 = 16;
+const LAST: u16 = 8;
+
+/* ENUMERATIONS */
+
+/// One change to a catalog entry, as its writers make them: a writer sends
+/// only what it changed, so changes to other fields, from elsewhere, are
+/// never undone by an old copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// The links the document holds.
+    Links(Vec<Link>),
+    /// Kept out of the library, or not.
+    Hidden(bool),
+    /// Its content cannot change, or can.
+    Locked(bool),
+    /// When it was last opened.
+    Opened(Stamp),
+    /// The screen it was last left at.
+    Left(Last),
+}
+
+/// What kind of document an entry is, by its root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Root {
+    /// A conversation with the agent.
+    Session,
+    /// A handwritten note.
+    Canvas,
+    /// A PDF.
+    Pdf,
+}
+
+/* API STRUCTURES */
+
+/// A document's catalog entry. The flags, the page count, the last screen,
+/// the versions and the links travel as non-critical extension tags:
+/// entries written before them read as an unflagged, unversioned note
+/// without links, a tag this build
+/// cannot read counts as absent, and tags from newer builds are kept as
+/// they were. Versions this build cannot read are kept too, never lost to
+/// a rewrite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Meta {
+    /// When it was created.
+    pub created: Stamp,
+    /// When it was last opened.
+    pub opened: Stamp,
+    /// Its title.
+    pub title: String,
+    /// Kept out of the library.
+    pub hidden: bool,
+    /// Its content cannot change.
+    pub locked: bool,
+    /// For a PDF, its number of pages; a note has none.
+    pub pages: Option<u32>,
+    /// The screen it was last left at, if it was left since this was kept.
+    pub last: Option<Last>,
+    /// Its versions, oldest first.
+    pub mints: Vec<Mint>,
+    /// What the server last acknowledged of it, if it ever did.
+    pub synced: Option<Synced>,
+    /// What kind of document it is.
+    pub root: Root,
+    /// The links it holds, as the working copy was last saved.
+    pub links: Vec<Link>,
+    /// Tags this build does not know.
+    pub ext: Ext,
+}
+
+/// What the server last acknowledged of a document's entry: its card, and
+/// how many of its versions, oldest first. What differs from it has yet to
+/// be sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Synced {
+    /// The card.
+    pub card: Card,
+    /// How many versions.
+    pub mints: u32,
+}
+
+/// A screen of a document: the point at its top left, and the zoom. In a
+/// paginated document the point is in the space of a page, so it survives
+/// any change in how the pages are laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Last {
+    /// The point at the screen's top left pixel: in the document, or in
+    /// page `page`.
+    pub origin: Point,
+    /// The page whose space `origin` is in, from 0.
+    pub page: Option<u32>,
+    /// The zoom, in percent.
+    pub zoom: u32,
+}
+
+/// What of a document's entry the device and the server share. Each field
+/// is last-writer-wins on its own: a writer names the fields it changed,
+/// and the server takes them in the order they arrive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    /// The screen it was last left at.
+    pub last: Option<Last>,
+    /// Its title.
+    pub title: String,
+    /// When it was created.
+    pub created: Stamp,
+    /// Kept out of the library.
+    pub hidden: bool,
+    /// Its content cannot change.
+    pub locked: bool,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Card {
+    /// Its creation time.
+    pub const CREATED: u16 = 16;
+    /// Its hidden flag.
+    pub const HIDDEN: u16 = 2;
+    /// Its locked flag.
+    pub const LOCKED: u16 = 4;
+    /// Its title.
+    pub const TITLE: u16 = 1;
+    /// Its last screen.
+    pub const LAST: u16 = 8;
+    /// Every field.
+    pub const ALL: u16 = 31;
+
+    /// The fields in which it and `other` differ.
+    pub fn differs(&self, other: &Card) -> u16 {
+        [
+            (Card::CREATED, self.created != other.created),
+            (Card::HIDDEN, self.hidden != other.hidden),
+            (Card::LOCKED, self.locked != other.locked),
+            (Card::TITLE, self.title != other.title),
+            (Card::LAST, self.last != other.last),
+        ]
+        .into_iter()
+        .filter(|(_, differ)| *differ)
+        .fold(0, |fields, (field, _)| fields | field)
+    }
+
+    /// The card with the `fields` of `other` in place of its own.
+    pub fn with(self, other: &Card, fields: u16) -> Card {
+        let take = |field: u16| fields & field != 0;
+        Card {
+            created: pick(take(Card::CREATED), self.created, other.created),
+            hidden: pick(take(Card::HIDDEN), self.hidden, other.hidden),
+            locked: pick(take(Card::LOCKED), self.locked, other.locked),
+            title: pick(take(Card::TITLE), self.title, other.title.clone()),
+            last: pick(take(Card::LAST), self.last, other.last),
+        }
+    }
+}
+
+impl Root {
+    /// The kind of document whose root is `body`, if it can be a root.
+    pub fn of(body: &Body) -> Option<Root> {
+        match body {
+            Body::Session(_) => Some(Root::Session),
+            Body::Canvas => Some(Root::Canvas),
+            Body::Pdf(_) => Some(Root::Pdf),
+            _ => None,
+        }
+    }
+
+    /// What the library calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Root::Session => "AI session",
+            Root::Canvas => "Note",
+            Root::Pdf => "PDF",
+        }
+    }
+
+    /// What an entry without its tag is: a PDF if it counts pages, or
+    /// else a note.
+    fn inferred(pages: Option<u32>) -> Root {
+        match pages {
+            Some(_) => Root::Pdf,
+            None => Root::Canvas,
+        }
+    }
+}
+
+impl Meta {
+    /// The entry of a new document titled `title`, made and opened at
+    /// `now`: a note, unflagged, unversioned, never left.
+    pub fn new(title: String, now: Stamp) -> Meta {
+        Meta {
+            ext: Ext::default(),
+            links: Vec::new(),
+            mints: Vec::new(),
+            root: Root::Canvas,
+            synced: None,
+            created: now,
+            opened: now,
+            hidden: false,
+            locked: false,
+            pages: None,
+            last: None,
+            title,
+        }
+    }
+
+    /// What of it the device and the server share.
+    pub fn card(&self) -> Card {
+        Card {
+            title: self.title.clone(),
+            created: self.created,
+            hidden: self.hidden,
+            locked: self.locked,
+            last: self.last,
+        }
+    }
+
+    /// The entry with `card` in place of what it shares.
+    pub fn carded(self, card: Card) -> Meta {
+        Meta {
+            created: card.created,
+            hidden: card.hidden,
+            locked: card.locked,
+            title: card.title,
+            last: card.last,
+            ..self
+        }
+    }
+
+    /// Whether it holds versions this build cannot read, which a rewrite
+    /// keeps and nothing may add to.
+    pub fn unread(&self) -> bool {
+        self.ext.has(MINTS)
+    }
+
+    /// Applies `change`.
+    pub fn apply(&mut self, change: &Change) {
+        match change {
+            Change::Links(links) => self.links = links.clone(),
+            Change::Hidden(hidden) => self.hidden = *hidden,
+            Change::Locked(locked) => self.locked = *locked,
+            Change::Opened(opened) => self.opened = *opened,
+            Change::Left(last) => self.last = Some(*last),
+        }
+    }
+
+    /// The entry of a copy of this document titled `title`, made at
+    /// `now`: it keeps what the document is (its kind and page count), and
+    /// nothing of its history or flags.
+    pub fn copy(&self, title: String, now: Stamp) -> Meta {
+        Meta {
+            pages: self.pages,
+            root: self.root,
+            ..Meta::new(title, now)
+        }
+    }
+}
+
+impl Object for Meta {
+    const KIND: Kind = Kind::Meta;
+    const SCHEMA: u8 = 1;
+}
+
+impl Encode for Meta {
+    fn encode(&self, w: &mut Writer) {
+        w.str(&self.title);
+        w.put(&self.created);
+        w.put(&self.opened);
+        let flag = |on: bool| on.then(Vec::new);
+        let root = self.root != Root::inferred(self.pages);
+        let mints = !self.mints.is_empty();
+        let links = !self.links.is_empty();
+        let ext = [
+            (HIDDEN, flag(self.hidden)),
+            (LOCKED, flag(self.locked)),
+            (MINTS, mints.then(|| bytes(&self.mints))),
+            (LINKS, links.then(|| bytes(&self.links))),
+            (PAGES, self.pages.as_ref().map(bytes)),
+            (LAST, self.last.as_ref().map(bytes)),
+            (ROOT, root.then(|| bytes(&self.root))),
+            (SYNCED, self.synced.as_ref().map(bytes)),
+        ]
+        .into_iter()
+        .filter_map(|(tag, value)| Some((tag, value?)))
+        .fold(self.ext.clone(), |ext, (tag, value)| {
+            ext.with(tag, value)
+        });
+        w.put(&ext);
+    }
+}
+
+impl Decode for Meta {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let title = r.get()?;
+        let created = r.get()?;
+        let opened = r.get()?;
+        let ext: Ext = r.get()?;
+        let (mints, ext) = ext.take(MINTS, listed);
+        let (links, ext) = ext.take(LINKS, listed);
+        let (synced, ext) = ext.take(SYNCED, start);
+        let (root, ext) = ext.take(ROOT, start);
+        let pages = ext
+            .get(PAGES)
+            .and_then(|bytes| whole(bytes).ok());
+        Ok(Meta {
+            pages,
+            synced,
+            root: root.unwrap_or(Root::inferred(pages)),
+            last: ext.get(LAST).and_then(start),
+            mints: mints.unwrap_or_default(),
+            links: links.unwrap_or_default(),
+            hidden: ext.has(HIDDEN),
+            locked: ext.has(LOCKED),
+            ext: ext
+                .without(HIDDEN)
+                .without(LOCKED)
+                .without(PAGES)
+                .without(LAST),
+            created,
+            opened,
+            title,
+        })
+    }
+}
+
+tagged!(Root { 0 => Canvas, 2 => Pdf, 8 => Session });
+
+record!(Synced { card, mints });
+
+impl Encode for Last {
+    fn encode(&self, w: &mut Writer) {
+        let page = self
+            .page
+            .map_or(0, |n| u64::from(n) + 1);
+        w.put(&self.origin);
+        w.put(&self.zoom);
+        w.put(&page);
+    }
+}
+
+impl Decode for Last {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let origin = r.get()?;
+        let zoom = r.get()?;
+        let page = match r.uint()? {
+            0 => None,
+            n => Some(u32::try_from(n - 1).map_err(|_| Error::Range)?),
+        };
+        Ok(Last { origin, page, zoom })
+    }
+}
+
+record!(Card { title, created, hidden, locked, last } ext);
+
+/// The list `bytes` hold: an empty one is never written, so does not read.
+fn listed<T: Decode>(bytes: &[u8]) -> Option<Vec<T>> {
+    whole(bytes)
+        .ok()
+        .filter(|list: &Vec<T>| !list.is_empty())
+}
+
+/// The value `bytes` start with: a newer build may append to it.
+fn start<T: Decode>(bytes: &[u8]) -> Option<T> {
+    Reader::new(bytes).get().ok()
+}
+
+/// `theirs` if `take`, else `ours`.
+fn pick<T>(take: bool, ours: T, theirs: T) -> T {
+    match take {
+        true => theirs,
+        false => ours,
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::codec::open;
+    use crate::codec::seal;
+
+    #[test]
+    fn a_card_takes_only_the_fields_it_is_told_to() {
+        let meta = Meta::new("Ours".into(), Stamp(1));
+        let ours = meta.card();
+        let theirs = Card {
+            title: "Theirs".into(),
+            hidden: true,
+            ..ours.clone()
+        };
+        assert_eq!(ours.differs(&theirs), Card::TITLE | Card::HIDDEN);
+        let merged = ours.with(&theirs, Card::TITLE);
+        assert_eq!(merged.title, "Theirs");
+        assert!(!merged.hidden, "a field not named stays");
+        assert_eq!(merged.with(&theirs, Card::ALL), theirs);
+        assert_eq!(meta.clone().carded(meta.card()), meta);
+    }
+
+    #[test]
+    fn a_change_touches_its_own_field_and_nothing_else() {
+        let before = Meta::new("Note".into(), Stamp(1));
+        let mut meta = before.clone();
+        meta.apply(&Change::Hidden(true));
+        assert!(meta.hidden);
+        assert_eq!(
+            Meta {
+                hidden: false,
+                ..meta.clone()
+            },
+            before
+        );
+        meta.apply(&Change::Opened(Stamp(9)));
+        assert_eq!(meta.opened, Stamp(9));
+        assert!(meta.hidden, "an earlier change stays");
+    }
+
+    #[test]
+    fn versions_this_build_cannot_read_survive_a_rewrite() {
+        [vec![0], vec![1, 9], vec![2]]
+            .into_iter()
+            .for_each(|value| {
+                let ext = Ext::default().with(MINTS, value);
+                let meta = Meta {
+                    ext: ext.clone(),
+                    ..Meta::new("Kept".into(), Stamp(1))
+                };
+                let again = open::<Meta>(&seal(&meta)).unwrap();
+                assert_eq!(again.ext, ext);
+                assert_eq!(seal(&again), seal(&meta));
+            });
+    }
+
+    #[test]
+    fn a_tag_unread_counts_as_absent_and_unknown_tags_are_kept() {
+        let ext = Ext::default()
+            .with(PAGES, vec![0xff])
+            .with(10, vec![1, 2]);
+        let mut w = Writer::new();
+        w.uint(Kind::Meta as u64);
+        w.uint(1);
+        w.str("Measure");
+        w.put(&Stamp(1));
+        w.put(&Stamp(2));
+        w.put(&ext.with(HIDDEN, Vec::new()));
+        let meta = open::<Meta>(&w.finish()).unwrap();
+        assert_eq!((meta.pages, meta.hidden), (None, true));
+        assert_eq!(meta.ext.get(10), Some(&[1, 2][..]));
+        let again = open::<Meta>(&seal(&meta)).unwrap();
+        assert_eq!(again.ext.get(10), Some(&[1, 2][..]));
+    }
+}

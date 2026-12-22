@@ -1,0 +1,754 @@
+//! # Ports Module
+//!
+//! The lines between the threads, and what travels on them: what the app
+//! hears ([`Report`]), what reaches the screen ([`Input`], including the
+//! app's [`Cmd`]s), tasks to the store thread, and pages to render to the
+//! page worker. The app's lines out are its [`Ports`]. The product areas
+//! act through them, so they never hold the channels themselves. Once a task
+//! cannot reach the store, the app counts as broken and stops, rather than
+//! writing into the void.
+
+use memmap2::Mmap;
+use stepanova_core::edit::Edit;
+use stepanova_core::geom::Rect;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Stroke;
+use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DeviceID;
+use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
+use stepanova_core::link::Link;
+use stepanova_core::meta::Change;
+use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
+use stepanova_core::path::Path;
+use stepanova_core::path::Selector;
+use stepanova_core::portal::Buffer;
+use stepanova_core::portal::Origin;
+use stepanova_core::profile::Profile;
+use stepanova_core::session::Asked;
+use stepanova_core::version::Mint;
+use stepanova_core::wire::Address;
+use stepanova_core::wire::JobState;
+use stepanova_core::wire::NOT_PAIRED;
+use stepanova_core::wire::Request;
+use stepanova_core::wire::Response;
+
+use std::cell::Cell;
+use std::fs;
+use std::panic;
+use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::Duration;
+
+use crate::os::input::Event;
+use crate::os::input::Sample;
+use crate::os::log::say;
+use crate::os::net::Remote;
+use crate::os::sleep;
+use crate::os::wifi;
+use crate::os::wifi::Air;
+use crate::os::wifi::Refusal;
+use crate::os::zone;
+use crate::overlay::editor::Rearrangement;
+use crate::reader::pdf::Book;
+use crate::reader::pdf::Bytes;
+use crate::reader::worker::Done;
+use crate::reader::worker::Job;
+use crate::store::backup::Bond;
+use crate::store::docs;
+use crate::store::docs::Footprint;
+use crate::store::docs::Reply;
+use crate::store::docs::Task;
+use crate::store::passcode::Passcode;
+use crate::sync;
+use crate::sync::Backup;
+use crate::sync::Command;
+use crate::ui::geom::Area;
+use crate::ui::geom::Facing;
+use crate::ui::geom::Point;
+use crate::ui::ink::Nib;
+use crate::ui::paint::Class;
+use crate::ui::paint::Strip;
+use crate::ui::viewport::Viewport;
+
+pub(crate) use crate::store::docs::Loaded;
+pub(crate) use crate::store::docs::Minting;
+
+/* CONSTANTS */
+
+const PATIENCE: Duration = Duration::from_secs(10);
+/// What a question asked aside says when its thread failed.
+const FAILED: &str = "The device failed to ask.";
+
+/* ENUMERATIONS */
+
+/// What the app hears about from the other threads: the screen, the input
+/// readers, the store, the sync thread and those asking aside.
+pub(crate) enum Report {
+    /// A finished stroke, numbered by the screen.
+    Stroke(u32, Stroke),
+    /// The shape a stroke was meant as, the pen having rested at its end,
+    /// numbered by the screen, and the stroke as it was drawn, still wet.
+    Snap {
+        shape: Stroke,
+        wet: Stroke,
+        seq: u32,
+    },
+    /// Something from the touchscreen or the buttons.
+    Input(Event),
+    /// The eraser touched the page here.
+    Erase(Point),
+    /// The eraser left the page.
+    Erased,
+    /// The pen tapped chrome here.
+    Tap(Point),
+    /// The page worker rendered a page.
+    Rendered(Done),
+    /// The server restored a document, or changed its entry, which is now
+    /// this.
+    Filed(DocID, Box<Meta>),
+    /// The agent is done with a question: where its job ended.
+    Answered(Asked, JobState),
+    /// Whether a question waits for the version it was sent from to reach
+    /// the server.
+    Backing(Asked, bool),
+    /// Whether the server can be reached, and if not, why.
+    Link(Reach),
+    /// A pass over the server ended well: everything asked of it is done.
+    /// With the fingerprint of the certificate it is trusted by, over TLS,
+    /// and the version it said it is, if it said.
+    Synced(Option<Hash>, String),
+    /// A pass over the server left something behind, to be tried again:
+    /// the first document it could not back up, if that is what it was, and
+    /// why.
+    Stuck(Option<DocID>, String),
+    /// What the server answered a query, or why it answered nothing, and
+    /// the fingerprint of the certificate it showed, over TLS.
+    Queried(Query, Result<Response, String>, Option<Hash>),
+    /// The time zone the tablet is in, by name, if it could be told.
+    Zoned(Option<String>),
+    /// The Wi-Fi networks in reach, if they could be looked for, and why
+    /// the one asked for was not joined, if one was and was not.
+    Wifi(Option<Air>, Option<Refusal>),
+    /// A document cannot be saved, and why; or can again (none).
+    Saving(DocID, Option<String>),
+    /// The screen has stopped.
+    Quit,
+}
+
+/// A question for the server that the person waits on: asked apart from
+/// backing up, on a thread of its own, at once, and never again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Query {
+    /// Pair with the server at an address, by a code, as typed.
+    Pair(Address, String),
+    /// Search the content of every document for a query.
+    Search(String),
+    /// What each tier is, and what it cost from a day on.
+    Tiers(u64),
+}
+
+/// Whether the server can be reached, and if not, why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// It answers, but not as one this build can talk to: why.
+    Unheard(String),
+    /// It answers, but takes nothing from this device: why, as it said.
+    Refused(String),
+    /// It does not answer.
+    Down,
+    /// It said hello as one this build can talk to, and has not refused
+    /// the device since.
+    Up,
+}
+
+/// What reaches the screen: a pen sample or a command from the app.
+pub(crate) enum Input {
+    Pen(Sample),
+    Cmd(Cmd),
+}
+
+/// What the app asks of the screen.
+pub(crate) enum Cmd {
+    /// Strips to present, and the chrome holes the panel shows after them.
+    Frame {
+        strips: Vec<Strip>,
+        holes: Vec<Area>,
+    },
+    /// The app holds stroke `seq`: every later strip includes it.
+    Retire(u32),
+    /// What the pen does from its next contact on.
+    Nib(Nib),
+    /// Where the page is seen from, for strokes written from now on.
+    Viewport(Viewport),
+    /// How the screen is turned on the panel from now on: the whole of it is
+    /// drawn next.
+    Turn(Facing),
+    /// An outline drawn over the panel while fingers move, of where what
+    /// they move will land.
+    Outline(Outline),
+    /// Refreshes the whole panel with a flash, clearing ghosts.
+    Clean,
+    /// Ends the loop.
+    Quit,
+}
+
+/// What becomes of the outline over the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outline {
+    /// It is drawn round this, in place of the one before.
+    Round(Area),
+    /// It goes, and what it covers shows again.
+    Clear,
+    /// It goes with the whole frame that follows.
+    Drop,
+}
+
+/// What an area asks of the app after a tap on it.
+pub(crate) enum Outcome {
+    /// Go to this location, filing this entry for its document first if it
+    /// is new.
+    Open(Location, Option<Box<Meta>>),
+    /// Go back to where a portal's content came from: the version taken,
+    /// at the region taken, even if its document is gone.
+    Back(Box<Origin>),
+    /// Repaint this, if anything.
+    Drawn(Option<(Area, Class)>),
+    /// Keep this change to the presets, then repaint.
+    Arrange(Rearrangement),
+    /// Keep how the library is divided now, then repaint this, if anything.
+    Shelve(Option<(Area, Class)>),
+}
+
+/* API STRUCTURES */
+
+/// Where the reader can be: a document, the version of it on view, if not
+/// the working copy, and the region to bring into view, if any, in the
+/// space of the glyph it lies in, such as a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Location {
+    pub(crate) region: Option<(GlyphID, Rect)>,
+    pub(crate) version: Option<Hash>,
+    pub(crate) doc: DocID,
+}
+
+/// A link held in another document, or in this one, to the document on
+/// view: the document holding it, that document's title and kind, and the
+/// link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Arrival {
+    pub(crate) title: String,
+    pub(crate) link: Link,
+    pub(crate) from: DocID,
+    pub(crate) root: Root,
+}
+
+/// The app's channels to the screen and the store.
+pub(crate) struct Ports {
+    reports: Option<(Sender<Report>, DeviceID)>,
+    backup: Option<Backup>,
+    mark: Option<PathBuf>,
+    screen: Sender<Input>,
+    broken: Cell<bool>,
+    store: Sender<Task>,
+    jobs: Sender<Job>,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Query {
+    /// The answer of the server at `remote` to the query, put by `device`,
+    /// or why there is none.
+    fn put(
+        &self,
+        remote: &Remote,
+        device: DeviceID,
+    ) -> Result<Response, String> {
+        let request = match self {
+            Query::Pair(_, code) => return sync::pair(remote, device, code),
+            Query::Search(query) => Request::Search(query.clone()),
+            Query::Tiers(since) => Request::Tiers { since: *since },
+        };
+        sync::query(remote, device, request)
+    }
+}
+
+impl From<&Origin> for Location {
+    /// Where `origin` leads: where its path does, in the version it names.
+    fn from(origin: &Origin) -> Self {
+        Self {
+            version: Some(origin.version.head),
+            ..Location::from(&origin.path)
+        }
+    }
+}
+
+impl From<&Path> for Location {
+    /// Where `path` leads, in the working copy: to the region its shape
+    /// selects of its glyph, or, for all of a glyph, to the corner of the
+    /// glyph at its top, a page or a turn.
+    fn from(path: &Path) -> Self {
+        let owner = path
+            .chain
+            .last()
+            .copied()
+            .unwrap_or(GlyphID::ROOT);
+        let region = match &path.sel {
+            Selector::Shape(shape) => Some((owner, shape.bounds())),
+            Selector::Whole | Selector::Unknown { .. } => path
+                .chain
+                .first()
+                .map(|top| (*top, Rect::default())),
+        };
+        Self {
+            doc: path.doc,
+            version: None,
+            region,
+        }
+    }
+}
+
+impl From<DocID> for Location {
+    fn from(doc: DocID) -> Self {
+        Self {
+            version: None,
+            region: None,
+            doc,
+        }
+    }
+}
+
+impl From<Event> for Report {
+    fn from(event: Event) -> Self {
+        Report::Input(event)
+    }
+}
+
+impl From<Done> for Report {
+    fn from(done: Done) -> Self {
+        Report::Rendered(done)
+    }
+}
+
+impl From<Sample> for Input {
+    fn from(sample: Sample) -> Self {
+        Input::Pen(sample)
+    }
+}
+
+impl From<Cmd> for Input {
+    fn from(cmd: Cmd) -> Self {
+        Input::Cmd(cmd)
+    }
+}
+
+impl Ports {
+    /// Lines to `screen`, `store`, and the page worker's `jobs`.
+    pub(crate) fn new(
+        screen: Sender<Input>,
+        store: Sender<Task>,
+        jobs: Sender<Job>,
+    ) -> Self {
+        Self {
+            broken: Cell::new(false),
+            reports: None,
+            backup: None,
+            mark: None,
+            screen,
+            store,
+            jobs,
+        }
+    }
+
+    /// Asks the page worker to render `job`.
+    pub(crate) fn render(&self, job: Job) {
+        let _ = self.jobs.send(job);
+    }
+
+    /// Tells the screen `cmd`.
+    pub(crate) fn show(&self, cmd: Cmd) {
+        let _ = self.screen.send(cmd.into());
+    }
+
+    /// Journals `edit` as record `seq` of `doc`.
+    pub(crate) fn journal(&self, doc: DocID, seq: u64, edit: Edit) {
+        self.keep(Task::Journal { edit, doc, seq });
+    }
+
+    /// Writes a new, empty note `doc`, filed as `meta`.
+    pub(crate) fn create(
+        &self,
+        doc: DocID,
+        meta: Meta,
+        (tree, next): (Tree, u64),
+    ) {
+        self.keep(Task::Create {
+            tree,
+            meta,
+            next,
+            doc,
+        });
+    }
+
+    /// Checkpoints `doc` as `content` stands at journal record `seq`.
+    pub(crate) fn checkpoint(&self, doc: DocID, content: &Doc, seq: u64) {
+        let (tree, next) = (content.tree(), content.next());
+        self.keep(Task::Checkpoint {
+            tree,
+            next,
+            seq,
+            doc,
+        });
+        self.back(Command::Push(doc));
+    }
+
+    /// Changes the catalog entry of `doc` as `changes` say.
+    pub(crate) fn change(&self, doc: DocID, changes: Vec<Change>) {
+        let shared = changes.iter().any(|change| {
+            !matches!(change, Change::Opened(_) | Change::Links(_))
+        });
+        self.keep(Task::Entry { doc, changes });
+        if shared {
+            self.back(Command::Push(doc));
+        }
+    }
+
+    /// Puts the question just sent from session `doc` to the agent: pushes
+    /// the session, then asks what the store lists, until the agent is
+    /// done with it.
+    pub(crate) fn pose(&self, doc: DocID) {
+        self.back(Command::Push(doc));
+        self.back(Command::Asks);
+    }
+
+    /// Backs up `docs` and takes in what changed on the server, now.
+    pub(crate) fn sync(&self, docs: Vec<DocID>) {
+        docs.into_iter()
+            .for_each(|doc| self.back(Command::Push(doc)));
+        self.back(Command::Pull);
+    }
+
+    /// Takes back what the store lists to take back.
+    pub(crate) fn retract(&self) {
+        self.back(Command::Asks);
+    }
+
+    /// How many documents have something the server has yet to take, if
+    /// the store could tell.
+    pub(crate) fn waiting(&self) -> Option<usize> {
+        self.ask(Task::Waiting)
+    }
+
+    /// Deletes `doc` for good.
+    pub(crate) fn delete(&self, doc: DocID) {
+        self.keep(Task::Delete { doc });
+        self.back(Command::Delete(doc));
+    }
+
+    /// Keeps `profile` as the device's.
+    pub(crate) fn profile(&self, profile: Profile) {
+        self.keep(Task::Profile(profile));
+    }
+
+    /// Keeps `buffer` as the selection buffer.
+    pub(crate) fn buffer(&self, buffer: Buffer) {
+        self.keep(Task::Buffer(buffer));
+    }
+
+    /// The same ports, backing up as if a sync thread ran and heard on
+    /// `commands`.
+    #[cfg(test)]
+    pub(crate) fn syncing(self, commands: Sender<Command>) -> Self {
+        let backup = Backup::sending(commands, self.store.clone());
+        Self {
+            backup: Some(backup),
+            ..self
+        }
+    }
+
+    /// The same ports, telling the app through `reports` what happens off
+    /// its thread, for the device `device`, and able to back it up.
+    pub(crate) fn reporting(
+        self,
+        reports: Sender<Report>,
+        device: DeviceID,
+    ) -> Self {
+        let store = self.store.clone();
+        let backup = Backup::new(store, reports.clone(), device);
+        Self {
+            reports: Some((reports, device)),
+            backup: Some(backup),
+            ..self
+        }
+    }
+
+    /// Asks the server `query`, off the app's thread, apart from backing
+    /// up: pairing at the address it names, and the rest at the server
+    /// the device is paired with. The app hears the answer, or why there
+    /// is none ([`Report::Queried`]).
+    pub(crate) fn query(&self, query: Query) {
+        let Some((reports, device)) = self.reports.clone() else {
+            return;
+        };
+        let remote = match &query {
+            Query::Pair(address, _) => Some(Remote::new(address)),
+            _ => self
+                .backup
+                .as_ref()
+                .and_then(Backup::remote),
+        };
+        thread::spawn(move || {
+            let asked = AssertUnwindSafe(|| match &remote {
+                Some(remote) => query.put(remote, device),
+                None => Err(NOT_PAIRED.to_owned()),
+            });
+            let answer = panic::catch_unwind(asked)
+                .unwrap_or_else(|_| Err(FAILED.to_owned()));
+            let key = remote
+                .as_ref()
+                .and_then(Remote::key);
+            let _ = reports.send(Report::Queried(query, answer, key));
+        });
+    }
+
+    /// Puts the tablet to sleep for as long as `asleep` holds: the app
+    /// hears once it wakes ([`Event::Wake`]).
+    pub(crate) fn sleep(&self, asleep: Arc<AtomicBool>) {
+        if let Some((reports, _)) = self.reports.clone() {
+            sleep::begin(asleep, reports);
+        }
+    }
+
+    /// Joins a Wi-Fi network, if `join` names one, with its password if it
+    /// has one, and looks for those in reach, off the app's thread, which
+    /// hears of both ([`Report::Wifi`]).
+    pub(crate) fn wifi(&self, join: Option<(String, Option<String>)>) {
+        let Some((reports, _)) = self.reports.clone() else {
+            return;
+        };
+        thread::spawn(move || {
+            let refusal = join.and_then(|(name, password)| {
+                wifi::join(&name, password.as_deref()).err()
+            });
+            let air = wifi::look()
+                .inspect_err(|e| say!("wifi: {e:#}"))
+                .ok();
+            let _ = reports.send(Report::Wifi(air, refusal));
+        });
+    }
+
+    /// Finds out which time zone the tablet is in, off the app's thread,
+    /// which hears it ([`Report::Zoned`]).
+    pub(crate) fn locate(&self) {
+        let Some((reports, _)) = self.reports.clone() else {
+            return;
+        };
+        thread::spawn(move || {
+            let zone = zone::locate()
+                .inspect_err(|e| say!("zone: {e:#}"))
+                .ok();
+            let _ = reports.send(Report::Zoned(zone));
+        });
+    }
+
+    /// Backs up to the server `bond` names, if the device is paired with
+    /// it, through a sync thread in place of any before: `docs` are
+    /// pushed, and the feed read on from where it was.
+    pub(crate) fn connect(&mut self, bond: &Bond, docs: Vec<DocID>) {
+        if let Some(backup) = &mut self.backup {
+            backup.start(bond, docs);
+        }
+    }
+
+    /// Keeps `code`, in the store, as the passcode the tablet asks for, or
+    /// that it asks for none.
+    pub(crate) fn passcode(&self, code: Option<Passcode>) {
+        self.keep(Task::Passcode(code));
+    }
+
+    /// Keeps, in the store, that the device backs up to the server `bond`
+    /// names, trusting the certificate it pins.
+    pub(crate) fn paired(&self, bond: &Bond) {
+        self.keep(Task::Pair(bond.clone()));
+    }
+
+    /// Forgets, in the store, the token the server gave.
+    pub(crate) fn unpaired(&self) {
+        self.keep(Task::Unpair);
+    }
+
+    /// Stops backing up: the sync thread ends once it hears nothing more.
+    pub(crate) fn disconnect(&mut self) {
+        if let Some(backup) = &mut self.backup {
+            backup.stop();
+        }
+    }
+
+    /// Sends the store `task`, counting the app as broken if it is gone.
+    fn keep(&self, task: Task) {
+        if self.store.send(task).is_err() {
+            self.lost();
+        }
+    }
+
+    /// Loads `doc` as of every task asked for before.
+    pub(crate) fn load(&self, doc: DocID) -> Option<Loaded> {
+        self.ask(|reply| Task::Load { reply, doc })
+    }
+
+    /// What the store takes of its disk, if it can tell.
+    pub(crate) fn footprint(&self) -> Option<Footprint> {
+        self.ask(Task::Footprint)
+    }
+
+    /// Stores `bytes` as a file, kept until the next hold; its hash, or
+    /// nothing if it could not be written.
+    pub(crate) fn put(&self, bytes: Vec<u8>) -> Option<Hash> {
+        self.ask(|reply| Task::Put { reply, bytes })
+    }
+
+    /// The stored file `media`, such as a PDF.
+    pub(crate) fn media(&self, media: Hash) -> Option<Mmap> {
+        self.ask(|reply| Task::Media { reply, media })
+    }
+
+    /// Checkpoints `doc` as `content` stands at journal record `seq`, and
+    /// backs it up, as [`Ports::checkpoint`] does; the checkpoint, or
+    /// nothing if it could not be written.
+    pub(crate) fn stamp(
+        &self,
+        doc: DocID,
+        content: &Doc,
+        seq: u64,
+    ) -> Option<Hash> {
+        let (tree, next) = (content.tree(), content.next());
+        let head = self.ask(|reply| Task::Stamp {
+            reply,
+            tree,
+            next,
+            seq,
+            doc,
+        })?;
+        self.back(Command::Push(doc));
+        Some(head)
+    }
+
+    /// Mints `doc` as `minting` has it; its versions after, or nothing if
+    /// the version could not be written.
+    pub(crate) fn mint(
+        &self,
+        doc: DocID,
+        minting: Minting,
+    ) -> Option<Vec<Mint>> {
+        let mints = self.ask(|reply| Task::Mint {
+            minting,
+            reply,
+            doc,
+        })?;
+        self.back(Command::Push(doc));
+        Some(mints)
+    }
+
+    /// Writes a new document `doc`, filed as `meta`, holding `tree` and
+    /// handing out ids from `next`; nothing if it could not be written.
+    pub(crate) fn fork(
+        &self,
+        doc: DocID,
+        meta: Meta,
+        tree: Tree,
+        next: u64,
+    ) -> Option<()> {
+        self.ask(|reply| Task::Fork {
+            reply,
+            meta,
+            tree,
+            next,
+            doc,
+        })?;
+        self.back(Command::Push(doc));
+        Some(())
+    }
+
+    /// The document checkpoint `head` names.
+    pub(crate) fn version(&self, head: Hash) -> Option<Doc> {
+        self.ask(|reply| Task::Version { reply, head })
+    }
+
+    /// The stored PDF `media`, opened, unless it is missing or unreadable.
+    pub(crate) fn book(&self, media: Hash) -> Option<Book> {
+        let bytes = Bytes::new(self.media(media)?);
+        Book::open(bytes, media)
+    }
+
+    /// Waits until the store has made everything durable, or gives up after
+    /// a while.
+    pub(crate) fn flush(&self) {
+        let (done, wait) = channel();
+        if self
+            .store
+            .send(Task::Flush(done))
+            .is_ok()
+        {
+            let _ = wait.recv_timeout(PATIENCE);
+        }
+    }
+
+    /// Marks `doc` as the document whose preview is being drawn, or clears
+    /// the mark, in the file at `mark` if there is one. The app writes it
+    /// itself, before drawing, so it is down whatever the drawing does to
+    /// the process; it is a few bytes, and needs no sync to outlive one.
+    pub(crate) fn covering(&self, doc: Option<DocID>) {
+        let Some(mark) = &self.mark else {
+            return;
+        };
+        let _ = match doc {
+            Some(doc) => fs::write(mark, doc.to_string()),
+            None => fs::remove_file(mark),
+        };
+    }
+
+    /// The ports, marking previews being drawn in the file at `mark`.
+    pub(crate) fn marking(mut self, mark: PathBuf) -> Self {
+        self.mark = Some(mark);
+        self
+    }
+
+    /// Whether the store can no longer be reached.
+    pub(crate) fn broken(&self) -> bool {
+        self.broken.get()
+    }
+}
+/* Utilities for Ports */
+
+impl Ports {
+    /// Asks the sync thread, if there is one, for `command`, once the store
+    /// has done what it was asked before.
+    fn back(&self, command: Command) {
+        if let Some(backup) = &self.backup {
+            backup.send(command);
+        }
+    }
+
+    /// Asks the store for `task`, and waits a while for its answer: none if
+    /// it has none, or the store is gone, which breaks the app.
+    fn ask<T>(&self, task: impl FnOnce(Reply<T>) -> Task) -> Option<T> {
+        docs::ask(&self.store, task).unwrap_or_else(|_| {
+            self.lost();
+            None
+        })
+    }
+
+    /// Counts the app as broken once the store is gone.
+    fn lost(&self) {
+        if !self.broken.replace(true) {
+            say!("the store stopped; quitting");
+        }
+    }
+}

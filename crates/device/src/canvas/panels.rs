@@ -1,0 +1,1627 @@
+//! # Panels Module
+//!
+//! A note's chrome and the instruments it holds. The markup panel, docked to
+//! the left edge, holds the pen, highlighter, and eraser; tapping the pen
+//! while it is held opens its parameters (width and colour) after a subtle
+//! separator, and only tapping it again closes them. The edit panel, docked
+//! to the top short of the status corner, holds undo and redo, then the
+//! version item, which opens the Versions overlay. While a past version is
+//! on view, the instruments, undo and redo are greyed and the version item
+//! is filled. Tapping a
+//! panel's grip hides it, leaving a small grip that shows the instrument in
+//! hand; tapping that shows the panel again. A PDF also has the reading
+//! panel, docked to the right edge: first, previous, the page item (the
+//! current page over the count), next, and last, then the outline. An AI
+//! session has the agent panel there instead: the cutoff, an instrument
+//! whose parameters, the model tier and the effort, open as the pen's do,
+//! and the prompt, a control that sends the question above a fresh cutoff
+//! (play) or takes back one waiting for its answer (pause), greyed when
+//! there is neither. Out of reach of the server the cutoff and play are
+//! greyed, but pause is not: a question taken back offline is taken back
+//! on the server once it is in reach.
+
+use stepanova_core::hash::Hash as Digest;
+use stepanova_core::meta::Root;
+use stepanova_core::profile::Docked;
+use stepanova_core::profile::Hand;
+use stepanova_core::session::Effort;
+use stepanova_core::session::Params;
+use stepanova_core::session::Tier;
+
+use std::hash::Hash;
+
+use crate::canvas::buffer::Buffer;
+use crate::canvas::buffer::Entry;
+use crate::ui::geom::Area;
+use crate::ui::geom::Point;
+use crate::ui::icon::Icon;
+use crate::ui::ink::Mark;
+use crate::ui::ink::Nib;
+use crate::ui::ink::Width;
+use crate::ui::layout::Axis;
+use crate::ui::layout::Stack;
+use crate::ui::scene::Align;
+use crate::ui::scene::Look;
+use crate::ui::scene::Scene;
+use crate::ui::token::BODY;
+use crate::ui::token::FILL_INVERSE;
+use crate::ui::token::LINE_STRONG;
+use crate::ui::token::PAPER;
+use crate::ui::token::RADIUS_S;
+use crate::ui::widget;
+use crate::ui::widget::Edge;
+use crate::ui::widget::INSET;
+use crate::ui::widget::Mode;
+use crate::ui::widget::STATUS;
+use stepanova_core::color::Color;
+
+/* CONSTANTS */
+
+const COLORS: [Color; 5] = [
+    Color::Black,
+    Color::Grey,
+    Color::Blue,
+    Color::Red,
+    Color::Green,
+];
+const WIDTHS: [Width; 3] = [Width::Thin, Width::Medium, Width::Thick];
+/// The highlighter's colours.
+const TINTS: [Color; 4] = [
+    Color::Yellow,
+    Color::Green,
+    Color::Pink,
+    Color::Grey,
+];
+/// Whether an instrument is free, or not: see [`Id::Free`].
+const MODES: [bool; 2] = [false, true];
+const TOOLS: [Tool; 4] = [
+    Tool::Pen,
+    Tool::Highlighter,
+    Tool::Eraser,
+    Tool::Paste,
+];
+/// What stands between an instrument and its parameters.
+const RULE: Slot<'static> = Slot::Item(Item::Rule);
+const THIN: f32 = 12.0;
+const PAGE: f32 = 72.0;
+/// The most items a panel may have, so that it stays on the screen,
+/// however that is turned, and off the status indicator, with a tool's
+/// parameters open, or a place between every two items.
+pub(crate) const LONGEST: usize = 11;
+/// How far the top panel keeps from the corner beside it: clear of the
+/// status indicator, on whichever side that is.
+const CORNER: i32 = STATUS.0 + 2 * INSET.0 + 14;
+const OUTLINE: i32 = 2;
+/// The least a panel on a side keeps from the top and the bottom.
+const CLEAR: i32 = 8;
+const TAB: i32 = 40;
+
+/* ENUMERATIONS */
+
+/// The widgets of a note's panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Id {
+    /// A buffer entry, by its place, newest first.
+    Entry(usize),
+    /// How wide the instrument in hand marks, or erases.
+    Width(Width),
+    Color(Color),
+    /// A highlighter colour.
+    Tint(Color),
+    /// Whether the highlighter keeps to where it is drawn, rather than to
+    /// the text it is drawn across, or the eraser to where it goes, rather
+    /// than taking all it touches.
+    Free(bool),
+    Panel(Edge),
+    Tool(Tool),
+    Grip(Edge),
+    Paging(Paging),
+    Effort(Effort),
+    Tier(Tier),
+    /// The prompt item.
+    Prompt,
+    /// The outline item.
+    Contents,
+    /// The version item.
+    Version,
+    Undo,
+    Redo,
+    /// The page item.
+    Page,
+    /// While the panels are edited, the item at this place of the panel on
+    /// this edge.
+    Item(Edge, usize),
+    /// Where the item in hand goes: before the item at this place of the
+    /// panel on this edge.
+    Place(Edge, usize),
+}
+
+/// What may be done to the note on view, or why nothing may.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// A past version is on view, read-only: the one this checkpoint holds.
+    Past(Digest),
+    /// The note is locked.
+    Locked,
+    /// No note is on the desk.
+    Closed,
+    /// The note may be written.
+    Write,
+}
+
+/// Where a paging item goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Paging {
+    Previous,
+    First,
+    Next,
+    Last,
+}
+
+/// The instruments of the markup panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Tool {
+    Highlighter,
+    /// Selects what a drawn loop encloses.
+    Lasso,
+    Eraser,
+    /// Selects what a drawn rectangle encloses.
+    Rect,
+    /// Places the newest copy or link where the pen touches, then gives
+    /// the pen back to the instrument held before.
+    Paste,
+    /// Draws a session's cutoff across its open turn.
+    Cutoff,
+    #[default]
+    Pen,
+}
+
+/// What a panel holds, one place each, as it is arranged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Item {
+    Paging(Paging),
+    Tool(Tool),
+    /// The outline item.
+    Contents,
+    /// The version item.
+    Version,
+    /// The prompt item.
+    Prompt,
+    Undo,
+    Redo,
+    /// The page item: the page on view, of how many.
+    Page,
+    /// A separator between groups of items.
+    Rule,
+}
+
+/// What the prompt item does in a session, as its glyph shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Prompt {
+    /// Takes back the question waiting for its answer.
+    Cancel,
+    /// Sends the question above the fresh cutoff.
+    Send,
+    /// Nothing: there is neither, or the agent cannot be used.
+    Idle,
+}
+
+/* API STRUCTURES */
+
+/// What the agent panel offers, in a session: whether the cutoff cuts, and
+/// what the prompt does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Agent {
+    /// What the prompt does.
+    pub(crate) prompt: Prompt,
+    /// Whether the cutoff cuts.
+    pub(crate) cuts: bool,
+}
+
+/* STRUCTURES */
+
+/// One place in a panel: an item, or what the grip, the parameters of the
+/// instrument in hand and the editing of the panels add to them.
+#[derive(Clone, Copy, Debug)]
+enum Slot<'a> {
+    Entry(usize, &'a Entry, bool),
+    Width(Width),
+    Color(Color),
+    Tint(Color),
+    Free(bool),
+    Item(Item),
+    /// An item while the panels are edited, and its place.
+    Held(Item, usize),
+    Effort(Effort),
+    Tier(Tier),
+    /// Where the item in hand goes, by the place it takes.
+    Plus(usize),
+    Grip,
+}
+
+/// What the panels show of the note on view: its page and count if a book,
+/// its agent if a session, its buffer, and whether it is past.
+#[derive(Clone, Copy)]
+pub(crate) struct State<'a> {
+    pub(crate) pages: Option<(usize, usize)>,
+    pub(crate) editing: Option<Editing>,
+    pub(crate) agent: Option<Agent>,
+    pub(crate) buffer: &'a Buffer,
+    pub(crate) past: bool,
+}
+
+/// How the panels look while they are edited: whether an item is in hand,
+/// to be placed, and which of theirs it is, if one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Editing {
+    pub(crate) from: Option<(Edge, usize)>,
+    pub(crate) placing: bool,
+}
+
+/// A panel laid out on the screen: what it shows and where, its frame, and
+/// the edge it is seen on.
+struct Laid<'a> {
+    slots: Vec<Slot<'a>>,
+    stack: Stack,
+    frame: Area,
+    edge: Edge,
+}
+
+/* API STRUCTURES */
+
+/// The instruments, their settings, and what the panels show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Kit {
+    pub(crate) panels: Panels,
+    pub(crate) marker: Marker,
+    pub(crate) rubber: Rubber,
+    pub(crate) before: Tool,
+    pub(crate) held: Tool,
+    pub(crate) cut: Params,
+    pub(crate) hand: Hand,
+    pub(crate) pen: Pen,
+}
+
+/// What the panels show: which are shut to their tabs, and whether the
+/// parameters of the pen or highlighter, and of the cutoff, are open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Panels {
+    pub(crate) params: bool,
+    pub(crate) cut: bool,
+    shut: u8,
+}
+
+/// A panel as it is arranged: its items in order, and the edge the
+/// design docks it to for a right hand, which also names it: an edge has
+/// one panel at most.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Panel {
+    pub(crate) items: Vec<Item>,
+    pub(crate) edge: Edge,
+}
+
+/// The highlighter's settings; `free`, it never keeps to text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Marker {
+    pub(crate) width: Width,
+    pub(crate) color: Color,
+    pub(crate) free: bool,
+}
+
+/// The eraser's settings; `free`, it takes only what it goes over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Rubber {
+    pub(crate) width: Width,
+    pub(crate) free: bool,
+}
+
+/// The pen's settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pen {
+    pub(crate) width: Width,
+    pub(crate) color: Color,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Default for Marker {
+    fn default() -> Self {
+        Self {
+            width: Width::Medium,
+            color: Color::Yellow,
+            free: false,
+        }
+    }
+}
+
+impl Rubber {
+    /// How far round the pen it erases, in pixels.
+    pub(crate) fn reach(&self) -> i32 {
+        match self.width {
+            Width::Medium => 22,
+            Width::Thick => 48,
+            Width::Thin => 9,
+        }
+    }
+}
+
+impl Access {
+    /// Whether the note may be written.
+    pub(crate) fn writable(self) -> bool {
+        self == Access::Write
+    }
+}
+
+impl Kit {
+    /// Puts the cutoff down for the pen unless it can cut: only in a
+    /// session that may be sent, with the server in reach.
+    pub(crate) fn suit(&mut self, cuts: bool) {
+        if self.held == Tool::Cutoff && !cuts {
+            self.held = Tool::Pen;
+        }
+    }
+
+    /// What the pen does with the held instrument.
+    pub(crate) fn nib(&self) -> Nib {
+        match self.held {
+            Tool::Pen => Nib::Mark(Mark::ink(self.pen.width, self.pen.color)),
+            Tool::Lasso | Tool::Rect | Tool::Paste => {
+                Nib::Trace(Mark::ink(Width::Thin, Color::Black))
+            },
+            Tool::Cutoff => Nib::Trace(Mark::ink(Width::Medium, Color::Black)),
+            Tool::Highlighter => {
+                let Marker { width, color, .. } = self.marker;
+                Nib::Mark(Mark::highlight(width, color))
+            },
+            Tool::Eraser => Nib::Erase,
+        }
+    }
+
+    /// Applies a tap on a panel widget. Returns the new nib if the pen now
+    /// does something else.
+    pub(crate) fn tap(&mut self, id: Id) -> Option<Nib> {
+        match id {
+            Id::Tool(tool) if tool == self.held => {
+                let options = matches!(
+                    tool,
+                    Tool::Highlighter | Tool::Eraser | Tool::Pen
+                );
+                self.panels.params ^= options;
+                self.panels.cut ^= tool == Tool::Cutoff;
+                None
+            },
+            Id::Tool(tool) => {
+                self.before = self.held;
+                self.held = tool;
+                Some(self.nib())
+            },
+            Id::Width(width) => {
+                match self.held {
+                    Tool::Highlighter => self.marker.width = width,
+                    Tool::Eraser => self.rubber.width = width,
+                    _ => self.pen.width = width,
+                }
+                self.armed()
+            },
+            Id::Free(free) => {
+                match self.held {
+                    Tool::Eraser => self.rubber.free = free,
+                    _ => self.marker.free = free,
+                }
+                None
+            },
+            Id::Color(color) => {
+                self.pen.color = color;
+                self.armed()
+            },
+            Id::Tint(color) => {
+                self.marker.color = color;
+                (self.held == Tool::Highlighter).then(|| self.nib())
+            },
+            Id::Grip(edge) => {
+                self.panels.shut ^= edge.bit();
+                None
+            },
+            Id::Effort(effort) => {
+                self.cut.effort = effort;
+                None
+            },
+            Id::Tier(tier) => {
+                self.cut.tier = tier;
+                None
+            },
+            Id::Panel(_) | Id::Undo | Id::Redo | Id::Version => None,
+            Id::Item(..) | Id::Place(..) => None,
+            Id::Prompt => None,
+            Id::Paging(_) | Id::Page | Id::Contents | Id::Entry(_) => None,
+        }
+    }
+}
+
+/// Adds `panels` on a `size` screen, with what `state` says of the note.
+/// While they are edited, no instrument shows as held, every panel is open
+/// with every item it has, and once an item is in hand, so is every place
+/// it can go, on each edge.
+pub(crate) fn view<I>(
+    scene: &mut Scene<I>,
+    size: (i32, i32),
+    (kit, panels): (&Kit, &[Panel]),
+    state: &State<'_>,
+) where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    panels
+        .iter()
+        .for_each(|panel| draw(scene, size, kit, panel, state));
+    let placing = state
+        .editing
+        .is_some_and(|editing| editing.placing);
+    [Edge::Left, Edge::Right, Edge::Top]
+        .into_iter()
+        .filter(|edge| {
+            placing
+                && panels
+                    .iter()
+                    .all(|p| p.edge != *edge)
+        })
+        .for_each(|edge| {
+            let items = Vec::new();
+            draw(scene, size, kit, &Panel { items, edge }, state);
+        });
+}
+
+/// Where the panel on `edge` of `panels` shows, open, on a `size` screen.
+pub(crate) fn frame(
+    size: (i32, i32),
+    (kit, panels): (&Kit, &[Panel]),
+    state: &State<'_>,
+    edge: Edge,
+) -> Option<Area> {
+    let panel = panels
+        .iter()
+        .find(|panel| panel.edge == edge)?;
+    Some(laid(size, kit, panel, state).frame)
+}
+
+/// The panels documents of kind `root` have until the person arranges them
+/// otherwise: a note's markup and edit panels, and a book's reading panel
+/// or a session's agent panel beside them.
+pub(crate) fn arranged(root: Root) -> Vec<Panel> {
+    let markup = (Edge::Left, TOOLS.map(Item::Tool).to_vec());
+    let edit = vec![
+        Item::Undo,
+        Item::Redo,
+        Item::Tool(Tool::Lasso),
+        Item::Tool(Tool::Rect),
+        Item::Version,
+    ];
+    let own = match root {
+        Root::Pdf => vec![
+            Item::Paging(Paging::First),
+            Item::Paging(Paging::Previous),
+            Item::Page,
+            Item::Paging(Paging::Next),
+            Item::Paging(Paging::Last),
+            Item::Rule,
+            Item::Contents,
+        ],
+        Root::Session => vec![Item::Tool(Tool::Cutoff), Item::Prompt],
+        Root::Canvas => Vec::new(),
+    };
+    [markup, (Edge::Top, edit), (Edge::Right, own)]
+        .into_iter()
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(edge, items)| Panel { items, edge })
+        .collect()
+}
+
+/// `panels`, arranged for documents of any kind, with what only those of
+/// kind `root` need added where it is by default, if they have none of it:
+/// a session is never without its cutoff and prompt, nor a book its pages.
+pub(crate) fn completed(mut panels: Vec<Panel>, root: Root) -> Vec<Panel> {
+    let common = |item: &Item| item.root().is_none();
+    let has = |panel: &Panel| {
+        panel
+            .items
+            .iter()
+            .any(|item| item.root() == Some(root))
+    };
+    let lacks = !panels.iter().any(has);
+    arranged(root)
+        .into_iter()
+        .filter(|panel| lacks && !panel.items.iter().all(common))
+        .for_each(|panel| merge(&mut panels, panel));
+    panels
+}
+
+/// The edge nearest `to` on a `size` screen, never the bottom, as the
+/// design names it, for the hand `kit` writes with.
+pub(crate) fn nearest(kit: &Kit, to: Point, size: (i32, i32)) -> Edge {
+    let gaps = [
+        (to.x, Edge::Left),
+        (size.0 - to.x, Edge::Right),
+        (to.y, Edge::Top),
+    ];
+    let (_, shown) = gaps
+        .into_iter()
+        .min_by_key(|(gap, _)| *gap)
+        .unwrap_or((0, Edge::Left));
+    side(kit, shown)
+}
+
+/// `panels` with the one on `from` docked to `edge`: at the end of the
+/// panel already there, if any. None if it is there already, or that panel
+/// would run off the screen.
+pub(crate) fn docked(
+    panels: &[Panel],
+    from: Edge,
+    edge: Edge,
+) -> Option<Vec<Panel>> {
+    let (moving, mut rest): (Vec<Panel>, Vec<Panel>) = panels
+        .iter()
+        .cloned()
+        .partition(|panel| panel.edge == from);
+    let items = moving.into_iter().next()?.items;
+    merge(&mut rest, Panel { items, edge });
+    let fits = rest
+        .iter()
+        .all(|panel| panel.items.len() <= LONGEST);
+    (edge != from && fits).then_some(rest)
+}
+
+/// Adds `panel` to `panels`, its items at the end of the panel on its
+/// edge, if there is one.
+fn merge(panels: &mut Vec<Panel>, panel: Panel) {
+    let there = panels
+        .iter_mut()
+        .find(|there| there.edge == panel.edge);
+    match there {
+        Some(there) => there.items.extend(panel.items),
+        None => panels.push(panel),
+    }
+}
+
+/* Utilities for view */
+
+/// Adds `panel` on a `size` screen: open, or shut to a tab that shows the
+/// instrument in hand if it holds it.
+fn draw<I>(
+    scene: &mut Scene<I>,
+    size: (i32, i32),
+    kit: &Kit,
+    panel: &Panel,
+    state: &State<'_>,
+) where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let Laid {
+        slots,
+        stack,
+        frame,
+        edge,
+    } = laid(size, kit, panel, state);
+    if kit.panels.shut(panel.edge) && state.editing.is_none() {
+        let held = Item::Tool(kit.held);
+        let icon = panel
+            .items
+            .contains(&held)
+            .then(|| kit.held.icon());
+        let id = Id::Grip(panel.edge).into();
+        widget::tab(scene, id, tab(edge, frame, size.0), edge, icon);
+        return;
+    }
+    widget::panel(scene, Id::Panel(panel.edge).into(), frame, edge);
+    slots
+        .iter()
+        .zip(stack.items)
+        .for_each(|(slot, area)| {
+            place(scene, *slot, area, kit, panel.edge, state)
+        });
+}
+
+/// Lays `panel` out on a `size` screen, open: its grip, its items the note
+/// can use, and the parameters of the instrument in hand; or, while it is
+/// edited, every item, between the places the one in hand can go. Opening
+/// the parameters moves no item from under the finger, unless the panel
+/// would leave the screen: they follow the items, or come before them where
+/// the panel ends at the corner.
+fn laid<'a>(
+    size: (i32, i32),
+    kit: &Kit,
+    panel: &Panel,
+    state: &State<'a>,
+) -> Laid<'a> {
+    let edge = side(kit, panel.edge);
+    let axis = panel.edge.axis();
+    let stack = |slots: &[Slot]| {
+        let sizes: Vec<(f32, f32)> = slots
+            .iter()
+            .map(|slot| slot.size(axis))
+            .collect();
+        Stack::new(axis, widget::PAD, widget::GAP, &sizes)
+    };
+    let mut slots = vec![Slot::Grip];
+    slots.extend(listed(panel, state));
+    let shut = stack(&slots).size;
+    let mut options = match state.editing {
+        None => extension(panel, kit, state),
+        Some(_) => Vec::new(),
+    };
+    match (edge, kit.hand) {
+        (Edge::Top, Hand::Right) if !options.is_empty() => {
+            options.rotate_left(1);
+            slots.splice(1..1, options);
+        },
+        _ => slots.extend(options),
+    }
+    let stack = stack(&slots);
+    let (w, h) = stack.size;
+    let down = ((size.1 - shut.1) / 2)
+        .min(size.1 - h - CLEAR)
+        .max(CLEAR);
+    let (x, y) = match (edge, kit.hand) {
+        (Edge::Top, Hand::Right) => (size.0 - CORNER - w, -OUTLINE),
+        (Edge::Top, Hand::Left) => (CORNER, -OUTLINE),
+        (Edge::Right, _) => (size.0 - w + OUTLINE, down),
+        (Edge::Left, _) => (-OUTLINE, down),
+    };
+    Laid {
+        frame: Area::sized(x, y, w, h),
+        stack: stack.at(x, y),
+        slots,
+        edge,
+    }
+}
+
+/// The items `panel` shows: those the note can use; or, while the panels
+/// are edited, every one, between the places the one in hand can go.
+fn listed<'a>(panel: &Panel, state: &State<'_>) -> Vec<Slot<'a>> {
+    let items = panel.items.iter().copied();
+    let Some(editing) = state.editing else {
+        return items
+            .filter(|item| item.fits(state))
+            .map(Slot::Item)
+            .collect();
+    };
+    let plus = |n| {
+        editing
+            .placing
+            .then_some(Slot::Plus(n))
+    };
+    items
+        .zip(0..)
+        .flat_map(|(item, n)| [plus(n), Some(Slot::Held(item, n))])
+        .chain([plus(panel.items.len())])
+        .flatten()
+        .collect()
+}
+
+/// The parameters of the instrument in hand, if `panel` holds it and they
+/// are open: the pen's widths and colours, the highlighter's widths, modes
+/// and colours, the eraser's widths and modes, the buffer to paste from,
+/// or, while the cutoff's are open, the tiers and efforts to ask with;
+/// after a rule.
+fn extension<'a>(panel: &Panel, kit: &Kit, state: &State<'a>) -> Vec<Slot<'a>> {
+    let holds = |tool| {
+        panel
+            .items
+            .contains(&Item::Tool(tool))
+    };
+    let held = holds(kit.held).then_some(kit.held);
+    let entries = state.buffer.entries();
+    let chosen = state
+        .buffer
+        .chosen()
+        .map(|(n, _)| n);
+    let options: Vec<Slot> = match held {
+        Some(Tool::Pen) if kit.panels.params => WIDTHS
+            .map(Slot::Width)
+            .into_iter()
+            .chain([RULE])
+            .chain(COLORS.map(Slot::Color))
+            .collect(),
+        Some(Tool::Highlighter) if kit.panels.params => WIDTHS
+            .map(Slot::Width)
+            .into_iter()
+            .chain([RULE])
+            .chain(MODES.map(Slot::Free))
+            .chain([RULE])
+            .chain(TINTS.map(Slot::Tint))
+            .collect(),
+        Some(Tool::Eraser) if kit.panels.params => WIDTHS
+            .map(Slot::Width)
+            .into_iter()
+            .chain([RULE])
+            .chain(MODES.map(Slot::Free))
+            .collect(),
+        Some(tool) if tool.places() => entries
+            .iter()
+            .enumerate()
+            .map(|(n, e)| Slot::Entry(n, e, chosen == Some(n)))
+            .collect(),
+        _ if holds(Tool::Cutoff) && kit.panels.cut => Tier::ALL
+            .map(Slot::Tier)
+            .into_iter()
+            .chain([RULE])
+            .chain(Effort::ALL.map(Slot::Effort))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let shown = !state.past && !options.is_empty();
+    [RULE]
+        .into_iter()
+        .chain(options)
+        .filter(|_| shown)
+        .collect()
+}
+
+/// The edge a panel the design docks to `edge` docks to, for the hand
+/// `kit` writes with: the other side for a left hand.
+fn side(kit: &Kit, edge: Edge) -> Edge {
+    match (kit.hand, edge) {
+        (Hand::Left, Edge::Left) => Edge::Right,
+        (Hand::Left, Edge::Right) => Edge::Left,
+        (_, edge) => edge,
+    }
+}
+
+/// The tab of a panel docked to `edge`, whose frame open is `frame`, on a
+/// screen `width` wide.
+fn tab(edge: Edge, frame: Area, width: i32) -> Area {
+    let (x, y, ..) = frame.bounds().unwrap_or_default();
+    match edge {
+        Edge::Left => Area::sized(-OUTLINE, y, TAB + OUTLINE, TAB),
+        Edge::Right => Area::sized(width - TAB, y, TAB + OUTLINE, TAB),
+        Edge::Top => Area::sized(x, -OUTLINE, TAB, TAB + OUTLINE),
+    }
+}
+
+impl Kit {
+    /// The nib, if what is in hand marks: its settings are the nib's.
+    fn armed(&self) -> Option<Nib> {
+        let marks = matches!(self.held, Tool::Highlighter | Tool::Pen);
+        marks.then(|| self.nib())
+    }
+}
+
+impl Panels {
+    /// Whether the panel on `edge` is shut to its tab.
+    pub(crate) fn shut(&self, edge: Edge) -> bool {
+        self.shut & edge.bit() != 0
+    }
+
+    /// Opens the panels on `edges`.
+    pub(crate) fn open(&mut self, edges: [Edge; 2]) {
+        edges
+            .into_iter()
+            .for_each(|edge| self.shut &= !edge.bit());
+    }
+}
+
+impl Edge {
+    /// The bit standing for the panel on this edge among those shut.
+    fn bit(self) -> u8 {
+        match self {
+            Edge::Right => 1,
+            Edge::Left => 2,
+            Edge::Top => 4,
+        }
+    }
+
+    /// The way a panel on this edge runs.
+    fn axis(self) -> Axis {
+        match self {
+            Edge::Left | Edge::Right => Axis::Vertical,
+            Edge::Top => Axis::Horizontal,
+        }
+    }
+}
+
+impl Panel {
+    /// The panel `docked` keeps, if it names an edge: its items this
+    /// build does not know left out.
+    pub(crate) fn kept(docked: &Docked) -> Option<Self> {
+        let edge = match docked.edge {
+            0 => Edge::Left,
+            1 => Edge::Right,
+            2 => Edge::Top,
+            _ => return None,
+        };
+        let items = docked
+            .items
+            .iter()
+            .filter_map(|code| Item::of(*code))
+            .collect();
+        Some(Self { items, edge })
+    }
+
+    /// The panel as a preset keeps it.
+    pub(crate) fn docked(&self) -> Docked {
+        let edge = match self.edge {
+            Edge::Left => 0,
+            Edge::Right => 1,
+            Edge::Top => 2,
+        };
+        let items = self
+            .items
+            .iter()
+            .map(|item| item.code())
+            .collect();
+        Docked { items, edge }
+    }
+}
+
+impl Item {
+    /// Every item.
+    const ALL: [Item; 18] = [
+        Item::Tool(Tool::Pen),
+        Item::Tool(Tool::Highlighter),
+        Item::Tool(Tool::Eraser),
+        Item::Tool(Tool::Paste),
+        Item::Tool(Tool::Lasso),
+        Item::Tool(Tool::Rect),
+        Item::Tool(Tool::Cutoff),
+        Item::Undo,
+        Item::Redo,
+        Item::Version,
+        Item::Prompt,
+        Item::Contents,
+        Item::Page,
+        Item::Rule,
+        Item::Paging(Paging::First),
+        Item::Paging(Paging::Previous),
+        Item::Paging(Paging::Next),
+        Item::Paging(Paging::Last),
+    ];
+
+    /// The item's code in a kept preset, which never changes, and is never
+    /// another's.
+    fn code(self) -> u16 {
+        match self {
+            Item::Tool(Tool::Highlighter) => 2,
+            Item::Paging(Paging::Previous) => 16,
+            Item::Tool(Tool::Eraser) => 3,
+            Item::Tool(Tool::Cutoff) => 7,
+            Item::Paging(Paging::First) => 15,
+            Item::Paging(Paging::Next) => 17,
+            Item::Paging(Paging::Last) => 18,
+            Item::Tool(Tool::Paste) => 4,
+            Item::Tool(Tool::Lasso) => 5,
+            Item::Tool(Tool::Rect) => 6,
+            Item::Tool(Tool::Pen) => 1,
+            Item::Contents => 12,
+            Item::Version => 10,
+            Item::Prompt => 11,
+            Item::Undo => 8,
+            Item::Redo => 9,
+            Item::Page => 13,
+            Item::Rule => 14,
+        }
+    }
+
+    /// The item `code` stands for, if this build knows it.
+    fn of(code: u16) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|item| item.code() == code)
+    }
+
+    /// What the item is called, as the preset editor lists it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Item::Tool(Tool::Highlighter) => "Highlighter",
+            Item::Paging(Paging::Previous) => "Previous",
+            Item::Tool(Tool::Cutoff) => "Cutoff",
+            Item::Tool(Tool::Eraser) => "Eraser",
+            Item::Tool(Tool::Lasso) => "Lasso",
+            Item::Tool(Tool::Rect) => "Rectangle",
+            Item::Tool(Tool::Paste) => "Paste",
+            Item::Paging(Paging::First) => "First",
+            Item::Paging(Paging::Next) => "Next",
+            Item::Paging(Paging::Last) => "Last",
+            Item::Tool(Tool::Pen) => "Pen",
+            Item::Contents => "Outline",
+            Item::Version => "Versions",
+            Item::Rule => "Separator",
+            Item::Prompt => "Send",
+            Item::Undo => "Undo",
+            Item::Redo => "Redo",
+            Item::Page => "Page",
+        }
+    }
+
+    /// The item's icon, if it has one: the page item shows numbers, and a
+    /// separator a line.
+    pub(crate) fn icon(self) -> Option<Icon> {
+        match self {
+            Item::Paging(turn) => Some(turn.icon()),
+            Item::Tool(tool) => Some(tool.icon()),
+            Item::Contents => Some(Icon::Contents),
+            Item::Version => Some(Icon::Version),
+            Item::Prompt => Some(Icon::Prompt),
+            Item::Undo => Some(Icon::Undo),
+            Item::Redo => Some(Icon::Redo),
+            Item::Page | Item::Rule => None,
+        }
+    }
+
+    /// The only kind of document that can use the item, if it is not for
+    /// any: paging and the outline are a book's, the cutoff and the prompt
+    /// a session's.
+    fn root(self) -> Option<Root> {
+        match self {
+            Item::Paging(_) | Item::Page | Item::Contents => Some(Root::Pdf),
+            Item::Tool(Tool::Cutoff) | Item::Prompt => Some(Root::Session),
+            _ => None,
+        }
+    }
+
+    /// Whether the note on view can use the item.
+    fn fits(self, state: &State<'_>) -> bool {
+        match self.root() {
+            Some(Root::Session) => state.agent.is_some(),
+            Some(Root::Pdf) => state.pages.is_some(),
+            Some(Root::Canvas) | None => true,
+        }
+    }
+
+    /// What a tap on the item is, on a panel on `edge`.
+    fn id(self, edge: Edge) -> Id {
+        match self {
+            Item::Paging(turn) => Id::Paging(turn),
+            Item::Tool(tool) => Id::Tool(tool),
+            Item::Contents => Id::Contents,
+            Item::Version => Id::Version,
+            Item::Rule => Id::Panel(edge),
+            Item::Prompt => Id::Prompt,
+            Item::Undo => Id::Undo,
+            Item::Redo => Id::Redo,
+            Item::Page => Id::Page,
+        }
+    }
+
+    /// Whether the item can be used now, and is in hand: what changes the
+    /// note cannot while a past version is on view, nor the cutoff while
+    /// it cannot cut, nor the prompt with nothing to send or take back.
+    fn mode(self, kit: &Kit, state: &State<'_>) -> Mode {
+        let agent = state.agent;
+        let live = match self {
+            Item::Tool(Tool::Lasso | Tool::Rect) => true,
+            Item::Tool(Tool::Cutoff) => agent.is_some_and(|a| a.cuts),
+            Item::Prompt => agent.is_some_and(|a| a.prompt != Prompt::Idle),
+            Item::Tool(_) | Item::Undo | Item::Redo => !state.past,
+            _ => true,
+        };
+        match self {
+            Item::Tool(Tool::Cutoff) | Item::Prompt if state.past => {
+                Mode::Greyed
+            },
+            _ if !live => Mode::Greyed,
+            Item::Tool(tool) => Mode::Toggle(tool == kit.held),
+            _ => Mode::Button,
+        }
+    }
+}
+
+impl Tool {
+    fn icon(self) -> Icon {
+        match self {
+            Tool::Highlighter => Icon::Highlighter,
+            Tool::Eraser => Icon::Eraser,
+            Tool::Lasso => Icon::Lasso,
+            Tool::Rect => Icon::Rect,
+            Tool::Paste => Icon::Paste,
+            Tool::Cutoff => Icon::Cutoff,
+            Tool::Pen => Icon::Pen,
+        }
+    }
+}
+
+impl Prompt {
+    fn icon(self) -> Icon {
+        match self {
+            Prompt::Send | Prompt::Idle => Icon::Prompt,
+            Prompt::Cancel => Icon::Pending,
+        }
+    }
+}
+
+impl Tool {
+    /// Whether the instrument selects rather than marks: it works on any
+    /// note, even one that cannot change.
+    pub(crate) fn selects(self) -> bool {
+        matches!(self, Tool::Lasso | Tool::Rect)
+    }
+
+    /// Whether the instrument places something rather than marks.
+    pub(crate) fn places(self) -> bool {
+        self == Tool::Paste
+    }
+}
+
+impl Width {
+    fn icon(self) -> Icon {
+        match self {
+            Width::Medium => Icon::Wave(4),
+            Width::Thick => Icon::Wave(7),
+            Width::Thin => Icon::Wave(2),
+        }
+    }
+}
+
+impl Width {
+    /// An eraser as wide.
+    fn rubber(self) -> Icon {
+        match self {
+            Width::Medium => Icon::Round(1),
+            Width::Thick => Icon::Round(2),
+            Width::Thin => Icon::Round(0),
+        }
+    }
+}
+
+impl Paging {
+    fn icon(self) -> Icon {
+        match self {
+            Paging::Previous => Icon::Previous,
+            Paging::First => Icon::First,
+            Paging::Next => Icon::Next,
+            Paging::Last => Icon::Last,
+        }
+    }
+}
+
+impl Slot<'_> {
+    fn size(self, axis: Axis) -> (f32, f32) {
+        match (self, axis) {
+            (Slot::Item(Item::Rule), Axis::Horizontal) => (THIN, widget::ITEM),
+            (Slot::Item(Item::Rule), _) => (widget::ITEM, THIN),
+            (Slot::Item(Item::Page), _) => (widget::ITEM, PAGE),
+            (Slot::Grip, _) => widget::grip_size(axis),
+            _ => (widget::ITEM, widget::ITEM),
+        }
+    }
+}
+
+/// Adds `slot` in `area` of the panel on `edge`.
+fn place<I>(
+    scene: &mut Scene<I>,
+    slot: Slot<'_>,
+    area: Area,
+    kit: &Kit,
+    edge: Edge,
+    state: &State<'_>,
+) where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    match slot {
+        Slot::Item(Item::Page) => {
+            let (current, total) = state.pages.unwrap_or_default();
+            widget::paging(scene, Id::Page.into(), area, current, total);
+        },
+        Slot::Item(Item::Rule) => {
+            widget::rule(scene, Id::Panel(edge).into(), area);
+        },
+        Slot::Item(item) => {
+            let icon = match (item, state.agent) {
+                (Item::Version, _) if state.past => Icon::Past,
+                (Item::Prompt, Some(agent)) => agent.prompt.icon(),
+                _ => item.icon().unwrap_or(Icon::Plus),
+            };
+            let mode = item.mode(kit, state);
+            widget::item(scene, item.id(edge).into(), area, icon, mode);
+        },
+        Slot::Held(item, n) => {
+            let from = state
+                .editing
+                .and_then(|editing| editing.from);
+            let id = Id::Item(edge, n).into();
+            tile(scene, id, area, item, from == Some((edge, n)));
+        },
+        Slot::Plus(n) => {
+            let id = Id::Place(edge, n).into();
+            widget::item(scene, id, area, Icon::Plus, Mode::Button);
+        },
+        Slot::Width(width) => {
+            let (now, icon) = match kit.held {
+                Tool::Highlighter => (kit.marker.width, width.icon()),
+                Tool::Eraser => (kit.rubber.width, width.rubber()),
+                _ => (kit.pen.width, width.icon()),
+            };
+            let id = Id::Width(width).into();
+            widget::option(scene, id, area, icon, width == now);
+        },
+        Slot::Free(free) => {
+            let (now, icons) = match kit.held {
+                Tool::Eraser => (kit.rubber.free, [Icon::Whole, Icon::Part]),
+                _ => (kit.marker.free, [Icon::Text, Icon::Free]),
+            };
+            let icon = icons[usize::from(free)];
+            widget::option(
+                scene,
+                Id::Free(free).into(),
+                area,
+                icon,
+                free == now,
+            );
+        },
+        Slot::Color(color) => {
+            let chosen = color == kit.pen.color;
+            let id = Id::Color(color).into();
+            widget::swatch(scene, id, area, color.rgb(), chosen);
+        },
+        Slot::Tint(color) => {
+            let chosen = color == kit.marker.color;
+            let id = Id::Tint(color).into();
+            widget::swatch(scene, id, area, color.tint(), chosen);
+        },
+        Slot::Effort(effort) => {
+            let chosen = effort == kit.cut.effort;
+            let icon = Icon::Effort(level(&Effort::ALL, effort));
+            let id = Id::Effort(effort).into();
+            widget::option(scene, id, area, icon, chosen);
+        },
+        Slot::Tier(tier) => {
+            let chosen = tier == kit.cut.tier;
+            let icon = Icon::Tier(level(&Tier::ALL, tier));
+            widget::option(scene, Id::Tier(tier).into(), area, icon, chosen);
+        },
+        Slot::Entry(n, entry, chosen) => {
+            let id = Id::Entry(n).into();
+            let mini = (entry.mini.as_ref(), entry.linked());
+            widget::entry(scene, id, area, mini, chosen);
+        },
+        Slot::Grip => {
+            widget::grip(scene, Id::Grip(edge).into(), area, edge.axis());
+        },
+    }
+}
+
+/// Adds `item` in `cell` as it looks while the panels are edited, filled
+/// while in hand: its icon, a page number, or a line for a separator.
+pub(crate) fn tile<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    cell: Area,
+    item: Item,
+    held: bool,
+) where
+    I: Copy + Eq + Hash,
+{
+    if let Some(icon) = item.icon() {
+        return widget::item(scene, id, cell, icon, Mode::Toggle(held));
+    }
+    let ink = if held { PAPER } else { LINE_STRONG };
+    if held {
+        scene.push(id, cell, Look::fill(FILL_INVERSE, RADIUS_S));
+    }
+    let (x0, y0, x1, y1) = cell.bounds().unwrap_or_default();
+    let middle = (y0 + y1) / 2;
+    match item {
+        Item::Rule => {
+            let line = Area::new(x0 + 14, middle - 1, x1 - 14, middle);
+            scene.push(id, line, Look::fill(ink, 0.0));
+        },
+        _ => {
+            let look = Look::label("12", BODY, ink, Align::Center);
+            scene.push(id, cell.grow(-8), look);
+        },
+    }
+    scene.target(id, cell);
+}
+
+/// Where `item` stands in `all`, counting from one: the level its icon
+/// shows.
+fn level<T: PartialEq>(all: &[T], item: T) -> u8 {
+    all.iter()
+        .position(|x| *x == item)
+        .map_or(1, |n| n as u8 + 1)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::canvas::buffer::test::taken;
+
+    /// The panels of a document of kind `root`, as they are at first.
+    fn drawn(
+        kit: &Kit,
+        root: Root,
+        agent: Option<Agent>,
+        buffer: &Buffer,
+    ) -> Scene<Id> {
+        let state = State {
+            editing: None,
+            pages: None,
+            past: false,
+            buffer,
+            agent,
+        };
+        let mut scene = Scene::new();
+        view(
+            &mut scene,
+            (1620, 2160),
+            (kit, &arranged(root)),
+            &state,
+        );
+        scene
+    }
+
+    fn session(kit: &Kit, prompt: Prompt) -> Scene<Id> {
+        offered(kit, Agent { prompt, cuts: true })
+    }
+
+    /// The scene of a session whose agent panel offers `agent`.
+    fn offered(kit: &Kit, agent: Agent) -> Scene<Id> {
+        drawn(
+            kit,
+            Root::Session,
+            Some(agent),
+            &Buffer::default(),
+        )
+    }
+
+    #[test]
+    fn a_left_hand_puts_the_panels_across() {
+        let kit = Kit {
+            hand: Hand::Left,
+            ..Kit::default()
+        };
+        let shown = session(&kit, Prompt::Send);
+        let left = |id: Id| shown.find(id).map(|at| at.x < 810);
+        assert_eq!(
+            left(Id::Tool(Tool::Cutoff)),
+            Some(true),
+            "agent left"
+        );
+        assert_eq!(
+            left(Id::Tool(Tool::Pen)),
+            Some(false),
+            "markup right"
+        );
+        assert_eq!(left(Id::Undo), Some(true), "edit, top left");
+        let right = session(&Kit::default(), Prompt::Send);
+        let cutoff = right.find(Id::Tool(Tool::Cutoff));
+        assert!(cutoff.is_some_and(|at| at.x > 810), "as designed");
+    }
+
+    #[test]
+    fn a_session_has_the_agent_panel_on_the_right_as_designed() {
+        let mut kit = Kit::default();
+        let cutoff = Point::new(1584, 1064);
+        let prompt = Point::new(1584, 1126);
+        let shown = session(&kit, Prompt::Idle);
+        assert_eq!(shown.hit(cutoff), Some(Id::Tool(Tool::Cutoff)));
+        let idle = shown.hit(prompt);
+        assert_eq!(
+            idle,
+            Some(Id::Panel(Edge::Right)),
+            "greyed, inert"
+        );
+        let ready = session(&kit, Prompt::Send).hit(prompt);
+        assert_eq!(ready, Some(Id::Prompt));
+        let offline = offered(
+            &kit,
+            Agent {
+                prompt: Prompt::Cancel,
+                cuts: false,
+            },
+        );
+        assert_eq!(
+            offline.hit(prompt),
+            Some(Id::Prompt),
+            "pause, offline"
+        );
+        let inert = offline.hit(cutoff);
+        assert_eq!(
+            inert,
+            Some(Id::Panel(Edge::Right)),
+            "but no cutoff"
+        );
+        assert_eq!(
+            shown.hit(Point::new(1584, 1018)),
+            Some(Id::Grip(Edge::Right))
+        );
+        assert_eq!(
+            shown.hit(Point::new(1584, 1170)),
+            None,
+            "162 tall"
+        );
+        assert_eq!(scene(&kit).hit(cutoff), None, "a note has none");
+        kit.tap(Id::Tool(Tool::Cutoff));
+        assert_eq!(kit.held, Tool::Cutoff);
+        kit.tap(Id::Tool(Tool::Cutoff));
+        assert!(kit.panels.cut, "its parameters open");
+        let shown = session(&kit, Prompt::Send);
+        assert_eq!(shown.hit(cutoff), Some(Id::Tool(Tool::Cutoff)));
+        let strongest = Point::new(1584, 1326);
+        let high = Point::new(1584, 1528);
+        assert_eq!(
+            shown.hit(strongest),
+            Some(Id::Tier(Tier::Strongest))
+        );
+        assert_eq!(shown.hit(high), Some(Id::Effort(Effort::High)));
+        kit.tap(Id::Tier(Tier::Strongest));
+        kit.tap(Id::Effort(Effort::High));
+        assert_eq!(kit.cut.tier, Tier::Strongest);
+        assert_eq!(kit.cut.effort, Effort::High);
+    }
+
+    fn scene(kit: &Kit) -> Scene<Id> {
+        drawn(kit, Root::Canvas, None, &Buffer::default())
+    }
+
+    #[test]
+    fn panels_sit_where_figma_puts_them() {
+        let scene = scene(&Kit::default());
+        let pen = scene.hit(Point::new(33, 1002));
+        assert_eq!(pen, Some(Id::Tool(Tool::Pen)));
+        let eraser = scene.hit(Point::new(33, 1126));
+        let paste = scene.hit(Point::new(33, 1188));
+        assert_eq!(paste, Some(Id::Tool(Tool::Paste)));
+        assert_eq!(eraser, Some(Id::Tool(Tool::Eraser)));
+        assert_eq!(scene.hit(Point::new(1191, 33)), Some(Id::Undo));
+        assert_eq!(scene.hit(Point::new(1253, 33)), Some(Id::Redo));
+        let lasso = scene.hit(Point::new(1315, 33));
+        assert_eq!(lasso, Some(Id::Tool(Tool::Lasso)));
+        let rect = scene.hit(Point::new(1377, 33));
+        assert_eq!(rect, Some(Id::Tool(Tool::Rect)));
+        assert_eq!(scene.hit(Point::new(1439, 33)), Some(Id::Version));
+        let grip = scene.hit(Point::new(33, 954));
+        assert_eq!(grip, Some(Id::Grip(Edge::Left)));
+        assert_eq!(scene.hit(Point::new(800, 1000)), None);
+    }
+
+    #[test]
+    fn tapping_the_held_pen_toggles_its_parameters() {
+        let mut kit = Kit::default();
+        assert_eq!(kit.tap(Id::Tool(Tool::Pen)), None);
+        assert!(kit.panels.params);
+        let scene = scene(&kit);
+        let thick = scene.hit(Point::new(33, 1390));
+        assert_eq!(thick, Some(Id::Width(Width::Thick)));
+        let nib = kit.tap(Id::Color(Color::Red));
+        let mark = Mark::ink(Width::Medium, Color::Red);
+        assert_eq!(nib, Some(Nib::Mark(mark)));
+        assert!(
+            kit.tap(Id::Tool(Tool::Eraser))
+                .is_some()
+        );
+        assert!(kit.panels.params);
+        assert_eq!(kit.tap(Id::Width(Width::Thin)), None);
+        assert_eq!(kit.rubber.width, Width::Thin);
+        assert_eq!(kit.pen.width, Width::Medium, "the pen's stays");
+        kit.tap(Id::Tool(Tool::Highlighter));
+        let wide = kit.tap(Id::Width(Width::Thick));
+        let mark = Mark::highlight(Width::Thick, Color::Yellow);
+        assert_eq!(wide, Some(Nib::Mark(mark)));
+        kit.tap(Id::Tool(Tool::Pen));
+        kit.tap(Id::Tool(Tool::Pen));
+        assert!(!kit.panels.params);
+    }
+
+    #[test]
+    fn the_highlighter_has_colours_of_its_own() {
+        let mut kit = Kit::default();
+        let nib = kit.tap(Id::Tool(Tool::Highlighter));
+        let yellow = Mark::highlight(Width::Medium, Color::Yellow);
+        assert_eq!(nib, Some(Nib::Mark(yellow)), "yellow at first");
+        kit.tap(Id::Tool(Tool::Highlighter));
+        assert!(
+            kit.panels.params,
+            "tapped again, its colours show"
+        );
+        let pink = scene(&kit)
+            .find(Id::Tint(Color::Pink))
+            .is_some();
+        assert!(pink, "its own swatches");
+        let nib = kit.tap(Id::Tint(Color::Pink));
+        let mark = Mark::highlight(Width::Medium, Color::Pink);
+        assert_eq!(nib, Some(Nib::Mark(mark)));
+        assert_eq!(kit.pen.color, Color::Black, "the pen's stays");
+        let paint = mark.paint;
+        assert_eq!(paint.shown(), Color::Pink.tint(), "dries pink");
+    }
+
+    #[test]
+    fn every_item_keeps_the_code_it_is_stored_as() {
+        let codes = Item::ALL.map(Item::code);
+        let pinned: Vec<u16> = (1..=18).collect();
+        assert_eq!(
+            codes.to_vec(),
+            pinned,
+            "as docs/format.md lists them"
+        );
+        let read = codes.map(Item::of);
+        assert_eq!(read, Item::ALL.map(Some));
+        assert_eq!(Item::of(19), None);
+    }
+
+    #[test]
+    fn a_panel_docks_at_an_edge_or_merges_if_both_fit() {
+        let note = arranged(Root::Canvas);
+        let merged = docked(&note, Edge::Left, Edge::Top).unwrap();
+        assert_eq!(merged.len(), 1, "one panel: {merged:?}");
+        assert_eq!(merged[0].items.len(), 9);
+        assert_eq!(
+            merged[0].items[5],
+            Item::Tool(Tool::Pen),
+            "at the end"
+        );
+        let moved = docked(&note, Edge::Left, Edge::Right).unwrap();
+        assert_eq!(moved[1].edge, Edge::Right, "{moved:?}");
+        assert_eq!(
+            docked(&note, Edge::Left, Edge::Left),
+            None,
+            "there"
+        );
+        let book = docked(&arranged(Root::Pdf), Edge::Left, Edge::Top);
+        let full = docked(&book.unwrap(), Edge::Right, Edge::Top);
+        assert_eq!(full, None, "it would run off the screen");
+    }
+
+    #[test]
+    fn the_nearest_edge_is_the_designs_for_the_writing_hand() {
+        let near = |hand, x, y| {
+            let kit = Kit {
+                hand,
+                ..Kit::default()
+            };
+            nearest(&kit, Point::new(x, y), (1620, 2160))
+        };
+        assert_eq!(near(Hand::Right, 20, 1000), Edge::Left);
+        assert_eq!(
+            near(Hand::Left, 20, 1000),
+            Edge::Right,
+            "mirrored"
+        );
+        assert_eq!(near(Hand::Left, 800, 30), Edge::Top);
+        assert_eq!(
+            near(Hand::Right, 900, 2150),
+            Edge::Right,
+            "no bottom"
+        );
+    }
+
+    #[test]
+    fn a_preset_keeps_what_only_its_documents_kind_needs() {
+        let note = arranged(Root::Canvas);
+        let session = completed(note.clone(), Root::Session);
+        assert_eq!(session, arranged(Root::Session), "sent questions");
+        assert_eq!(completed(note.clone(), Root::Canvas), note);
+        let only = vec![Panel {
+            items: vec![Item::Prompt],
+            edge: Edge::Top,
+        }];
+        assert_eq!(
+            completed(only.clone(), Root::Session),
+            only,
+            "chosen"
+        );
+    }
+
+    #[test]
+    fn every_item_of_a_panel_being_edited_can_be_taken() {
+        let kit = Kit::default();
+        let buffer = Buffer::default();
+        let state = State {
+            editing: Some(Editing {
+                from: None,
+                placing: true,
+            }),
+            buffer: &buffer,
+            pages: None,
+            agent: None,
+            past: true,
+        };
+        let book = arranged(Root::Pdf);
+        let mut scene = Scene::new();
+        view(&mut scene, (1620, 2160), (&kit, &book), &state);
+        book.iter().for_each(|panel| {
+            (0..panel.items.len()).for_each(|n| {
+                let id = Id::Item(panel.edge, n);
+                assert!(scene.find(id).is_some(), "{id:?}");
+            });
+            let last = Id::Place(panel.edge, panel.items.len());
+            assert!(scene.find(last).is_some(), "{last:?}");
+        });
+    }
+
+    #[test]
+    fn the_longest_panels_stay_on_the_screen() {
+        let kit = Kit {
+            panels: Panels {
+                params: true,
+                ..Panels::default()
+            },
+            ..Kit::default()
+        };
+        let buffer = Buffer::default();
+        let held = [
+            None,
+            Some(Editing {
+                from: None,
+                placing: true,
+            }),
+        ];
+        let sizes = [(1620, 2160), (2160, 1620)];
+        [Edge::Top, Edge::Left, Edge::Right]
+            .into_iter()
+            .flat_map(|edge| sizes.map(|size| (edge, size)))
+            .for_each(|(edge, size)| {
+                let items = vec![Item::Tool(Tool::Pen); LONGEST];
+                let panel = [Panel { items, edge }];
+                held.into_iter()
+                    .for_each(|editing| {
+                        let state = State {
+                            buffer: &buffer,
+                            pages: None,
+                            agent: None,
+                            past: false,
+                            editing,
+                        };
+                        let frame = frame(size, (&kit, &panel), &state, edge);
+                        let (x, y, ..) = frame.unwrap().bounds().unwrap();
+                        assert!(
+                            x >= -OUTLINE && y >= -OUTLINE,
+                            "{edge:?} {x} {y}"
+                        );
+                        let status = Area::sized(
+                            size.0 - INSET.0 - STATUS.0,
+                            0,
+                            STATUS.0 + INSET.0,
+                            INSET.1 + STATUS.1,
+                        );
+                        let clear = !frame.unwrap().meets(status);
+                        assert!(clear, "{edge:?} over the status");
+                    });
+            });
+    }
+
+    #[test]
+    fn grips_hide_panels_behind_a_tab() {
+        let mut kit = Kit::default();
+        kit.tap(Id::Grip(Edge::Left));
+        kit.tap(Id::Grip(Edge::Top));
+        let scene = scene(&kit);
+        assert_eq!(scene.hit(Point::new(33, 1002)), None);
+        let tab = scene.hit(Point::new(15, 954));
+        assert_eq!(tab, Some(Id::Grip(Edge::Left)));
+        assert_eq!(
+            scene.hit(Point::new(1140, 15)),
+            Some(Id::Grip(Edge::Top))
+        );
+        assert_eq!(scene.hit(Point::new(1377, 33)), None);
+    }
+
+    #[test]
+    fn the_held_pen_stays_under_the_finger_when_its_parameters_open() {
+        let mut kit = Kit::default();
+        let at = Point::new(33, 1002);
+        assert_eq!(scene(&kit).hit(at), Some(Id::Tool(Tool::Pen)));
+        kit.tap(Id::Tool(Tool::Pen));
+        assert!(kit.panels.params);
+        assert_eq!(
+            scene(&kit).hit(at),
+            Some(Id::Tool(Tool::Pen)),
+            "a second tap where the pen was closes its parameters"
+        );
+    }
+
+    #[test]
+    fn paste_stays_under_the_finger_when_the_buffer_opens() {
+        let mut buffer = Buffer::default();
+        (0..6).for_each(|n| buffer.take(taken(100_000 * n, false), None));
+        let mut kit = Kit::default();
+        let at = Point::new(33, 1188);
+        let draw = |kit: &Kit| drawn(kit, Root::Canvas, None, &buffer);
+        assert_eq!(draw(&kit).hit(at), Some(Id::Tool(Tool::Paste)));
+        kit.tap(Id::Tool(Tool::Paste));
+        assert_eq!(
+            draw(&kit).hit(at),
+            Some(Id::Tool(Tool::Paste)),
+            "a second tap where Paste was chooses no entry"
+        );
+    }
+}

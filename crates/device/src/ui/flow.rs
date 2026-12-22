@@ -1,0 +1,1040 @@
+//! # Flow Module
+//!
+//! Rich text laid out at a width, as replies are set in the session design:
+//! each block below the one before, each paragraph broken into lines word
+//! by word, a word that would pass the width starting the next line. Words
+//! are shaped one by one in Literata; emphasis is italic, strong text
+//! heavier, code grey. Headings are in Inter, as in the interface. A
+//! formula sits on the line, as far below the baseline as its depth, and is
+//! sized with the text: its figure is measured for text at 12 points; one
+//! set apart is centred. List items hang from their markers; quotes are
+//! indented, with a bar beside them; a table's cells share its width
+//! equally. Positions are in pixels, from the flow's top left. Each word
+//! knows its characters in the text's plain text, as highlights count
+//! them, and the band of its line.
+
+use stepanova_core::hash::Hash;
+use stepanova_core::richtext::Block;
+use stepanova_core::richtext::Figure;
+use stepanova_core::richtext::Inline;
+use tiny_skia::Path;
+use tiny_skia::Rect;
+use tiny_skia::Transform;
+
+use std::iter;
+use std::mem;
+use std::sync::Arc;
+
+use crate::ui::text::Face;
+use crate::ui::text::Line;
+use crate::ui::token::LINE_SUBTLE;
+use crate::ui::token::TEXT_SECONDARY;
+
+/* CONSTANTS */
+
+/// Scaled points in the 12 points a figure is measured for.
+const MEASURE: f32 = 12.0 * 65_536.0;
+/// The gap between blocks, in ems.
+const GAP: f32 = 0.8;
+/// The distance between baselines, in ems.
+const LEADING: f32 = 1.5;
+/// How far quotes are indented, in ems.
+const INDENT: f32 = 1.4;
+/// How far list items hang from their markers, in ems.
+const HANG: f32 = 0.9;
+/// The gap between list items, in ems.
+const ITEMS: f32 = 0.4;
+/// The weight of strong text.
+const HEAVY: f32 = 650.0;
+/// The weight of headings.
+const HEADING: f32 = 500.0;
+/// The weight of the rest.
+const REGULAR: f32 = 400.0;
+/// How many spaces wide a tab's gap is.
+const TAB: f32 = 4.0;
+/// What parts words in a line.
+const GAPS: [char; 2] = [' ', '\t'];
+
+/* ENUMERATIONS */
+
+/// Something a flow shows.
+#[derive(Debug)]
+pub(crate) enum Mark {
+    /// A shaped word, its outline's top left corner at `at`, from which
+    /// its path is drawn; its characters in the plain text, if it is part
+    /// of it (a list's marker is not), and the top and foot of its line.
+    Text {
+        chars: Option<(u32, u32)>,
+        path: Arc<Path>,
+        line: (f32, f32),
+        at: (f32, f32),
+        tone: u8,
+    },
+    /// A formula or an image, over `area`.
+    Figure { area: Rect, object: Hash },
+    /// A bar, such as a quote's or a table's rule.
+    Bar { area: Rect, tone: u8 },
+}
+
+/// A piece of a paragraph, before it is placed.
+enum Piece {
+    /// A word, shaped, and its characters in the plain text.
+    Word {
+        chars: (u32, u32),
+        line: Line,
+        tone: u8,
+    },
+    /// A figure, its size and depth in pixels.
+    Figure {
+        figure: Figure,
+        size: (f32, f32),
+        depth: f32,
+    },
+    /// A gap this wide, dropped where a row starts or ends.
+    Space(f32),
+    /// The gap starting a line of code, this wide, which a row keeps.
+    Indent(f32),
+    /// The end of a line.
+    Break,
+}
+
+/* API STRUCTURES */
+
+/// Rich text laid out: what it shows, and how tall it is.
+#[derive(Debug, Default)]
+pub(crate) struct Flow {
+    pub(crate) marks: Vec<Mark>,
+    pub(crate) height: f32,
+}
+
+/// How runs are set: their face, size, weight and tone.
+#[derive(Clone, Copy)]
+struct Style {
+    weight: f32,
+    face: Face,
+    size: f32,
+    tone: u8,
+}
+
+/* IMPLEMENTATIONS */
+
+/// `blocks` laid out `width` pixels wide, the text `size` pixels to the
+/// em.
+pub(crate) fn flow(blocks: &[Block], width: f32, size: f32) -> Flow {
+    let mut marks = Vec::new();
+    let height = stack(blocks, (0.0, width), (size, 0), &mut marks);
+    Flow { marks, height }
+}
+
+/// Lays `blocks` out between `left` and `right`, from the top, adding
+/// their marks to `marks`, the text `size` pixels to the em and starting
+/// at character `at` of the plain text. Returns their height.
+fn stack(
+    blocks: &[Block],
+    (left, right): (f32, f32),
+    (size, at): (f32, u32),
+    marks: &mut Vec<Mark>,
+) -> f32 {
+    blocks
+        .iter()
+        .enumerate()
+        .fold((0.0, at), |(top, at), (n, block)| {
+            let gap = if n == 0 { 0.0 } else { GAP * size };
+            let mut placed = Vec::new();
+            let tall = one(block, (left, right), (size, at), &mut placed);
+            marks.extend(
+                placed
+                    .into_iter()
+                    .map(|mark| moved(mark, top + gap)),
+            );
+            (top + gap + tall, at + chars(&block.plain()))
+        })
+        .0
+}
+
+/// Lays `block` out between `left` and `right`, from the top. Returns its
+/// height.
+fn one(
+    block: &Block,
+    span: (f32, f32),
+    (size, at): (f32, u32),
+    marks: &mut Vec<Mark>,
+) -> f32 {
+    let body = Style {
+        weight: REGULAR,
+        face: Face::Serif,
+        tone: 0,
+        size,
+    };
+    match block {
+        Block::Heading { text, level } => {
+            let scale = match level {
+                1 | 2 => 34.0 / 30.0,
+                _ => 1.0,
+            };
+            let style = Style {
+                size: size * scale,
+                face: Face::Inter,
+                weight: HEADING,
+                ..body
+            };
+            let room = span.1 - span.0;
+            lines(&pieces(text, style, at, room), span, style, marks)
+        },
+        Block::List { items, ordered } => {
+            list(items, *ordered, span, (size, at), marks)
+        },
+        Block::Code { text, .. } => {
+            let style = Style {
+                tone: TEXT_SECONDARY,
+                ..body
+            };
+            let room = span.1 - span.0;
+            let laid = indented(words(text.trim_end(), style, (at, room)));
+            lines(&laid, span, style, marks)
+        },
+        Block::Unknown(unknown) => {
+            let room = span.1 - span.0;
+            let text = unknown.plain.trim_end();
+            lines(&words(text, body, (at, room)), span, body, marks)
+        },
+        Block::Math(figure) => {
+            let (wide, tall) = scaled(figure, size, span.1 - span.0);
+            let x = span.0 + (span.1 - span.0 - wide).max(0.0) / 2.0;
+            push_figure(marks, figure.object, (x, 0.0, wide, tall));
+            tall
+        },
+        Block::Image(figure) => {
+            let (wide, tall) = scaled(figure, size, span.1 - span.0);
+            push_figure(marks, figure.object, (span.0, 0.0, wide, tall));
+            tall
+        },
+        Block::Table(rows) => table(rows, span, (body, at), marks),
+        Block::Quote(blocks) => {
+            let inner = (span.0 + INDENT * size, span.1);
+            let tall = stack(blocks, inner, (size, at), marks);
+            let bar =
+                Rect::from_xywh(span.0 + 0.3 * size, 0.0, 0.15 * size, tall);
+            marks.extend(bar.map(|area| Mark::Bar {
+                area,
+                tone: LINE_SUBTLE,
+            }));
+            tall
+        },
+        Block::Para(text) => {
+            let room = span.1 - span.0;
+            lines(&pieces(text, body, at, room), span, body, marks)
+        },
+    }
+}
+
+/// Lays out list `items`, numbered if `ordered`, between `left` and
+/// `right`, starting at character `at` of the plain text. Returns its
+/// height.
+fn list(
+    items: &[Vec<Block>],
+    ordered: bool,
+    (left, right): (f32, f32),
+    (size, at): (f32, u32),
+    marks: &mut Vec<Mark>,
+) -> f32 {
+    let inner = (left + HANG * size, right);
+    items
+        .iter()
+        .enumerate()
+        .fold((0.0, at), |(top, at), (n, item)| {
+            let gap = if n == 0 { 0.0 } else { ITEMS * size };
+            let mut placed = Vec::new();
+            let tall = stack(item, inner, (size, at), &mut placed);
+            let marker = match ordered {
+                true => format!("{}.", n + 1),
+                false => "•".to_owned(),
+            };
+            let line = Line::set(Face::Serif, &marker, size, REGULAR);
+            if let Some(path) = line.path {
+                let band = (0.0, line.ascent - line.descent);
+                placed.extend(word(
+                    path,
+                    ((left, line.ascent), band),
+                    (0, None),
+                ));
+            }
+            marks.extend(
+                placed
+                    .into_iter()
+                    .map(|mark| moved(mark, top + gap)),
+            );
+            let item: u32 = item
+                .iter()
+                .map(|block| chars(&block.plain()))
+                .sum();
+            (top + gap + tall, at + item)
+        })
+        .0
+}
+
+/// Lays out table `rows` between `left` and `right`, its cells sharing
+/// the width, a rule under each row, starting at character `at` of the
+/// plain text. Returns its height.
+fn table(
+    rows: &[Vec<Vec<Inline>>],
+    (left, right): (f32, f32),
+    (style, at): (Style, u32),
+    marks: &mut Vec<Mark>,
+) -> f32 {
+    let columns = rows
+        .iter()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let gap = 0.8 * style.size;
+    let wide = (right - left - gap * (columns - 1) as f32) / columns as f32;
+    let starts: Vec<u32> = rows
+        .iter()
+        .flatten()
+        .scan(at, |at, cell| {
+            let start = *at;
+            *at += cell
+                .iter()
+                .map(|run| chars(&run.plain()))
+                .sum::<u32>()
+                + 1;
+            Some(start)
+        })
+        .collect();
+    let mut start = starts.into_iter();
+    rows.iter()
+        .enumerate()
+        .fold(0.0, |top, (n, row)| {
+            let head = Style {
+                weight: if n == 0 { HEAVY } else { style.weight },
+                ..style
+            };
+            let mut placed = Vec::new();
+            let tall =
+                row.iter()
+                    .enumerate()
+                    .fold(0.0f32, |tall, (c, cell)| {
+                        let x = left + c as f32 * (wide + gap);
+                        let at = start.next().unwrap_or(at);
+                        let pieces = pieces(cell, head, at, wide);
+                        tall.max(lines(
+                            &pieces,
+                            (x, x + wide),
+                            head,
+                            &mut placed,
+                        ))
+                    });
+            let below = top + tall + 0.3 * style.size;
+            marks.extend(
+                placed
+                    .into_iter()
+                    .map(|mark| moved(mark, top)),
+            );
+            let rule = Rect::from_xywh(left, below, right - left, 1.0);
+            marks.extend(rule.map(|area| Mark::Bar {
+                area,
+                tone: LINE_SUBTLE,
+            }));
+            below + 0.4 * style.size
+        })
+}
+
+/// `runs` as pieces, set in `style`, emphasis and strength nested, their
+/// characters counted in the plain text from `at`, for lines `room` wide:
+/// a word or a formula wider than that is cut or scaled to fit.
+fn pieces(runs: &[Inline], style: Style, at: u32, room: f32) -> Vec<Piece> {
+    runs.iter()
+        .scan(at, |at, run| {
+            let start = *at;
+            *at += chars(&run.plain());
+            Some((start, run))
+        })
+        .flat_map(|(at, run)| match run {
+            Inline::Math { figure, depth } => {
+                let size = scaled(figure, style.size, room);
+                let depth = depth.0 as f32 * scale(figure, style.size, room);
+                vec![Piece::Figure {
+                    figure: *figure,
+                    depth,
+                    size,
+                }]
+            },
+            Inline::Strong(runs) => {
+                let heavy = Style {
+                    weight: HEAVY,
+                    ..style
+                };
+                pieces(runs, heavy, at, room)
+            },
+            Inline::Emph(runs) => {
+                let face = match style.face {
+                    Face::Serif | Face::Italic => Face::Italic,
+                    face @ (Face::Inter | Face::Math) => face,
+                };
+                pieces(runs, Style { face, ..style }, at, room)
+            },
+            Inline::Code(text) => words(
+                text,
+                Style {
+                    tone: TEXT_SECONDARY,
+                    ..style
+                },
+                (at, room),
+            ),
+            Inline::Unknown(unknown) => {
+                words(&unknown.plain, style, (at, room))
+            },
+            Inline::Text(text) => words(text, style, (at, room)),
+        })
+        .collect()
+}
+
+/// `text` as words and the gaps and breaks between them, its characters
+/// counted in the plain text from `at`, a word wider than `room` cut. A
+/// space's gap is as wide as a space, and a tab's as [`TAB`] spaces.
+fn words(text: &str, style: Style, (at, room): (u32, f32)) -> Vec<Piece> {
+    let set =
+        |text: &str| Line::set(style.face, text, style.size, style.weight);
+    let measure =
+        |text: &str| Line::measure(style.face, text, style.size, style.weight);
+    let space = set(" ").width;
+    let shaped = |(at, part): (u32, &str)| {
+        let word = part.trim_end_matches(GAPS);
+        let gap = part[word.len()..]
+            .chars()
+            .next()
+            .map(|gap| match gap {
+                '\t' => Piece::Space(TAB * space),
+                _ => Piece::Space(space),
+            });
+        cut(word, room, (&set, &measure))
+            .into_iter()
+            .scan(at, |at, (part, line)| {
+                let start = *at;
+                *at += chars(part);
+                let (tone, chars) = (style.tone, (start, *at));
+                Some(Piece::Word { chars, line, tone })
+            })
+            .chain(gap)
+            .collect::<Vec<Piece>>()
+    };
+    text.split('\n')
+        .scan(at, counted)
+        .enumerate()
+        .flat_map(|(n, (at, line))| {
+            let broken = (n > 0).then_some(Piece::Break);
+            let parts = line
+                .split_inclusive(GAPS)
+                .scan(at, |at, part| {
+                    let start = *at;
+                    *at += chars(part);
+                    Some((start, part))
+                })
+                .flat_map(shaped);
+            broken
+                .into_iter()
+                .chain(parts)
+                .collect::<Vec<Piece>>()
+        })
+        .collect()
+}
+
+/// `pieces` with the gaps starting each line made one indent.
+fn indented(pieces: Vec<Piece>) -> Vec<Piece> {
+    pieces
+        .into_iter()
+        .fold(Vec::new(), |mut kept, piece| {
+            let start = matches!(
+                kept.last(),
+                None | Some(Piece::Break | Piece::Indent(_))
+            );
+            match (piece, kept.last_mut()) {
+                (Piece::Space(wide), Some(Piece::Indent(at))) => *at += wide,
+                (Piece::Space(wide), _) if start => {
+                    kept.push(Piece::Indent(wide))
+                },
+                (piece, _) => kept.push(piece),
+            }
+            kept
+        })
+}
+
+/// `word` shaped by `set`, in parts no wider than `room` where it must be
+/// cut: as many characters to each part as fit, one at the least, found
+/// by widths `measure` gives, without drawing them. None if it is empty.
+fn cut<'a, S, M>(
+    word: &'a str,
+    room: f32,
+    (set, measure): (&S, &M),
+) -> Vec<(&'a str, Line)>
+where
+    S: Fn(&str) -> Line,
+    M: Fn(&str) -> f32,
+{
+    let mut rest = word;
+    iter::from_fn(|| {
+        if rest.is_empty() {
+            return None;
+        }
+        let whole = set(rest);
+        if whole.width <= room {
+            return Some((mem::take(&mut rest), whole));
+        }
+        let ends: Vec<usize> = rest
+            .char_indices()
+            .map(|(i, c)| i + c.len_utf8())
+            .collect();
+        let fits = ends
+            .partition_point(|end| measure(&rest[..*end]) <= room)
+            .max(1);
+        let (part, tail) = rest.split_at(ends[fits - 1]);
+        rest = tail;
+        Some((part, set(part)))
+    })
+    .collect()
+}
+
+/// Places `pieces` in lines between `left` and `right`, from the top,
+/// `style` setting the leading. Returns their height.
+fn lines(
+    pieces: &[Piece],
+    (left, right): (f32, f32),
+    style: Style,
+    marks: &mut Vec<Mark>,
+) -> f32 {
+    let leading = LEADING * style.size;
+    let mut rows: Vec<Vec<&Piece>> = vec![Vec::new()];
+    let mut x = 0.0;
+    pieces
+        .chunk_by(|a, b| joined(a) && joined(b))
+        .for_each(|unit| x = add(&mut rows, unit, x, right - left));
+    rows.iter()
+        .enumerate()
+        .fold(0.0, |top, (n, row)| {
+            let (rise, fall) = extent(row, style.size);
+            let baseline = top
+                + rise.max(if n == 0 {
+                    0.8 * style.size
+                } else {
+                    leading - fall
+                });
+            let band = (baseline - rise, baseline + fall);
+            place(row, (left, baseline), band, marks);
+            baseline + fall.max(0.3 * style.size)
+        })
+}
+
+/// Adds `unit`, pieces with no break between them, to the last of `rows`,
+/// which reaches `x`, or to a new row if it is a break or would pass
+/// `room`; a unit wider than the room on its own is added a piece at a
+/// time. A gap that would start a row, or pass the room, is dropped, and
+/// so is an indent left alone on its row.
+/// Returns how far the last row reaches.
+fn add<'a>(
+    rows: &mut Vec<Vec<&'a Piece>>,
+    unit: &'a [Piece],
+    x: f32,
+    room: f32,
+) -> f32 {
+    let wide: f32 = unit.iter().map(width).sum();
+    if wide > room && unit.len() > 1 {
+        return unit
+            .chunks(1)
+            .fold(x, |x, piece| add(rows, piece, x, room));
+    }
+    if matches!(unit, [Piece::Break]) {
+        rows.push(Vec::new());
+        return 0.0;
+    }
+    let start = rows
+        .last()
+        .is_none_or(Vec::is_empty);
+    let full = x + wide > room && !start;
+    if matches!(unit, [Piece::Space(_)]) && (full || start) {
+        return x;
+    }
+    let lone = rows
+        .last()
+        .is_some_and(|row| matches!(row[..], [Piece::Indent(_)]));
+    if full && lone {
+        rows.pop();
+    }
+    if full {
+        rows.push(Vec::new());
+    }
+    if let Some(row) = rows.last_mut() {
+        row.extend(unit);
+    }
+    if full { wide } else { x + wide }
+}
+
+/// Whether `piece` joins the pieces beside it with no break between them:
+/// words and figures, as runs of differing style touch.
+fn joined(piece: &Piece) -> bool {
+    matches!(piece, Piece::Word { .. } | Piece::Figure { .. })
+}
+
+/// Places the pieces of `row` from `left` along `baseline`, the line
+/// spanning `band` from its top to its foot.
+fn place(
+    row: &[&Piece],
+    (left, baseline): (f32, f32),
+    band: (f32, f32),
+    marks: &mut Vec<Mark>,
+) {
+    row.iter().fold(left, |x, piece| {
+        match piece {
+            Piece::Word { line, tone, chars } => {
+                if let Some(path) = line.path.clone() {
+                    let set = ((x, baseline), band);
+                    marks.extend(word(path, set, (*tone, Some(*chars))));
+                }
+            },
+            Piece::Figure {
+                figure,
+                size,
+                depth,
+            } => {
+                let y = baseline + depth - size.1;
+                push_figure(marks, figure.object, (x, y, size.0, size.1));
+            },
+            Piece::Space(_) | Piece::Indent(_) | Piece::Break => {},
+        }
+        x + width(piece)
+    });
+}
+
+/// How far the pieces of `row` rise above the baseline and fall below it.
+fn extent(row: &[&Piece], size: f32) -> (f32, f32) {
+    row.iter().fold(
+        (0.8 * size, 0.25 * size),
+        |(rise, fall), piece| match piece {
+            Piece::Figure { size, depth, .. } => {
+                (rise.max(size.1 - depth), fall.max(*depth))
+            },
+            Piece::Word { line, .. } => {
+                (rise.max(line.ascent), fall.max(-line.descent))
+            },
+            Piece::Space(_) | Piece::Indent(_) | Piece::Break => (rise, fall),
+        },
+    )
+}
+
+/// How wide `piece` is.
+fn width(piece: &Piece) -> f32 {
+    match piece {
+        Piece::Figure { size, .. } => size.0,
+        Piece::Word { line, .. } => line.width,
+        Piece::Space(wide) | Piece::Indent(wide) => *wide,
+        Piece::Break => 0.0,
+    }
+}
+
+/// The size `figure` is drawn at with text `size` pixels to the em, no
+/// wider than `room`.
+fn scaled(figure: &Figure, size: f32, room: f32) -> (f32, f32) {
+    let k = scale(figure, size, room);
+    (
+        figure.width.0 as f32 * k,
+        figure.height.0 as f32 * k,
+    )
+}
+
+/// How many pixels a scaled point of `figure` is drawn as, with text
+/// `size` pixels to the em, the figure no wider than `room`.
+fn scale(figure: &Figure, size: f32, room: f32) -> f32 {
+    let k = size / MEASURE;
+    let wide = figure.width.0 as f32 * k;
+    k * (room / wide.max(1.0)).min(1.0)
+}
+
+/// The word whose outline is `path`, from its baseline's left end, set
+/// there at `at` on a line spanning `line`, in `tone`, being `chars` of
+/// the plain text: its path moved to start at its top left.
+fn word(
+    path: Path,
+    (at, line): ((f32, f32), (f32, f32)),
+    (tone, chars): (u8, Option<(u32, u32)>),
+) -> Option<Mark> {
+    let bounds = path.bounds();
+    let back = Transform::from_translate(-bounds.left(), -bounds.top());
+    let path = Arc::new(path.transform(back)?);
+    let at = (at.0 + bounds.left(), at.1 + bounds.top());
+    Some(Mark::Text {
+        chars,
+        path,
+        line,
+        at,
+        tone,
+    })
+}
+
+/// `part`, which the plain text has from character `at`, with where it
+/// starts; `at` moved past it and the one character that ends it.
+fn counted<'a>(at: &mut u32, part: &'a str) -> Option<(u32, &'a str)> {
+    let start = *at;
+    *at += chars(part) + 1;
+    Some((start, part))
+}
+
+/// How many characters `text` has, as the plain text counts them.
+fn chars(text: &str) -> u32 {
+    text.chars().count() as u32
+}
+
+fn push_figure(
+    marks: &mut Vec<Mark>,
+    object: Hash,
+    (x, y, w, h): (f32, f32, f32, f32),
+) {
+    if let Some(area) = Rect::from_xywh(x, y, w.max(1.0), h.max(1.0)) {
+        marks.push(Mark::Figure { area, object });
+    }
+}
+
+/// `mark` moved `dy` pixels down.
+fn moved(mark: Mark, dy: f32) -> Mark {
+    let shift = |area: Rect| {
+        Rect::from_xywh(
+            area.x(),
+            area.y() + dy,
+            area.width(),
+            area.height(),
+        )
+        .unwrap_or(area)
+    };
+    match mark {
+        Mark::Text {
+            chars,
+            path,
+            line,
+            at,
+            tone,
+        } => Mark::Text {
+            line: (line.0 + dy, line.1 + dy),
+            at: (at.0, at.1 + dy),
+            chars,
+            path,
+            tone,
+        },
+        Mark::Figure { area, object } => Mark::Figure {
+            area: shift(area),
+            object,
+        },
+        Mark::Bar { area, tone } => Mark::Bar {
+            area: shift(area),
+            tone,
+        },
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_core::geom::Sp;
+
+    use std::slice;
+
+    fn text(words: &str) -> Inline {
+        Inline::Text(words.into())
+    }
+
+    /// Each run of text in `flow` that `blocks` says, where it starts, and
+    /// how far right it reaches.
+    fn words(blocks: &[Block], flow: &Flow) -> Vec<(f32, String, f32)> {
+        let plain: String = blocks
+            .iter()
+            .map(Block::plain)
+            .collect();
+        let plain: Vec<char> = plain.chars().collect();
+        flow.marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Text {
+                    at, chars, path, ..
+                } => {
+                    let (from, to) = (*chars)?;
+                    let said = &plain[from as usize..to as usize];
+                    let right = at.0 + path.bounds().right();
+                    Some((at.0, said.iter().collect(), right))
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn texts(flow: &Flow) -> Vec<(f32, f32)> {
+        flow.marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Text { at, .. } => Some(*at),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_comma_after_emphasis_never_starts_a_line() {
+        let runs: Vec<Inline> = (0..60)
+            .flat_map(|n| {
+                [
+                    text(&format!("word{n} ")),
+                    Inline::Emph(vec![text("stressed")]),
+                    text(", "),
+                ]
+            })
+            .collect();
+        let blocks = vec![Block::Para(runs)];
+        let laid = flow(&blocks, 1220.0, 30.0);
+        let starts: Vec<String> = words(&blocks, &laid)
+            .into_iter()
+            .filter(|(x, ..)| *x < 5.0)
+            .map(|(_, word, _)| word)
+            .collect();
+        assert!(starts.len() > 3, "several lines: {starts:?}");
+        assert!(
+            !starts
+                .iter()
+                .any(|start| start == ","),
+            "{starts:?}"
+        );
+    }
+
+    #[test]
+    fn a_formula_scaled_to_fit_sinks_by_its_scaled_depth() {
+        let em = 65_536.0 * 12.0;
+        let figure = Figure {
+            object: Hash::of(b"svg"),
+            height: Sp((em * 2.0) as i64),
+            width: Sp((em * 200.0) as i64),
+        };
+        let depth = Sp(em as i64);
+        let blocks = vec![Block::Para(vec![Inline::Math { depth, figure }])];
+        let laid = flow(&blocks, 1220.0, 30.0);
+        let area = laid
+            .marks
+            .iter()
+            .find_map(|mark| match mark {
+                Mark::Figure { area, .. } => Some(*area),
+                _ => None,
+            })
+            .unwrap();
+        let fit = area.width() / (30.0 * 200.0);
+        let sunk = area.bottom() - 24.0;
+        assert!(fit < 0.25, "scaled to fit: {fit}");
+        assert!((sunk - 30.0 * fit).abs() < 1.0, "sinks {sunk}");
+    }
+
+    #[test]
+    fn an_indent_is_dropped_rather_than_left_alone_on_a_row() {
+        let code = format!("        {}", "x".repeat(66));
+        let blocks = vec![Block::Code {
+            lang: String::new(),
+            text: code,
+        }];
+        let laid = flow(&blocks, 1220.0, 30.0);
+        let xs = texts(&laid);
+        assert_eq!(xs.len(), 1, "one word: {xs:?}");
+        assert!(xs[0].0 < 5.0, "at the start of its row");
+        assert!(laid.height < 50.0, "one row: {}", laid.height);
+    }
+
+    #[test]
+    fn code_keeps_its_indents_and_a_tab_is_a_gap_four_spaces_wide() {
+        let code = "fn f() {\n    let x;\n\tx\n}";
+        let blocks = vec![Block::Code {
+            lang: String::new(),
+            text: code.into(),
+        }];
+        let laid = flow(&blocks, 1220.0, 30.0);
+        let words = words(&blocks, &laid);
+        let said: Vec<&str> = words
+            .iter()
+            .map(|(_, word, _)| word.as_str())
+            .collect();
+        assert_eq!(said, ["fn", "f()", "{", "let", "x;", "x", "}"]);
+        let space = Line::set(Face::Serif, " ", 30.0, REGULAR).width;
+        let indent = words[3].0 - words[0].0;
+        assert!(
+            (indent - 4.0 * space).abs() < 1.0,
+            "four spaces: {indent}"
+        );
+        let tab = words[5].0 - words[3].0;
+        assert!(
+            tab.abs() < 2.0,
+            "a tab is four spaces, but for the ink"
+        );
+        let prose = vec![Block::Para(vec![text("a\tb")])];
+        let xs = texts(&flow(&prose, 1220.0, 30.0));
+        assert_eq!(xs.len(), 2, "nothing drawn for the tab");
+        assert!(xs[1].0 - xs[0].0 > 4.0 * space, "a wide gap");
+    }
+
+    #[test]
+    fn each_word_knows_its_characters_in_the_plain_text() {
+        let figure = Figure {
+            object: Hash::of(b"svg"),
+            height: Sp(40),
+            width: Sp(90),
+        };
+        let blocks = vec![
+            Block::Heading {
+                text: vec![text("Answer")],
+                level: 2,
+            },
+            Block::Para(vec![
+                text("It is "),
+                Inline::Math {
+                    depth: Sp(8),
+                    figure,
+                },
+                Inline::Emph(vec![text(", roughly.")]),
+            ]),
+            Block::List {
+                items: vec![
+                    vec![Block::Para(vec![text("one")])],
+                    vec![Block::Para(vec![text("two")])],
+                ],
+                ordered: false,
+            },
+        ];
+        let laid = flow(&blocks, 800.0, 30.0);
+        let words: Vec<String> = words(&blocks, &laid)
+            .into_iter()
+            .map(|(_, word, _)| word)
+            .collect();
+        assert_eq!(
+            words,
+            [
+                "Answer", "It", "is", ",", "roughly.", "one", "two"
+            ],
+            "each word reads back from the plain text"
+        );
+    }
+
+    #[test]
+    fn a_paragraph_breaks_into_lines_within_its_width() {
+        let para = Block::Para(vec![text(
+            "one two three four five six seven eight nine ten",
+        )]);
+        let wide = flow(slice::from_ref(&para), 2000.0, 20.0);
+        let narrow = flow(&[para], 150.0, 20.0);
+        let lines = |flow: &Flow| {
+            let mut ys: Vec<f32> = texts(flow)
+                .iter()
+                .map(|(_, y)| *y)
+                .collect();
+            ys.sort_by(f32::total_cmp);
+            let starts = ys
+                .windows(2)
+                .filter(|pair| pair[1] - pair[0] > 10.0);
+            1 + starts.count()
+        };
+        assert_eq!(lines(&wide), 1);
+        assert!(lines(&narrow) >= 4, "{} lines", lines(&narrow));
+        assert!(
+            texts(&narrow)
+                .iter()
+                .all(|(x, _)| *x < 150.0)
+        );
+        assert!(narrow.height > wide.height);
+    }
+
+    #[test]
+    fn a_word_wider_than_the_column_is_cut_to_fit() {
+        let url = format!("https://example.org/{}", "segment/".repeat(30));
+        let said = format!("see {url} here");
+        let blocks = vec![Block::Para(vec![text(&said)])];
+        let words = words(&blocks, &flow(&blocks, 300.0, 20.0));
+        assert!(words.len() > 3, "the address in parts");
+        assert!(
+            words
+                .iter()
+                .all(|(_, _, right)| *right <= 300.5),
+            "{words:?}"
+        );
+        let read: String = words
+            .into_iter()
+            .map(|(_, word, _)| word)
+            .collect();
+        assert_eq!(
+            read,
+            format!("see{url}here"),
+            "every character, once"
+        );
+    }
+
+    #[test]
+    fn blocks_stack_and_figures_sit_on_the_line() {
+        let figure = Figure {
+            object: Hash::of(b"svg"),
+            height: Sp(12 * 65_536),
+            width: Sp(24 * 65_536),
+        };
+        let blocks = vec![
+            Block::Heading {
+                text: vec![text("Title")],
+                level: 1,
+            },
+            Block::Para(vec![
+                text("Let"),
+                Inline::Math {
+                    depth: Sp(3 * 65_536),
+                    figure,
+                },
+                text("be."),
+            ]),
+            Block::Quote(vec![Block::Para(vec![text("quoted")])]),
+            Block::List {
+                items: vec![vec![Block::Para(vec![text("a")])]],
+                ordered: true,
+            },
+        ];
+        let laid = flow(&blocks, 800.0, 24.0);
+        let ys: Vec<f32> = texts(&laid)
+            .iter()
+            .map(|(_, y)| *y)
+            .collect();
+        assert!(
+            ys.windows(2)
+                .all(|pair| pair[1] >= pair[0] - 12.0),
+            "words go down, block by block: {ys:?}"
+        );
+        let figure = laid
+            .marks
+            .iter()
+            .find_map(|mark| match mark {
+                Mark::Figure { area, .. } => Some(*area),
+                _ => None,
+            });
+        let area = figure.unwrap();
+        assert!(
+            (area.width() - 48.0).abs() < 0.5,
+            "twice the em, as 24 is 12"
+        );
+        let baseline = laid
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Text { at, path, .. } => {
+                    Some(at.1 + path.bounds().height())
+                },
+                _ => None,
+            })
+            .nth(1)
+            .unwrap();
+        assert!(
+            (area.bottom() - baseline - 6.0).abs() < 1.0,
+            "its depth below the line of \"Let\", which has no descender"
+        );
+        let bars = laid
+            .marks
+            .iter()
+            .filter(|mark| matches!(mark, Mark::Bar { .. }))
+            .count();
+        assert_eq!(bars, 1, "the quote's");
+    }
+}

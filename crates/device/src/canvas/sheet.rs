@@ -1,0 +1,1212 @@
+//! # Sheet Module
+//!
+//! What the desk holds of the note on it, put down together when the note
+//! is left: the note and where it stands in the store, the kind of paper
+//! it is, the past version on view, the card over it, what is chosen on
+//! it, and the links that lead to it, gathered by region. Everything the
+//! note does that needs none of the desk's instruments is done here: how
+//! it is seen and moved through; its store bookkeeping, every edit
+//! journaled as it is made and the note checkpointed after a quiet minute
+//! and whenever it is left (a new note reaches the store only with its
+//! first edit), and its versions, minted, shown read-only and forked; its
+//! links and their regions; and choosing, capturing and editing ink.
+
+use stepanova_core::capture;
+use stepanova_core::capture::Source;
+use stepanova_core::digest::Print;
+use stepanova_core::digest::digest;
+use stepanova_core::edit::Edit;
+use stepanova_core::geom;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Raster;
+use stepanova_core::glyph::Stroke;
+use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash as Digest;
+use stepanova_core::link;
+use stepanova_core::link::Key;
+use stepanova_core::link::Link;
+use stepanova_core::meta::Change;
+use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
+use stepanova_core::path::Selector;
+use stepanova_core::portal::Origin;
+use stepanova_core::portal::Stamped;
+use stepanova_core::session;
+use stepanova_core::session::Answer;
+use stepanova_core::session::Asked;
+use stepanova_core::version;
+use stepanova_core::version::Bump;
+use stepanova_core::wire::JobState;
+use tiny_skia::Pixmap;
+
+use std::time::Duration;
+use std::time::Instant;
+
+use crate::canvas::note::Note;
+use crate::canvas::panels::Access;
+use crate::canvas::panels::Paging;
+use crate::canvas::panels::Rubber;
+use crate::canvas::paper::Paper;
+use crate::canvas::preview;
+use crate::canvas::selection::Selection;
+use crate::canvas::session::Heard;
+use crate::canvas::session::Turns;
+use crate::os::clock::day;
+use crate::os::clock::stamp;
+use crate::os::random::fresh;
+use crate::overlay::destinations;
+use crate::overlay::destinations::Ask as Lead;
+use crate::overlay::destinations::Destinations;
+use crate::overlay::outline;
+use crate::overlay::versions::Timeline;
+use crate::overlay::versions::Versions;
+use crate::ports::Arrival;
+use crate::ports::Cmd;
+use crate::ports::Loaded;
+use crate::ports::Location;
+use crate::ports::Minting;
+use crate::ports::Outcome;
+use crate::ports::Ports;
+use crate::reader::worker::Done;
+use crate::ui::geom::Area;
+use crate::ui::geom::Point;
+use crate::ui::ink::Shape;
+use crate::ui::paint::Class;
+use crate::ui::paint::Strip;
+use crate::ui::viewport::Viewport;
+
+/* CONSTANTS */
+
+const QUIET: Duration = Duration::from_secs(60);
+const DPI: f32 = 229.0 / 72.0;
+
+/* ENUMERATIONS */
+
+/// The card open over the note, if any: one at a time, each closed by its
+/// close button, a tap outside it, or leaving the note.
+pub(super) enum Card {
+    Destinations(Destinations),
+    Versions(Versions),
+    /// The outline, from its first entry shown, once scrolled.
+    Outline(Option<usize>),
+}
+
+/* API STRUCTURES */
+
+/// What the desk holds of the note on it, all of it put down together when
+/// the note is left: the note and its entry, the past version on view, the
+/// kind of paper it is, the card over it, what is chosen on it, the links
+/// that lead to it, how many of its edits, and what heard of its questions,
+/// a session's turns were last arranged with, and what of it is on view.
+#[derive(Default)]
+pub(super) struct Sheet {
+    pub(super) arrivals: Vec<Arrival>,
+    pub(super) chosen: Option<Selection>,
+    pub(super) regions: Vec<Region>,
+    pub(super) card: Option<Card>,
+    pub(super) viewing: Viewing,
+    pub(super) arranged: u64,
+    pub(super) heard: Heard,
+    pub(super) paper: Paper,
+    pub(super) entry: Entry,
+    pub(super) note: Note,
+}
+
+/// What of the note is on view: nothing, as no note is open; its working
+/// copy; a past version, read-only, in its place; or a past version of a
+/// note with no working copy, gone.
+#[derive(Default)]
+pub(super) enum Viewing {
+    #[default]
+    Closed,
+    Working,
+    Past(Past),
+    Ghost(Past),
+}
+
+/// A past version on view, read-only, in place of the working copy: what
+/// checkpoint `head` holds.
+pub(super) struct Past {
+    pub(super) paper: Option<Paper>,
+    pub(super) head: Digest,
+    pub(super) note: Note,
+}
+
+/// Where the open note stands in the store.
+pub(super) struct Entry {
+    pub(super) print: Option<(u64, Print)>,
+    pub(super) edited: Option<Instant>,
+    pub(super) doc: Option<DocID>,
+    pub(super) blank: Doc,
+    pub(super) meta: Meta,
+    pub(super) saved: u64,
+    pub(super) seq: u64,
+}
+
+/// A region of the note that links lead to: their shared key, where the
+/// region lies in document space, and the links, newest first.
+pub(super) struct Region {
+    pub(super) arrivals: Vec<Arrival>,
+    pub(super) rect: geom::Rect,
+    pub(super) key: Key,
+}
+
+/* STRUCTURES */
+
+/// What a capture is taken over: the shape in the space of what it was
+/// chosen from, and what lies under it, if anything: a page's raster, with
+/// its image.
+struct Ground {
+    image: Option<Pixmap>,
+    under: Option<Body>,
+    shape: geom::Shape,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Sheet {
+    /// Fetches the images the note on view's rasters show and it lacks, and
+    /// asks for the pages the open PDF shows in `frame` and is missing.
+    pub(super) fn prepare(&mut self, frame: Area, ports: &Ports) {
+        match self.viewing.past_mut() {
+            Some(past) => past.note.develop(ports),
+            None => self.note.develop(ports),
+        }
+        let view = self.note.view();
+        self.paper
+            .prepare(&view, frame, ports);
+        let past = self.viewing.past_mut();
+        if let Some(paper) = past.and_then(|past| past.paper.as_mut()) {
+            paper.prepare(&view, frame, ports);
+        }
+    }
+
+    /// Arranges a session's turns anew, with what is `heard` of its
+    /// questions, if its note or that changed since they were last
+    /// arranged: the area to repaint, if any box moved or grew.
+    pub(super) fn arrange(&mut self, heard: &Heard) -> Option<(Area, Class)> {
+        let edits = self.note.edits();
+        let Paper::Session(turns) = &mut self.paper else {
+            return None;
+        };
+        if self.arranged == edits && self.heard == *heard {
+            return None;
+        }
+        (self.arranged, self.heard) = (edits, heard.clone());
+        let fresh = Turns::new(self.note.doc(), Some(&*turns), heard)?;
+        if fresh == *turns {
+            return None;
+        }
+        let area = turns.change(&fresh, &self.note.view());
+        self.note.arrange(fresh.shared());
+        *turns = fresh;
+        Some((area, Class::Ui))
+    }
+
+    /// Ends an eraser contact, closing its undo step.
+    pub(super) fn lift(&mut self) {
+        self.note.lift();
+    }
+
+    /// Scrolls the card over the note, if it scrolls, after a drag of `dy`
+    /// pixels down on a `size` screen; the note itself moves with two
+    /// fingers.
+    pub(super) fn drag(&mut self, dy: i32, size: (i32, i32)) {
+        let card = match self.card.take() {
+            Some(Card::Versions(mut versions)) => {
+                versions.drag(dy, size, &self.timeline());
+                Some(Card::Versions(versions))
+            },
+            Some(Card::Outline(first)) => {
+                Some(Card::Outline(self.scrolled(first, dy, size)))
+            },
+            other => other,
+        };
+        self.card = card;
+    }
+
+    /// The outline's first entry shown after a drag of `dy` pixels down on
+    /// a `size` screen, from `first`.
+    fn scrolled(
+        &self,
+        first: Option<usize>,
+        dy: i32,
+        size: (i32, i32),
+    ) -> Option<usize> {
+        let Some(reading) = self.paper.book() else {
+            return first;
+        };
+        let page = reading.current(&self.note.view());
+        let read = (reading.contents(), page);
+        Some(outline::scrolled(read, size, (first, dy)))
+    }
+
+    /// What two fingers moving from `from` to `to` would do, on a `size`
+    /// screen, were they lifted: drawing closer, what will fill the screen,
+    /// and otherwise where the page between them would land, a book's page
+    /// or a session's turn, or a note's screenful; none while a card is
+    /// over the note.
+    pub(super) fn landing(
+        &self,
+        from: [Point; 2],
+        to: [Point; 2],
+        size: (i32, i32),
+    ) -> Option<Area> {
+        if self.card.is_some() {
+            return None;
+        }
+        let now = self.note.view();
+        let then = now.pinch(from, to);
+        let between = Point::new(
+            (from[0].x + from[1].x) / 2,
+            (from[0].y + from[1].y) / 2,
+        );
+        let paper = self
+            .viewing
+            .past()
+            .and_then(|past| past.paper.as_ref())
+            .unwrap_or(&self.paper);
+        let last = Point::new(size.0 - 1, size.1 - 1);
+        if then.zoom() > now.zoom() {
+            let (a, b) = (
+                now.px(then.sp(Point::new(0, 0))),
+                now.px(then.sp(last)),
+            );
+            return Some(Area::new(a.x, a.y, b.x, b.y));
+        }
+        let (min, max) = match paper.layout() {
+            Some(layout) => {
+                let id = layout.at(now.sp(between))?;
+                let min = layout.offset(id)?;
+                let (w, h) = layout.size(id)?;
+                (min, geom::Point::new(min.x + w, min.y + h))
+            },
+            None => (now.sp(Point::new(0, 0)), now.sp(last)),
+        };
+        let (a, b) = (then.px(min), then.px(max));
+        Some(Area::new(a.x, a.y, b.x, b.y))
+    }
+
+    /// Moves the view after a pinch, unless a card is over the note.
+    /// Returns whether it changed.
+    pub(super) fn pinch(
+        &mut self,
+        from: [Point; 2],
+        to: [Point; 2],
+        ports: &Ports,
+    ) -> bool {
+        if self.card.is_some() {
+            return false;
+        }
+        let view = self.note.view().pinch(from, to);
+        if view == self.note.view() {
+            return false;
+        }
+        self.look(view);
+        ports.show(Cmd::Viewport(view));
+        true
+    }
+
+    /// Sees the note on a screen now `to` wide where it was `from`: a book
+    /// or a session, whose pages have a width, as much of it across as
+    /// before, and a note at the scale it is written at.
+    pub(super) fn widen(&mut self, from: i32, to: i32) {
+        if matches!(self.paper, Paper::Note) {
+            return;
+        }
+        self.look(self.note.view().across(from, to));
+    }
+
+    /// Paints over the strip a book's pages, or a session's ground and
+    /// boxes, then stamps the strokes.
+    pub(super) fn paint(&self, strip: &mut Strip) {
+        let view = self.note.view();
+        let past = self.viewing.past();
+        past.and_then(|past| past.paper.as_ref())
+            .unwrap_or(&self.paper)
+            .paint(&view, strip);
+        let px = &mut strip.pixels();
+        self.shown().paint(px);
+        if let Some(outline) = self
+            .chosen
+            .as_ref()
+            .and_then(|chosen| chosen.outline(&view))
+        {
+            outline.paint(px);
+        }
+    }
+
+    /// For a PDF, the page being read, from 1, and how many there are.
+    pub(super) fn paging(&self) -> Option<(usize, usize)> {
+        let reading = self.paper.book()?;
+        let current = reading.current(&self.note.view());
+        Some((current + 1, reading.layout().len()))
+    }
+
+    /// Shows the page a paging item goes to, if that moves the view the
+    /// item's way.
+    pub(super) fn turn(
+        &mut self,
+        turn: Paging,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        let view = self.note.view();
+        let reading = self.paper.book()?;
+        let n = reading.turn(&view, turn)?;
+        let view = reading.reach(&view, n)?;
+        Some(self.go(view, ports, size))
+    }
+
+    /// Moves to `view` at once, repainting the whole `size` screen.
+    fn go(
+        &mut self,
+        view: Viewport,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> (Area, Class) {
+        self.look(view);
+        ports.show(Cmd::Viewport(view));
+        (Area::sized(0, 0, size.0, size.1), Class::Page)
+    }
+
+    /// What may be done to the note on view.
+    pub(super) fn access(&self) -> Access {
+        match (&self.viewing, self.entry.meta.locked) {
+            (Viewing::Past(past) | Viewing::Ghost(past), _) => {
+                Access::Past(past.head)
+            },
+            (Viewing::Working, true) => Access::Locked,
+            (Viewing::Working, false) => Access::Write,
+            (Viewing::Closed, _) => Access::Closed,
+        }
+    }
+
+    /// Moves the view of the working copy, and of the past version on
+    /// view, if any.
+    pub(super) fn look(&mut self, view: Viewport) {
+        self.note.look(view);
+        if let Some(past) = self.viewing.past_mut() {
+            past.note.look(view);
+        }
+    }
+
+    /// The note on view: the past version, or else the working copy.
+    pub(super) fn shown(&self) -> &Note {
+        self.viewing
+            .past()
+            .map_or(&self.note, |past| &past.note)
+    }
+
+    /// Whether `head` is the version on view, or the working copy is if
+    /// none.
+    pub(super) fn shows(&self, head: Option<Digest>) -> bool {
+        self.viewing
+            .past()
+            .map(|past| past.head)
+            == head
+    }
+}
+
+impl Viewing {
+    /// The past version on view, if one is.
+    pub(super) fn past(&self) -> Option<&Past> {
+        match self {
+            Viewing::Past(past) | Viewing::Ghost(past) => Some(past),
+            Viewing::Working | Viewing::Closed => None,
+        }
+    }
+
+    /// The past version on view, if one is, to change.
+    pub(super) fn past_mut(&mut self) -> Option<&mut Past> {
+        match self {
+            Viewing::Past(past) | Viewing::Ghost(past) => Some(past),
+            Viewing::Working | Viewing::Closed => None,
+        }
+    }
+
+    /// Whether a note is open.
+    pub(super) fn open(&self) -> bool {
+        !matches!(self, Viewing::Closed)
+    }
+
+    /// Whether the note has no working copy.
+    pub(super) fn gone(&self) -> bool {
+        matches!(self, Viewing::Ghost(_))
+    }
+}
+
+/* Utilities for Sheet: the store and versions */
+
+impl Sheet {
+    /// Whether `doc` is the note on the desk.
+    pub(super) fn holds(&self, doc: DocID) -> bool {
+        self.viewing.open() && self.entry.doc == Some(doc)
+    }
+
+    /// Ends question `asked` of the session on the desk as `state` says
+    /// its job ended, journaled: its answer placed, or its turn returned
+    /// to its cutoff. Returns the area to repaint, if anything changed.
+    pub(super) fn answered(
+        &mut self,
+        asked: &Asked,
+        state: JobState,
+        ports: &Ports,
+    ) -> Option<(Area, Class)> {
+        let doc = self.note.doc();
+        let edit = session::settle(doc, asked, state.ended()?)?;
+        let area = self.note.apply(&edit)?;
+        self.save(ports);
+        Some((area, Class::Ui))
+    }
+
+    /// The latest version of the working copy, minted first as a patch if
+    /// the copy changed since.
+    fn latest(&mut self, ports: &Ports) -> Option<Stamped> {
+        self.save(ports);
+        let print = self.entry.print(self.note.doc())?;
+        if !version::fresh(&print, &self.entry.meta.mints) {
+            self.mint(Bump::Patch, "Linked".into(), ports);
+        }
+        let mint = self.entry.meta.mints.last()?;
+        let current = version::fresh(&print, &self.entry.meta.mints);
+        current.then_some(Stamped {
+            number: mint.number,
+            head: mint.head,
+        })
+    }
+
+    /// Takes back the session's question waiting for its answer, its turn
+    /// returned to its cutoff.
+    pub(super) fn retract(&mut self, ports: &Ports) -> Option<(Area, Class)> {
+        let (_, edit) = session::withdraw(self.note.doc())?;
+        let area = self.note.apply(&edit)?;
+        self.save(ports);
+        ports.retract();
+        Some((area, Class::Ui))
+    }
+
+    /// Sends the edits made since the last call to the journal, creating the
+    /// note in the store with its first edit.
+    pub(super) fn save(&mut self, ports: &Ports) {
+        let edits = self.note.drain();
+        if edits.is_empty() {
+            return;
+        }
+        let held = !self.entry.meta.links.is_empty();
+        let relinked = edits
+            .iter()
+            .any(|edit| relinks(edit, held));
+        if relinked {
+            self.entry.meta.links = Link::all(self.note.doc());
+            self.regroup();
+        }
+        self.entry.journal(edits, ports);
+        if let (true, Some(doc)) = (relinked, self.entry.doc) {
+            let links = self.entry.meta.links.clone();
+            ports.change(doc, vec![Change::Links(links)]);
+        }
+    }
+
+    /// When the note will have been quiet long enough to checkpoint.
+    pub(super) fn due(&self) -> Option<Instant> {
+        self.entry.due()
+    }
+
+    /// Checkpoints the note if it has been quiet for a minute.
+    pub(super) fn idle(&mut self, ports: &Ports) {
+        if self.entry.quiet() {
+            self.checkpoint(ports);
+        }
+    }
+
+    /// The open document, once it is in the store.
+    pub(super) fn doc(&self) -> Option<DocID> {
+        self.entry.doc
+    }
+
+    /// Opens the Versions overlay, journaling first, and digests the
+    /// working copy so it shows whether that changed since the latest
+    /// version.
+    pub(super) fn versions(&mut self, ports: &Ports) {
+        self.save(ports);
+        self.entry.print(self.note.doc());
+        self.card = Some(Card::Versions(Versions::default()));
+    }
+
+    /// The document's history, as the Versions overlay shows it.
+    pub(super) fn timeline(&self) -> Timeline<'_> {
+        let mints = &self.entry.meta.mints;
+        let changed = self
+            .entry
+            .print
+            .is_some_and(|(_, print)| !version::fresh(&print, mints));
+        Timeline {
+            past: self
+                .viewing
+                .past()
+                .and_then(|past| {
+                    mints
+                        .iter()
+                        .position(|mint| mint.head == past.head)
+                }),
+            title: &self.entry.meta.title,
+            gone: self.viewing.gone(),
+            changed,
+            mints,
+        }
+    }
+
+    /// Mints the working copy as it stands, unless that is the latest
+    /// version already.
+    pub(super) fn mint(&mut self, bump: Bump, message: String, ports: &Ports) {
+        self.save(ports);
+        let content = self.note.doc();
+        let print = self.entry.print(content);
+        let (Some(doc), Some(print)) = (self.entry.doc, print) else {
+            return;
+        };
+        if version::fresh(&print, &self.entry.meta.mints) {
+            return;
+        }
+        let minting = Minting {
+            tree: content.tree(),
+            next: content.next(),
+            seq: self.entry.seq,
+            message,
+            print,
+            bump,
+        };
+        let Some(mints) = ports.mint(doc, minting) else {
+            return;
+        };
+        self.entry.meta.mints = mints;
+        self.entry.kept();
+    }
+
+    /// Forks the note on view, the version or the working copy as it
+    /// stands, into a new document with no history; a question waiting in
+    /// it returns to its cut in the copy, which asks nothing of its own.
+    /// Returns it and its entry, or nothing if the store could not write it.
+    pub(super) fn fork(&self, ports: &Ports) -> Option<(DocID, Meta)> {
+        let mut copy = self.shown().doc().clone();
+        if let Some((_, waiting)) = session::withdraw(&copy) {
+            copy.apply(&waiting).ok()?;
+        }
+        let content = &copy;
+        let (source, now) = (&self.entry.meta, stamp());
+        let meta = Meta {
+            links: Link::all(content),
+            ..source.copy(format!("{}, {}", source.title, day(now)), now)
+        };
+        let doc = fresh();
+        ports.fork(doc, meta.clone(), content.tree(), content.next())?;
+        Some((doc, meta))
+    }
+
+    pub(super) fn checkpoint(&mut self, ports: &Ports) {
+        self.note.lift();
+        self.save(ports);
+        self.entry
+            .checkpoint(self.note.doc(), ports);
+    }
+}
+
+/* Utilities for Sheet: links and their regions */
+
+impl Sheet {
+    /// Takes `arrivals` as the links other documents hold to this one,
+    /// each with the document holding it.
+    pub(super) fn arrive(&mut self, arrivals: Vec<Arrival>) {
+        self.arrivals = arrivals;
+        self.regroup();
+    }
+
+    /// Gathers the links that lead to the note, from other documents and
+    /// from this one, by the region they lead to, newest first, each
+    /// region placed in document space.
+    fn regroup(&mut self) {
+        let Some(doc) = self.entry.doc else {
+            self.regions = Vec::new();
+            return;
+        };
+        let meta = &self.entry.meta;
+        let (title, root) = (&meta.title, meta.root);
+        let own = self
+            .entry
+            .meta
+            .links
+            .iter()
+            .filter(|link| link.path.doc == doc)
+            .map(|link| Arrival {
+                title: title.clone(),
+                link: link.clone(),
+                from: doc,
+                root,
+            });
+        let all: Vec<Arrival> = self
+            .arrivals
+            .iter()
+            .cloned()
+            .chain(own)
+            .collect();
+        self.regions = link::groups(all, |arrival| &arrival.link)
+            .into_iter()
+            .filter_map(|(key, arrivals)| {
+                let path = &arrivals.first()?.link.path;
+                let Selector::Shape(shape) = &path.sel else {
+                    return None;
+                };
+                let rect = shape
+                    .bounds()
+                    .moved(self.corner(key.leaf)?);
+                Some(Region {
+                    arrivals,
+                    rect,
+                    key,
+                })
+            })
+            .collect();
+    }
+
+    /// The region links lead to under `key`, if the note has one that
+    /// still holds what they took.
+    pub(super) fn region(&self, key: Key) -> Option<&Region> {
+        self.live()
+            .find(|region| region.key == key)
+    }
+
+    /// The regions links lead to that, in the note on view, still hold
+    /// what the links took: a page always does; elsewhere, once every
+    /// glyph a region covered is deleted, its links lead to nothing there,
+    /// and it shows no more.
+    pub(super) fn live(&self) -> impl Iterator<Item = &Region> {
+        let note = self.shown();
+        let (doc, view) = (note.doc(), note.view());
+        self.regions
+            .iter()
+            .filter(move |region| {
+                let page = region.key.leaf.number().is_some();
+                let shape = region
+                    .arrivals
+                    .first()
+                    .map(|arrival| &arrival.link.path.sel);
+                let (min, max) =
+                    (view.px(region.rect.min), view.px(region.rect.max));
+                let area = Area::new(min.x, min.y, max.x, max.y);
+                let held = |shape: &geom::Shape| {
+                    doc.kids(region.key.leaf)
+                        .iter()
+                        .filter(|kid| note.near(**kid, area))
+                        .any(|kid| capture::covered(doc, *kid, shape))
+                };
+                match shape {
+                    Some(Selector::Shape(shape)) => page || held(shape),
+                    _ => true,
+                }
+            })
+    }
+
+    /// Applies a tap on the card of a region's destinations.
+    pub(super) fn lead(&mut self, id: destinations::Id) -> Outcome {
+        let Some(Card::Destinations(card)) = &mut self.card else {
+            return Outcome::Drawn(None);
+        };
+        let key = card.key;
+        let arrivals = self
+            .regions
+            .iter()
+            .find(|region| region.key == key)
+            .map_or(&[][..], |region| &region.arrivals);
+        match card.tap(id, arrivals.len()) {
+            Lead::Go(n) => {
+                let to = arrivals.get(n).map(reach);
+                self.card = None;
+                to.unwrap_or(Outcome::Drawn(None))
+            },
+            Lead::Close => {
+                self.card = None;
+                Outcome::Drawn(None)
+            },
+            Lead::Nothing => Outcome::Drawn(None),
+        }
+    }
+
+    /// Where link `id` on view came from.
+    pub(super) fn origin(&self, id: GlyphID) -> Option<Origin> {
+        match self.shown().doc().body(id) {
+            Some(Body::Portal(portal)) => Some(portal.origin.clone()),
+            _ => None,
+        }
+    }
+
+    /// Where the space of glyph `owner` starts in the note's: the origin
+    /// for the root, a page's corner for a page.
+    pub(super) fn corner(&self, owner: GlyphID) -> Option<geom::Point> {
+        if owner == GlyphID::ROOT {
+            return Some(geom::Point::default());
+        }
+        self.shown()
+            .layout()?
+            .offset(owner)
+    }
+
+    /// Scrolls the note so that `region`, in the space of the glyph it lies
+    /// in, sits in the middle of a `size` screen, or at its top if it is
+    /// taller; sideways too, if it is not already across the screen.
+    pub(super) fn bring(
+        &mut self,
+        (owner, region): (GlyphID, geom::Rect),
+        ports: &Ports,
+        size: (i32, i32),
+    ) {
+        let Some(corner) = self.corner(owner) else {
+            return;
+        };
+        let region = region.moved(corner);
+        let view = self.note.view();
+        let (wide, tall) = (
+            view.length(region.max.x - region.min.x),
+            view.length(region.max.y - region.min.y),
+        );
+        let row = ((size.1 - tall) / 2).max(0);
+        let view = view.top(region.min.y, row);
+        let (from, to) = (view.px(region.min).x, view.px(region.max).x);
+        let view = match from >= 0 && to < size.0 {
+            true => view,
+            false => view.left(region.min.x, ((size.0 - wide) / 2).max(0)),
+        };
+        self.go(view, ports, size);
+    }
+}
+
+/* Utilities for Sheet: choosing and capturing */
+
+impl Sheet {
+    /// A portal of what is chosen, linked if `linked`, stamped with the
+    /// version it comes from: the past version on view; for a link, the
+    /// latest version, minted first if the note changed since; for a copy,
+    /// a checkpoint taken now under the latest version's number. With it,
+    /// the image of the page it holds, if it was taken from one.
+    pub(super) fn capture(
+        &mut self,
+        chosen: &Selection,
+        linked: bool,
+        ports: &Ports,
+    ) -> Option<(Tree, Option<Pixmap>)> {
+        let doc = self.entry.doc?;
+        let ground = self.ground(chosen, ports)?;
+        let mints = &self.entry.meta.mints;
+        let version = match self.viewing.past() {
+            Some(past) => {
+                let mint = mints
+                    .iter()
+                    .find(|mint| mint.head == past.head)?;
+                Stamped {
+                    number: mint.number,
+                    head: past.head,
+                }
+            },
+            None if linked => self.latest(ports)?,
+            None => {
+                self.save(ports);
+                let content = self.note.doc();
+                let head = self.entry.stamp(content, ports)?;
+                let last = self.entry.meta.mints.last();
+                let number = last
+                    .map(|mint| mint.number)
+                    .unwrap_or_default();
+                Stamped { number, head }
+            },
+        };
+        let source = Source {
+            cite: self.entry.meta.title.clone(),
+            when: stamp(),
+            version,
+            doc,
+        };
+        let content = self.shown().doc();
+        let owner = (chosen.owner, ground.under);
+        let taken = (&ground.shape, chosen.glyphs.as_slice());
+        let entry = capture::capture(content, owner, taken, &source, linked)?;
+        Some((entry, ground.image))
+    }
+
+    /// Whether what is chosen may change: the note may, and nothing chosen
+    /// is frozen, as a sent question is.
+    pub(super) fn changes(&self, chosen: &Selection) -> bool {
+        let doc = self.note.doc();
+        let thawed = chosen
+            .glyphs
+            .iter()
+            .all(|id| !doc.frozen(*id));
+        self.access().writable() && thawed
+    }
+
+    /// What a capture of `chosen` is taken over: its shape in the space of
+    /// what it was chosen from, and on a page, an image of what the page
+    /// shows within it, its highlighted text included, put in the store.
+    fn ground(&self, chosen: &Selection, ports: &Ports) -> Option<Ground> {
+        let corner = self.corner(chosen.owner)?;
+        let back = -corner;
+        let shape = chosen.shape.moved(back);
+        let (Some(reading), Some(page)) =
+            (self.paper.book(), chosen.owner.number())
+        else {
+            return Some(Ground {
+                image: None,
+                under: None,
+                shape,
+            });
+        };
+        let region = shape.bounds();
+        let scale = DPI.max(self.note.view().density());
+        let book = reading.pages().book();
+        let mut image = book.picture(page as usize, region, scale)?;
+        let doc = self.note.doc();
+        preview::highlight(&mut image, doc, chosen.owner, region);
+        let png = image.encode_png().ok()?;
+        let raster = Raster {
+            height: region.max.y - region.min.y,
+            width: region.max.x - region.min.x,
+            px: (image.width(), image.height()),
+            png: ports.put(png)?,
+        };
+        Some(Ground {
+            under: Some(Body::Raster(raster)),
+            image: Some(image),
+            shape,
+        })
+    }
+
+    /// Lets go of what is chosen, as an edit, another instrument, or
+    /// another note on view does. Returns where its outline showed.
+    pub(super) fn unchoose(&mut self) -> Area {
+        let outline = self.outlined();
+        self.chosen = None;
+        outline
+    }
+
+    /// Where the selection's outline shows, if anything is chosen.
+    pub(super) fn outlined(&self) -> Area {
+        self.chosen
+            .as_ref()
+            .and_then(|chosen| chosen.outline(&self.note.view()))
+            .map_or(Area::default(), |shape| shape.bounds)
+    }
+
+    /// Applies a tap on the outline overlay: an entry goes to its page and
+    /// closes it, as do Close and a tap outside; the card itself keeps it.
+    pub(super) fn choose(
+        &mut self,
+        id: outline::Id,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        if id == outline::Id::Card {
+            return None;
+        }
+        self.card = None;
+        let reading = self.paper.book()?;
+        let outline::Id::Entry(n) = id else {
+            return None;
+        };
+        let page = reading.contents().get(n)?.page?;
+        let view = reading.reach(&self.note.view(), page)?;
+        Some(self.go(view, ports, size))
+    }
+
+    /// Takes a rendered page; returns where it shows, to repaint, as
+    /// interface while a card is over the note so the card does not flash.
+    pub(super) fn accept(&mut self, done: Done) -> Option<(Area, Class)> {
+        let (page, view) = (done.page, self.note.view());
+        let class = match self.card {
+            Some(_) => Class::Ui,
+            None => Class::Page,
+        };
+        let pages = self.paper.book_mut()?.pages_mut();
+        pages
+            .accept(done)
+            .then(|| (pages.area(&view, page), class))
+    }
+
+    /// Takes `stroke` as ink, or, if it `marks` text and is drawn across
+    /// some, as a highlight of that, unless the note, or the part of it
+    /// under the stroke, cannot change: then only its wet look is cleared.
+    pub(super) fn ink(&mut self, stroke: Stroke, marks: bool) -> (Area, Class) {
+        let wet = Shape::of(&stroke, &self.note.view()).bounds;
+        let added = match self.access().writable() {
+            true => self.add(stroke, marks),
+            false => None,
+        };
+        match added {
+            Some(area) => (area, Class::Ui),
+            None => (wet, Class::Mark),
+        }
+    }
+
+    /// Takes `wet` as [`Sheet::ink`] does, and then, if it is kept as a
+    /// stroke, `shape` in its place: a highlighter that marked text did
+    /// what it was for.
+    pub(super) fn snap(
+        &mut self,
+        wet: Stroke,
+        shape: &Stroke,
+        marks: bool,
+    ) -> (Area, Class) {
+        let id = GlyphID(self.note.doc().next());
+        let view = self.note.view();
+        let [drawn, exact] =
+            [&wet, shape].map(|stroke| Shape::of(stroke, &view).bounds);
+        let (area, class) = self.ink(wet, marks);
+        match self.note.reshape(id, shape) {
+            Some(_) => (area.join(drawn).join(exact), Class::Ui),
+            None => (area, class),
+        }
+    }
+
+    /// Adds a finished stroke. One that `marks` text, across a PDF's,
+    /// becomes a highlight of that text, repainted over where the wet
+    /// stroke was; elsewhere it stays a stroke.
+    fn add(&mut self, stroke: Stroke, marks: bool) -> Option<Area> {
+        let doc = self.note.doc();
+        let marks = match marks && stroke.paint.under() {
+            true => self.paper.highlight(&stroke, doc),
+            false => Vec::new(),
+        };
+        if marks.is_empty() {
+            return self.note.add(stroke);
+        }
+        let wet = Shape::of(&stroke, &self.note.view()).bounds;
+        Some(self.note.mark(marks).join(wet))
+    }
+
+    /// Erases the strokes and highlights the eraser `rubber` goes over from
+    /// `from` to `at`, those on a session's answers among them, letting go
+    /// of what is chosen.
+    pub(super) fn erase(
+        &mut self,
+        (from, at): (Point, Point),
+        rubber: Rubber,
+    ) -> (Area, Class) {
+        if !self.access().writable() {
+            return (Area::default(), Class::Mark);
+        }
+        let view = self.note.view();
+        let reach = rubber.reach();
+        let marked = match &self.paper {
+            Paper::Session(turns) => turns.marked(at, reach, &view),
+            Paper::Book(_) | Paper::Note => Vec::new(),
+        };
+        let erased = match rubber.free {
+            true => self
+                .note
+                .rub((from, at), reach, &marked),
+            false => self.note.erase(at, reach, &marked),
+        };
+        (erased.join(self.unchoose()), Class::Mark)
+    }
+}
+
+impl Default for Entry {
+    fn default() -> Self {
+        Self::blank(Root::Canvas)
+    }
+}
+
+impl Entry {
+    /// Journals `edits`, the note's newest, creating the note in the store
+    /// with the first it ever has.
+    pub(super) fn journal(&mut self, edits: Vec<Edit>, ports: &Ports) {
+        let doc = self.created(ports);
+        edits.into_iter().for_each(|edit| {
+            self.seq += 1;
+            ports.journal(doc, self.seq, edit);
+        });
+        self.edited = Some(Instant::now());
+    }
+
+    /// The note in the store, created now with this entry if it is not.
+    pub(super) fn created(&mut self, ports: &Ports) -> DocID {
+        if let Some(doc) = self.doc {
+            return doc;
+        }
+        let doc = fresh();
+        let blank = (self.blank.tree(), self.blank.next());
+        ports.create(doc, self.meta.clone(), blank);
+        self.doc = Some(doc);
+        doc
+    }
+
+    /// Checkpoints `content`, the note as journaled, unless nothing was
+    /// journaled since the last checkpoint.
+    pub(super) fn checkpoint(&mut self, content: &Doc, ports: &Ports) {
+        if let (Some(doc), true) = (self.doc, self.seq != self.saved) {
+            ports.checkpoint(doc, content, self.seq);
+        }
+        self.kept();
+    }
+
+    /// When the note will have been quiet long enough to checkpoint.
+    pub(super) fn due(&self) -> Option<Instant> {
+        self.edited.map(|t| t + QUIET)
+    }
+
+    /// Whether the note has been quiet long enough to checkpoint.
+    pub(super) fn quiet(&self) -> bool {
+        self.edited
+            .is_some_and(|t| t.elapsed() >= QUIET)
+    }
+
+    /// Counts everything journaled as checkpointed, nothing left to wait
+    /// for.
+    pub(super) fn kept(&mut self) {
+        self.saved = self.seq;
+        self.edited = None;
+    }
+
+    /// Checkpoints `content`, the note as journaled, as a version to name,
+    /// everything journaled then counted as kept: the checkpoint; nothing
+    /// if the note is not in the store, or the store could not.
+    pub(super) fn stamp(
+        &mut self,
+        content: &Doc,
+        ports: &Ports,
+    ) -> Option<Digest> {
+        let head = ports.stamp(self.doc?, content, self.seq)?;
+        self.kept();
+        Some(head)
+    }
+
+    /// The print of `content`, the note as journaled, worked out again only
+    /// if something was journaled since it last was.
+    pub(super) fn print(&mut self, content: &Doc) -> Option<Print> {
+        if let Some((_, print)) = self
+            .print
+            .filter(|(seq, _)| *seq == self.seq)
+        {
+            return Some(print);
+        }
+        let print = digest(content, GlyphID::ROOT)?;
+        self.print = Some((self.seq, print));
+        Some(print)
+    }
+
+    /// The entry of `doc`, filed as `meta`, as `loaded` stands in the store.
+    pub(super) fn of(doc: DocID, meta: Meta, loaded: &Loaded) -> Self {
+        Self {
+            saved: loaded.kept,
+            seq: loaded.seq,
+            doc: Some(doc),
+            meta,
+            ..Self::default()
+        }
+    }
+
+    /// A new document of kind `root`, not yet in the store, titled by its
+    /// kind and the day.
+    pub(super) fn blank(root: Root) -> Self {
+        let now = stamp();
+        let title = format!("{}, {}", root.name(), day(now));
+        let meta = Meta {
+            root,
+            ..Meta::new(title, now)
+        };
+        Self {
+            blank: Doc::new(Body::Canvas),
+            edited: None,
+            print: None,
+            doc: None,
+            saved: 0,
+            seq: 0,
+            meta,
+        }
+    }
+}
+
+/// Goes to `arrival`: the frame its link sits in, on the working copy
+/// of the document holding it.
+pub(super) fn reach(arrival: &Arrival) -> Outcome {
+    let to = Location {
+        region: Some((GlyphID::ROOT, arrival.link.frame)),
+        version: None,
+        doc: arrival.from,
+    };
+    Outcome::Open(to, None)
+}
+
+/// Ends question `asked` of a session not on the desk, filed as `meta`, as
+/// its job ended, with `answer` or without one: the session loaded through
+/// `ports`, changed, journaled and checkpointed, as an entry of its own.
+/// Returns the session as it now stands.
+pub(crate) fn closed(
+    asked: &Asked,
+    answer: Option<Answer>,
+    meta: Meta,
+    ports: &Ports,
+) -> Option<Doc> {
+    let loaded = ports.load(asked.doc)?;
+    let mut entry = Entry::of(asked.doc, meta, &loaded);
+    let mut content = loaded.doc;
+    let edit = session::settle(&content, asked, answer)?;
+    content.apply(&edit).ok()?;
+    entry.journal(vec![edit], ports);
+    entry.checkpoint(&content, ports);
+    Some(content)
+}
+
+/// Whether `edit` may change the links a note holds, `held` saying
+/// whether it holds any.
+fn relinks(edit: &Edit, held: bool) -> bool {
+    match edit {
+        Edit::Set { body, .. } => held || body.portal().is_some(),
+        Edit::Insert { tree, .. } => linked(tree),
+        Edit::Batch(edits) => edits
+            .iter()
+            .any(|edit| relinks(edit, held)),
+        Edit::Remove { .. } => held,
+    }
+}
+
+/// Whether `tree` holds a link.
+fn linked(tree: &Tree) -> bool {
+    let own = matches!(&tree.body, Body::Portal(portal) if portal.linked);
+    own || tree.kids.iter().any(linked)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn what_may_be_done_follows_what_is_on_view() {
+        let head = Digest::of(b"a version");
+        let past = || Past {
+            paper: None,
+            note: Note::default(),
+            head,
+        };
+        let access = |viewing: Viewing, locked: bool| {
+            let mut sheet = Sheet {
+                viewing,
+                ..Sheet::default()
+            };
+            sheet.entry.meta.locked = locked;
+            sheet.access()
+        };
+        assert_eq!(access(Viewing::Closed, false), Access::Closed);
+        assert_eq!(access(Viewing::Working, false), Access::Write);
+        assert_eq!(access(Viewing::Working, true), Access::Locked);
+        assert_eq!(
+            access(Viewing::Past(past()), true),
+            Access::Past(head)
+        );
+        assert_eq!(
+            access(Viewing::Ghost(past()), false),
+            Access::Past(head)
+        );
+    }
+}

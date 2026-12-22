@@ -1,0 +1,336 @@
+//! # Scene Module
+//!
+//! What the interface shows, as a flat list of keyed nodes in paint order. A
+//! pure function of the app's state builds a scene; comparing it with the
+//! scene on the panel yields exactly the areas that changed. A scene also
+//! holds tap targets, and the holes where the pen taps instead of inking.
+
+use tiny_skia::Color;
+use tiny_skia::FilterQuality;
+use tiny_skia::Path;
+use tiny_skia::Pixmap;
+use tiny_skia::PixmapPaint;
+use tiny_skia::Transform;
+
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::Arc;
+
+use crate::ui::geom::Area;
+use crate::ui::geom::Point;
+use crate::ui::icon::Icon;
+use crate::ui::token::Type;
+
+/* ENUMERATIONS */
+
+/// How a node is drawn inside its area.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Look {
+    /// A line of text, cut short with an ellipsis if it is too wide.
+    Label {
+        text: String,
+        align: Align,
+        kind: Type,
+        color: u8,
+    },
+    /// A stroke along the inside of the area's rounded rectangle.
+    Ring { radius: f32, width: f32, color: u8 },
+    /// The same, dashed.
+    Dashes { radius: f32, width: f32, color: u8 },
+    /// The area's rounded rectangle, filled.
+    Fill { radius: f32, color: u8 },
+    /// An icon scaled to fill the area.
+    Icon { icon: Icon, color: u8 },
+    /// The disc inscribed in the area.
+    Disc { color: u8 },
+    /// The disc inscribed in the area, in a colour (an RGB32 pixel value).
+    Swatch { rgb: u32 },
+    /// Pixels drawn beforehand, placed at the area's corner.
+    Image(Picture),
+    /// A path from the area's corner, `scale` times its size, filled.
+    Path {
+        path: Arc<Path>,
+        scale: f32,
+        color: u8,
+    },
+}
+
+/// Where a label sits across its area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Align {
+    Center,
+    Start,
+    End,
+}
+
+/* API STRUCTURES */
+
+/// Pixels drawn once and shown as they are. Pictures are compared by
+/// identity, so a scene showing the same picture again costs nothing.
+#[derive(Clone, Debug)]
+pub(crate) struct Picture(Arc<Pixmap>);
+
+/// One drawn part of a widget, keyed by the widget's id and its part number.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Node<I> {
+    pub(crate) look: Look,
+    pub(crate) area: Area,
+    pub(crate) part: u32,
+    pub(crate) id: I,
+}
+
+/// One frame of the interface.
+#[derive(Clone, Debug)]
+pub(crate) struct Scene<I> {
+    targets: Vec<(I, Area)>,
+    parts: HashMap<I, u32>,
+    nodes: Vec<Node<I>>,
+    holes: Vec<Area>,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Look {
+    /// A line of `text` in `kind` and grey `color`, placed by `align`.
+    pub(crate) fn label(
+        text: &str,
+        kind: Type,
+        color: u8,
+        align: Align,
+    ) -> Look {
+        Look::Label {
+            text: text.to_owned(),
+            align,
+            color,
+            kind,
+        }
+    }
+
+    /// The area's rounded rectangle, corners of `radius`, filled in grey
+    /// `color`.
+    pub(crate) fn fill(color: u8, radius: f32) -> Look {
+        Look::Fill { radius, color }
+    }
+
+    /// A line `width` wide in grey `color` along the inside of the area's
+    /// rounded rectangle, corners of `radius`.
+    pub(crate) fn ring(color: u8, width: f32, radius: f32) -> Look {
+        Look::Ring {
+            radius,
+            width,
+            color,
+        }
+    }
+}
+
+impl<I: Copy + Eq + Hash> Scene<I> {
+    /// A scene showing nothing.
+    pub(crate) fn new() -> Self {
+        Self {
+            targets: Vec::new(),
+            parts: HashMap::new(),
+            nodes: Vec::new(),
+            holes: Vec::new(),
+        }
+    }
+
+    /// Adds a part of widget `id`, drawn over everything added before it.
+    pub(crate) fn push(&mut self, id: I, area: Area, look: Look) {
+        let count = self.parts.entry(id).or_default();
+        let part = *count;
+        *count += 1;
+        self.nodes.push(Node {
+            look,
+            area,
+            part,
+            id,
+        });
+    }
+
+    /// Makes `area` answer taps as widget `id`, over earlier targets.
+    pub(crate) fn target(&mut self, id: I, area: Area) {
+        self.targets.push((id, area));
+    }
+
+    /// Marks `area` as chrome, where the pen taps instead of inking.
+    pub(crate) fn hole(&mut self, area: Area) {
+        self.holes.push(area);
+    }
+
+    /// The widget a tap at `p` lands on, if any.
+    pub(crate) fn hit(&self, p: Point) -> Option<I> {
+        self.targets
+            .iter()
+            .rev()
+            .find(|(_, area)| area.contains(p))
+            .map(|(id, _)| *id)
+    }
+
+    /// A point where a tap lands on widget `id`, if one does: tried at
+    /// the centre and around it in each of its targets, topmost first.
+    #[cfg(test)]
+    pub(crate) fn find(&self, id: I) -> Option<Point> {
+        let points = |area: &Area| {
+            let (x0, y0, x1, y1) = area.bounds().unwrap_or_default();
+            let (w, h) = ((x1 - x0).max(1), (y1 - y0).max(1));
+            let steps = [2, 1, 3, 0, 4];
+            steps
+                .into_iter()
+                .flat_map(move |i| steps.map(move |j| (i, j)))
+                .map(move |(i, j)| Point::new(x0 + w * i / 4, y0 + h * j / 4))
+        };
+        self.targets
+            .iter()
+            .rev()
+            .filter(|(target, _)| *target == id)
+            .flat_map(|(_, area)| points(area))
+            .find(|p| self.hit(*p) == Some(id))
+    }
+
+    /// The nodes, in paint order.
+    pub(crate) fn nodes(&self) -> &[Node<I>] {
+        &self.nodes
+    }
+
+    /// The chrome areas.
+    pub(crate) fn holes(&self) -> &[Area] {
+        &self.holes
+    }
+
+    /// The areas that differ between `old` and this scene: where a node
+    /// appeared, disappeared, moved, or changed its look.
+    pub(crate) fn diff(&self, old: &Scene<I>) -> Vec<Area> {
+        let before = index(&old.nodes);
+        let after = index(&self.nodes);
+        let changed = self
+            .nodes
+            .iter()
+            .filter(|n| before.get(&(n.id, n.part)) != Some(n))
+            .flat_map(|n| {
+                let prior = before
+                    .get(&(n.id, n.part))
+                    .map(|o| o.area);
+                [Some(n.area), prior]
+            })
+            .flatten();
+        let gone = old
+            .nodes
+            .iter()
+            .filter(|n| !after.contains_key(&(n.id, n.part)))
+            .map(|n| n.area);
+        changed.chain(gone).collect()
+    }
+}
+
+impl Picture {
+    /// A picture of `pixmap`.
+    pub(crate) fn new(pixmap: Pixmap) -> Self {
+        Self(Arc::new(pixmap))
+    }
+
+    /// The pixels.
+    pub(crate) fn pixmap(&self) -> &Pixmap {
+        &self.0
+    }
+
+    /// The picture shrunk to fit `width` by `height` pixels, centred on
+    /// paper.
+    pub(crate) fn shrunk(&self, width: u32, height: u32) -> Option<Picture> {
+        let mut pixmap = Pixmap::new(width, height)?;
+        pixmap.fill(Color::WHITE);
+        let (w, h) = (self.0.width() as f32, self.0.height() as f32);
+        let scale = (width as f32 / w).min(height as f32 / h);
+        let dx = (width as f32 - w * scale) / 2.0;
+        let dy = (height as f32 - h * scale) / 2.0;
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..PixmapPaint::default()
+        };
+        let at = Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
+        let source = self.0.as_ref().as_ref();
+        pixmap.draw_pixmap(0, 0, source, &paint, at, None);
+        Some(Picture::new(pixmap))
+    }
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/* Utilities for Scene */
+
+fn index<I: Copy + Eq + Hash>(
+    nodes: &[Node<I>],
+) -> HashMap<(I, u32), &Node<I>> {
+    nodes
+        .iter()
+        .map(|n| ((n.id, n.part), n))
+        .collect()
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn fill(color: u8) -> Look {
+        Look::Fill { radius: 0.0, color }
+    }
+
+    #[test]
+    fn a_shrunk_picture_fits_and_keeps_its_ink() {
+        let mut pixmap = Pixmap::new(345, 460).unwrap();
+        pixmap.fill(Color::BLACK);
+        let mini = Picture::new(pixmap)
+            .shrunk(72, 96)
+            .unwrap();
+        let pixels = mini.pixmap();
+        assert_eq!((pixels.width(), pixels.height()), (72, 96));
+        let middle = pixels.pixel(36, 48).unwrap();
+        assert_eq!((middle.red(), middle.alpha()), (0, 255));
+    }
+
+    #[test]
+    fn a_change_deep_in_a_large_widget_is_found() {
+        let draw = |last: u8| {
+            let mut scene: Scene<u8> = Scene::new();
+            (0..300).for_each(|n| {
+                let color = if n == 299 { last } else { 0 };
+                scene.push(1, Area::sized(n, 0, 1, 1), fill(color));
+            });
+            scene
+        };
+        let changed = draw(9).diff(&draw(0));
+        assert_eq!(changed, vec![Area::sized(299, 0, 1, 1); 2]);
+    }
+
+    #[test]
+    fn diff_finds_changed_added_and_removed_nodes() {
+        let (a, b, c) = (
+            Area::sized(0, 0, 10, 10),
+            Area::sized(20, 0, 10, 10),
+            Area::sized(40, 0, 10, 10),
+        );
+        let mut old = Scene::new();
+        old.push(1, a, fill(0));
+        old.push(2, b, fill(0));
+        let mut new = Scene::new();
+        new.push(1, a, fill(0));
+        new.push(2, b, fill(255));
+        new.push(3, c, fill(0));
+        assert_eq!(new.diff(&old), vec![b, b, c]);
+        assert_eq!(old.diff(&new), vec![b, b, c]);
+        assert!(new.diff(&new).is_empty());
+    }
+
+    #[test]
+    fn hit_prefers_the_latest_target() {
+        let mut scene = Scene::new();
+        scene.target(1, Area::sized(0, 0, 100, 100));
+        scene.target(2, Area::sized(10, 10, 10, 10));
+        assert_eq!(scene.hit(Point::new(15, 15)), Some(2));
+        assert_eq!(scene.hit(Point::new(50, 50)), Some(1));
+        assert_eq!(scene.hit(Point::new(150, 50)), None);
+    }
+}

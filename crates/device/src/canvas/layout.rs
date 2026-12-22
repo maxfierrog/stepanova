@@ -1,0 +1,190 @@
+//! # Layout Module
+//!
+//! Where a document's frames sit in document space: a PDF's pages, read
+//! in a column, one under the other, centred on the widest, a small gap
+//! apart; or a session's turns, as the session arranges them. A frame keeps
+//! its own space; the layout is only how the view arranges frames, so it
+//! is never stored.
+
+use std::collections::HashMap;
+
+use stepanova_core::geom::Point;
+use stepanova_core::geom::Sp;
+use stepanova_core::glyph::GlyphID;
+
+/* CONSTANTS */
+
+const GAP: i64 = 18 * 65_536;
+
+/* API STRUCTURES */
+
+/// The frames' places in document space: each a glyph whose kids are in
+/// its own space, such as a PDF's pages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Layout {
+    frames: Vec<(GlyphID, Point, (Sp, Sp))>,
+    index: HashMap<GlyphID, usize>,
+    width: Sp,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Layout {
+    /// The `frames`, each a glyph, the top left corner of its space, and
+    /// its size, from the top down.
+    pub(crate) fn new(frames: Vec<(GlyphID, Point, (Sp, Sp))>) -> Self {
+        debug_assert!(
+            frames
+                .windows(2)
+                .all(|pair| pair[0].1.y <= pair[1].1.y),
+            "frames from the top down"
+        );
+        let width = frames
+            .iter()
+            .map(|(.., (w, _))| *w)
+            .max()
+            .unwrap_or_default();
+        let index = frames
+            .iter()
+            .enumerate()
+            .map(|(n, (id, ..))| (*id, n))
+            .collect();
+        Self {
+            frames,
+            index,
+            width,
+        }
+    }
+
+    /// Pages of `sizes`, in order, in a column.
+    pub(crate) fn column(sizes: &[(Sp, Sp)]) -> Self {
+        let width = sizes
+            .iter()
+            .map(|(w, _)| w.0)
+            .max()
+            .unwrap_or(0);
+        let frames = sizes
+            .iter()
+            .zip(0..)
+            .scan(0, |top, (&(w, h), n)| {
+                let at = Point::new(Sp((width - w.0) / 2), Sp(*top));
+                *top += h.0 + GAP;
+                Some((GlyphID::page(n), at, (w, h)))
+            })
+            .collect();
+        Self::new(frames)
+    }
+
+    /// How many frames there are.
+    pub(crate) fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// The width of the widest frame.
+    pub(crate) fn width(&self) -> Sp {
+        self.width
+    }
+
+    /// The top left corner of frame `id`, which its space starts from, if
+    /// it is a frame.
+    pub(crate) fn offset(&self, id: GlyphID) -> Option<Point> {
+        let (_, at, _) = self
+            .frames
+            .get(*self.index.get(&id)?)?;
+        Some(*at)
+    }
+
+    /// The frame under `at`, as [`Layout::at`] has it, and where it starts.
+    pub(crate) fn under(&self, at: Point) -> Option<(GlyphID, Point)> {
+        let frame = self.at(at)?;
+        Some((frame, self.offset(frame)?))
+    }
+
+    /// The size of frame `id`, if it is a frame.
+    pub(crate) fn size(&self, id: GlyphID) -> Option<(Sp, Sp)> {
+        let (.., size) = self
+            .frames
+            .get(*self.index.get(&id)?)?;
+        Some(*size)
+    }
+
+    /// The top left corner of page `n` of a book, whose frames are its
+    /// pages.
+    pub(crate) fn corner(&self, n: usize) -> Point {
+        self.offset(GlyphID::page(n as u32))
+            .unwrap_or_default()
+    }
+
+    /// The size of page `n` of a book.
+    pub(crate) fn extent(&self, n: usize) -> (Sp, Sp) {
+        self.size(GlyphID::page(n as u32))
+            .unwrap_or((Sp(0), Sp(0)))
+    }
+
+    /// The page of a book nearest to `at`, vertically.
+    pub(crate) fn page(&self, at: Point) -> usize {
+        self.at(at)
+            .and_then(GlyphID::number)
+            .unwrap_or(0) as usize
+    }
+
+    /// The frame nearest to `at`, vertically, if there is one.
+    pub(crate) fn at(&self, at: Point) -> Option<GlyphID> {
+        let below = self
+            .frames
+            .partition_point(|(_, top, _)| top.y.0 <= at.y.0);
+        let Some(above) = below.checked_sub(1) else {
+            return self
+                .frames
+                .first()
+                .map(|(id, ..)| *id);
+        };
+        let (id, top, (_, h)) = self.frames[above];
+        let next = self.frames.get(below);
+        match next {
+            Some((after, at_next, _))
+                if at_next.y.0 - at.y.0 < at.y.0 - top.y.0 - h.0 =>
+            {
+                Some(*after)
+            },
+            _ => Some(id),
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    const LETTER: (Sp, Sp) = (Sp(612 * 65_536), Sp(792 * 65_536));
+    const NARROW: (Sp, Sp) = (Sp(400 * 65_536), Sp(600 * 65_536));
+
+    #[test]
+    fn pages_stack_centred_with_a_gap() {
+        let layout = Layout::column(&[LETTER, NARROW, LETTER]);
+        let page = |n| {
+            layout
+                .offset(GlyphID::page(n))
+                .unwrap()
+        };
+        assert_eq!(page(0), Point::default());
+        let second = page(1);
+        assert_eq!(second.x.0, 106 * 65_536);
+        assert_eq!(second.y.0, (792 + 18) * 65_536);
+        assert_eq!(layout.width(), LETTER.0);
+    }
+
+    #[test]
+    fn a_point_belongs_to_the_nearest_page() {
+        let layout = Layout::column(&[LETTER, LETTER]);
+        let at = |y: i64| {
+            let frame = layout.at(Point::new(Sp(0), Sp(y * 65_536)));
+            frame.and_then(GlyphID::number)
+        };
+        assert_eq!(at(-50), Some(0));
+        assert_eq!(at(500), Some(0));
+        assert_eq!(at(795), Some(0));
+        assert_eq!(at(808), Some(1));
+        assert_eq!(at(2000), Some(1));
+    }
+}

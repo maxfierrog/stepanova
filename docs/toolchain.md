@@ -48,6 +48,10 @@ The output is `target/aarch64-unknown-linux-gnu/release/stepanova`. The alias
 targets glibc 2.35 as a floor, which is older than the device's glibc (2.39)
 and therefore safe. CI also builds this binary and uploads it as an artifact. This works for pure-Rust code and for C code built from source.
 
+For the emulator, `cargo emu` builds the same code with thin
+LTO into `target/aarch64-unknown-linux-gnu/emu/stepanova`: a rebuild takes
+about a minute instead of a quarter of an hour. Ship only the release build.
+
 ### Official SDK (only when linking device libraries)
 
 If Stepanova ever links against libraries that exist only on the device (for
@@ -120,10 +124,85 @@ Notes:
   Never disable the `xochitl` service; stopping it temporarily
   (`systemctl stop xochitl`) is fine.
 
+## Backup server
+
+The server keeps the library in a directory and answers on an address:
+
+```sh
+cargo run -p stepanova-server -- serve --dir ~/stepanova-library --address 10.11.99.2:7830
+```
+
+The server answers only the devices paired with it. To pair one, open
+*Settings → Server* on the device, choose the server, make a code on the
+server's computer, and type it:
+
+```sh
+cargo run -p stepanova-server -- pair --dir ~/stepanova-library
+```
+
+`pair` writes the code's secret to the library's folder, where a running
+server finds it; no code is ever given over the network. A code is eight
+letters, holds ten minutes, and serves once. The
+device keeps the server's address and the token pairing gave in the `bond`
+file of its store (`/home/root/.local/share/stepanova/bond`), and backs up
+from then on; Unpair forgets the token and keeps the address. Over USB
+the computer has an address on the `10.11.99.*` network (the device is
+`10.11.99.1`; `ifconfig` on the computer shows its own), so the address
+reads like `https://10.11.99.2:7830`; from the emulator's container it is
+`https://host.docker.internal:7830`.
+Without a server the device keeps to itself. It pushes every document at
+start and after each checkpoint, and pulls at start and every fifteen
+minutes, so a wiped store paired again restores the library.
+
+The server speaks only TLS. The first time it opens its directory it
+makes a self-signed certificate and keeps it there (`tls.der`, and its key
+in `tls.key`, readable by its owner alone); it prints the certificate's
+fingerprint as it starts. No authority signs it: pairing proves to the
+device that the server showing it knows the code, and the device then pins
+it, refuses any other after ("not the one paired with"), and shows its
+fingerprint under Settings, Server.
+Deleting `tls.der` and `tls.key` makes a new certificate, which paired
+devices then refuse until paired again.
+
+`serve --open` answers every device, paired or not: for the emulator, or a
+link no one else is on.
+
+`devices --dir ~/stepanova-library` lists the devices paired with the
+server by identity, and `revoke --dir ~/stepanova-library <start of one>`
+unpairs one, as for a lost tablet: its token is refused from then on,
+even by the server already running. Unpair on the device keeps its token
+for Undo; revoking is the server's side.
+
+The agent answers sessions' questions when `ANTHROPIC_API_KEY` is set for
+`serve`. The tiers' models are `--strongest`, `--balanced` and `--fast`
+(Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5 unless given). Formulas in its
+replies are drawn by MathJax through Node; without it they show as LaTeX:
+
+```sh
+npm install --prefix ~/stepanova-mathjax mathjax-full@3
+cargo run -p stepanova-server -- serve --dir ~/stepanova-library --mathjax ~/stepanova-mathjax
+```
+
+A question reads its session up to about `--budget` tokens (100,000 unless
+given), its earliest turns left out past that, and `--long-cache` keeps
+what it reads cached an hour rather than five minutes, which pays when a
+session's questions come minutes apart. `--daily-tokens` caps what the
+tiers spend in a day (UTC), all told: 5,000,000 tokens unless given, and
+0 for no cap. Past it, a question fails at once, saying why, and can be
+sent again after midnight; the Agent pane shows each tier's spending.
+
+To try sessions on a device or the emulator without spending API credit,
+`serve --canned answer.md` answers every question with that file's
+Markdown, four seconds after it is asked, and takes precedence over the
+key.
+
+`STEPANOVA_MATHJAX=~/stepanova-mathjax cargo test -p stepanova-server` also
+runs the test that draws formulas with it.
+
 ## Display and input
 
 Stepanova stops `xochitl` and drives reMarkable's e-paper engine directly; see
-`crates/device/src/vendor.rs`. It resolves private symbols of the vendor
+`crates/device/src/os/vendor.rs`. It resolves private symbols of the vendor
 engine at runtime, so each firmware release can break it; CI smoke-tests every
 supported version in the emulator. The device binary handles
 the takeover itself. To try it in the emulator:
@@ -135,12 +214,17 @@ bin/rmemu push ../stepanova/target/aarch64-unknown-linux-gnu/release/stepanova /
 bin/rmemu ssh '(nohup /home/root/stepanova > /tmp/stepanova.log 2>&1 &)'
 bin/rmemu draw 300,500 900,450 1200,700 --pressure 0.7
 bin/rmemu screenshot shot.png --scale 0.25
-bin/rmemu power                   # exits Stepanova and restarts xochitl
+bin/rmemu power                   # puts Stepanova to sleep, and wakes it
+bin/rmemu ssh 'killall -TERM stepanova'   # restarts xochitl
 bin/rmemu ssh 'cat /tmp/stepanova.log'
 ```
 
-On a device, run it the same way over SSH. Exit with the power button or a
-five-finger tap. If the process is killed hard, bring the stock UI back with
+On a device, run it the same way over SSH. Exit from Settings, with a
+five-finger tap, or, if nothing else works, by holding the power button for
+five seconds. While a passcode locks the screen, ending the process in any
+way restarts the tablet, since the stock UI would come up unlocked: remove
+`/run/stepanova.locked` first to have it back instead. A forgotten passcode
+goes with `/home/root/.local/share/stepanova/passcode`. If the process is killed hard, bring the stock UI back with
 `ssh root@10.11.99.1 systemctl start xochitl`.
 
 Input device numbering differs between the emulator (pen on `event1`) and the

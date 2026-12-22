@@ -1,6 +1,5 @@
 # Dependency policy, enforced in CI by cargo-deny. Only permissive licenses
-# are allowed, so that Stepanova's own code stays relicensable (see
-# docs/decisions/0001-license-and-cla.md).
+# are allowed, so that Stepanova's own code stays relicensable (see CLA.md).
 
 [graph]
 targets = [
@@ -20,6 +19,12 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
+
+# The certificate authorities that browsers trust: a list, not code, under
+# a permissive licence made for data.
+[[licenses.exceptions]]
+allow = ["CDLA-Permissive-2.0"]
+crate = "webpki-roots"
 
 [licenses.private]
 ignore = true

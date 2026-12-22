@@ -1,0 +1,690 @@
+//! # Agent Module
+//!
+//! A session's question as the model reads it. The conversation is the
+//! session's turns up to the one asked, in order: each question the user
+//! wrote is a picture of what it holds (its strokes, and what its portals
+//! hold, drawn where they sit), then a line for each portal it quotes,
+//! nested as they nest: the source as cited, the version quoted, the page
+//! taken from, and whether the source has changed or been deleted since;
+//! and each reply is the Markdown it was made from. The cut of the turn
+//! asked carries the model parameters.
+
+use stepanova_core::geom::Place;
+use stepanova_core::geom::Point;
+use stepanova_core::geom::Rect;
+use stepanova_core::geom::Shape;
+use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Stroke;
+use stepanova_core::hash::Hash;
+use stepanova_core::portal::Origin;
+use stepanova_core::session::Params;
+use stepanova_core::session::Stage;
+use stepanova_core::session::Turn;
+use stepanova_core::session::beneath;
+use tiny_skia::Pixmap;
+
+use std::iter;
+
+use crate::ink::Dab;
+use crate::ink::Mark;
+use crate::ink::pictures;
+
+/* CONSTANTS */
+
+/// What the model is told of where it is.
+pub const SYSTEM: &str = "You answer questions handwritten on an e-paper \
+    tablet. Each question is a picture of the page the user wrote: read \
+    the handwriting, and anything pasted into it, as they would. Answer \
+    in Markdown, with LaTeX math between $ signs, or $$ for a formula set \
+    apart. Headings, lists, quotes, code, simple tables and emphasis show; \
+    anything else does not.";
+
+/// What stands for a question that holds nothing.
+const BLANK: &str = "(The page is blank.)";
+const QUOTES: &str = "The page above quotes:";
+/// What the model is told when the earliest turns are left out.
+const EARLIER: &str = "(Earlier turns of this session are left out.)";
+/// About how many characters of text make a token, erring high.
+const CHARACTERS: u64 = 3;
+/// About how many pixels of an image make a token.
+const PIXELS: u64 = 750;
+/// The most tokens an image costs.
+const PICTURE: u64 = 4784;
+
+/* TYPE ALIASES */
+
+/// Decodes the image stored under a name, if it can.
+pub type Images<'a> = &'a dyn Fn(&Hash) -> Option<Pixmap>;
+
+/// Reads the question stored under a context, if it is.
+pub type Stored<'a> = &'a dyn Fn(&Hash) -> Option<Vec<Part>>;
+
+/// Tells what the server knows now of the source a portal quotes.
+pub type Facts<'a> = &'a dyn Fn(&Origin) -> Fact;
+
+/* ENUMERATIONS */
+
+/// Who said something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Speaker {
+    /// The model.
+    Agent,
+    /// The user.
+    User,
+}
+
+/// A part of what was said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// A PNG picture.
+    Image(Vec<u8>),
+    /// Text.
+    Text(String),
+}
+
+/// What the server knows now of the source a portal quotes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fact {
+    /// It has changed since the version quoted.
+    Newer,
+    /// It was deleted.
+    Deleted,
+    /// It is as quoted, or the server cannot tell.
+    Same,
+}
+
+/* API STRUCTURES */
+
+/// What a prompt is drawn with: images decoded, questions as stored under
+/// their contexts, and what the server knows now of quoted sources.
+pub struct Lookups<'a> {
+    /// Decodes an image.
+    pub image: Images<'a>,
+    /// Reads a stored question.
+    pub stored: Stored<'a>,
+    /// Tells of a quoted source.
+    pub facts: Facts<'a>,
+}
+
+/// One turn of the conversation, as the model reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    /// What was said.
+    pub parts: Vec<Part>,
+    /// Who said it.
+    pub speaker: Speaker,
+}
+
+/// A question for the model: the conversation up to it, and how to ask.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    /// The conversation, oldest first, the question last.
+    pub turns: Vec<Said>,
+    /// The model parameters.
+    pub params: Params,
+    /// How many of the earliest turns are left out.
+    pub left: usize,
+}
+
+/* IMPLEMENTATIONS */
+
+/// The question turn `turn` of session `doc` asks: the conversation up to
+/// it, each question answered before as `stored` holds it under its
+/// context, if it does, and otherwise drawn, its images decoded by
+/// `image`; nothing unless the turn is a question cut or sent.
+pub fn prompt(doc: &Doc, turn: GlyphID, look: &Lookups) -> Option<Prompt> {
+    let params = match doc.turn(turn)? {
+        Turn::Ask(Stage::Pending { cut, .. } | Stage::Cut(cut)) => cut.params,
+        Turn::Ask(Stage::Answered { .. } | Stage::Open) => return None,
+        Turn::Reply { .. } => return None,
+    };
+    let turns = doc.kids(GlyphID::ROOT);
+    let at = turns
+        .iter()
+        .position(|id| *id == turn)?;
+    let turns = turns[..=at]
+        .iter()
+        .filter_map(|id| {
+            let kept = match doc.turn(*id)? {
+                Turn::Ask(Stage::Answered { context, .. }) => {
+                    (look.stored)(context)
+                },
+                Turn::Ask(_) | Turn::Reply { .. } => None,
+            };
+            let speaker = Speaker::User;
+            match kept {
+                Some(parts) => Some(Said { parts, speaker }),
+                None => said(doc, *id, look),
+            }
+        })
+        .collect();
+    Some(Prompt {
+        left: 0,
+        turns,
+        params,
+    })
+}
+
+impl Prompt {
+    /// The prompt within about `budget` tokens: its earliest turns left
+    /// out, by half the budget at a time, so that where what the model
+    /// reads starts, and so what its cache holds, stays the same over
+    /// several questions. What is kept starts with a question, and says
+    /// that earlier turns are left out; the question asked is always kept.
+    pub fn within(mut self, budget: u64) -> Prompt {
+        let sizes: Vec<u64> = self
+            .turns
+            .iter()
+            .map(|said| said.parts.iter().map(tokens).sum())
+            .collect();
+        let total: u64 = sizes.iter().sum();
+        if total <= budget {
+            return self;
+        }
+        let half = (budget / 2).max(1);
+        let over = (total - budget).div_ceil(half) * half;
+        let last = self.turns.len().saturating_sub(1);
+        let start = sizes
+            .iter()
+            .scan(0, |before, size| {
+                let at = *before;
+                *before += size;
+                Some(at)
+            })
+            .zip(&self.turns)
+            .enumerate()
+            .find(|(n, (before, said))| {
+                let asks = said.speaker == Speaker::User;
+                *n == last || (*before >= over && asks)
+            })
+            .map_or(0, |(n, _)| n);
+        self.turns.drain(..start);
+        if let Some(first) = self.turns.first_mut() {
+            first
+                .parts
+                .insert(0, Part::Text(EARLIER.into()));
+        }
+        Prompt {
+            left: self.left + start,
+            ..self
+        }
+    }
+}
+
+/// About how many tokens `part` costs the model to read: an image by its
+/// pixels, from its PNG header, and text by its characters.
+fn tokens(part: &Part) -> u64 {
+    match part {
+        Part::Image(png) => {
+            let size = |at: usize| {
+                png.get(at..at + 4)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .map_or(0, |bytes| u64::from(u32::from_be_bytes(bytes)))
+            };
+            (size(16) * size(20) / PIXELS).min(PICTURE)
+        },
+        Part::Text(text) => text.chars().count() as u64 / CHARACTERS + 1,
+    }
+}
+
+/// Turn `id` of `doc`, as the model reads it.
+fn said(doc: &Doc, id: GlyphID, look: &Lookups) -> Option<Said> {
+    let reply = |kid: &GlyphID| match doc.body(*kid) {
+        Some(Body::Reply(reply)) => Some(reply.source.clone()),
+        _ => None,
+    };
+    let (speaker, parts) = match doc.turn(id)? {
+        Turn::Reply { .. } => {
+            let source = doc
+                .kids(id)
+                .iter()
+                .find_map(reply)
+                .filter(|source| !source.trim().is_empty())?;
+            (Speaker::Agent, vec![Part::Text(source)])
+        },
+        Turn::Ask(stage) => {
+            let kept = above(doc, id, stage);
+            let marks: Vec<Mark> = kept
+                .iter()
+                .flat_map(|kid| mark(doc, *kid, (&[], None), look.image))
+                .collect();
+            let drawn: Vec<Part> = pictures(&marks)
+                .into_iter()
+                .map(Part::Image)
+                .collect();
+            let mut parts = match drawn.is_empty() {
+                true => vec![Part::Text(BLANK.into())],
+                false => drawn,
+            };
+            let quoted = quotes(doc, &kept, look.facts, 0);
+            if !quoted.is_empty() {
+                let list = quoted.join("\n");
+                parts.push(Part::Text(format!("{QUOTES}\n{list}")));
+            }
+            (Speaker::User, parts)
+        },
+    };
+    Some(Said { parts, speaker })
+}
+
+/// What question `id` of `doc`, at `stage`, holds above its cut: what lies
+/// wholly below the line is not part of the question.
+fn above(doc: &Doc, id: GlyphID, stage: &Stage) -> Vec<GlyphID> {
+    let line = stage.cut().map(|cut| &cut.line);
+    doc.kids(id)
+        .iter()
+        .filter(|kid| line.is_none_or(|line| !beneath(doc, **kid, line)))
+        .copied()
+        .collect()
+}
+
+/// A line for each portal among `kids` of `doc`, and for each portal in
+/// theirs in turn, indented `depth` deep: its source as cited, the version
+/// quoted, where in the source it was taken, and what `facts` says of the
+/// source now.
+fn quotes(
+    doc: &Doc,
+    kids: &[GlyphID],
+    facts: Facts,
+    depth: usize,
+) -> Vec<String> {
+    kids.iter()
+        .filter_map(|kid| match doc.body(*kid) {
+            Some(Body::Portal(portal)) => Some((*kid, portal)),
+            _ => None,
+        })
+        .flat_map(|(id, portal)| {
+            let origin = &portal.origin;
+            let page = origin
+                .path
+                .chain
+                .first()
+                .and_then(|glyph| glyph.number())
+                .map(|n| format!(", page {}", n + 1))
+                .unwrap_or_default();
+            let fact = match facts(origin) {
+                Fact::Newer => " It has changed since.",
+                Fact::Deleted => " It has been deleted.",
+                Fact::Same => "",
+            };
+            let indent = "  ".repeat(depth);
+            let line = format!(
+                "{indent}- \"{}\", version {}{page}.{fact}",
+                origin.cite, origin.version.number
+            );
+            let snap: Vec<GlyphID> = doc
+                .kids(id)
+                .iter()
+                .filter(|kid| doc.body(**kid) == Some(&Body::Snap))
+                .flat_map(|snap| doc.kids(*snap).to_vec())
+                .collect();
+            iter::once(line).chain(quotes(doc, &snap, facts, depth + 1))
+        })
+        .collect()
+}
+
+/// What the kids of glyph `id` of `doc` show, in the space `chain` takes
+/// them to (the places of the portals they are in, innermost first), their
+/// images cut to `mask`, the mask of the portal holding them, if any.
+fn marks(
+    doc: &Doc,
+    id: GlyphID,
+    (chain, mask): (&[Place], Option<&Shape>),
+    image: Images,
+) -> Vec<Mark> {
+    doc.kids(id)
+        .iter()
+        .flat_map(|kid| mark(doc, *kid, (chain, mask), image))
+        .collect()
+}
+
+/// What glyph `id` of `doc` shows, taken out through `chain`, an image cut
+/// to `mask`, the mask of the portal holding it, as the device shows it:
+/// a portal's mask cuts its images, never its ink.
+fn mark(
+    doc: &Doc,
+    id: GlyphID,
+    (chain, mask): (&[Place], Option<&Shape>),
+    image: Images,
+) -> Vec<Mark> {
+    let place = doc
+        .place(id)
+        .unwrap_or(Place::IDENTITY);
+    let outer: Vec<Place> = [place]
+        .into_iter()
+        .chain(chain.iter().copied())
+        .collect();
+    match doc.body(id) {
+        Some(Body::Stroke(stroke)) => {
+            vec![Mark::Ink(dabs(stroke, &outer), stroke.paint)]
+        },
+        Some(Body::Raster(raster)) => {
+            let corner = Point::new(raster.width, raster.height);
+            let area = Rect {
+                min: through(Point::new(Sp(0), Sp(0)), &outer),
+                max: through(corner, &outer),
+            };
+            let mask = mask.map(|shape| {
+                shape
+                    .corners()
+                    .into_iter()
+                    .map(|point| through(point, chain))
+                    .collect()
+            });
+            let pixels = image(&raster.png);
+            pixels
+                .map(|pixels| Mark::Image { pixels, area, mask })
+                .into_iter()
+                .collect()
+        },
+        Some(Body::Portal(portal)) => {
+            marks(doc, id, (&outer, portal.mask.first()), image)
+        },
+        Some(Body::Snap) => marks(doc, id, (&outer, mask), image),
+        _ => Vec::new(),
+    }
+}
+
+/// The spots of `stroke`, taken out through `chain`, each with the width
+/// its pressure gives it there: twice the radius the brush gives it.
+fn dabs(stroke: &Stroke, chain: &[Place]) -> Vec<Dab> {
+    let (num, den) = chain
+        .iter()
+        .map(Place::scale)
+        .fold((1i128, 1i128), |(n, d), (num, den)| {
+            (n * i128::from(num), d * i128::from(den))
+        });
+    stroke
+        .spots()
+        .map(|spot| {
+            let pressed = 2 * stroke
+                .brush
+                .radius(spot.pressure)
+                .0;
+            let width = (i128::from(pressed) * num / den.max(1)) as i64;
+            (through(spot.at, chain), Sp(width))
+        })
+        .collect()
+}
+
+/// `point` taken out through each place of `chain` in turn.
+fn through(point: Point, chain: &[Place]) -> Point {
+    chain
+        .iter()
+        .fold(point, |at, place| place.apply(at))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::sync::Arc;
+
+    use stepanova_core::capture;
+    use stepanova_core::capture::Source;
+    use stepanova_core::edit::Edit;
+    use stepanova_core::glyph::Brush;
+    use stepanova_core::glyph::Paint;
+    use stepanova_core::glyph::Spot;
+    use stepanova_core::glyph::Tree;
+    use stepanova_core::hash::DocID;
+    use stepanova_core::portal::Stamped;
+    use stepanova_core::session;
+    use stepanova_core::session::Cut;
+    use stepanova_core::session::Effort;
+    use stepanova_core::session::Reply;
+    use stepanova_core::session::Session;
+    use stepanova_core::session::Tier;
+    use stepanova_core::session::Turn;
+    use stepanova_core::version::Bump;
+    use stepanova_core::version::Semver;
+    use stepanova_core::version::Stamp;
+
+    fn ink(from: (i64, i64), to: (i64, i64)) -> Body {
+        let spots = [from, to].map(|(x, y)| Spot {
+            at: Point::new(Sp(x << 16), Sp(y << 16)),
+            pressure: 30_000,
+        });
+        let brush = Brush {
+            version: 1,
+            min: Sp(1 << 16),
+            max: Sp(3 << 16),
+        };
+        let paint = Paint { tone: 0, color: 0 };
+        Body::Stroke(Stroke::new(brush, paint, &spots).unwrap())
+    }
+
+    fn turn(turn: Turn) -> Body {
+        Body::Turn(Box::new(turn))
+    }
+
+    #[test]
+    fn a_quoted_portal_is_named_with_its_source_and_what_became_of_it() {
+        let mut source = Doc::new(Body::Canvas);
+        source
+            .apply(&Edit::Insert {
+                tree: Tree::leaf(GlyphID(1), ink((0, 0), (40, 30))),
+                parent: GlyphID::ROOT,
+                at: 0,
+            })
+            .unwrap();
+        let taken = Source {
+            version: Stamped {
+                number: Semver::next(None, Bump::Minor),
+                head: Hash::of(b"then"),
+            },
+            cite: "Billingsley, Probability and Measure".into(),
+            doc: DocID::new([4; 16]),
+            when: Stamp(1),
+        };
+        let around = Shape::Rect(Rect {
+            min: Point::new(Sp(-10), Sp(-10)),
+            max: Point::new(Sp(100 << 16), Sp(100 << 16)),
+        });
+        let entry = capture::capture(
+            &source,
+            (GlyphID::ROOT, None),
+            (&around, &[GlyphID(1)]),
+            &taken,
+            true,
+        )
+        .unwrap();
+        let mut doc = Doc::new(Body::Session(Session {
+            width: Sp(500 << 16),
+        }));
+        doc.apply(&Edit::Insert {
+            tree: Tree::leaf(GlyphID(1), turn(Turn::open())),
+            parent: GlyphID::ROOT,
+            at: 0,
+        })
+        .unwrap();
+        let place = Place::new(1, 1, Point::new(Sp(0), Sp(0))).unwrap();
+        doc.apply(&capture::paste(
+            &doc,
+            GlyphID(1),
+            0,
+            &entry,
+            place,
+        ))
+        .unwrap();
+        let line = vec![
+            Point::new(Sp(0), Sp(900 << 16)),
+            Point::new(Sp(500 << 16), Sp(900 << 16)),
+        ];
+        let cutting =
+            session::cutoff(&doc, GlyphID(1), &line, Params::default());
+        doc.apply(&cutting.unwrap())
+            .unwrap();
+        let none = |_: &Hash| None;
+        let nothing = |_: &Hash| None;
+        let newer = |_: &Origin| Fact::Newer;
+        let look = Lookups {
+            image: &none,
+            stored: &nothing,
+            facts: &newer,
+        };
+        let asked = prompt(&doc, GlyphID(1), &look).unwrap();
+        let said = &asked.turns[0].parts;
+        let Some(Part::Text(quoted)) = said.last() else {
+            panic!("a line for the portal: {said:?}");
+        };
+        assert_eq!(
+            quoted,
+            "The page above quotes:\n- \"Billingsley, Probability and \
+             Measure\", version 0.1.0. It has changed since."
+        );
+    }
+
+    #[test]
+    fn a_long_session_is_cut_to_its_budget_half_a_budget_at_a_time() {
+        let talk = |count: usize| Prompt {
+            turns: (0..count)
+                .map(|n| Said {
+                    parts: vec![Part::Text("x".repeat(297))],
+                    speaker: match n % 2 {
+                        0 => Speaker::User,
+                        _ => Speaker::Agent,
+                    },
+                })
+                .collect(),
+            params: Params::default(),
+            left: 0,
+        };
+        assert_eq!(tokens(&Part::Text("x".repeat(297))), 100);
+        let short = talk(5);
+        assert_eq!(short.clone().within(1000), short, "within budget");
+        let left: Vec<usize> = [21, 23, 25, 27]
+            .map(|count| talk(count).within(1000).left)
+            .to_vec();
+        assert_eq!(left, [16, 16, 16, 20], "a start that holds");
+        let cut = talk(25).within(1000);
+        let kept: u64 = cut
+            .turns
+            .iter()
+            .flat_map(|said| &said.parts)
+            .map(tokens)
+            .sum();
+        assert!(kept <= 1000 + tokens(&Part::Text(EARLIER.into())));
+        assert_eq!(
+            cut.turns[0].speaker,
+            Speaker::User,
+            "a question first"
+        );
+        assert_eq!(cut.turns[0].parts[0], Part::Text(EARLIER.into()));
+        let png = |w: u32, h: u32| {
+            [
+                [0; 16].as_slice(),
+                &w.to_be_bytes(),
+                &h.to_be_bytes(),
+            ]
+            .concat()
+        };
+        assert_eq!(tokens(&Part::Image(png(1000, 750))), 1000);
+        assert_eq!(tokens(&Part::Image(png(3000, 3000))), PICTURE);
+    }
+
+    #[test]
+    fn the_model_reads_each_question_as_a_picture_and_each_reply_as_text() {
+        let session = Session {
+            width: Sp(500 << 16),
+        };
+        let mut doc = Doc::new(Body::Session(session));
+        let params = Params {
+            effort: Effort::Low,
+            tier: Tier::Fast,
+        };
+        let cut = Cut {
+            line: vec![
+                Point::new(Sp(0), Sp(900 << 16)),
+                Point::new(Sp(500 << 16), Sp(900 << 16)),
+            ],
+            params,
+        };
+        let answered = Stage::Answered {
+            context: Hash::of(b"context"),
+            cut: cut.clone(),
+        };
+        let reply = Body::Reply(Arc::new(Reply {
+            blocks: Vec::new(),
+            source: "Four.".into(),
+        }));
+        let leaf = |id, body| Tree::leaf(GlyphID(id), body);
+        let turns = [
+            Tree {
+                kids: vec![leaf(2, ink((10, 10), (90, 40)))],
+                ..leaf(1, turn(Turn::Ask(answered.clone())))
+            },
+            Tree {
+                kids: vec![leaf(4, reply)],
+                ..leaf(
+                    3,
+                    turn(Turn::Reply {
+                        label: "Fast".into(),
+                    }),
+                )
+            },
+            Tree {
+                kids: vec![leaf(6, ink((10, 10), (200, 300)))],
+                ..leaf(5, turn(Turn::Ask(Stage::Cut(cut))))
+            },
+        ];
+        turns
+            .into_iter()
+            .enumerate()
+            .for_each(|(at, tree)| {
+                let parent = GlyphID::ROOT;
+                let at = at as u32;
+                doc.apply(&Edit::Insert { parent, tree, at })
+                    .unwrap();
+            });
+        let none = |_: &Hash| None;
+        let nothing = |_: &Hash| None;
+        let same = |_: &Origin| Fact::Same;
+        let look = Lookups {
+            image: &none,
+            stored: &nothing,
+            facts: &same,
+        };
+        let asked = prompt(&doc, GlyphID(5), &look).unwrap();
+        assert_eq!(asked.params, params);
+        let speakers: Vec<Speaker> = asked
+            .turns
+            .iter()
+            .map(|said| said.speaker)
+            .collect();
+        assert_eq!(
+            speakers,
+            [Speaker::User, Speaker::Agent, Speaker::User]
+        );
+        assert_eq!(asked.turns[1].parts, [Part::Text("Four.".into())]);
+        let Part::Image(png) = &asked.turns[2].parts[0] else {
+            panic!("a picture");
+        };
+        let drawn = Pixmap::decode_png(png).unwrap();
+        assert!(
+            drawn.height() > drawn.width(),
+            "as tall as the stroke"
+        );
+        assert!(
+            prompt(&doc, GlyphID(1), &look).is_none(),
+            "answered"
+        );
+        let kept = |context: &Hash| {
+            let named = *context == Hash::of(b"context");
+            named.then(|| vec![Part::Text("As it was read.".into())])
+        };
+        let look = Lookups {
+            stored: &kept,
+            ..look
+        };
+        let replayed = prompt(&doc, GlyphID(5), &look).unwrap();
+        assert_eq!(
+            replayed.turns[0].parts,
+            [Part::Text("As it was read.".into())],
+            "an answered question as stored, not drawn again"
+        );
+    }
+}

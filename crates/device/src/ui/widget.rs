@@ -1,0 +1,1332 @@
+//! # Widget Module
+//!
+//! The design system's components, each a function named after its Figma
+//! component that adds its nodes, tap targets, and holes to a scene. The
+//! rules of the system live here: only an instrument in hand is filled, and
+//! text only ever sits on paper.
+
+use std::hash::Hash;
+
+use crate::ui::geom::Area;
+use crate::ui::icon::Icon;
+use crate::ui::layout::Axis;
+use crate::ui::scene::Align;
+use crate::ui::scene::Look;
+use crate::ui::scene::Picture;
+use crate::ui::scene::Scene;
+use crate::ui::text::Face;
+use crate::ui::text::Line;
+use crate::ui::token::BODY;
+use crate::ui::token::BODY_STRONG;
+use crate::ui::token::CAPTION;
+use crate::ui::token::CAPTION_STRONG;
+use crate::ui::token::FILL_INVERSE;
+use crate::ui::token::FILL_LEVEL;
+use crate::ui::token::ICON_DEFAULT;
+use crate::ui::token::ICON_INVERSE;
+use crate::ui::token::ICON_MUTED;
+use crate::ui::token::LINE_DEFAULT;
+use crate::ui::token::LINE_STRONG;
+use crate::ui::token::LINE_SUBTLE;
+use crate::ui::token::PAPER;
+use crate::ui::token::RADIUS_L;
+use crate::ui::token::RADIUS_M;
+use crate::ui::token::RADIUS_S;
+use crate::ui::token::SMALL;
+use crate::ui::token::SMALL_STRONG;
+use crate::ui::token::STROKE_CHOSEN;
+use crate::ui::token::STROKE_DEFAULT;
+use crate::ui::token::STROKE_THIN;
+use crate::ui::token::TEXT_DISABLED;
+use crate::ui::token::TEXT_INVERSE;
+use crate::ui::token::TEXT_PRIMARY;
+use crate::ui::token::TEXT_SECONDARY;
+use crate::ui::token::TITLE;
+use crate::ui::token::Type;
+
+/* CONSTANTS */
+
+/// The size of the status indicator, the same whatever it shows, so that
+/// what keeps clear of it need not know.
+pub(crate) const STATUS: (i32, i32) = (108, 42);
+/// How far it is from the screen's right and top edges.
+pub(crate) const INSET: (i32, i32) = (12, 10);
+
+/// The size of a buffer entry's miniature.
+pub(crate) const MINI: (i32, i32) = (42, 36);
+
+/// The size of a link's tab without a count.
+pub(crate) const LINK: (i32, i32) = (54, 46);
+
+/// The space between a link tab's arrow and its count.
+const LINK_GAP: i32 = 8;
+
+/// The room a typed line keeps after its text for the caret.
+const CARET: i32 = 8;
+
+/// The length of a corner bracket's arm.
+const ARM: i32 = 30;
+
+/// The thickness of a corner bracket.
+const BRACKET: i32 = 3;
+
+/// The side of a tool item.
+pub(crate) const ITEM: f32 = 58.0;
+
+/// A panel's padding: the layout's four pixels plus the outline's two.
+pub(crate) const PAD: f32 = 6.0;
+
+/// The space between a panel's items.
+pub(crate) const GAP: f32 = 4.0;
+
+/// The size of a document thumbnail, caption included: two go side by side,
+/// a margin apart, in half an upright screen.
+pub(crate) const THUMB: (i32, i32) = (314, 576);
+
+/// The size of a thumbnail's preview.
+pub(crate) const PREVIEW: (i32, i32) = (314, 419);
+
+/// The side of a close button.
+pub(crate) const CLOSE: i32 = 56;
+
+/// The height of a button.
+pub(crate) const BUTTON: i32 = 71;
+
+/// The room a button keeps around its label, both sides together.
+const MARGIN: i32 = 50;
+
+/// The height of a choice chip.
+pub(crate) const CHIP: i32 = 64;
+
+/// The height of a pill.
+pub(crate) const PILL: i32 = 72;
+
+/// The size of the exit button.
+pub(crate) const EXIT: (i32, i32) = (340, 80);
+
+/// The side of a light or boost switch.
+pub(crate) const SWITCH: i32 = 60;
+
+const LEVEL: Type = Type::new(20.0, 600.0);
+const FLOAT_FOOT: i32 = 20;
+const KNOCKOUT: i32 = 14;
+const FLOAT_PAD: i32 = 18;
+const GRIP: (f32, f32) = (58.0, 26.0);
+const OUTLINE: f32 = 2.5;
+const CORNER: f32 = 12.0;
+const BELOW: i32 = PREVIEW.1 + 16;
+const REACH: i32 = 12;
+/// How tall a meter is.
+const METER: i32 = 30;
+/// How far round a grip a finger still takes hold of it.
+const ROUND: i32 = 14;
+const GLYPH: i32 = 32;
+const SPILL: i32 = 6;
+const DOT: i32 = 4;
+
+/* ENUMERATIONS */
+
+/// One place in a floater.
+#[derive(Clone, Debug)]
+pub(crate) enum Slot<I> {
+    /// A word.
+    Word {
+        text: String,
+        kind: Type,
+        mode: Mode,
+        id: I,
+    },
+    /// A thin vertical separator.
+    Rule,
+}
+
+/// How a control behaves: a word in a floater, or a tool item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// A toggle, filled while on.
+    Toggle(bool),
+    /// A word that answers taps.
+    Button,
+    /// A toggle that cannot change now.
+    Greyed,
+    /// A word that only informs.
+    Label,
+}
+
+/// The screen edge a panel is docked to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Edge {
+    Right,
+    Left,
+    Top,
+}
+
+/* IMPLEMENTATIONS */
+
+/// The size of a panel grip on a panel running along `axis`.
+pub(crate) fn grip_size(axis: Axis) -> (f32, f32) {
+    match axis {
+        Axis::Horizontal => (GRIP.1, GRIP.0),
+        Axis::Vertical => GRIP,
+    }
+}
+
+/// Panel: the white frame tool items dock in, outlined on every side but
+/// the screen edge it is docked to. The whole frame is chrome.
+pub(crate) fn panel<I>(scene: &mut Scene<I>, id: I, frame: Area, edge: Edge)
+where
+    I: Copy + Eq + Hash,
+{
+    let back = backed(frame, edge);
+    let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, CORNER);
+    let fill = Look::fill(PAPER, CORNER);
+    scene.push(id, back, fill);
+    scene.push(id, back, ring);
+    scene.target(id, frame);
+    scene.hole(frame);
+}
+
+/// The place of a panel while panels are moved: its edges dashed, and
+/// nothing in it.
+pub(crate) fn place<I>(scene: &mut Scene<I>, id: I, frame: Area, edge: Edge)
+where
+    I: Copy + Eq + Hash,
+{
+    let dashes = Look::Dashes {
+        width: STROKE_CHOSEN,
+        color: LINE_STRONG,
+        radius: CORNER,
+    };
+    scene.push(id, backed(frame, edge), dashes);
+}
+
+/// The panel of `frame` with its corners at `edge` past the screen's.
+fn backed(frame: Area, edge: Edge) -> Area {
+    let (x0, y0, x1, y1) = frame.bounds().unwrap_or_default();
+    match edge {
+        Edge::Right => Area::new(x0, y0, x1 + REACH, y1),
+        Edge::Left => Area::new(x0 - REACH, y0, x1, y1),
+        Edge::Top => Area::new(x0, y0 - REACH, x1, y1),
+    }
+}
+
+/// Panel grip: the two rows of dots at the head of a panel running along
+/// `axis`. It is small, so it answers fingers a little way round it too.
+pub(crate) fn grip<I>(scene: &mut Scene<I>, id: I, area: Area, axis: Axis)
+where
+    I: Copy + Eq + Hash,
+{
+    let (x0, y0, _, _) = area.bounds().unwrap_or_default();
+    (0..5)
+        .flat_map(|i| (0..2).map(move |j| (i, j)))
+        .map(|(i, j)| (10.0 + 9.5 * i as f32, 6.0 + 7.0 * j as f32))
+        .map(|(a, b)| match axis {
+            Axis::Horizontal => (b, a),
+            Axis::Vertical => (a, b),
+        })
+        .map(|(cx, cy)| {
+            let x = x0 + (cx - 2.0f32).round() as i32;
+            let y = y0 + (cy - 2.0f32).round() as i32;
+            Area::sized(x, y, DOT, DOT)
+        })
+        .for_each(|dot| scene.push(id, dot, Look::Disc { color: ICON_MUTED }));
+    scene.target(id, area.grow(ROUND));
+}
+
+/// Tool item: an icon on a tile, filled only while its instrument is held
+/// (a toggle that is on). A greyed item answers no taps.
+pub(crate) fn item<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    icon: Icon,
+    mode: Mode,
+) where
+    I: Copy + Eq + Hash,
+{
+    let held = mode == Mode::Toggle(true);
+    if held {
+        let tile = Look::fill(FILL_INVERSE, RADIUS_S);
+        scene.push(id, area, tile);
+    }
+    let color = match mode {
+        Mode::Toggle(true) => ICON_INVERSE,
+        Mode::Greyed => TEXT_DISABLED,
+        _ => ICON_DEFAULT,
+    };
+    let inset = (ITEM as i32 - GLYPH) / 2;
+    scene.push(id, area.grow(-inset), Look::Icon { icon, color });
+    if mode != Mode::Greyed {
+        scene.target(id, area);
+    }
+}
+
+/// Adds a modal card at `area` on a `size` screen, answering taps as
+/// `card`: the screen beneath takes no ink, and a tap anywhere outside the
+/// card answers as `outside`.
+pub(crate) fn modal<I>(
+    scene: &mut Scene<I>,
+    size: (i32, i32),
+    (outside, id): (I, I),
+    area: Area,
+) where
+    I: Copy + Eq + Hash,
+{
+    let screen = Area::sized(0, 0, size.0, size.1);
+    scene.hole(screen);
+    scene.target(outside, screen);
+    card(scene, id, area);
+}
+
+/// The header of card `id`: `title` over `name` from `at`, and the close
+/// button `close` ending at `right`.
+pub(crate) fn header<I>(
+    scene: &mut Scene<I>,
+    (id, close_id): (I, I),
+    at: (i32, i32),
+    right: i32,
+    words: (&str, &str),
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y) = at;
+    let (title, name) = words;
+    let wide = right - x - 2 * CLOSE;
+    let label =
+        |text: &str, kind, color| Look::label(text, kind, color, Align::Start);
+    let heading = Area::sized(x, y, wide, 53);
+    scene.push(id, heading, label(title, TITLE, TEXT_PRIMARY));
+    let below = Area::sized(x, y + 61, wide, 31);
+    scene.push(id, below, label(name, SMALL, TEXT_SECONDARY));
+    close(scene, close_id, (right - CLOSE, y));
+}
+
+/// A floating card: paper ringed in a strong line, with a thin white margin
+/// that stops whatever is beneath short of its border, since there are no
+/// shadows. It answers taps on itself as `id`, so they never fall through.
+pub(crate) fn card<I>(scene: &mut Scene<I>, id: I, area: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    let knockout = Look::fill(PAPER, RADIUS_L + KNOCKOUT as f32);
+    let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L);
+    scene.push(id, area.grow(KNOCKOUT), knockout);
+    scene.push(id, area, ring);
+    scene.target(id, area);
+}
+
+/// Status indicator, at the top right of a screen `width` wide: the
+/// network's `icon`, and the battery's outline with the charge as a bare
+/// number, if it is known. It opens quick settings, so it is chrome on
+/// every screen.
+pub(crate) fn status<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    width: i32,
+    (icon, level): (Icon, Option<u8>),
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y) = (width - INSET.0 - STATUS.0, INSET.1);
+    let area = Area::sized(x, y, STATUS.0, STATUS.1);
+    let link = Look::Icon {
+        color: TEXT_PRIMARY,
+        icon,
+    };
+    let outline = Area::sized(x + 52, y + 8, 44, 26);
+    let ring = Look::ring(LINE_STRONG, STROKE_THIN, RADIUS_S);
+    let nub = Look::fill(FILL_LEVEL, 1.5);
+    scene.push(id, area, Look::fill(PAPER, RADIUS_M));
+    scene.push(id, Area::sized(x + 8, y + 5, 32, 32), link);
+    scene.push(id, outline, ring);
+    if let Some(level) = level {
+        let level = level.to_string();
+        let label = Look::label(&level, LEVEL, TEXT_PRIMARY, Align::Center);
+        scene.push(id, outline, label);
+    }
+    scene.push(id, Area::sized(x + 97, y + 17, 3, 8), nub);
+    scene.target(id, area);
+    scene.hole(area);
+}
+
+/// A line of text in `kind` and grey `color`, starting at the left of
+/// `area`.
+pub(crate) fn text<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    text: &str,
+    kind: Type,
+    color: u8,
+) where
+    I: Copy + Eq + Hash,
+{
+    let look = Look::label(text, kind, color, Align::Start);
+    scene.push(id, area, look);
+}
+
+/// A line being typed into `area`, as `kind`: its text, or `hint` in grey
+/// while it is empty, with the caret after the text while `caret`.
+pub(crate) fn line<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    (text, hint): (&str, &str),
+    kind: Type,
+    caret: bool,
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let (_, h) = area.size();
+    let (words, color) = match text.is_empty() {
+        true => (hint, TEXT_SECONDARY),
+        false => (text, TEXT_PRIMARY),
+    };
+    let start = if text.is_empty() && caret { x + 16 } else { x };
+    let room = area.size().0 - (start - x);
+    let words = match caret && !text.is_empty() {
+        true => tail(words, kind, room - CARET),
+        false => words.to_owned(),
+    };
+    let words_area = Area::sized(start, y, room, h);
+    self::text(scene, id, words_area, &words, kind, color);
+    if caret {
+        let shown = if text.is_empty() { "" } else { &words };
+        let after = x + measure(shown, kind) + 4;
+        let bar = Look::fill(FILL_INVERSE, 0.0);
+        let tall = (kind.size * 1.3) as i32;
+        scene.push(
+            id,
+            Area::sized(after, y + (h - tall) / 2, 3, tall),
+            bar,
+        );
+    }
+}
+
+/// A box: paper with rounded corners, ringed in grey `color`, as fields,
+/// chips and buttons are.
+pub(crate) fn boxed<I>(scene: &mut Scene<I>, id: I, area: Area, color: u8)
+where
+    I: Copy + Eq + Hash,
+{
+    let fill = Look::fill(PAPER, RADIUS_M);
+    scene.push(id, area, fill);
+    scene.push(id, area, ring(color, STROKE_DEFAULT, RADIUS_M));
+}
+
+/// Document thumbnail: the preview in an outlined frame, then the title and
+/// the date. `at` is its top left pixel; all of it answers taps.
+pub(crate) fn thumbnail<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    preview: Option<Picture>,
+    lines: (&str, &str),
+) where
+    I: Copy + Eq + Hash,
+{
+    let frame = Area::sized(at.0, at.1, PREVIEW.0, PREVIEW.1);
+    page(scene, id, frame);
+    if let Some(picture) = preview {
+        scene.push(id, frame, Look::Image(picture));
+        scene.push(
+            id,
+            frame,
+            ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_M),
+        );
+    }
+    let title = Area::sized(at.0, at.1 + BELOW, PREVIEW.0, 36);
+    let date = Area::sized(at.0, at.1 + BELOW + 40, PREVIEW.0, 31);
+    text(
+        scene,
+        id,
+        title,
+        lines.0,
+        BODY_STRONG,
+        TEXT_PRIMARY,
+    );
+    let look = Look::label(lines.1, SMALL, TEXT_SECONDARY, Align::Start);
+    scene.push(id, date, look);
+    scene.target(id, Area::sized(at.0, at.1, THUMB.0, THUMB.1));
+}
+
+/// Picker tile: a blank page with a plus, and its label under it.
+pub(crate) fn tile<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), label: &str)
+where
+    I: Copy + Eq + Hash,
+{
+    let frame = Area::sized(at.0, at.1, PREVIEW.0, PREVIEW.1);
+    page(scene, id, frame);
+    let plus = Look::fill(ICON_MUTED, 1.0);
+    let (x, y) = (at.0 + PREVIEW.0 / 2, at.1 + PREVIEW.1 / 2);
+    [
+        Area::sized(x - 18, y - 1, 36, 2),
+        Area::sized(x - 1, y - 18, 2, 36),
+    ]
+    .into_iter()
+    .for_each(|bar| scene.push(id, bar, plus.clone()));
+    let caption = Area::sized(at.0, at.1 + BELOW, PREVIEW.0, 36);
+    text(
+        scene,
+        id,
+        caption,
+        label,
+        BODY_STRONG,
+        TEXT_PRIMARY,
+    );
+    scene.target(id, Area::sized(at.0, at.1, PREVIEW.0, BELOW + 36));
+}
+
+/// Close button: a cross in a square that answers taps.
+pub(crate) fn close<I>(scene: &mut Scene<I>, id: I, at: (i32, i32))
+where
+    I: Copy + Eq + Hash,
+{
+    let area = Area::sized(at.0, at.1, CLOSE, CLOSE);
+    let icon = Look::Icon {
+        color: ICON_DEFAULT,
+        icon: Icon::Close,
+    };
+    scene.push(id, area, icon);
+    scene.target(id, area);
+}
+
+/// The library's empty state: a faint page over "No documents", centred on
+/// a `size` screen.
+pub(crate) fn empty<I>(scene: &mut Scene<I>, id: I, room: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    let (left, top, _, _) = room.bounds().unwrap_or_default();
+    let (wide, tall) = room.size();
+    let (x, y) = (left + (wide - 96) / 2, top + (tall - 192) / 2);
+    let outline = ring(LINE_DEFAULT, OUTLINE, RADIUS_M);
+    scene.push(id, Area::sized(x, y, 96, 128), outline);
+    let look = Look::label(
+        "No documents",
+        BODY,
+        TEXT_SECONDARY,
+        Align::Center,
+    );
+    let x = left + (wide - 208) / 2;
+    scene.push(id, Area::sized(x, y + 156, 208, 36), look);
+}
+
+/// Swipe hint: the edge of a page peeking in from the right of a `size`
+/// screen, with a chevron pointing the way it comes in.
+pub(crate) fn peek<I>(scene: &mut Scene<I>, id: I, size: (i32, i32))
+where
+    I: Copy + Eq + Hash,
+{
+    let y = (size.1 - 400) / 2;
+    let page = Area::sized(size.0 - 56, y, 300, 400);
+    let fill = Look::fill(PAPER, RADIUS_L);
+    scene.push(id, page, fill);
+    scene.push(id, page, ring(LINE_SUBTLE, OUTLINE, RADIUS_L));
+    let chevron = Area::sized(size.0 - 110, (size.1 - 56) / 2, 28, 56);
+    let icon = Look::Icon {
+        icon: Icon::Chevron,
+        color: LINE_SUBTLE,
+    };
+    scene.push(id, chevron, icon);
+}
+
+/// A parameter option: an icon on a tile, ringed while it is chosen.
+pub(crate) fn option<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    icon: Icon,
+    chosen: bool,
+) where
+    I: Copy + Eq + Hash,
+{
+    if chosen {
+        let fill = Look::fill(PAPER, RADIUS_S);
+        scene.push(id, area, fill);
+        scene.push(
+            id,
+            area,
+            ring(LINE_STRONG, STROKE_CHOSEN, RADIUS_S),
+        );
+    }
+    let icon = Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
+    scene.push(id, area.grow(-12), icon);
+    scene.target(id, area);
+}
+
+/// A colour option: a disc of the colour, ringed while it is chosen.
+pub(crate) fn swatch<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    rgb: u32,
+    chosen: bool,
+) where
+    I: Copy + Eq + Hash,
+{
+    scene.push(id, area.grow(-18), Look::Swatch { rgb });
+    if chosen {
+        let circle = ring(ICON_DEFAULT, STROKE_CHOSEN, 15.0);
+        scene.push(id, area.grow(-14), circle);
+    }
+    scene.target(id, area);
+}
+
+/// Settings group: an icon and a one-word name in the Settings column,
+/// marked by a bar while chosen. All of `area`, a 76 px row, answers taps.
+pub(crate) fn group<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    icon: Icon,
+    name: &str,
+    chosen: bool,
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    if chosen {
+        let bar = Look::fill(FILL_INVERSE, 0.0);
+        scene.push(id, Area::sized(x, y + 16, 5, 44), bar);
+    }
+    let look = Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
+    scene.push(id, Area::sized(x + 65, y + 22, 32, 32), look);
+    let look = Look::Label {
+        kind: if chosen { BODY_STRONG } else { BODY },
+        text: name.to_owned(),
+        color: TEXT_PRIMARY,
+        align: Align::Start,
+    };
+    scene.push(id, Area::sized(x + 121, y + 20, 300, 36), look);
+    scene.target(id, area);
+}
+
+/// Choice chips: options in a row that ends at the top right corner `end`,
+/// twelve pixels apart, the chosen one ringed and set in medium.
+pub(crate) fn choices<I>(
+    scene: &mut Scene<I>,
+    end: (i32, i32),
+    options: &[(I, &str, bool)],
+) where
+    I: Copy + Eq + Hash,
+{
+    let kind = |chosen| if chosen { BODY_STRONG } else { BODY };
+    let widths: Vec<i32> = options
+        .iter()
+        .map(|(_, label, chosen)| measure(label, kind(*chosen)) + 52)
+        .collect();
+    let total = widths.iter().sum::<i32>() + 12 * (widths.len() as i32 - 1);
+    let starts = widths
+        .iter()
+        .scan(end.0 - total, |x, width| {
+            let start = *x;
+            *x += width + 12;
+            Some(start)
+        });
+    options
+        .iter()
+        .zip(starts.zip(&widths))
+        .for_each(|(&(id, label, chosen), (x, width))| {
+            let area = Area::sized(x, end.1, *width, CHIP);
+            let (color, stroke) = match chosen {
+                true => (LINE_STRONG, STROKE_CHOSEN),
+                false => (LINE_DEFAULT, STROKE_DEFAULT),
+            };
+            page_fill(scene, id, area, RADIUS_M);
+            scene.push(id, area, ring(color, stroke, RADIUS_M));
+            let look =
+                Look::label(label, kind(chosen), TEXT_PRIMARY, Align::Center);
+            scene.push(id, area, look);
+            scene.target(id, area);
+        });
+}
+
+/// Pill: an outlined button with an icon and a word, its top left at `at`.
+/// Returns its width.
+pub(crate) fn pill<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    icon: Icon,
+    label: &str,
+) -> i32
+where
+    I: Copy + Eq + Hash,
+{
+    let width = measure(label, BODY) + 86;
+    let area = Area::sized(at.0, at.1, width, PILL);
+    page_fill(scene, id, area, RADIUS_M);
+    scene.push(
+        id,
+        area,
+        ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_M),
+    );
+    let look = Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
+    scene.push(
+        id,
+        Area::sized(at.0 + 18, at.1 + 21, 30, 30),
+        look,
+    );
+    let text = Area::sized(at.0 + 60, at.1 + 18, width - 60, 36);
+    label_at(scene, id, text, label, TEXT_PRIMARY);
+    scene.target(id, area);
+    width
+}
+
+/// Exit button: Exit to reMarkable, strongly outlined, its top left at
+/// `at`.
+pub(crate) fn exit<I>(scene: &mut Scene<I>, id: I, at: (i32, i32))
+where
+    I: Copy + Eq + Hash,
+{
+    let area = Area::sized(at.0, at.1, EXIT.0, EXIT.1);
+    let label = "Exit to reMarkable";
+    page_fill(scene, id, area, RADIUS_M);
+    scene.push(
+        id,
+        area,
+        ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_M),
+    );
+    let inner = 30 + 16 + measure(label, BODY);
+    let x = at.0 + (EXIT.0 - inner) / 2;
+    let look = Look::Icon {
+        color: ICON_DEFAULT,
+        icon: Icon::Exit,
+    };
+    scene.push(id, Area::sized(x, at.1 + 25, 30, 30), look);
+    let text = Area::sized(x + 46, at.1 + 22, inner - 46, 36);
+    label_at(scene, id, text, label, TEXT_PRIMARY);
+    scene.target(id, area);
+}
+
+/// Light switch or boost switch: a 60 px square with a lamp, filled while
+/// on, showing the first of `icons` when on and the second when off.
+pub(crate) fn switch<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    on: bool,
+    icons: (Icon, Icon),
+) where
+    I: Copy + Eq + Hash,
+{
+    let area = Area::sized(at.0, at.1, SWITCH, SWITCH);
+    let (icon, color) = match on {
+        true => (icons.0, ICON_INVERSE),
+        false => (icons.1, ICON_DEFAULT),
+    };
+    match on {
+        true => {
+            let fill = Look::fill(FILL_INVERSE, RADIUS_L);
+            scene.push(id, area, fill);
+        },
+        false => {
+            page_fill(scene, id, area, RADIUS_L);
+            let look = ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_L);
+            scene.push(id, area, look);
+        },
+    }
+    scene.push(id, area.grow(-10), Look::Icon { icon, color });
+    scene.target(id, area);
+}
+
+/// Status dot: 16 pixels, its top left at `at`, filled while `on` (in
+/// reach, up) and a ring while not.
+pub(crate) fn dot<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), on: bool)
+where
+    I: Copy + Eq + Hash,
+{
+    let look = match on {
+        true => Look::fill(FILL_INVERSE, 8.0),
+        false => Look::ring(LINE_STRONG, STROKE_DEFAULT, 8.0),
+    };
+    scene.push(id, Area::sized(at.0, at.1, 16, 16), look);
+}
+
+/// A meter from the top left corner `x`, `y`, `wide` across, `filled` of it:
+/// what fills it keeps to its round ends, and is a dot at the least.
+pub(crate) fn meter<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    (x, y, wide): (i32, i32, i32),
+    filled: i32,
+) where
+    I: Copy + Eq + Hash,
+{
+    let round = METER as f32 / 2.0;
+    let level = Area::sized(x, y, filled.clamp(METER, wide), METER);
+    scene.push(id, level, Look::fill(FILL_LEVEL, round));
+    let whole = Area::sized(x, y, wide, METER);
+    scene.push(
+        id,
+        whole,
+        Look::ring(LINE_STRONG, STROKE_DEFAULT, round),
+    );
+}
+
+/// Radio row: across `row`, 60 pixels tall, a circle `indent` in, filled
+/// if `chosen`, `name` beside it, and `kind` at the right. The whole row
+/// answers taps.
+pub(crate) fn radio<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    (row, indent): (Area, i32),
+    (name, kind, chosen): (&str, &str, bool),
+) where
+    I: Copy + Eq + Hash,
+{
+    let (left, y, right, _) = row.bounds().unwrap_or_default();
+    let x = left + indent;
+    let circle = Area::sized(x, y + 12, 36, 36);
+    scene.push(
+        id,
+        circle,
+        Look::ring(LINE_STRONG, STROKE_DEFAULT, 18.0),
+    );
+    if chosen {
+        let dot = Look::fill(FILL_INVERSE, 9.0);
+        scene.push(id, Area::sized(x + 9, y + 21, 18, 18), dot);
+    }
+    let at = Area::sized(x + 60, y + 12, right - x - 160, 36);
+    text(scene, id, at, name, BODY, TEXT_PRIMARY);
+    let look = Look::label(kind, CAPTION, TEXT_SECONDARY, Align::End);
+    scene.push(
+        id,
+        Area::sized(right - 100, y + 14, 100, 31),
+        look,
+    );
+    scene.target(id, row);
+}
+
+/// Button: outlined, reading `label`, its top left at `at`. Returns its
+/// width.
+pub(crate) fn button<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    label: &str,
+) -> i32
+where
+    I: Copy + Eq + Hash,
+{
+    let width = breadth(label);
+    let area = Area::sized(at.0, at.1, width, BUTTON);
+    boxed(scene, id, area, LINE_STRONG);
+    let look = Look::label(label, BODY, TEXT_PRIMARY, Align::Center);
+    scene.push(id, area, look);
+    scene.target(id, area);
+    width
+}
+
+/// The width of a button reading `label`.
+pub(crate) fn breadth(label: &str) -> i32 {
+    measure(label, BODY) + MARGIN
+}
+
+/// A thin subtle line filling `area`, between groups of rows or columns.
+pub(crate) fn divider<I>(scene: &mut Scene<I>, id: I, area: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    let line = Look::fill(LINE_SUBTLE, 0.0);
+    scene.push(id, area, line);
+}
+
+/// The subtle separator before a tool's parameters in a vertical panel.
+pub(crate) fn rule<I>(scene: &mut Scene<I>, id: I, area: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let line = Look::fill(LINE_SUBTLE, 0.0);
+    scene.push(id, Area::sized(x + 10, y + 5, 38, 2), line);
+}
+
+/// A hidden panel's grip: a small square peeking from the edge it is docked
+/// to, showing the instrument in hand if there is one, else a few dots. The
+/// visible square is 40 px; `frame` includes the outline's two pixels beyond
+/// the edge.
+pub(crate) fn tab<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    frame: Area,
+    edge: Edge,
+    held: Option<Icon>,
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x0, y0, x1, y1) = frame.bounds().unwrap_or_default();
+    let (back, origin) = match edge {
+        Edge::Right => (Area::new(x0, y0, x1 + REACH, y1), (x0, y0)),
+        Edge::Left => (Area::new(x0 - REACH, y0, x1, y1), (x0 + 2, y0)),
+        Edge::Top => (Area::new(x0, y0 - REACH, x1, y1), (x0, y0 + 2)),
+    };
+    let fill = Look::fill(PAPER, RADIUS_M);
+    scene.push(id, back, fill);
+    scene.push(
+        id,
+        back,
+        ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_M),
+    );
+    match held {
+        Some(icon) => {
+            let area = Area::sized(origin.0 + 6, origin.1 + 6, 28, 28);
+            let look = Look::Icon {
+                color: ICON_DEFAULT,
+                icon,
+            };
+            scene.push(id, area, look);
+        },
+        None => [(14, 14), (23, 14), (14, 23), (23, 23)]
+            .into_iter()
+            .map(|(dx, dy)| Area::sized(origin.0 + dx, origin.1 + dy, DOT, DOT))
+            .for_each(|dot| {
+                scene.push(id, dot, Look::Disc { color: ICON_MUTED })
+            }),
+    }
+    scene.target(id, frame);
+    scene.hole(frame);
+}
+
+/// Page item: the current page over a short rule and the page count, in a
+/// tool item's width; numbers too wide for it spill a little into the
+/// panel's padding rather than be cut, which holds four digits.
+pub(crate) fn paging<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    current: usize,
+    total: usize,
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let (x, width) = (x - SPILL, ITEM as i32 + 2 * SPILL);
+    let number = Look::label(
+        &current.to_string(),
+        SMALL_STRONG,
+        TEXT_PRIMARY,
+        Align::Center,
+    );
+    scene.push(id, Area::sized(x, y + 8, width, 31), number);
+    let rule = Look::fill(LINE_SUBTLE, 0.0);
+    scene.push(
+        id,
+        Area::sized(x + SPILL + 16, y + 40, 26, 2),
+        rule,
+    );
+    let count = Look::label(
+        &total.to_string(),
+        CAPTION,
+        TEXT_SECONDARY,
+        Align::Center,
+    );
+    scene.push(id, Area::sized(x, y + 44, width, 27), count);
+    scene.target(id, area);
+}
+
+/// Checkbox: a box, filled with a tick while on.
+pub(crate) fn checkbox<I>(scene: &mut Scene<I>, id: I, area: Area, on: bool)
+where
+    I: Copy + Eq + Hash,
+{
+    let fill = Look::Fill {
+        color: if on { FILL_INVERSE } else { PAPER },
+        radius: RADIUS_S,
+    };
+    scene.push(id, area, fill);
+    scene.push(
+        id,
+        area,
+        ring(LINE_STRONG, STROKE_CHOSEN, RADIUS_S),
+    );
+    if on {
+        let tick = Look::Icon {
+            color: ICON_INVERSE,
+            icon: Icon::Check,
+        };
+        scene.push(id, area, tick);
+    }
+}
+
+/// A thumbnail badge: an icon on a small square of paper at `at`.
+pub(crate) fn badge<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), icon: Icon)
+where
+    I: Copy + Eq + Hash,
+{
+    let fill = Look::fill(PAPER, RADIUS_M);
+    scene.push(id, Area::sized(at.0, at.1, 48, 48), fill);
+    let look = Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
+    scene.push(id, Area::sized(at.0 + 8, at.1 + 8, 32, 32), look);
+}
+
+/// A link's tab: `icon` on a small rounded square of paper, outlined, its
+/// top right at `at`, followed by `count` if there is one.
+pub(crate) fn link<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    icon: Icon,
+    count: Option<usize>,
+) where
+    I: Copy + Eq + Hash,
+{
+    let text = count.map(|n| n.to_string());
+    let wide = text
+        .as_ref()
+        .map_or(0, |text| measure(text, CAPTION_STRONG) + LINK_GAP);
+    let x = at.0 - LINK.0 - wide;
+    let area = Area::sized(x, at.1, LINK.0 + wide, LINK.1);
+    scene.push(id, area, Look::fill(PAPER, RADIUS_M));
+    scene.push(
+        id,
+        area,
+        ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_M),
+    );
+    let look = Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
+    scene.push(id, Area::sized(x + 14, at.1 + 10, 26, 26), look);
+    if let Some(text) = text {
+        let label = Area::sized(x + 14 + 26 + LINK_GAP, at.1, wide, LINK.1);
+        let look =
+            Look::label(&text, CAPTION_STRONG, TEXT_PRIMARY, Align::Start);
+        scene.push(id, label, look);
+    }
+    scene.target(id, area);
+    scene.hole(area);
+}
+
+/// Corner brackets around `area`: an arm along each side from each
+/// corner.
+pub(crate) fn brackets<I>(scene: &mut Scene<I>, id: I, area: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    let Some((x0, y0, x1, y1)) = area.bounds() else {
+        return;
+    };
+    let (arm, w) = (ARM, BRACKET);
+    [
+        Area::sized(x0, y0, arm, w),
+        Area::sized(x0, y0, w, arm),
+        Area::sized(x1 - arm, y0, arm, w),
+        Area::sized(x1 - w, y0, w, arm),
+        Area::sized(x1 - arm, y1 - w, arm, w),
+        Area::sized(x1 - w, y1 - arm, w, arm),
+        Area::sized(x0, y1 - w, arm, w),
+        Area::sized(x0, y1 - arm, w, arm),
+    ]
+    .into_iter()
+    .for_each(|bar| scene.push(id, bar, Look::fill(LINE_STRONG, 0.0)));
+}
+
+/// A buffer entry in a tool panel: its miniature `mini`, marked if it is
+/// `linked`, outlined if `chosen`.
+pub(crate) fn entry<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    (mini, linked): (Option<&Picture>, bool),
+    chosen: bool,
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    if chosen {
+        scene.push(id, area, Look::fill(PAPER, RADIUS_S));
+        scene.push(
+            id,
+            area,
+            ring(LINE_STRONG, STROKE_CHOSEN, RADIUS_S),
+        );
+    }
+    if let Some(mini) = mini {
+        let at = Area::sized(x + 4, y + 17, MINI.0, MINI.1);
+        scene.push(id, at, Look::Image(mini.clone()));
+    }
+    if linked {
+        let look = Look::Icon {
+            color: ICON_DEFAULT,
+            icon: Icon::Linked,
+        };
+        scene.push(id, Area::sized(x + 39, y + 5, 15, 15), look);
+    }
+    scene.target(id, area);
+}
+
+/// The rows of `height` pixels a drag of `dy` pixels down scrolls a list:
+/// as many as it nearly covers, at least one, down the list if it went up.
+pub(crate) fn rows(dy: i32, height: i32) -> i32 {
+    let rows = ((dy.abs() + height / 2) / height).max(1);
+    if dy < 0 { rows } else { -rows }
+}
+
+/// The end of `text` that fits in `room` pixels in `kind`, after an
+/// ellipsis if it is cut, so the end of a line being typed stays in view.
+fn tail(text: &str, kind: Type, room: i32) -> String {
+    if measure(text, kind) <= room {
+        return text.to_owned();
+    }
+    let starts: Vec<usize> = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .collect();
+    let cut = |at: usize| format!("…{}", &text[at..]);
+    let first = starts.partition_point(|at| measure(&cut(*at), kind) > room);
+    starts
+        .get(first)
+        .map_or_else(|| "…".to_owned(), |at| cut(*at))
+}
+
+/// `text` broken at spaces into lines no wider than `width` in `kind`, at
+/// most `most` of them: the last ends with an ellipsis if text is left
+/// over, and a word wider than a line is left to the painter to cut.
+pub(crate) fn wrap(
+    text: &str,
+    kind: Type,
+    width: i32,
+    most: usize,
+) -> Vec<String> {
+    let lines = text.split_whitespace().fold(
+        Vec::new(),
+        |mut lines: Vec<String>, word| {
+            let joined = lines
+                .last()
+                .map(|line| format!("{line} {word}"))
+                .filter(|joined| measure(joined, kind) <= width);
+            match (joined, lines.last_mut()) {
+                (Some(joined), Some(line)) => *line = joined,
+                _ => lines.push(word.to_owned()),
+            }
+            lines
+        },
+    );
+    let over = lines.len() > most;
+    let mut kept: Vec<String> = lines
+        .into_iter()
+        .take(most)
+        .collect();
+    if let Some(last) = kept.last_mut().filter(|_| over) {
+        last.push('…');
+    }
+    kept
+}
+
+/// The width `text` takes in `kind`, in whole pixels.
+pub(crate) fn measure(text: &str, kind: Type) -> i32 {
+    Line::measure(Face::Inter, text, kind.size, kind.weight).ceil() as i32
+}
+
+/// Floater: words and separators in a card at the bottom centre of a `size`
+/// screen, `height` pixels tall. A word filled while on is an active toggle;
+/// a word that is not live is greyed and answers no taps.
+pub(crate) fn floater<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    size: (i32, i32),
+    height: i32,
+    slots: &[Slot<I>],
+) where
+    I: Copy + Eq + Hash,
+{
+    let width = wide(slots);
+    let at = ((size.0 - width) / 2, size.1 - FLOAT_FOOT - height);
+    bar(scene, id, at, height, slots);
+}
+
+/// How wide a floater or bar of `slots` is.
+pub(crate) fn wide<I>(slots: &[Slot<I>]) -> i32 {
+    let widths: i32 = slots
+        .iter()
+        .map(|slot| match slot {
+            Slot::Word { text, kind, .. } => measure(text, *kind) + 40,
+            Slot::Rule => 2,
+        })
+        .sum();
+    widths + 12 * (slots.len() as i32 - 1) + 2 * FLOAT_PAD
+}
+
+/// A floater's card with its top left corner at `at`, as a menu by what it
+/// acts on.
+pub(crate) fn bar<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    height: i32,
+    slots: &[Slot<I>],
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y) = at;
+    let card = Area::sized(x, y, wide(slots), height);
+    let fill = Look::fill(PAPER, RADIUS_L);
+    scene.push(id, card, fill);
+    scene.push(
+        id,
+        card,
+        ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L),
+    );
+    scene.target(id, card);
+    scene.hole(card);
+    row(scene, id, at, height, slots);
+}
+
+/// The slots of a bar, laid along a row `height` tall from `at`, as
+/// [`bar`] lays them on its card.
+pub(crate) fn row<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    (x, y): (i32, i32),
+    height: i32,
+    slots: &[Slot<I>],
+) where
+    I: Copy + Eq + Hash,
+{
+    let widths: Vec<i32> = slots
+        .iter()
+        .map(|slot| match slot {
+            Slot::Word { text, kind, .. } => measure(text, *kind) + 40,
+            Slot::Rule => 2,
+        })
+        .collect();
+    let mut left = x + FLOAT_PAD;
+    slots
+        .iter()
+        .zip(widths)
+        .for_each(|(slot, w)| {
+            let mid = y + height / 2;
+            match slot {
+                Slot::Rule => {
+                    let rule = Look::fill(LINE_SUBTLE, 0.0);
+                    scene.push(id, Area::sized(left, mid - 18, 2, 36), rule);
+                },
+                Slot::Word {
+                    id,
+                    text,
+                    kind,
+                    mode,
+                } => {
+                    let area = Area::sized(left, mid - 30, w, 60);
+                    word(scene, *id, area, text, *kind, *mode);
+                },
+            }
+            left += w + 12;
+        });
+}
+
+/* Utilities for widgets */
+
+fn word<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    text: &str,
+    kind: Type,
+    mode: Mode,
+) where
+    I: Copy + Eq + Hash,
+{
+    let on = mode == Mode::Toggle(true);
+    if on {
+        let fill = Look::fill(FILL_INVERSE, RADIUS_M);
+        scene.push(id, area, fill);
+    }
+    let color = match mode {
+        Mode::Toggle(true) => TEXT_INVERSE,
+        Mode::Greyed => TEXT_DISABLED,
+        _ => TEXT_PRIMARY,
+    };
+    let look = Look::Label {
+        kind: if on { Type::new(kind.size, 500.0) } else { kind },
+        text: text.to_owned(),
+        align: Align::Center,
+        color,
+    };
+    scene.push(id, area, look);
+    if matches!(mode, Mode::Toggle(_) | Mode::Button) {
+        scene.target(id, area);
+    }
+}
+
+fn page<I>(scene: &mut Scene<I>, id: I, frame: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    let fill = Look::fill(PAPER, RADIUS_M);
+    scene.push(id, frame, fill);
+    scene.push(
+        id,
+        frame,
+        ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_M),
+    );
+}
+
+fn page_fill<I>(scene: &mut Scene<I>, id: I, area: Area, radius: f32)
+where
+    I: Copy + Eq + Hash,
+{
+    let fill = Look::fill(PAPER, radius);
+    scene.push(id, area, fill);
+}
+
+fn label_at<I>(scene: &mut Scene<I>, id: I, area: Area, text: &str, color: u8)
+where
+    I: Copy + Eq + Hash,
+{
+    let look = Look::label(text, BODY, color, Align::Start);
+    scene.push(id, area, look);
+}
+
+fn ring(color: u8, width: f32, radius: f32) -> Look {
+    Look::ring(color, width, radius)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn a_reason_wraps_at_spaces_to_the_lines_it_may_take() {
+        let why = "The server's key is not the one paired with; pair again \
+                   if it changed.";
+        let two = wrap(why, BODY, 900, 2);
+        assert_eq!(two.len(), 2, "{two:?}");
+        assert_eq!(two.join(" "), why, "nothing lost");
+        assert!(
+            two.iter()
+                .all(|line| measure(line, BODY) <= 900)
+        );
+        let one = wrap(why, BODY, 900, 1);
+        assert!(one[0].ends_with('…'), "{one:?}");
+        assert_eq!(wrap("Online", BODY, 900, 2), ["Online"]);
+    }
+
+    use crate::ui::geom::Point;
+
+    #[test]
+    fn held_items_are_filled_and_tappable_to_their_edge() {
+        let area = Area::sized(0, 0, 58, 58);
+        let mut scene = Scene::new();
+        item(&mut scene, 7, area, Icon::Pen, Mode::Toggle(true));
+        let filled = Look::fill(FILL_INVERSE, RADIUS_S);
+        assert_eq!(scene.nodes()[0].look, filled);
+        assert_eq!(scene.nodes()[1].area, Area::sized(13, 13, 32, 32));
+        assert_eq!(scene.hit(Point::new(1, 1)), Some(7));
+    }
+}

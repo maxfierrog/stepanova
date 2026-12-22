@@ -13,6 +13,23 @@ publish = false
 [workspace.dependencies]
 stepanova-core = { path = "crates/core" }
 anyhow = "1"
+thiserror = "2.0.21"
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync", "time"] }
+clap = { version = "4", features = ["derive"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+serde_json = "1"
+usvg = { version = "0.51", default-features = false }
+base64 = "0.22"
+native-tls = "0.2"
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd", "png-format"] }
+ureq = { version = "2", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"
@@ -20,3 +37,14 @@ missing_docs = "warn"
 [profile.release]
 codegen-units = 1
 lto = "fat"
+
+# Emulator checks: release code without whole-program optimisation, so a
+# rebuild takes about a minute instead of a quarter of an hour. Never ship it.
+[profile.emu]
+inherits = "release"
+codegen-units = 16
+lto = "thin"
+
+# Pairing hashes a code over many times on purpose, too slowly unoptimised.
+[profile.dev.package.blake3]
+opt-level = 3

@@ -10,8 +10,10 @@ work the same way. Every selection included in a prompt carries a reference to
 its source document and its location inside it, recursively, so the agent sees
 exactly what you see.
 
-The project is in its earliest stage. The design is developed incrementally
-through experimentation on the device.
+The design is developed incrementally through experimentation on the
+device. Notes, PDFs, links and versions, AI sessions, search, and backup to
+a server of your own all work on the emulator, and have begun to be tried
+on a tablet: treat a first run there as a trial.
 
 ## Layout
 
@@ -31,6 +33,46 @@ cargo device                  # cross-compile the device client for the Paper Pr
 
 Cross-compilation, the emulator, and deploying to a device are covered in
 [`docs/toolchain.md`](docs/toolchain.md).
+
+## Trying it on a tablet, over USB
+
+1. Turn on developer mode on the tablet (*Settings → General → Paper
+   Tablet → Software → Advanced*). **This factory-resets it**: sync your
+   documents first. The root password is then under *Help → About →
+   Copyrights and Licenses*.
+2. Start the server on your computer, its library in a folder you back up,
+   on the USB link's address. With `ANTHROPIC_API_KEY` set, AI sessions are
+   answered; `--daily-tokens` caps what they spend in a day:
+
+   ```sh
+   cargo run --release -p stepanova-server -- serve \
+       --dir ~/Stepanova --address 10.11.99.2:7830
+   ```
+
+3. Build the client and run it on the tablet:
+
+   ```sh
+   cargo device
+   scp target/aarch64-unknown-linux-gnu/release/stepanova root@10.11.99.1:/home/root/
+   ssh root@10.11.99.1 /home/root/stepanova
+   ```
+
+4. On the tablet, swipe in from the left edge for Settings, open *Server*,
+   choose `10.11.99.2`, make a code on your computer, and type it:
+
+   ```sh
+   cargo run --release -p stepanova-server -- pair --dir ~/Stepanova
+   ```
+
+5. For its clock, the tablet asks ipinfo.io, every six hours, which time
+   zone its internet address is in. The question carries
+   nothing else. *Settings*, *Display*, *Fixed* stops it.
+6. *Exit to reMarkable*, at the foot of Settings, returns to the stock
+   interface.
+
+[`docs/toolchain.md`](docs/toolchain.md) has the details, and
+[`docs/hosting.md`](docs/hosting.md) how to keep the server on a machine on
+the internet instead, reached from any network.
 
 ## Contributing
 

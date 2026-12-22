@@ -3,8 +3,9 @@
 #
 # Usage: scripts/smoke.sh RMEMU_DIR BINARY [SCREENSHOT]
 #
-# Fails unless Stepanova takes over the panel (xochitl stops), a pen stroke
-# visibly changes the screen, the power button exits it, and xochitl returns.
+# Fails unless Stepanova takes over the panel (xochitl stops), a blank note
+# opens from the document picker, a pen stroke visibly changes the screen, the
+# signal ends it, and xochitl returns. Starts from an empty store.
 set -eu
 
 emu=$1
@@ -24,11 +25,18 @@ await() {
 }
 
 rmemu push "$binary" /home/root/stepanova >/dev/null
+rmemu ssh 'rm -rf /home/root/.local/share/stepanova'
 rmemu ssh 'chmod +x /home/root/stepanova; rm -f /tmp/stepanova.log; (nohup /home/root/stepanova > /tmp/stepanova.log 2>&1 &)'
 
 await '! running xochitl && rmemu ssh "grep -q \"stepanova: ready\" /tmp/stepanova.log"'
 rmemu wait --idle 1000 >/dev/null
 echo "smoke: takeover ok"
+
+rmemu swipe 1615 1000 1200 1000 --ms 250 >/dev/null
+rmemu wait --idle 500 >/dev/null
+rmemu tap 230 500 >/dev/null
+rmemu wait --idle 500 >/dev/null
+echo "smoke: blank note opened"
 
 drawn=$(rmemu draw 300,500 500,400 700,600 900,450 1200,700 --pressure 0.8)
 case $drawn in
@@ -38,8 +46,9 @@ esac
 rmemu wait --idle 500 >/dev/null
 rmemu screenshot "$shot" --scale 0.25 >/dev/null
 
-rmemu power >/dev/null
-await '! running stepanova && running xochitl'
+rmemu ssh 'killall -TERM stepanova'
+# What is left of Stepanova is the wait that brings it back.
+await 'running xochitl && rmemu ssh "kill -0 \$(cat /run/stepanova.wait)"'
 echo "smoke: exit ok, xochitl restored"
 
 rmemu ssh 'cat /tmp/stepanova.log' | grep -E 'stepanova: [1-9][0-9]* refreshes' \

@@ -1,0 +1,2716 @@
+//! # Desk Module
+//!
+//! The desk: the note on it, as a sheet (see the sheet module), and the
+//! instruments in hand, which stay when another note is opened: the kit of
+//! tools and panels, the selection buffer, the link to the server, and the
+//! parameters new questions start with. The desk puts notes on and takes
+//! them off, and routes what the pen and taps do through the instrument in
+//! hand: strokes, cuts and selections, the panels and cards, and the
+//! agent's prompt. Nothing is written on a locked note, on a past version
+//! on view, nor on the desk once its note is left, until another is put on
+//! it: the pen rests, and late ink is wiped.
+
+use stepanova_core::geom;
+use stepanova_core::geom::Place;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Named;
+use stepanova_core::glyph::Stroke;
+use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash as Digest;
+use stepanova_core::link::Key;
+use stepanova_core::link::Link;
+use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
+use stepanova_core::portal;
+use stepanova_core::portal::Origin;
+use stepanova_core::profile::Hand;
+use stepanova_core::profile::Open;
+use stepanova_core::session;
+use stepanova_core::session::Asked;
+use stepanova_core::session::Params;
+use stepanova_core::session::Stage;
+use stepanova_core::session::Turn;
+use stepanova_core::version::Mint;
+use stepanova_core::wire::JobState;
+use tiny_skia::Pixmap;
+
+use std::collections::BTreeMap;
+use std::hash::Hash;
+use std::mem;
+use std::time::Instant;
+
+use crate::canvas::buffer::Buffer;
+use crate::canvas::panels;
+use crate::canvas::panels::Access;
+use crate::canvas::panels::Agent;
+use crate::canvas::panels::Kit;
+use crate::canvas::panels::Panel;
+use crate::canvas::panels::Prompt;
+use crate::canvas::panels::State;
+use crate::canvas::panels::Tool;
+use crate::canvas::paper::Paper;
+use crate::canvas::selection::Act;
+use crate::canvas::selection::Selection;
+use crate::canvas::session::Heard;
+use crate::canvas::session::Told;
+use crate::canvas::session::blank;
+use crate::canvas::sheet::Card;
+use crate::canvas::sheet::Entry;
+use crate::canvas::sheet::Past;
+use crate::canvas::sheet::Sheet;
+use crate::canvas::sheet::Viewing;
+use crate::canvas::sheet::reach;
+use crate::os::clock::ago;
+use crate::os::clock::stamp;
+use crate::overlay::destinations;
+use crate::overlay::destinations::Destinations;
+use crate::overlay::destinations::Row;
+use crate::overlay::editor;
+use crate::overlay::editor::Editor;
+use crate::overlay::editor::Upshot;
+use crate::overlay::editor::Wardrobe;
+use crate::overlay::outline;
+use crate::overlay::versions;
+use crate::overlay::versions::Ask;
+use crate::ports::Arrival;
+use crate::ports::Cmd;
+use crate::ports::Loaded;
+use crate::ports::Outcome;
+use crate::ports::Ports;
+use crate::reader::worker::Done;
+use crate::ui::geom::Area;
+use crate::ui::geom::Point;
+use crate::ui::icon::Icon;
+use crate::ui::ink::Nib;
+use crate::ui::ink::Shape;
+use crate::ui::paint::Class;
+use crate::ui::paint::Strip;
+use crate::ui::scene::Look;
+use crate::ui::scene::Picture;
+use crate::ui::scene::Scene;
+use crate::ui::token::BODY;
+use crate::ui::token::PAPER;
+use crate::ui::widget;
+use crate::ui::widget::Edge;
+use crate::ui::widget::LINK;
+use crate::ui::widget::Mode;
+use crate::ui::widget::Slot;
+
+/* CONSTANTS */
+
+const TAB: (i32, i32) = (10, 23);
+const STEPS: u32 = 1024;
+const BOX: i32 = 24;
+
+/// How far the button sending a failed question again keeps from the
+/// right of its sheet.
+const AGAIN: i32 = 24;
+
+/// The height of the line saying a note cannot be saved, and how far down
+/// the screen it sits.
+const UNSAVED: (i32, i32) = (88, 32);
+
+/* API STRUCTURES */
+
+/// The open note and the instruments, and what the device has heard of
+/// the questions of each session.
+pub(crate) struct Desk {
+    unsaved: BTreeMap<DocID, String>,
+    editor: Option<Editor>,
+    carried: Option<Carried>,
+    rubbed: Option<Point>,
+    panels: Vec<Panel>,
+    heard: BTreeMap<DocID, Heard>,
+    buffer: Buffer,
+    asks: Params,
+    online: bool,
+    sheet: Sheet,
+    kit: Kit,
+}
+
+/// The panel in hand: the edge it is docked to, and the point of the screen
+/// it is over, once it moved.
+pub(crate) type Carried = (Edge, Option<Point>);
+
+/* ENUMERATIONS */
+
+/// The widgets of a note: its panels, and the cards over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Id {
+    Versions(versions::Id),
+    Outline(outline::Id),
+    Panel(panels::Id),
+    /// The selection menu.
+    Menu(Act),
+    /// The tab leading a link back to its source.
+    Back(GlyphID),
+    /// The tab leading a region on to the links that lead to it.
+    Forward(Key),
+    /// The card listing a region's destinations.
+    Destinations(destinations::Id),
+    /// The line saying the note cannot be saved.
+    Unsaved,
+    /// The preset editor.
+    Editor(editor::Id),
+    /// The button under a question that failed, sending it again.
+    Again,
+}
+
+/* STRUCTURES */
+
+/* IMPLEMENTATIONS */
+
+impl Desk {
+    /// An empty desk with the pen in hand.
+    pub(crate) fn new(asks: Params) -> Self {
+        Self {
+            unsaved: BTreeMap::new(),
+            heard: BTreeMap::new(),
+            panels: panels::arranged(Root::Canvas),
+            editor: None,
+            carried: None,
+            rubbed: None,
+            buffer: Buffer::default(),
+            sheet: Sheet::default(),
+            kit: Kit::default(),
+            online: false,
+            asks,
+        }
+    }
+
+    /// Keeps the panels off the side of `hand`, the one the person writes
+    /// with.
+    pub(crate) fn hand(&mut self, hand: Hand) {
+        self.kit.hand = hand;
+    }
+
+    /// The same desk, for a person writing with `hand`.
+    pub(crate) fn holding(mut self, hand: Hand) -> Self {
+        self.hand(hand);
+        self
+    }
+
+    /// Starts new questions with `asks`, as Settings now say.
+    pub(crate) fn ask(&mut self, asks: Params) {
+        self.asks = asks;
+    }
+
+    /// Takes the server as reachable, or not: the agent needs it, so the
+    /// cutoff is put down while it is out of reach.
+    pub(crate) fn link(&mut self, online: bool, ports: &Ports) {
+        self.online = online;
+        self.arm(ports);
+    }
+
+    /// Puts a new, empty note on the desk. Leave the old one first.
+    pub(crate) fn blank(&mut self) {
+        self.sheet = Sheet {
+            viewing: Viewing::Working,
+            ..Sheet::default()
+        };
+    }
+
+    /// Puts a new AI session on the desk, its first turn open to writing
+    /// and fitted to a `width` pixel screen. Leave the old note first.
+    pub(crate) fn session(&mut self, width: i32, ports: &Ports) {
+        let blank = blank();
+        let Some(paper) = Paper::of(&blank, ports) else {
+            return;
+        };
+        let note = paper.note(blank.clone(), paper.start(None, width));
+        let entry = Entry {
+            blank,
+            ..Entry::blank(Root::Session)
+        };
+        self.sheet = Sheet {
+            viewing: Viewing::Working,
+            paper,
+            entry,
+            note,
+            ..Sheet::default()
+        };
+        self.kit.cut = self.params();
+    }
+
+    /// Puts `doc`, as loaded, on the desk, and returns its catalog entry
+    /// with the time it was opened and the links it holds, counted again in
+    /// case a crash kept the count from the store. It opens at its last
+    /// screen if `open` says so and it has one; otherwise a book, as
+    /// `paper` says it is, opens with its pages fitted to the width of a
+    /// `width` pixel screen, as in the reading design, and a note at its
+    /// origin. Leave the old note first.
+    pub(crate) fn open(
+        &mut self,
+        doc: DocID,
+        meta: Meta,
+        loaded: Loaded,
+        paper: Paper,
+        width: i32,
+        open: Open,
+    ) -> Meta {
+        let meta = Meta {
+            links: Link::all(&loaded.doc),
+            opened: stamp(),
+            ..meta
+        };
+        let entry = Entry::of(doc, meta.clone(), &loaded);
+        let last = meta
+            .last
+            .filter(|_| matches!(open, Open::Last));
+        let note = paper.note(loaded.doc, paper.start(last, width));
+        self.sheet = Sheet {
+            viewing: Viewing::Working,
+            paper,
+            entry,
+            note,
+            ..Sheet::default()
+        };
+        self.kit.cut = self.params();
+        meta
+    }
+
+    /// Takes back the buffer the store kept, newest first, fetching the
+    /// images its entries' rasters show for their miniatures.
+    pub(crate) fn restore(&mut self, kept: portal::Buffer, ports: &Ports) {
+        kept.entries
+            .into_iter()
+            .rev()
+            .for_each(|tree| {
+                let png =
+                    tree.named()
+                        .into_iter()
+                        .find_map(|named| match named {
+                            Named::File(png) => Some(png),
+                            Named::Head(_) => None,
+                        });
+                let image = png
+                    .and_then(|png| ports.media(png))
+                    .and_then(|map| Pixmap::decode_png(map.as_ref()).ok());
+                self.buffer
+                    .take(tree, image.as_ref());
+            });
+    }
+
+    /// Lets go of the buffer entries taken from `docs`, which are gone.
+    pub(crate) fn forget(&mut self, docs: &[DocID], ports: &Ports) {
+        if self.buffer.forget(docs) {
+            ports.buffer(self.buffer.kept());
+        }
+    }
+
+    /// Applies a tap on the note's widgets, on a `size` screen.
+    pub(crate) fn tap(
+        &mut self,
+        id: Id,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Outcome {
+        if let Some(outcome) = self.rearrange(id, size) {
+            return outcome;
+        }
+        match id {
+            Id::Editor(_) => Outcome::Drawn(None),
+            Id::Panel(panels::Id::Version) => {
+                self.sheet.versions(ports);
+                Outcome::Drawn(None)
+            },
+            Id::Panel(id) => Outcome::Drawn(self.panel(id, ports, size)),
+            Id::Outline(id) => {
+                Outcome::Drawn(self.sheet.choose(id, ports, size))
+            },
+            Id::Versions(id) => self.revise(id, ports, size),
+            Id::Menu(act) => Outcome::Drawn(self.act(act, ports)),
+            Id::Back(id) => match self.sheet.origin(id) {
+                Some(origin) => Outcome::Back(Box::new(origin)),
+                None => Outcome::Drawn(None),
+            },
+            Id::Forward(key) => match self.sheet.region(key) {
+                Some(region) if region.arrivals.len() == 1 => {
+                    reach(&region.arrivals[0])
+                },
+                Some(_) => {
+                    let card = Destinations::new(key);
+                    self.sheet.card = Some(Card::Destinations(card));
+                    Outcome::Drawn(None)
+                },
+                None => Outcome::Drawn(None),
+            },
+            Id::Again => {
+                let again = panels::Id::Prompt;
+                Outcome::Drawn(self.panel(again, ports, size))
+            },
+            Id::Destinations(id) => self.sheet.lead(id),
+            Id::Unsaved => Outcome::Drawn(None),
+        }
+    }
+
+    /// Puts on the desk `version`, the version of a document that is gone
+    /// that `origin` names: read-only, titled as `origin` cites it, with
+    /// no working copy to return to, of the kind `paper` says. A book's
+    /// pages are fitted to the width of a `width` pixel screen. Leave the
+    /// old note first.
+    pub(crate) fn ghost(
+        &mut self,
+        origin: &Origin,
+        version: Doc,
+        (paper, width): (Paper, i32),
+    ) {
+        let mint = Mint {
+            number: origin.version.number,
+            head: origin.version.head,
+            message: String::new(),
+            time: origin.when,
+            print: None,
+        };
+        let meta = Meta::new(origin.cite.clone(), stamp());
+        let entry = Entry {
+            meta: Meta {
+                mints: vec![mint],
+                ..meta
+            },
+            ..Entry::default()
+        };
+        let view = paper.start(None, width);
+        let note = paper.note(version, view);
+        let head = origin.version.head;
+        let past = Past {
+            paper: None,
+            note,
+            head,
+        };
+        self.sheet = Sheet {
+            viewing: Viewing::Ghost(past),
+            paper,
+            entry,
+            ..Sheet::default()
+        };
+        self.sheet.look(view);
+    }
+
+    /// Chooses what `stroke`, drawn with the selecting instrument in hand,
+    /// encloses, which on a PDF's page is never nothing, as the page itself
+    /// is there to take; the stroke itself is wiped. Returns the area to
+    /// repaint.
+    fn select(&mut self, stroke: &Stroke) -> (Area, Class) {
+        let view = self.sheet.note.view();
+        let wet = Shape::of(stroke, &view).bounds;
+        let before = self.sheet.outlined();
+        self.sheet.chosen =
+            Selection::drawn(stroke, self.kit.held).and_then(|shape| {
+                let (owner, glyphs) = self.sheet.shown().chosen(&shape);
+                let page = self.sheet.paper.whole();
+                let some = page || !glyphs.is_empty();
+                some.then_some(Selection {
+                    glyphs,
+                    shape,
+                    owner,
+                })
+            });
+        (
+            wet.join(before)
+                .join(self.sheet.outlined()),
+            Class::Mark,
+        )
+    }
+
+    /// Pastes the buffer entry chosen where `stroke` touched the canvas: at
+    /// its natural size where it was tapped, or fitted into the box it was
+    /// drawn as, keeping its proportions. Returns the area to repaint.
+    fn paste(&mut self, stroke: &Stroke) -> Option<Area> {
+        let spots: Vec<geom::Point> = stroke
+            .spots()
+            .map(|spot| spot.at)
+            .collect();
+        let writable =
+            self.sheet.access().writable() && !self.sheet.paper.whole();
+        let entry = self
+            .buffer
+            .chosen()
+            .map(|(_, entry)| entry.tree.clone());
+        let (Some(entry), Some(first), Some(last), true) =
+            (entry, spots.first(), spots.last(), writable)
+        else {
+            return None;
+        };
+        let view = self.sheet.note.view();
+        let (a, b) = (view.px(*first), view.px(*last));
+        let drawn = (a.x - b.x).abs() > BOX && (a.y - b.y).abs() > BOX;
+        let frame = entry
+            .body
+            .portal()
+            .and_then(|portal| portal.frame());
+        let place = match (drawn, frame) {
+            (true, Some(frame)) => fitted(frame, (*first, *last)),
+            _ => Place::new(1, 1, *first),
+        };
+        self.sheet
+            .note
+            .paste(&entry, place?)
+    }
+
+    /// Does `act` to what is chosen. Returns the area to repaint.
+    fn act(&mut self, act: Act, ports: &Ports) -> Option<(Area, Class)> {
+        let chosen = self.sheet.chosen.take()?;
+        let outline = chosen
+            .outline(&self.sheet.note.view())
+            .map_or(Area::default(), |shape| shape.bounds);
+        match act {
+            Act::Delete if self.sheet.access().writable() => {
+                let gone = self
+                    .sheet
+                    .note
+                    .remove(&chosen.glyphs);
+                Some((gone.join(outline), Class::Mark))
+            },
+            Act::Menu => {
+                self.sheet.chosen = Some(chosen);
+                None
+            },
+            Act::Copy | Act::Link => {
+                let entry =
+                    self.sheet
+                        .capture(&chosen, act == Act::Link, ports);
+                if let Some((entry, image)) = entry {
+                    self.buffer
+                        .take(entry, image.as_ref());
+                    ports.buffer(self.buffer.kept());
+                }
+                Some((outline, Class::Mark))
+            },
+            Act::Delete => Some((outline, Class::Mark)),
+            Act::Raise | Act::Lower | Act::Top | Act::Bottom => {
+                let writable = self.sheet.changes(&chosen);
+                let moved = match (writable, chosen.glyphs.as_slice()) {
+                    (true, [id]) => self.sheet.note.restack(*id, act),
+                    _ => Area::default(),
+                };
+                self.sheet.chosen = Some(chosen);
+                Some((moved.join(outline), Class::Mark))
+            },
+        }
+    }
+
+    /// Tells the screen how to show the note and what the pen does.
+    pub(crate) fn show(&mut self, ports: &Ports) {
+        ports.show(Cmd::Viewport(self.sheet.note.view()));
+        self.arm(ports);
+    }
+
+    /// As [`Sheet::widen`], telling the screen where the note is seen from.
+    pub(crate) fn widen(&mut self, (from, to): (i32, i32), ports: &Ports) {
+        self.sheet.widen(from, to);
+        self.show(ports);
+    }
+
+    /// Tells the screen what the pen does: nothing unless the note can be
+    /// written on. The cutoff is put down while it cannot cut.
+    pub(crate) fn arm(&mut self, ports: &Ports) {
+        let cuts = self
+            .agent()
+            .is_some_and(|agent| agent.cuts);
+        self.kit.suit(cuts);
+        let live = self.sheet.access().writable() || self.kit.held.selects();
+        let nib = match live && self.sheet.viewing.open() {
+            true => self.kit.nib(),
+            false => Nib::Rest,
+        };
+        ports.show(Cmd::Nib(nib));
+    }
+
+    /// Takes a finished stroke from the screen, which stops painting it wet.
+    /// Returns the area to repaint: where a highlight settles, or where a
+    /// refused stroke must be wiped.
+    pub(crate) fn retire(
+        &mut self,
+        seq: u32,
+        stroke: Stroke,
+        ports: &Ports,
+    ) -> (Area, Class) {
+        let retired = |ports: &Ports| ports.show(Cmd::Retire(seq));
+        match self.kit.held {
+            Tool::Highlighter | Tool::Eraser | Tool::Pen => {
+                let damage = self
+                    .sheet
+                    .ink(stroke, !self.kit.marker.free);
+                retired(ports);
+                damage
+            },
+            Tool::Lasso | Tool::Rect => {
+                retired(ports);
+                self.select(&stroke)
+            },
+            Tool::Cutoff => {
+                let damage = self.cut(&stroke);
+                retired(ports);
+                damage
+            },
+            Tool::Paste => {
+                retired(ports);
+                let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
+                let Some(placed) = self.paste(&stroke) else {
+                    return (wet, Class::Mark);
+                };
+                self.kit.held = self.kit.before;
+                self.arm(ports);
+                (wet.join(placed), Class::Mark)
+            },
+        }
+    }
+
+    /// Takes `wet`, a stroke finished by resting the pen, as
+    /// [`Desk::retire`] does, and `shape`, the exact shape it was meant as,
+    /// in its place, if it stays on the page.
+    pub(crate) fn snap(
+        &mut self,
+        seq: u32,
+        (wet, shape): (Stroke, Stroke),
+        ports: &Ports,
+    ) -> (Area, Class) {
+        match self.kit.held {
+            Tool::Highlighter | Tool::Pen => {
+                let marks = !self.kit.marker.free;
+                let damage = self.sheet.snap(wet, &shape, marks);
+                ports.show(Cmd::Retire(seq));
+                damage
+            },
+            _ => self.retire(seq, wet, ports),
+        }
+    }
+
+    /// Takes `stroke` as the cutoff of the session turn it is drawn
+    /// across, asking with the parameters in hand, unless that turn takes
+    /// none: the stroke's wet look gives way to the cut, or is cleared.
+    fn cut(&mut self, stroke: &Stroke) -> (Area, Class) {
+        let wet = Shape::of(stroke, &self.sheet.note.view()).bounds;
+        let cuts = self
+            .agent()
+            .is_some_and(|agent| agent.cuts);
+        let cut = match cuts {
+            true => self
+                .sheet
+                .note
+                .cut(stroke, self.kit.cut),
+            false => None,
+        };
+        match cut {
+            Some(area) => (area.join(wet), Class::Ui),
+            None => (wet, Class::Mark),
+        }
+    }
+
+    /// What the agent panel offers, if the paper on the desk is one the
+    /// agent works on: while the session may change and the server is in
+    /// reach, the cutoff cuts, and the prompt sends the last turn's
+    /// question, if it asks anything (above its cutoff, or all of it if no
+    /// cutoff was drawn); while the session may change, in reach or not,
+    /// the prompt takes back the question waiting for its answer.
+    fn agent(&self) -> Option<Agent> {
+        if !self.sheet.paper.agent() {
+            return None;
+        }
+        let writable = self.sheet.access().writable();
+        let cuts = writable && self.online;
+        let doc = self.sheet.note.doc();
+        let prompt = match session::last(doc) {
+            Some((id, Turn::Ask(Stage::Cut(_) | Stage::Open)))
+                if cuts && !doc.kids(id).is_empty() =>
+            {
+                Prompt::Send
+            },
+            Some((_, Turn::Ask(Stage::Pending { .. }))) if writable => {
+                Prompt::Cancel
+            },
+            _ => Prompt::Idle,
+        };
+        Some(Agent { prompt, cuts })
+    }
+
+    /// The model parameters in hand: those the session's last turn was cut
+    /// or sent with, if it is waiting to be sent or answered, or else those
+    /// Settings start new questions with.
+    fn params(&self) -> Params {
+        session::asking(self.sheet.note.doc()).unwrap_or(self.asks)
+    }
+
+    /// Sends the last turn's question: above its cutoff, or all of it if no
+    /// cutoff was drawn, cut under its writing first, and open to writing
+    /// again if the version cannot be stamped. Checkpoints the session,
+    /// marks the turn waiting under a ticket of that version and the record
+    /// marking it, forgets what was told of it, and poses the question. The
+    /// next question starts at Settings' tier and effort again.
+    fn send(&mut self, ports: &Ports) -> Option<(Area, Class)> {
+        let doc = self.sheet.note.doc();
+        let closed = session::close(doc, self.kit.cut);
+        let retuned = session::retune(doc, self.kit.cut);
+        if let Some(edit) = closed.or(retuned) {
+            self.sheet.note.apply(&edit)?;
+        }
+        self.sheet.save(ports);
+        let id = self.sheet.entry.doc?;
+        let stamped = self
+            .sheet
+            .entry
+            .stamp(self.sheet.note.doc(), ports);
+        let Some(head) = stamped else {
+            let reopened = session::reopen(self.sheet.note.doc());
+            return reopened.and_then(|edit| {
+                self.sheet
+                    .note
+                    .apply(&edit)
+                    .map(|area| (area, Class::Ui))
+            });
+        };
+        let seq = self.sheet.entry.seq;
+        let doc = self.sheet.note.doc();
+        let (asked, edit) = session::send(doc, id, head, seq + 1)?;
+        let area = self.sheet.note.apply(&edit)?;
+        self.sheet.save(ports);
+        ports.pose(asked.doc);
+        self.hear((asked.doc, asked.turn), None);
+        self.kit.cut = self.asks;
+        Some((area, Class::Ui))
+    }
+
+    /// Applies a tap on the note's panels on a `size` screen.
+    fn panel(
+        &mut self,
+        id: panels::Id,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        match id {
+            panels::Id::Paging(turn) => self.sheet.turn(turn, ports, size),
+            panels::Id::Entry(n) => {
+                self.buffer.choose(n);
+                None
+            },
+            panels::Id::Contents => {
+                let reading = self.sheet.paper.book()?;
+                if !reading.contents().is_empty() {
+                    self.sheet.card = Some(Card::Outline(None));
+                }
+                None
+            },
+            panels::Id::Undo | panels::Id::Redo
+                if !self.sheet.access().writable() =>
+            {
+                None
+            },
+            panels::Id::Prompt => match self.agent()?.prompt {
+                Prompt::Cancel => {
+                    self.kit.cut = self.params();
+                    self.sheet.retract(ports)
+                },
+                Prompt::Send => self.send(ports),
+                Prompt::Idle => None,
+            },
+            panels::Id::Undo => {
+                let undone = self.sheet.note.undo();
+                Some((undone.join(self.sheet.unchoose()), Class::Mark))
+            },
+            panels::Id::Redo => {
+                let redone = self.sheet.note.redo();
+                Some((redone.join(self.sheet.unchoose()), Class::Mark))
+            },
+            _ => {
+                self.kit.tap(id)?;
+                self.arm(ports);
+                Some((self.sheet.unchoose(), Class::Mark))
+            },
+        }
+    }
+
+    /// Checkpoints the note and takes it off the books: returns its catalog
+    /// entry, with the screen it was left at, and its preview on a `size`
+    /// screen, showing what `thumbs` says if any, once, and nothing after until
+    /// another note is put on the desk, so an entry the library has changed
+    /// since is never filed again. A note never created returns nothing.
+    pub(crate) fn leave(
+        &mut self,
+        ports: &Ports,
+        size: (i32, i32),
+        thumbs: Option<Open>,
+    ) -> Option<(DocID, Meta, Option<Picture>)> {
+        self.sheet.checkpoint(ports);
+        let mut sheet = mem::take(&mut self.sheet);
+        self.arm(ports);
+        let doc = sheet.entry.doc?;
+        let view = sheet.note.view();
+        let last = match sheet.paper.book() {
+            Some(reading) => reading.last(&view),
+            None => view.last(None, geom::Point::default()),
+        };
+        let shown = thumbs.map(|thumbs| match thumbs {
+            Open::First => sheet.paper.start(None, size.0),
+            Open::Last => view,
+        });
+        let picture = shown.and_then(|shown| {
+            sheet.note.look(shown);
+            sheet
+                .paper
+                .cover(&sheet.note, size.0)
+        });
+        let meta = Meta {
+            last: Some(last),
+            ..sheet.entry.meta
+        };
+        Some((doc, meta, picture))
+    }
+
+    /// Applies a tap on the Versions overlay, on a `size` screen.
+    fn revise(
+        &mut self,
+        id: versions::Id,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Outcome {
+        let Some(Card::Versions(mut overlay)) = self.sheet.card.take() else {
+            return Outcome::Drawn(None);
+        };
+        let ask = overlay.tap(id, size, &self.sheet.timeline());
+        self.sheet.card = Some(Card::Versions(overlay));
+        let drawn = match ask {
+            Ask::Mint(bump, message) => {
+                self.sheet
+                    .mint(bump, message, ports);
+                None
+            },
+            Ask::Fork => match self.sheet.fork(ports) {
+                Some((doc, meta)) => {
+                    return Outcome::Open(doc.into(), Some(Box::new(meta)));
+                },
+                None => None,
+            },
+            Ask::View(n) => {
+                let head = self
+                    .sheet
+                    .entry
+                    .meta
+                    .mints
+                    .get(n)
+                    .map(|m| m.head);
+                head.and_then(|head| self.visit(Some(head), ports, size))
+            },
+            Ask::Working => self.visit(None, ports, size),
+            Ask::Close => {
+                self.sheet.card = None;
+                None
+            },
+            Ask::Nothing => None,
+        };
+        Outcome::Drawn(drawn)
+    }
+
+    /// Adds the note's panels, and any overlay, on a `size` screen.
+    pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
+    where
+        I: Copy
+            + Eq
+            + Hash
+            + From<panels::Id>
+            + From<outline::Id>
+            + From<versions::Id>
+            + From<destinations::Id>
+            + From<editor::Id>
+            + From<Act>
+            + From<Id>,
+    {
+        let state = self.state();
+        let kit = (&self.kit, self.panels.as_slice());
+        if let Some(editor) = &self.editor {
+            let outside = Id::Editor(editor::Id::Outside).into();
+            let screen = Area::sized(0, 0, size.0, size.1);
+            scene.push(outside, screen, Look::fill(PAPER, 0.0));
+            scene.hole(screen);
+            scene.target(outside, screen);
+            if self.carried.is_some() {
+                self.places(scene, size);
+                return;
+            }
+            panels::view(scene, size, kit, &state);
+            editor.view(scene, size);
+            return;
+        }
+        self.sheet
+            .shown()
+            .links()
+            .into_iter()
+            .filter_map(|(id, area)| Some((id, area.bounds()?)))
+            .for_each(|(id, (_, y0, x1, _))| {
+                let at = (x1 + TAB.0, y0 - TAB.1);
+                let id = Id::Back(id).into();
+                widget::link(scene, id, at, Icon::Backlink, None);
+            });
+        let view = self.sheet.note.view();
+        self.sheet
+            .live()
+            .for_each(|region| {
+                let links = &region.arrivals;
+                let (min, max) =
+                    (view.px(region.rect.min), view.px(region.rect.max));
+                let id = Id::Forward(region.key).into();
+                widget::brackets(
+                    scene,
+                    id,
+                    Area::new(min.x, min.y, max.x, max.y),
+                );
+                let at = (max.x + TAB.0, min.y - TAB.1);
+                widget::link(scene, id, at, Icon::Forward, Some(links.len()));
+            });
+        let sends = state
+            .agent
+            .is_some_and(|agent| agent.prompt == Prompt::Send);
+        if let (true, Paper::Session(turns)) = (sends, &self.sheet.paper) {
+            turns
+                .failed(&view)
+                .iter()
+                .filter_map(Area::bounds)
+                .for_each(|bounds| again(scene, bounds));
+        }
+        match self.carried {
+            Some(_) => self.places(scene, size),
+            None => panels::view(scene, size, kit, &state),
+        }
+        let title = &self.sheet.entry.meta.title;
+        match (&self.sheet.card, self.sheet.paper.book()) {
+            (Some(Card::Versions(overlay)), _) => {
+                overlay.view(scene, size, &self.sheet.timeline());
+            },
+            (Some(Card::Outline(first)), Some(reading)) => {
+                let page = reading.current(&self.sheet.note.view());
+                let entries = reading.contents();
+                outline::view(scene, size, title, (entries, page, *first));
+            },
+            (Some(Card::Destinations(card)), _) => {
+                if let Some(region) = self.sheet.region(card.key) {
+                    let (region, arrivals) = (region.rect, &region.arrivals);
+                    let view = self.sheet.note.view();
+                    let corner = geom::Point::new(region.max.x, region.min.y);
+                    let at = view.px(corner);
+                    let tab = (at.x + TAB.0, at.y - TAB.1 + LINK.1);
+                    let rows: Vec<Row> = arrivals.iter().map(row).collect();
+                    card.view(scene, size, tab, &rows);
+                }
+            },
+            _ => {},
+        }
+        if let (Some(chosen), None) = (&self.sheet.chosen, &self.sheet.card) {
+            let deletable =
+                self.sheet.changes(chosen) && !chosen.glyphs.is_empty();
+            chosen.menu(scene, size, &self.sheet.note.view(), deletable);
+        }
+        let unsaved = self
+            .sheet
+            .doc()
+            .and_then(|doc| self.unsaved.get(&doc));
+        if let Some(why) = unsaved {
+            unsaved_line(scene, size.0, why);
+        }
+    }
+
+    /// The note's versions, oldest first.
+    #[cfg(test)]
+    pub(crate) fn mints(&self) -> &[Mint] {
+        &self.sheet.entry.meta.mints
+    }
+
+    /// Takes on `meta`, the entry of `doc` as another device left it, if
+    /// that is the document open: only what devices share, and not where
+    /// the person is in it.
+    pub(crate) fn filed(&mut self, doc: DocID, meta: &Meta) {
+        if self.doc() != Some(doc) {
+            return;
+        }
+        let ours = &mut self.sheet.entry.meta;
+        let last = ours.last;
+        *ours = ours.clone().carded(meta.card());
+        ours.last = last;
+    }
+
+    /// Locks the note, as Lock in the library would.
+    #[cfg(test)]
+    pub(crate) fn lock(&mut self) {
+        self.sheet.entry.meta.locked = true;
+    }
+
+    /// How many strokes the note holds.
+    pub(crate) fn len(&self) -> usize {
+        self.sheet.note.len()
+    }
+
+    /// As [`Sheet::holds`].
+    pub(crate) fn holds(&self, doc: DocID) -> bool {
+        self.sheet.holds(doc)
+    }
+
+    /// As [`Sheet::answered`], hearing why the question failed, if it did:
+    /// asked again, it is asked of the same tier.
+    pub(crate) fn answered(
+        &mut self,
+        asked: &Asked,
+        state: JobState,
+        ports: &Ports,
+    ) -> Option<(Area, Class)> {
+        let why = match &state {
+            JobState::Failed(why) => Some(why.clone()),
+            JobState::Done(_) | JobState::Cancelled | JobState::Running => None,
+        };
+        let params = self.params();
+        let damage = self
+            .sheet
+            .answered(asked, state, ports);
+        if why.is_some() && damage.is_some() {
+            self.kit.cut = params;
+        }
+        let doc = self.sheet.note.doc();
+        let told = why.and_then(|why| Told::failed(why, doc, asked.turn));
+        self.hear((asked.doc, asked.turn), told);
+        damage
+    }
+
+    /// As [`Sheet::prepare`].
+    pub(crate) fn prepare(&mut self, frame: Area, ports: &Ports) {
+        self.sheet.prepare(frame, ports)
+    }
+
+    /// As [`Sheet::arrive`].
+    pub(crate) fn arrive(&mut self, arrivals: Vec<Arrival>) {
+        self.sheet.arrive(arrivals)
+    }
+
+    /// As [`Sheet::bring`].
+    pub(crate) fn bring(
+        &mut self,
+        (owner, region): (GlyphID, geom::Rect),
+        ports: &Ports,
+        size: (i32, i32),
+    ) {
+        self.sheet
+            .bring((owner, region), ports, size)
+    }
+
+    /// As [`Sheet::accept`].
+    pub(crate) fn accept(&mut self, done: Done) -> Option<(Area, Class)> {
+        self.sheet.accept(done)
+    }
+
+    /// As [`Sheet::arrange`], with what is heard of the session's
+    /// questions.
+    pub(crate) fn arrange(&mut self) -> Option<(Area, Class)> {
+        let doc = self.sheet.entry.doc;
+        let heard = doc.and_then(|doc| self.heard.get(&doc));
+        self.sheet
+            .arrange(heard.unwrap_or(&Heard::new()))
+    }
+
+    /// Hears `told` of question turn `turn` of session `doc`, or that
+    /// nothing is told of it any more. What is told shows only while it
+    /// holds of its turn (see [`Told::holds`]).
+    pub(crate) fn hear(
+        &mut self,
+        (doc, turn): (DocID, GlyphID),
+        told: Option<Told>,
+    ) {
+        let heard = self.heard.entry(doc).or_default();
+        match told {
+            Some(told) => heard.insert(turn, told),
+            None => heard.remove(&turn),
+        };
+    }
+
+    /// Takes that `doc` cannot be saved, and `why`, or can again (none):
+    /// shown over it while it is open.
+    pub(crate) fn saving(&mut self, doc: DocID, why: Option<String>) {
+        match why {
+            Some(why) => self.unsaved.insert(doc, why),
+            None => self.unsaved.remove(&doc),
+        };
+    }
+
+    /// Erases with the eraser as it is set, going from where it last was,
+    /// if it is the same contact, to `at`, as [`Sheet::erase`] does.
+    pub(crate) fn erase(&mut self, at: Point) -> (Area, Class) {
+        let from = self
+            .rubbed
+            .replace(at)
+            .unwrap_or(at);
+        self.sheet
+            .erase((from, at), self.kit.rubber)
+    }
+
+    /// Ends an eraser contact, as [`Sheet::lift`] does.
+    pub(crate) fn lift(&mut self) {
+        self.rubbed = None;
+        self.sheet.lift();
+    }
+
+    /// As [`Sheet::drag`].
+    pub(crate) fn drag(&mut self, dy: i32, size: (i32, i32)) {
+        self.sheet.drag(dy, size)
+    }
+
+    /// As [`Sheet::landing`].
+    pub(crate) fn landing(
+        &self,
+        from: [Point; 2],
+        to: [Point; 2],
+        size: (i32, i32),
+    ) -> Option<Area> {
+        self.sheet.landing(from, to, size)
+    }
+
+    /// As [`Sheet::pinch`].
+    pub(crate) fn pinch(
+        &mut self,
+        from: [Point; 2],
+        to: [Point; 2],
+        ports: &Ports,
+    ) -> bool {
+        self.sheet.pinch(from, to, ports)
+    }
+
+    /// As [`Sheet::save`].
+    pub(crate) fn save(&mut self, ports: &Ports) {
+        self.sheet.save(ports)
+    }
+
+    /// As [`Sheet::due`].
+    pub(crate) fn due(&self) -> Option<Instant> {
+        self.sheet.due()
+    }
+
+    /// As [`Sheet::idle`].
+    pub(crate) fn idle(&mut self, ports: &Ports) {
+        self.sheet.idle(ports)
+    }
+
+    /// As [`Sheet::doc`].
+    pub(crate) fn doc(&self) -> Option<DocID> {
+        self.sheet.doc()
+    }
+
+    /// Arranges the panels as `panels`, and, if they are being edited,
+    /// has the editor show them among `wardrobe`.
+    pub(crate) fn wear(&mut self, wardrobe: Wardrobe, panels: Vec<Panel>) {
+        if let Some(editor) = &mut self.editor {
+            editor.kept(wardrobe, panels.clone());
+        }
+        self.panels = panels;
+    }
+
+    /// What kind of document is on view.
+    pub(crate) fn root(&self) -> Root {
+        match self.sheet.paper {
+            Paper::Session(_) => Root::Session,
+            Paper::Book(_) => Root::Pdf,
+            Paper::Note => Root::Canvas,
+        }
+    }
+
+    /// Applies a tap on `id`, on a `size` screen, while the panels are
+    /// edited: in the editor's card, or on a panel. Nothing if they are
+    /// not.
+    fn rearrange(&mut self, id: Id, size: (i32, i32)) -> Option<Outcome> {
+        let editor = self.editor.as_mut()?;
+        let upshot = match id {
+            Id::Editor(id) => editor.tap(id),
+            Id::Panel(id) => editor.touch(id),
+            _ => Upshot::Drawn,
+        };
+        let screen = Area::sized(0, 0, size.0, size.1);
+        Some(match upshot {
+            Upshot::Change(change) => Outcome::Arrange(change),
+            Upshot::Drawn => Outcome::Drawn(Some((screen, Class::Ui))),
+            Upshot::Close => {
+                self.editor = None;
+                Outcome::Drawn(Some((screen, Class::Page)))
+            },
+        })
+    }
+
+    /// The panels with the one on `from` docked where `to`, a point on a
+    /// `size` screen, is nearest; none if it is there already or does not
+    /// fit there.
+    pub(crate) fn docked(
+        &self,
+        from: Edge,
+        to: Point,
+        size: (i32, i32),
+    ) -> Option<Vec<Panel>> {
+        let edge = panels::nearest(&self.kit, to, size);
+        panels::docked(&self.panels, from, edge)
+    }
+
+    /// Where the panel on `edge` shows on a `size` screen, or would, open.
+    pub(crate) fn framed(&self, edge: Edge, size: (i32, i32)) -> Option<Area> {
+        let kit = (&self.kit, self.panels.as_slice());
+        panels::frame(size, kit, &self.state(), edge)
+    }
+
+    /// The edge of the panel that shows at `at` on a `size` screen, open.
+    pub(crate) fn paneled(&self, at: Point, size: (i32, i32)) -> Option<Edge> {
+        self.panels
+            .iter()
+            .map(|panel| panel.edge)
+            .find(|edge| {
+                self.framed(*edge, size)
+                    .is_some_and(|frame| frame.contains(at))
+            })
+    }
+
+    /// Has a panel in hand, or none: while one is, panels show only their
+    /// places, the one in hand where it would dock.
+    pub(crate) fn carry(&mut self, carried: Option<Carried>) {
+        self.carried = carried;
+    }
+
+    /// Opens the panel on `from`, about to be docked where `to` is nearest
+    /// on a `size` screen, and the one there, if either is shut.
+    pub(crate) fn unshut(&mut self, from: Edge, to: Point, size: (i32, i32)) {
+        let edge = panels::nearest(&self.kit, to, size);
+        self.kit.panels.open([from, edge]);
+    }
+
+    /// The places of the panels on a `size` screen, with the one in hand.
+    fn places<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
+    where
+        I: Copy + Eq + Hash + From<panels::Id>,
+    {
+        let moved = self
+            .carried
+            .and_then(|(edge, at)| self.docked(edge, at?, size));
+        let panels = moved
+            .as_deref()
+            .unwrap_or(&self.panels);
+        let kit = (&self.kit, panels);
+        panels.iter().for_each(|panel| {
+            let edge = panel.edge;
+            let frame = panels::frame(size, kit, &self.state(), edge);
+            let id = panels::Id::Panel(edge).into();
+            widget::place(scene, id, frame.unwrap_or_default(), edge);
+        });
+    }
+
+    /// What the panels show of the note on view.
+    fn state(&self) -> State<'_> {
+        State {
+            past: matches!(self.sheet.access(), Access::Past(_)),
+            editing: self
+                .editor
+                .as_ref()
+                .map(Editor::editing),
+            pages: self.sheet.paging(),
+            agent: self.agent(),
+            buffer: &self.buffer,
+        }
+    }
+
+    /// Lets the person arrange the panels, among `wardrobe`.
+    pub(crate) fn edit(&mut self, wardrobe: Wardrobe) {
+        self.sheet.card = None;
+        self.editor = Some(Editor::new(wardrobe, self.panels.clone()));
+    }
+
+    /// Whether the panels are being edited.
+    pub(crate) fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    /// Ends the editing of the panels: what changed is kept already.
+    pub(crate) fn settle(&mut self) {
+        self.editor = None;
+    }
+
+    /// As [`Sheet::paint`].
+    pub(crate) fn paint(&self, strip: &mut Strip) {
+        self.sheet.paint(strip)
+    }
+}
+
+/* Utilities for Desk */
+
+impl Desk {
+    /// Fetches version `head` and puts it on view, read-only, or the working
+    /// copy if none. Returns the area to repaint, if the view changed.
+    pub(crate) fn visit(
+        &mut self,
+        head: Option<Digest>,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        let version = match head {
+            Some(head) if self.sheet.shows(Some(head)) => return None,
+            Some(head) => Some((head, ports.version(head)?)),
+            None => None,
+        };
+        self.recall(version, ports, size)
+    }
+
+    /// Puts `version`, a version of the note and its checkpoint, on view,
+    /// read-only, or the working copy if none. Returns the area to
+    /// repaint, if the view changed.
+    pub(crate) fn recall(
+        &mut self,
+        version: Option<(Digest, Doc)>,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        let head = version
+            .as_ref()
+            .map(|(head, _)| *head);
+        let gone = self.sheet.viewing.gone();
+        if self.sheet.shows(head) || (head.is_none() && gone) {
+            return None;
+        }
+        let past = version.map(|(head, doc)| {
+            let paper = self.sheet.paper.again(&doc);
+            let view = self.sheet.note.view();
+            let note = paper
+                .as_ref()
+                .unwrap_or(&self.sheet.paper)
+                .note(doc, view);
+            Past { paper, note, head }
+        });
+        self.sheet.viewing = match (past, gone) {
+            (Some(past), true) => Viewing::Ghost(past),
+            (Some(past), false) => Viewing::Past(past),
+            (None, _) => Viewing::Working,
+        };
+        self.sheet.chosen = None;
+        self.arm(ports);
+        Some((Area::sized(0, 0, size.0, size.1), Class::Page))
+    }
+}
+
+/// `arrival` as a row of the card listing destinations: the title of the
+/// document holding it, over where in it and when it was taken.
+fn row(arrival: &Arrival) -> Row {
+    Row {
+        title: arrival.title.clone(),
+        line: format!(
+            "{} · {}",
+            arrival.root.name(),
+            ago(arrival.link.when)
+        ),
+    }
+}
+
+/// The place that fits `frame`, a portal's in its own space, into the box
+/// with corners `ends`, in document space, keeping its proportions.
+fn fitted(
+    frame: geom::Rect,
+    ends: (geom::Point, geom::Point),
+) -> Option<Place> {
+    let (a, b) = ends;
+    let corner = geom::Point::new(a.x.min(b.x), a.y.min(b.y));
+    let wide = (a.x.0 - b.x.0).abs() as f64
+        / (frame.max.x.0 - frame.min.x.0).max(1) as f64;
+    let tall = (a.y.0 - b.y.0).abs() as f64
+        / (frame.max.y.0 - frame.min.y.0).max(1) as f64;
+    let scale = wide.min(tall);
+    let num = (scale * f64::from(STEPS))
+        .round()
+        .max(1.0) as u32;
+    Place::new(num, STEPS, corner)
+}
+
+/// The button sending a failed question again, at the right of the sheet
+/// whose `bounds` are given, centred in its height.
+fn again<I>(scene: &mut Scene<I>, (_, y0, x1, y1): (i32, i32, i32, i32))
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let label = "Try again";
+    let x = x1 - AGAIN - widget::breadth(label);
+    let y = (y0 + y1 - widget::BUTTON) / 2;
+    let width = widget::button(scene, Id::Again.into(), (x, y), label);
+    scene.hole(Area::sized(x, y, width, widget::BUTTON));
+}
+
+/// The line saying the open note cannot be saved, and `why`, at the top
+/// centre of a screen `width` wide: a card as floaters are, its words a
+/// label that answers no taps.
+fn unsaved_line<I>(scene: &mut Scene<I>, width: i32, why: &str)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let id = Id::Unsaved.into();
+    let slots = [Slot::Word {
+        text: format!("Not saved: {why}"),
+        mode: Mode::Label,
+        kind: BODY,
+        id,
+    }];
+    let at = ((width - widget::wide(&slots)) / 2, UNSAVED.1);
+    widget::bar(scene, id, at, UNSAVED.0, &slots);
+}
+
+#[cfg(test)]
+pub(crate) mod test {
+    use super::*;
+
+    use crate::ui::snap;
+    use std::f64::consts::TAU;
+
+    use crate::canvas::preview;
+    use tiny_skia::Color as Shade;
+    use tiny_skia::Pixmap;
+
+    use stepanova_core::path::Selector;
+
+    use crate::canvas::panels::Paging;
+
+    use crate::ui::pixels::BLACK;
+
+    use crate::ui::token::GROUND;
+
+    use stepanova_core::session::Tier;
+
+    use crate::canvas::reading::Reading;
+    use crate::reader::pdf::Book;
+
+    use stepanova_core::path::Path;
+
+    use crate::store::docs::Task;
+    use crate::sync::Command;
+
+    use crate::ports::Input;
+
+    use std::sync::mpsc::Receiver;
+    use std::sync::mpsc::channel;
+
+    use std::sync::Arc;
+    use std::thread;
+
+    use stepanova_core::codec::open;
+    use stepanova_core::codec::seal;
+    use stepanova_core::edit::Edit;
+    use stepanova_core::geom::Sp;
+    use stepanova_core::glyph::Arrange;
+    use stepanova_core::glyph::Body;
+    use stepanova_core::glyph::Doc;
+    use stepanova_core::glyph::Pdf;
+    use stepanova_core::glyph::Tree;
+    use stepanova_core::hash::DocID;
+    use stepanova_core::hash::Hash;
+    use stepanova_core::version::Stamp;
+
+    use crate::reader::pdf::Bytes;
+    use crate::reader::pdf::test::document;
+    use crate::reader::pdf::test::letter;
+    use crate::reader::pdf::test::page;
+    use crate::reader::pdf::test::pages;
+    use crate::reader::worker::Done;
+    use crate::reader::worker::Job;
+    use crate::store::docs::Loaded;
+    use crate::ui::ink::Ink;
+    use crate::ui::ink::Mark;
+    use crate::ui::ink::Width;
+    use crate::ui::viewport::Viewport;
+    use stepanova_core::color::Color;
+
+    /// The size of a Paper Pro's screen.
+    const SIZE: (i32, i32) = (1620, 2160);
+
+    /// The commands sent so far.
+    pub(crate) fn commands(inputs: &Receiver<Input>) -> Vec<Cmd> {
+        inputs
+            .try_iter()
+            .filter_map(|input| match input {
+                Input::Cmd(cmd) => Some(cmd),
+                Input::Pen(_) => None,
+            })
+            .collect()
+    }
+
+    fn ports() -> (Ports, Receiver<Input>, Receiver<Task>) {
+        let (screen, cmds) = channel();
+        let (store, tasks) = channel();
+        (
+            Ports::new(screen, store, channel().0),
+            cmds,
+            tasks,
+        )
+    }
+
+    /// A desk with a blank note open.
+    fn blank() -> Desk {
+        let mut desk = Desk::new(Params::default());
+        desk.blank();
+        desk
+    }
+
+    /// A desk with a new session open, the server in reach.
+    fn session(ports: &Ports) -> Desk {
+        let mut desk = Desk::new(Params::default());
+        desk.session(1620, ports);
+        desk.link(true, ports);
+        desk
+    }
+
+    /// Writes a line in the session on `desk`, and cuts it under that.
+    fn cut(desk: &mut Desk, ports: &Ports) {
+        desk.retire(1, drawn(desk, (300, 400), (900, 420)), ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.retire(2, drawn(desk, (150, 700), (1400, 710)), ports);
+        desk.arrange();
+    }
+
+    /// Taps the prompt of the session on `desk`.
+    fn prompt(desk: &mut Desk, ports: &Ports) {
+        desk.panel(panels::Id::Prompt, ports, SIZE);
+        desk.arrange();
+    }
+
+    /// A desk with a one-page PDF open, reading "Outer measure" in 20 pt
+    /// Helvetica from (72, 92) pt, at fit width on a Paper Pro.
+    fn reading() -> Desk {
+        opened(page(OUTER))
+    }
+
+    const OUTER: &str = "BT /F1 20 Tf 72 700 Td (Outer measure) Tj ET";
+
+    #[test]
+    fn a_highlight_lies_under_ink_whichever_was_laid_first() {
+        let mut desk = blank();
+        let line = |mark| {
+            let mut ink = Ink::new(mark, Viewport::default());
+            [300, 900]
+                .into_iter()
+                .for_each(|x| {
+                    ink.push(Point::new(x, 400), 4096);
+                });
+            ink.glyph().unwrap()
+        };
+        desk.sheet
+            .ink(line(Mark::ink(Width::Thick, Color::Blue)), true);
+        desk.sheet.ink(
+            line(Mark::highlight(Width::Medium, Color::Yellow)),
+            true,
+        );
+        let mut strip = Strip::new(Area::sized(600, 400, 1, 1), Class::Page);
+        desk.paint(&mut strip);
+        assert_eq!(strip.pixels, [Color::Blue.rgb()]);
+    }
+
+    /// A desk with the PDF in `file` open at fit width on a Paper Pro.
+    fn opened(file: Vec<u8>) -> Desk {
+        let bytes = Bytes::new(file);
+        let book = Book::open(bytes, Hash::of(b"outer")).unwrap();
+        let media = book.media();
+        let arrange = Arrange::Column;
+        let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
+        let meta = Meta {
+            pages: Some(1),
+            ..Meta::new("Measure".into(), Stamp(0))
+        };
+        let loaded = Loaded {
+            doc,
+            kept: 0,
+            seq: 0,
+        };
+        let mut desk = Desk::new(Params::default());
+        let id = DocID::new([3; 16]);
+        let paper = Paper::Book(Box::new(Reading::new(book)));
+        desk.open(id, meta, loaded, paper, 1620, Open::First);
+        desk
+    }
+
+    /// The bodies `edits` insert, batches opened up, in order.
+    fn inserted(edits: Vec<Edit>) -> Vec<Body> {
+        edits
+            .into_iter()
+            .flat_map(|edit| match edit {
+                Edit::Insert { tree, .. } => vec![tree.body],
+                Edit::Batch(edits) => inserted(edits),
+                Edit::Remove { .. } | Edit::Set { .. } => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// The panel row at height `points` down the first page.
+    fn row(desk: &Desk, points: f64) -> i32 {
+        let y = Sp((points * 65_536.0) as i64);
+        desk.sheet
+            .note
+            .view()
+            .px(geom::Point::new(Sp(0), y))
+            .y
+    }
+
+    fn highlighter(desk: &Desk, from: Point, to: Point) -> Stroke {
+        let mut ink = Ink::new(
+            Mark::highlight(Width::Medium, Color::Grey),
+            desk.sheet.note.view(),
+        );
+        ink.push(from, 100);
+        ink.push(to, 100);
+        ink.glyph().unwrap()
+    }
+
+    /// The panel row [`reading`]'s line lies on.
+    const LINE: i32 = 40 + 86 * 1380 / 612;
+
+    /// Highlights what lies along row `y` of the page on `desk`.
+    fn marked(desk: &mut Desk, y: i32, ports: &Ports) {
+        let stroke = highlighter(desk, Point::new(300, y), Point::new(450, y));
+        desk.retire(1, stroke, ports);
+    }
+
+    #[test]
+    fn paging_follows_the_page_at_the_margin_on_short_pages() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = opened(document(6, (960, 540), "", &[]));
+        assert_eq!(
+            desk.sheet.paging(),
+            Some((1, 6)),
+            "slides fit two to a screen"
+        );
+        assert!(
+            desk.sheet
+                .turn(Paging::Next, &ports, SIZE)
+                .is_some()
+        );
+        assert_eq!(desk.sheet.paging(), Some((2, 6)));
+        assert!(
+            desk.sheet
+                .turn(Paging::Previous, &ports, SIZE)
+                .is_some()
+        );
+        assert_eq!(desk.sheet.paging(), Some((1, 6)));
+        let down = desk
+            .sheet
+            .note
+            .view()
+            .top(Sp(700 * 65_536), 40);
+        desk.sheet.note.look(down);
+        let reading = desk.sheet.paging();
+        assert!(
+            desk.sheet
+                .turn(Paging::Previous, &ports, SIZE)
+                .is_some()
+        );
+        assert_eq!(
+            desk.sheet.paging(),
+            reading,
+            "back to the top of the same page"
+        );
+    }
+
+    /// The page `job` asks for, rendered.
+    fn done(job: &Job) -> Done {
+        let book = Book::open(Arc::clone(&job.bytes), job.media).unwrap();
+        job.done(&book.press()).unwrap()
+    }
+
+    #[test]
+    fn a_turn_keeps_the_pages_already_rendered() {
+        let (jobs, queue) = channel();
+        let ports = Ports::new(channel().0, channel().0, jobs);
+        let mut desk = opened(letter(4));
+        let frame = Area::sized(0, 0, SIZE.0, SIZE.1);
+        let serve = |desk: &mut Desk| -> Vec<usize> {
+            desk.prepare(frame, &ports);
+            let asked: Vec<Job> = queue.try_iter().collect();
+            asked.iter().for_each(|job| {
+                desk.accept(done(job));
+            });
+            asked
+                .iter()
+                .map(|job| job.page)
+                .collect()
+        };
+        assert!(
+            serve(&mut desk).contains(&1),
+            "the next page is prefetched"
+        );
+        assert!(
+            desk.sheet
+                .turn(Paging::Next, &ports, SIZE)
+                .is_some()
+        );
+        let again = serve(&mut desk);
+        assert!(
+            !again.contains(&1),
+            "page 1 is not rendered again: {again:?}"
+        );
+        assert_eq!(desk.sheet.paging(), Some((2, 4)));
+    }
+
+    #[test]
+    fn a_page_arriving_under_a_card_repaints_as_interface() {
+        let (jobs, queue) = channel();
+        let ports = Ports::new(channel().0, channel().0, jobs);
+        let mut desk = opened(letter(2));
+        let frame = Area::sized(0, 0, 1620, 2160);
+        desk.prepare(frame, &ports);
+        let jobs: Vec<Job> = queue.try_iter().collect();
+        let class = |desk: &mut Desk, job| {
+            desk.accept(done(job))
+                .map(|(_, c)| c)
+        };
+        assert_eq!(class(&mut desk, &jobs[0]), Some(Class::Page));
+        desk.sheet.card = Some(Card::Outline(None));
+        assert_eq!(
+            class(&mut desk, &jobs[1]),
+            Some(Class::Ui),
+            "no flash"
+        );
+    }
+
+    #[test]
+    fn a_region_whose_ink_is_all_deleted_shows_no_more() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = blank();
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.save(&ports);
+        let doc = desk
+            .sheet
+            .entry
+            .doc
+            .expect("a document once written");
+        let view = desk.sheet.note.view();
+        let corner = |x, y| view.sp(Point::new(x, y));
+        let rect = geom::Rect {
+            min: corner(250, 350),
+            max: corner(950, 470),
+        };
+        let link = Link {
+            path: Path {
+                sel: Selector::Shape(geom::Shape::Rect(rect)),
+                chain: Vec::new(),
+                doc,
+            },
+            frame: rect,
+            when: Stamp(0),
+        };
+        desk.arrive(vec![Arrival {
+            title: "Elsewhere".into(),
+            from: DocID::new([4; 16]),
+            root: Root::Canvas,
+            link,
+        }]);
+        assert_eq!(desk.sheet.live().count(), 1, "marked");
+        let all: Vec<GlyphID> = desk
+            .sheet
+            .note
+            .doc()
+            .kids(GlyphID::ROOT)
+            .to_vec();
+        desk.sheet.note.remove(&all);
+        assert_eq!(desk.sheet.live().count(), 0, "its ink deleted");
+    }
+
+    #[test]
+    fn a_region_of_a_page_is_marked_where_the_page_sits() {
+        let mut desk = opened(letter(2));
+        let at = |x: i64, y: i64| geom::Point::new(Sp(x), Sp(y));
+        let rect = geom::Rect {
+            min: at(0, 0),
+            max: at(65_536, 65_536),
+        };
+        let link = Link {
+            path: Path {
+                sel: Selector::Shape(geom::Shape::Rect(rect)),
+                chain: vec![GlyphID::page(1)],
+                doc: DocID::new([3; 16]),
+            },
+            frame: rect,
+            when: Stamp(0),
+        };
+        desk.arrive(vec![Arrival {
+            title: "Notes".into(),
+            from: DocID::new([4; 16]),
+            root: Root::Canvas,
+            link,
+        }]);
+        let layout = desk
+            .sheet
+            .paper
+            .book()
+            .unwrap()
+            .layout()
+            .clone();
+        assert_eq!(desk.sheet.regions.len(), 1);
+        assert_eq!(
+            desk.sheet.regions[0].rect.min,
+            layout.corner(1),
+            "on page 2"
+        );
+    }
+
+    #[test]
+    fn a_paste_fits_the_box_drawn_keeping_its_proportions() {
+        let at = |x: i64, y: i64| geom::Point::new(Sp(x), Sp(y));
+        let frame = geom::Rect {
+            min: at(0, 0),
+            max: at(100, 50),
+        };
+        let place = fitted(frame, (at(60, 60), at(10, 10))).unwrap();
+        assert_eq!(place.scale(), (1, 2), "the narrower fit");
+        assert_eq!(
+            place.apply(at(0, 0)),
+            at(10, 10),
+            "from the box's corner"
+        );
+    }
+
+    #[test]
+    fn the_outline_stays_open_for_taps_on_its_card() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        desk.sheet.card = Some(Card::Outline(None));
+        desk.tap(Id::Outline(outline::Id::Card), &ports, SIZE);
+        let open =
+            |desk: &Desk| matches!(desk.sheet.card, Some(Card::Outline(_)));
+        assert!(open(&desk), "a tap on the card keeps it");
+        desk.tap(Id::Outline(outline::Id::Outside), &ports, SIZE);
+        assert!(!open(&desk), "a tap outside closes it");
+    }
+
+    #[test]
+    fn next_on_the_last_page_never_goes_back() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let view = desk.sheet.note.view();
+        desk.sheet
+            .note
+            .look(view.top(Sp(300 * 65_536), 40));
+        let mut turned = |to| {
+            desk.sheet
+                .turn(to, &ports, SIZE)
+                .is_some()
+        };
+        assert!(!turned(Paging::Next) && !turned(Paging::Last));
+        assert!(turned(Paging::First));
+        assert!(!turned(Paging::Next));
+    }
+
+    #[test]
+    fn a_highlighter_across_two_pages_highlights_both() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = opened(pages(&[
+            "BT /F1 20 Tf 72 40 Td (bottom of one) Tj ET",
+            "BT /F1 20 Tf 72 740 Td (top of two) Tj ET",
+        ]));
+        let bottom = row(&desk, 792.0 - 45.0);
+        let gap = 18.0 * 65_536.0;
+        let next = desk
+            .sheet
+            .note
+            .view()
+            .px(geom::Point::new(
+                Sp(0),
+                Sp((792.0 * 65_536.0 + gap + 47.0 * 65_536.0) as i64),
+            ))
+            .y;
+        let stroke = highlighter(
+            &desk,
+            Point::new(300, bottom),
+            Point::new(300, next),
+        );
+        desk.retire(1, stroke, &ports);
+        let pages: Vec<u32> = inserted(desk.sheet.note.drain())
+            .into_iter()
+            .filter_map(|body| match body {
+                Body::Highlight(mark) => Some(mark.span.quads[0].0),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pages,
+            [0, 1],
+            "a highlight on each page it crosses"
+        );
+    }
+
+    #[test]
+    fn a_highlighter_on_or_just_under_a_line_highlights_it_alone() {
+        let (ports, _cmds, _tasks) = ports();
+        let two = "BT /F1 10 Tf 72 700 Td (first line of text) Tj ET \
+                   BT /F1 10 Tf 72 688 Td (second line of text) Tj ET";
+        [(two, 92.0), (two, 94.5), (OUTER, 97.5)]
+            .into_iter()
+            .for_each(|(content, points)| {
+                let mut desk = opened(page(content));
+                let row = row(&desk, points);
+                let (from, to) = (Point::new(300, row), Point::new(400, row));
+                desk.retire(1, highlighter(&desk, from, to), &ports);
+                let bodies = inserted(desk.sheet.note.drain());
+                let [Body::Highlight(mark)] = &bodies[..] else {
+                    panic!("at {points}: {bodies:?}");
+                };
+                assert_eq!(mark.span.quads.len(), 1, "at {points}");
+            });
+    }
+
+    #[test]
+    fn a_highlight_of_a_huge_glyph_still_loads() {
+        let (ports, _cmds, _tasks) = ports();
+        let content = "BT /F1 20 Tf 72 700 Td (Outer measure) Tj ET \
+                       BT /F1 100000000000000 Tf 72 600 Td (X) Tj ET";
+        let mut desk = opened(page(content));
+        marked(&mut desk, 1500, &ports);
+        let edits = desk.sheet.note.drain();
+        let record = open::<Edit>(&seal(&edits[0]));
+        let tree = open::<Tree>(&seal(&desk.sheet.note.doc().tree()));
+        assert!(
+            record.is_ok(),
+            "the record replays: {:?}",
+            record.err()
+        );
+        assert!(
+            tree.is_ok(),
+            "the checkpoint opens: {:?}",
+            tree.err()
+        );
+    }
+
+    #[test]
+    fn a_pages_picture_shows_the_text_highlighted_on_it() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        marked(&mut desk, LINE, &ports);
+        let point = |v: i64| Sp(v * 65_536);
+        let region = geom::Rect {
+            min: geom::Point::new(point(50), point(60)),
+            max: geom::Point::new(point(350), point(120)),
+        };
+        let mut picture = Pixmap::new(600, 120).unwrap();
+        picture.fill(Shade::WHITE);
+        let doc = desk.sheet.note.doc();
+        preview::highlight(&mut picture, doc, GlyphID::page(0), region);
+        let [tint, ..] = Color::Grey.tint().to_le_bytes();
+        let marked: Vec<(usize, usize)> = picture
+            .pixels()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.red() == tint)
+            .map(|(n, _)| (n % 600, n / 600))
+            .collect();
+        assert!(marked.len() > 1000, "{} pixels", marked.len());
+        let at = |(x, y): &(usize, usize)| {
+            (40..400).contains(x) && (20..90).contains(y)
+        };
+        assert!(
+            marked.iter().all(at),
+            "over \"Outer m\", at 72, 92 pt"
+        );
+    }
+
+    #[test]
+    fn a_free_highlighter_stays_as_drawn_across_text() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let highlights = |desk: &Desk| {
+            let doc = desk.sheet.note.doc();
+            doc.kids(GlyphID::page(0))
+                .iter()
+                .filter(|id| matches!(doc.body(**id), Some(Body::Highlight(_))))
+                .count()
+        };
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Highlighter));
+        desk.kit
+            .tap(panels::Id::Free(true));
+        marked(&mut desk, LINE, &ports);
+        assert_eq!(
+            (highlights(&desk), desk.len()),
+            (0, 1),
+            "a stroke"
+        );
+        desk.kit
+            .tap(panels::Id::Free(false));
+        marked(&mut desk, LINE, &ports);
+        assert_eq!(highlights(&desk), 1, "and of the text again");
+    }
+
+    #[test]
+    fn a_highlighter_across_text_highlights_it_and_elsewhere_marks() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let across = highlighter(
+            &desk,
+            Point::new(300, LINE),
+            Point::new(450, LINE),
+        );
+        let wet = Shape::of(&across, &desk.sheet.note.view()).bounds;
+        let (repaint, _) = desk.retire(1, across, &ports);
+        assert_eq!(
+            repaint.join(wet),
+            repaint,
+            "the wet stroke is repainted"
+        );
+        let blank =
+            highlighter(&desk, Point::new(300, 900), Point::new(450, 900));
+        desk.retire(2, blank, &ports);
+        let bodies = inserted(desk.sheet.note.drain());
+        let [Body::Highlight(mark), Body::Stroke(_)] = bodies.as_slice() else {
+            panic!("expected a highlight then a stroke, got {bodies:?}");
+        };
+        assert!(
+            mark.span
+                .quote
+                .exact
+                .starts_with("Outer m")
+        );
+        assert_eq!(mark.span.quads.len(), 1);
+    }
+
+    #[test]
+    fn delete_with_nothing_chosen_on_a_page_keeps_redo() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        marked(&mut desk, LINE, &ports);
+        desk.sheet.note.undo();
+        let _ = desk.sheet.note.drain();
+        let at = |v: i64| Sp(v * 65_536);
+        let shape = geom::Shape::Rect(geom::Rect {
+            min: geom::Point::new(at(100), at(500)),
+            max: geom::Point::new(at(200), at(600)),
+        });
+        desk.sheet.chosen = Some(Selection {
+            owner: GlyphID::page(0),
+            glyphs: Vec::new(),
+            shape,
+        });
+        desk.act(Act::Delete, &ports);
+        assert_eq!(
+            desk.sheet.note.drain(),
+            Vec::new(),
+            "nothing journaled"
+        );
+        desk.sheet.note.redo();
+        assert_eq!(
+            desk.len(),
+            1,
+            "redo still brings the highlight back"
+        );
+    }
+
+    #[test]
+    fn the_eraser_takes_a_highlight_and_undo_brings_it_back() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        marked(&mut desk, LINE, &ports);
+        assert_eq!(desk.len(), 1, "the highlight");
+        let (erased, _) = desk.erase(Point::new(375, LINE));
+        desk.lift();
+        assert!(!erased.empty(), "its band repaints");
+        assert_eq!(desk.len(), 0, "the eraser takes it");
+        desk.sheet.note.undo();
+        assert_eq!(desk.len(), 1, "undo brings it back");
+    }
+
+    #[test]
+    fn a_region_brought_into_view_is_on_the_screen() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = blank();
+        let view = desk.sheet.note.view();
+        let region = geom::Rect {
+            min: view.sp(Point::new(3000, 900)),
+            max: view.sp(Point::new(3200, 1000)),
+        };
+        desk.bring((GlyphID::ROOT, region), &ports, SIZE);
+        let view = desk.sheet.note.view();
+        let (from, to) = (view.px(region.min), view.px(region.max));
+        assert!(
+            from.x >= 0 && to.x < 1620,
+            "across the screen: {from:?} to {to:?}"
+        );
+        assert!(
+            from.y >= 0 && to.y < 2160,
+            "down the screen: {from:?} to {to:?}"
+        );
+        let near = view.sp(Point::new(400, 300));
+        let region = geom::Rect {
+            min: near,
+            max: view.sp(Point::new(600, 400)),
+        };
+        desk.bring((GlyphID::ROOT, region), &ports, SIZE);
+        let at = desk.sheet.note.view().px(near);
+        assert_eq!(
+            at.x, 400,
+            "a region across the screen stays put across"
+        );
+    }
+
+    #[test]
+    fn a_note_reaches_the_store_with_its_first_edit() {
+        let (ports, _cmds, tasks) = ports();
+        let mut desk = blank();
+        desk.save(&ports);
+        assert!(tasks.try_recv().is_err());
+        desk.retire(1, stroke(&desk), &ports);
+        desk.save(&ports);
+        assert!(matches!(
+            tasks.try_recv(),
+            Ok(Task::Create { .. })
+        ));
+        assert!(matches!(
+            tasks.try_recv(),
+            Ok(Task::Journal { seq: 1, .. })
+        ));
+        let left = desk.leave(&ports, SIZE, Some(Open::First));
+        assert!(matches!(
+            tasks.try_recv(),
+            Ok(Task::Checkpoint { seq: 1, .. })
+        ));
+        assert!(left.is_some_and(|(_, _, picture)| picture.is_some()));
+        desk.leave(&ports, SIZE, Some(Open::First));
+        assert!(tasks.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_session_reaches_the_store_as_one_and_grows_under_low_writing() {
+        let (ports, _cmds, tasks) = ports();
+        let mut desk = Desk::new(Params::default());
+        desk.session(1620, &ports);
+        assert_eq!(desk.arrange(), None, "nothing written yet");
+        desk.retire(1, drawn(&desk, (500, 1900), (700, 1920)), &ports);
+        let grown = desk.arrange();
+        assert!(
+            grown.is_some_and(|(area, _)| !area.empty()),
+            "it grew"
+        );
+        assert_eq!(desk.arrange(), None, "once");
+        desk.save(&ports);
+        let Ok(Task::Create {
+            tree, meta, next, ..
+        }) = tasks.try_recv()
+        else {
+            panic!("a session created");
+        };
+        assert_eq!(meta.root, Root::Session);
+        assert!(matches!(tree.body, Body::Session(_)));
+        assert_eq!((tree.kids.len(), next), (1, 2), "one open turn");
+        assert!(matches!(
+            tasks.try_recv(),
+            Ok(Task::Journal { seq: 1, .. })
+        ));
+        assert_eq!(
+            desk.sheet
+                .note
+                .doc()
+                .kids(GlyphID(1))
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_session_is_previewed_as_it_is_seen_ground_and_all() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = Desk::new(Params::default());
+        desk.session(1620, &ports);
+        desk.retire(1, stroke(&desk), &ports);
+        let left = desk.leave(&ports, SIZE, Some(Open::First));
+        let (_, _, picture) = left.unwrap();
+        let picture = picture.expect("a preview");
+        let pixmap = picture.pixmap();
+        let corner = pixmap.pixel(1, 1).unwrap();
+        assert_eq!(corner.red(), GROUND, "the grey ground");
+        let x = pixmap.width() / 2;
+        let middle = pixmap
+            .pixel(x, pixmap.height() / 2)
+            .unwrap();
+        assert_eq!(middle.red(), 255, "inside the white turn");
+    }
+
+    /// A stroke from `(x0, y0)` to `(x1, y1)`, as `desk` shows its note.
+    fn drawn(
+        desk: &Desk,
+        (x0, y0): (i32, i32),
+        (x1, y1): (i32, i32),
+    ) -> Stroke {
+        let mark = Mark::ink(Width::Medium, Color::Black);
+        let mut ink = Ink::new(mark, desk.sheet.note.view());
+        ink.push(Point::new(x0, y0), 100);
+        ink.push(Point::new(x1, y1), 100);
+        ink.glyph().unwrap()
+    }
+
+    fn stroke(desk: &Desk) -> Stroke {
+        drawn(desk, (500, 500), (700, 520))
+    }
+
+    /// The points between the `corners` of a path, as a pen samples it.
+    fn along(corners: &[(i32, i32)]) -> Vec<Point> {
+        corners
+            .windows(2)
+            .flat_map(|side| {
+                let ((x0, y0), (x1, y1)) = (side[0], side[1]);
+                (0..=20).map(move |n| {
+                    let part = |a, b| a + (b - a) * n / 20;
+                    Point::new(part(x0, x1), part(y0, y1))
+                })
+            })
+            .collect()
+    }
+
+    /// What `desk` repaints after a stroke of `mark` through `points`, held
+    /// at its end until it is the shape it was meant as.
+    fn held(desk: &mut Desk, mark: Mark, points: &[Point]) -> Area {
+        let view = desk.sheet.note.view();
+        let mut ink = Ink::new(mark, view);
+        points.iter().for_each(|at| {
+            ink.push(*at, 1500);
+        });
+        let wet = ink.glyph().unwrap();
+        let least = view.sp(Point::new(120, 0)).x - view.sp(Point::new(0, 0)).x;
+        let exact = snap::exact(&wet, least).expect("a shape");
+        let shape = exact.stroke(None).unwrap();
+        let (ports, _cmds, _tasks) = ports();
+        desk.snap(1, (wet, shape), &ports)
+            .0
+    }
+
+    #[test]
+    fn a_shape_takes_a_strokes_place_and_undo_gives_the_stroke_back() {
+        let mut desk = blank();
+        let round: Vec<Point> = (0..=90)
+            .map(|n| f64::from(n) * TAU / 90.0)
+            .map(|turn| (381.0 * turn.cos(), 419.0 * turn.sin()))
+            .map(|(x, y)| Point::new(800 + x as i32, 1000 + y as i32))
+            .collect();
+        let pen = Mark::ink(Width::Medium, Color::Black);
+        let area = held(&mut desk, pen, &round);
+        let bounds = |desk: &Desk| {
+            let mut shapes = desk.sheet.note.shapes();
+            shapes
+                .next()
+                .map(|shape| shape.bounds)
+        };
+        let exact = bounds(&desk).unwrap();
+        assert_eq!(
+            area.join(exact),
+            area,
+            "all of the shape is painted"
+        );
+        desk.sheet.note.undo();
+        let drawn = bounds(&desk).unwrap();
+        assert_ne!(drawn, exact, "as it was drawn");
+        assert_eq!(area.join(drawn), area);
+        desk.sheet.note.undo();
+        assert_eq!(bounds(&desk), None);
+    }
+
+    #[test]
+    fn a_shape_stays_on_the_page_its_stroke_began_on() {
+        let mut desk = opened(letter(2));
+        let view = desk.sheet.note.view();
+        let layout = desk
+            .sheet
+            .paper
+            .layout()
+            .unwrap()
+            .clone();
+        let top = view
+            .px(layout
+                .offset(GlyphID::page(1))
+                .unwrap())
+            .y;
+        let corners = [
+            (300, top + 300),
+            (900, top + 303),
+            (903, top - 52),
+            (298, top - 50),
+            (300, top + 296),
+        ];
+        let pen = Mark::ink(Width::Medium, Color::Black);
+        held(&mut desk, pen, &along(&corners));
+        let kids = |n| {
+            let doc = desk.sheet.note.doc();
+            doc.kids(GlyphID::page(n)).len()
+        };
+        assert_eq!(
+            (kids(0), kids(1)),
+            (0, 1),
+            "though it reaches above it"
+        );
+    }
+
+    #[test]
+    fn a_highlighter_held_at_the_end_of_text_still_highlights_it() {
+        let mut desk = reading();
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Highlighter));
+        let marker = Mark::highlight(Width::Medium, Color::Yellow);
+        held(
+            &mut desk,
+            marker,
+            &along(&[(300, LINE), (450, LINE)]),
+        );
+        let bodies = inserted(desk.sheet.note.drain());
+        assert!(
+            matches!(bodies[..], [Body::Highlight(_)]),
+            "{bodies:?}"
+        );
+    }
+
+    #[test]
+    fn a_past_version_of_a_session_is_drawn_as_it_was() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = session(&ports);
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        let before = desk.sheet.note.doc().clone();
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.retire(2, drawn(&desk, (150, 700), (1400, 700)), &ports);
+        let black = |desk: &Desk| {
+            let area = Area::sized(0, 690, 1620, 20);
+            let mut strip = Strip::new(area, Class::Page);
+            desk.paint(&mut strip);
+            strip
+                .pixels
+                .iter()
+                .filter(|px| **px == BLACK)
+                .count()
+        };
+        desk.arrange();
+        assert!(black(&desk) > 1000, "the working copy's cut");
+        let head = Hash::of(b"before the cut");
+        desk.recall(Some((head, before)), &ports, SIZE);
+        assert_eq!(black(&desk), 0, "the version before it has none");
+    }
+
+    #[test]
+    fn the_agent_offers_what_the_paper_the_link_and_the_last_turn_allow() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = Desk::new(Params::default());
+        let offered = |desk: &Desk| {
+            desk.agent()
+                .map(|agent| (agent.cuts, agent.prompt))
+        };
+        desk.blank();
+        assert_eq!(offered(&desk), None, "a note");
+        desk.session(1620, &ports);
+        assert_eq!(
+            offered(&desk),
+            Some((false, Prompt::Idle)),
+            "offline"
+        );
+        desk.link(true, &ports);
+        assert_eq!(
+            offered(&desk),
+            Some((true, Prompt::Idle)),
+            "uncut"
+        );
+        cut(&mut desk, &ports);
+        assert_eq!(offered(&desk), Some((true, Prompt::Send)), "cut");
+        let doc = desk.sheet.note.doc();
+        let (id, version) = (DocID::new([1; 16]), Hash::of(b"v"));
+        let sent = session::send(doc, id, version, 3).unwrap();
+        desk.sheet
+            .note
+            .apply(&sent.1)
+            .unwrap();
+        assert_eq!(
+            offered(&desk),
+            Some((true, Prompt::Cancel)),
+            "sent"
+        );
+        desk.link(false, &ports);
+        assert_eq!(
+            offered(&desk),
+            Some((false, Prompt::Cancel)),
+            "sent, out of reach, and taken back all the same"
+        );
+    }
+
+    #[test]
+    fn the_cutoff_is_put_down_where_it_cannot_cut() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = session(&ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.link(false, &ports);
+        assert_eq!(desk.kit.held, Tool::Pen, "out of reach");
+        desk.link(true, &ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.blank();
+        desk.show(&ports);
+        assert_eq!(desk.kit.held, Tool::Pen, "on a note, once shown");
+        desk.retire(1, drawn(&desk, (300, 500), (900, 520)), &ports);
+        assert_eq!(desk.len(), 1, "which takes the ink");
+    }
+
+    #[test]
+    fn a_dot_cuts_nothing_and_an_empty_turn_offers_no_send() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = session(&ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.retire(1, drawn(&desk, (300, 600), (301, 600)), &ports);
+        let doc = desk.sheet.note.doc();
+        assert_eq!(doc.turn(GlyphID(1)), Some(&Turn::open()), "a dot");
+        desk.retire(2, drawn(&desk, (150, 600), (1400, 610)), &ports);
+        assert_eq!(
+            desk.agent()
+                .map(|agent| agent.prompt),
+            Some(Prompt::Idle),
+            "nothing above it"
+        );
+    }
+
+    #[test]
+    fn a_stamped_checkpoint_is_backed_up() {
+        let (screen, _cmds) = channel();
+        let (store, tasks) = channel();
+        let (sync, commands) = channel();
+        let ports = Ports::new(screen, store, channel().0).syncing(sync);
+        let _trees = stamping(tasks);
+        let doc = DocID::new([3; 16]);
+        ports
+            .stamp(doc, &Doc::new(Body::Canvas), 1)
+            .unwrap();
+        let sent: Vec<Command> = commands.try_iter().collect();
+        assert_eq!(sent, [Command::Push(doc)], "as a checkpoint is");
+    }
+
+    #[test]
+    fn a_question_sent_uncut_asks_all_its_writing() {
+        let (ports, _cmds, tasks) = ports();
+        let trees = stamping(tasks);
+        let mut desk = session(&ports);
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.retire(2, drawn(&desk, (300, 700), (900, 720)), &ports);
+        desk.kit
+            .tap(panels::Id::Tier(Tier::Strongest));
+        desk.panel(panels::Id::Prompt, &ports, SIZE);
+        assert_eq!(
+            desk.kit.cut,
+            Params::default(),
+            "the next at Settings'"
+        );
+        let tree = trees.recv().unwrap();
+        let Turn::Ask(Stage::Cut(_)) = turn(&tree) else {
+            panic!("cut under the writing: {tree:?}");
+        };
+        assert_eq!(tree.kids[0].kids.len(), 2, "both lines asked");
+        let doc = desk.sheet.note.doc();
+        let Some(Turn::Ask(Stage::Pending { ticket, .. })) =
+            doc.turn(GlyphID(1))
+        else {
+            panic!("waiting for its answer");
+        };
+        let asked = Asked {
+            doc: desk.sheet.entry.doc.unwrap(),
+            version: Digest::of(b"v"),
+            turn: GlyphID(1),
+            ticket: *ticket,
+        };
+        desk.arrange();
+        let why = JobState::Failed("No model is set up.".into());
+        assert!(
+            desk.answered(&asked, why, &ports)
+                .is_some()
+        );
+        let told = &desk.heard[&asked.doc][&asked.turn];
+        assert!(
+            told.holds(desk.sheet.note.doc(), asked.turn),
+            "told"
+        );
+        assert!(desk.arrange().is_some(), "and shown under it");
+    }
+
+    /// Answers every stamp and fork `tasks` asks for, with version "v":
+    /// the trees they hold.
+    fn stamping(tasks: Receiver<Task>) -> Receiver<Tree> {
+        let (trees, kept) = channel();
+        thread::spawn(move || {
+            tasks.iter().for_each(|task| {
+                let tree = match task {
+                    Task::Stamp { reply, tree, .. } => {
+                        let _ = reply.send(Ok(Digest::of(b"v")));
+                        tree
+                    },
+                    Task::Fork { reply, tree, .. } => {
+                        let _ = reply.send(Ok(()));
+                        tree
+                    },
+                    _ => return,
+                };
+                let _ = trees.send(tree);
+            });
+        });
+        kept
+    }
+
+    /// The first turn of `tree`, a session.
+    fn turn(tree: &Tree) -> &Turn {
+        match &tree.kids[0].body {
+            Body::Turn(turn) => turn,
+            other => panic!("a turn: {other:?}"),
+        }
+    }
+
+    /// The question the session on `desk` waits on, in its first turn.
+    fn waiting(desk: &Desk) -> Asked {
+        let Some(Turn::Ask(Stage::Pending { ticket, .. })) = desk
+            .sheet
+            .note
+            .doc()
+            .turn(GlyphID(1))
+        else {
+            panic!("waiting");
+        };
+        Asked {
+            doc: desk.sheet.entry.doc.unwrap(),
+            version: Digest::of(b"v"),
+            turn: GlyphID(1),
+            ticket: *ticket,
+        }
+    }
+
+    #[test]
+    fn an_uncut_question_taken_back_or_failed_is_written_in_again() {
+        let (ports, _cmds, tasks) = ports();
+        let _trees = stamping(tasks);
+        let written = |desk: &mut Desk, seq, y| {
+            let kids = |desk: &Desk| {
+                desk.sheet
+                    .note
+                    .doc()
+                    .kids(GlyphID(1))
+                    .len()
+            };
+            let before = kids(desk);
+            desk.retire(seq, drawn(desk, (300, y), (900, y + 20)), &ports);
+            desk.arrange();
+            kids(desk) == before + 1
+        };
+        let mut desk = session(&ports);
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.arrange();
+        prompt(&mut desk, &ports);
+        prompt(&mut desk, &ports);
+        assert!(
+            written(&mut desk, 2, 600),
+            "taken back, written under"
+        );
+        prompt(&mut desk, &ports);
+        let asked = waiting(&desk);
+        let why = JobState::Failed("Overloaded.".into());
+        desk.answered(&asked, why, &ports);
+        desk.arrange();
+        let shown = match &desk.sheet.paper {
+            Paper::Session(turns) => format!("{turns:?}"),
+            Paper::Book(_) | Paper::Note => String::new(),
+        };
+        assert!(shown.contains("Overloaded."), "why, under it");
+        assert!(
+            written(&mut desk, 3, 800),
+            "failed, written under"
+        );
+    }
+
+    #[test]
+    fn a_failure_is_not_told_again_once_sent_again_and_taken_back() {
+        let (ports, _cmds, tasks) = ports();
+        let _trees = stamping(tasks);
+        let mut desk = session(&ports);
+        cut(&mut desk, &ports);
+        desk.panel(panels::Id::Prompt, &ports, SIZE);
+        let first = waiting(&desk);
+        let why = JobState::Failed("Overloaded.".into());
+        desk.answered(&first, why, &ports);
+        desk.arrange();
+        prompt(&mut desk, &ports);
+        assert_ne!(waiting(&desk).ticket, first.ticket, "sent again");
+        prompt(&mut desk, &ports);
+        let doc = desk.sheet.note.doc();
+        let told = desk.heard[&first.doc]
+            .get(&first.turn)
+            .is_some_and(|told| told.holds(doc, first.turn));
+        assert!(!told, "taken back, nothing failed");
+    }
+
+    #[test]
+    fn a_failed_question_is_sent_again_from_its_sheet() {
+        let (ports, _cmds, tasks) = ports();
+        let _trees = stamping(tasks);
+        let mut desk = session(&ports);
+        cut(&mut desk, &ports);
+        desk.panel(panels::Id::Prompt, &ports, SIZE);
+        let first = waiting(&desk);
+        let why = JobState::Failed("No model is set up.".into());
+        desk.answered(&first, why, &ports);
+        desk.arrange();
+        let failed = |desk: &Desk| match &desk.sheet.paper {
+            Paper::Session(turns) => turns
+                .failed(&desk.sheet.note.view())
+                .len(),
+            Paper::Book(_) | Paper::Note => 0,
+        };
+        assert_eq!(failed(&desk), 1, "one sheet says why");
+        desk.tap(Id::Again, &ports, SIZE);
+        desk.arrange();
+        assert_ne!(waiting(&desk).ticket, first.ticket, "sent again");
+        assert_eq!(failed(&desk), 0, "and waits");
+    }
+
+    #[test]
+    fn a_failed_question_stays_in_sight_and_is_asked_as_it_was() {
+        let (ports, _cmds, tasks) = ports();
+        let _trees = stamping(tasks);
+        let mut desk = session(&ports);
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.arrange();
+        let strongest = Params {
+            tier: Tier::Strongest,
+            ..desk.asks
+        };
+        assert_ne!(strongest, desk.asks);
+        desk.kit.cut = strongest;
+        prompt(&mut desk, &ports);
+        let why = JobState::Failed("Overloaded.".into());
+        let asked = waiting(&desk);
+        desk.answered(&asked, why, &ports);
+        desk.arrange();
+        let sheet = |desk: &Desk| match &desk.sheet.paper {
+            Paper::Session(turns) => {
+                let failed = turns.failed(&desk.sheet.note.view());
+                failed
+                    .first()
+                    .and_then(Area::bounds)
+            },
+            Paper::Book(_) | Paper::Note => None,
+        };
+        let (_, _, _, bottom) = sheet(&desk).expect("a sheet saying why");
+        assert!(bottom < 2160, "on the screen: {bottom}");
+        desk.retire(2, drawn(&desk, (300, 600), (900, 620)), &ports);
+        desk.arrange();
+        assert!(sheet(&desk).is_some(), "though written in");
+        prompt(&mut desk, &ports);
+        assert_eq!(desk.params(), strongest, "sent again");
+        prompt(&mut desk, &ports);
+        prompt(&mut desk, &ports);
+        assert_eq!(
+            desk.params(),
+            strongest,
+            "taken back, and sent again"
+        );
+    }
+
+    #[test]
+    fn a_fork_of_a_waiting_session_waits_on_nothing() {
+        let (ports, _cmds, tasks) = ports();
+        let trees = stamping(tasks);
+        let mut desk = session(&ports);
+        cut(&mut desk, &ports);
+        let doc = desk.sheet.note.doc();
+        let (id, version) = (DocID::new([1; 16]), Digest::of(b"v"));
+        let (_, sending) = session::send(doc, id, version, 3).unwrap();
+        desk.sheet
+            .note
+            .apply(&sending)
+            .unwrap();
+        desk.sheet
+            .fork(&ports)
+            .expect("forked");
+        let tree = trees.recv().unwrap();
+        assert!(
+            matches!(turn(&tree), Turn::Ask(Stage::Cut(_))),
+            "the copy asks nothing: {tree:?}"
+        );
+    }
+
+    #[test]
+    fn the_version_a_question_is_sent_from_holds_the_tier_shown() {
+        let (ports, _cmds, tasks) = ports();
+        let trees = stamping(tasks);
+        let mut desk = session(&ports);
+        cut(&mut desk, &ports);
+        desk.kit
+            .tap(panels::Id::Tier(Tier::Strongest));
+        desk.panel(panels::Id::Prompt, &ports, SIZE);
+        let tree = trees.recv().unwrap();
+        let Turn::Ask(Stage::Cut(cut)) = turn(&tree) else {
+            panic!("cut, in the version: {tree:?}");
+        };
+        assert_eq!(
+            cut.params.tier,
+            Tier::Strongest,
+            "as the panel shows"
+        );
+        let doc = desk.sheet.note.doc();
+        let Some(Turn::Ask(Stage::Pending { cut, .. })) = doc.turn(GlyphID(1))
+        else {
+            panic!("sent");
+        };
+        assert_eq!(cut.params.tier, Tier::Strongest);
+    }
+
+    #[test]
+    fn a_cutoff_takes_the_writing_below_it_and_readies_the_prompt() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = session(&ports);
+        let line = |desk: &Desk, y| drawn(desk, (300, y), (1300, y + 10));
+        desk.retire(1, line(&desk, 900), &ports);
+        desk.retire(2, line(&desk, 1500), &ports);
+        assert_eq!(
+            desk.agent()
+                .map(|agent| agent.prompt),
+            Some(Prompt::Send),
+            "uncut, it asks all of it"
+        );
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.kit
+            .tap(panels::Id::Tier(Tier::Strongest));
+        desk.retire(3, line(&desk, 1200), &ports);
+        let doc = desk.sheet.note.doc();
+        let Some(Turn::Ask(Stage::Cut(cut))) = doc.turn(GlyphID(1)) else {
+            panic!("a fresh cutoff");
+        };
+        assert_eq!(cut.params.tier, Tier::Strongest);
+        assert_eq!(
+            doc.kids(GlyphID(1)).len(),
+            1,
+            "the lower line went"
+        );
+        assert_eq!(
+            desk.agent()
+                .map(|agent| agent.prompt),
+            Some(Prompt::Send)
+        );
+        desk.sheet.note.undo();
+        let doc = desk.sheet.note.doc();
+        assert_eq!(doc.kids(GlyphID(1)).len(), 2, "one step back");
+        assert_eq!(doc.turn(GlyphID(1)), Some(&Turn::open()));
+    }
+
+    #[test]
+    fn leaving_journals_pending_edits_before_the_checkpoint() {
+        let (ports, _cmds, tasks) = ports();
+        let mut desk = blank();
+        desk.retire(1, stroke(&desk), &ports);
+        desk.leave(&ports, SIZE, Some(Open::First));
+        let sent: Vec<Task> = tasks.try_iter().collect();
+        assert!(matches!(sent[0], Task::Create { .. }));
+        assert!(matches!(sent[1], Task::Journal { seq: 1, .. }));
+        assert!(matches!(sent[2], Task::Checkpoint { seq: 1, .. }));
+        assert_eq!(sent.len(), 3);
+    }
+
+    #[test]
+    fn a_locked_note_rests_the_pen_and_refuses_ink() {
+        let (ports, cmds, _tasks) = ports();
+        let mut desk = blank();
+        desk.sheet.entry.meta.locked = true;
+        desk.show(&ports);
+        let sent: Vec<Cmd> = commands(&cmds);
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, Cmd::Nib(Nib::Rest)))
+        );
+        let (area, _) = desk.retire(7, stroke(&desk), &ports);
+        assert!(!area.empty());
+        assert_eq!(desk.len(), 0);
+        assert!(matches!(commands(&cmds)[..], [Cmd::Retire(7)]));
+    }
+}

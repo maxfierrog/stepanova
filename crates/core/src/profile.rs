@@ -26,6 +26,7 @@ use crate::meta::Root;
 use crate::session::Effort;
 use crate::session::Params;
 use crate::session::Tier;
+use crate::shelves::Shelves;
 
 /* CONSTANTS */
 
@@ -41,6 +42,7 @@ const ZONE: u16 = 18;
 const STAYS: u16 = 20;
 const LAMP: u16 = 22;
 const LOCKED: u16 = 24;
+const SHELVES: u16 = 26;
 
 /// How many steps the front light has.
 pub const STEPS: u8 = 10;
@@ -98,6 +100,8 @@ pub struct Profile {
     /// The time zone the tablet was last known to be in, by its name, such
     /// as "America/New_York"; empty if it never was.
     pub zone: String,
+    /// How the person divided the library.
+    pub shelves: Shelves,
     /// Tags this build does not know, kept as they were.
     pub ext: Ext,
 }
@@ -267,6 +271,10 @@ impl Encode for Profile {
             Some(turns) => ext.with(LOCKED, vec![turns]),
             None => ext,
         };
+        let ext = match self.shelves == Shelves::default() {
+            false => ext.with(SHELVES, shelved(&self.shelves)),
+            true => ext,
+        };
         w.put(&ext);
     }
 }
@@ -336,10 +344,17 @@ impl Decode for Profile {
         let (presets, ext) = taken(ext, PRESETS, arranged);
         let (layouts, ext) = taken(ext, LAYOUTS, laid);
         let (uses, ext) = taken(ext, USES, used);
+        let (shelves, ext) = taken(ext, SHELVES, |bytes| {
+            let mut r = Reader::new(bytes);
+            let shelves = r.get()?;
+            r.end()?;
+            Ok(shelves)
+        });
         Ok(Profile {
             settings,
             presets,
             layouts,
+            shelves,
             uses,
             zone,
             ext,
@@ -358,6 +373,13 @@ fn taken<T: Default>(
         Some(Ok(value)) => (value, ext.without(tag)),
         Some(Err(_)) | None => (T::default(), ext),
     }
+}
+
+/// The bytes of `SHELVES`.
+fn shelved(shelves: &Shelves) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.put(shelves);
+    w.finish()
 }
 
 /// The bytes of `PRESETS`: the count, then each preset's id, name and
@@ -485,6 +507,8 @@ fn small(value: u64) -> Result<u16> {
 mod test {
     use super::*;
 
+    use crate::shelves::WHOLE;
+
     use crate::codec::open;
     use crate::codec::seal;
 
@@ -511,6 +535,11 @@ mod test {
         let profile = Profile {
             ext: Ext::default().with(200, vec![1, 2, 3]),
             zone: "Europe/Oslo".into(),
+            shelves: {
+                let mut shelves = Shelves::default();
+                shelves.divide(WHOLE, true);
+                shelves
+            },
             presets: vec![Preset {
                 panels: vec![Docked {
                     items: vec![1, 2, 3],

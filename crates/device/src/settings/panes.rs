@@ -24,6 +24,7 @@ use stepanova_core::profile::STEPS;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
 use stepanova_core::session::Tier;
+use stepanova_core::shelves::Shelves;
 use stepanova_core::wire::TierState;
 
 use std::hash::Hash;
@@ -462,6 +463,13 @@ impl Settings {
     /// tablet is held, and returns the profile to keep.
     pub(crate) fn lock(&mut self, turn: Option<Facing>) -> Profile {
         self.profile.settings.locked = turn.map(|turn| turn as u8);
+        self.profile.clone()
+    }
+
+    /// Takes `shelves` as how the person divided the library, and returns
+    /// the profile to keep.
+    pub(crate) fn shelve(&mut self, shelves: Shelves) -> Profile {
+        self.profile.shelves = shelves;
         self.profile.clone()
     }
 

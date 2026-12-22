@@ -593,9 +593,9 @@ where
     wide
 }
 
-/// A document's row from `at`: its preview's frame, its title with the
-/// `marks` underlined, and its summary.
-fn row<I>(
+/// A document's row in `area`: its preview's frame, its title with the
+/// `marks` underlined, and its summary, if the title leaves room for it.
+pub(crate) fn row<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
@@ -618,13 +618,17 @@ fn row<I>(
     let summary = about::summary(meta);
     let side = widget::measure(&summary, SMALL);
     let title_x = x + MINI.0 + 32;
-    let title_w = width - MINI.0 - 32 - side - 32;
+    let room = width - MINI.0 - 32;
+    let both = widget::measure(&meta.title, BODY_STRONG) + 32 + side <= room;
+    let title_w = if both { room - side - 32 } else { room };
     let middle = y + 20 + MINI.1 / 2;
     let title = Area::sized(title_x, middle - 18, title_w, 36);
     let set = (BODY_STRONG, TEXT_PRIMARY);
     underlined(scene, id, title, (&meta.title, marks), set);
-    let facts = Area::sized(x + width - side, middle - 16, side, 32);
-    widget::text(scene, id, facts, &summary, SMALL, TEXT_SECONDARY);
+    if both {
+        let facts = Area::sized(x + width - side, middle - 16, side, 32);
+        widget::text(scene, id, facts, &summary, SMALL, TEXT_SECONDARY);
+    }
     scene.target(id, Area::sized(x, y, width, RESULT - 8));
 }
 

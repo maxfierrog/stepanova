@@ -3,9 +3,11 @@
 //! The library's state: every document's catalog entry, the previews drawn
 //! so far, the multiselect in progress, and what Undo would restore after
 //! Done. Hidden documents stay in the catalog but off the grid, which shows
-//! the newest opened first. Deleting waits until Undo is gone. With one
-//! document selected, the About card can open over the grid, and the bar
-//! hides while it is open. The library has screens: search, then the grid.
+//! the newest opened first, in the sections the person divided it into.
+//! Deleting waits until Undo is gone. With one document selected, the About
+//! card can open over the grid, and the bar hides while it is open. The
+//! library has screens: search, then the grid. Holding blank space or a
+//! section's title there arranges the sections (see the arrange module).
 //! A floating indicator at the bottom centre shows them, the current one
 //! marked, unless a multiselect, its Undo, the About card or the keyboard
 //! is up.
@@ -14,7 +16,11 @@ use stepanova_core::hash::DocID;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::profile::Open;
+use stepanova_core::shelves::Order;
+use stepanova_core::shelves::Section;
+use stepanova_core::shelves::Shelves;
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -22,23 +28,29 @@ use std::hash::Hash;
 use crate::canvas::paper::Paper;
 use crate::library::about;
 use crate::library::about::About;
+use crate::library::arrange;
+use crate::library::arrange::Arranging;
+use crate::library::arrange::Upshot;
 use crate::library::catalog::Catalog;
 use crate::library::content::Hits;
 use crate::library::grid;
 use crate::library::grid::Card;
+use crate::library::grid::Grid;
+use crate::library::plots::Plot;
+use crate::library::plots::plots;
 use crate::library::search;
 use crate::library::search::Chosen;
 use crate::library::search::Search;
 use crate::library::select;
 use crate::library::select::Batch;
 use crate::library::select::Selection;
-use crate::os::clock::day;
 use crate::ports::Arrival;
 use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::ports::Query;
 use crate::ui::geom::Area;
+use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
 use crate::ui::paint::Class;
 use crate::ui::scene::Align;
@@ -48,6 +60,7 @@ use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
 use crate::ui::token::BODY_STRONG;
 use crate::ui::token::ICON_DEFAULT;
+use crate::ui::token::LINE_DEFAULT;
 use crate::ui::token::LINE_STRONG;
 use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_L;
@@ -74,6 +87,7 @@ pub(crate) enum Id {
     Select(select::Id),
     About(about::Id),
     Grid(grid::Id),
+    Arrange(arrange::Id),
     /// The indicator's mark for the screen with this number; search is 0.
     Screen(usize),
     /// The indicator itself.
@@ -93,7 +107,9 @@ pub(crate) struct Shelf {
     undo: Option<Undo>,
     search: Search,
     screen: usize,
-    skip: usize,
+    arranging: Option<Arranging>,
+    skips: HashMap<u32, usize>,
+    shelves: Shelves,
 }
 
 /* STRUCTURES */
@@ -130,6 +146,12 @@ impl From<select::Id> for Id {
 impl From<about::Id> for Id {
     fn from(id: about::Id) -> Self {
         Id::About(id)
+    }
+}
+
+impl From<arrange::Id> for Id {
+    fn from(id: arrange::Id) -> Self {
+        Self::Arrange(id)
     }
 }
 
@@ -181,8 +203,25 @@ impl Shelf {
             undo: None,
             screen: 1,
             catalog: Catalog::new(catalog),
-            skip: 0,
+            shelves: Shelves::default(),
+            skips: HashMap::new(),
+            arranging: None,
         }
+    }
+
+    /// The same library, divided as `shelves` says.
+    pub(crate) fn divided(self, shelves: Shelves) -> Self {
+        Self { shelves, ..self }
+    }
+
+    /// How the library is divided.
+    pub(crate) fn shelves(&self) -> &Shelves {
+        &self.shelves
+    }
+
+    /// Shows documents again, if the library was being arranged.
+    pub(crate) fn settle(&mut self) {
+        self.arranging = None;
     }
 
     /// The links other documents hold to `doc`, each with the document
@@ -319,12 +358,14 @@ impl Shelf {
                 let moved = self.show(n);
                 self.turned(moved, ports, size)
             },
+            Id::Arrange(id) => self.arrange(id, size),
             Id::About(_) | Id::Grid(_) | Id::Indicator => Outcome::Drawn(None),
         }
     }
 
-    /// Applies a touch held on the library's widgets: on a thumbnail, it
-    /// starts a multiselect; anywhere else it is a tap.
+    /// Applies a touch held on the library's widgets: on a document, it
+    /// starts a multiselect; on blank space or a title, arranging the
+    /// sections; anywhere else it is a tap.
     pub(crate) fn hold(
         &mut self,
         id: Id,
@@ -336,30 +377,47 @@ impl Shelf {
                 self.press(doc);
                 Outcome::Drawn(None)
             },
+            Id::Grid(grid::Id::Blank) if !self.selecting() => {
+                self.forget(ports);
+                self.arranging = Some(Arranging::default());
+                Outcome::Drawn(Some(page(size)))
+            },
             id => self.tap(id, ports, size),
         }
     }
 
-    /// Applies a drag of `(dx, dy)` pixels on a `size` screen: across, it
-    /// turns screens; along, it scrolls the screen, the grid repainted
-    /// whole and the search results as their rows change.
+    /// Applies a drag from `from` to `to` on a `size` screen: across, it
+    /// turns screens; along, it scrolls what it started on, a section
+    /// repainted whole and the search results as their rows change. While
+    /// the sections are arranged, it moves the separator it started on.
     pub(crate) fn drag(
         &mut self,
-        (dx, dy): (i32, i32),
+        (from, to): (Point, Point),
         ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
         if self.about.is_some() {
             return Outcome::Drawn(None);
         }
+        if let Some(arranging) = &mut self.arranging {
+            return match arranging.drag((from, to), &mut self.shelves, size) {
+                true => Outcome::Shelve(Some(page(size))),
+                false => Outcome::Drawn(None),
+            };
+        }
+        let (dx, dy) = (to.x - from.x, to.y - from.y);
         if dy.abs() <= dx.abs() {
             let moved = self.turn(dx < 0);
             return self.turned(moved, ports, size);
         }
-        let moved = self.scroll(dy, size);
-        let page = (Area::sized(0, 0, size.0, size.1), Class::Page);
-        let search = self.screen == 0;
-        Outcome::Drawn((moved && !search).then_some(page))
+        if self.screen == 0 {
+            let rows = widget::rows(dy, search::RESULT);
+            self.search
+                .scroll(rows, self.catalog.recent(), size);
+            return Outcome::Drawn(None);
+        }
+        let area = self.scroll(from, dy, size);
+        Outcome::Drawn(area.map(|area| (area, Class::Page)))
     }
 
     /// Shows screen `n`, if there is one and no multiselect holds the
@@ -387,23 +445,30 @@ impl Shelf {
         self.show(n)
     }
 
-    /// Scrolls the current screen of a `size` screen by a drag `dy`
-    /// pixels down, by whole rows, at least one, as far as the last.
-    /// Returns whether it moved.
-    pub(crate) fn scroll(&mut self, dy: i32, size: (i32, i32)) -> bool {
-        if self.screen == 0 {
-            let rows = widget::rows(dy, search::RESULT);
-            return self
-                .search
-                .scroll(rows, self.catalog.recent(), size);
-        }
-        let rows = widget::rows(dy, grid::ROW);
-        let (columns, _) = grid::fits(size);
-        let before = self.first(size);
-        let top = before / columns.max(1);
-        self.skip = top.saturating_add_signed(rows as isize) * columns;
-        self.skip = self.first(size);
-        self.skip != before
+    /// Scrolls the section under `from` on a `size` screen by a drag `dy`
+    /// pixels down, by whole rows, at least one, as far as the last: where
+    /// it is, if it moved.
+    pub(crate) fn scroll(
+        &mut self,
+        from: Point,
+        dy: i32,
+        size: (i32, i32),
+    ) -> Option<Area> {
+        let (plots, _) = plots(&self.shelves, size);
+        let plot = plots
+            .iter()
+            .find(|plot| plot.area.contains(from))?;
+        let grid = Grid::of(plot);
+        let count = self.stock(plot.section).len();
+        let (columns, _) = grid.fits;
+        let before = self.first(plot, count);
+        let rows = widget::rows(dy, grid.step);
+        let top = before / columns;
+        let skip = top.saturating_add_signed(rows as isize) * columns;
+        let (spot, area) = (plot.spot, plot.area);
+        let skip = skip.min(last(&grid, count));
+        self.skips.insert(spot, skip);
+        (skip != before).then_some(area)
     }
 
     /// Never draws the previews of `docs`.
@@ -509,6 +574,7 @@ impl Shelf {
             + From<select::Id>
             + From<about::Id>
             + From<search::Id>
+            + From<arrange::Id>
             + From<Id>,
     {
         match self.screen {
@@ -522,7 +588,13 @@ impl Shelf {
                 self.search
                     .view(scene, size, self.catalog.recent(), minis);
             },
-            _ => self.grid(scene, size),
+            _ => match &self.arranging {
+                Some(arranging) => {
+                    arranging.view(scene, &self.shelves, size);
+                    return;
+                },
+                None => self.grid(scene, size),
+            },
         }
         let typing = self.screen == 0 && self.search.typing();
         let busy = typing || self.select.is_some() || self.about.is_some();
@@ -548,8 +620,7 @@ impl Shelf {
         if moved {
             self.forget(ports);
         }
-        let page = (Area::sized(0, 0, size.0, size.1), Class::Page);
-        Outcome::Drawn(moved.then_some(page))
+        Outcome::Drawn(moved.then_some(page(size)))
     }
 
     fn grid<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
@@ -561,9 +632,18 @@ impl Shelf {
             + From<select::Id>
             + From<about::Id>,
     {
-        let cards = self.cards();
-        let skip = self.first(size).min(cards.len());
-        grid::view(scene, size, &cards[skip..]);
+        let screen = Area::sized(0, 0, size.0, size.1);
+        scene.target(grid::Id::Blank.into(), screen);
+        scene.hole(screen);
+        let (plots, bars) = plots(&self.shelves, size);
+        plots.iter().for_each(|plot| {
+            let cards = self.cards(plot);
+            grid::view(scene, plot, &cards, plots.len() == 1);
+        });
+        bars.iter().for_each(|bar| {
+            let line = Look::fill(LINE_DEFAULT, 0.0);
+            scene.push(grid::Id::Blank.into(), bar.area, line);
+        });
         if let Some(card) = self
             .about
             .and_then(|doc| self.card_of(doc, size))
@@ -633,58 +713,111 @@ impl Shelf {
             .then_some(doc)
     }
 
-    /// The thumbnail `doc` hangs from on a `size` screen, and what its About
-    /// card says.
+    /// Where `doc` shows on a `size` screen, in the first section showing
+    /// it, and what its About card says.
     fn card_of(&self, doc: DocID, size: (i32, i32)) -> Option<(Area, About)> {
-        let sorted = self.catalog.recent();
-        let n = sorted
-            .iter()
-            .position(|(d, _)| *d == doc)?;
-        let (_, meta) = &sorted[n];
-        let about = About {
-            facts: about::facts(meta).to_vec(),
-            title: meta.title.clone(),
-        };
-        Some((
-            grid::place(n.checked_sub(self.first(size))?, size)?,
-            about,
-        ))
+        let (plots, _) = plots(&self.shelves, size);
+        plots.iter().find_map(|plot| {
+            let stock = self.stock(plot.section);
+            let n = stock
+                .iter()
+                .position(|(d, _)| *d == doc)?;
+            let place = n.checked_sub(self.first(plot, stock.len()))?;
+            let (_, meta) = stock[n];
+            let about = About {
+                facts: about::facts(meta).to_vec(),
+                title: meta.title.clone(),
+            };
+            Some((Grid::of(plot).place(place)?, about))
+        })
     }
 
-    /// The first card shown on a `size` screen: the scroll, held within the
-    /// last screenful as documents come and go.
-    fn first(&self, size: (i32, i32)) -> usize {
-        let (columns, shown) = grid::fits(size);
-        let rows = self
+    /// The first of `count` documents the section of `plot` shows: its
+    /// scroll, held within the last screenful as documents come and go.
+    fn first(&self, plot: &Plot<'_>, count: usize) -> usize {
+        let skip = self.skips.get(&plot.spot);
+        skip.map_or(0, |skip| *skip)
+            .min(last(&Grid::of(plot), count))
+    }
+
+    /// The documents `section` shows, in its order.
+    fn stock(&self, section: &Section) -> Vec<(DocID, &Meta)> {
+        let mut stock: Vec<(DocID, &Meta)> = self
             .catalog
             .recent()
-            .len()
-            .div_ceil(columns.max(1));
-        let last = rows.saturating_sub(shown) * columns;
-        self.skip.min(last)
+            .iter()
+            .filter(|(_, meta)| {
+                section
+                    .kind
+                    .is_none_or(|kind| kind == meta.root)
+            })
+            .map(|(doc, meta)| (*doc, meta))
+            .collect();
+        match section.order {
+            Order::Created => {
+                stock.sort_by_key(|(_, meta)| Reverse(meta.created));
+            },
+            Order::Title => {
+                stock.sort_by_cached_key(|(_, meta)| meta.title.to_lowercase());
+            },
+            Order::Opened => {},
+        }
+        stock
     }
 
-    fn cards(&self) -> Vec<Card> {
-        self.catalog
-            .recent()
+    /// Applies a tap on widget `id` while the sections are arranged.
+    fn arrange(&mut self, id: arrange::Id, size: (i32, i32)) -> Outcome {
+        let Some(arranging) = &mut self.arranging else {
+            return Outcome::Drawn(None);
+        };
+        match arranging.tap(id, &mut self.shelves) {
+            Upshot::Changed => {
+                self.skips.clear();
+                Outcome::Shelve(None)
+            },
+            Upshot::Drawn => Outcome::Drawn(None),
+            Upshot::Done => {
+                self.arranging = None;
+                Outcome::Drawn(Some(page(size)))
+            },
+        }
+    }
+
+    /// The documents the section of `plot` shows on the screen.
+    fn cards(&self, plot: &Plot<'_>) -> Vec<Card<'_>> {
+        let stock = self.stock(plot.section);
+        let (across, down) = Grid::of(plot).fits;
+        stock
             .iter()
-            .map(|(doc, meta)| (*doc, meta))
-            .map(|(doc, meta)| Card {
-                date: format!("{} {}", about::made(meta), day(meta.created)),
-                chosen: self
-                    .select
-                    .as_ref()
-                    .map(|s| s.has(doc)),
-                preview: self
-                    .previews
-                    .get(&doc)
-                    .map(|p| p.full.clone()),
-                title: meta.title.clone(),
-                locked: meta.locked,
-                doc,
+            .skip(self.first(plot, stock.len()))
+            .take(across * down)
+            .map(|(doc, meta)| {
+                let preview = self.previews.get(doc);
+                Card {
+                    chosen: self
+                        .select
+                        .as_ref()
+                        .map(|s| s.has(*doc)),
+                    mini: preview.and_then(|p| p.mini.clone()),
+                    preview: preview.map(|p| p.full.clone()),
+                    doc: *doc,
+                    meta,
+                }
             })
             .collect()
     }
+}
+
+/// The first document of the last screenful of `count` in `grid`.
+fn last(grid: &Grid, count: usize) -> usize {
+    let (columns, shown) = grid.fits;
+    let rows = count.div_ceil(columns);
+    rows.saturating_sub(shown) * columns
+}
+
+/// All of a `size` screen, redrawn as a page.
+fn page(size: (i32, i32)) -> (Area, Class) {
+    (Area::sized(0, 0, size.0, size.1), Class::Page)
 }
 
 /// The screen indicator at the bottom centre of a `size` screen, the
@@ -820,7 +953,9 @@ mod test {
             .collect();
         let mut shelf = Shelf::new(catalog);
         assert!(
-            shelf.scroll(-10 * grid::ROW, size),
+            shelf
+                .scroll(Point::new(800, 1000), -6900, size)
+                .is_some(),
             "ten rows down"
         );
         (8..16u8).for_each(|n| {
@@ -906,7 +1041,7 @@ mod test {
         assert!(shelf.selecting());
         shelf.choose(select::Id::Toggle(Action::Hide), &ports);
         shelf.choose(select::Id::Done, &ports);
-        assert!(shelf.cards().is_empty());
+        assert!(shelf.shown() == 0);
         let meta = tasks.try_recv();
         let hidden = Change::Hidden(true);
         let hides = |changes: &Vec<Change>| changes.contains(&hidden);
@@ -914,7 +1049,7 @@ mod test {
             matches!(meta, Ok(Task::Entry { changes, .. }) if hides(&changes))
         );
         shelf.choose(select::Id::Undo, &ports);
-        assert_eq!(shelf.cards().len(), 1);
+        assert_eq!(shelf.shown(), 1);
         assert!(shelf.selecting());
     }
 
@@ -924,7 +1059,7 @@ mod test {
         shelf.press(DOC);
         shelf.choose(select::Id::Toggle(Action::Delete), &ports);
         shelf.choose(select::Id::Done, &ports);
-        assert!(shelf.cards().is_empty());
+        assert!(shelf.shown() == 0);
         assert!(tasks.try_recv().is_err());
         shelf.forget(&ports);
         assert!(matches!(

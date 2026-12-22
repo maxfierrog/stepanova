@@ -29,10 +29,12 @@ mod canvas {
 }
 mod library {
     pub(crate) mod about;
+    pub(crate) mod arrange;
     pub(crate) mod catalog;
     pub(crate) mod content;
     pub(crate) mod grid;
     pub(crate) mod picker;
+    pub(crate) mod plots;
     pub(crate) mod query;
     pub(crate) mod search;
     pub(crate) mod select;

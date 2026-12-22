@@ -155,6 +155,7 @@ Defined tags:
 | `Profile` | 20  | `STAYS`  | `[1]`: the zone does not follow    |
 | `Profile` | 22  | `LAMP`   | step 1 to 10, lit, boost: a byte each |
 | `Profile` | 24  | `LOCKED` | quarter turns, 0 to 3, a byte      |
+| `Profile` | 26  | `SHELVES`| the library's sections, as below   |
 
 `Body`, `Edit`, `Head`, `Card`, `Link`, `Path`, `Portal`, `Buffer`,
 `Message` and `Hello` end with a map that has no defined tags.
@@ -190,7 +191,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 20. It is bumped by every change to any encoder, and
+`codec::REVISION` is 21. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -222,8 +223,9 @@ keep. The store's `FORMAT` line carries it.
 | 19       | the time zone the tablet is in (`Profile` `ZONE`, `STAYS`)  |
 | 20       | the front light and the rotation lock (`Profile` `LAMP`,    |
 |          | `LOCKED`)                                                   |
+| 21       | the library's sections (`Profile` `SHELVES`)                |
 
-The device store opens revisions 1 to 19 unchanged (`READS` in
+The device store opens revisions 1 to 20 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -739,7 +741,7 @@ Card fields are named by bits of a `uint16`, which are not extension tags:
 | clock | `uint`   | 0 hours 0 to 23, 1 hours 1 to 12; else 0          |
 | ext   | `ext`    | tags `THUMBS`, `OPEN`, `TIER`, `EFFORT`, `HAND`,  |
 |       |          | `PRESETS`, `USES`, `LAYOUTS`, `ZONE`, `STAYS`,    |
-|       |          | `LAMP`, `LOCKED`                                  |
+|       |          | `LAMP`, `LOCKED`, `SHELVES`                       |
 
 `THUMBS` (what library thumbnails show) and `OPEN` (where documents open)
 each hold one raw byte: 0 for the first screen, 1 for the last. Both are
@@ -773,6 +775,15 @@ naming no preset, wears its kind's layout, and one whose kind has none
 wears what the device has at first, which is never stored. A tag of
 these that does not read whole counts as absent but is kept as it is,
 until the person makes another. Unknown tags are kept.
+
+`SHELVES` is how the library is divided (`core::shelves`), written unless it
+is one section, "All documents". A part is a `bool`: false, then a section,
+its title `str`, whether it shows one kind of document `bool` and if so that
+kind's root body tag `uint`, its order `uint` (0 last opened, 1 last created,
+2 title) and whether it shows rows `bool`; or true, then a split, whether the
+second part is below the first `bool`, how much the first takes `uint` (of
+1,000, held within 100 and 900), and its two parts. A part more than 8 deep
+is refused.
 
 ## Content digests
 
@@ -901,16 +912,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 20:
+revision, `blake3`, and a newline. At revision 21:
 
 ```
-stepanova-store 1 20 blake3
+stepanova-store 1 21 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-19 | rewritten for 20, then opens |
+| the line for a revision in `READS`, 1-20 | rewritten for 21, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 

@@ -43,6 +43,7 @@ use crate::canvas::selection::Act;
 use crate::canvas::session::Told;
 use crate::canvas::sheet;
 use crate::library::about;
+use crate::library::arrange;
 use crate::library::grid;
 use crate::library::picker;
 use crate::library::search;
@@ -207,6 +208,12 @@ impl From<panels::Id> for Id {
     }
 }
 
+impl From<arrange::Id> for Id {
+    fn from(id: arrange::Id) -> Self {
+        Id::Library(id.into())
+    }
+}
+
 impl From<grid::Id> for Id {
     fn from(id: grid::Id) -> Self {
         Id::Library(id.into())
@@ -332,6 +339,7 @@ impl App {
         catalog: Vec<(DocID, Meta)>,
         profile: Profile,
     ) -> Self {
+        let shelf = Shelf::new(catalog).divided(profile.shelves.clone());
         Self {
             ports,
             felt: Facing::Up,
@@ -340,7 +348,7 @@ impl App {
             desk: Desk::new(profile.settings.asks)
                 .holding(profile.settings.hand),
             settings: Settings::new(profile),
-            shelf: Shelf::new(catalog),
+            shelf,
             readings: Readings::take(),
             seek: Instant::now(),
             asleep: None,
@@ -892,18 +900,18 @@ impl App {
         if let Some(damage) = self.dock(from, to) {
             return damage;
         }
-        let (dx, dy) = (to.x - from.x, to.y - from.y);
         match (self.view, self.quick) {
             (_, true) => None,
             (View::Library, _) => {
-                let outcome = self
-                    .shelf
-                    .drag((dx, dy), &self.ports, self.size);
+                let outcome =
+                    self.shelf
+                        .drag((from, to), &self.ports, self.size);
                 self.follow(outcome)
             },
             (View::Note, _) if self.desk.editing() => None,
             (View::Note, _) => {
-                self.desk.drag(dy, self.size);
+                self.desk
+                    .drag(to.y - from.y, self.size);
                 None
             },
             _ => None,
@@ -926,6 +934,12 @@ impl App {
                     .or_else(|| self.ghost(&origin))
             },
             Outcome::Arrange(change) => self.arrange(change),
+            Outcome::Shelve(damage) => {
+                let shelves = self.shelf.shelves().clone();
+                self.ports
+                    .profile(self.settings.shelve(shelves));
+                damage
+            },
             Outcome::Drawn(damage) => damage,
         }
     }
@@ -1360,6 +1374,7 @@ impl App {
         }
         self.settings.server().leave();
         self.desk.settle();
+        self.shelf.settle();
         self.quick = false;
         match view {
             View::Library => {
@@ -1928,6 +1943,50 @@ mod test {
             "docks while edited too"
         );
         assert!(arranging(&app));
+    }
+
+    #[test]
+    fn holding_blank_space_arranges_the_library_for_good() {
+        let (mut app, tasks) = library();
+        let blank = Point::new(1200, 1900);
+        act(&mut app, Event::Press(blank).into());
+        let add = arrange::Id::Divide(1, true);
+        touch(&mut app, add);
+        touch(&mut app, arrange::Id::Kind(3, Some(Root::Pdf)));
+        let kept = tasks
+            .try_iter()
+            .filter_map(|task| match task {
+                Task::Profile(mut profile) => {
+                    let section = profile.shelves.section(3)?;
+                    Some(section.kind)
+                },
+                _ => None,
+            })
+            .last();
+        assert_eq!(kept, Some(Some(Root::Pdf)), "as it is made");
+        touch(&mut app, arrange::Id::Done);
+        let find = |app: &App, id: arrange::Id| app.scene.find(id.into());
+        assert!(find(&app, arrange::Id::Done).is_none());
+        let titled = Point::new(200, 80);
+        act(&mut app, Event::Press(titled).into());
+        assert!(
+            find(&app, arrange::Id::Done).is_some(),
+            "or its title"
+        );
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, swiped(Side::Right));
+        assert_eq!(app.view, View::Library);
+        assert!(
+            find(&app, arrange::Id::Done).is_none(),
+            "left with it"
+        );
+        let note = Point::new(200, 400);
+        let there = app.hit(note);
+        let doc = Id::Library(shelf::Id::Grid(grid::Id::Blank));
+        assert!(
+            there.is_some() && there != Some(doc),
+            "a document"
+        );
     }
 
     #[test]

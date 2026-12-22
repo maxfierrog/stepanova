@@ -26,6 +26,7 @@ pub mod portal;
 pub mod profile;
 pub mod richtext;
 pub mod session;
+pub mod shelves;
 pub mod version;
 pub mod wire;
 

@@ -76,6 +76,7 @@ use crate::session::Session;
 use crate::session::Stage;
 use crate::session::Tier;
 use crate::session::Turn;
+use crate::shelves::Shelves;
 use crate::version::Bump;
 use crate::version::Head;
 use crate::version::Mint;
@@ -419,7 +420,14 @@ fn profile() -> impl Strategy<Value = Profile> {
     let made = (vec(preset, 0..4), vec(layout, 0..4), uses);
     let lamp = (any::<bool>(), 1..=STEPS, any::<bool>())
         .prop_map(|(boost, step, on)| Lamp { boost, step, on });
-    let zone = (".{0,12}", any::<bool>(), option::of(0..4u8), lamp);
+    let cut = (1..40u32, any::<bool>(), 0..1000u16);
+    let zone = (
+        ".{0,12}",
+        any::<bool>(),
+        option::of(0..4u8),
+        lamp,
+        vec(cut, 0..6),
+    );
     (open(), open(), clock, asks, hand, made, zone).prop_map(
         |(thumbs, open, clock, asks, hand, made, zone)| Profile {
             settings: Settings {
@@ -434,11 +442,24 @@ fn profile() -> impl Strategy<Value = Profile> {
             },
             ext: Ext::default(),
             zone: zone.0,
+            shelves: shelves(&zone.4),
             presets: made.0,
             layouts: made.1,
             uses: made.2,
         },
     )
+}
+
+/// A library divided at each spot of `cuts` that is a section, below or
+/// beside, its first part given a share.
+fn shelves(cuts: &[(u32, bool, u16)]) -> Shelves {
+    let mut shelves = Shelves::default();
+    cuts.iter()
+        .for_each(|(spot, below, share)| {
+            shelves.divide(*spot, *below);
+            shelves.share(*spot, *share);
+        });
+    shelves
 }
 
 /// Messages either way, of every kind, carrying entries' cards and versions.

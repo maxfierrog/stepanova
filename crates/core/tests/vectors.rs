@@ -75,6 +75,9 @@ use stepanova_core::session::Session;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Tier;
 use stepanova_core::session::Turn;
+use stepanova_core::shelves::Order;
+use stepanova_core::shelves::Section;
+use stepanova_core::shelves::Shelves;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
@@ -538,6 +541,21 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         },
         ..profile.clone()
     };
+    let mut shelves = Shelves::default();
+    shelves.divide(1, true);
+    shelves.share(1, 640);
+    if let Some(section) = shelves.section(3) {
+        *section = Section {
+            title: "Reading".into(),
+            kind: Some(Root::Pdf),
+            order: Order::Title,
+            rows: true,
+        };
+    }
+    let shelved = Profile {
+        shelves,
+        ..profile.clone()
+    };
     let asking = Profile {
         settings: Settings {
             asks: Params {
@@ -600,6 +618,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("arranged profile", seal(&laid)),
         ("zoned profile", seal(&zoned)),
         ("lit profile", seal(&lit)),
+        ("shelved profile", seal(&shelved)),
     ]
 }
 
@@ -611,7 +630,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 20;
+const PINNED: u32 = 21;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -648,7 +667,8 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         | "preset profile"
         | "arranged profile"
         | "zoned profile"
-        | "lit profile" => { open::<Profile>(bytes) }
+        | "lit profile"
+        | "shelved profile" => { open::<Profile>(bytes) }
             .ok()
             .map(|v| seal(&v)),
         "buffer" => open::<Buffer>(bytes)

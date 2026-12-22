@@ -1,14 +1,21 @@
 //! # Grid Module
 //!
-//! The library: the documents on the tablet as thumbnails in a grid under
-//! the section's title, or, while there are none, the empty state with a
-//! page peeking in from the right edge, where new documents come from. The
-//! whole screen is chrome, so the pen only taps here.
+//! A section of the library under its title: its documents as thumbnails
+//! in a grid, or as rows, one below the other, if it says so or has no room
+//! for a thumbnail; or, while it has none, words to that effect, with a
+//! page peeking in from the right edge, where new documents come from, if
+//! it is the whole library. All of it is chrome, so the pen only taps here.
 
 use stepanova_core::hash::DocID;
+use stepanova_core::meta::Meta;
 
 use std::hash::Hash;
 
+use crate::library::about;
+use crate::library::plots::Plot;
+use crate::library::search::RESULT;
+use crate::library::search::row;
+use crate::os::clock::day;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::scene::Picture;
@@ -20,8 +27,9 @@ use crate::ui::widget::THUMB;
 
 /* CONSTANTS */
 
-const MARGIN: i32 = 60;
+/// The gaps between thumbnails, across and down.
 const GAP: (i32, i32) = (40, 73);
+/// How far down a section its documents start.
 const TOP: i32 = 149;
 
 /* ENUMERATIONS */
@@ -29,133 +37,197 @@ const TOP: i32 = 149;
 /// The widgets of the library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Id {
-    /// A document's thumbnail.
+    /// A document.
     Doc(DocID),
     /// Everything else.
-    Grid,
+    Blank,
 }
 
 /* API STRUCTURES */
 
-/// What a thumbnail shows of a document.
+/// What a section shows of a document.
 #[derive(Clone, Debug)]
-pub(crate) struct Card {
+pub(crate) struct Card<'a> {
     pub(crate) preview: Option<Picture>,
+    pub(crate) mini: Option<Picture>,
     /// In multiselect, whether the document is selected.
     pub(crate) chosen: Option<bool>,
-    pub(crate) title: String,
-    pub(crate) date: String,
-    pub(crate) locked: bool,
+    pub(crate) meta: &'a Meta,
     pub(crate) doc: DocID,
+}
+
+/// How the documents of a section are laid out in its room.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Grid {
+    /// How many go side by side, and how many below each other.
+    pub(crate) fits: (usize, usize),
+    /// How far one is below the last.
+    pub(crate) step: i32,
+    rows: bool,
+    room: Area,
 }
 
 /* IMPLEMENTATIONS */
 
-/// Adds the library showing `cards`, in order, on a `size` screen.
-pub(crate) fn view<I>(scene: &mut Scene<I>, size: (i32, i32), cards: &[Card])
-where
+impl Grid {
+    /// The layout of `plot`.
+    pub(crate) fn of(plot: &Plot<'_>) -> Self {
+        let (wide, tall) = plot.inner.size();
+        let deep = tall - TOP;
+        let rows = plot.section.rows || deep < THUMB.1 || wide < THUMB.0;
+        let (across, down, step) = match rows {
+            true => (1, deep / RESULT, RESULT),
+            false => (
+                (wide + GAP.0) / (THUMB.0 + GAP.0),
+                (deep + GAP.1) / (THUMB.1 + GAP.1),
+                THUMB.1 + GAP.1,
+            ),
+        };
+        Self {
+            fits: (across.max(1) as usize, down.max(0) as usize),
+            room: plot.inner,
+            step,
+            rows,
+        }
+    }
+
+    /// Where the document at position `n` goes, if it fits.
+    pub(crate) fn place(&self, n: usize) -> Option<Area> {
+        let (across, down) = self.fits;
+        if n >= across * down {
+            return None;
+        }
+        let (x, y, _, _) = self.room.bounds()?;
+        let y = y + TOP + (n / across) as i32 * self.step;
+        Some(match self.rows {
+            true => Area::sized(x, y, self.room.size().0, RESULT),
+            false => {
+                let x = x + (n % across) as i32 * (THUMB.0 + GAP.0);
+                Area::sized(x, y, THUMB.0, THUMB.1)
+            },
+        })
+    }
+}
+
+/// Adds the section of `plot` showing `cards`, in order, the page peeking
+/// in if it is `whole` library.
+pub(crate) fn view<I>(
+    scene: &mut Scene<I>,
+    plot: &Plot<'_>,
+    cards: &[Card<'_>],
+    whole: bool,
+) where
     I: Copy + Eq + Hash + From<Id>,
 {
-    let id = Id::Grid.into();
-    let heading = Area::sized(MARGIN, 61, size.0 / 2, 41);
-    widget::text(
-        scene,
-        id,
-        heading,
-        "All documents",
-        HEADING,
-        TEXT_PRIMARY,
-    );
+    let id = Id::Blank.into();
+    let (x, y, _, _) = plot
+        .inner
+        .bounds()
+        .unwrap_or_default();
+    let heading = Area::sized(x, y + 61, plot.inner.size().0, 41);
+    let title = &plot.section.title;
+    widget::text(scene, id, heading, title, HEADING, TEXT_PRIMARY);
     if cards.is_empty() {
-        widget::empty(scene, id, size);
-        widget::peek(scene, id, size);
+        widget::empty(scene, id, plot.area);
     }
+    if cards.is_empty() && whole {
+        widget::peek(scene, id, plot.area.size());
+    }
+    let grid = Grid::of(plot);
     cards
         .iter()
         .enumerate()
-        .filter_map(|(n, card)| Some((card, place(n, size)?)))
-        .for_each(|(card, area)| {
-            let (x, y, _, _) = area.bounds().unwrap_or_default();
-            let lines = (card.title.as_str(), card.date.as_str());
-            let preview = card.preview.clone();
-            let id = Id::Doc(card.doc).into();
-            widget::thumbnail(scene, id, (x, y), preview, lines);
-            if card.locked {
-                widget::badge(scene, id, (x + 12, y + 12), Icon::Lock);
-            }
-            if let Some(on) = card.chosen {
-                let tick = Area::sized(x + THUMB.0 - 52, y + 12, 40, 40);
-                widget::checkbox(scene, id, tick, on);
-            }
+        .filter_map(|(n, card)| Some((card, grid.place(n)?)))
+        .for_each(|(card, area)| match grid.rows {
+            false => thumbnail(scene, card, area),
+            true => {
+                let id = Id::Doc(card.doc).into();
+                row(scene, id, area, card.meta, &[], card.mini.clone());
+                let (x, y, _, _) = area.bounds().unwrap_or_default();
+                if let Some(on) = card.chosen {
+                    let tick = Area::sized(x + 1, y + 21, 40, 40);
+                    widget::checkbox(scene, id, tick, on);
+                }
+            },
         });
-    scene.hole(Area::sized(0, 0, size.0, size.1));
 }
 
-/// How many thumbnails a row holds, and how many rows a `size` screen
-/// shows.
-pub(crate) fn fits(size: (i32, i32)) -> (usize, usize) {
-    let columns = (size.0 - 2 * MARGIN + GAP.0) / (THUMB.0 + GAP.0);
-    let rows = (size.1 - TOP - THUMB.1) / (THUMB.1 + GAP.1) + 1;
-    let count = |n: i32| usize::try_from(n).unwrap_or(0);
-    (count(columns), count(rows))
-}
+/* Utilities for view */
 
-/// The height of a row of thumbnails, gap included.
-pub(crate) const ROW: i32 = THUMB.1 + GAP.1;
-
-/// Where the thumbnail at position `n` sits on a `size` screen, if it fits.
-pub(crate) fn place(n: usize, size: (i32, i32)) -> Option<Area> {
-    let columns = (size.0 - 2 * MARGIN + GAP.0) / (THUMB.0 + GAP.0);
-    let rows = (size.1 - TOP - THUMB.1) / (THUMB.1 + GAP.1) + 1;
-    let n = i32::try_from(n).ok()?;
-    if columns <= 0 || n >= columns * rows {
-        return None;
+fn thumbnail<I>(scene: &mut Scene<I>, card: &Card<'_>, area: Area)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let Card { doc, meta, .. } = *card;
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let date = format!("{} {}", about::made(meta), day(meta.created));
+    let lines = (meta.title.as_str(), date.as_str());
+    let id = Id::Doc(doc).into();
+    widget::thumbnail(scene, id, (x, y), card.preview.clone(), lines);
+    if meta.locked {
+        widget::badge(scene, id, (x + 12, y + 12), Icon::Lock);
     }
-    let (row, column) = (n / columns, n % columns);
-    let x = MARGIN + column * (THUMB.0 + GAP.0);
-    let y = TOP + row * (THUMB.1 + GAP.1);
-    Some(Area::sized(x, y, THUMB.0, THUMB.1))
+    if let Some(on) = card.chosen {
+        let tick = Area::sized(x + THUMB.0 - 52, y + 12, 40, 40);
+        widget::checkbox(scene, id, tick, on);
+    }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
 
-    use crate::ui::geom::Point;
+    use stepanova_core::shelves::Shelves;
+    use stepanova_core::version::Stamp;
 
-    fn card(n: u8) -> Card {
-        Card {
-            date: "Created 20 Dec 2026".into(),
-            doc: DocID::new([n; 16]),
-            title: n.to_string(),
-            preview: None,
-            locked: false,
-            chosen: None,
-        }
-    }
+    use crate::library::plots::plots;
+    use crate::ui::geom::Point;
 
     fn doc(n: u8) -> Option<Id> {
         Some(Id::Doc(DocID::new([n; 16])))
     }
 
+    /// The section at place `n` of `shelves`, showing 14 documents.
+    fn shown(shelves: &Shelves, n: usize) -> Scene<Id> {
+        let meta = Meta::new("Note".into(), Stamp(1));
+        let cards: Vec<Card> = (0..14)
+            .map(|n| Card {
+                doc: DocID::new([n; 16]),
+                preview: None,
+                chosen: None,
+                meta: &meta,
+                mini: None,
+            })
+            .collect();
+        let mut scene = Scene::new();
+        let (plots, _) = plots(shelves, (1620, 2160));
+        view(&mut scene, &plots[n], &cards, false);
+        scene
+    }
+
     #[test]
     fn thumbnails_fill_a_four_column_grid() {
-        let cards: Vec<Card> = (0..14).map(card).collect();
-        let mut scene: Scene<Id> = Scene::new();
-        view(&mut scene, (1620, 2160), &cards);
+        let scene = shown(&Shelves::default(), 0);
         assert_eq!(scene.hit(Point::new(100, 200)), doc(0));
         assert_eq!(scene.hit(Point::new(1300, 200)), doc(3));
         assert_eq!(scene.hit(Point::new(100, 900)), doc(4));
         assert_eq!(scene.hit(Point::new(1300, 1600)), doc(11));
         assert_eq!(scene.hit(Point::new(420, 200)), None);
-        assert_eq!(scene.holes(), &[Area::sized(0, 0, 1620, 2160)]);
     }
 
     #[test]
-    fn an_empty_library_says_so() {
-        let mut scene: Scene<Id> = Scene::new();
-        view(&mut scene, (1620, 2160), &[]);
-        assert!(scene.nodes().len() > 3);
-        assert_eq!(scene.hit(Point::new(800, 1000)), None);
+    fn half_the_screen_holds_two_columns_or_rows() {
+        let mut shelves = Shelves::default();
+        shelves.divide(1, false);
+        let beside = shown(&shelves, 1);
+        assert_eq!(beside.hit(Point::new(900, 200)), doc(0));
+        assert_eq!(beside.hit(Point::new(1300, 200)), doc(1));
+        assert_eq!(beside.hit(Point::new(900, 900)), doc(2));
+        if let Some(section) = shelves.section(3) {
+            section.rows = true;
+        }
+        let rows = shown(&shelves, 1);
+        assert_eq!(rows.hit(Point::new(900, 200)), doc(0));
+        assert_eq!(rows.hit(Point::new(900, 200 + RESULT)), doc(1));
     }
 }

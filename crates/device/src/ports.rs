@@ -217,6 +217,8 @@ pub(crate) enum Outcome {
     Drawn(Option<(Area, Class)>),
     /// Keep this change to the presets, then repaint.
     Arrange(Rearrangement),
+    /// Keep how the library is divided now, then repaint this, if anything.
+    Shelve(Option<(Area, Class)>),
 }
 
 /* API STRUCTURES */

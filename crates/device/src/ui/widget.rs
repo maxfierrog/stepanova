@@ -473,11 +473,13 @@ where
 
 /// The library's empty state: a faint page over "No documents", centred on
 /// a `size` screen.
-pub(crate) fn empty<I>(scene: &mut Scene<I>, id: I, size: (i32, i32))
+pub(crate) fn empty<I>(scene: &mut Scene<I>, id: I, room: Area)
 where
     I: Copy + Eq + Hash,
 {
-    let (x, y) = ((size.0 - 96) / 2, (size.1 - 192) / 2);
+    let (left, top, _, _) = room.bounds().unwrap_or_default();
+    let (wide, tall) = room.size();
+    let (x, y) = (left + (wide - 96) / 2, top + (tall - 192) / 2);
     let outline = ring(LINE_DEFAULT, OUTLINE, RADIUS_M);
     scene.push(id, Area::sized(x, y, 96, 128), outline);
     let look = Look::label(
@@ -486,7 +488,7 @@ where
         TEXT_SECONDARY,
         Align::Center,
     );
-    let x = (size.0 - 208) / 2;
+    let x = left + (wide - 208) / 2;
     scene.push(id, Area::sized(x, y + 156, 208, 36), look);
 }
 

@@ -56,7 +56,6 @@ use ureq::Response as Reply;
 
 /* CONSTANTS */
 
-/// Why the server takes nothing from a device it does not know.
 /// Why the server answered nothing, when it could not be reached.
 const UNREACHED: &str = "The server cannot be reached.";
 /// Why a server is refused: it showed a certificate other than the one

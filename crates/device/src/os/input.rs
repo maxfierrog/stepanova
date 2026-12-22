@@ -20,6 +20,7 @@ use libc::timespec;
 use std::fs;
 use std::fs::File;
 use std::io::Read;
+use std::mem;
 use std::os::fd::AsRawFd;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
@@ -119,6 +120,9 @@ pub(crate) enum Event {
     /// As a tap, but quicker still, while the pen was near: a finger of
     /// the other hand's, on a button; on the page, more likely a palm.
     Dab(Point),
+    /// What the fingers were told to be making is a palm's after all:
+    /// nothing comes of it.
+    Palm,
     /// The power button was pressed.
     Power,
 }
@@ -191,6 +195,7 @@ struct State {
 struct Touch {
     pair: Option<([usize; 2], [Point; 2])>,
     shown: Option<([Point; 2], Instant)>,
+    late: bool,
     start: Option<(Point, Duration)>,
     at: [(i32, i32); SLOTS],
     end: Option<[Point; 2]>,
@@ -451,6 +456,7 @@ impl Touch {
     fn reset(&mut self) {
         self.wandered = false;
         self.pressed = false;
+        self.late = false;
         self.start = None;
         self.since = None;
         self.shown = None;
@@ -461,19 +467,26 @@ impl Touch {
         self.peak = 0;
     }
 
-    /// The press a lone finger makes by resting still for long enough,
-    /// made once, while it is still down.
+    /// What comes of the fingers staying as they are: the move held back
+    /// since it was last told, or the press a lone finger makes by resting
+    /// still for long enough, made once, while it is still down.
     fn tick(&mut self) -> Option<Event> {
         self.by |= self.near.near();
         if self.wait() > Duration::ZERO {
             return None;
         }
+        if mem::take(&mut self.late) {
+            return self.moving();
+        }
         self.pressed = true;
         Some(Event::Press(self.point(self.slot)))
     }
 
-    /// How long until a lone finger resting still makes a press.
+    /// How long until something comes of the fingers staying as they are.
     fn wait(&self) -> Duration {
+        if let (true, Some((_, at))) = (self.late, self.shown) {
+            return STEP.saturating_sub(at.elapsed());
+        }
         let lone = self.peak == 1 && !self.pressed;
         let still = !self.wandered && !self.hushed();
         match (lone && still, self.since) {
@@ -502,7 +515,17 @@ impl Touch {
             .iter()
             .any(|slot| self.palms[*slot]);
         self.by |= !live.is_empty() && self.near.near();
-        match (live.len(), self.peak) {
+        let told = self.shown.is_some() || self.pressed;
+        if self.hushed() && told {
+            (self.shown, self.pressed) = (None, false);
+            return Some(Event::Palm);
+        }
+        self.moving()
+    }
+
+    /// The drag or the pinch being made, if it is to be told now.
+    fn moving(&mut self) -> Option<Event> {
+        match (self.count(), self.peak) {
             (1, 1) => self.dragging(),
             (2, _) => self.pinching(),
             _ => None,
@@ -527,7 +550,7 @@ impl Touch {
 
     /// Whether a gesture from `from` that has come to `to` is to be told
     /// now: once it moved since it last was, and no more often than every
-    /// `STEP`.
+    /// `STEP`, or, held back for that, once the step is over.
     fn tell(&mut self, from: [Point; 2], to: [Point; 2]) -> bool {
         let (last, due) = match self.shown {
             Some((last, at)) => (last, at.elapsed() >= STEP),
@@ -538,6 +561,7 @@ impl Touch {
             .zip(&to)
             .any(|(a, b)| a.gap(*b) > SLOP);
         let told = moved && due && !self.hushed();
+        self.late = moved && !due && !self.hushed();
         if told {
             self.shown = Some((to, Instant::now()));
         }
@@ -1303,6 +1327,32 @@ mod test {
         let (mut touch, _) = landed(&near);
         let wrote = fed(&mut touch, &[lift]);
         assert_eq!(wrote, Some(Event::Fingers(0)), "a palm, writing");
+    }
+
+    #[test]
+    fn a_move_is_told_where_it_stops_and_taken_back_if_a_palms() {
+        let near = Arc::new(Near::default());
+        let (mut touch, _) = landed(&near);
+        let to = |x| {
+            [
+                event(EV_ABS, ABS_MT_POSITION_X, x),
+                event(EV_SYN, SYN_REPORT, 0),
+            ]
+        };
+        let from = Point::new(300, 400);
+        let drag = |x| {
+            let to = Point::new(x, 400);
+            Some(Event::Dragging { from, to })
+        };
+        assert_eq!(fed(&mut touch, &to(500)), drag(500));
+        assert_eq!(fed(&mut touch, &to(700)), None, "too soon");
+        assert!(touch.wait() <= STEP, "but it is not forgotten");
+        thread::sleep(touch.wait());
+        assert_eq!(touch.tick(), drag(700), "told once it stops");
+        assert_eq!(touch.wait(), FOREVER);
+        near.mark(true, false);
+        assert_eq!(fed(&mut touch, &to(710)), Some(Event::Palm));
+        assert_eq!(fed(&mut touch, &to(900)), None, "once");
     }
 
     #[test]

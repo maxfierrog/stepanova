@@ -668,11 +668,13 @@ impl Sheet {
             .find(|region| region.key == key)
     }
 
-    /// The regions links lead to that still hold what the links took: a
-    /// page always does; elsewhere, once every glyph a region covered is
-    /// deleted, its links lead to nothing there, and it shows no more.
+    /// The regions links lead to that, in the note on view, still hold
+    /// what the links took: a page always does; elsewhere, once every
+    /// glyph a region covered is deleted, its links lead to nothing there,
+    /// and it shows no more.
     pub(super) fn live(&self) -> impl Iterator<Item = &Region> {
-        let doc = self.note.doc();
+        let note = self.shown();
+        let (doc, view) = (note.doc(), note.view());
         self.regions
             .iter()
             .filter(move |region| {
@@ -681,8 +683,14 @@ impl Sheet {
                     .arrivals
                     .first()
                     .map(|arrival| &arrival.link.path.sel);
+                let (min, max) =
+                    (view.px(region.rect.min), view.px(region.rect.max));
+                let area = Area::new(min.x, min.y, max.x, max.y);
                 let held = |shape: &geom::Shape| {
-                    !capture::covers(doc, region.key.leaf, shape).is_empty()
+                    doc.kids(region.key.leaf)
+                        .iter()
+                        .filter(|kid| note.near(**kid, area))
+                        .any(|kid| capture::covered(doc, *kid, shape))
                 };
                 match shape {
                     Some(Selector::Shape(shape)) => page || held(shape),

@@ -430,6 +430,11 @@ impl App {
             },
             Report::Input(Event::Fingers(0)) => self.release(),
             Report::Input(Event::Dab(at)) => self.dab(at),
+            Report::Input(Event::Palm) => {
+                self.grip = None;
+                self.clear();
+                None
+            },
             Report::Input(Event::Drag { from, to }) => self.drag(from, to),
             Report::Input(Event::Swipe(side, [from, to])) => {
                 self.swipe(side, from, to)
@@ -1011,6 +1016,7 @@ impl App {
                 | Event::Power
                 | Event::Drag { .. }
                 | Event::Pinch { .. }
+                | Event::Palm
                 | Event::Pinching { .. }
                 | Event::Dragging { .. },
             ) => false,

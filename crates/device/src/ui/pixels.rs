@@ -5,6 +5,8 @@
 //! runs of discs the same way wherever it lands, so a stroke drawn wet on the
 //! panel and later redrawn into a strip covers exactly the same pixels.
 
+use std::ops::RangeInclusive;
+
 use crate::ui::geom::Area;
 use crate::ui::geom::Dot;
 use crate::ui::geom::Point;
@@ -77,16 +79,6 @@ impl<'a> Pixels<'a> {
         }
     }
 
-    /// The same pixels, writable only inside `area`.
-    pub(crate) fn within(&mut self, area: Area) -> Pixels<'_> {
-        Pixels {
-            frame: self.frame.clip(area),
-            origin: self.origin,
-            stride: self.stride,
-            data: self.data,
-        }
-    }
-
     /// The area these pixels may write.
     pub(crate) fn frame(&self) -> Area {
         self.frame
@@ -109,20 +101,22 @@ impl<'a> Pixels<'a> {
         op: Op,
         holes: &[Area],
     ) -> Area {
-        let (dx, dy) = (b.0.x - a.0.x, b.0.y - a.0.y);
-        let steps = dx.abs().max(dy.abs()).max(1);
-        (0..=steps)
+        let wide = (i64::from(b.0.x) - i64::from(a.0.x)).abs();
+        let tall = (i64::from(b.0.y) - i64::from(a.0.y)).abs();
+        let steps = wide.max(tall).max(1);
+        let part = |from: i32, to: i32, i: i64| {
+            let way = i64::from(to) - i64::from(from);
+            (i64::from(from) + way * i / steps) as i32
+        };
+        self.reached((a, b), steps)
             .map(|i| {
-                let x = a.0.x + dx * i / steps;
-                let y = a.0.y + dy * i / steps;
-                let r = a.1 + (b.1 - a.1) * i / steps;
-                self.disc(Point::new(x, y), r, op, holes)
+                let at =
+                    Point::new(part(a.0.x, b.0.x, i), part(a.0.y, b.0.y, i));
+                self.disc(at, part(a.1, b.1, i), op, holes)
             })
             .fold(Area::default(), Area::join)
     }
 
-    /// Copies `src`, the pixels of `area` row by row, and reports the most
-    /// that the pixels replaced and the pixels written hold.
     /// Copies `src`, laid out row by row as `area`, over the pixels it
     /// covers, leaving those under its clear pixels as they are.
     pub(crate) fn lay(&mut self, area: Area, src: &[u32]) {
@@ -205,6 +199,37 @@ impl<'a> Pixels<'a> {
 /* Utilities for Pixels */
 
 impl Pixels<'_> {
+    /// Which of the `steps` along the segment between two dots may stamp
+    /// discs within the frame: of a long line seen from near, only those
+    /// that show are worth the time.
+    fn reached(&self, (a, b): (Dot, Dot), steps: i64) -> RangeInclusive<i64> {
+        let room = self.frame.grow(a.1.max(b.1) + 1);
+        let Some((x0, y0, x1, y1)) = room.bounds() else {
+            return RangeInclusive::new(1, 0);
+        };
+        let (first, last) = [(a.0.x, b.0.x, x0, x1), (a.0.y, b.0.y, y0, y1)]
+            .map(|(from, to, low, high)| {
+                let within = low <= from && from <= high;
+                let way = i64::from(to) - i64::from(from);
+                let at = |edge: i32| {
+                    (i64::from(edge) - i64::from(from)) * steps / way
+                };
+                match (way, within) {
+                    (0, false) => (1, 0),
+                    (0, true) => (0, steps),
+                    _ => (
+                        at(low).min(at(high)) - 1,
+                        at(low).max(at(high)) + 1,
+                    ),
+                }
+            })
+            .into_iter()
+            .fold((0, steps), |(first, last), (from, to)| {
+                (first.max(from), last.min(to))
+            });
+        first..=last
+    }
+
     fn disc(&mut self, c: Point, r: i32, op: Op, holes: &[Area]) -> Area {
         (c.y - r..=c.y + r).for_each(|y| {
             let half = isqrt(r * r - (y - c.y) * (y - c.y));
@@ -295,6 +320,60 @@ fn isqrt(n: i32) -> i32 {
 mod test {
     use super::*;
 
+    #[test]
+    fn a_segment_stamps_what_shows_of_it_however_long_it_is() {
+        let frame = Area::sized(100, 50, 80, 60);
+        let whole = |a: Dot, b: Dot| {
+            let mut data = canvas(80, 60);
+            let mut pixels = Pixels::new(&mut data, 80, frame);
+            let (dx, dy) = (b.0.x - a.0.x, b.0.y - a.0.y);
+            let steps = dx.abs().max(dy.abs()).max(1);
+            (0..=steps).for_each(|i| {
+                let x = a.0.x + dx * i / steps;
+                let y = a.0.y + dy * i / steps;
+                let r = a.1 + (b.1 - a.1) * i / steps;
+                pixels.disc(Point::new(x, y), r, Op::Set(BLACK), &[]);
+            });
+            data
+        };
+        let drawn = |a: Dot, b: Dot| {
+            let mut data = canvas(80, 60);
+            Pixels::new(&mut data, 80, frame).segment(
+                a,
+                b,
+                Op::Set(BLACK),
+                &[],
+            );
+            data
+        };
+        let mut seed = 7u64;
+        let mut next = |most: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) % most) as i32
+        };
+        (0..5_000).for_each(|_| {
+            let mut dot = |r| {
+                let at = Point::new(next(1200) - 400, next(1200) - 400);
+                (at, next(r))
+            };
+            let (a, b) = (dot(12), dot(12));
+            assert!(drawn(a, b) == whole(a, b), "{a:?} {b:?}");
+        });
+        let far = 40_000;
+        let (a, b) = (
+            (Point::new(-far, 80), 3),
+            (Point::new(far, 80), 3),
+        );
+        let across = drawn(a, b);
+        let row = &across[30 * 80..31 * 80];
+        assert!(
+            row.iter().all(|p| *p == BLACK),
+            "a line right across"
+        );
+    }
+
     fn canvas(w: i32, h: i32) -> Vec<u32> {
         vec![WHITE; (w * h) as usize]
     }
@@ -383,14 +462,5 @@ mod test {
         let (out, changed) = Pixels::new(&mut data, 4, frame).blit(area, &same);
         assert_eq!(changed, Area::sized(2, 2, 1, 1));
         assert_eq!(out, Palette::Mono, "ink on white is quick");
-    }
-
-    #[test]
-    fn within_limits_writes() {
-        let mut data = canvas(10, 1);
-        let mut px = Pixels::new(&mut data, 10, Area::sized(0, 0, 10, 1));
-        px.within(Area::new(2, 0, 3, 0))
-            .fill(Area::sized(0, 0, 10, 1), BLACK);
-        assert_eq!(&data[1..5], &[WHITE, BLACK, BLACK, WHITE]);
     }
 }

@@ -234,6 +234,14 @@ impl Note {
         self.layout.as_deref()
     }
 
+    /// Whether glyph `id` may show in `area`: a stroke only if its bounds
+    /// meet it.
+    pub(crate) fn near(&self, id: GlyphID, area: Area) -> bool {
+        self.shapes
+            .get(&id)
+            .is_none_or(|shape| shape.bounds.meets(area))
+    }
+
     /// Where the note is seen from.
     pub(crate) fn view(&self) -> Viewport {
         self.view

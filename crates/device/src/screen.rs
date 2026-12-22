@@ -274,7 +274,7 @@ impl Screen {
 
     fn apply(&mut self, cmd: Cmd) -> bool {
         match cmd {
-            Cmd::Frame { strips, holes } => self.present(&strips, holes),
+            Cmd::Frame { strips, holes } => self.present(strips, holes),
             Cmd::Retire(seq) => self
                 .pending
                 .retain(|(s, _)| *s != seq),
@@ -295,13 +295,13 @@ impl Screen {
         true
     }
 
-    fn present(&mut self, strips: &[Strip], holes: Vec<Area>) {
+    fn present(&mut self, strips: Vec<Strip>, holes: Vec<Area>) {
         self.holes = holes;
         let round = self.guide.round;
         self.guide
             .lift(&mut self.display.pixels());
         strips
-            .iter()
+            .into_iter()
             .for_each(|strip| self.show(strip));
         if let Some(area) = round {
             self.outline(Outline::Round(area));
@@ -310,9 +310,16 @@ impl Screen {
 
     /// Lays `strip` on the panel and refreshes what changed: nothing when
     /// the strip holds what the panel already shows, as a stroke drawn wet
-    /// does once dry. A page is refreshed whole, with the waveform all of
-    /// it needs.
-    fn show(&mut self, strip: &Strip) {
+    /// does once dry, or lies under one still wet. A page is refreshed
+    /// whole, with the waveform all of it needs.
+    fn show(&mut self, mut strip: Strip) {
+        self.pending
+            .iter()
+            .map(|(_, stroke)| stroke)
+            .chain(self.stroke.as_ref())
+            .for_each(|stroke| {
+                stroke.paint(&mut strip.pixels(), &self.holes);
+            });
         let mut pixels = self.display.pixels();
         let (palette, changed) = pixels.blit(strip.area, &strip.pixels);
         let (area, palette) = match strip.class {
@@ -322,12 +329,6 @@ impl Screen {
             },
             _ => (changed, palette),
         };
-        let mut clip = pixels.within(strip.area);
-        self.pending
-            .iter()
-            .map(|(_, stroke)| stroke)
-            .chain(self.stroke.as_ref())
-            .for_each(|stroke| stroke.paint(&mut clip, &self.holes));
         if changed.empty() {
             return;
         }

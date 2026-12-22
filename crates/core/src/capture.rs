@@ -130,7 +130,7 @@ pub fn paste(
 }
 
 /// Whether `shape` covers glyph `id` of `doc`.
-fn covered(doc: &Doc, id: GlyphID, shape: &Shape) -> bool {
+pub fn covered(doc: &Doc, id: GlyphID, shape: &Shape) -> bool {
     match doc.body(id) {
         Some(Body::Stroke(stroke)) => {
             let spots: Vec<Point> = stroke

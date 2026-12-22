@@ -20,6 +20,7 @@ use stepanova_core::geom;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
@@ -947,9 +948,10 @@ impl Sheet {
         }
     }
 
-    /// Takes `wet` as [`Sheet::ink`] does, and then, if it is kept as a
-    /// stroke, `shape` in its place: a highlighter that marked text did
-    /// what it was for.
+    /// Takes `shape`, which `wet` was meant as. A line that `marks` text,
+    /// and is drawn across some, becomes a highlight of that. Otherwise
+    /// `wet` is taken as ink, and `shape` then takes its place, so that
+    /// undoing it gives the stroke back.
     pub(super) fn snap(
         &mut self,
         wet: Stroke,
@@ -960,10 +962,29 @@ impl Sheet {
         let view = self.note.view();
         let [drawn, exact] =
             [&wet, shape].map(|stroke| Shape::of(stroke, &view).bounds);
-        let (area, class) = self.ink(wet, marks);
+        let marks = match marks && !rings(shape) {
+            true => self.marks(shape),
+            false => Vec::new(),
+        };
+        if !marks.is_empty() {
+            let area = self.note.mark(marks).join(drawn);
+            return (area.join(exact), Class::Ui);
+        }
+        let (area, class) = self.ink(wet, false);
         match self.note.reshape(id, shape) {
             Some(_) => (area.join(drawn).join(exact), Class::Ui),
             None => (area, class),
+        }
+    }
+
+    /// The highlights `stroke` makes, if it is a highlighter's, of the text
+    /// it is drawn across, if that may be marked.
+    fn marks(&mut self, stroke: &Stroke) -> Vec<(GlyphID, Highlight)> {
+        match stroke.paint.under() && self.access().writable() {
+            true => self
+                .paper
+                .highlight(stroke, self.note.doc()),
+            false => Vec::new(),
         }
     }
 
@@ -971,9 +992,8 @@ impl Sheet {
     /// becomes a highlight of that text, repainted over where the wet
     /// stroke was; elsewhere it stays a stroke.
     fn add(&mut self, stroke: Stroke, marks: bool) -> Option<Area> {
-        let doc = self.note.doc();
-        let marks = match marks && stroke.paint.under() {
-            true => self.paper.highlight(&stroke, doc),
+        let marks = match marks {
+            true => self.marks(&stroke),
             false => Vec::new(),
         };
         if marks.is_empty() {
@@ -1168,6 +1188,13 @@ fn relinks(edit: &Edit, held: bool) -> bool {
             .any(|edit| relinks(edit, held)),
         Edit::Remove { .. } => held,
     }
+}
+
+/// Whether `shape` ends where it starts, round something.
+fn rings(shape: &Stroke) -> bool {
+    let first = shape.spots().next();
+    let last = shape.spots().last();
+    first.map(|spot| spot.at) == last.map(|spot| spot.at)
 }
 
 /// Whether `tree` holds a link.

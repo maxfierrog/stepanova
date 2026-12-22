@@ -67,7 +67,7 @@ const CARET: i32 = 8;
 const ARM: i32 = 30;
 
 /// The thickness of a corner bracket.
-const BRACKET: i32 = 3;
+const BRACKET: i32 = 2;
 
 /// The side of a tool item.
 pub(crate) const ITEM: f32 = 58.0;

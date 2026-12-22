@@ -158,7 +158,7 @@ impl Paper {
     }
 
     /// Whether what is chosen on it may be a page whole, enclosing nothing
-    /// else, and nothing pastes on it: on a book.
+    /// else: on a book.
     pub(crate) fn whole(&self) -> bool {
         matches!(self, Paper::Book(_))
     }

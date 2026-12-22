@@ -39,6 +39,8 @@ use std::fs;
 use std::panic;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -49,6 +51,7 @@ use crate::os::input::Sample;
 use crate::os::log::say;
 use crate::os::map::Map;
 use crate::os::net::Remote;
+use crate::os::sleep;
 use crate::os::zone;
 use crate::overlay::editor::Rearrangement;
 use crate::reader::pdf::Book;
@@ -500,6 +503,14 @@ impl Ports {
                 .and_then(Remote::key);
             let _ = reports.send(Report::Queried(query, answer, key));
         });
+    }
+
+    /// Puts the tablet to sleep for as long as `asleep` holds: the app
+    /// hears once it wakes ([`Event::Wake`]).
+    pub(crate) fn sleep(&self, asleep: Arc<AtomicBool>) {
+        if let Some((reports, _)) = self.reports.clone() {
+            sleep::begin(asleep, reports);
+        }
     }
 
     /// Finds out which time zone the tablet is in, off the app's thread,

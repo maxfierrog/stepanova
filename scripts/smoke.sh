@@ -5,7 +5,7 @@
 #
 # Fails unless Stepanova takes over the panel (xochitl stops), a blank note
 # opens from the document picker, a pen stroke visibly changes the screen, the
-# power button exits it, and xochitl returns. Starts from an empty store.
+# signal ends it, and xochitl returns. Starts from an empty store.
 set -eu
 
 emu=$1
@@ -46,7 +46,7 @@ esac
 rmemu wait --idle 500 >/dev/null
 rmemu screenshot "$shot" --scale 0.25 >/dev/null
 
-rmemu power >/dev/null
+rmemu ssh 'killall -TERM stepanova'
 await '! running stepanova && running xochitl'
 echo "smoke: exit ok, xochitl restored"
 

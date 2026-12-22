@@ -51,6 +51,8 @@ const BTN_TOUCH: u16 = 330;
 const KEY_POWER: u16 = 116;
 const SYN_DROPPED: u16 = 3;
 const SYN_REPORT: u16 = 0;
+const SW_LID: u16 = 0;
+const EV_SW: u16 = 5;
 const MT_TOOL_PALM: i32 = 2;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
@@ -90,6 +92,8 @@ const TRAVEL: i32 = 160;
 const SLOP: f64 = 24.0;
 const EDGE: i32 = 48;
 const ESCAPE: Duration = Duration::from_secs(5);
+/// How long the power button is held to leave.
+const HOLD: Duration = Duration::from_secs(5);
 
 /* ENUMERATIONS */
 
@@ -123,8 +127,14 @@ pub(crate) enum Event {
     /// What the fingers were told to be making is a palm's after all:
     /// nothing comes of it.
     Palm,
-    /// The power button was pressed.
+    /// The power button was pressed, and let go of before long.
     Power,
+    /// The power button is held down: the way out if nothing else works.
+    Leave,
+    /// The cover was closed, or opened.
+    Cover(bool),
+    /// The tablet was asleep, and woke.
+    Wake,
 }
 
 /// A side edge of the screen.
@@ -137,6 +147,7 @@ pub(crate) enum Side {
 /// Which physical device a reader serves.
 #[derive(Clone, Copy, Debug)]
 enum Source {
+    Cover,
     Power,
     Touch,
     Pen,
@@ -244,21 +255,24 @@ where
     let file = open(Source::Pen)?;
     let seen = Arc::clone(&near);
     thread::spawn(move || read_pen(file, pen, size, &seen));
-    [Source::Touch, Source::Power]
-        .into_iter()
-        .try_for_each(|source| {
-            let file = open(source)?;
-            let keys = keys.clone();
-            let touch = Touch::new(&file, size, Arc::clone(&near));
-            thread::spawn(move || read_keys(source, file, keys, touch));
-            Ok(())
-        })
+    let file = open(Source::Touch)?;
+    let touch = Touch::new(&file, size, near);
+    let fingers = keys.clone();
+    thread::spawn(move || read_touch(file, fingers, touch));
+    if let Ok(file) = open(Source::Cover) {
+        let covers = keys.clone();
+        thread::spawn(move || read_cover(file, covers));
+    }
+    let file = open(Source::Power)?;
+    thread::spawn(move || read_power(file, keys));
+    Ok(())
 }
 
 impl Source {
     fn marker(self) -> &'static str {
         match self {
             Source::Power => "powerkey",
+            Source::Cover => "hall",
             Source::Touch => "touch",
             Source::Pen => "marker",
         }
@@ -330,14 +344,7 @@ impl Pen {
     }
 }
 
-impl Source {
-    fn event(self, touch: &mut Touch, raw: Raw) -> Option<Event> {
-        match self {
-            Source::Touch => touch.apply(raw),
-            _ => power_event(raw),
-        }
-    }
-}
+impl Source {}
 
 impl Near {
     /// Notes an event of the pen's, whether it is in range, and whether it
@@ -671,9 +678,9 @@ where
     });
 }
 
-/// Reads the touchscreen or the power key, sending their events to `tx`;
-/// a lone finger resting still makes a press while it is still down.
-fn read_keys<T>(source: Source, file: File, tx: Sender<T>, mut touch: Touch)
+/// Reads the touchscreen, sending its events to `tx`; a lone finger
+/// resting still makes a press while it is still down.
+fn read_touch<T>(file: File, tx: Sender<T>, mut touch: Touch)
 where
     T: From<Event>,
 {
@@ -681,7 +688,7 @@ where
     stream(file, |raw| {
         let dropped = touch.dropped;
         let event = match raw {
-            Some(raw) => source.event(&mut touch, raw),
+            Some(raw) => touch.apply(raw),
             None => touch.tick(),
         };
         if dropped && !touch.dropped {
@@ -689,6 +696,58 @@ where
         }
         let sent = event.is_none_or(|e| tx.send(e.into()).is_ok());
         sent.then(|| touch.wait())
+    });
+}
+
+/// Reads the power button, sending its events to `tx`. Held, it bounds the
+/// exit it asks for, so that it works even when the app thread is stalled.
+fn read_power<T>(file: File, tx: Sender<T>)
+where
+    T: From<Event>,
+{
+    let mut since = None;
+    stream(file, |raw| {
+        let event = pressed(&mut since, raw.map(|raw| (raw, Instant::now())));
+        if event == Some(Event::Leave) {
+            takeover::bound(ESCAPE);
+        }
+        let sent = event.is_none_or(|e| tx.send(e.into()).is_ok());
+        let left = |since: Instant| HOLD.saturating_sub(since.elapsed());
+        sent.then(|| since.map_or(FOREVER, left))
+    });
+}
+
+/// What the power button makes of `raw`, an event of its own at a time, or
+/// of nothing for as long as it may be held; `since` is when it went down,
+/// while it is.
+fn pressed(
+    since: &mut Option<Instant>,
+    raw: Option<(Raw, Instant)>,
+) -> Option<Event> {
+    let Some((raw, now)) = raw else {
+        return since.take().map(|_| Event::Leave);
+    };
+    match (raw.kind, raw.code, raw.value) {
+        (EV_KEY, KEY_POWER, 0) => since.take().map(|_| Event::Power),
+        (EV_KEY, KEY_POWER, 1) => {
+            *since = Some(now);
+            None
+        },
+        _ => None,
+    }
+}
+
+/// Reads the sensor that tells the cover, sending its events to `tx`.
+fn read_cover<T>(file: File, tx: Sender<T>)
+where
+    T: From<Event>,
+{
+    stream(file, |raw| {
+        let event = raw
+            .filter(|raw| (raw.kind, raw.code) == (EV_SW, SW_LID))
+            .map(|raw| Event::Cover(raw.value == 1));
+        let sent = event.is_none_or(|e| tx.send(e.into()).is_ok());
+        sent.then_some(FOREVER)
     });
 }
 
@@ -775,16 +834,6 @@ fn pen_event(
             None
         },
     }
-}
-
-/// A press of the power key, which asks to exit. It also bounds the exit,
-/// so the key works even when the app thread is stalled.
-fn power_event(raw: Raw) -> Option<Event> {
-    let press = raw.kind == EV_KEY && raw.code == KEY_POWER && raw.value == 1;
-    if press {
-        takeover::bound(ESCAPE);
-    }
-    press.then_some(Event::Power)
 }
 
 fn scale(value: i32, range: i64, size: i32) -> i32 {
@@ -903,6 +952,30 @@ mod test {
         bytes[18..20].copy_from_slice(&code.to_le_bytes());
         bytes[20..24].copy_from_slice(&value.to_le_bytes());
         bytes
+    }
+
+    #[test]
+    fn the_power_button_is_pressed_once_let_go_of_and_held_leaves() {
+        let key = |value| {
+            let raw = decode(&event(EV_KEY, KEY_POWER, value));
+            Some((raw, Instant::now()))
+        };
+        let mut since = None;
+        assert_eq!(pressed(&mut since, key(1)), None);
+        assert!(since.is_some(), "it may be held yet");
+        assert_eq!(pressed(&mut since, key(0)), Some(Event::Power));
+        assert_eq!(
+            pressed(&mut since, key(0)),
+            None,
+            "let go of once"
+        );
+        pressed(&mut since, key(1));
+        assert_eq!(pressed(&mut since, None), Some(Event::Leave));
+        assert_eq!(
+            pressed(&mut since, key(0)),
+            None,
+            "and no press after"
+        );
     }
 
     #[test]

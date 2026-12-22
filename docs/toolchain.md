@@ -214,12 +214,14 @@ bin/rmemu push ../stepanova/target/aarch64-unknown-linux-gnu/release/stepanova /
 bin/rmemu ssh '(nohup /home/root/stepanova > /tmp/stepanova.log 2>&1 &)'
 bin/rmemu draw 300,500 900,450 1200,700 --pressure 0.7
 bin/rmemu screenshot shot.png --scale 0.25
-bin/rmemu power                   # exits Stepanova and restarts xochitl
+bin/rmemu power                   # puts Stepanova to sleep, and wakes it
+bin/rmemu ssh 'killall -TERM stepanova'   # restarts xochitl
 bin/rmemu ssh 'cat /tmp/stepanova.log'
 ```
 
-On a device, run it the same way over SSH. Exit with the power button or a
-five-finger tap. If the process is killed hard, bring the stock UI back with
+On a device, run it the same way over SSH. Exit from Settings, with a
+five-finger tap, or, if nothing else works, by holding the power button for
+five seconds. If the process is killed hard, bring the stock UI back with
 `ssh root@10.11.99.1 systemctl start xochitl`.
 
 Input device numbering differs between the emulator (pen on `event1`) and the

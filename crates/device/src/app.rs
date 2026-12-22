@@ -27,6 +27,9 @@ use stepanova_core::wire::Response;
 use std::collections::HashSet;
 use std::iter;
 use std::mem;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -55,6 +58,7 @@ use crate::os::input::Side;
 use crate::os::light;
 use crate::os::network;
 use crate::os::network::Link;
+use crate::overlay::asleep;
 use crate::overlay::destinations;
 use crate::overlay::editor;
 use crate::overlay::editor::Rearrangement;
@@ -81,6 +85,7 @@ use crate::store::backup::Bond;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
+use crate::ui::ink::Nib;
 use crate::ui::paint;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
@@ -120,6 +125,7 @@ enum Id {
     Pane(panes::Id),
     Server(server::Id),
     Status,
+    Asleep,
 }
 
 /// What happens once the app has stopped and given the screen back.
@@ -148,6 +154,7 @@ pub(crate) struct App {
     worn: Option<u16>,
     outlined: bool,
     after: Option<After>,
+    asleep: Option<Arc<AtomicBool>>,
     readings: Readings,
     seek: Instant,
     settings: Settings,
@@ -315,6 +322,7 @@ impl App {
             shelf: Shelf::new(catalog),
             readings: Readings::take(),
             seek: Instant::now(),
+            asleep: None,
             under: View::Library,
             scene: Scene::new(),
             view: View::Library,
@@ -423,6 +431,40 @@ impl App {
         self.desk.idle(&self.ports);
     }
 
+    /// Puts the tablet to sleep: what is open is kept, the light goes out,
+    /// and a screen saying so covers it all until it wakes.
+    fn sleep(&mut self) -> Damage {
+        self.clear();
+        self.quick = false;
+        self.grip = None;
+        self.desk.save(&self.ports);
+        self.ports.flush();
+        light::set(0.0);
+        self.ports
+            .show(Cmd::Nib(Nib::Rest));
+        let asleep = Arc::new(AtomicBool::new(true));
+        self.ports
+            .sleep(Arc::clone(&asleep));
+        self.asleep = Some(asleep);
+        Some((self.area(), Class::Page))
+    }
+
+    /// Takes `report`, of the person's, while asleep: the button, the cover
+    /// opened, or the tablet itself waking wakes it, and nothing else does.
+    fn stir(&mut self, report: &Report) -> Damage {
+        let wakes = matches!(
+            report,
+            Report::Input(Event::Power | Event::Wake | Event::Cover(false))
+        );
+        let asleep = self.asleep.take_if(|_| wakes)?;
+        asleep.store(false, Ordering::SeqCst);
+        light::set(self.lamp.level());
+        self.desk.arm(&self.ports);
+        self.readings = Readings::take();
+        self.seek = Instant::now();
+        Some((self.area(), Class::Page))
+    }
+
     /// Finds out which time zone the tablet is in, if the clock is to
     /// follow it and it is time to: at first, once Wi-Fi comes up, and
     /// every while, since a tablet travels.
@@ -452,6 +494,10 @@ impl App {
     }
 
     fn report(&mut self, report: Report) -> Damage {
+        let person = matches!(report, Report::Input(_) | Report::Tap(_));
+        if self.asleep.is_some() && person {
+            return self.stir(&report);
+        }
         if self.shelf.undoable() && self.moves(&report) {
             self.forget();
         }
@@ -476,6 +522,7 @@ impl App {
             },
             Report::Input(Event::Fingers(0)) => self.release(),
             Report::Input(Event::Dab(at)) => self.dab(at),
+            Report::Input(Event::Power | Event::Cover(true)) => self.sleep(),
             Report::Input(Event::Palm) => {
                 self.grip = None;
                 self.clear();
@@ -1070,7 +1117,10 @@ impl App {
                 .is_some_and(|id| floater.contains(&id)),
             Report::Input(
                 Event::Fingers(_)
+                | Event::Cover(_)
+                | Event::Leave
                 | Event::Power
+                | Event::Wake
                 | Event::Drag { .. }
                 | Event::Pinch { .. }
                 | Event::Palm
@@ -1353,6 +1403,10 @@ impl App {
     fn view(&self) -> Scene<Id> {
         let mut scene = Scene::new();
         let size = self.size;
+        if self.asleep.is_some() {
+            asleep::view(&mut scene, Id::Asleep, size);
+            return scene;
+        }
         match self.view {
             View::Settings => {
                 let facts = self.facts();
@@ -1389,7 +1443,7 @@ impl App {
 
     fn strip(&self, area: Area, class: Class) -> Strip {
         let mut strip = Strip::new(area, class);
-        if self.view == View::Note {
+        if self.view == View::Note && self.asleep.is_none() {
             self.desk.paint(&mut strip);
         }
         strip.draw(&self.scene);
@@ -1404,7 +1458,7 @@ impl App {
 fn exit(report: &Report) -> bool {
     match report {
         Report::Input(Event::Fingers(n)) => *n >= FINGERS,
-        Report::Input(Event::Power) | Report::Quit => true,
+        Report::Input(Event::Leave) | Report::Quit => true,
         _ => false,
     }
 }
@@ -1708,6 +1762,36 @@ mod test {
             "docks while edited too"
         );
         assert!(arranging(&app));
+    }
+
+    #[test]
+    fn asleep_the_tablet_hides_all_and_wakes_where_it_was() {
+        let (mut app, rx, _tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        let undo = Id::from(panels::Id::Undo);
+        assert!(app.scene.find(undo).is_some());
+        act(&mut app, Event::Power.into());
+        assert!(
+            app.scene.find(undo).is_none(),
+            "a screen of its own"
+        );
+        while rx.try_recv().is_ok() {}
+        act(&mut app, Event::Tap(UNDO).into());
+        act(&mut app, Report::Tap(UNDO));
+        act(&mut app, swiped(Side::Left));
+        assert_eq!(app.desk.len(), 1, "nothing is worked");
+        assert!(rx.try_recv().is_err(), "nor drawn");
+        act(&mut app, Event::Power.into());
+        assert!(app.scene.find(undo).is_some());
+        assert_eq!((app.view, app.desk.len()), (View::Note, 1));
+        [Event::Cover(false), Event::Wake]
+            .into_iter()
+            .for_each(|wakes| {
+                act(&mut app, Event::Cover(true).into());
+                assert!(app.asleep.is_some());
+                act(&mut app, wakes.into());
+                assert!(app.asleep.is_none(), "{wakes:?}");
+            });
     }
 
     #[test]
@@ -2698,7 +2782,7 @@ mod test {
             .send(Report::Stroke(1, stroke()))
             .unwrap();
         reports
-            .send(Event::Power.into())
+            .send(Event::Leave.into())
             .unwrap();
         assert_eq!(app.run(inbox), (After::Return, 1));
         let kept = [
@@ -3080,7 +3164,11 @@ mod test {
     #[test]
     fn five_fingers_or_power_exit() {
         assert!(exit(&Report::Input(Event::Fingers(5))));
-        assert!(exit(&Report::Input(Event::Power)));
+        assert!(exit(&Report::Input(Event::Leave)));
+        assert!(
+            !exit(&Report::Input(Event::Power)),
+            "that is sleep"
+        );
         assert!(exit(&Report::Quit));
         assert!(!exit(&Report::Input(Event::Fingers(2))));
     }

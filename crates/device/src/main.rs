@@ -52,6 +52,7 @@ mod os {
     pub(crate) mod network;
     pub(crate) mod power;
     pub(crate) mod random;
+    pub(crate) mod sleep;
     pub(crate) mod takeover;
     mod vendor;
     pub(crate) mod zone;
@@ -62,6 +63,7 @@ mod overlay {
     pub(crate) mod outline;
     pub(crate) mod versions;
     pub(crate) mod quick;
+    pub(crate) mod asleep;
 }
 mod reader {
     pub(crate) mod outline;

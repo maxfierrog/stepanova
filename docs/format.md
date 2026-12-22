@@ -1282,13 +1282,19 @@ names the question as the model read it (Server store, Contexts).
 | high    | `uint16`             | newest protocol spoken         |
 | schemas | `[uint8, uint8]`     | kind byte, newest schema       |
 | source  | `str`                | where the sender's source is   |
-| ext     | `ext`                | tag 2: the build's version     |
+| ext     | `ext`                | tag 2: the build's version;    |
+|         |                      | tag 4: a server's feed's last  |
+|         |                      | sequence, `u64`, little-endian |
 
 A schema entry whose kind byte is not a `Kind` this build knows is skipped.
 The version (tag 2, UTF-8, such as `0.1.0`) is the saying build's; it is
 not critical, so a build that does not know it drops it, and a hello
 without it reads as saying none. The device shows the server's under
-Settings, Server.
+Settings, Server. A server says its feed's last sequence (tag 4, not
+critical either). One below the device's cursor means that the server was
+put back to an earlier state, as from a backup: the device then counts
+nothing as acknowledged, reads the feed from the start and pushes every
+document, as it does for a server with a new identity.
 
 `wire::PROTOCOL` is (2, 4). Its newest protocol is bumped with each new
 request, response, item or refusal, and a side sends one only if the
@@ -1319,7 +1325,13 @@ Each device pass starts with `Hello`. Then, per command:
   fields, if any; then `Mint` for each version not yet sent, in order;
 - delete: `Delete`;
 - pull: `Feed` with wait false; then `GET` of each object the device
-  lacks.
+  lacks. A pass that pushed or deleted anything ends with one, so that the
+  cursor stands at the feed's end.
+
+A command refused `Later`, or answered with a status from 500 on, is kept
+and tried again, the gap doubling up to 15 minutes, while the pass goes on
+with the others; a pull that could not take a document for now leaves the
+cursor where it was. A lost connection, `Allowed` and 507 end the pass.
 
 The server answers:
 
@@ -1340,7 +1352,10 @@ Any error is `Refused`, `Later`, with its message.
   if that is not the base; else `Refused`, `Never`, unless the head
   descends from the base; else `Ack` with the new sequence. The head descends if the
   server holds it and its tree, and, with a base, following
-  `Head.parent` through heads it holds reaches the base.
+  `Head.parent` through heads it holds reaches the base, or ends at one it
+  does not hold: a device sends every checkpoint since the last the server
+  took, so a gap means that the server lost some, and the device's word is
+  taken.
 - `Feed`: `next` is the sequence of the last item, or `since` if there
   are none.
 - `Card`: the server's card takes the fields the bits name, or the whole

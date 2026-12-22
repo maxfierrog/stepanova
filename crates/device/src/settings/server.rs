@@ -103,7 +103,7 @@ pub(crate) enum Pairing {
 /// pairing goes, whether the server is in reach, or why not, whether a
 /// sync asked for is under way, how many documents wait to be sent, and
 /// the server's version and when the device last synced with it, if it
-/// has.
+/// has, and what the last sync left behind, if anything.
 pub(crate) struct Server {
     synced: Option<(Option<String>, String, String)>,
     paired: Option<Bond>,
@@ -111,6 +111,7 @@ pub(crate) struct Server {
     addresses: Vec<Address>,
     said: Option<String>,
     waiting: Option<usize>,
+    stuck: Option<String>,
     addressing: bool,
     syncing: bool,
     typing: Typing,
@@ -146,6 +147,7 @@ impl Server {
             addressing: false,
             syncing: false,
             waiting: None,
+            stuck: None,
             synced: None,
             reach: Reach::Down,
             said: None,
@@ -172,6 +174,13 @@ impl Server {
     ) {
         self.synced = Some((print, version, time));
         self.syncing = false;
+        self.stuck = None;
+    }
+
+    /// Takes that the last sync left something behind, and what: `why`.
+    pub(crate) fn stuck(&mut self, why: String) {
+        self.syncing = false;
+        self.stuck = Some(why);
     }
 
     /// Takes how many documents have something the server has yet to
@@ -231,7 +240,8 @@ impl Server {
         self.code.clear();
         match paired {
             Ok(paired) => {
-                (self.said, self.undo, self.synced) = (None, None, None);
+                (self.said, self.undo) = (None, None);
+                (self.stuck, self.synced) = (None, None);
                 self.paired = Some(paired);
                 self.typing.rest();
             },
@@ -437,10 +447,11 @@ impl Server {
     {
         let pane = I::from(Id::Code);
         let address = &bond.address;
-        let line = match (&self.synced, &self.reach) {
-            (_, Reach::Up) if self.syncing => "Syncing…".to_owned(),
-            (Some((_, _, time)), Reach::Up) => format!("Synced {time}"),
-            (_, reach) => said(reach).to_owned(),
+        let line = match (&self.reach, &self.stuck, &self.synced) {
+            (Reach::Up, ..) if self.syncing => "Syncing…".to_owned(),
+            (Reach::Up, Some(why), _) => why.clone(),
+            (Reach::Up, None, Some((_, _, time))) => format!("Synced {time}"),
+            (reach, ..) => said(reach).to_owned(),
         };
         let up = self.reach == Reach::Up;
         let shown = address.shown();

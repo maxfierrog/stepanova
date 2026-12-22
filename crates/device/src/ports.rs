@@ -116,6 +116,10 @@ pub(crate) enum Report {
     /// With the fingerprint of the certificate it is trusted by, over TLS,
     /// and the version it said it is, if it said.
     Synced(Option<Hash>, String),
+    /// A pass over the server left something behind, to be tried again:
+    /// the first document it could not back up, if that is what it was, and
+    /// why.
+    Stuck(Option<DocID>, String),
     /// What the server answered a query, or why it answered nothing, and
     /// the fingerprint of the certificate it showed, over TLS.
     Queried(Query, Result<Response, String>, Option<Hash>),

@@ -251,7 +251,10 @@ impl Service {
         }
         let mut db = self.tables();
         Ok(match request {
-            Request::Hello(_) => Response::Hello(self.hello()),
+            Request::Hello(_) => Response::Hello(Hello {
+                tail: Some(db.tail()?),
+                ..self.hello()
+            }),
             Request::Have(hashes) => Response::Missing(
                 hashes
                     .into_iter()
@@ -370,20 +373,28 @@ impl Service {
         })
     }
 
-    /// Whether checkpoint `head` reaches `base` through the parents of
-    /// checkpoints the server holds; a new document, with no base, has
-    /// nothing to descend from. The server must hold `head`'s tree too, as
-    /// only the checkpoints before it may have lost theirs.
+    /// Whether checkpoint `head` descends from `base` through the parents
+    /// of checkpoints, as far as the server holds them; a new document,
+    /// with no base, has nothing to descend from. A device sends every
+    /// checkpoint since the one the server last took, so a gap before
+    /// `base` means that this server lost what it took, as one restored
+    /// from an older backup did, and the device's word is taken. The server
+    /// must hold `head` itself, and its tree.
     fn descends(&self, head: Hash, base: Option<Hash>) -> Result<bool> {
         if !self.shows(head)? {
             return Ok(false);
         }
-        let Some(base) = base else {
-            return Ok(true);
-        };
+        let mut last = None;
         let found = version::ancestry(&self.objects, head)
-            .find(|step| !matches!(step, Ok((hash, _)) if *hash != base));
-        Ok(found.transpose()?.is_some())
+            .inspect(|step| {
+                last = step
+                    .as_ref()
+                    .ok()
+                    .map(|(_, at)| at.parent)
+            })
+            .find(|step| !matches!(step, Ok((hash, _)) if Some(*hash) != base))
+            .transpose()?;
+        Ok(base.is_none() || found.is_some() || last.flatten().is_some())
     }
 
     /// Whether the server holds checkpoint `head` and its tree; one that

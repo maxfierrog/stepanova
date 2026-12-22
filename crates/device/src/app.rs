@@ -472,6 +472,20 @@ impl App {
                 }
                 None
             },
+            Report::Stuck(doc, why) => {
+                let entry = doc.and_then(|doc| self.shelf.entry(doc));
+                let what = match entry {
+                    Some(entry) => format!("“{}” waits", entry.title),
+                    None => "Something waits".to_owned(),
+                };
+                self.settings
+                    .server()
+                    .stuck(format!("{what}: {why}"));
+                if self.view == View::Settings {
+                    self.count();
+                }
+                None
+            },
             Report::Queried(query, answer, key) => {
                 self.heard(query, answer, key)
             },
@@ -1005,6 +1019,7 @@ impl App {
             | Report::Queried(..)
             | Report::Saving(..)
             | Report::Synced(..)
+            | Report::Stuck(..)
             | Report::Link(_)
             | Report::Quit => false,
         }

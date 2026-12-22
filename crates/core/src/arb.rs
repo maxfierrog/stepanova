@@ -460,6 +460,7 @@ fn message() -> impl Strategy<Value = Message> {
                 device: DeviceID::new(id),
                 version: text.clone(),
                 source: text.clone(),
+                tail: Some(n),
             };
             let items = vec![
                 Item::Mints {

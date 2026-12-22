@@ -583,6 +583,19 @@ impl Db {
             .collect();
         Ok((items, next))
     }
+
+    /// The last sequence the feed gave, whatever it holds still.
+    pub fn tail(&self) -> Result<u64> {
+        let tail = self
+            .sql
+            .query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name = 'feed'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(tail.unwrap_or_default() as u64)
+    }
 }
 
 /// Adds `item`, about `doc`, to the feed within `step`. Returns its

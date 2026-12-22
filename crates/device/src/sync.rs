@@ -95,6 +95,8 @@ use crate::store::docs::Task;
 /// Why a device does not pair with a server that cannot show it knows the
 /// code.
 const IMPOSTOR: &str = "What answers there is not the code's server.";
+/// The status a server out of room answers with.
+const FULL: u16 = 507;
 const LONGEST: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_secs(15 * 60);
 const RETRY: Duration = Duration::from_secs(5);
@@ -144,6 +146,14 @@ pub(crate) struct Backup {
     bond: Option<Bond>,
     device: DeviceID,
     key: Key,
+}
+
+/// What a pass leaves behind: the commands to try again, and, of all that
+/// failed, the first document and why, as a person reads it.
+#[derive(Debug, Default)]
+struct Left {
+    why: Option<(Option<DocID>, String)>,
+    commands: BTreeSet<Command>,
 }
 
 /// The sync thread's lines: to the server, to the store, and to the app,
@@ -409,16 +419,18 @@ impl Mirror {
                 },
             }
             waiting.extend(inbox.try_iter());
-            let pulls = waiting.contains(&Command::Pull);
-            let passed = self.pass(&waiting, &mut cursor, &mut pace);
-            if pulls && passed.is_ok() {
-                pulled = Instant::now();
-            }
-            match passed {
-                Ok(()) => {
+            match self.pass(&waiting, &mut cursor, &mut pace) {
+                Ok(left) => {
                     self.reach(Reach::Up);
-                    waiting.clear();
-                    (failed, backoff) = (false, RETRY);
+                    if waiting.contains(&Command::Pull) {
+                        pulled = Instant::now();
+                    }
+                    waiting = left.commands;
+                    failed = !waiting.is_empty();
+                    backoff = match failed {
+                        true => (backoff * 2).min(LONGEST),
+                        false => RETRY,
+                    };
                 },
                 Err(e) if e.is::<Gone>() => return,
                 Err(e) => {
@@ -433,18 +445,22 @@ impl Mirror {
 
     /// One pass over the server, in phases: a hello; the pushes among
     /// `commands`; the questions the store lists that `pace` says are due,
-    /// taken back, then asked; then the deletes and the pull among
-    /// `commands`. What the server refuses, and lists of questions
-    /// that cannot be read, are logged and passed over; once done, it says
-    /// so, with the server's identity. Fails, for the whole pass to be
-    /// tried again, if the server or the store cannot be reached or
-    /// understood, or stops answering midway.
+    /// taken back, then asked; then the deletes among `commands`; and a
+    /// pull, if asked for or if anything was sent, so that the feed is read
+    /// up to its end: a server whose feed ends before went back to an
+    /// earlier state, and takes everything again, as a new one does. What
+    /// the server refuses for good, and lists of questions that cannot be
+    /// read, are logged and passed over; what it cannot do for now is left,
+    /// and returned to be tried again, each document on its own. Once done,
+    /// it says so, with the server's identity, or what is stuck. Fails, for
+    /// the whole pass to be tried again, if the server or the store cannot
+    /// be reached or understood, or stops answering midway.
     fn pass(
         &self,
         commands: &BTreeSet<Command>,
         cursor: &mut u64,
         pace: &mut Pace,
-    ) -> Result<()> {
+    ) -> Result<Left> {
         let (theirs, agreed) = greet(&self.remote, self.device)?;
         if agreed > self.read.get() {
             *cursor = 0;
@@ -453,34 +469,54 @@ impl Mirror {
         self.heard();
         self.pinned();
         let server = theirs.device;
-        let served = self.ask(|reply| Task::Serve { reply, server })?;
+        let back = theirs
+            .tail
+            .is_some_and(|tail| tail < *cursor);
+        let served = self.ask(|reply| Task::Serve {
+            reply,
+            server,
+            back,
+        })?;
         let Some(rebased) = served else {
             bail!("The store cannot record the server.");
         };
-        if let Some(docs) = rebased {
+        if rebased.is_some() {
             *cursor = 0;
-            docs.into_iter()
-                .try_for_each(|doc| self.perform(Command::Push(doc), cursor))?;
         }
-        let pick = |kind: fn(&Command) -> bool| {
-            commands
-                .iter()
-                .filter(move |command| kind(command))
-                .cloned()
-        };
-        pick(|command| matches!(command, Command::Push(_)))
-            .try_for_each(|command| self.perform(command, cursor))?;
+        let mut left = Left::default();
+        let pushes: BTreeSet<Command> = commands
+            .iter()
+            .filter(|command| matches!(command, Command::Push(_)))
+            .cloned()
+            .chain(
+                rebased
+                    .into_iter()
+                    .flatten()
+                    .map(Command::Push),
+            )
+            .collect();
+        let deletes = commands
+            .iter()
+            .filter(|command| matches!(command, Command::Delete(_)));
+        let sends = !pushes.is_empty() || deletes.clone().next().is_some();
+        pushes
+            .into_iter()
+            .try_for_each(|command| self.perform(command, cursor, &mut left))?;
         match self.questions(pace) {
             Err(e) if fatal(&e) => return Err(e),
             Err(e) => say(format_args!("stepanova: sync: questions: {e:#}")),
             Ok(()) => {},
         }
-        pick(|command| matches!(command, Command::Delete(_)))
-            .chain(pick(|command| matches!(command, Command::Pull)))
-            .try_for_each(|command| self.perform(command, cursor))?;
-        let version = theirs.version.clone();
-        self.tell(Report::Synced(self.remote.key(), version));
-        Ok(())
+        let pull = sends || commands.contains(&Command::Pull);
+        deletes
+            .cloned()
+            .chain(pull.then_some(Command::Pull))
+            .try_for_each(|command| self.perform(command, cursor, &mut left))?;
+        self.tell(match left.why.clone() {
+            None => Report::Synced(self.remote.key(), theirs.version),
+            Some((doc, why)) => Report::Stuck(doc, why),
+        });
+        Ok(left)
     }
 
     /// Tells the app the server said hello as one this build can talk to:
@@ -529,25 +565,40 @@ impl Mirror {
         }
     }
 
-    /// Runs `command`, logging why if the server refuses it. Fails only if
-    /// the server or the store is lost.
-    fn perform(&self, command: Command, cursor: &mut u64) -> Result<()> {
+    /// Runs `command`. If it fails, logs why and notes it in `left`, to be
+    /// tried again unless the server refuses it for good. Fails itself only
+    /// if the server or the store is lost.
+    fn perform(
+        &self,
+        command: Command,
+        cursor: &mut u64,
+        left: &mut Left,
+    ) -> Result<()> {
         let done = match &command {
             Command::Delete(doc) => self.remove(*doc),
             Command::Push(doc) => self.push(*doc),
             Command::Pull => self.pull(cursor),
             Command::Asks => Ok(()),
         };
-        match done {
-            Err(e) if fatal(&e) => Err(e),
-            Err(e) => {
-                say(format_args!(
-                    "stepanova: sync: {command:?}: {e:#}"
-                ));
-                Ok(())
-            },
-            Ok(()) => Ok(()),
+        let Err(e) = done else {
+            return Ok(());
+        };
+        if fatal(&e) {
+            return Err(e);
         }
+        say(format_args!(
+            "stepanova: sync: {command:?}: {e:#}"
+        ));
+        let doc = match &command {
+            Command::Delete(doc) | Command::Push(doc) => Some(*doc),
+            Command::Asks | Command::Pull => None,
+        };
+        left.why
+            .get_or_insert_with(|| (doc, told(&e)));
+        if passing(&e) {
+            left.commands.insert(command);
+        }
+        Ok(())
     }
 
     /// Takes back every question the store lists to take back, then asks
@@ -823,9 +874,10 @@ impl Mirror {
 
     /// Pulls what changed on the server after sequence `cursor`, then moves
     /// the cursor past it. A document that cannot be taken is logged and
-    /// passed over, until it changes again; if the server is lost midway,
-    /// or refuses the device, the pass fails there, to be tried again, and
-    /// the cursor stays.
+    /// passed over, until it changes again; if the server cannot send one
+    /// for now, the rest are taken, and the pull fails with the cursor where
+    /// it was, to be tried again, as it does at once if the server is lost
+    /// midway or refuses the device.
     fn pull(&self, cursor: &mut u64) -> Result<()> {
         let request = Request::Feed {
             since: *cursor,
@@ -834,17 +886,22 @@ impl Mirror {
         let Response::Feed { items, next } = self.remote.ask(request)? else {
             bail!("The server sent no feed.");
         };
+        let mut late = None;
         let fell = latest(items)
             .into_iter()
             .filter(|(_, latest)| !latest.deleted)
             .find_map(|(doc, latest)| match self.take(doc, latest) {
                 Err(e) if fatal(&e) => Some(e),
+                Err(e) if passing(&e) => {
+                    late.get_or_insert(e);
+                    None
+                },
                 taken => {
                     self.filed(doc, taken);
                     None
                 },
             });
-        if let Some(e) = fell {
+        if let Some(e) = fell.or(late) {
             return Err(e);
         }
         if next != *cursor {
@@ -1129,14 +1186,21 @@ fn wait(
     }
 }
 
-/// Whether `e` ends a pass: the server or the store is lost, or the server
-/// takes nothing from the device until it is allowed again.
 /// Whether `e` ends a pass, the work it had left kept for the next: the
-/// server lost, refusing the device, or failing itself; or the store gone.
+/// server lost, refusing the device, or out of room for anything; or the
+/// store gone.
 fn fatal(e: &Error) -> bool {
     let denied = again(e) == Some(Again::Allowed);
-    let failing = e.is::<Failing>();
-    lost(e) || denied || failing || e.is::<Gone>()
+    let full = e
+        .downcast_ref::<Failing>()
+        .is_some_and(|failing| failing.0 == FULL);
+    lost(e) || denied || full || e.is::<Gone>()
+}
+
+/// Whether what failed with `e` is worth trying again as it is: the server
+/// failed itself, or cannot take it for now.
+fn passing(e: &Error) -> bool {
+    e.is::<Failing>() || again(e) == Some(Again::Later)
 }
 
 /// What `items` say of each document, folded to the latest.
@@ -1237,6 +1301,7 @@ pub(crate) fn pair(
 mod test {
     use super::*;
 
+    use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
 
     use crate::os::net::UNTRUSTED;
@@ -1770,11 +1835,19 @@ mod test {
     }
 
     #[test]
-    fn a_server_failing_itself_ends_the_pass() {
+    fn only_a_server_out_of_room_ends_a_pass_by_failing() {
+        let [failing, full] = [500, FULL].map(|code| Failing(code).into());
         assert!(
-            fatal(&Failing(500).into()),
-            "its work kept for the next"
+            !fatal(&failing) && passing(&failing),
+            "the rest go on"
         );
+        assert!(fatal(&full), "nothing else would fit");
+        let later: Error = Refused {
+            again: Again::Later,
+            why: "Busy.".into(),
+        }
+        .into();
+        assert!(!fatal(&later) && passing(&later));
     }
 
     #[test]
@@ -2299,35 +2372,30 @@ mod test {
         let mirror = mirrored(&base, &tasks, device);
         let mut cursor = 0;
         passed(&mirror, &[Command::Push(doc)], &mut cursor).unwrap();
-        passed(&mirror, &[Command::Pull], &mut cursor).unwrap();
         let end = cursor;
-        let pulled = |read: u16| {
+        assert!(end > 0, "a push reads the feed up to its end");
+        let elder = PROTOCOL.1 - 1;
+        tasks
+            .send(Task::Pulled(end, elder))
+            .unwrap();
+        let read = |under: u16| {
             let mirror = Mirror {
-                read: Cell::new(read),
+                read: Cell::new(under),
                 ..mirrored(&base, &tasks, device)
             };
-            let mut cursor = 1000;
-            passed(&mirror, &[Command::Pull], &mut cursor).unwrap();
-            cursor
+            passed(&mirror, &[Command::Pull], &mut end.clone()).unwrap();
+            let (resumed, _) = ask(&tasks, Task::Resume)
+                .unwrap()
+                .unwrap();
+            resumed
         };
         assert_eq!(
-            pulled(PROTOCOL.1),
-            1000,
-            "read on from where it was"
+            read(PROTOCOL.1),
+            (end, elder),
+            "read on, to nothing"
         );
-        assert_eq!(
-            pulled(PROTOCOL.1 - 1),
-            end,
-            "read again from the start"
-        );
-        let resume = ask(&tasks, Task::Resume)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            resume.0,
-            (end, PROTOCOL.1),
-            "as read, and under what"
-        );
+        let again = (end, PROTOCOL.1);
+        assert_eq!(read(elder), again, "read again from the start");
         drop((mirror, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
@@ -2358,6 +2426,121 @@ mod test {
             "the server's own"
         );
         drop((ports, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Copies directory `from`, and all in it, to `to`.
+    fn copied(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        fs::read_dir(from)
+            .unwrap()
+            .map(Result::unwrap)
+            .for_each(|entry| {
+                let into = to.join(entry.file_name());
+                match entry.path().is_dir() {
+                    true => copied(&entry.path(), &into),
+                    false => drop(fs::copy(entry.path(), into).unwrap()),
+                }
+            });
+    }
+
+    #[test]
+    fn a_server_restored_from_a_backup_takes_all_it_lost_again() {
+        let dir = scratch("setback");
+        let (_first, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (old, png) = written(&tasks, "Old", letter(1));
+        let mut mirror = mirrored(&base, &tasks, device);
+        let mut cursor = 0;
+        passed(&mirror, &[Command::Push(old)], &mut cursor).unwrap();
+        copied(&dir.join("server"), &dir.join("backup"));
+        let (new, _) = written(&tasks, "New", letter(2));
+        (2..5).for_each(|seq| {
+            draw(&tasks, old, (seq, png));
+            let pushes = [Command::Push(old), Command::Push(new)];
+            passed(&mirror, &pushes, &mut cursor).unwrap();
+        });
+        fs::remove_file(dir.join("backup/LOCK")).unwrap();
+        let (second, base) = served(&dir.join("backup"));
+        assert!(
+            held(&second, new).is_none(),
+            "written since the backup"
+        );
+        mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Pull], &mut cursor).unwrap();
+        [old, new]
+            .into_iter()
+            .for_each(|doc| {
+                assert!(outbox(&tasks, doc).is_none(), "nothing waits");
+                assert!(held(&second, doc).is_some());
+            });
+        let before = held(&second, old);
+        draw(&tasks, old, (5, png));
+        passed(&mirror, &[Command::Push(old)], &mut cursor).unwrap();
+        assert_ne!(
+            held(&second, old),
+            before,
+            "and what is new after"
+        );
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_note_the_server_cannot_take_for_now_waits_alone() {
+        let dir = scratch("stuck");
+        let (service, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (sick, _) = written(&tasks, "Sick", letter(1));
+        let (well, _) = written(&tasks, "Well", letter(2));
+        let head = outbox(&tasks, sick)
+            .unwrap()
+            .head
+            .to_string();
+        let blocked = dir
+            .join("server/objects")
+            .join(&head[..2]);
+        let mode = |m| fs::set_permissions(&blocked, Permissions::from_mode(m));
+        fs::create_dir_all(&blocked).unwrap();
+        mode(0o500).unwrap();
+        let (reports, heard) = channel();
+        let remote = Remote::new(&base);
+        let mirror = Mirror::new(remote, tasks.clone(), reports, device);
+        let pushes = [sick, well]
+            .map(Command::Push)
+            .into();
+        let pace = &mut Pace::default();
+        let left = mirror
+            .pass(&pushes, &mut 0, pace)
+            .unwrap();
+        assert!(
+            held(&service, well).is_some(),
+            "the other is backed up"
+        );
+        assert_eq!(
+            left.commands,
+            [Command::Push(sick)].into(),
+            "kept"
+        );
+        let told = |report: &Report| match report {
+            Report::Stuck(doc, why) => Some((*doc, why.clone())),
+            Report::Synced(..) => panic!("not all is synced"),
+            _ => None,
+        };
+        let stuck = heard
+            .try_iter()
+            .find_map(|report| told(&report));
+        let why = "The server failed (500).".to_owned();
+        assert_eq!(stuck, Some((Some(sick), why)));
+        mode(0o700).unwrap();
+        let left = mirror
+            .pass(&left.commands, &mut 0, pace)
+            .unwrap();
+        assert!(left.commands.is_empty());
+        assert!(held(&service, sick).is_some(), "once it can");
+        drop((mirror, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
     }

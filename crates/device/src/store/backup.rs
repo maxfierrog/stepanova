@@ -335,11 +335,20 @@ impl Store {
     }
 
     /// Records `server` as the server the device syncs with. If it is a
-    /// new one, nothing counts as acknowledged any more and the feed is
-    /// read from the start: returns every document to push again.
-    pub(super) fn serve(&self, server: DeviceID) -> Result<Option<Vec<DocID>>> {
+    /// new one, or went `back` to an earlier state, nothing counts as
+    /// acknowledged any more and the feed is read from the start: returns
+    /// every document to push again.
+    pub(super) fn serve(
+        &self,
+        server: DeviceID,
+        back: bool,
+    ) -> Result<Option<Vec<DocID>>> {
         let path = self.root.join(SERVED);
-        if fs::read(&path).ok().as_deref() == Some(server.bytes().as_slice()) {
+        let known = match fs::read(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            read => read? == server.bytes(),
+        };
+        if known && !back {
             return Ok(None);
         }
         let docs: Vec<DocID> = self

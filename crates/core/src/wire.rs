@@ -59,6 +59,8 @@ pub const PORT: u16 = 7830;
 
 /// The hello's tag for the version of the build saying it.
 const VERSION: u16 = 2;
+/// The hello's tag for the last sequence of the server's feed.
+const TAIL: u16 = 4;
 
 /// How an address names a server reached over TLS, as every server is.
 const SECURE: &str = "https://";
@@ -302,6 +304,10 @@ pub struct Hello {
     pub version: String,
     /// Where its source is.
     pub source: String,
+    /// The last sequence of a server's feed, if it says: one below what a
+    /// device read up to tells that the server was put back to an earlier
+    /// state.
+    pub tail: Option<u64>,
     /// Who it is.
     pub device: DeviceID,
 }
@@ -409,6 +415,7 @@ impl Hello {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             source: SOURCE.to_owned(),
             protocol: PROTOCOL,
+            tail: None,
             device,
         }
     }
@@ -941,6 +948,10 @@ impl Encode for Hello {
             true => Ext::default(),
             false => Ext::default().with(VERSION, version),
         };
+        let ext = match self.tail {
+            Some(tail) => ext.with(TAIL, tail.to_le_bytes().to_vec()),
+            None => ext,
+        };
         w.put(&ext);
     }
 }
@@ -964,17 +975,22 @@ impl Decode for Hello {
             .filter_map(|(kind, schema)| Some((Kind::from_byte(kind)?, schema)))
             .collect();
         let source = r.str()?;
-        let version = r
-            .get::<Ext>()?
+        let ext = r.get::<Ext>()?;
+        let version = ext
             .get(VERSION)
             .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
             .unwrap_or_default();
+        let tail = ext
+            .get(TAIL)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u64::from_le_bytes);
         Ok(Hello {
             device: DeviceID::new(raw),
             protocol,
             schemas,
             version,
             source,
+            tail,
         })
     }
 }
@@ -1114,6 +1130,7 @@ mod test {
             device: DeviceID::new([7; 16]),
             source: "https://example.org/source".into(),
             version: String::new(),
+            tail: Some(300),
             protocol,
             schemas,
         }

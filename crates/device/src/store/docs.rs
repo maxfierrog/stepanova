@@ -178,11 +178,12 @@ pub(crate) enum Task {
     Forget(DocID),
     /// Records that the server says it is `server`, answering on `reply`
     /// with every document to push again if it is not the server the
-    /// device last synced with: then nothing counts as acknowledged, and
-    /// the feed is read from the start.
+    /// device last synced with, or went `back` to an earlier state: then
+    /// nothing counts as acknowledged, and the feed is read from the start.
     Serve {
         reply: Reply<Option<Vec<DocID>>>,
         server: DeviceID,
+        back: bool,
     },
     /// Replaces the device's profile.
     Profile(Profile),
@@ -598,7 +599,11 @@ impl Store {
                 ticket,
             } => reply.send(self.hold(ticket, &objects)),
             Task::Forget(doc) => self.deleting(doc, false),
-            Task::Serve { reply, server } => reply.send(self.serve(server)),
+            Task::Serve {
+                reply,
+                server,
+                back,
+            } => reply.send(self.serve(server, back)),
             Task::Entry { doc, changes } => self.change(doc, &changes),
             Task::Stamp {
                 reply,

@@ -430,6 +430,7 @@ fn message() -> impl Strategy<Value = Message> {
                 schemas: vec![(Kind::Tree, pick), (Kind::Head, 1)],
                 protocol: (fields, fields.saturating_add(1)),
                 device: DeviceID::new(id),
+                version: text.clone(),
                 source: text.clone(),
             };
             let items = vec![

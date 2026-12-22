@@ -418,12 +418,12 @@ impl App {
                 self.reach(reach);
                 None
             },
-            Report::Synced(key) => {
+            Report::Synced(key, version) => {
                 let time = clock::now().time(self.settings.clock());
                 let print = key.as_ref().map(Hash::fingerprint);
                 self.settings
                     .server()
-                    .synced(print, time);
+                    .synced((print, version), time);
                 None
             },
             Report::Queried(query, answer) => self.heard(query, answer),
@@ -770,7 +770,7 @@ impl App {
             | Report::Backing(..)
             | Report::Queried(..)
             | Report::Saving(..)
-            | Report::Synced(_)
+            | Report::Synced(..)
             | Report::Link(_)
             | Report::Quit => false,
         }
@@ -2035,7 +2035,7 @@ mod test {
             .choose(select::Id::Done, &app.ports);
         let reports = [
             Report::Link(Reach::Up),
-            Report::Synced(None),
+            Report::Synced(None, String::new()),
             Report::Queried(Query::Tiers(0), Err("Offline".into())),
             Report::Queried(
                 Query::Search("outer".into()),

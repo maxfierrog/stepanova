@@ -52,6 +52,9 @@ pub const MESSAGES: &str = "/v1/message";
 /// The port a server answers on unless told otherwise.
 pub const PORT: u16 = 7830;
 
+/// The hello's tag for the version of the build saying it.
+const VERSION: u16 = 2;
+
 /// How an address names a server reached over TLS, as every server is.
 const SECURE: &str = "https://";
 /// How an address names a server reached in the clear: only one typed so.
@@ -295,6 +298,8 @@ pub struct Hello {
     pub schemas: Vec<(Kind, u8)>,
     /// The protocols it speaks, oldest to newest.
     pub protocol: (u16, u16),
+    /// The version of the build saying it, if it says: empty if not.
+    pub version: String,
     /// Where its source is.
     pub source: String,
     /// Who it is.
@@ -401,6 +406,7 @@ impl Hello {
                 (Kind::Tree, Tree::SCHEMA),
                 (Kind::Head, Head::SCHEMA),
             ],
+            version: env!("CARGO_PKG_VERSION").to_owned(),
             source: source.to_owned(),
             protocol: PROTOCOL,
             device,
@@ -923,7 +929,12 @@ impl Encode for Hello {
                 w.uint(u64::from(*schema));
             });
         w.str(&self.source);
-        w.put(&Ext::default());
+        let version = self.version.as_bytes().to_vec();
+        let ext = match version.is_empty() {
+            true => Ext::default(),
+            false => Ext::default().with(VERSION, version),
+        };
+        w.put(&ext);
     }
 }
 
@@ -946,11 +957,16 @@ impl Decode for Hello {
             .filter_map(|(kind, schema)| Some((Kind::from_byte(kind)?, schema)))
             .collect();
         let source = r.str()?;
-        r.get::<Ext>()?;
+        let version = r
+            .get::<Ext>()?
+            .get(VERSION)
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .unwrap_or_default();
         Ok(Hello {
             device: DeviceID::new(raw),
             protocol,
             schemas,
+            version,
             source,
         })
     }
@@ -1087,6 +1103,7 @@ mod test {
         Hello {
             device: DeviceID::new([7; 16]),
             source: "https://example.org/source".into(),
+            version: String::new(),
             protocol,
             schemas,
         }

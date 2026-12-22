@@ -449,7 +449,8 @@ impl Mirror {
         pick(|command| matches!(command, Command::Delete(_)))
             .chain(pick(|command| matches!(command, Command::Pull)))
             .try_for_each(|command| self.perform(command, cursor))?;
-        self.tell(Report::Synced(self.remote.key()));
+        let version = theirs.version.clone();
+        self.tell(Report::Synced(self.remote.key(), version));
         Ok(())
     }
 
@@ -1731,7 +1732,7 @@ mod test {
         let early: Vec<Report> = answers
             .try_iter()
             .filter(|report| {
-                !matches!(report, Report::Synced(_) | Report::Link(_))
+                !matches!(report, Report::Synced(..) | Report::Link(_))
             })
             .collect();
         let waits = |report: &Report| match report {
@@ -2115,8 +2116,16 @@ mod test {
         passed(&mirror, &[], &mut 0).unwrap();
         let synced = heard
             .try_iter()
-            .any(|report| matches!(report, Report::Synced(_)));
-        assert!(synced, "a pass done says so");
+            .any(|report| match report {
+                Report::Synced(_, version) => {
+                    version == env!("CARGO_PKG_VERSION")
+                },
+                _ => false,
+            });
+        assert!(
+            synced,
+            "a pass done says so, and the server's version"
+        );
         drop((mirror, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();

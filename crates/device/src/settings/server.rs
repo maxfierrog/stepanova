@@ -99,7 +99,7 @@ pub(crate) enum Pairing {
 /// certificate's fingerprint and when the device last synced with it, if
 /// it has.
 pub(crate) struct Server {
-    synced: Option<(Option<String>, String)>,
+    synced: Option<(Option<String>, String, String)>,
     paired: Option<(Address, String)>,
     undo: Option<(Address, String)>,
     addresses: Vec<Address>,
@@ -149,10 +149,14 @@ impl Server {
     }
 
     /// Takes that the device synced with the server at `time`, as the
-    /// clock reads it, the server trusted by the certificate whose
-    /// fingerprint is `print`, over TLS.
-    pub(crate) fn synced(&mut self, print: Option<String>, time: String) {
-        self.synced = Some((print, time));
+    /// clock reads it: the server trusted by the certificate whose
+    /// fingerprint is `print`, over TLS, at `version`, if it said.
+    pub(crate) fn synced(
+        &mut self,
+        (print, version): (Option<String>, String),
+        time: String,
+    ) {
+        self.synced = Some((print, version, time));
     }
 
     /// Leaves the pane: the keyboard goes down, and Unpair can no longer
@@ -390,7 +394,7 @@ impl Server {
     {
         let pane = I::from(Id::Code);
         let line = match (&self.synced, &self.reach) {
-            (Some((_, time)), Reach::Up) => format!("Synced {time}"),
+            (Some((_, _, time)), Reach::Up) => format!("Synced {time}"),
             (_, reach) => said(reach).to_owned(),
         };
         let up = self.reach == Reach::Up;
@@ -405,13 +409,15 @@ impl Server {
         );
         let top = rule(scene, pane, (y + 103, right));
         let address = address.authority();
-        let print = self
-            .synced
-            .as_ref()
-            .and_then(|(print, _)| print.clone());
+        let (print, version) = match &self.synced {
+            Some((print, version, _)) => (print.as_deref(), version.as_str()),
+            None => (None, ""),
+        };
+        let version = (!version.is_empty()).then_some(version);
         let rows = [
             ("Address", Some(address.as_str())),
-            ("Fingerprint", print.as_deref()),
+            ("Version", version),
+            ("Fingerprint", print),
         ];
         let rows = rows
             .into_iter()

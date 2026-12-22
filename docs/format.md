@@ -1199,9 +1199,13 @@ names the question as the model read it (Server store, Contexts).
 | high    | `uint16`             | newest protocol spoken         |
 | schemas | `[uint8, uint8]`     | kind byte, newest schema       |
 | source  | `str`                | where the sender's source is   |
-| ext     | `ext`                | no defined tags; dropped       |
+| ext     | `ext`                | tag 2: the build's version     |
 
 A schema entry whose kind byte is not a `Kind` this build knows is skipped.
+The version (tag 2, UTF-8, such as `0.1.0`) is the saying build's; it is
+not critical, so a build that does not know it drops it, and a hello
+without it reads as saying none. The device shows the server's under
+Settings, Server.
 
 `wire::PROTOCOL` is (2, 3). Its newest protocol is bumped with each new
 request, response, item or refusal, and a side sends one only if the

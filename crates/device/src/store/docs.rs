@@ -192,6 +192,9 @@ pub(crate) enum Task {
     Unpair,
     /// Pins the fingerprint of the certificate the server showed first.
     Pin(Hash),
+    /// Answers on the reply with how many documents have something the
+    /// server has yet to take.
+    Waiting(Reply<usize>),
     /// Answers on the reply with where backing up resumes: the sequence of
     /// the feed pulled up to and the protocol it was read under, and the
     /// documents deleted that the server has yet to take as such.
@@ -587,6 +590,7 @@ impl Store {
             Task::Resume(reply) => reply.send(Ok(self.resume())),
             Task::Unpair => self.unpair(),
             Task::Pin(key) => self.pin(key),
+            Task::Waiting(reply) => reply.send(Ok(self.waiting())),
             Task::Hold {
                 objects,
                 reply,

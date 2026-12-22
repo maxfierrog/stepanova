@@ -749,6 +749,7 @@ mod test {
         let over = service.handle(Request::Ask(ask(b"over")));
         let failed = Response::Job(JobState::Failed(SPENT.into()));
         assert_eq!(over, failed, "past it");
+        settled(&service, Hash::of(b"under"));
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -424,6 +424,7 @@ impl App {
                 self.settings
                     .server()
                     .synced((print, version), time);
+                self.fill();
                 None
             },
             Report::Queried(query, answer) => self.heard(query, answer),
@@ -802,6 +803,12 @@ impl App {
         if self.settings.measuring() {
             let footprint = self.ports.footprint();
             self.settings.measured(footprint);
+        }
+        if self.settings.counting() {
+            let waiting = self.ports.waiting();
+            self.settings
+                .server()
+                .waiting(waiting);
         }
     }
 

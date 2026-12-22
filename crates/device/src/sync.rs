@@ -2631,6 +2631,26 @@ mod test {
     }
 
     #[test]
+    fn a_document_waits_to_be_sent_until_the_server_takes_it() {
+        let dir = scratch("waiting");
+        let (_service, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, _) = written(&tasks, "Waiting", letter(1));
+        let waiting = || {
+            ask(&tasks, Task::Waiting)
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(waiting(), 1, "never sent");
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        assert_eq!(waiting(), 0, "taken");
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn an_acknowledgement_told_twice_skips_no_version() {
         let dir = scratch("twice");
         let (_service, base) = served(&dir.join("server"));

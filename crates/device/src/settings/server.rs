@@ -104,6 +104,7 @@ pub(crate) struct Server {
     undo: Option<(Address, String)>,
     addresses: Vec<Address>,
     said: Option<String>,
+    waiting: Option<usize>,
     addressing: bool,
     typing: Typing,
     chosen: usize,
@@ -133,6 +134,7 @@ impl Server {
             typed: String::new(),
             code: String::new(),
             addressing: false,
+            waiting: None,
             synced: None,
             reach: Reach::Down,
             said: None,
@@ -157,6 +159,12 @@ impl Server {
         time: String,
     ) {
         self.synced = Some((print, version, time));
+    }
+
+    /// Takes how many documents have something the server has yet to
+    /// take, if the store could tell.
+    pub(crate) fn waiting(&mut self, waiting: Option<usize>) {
+        self.waiting = waiting;
     }
 
     /// Leaves the pane: the keyboard goes down, and Unpair can no longer
@@ -414,10 +422,18 @@ impl Server {
             None => (None, ""),
         };
         let version = (!version.is_empty()).then_some(version);
+        let waiting = self
+            .waiting
+            .map(|waiting| match waiting {
+                0 => "Nothing to send".to_owned(),
+                1 => "1 document to send".to_owned(),
+                n => format!("{n} documents to send"),
+            });
         let rows = [
             ("Address", Some(address.as_str())),
             ("Version", version),
             ("Fingerprint", print),
+            ("Waiting", waiting.as_deref()),
         ];
         let rows = rows
             .into_iter()

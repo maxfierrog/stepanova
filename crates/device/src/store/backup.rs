@@ -199,6 +199,17 @@ impl Store {
         }
     }
 
+    /// How many documents have something the server has yet to take.
+    pub(super) fn waiting(&self) -> usize {
+        self.catalog()
+            .iter()
+            .filter(|(doc, meta)| {
+                self.refs(*doc)
+                    .is_ok_and(|refs| owes(&refs, meta))
+            })
+            .count()
+    }
+
     /// Where backing up resumes: the sequence of the feed pulled up to,
     /// and the documents deleted that the server has yet to take as such.
     pub(super) fn resume(&self) -> ((u64, u16), Vec<DocID>) {
@@ -373,6 +384,9 @@ impl Store {
     pub(super) fn outbox(&self, doc: DocID) -> Result<Option<Outbox>> {
         let refs = self.refs(doc)?;
         let meta = self.entry(doc)?;
+        if !owes(&refs, &meta) {
+            return Ok(None);
+        }
         let card = meta.card();
         let synced = meta.synced.as_ref();
         let fields =
@@ -386,9 +400,6 @@ impl Store {
                 .to_vec(),
             true => Vec::new(),
         };
-        if refs.base == Some(refs.head) && fields == 0 && mints.is_empty() {
-            return Ok(None);
-        }
         let mut hashes = self.chain(&refs)?;
         iter::once(refs.head)
             .chain(mints.iter().map(|mint| mint.head))
@@ -535,6 +546,18 @@ pub(super) fn merged(
         ..meta
     }
 }
+/// Whether the document `meta` describes, at `refs`, has something the
+/// server has yet to take: a head it does not hold, card fields changed
+/// since it took the card, or versions it has not taken.
+fn owes(refs: &Refs, meta: &Meta) -> bool {
+    let synced = meta.synced.as_ref();
+    let card = meta.card();
+    let fields = synced.map_or(Card::ALL, |synced| synced.card.differs(&card));
+    let sent = synced.map_or(0, |synced| synced.mints as usize);
+    let unsent = !meta.unread() && meta.mints.len() > sent;
+    refs.base != Some(refs.head) || fields != 0 || unsent
+}
+
 /// Removes the files staged among `objects`, which were not adopted.
 pub(crate) fn discard(objects: Vec<(Hash, Kept)>) {
     objects

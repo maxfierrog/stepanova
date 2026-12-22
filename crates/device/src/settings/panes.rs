@@ -153,6 +153,11 @@ impl Settings {
         }
     }
 
+    /// Whether the shown pane counts what waits to be sent: Server does.
+    pub(crate) fn counting(&self) -> bool {
+        self.group == Group::Server
+    }
+
     /// Whether the shown pane needs the store's footprint: Storage does.
     pub(crate) fn measuring(&self) -> bool {
         self.group == Group::Storage

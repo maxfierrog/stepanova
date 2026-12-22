@@ -384,6 +384,12 @@ impl Ports {
         self.back(Command::Asks);
     }
 
+    /// How many documents have something the server has yet to take, if
+    /// the store could tell.
+    pub(crate) fn waiting(&self) -> Option<usize> {
+        self.ask(Task::Waiting)
+    }
+
     /// Deletes `doc` for good.
     pub(crate) fn delete(&self, doc: DocID) {
         self.keep(Task::Delete { doc });

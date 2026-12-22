@@ -8,11 +8,7 @@
 //! of the certificate's bytes.
 
 use std::fs;
-use std::fs::File;
-use std::fs::OpenOptions;
 use std::io::ErrorKind;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,6 +22,7 @@ use rustls::pki_types::CertificateDer;
 use rustls::pki_types::PrivateKeyDer;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use stepanova_core::hash::Hash;
+use stepanova_core::objects::replace;
 
 /* CONSTANTS */
 
@@ -79,29 +76,9 @@ fn made(dir: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
     let made = generate_simple_self_signed(vec!["stepanova".into()])?;
     let key = made.key_pair.serialize_der();
     let certificate = made.cert.der().to_vec();
-    kept_as(&dir.join(KEY), &key)?;
-    kept_as(&dir.join(CERTIFICATE), &certificate)?;
+    replace(&dir.join(KEY), &key)?;
+    replace(&dir.join(CERTIFICATE), &certificate)?;
     Ok((certificate, key))
-}
-
-/// Writes `bytes` to `path` whole or not at all, readable by its owner
-/// alone.
-fn kept_as(path: &Path, bytes: &[u8]) -> Result<()> {
-    let written = path.with_extension("tmp");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&written)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(&written, path)?;
-    let dir = path
-        .parent()
-        .unwrap_or(Path::new("."));
-    File::open(dir)?.sync_all()?;
-    Ok(())
 }
 
 #[cfg(test)]

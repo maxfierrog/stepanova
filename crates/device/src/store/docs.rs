@@ -45,6 +45,8 @@ use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::objects::Objects;
+use stepanova_core::objects::identity;
+use stepanova_core::objects::replace;
 use stepanova_core::portal::Buffer;
 use stepanova_core::profile::Profile;
 use stepanova_core::version;
@@ -63,7 +65,6 @@ use std::fs;
 use std::fs::File;
 use std::io;
 use std::io::ErrorKind;
-use std::io::Write;
 use std::iter;
 use std::mem;
 use std::ops::RangeInclusive;
@@ -82,7 +83,6 @@ use crate::os::device;
 use crate::os::device::Disk;
 use crate::os::log::say;
 use crate::os::map::Map;
-use crate::os::random;
 use crate::os::random::fresh;
 use crate::store::asks::Questions;
 use crate::store::backup::Acked;
@@ -363,7 +363,9 @@ impl Store {
             bail!("Another Stepanova is using {}.", root.display());
         }
         format(root)?;
-        let device = device(root)?;
+        let path = root.join("device");
+        let device = identity(&path)
+            .with_context(|| format!("No identity in {}.", path.display()))?;
         let objects = Objects::open(&root.join("objects"))?;
         let mut store = Self {
             journals: HashMap::new(),
@@ -647,7 +649,7 @@ impl Store {
             },
             Task::Profile(profile) => {
                 let path = self.root.join("profile");
-                sealed(&profile).and_then(|bytes| replace(&path, &bytes))
+                sealed(&profile).and_then(|bytes| Ok(replace(&path, &bytes)?))
             },
             Task::Passcode(code) => self.lock(code),
             Task::Outbox { reply, doc } => reply.send(self.outbox(doc)),
@@ -669,7 +671,7 @@ impl Store {
             Task::Buffer(buffer) => {
                 self.held = named(&buffer);
                 let path = self.root.join("buffer");
-                sealed(&buffer).and_then(|bytes| replace(&path, &bytes))
+                sealed(&buffer).and_then(|bytes| Ok(replace(&path, &bytes)?))
             },
             Task::Put { reply, bytes } => {
                 let put = self.objects.put(&bytes);
@@ -1028,7 +1030,10 @@ impl Store {
 
     /// Points `doc` at `refs`, durably.
     pub(super) fn point(&self, doc: DocID, refs: &Refs) -> Result<()> {
-        replace(&self.dir(doc).join(REFS), &sealed(refs)?)
+        Ok(replace(
+            &self.dir(doc).join(REFS),
+            &sealed(refs)?,
+        )?)
     }
 
     /// The catalog entry of `doc`, as stored.
@@ -1039,7 +1044,10 @@ impl Store {
 
     /// Files `meta` as the catalog entry of `doc`, durably.
     pub(super) fn file(&self, doc: DocID, meta: &Meta) -> Result<()> {
-        replace(&self.dir(doc).join(META), &sealed(meta)?)
+        Ok(replace(
+            &self.dir(doc).join(META),
+            &sealed(meta)?,
+        )?)
     }
 
     /// Keeps `code` as the passcode the tablet asks for, or none.
@@ -1049,7 +1057,7 @@ impl Store {
             fs::remove_file(&path)?;
             return Ok(File::open(&self.root)?.sync_all()?);
         };
-        replace(&path, code.text().as_bytes())
+        Ok(replace(&path, code.text().as_bytes())?)
     }
 
     /// The root file `name`, sealed, as kept, or the default if there is
@@ -1116,7 +1124,7 @@ impl Store {
             .iter()
             .map(|item| format!("{item}\n"))
             .collect();
-        replace(&self.root.join(name), lines.as_bytes())
+        Ok(replace(&self.root.join(name), lines.as_bytes())?)
     }
 
     /// Sweeps if anything may have come loose since the last sweep, saying
@@ -1279,14 +1287,14 @@ fn format(root: &Path) -> Result<()> {
                 .clone()
                 .any(|r| found == line(r)) =>
         {
-            replace(&path, expected.as_bytes())
+            Ok(replace(&path, expected.as_bytes())?)
         },
         Ok(found) => bail!(
             "Store {} is {found:?}, not {expected:?}.",
             root.display()
         ),
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            replace(&path, expected.as_bytes())
+            Ok(replace(&path, expected.as_bytes())?)
         },
         Err(e) => bail!(
             "Store {} FORMAT is unreadable: {e}.",
@@ -1311,28 +1319,6 @@ pub(super) fn sealed<T: Object>(value: &T) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The identity the device keeps in `root`, made at random the first
-/// time. It is made only when none was ever written: one that cannot be
-/// read fails, rather than give the device a new name its server does
-/// not know.
-fn device(root: &Path) -> Result<DeviceID> {
-    let path = root.join("device");
-    match fs::read(&path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => {},
-        Err(e) => bail!("{} cannot be read: {e}", path.display()),
-        Ok(bytes) => {
-            let raw: [u8; 16] = bytes
-                .try_into()
-                .ok()
-                .context("The device file is malformed.")?;
-            return Ok(DeviceID::new(raw));
-        },
-    }
-    let raw = random::bytes();
-    replace(&path, &raw)?;
-    Ok(DeviceID::new(raw))
-}
-
 /// What the entries of `buffer` name, for sweeps to keep.
 fn named(buffer: &Buffer) -> Vec<Named> {
     buffer
@@ -1340,25 +1326,6 @@ fn named(buffer: &Buffer) -> Vec<Named> {
         .iter()
         .flat_map(Tree::named)
         .collect()
-}
-
-pub(super) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    let written = File::create(&tmp)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written?;
-    let dir = path
-        .parent()
-        .unwrap_or(Path::new("."));
-    File::open(dir)?.sync_all()?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1418,22 +1385,6 @@ mod test {
     use crate::ui::ink::Width;
     use crate::ui::viewport::Viewport;
     use stepanova_core::color::Color;
-
-    #[test]
-    fn the_device_identity_is_never_made_anew_for_a_read_that_fails() {
-        let root = root("identity");
-        fs::create_dir_all(&root).unwrap();
-        let first = device(&root).unwrap();
-        assert_eq!(device(&root).unwrap(), first, "kept");
-        let path = root.join("device");
-        let mode = |m| fs::set_permissions(&path, Permissions::from_mode(m));
-        mode(0o000).unwrap();
-        let unread = device(&root);
-        mode(0o600).unwrap();
-        assert!(unread.is_err(), "not made anew");
-        assert_eq!(device(&root).unwrap(), first, "still the same");
-        fs::remove_dir_all(root).unwrap();
-    }
 
     fn root(name: &str) -> PathBuf {
         let dir =

@@ -6,19 +6,26 @@
 //! place, sync the directory), and writing an object twice is harmless.
 //! An object too large to hold in memory is staged instead: streamed into
 //! a temporary file, hashed as it is written, and adopted into place
-//! later by whoever owns the objects. This is the only file I/O in `core`.
+//! later by whoever owns the objects. Beside them, the files the device and
+//! the server each keep whole, their identities among them. This is the only
+//! file I/O in `core`.
 
 use std::fs;
 use std::fs::File;
+use std::fs::OpenOptions;
 use std::fs::Permissions;
 use std::io;
+use std::io::ErrorKind;
+use std::io::Read;
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use crate::hash::DeviceID;
 use crate::hash::Hash;
 
 /* CONSTANTS */
@@ -67,22 +74,12 @@ impl Objects {
             File::open(shard)?.sync_all()?;
             return Ok(hash);
         }
-        if !shard.exists() {
-            fs::create_dir_all(shard)?;
-            File::open(&self.root)?.sync_all()?;
+        let staged = self.stage(hash, &mut &bytes[..])?;
+        let kept = self.adopt(&hash, &staged);
+        if kept.is_err() {
+            let _ = fs::remove_file(&staged);
         }
-        let n = WRITES.fetch_add(1, Ordering::Relaxed);
-        let tmp = self
-            .root
-            .join("tmp")
-            .join(format!("{hash}.{n}"));
-        let written = write(&tmp, bytes).and_then(|()| fs::rename(&tmp, &path));
-        if written.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        written?;
-        File::open(shard)?.sync_all()?;
-        Ok(hash)
+        kept.map(|()| hash)
     }
 
     /// Streams `from` into a temporary file, durably, hashing it as it
@@ -103,6 +100,7 @@ impl Objects {
             let mut hasher = blake3::Hasher::new();
             let mut tee = Tee(&mut file, &mut hasher);
             io::copy(from, &mut tee)?;
+            file.set_permissions(Permissions::from_mode(READONLY))?;
             file.sync_all()?;
             Ok(Hash::new(*hasher.finalize().as_bytes()))
         });
@@ -134,7 +132,6 @@ impl Objects {
             fs::create_dir_all(shard)?;
             File::open(&self.root)?.sync_all()?;
         }
-        fs::set_permissions(staged, Permissions::from_mode(READONLY))?;
         fs::rename(staged, &path)?;
         File::open(shard)?.sync_all()
     }
@@ -203,12 +200,53 @@ impl Write for Tee<'_> {
     }
 }
 
-/// Writes `bytes` to a new read-only file at `path`, durably.
-fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = File::create(path)?;
-    file.write_all(bytes)?;
-    file.set_permissions(Permissions::from_mode(READONLY))?;
-    file.sync_all()
+/// Replaces the file at `path` with `bytes`, whole or not at all, durably,
+/// for its owner alone.
+pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    let written = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written?;
+    let dir = path
+        .parent()
+        .unwrap_or(Path::new("."));
+    File::open(dir)?.sync_all()
+}
+
+/// The identity kept at `path`, made at random the first time. It is made
+/// only when none was ever written: one that cannot be read fails, rather
+/// than have whoever knows it by that name take it for another.
+pub fn identity(path: &Path) -> io::Result<DeviceID> {
+    let raw = match fs::read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let raw = random()?;
+            replace(path, &raw)?;
+            raw
+        },
+        read => read?
+            .try_into()
+            .map_err(|_| ErrorKind::InvalidData)?,
+    };
+    Ok(DeviceID::new(raw))
+}
+
+/// `N` bytes from the kernel's random source.
+pub fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -217,6 +255,34 @@ mod test {
 
     use std::env;
     use std::process;
+
+    #[test]
+    fn an_identity_is_never_made_anew_for_a_read_that_fails() {
+        let path = env::temp_dir().join(format!("id-{}", process::id()));
+        let _ = fs::remove_file(&path);
+        let first = identity(&path).unwrap();
+        assert_eq!(identity(&path).unwrap(), first, "kept");
+        let mode = |m| fs::set_permissions(&path, Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        let unread = identity(&path);
+        mode(0o600).unwrap();
+        assert!(unread.is_err(), "not made anew");
+        assert_eq!(identity(&path).unwrap(), first, "still the same");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_nothing_behind() {
+        let root = env::temp_dir().join(format!("failed-{}", process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let objects = Objects::open(&root).unwrap();
+        let shard = objects.path(&Hash::of(b"a"));
+        fs::write(shard.parent().unwrap(), b"in the way").unwrap();
+        assert!(objects.put(b"a").is_err());
+        let left = fs::read_dir(root.join("tmp")).unwrap();
+        assert_eq!(left.count(), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_staged_object_is_adopted_only_if_it_is_what_it_claims() {

@@ -11,8 +11,6 @@
 //! there are too many to try in the time. A server started open answers
 //! every device, paired or not.
 
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -21,6 +19,7 @@ use std::time::UNIX_EPOCH;
 use anyhow::Result;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::Hash;
+use stepanova_core::objects::random;
 use stepanova_core::pairing::LENGTH;
 use stepanova_core::pairing::LETTERS;
 use stepanova_core::pairing::Secret;
@@ -43,7 +42,7 @@ pub const HOLDS: Duration = Duration::from_secs(10 * 60);
 /// server keeping its library in `dir`, running or not.
 pub fn code(dir: &Path) -> Result<String> {
     let mut db = Db::held(dir)?;
-    let code: String = random(LENGTH)?
+    let code: String = random::<LENGTH>()?
         .into_iter()
         .map(|byte| LETTERS[usize::from(byte) % LETTERS.len()] as char)
         .collect();
@@ -72,10 +71,7 @@ impl Service {
         if !proves(proof, secret.asks(device)) {
             return Ok(refused("That is not the code."));
         }
-        let token: String = random(32)?
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let token = Hash::new(random()?).to_string();
         db.pair(device, Hash::of(token.as_bytes()))?;
         Ok(Response::Grant {
             proof: secret.grants(device, &token),
@@ -108,13 +104,6 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
-}
-
-/// `count` random bytes.
-pub(crate) fn random(count: usize) -> Result<Vec<u8>> {
-    let mut bytes = vec![0; count];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes)
 }
 
 #[cfg(test)]

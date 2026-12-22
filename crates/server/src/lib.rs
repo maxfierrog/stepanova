@@ -26,12 +26,10 @@ pub mod tls;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::fs;
 use std::fs::DirBuilder;
 use std::fs::File;
 use std::io;
 use std::io::ErrorKind;
-use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -40,8 +38,8 @@ use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 
+use anyhow::Context;
 use anyhow::Result;
-use anyhow::anyhow;
 use anyhow::bail;
 use rustls::ServerConfig;
 use stepanova_core::codec::open;
@@ -50,6 +48,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::objects::Objects;
+use stepanova_core::objects::identity;
 use stepanova_core::session::Tier;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
@@ -68,7 +67,6 @@ use crate::claude::Completion;
 use crate::claude::Models;
 use crate::db::Db;
 use crate::db::TABLES;
-use crate::pair::random;
 use crate::reply::Formula;
 
 /* CONSTANTS */
@@ -138,7 +136,9 @@ impl Service {
         if lock.try_lock().is_err() {
             bail!("Another server is keeping {}.", dir.display());
         }
-        let id = identity(dir)?;
+        let path = dir.join("id");
+        let id = identity(&path)
+            .with_context(|| format!("No identity in {}.", path.display()))?;
         let db = Db::open(&dir.join(TABLES))?;
         let (tls, key) = tls::kept(dir)?;
         let service = Service {
@@ -450,40 +450,11 @@ fn hex(device: &DeviceID) -> String {
         .collect()
 }
 
-/// The identity the server keeps in `dir`, made at random the first time
-/// and written whole or not at all. It is made only when none was ever
-/// written: one that cannot be read fails, rather than make every device
-/// take the server for a new one and send it everything again.
-fn identity(dir: &Path) -> Result<DeviceID> {
-    let path = dir.join("id");
-    match fs::read(&path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => {},
-        Err(e) => bail!("{} cannot be read: {e}", path.display()),
-        Ok(bytes) => {
-            let raw: [u8; 16] = bytes
-                .try_into()
-                .map_err(|_| anyhow!("The id file is malformed."))?;
-            return Ok(DeviceID::new(raw));
-        },
-    }
-    let raw: [u8; 16] = random(16)?
-        .try_into()
-        .map_err(|_| anyhow!("Too few random bytes."))?;
-    let written = dir.join("id.tmp");
-    let mut file = File::create(&written)?;
-    file.write_all(&raw)?;
-    file.sync_all()?;
-    fs::rename(&written, &path)?;
-    File::open(dir)?.sync_all()?;
-    Ok(DeviceID::new(raw))
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
 
-    use std::fs::Permissions;
-    use std::os::unix::fs::PermissionsExt;
+    use std::fs;
 
     use stepanova_core::glyph::Tree;
 
@@ -535,23 +506,6 @@ mod test {
             .put(Hash::of(&head), &head)
             .unwrap();
         Hash::of(&head)
-    }
-
-    #[test]
-    fn the_identity_is_never_made_anew_for_a_read_that_fails() {
-        let dir = env::temp_dir().join(format!("id-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let first = identity(&dir).unwrap();
-        assert_eq!(identity(&dir).unwrap(), first, "kept");
-        let path = dir.join("id");
-        let mode = |m| fs::set_permissions(&path, Permissions::from_mode(m));
-        mode(0o000).unwrap();
-        let unread = identity(&dir);
-        mode(0o600).unwrap();
-        assert!(unread.is_err(), "not made anew");
-        assert_eq!(identity(&dir).unwrap(), first, "still the same");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

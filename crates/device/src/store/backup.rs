@@ -19,6 +19,7 @@ use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
+use stepanova_core::objects::replace;
 use stepanova_core::version;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
@@ -34,7 +35,6 @@ use std::path::PathBuf;
 
 use crate::os::clock::stamp;
 use crate::store::docs::Store;
-use crate::store::docs::replace;
 
 /* CONSTANTS */
 
@@ -126,7 +126,7 @@ impl Store {
     /// a build that speaks up to the newest protocol of this one.
     pub(super) fn advance(&self, next: u64) -> Result<()> {
         let text = format!("{next}\n{}\n", PROTOCOL.1);
-        replace(&self.root.join(CURSOR), text.as_bytes())
+        Ok(replace(&self.root.join(CURSOR), text.as_bytes())?)
     }
 
     /// The documents deleted on the device that the server has yet to take
@@ -212,7 +212,7 @@ impl Store {
             .map(|pin| pin.to_string())
             .unwrap_or_default();
         let text = format!("{}\n{token}\n{pin}\n", bond.address);
-        replace(&self.root.join(BOND), text.as_bytes())
+        Ok(replace(&self.root.join(BOND), text.as_bytes())?)
     }
 
     /// Takes what the server holds of `doc`: stores the objects pulled for

@@ -427,7 +427,9 @@ impl App {
                 self.settings
                     .server()
                     .synced((print, version), time);
-                self.fill();
+                if self.view == View::Settings {
+                    self.count();
+                }
                 None
             },
             Report::Queried(query, answer, key) => {
@@ -814,6 +816,13 @@ impl App {
             let footprint = self.ports.footprint();
             self.settings.measured(footprint);
         }
+        self.count();
+    }
+
+    /// Counts again what waits to be sent, if the Server pane is the one
+    /// chosen: the count has the store read every entry, so it is asked
+    /// for only as the pane shows.
+    fn count(&mut self) {
         if self.settings.counting() {
             let waiting = self.ports.waiting();
             self.settings
@@ -2039,6 +2048,19 @@ mod test {
         assert!(shown(&app), "its own");
         act(&mut app, Report::Saving(doc, None));
         assert!(!shown(&app), "saved again");
+    }
+
+    #[test]
+    fn a_sync_done_counts_what_waits_only_while_the_server_pane_shows() {
+        let (mut app, _rx, tasks) = note();
+        app.settings
+            .choose(sidebar::Group::Server);
+        while tasks.try_recv().is_ok() {}
+        act(&mut app, Report::Synced(None, String::new()));
+        let asked = tasks
+            .try_iter()
+            .any(|task| matches!(task, Task::Waiting(_)));
+        assert!(!asked, "a note shows: the store is not asked");
     }
 
     #[test]

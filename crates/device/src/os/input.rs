@@ -9,9 +9,12 @@ use anyhow::Context;
 use anyhow::Result;
 use libc::CLOCK_MONOTONIC;
 use libc::CLOCK_REALTIME;
+use libc::POLLIN;
 use libc::clock_gettime;
 use libc::clockid_t;
 use libc::ioctl;
+use libc::poll;
+use libc::pollfd;
 use libc::timespec;
 
 use std::fs;
@@ -20,9 +23,14 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 
 use crate::os::log::say;
 use crate::os::takeover;
@@ -31,15 +39,18 @@ use crate::ui::geom::Point;
 /* CONSTANTS */
 
 const ABS_MT_TRACKING_ID: u16 = 57;
+const ABS_MT_TOOL_TYPE: u16 = 55;
 const ABS_MT_POSITION_X: u16 = 53;
 const ABS_MT_POSITION_Y: u16 = 54;
 const BTN_TOOL_RUBBER: u16 = 321;
+const BTN_TOOL_PEN: u16 = 320;
 const ABS_PRESSURE: u16 = 24;
 const ABS_MT_SLOT: u16 = 47;
 const BTN_TOUCH: u16 = 330;
 const KEY_POWER: u16 = 116;
 const SYN_DROPPED: u16 = 3;
 const SYN_REPORT: u16 = 0;
+const MT_TOOL_PALM: i32 = 2;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
 const EV_SYN: u16 = 0;
@@ -58,6 +69,11 @@ const NAME: usize = 256;
 const SIZE: usize = 24;
 
 const PRESS: Duration = Duration::from_millis(500);
+/// How long after the pen was last near the screen a touch is still taken
+/// for the palm of the hand that holds it.
+const GRACE: Duration = Duration::from_millis(800);
+/// A wait with no end.
+const FOREVER: Duration = Duration::MAX;
 const TRAVEL: i32 = 160;
 const SLOP: f64 = 24.0;
 const EDGE: i32 = 48;
@@ -78,7 +94,8 @@ pub(crate) enum Event {
     /// One finger travelled from one point to another, not as an edge
     /// swipe.
     Drag { from: Point, to: Point },
-    /// One finger rested without travelling, then lifted.
+    /// One finger rested without travelling for a while; it may still be
+    /// down.
     Press(Point),
     /// One finger touched and lifted quickly, without travelling.
     Tap(Point),
@@ -131,6 +148,7 @@ struct Pen {
     touching: bool,
     dropped: bool,
     eraser: bool,
+    hover: bool,
     x: i64,
     y: i64,
 }
@@ -140,22 +158,39 @@ struct State {
     pressure: i32,
     touching: bool,
     eraser: bool,
+    hover: bool,
     x: i64,
     y: i64,
 }
 
+/// Touches as they come, and the gesture they make. A gesture made while
+/// the pen is near is a palm's, and makes no event.
 #[derive(Default)]
 struct Touch {
     pair: Option<([usize; 2], [Point; 2])>,
     start: Option<(Point, Duration)>,
     at: [(i32, i32); SLOTS],
     end: Option<[Point; 2]>,
+    since: Option<Instant>,
     active: [bool; SLOTS],
     range: (i64, i64),
     size: (i32, i32),
+    near: Arc<Near>,
+    wandered: bool,
+    pressed: bool,
     dropped: bool,
     slot: usize,
     peak: usize,
+    palm: bool,
+}
+
+/// Whether the pen is near the screen, as its reader last saw it, for the
+/// touchscreen's reader: the time of its last event, in milliseconds of
+/// the monotonic clock, and whether it was then in range.
+#[derive(Default)]
+struct Near {
+    range: AtomicBool,
+    seen: AtomicU64,
 }
 
 /* IMPLEMENTATIONS */
@@ -173,14 +208,17 @@ where
     T: From<Event> + Send + 'static,
 {
     let size = (width, height);
+    let near = Arc::new(Near::default());
     let file = open(Source::Pen)?;
-    thread::spawn(move || read_pen(file, pen, size));
+    let seen = Arc::clone(&near);
+    thread::spawn(move || read_pen(file, pen, size, &seen));
     [Source::Touch, Source::Power]
         .into_iter()
         .try_for_each(|source| {
             let file = open(source)?;
             let keys = keys.clone();
-            thread::spawn(move || read_keys(source, file, keys, size));
+            let touch = Touch::new(&file, size, Arc::clone(&near));
+            thread::spawn(move || read_keys(source, file, keys, touch));
             Ok(())
         })
 }
@@ -212,6 +250,7 @@ impl Pen {
     fn apply(&mut self, raw: Raw) {
         match (raw.kind, raw.code) {
             (EV_KEY, BTN_TOOL_RUBBER) => self.eraser = raw.value != 0,
+            (EV_KEY, BTN_TOOL_PEN) => self.hover = raw.value != 0,
             (EV_KEY, BTN_TOUCH) => self.touching = raw.value != 0,
             (EV_ABS, ABS_PRESSURE) => self.pressure = raw.value,
             (EV_ABS, ABS_X) => self.x = raw.value.into(),
@@ -224,8 +263,14 @@ impl Pen {
         self.pressure = state.pressure;
         self.touching = state.touching;
         self.eraser = state.eraser;
+        self.hover = state.hover;
         self.x = state.x;
         self.y = state.y;
+    }
+
+    /// Whether the pen is in range of the screen.
+    fn near(&self) -> bool {
+        self.hover || self.eraser || self.touching
     }
 
     fn sample(&self, time: Duration, width: i32, height: i32) -> Sample {
@@ -262,14 +307,33 @@ impl Source {
     }
 }
 
+impl Near {
+    /// Notes an event of the pen's, and whether it is in range.
+    fn mark(&self, range: bool) {
+        self.seen
+            .store(millis(), Ordering::Relaxed);
+        self.range
+            .store(range, Ordering::Relaxed);
+    }
+
+    /// Whether the pen is in range, or was a moment ago.
+    fn near(&self) -> bool {
+        let seen = self.seen.load(Ordering::Relaxed);
+        let ago = Duration::from_millis(millis().saturating_sub(seen));
+        let lately = seen > 0 && ago < GRACE;
+        lately || self.range.load(Ordering::Relaxed)
+    }
+}
+
 impl Touch {
-    fn new(file: &File, size: (i32, i32)) -> Self {
+    fn new(file: &File, size: (i32, i32), near: Arc<Near>) -> Self {
         let x = maximum(file, ABS_MT_POSITION_X);
         let y = maximum(file, ABS_MT_POSITION_Y);
         let fallback = (i64::from(size.0 - 1), i64::from(size.1 - 1));
         Self {
             range: (x.unwrap_or(fallback.0), y.unwrap_or(fallback.1)),
             size,
+            near,
             ..Self::default()
         }
     }
@@ -285,7 +349,8 @@ impl Touch {
                 None
             },
             _ if self.dropped => None,
-            (EV_ABS, ABS_MT_TRACKING_ID) => Some(self.track(raw)),
+            (EV_ABS, ABS_MT_TRACKING_ID) => self.track(raw),
+            (EV_ABS, ABS_MT_TOOL_TYPE) => self.tool(raw),
             (EV_ABS, ABS_MT_POSITION_X) => self.moved(raw, 0),
             (EV_ABS, ABS_MT_POSITION_Y) => self.moved(raw, 1),
             (EV_ABS, ABS_MT_SLOT) => self.select(raw),
@@ -319,14 +384,49 @@ impl Touch {
         }
     }
 
+    fn tool(&mut self, raw: Raw) -> Option<Event> {
+        self.palm |= raw.value == MT_TOOL_PALM;
+        None
+    }
+
     fn lose(&mut self) -> Event {
         self.active = [false; SLOTS];
+        self.dropped = true;
+        self.reset();
+        Event::Fingers(0)
+    }
+
+    /// Forgets the gesture made so far.
+    fn reset(&mut self) {
+        self.wandered = false;
+        self.pressed = false;
         self.start = None;
+        self.since = None;
+        self.palm = false;
         self.pair = None;
         self.end = None;
-        self.dropped = true;
         self.peak = 0;
-        Event::Fingers(0)
+    }
+
+    /// The press a lone finger makes by resting still for long enough,
+    /// made once, while it is still down.
+    fn tick(&mut self) -> Option<Event> {
+        self.palm |= self.near.near();
+        if self.wait() > Duration::ZERO {
+            return None;
+        }
+        self.pressed = true;
+        Some(Event::Press(self.point(self.slot)))
+    }
+
+    /// How long until a lone finger resting still makes a press.
+    fn wait(&self) -> Duration {
+        let lone = self.peak == 1 && !self.pressed;
+        let still = !self.wandered && !self.palm;
+        match (lone && still, self.since) {
+            (true, Some(since)) => PRESS.saturating_sub(since.elapsed()),
+            _ => FOREVER,
+        }
     }
 
     fn begin(&mut self, time: Duration) -> Option<Event> {
@@ -335,33 +435,39 @@ impl Touch {
             .collect();
         if let (None, [slot]) = (self.start, live.as_slice()) {
             self.start = Some((self.point(*slot), time));
+            self.since = Some(Instant::now());
         }
         if let (None, [a, b]) = (self.pair, live.as_slice()) {
             let from = [self.point(*a), self.point(*b)];
             self.pair = Some(([*a, *b], from));
         }
+        if let Some((from, _)) = self.start {
+            self.wandered |= self.point(self.slot).gap(from) > SLOP;
+        }
+        self.palm |= !live.is_empty() && self.near.near();
         None
     }
 
-    fn track(&mut self, raw: Raw) -> Event {
+    fn track(&mut self, raw: Raw) -> Option<Event> {
         self.active[self.slot] = raw.value != -1;
         let count = self.count();
         self.peak = self.peak.max(count);
         if let (1, Some((slots, _)), None) = (count, self.pair, self.end) {
             self.end = Some(slots.map(|s| self.point(s)));
         }
+        self.palm |= count > 0 && self.near.near();
         if count > 0 {
-            return Event::Fingers(count);
+            return (!self.palm).then_some(Event::Fingers(count));
         }
         let gesture = self.gesture(raw.time);
-        self.start = None;
-        self.pair = None;
-        self.end = None;
-        self.peak = 0;
-        gesture.unwrap_or(Event::Fingers(0))
+        self.reset();
+        Some(gesture.unwrap_or(Event::Fingers(0)))
     }
 
     fn gesture(&self, time: Duration) -> Option<Event> {
+        if self.palm || self.pressed {
+            return None;
+        }
         if let (2, Some((slots, from))) = (self.peak, self.pair) {
             let to = self
                 .end
@@ -414,7 +520,9 @@ fn open(source: Source) -> Result<File> {
     Ok(file)
 }
 
-fn read_pen<P>(file: File, tx: Sender<P>, size: (i32, i32))
+/// Reads the pen, sending its samples to `tx`, and telling `near` how
+/// near it is at each report.
+fn read_pen<P>(file: File, tx: Sender<P>, size: (i32, i32), near: &Near)
 where
     P: From<Sample>,
 {
@@ -424,39 +532,86 @@ where
         pen.settle(now);
     }
     stream(file, |raw| {
-        pen_event(&mut pen, raw, size, || state(fd))
-            .is_none_or(|sample| tx.send(sample.into()).is_ok())
+        let Some(raw) = raw else {
+            return Some(FOREVER);
+        };
+        let sample = pen_event(&mut pen, raw, size, || state(fd));
+        if raw.kind == EV_SYN {
+            near.mark(pen.near());
+        }
+        let sent = sample.is_none_or(|s| tx.send(s.into()).is_ok());
+        sent.then_some(FOREVER)
     });
 }
 
-fn read_keys<T>(source: Source, file: File, tx: Sender<T>, size: (i32, i32))
+/// Reads the touchscreen or the power key, sending their events to `tx`;
+/// a lone finger resting still makes a press while it is still down.
+fn read_keys<T>(source: Source, file: File, tx: Sender<T>, mut touch: Touch)
 where
     T: From<Event>,
 {
-    let mut touch = Touch::new(&file, size);
     let fd = file.as_raw_fd();
     stream(file, |raw| {
         let dropped = touch.dropped;
-        let event = source.event(&mut touch, raw);
+        let event = match raw {
+            Some(raw) => source.event(&mut touch, raw),
+            None => touch.tick(),
+        };
         if dropped && !touch.dropped {
             touch.resync(fd);
         }
-        event.is_none_or(|event| tx.send(event.into()).is_ok())
+        let sent = event.is_none_or(|e| tx.send(e.into()).is_ok());
+        sent.then(|| touch.wait())
     });
 }
 
-fn stream(mut file: File, mut feed: impl FnMut(Raw) -> bool) {
+/// Feeds `feed` each event `file` reports, and `None` each time the wait
+/// `feed` last asked for passes with none, until `feed` answers `None`.
+fn stream<F>(mut file: File, mut feed: F)
+where
+    F: FnMut(Option<Raw>) -> Option<Duration>,
+{
     let mut bytes = [0u8; SIZE * 64];
-    while let Ok(n) = file.read(&mut bytes) {
-        let (chunks, _) = bytes[..n].as_chunks::<SIZE>();
-        if !chunks
-            .iter()
-            .map(decode)
-            .all(&mut feed)
-        {
-            return;
-        }
+    let mut wait = Some(FOREVER);
+    while let Some(patience) = wait {
+        wait = match ready(&file, patience) {
+            true => drain(&mut file, &mut bytes, &mut feed),
+            false => feed(None),
+        };
     }
+}
+
+/// Feeds `feed` what one read of `file` gives; the wait it last asked for.
+fn drain<F>(file: &mut File, bytes: &mut [u8], feed: &mut F) -> Option<Duration>
+where
+    F: FnMut(Option<Raw>) -> Option<Duration>,
+{
+    let n = file
+        .read(bytes)
+        .ok()
+        .filter(|n| *n > 0)?;
+    let (chunks, _) = bytes[..n].as_chunks::<SIZE>();
+    chunks
+        .iter()
+        .map(decode)
+        .try_fold(FOREVER, |_, raw| feed(Some(raw)))
+}
+
+/// Whether `file` has events to read before `wait` passes.
+fn ready(file: &File, wait: Duration) -> bool {
+    let timeout = match wait == FOREVER {
+        false => wait
+            .as_micros()
+            .div_ceil(1000)
+            .min(i32::MAX as u128) as i32,
+        true => -1,
+    };
+    let mut asked = pollfd {
+        fd: file.as_raw_fd(),
+        events: POLLIN,
+        revents: 0,
+    };
+    unsafe { poll(&mut asked, 1, timeout) != 0 }
 }
 
 /// The sample a pen event completes. Samples come only at reports. After
@@ -543,6 +698,11 @@ fn locate(marker: &str) -> Option<File> {
         })
 }
 
+/// Milliseconds of the monotonic clock.
+fn millis() -> u64 {
+    now(CLOCK_MONOTONIC).as_millis() as u64
+}
+
 fn now(clock: clockid_t) -> Duration {
     let mut spec = timespec {
         tv_sec: 0,
@@ -586,6 +746,7 @@ fn state(fd: RawFd) -> Option<State> {
         pressure: value(ABS_PRESSURE)?,
         touching: held(BTN_TOUCH),
         eraser: held(BTN_TOOL_RUBBER),
+        hover: held(BTN_TOOL_PEN),
         x: value(ABS_X)?.into(),
         y: value(ABS_Y)?.into(),
     })
@@ -729,6 +890,7 @@ mod test {
                 pressure: 900,
                 touching: true,
                 eraser: false,
+                hover: true,
                 x: PEN_MAX_X / 2,
                 y: PEN_MAX_Y / 2,
             })
@@ -922,6 +1084,111 @@ mod test {
         .filter_map(|f| touch.apply(decode(f)))
         .last();
         assert_eq!(last, Some(Event::Press(Point::new(300, 400))));
+    }
+
+    /// A finger landing at (300, 400) on a screen of Paper Pro size, the pen
+    /// as `near` says, and what each event made.
+    fn landed(near: &Arc<Near>) -> (Touch, Vec<Option<Event>>) {
+        let mut touch = Touch {
+            range: (1619, 2159),
+            size: (1620, 2160),
+            near: Arc::clone(near),
+            ..Touch::default()
+        };
+        let made = [
+            event(EV_ABS, ABS_MT_SLOT, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, 9),
+            event(EV_ABS, ABS_MT_POSITION_X, 300),
+            event(EV_ABS, ABS_MT_POSITION_Y, 400),
+            event(EV_SYN, 0, 0),
+        ]
+        .iter()
+        .map(|f| touch.apply(decode(f)))
+        .collect();
+        (touch, made)
+    }
+
+    #[test]
+    fn a_finger_resting_still_presses_before_it_lifts() {
+        let near = Arc::new(Near::default());
+        let (mut touch, _) = landed(&near);
+        assert!(touch.wait() > Duration::ZERO, "not yet");
+        assert_eq!(touch.tick(), None);
+        touch.since = Instant::now().checked_sub(PRESS);
+        assert_eq!(touch.wait(), Duration::ZERO);
+        let press = Some(Event::Press(Point::new(300, 400)));
+        assert_eq!(touch.tick(), press, "pressed while still down");
+        assert_eq!(touch.wait(), FOREVER, "once");
+        let lift = event(EV_ABS, ABS_MT_TRACKING_ID, -1);
+        let lifted = touch.apply(decode(&lift));
+        assert_eq!(
+            lifted,
+            Some(Event::Fingers(0)),
+            "the lift makes no tap"
+        );
+    }
+
+    #[test]
+    fn touches_while_the_pen_is_near_are_a_palms() {
+        let near = Arc::new(Near::default());
+        near.mark(true);
+        let (mut touch, made) = landed(&near);
+        assert!(made.iter().all(Option::is_none), "{made:?}");
+        touch.since = Instant::now().checked_sub(PRESS);
+        assert_eq!(
+            touch.tick(),
+            None,
+            "a palm resting makes no press"
+        );
+        let moved = [
+            event(EV_ABS, ABS_MT_POSITION_X, 900),
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+        ]
+        .iter()
+        .map(|f| touch.apply(decode(f)))
+        .last();
+        assert_eq!(moved, Some(Some(Event::Fingers(0))), "no drag");
+        near.mark(false);
+        assert!(near.near(), "a moment after the pen leaves");
+        near.seen
+            .store(1, Ordering::Relaxed);
+        assert!(!near.near(), "long after");
+    }
+
+    #[test]
+    fn the_pen_coming_near_during_a_touch_makes_it_a_palms() {
+        let near = Arc::new(Near::default());
+        let (mut touch, made) = landed(&near);
+        assert_eq!(
+            made[1],
+            Some(Event::Fingers(1)),
+            "a finger, at first"
+        );
+        near.mark(true);
+        let lifted = [
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+        ]
+        .iter()
+        .map(|f| touch.apply(decode(f)))
+        .last();
+        assert_eq!(lifted, Some(Some(Event::Fingers(0))), "no tap");
+    }
+
+    #[test]
+    fn a_contact_the_screen_calls_a_palm_makes_no_gesture() {
+        let near = Arc::new(Near::default());
+        let (mut touch, _) = landed(&near);
+        let lifted = [
+            event(EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_PALM),
+            event(EV_SYN, 0, 0),
+            event(EV_ABS, ABS_MT_TRACKING_ID, -1),
+        ]
+        .iter()
+        .map(|f| touch.apply(decode(f)))
+        .last();
+        assert_eq!(lifted, Some(Some(Event::Fingers(0))), "no tap");
     }
 
     #[test]

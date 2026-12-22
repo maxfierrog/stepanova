@@ -76,6 +76,7 @@ use crate::overlay::versions;
 use crate::overlay::versions::Ask;
 use crate::ports::Arrival;
 use crate::ports::Cmd;
+use crate::ports::Cue;
 use crate::ports::Loaded;
 use crate::ports::Outcome;
 use crate::ports::Ports;
@@ -210,10 +211,11 @@ impl Desk {
     /// and fitted to a `width` pixel screen. Leave the old note first.
     pub(crate) fn session(&mut self, width: i32, ports: &Ports) {
         let blank = blank();
-        let Some(paper) = Paper::of(&blank, ports) else {
+        let Some(mut paper) = Paper::of(&blank, ports) else {
             return;
         };
-        let note = paper.note(blank.clone(), paper.start(None, width));
+        let view = paper.start(None, width);
+        let note = paper.note(blank.clone(), view);
         let entry = Entry {
             blank,
             ..Entry::blank(Root::Session)
@@ -240,7 +242,7 @@ impl Desk {
         doc: DocID,
         meta: Meta,
         loaded: Loaded,
-        paper: Paper,
+        mut paper: Paper,
         width: i32,
         open: Open,
     ) -> Meta {
@@ -253,7 +255,8 @@ impl Desk {
         let last = meta
             .last
             .filter(|_| matches!(open, Open::Last));
-        let note = paper.note(loaded.doc, paper.start(last, width));
+        let view = paper.start(last, width);
+        let note = paper.note(loaded.doc, view);
         self.sheet = Sheet {
             viewing: Viewing::Working,
             paper,
@@ -349,7 +352,7 @@ impl Desk {
         &mut self,
         origin: &Origin,
         version: Doc,
-        (paper, width): (Paper, i32),
+        (mut paper, width): (Paper, i32),
     ) {
         let mint = Mint {
             number: origin.version.number,
@@ -1050,7 +1053,7 @@ impl Desk {
         from: [Point; 2],
         to: [Point; 2],
         size: (i32, i32),
-    ) -> Option<Area> {
+    ) -> Option<(Area, Cue)> {
         self.sheet.landing(from, to, size)
     }
 
@@ -1060,8 +1063,10 @@ impl Desk {
         from: [Point; 2],
         to: [Point; 2],
         ports: &Ports,
+        size: (i32, i32),
     ) -> bool {
-        self.sheet.pinch(from, to, ports)
+        self.sheet
+            .pinch(from, to, ports, size)
     }
 
     /// As [`Sheet::save`].
@@ -1204,6 +1209,11 @@ impl Desk {
     pub(crate) fn edit(&mut self, wardrobe: Wardrobe) {
         self.sheet.card = None;
         self.editor = Some(Editor::new(wardrobe, self.panels.clone()));
+    }
+
+    /// Whether a card is over the note.
+    pub(crate) fn carded(&self) -> bool {
+        self.sheet.card.is_some()
     }
 
     /// Whether the panels are being edited.
@@ -1546,16 +1556,16 @@ pub(crate) mod test {
     }
 
     /// The panel row [`reading`]'s line lies on.
-    const LINE: i32 = 40 + 86 * 1380 / 612;
+    const LINE: i32 = 86 * 1635 / 612;
 
     /// Highlights what lies along row `y` of the page on `desk`.
     fn marked(desk: &mut Desk, y: i32, ports: &Ports) {
-        let stroke = highlighter(desk, Point::new(300, y), Point::new(450, y));
+        let stroke = highlighter(desk, Point::new(206, y), Point::new(384, y));
         desk.retire(1, stroke, ports);
     }
 
     #[test]
-    fn paging_follows_the_page_at_the_margin_on_short_pages() {
+    fn paging_follows_the_page_in_focus_on_short_pages() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = opened(document(6, (960, 540), "", &[]));
         assert_eq!(
@@ -1581,7 +1591,7 @@ pub(crate) mod test {
             .view()
             .top(Sp(700 * 65_536), 40);
         desk.sheet.note.look(down);
-        let reading = desk.sheet.paging();
+        assert_eq!(desk.sheet.paging(), Some((2, 6)));
         assert!(
             desk.sheet
                 .turn(Paging::Previous, &ports, SIZE)
@@ -1589,8 +1599,8 @@ pub(crate) mod test {
         );
         assert_eq!(
             desk.sheet.paging(),
-            reading,
-            "back to the top of the same page"
+            Some((1, 6)),
+            "the page before, wherever the one in focus is"
         );
     }
 
@@ -1861,7 +1871,7 @@ pub(crate) mod test {
             .for_each(|(content, points)| {
                 let mut desk = opened(page(content));
                 let row = row(&desk, points);
-                let (from, to) = (Point::new(300, row), Point::new(400, row));
+                let (from, to) = (Point::new(206, row), Point::new(325, row));
                 desk.retire(1, highlighter(&desk, from, to), &ports);
                 let bodies = inserted(desk.sheet.note.drain());
                 let [Body::Highlight(mark)] = &bodies[..] else {
@@ -1958,8 +1968,8 @@ pub(crate) mod test {
         let mut desk = reading();
         let across = highlighter(
             &desk,
-            Point::new(300, LINE),
-            Point::new(450, LINE),
+            Point::new(206, LINE),
+            Point::new(384, LINE),
         );
         let wet = Shape::of(&across, &desk.sheet.note.view()).bounds;
         let (repaint, _) = desk.retire(1, across, &ports);
@@ -2266,7 +2276,7 @@ pub(crate) mod test {
         held(
             &mut desk,
             marker,
-            &along(&[(300, LINE), (450, LINE)]),
+            &along(&[(206, LINE), (384, LINE)]),
         );
         let bodies = inserted(desk.sheet.note.drain());
         assert!(
@@ -2301,7 +2311,7 @@ pub(crate) mod test {
         );
         [103.0, 96.0, 107.0, 101.0, 104.0]
             .into_iter()
-            .zip([280, 310, 340, 370, 400])
+            .zip([183, 218, 254, 289, 325])
             .for_each(|(y, x)| {
                 ink.push(Point::new(x, row(&desk, y)), 100);
             });
@@ -2324,14 +2334,14 @@ pub(crate) mod test {
         let mark = |to: i32| {
             let marker = Mark::highlight(Width::Medium, Color::Yellow);
             let mut ink = Ink::new(marker, desk.sheet.note.view());
-            along(&[(280, y), (to, y)])
+            along(&[(183, y), (to, y)])
                 .into_iter()
                 .for_each(|at| {
                     ink.push(at, 100);
                 });
             ink.glyph().unwrap()
         };
-        let (wet, shape) = (mark(300), mark(480));
+        let (wet, shape) = (mark(206), mark(419));
         desk.snap(1, (wet, shape), &ports);
         let quoted = quoted(&mut desk);
         assert_eq!(

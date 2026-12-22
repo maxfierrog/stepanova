@@ -207,11 +207,22 @@ pub(crate) enum Cmd {
     Quit,
 }
 
+/// What is outlined on the panel, which how it is drawn tells apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cue {
+    /// What will fill the screen: its corners alone, as in a viewfinder.
+    Closer,
+    /// What will be there: a dashed line round it.
+    Sheet,
+    /// A page that will fill the screen exactly: a whole, bold line.
+    Whole,
+}
+
 /// What becomes of the outline over the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outline {
     /// It is drawn round this, in place of the one before.
-    Round(Area),
+    Round(Area, Cue),
     /// It goes, and what it covers shows again.
     Clear,
     /// It goes with the whole frame that follows.

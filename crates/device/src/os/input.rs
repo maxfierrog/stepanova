@@ -94,7 +94,8 @@ const FOREVER: Duration = Duration::MAX;
 const STEP: Duration = Duration::from_millis(120);
 const TRAVEL: i32 = 160;
 const SLOP: f64 = 24.0;
-const EDGE: i32 = 48;
+/// How near a side of the screen a finger that comes in from it starts.
+pub(crate) const EDGE: i32 = 48;
 const ESCAPE: Duration = Duration::from_secs(5);
 /// How long the power button is held to leave.
 const HOLD: Duration = Duration::from_secs(5);

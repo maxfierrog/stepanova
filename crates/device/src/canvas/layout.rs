@@ -24,7 +24,6 @@ const GAP: i64 = 18 * 65_536;
 pub(crate) struct Layout {
     frames: Vec<(GlyphID, Point, (Sp, Sp))>,
     index: HashMap<GlyphID, usize>,
-    width: Sp,
 }
 
 /* IMPLEMENTATIONS */
@@ -39,21 +38,12 @@ impl Layout {
                 .all(|pair| pair[0].1.y <= pair[1].1.y),
             "frames from the top down"
         );
-        let width = frames
-            .iter()
-            .map(|(.., (w, _))| *w)
-            .max()
-            .unwrap_or_default();
         let index = frames
             .iter()
             .enumerate()
             .map(|(n, (id, ..))| (*id, n))
             .collect();
-        Self {
-            frames,
-            index,
-            width,
-        }
+        Self { frames, index }
     }
 
     /// Pages of `sizes`, in order, in a column.
@@ -80,9 +70,18 @@ impl Layout {
         self.frames.len()
     }
 
-    /// The width of the widest frame.
-    pub(crate) fn width(&self) -> Sp {
-        self.width
+    /// The width most frames have, or near it: the middle one of all.
+    pub(crate) fn usual(&self) -> Sp {
+        let mut widths: Vec<Sp> = self
+            .frames
+            .iter()
+            .map(|(.., (w, _))| *w)
+            .collect();
+        widths.sort_unstable();
+        widths
+            .get(widths.len() / 2)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// The top left corner of frame `id`, which its space starts from, if
@@ -171,7 +170,7 @@ mod test {
         let second = page(1);
         assert_eq!(second.x.0, 106 * 65_536);
         assert_eq!(second.y.0, (792 + 18) * 65_536);
-        assert_eq!(layout.width(), LETTER.0);
+        assert_eq!(layout.usual(), LETTER.0);
     }
 
     #[test]

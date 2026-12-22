@@ -65,6 +65,7 @@ use crate::overlay::versions::Timeline;
 use crate::overlay::versions::Versions;
 use crate::ports::Arrival;
 use crate::ports::Cmd;
+use crate::ports::Cue;
 use crate::ports::Loaded;
 use crate::ports::Location;
 use crate::ports::Minting;
@@ -77,11 +78,15 @@ use crate::ui::ink::Shape;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::viewport::Viewport;
+use crate::ui::viewport::middle;
 
 /* CONSTANTS */
 
 const QUIET: Duration = Duration::from_secs(60);
 const DPI: f32 = 229.0 / 72.0;
+/// How far past the screen an outline of it lies: what stays at its edge
+/// is not drawn.
+const BESIDE: i32 = 8;
 
 /* ENUMERATIONS */
 
@@ -212,8 +217,7 @@ impl Sheet {
     }
 
     /// Scrolls the card over the note, if it scrolls, after a drag of `dy`
-    /// pixels down on a `size` screen; the note itself moves with two
-    /// fingers.
+    /// pixels down on a `size` screen.
     pub(super) fn drag(&mut self, dy: i32, size: (i32, i32)) {
         let card = match self.card.take() {
             Some(Card::Versions(mut versions)) => {
@@ -244,90 +248,128 @@ impl Sheet {
         Some(outline::scrolled(read, size, (first, dy)))
     }
 
-    /// What two fingers moving from `from` to `to` would do, on a `size`
-    /// screen, were they lifted: drawing closer, what will fill the screen,
-    /// and otherwise where the page between them would land, a book's page
-    /// or a session's turn, or a note's screenful; none while a card is
+    /// What fingers moving from `from` to `to` would do, on a `size` screen,
+    /// were they lifted, and what is outlined for it: drawing closer, what
+    /// will fill the screen; drawing back, where the page under them would
+    /// land, a book's page or a session's turn, or a note's screenful; and
+    /// moving, where the edges of the screen would go. None while a card is
     /// over the note.
     pub(super) fn landing(
         &self,
         from: [Point; 2],
         to: [Point; 2],
         size: (i32, i32),
-    ) -> Option<Area> {
+    ) -> Option<(Area, Cue)> {
         if self.card.is_some() {
             return None;
         }
         let now = self.note.view();
-        let then = now.pinch(from, to);
-        let between = Point::new(
-            (from[0].x + from[1].x) / 2,
-            (from[0].y + from[1].y) / 2,
-        );
-        let paper = self
-            .viewing
-            .past()
-            .and_then(|past| past.paper.as_ref())
-            .unwrap_or(&self.paper);
+        let (then, stops) = self.pinched(from, to, size.0);
         let last = Point::new(size.0 - 1, size.1 - 1);
+        let span = |view: &Viewport, min, max| {
+            let (a, b) = (view.px(min), view.px(max));
+            Area::new(a.x, a.y, b.x, b.y)
+        };
+        let corners =
+            |view: &Viewport| (view.sp(Point::new(0, 0)), view.sp(last));
         if then.zoom() > now.zoom() {
-            let (a, b) = (
-                now.px(then.sp(Point::new(0, 0))),
-                now.px(then.sp(last)),
-            );
-            return Some(Area::new(a.x, a.y, b.x, b.y));
+            let (min, max) = corners(&then);
+            let cue = if stops { Cue::Whole } else { Cue::Closer };
+            return Some((span(&now, min, max), cue));
         }
-        let (min, max) = match paper.layout() {
+        let (min, max) = corners(&now);
+        if then.zoom() == now.zoom() {
+            return Some((span(&then, min, max).grow(BESIDE), Cue::Sheet));
+        }
+        if stops {
+            let screen = Area::sized(0, 0, size.0, size.1);
+            return Some((screen, Cue::Whole));
+        }
+        let (min, max) = match self.beneath().layout() {
             Some(layout) => {
-                let id = layout.at(now.sp(between))?;
+                let id = layout.at(now.sp(middle(from)))?;
                 let min = layout.offset(id)?;
                 let (w, h) = layout.size(id)?;
                 (min, geom::Point::new(min.x + w, min.y + h))
             },
-            None => (now.sp(Point::new(0, 0)), now.sp(last)),
+            None => (min, max),
         };
-        let (a, b) = (then.px(min), then.px(max));
-        Some(Area::new(a.x, a.y, b.x, b.y))
+        Some((span(&then, min, max), Cue::Sheet))
     }
 
-    /// Moves the view after a pinch, unless a card is over the note.
-    /// Returns whether it changed.
+    /// Moves the view as fingers went from `from` to `to`, on a `size`
+    /// screen, unless a card is over the note. Returns whether it changed.
     pub(super) fn pinch(
         &mut self,
         from: [Point; 2],
         to: [Point; 2],
         ports: &Ports,
+        size: (i32, i32),
     ) -> bool {
         if self.card.is_some() {
             return false;
         }
-        let view = self.note.view().pinch(from, to);
+        let (view, _) = self.pinched(from, to, size.0);
         if view == self.note.view() {
             return false;
         }
+        let view = self.begin(view);
         self.look(view);
         ports.show(Cmd::Viewport(view));
         true
+    }
+
+    /// The view on a screen `wide` across after fingers went from `from` to
+    /// `to`, and whether a zoom stopped there.
+    fn pinched(
+        &self,
+        from: [Point; 2],
+        to: [Point; 2],
+        wide: i32,
+    ) -> (Viewport, bool) {
+        let now = self.note.view();
+        let paper = self.beneath();
+        let stop = paper.stop(now.sp(middle(from)), wide);
+        let then = paper.pinch(&now, (from, to), stop);
+        let stops = then.zoom() == stop && now.zoom() != stop;
+        (then, stops)
+    }
+
+    /// Takes that the person moved the view to `view`. Returns it as the
+    /// note is seen from there.
+    fn begin(&mut self, view: Viewport) -> Viewport {
+        match self.paper.book_mut() {
+            Some(reading) => reading.begin(view),
+            None => view,
+        }
+    }
+
+    /// The paper of what is on view: a past version's own, if it has one.
+    fn beneath(&self) -> &Paper {
+        self.viewing
+            .past()
+            .and_then(|past| past.paper.as_ref())
+            .unwrap_or(&self.paper)
     }
 
     /// Sees the note on a screen now `to` wide where it was `from`: a book
     /// or a session, whose pages have a width, as much of it across as
     /// before, and a note at the scale it is written at.
     pub(super) fn widen(&mut self, from: i32, to: i32) {
-        if matches!(self.paper, Paper::Note) {
-            return;
-        }
-        self.look(self.note.view().across(from, to));
+        let view = self.note.view();
+        let view = match &mut self.paper {
+            Paper::Session(_) => view.across(from, to),
+            Paper::Book(reading) => reading.widen(view, to),
+            Paper::Note => return,
+        };
+        self.look(view);
     }
 
     /// Paints over the strip a book's pages, or a session's ground and
     /// boxes, then stamps the strokes.
     pub(super) fn paint(&self, strip: &mut Strip) {
         let view = self.note.view();
-        let past = self.viewing.past();
-        past.and_then(|past| past.paper.as_ref())
-            .unwrap_or(&self.paper)
-            .paint(&view, strip);
+        self.beneath().paint(&view, strip);
         let px = &mut strip.pixels();
         self.shown().paint(px);
         if let Some(outline) = self
@@ -354,10 +396,8 @@ impl Sheet {
         ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
-        let view = self.note.view();
         let reading = self.paper.book()?;
-        let n = reading.turn(&view, turn)?;
-        let view = reading.reach(&view, n)?;
+        let view = reading.turn(&self.note.view(), turn)?;
         Some(self.go(view, ports, size))
     }
 
@@ -779,6 +819,7 @@ impl Sheet {
             true => view,
             false => view.left(region.min.x, ((size.0 - wide) / 2).max(0)),
         };
+        let view = self.begin(view);
         self.go(view, ports, size);
     }
 }
@@ -915,7 +956,7 @@ impl Sheet {
             return None;
         };
         let page = reading.contents().get(n)?.page?;
-        let view = reading.reach(&self.note.view(), page)?;
+        let view = reading.reach(&self.note.view(), page);
         Some(self.go(view, ports, size))
     }
 

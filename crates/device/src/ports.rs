@@ -49,6 +49,7 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
 
+use crate::canvas::trail::Trace;
 use crate::os::input::Event;
 use crate::os::input::Sample;
 use crate::os::log::say;
@@ -237,6 +238,8 @@ pub(crate) enum Outcome {
     /// Go back to where a portal's content came from: the version taken,
     /// at the region taken, even if its document is gone.
     Back(Box<Origin>),
+    /// Go back to where a link was followed from, as it was seen.
+    Return(Box<Trace>),
     /// Repaint this, if anything.
     Drawn(Option<(Area, Class)>),
     /// Keep this change to the presets, then repaint.

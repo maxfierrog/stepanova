@@ -67,6 +67,8 @@ use crate::canvas::sheet::Sheet;
 use crate::canvas::sheet::Viewing;
 use crate::canvas::sheet::reach;
 use crate::canvas::tabs;
+use crate::canvas::trail::Trace;
+use crate::canvas::trail::Trail;
 use crate::os::clock::ago;
 use crate::os::clock::stamp;
 use crate::overlay::destinations;
@@ -83,6 +85,7 @@ use crate::ports::Arrival;
 use crate::ports::Cmd;
 use crate::ports::Cue;
 use crate::ports::Loaded;
+use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::reader::worker::Done;
@@ -133,6 +136,7 @@ pub(crate) struct Desk {
     panels: Vec<Panel>,
     heard: BTreeMap<DocID, Heard>,
     buffer: Buffer,
+    trail: Trail,
     asks: Params,
     online: bool,
     sheet: Sheet,
@@ -161,6 +165,8 @@ pub(crate) enum Id {
     Destinations(destinations::Id),
     /// The line saying the note cannot be saved.
     Unsaved,
+    /// The way back to where the last link was followed from.
+    Return,
     /// The preset editor.
     Editor(editor::Id),
     /// The button under a question that failed, sending it again.
@@ -191,6 +197,7 @@ impl Desk {
             carried: None,
             rubbed: None,
             buffer: Buffer::default(),
+            trail: Trail::default(),
             sheet: Sheet::default(),
             kit: Kit::default(),
             online: false,
@@ -347,6 +354,10 @@ impl Desk {
             },
             Id::Destinations(id) => self.sheet.lead(id),
             Id::Unsaved => Outcome::Drawn(None),
+            Id::Return => match self.trail.pop() {
+                Some(trace) => Outcome::Return(Box::new(trace)),
+                None => Outcome::Drawn(None),
+            },
         }
     }
 
@@ -580,11 +591,11 @@ impl Desk {
         let retired = |ports: &Ports| ports.show(Cmd::Retire(seq));
         match self.kit.held {
             Tool::Highlighter | Tool::Eraser | Tool::Pen => {
-                let damage = self
+                let (damage, class) = self
                     .sheet
                     .ink(stroke, !self.kit.marker.free);
                 retired(ports);
-                damage
+                (damage.join(self.trail.clear(size)), class)
             },
             Tool::Lasso | Tool::Rect => {
                 retired(ports);
@@ -944,6 +955,8 @@ impl Desk {
             let offer = self.sheet.offer(chosen);
             chosen.menu(scene, size, &view, &offer);
         }
+        self.trail
+            .view(scene, Id::Return.into(), size);
         let unsaved = self
             .sheet
             .doc()
@@ -1380,6 +1393,47 @@ impl Desk {
             None => None,
         };
         self.recall(version, ports, size)
+    }
+
+    /// Where the reader is, on a screen `wide` across, to come back to; none
+    /// on a version of a document that is gone.
+    pub(crate) fn trace(&self, wide: i32) -> Option<Trace> {
+        let view = self.sheet.note.view();
+        let title = &self.sheet.entry.meta.title;
+        let past = self.sheet.viewing.past();
+        let name = match self.sheet.paper.book() {
+            Some(reading) => {
+                format!("{title}, page {}", reading.current(&view) + 1)
+            },
+            None => title.clone(),
+        };
+        let to = Location {
+            version: past.map(|past| past.head),
+            doc: self.sheet.doc()?,
+            region: None,
+        };
+        Some(Trace {
+            name,
+            view,
+            wide,
+            to,
+        })
+    }
+
+    /// Remembers `trace` as where a link was followed from.
+    pub(crate) fn mark(&mut self, trace: Trace) {
+        self.trail.push(trace);
+    }
+
+    /// Lets go of where links were followed from.
+    pub(crate) fn stray(&mut self, size: (i32, i32)) {
+        self.trail.clear(size);
+    }
+
+    /// Sees the note as `trace` saw it, on a screen now `wide` across.
+    pub(crate) fn retrace(&mut self, trace: &Trace, wide: i32) {
+        self.sheet
+            .look(trace.view.across(trace.wide, wide));
     }
 
     /// Puts `version`, a version of the note and its checkpoint, on view,

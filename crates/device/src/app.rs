@@ -728,10 +728,19 @@ impl App {
             Id::Picker(picker::Id::Session) => self.session(),
             Id::Picker(picker::Id::Blank) => self.blank(),
             Id::Canvas(id) => {
+                let trace = self.desk.trace(self.size.0);
                 let outcome = self
                     .desk
                     .tap(id, &self.ports, self.size);
-                self.follow(outcome)
+                let follows = matches!(
+                    outcome,
+                    Outcome::Open(_, None) | Outcome::Back(_)
+                );
+                let damage = self.follow(outcome);
+                if let (true, Some(trace), Some(_)) = (follows, trace, damage) {
+                    self.desk.mark(trace);
+                }
+                damage
             },
             Id::Library(id) => {
                 let outcome = self
@@ -966,6 +975,12 @@ impl App {
                 let to = Location::from(&*origin);
                 self.open(to)
                     .or_else(|| self.ghost(&origin))
+            },
+            Outcome::Return(trace) => {
+                let damage = self.open(trace.to)?;
+                self.desk
+                    .retrace(&trace, self.size.0);
+                Some(damage)
             },
             Outcome::Arrange(change) => self.arrange(change),
             Outcome::Shelve(damage) => {
@@ -1472,7 +1487,10 @@ impl App {
     /// back to.
     fn go(&mut self, view: View) -> Damage {
         match (self.view, view) {
-            (_, View::Library) => self.leave(true),
+            (_, View::Library) => {
+                self.leave(true);
+                self.desk.stray(self.size);
+            },
             (View::Library | View::Note, View::Settings) => {
                 self.under = self.view;
             },
@@ -2707,12 +2725,29 @@ mod test {
             !shows(&app, panels::Id::Undo),
             "the source opens as it was linked, read-only"
         );
+        let returns = Id::from(desk::Id::Return);
+        tap(&mut app, returns);
+        assert!(
+            shows(&app, panels::Id::Undo),
+            "and leads back to the working copy the tab was on"
+        );
+        assert!(!shows(&app, returns), "with nowhere further back");
+        tap(&mut app, back);
         let on = forward(&app);
         assert!(shows(&app, on), "the source leads on to its link");
         tap(&mut app, on);
         assert!(
             shows(&app, panels::Id::Undo),
             "back to the working copy, where the link sits"
+        );
+        assert!(shows(&app, returns), "from there back too");
+        act(&mut app, Report::Stroke(4, line(1700)));
+        act(&mut app, Report::Stroke(5, line(1800)));
+        tap(&mut app, panels::Id::Tool(Tool::Pen));
+        act(&mut app, Report::Stroke(6, line(1900)));
+        assert!(
+            !shows(&app, returns),
+            "until something is written"
         );
     }
 

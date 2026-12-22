@@ -30,6 +30,7 @@ mod canvas {
     pub(crate) mod session;
     pub(crate) mod sheet;
     mod tabs;
+    pub(crate) mod trail;
 }
 mod library {
     pub(crate) mod about;

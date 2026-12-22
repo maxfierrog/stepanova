@@ -64,10 +64,17 @@ Cross-compilation, the emulator, and deploying to a device are covered in
    cargo run --release -p stepanova-server -- pair --dir ~/Stepanova
    ```
 
-5. For its clock, the tablet asks ipinfo.io, every six hours, which time
+5. PDFs filed on your computer reach the tablet when it next syncs, the
+   server running meanwhile or not:
+
+   ```sh
+   cargo run --release -p stepanova-server -- import --dir ~/Stepanova *.pdf
+   ```
+
+6. For its clock, the tablet asks ipinfo.io, every six hours, which time
    zone its internet address is in. The question carries
    nothing else. *Settings*, *Display*, *Fixed* stops it.
-6. *Exit to reMarkable*, at the foot of Settings, returns to the stock
+7. *Exit to reMarkable*, at the foot of Settings, returns to the stock
    interface.
 
 [`docs/toolchain.md`](docs/toolchain.md) has the details, and

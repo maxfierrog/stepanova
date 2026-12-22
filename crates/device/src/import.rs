@@ -1,8 +1,8 @@
 //! # Import Module
 //!
 //! `stepanova import FILE...`: files PDFs into the store as new documents,
-//! titled by their file names, while Stepanova is not running. Until the
-//! server imports documents, this is how a PDF reaches the tablet.
+//! titled by their file names, while Stepanova is not running. With a server,
+//! its own `import` does the same from afar.
 
 use anyhow::Context;
 use anyhow::Result;

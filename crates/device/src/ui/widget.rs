@@ -146,7 +146,7 @@ pub(crate) enum Mode {
 }
 
 /// The screen edge a panel is docked to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Edge {
     Right,
     Left,

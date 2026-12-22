@@ -83,9 +83,9 @@ pub(crate) enum Id {
     Color(Color),
     /// A highlighter colour.
     Tint(Color),
-    Panel(Bar),
+    Panel(Edge),
     Tool(Tool),
-    Grip(Bar),
+    Grip(Edge),
     Paging(Paging),
     Effort(Effort),
     Tier(Tier),
@@ -112,15 +112,6 @@ pub(crate) enum Access {
     Closed,
     /// The note may be written.
     Write,
-}
-
-/// The panels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Bar {
-    Reading,
-    Markup,
-    Agent,
-    Edit,
 }
 
 /// Where a paging item goes.
@@ -247,13 +238,13 @@ pub(crate) struct Panels {
     shut: u8,
 }
 
-/// A panel as it is arranged: its items in order, the edge the design
-/// docks it to for a right hand, and which panel it is.
+/// A panel as it is arranged: its items in order, and the edge the
+/// design docks it to for a right hand, which also names it: an edge has
+/// one panel at most.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Panel {
     pub(crate) items: Vec<Item>,
     pub(crate) edge: Edge,
-    pub(crate) bar: Bar,
 }
 
 /// The pen's settings.
@@ -335,8 +326,8 @@ impl Kit {
                 self.marker = color;
                 (self.held == Tool::Highlighter).then(|| self.nib())
             },
-            Id::Grip(bar) => {
-                self.panels.shut ^= bar.bit();
+            Id::Grip(edge) => {
+                self.panels.shut ^= bit(edge);
                 None
             },
             Id::Effort(effort) => {
@@ -385,7 +376,6 @@ pub(crate) fn arranged(book: bool, session: bool) -> Vec<Panel> {
     let markup = Panel {
         items: TOOLS.map(Item::Tool).to_vec(),
         edge: Edge::Left,
-        bar: Bar::Markup,
     };
     let edit = Panel {
         items: vec![
@@ -396,7 +386,6 @@ pub(crate) fn arranged(book: bool, session: bool) -> Vec<Panel> {
             Item::Version,
         ],
         edge: Edge::Top,
-        bar: Bar::Edit,
     };
     let reading = Panel {
         items: vec![
@@ -409,12 +398,10 @@ pub(crate) fn arranged(book: bool, session: bool) -> Vec<Panel> {
             Item::Contents,
         ],
         edge: Edge::Right,
-        bar: Bar::Reading,
     };
     let agent = Panel {
         items: vec![Item::Tool(Tool::Cutoff), Item::Prompt],
         edge: Edge::Right,
-        bar: Bar::Agent,
     };
     [
         Some(markup),
@@ -465,8 +452,8 @@ fn draw<I>(
         edge => side(kit, edge),
     };
     let (w, h) = stack.size;
-    let grip = Id::Grip(panel.bar).into();
-    if kit.panels.shut(panel.bar) {
+    let grip = Id::Grip(panel.edge).into();
+    if kit.panels.shut(panel.edge) {
         let holds = panel
             .items
             .contains(&Item::Tool(kit.held));
@@ -485,12 +472,12 @@ fn draw<I>(
         edge => (across(edge, w, size.0), (size.1 - h) / 2),
     };
     let frame = Area::sized(x, y, w, h);
-    widget::panel(scene, Id::Panel(panel.bar).into(), frame, edge);
+    widget::panel(scene, Id::Panel(panel.edge).into(), frame, edge);
     slots
         .iter()
         .zip(stack.at(x, y).items)
         .for_each(|(slot, area)| {
-            place(scene, *slot, area, kit, (panel.bar, axis), state)
+            place(scene, *slot, area, kit, (panel.edge, axis), state)
         });
 }
 
@@ -586,20 +573,18 @@ impl Kit {
 }
 
 impl Panels {
-    /// Whether panel `bar` is shut to its tab.
-    pub(crate) fn shut(&self, bar: Bar) -> bool {
-        self.shut & bar.bit() != 0
+    /// Whether the panel on `edge` is shut to its tab.
+    pub(crate) fn shut(&self, edge: Edge) -> bool {
+        self.shut & bit(edge) != 0
     }
 }
 
-impl Bar {
-    fn bit(self) -> u8 {
-        match self {
-            Bar::Reading => 1,
-            Bar::Markup => 2,
-            Bar::Agent => 4,
-            Bar::Edit => 8,
-        }
+/// The bit standing for the panel on `edge` among those shut.
+fn bit(edge: Edge) -> u8 {
+    match edge {
+        Edge::Right => 1,
+        Edge::Left => 2,
+        Edge::Top => 4,
     }
 }
 
@@ -701,7 +686,7 @@ fn place<I>(
     slot: Slot<'_>,
     area: Area,
     kit: &Kit,
-    (bar, axis): (Bar, Axis),
+    (bar, axis): (Edge, Axis),
     state: &State<'_>,
 ) where
     I: Copy + Eq + Hash + From<Id>,
@@ -894,7 +879,11 @@ mod test {
         let shown = session(&kit, Prompt::Idle);
         assert_eq!(shown.hit(cutoff), Some(Id::Tool(Tool::Cutoff)));
         let idle = shown.hit(prompt);
-        assert_eq!(idle, Some(Id::Panel(Bar::Agent)), "greyed, inert");
+        assert_eq!(
+            idle,
+            Some(Id::Panel(Edge::Right)),
+            "greyed, inert"
+        );
         let ready = session(&kit, Prompt::Send).hit(prompt);
         assert_eq!(ready, Some(Id::Prompt));
         let offline = offered(
@@ -912,12 +901,12 @@ mod test {
         let inert = offline.hit(cutoff);
         assert_eq!(
             inert,
-            Some(Id::Panel(Bar::Agent)),
+            Some(Id::Panel(Edge::Right)),
             "but no cutoff"
         );
         assert_eq!(
             shown.hit(Point::new(1584, 1018)),
-            Some(Id::Grip(Bar::Agent))
+            Some(Id::Grip(Edge::Right))
         );
         assert_eq!(
             shown.hit(Point::new(1584, 1170)),
@@ -972,7 +961,7 @@ mod test {
         assert_eq!(rect, Some(Id::Tool(Tool::Rect)));
         assert_eq!(scene.hit(Point::new(1483, 33)), Some(Id::Version));
         let grip = scene.hit(Point::new(33, 954));
-        assert_eq!(grip, Some(Id::Grip(Bar::Markup)));
+        assert_eq!(grip, Some(Id::Grip(Edge::Left)));
         assert_eq!(scene.hit(Point::new(800, 1000)), None);
     }
 
@@ -1024,15 +1013,15 @@ mod test {
     #[test]
     fn grips_hide_panels_behind_a_tab() {
         let mut kit = Kit::default();
-        kit.tap(Id::Grip(Bar::Markup));
-        kit.tap(Id::Grip(Bar::Edit));
+        kit.tap(Id::Grip(Edge::Left));
+        kit.tap(Id::Grip(Edge::Top));
         let scene = scene(&kit);
         assert_eq!(scene.hit(Point::new(33, 1002)), None);
         let tab = scene.hit(Point::new(15, 954));
-        assert_eq!(tab, Some(Id::Grip(Bar::Markup)));
+        assert_eq!(tab, Some(Id::Grip(Edge::Left)));
         assert_eq!(
             scene.hit(Point::new(1184, 15)),
-            Some(Id::Grip(Bar::Edit))
+            Some(Id::Grip(Edge::Top))
         );
         assert_eq!(scene.hit(Point::new(1421, 33)), None);
     }

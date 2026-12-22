@@ -951,6 +951,16 @@ impl Desk {
         self.sheet.drag(dy, size)
     }
 
+    /// As [`Sheet::landing`].
+    pub(crate) fn landing(
+        &self,
+        from: [Point; 2],
+        to: [Point; 2],
+        size: (i32, i32),
+    ) -> Option<Area> {
+        self.sheet.landing(from, to, size)
+    }
+
     /// As [`Sheet::pinch`].
     pub(crate) fn pinch(
         &mut self,

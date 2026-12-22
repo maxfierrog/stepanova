@@ -157,6 +157,9 @@ pub(crate) enum Cmd {
     Nib(Nib),
     /// Where the page is seen from, for strokes written from now on.
     Viewport(Viewport),
+    /// The outline of where a page will land once a pinch ends, drawn
+    /// over the panel, or none: it replaces the one before.
+    Outline(Option<Area>),
     /// Refreshes the whole panel with a flash, clearing ghosts.
     Clean,
     /// Ends the loop.

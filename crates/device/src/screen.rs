@@ -38,6 +38,7 @@ use crate::ui::ink::Nib;
 use crate::ui::ink::Width;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
+use crate::ui::pixels::BLACK;
 use crate::ui::pixels::Palette;
 use crate::ui::pixels::WHITE;
 use crate::ui::viewport::Viewport;
@@ -48,6 +49,8 @@ const FLUSH: Duration = Duration::from_millis(8);
 const IDLE: Duration = Duration::from_millis(50);
 const LATENCIES: usize = 100_000;
 const THRESHOLD: i32 = 40;
+/// How thick a landing outline is, in pixels.
+const EDGE: i32 = 2;
 
 /* ENUMERATIONS */
 
@@ -64,6 +67,7 @@ enum Contact {
 
 /// The panel, the stroke being written, and the strokes in flight.
 pub(crate) struct Screen {
+    under: Vec<(Area, Vec<u32>)>,
     pending: Vec<(u32, Ink)>,
     latencies: Vec<Duration>,
     oldest: Option<Sample>,
@@ -98,6 +102,7 @@ impl Screen {
             latencies: Vec::new(),
             contact: Contact::Up,
             pending: Vec::new(),
+            under: Vec::new(),
             holes: Vec::new(),
             stroke: None,
             oldest: None,
@@ -152,6 +157,7 @@ impl Screen {
                 .pending
                 .retain(|(s, _)| *s != seq),
             Cmd::Viewport(view) => self.view = view,
+            Cmd::Outline(area) => self.outline(area),
             Cmd::Clean => {
                 let screen = self.display.screen();
                 self.display.refresh(
@@ -200,6 +206,38 @@ impl Screen {
         let (mode, content) = wave(strip.class, palette);
         self.display
             .refresh(area, mode, content, false);
+    }
+}
+
+/* Utilities for Screen: the landing outline */
+
+impl Screen {
+    /// Puts back what the last outline covered, then draws the outline of
+    /// `area`, if any, keeping what it covers. Both are refreshed with
+    /// the quick waveform: the page is drawn anew once the pinch ends.
+    fn outline(&mut self, area: Option<Area>) {
+        let screen = self.display.screen();
+        let mut pixels = self.display.pixels();
+        let mut edges: Vec<Area> = mem::take(&mut self.under)
+            .into_iter()
+            .map(|(edge, kept)| {
+                pixels.blit(edge, &kept);
+                edge
+            })
+            .collect();
+        let drawn = area.map_or_else(Vec::new, |area| sides(area, screen));
+        self.under = drawn
+            .iter()
+            .map(|edge| (*edge, pixels.copy(*edge)))
+            .collect();
+        drawn
+            .iter()
+            .for_each(|edge| pixels.fill(*edge, BLACK));
+        edges.extend(drawn);
+        edges.iter().for_each(|edge| {
+            self.display
+                .refresh(*edge, Mode::Pen, Content::Mono, false);
+        });
     }
 }
 
@@ -323,6 +361,25 @@ impl Screen {
             at(100),
         ));
     }
+}
+
+/// The four sides of an outline of `area`, `EDGE` pixels thick, as far as
+/// they fall on `screen`.
+fn sides(area: Area, screen: Area) -> Vec<Area> {
+    let Some((x0, y0, x1, y1)) = area.bounds() else {
+        return Vec::new();
+    };
+    let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+    [
+        Area::sized(x0, y0, w, EDGE),
+        Area::sized(x0, y1 + 1 - EDGE, w, EDGE),
+        Area::sized(x0, y0, EDGE, h),
+        Area::sized(x1 + 1 - EDGE, y0, EDGE, h),
+    ]
+    .into_iter()
+    .map(|side| side.clip(screen))
+    .filter(|side| !side.empty())
+    .collect()
 }
 
 fn wave(class: Class, palette: Palette) -> (Mode, Content) {

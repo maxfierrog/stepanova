@@ -244,6 +244,46 @@ impl Sheet {
         Some(outline::scrolled(read, size, (first, dy)))
     }
 
+    /// Where the page between two fingers would land on a `size` screen
+    /// were they lifted after moving from `from` to `to`: a book's page or
+    /// a session's turn, or a note's screenful; none while a card is over
+    /// the note.
+    pub(super) fn landing(
+        &self,
+        from: [Point; 2],
+        to: [Point; 2],
+        size: (i32, i32),
+    ) -> Option<Area> {
+        if self.card.is_some() {
+            return None;
+        }
+        let now = self.note.view();
+        let then = now.pinch(from, to);
+        let between = Point::new(
+            (from[0].x + from[1].x) / 2,
+            (from[0].y + from[1].y) / 2,
+        );
+        let paper = self
+            .viewing
+            .past()
+            .and_then(|past| past.paper.as_ref())
+            .unwrap_or(&self.paper);
+        let (min, max) = match paper.layout() {
+            Some(layout) => {
+                let id = layout.at(now.sp(between))?;
+                let min = layout.offset(id)?;
+                let (w, h) = layout.size(id)?;
+                (min, geom::Point::new(min.x + w, min.y + h))
+            },
+            None => {
+                let max = Point::new(size.0 - 1, size.1 - 1);
+                (now.sp(Point::new(0, 0)), now.sp(max))
+            },
+        };
+        let (a, b) = (then.px(min), then.px(max));
+        Some(Area::new(a.x, a.y, b.x, b.y))
+    }
+
     /// Moves the view after a pinch, unless a card is over the note.
     /// Returns whether it changed.
     pub(super) fn pinch(

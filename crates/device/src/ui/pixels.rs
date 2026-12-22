@@ -166,6 +166,17 @@ impl<'a> Pixels<'a> {
         (before.max(self.palette(changed)), changed)
     }
 
+    /// The pixels of `area` inside the frame, row by row, as
+    /// [`Self::blit`] takes them back.
+    pub(crate) fn copy(&mut self, area: Area) -> Vec<u32> {
+        let Some((x0, y0, x1, y1)) = area.clip(self.frame).bounds() else {
+            return Vec::new();
+        };
+        (y0..=y1)
+            .flat_map(|y| self.span(y, x0, x1).to_vec())
+            .collect()
+    }
+
     /// The most the pixels of `area` hold.
     pub(crate) fn palette(&mut self, area: Area) -> Palette {
         let Some((x0, y0, x1, y1)) = area.clip(self.frame).bounds() else {

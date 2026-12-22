@@ -74,6 +74,8 @@ const PRESS: Duration = Duration::from_millis(500);
 const GRACE: Duration = Duration::from_millis(800);
 /// A wait with no end.
 const FOREVER: Duration = Duration::MAX;
+/// How often a pinch is told while the fingers still move.
+const STEP: Duration = Duration::from_millis(120);
 const TRAVEL: i32 = 160;
 const SLOP: f64 = 24.0;
 const EDGE: i32 = 48;
@@ -89,6 +91,9 @@ pub(crate) enum Event {
     /// Two fingers moved together, from where they were when the second
     /// landed to where they lifted.
     Pinch { from: [Point; 2], to: [Point; 2] },
+    /// Two fingers are moving together, from where they were when the
+    /// second landed to where they are now.
+    Pinching { from: [Point; 2], to: [Point; 2] },
     /// One finger came in from a side edge of the screen.
     Swipe(Side),
     /// One finger travelled from one point to another, not as an edge
@@ -168,6 +173,7 @@ struct State {
 #[derive(Default)]
 struct Touch {
     pair: Option<([usize; 2], [Point; 2])>,
+    shown: Option<([Point; 2], Instant)>,
     start: Option<(Point, Duration)>,
     at: [(i32, i32); SLOTS],
     end: Option<[Point; 2]>,
@@ -402,6 +408,7 @@ impl Touch {
         self.pressed = false;
         self.start = None;
         self.since = None;
+        self.shown = None;
         self.palm = false;
         self.pair = None;
         self.end = None;
@@ -445,7 +452,30 @@ impl Touch {
             self.wandered |= self.point(self.slot).gap(from) > SLOP;
         }
         self.palm |= !live.is_empty() && self.near.near();
-        None
+        match live.len() {
+            2 => self.pinching(),
+            _ => None,
+        }
+    }
+
+    /// The pinch two fingers are making, told once they moved since it
+    /// was last told, and no more often than every `STEP`.
+    fn pinching(&mut self) -> Option<Event> {
+        let (slots, from) = self.pair.filter(|_| !self.palm)?;
+        let to = slots.map(|s| self.point(s));
+        let (last, due) = match self.shown {
+            Some((last, at)) => (last, at.elapsed() >= STEP),
+            None => (from, true),
+        };
+        let moved = last
+            .iter()
+            .zip(&to)
+            .any(|(a, b)| a.gap(*b) > SLOP);
+        if !(moved && due) {
+            return None;
+        }
+        self.shown = Some((to, Instant::now()));
+        Some(Event::Pinching { from, to })
     }
 
     fn track(&mut self, raw: Raw) -> Option<Event> {
@@ -1051,13 +1081,17 @@ mod test {
             .chain(lift(0))
             .chain(lift(1))
             .collect();
-        let last = frames
+        let made: Vec<Event> = frames
             .iter()
             .filter_map(|f| touch.apply(decode(f)))
-            .last();
+            .collect();
         let from = [Point::new(400, 1000), Point::new(600, 1000)];
         let to = [Point::new(300, 1000), Point::new(700, 1000)];
-        assert_eq!(last, Some(Event::Pinch { from, to }));
+        assert!(
+            made.contains(&Event::Pinching { from, to }),
+            "told while the fingers move: {made:?}"
+        );
+        assert_eq!(made.last(), Some(&Event::Pinch { from, to }));
     }
 
     #[test]

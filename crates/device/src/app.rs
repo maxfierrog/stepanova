@@ -131,6 +131,7 @@ enum View {
 
 /// The app's state.
 pub(crate) struct App {
+    outline: Option<Area>,
     after: Option<After>,
     readings: Readings,
     settings: Settings,
@@ -286,6 +287,7 @@ impl App {
             under: View::Library,
             scene: Scene::new(),
             view: View::Library,
+            outline: None,
             quick: false,
             after: None,
             size,
@@ -392,6 +394,10 @@ impl App {
             )),
             Report::Input(Event::Tap(at)) | Report::Tap(at) => self.tap(at),
             Report::Input(Event::Pinch { from, to }) => self.pinch(from, to),
+            Report::Input(Event::Pinching { from, to }) => {
+                self.landing(from, to)
+            },
+            Report::Input(Event::Fingers(0)) => self.landed(),
             Report::Input(Event::Drag { from, to }) => self.drag(from, to),
             Report::Input(Event::Swipe(side)) => self.swipe(side),
             Report::Input(Event::Press(at)) => self.press(at),
@@ -581,12 +587,38 @@ impl App {
     }
 
     fn pinch(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
+        let landed = self.landed();
         let note = self.view == View::Note && !self.quick;
         let moved = note
             && self
                 .desk
                 .pinch(from, to, &self.ports);
-        moved.then(|| (self.area(), Class::Page))
+        match moved {
+            true => Some((self.area(), Class::Page)),
+            false => landed,
+        }
+    }
+
+    /// Outlines where the page would land were the pinch from `from` to
+    /// `to` to end now, over the page as it is.
+    fn landing(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
+        let note = self.view == View::Note && !self.quick;
+        let area = self
+            .desk
+            .landing(from, to, self.size)
+            .filter(|_| note)?;
+        self.outline = Some(area);
+        self.ports
+            .show(Cmd::Outline(Some(area)));
+        None
+    }
+
+    /// Takes away the landing outline, if a pinch shows one, and draws
+    /// again what it covered.
+    fn landed(&mut self) -> Damage {
+        let area = self.outline.take()?;
+        self.ports.show(Cmd::Outline(None));
+        Some((area.clip(self.area()), Class::Ui))
     }
 
     fn adjust(&mut self, id: panes::Id) -> Damage {
@@ -773,7 +805,8 @@ impl App {
                 Event::Fingers(_)
                 | Event::Power
                 | Event::Drag { .. }
-                | Event::Pinch { .. },
+                | Event::Pinch { .. }
+                | Event::Pinching { .. },
             ) => false,
             Report::Stroke(..) | Report::Erase(_) | Report::Erased => true,
             Report::Input(Event::Swipe(_)) => true,
@@ -2024,6 +2057,38 @@ mod test {
             .into(),
         );
         assert!(tasks.try_recv().is_err(), "nothing deleted yet");
+    }
+
+    #[test]
+    fn a_pinch_outlines_where_the_page_lands_until_the_fingers_lift() {
+        let (mut app, rx, _tasks) = note();
+        let outlines = |rx: &Receiver<Input>| -> Vec<Option<Area>> {
+            rx.try_iter()
+                .filter_map(|input| match input {
+                    Input::Cmd(Cmd::Outline(area)) => Some(area),
+                    _ => None,
+                })
+                .collect()
+        };
+        let from = [Point::new(700, 1000), Point::new(900, 1000)];
+        let to = [Point::new(600, 1000), Point::new(1000, 1000)];
+        act(&mut app, Event::Pinching { from, to }.into());
+        let shown = outlines(&rx);
+        let Some(Some(area)) = shown.first() else {
+            panic!("an outline: {shown:?}");
+        };
+        let (w, _) = area.size();
+        let twice = (2 * 1620 - 2)..=(2 * 1620 + 2);
+        assert!(
+            twice.contains(&w),
+            "a screenful, twice as wide: {w}"
+        );
+        act(&mut app, Event::Fingers(0).into());
+        assert_eq!(
+            outlines(&rx),
+            vec![None],
+            "taken away at the lift"
+        );
     }
 
     #[test]

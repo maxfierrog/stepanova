@@ -371,6 +371,15 @@ impl Turns {
 }
 
 impl Turns {
+    /// Where `view` shows the sheets under questions that failed.
+    pub(crate) fn failed(&self, view: &Viewport) -> Vec<Area> {
+        self.bubbles
+            .iter()
+            .filter(|bubble| matches!(bubble.inside, Inside::Failed { .. }))
+            .map(|bubble| area(view, bubble.rect))
+            .collect()
+    }
+
     /// The boxes `view` shows meeting `area`, with their cuts.
     fn seen(&self, view: &Viewport, area: Area) -> Vec<&Bubble> {
         self.bubbles

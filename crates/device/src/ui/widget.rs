@@ -85,6 +85,12 @@ pub(crate) const PREVIEW: (i32, i32) = (345, 460);
 /// The side of a close button.
 pub(crate) const CLOSE: i32 = 56;
 
+/// The height of a button.
+pub(crate) const BUTTON: i32 = 71;
+
+/// The room a button keeps around its label, both sides together.
+const MARGIN: i32 = 50;
+
 /// The height of a choice chip.
 pub(crate) const CHIP: i32 = 64;
 
@@ -758,13 +764,18 @@ pub(crate) fn button<I>(
 where
     I: Copy + Eq + Hash,
 {
-    let width = measure(label, BODY) + 50;
-    let area = Area::sized(at.0, at.1, width, 71);
+    let width = breadth(label);
+    let area = Area::sized(at.0, at.1, width, BUTTON);
     boxed(scene, id, area, LINE_STRONG);
     let look = Look::label(label, BODY, TEXT_PRIMARY, Align::Center);
     scene.push(id, area, look);
     scene.target(id, area);
     width
+}
+
+/// The width of a button reading `label`.
+pub(crate) fn breadth(label: &str) -> i32 {
+    measure(label, BODY) + MARGIN
 }
 
 /// A thin subtle line filling `area`, between groups of rows or columns.

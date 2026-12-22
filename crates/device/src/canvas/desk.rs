@@ -92,6 +92,11 @@ use crate::ui::widget::Slot;
 const TAB: (i32, i32) = (10, 23);
 const STEPS: u32 = 1024;
 const BOX: i32 = 24;
+
+/// How far the button sending a failed question again keeps from the
+/// right of its sheet.
+const AGAIN: i32 = 24;
+
 /// The height of the line saying a note cannot be saved, and how far down
 /// the screen it sits.
 const UNSAVED: (i32, i32) = (88, 32);
@@ -128,6 +133,8 @@ pub(crate) enum Id {
     Destinations(destinations::Id),
     /// The line saying the note cannot be saved.
     Unsaved,
+    /// The button under a question that failed, sending it again.
+    Again,
 }
 
 /* STRUCTURES */
@@ -300,6 +307,10 @@ impl Desk {
                     Outcome::Drawn(None)
                 },
                 None => Outcome::Drawn(None),
+            },
+            Id::Again => {
+                let again = panels::Id::Prompt;
+                Outcome::Drawn(self.panel(again, ports, size))
             },
             Id::Destinations(id) => self.sheet.lead(id),
             Id::Unsaved => Outcome::Drawn(None),
@@ -773,6 +784,13 @@ impl Desk {
                 let at = (max.x + TAB.0, min.y - TAB.1);
                 widget::link(scene, id, at, Icon::Forward, Some(links.len()));
             });
+        if let Paper::Session(turns) = &self.sheet.paper {
+            turns
+                .failed(&view)
+                .iter()
+                .filter_map(Area::bounds)
+                .for_each(|bounds| again(scene, bounds));
+        }
         panels::view(
             scene,
             size,
@@ -1054,6 +1072,18 @@ fn fitted(
         .round()
         .max(1.0) as u32;
     Place::new(num, STEPS, corner)
+}
+
+/// The button sending a failed question again, at the right of the sheet
+/// whose `bounds` are given, centred in its height.
+fn again<I>(scene: &mut Scene<I>, (_, y0, x1, y1): (i32, i32, i32, i32))
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let label = "Try again";
+    let x = x1 - AGAIN - widget::breadth(label);
+    let y = (y0 + y1 - widget::BUTTON) / 2;
+    widget::button(scene, Id::Again.into(), (x, y), label);
 }
 
 /// The line saying the open note cannot be saved, and `why`, at the top
@@ -2105,6 +2135,36 @@ pub(crate) mod test {
             .get(&first.turn)
             .is_some_and(|told| told.holds(doc, first.turn));
         assert!(!told, "taken back, nothing failed");
+    }
+
+    #[test]
+    fn a_failed_question_is_sent_again_from_its_sheet() {
+        let (ports, _cmds, tasks) = ports();
+        stamping(tasks);
+        let mut desk = Desk::new(Params::default());
+        desk.session(1620, &ports);
+        desk.link(true, &ports);
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Cutoff));
+        desk.retire(2, drawn(&desk, (150, 700), (1400, 710)), &ports);
+        desk.arrange();
+        desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
+        let first = waiting(&desk);
+        let why = JobState::Failed("No model is set up.".into());
+        desk.answered(&first, why, &ports);
+        desk.arrange();
+        let failed = |desk: &Desk| match &desk.sheet.paper {
+            Paper::Session(turns) => turns
+                .failed(&desk.sheet.note.view())
+                .len(),
+            Paper::Book(_) | Paper::Note => 0,
+        };
+        assert_eq!(failed(&desk), 1, "one sheet says why");
+        desk.tap(Id::Again, &ports, (1620, 2160));
+        desk.arrange();
+        assert_ne!(waiting(&desk).ticket, first.ticket, "sent again");
+        assert_eq!(failed(&desk), 0, "and waits");
     }
 
     #[test]

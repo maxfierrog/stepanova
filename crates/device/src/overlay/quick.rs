@@ -3,7 +3,8 @@
 //! Quick settings: the card that opens over any screen from the status
 //! indicator, centred, like every overlay. It shows the battery and the time,
 //! the light row (the lamp switch, ten equal steps, and boost), and six tiles:
-//! Wi-Fi, Airplane, Rotation, Refresh, Sync, and Settings. Filled means on.
+//! Wi-Fi, Airplane, Rotation lock, Refresh, Sync, and Settings. Filled means
+//! on: for the rotation lock, that the screen keeps its orientation.
 //! While it is open the whole screen is chrome; a tap outside closes it.
 
 use std::hash::Hash;
@@ -175,7 +176,7 @@ impl Tile {
         match self {
             Tile::Settings => Icon::Parameters,
             Tile::Airplane => Icon::Airplane,
-            Tile::Rotation => Icon::Rotation,
+            Tile::Rotation => Icon::Lock,
             Tile::Refresh => Icon::Refresh,
             Tile::Wifi => Icon::Network,
             Tile::Sync => Icon::Sync,
@@ -186,7 +187,7 @@ impl Tile {
         match self {
             Tile::Settings => "Settings",
             Tile::Airplane => "Airplane",
-            Tile::Rotation => "Rotation",
+            Tile::Rotation => "Rotation lock",
             Tile::Refresh => "Refresh",
             Tile::Wifi => "Wi-Fi",
             Tile::Sync => "Sync",

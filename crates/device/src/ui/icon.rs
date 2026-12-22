@@ -90,22 +90,6 @@ const AIRPLANE: &[Piece] = &[(
      29.125V22.5L7.5 25.75V22.5L18 16.25V8.125C18 6.5 18.75 5 20 5Z",
     Part::Line,
 )];
-const ROTATION: &[Piece] = &[
-    (
-        "M30.625 15C30.0249 12.86 28.8044 10.9457 27.1175 9.49867C25.4306 \
-     8.05161 23.3529 7.13664 21.1465 6.8692C18.9402 6.60176 16.704 \
-     6.99384 14.7202 7.99596C12.7365 8.99809 11.094 10.5654 10 \
-     12.5M9.375 25C9.97507 27.14 11.1956 29.0543 12.8825 \
-     30.5013C14.5694 31.9484 16.6471 32.8634 18.8535 33.1308C21.0598 \
-     33.3982 23.296 33.0062 25.2798 32.004C27.2635 31.0019 28.906 \
-     29.4346 30 27.5",
-        Part::Line,
-    ),
-    (
-        "M30.625 7.5V15H23.125M9.375 32.5V25H16.875",
-        Part::Line,
-    ),
-];
 const REFRESH: &[Piece] = &[
     (
         "M11.25 5.625H28.75C30.8211 5.625 32.5 7.30393 32.5 \
@@ -399,7 +383,6 @@ pub(crate) enum Icon {
     Parameters,
     Previous,
     Shutdown,
-    Rotation,
     Airplane,
     Display,
     Library,
@@ -504,7 +487,7 @@ impl Icon {
             Icon::Previous | Icon::First | Icon::Contents => 32.0,
             Icon::Next | Icon::Last => 32.0,
             Icon::Parameters | Icon::Network | Icon::Sync => 32.0,
-            Icon::Rotation | Icon::Airplane | Icon::Refresh => 40.0,
+            Icon::Airplane | Icon::Refresh => 40.0,
             Icon::LampOff | Icon::BoostOn | Icon::LampOn => 40.0,
             Icon::Boost => 40.0,
             Icon::Chevron => 28.0,
@@ -523,7 +506,7 @@ impl Icon {
         match self {
             Icon::Display | Icon::Storage | Icon::Server => 2.2,
             Icon::Agent | Icon::Power | Icon::About => 2.2,
-            Icon::Rotation | Icon::Airplane => 3.125,
+            Icon::Airplane => 3.125,
             Icon::Shutdown | Icon::Restart => 2.0625,
             Icon::Wave(width) => f32::from(width),
             Icon::Network | Icon::Sync => 2.2,
@@ -574,7 +557,6 @@ impl Icon {
     fn pieces(self) -> Vec<Piece> {
         let pieces = match self {
             Icon::Parameters => PARAMETERS,
-            Icon::Rotation => ROTATION,
             Icon::Airplane => AIRPLANE,
             Icon::LampOff => LAMP_OFF,
             Icon::BoostOn => BOOST_ON,
@@ -751,7 +733,6 @@ mod test {
             Icon::Power,
             Icon::About,
             Icon::Exit,
-            Icon::Rotation,
             Icon::Airplane,
             Icon::LampOff,
             Icon::BoostOn,

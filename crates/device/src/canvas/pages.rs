@@ -150,10 +150,11 @@ impl Pages {
     }
 
     /// The highlights a highlighter `stroke` in document space makes, each
-    /// with its page: on every page it crosses, the text its band covers,
-    /// within its radius along the line and half that across, so a stroke
-    /// on one line never reaches the next; one highlight for each run of
-    /// lines it touches. Empty if it covers no text.
+    /// with its page. Along one line, however a hand sways, it is that line's
+    /// text from one of its ends to the other. Otherwise it is, on every page
+    /// it crosses, the text its band covers, within its radius along the line
+    /// and half that across; one highlight for each run of lines it touches.
+    /// Empty if it covers no text.
     pub(crate) fn highlight(
         &mut self,
         stroke: &Stroke,
@@ -216,16 +217,24 @@ impl Pages {
             .filter(|(_, c)| **c != '\n')
             .map(|((r, line), _)| (r, *line))
             .collect();
-        let nearest: Vec<Option<usize>> = spots
+        let near = |p: &geom::Point| {
+            glyphs
+                .iter()
+                .filter(|(r, _)| band(r).holds(*p))
+                .min_by_key(|(r, _)| gap(r, p))
+                .map(|(_, line)| *line)
+        };
+        let row = middle(&spots).and_then(|y| {
+            let level = spots
+                .iter()
+                .map(|p| near(&geom::Point::new(p.x, y)));
+            along(&spots, &glyphs, level.collect())
+        });
+        let spots: Vec<geom::Point> = spots
             .iter()
-            .map(|p| {
-                glyphs
-                    .iter()
-                    .filter(|(r, _)| band(r).holds(*p))
-                    .min_by_key(|(r, _)| gap(r, p))
-                    .map(|(_, line)| *line)
-            })
+            .map(|p| geom::Point::new(p.x, row.unwrap_or(p.y)))
             .collect();
+        let nearest: Vec<Option<usize>> = spots.iter().map(near).collect();
         let hit = |line: usize, r: &Rect| {
             spots
                 .iter()
@@ -277,6 +286,61 @@ impl Pages {
                 px.blit(at, &raster.pixels);
             });
     }
+}
+
+/* Utilities for Pages: text */
+
+/// The height a stroke through `spots` keeps to, on the whole: each part
+/// counts for how far across it goes. None if it goes nowhere across.
+fn middle(spots: &[geom::Point]) -> Option<Sp> {
+    let (sum, across) = spots
+        .windows(2)
+        .map(|pair| {
+            let step = (pair[1].x.0 - pair[0].x.0).abs();
+            (step * ((pair[0].y.0 + pair[1].y.0) / 2), step)
+        })
+        .fold((0, 0), |(sum, across), (y, step)| {
+            (sum + y, across + step)
+        });
+    (across > 0).then(|| Sp(sum / across))
+}
+
+/// The middle of the line of text a stroke through `spots` goes along, if
+/// it does: the one most of them are `near`, made of its `glyphs`. It goes
+/// one way, and strays no further than to the next line.
+fn along(
+    spots: &[geom::Point],
+    glyphs: &[(&Rect, usize)],
+    near: Vec<Option<usize>>,
+) -> Option<Sp> {
+    let most = near
+        .iter()
+        .flatten()
+        .max_by_key(|line| {
+            near.iter()
+                .filter(|other| **other == Some(**line))
+                .count()
+        })?;
+    let line = glyphs
+        .iter()
+        .filter(|(_, line)| line == most)
+        .map(|(r, _)| **r)
+        .reduce(Rect::join)?;
+    let span = |of: fn(&geom::Point) -> i64| {
+        let (least, most) = (
+            spots.iter().map(of).min(),
+            spots.iter().map(of).max(),
+        );
+        most.unwrap_or(0) - least.unwrap_or(0)
+    };
+    let travel: i64 = spots
+        .windows(2)
+        .map(|pair| (pair[1].x.0 - pair[0].x.0).abs())
+        .sum();
+    let (wide, tall) = (span(|p| p.x.0), span(|p| p.y.0));
+    let level = 2 * tall <= 3 * (line.max.y.0 - line.min.y.0);
+    let once = 2 * travel <= 3 * wide;
+    (level && once).then(|| Sp((line.min.y.0 + line.max.y.0) / 2))
 }
 
 /* Utilities for Pages */

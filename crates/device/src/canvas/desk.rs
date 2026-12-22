@@ -2275,6 +2275,89 @@ pub(crate) mod test {
         );
     }
 
+    /// Three lines of text close together, 12 pt apart, from (72, 92) pt.
+    const LINES: &str = "BT /F1 10 Tf 72 700 Td (first line of text) Tj ET \
+                         BT /F1 10 Tf 72 688 Td (second line of text) Tj ET \
+                         BT /F1 10 Tf 72 676 Td (third line of text) Tj ET";
+
+    /// What the highlights drawn on `desk` quote.
+    fn quoted(desk: &mut Desk) -> Vec<String> {
+        inserted(desk.sheet.note.drain())
+            .into_iter()
+            .filter_map(|body| match body {
+                Body::Highlight(mark) => Some(mark.span.quote.exact),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_highlighter_that_sways_along_a_line_highlights_it_alone() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = opened(page(LINES));
+        let mut ink = Ink::new(
+            Mark::highlight(Width::Medium, Color::Yellow),
+            desk.sheet.note.view(),
+        );
+        [103.0, 96.0, 107.0, 101.0, 104.0]
+            .into_iter()
+            .zip([280, 310, 340, 370, 400])
+            .for_each(|(y, x)| {
+                ink.push(Point::new(x, row(&desk, y)), 100);
+            });
+        desk.retire(1, ink.glyph().unwrap(), &ports);
+        let quoted = quoted(&mut desk);
+        assert_eq!(quoted.len(), 1, "{quoted:?}");
+        assert!(
+            "second line of text".contains(&quoted[0]),
+            "{quoted:?}"
+        );
+    }
+
+    #[test]
+    fn a_held_highlight_marks_the_text_under_the_line_it_became() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = opened(page(LINES));
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Highlighter));
+        let y = row(&desk, 103.0);
+        let mark = |to: i32| {
+            let marker = Mark::highlight(Width::Medium, Color::Yellow);
+            let mut ink = Ink::new(marker, desk.sheet.note.view());
+            along(&[(280, y), (to, y)])
+                .into_iter()
+                .for_each(|at| {
+                    ink.push(at, 100);
+                });
+            ink.glyph().unwrap()
+        };
+        let (wet, shape) = (mark(300), mark(480));
+        desk.snap(1, (wet, shape), &ports);
+        let quoted = quoted(&mut desk);
+        assert_eq!(
+            quoted,
+            ["second line of text"],
+            "as far as the pen took it"
+        );
+    }
+
+    #[test]
+    fn a_ring_held_round_text_stays_a_ring() {
+        let mut desk = opened(page(LINES));
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Highlighter));
+        let y = row(&desk, 103.0);
+        let round: Vec<Point> = (0..=90)
+            .map(|n| f64::from(n) * TAU / 90.0)
+            .map(|turn| (130.0 * turn.cos(), 90.0 * turn.sin()))
+            .map(|(dx, dy)| Point::new(380 + dx as i32, y + dy as i32))
+            .collect();
+        let marker = Mark::highlight(Width::Medium, Color::Yellow);
+        held(&mut desk, marker, &round);
+        assert_eq!(quoted(&mut desk), Vec::<String>::new());
+        assert_eq!(desk.len(), 1, "a stroke");
+    }
+
     #[test]
     fn a_past_version_of_a_session_is_drawn_as_it_was() {
         let (ports, _cmds, _tasks) = ports();

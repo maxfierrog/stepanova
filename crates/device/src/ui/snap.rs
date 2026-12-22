@@ -7,7 +7,9 @@
 //! eight straight sides; or an ellipse. A line or a side near level or
 //! upright is made so, four near right angles make a rectangle, and near
 //! equal sides or radii a square or a circle. Anything else, a curve, a
-//! scribble or a word, is no shape, and stays as it was drawn.
+//! scribble or a word, is no shape, and stays as it was drawn. A
+//! highlighter writes no letters and mostly follows lines of text, so a
+//! line of its may be as short as a word, and slope more and be made level.
 //!
 //! The stroke is read as points evenly spaced along it, so neither its
 //! speed nor the rest at its end weighs on what it is. A corner is where it
@@ -57,6 +59,13 @@ const ROUND: f64 = 0.08;
 const EQUAL: f64 = 0.1;
 /// The most a line may slope and be made level or upright: 3 degrees.
 const LEVEL: f64 = 0.052;
+/// The same for a highlighter: 8 degrees.
+const SLANT: f64 = 0.14;
+/// The least a highlighter's line may be, as a share of the least size.
+const WORD: f64 = 1.0 / 3.0;
+/// The farthest a point of a line that short may lie from it, as a share
+/// of its length.
+const SHORT: f64 = 0.15;
 /// The most a rectangle or an ellipse may lean and be set straight, in
 /// radians: 6 degrees.
 const LEAN: f64 = 0.105;
@@ -90,8 +99,9 @@ type Line = (Xy, Xy);
 
 /// The exact shape a stroke was meant as, while the pen that drew it is
 /// still down: what it runs through, in order, a `closed` one ending where
-/// it starts; where the pen holds it; and how it is written, at the mean
-/// pressure of the stroke, spots no farther apart than `step`.
+/// it starts; where the pen holds it; how much a side of an open one may
+/// slope and be made `level`; and how it is written, at the mean pressure
+/// of the stroke, spots no farther apart than `step`.
 #[derive(Clone, Debug)]
 pub(crate) struct Exact {
     path: Vec<Xy>,
@@ -99,6 +109,7 @@ pub(crate) struct Exact {
     closed: bool,
     brush: Brush,
     paint: Paint,
+    level: f64,
     step: f64,
     hold: Xy,
 }
@@ -116,7 +127,7 @@ impl Exact {
             (Some(to), false) => {
                 let mut path = self.path.clone();
                 *path.last_mut()? = xy(to);
-                leveled(path)
+                leveled(path, self.level)
             },
             (Some(to), true) => self.about(xy(to)),
         };
@@ -149,7 +160,7 @@ impl Exact {
 }
 
 /// The shape `stroke` was meant as, if it is one, and its longer side is
-/// no shorter than `least`.
+/// no shorter than `least`; a highlighter's line may be shorter.
 pub(crate) fn exact(stroke: &Stroke, least: Sp) -> Option<Exact> {
     let spots: Vec<Spot> = stroke.spots().collect();
     let points: Vec<Xy> = spots
@@ -159,11 +170,20 @@ pub(crate) fn exact(stroke: &Stroke, least: Sp) -> Option<Exact> {
     let (min, max) = bounds(&points);
     let (wide, tall) = sub(max, min);
     let least = least.0 as f64;
-    if wide.max(tall) < least {
+    let (floor, level) = match stroke.paint.under() {
+        true => (least * WORD, SLANT),
+        false => (least, LEVEL),
+    };
+    let long = wide.max(tall);
+    if long < floor {
         return None;
     }
     let path = rested(&points, least * TREMBLE)?;
-    let (path, closed) = outline(&even(&path, POINTS)?)?;
+    let (path, closed) = match long < least {
+        true => (dash(&path)?, false),
+        false => outline(&even(&path, POINTS)?)?,
+    };
+    let path = if closed { path } else { leveled(path, level) };
     Some(Exact {
         pressure: pressure(&spots, &points),
         step: least * SPACING,
@@ -171,8 +191,19 @@ pub(crate) fn exact(stroke: &Stroke, least: Sp) -> Option<Exact> {
         brush: stroke.brush,
         paint: stroke.paint,
         closed,
+        level,
         path,
     })
+}
+
+/// The ends of the short line `points` make, if they make one.
+fn dash(points: &[Xy]) -> Option<Vec<Xy>> {
+    let ends = (points[0], points[points.len() - 1]);
+    let most = SHORT * gap(ends.0, ends.1);
+    points
+        .iter()
+        .all(|p| away(*p, ends) <= most)
+        .then(|| vec![ends.0, ends.1])
 }
 
 /// What the exact shape of the evenly spaced `points` runs through, in
@@ -202,7 +233,7 @@ fn outline(points: &[Xy]) -> Option<(Vec<Xy>, bool)> {
         .chain(inner)
         .chain([points[points.len() - 1]])
         .collect();
-    keeps(&sides, &path, size).then(|| (leveled(path), false))
+    keeps(&sides, &path, size).then_some((path, false))
 }
 
 /// The figure with straight sides that `ring` goes round, if it is one.
@@ -464,14 +495,15 @@ fn crossing(a: Line, b: Line) -> Option<Xy> {
     Some((p.0 + far * u.0, p.1 + far * u.1))
 }
 
-/// `path` with each side that is near level or upright made so.
-fn leveled(mut path: Vec<Xy>) -> Vec<Xy> {
+/// `path` with each side that slopes no more than `most` made level or
+/// upright.
+fn leveled(mut path: Vec<Xy>, most: f64) -> Vec<Xy> {
     (1..path.len()).for_each(|i| {
         let from = path[i - 1];
         let (x, y) = sub(path[i], from);
-        if y.abs() <= LEVEL * x.abs() {
+        if y.abs() <= most * x.abs() {
             path[i].1 = from.1;
-        } else if x.abs() <= LEVEL * y.abs() {
+        } else if x.abs() <= most * y.abs() {
             path[i].0 = from.0;
         }
     });
@@ -592,6 +624,11 @@ fn diagonal(points: &[Xy]) -> f64 {
 mod test {
     use super::*;
 
+    use stepanova_core::color::Color;
+
+    use crate::ui::ink::Mark;
+    use crate::ui::ink::Width;
+
     /// The least size the tests snap at.
     const LEAST: Sp = Sp(10_000);
 
@@ -677,6 +714,41 @@ mod test {
             .map(|n| from + (to - from) * f64::from(n) / 90.0)
             .map(|turn| (a * turn.cos(), b * turn.sin()))
             .collect()
+    }
+
+    #[test]
+    fn a_highlighters_line_may_be_as_short_as_a_word_and_is_made_level() {
+        let paint = Paint {
+            tone: Mark::highlight(Width::Medium, Color::Yellow)
+                .paint
+                .tone,
+            color: 1,
+        };
+        let line = |paint: Paint| {
+            let brush = Brush {
+                version: 1,
+                min: Sp(1_000),
+                max: Sp(1_000),
+            };
+            let spots = [(0, 0), (1_500, 400), (3_000, 100), (4_500, 500)].map(
+                |(x, y)| Spot {
+                    at: Point::new(Sp(x), Sp(y)),
+                    pressure: 30_000,
+                },
+            );
+            let stroke = Stroke::new(brush, paint, &spots).unwrap();
+            let exact = exact(&stroke, LEAST)?.stroke(None)?;
+            exact
+                .spots()
+                .last()
+                .map(|spot| spot.at)
+        };
+        assert_eq!(line(paint), Some(Point::new(Sp(4_500), Sp(0))));
+        assert_eq!(
+            line(Paint { color: 0, tone: 0 }),
+            None,
+            "a pen writes letters that size"
+        );
     }
 
     #[test]

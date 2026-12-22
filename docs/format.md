@@ -147,6 +147,7 @@ Defined tags:
 | `Profile` | 4   | `OPEN`   | one raw byte                       |
 | `Profile` | 6   | `TIER`   | one raw byte                       |
 | `Profile` | 8   | `EFFORT` | one raw byte                       |
+| `Profile` | 10  | `HAND`   | one raw byte                       |
 
 `Body`, `Edit`, `Head`, `Card`, `Link`, `Path`, `Portal`, `Buffer`,
 `Message` and `Hello` end with a map that has no defined tags.
@@ -206,8 +207,9 @@ keep. The store's `FORMAT` line carries it.
 |          | 4), which it names                                          |
 | 15       | the frames kept for kinds added after the freeze: `Body`    |
 |          | 11, `Block` 8, `Inline` 5, `Selector` 2                     |
+| 16       | the hand the person writes with (`Profile` `HAND`)          |
 
-The device store opens revisions 1 to 14 unchanged (`READS` in
+The device store opens revisions 1 to 15 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -713,10 +715,10 @@ Card fields are named by bits of a `uint16`, which are not extension tags:
 
 ## Profile (kind 6)
 
-| Field | Encoding | Notes                                          |
-| ----- | -------- | ---------------------------------------------- |
-| clock | `uint`   | 0 hours 0 to 23, 1 hours 1 to 12; else 0       |
-| ext   | `ext`    | tags `THUMBS`, `OPEN`, `TIER` and `EFFORT`     |
+| Field | Encoding | Notes                                             |
+| ----- | -------- | ------------------------------------------------- |
+| clock | `uint`   | 0 hours 0 to 23, 1 hours 1 to 12; else 0          |
+| ext   | `ext`    | tags `THUMBS`, `OPEN`, `TIER`, `EFFORT`, `HAND`   |
 
 `THUMBS` (what library thumbnails show) and `OPEN` (where documents open)
 each hold one raw byte: 0 for the first screen, 1 for the last. Both are
@@ -727,7 +729,12 @@ first for `THUMBS` and last for `OPEN`, and is rewritten as the default.
 one raw byte each, numbered as in `Cut` (tier 0 fast, 1 balanced, 2
 strongest; effort 0 low, 1 medium, 2 high). They are written only when
 the parameters differ from the default, balanced and medium, which a
-missing tag or any other value reads as. Unknown tags are kept.
+missing tag or any other value reads as.
+
+`HAND` holds the hand the person writes with, as one raw byte, 1 for the
+left; it is written only for the left, and a missing tag or any other
+value reads as the right. Panels keep to the other side. Unknown tags
+are kept.
 
 ## Content digests
 

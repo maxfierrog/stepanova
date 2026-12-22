@@ -11,6 +11,7 @@
 
 use stepanova_core::VERSION;
 use stepanova_core::profile::Clock;
+use stepanova_core::profile::Hand;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
 use stepanova_core::session::Effort;
@@ -91,6 +92,8 @@ pub(crate) enum Id {
     Thumbs(Open),
     /// A choice of where documents open.
     Open(Open),
+    /// A choice of the hand the person writes with.
+    Hand(Hand),
     /// A choice of the model tier new questions start with.
     Tier(Tier),
     /// A choice of the effort new questions start with.
@@ -231,6 +234,18 @@ impl Settings {
         self.profile.settings.open
     }
 
+    /// The hand the person writes with.
+    pub(crate) fn hand(&self) -> Hand {
+        self.profile.settings.hand
+    }
+
+    /// Takes `hand` as the one the person writes with, and returns the
+    /// profile to keep.
+    pub(crate) fn write(&mut self, hand: Hand) -> Profile {
+        self.profile.settings.hand = hand;
+        self.profile.clone()
+    }
+
     /// Makes thumbnails show `thumbs`, and returns the profile to keep.
     pub(crate) fn show(&mut self, thumbs: Open) -> Profile {
         self.profile.settings.thumbs = thumbs;
@@ -291,6 +306,7 @@ impl Settings {
                 library(scene, y, right, choices);
             },
             Group::Power => power(scene, y, right, facts, &self.system),
+            Group::Input => input(scene, y, right, self.hand()),
             Group::Agent => agent(scene, y, right, self),
             Group::Storage => storage(scene, y, right, self.footprint),
             Group::Network => network(scene, y, right, &self.system),
@@ -539,6 +555,28 @@ fn amount(tokens: u64) -> String {
 
 /// A row choosing the first page or the last screen, at row `at.0` with
 /// its chips ending at `at.1`.
+/// The Input pane: the hand the person writes with, from `y` down to
+/// `right`; panels and menus keep to the other side.
+fn input<I>(scene: &mut Scene<I>, y: i32, right: i32, hand: Hand)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    label(scene, Id::Pane.into(), y, 97, "Writing hand");
+    let options = [
+        (
+            Id::Hand(Hand::Right).into(),
+            "Right",
+            hand == Hand::Right,
+        ),
+        (
+            Id::Hand(Hand::Left).into(),
+            "Left",
+            hand == Hand::Left,
+        ),
+    ];
+    widget::choices(scene, (right, y + 16), &options);
+}
+
 fn pick<I>(
     scene: &mut Scene<I>,
     at: (i32, i32),

@@ -278,7 +278,8 @@ impl App {
         Self {
             ports,
             lamp: Lamp::at(light::level()),
-            desk: Desk::new(profile.settings.asks),
+            desk: Desk::new(profile.settings.asks)
+                .holding(profile.settings.hand),
             settings: Settings::new(profile),
             shelf: Shelf::new(catalog),
             readings: Readings::take(),
@@ -606,6 +607,11 @@ impl App {
             panes::Id::Open(open) => {
                 let profile = self.settings.start(open);
                 self.ports.profile(profile);
+            },
+            panes::Id::Hand(hand) => {
+                let profile = self.settings.write(hand);
+                self.ports.profile(profile);
+                self.desk.hand(hand);
             },
             panes::Id::Tier(tier) => {
                 let asks = Params {

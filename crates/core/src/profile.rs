@@ -27,6 +27,7 @@ const THUMBS: u16 = 2;
 const OPEN: u16 = 4;
 const TIER: u16 = 6;
 const EFFORT: u16 = 8;
+const HAND: u16 = 10;
 
 /* ENUMERATIONS */
 
@@ -38,6 +39,17 @@ pub enum Clock {
     Full,
     /// From 1 to 12, with AM and PM.
     Half,
+}
+
+/// The hand a person writes with: panels and menus keep to the other
+/// side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Hand {
+    /// The right: panels and menus keep to the left.
+    #[default]
+    Right,
+    /// The left: panels and menus keep to the right.
+    Left,
 }
 
 /// Which screen of a document something uses.
@@ -72,6 +84,8 @@ pub struct Settings {
     pub asks: Params,
     /// How the clock counts hours.
     pub clock: Clock,
+    /// The hand the person writes with.
+    pub hand: Hand,
 }
 
 /* IMPLEMENTATIONS */
@@ -81,6 +95,7 @@ impl Default for Settings {
         Self {
             asks: Params::default(),
             thumbs: Open::First,
+            hand: Hand::Right,
             clock: Clock::Full,
             open: Open::Last,
         }
@@ -115,6 +130,10 @@ impl Encode for Profile {
                 .with(TIER, vec![asks.tier.byte() as u8])
                 .with(EFFORT, vec![asks.effort.byte() as u8]),
         };
+        let ext = match self.settings.hand {
+            Hand::Left => ext.with(HAND, vec![1]),
+            Hand::Right => ext,
+        };
         w.put(&ext);
     }
 }
@@ -143,18 +162,24 @@ impl Decode for Profile {
             .into_iter()
             .find(|effort| level(EFFORT) == Some(effort.byte()))
             .unwrap_or_default();
+        let hand = match ext.get(HAND) {
+            Some([1]) => Hand::Left,
+            _ => Hand::Right,
+        };
         let settings = Settings {
             thumbs: choice(THUMBS, Open::First),
             open: choice(OPEN, Open::Last),
             asks: Params { effort, tier },
             clock,
+            hand,
         };
         Ok(Profile {
             ext: ext
                 .without(THUMBS)
                 .without(OPEN)
                 .without(TIER)
-                .without(EFFORT),
+                .without(EFFORT)
+                .without(HAND),
             settings,
         })
     }
@@ -177,6 +202,7 @@ mod test {
             thumbs: Open::Last,
             open: Open::First,
             clock: Clock::Half,
+            hand: Hand::Left,
             asks,
         };
         let profile = Profile {
@@ -204,6 +230,7 @@ mod test {
             asks: Params::default(),
             thumbs: Open::First,
             open: Open::First,
+            hand: Hand::Right,
             clock: Clock::Full,
         };
         assert_eq!(settings, expected);

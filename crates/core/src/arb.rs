@@ -55,6 +55,7 @@ use crate::portal::Origin;
 use crate::portal::Portal;
 use crate::portal::Stamped;
 use crate::profile::Clock;
+use crate::profile::Hand;
 use crate::profile::Open;
 use crate::profile::Profile;
 use crate::profile::Settings;
@@ -390,17 +391,19 @@ fn profile() -> impl Strategy<Value = Profile> {
         effort: Effort::ALL[effort],
         tier: Tier::ALL[tier],
     });
-    (open(), open(), clock, asks).prop_map(|(thumbs, open, clock, asks)| {
-        Profile {
+    let hand = prop_oneof![Just(Hand::Right), Just(Hand::Left)];
+    (open(), open(), clock, asks, hand).prop_map(
+        |(thumbs, open, clock, asks, hand)| Profile {
             settings: Settings {
                 thumbs,
                 open,
                 clock,
                 asks,
+                hand,
             },
             ext: Ext::default(),
-        }
-    })
+        },
+    )
 }
 
 /// Messages either way, of every kind, carrying entries' cards and versions.

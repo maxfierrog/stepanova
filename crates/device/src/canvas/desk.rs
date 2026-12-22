@@ -24,6 +24,7 @@ use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::portal;
 use stepanova_core::portal::Origin;
+use stepanova_core::profile::Hand;
 use stepanova_core::profile::Open;
 use stepanova_core::session;
 use stepanova_core::session::Asked;
@@ -145,6 +146,18 @@ impl Desk {
             online: false,
             asks,
         }
+    }
+
+    /// Keeps the panels off the side of `hand`, the one the person writes
+    /// with.
+    pub(crate) fn hand(&mut self, hand: Hand) {
+        self.kit.hand = hand;
+    }
+
+    /// The same desk, for a person writing with `hand`.
+    pub(crate) fn holding(mut self, hand: Hand) -> Self {
+        self.hand(hand);
+        self
     }
 
     /// Starts new questions with `asks`, as Settings now say.

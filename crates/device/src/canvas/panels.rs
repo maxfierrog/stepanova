@@ -21,6 +21,7 @@
 //! on the server once it is in reach.
 
 use stepanova_core::hash::Hash as Digest;
+use stepanova_core::profile::Hand;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
 use stepanova_core::session::Tier;
@@ -194,6 +195,7 @@ pub(crate) struct Kit {
     pub(crate) before: Tool,
     pub(crate) held: Tool,
     pub(crate) cut: Params,
+    pub(crate) hand: Hand,
     pub(crate) pen: Pen,
 }
 
@@ -337,6 +339,35 @@ pub(crate) fn view<I>(
 
 /* Utilities for view */
 
+/// The edge a panel the design docks to `edge` docks to, for the hand
+/// `kit` writes with: the other side for a left hand.
+fn side(kit: &Kit, edge: Edge) -> Edge {
+    match (kit.hand, edge) {
+        (Hand::Left, Edge::Left) => Edge::Right,
+        (Hand::Left, Edge::Right) => Edge::Left,
+        (_, edge) => edge,
+    }
+}
+
+/// Where a panel `w` wide, docked to `edge`, starts across a screen
+/// `width` wide.
+fn across(edge: Edge, w: i32, width: i32) -> i32 {
+    match edge {
+        Edge::Left => -OUTLINE,
+        Edge::Right | Edge::Top => width - w + OUTLINE,
+    }
+}
+
+/// The tab of a closed panel docked to `edge`, at `y`, on a screen
+/// `width` wide.
+fn tab(edge: Edge, y: i32, width: i32) -> Area {
+    let x = match edge {
+        Edge::Left => -OUTLINE,
+        Edge::Right | Edge::Top => width - TAB,
+    };
+    Area::sized(x, y, TAB + OUTLINE, TAB)
+}
+
 impl Kit {
     fn armed(&self) -> Option<Nib> {
         (self.held == Tool::Pen).then(|| self.nib())
@@ -432,20 +463,15 @@ fn reading<I>(
     let stack = stack(Axis::Vertical, slots.into_iter());
     let (w, h) = stack.size;
     let grip = Id::Grip(Bar::Reading).into();
+    let edge = side(kit, Edge::Right);
     if !kit.panels.reading {
         let y = (size.1 - h) / 2;
-        let frame = Area::sized(size.0 - TAB, y, TAB + OUTLINE, TAB);
-        widget::tab(scene, grip, frame, Edge::Right, None);
+        widget::tab(scene, grip, tab(edge, y, size.0), edge, None);
         return;
     }
-    let (x, y) = (size.0 - w + OUTLINE, (size.1 - h) / 2);
+    let (x, y) = (across(edge, w, size.0), (size.1 - h) / 2);
     let frame = Area::sized(x, y, w, h);
-    widget::panel(
-        scene,
-        Id::Panel(Bar::Reading).into(),
-        frame,
-        Edge::Right,
-    );
+    widget::panel(scene, Id::Panel(Bar::Reading).into(), frame, edge);
     slots
         .iter()
         .zip(stack.at(x, y).items)
@@ -498,17 +524,17 @@ fn agent<I>(
     let stack = stack(Axis::Vertical, slots.iter().copied());
     let (w, h) = stack.size;
     let grip = Id::Grip(Bar::Agent).into();
+    let edge = side(kit, Edge::Right);
     if !kit.panels.agent {
         let y = (size.1 - closed.size.1) / 2;
-        let frame = Area::sized(size.0 - TAB, y, TAB + OUTLINE, TAB);
         let icon = (kit.held == Tool::Cutoff).then_some(Icon::Cutoff);
-        widget::tab(scene, grip, frame, Edge::Right, icon);
+        widget::tab(scene, grip, tab(edge, y, size.0), edge, icon);
         return;
     }
-    let (x, y) = (size.0 - w + OUTLINE, (size.1 - h) / 2);
+    let (x, y) = (across(edge, w, size.0), (size.1 - h) / 2);
     let frame = Area::sized(x, y, w, h);
     let panel = Id::Panel(Bar::Agent).into();
-    widget::panel(scene, panel, frame, Edge::Right);
+    widget::panel(scene, panel, frame, edge);
     let stack = stack.at(x, y);
     slots
         .iter()
@@ -533,17 +559,13 @@ fn markup<I>(
         .into_iter()
         .chain(TOOLS.map(Slot::Tool));
     let closed = stack(Axis::Vertical, tools.clone());
+    let edge = side(kit, Edge::Left);
     if !kit.panels.markup {
         let y = (size.1 - closed.size.1) / 2;
-        let frame = Area::sized(-OUTLINE, y, TAB + OUTLINE, TAB);
+        let frame = tab(edge, y, size.0);
         let icon = Some(kit.held.icon());
-        widget::tab(
-            scene,
-            Id::Grip(Bar::Markup).into(),
-            frame,
-            Edge::Left,
-            icon,
-        );
+        let grip = Id::Grip(Bar::Markup).into();
+        widget::tab(scene, grip, frame, edge, icon);
         return;
     }
     let params = [Slot::Rule]
@@ -570,10 +592,10 @@ fn markup<I>(
         .collect();
     let stack = stack(Axis::Vertical, slots.iter().copied());
     let (w, h) = stack.size;
-    let (x, y) = (-OUTLINE, (size.1 - h) / 2);
+    let (x, y) = (across(edge, w, size.0), (size.1 - h) / 2);
     let frame = Area::sized(x, y, w, h);
     let panel = Id::Panel(Bar::Markup).into();
-    widget::panel(scene, panel, frame, Edge::Left);
+    widget::panel(scene, panel, frame, edge);
     let stack = stack.at(x, y);
     slots
         .iter()
@@ -597,7 +619,11 @@ where
     ];
     let stack = stack(Axis::Horizontal, slots.into_iter());
     let (w, h) = stack.size;
-    let (x, y) = (size.0 - CORNER - w, -OUTLINE);
+    let x = match kit.hand {
+        Hand::Right => size.0 - CORNER - w,
+        Hand::Left => CORNER,
+    };
+    let y = -OUTLINE;
     if !kit.panels.edit {
         let frame = Area::sized(x, y, TAB, TAB + OUTLINE);
         widget::tab(
@@ -765,6 +791,30 @@ mod test {
             (Access::Write, Some(agent)),
         );
         scene
+    }
+
+    #[test]
+    fn a_left_hand_puts_the_panels_across() {
+        let kit = Kit {
+            hand: Hand::Left,
+            ..Kit::default()
+        };
+        let shown = session(&kit, Prompt::Send);
+        let left = |id: Id| shown.find(id).map(|at| at.x < 810);
+        assert_eq!(
+            left(Id::Tool(Tool::Cutoff)),
+            Some(true),
+            "agent left"
+        );
+        assert_eq!(
+            left(Id::Tool(Tool::Pen)),
+            Some(false),
+            "markup right"
+        );
+        assert_eq!(left(Id::Undo), Some(true), "edit, top left");
+        let right = session(&Kit::default(), Prompt::Send);
+        let cutoff = right.find(Id::Tool(Tool::Cutoff));
+        assert!(cutoff.is_some_and(|at| at.x > 810), "as designed");
     }
 
     #[test]

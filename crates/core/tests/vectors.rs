@@ -52,6 +52,7 @@ use stepanova_core::portal::Origin;
 use stepanova_core::portal::Portal;
 use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Clock;
+use stepanova_core::profile::Hand;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings;
@@ -462,6 +463,14 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             thumbs: Open::Last,
             open: Open::First,
             clock: Clock::Half,
+            hand: Hand::Right,
+        },
+        ext: Ext::default(),
+    };
+    let left = Profile {
+        settings: Settings {
+            hand: Hand::Left,
+            ..profile.settings
         },
         ext: Ext::default(),
     };
@@ -521,6 +530,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("unknown tree", seal(&unknown)),
         ("unread reply tree", seal(&unread)),
+        ("left-handed profile", seal(&left)),
     ]
 }
 
@@ -532,7 +542,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 15;
+const PINNED: u32 = 16;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -563,9 +573,11 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         | "synced meta" | "session meta" => open::<Meta>(bytes)
             .ok()
             .map(|v| seal(&v)),
-        "profile" | "asking profile" => open::<Profile>(bytes)
-            .ok()
-            .map(|v| seal(&v)),
+        "profile" | "asking profile" | "left-handed profile" => {
+            { open::<Profile>(bytes) }
+                .ok()
+                .map(|v| seal(&v))
+        },
         "buffer" => open::<Buffer>(bytes)
             .ok()
             .map(|v| seal(&v)),

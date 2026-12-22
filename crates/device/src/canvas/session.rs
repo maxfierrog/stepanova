@@ -85,6 +85,9 @@ const BESIDE: i32 = 280;
 /// The room kept under the lowest writing in a question's box while it
 /// takes writing, and how much the box grows by at a time.
 const ROOM: i64 = 1080;
+/// The same while the sheet under the box says why the question failed:
+/// less, so that the sheet stays in sight under what was asked.
+const LITTLE: i64 = 400;
 /// The height of the sheet an answer waits on.
 const WAITING: i64 = 160;
 /// The gap before a question's box.
@@ -145,13 +148,9 @@ pub(crate) struct Turns {
 /// What the device has heard of a question that its session does not say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Told {
-    /// It failed, saying why: told while its turn, and what the turn holds,
-    /// are as they were when it failed.
-    Failed {
-        kids: Vec<GlyphID>,
-        why: String,
-        turn: Turn,
-    },
+    /// It failed, saying why: told while its turn is as it was when it
+    /// failed, whatever is written in it since.
+    Failed { why: String, turn: Turn },
     /// The version it was sent from is not yet on the server: told while
     /// its turn waits under this ticket.
     Unbacked(Hash),
@@ -718,7 +717,6 @@ impl Told {
     /// stands; nothing if `doc` has no such turn.
     pub(crate) fn failed(why: String, doc: &Doc, id: GlyphID) -> Option<Self> {
         Some(Told::Failed {
-            kids: doc.kids(id).to_vec(),
             turn: doc.turn(id)?.clone(),
             why,
         })
@@ -727,9 +725,7 @@ impl Told {
     /// Whether it is still so of turn `id` of `doc`.
     pub(crate) fn holds(&self, doc: &Doc, id: GlyphID) -> bool {
         match self {
-            Told::Failed { kids, turn, .. } => {
-                doc.turn(id) == Some(turn) && doc.kids(id) == kids.as_slice()
-            },
+            Told::Failed { turn, .. } => doc.turn(id) == Some(turn),
             Told::Unbacked(ticket) => matches!(
                 doc.turn(id),
                 Some(Turn::Ask(Stage::Pending { ticket: now, .. }))
@@ -777,11 +773,11 @@ fn boxes(
     width: Sp,
     px: &impl Fn(i64) -> i64,
 ) -> Vec<Framed> {
-    let open = |line: &[geom::Point]| {
-        let need = lowest(doc, id, line) + px(ROOM);
-        let step = px(ROOM).max(1);
-        let steps = ((need - px(OPEN)).max(0) + step - 1) / step;
-        px(OPEN) + steps * px(ROOM)
+    let open = |least: i64, room: i64| {
+        let need = lowest(doc, id, &[]) + px(room);
+        let step = px(room).max(1);
+        let steps = ((need - px(least)).max(0) + step - 1) / step;
+        px(least) + steps * px(room)
     };
     let sent = |line: &[geom::Point]| lowest(doc, id, line) + px(BELOW);
     let sized = |height: i64, inside: Inside| Bubble {
@@ -824,7 +820,11 @@ fn boxes(
                 .collect()
         },
         Some(Turn::Ask(Stage::Open)) => {
-            iter::once((Some(id), question(open(&[]), &[])))
+            let height = match failed {
+                Some(_) => open(0, LITTLE),
+                None => open(OPEN, ROOM),
+            };
+            iter::once((Some(id), question(height, &[])))
                 .chain(failed)
                 .collect()
         },
@@ -1119,7 +1119,7 @@ mod test {
         let mut note = Note::open(returned, Some(turns.shared()));
         assert!(note.add(stroke(200)).is_some(), "written in");
         let changed = Turns::new(note.doc(), None, &heard).unwrap();
-        assert_eq!(changed.bubbles.len(), 1, "told no more");
+        assert_eq!(changed.bubbles.len(), 2, "still told");
     }
 
     #[test]

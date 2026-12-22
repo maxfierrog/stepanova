@@ -681,7 +681,10 @@ impl Desk {
                 None
             },
             panels::Id::Prompt => match self.agent()?.prompt {
-                Prompt::Cancel => self.sheet.retract(ports),
+                Prompt::Cancel => {
+                    self.kit.cut = self.params();
+                    self.sheet.retract(ports)
+                },
                 Prompt::Send => self.send(ports),
                 Prompt::Idle => None,
             },
@@ -904,7 +907,8 @@ impl Desk {
         self.sheet.holds(doc)
     }
 
-    /// As [`Sheet::answered`], hearing why the question failed, if it did.
+    /// As [`Sheet::answered`], hearing why the question failed, if it did:
+    /// asked again, it is asked of the same tier.
     pub(crate) fn answered(
         &mut self,
         asked: &Asked,
@@ -915,9 +919,13 @@ impl Desk {
             JobState::Failed(why) => Some(why.clone()),
             JobState::Done(_) | JobState::Cancelled | JobState::Running => None,
         };
+        let params = self.params();
         let damage = self
             .sheet
             .answered(asked, state, ports);
+        if why.is_some() && damage.is_some() {
+            self.kit.cut = params;
+        }
         let doc = self.sheet.note.doc();
         let told = why.and_then(|why| Told::failed(why, doc, asked.turn));
         self.hear((asked.doc, asked.turn), told);
@@ -2562,6 +2570,55 @@ pub(crate) mod test {
         desk.arrange();
         assert_ne!(waiting(&desk).ticket, first.ticket, "sent again");
         assert_eq!(failed(&desk), 0, "and waits");
+    }
+
+    #[test]
+    fn a_failed_question_stays_in_sight_and_is_asked_as_it_was() {
+        let (ports, _cmds, tasks) = ports();
+        stamping(tasks);
+        let mut desk = Desk::new(Params::default());
+        desk.session(1620, &ports);
+        desk.link(true, &ports);
+        desk.retire(1, drawn(&desk, (300, 400), (900, 420)), &ports);
+        desk.arrange();
+        let strongest = Params {
+            tier: Tier::Strongest,
+            ..desk.asks
+        };
+        assert_ne!(strongest, desk.asks);
+        desk.kit.cut = strongest;
+        let prompt = |desk: &mut Desk| {
+            desk.panel(panels::Id::Prompt, &ports, (1620, 2160));
+            desk.arrange();
+        };
+        prompt(&mut desk);
+        let why = JobState::Failed("Overloaded.".into());
+        let asked = waiting(&desk);
+        desk.answered(&asked, why, &ports);
+        desk.arrange();
+        let sheet = |desk: &Desk| match &desk.sheet.paper {
+            Paper::Session(turns) => {
+                let failed = turns.failed(&desk.sheet.note.view());
+                failed
+                    .first()
+                    .and_then(Area::bounds)
+            },
+            Paper::Book(_) | Paper::Note => None,
+        };
+        let (_, _, _, bottom) = sheet(&desk).expect("a sheet saying why");
+        assert!(bottom < 2160, "on the screen: {bottom}");
+        desk.retire(2, drawn(&desk, (300, 600), (900, 620)), &ports);
+        desk.arrange();
+        assert!(sheet(&desk).is_some(), "though written in");
+        prompt(&mut desk);
+        assert_eq!(desk.params(), strongest, "sent again");
+        prompt(&mut desk);
+        prompt(&mut desk);
+        assert_eq!(
+            desk.params(),
+            strongest,
+            "taken back, and sent again"
+        );
     }
 
     #[test]

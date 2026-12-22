@@ -342,12 +342,21 @@ impl Server {
             .address()
             .map_or_else(|| "…".to_owned(), |address| address.shown());
         let command = format!("stepanova-server pair {address}");
-        let area = Area::sized(LEFT + INDENT, y + 8, right - LEFT - INDENT, 91);
+        let room = right - LEFT - 100;
+        let lines = widget::wrap(&command, BODY, room, 2);
+        let more = 38 * (lines.len().max(1) as i32 - 1);
+        let wide = right - LEFT - INDENT;
+        let area = Area::sized(LEFT + INDENT, y + 8, wide, 91 + more);
         widget::boxed(scene, pane, area, LINE_DEFAULT);
-        let text =
-            Area::sized(LEFT + INDENT + 20, y + 27, right - LEFT - 100, 53);
-        widget::text(scene, pane, text, &command, BODY, TEXT_PRIMARY);
-        y += 115;
+        lines
+            .iter()
+            .zip(0..)
+            .for_each(|(line, n)| {
+                let x = LEFT + INDENT + 20;
+                let text = Area::sized(x, y + 27 + 38 * n, room, 53);
+                widget::text(scene, pane, text, line, BODY, TEXT_PRIMARY);
+            });
+        y += 115 + more;
         y = step(scene, (y, pane), 3, "Enter the code");
         self.boxes(scene, y + 8, pane);
         let line =
@@ -386,12 +395,13 @@ impl Server {
             false => LINE_DEFAULT,
         };
         widget::boxed(scene, id, area, ring);
-        let (text, ink) = match self.typed.is_empty() {
-            true => ("Address, such as 192.168.1.20", TEXT_SECONDARY),
-            false => (self.typed.as_str(), TEXT_PRIMARY),
-        };
         let at = Area::sized(x + 20, y + 17, right - x - 40, 36);
-        widget::text(scene, id, at, text, BODY, ink);
+        let typing = self.addressing && self.typing.up();
+        let words = (
+            self.typed.as_str(),
+            "Address, such as 192.168.1.20",
+        );
+        widget::line(scene, id, at, words, BODY, typing);
         scene.target(id, area);
         y + 71 + 24
     }

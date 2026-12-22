@@ -18,6 +18,7 @@ use stepanova_core::wire::PORT;
 use crate::ports::Reach;
 use crate::settings::panes::LEFT;
 use crate::settings::panes::rule;
+use crate::store::backup::Bond;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::keyboard::Key;
@@ -80,14 +81,9 @@ pub(crate) enum Pairing {
         /// The code, as typed.
         code: String,
     },
-    /// Back up to the server at an address again, sending a token, as
-    /// before Unpair.
-    Undo {
-        /// The server's address.
-        address: Address,
-        /// Its token.
-        token: String,
-    },
+    /// Back up to the server a bond names again, as before Unpair, its
+    /// token and pinned certificate kept.
+    Undo(Bond),
     /// Stop backing up, and forget the token.
     Unpair,
     /// Back up, and take in what changed on the server, now.
@@ -105,8 +101,8 @@ pub(crate) enum Pairing {
 /// it has.
 pub(crate) struct Server {
     synced: Option<(Option<String>, String, String)>,
-    paired: Option<(Address, String)>,
-    undo: Option<(Address, String)>,
+    paired: Option<Bond>,
+    undo: Option<Bond>,
     addresses: Vec<Address>,
     said: Option<String>,
     waiting: Option<usize>,
@@ -121,10 +117,13 @@ pub(crate) struct Server {
 /* IMPLEMENTATIONS */
 
 impl Server {
-    /// The pane for a device set to back up to `set`, if anywhere, paired
-    /// with it by `token`, if it is.
-    pub(crate) fn new(set: Option<Address>, token: Option<String>) -> Self {
-        let paired = set.clone().zip(token);
+    /// The pane for a device set to back up to the server `bond` names, if
+    /// any, paired with it if the bond holds a token.
+    pub(crate) fn new(bond: Option<Bond>) -> Self {
+        let set = bond
+            .as_ref()
+            .map(|bond| bond.address.clone());
+        let paired = bond.filter(|bond| bond.token.is_some());
         let addresses: Vec<Address> = set
             .into_iter()
             .chain([usb()])
@@ -203,23 +202,24 @@ impl Server {
                 Some(Pairing::Unpair)
             },
             Id::Undo => {
-                let (address, token) = self.undo.take()?;
-                self.paired = Some((address.clone(), token.clone()));
+                let bond = self.undo.take()?;
+                self.paired = Some(bond.clone());
                 self.typing.rest();
-                Some(Pairing::Undo { address, token })
+                Some(Pairing::Undo(bond))
             },
             Id::Sync => Some(Pairing::Sync),
             Id::Address(_) => None,
         }
     }
 
-    /// Takes how pairing went: the address and the token the server gave,
-    /// or why it gave none.
-    pub(crate) fn paired(&mut self, paired: Result<(Address, String), String>) {
+    /// Takes how pairing went: the bond with the server, holding the token
+    /// it gave and the certificate it showed, or why it gave none. What
+    /// was synced before was another pairing's, and is forgotten.
+    pub(crate) fn paired(&mut self, paired: Result<Bond, String>) {
         self.code.clear();
         match paired {
             Ok(paired) => {
-                (self.said, self.undo) = (None, None);
+                (self.said, self.undo, self.synced) = (None, None, None);
                 self.paired = Some(paired);
                 self.typing.rest();
             },
@@ -238,7 +238,7 @@ impl Server {
         I: Copy + Eq + Hash + From<Id>,
     {
         match &self.paired {
-            Some((address, _)) => self.connected(scene, (y, right), address),
+            Some(bond) => self.connected(scene, (y, right), bond),
             None => self.pairing(scene, (y, right)),
         }
         let key = |key| I::from(Id::Key(key));
@@ -412,11 +412,12 @@ impl Server {
         &self,
         scene: &mut Scene<I>,
         (y, right): (i32, i32),
-        address: &Address,
+        bond: &Bond,
     ) where
         I: Copy + Eq + Hash + From<Id>,
     {
         let pane = I::from(Id::Code);
+        let address = &bond.address;
         let line = match (&self.synced, &self.reach) {
             (Some((_, _, time)), Reach::Up) => format!("Synced {time}"),
             (_, reach) => said(reach).to_owned(),
@@ -433,10 +434,15 @@ impl Server {
         );
         let top = rule(scene, pane, (y + 103, right));
         let address = address.authority();
-        let (print, version) = match &self.synced {
-            Some((print, version, _)) => (print.as_deref(), version.as_str()),
+        let (shown, version) = match &self.synced {
+            Some((print, version, _)) => (print.clone(), version.as_str()),
             None => (None, ""),
         };
+        let pinned = bond
+            .pin
+            .map(|pin| pin.fingerprint());
+        let print = pinned.or(shown);
+        let print = print.as_deref();
         let version = (!version.is_empty()).then_some(version);
         let waiting = self
             .waiting
@@ -541,10 +547,22 @@ where
 mod test {
     use super::*;
 
+    use stepanova_core::hash::Hash as Pin;
+
+    /// The bond with the server at `address`, holding `token`, if any, and
+    /// trusting the certificate `pin` names, if any.
+    fn bond(address: Address, token: Option<&str>, pin: Option<Pin>) -> Bond {
+        Bond {
+            token: token.map(str::to_owned),
+            address,
+            pin,
+        }
+    }
+
     #[test]
     fn six_letters_typed_pair_with_the_server_chosen() {
         let set = Address::parse("studio.local").unwrap();
-        let mut server = Server::new(Some(set.clone()), None);
+        let mut server = Server::new(Some(bond(set.clone(), None, None)));
         assert_eq!(server.addresses, [set.clone(), usb()]);
         server.tap(Id::Address(1));
         server.tap(Id::Code);
@@ -565,14 +583,12 @@ mod test {
             Some("That is not the code.")
         );
         assert!(server.code.is_empty(), "typed again");
-        let token = "token".to_owned();
-        server.paired(Ok((usb(), token.clone())));
-        assert_eq!(server.paired, Some((usb(), token.clone())));
+        let pin = Some(Pin::of(b"the server's certificate"));
+        let paired = bond(usb(), Some("token"), pin);
+        server.paired(Ok(paired.clone()));
+        assert_eq!(server.paired, Some(paired.clone()));
         assert_eq!(server.tap(Id::Unpair), Some(Pairing::Unpair));
-        let undone = Pairing::Undo {
-            address: usb(),
-            token,
-        };
+        let undone = Pairing::Undo(paired);
         assert_eq!(server.tap(Id::Undo), Some(undone), "undone");
         server.tap(Id::Unpair);
         server.leave();
@@ -581,7 +597,7 @@ mod test {
 
     #[test]
     fn a_code_typed_as_printed_is_sent_whole() {
-        let mut server = Server::new(None, None);
+        let mut server = Server::new(None);
         server.tap(Id::Address(0));
         server.tap(Id::Code);
         let keys = "KQM XAB".chars().map(|c| match c {
@@ -597,8 +613,32 @@ mod test {
     }
 
     #[test]
+    fn pairing_anew_forgets_the_last_server_and_shows_the_pin() {
+        let old = bond(usb(), Some("old"), None);
+        let mut server = Server::new(Some(old));
+        let synced = (Some("ab12 cd34 ef56 0789".into()), "0.1.0".into());
+        server.synced(synced, "14:02".into());
+        server.tap(Id::Unpair);
+        let other = Address::parse("192.168.1.20").unwrap();
+        let pin = Pin::of(b"the other server's certificate");
+        server.paired(Ok(bond(other, Some("new"), Some(pin))));
+        assert!(server.synced.is_none(), "another server's sync");
+        let mut scene: Scene<Id> = Scene::new();
+        server.view(&mut scene, (153, 1540), (1620, 2160));
+        let print = pin.fingerprint();
+        let shown = scene
+            .nodes()
+            .iter()
+            .any(|node| match &node.look {
+                Look::Label { text, .. } => *text == print,
+                _ => false,
+            });
+        assert!(shown, "the pin's fingerprint, before any sync");
+    }
+
+    #[test]
     fn undo_puts_the_keyboard_away() {
-        let mut server = Server::new(Some(usb()), Some("old".into()));
+        let mut server = Server::new(Some(bond(usb(), Some("old"), None)));
         server.tap(Id::Unpair);
         server.tap(Id::Code);
         server.tap(Id::Undo);
@@ -610,7 +650,7 @@ mod test {
 
     #[test]
     fn another_server_is_paired_with_at_the_address_typed() {
-        let mut server = Server::new(None, None);
+        let mut server = Server::new(None);
         let type_in = |server: &mut Server, text: &str| {
             text.chars().for_each(|c| {
                 server.tap(Id::Key(Key::Char(c)));
@@ -637,7 +677,7 @@ mod test {
             server.view(&mut scene, (153, 1540), (1620, 2160));
             scene
         };
-        let mut server = Server::new(None, None);
+        let mut server = Server::new(None);
         let steps = hits(&server);
         assert!(
             steps
@@ -646,7 +686,7 @@ mod test {
             "the USB server"
         );
         assert!(steps.find(Id::Unpair).is_none());
-        server.paired(Ok((usb(), "token".to_owned())));
+        server.paired(Ok(bond(usb(), Some("token"), None)));
         let paired = hits(&server);
         assert!(paired.find(Id::Unpair).is_some());
         assert!(paired.find(Id::Sync).is_some());

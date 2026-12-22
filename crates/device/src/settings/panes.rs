@@ -141,7 +141,7 @@ impl Settings {
     /// Settings on Display, as `profile` has them.
     pub(crate) fn new(profile: Profile) -> Self {
         Self {
-            server: Server::new(None, None),
+            server: Server::new(None),
             system: System::default(),
             period: Period::default(),
             footprint: None,

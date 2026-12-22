@@ -187,14 +187,10 @@ fn main() -> Result<()> {
     if let Some(bond) = &bond {
         ports.connect(bond, docs);
     }
-    let set = bond
-        .clone()
-        .map(|bond| bond.address);
-    let carried = bond.and_then(|bond| bond.token);
     let app = thread::spawn(move || {
         let _farewell = farewell;
         App::new(ports, size, catalog, profile)
-            .serving(Server::new(set, carried))
+            .serving(Server::new(bond))
             .spare(coverless)
             .keeping(buffer)
             .run(inbox)

@@ -53,7 +53,6 @@ use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
 use stepanova_core::version::Semver;
-use stepanova_core::wire::Address;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -87,6 +86,7 @@ use crate::os::random;
 use crate::os::random::fresh;
 use crate::store::asks::Questions;
 use crate::store::backup::Acked;
+use crate::store::backup::Bond;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
 use crate::store::gc;
@@ -185,9 +185,9 @@ pub(crate) enum Task {
     },
     /// Replaces the device's profile.
     Profile(Profile),
-    /// Backs up to the server at `server` from now on, sending `token`,
-    /// which pairing it gave.
-    Pair { server: Address, token: String },
+    /// Backs up to the server the bond names from now on, sending the
+    /// token pairing gave and trusting the certificate it pins.
+    Pair(Bond),
     /// Forgets the token the server gave, so nothing is backed up.
     Unpair,
     /// Pins the fingerprint of the certificate the server showed first.
@@ -586,7 +586,7 @@ impl Store {
                 self.discard(doc)
             },
             Task::Taken(ticket) => self.taken(ticket),
-            Task::Pair { server, token } => self.pair(&server, &token),
+            Task::Pair(bond) => self.bind(&bond),
             Task::Resume(reply) => reply.send(Ok(self.resume())),
             Task::Unpair => self.unpair(),
             Task::Pin(key) => self.pin(key),
@@ -1305,6 +1305,8 @@ pub(super) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
 mod test {
     use super::*;
 
+    use stepanova_core::wire::Address;
+
     use stepanova_core::meta::Card;
     use stepanova_core::meta::Synced;
 
@@ -1316,7 +1318,6 @@ mod test {
     use stepanova_core::session::Turn;
 
     use crate::store::asks::ASKING;
-    use crate::store::backup::Bond;
     use crate::store::backup::Kept;
     use crate::store::backup::Pulled;
     use crate::store::backup::merged;
@@ -1552,7 +1553,12 @@ mod test {
         store.unpair().unwrap();
         assert_eq!(store.bond(), Some(unpaired), "its address kept");
         assert!(!dir.join("server").exists() && !dir.join("token").exists());
-        store.pair(&address, "t1").unwrap();
+        let bond = Bond {
+            token: Some("t1".into()),
+            address: address.clone(),
+            pin: None,
+        };
+        store.bind(&bond).unwrap();
         drop(store);
         let again = Store::open(&dir)
             .unwrap()

@@ -167,15 +167,6 @@ impl Store {
         })
     }
 
-    /// Backs up to the server at `server`, sending `token`, from now on.
-    pub(super) fn pair(&self, server: &Address, token: &str) -> Result<()> {
-        self.bind(&Bond {
-            token: Some(token.to_owned()),
-            address: server.clone(),
-            pin: None,
-        })
-    }
-
     /// Forgets the token the server gave, keeping its address.
     pub(super) fn unpair(&self) -> Result<()> {
         match self.bond() {
@@ -219,7 +210,7 @@ impl Store {
     /// The first line of the root file `name`, if it has one.
     /// Keeps `bond` as the server backed up to, in one file, in place of
     /// any before.
-    fn bind(&self, bond: &Bond) -> Result<()> {
+    pub(super) fn bind(&self, bond: &Bond) -> Result<()> {
         let token = bond
             .token
             .as_deref()

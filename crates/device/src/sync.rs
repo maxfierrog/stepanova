@@ -2185,7 +2185,7 @@ mod test {
                     .ok()
             })
             .find_map(|report| match report {
-                Report::Queried(query, answer) => Some((query, answer)),
+                Report::Queried(query, answer, _) => Some((query, answer)),
                 _ => None,
             })
         };
@@ -2269,6 +2269,38 @@ mod test {
             "as read, and under what"
         );
         drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pairing_keeps_the_certificate_it_was_shown() {
+        let dir = scratch("pairkey");
+        let (service, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (reports, heard) = channel();
+        let ports = Ports::new(channel().0, tasks.clone(), channel().0)
+            .reporting(reports, device);
+        let Response::Code { code, .. } = service.handle(Request::Pairing)
+        else {
+            panic!("a code");
+        };
+        ports.query(Query::Pair(base, code));
+        let paired = iter::from_fn(|| {
+            heard
+                .recv_timeout(Duration::from_secs(10))
+                .ok()
+        })
+        .find_map(|report| match report {
+            Report::Queried(_, Ok(Response::Grant(_)), key) => Some(key),
+            _ => None,
+        });
+        assert_eq!(
+            paired,
+            Some(Some(service.key())),
+            "the server's own"
+        );
+        drop((ports, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
@@ -2607,18 +2639,16 @@ mod test {
         let dir = scratch("pinned");
         let (service, base) = served(&dir.join("server"));
         let (tasks, device, keeper) = kept(&dir.join("device"));
-        let token = "token".to_owned();
-        let server = base.clone();
-        tasks
-            .send(Task::Pair { server, token })
-            .unwrap();
-        let (reports, _heard) = channel();
-        let mut backup = Backup::new(tasks.clone(), reports, device);
         let bond = Bond {
             token: Some("token".into()),
             address: base.clone(),
             pin: None,
         };
+        tasks
+            .send(Task::Pair(bond.clone()))
+            .unwrap();
+        let (reports, _heard) = channel();
+        let mut backup = Backup::new(tasks.clone(), reports, device);
         backup.start(&bond, Vec::new());
         let path = dir.join("device").join("bond");
         let deadline = Instant::now() + Duration::from_secs(10);

@@ -21,7 +21,6 @@ use stepanova_core::profile::Open;
 use stepanova_core::profile::Profile;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Params;
-use stepanova_core::wire::Address;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
 
@@ -427,7 +426,9 @@ impl App {
                 self.fill();
                 None
             },
-            Report::Queried(query, answer) => self.heard(query, answer),
+            Report::Queried(query, answer, key) => {
+                self.heard(query, answer, key)
+            },
             Report::Saving(doc, why) => {
                 self.desk.saving(doc, why);
                 None
@@ -640,7 +641,7 @@ impl App {
                 self.ports
                     .query(Query::Pair(address, code));
             },
-            Pairing::Undo { address, token } => self.bond(&address, &token),
+            Pairing::Undo(bond) => self.bond(&bond),
             Pairing::Unpair => {
                 self.ports.unpaired();
                 self.ports.disconnect();
@@ -657,6 +658,7 @@ impl App {
         &mut self,
         query: Query,
         answer: Result<Response, String>,
+        key: Option<Hash>,
     ) -> Damage {
         let unexpected = |other| format!("Unexpected answer: {other:?}");
         match (query, answer) {
@@ -672,12 +674,16 @@ impl App {
             },
             (Query::Pair(address, _), answer) => {
                 let paired = match answer {
-                    Ok(Response::Grant(token)) => Ok((address, token)),
+                    Ok(Response::Grant(token)) => Ok(Bond {
+                        token: Some(token),
+                        pin: key,
+                        address,
+                    }),
                     Ok(other) => Err(unexpected(other)),
                     Err(why) => Err(why),
                 };
-                if let Ok((address, token)) = &paired {
-                    self.bond(address, token);
+                if let Ok(bond) = &paired {
+                    self.bond(bond);
                 }
                 self.settings
                     .server()
@@ -701,17 +707,12 @@ impl App {
         self.shelf.link(up);
     }
 
-    /// Backs up to the server at `address` from now on, sending `token`:
-    /// keeps that it does, and starts with every document.
-    fn bond(&mut self, address: &Address, token: &str) {
-        self.ports.paired(address, token);
-        let bond = Bond {
-            token: Some(token.to_owned()),
-            address: address.clone(),
-            pin: None,
-        };
+    /// Backs up to the server `bond` names from now on: keeps that it does,
+    /// and starts with every document.
+    fn bond(&mut self, bond: &Bond) {
+        self.ports.paired(bond);
         let docs = self.shelf.docs();
-        self.ports.connect(&bond, docs);
+        self.ports.connect(bond, docs);
     }
 
     fn end(&mut self, after: After) -> Damage {
@@ -2043,10 +2044,11 @@ mod test {
         let reports = [
             Report::Link(Reach::Up),
             Report::Synced(None, String::new()),
-            Report::Queried(Query::Tiers(0), Err("Offline".into())),
+            Report::Queried(Query::Tiers(0), Err("Offline".into()), None),
             Report::Queried(
                 Query::Search("outer".into()),
                 Ok(Response::Hits(Vec::new())),
+                None,
             ),
         ];
         reports

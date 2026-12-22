@@ -103,8 +103,9 @@ pub(crate) enum Report {
     /// With the fingerprint of the certificate it is trusted by, over TLS,
     /// and the version it said it is, if it said.
     Synced(Option<Hash>, String),
-    /// What the server answered a query, or why it answered nothing.
-    Queried(Query, Result<Response, String>),
+    /// What the server answered a query, or why it answered nothing, and
+    /// the fingerprint of the certificate it showed, over TLS.
+    Queried(Query, Result<Response, String>, Option<Hash>),
     /// A document cannot be saved, and why; or can again (none).
     Saving(DocID, Option<String>),
     /// The screen has stopped.
@@ -450,11 +451,14 @@ impl Ports {
         };
         let request = query.request(device);
         thread::spawn(move || {
-            let answer = match remote {
-                Some(remote) => sync::query(&remote, device, request),
+            let answer = match &remote {
+                Some(remote) => sync::query(remote, device, request),
                 None => Err(NOT_PAIRED.to_owned()),
             };
-            let _ = reports.send(Report::Queried(query, answer));
+            let key = remote
+                .as_ref()
+                .and_then(Remote::key);
+            let _ = reports.send(Report::Queried(query, answer, key));
         });
     }
 
@@ -467,13 +471,10 @@ impl Ports {
         }
     }
 
-    /// Keeps, in the store, that the device backs up to the server at
-    /// `address`, sending `token`.
-    pub(crate) fn paired(&self, address: &Address, token: &str) {
-        self.keep(Task::Pair {
-            server: address.clone(),
-            token: token.to_owned(),
-        });
+    /// Keeps, in the store, that the device backs up to the server `bond`
+    /// names, trusting the certificate it pins.
+    pub(crate) fn paired(&self, bond: &Bond) {
+        self.keep(Task::Pair(bond.clone()));
     }
 
     /// Forgets, in the store, the token the server gave.

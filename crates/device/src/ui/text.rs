@@ -4,8 +4,9 @@
 //! reading, at any weight of their variable axes; Literata's optical size
 //! follows the type's size on the panel. A character Literata lacks and
 //! Inter has, such as an arrow or a check mark, is set in Inter in its
-//! place, and one neither has, such as ∈ or ℝ, in Noto Sans Math. All
-//! three are SIL OFL 1.1, bundled with their licenses in `fonts/`. Text is
+//! place, and one neither has, such as ∈ or ℝ, in Noto Sans Math. Code is
+//! in JetBrains Mono, without its ligatures: `!=` is two characters. All
+//! four are SIL OFL 1.1, bundled with their licenses in `fonts/`. Text is
 //! shaped with harfrust and drawn as glyph outlines from skrifa, unhinted,
 //! as paths for tiny-skia to fill.
 
@@ -31,6 +32,7 @@ use std::sync::OnceLock;
 const INTER: &[u8] = include_bytes!("../../fonts/InterVariable.ttf");
 const LITERATA: &[u8] = include_bytes!("../../fonts/Literata.ttf");
 const ITALIC: &[u8] = include_bytes!("../../fonts/Literata-Italic.ttf");
+const MONO: &[u8] = include_bytes!("../../fonts/JetBrainsMono.ttf");
 const MATH: &[u8] = include_bytes!("../../fonts/NotoSansMath-Regular.ttf");
 /// Points per pixel on the panel: optical sizes are in points.
 const POINT: f32 = 72.0 / 229.0;
@@ -51,6 +53,8 @@ pub(crate) enum Face {
     Inter,
     /// Noto Sans Math, for the symbols the others lack.
     Math,
+    /// JetBrains Mono, for code: every character as wide as another.
+    Mono,
 }
 
 /* API STRUCTURES */
@@ -176,7 +180,7 @@ impl Face {
         let optical = ("opsz", size * POINT);
         let axes = match self {
             Face::Italic | Face::Serif => vec![("wght", weight), optical],
-            Face::Inter | Face::Exact => vec![("wght", weight)],
+            Face::Inter | Face::Exact | Face::Mono => vec![("wght", weight)],
             Face::Math => Vec::new(),
         };
         self.font()
@@ -190,7 +194,9 @@ impl Face {
     /// Inter then Noto Sans Math; else this face, which draws its box.
     fn runs(self, text: &str) -> Vec<(&str, Face)> {
         let after: &[Face] = match self {
-            Face::Italic | Face::Serif => &[Face::Inter, Face::Math],
+            Face::Italic | Face::Serif | Face::Mono => {
+                &[Face::Inter, Face::Math]
+            },
             Face::Inter | Face::Exact => &[Face::Math],
             Face::Math => &[],
         };
@@ -221,11 +227,13 @@ impl Face {
         static SERIFS: OnceLock<Font> = OnceLock::new();
         static ITALICS: OnceLock<Font> = OnceLock::new();
         static MATHS: OnceLock<Font> = OnceLock::new();
+        static MONOS: OnceLock<Font> = OnceLock::new();
         let (cell, bytes) = match self {
             Face::Italic => (&ITALICS, ITALIC),
             Face::Serif => (&SERIFS, LITERATA),
             Face::Inter | Face::Exact => (&INTERS, INTER),
             Face::Math => (&MATHS, MATH),
+            Face::Mono => (&MONOS, MONO),
         };
         cell.get_or_init(|| Font::new(bytes, 0).expect("a bundled font parses"))
     }
@@ -253,8 +261,10 @@ fn glyphs((face, font): (Face, &Font), text: &str) -> Vec<(GlyphId, i32)> {
     buffer.push_str(text);
     buffer.guess_segment_properties();
     let apart = Feature::new(Tag::new(b"ss02"), 1, ..);
+    let single = Feature::new(Tag::new(b"calt"), 0, ..);
     let features = match face {
         Face::Exact => &[apart][..],
+        Face::Mono => &[single][..],
         _ => &[],
     };
     let options = ShapeOptions::new().features(features);
@@ -316,6 +326,16 @@ mod test {
             italic.width < upright.width,
             "italics run narrower"
         );
+    }
+
+    #[test]
+    fn code_is_set_with_every_character_as_wide_and_none_joined() {
+        let set = |text| Line::set(Face::Mono, text, 30.0, 400.0);
+        assert_eq!(set("iiii").width, set("WWWW").width);
+        assert_eq!(set("a != b").width, set("abcdef").width);
+        let apart = set("!=").path.unwrap().len();
+        let alone = |text| set(text).path.unwrap().len();
+        assert_eq!(apart, alone("!") + alone("="), "two characters");
     }
 
     #[test]

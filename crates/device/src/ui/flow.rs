@@ -4,13 +4,14 @@
 //! each block below the one before, each paragraph broken into lines word
 //! by word, a word that would pass the width starting the next line. Words
 //! are shaped one by one in Literata; emphasis is italic, strong text
-//! heavier, code grey. Headings are in Inter, as in the interface. A
-//! formula sits on the line, as far below the baseline as its depth, and is
-//! sized with the text: its figure is measured for text at 12 points; one
-//! set apart is centred. List items hang from their markers; quotes are
-//! indented, with a bar beside them; a table's cells share its width
-//! equally. Positions are in pixels, from the flow's top left. Each word
-//! knows its characters in the text's plain text, as highlights count
+//! heavier, code in JetBrains Mono. Headings are in Inter, as in the
+//! interface. A formula sits on the line, as far below the baseline as its
+//! depth, and is sized with the text: its figure is measured for text at 12
+//! points; one set apart is centred. List items hang from their markers, as
+//! far as the widest needs; quotes are indented, with a bar beside them; a
+//! table's cells share its width equally, the first lines of each row's on
+//! one baseline. Positions are in pixels, from the flow's top left. Each
+//! word knows its characters in the text's plain text, as highlights count
 //! them, and the band of its line.
 
 use stepanova_core::hash::Hash;
@@ -23,12 +24,12 @@ use tiny_skia::Transform;
 
 use std::iter;
 use std::mem;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::ui::text::Face;
 use crate::ui::text::Line;
 use crate::ui::token::LINE_SUBTLE;
-use crate::ui::token::TEXT_SECONDARY;
 
 /* CONSTANTS */
 
@@ -40,8 +41,12 @@ const GAP: f32 = 0.8;
 const LEADING: f32 = 1.5;
 /// How far quotes are indented, in ems.
 const INDENT: f32 = 1.4;
-/// How far list items hang from their markers, in ems.
+/// How far list items hang from their markers at the least, in ems.
 const HANG: f32 = 0.9;
+/// The gap between a number and its list item, in ems.
+const NUMBER: f32 = 0.35;
+/// The size of code to that of the text around it, its letters being tall.
+const CODE: f32 = 0.86;
 /// The gap between list items, in ems.
 const ITEMS: f32 = 0.4;
 /// The weight of strong text.
@@ -181,14 +186,11 @@ fn one(
             let room = span.1 - span.0;
             lines(&pieces(text, style, at, room), span, style, marks)
         },
-        Block::List { items, ordered } => {
-            list(items, *ordered, span, (size, at), marks)
+        Block::List { items, first } => {
+            list(items, *first, span, (size, at), marks)
         },
         Block::Code { text, .. } => {
-            let style = Style {
-                tone: TEXT_SECONDARY,
-                ..body
-            };
+            let style = code(body);
             let room = span.1 - span.0;
             let laid = indented(words(text.trim_end(), style, (at, room)));
             lines(&laid, span, style, marks)
@@ -228,34 +230,43 @@ fn one(
     }
 }
 
-/// Lays out list `items`, numbered if `ordered`, between `left` and
-/// `right`, starting at character `at` of the plain text. Returns its
-/// height.
+/// Lays out list `items`, numbered from `first` if it has one, between
+/// `left` and `right`, starting at character `at` of the plain text.
+/// Returns its height.
 fn list(
     items: &[Vec<Block>],
-    ordered: bool,
+    first: Option<NonZeroU32>,
     (left, right): (f32, f32),
     (size, at): (f32, u32),
     marks: &mut Vec<Mark>,
 ) -> f32 {
-    let inner = (left + HANG * size, right);
+    let markers: Vec<Line> = (0..items.len() as u64)
+        .map(|n| match first {
+            Some(first) => format!("{}.", u64::from(first.get()) + n),
+            None => "•".to_owned(),
+        })
+        .map(|marker| Line::set(Face::Serif, &marker, size, REGULAR))
+        .collect();
+    let widest = markers
+        .iter()
+        .map(|marker| marker.width)
+        .fold(0.0, f32::max);
+    let hang = (widest + NUMBER * size).max(HANG * size);
+    let inner = (left + hang, right);
     items
         .iter()
+        .zip(markers)
         .enumerate()
-        .fold((0.0, at), |(top, at), (n, item)| {
+        .fold((0.0, at), |(top, at), (n, (item, marker))| {
             let gap = if n == 0 { 0.0 } else { ITEMS * size };
             let mut placed = Vec::new();
             let tall = stack(item, inner, (size, at), &mut placed);
-            let marker = match ordered {
-                true => format!("{}.", n + 1),
-                false => "•".to_owned(),
-            };
-            let line = Line::set(Face::Serif, &marker, size, REGULAR);
-            if let Some(path) = line.path {
-                let band = (0.0, line.ascent - line.descent);
+            let x = left + widest - marker.width;
+            if let Some(path) = marker.path {
+                let band = (0.0, marker.ascent - marker.descent);
                 placed.extend(word(
                     path,
-                    ((left, line.ascent), band),
+                    ((x, marker.ascent), band),
                     (0, None),
                 ));
             }
@@ -311,20 +322,29 @@ fn table(
                 weight: if n == 0 { HEAVY } else { style.weight },
                 ..style
             };
+            let cells: Vec<Vec<Piece>> = row
+                .iter()
+                .map(|cell| {
+                    let at = start.next().unwrap_or(at);
+                    pieces(cell, head, at, wide)
+                })
+                .collect();
+            let cells: Vec<Vec<Vec<&Piece>>> = cells
+                .iter()
+                .map(|cell| broken(cell, wide))
+                .collect();
+            let first = cells
+                .iter()
+                .map(|cell| first(cell, head.size))
+                .fold(0.0, f32::max);
             let mut placed = Vec::new();
             let tall =
-                row.iter()
+                cells
+                    .iter()
                     .enumerate()
                     .fold(0.0f32, |tall, (c, cell)| {
                         let x = left + c as f32 * (wide + gap);
-                        let at = start.next().unwrap_or(at);
-                        let pieces = pieces(cell, head, at, wide);
-                        tall.max(lines(
-                            &pieces,
-                            (x, x + wide),
-                            head,
-                            &mut placed,
-                        ))
+                        tall.max(set(cell, (x, first), head, &mut placed))
                     });
             let below = top + tall + 0.3 * style.size;
             marks.extend(
@@ -371,18 +391,14 @@ fn pieces(runs: &[Inline], style: Style, at: u32, room: f32) -> Vec<Piece> {
             Inline::Emph(runs) => {
                 let face = match style.face {
                     Face::Serif | Face::Italic => Face::Italic,
-                    face @ (Face::Inter | Face::Exact | Face::Math) => face,
+                    face @ (Face::Inter
+                    | Face::Exact
+                    | Face::Math
+                    | Face::Mono) => face,
                 };
                 pieces(runs, Style { face, ..style }, at, room)
             },
-            Inline::Code(text) => words(
-                text,
-                Style {
-                    tone: TEXT_SECONDARY,
-                    ..style
-                },
-                (at, room),
-            ),
+            Inline::Code(text) => words(text, code(style), (at, room)),
             Inline::Unknown(unknown) => {
                 words(&unknown.plain, style, (at, room))
             },
@@ -496,6 +512,15 @@ where
     .collect()
 }
 
+/// `style` for code in text set so.
+fn code(style: Style) -> Style {
+    Style {
+        size: style.size * CODE,
+        face: Face::Mono,
+        ..style
+    }
+}
+
 /// Places `pieces` in lines between `left` and `right`, from the top,
 /// `style` setting the leading. Returns their height.
 fn lines(
@@ -504,22 +529,46 @@ fn lines(
     style: Style,
     marks: &mut Vec<Mark>,
 ) -> f32 {
-    let leading = LEADING * style.size;
+    let rows = broken(pieces, right - left);
+    let first = first(&rows, style.size);
+    set(&rows, (left, first), style, marks)
+}
+
+/// `pieces` in rows no wider than `room`.
+fn broken(pieces: &[Piece], room: f32) -> Vec<Vec<&Piece>> {
     let mut rows: Vec<Vec<&Piece>> = vec![Vec::new()];
     let mut x = 0.0;
     pieces
         .chunk_by(|a, b| joined(a) && joined(b))
-        .for_each(|unit| x = add(&mut rows, unit, x, right - left));
+        .for_each(|unit| x = add(&mut rows, unit, x, room));
+    rows
+}
+
+/// How far down the first of `rows` has its baseline, the text `size`
+/// pixels to the em.
+fn first(rows: &[Vec<&Piece>], size: f32) -> f32 {
+    rows.first()
+        .map_or(0.0, |row| extent(row, size).0)
+}
+
+/// Places `rows` from `left`, the first on a baseline `first` down and
+/// each after it below the one before, `style` setting the leading.
+/// Returns their height.
+fn set(
+    rows: &[Vec<&Piece>],
+    (left, first): (f32, f32),
+    style: Style,
+    marks: &mut Vec<Mark>,
+) -> f32 {
+    let leading = LEADING * style.size;
     rows.iter()
         .enumerate()
         .fold(0.0, |top, (n, row)| {
             let (rise, fall) = extent(row, style.size);
-            let baseline = top
-                + rise.max(if n == 0 {
-                    0.8 * style.size
-                } else {
-                    leading - fall
-                });
+            let baseline = match n {
+                0 => first,
+                _ => top + rise.max(leading - fall),
+            };
             let band = (baseline - rise, baseline + fall);
             place(row, (left, baseline), band, marks);
             baseline + fall.max(0.3 * style.size)
@@ -830,7 +879,7 @@ mod test {
 
     #[test]
     fn an_indent_is_dropped_rather_than_left_alone_on_a_row() {
-        let code = format!("        {}", "x".repeat(66));
+        let code = format!("        {}", "x".repeat(74));
         let blocks = vec![Block::Code {
             lang: String::new(),
             text: code,
@@ -856,7 +905,7 @@ mod test {
             .map(|(_, word, _)| word.as_str())
             .collect();
         assert_eq!(said, ["fn", "f()", "{", "let", "x;", "x", "}"]);
-        let space = Line::set(Face::Serif, " ", 30.0, REGULAR).width;
+        let space = Line::set(Face::Mono, " ", 30.0 * CODE, REGULAR).width;
         let indent = words[3].0 - words[0].0;
         assert!(
             (indent - 4.0 * space).abs() < 1.0,
@@ -870,7 +919,58 @@ mod test {
         let prose = vec![Block::Para(vec![text("a\tb")])];
         let xs = texts(&flow(&prose, 1220.0, 30.0));
         assert_eq!(xs.len(), 2, "nothing drawn for the tab");
+        let space = Line::set(Face::Serif, " ", 30.0, REGULAR).width;
         assert!(xs[1].0 - xs[0].0 > 4.0 * space, "a wide gap");
+    }
+
+    #[test]
+    fn list_items_hang_clear_of_the_widest_number() {
+        let item = |_| vec![Block::Para(vec![text("mmm")])];
+        let blocks = vec![Block::List {
+            items: (0..12).map(item).collect(),
+            first: Some(NonZeroU32::MIN),
+        }];
+        let laid = flow(&blocks, 1220.0, 30.0);
+        let ink: Vec<(f32, f32)> = laid
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Text { at, path, .. } => {
+                    Some((at.0, at.0 + path.bounds().right()))
+                },
+                _ => None,
+            })
+            .collect();
+        ink.chunks(2).for_each(|pair| {
+            let gap = (pair[1].0 - pair[0].1).max(pair[0].0 - pair[1].1);
+            assert!(gap > 0.2 * 30.0, "{pair:?}");
+        });
+    }
+
+    #[test]
+    fn the_cells_of_a_row_share_a_baseline_words_and_formulas_alike() {
+        let em = 65_536.0 * 12.0;
+        let figure = Figure {
+            object: Hash::of(b"svg"),
+            height: Sp((em * 0.7) as i64),
+            width: Sp(em as i64),
+        };
+        let depth = Sp(0);
+        let math = vec![Inline::Math { depth, figure }];
+        let row = vec![vec![text("x")], math];
+        let laid = flow(&[Block::Table(vec![row])], 1220.0, 30.0);
+        let foot = |mark: &Mark| match mark {
+            Mark::Text { at, path, .. } => Some(at.1 + path.bounds().bottom()),
+            Mark::Figure { area, .. } => Some(area.bottom()),
+            Mark::Bar { .. } => None,
+        };
+        let feet: Vec<f32> = laid
+            .marks
+            .iter()
+            .filter_map(foot)
+            .collect();
+        assert_eq!(feet.len(), 2);
+        assert!((feet[0] - feet[1]).abs() < 1.0, "{feet:?}");
     }
 
     #[test]
@@ -898,7 +998,7 @@ mod test {
                     vec![Block::Para(vec![text("one")])],
                     vec![Block::Para(vec![text("two")])],
                 ],
-                ordered: false,
+                first: None,
             },
         ];
         let laid = flow(&blocks, 800.0, 30.0);
@@ -990,7 +1090,7 @@ mod test {
             Block::Quote(vec![Block::Para(vec![text("quoted")])]),
             Block::List {
                 items: vec![vec![Block::Para(vec![text("a")])]],
-                ordered: true,
+                first: Some(NonZeroU32::MIN),
             },
         ];
         let laid = flow(&blocks, 800.0, 24.0);

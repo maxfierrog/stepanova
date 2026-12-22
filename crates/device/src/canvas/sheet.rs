@@ -99,6 +99,8 @@ const CLOSE: i64 = 4;
 /// How far past the screen an outline of it lies: what stays at its edge
 /// is not drawn.
 const BESIDE: i32 = 8;
+/// The room kept under the sheet a question waits on, or failed with.
+const UNDER: i32 = 40;
 
 /* ENUMERATIONS */
 
@@ -511,6 +513,27 @@ impl Sheet {
         let area = self.note.apply(&edit)?;
         self.save(ports);
         Some((area, Class::Ui))
+    }
+
+    /// Brings the sheet the last question waits on, or the one saying why it
+    /// failed, to the middle of a `size` screen, if some of it is out of
+    /// sight, but by less than `most` pixels: one who has looked away since
+    /// is left there. Returns the area to repaint, if the view moved.
+    pub(super) fn attend(
+        &mut self,
+        ports: &Ports,
+        (size, most): ((i32, i32), i32),
+    ) -> Option<(Area, Class)> {
+        let Paper::Session(turns) = &self.paper else {
+            return None;
+        };
+        let view = self.note.view();
+        let (_, top, _, foot) = turns.told(&view)?.bounds()?;
+        let hidden = (foot + UNDER - size.1).max(-top);
+        let down = foot - size.1 / 2;
+        (1..most)
+            .contains(&hidden)
+            .then(|| self.go(view.shift(0, down), ports, size))
     }
 
     /// The latest version of the working copy, minted first as a patch if

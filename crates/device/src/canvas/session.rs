@@ -20,6 +20,7 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::iter;
+use std::slice;
 use std::sync::Arc;
 
 use stepanova_core::geom;
@@ -73,6 +74,7 @@ use crate::ui::token::TEXT_DISABLED;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::Type;
 use crate::ui::viewport::Viewport;
+use crate::ui::widget::wrap;
 
 /* CONSTANTS */
 
@@ -89,8 +91,8 @@ const BESIDE: i32 = 280;
 /// takes writing, and how much the box grows by at a time.
 const ROOM: i64 = 1080;
 /// The same while the sheet under the box says why the question failed:
-/// less, so that the sheet stays in sight under what was asked.
-const LITTLE: i64 = 400;
+/// less, so that it stays about where the sheet awaiting the answer was.
+const LITTLE: i64 = 120;
 /// The height of the sheet an answer waits on.
 const WAITING: i64 = 160;
 /// The gap before a question's box.
@@ -117,6 +119,12 @@ const LINE: i64 = 27;
 const FOOT: i64 = 68;
 /// Where a waiting sheet's grey line sits below its top.
 const LABEL: i64 = 40;
+/// How far apart the lines saying why a question failed are.
+const STEP: i64 = 36;
+/// The room beside them, for the button that sends it again.
+const BUTTON: i64 = 260;
+/// How many of them there are at most.
+const LINES: usize = 5;
 /// The zooms an answer's image is taken at, if it may, and at the least.
 const CLOSE: u32 = 200;
 const FAR: u32 = 25;
@@ -180,9 +188,9 @@ enum Inside {
     /// The sheet a sent question waits on: the grey line naming the tier
     /// and effort asked, over a progress mark.
     Waiting { label: String },
-    /// The sheet under a question that failed, holding only the grey line
+    /// The sheet under a question that failed, holding only the grey lines
     /// saying why.
-    Failed { why: String },
+    Failed { why: Vec<String> },
 }
 
 /* STRUCTURES */
@@ -388,6 +396,20 @@ impl Turns {
             .collect()
     }
 
+    /// Where `view` shows the sheet the last question waits on, or the one
+    /// saying why it failed, if there is either.
+    pub(crate) fn told(&self, view: &Viewport) -> Option<Area> {
+        self.bubbles
+            .last()
+            .filter(|bubble| {
+                matches!(
+                    bubble.inside,
+                    Inside::Waiting { .. } | Inside::Failed { .. }
+                )
+            })
+            .map(|bubble| area(view, bubble.rect))
+    }
+
     /// The boxes `view` shows meeting `area`, with their cuts.
     fn seen(&self, view: &Viewport, area: Area) -> Vec<&Bubble> {
         self.bubbles
@@ -396,7 +418,7 @@ impl Turns {
             .collect()
     }
 
-    /// Adds the grey line of `bubble`, and its progress mark if it waits,
+    /// Adds the grey lines of `bubble`, and its progress mark if it waits,
     /// as `view` shows them, as in the design: set in from its corner.
     fn mark(&self, bubble: &Bubble, view: &Viewport, scene: &mut Scene<()>) {
         let scale = |n: i64| view.length(Sp(n * self.width.0 / DESIGN));
@@ -404,25 +426,32 @@ impl Turns {
             let corner = view.px(bubble.rect.min);
             (corner.x + scale(INSET), corner.y)
         };
-        let (label, below, waits) = match &bubble.inside {
+        let (lines, below, waits) = match &bubble.inside {
             Inside::Answer { label, flow, .. } => {
                 let text = flow.0.height.ceil() as i64;
-                (label, ABOVE + text + SPACE, false)
+                (
+                    slice::from_ref(label),
+                    ABOVE + text + SPACE,
+                    false,
+                )
             },
-            Inside::Waiting { label } => (label, LABEL, true),
-            Inside::Failed { why } => (why, LABEL, false),
+            Inside::Waiting { label } => (slice::from_ref(label), LABEL, true),
+            Inside::Failed { why } => (&why[..], LABEL, false),
             Inside::Question { .. } => return,
         };
         let kind = Type::new(CAPTION.size * scale(1000) as f32 / 1000.0, 400.0);
         let w = view.length(bubble.rect.max.x - bubble.rect.min.x);
-        let area = Area::sized(
-            x,
-            y + scale(below),
-            w - 2 * scale(INSET),
-            scale(LINE),
-        );
-        let look = Look::label(label, kind, TEXT_SECONDARY, Align::Start);
-        scene.push((), area, look);
+        lines
+            .iter()
+            .zip(0..)
+            .for_each(|(line, n)| {
+                let y = y + scale(below + n * STEP);
+                let w = w - 2 * scale(INSET);
+                let area = Area::sized(x, y, w, scale(LINE));
+                let look =
+                    Look::label(line, kind, TEXT_SECONDARY, Align::Start);
+                scene.push((), area, look);
+            });
         DOTS.iter()
             .zip(0..)
             .filter(|_| waits)
@@ -861,8 +890,11 @@ fn boxes(
     };
     let failed = match told {
         Some(Told::Failed { why, .. }) => {
-            let why = why.clone();
-            Some((None, sized(px(WAITING), Inside::Failed { why })))
+            let room = DESIGN - 2 * INSET - BUTTON;
+            let why = wrap(why, CAPTION, room as i32, LINES);
+            let height = 2 * LABEL + why.len() as i64 * STEP;
+            let height = px(height.max(WAITING));
+            Some((None, sized(height, Inside::Failed { why })))
         },
         Some(Told::Unbacked(_)) | None => None,
     };
@@ -1210,11 +1242,40 @@ pub(crate) mod test {
             "a sheet under the question, as one waiting"
         );
         let said = &turns.bubbles[1].inside;
-        assert_eq!(*said, Inside::Failed { why: why.into() });
+        assert_eq!(
+            *said,
+            Inside::Failed {
+                why: vec![why.into()]
+            }
+        );
         let mut note = Note::open(returned, Some(turns.shared()));
         assert!(note.add(stroke(200)).is_some(), "written in");
         let changed = Turns::new(note.doc(), None, &heard).unwrap();
         assert_eq!(changed.bubbles.len(), 2, "still told");
+    }
+
+    #[test]
+    fn a_long_reason_a_question_failed_is_told_on_several_lines() {
+        let doc = staged(vec![Stage::Cut(cut(556))]);
+        let sheet = |why: &str| {
+            let failed = Told::failed(why.into(), &doc, GlyphID(1));
+            let heard = Heard::from([(GlyphID(1), failed.unwrap())]);
+            let turns = Turns::new(&doc, None, &heard).unwrap();
+            let bubble = turns.bubbles[1].clone();
+            let Inside::Failed { why } = bubble.inside else {
+                panic!("why it failed");
+            };
+            (why, bubble.rect.max.y.0 - bubble.rect.min.y.0)
+        };
+        let (_, short) = sheet("Overloaded.");
+        let (lines, tall) = sheet(&"The model is out of reach. ".repeat(12));
+        assert!(lines.len() > 2 && tall > short, "{lines:?}");
+        let (lines, _) = sheet(&"The model is out of reach. ".repeat(90));
+        assert_eq!(lines.len(), LINES);
+        assert!(
+            lines[LINES - 1].ends_with('…'),
+            "cut, and seen to be"
+        );
     }
 
     #[test]

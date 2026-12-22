@@ -2516,7 +2516,8 @@ mod test {
         let (asked, _) = asking(&tasks);
         let (mirror, answers) = hearing(&base, &tasks, device);
         let answered = reported(&mirror, &[Command::Push(asked.doc)], &answers);
-        let failed = JobState::Failed("No model is set up.".into());
+        let why = "The server has no API key, so it cannot answer.";
+        let failed = JobState::Failed(why.into());
         assert_eq!(answered, (asked, failed), "in the server's words");
         let quiet = |when: Again| {
             let (mirror, answers) = hearing(

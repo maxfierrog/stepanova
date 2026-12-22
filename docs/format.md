@@ -237,7 +237,8 @@ keep. The store's `FORMAT` line carries it.
 | 26       | quotations (`Highlight` in a `Snap`), and the page or turn  |
 |          | a link is on (`Link` `OWNER`); how many turns a session has |
 |          | (`Meta` `COUNT`); documents whose content is on the server  |
-|          | alone (`Meta` `HOME`)                                       |
+|          | alone (`Meta` `HOME`); lists numbered from other than 1     |
+|          | (`Block` 2)                                                 |
 
 The device store opens revisions 1 to 25 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
@@ -390,7 +391,7 @@ The reply's blocks as `[Block]`, then its Markdown source as `str`.
 | --- | --------- | -------------------------------------------------- |
 | 0   | `Heading` | level `uint` (1 to 6, else `Range`), `[Inline]`    |
 | 1   | `Para`    | `[Inline]`                                         |
-| 2   | `List`    | ordered `bool`, items as a count, each `[Block]`   |
+| 2   | `List`    | first `uint`, items as a count, each `[Block]`     |
 | 3   | `Quote`   | `[Block]`                                          |
 | 4   | `Code`    | lang `str`, text `str`                             |
 | 5   | `Table`   | rows as a count, each a count of cells `[Inline]`  |
@@ -406,6 +407,9 @@ The reply's blocks as `[Block]`, then its Markdown source as `str`.
 | 3   | `Code`    | `str`                       |
 | 4   | `Math`    | `Figure`, depth `Sp`        |
 | 5   | `Unknown` | `Unknown`                   |
+
+A `List`'s first is the number of its first item, below 2^32 (else
+`Range`), or 0 if its items are not numbered.
 
 `Unknown` is the frame every kind of block or run added after the freeze
 is written in: kind `uint`, its plain text `str`, the objects it names

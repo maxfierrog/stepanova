@@ -30,6 +30,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::iter;
+use std::path::PathBuf;
 
 use crate::os::clock::stamp;
 use crate::store::docs::Store;
@@ -74,15 +75,23 @@ pub(crate) struct Acked {
 
 /// What the server holds of a document, as a pull brings it: its latest
 /// checkpoint, card and versions, each if it has one, the objects the
-/// device lacked for them, and, for a book the device lacked, its page
-/// count, read from its file.
+/// device lacked for them, by name, and, for a book the device lacked, its
+/// page count, read from its file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Pulled {
-    pub(crate) objects: Vec<Vec<u8>>,
+    pub(crate) objects: Vec<(Hash, Kept)>,
     pub(crate) mints: Option<Vec<Mint>>,
     pub(crate) pages: Option<u32>,
     pub(crate) card: Option<Card>,
     pub(crate) head: Option<Hash>,
+}
+
+/// An object pulled: its bytes, held, if it is small; or, if it is a
+/// file, where it was staged ([`Objects::stage`]), to adopt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Kept {
+    Staged(PathBuf),
+    Held(Vec<u8>),
 }
 
 /// The server the library backs up to: its address, and the token it
@@ -208,12 +217,18 @@ impl Store {
             .listed(DELETING, DocID::parse)?
             .contains(&doc)
         {
+            discard(pulled.objects);
             return Ok(None);
         }
-        pulled
-            .objects
-            .iter()
-            .try_for_each(|bytes| self.objects.put(bytes).map(drop))?;
+        let mut objects = pulled.objects.clone().into_iter();
+        let kept = objects.try_for_each(|(hash, kept)| match kept {
+            Kept::Staged(path) => self.objects.adopt(&hash, &path),
+            Kept::Held(bytes) => self.objects.put(&bytes).map(drop),
+        });
+        if let Err(e) = kept {
+            discard(objects.collect());
+            return Err(e.into());
+        }
         if !self.dir(doc).join("meta").exists() {
             return self.restore(doc, pulled);
         }
@@ -487,4 +502,14 @@ pub(super) fn merged(
         mints,
         ..meta
     }
+}
+/// Removes the files staged among `objects`, which were not adopted.
+pub(crate) fn discard(objects: Vec<(Hash, Kept)>) {
+    objects
+        .into_iter()
+        .for_each(|(_, kept)| {
+            if let Kept::Staged(path) = kept {
+                let _ = fs::remove_file(path);
+            }
+        });
 }

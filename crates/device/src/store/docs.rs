@@ -199,6 +199,9 @@ pub(crate) enum Task {
     Media { reply: Reply<Map>, media: Hash },
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
+    /// Answers on the reply with the store's objects, for the sync thread
+    /// to stage the files it fetches in.
+    Objects(Reply<Objects>),
     /// A sync thread starts at this epoch: the tasks of those started
     /// before are dropped from now on.
     Epoch(u64),
@@ -643,6 +646,7 @@ impl Store {
                 }
                 reply.send(put.map_err(Into::into))
             },
+            Task::Objects(reply) => reply.send(Ok(self.objects.clone())),
             Task::Flush(done) => {
                 self.sync();
                 let _ = done.send(());
@@ -1306,6 +1310,8 @@ mod test {
 
     use crate::store::asks::ASKING;
     use crate::store::backup::Bond;
+    use crate::store::backup::Kept;
+    use crate::store::backup::Pulled;
     use crate::store::backup::merged;
 
     use stepanova_core::version::Stamp;
@@ -2125,6 +2131,32 @@ mod test {
         assert_eq!(found, line(REVISION));
         fs::write(dir.join("FORMAT"), line(REVISION + 1)).unwrap();
         assert!(Store::open(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_staged_for_a_document_deleted_meanwhile_are_dropped() {
+        let dir = root("staged");
+        let doc = fresh();
+        let mut store = Store::open(&dir).unwrap();
+        store.deleting(doc, true).unwrap();
+        let bytes = b"a book";
+        let hash = Hash::of(bytes);
+        let staged = store
+            .objects
+            .stage(hash, &mut &bytes[..])
+            .unwrap();
+        let pulled = Pulled {
+            objects: vec![(hash, Kept::Staged(staged.clone()))],
+            ..Pulled::default()
+        };
+        assert_eq!(
+            store.pull(doc, pulled).unwrap(),
+            None,
+            "not taken"
+        );
+        assert!(!staged.exists(), "nor left staged");
+        assert!(!store.objects.has(&hash));
         fs::remove_dir_all(dir).unwrap();
     }
 

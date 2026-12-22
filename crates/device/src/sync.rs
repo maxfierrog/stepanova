@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::error;
 use std::fmt;
+use std::fs::File;
 use std::panic;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -46,6 +47,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
+use stepanova_core::objects::Objects;
 use stepanova_core::richtext::Block;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
@@ -61,6 +63,7 @@ use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 
 use crate::os::log::say;
+use crate::os::map::Map;
 use crate::os::net::Refused;
 use crate::os::net::Remote;
 use crate::os::net::again;
@@ -72,8 +75,10 @@ use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
 use crate::store::backup::Acked;
 use crate::store::backup::Bond;
+use crate::store::backup::Kept;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
+use crate::store::backup::discard;
 use crate::store::docs;
 use crate::store::docs::Gone;
 use crate::store::docs::Reply;
@@ -93,8 +98,9 @@ const WAITING: Duration = Duration::from_secs(60);
 
 /* TYPE ALIASES */
 
-/// The objects fetched for one document, by name.
-type Fetched = BTreeMap<Hash, Vec<u8>>;
+/// The objects fetched for one document, by name: small ones held, files
+/// staged.
+type Fetched = BTreeMap<Hash, Kept>;
 
 /// A question as the store lists it: its ticket, and whether it is listed
 /// to take back.
@@ -802,9 +808,40 @@ impl Mirror {
         let Latest {
             mints, card, head, ..
         } = latest;
+        let objects = self
+            .ask(Task::Objects)?
+            .ok_or_else(|| anyhow!("The store has no objects to stage in."))?;
         let mut fetched = Fetched::new();
+        let gathered = self.gather((head, &mints), &objects, &mut fetched);
+        let pages = match gathered {
+            Ok(pages) => pages,
+            Err(e) => {
+                discard(fetched.into_iter().collect());
+                return Err(e);
+            },
+        };
+        let pulled = Pulled {
+            objects: fetched.into_iter().collect(),
+            mints,
+            pages,
+            card,
+            head,
+        };
+        self.ask(|reply| Task::Pull { reply, pulled, doc })?
+            .ok_or_else(|| anyhow!("The store could not take {doc}."))
+    }
+
+    /// Fetches into `fetched` what the device lacks of checkpoint `head`
+    /// and of versions `mints`, staging files in `objects`: the page count
+    /// of the book `head` holds, if the device lacked it.
+    fn gather(
+        &self,
+        (head, mints): (Option<Hash>, &Option<Vec<Mint>>),
+        objects: &Objects,
+        fetched: &mut Fetched,
+    ) -> Result<Option<u32>> {
         let pages = match head {
-            Some(head) => self.fetch(head, &mut fetched)?,
+            Some(head) => self.fetch(head, objects, fetched)?,
             None => None,
         };
         let versions = mints
@@ -815,44 +852,46 @@ impl Mirror {
         self.lacks(versions.collect())?
             .into_iter()
             .try_for_each(|version| {
-                self.shown(version, &mut fetched)
+                self.shown(version, objects, fetched)
                     .map(drop)
             })?;
-        let pulled = Pulled {
-            objects: fetched.into_values().collect(),
-            mints,
-            pages,
-            card,
-            head,
-        };
-        self.ask(|reply| Task::Pull { reply, pulled, doc })?
-            .ok_or_else(|| anyhow!("The store could not take {doc}."))
+        Ok(pages)
     }
 
-    /// Fetches checkpoint `head` and what it shows into `fetched`, if the
-    /// device lacks it. Returns the page count of the book it shows, if it
-    /// is one.
-    fn fetch(&self, head: Hash, fetched: &mut Fetched) -> Result<Option<u32>> {
+    /// Fetches into `fetched` checkpoint `head` as [`Mirror::shown`] does,
+    /// if the device lacks it: the page count of the book it holds, if any.
+    fn fetch(
+        &self,
+        head: Hash,
+        objects: &Objects,
+        fetched: &mut Fetched,
+    ) -> Result<Option<u32>> {
         if self.lacks(vec![head])?.is_empty() {
             return Ok(None);
         }
-        let tree = self.shown(head, fetched)?;
+        let tree = self.shown(head, objects, fetched)?;
         Ok(match &tree.body {
             Body::Pdf(pdf) => self.pages(pdf.media, fetched),
             _ => None,
         })
     }
 
-    /// Fetches into `fetched` checkpoint `head`, its tree, and the files
-    /// that tree names which neither the device nor `fetched` holds, then
-    /// the same of the versions its links stamp, as far as the server holds
-    /// them. Returns the tree.
-    fn shown(&self, head: Hash, fetched: &mut Fetched) -> Result<Tree> {
+    /// Fetches into `fetched` checkpoint `head` and its tree, held, and the
+    /// files that tree names which neither the device nor `fetched` holds,
+    /// staged in `objects` as they arrive; then the same of the versions
+    /// its links stamp, as far as the server holds them. Returns the tree.
+    fn shown(
+        &self,
+        head: Hash,
+        objects: &Objects,
+        fetched: &mut Fetched,
+    ) -> Result<Tree> {
         let checkpoint = self.remote.get(head)?;
         let name = open::<Head>(&checkpoint)?.tree;
         let bytes = self.remote.get(name)?;
         let tree: Tree = open(&bytes)?;
-        fetched.extend([(head, checkpoint), (name, bytes)]);
+        let held = [(head, checkpoint), (name, bytes)];
+        fetched.extend(held.map(|(hash, bytes)| (hash, Kept::Held(bytes))));
         let files = tree
             .files()
             .into_iter()
@@ -861,7 +900,9 @@ impl Mirror {
         self.lacks(files)?
             .into_iter()
             .try_for_each(|file| {
-                fetched.insert(file, self.remote.get(file)?);
+                let mut body = self.remote.stream(file)?;
+                let staged = objects.stage(file, &mut body)?;
+                fetched.insert(file, Kept::Staged(staged));
                 anyhow::Ok(())
             })?;
         let linked = tree
@@ -871,15 +912,18 @@ impl Mirror {
             .collect();
         self.lacks(linked)?
             .into_iter()
-            .for_each(|linked| drop(self.shown(linked, fetched)));
+            .for_each(|linked| drop(self.shown(linked, objects, fetched)));
         Ok(tree)
     }
 
-    /// The page count of book `media`, read from `fetched` if it is there,
-    /// or else from the store.
+    /// The page count of book `media`, read from where `fetched` staged
+    /// it, or else from the store, mapped rather than read.
     fn pages(&self, media: Hash, fetched: &Fetched) -> Option<u32> {
         let bytes = match fetched.get(&media) {
-            Some(file) => Bytes::new(file.clone()),
+            Some(Kept::Staged(path)) => {
+                Bytes::new(Map::new(&File::open(path).ok()?).ok()?)
+            },
+            Some(Kept::Held(bytes)) => Bytes::new(bytes.clone()),
             None => Bytes::new(
                 self.ask(|reply| Task::Media { reply, media })
                     .ok()??,
@@ -2574,10 +2618,15 @@ mod test {
                         task => task,
                     };
                     if let Task::Pull { pulled, .. } = inner {
-                        let books = pulled
-                            .objects
-                            .iter()
-                            .filter(|bytes| **bytes == book);
+                        let books =
+                            pulled
+                                .objects
+                                .iter()
+                                .filter(|(hash, kept)| {
+                                    let staged =
+                                        matches!(kept, Kept::Staged(_));
+                                    *hash == Hash::of(&book) && staged
+                                });
                         counted.fetch_add(books.count(), Ordering::Relaxed);
                     }
                     store.send(task).unwrap();

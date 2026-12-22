@@ -121,6 +121,18 @@ impl Remote {
         }
     }
 
+    /// Object `hash`, as the server sends it, to read as it arrives: the
+    /// reader checks nothing (see `Objects::stage`).
+    pub(crate) fn stream(&self, hash: Hash) -> Result<impl Read + use<>> {
+        let url = format!("{}{OBJECTS}{hash}", self.base);
+        let reply = self
+            .bearing(self.agent.get(&url))
+            .call();
+        Ok(reply
+            .map_err(denied)?
+            .into_reader())
+    }
+
     /// Object `hash`, refused unless its bytes are that object.
     pub(crate) fn get(&self, hash: Hash) -> Result<Vec<u8>> {
         let url = format!("{}{OBJECTS}{hash}", self.base);

@@ -4,7 +4,9 @@
 //! BLAKE3 hash of its bytes, under `objects/<first byte>/<hash>`. Writes are
 //! atomic and durable (write a temporary file, sync it, rename it into
 //! place, sync the directory), and writing an object twice is harmless.
-//! This is the only file I/O in `core`.
+//! An object too large to hold in memory is staged instead: streamed into
+//! a temporary file, hashed as it is written, and adopted into place
+//! later by whoever owns the objects. This is the only file I/O in `core`.
 
 use std::fs;
 use std::fs::File;
@@ -32,6 +34,11 @@ static WRITES: AtomicU64 = AtomicU64::new(0);
 pub struct Objects {
     root: PathBuf,
 }
+
+/* STRUCTURES */
+
+/// Writes go to a file and a hasher both.
+struct Tee<'a>(&'a mut File, &'a mut blake3::Hasher);
 
 /* IMPLEMENTATIONS */
 
@@ -76,6 +83,60 @@ impl Objects {
         written?;
         File::open(shard)?.sync_all()?;
         Ok(hash)
+    }
+
+    /// Streams `from` into a temporary file, durably, hashing it as it
+    /// goes: where it is, to [`Objects::adopt`] as object `hash`. Refused,
+    /// and removed, if its bytes are not that object. Threads may stage
+    /// at once, even the same object.
+    pub fn stage(
+        &self,
+        hash: Hash,
+        from: &mut impl io::Read,
+    ) -> io::Result<PathBuf> {
+        let n = WRITES.fetch_add(1, Ordering::Relaxed);
+        let tmp = self
+            .root
+            .join("tmp")
+            .join(format!("{hash}.{n}"));
+        let staged = File::create(&tmp).and_then(|mut file| {
+            let mut hasher = blake3::Hasher::new();
+            let mut tee = Tee(&mut file, &mut hasher);
+            io::copy(from, &mut tee)?;
+            file.sync_all()?;
+            Ok(Hash::new(*hasher.finalize().as_bytes()))
+        });
+        match staged {
+            Ok(got) if got == hash => Ok(tmp),
+            Ok(got) => {
+                let _ = fs::remove_file(&tmp);
+                let why = format!("bytes of {got} sent as {hash}");
+                Err(io::Error::new(io::ErrorKind::InvalidData, why))
+            },
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                Err(e)
+            },
+        }
+    }
+
+    /// Stores the file [`Objects::stage`] staged at `staged` as object
+    /// `hash`, durably, moving it into place; removes it if the object is
+    /// already stored.
+    pub fn adopt(&self, hash: &Hash, staged: &Path) -> io::Result<()> {
+        let path = self.path(hash);
+        let shard = path.parent().unwrap_or(&self.root);
+        if path.exists() {
+            let _ = fs::remove_file(staged);
+            return File::open(shard)?.sync_all();
+        }
+        if !shard.exists() {
+            fs::create_dir_all(shard)?;
+            File::open(&self.root)?.sync_all()?;
+        }
+        fs::set_permissions(staged, Permissions::from_mode(READONLY))?;
+        fs::rename(staged, &path)?;
+        File::open(shard)?.sync_all()
     }
 
     /// Object `hash`, opened for reading.
@@ -131,6 +192,18 @@ impl Objects {
 }
 
 /// Writes `bytes` to a new read-only file at `path`, durably.
+impl Write for Tee<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.0.write(bytes)?;
+        self.1.update(&bytes[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create(path)?;
     file.write_all(bytes)?;
@@ -144,6 +217,37 @@ mod test {
 
     use std::env;
     use std::process;
+
+    #[test]
+    fn a_staged_object_is_adopted_only_if_it_is_what_it_claims() {
+        let root = env::temp_dir().join(format!("staged-{}", process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let objects = Objects::open(&root).unwrap();
+        let bytes = b"a large file, in a small test";
+        let hash = Hash::of(bytes);
+        let wrong = objects.stage(Hash::of(b"else"), &mut &bytes[..]);
+        assert!(wrong.is_err(), "refused");
+        let left = fs::read_dir(root.join("tmp"))
+            .unwrap()
+            .count();
+        assert_eq!(left, 0, "and removed");
+        let staged = objects
+            .stage(hash, &mut &bytes[..])
+            .unwrap();
+        assert!(!objects.has(&hash), "staged, not stored");
+        objects
+            .adopt(&hash, &staged)
+            .unwrap();
+        assert_eq!(objects.read(&hash).unwrap(), bytes);
+        let again = objects
+            .stage(hash, &mut &bytes[..])
+            .unwrap();
+        objects
+            .adopt(&hash, &again)
+            .unwrap();
+        assert!(!again.exists(), "a second copy dropped");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn objects_are_named_by_content_and_written_once() {

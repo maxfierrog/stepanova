@@ -10,9 +10,11 @@
 //! the store has measured it.
 
 use stepanova_core::VERSION;
+use stepanova_core::hash::DocID;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Hand;
 use stepanova_core::profile::Open;
+use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
@@ -22,10 +24,13 @@ use stepanova_core::wire::TierState;
 use std::hash::Hash;
 use std::net::Ipv4Addr;
 
+use crate::canvas::panels::Panel;
 use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::clock;
 use crate::os::device;
+use crate::overlay::editor::Listed;
+use crate::overlay::editor::Rearrangement;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
 use crate::overlay::quick::Lamp;
@@ -232,6 +237,108 @@ impl Settings {
     /// Where documents open.
     pub(crate) fn opens(&self) -> Open {
         self.profile.settings.open
+    }
+
+    /// The presets, as the editor lists them: with how many documents use
+    /// each.
+    pub(crate) fn listed(&self) -> Vec<Listed> {
+        let uses = |id: u16| {
+            self.profile
+                .uses
+                .values()
+                .filter(|used| **used == id)
+                .count()
+        };
+        self.profile
+            .presets
+            .iter()
+            .map(|preset| Listed {
+                name: preset.name.clone(),
+                uses: uses(preset.id),
+                id: preset.id,
+            })
+            .collect()
+    }
+
+    /// The preset `doc` uses, if it uses one.
+    pub(crate) fn uses(&self, doc: DocID) -> Option<u16> {
+        self.profile
+            .uses
+            .get(&doc)
+            .copied()
+    }
+
+    /// Keeps `change` to the presets for document `doc`, and returns the
+    /// profile to keep. A new preset takes the next id and the first free
+    /// name "Preset N".
+    pub(crate) fn arrange(
+        &mut self,
+        doc: DocID,
+        change: Rearrangement,
+    ) -> Profile {
+        let docked = |panels: &[Panel]| {
+            panels
+                .iter()
+                .map(Panel::docked)
+                .collect()
+        };
+        let presets = &mut self.profile.presets;
+        let uses = &mut self.profile.uses;
+        match change {
+            Rearrangement::Keep(Some(id), panels) => {
+                presets
+                    .iter_mut()
+                    .filter(|preset| preset.id == id)
+                    .for_each(|preset| preset.panels = docked(&panels));
+                uses.insert(doc, id);
+            },
+            Rearrangement::Keep(None, panels) => {
+                let id = presets
+                    .iter()
+                    .map(|p| p.id)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                let name = (1..)
+                    .map(|n| format!("Preset {n}"))
+                    .find(|name| {
+                        presets
+                            .iter()
+                            .all(|p| p.name != *name)
+                    })
+                    .unwrap_or_default();
+                let panels = docked(&panels);
+                presets.push(Preset { panels, name, id });
+                uses.insert(doc, id);
+            },
+            Rearrangement::Use(Some(id)) => {
+                uses.insert(doc, id);
+            },
+            Rearrangement::Use(None) => {
+                uses.remove(&doc);
+            },
+            Rearrangement::Drop(id) => {
+                presets.retain(|preset| preset.id != id);
+                uses.retain(|_, used| *used != id);
+            },
+        }
+        self.profile.clone()
+    }
+
+    /// The panels of the preset `doc` uses, if it uses one.
+    pub(crate) fn preset(&self, doc: DocID) -> Option<Vec<Panel>> {
+        let id = self.profile.uses.get(&doc)?;
+        let preset = self
+            .profile
+            .presets
+            .iter()
+            .find(|preset| preset.id == *id)?;
+        let panels = preset
+            .panels
+            .iter()
+            .filter_map(Panel::kept)
+            .collect();
+        Some(panels)
     }
 
     /// The hand the person writes with.

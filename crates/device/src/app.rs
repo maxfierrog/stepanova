@@ -54,6 +54,8 @@ use crate::os::input::Side;
 use crate::os::light;
 use crate::os::network;
 use crate::overlay::destinations;
+use crate::overlay::editor;
+use crate::overlay::editor::Rearrangement;
 use crate::overlay::outline;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
@@ -208,6 +210,12 @@ impl From<destinations::Id> for Id {
 impl From<desk::Id> for Id {
     fn from(id: desk::Id) -> Self {
         Id::Canvas(id)
+    }
+}
+
+impl From<editor::Id> for Id {
+    fn from(id: editor::Id) -> Self {
+        Id::Canvas(desk::Id::Editor(id))
     }
 }
 
@@ -527,6 +535,7 @@ impl App {
 
     fn press(&mut self, at: Point) -> Damage {
         match self.hit(at) {
+            Some(Id::Canvas(desk::Id::Panel(_))) => self.presets(),
             Some(Id::Library(id)) => {
                 let outcome = self
                     .shelf
@@ -587,8 +596,31 @@ impl App {
                 self.open(to)
                     .or_else(|| self.ghost(&origin))
             },
+            Outcome::Arrange(change) => self.arrange(change),
             Outcome::Drawn(damage) => damage,
         }
+    }
+
+    /// Opens the preset editor over the note on view.
+    fn presets(&mut self) -> Damage {
+        let doc = self.desk.doc()?;
+        let current = self.settings.uses(doc);
+        self.desk
+            .edit(self.settings.listed(), current);
+        Some((self.area(), Class::Page))
+    }
+
+    /// Keeps `change` to the presets, for the note on view.
+    fn arrange(&mut self, change: Rearrangement) -> Damage {
+        let doc = self.desk.doc()?;
+        let profile = self.settings.arrange(doc, change);
+        self.ports.profile(profile);
+        let listed = self.settings.listed();
+        let current = self.settings.uses(doc);
+        let preset = self.settings.preset(doc);
+        self.desk
+            .kept(listed, current, preset);
+        Some((self.area(), Class::Page))
     }
 
     fn pinch(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
@@ -889,7 +921,12 @@ impl App {
                 self.settings.open();
                 self.fill();
             },
-            View::Note => self.desk.show(&self.ports),
+            View::Note => {
+                let doc = self.desk.doc();
+                let preset = doc.and_then(|doc| self.settings.preset(doc));
+                self.desk.wear(preset);
+                self.desk.show(&self.ports);
+            },
             View::Picker => {},
         }
         self.view = view;
@@ -1177,6 +1214,8 @@ mod test {
 
     use stepanova_core::version::Bump;
 
+    use crate::canvas::panels::Item;
+    use crate::canvas::panels::Tool;
     use crate::ui::ink::Color;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
@@ -1185,6 +1224,7 @@ mod test {
     use crate::ui::keyboard::Key;
     use crate::ui::scene::Look;
     use crate::ui::viewport::Viewport;
+    use crate::ui::widget::Edge;
 
     use stepanova_core::digest::digest;
     use stepanova_core::glyph::GlyphID;
@@ -1272,7 +1312,7 @@ mod test {
     }
 
     #[test]
-    fn a_held_touch_on_a_control_acts_as_a_tap() {
+    fn a_held_touch_acts_as_a_tap_except_on_a_panel_where_it_edits_presets() {
         let (mut app, _rx, _tasks) = app();
         act(&mut app, Event::Swipe(Side::Right).into());
         assert_eq!(app.view, View::Picker);
@@ -1280,7 +1320,48 @@ mod test {
         assert_eq!(app.view, View::Note, "a held Blank opens a note");
         act(&mut app, Report::Stroke(1, stroke()));
         act(&mut app, Event::Press(UNDO).into());
-        assert_eq!(app.desk.len(), 0, "a held Undo undoes");
+        assert_eq!(app.desk.len(), 1, "a held Undo does not undo");
+        let card = app
+            .scene
+            .find(Id::from(editor::Id::Card))
+            .is_some();
+        assert!(card, "but opens the preset editor");
+        let close = app
+            .scene
+            .find(Id::from(editor::Id::Close))
+            .unwrap();
+        act(&mut app, Report::Tap(close));
+        let card = app
+            .scene
+            .find(Id::from(editor::Id::Card))
+            .is_some();
+        assert!(!card, "closed");
+    }
+
+    #[test]
+    fn a_tool_placed_in_the_preset_editor_is_kept_as_a_preset_the_note_wears() {
+        let (mut app, _rx, tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Event::Press(UNDO).into());
+        let tap = |app: &mut App, id: Id| {
+            let at = app
+                .scene
+                .find(id)
+                .unwrap_or_else(|| panic!("{id:?}"));
+            act(app, Report::Tap(at));
+        };
+        let lasso = Item::Tool(Tool::Lasso);
+        tap(&mut app, Id::from(editor::Id::Item(lasso)));
+        let left = panels::Id::Place(Edge::Left, 0);
+        tap(&mut app, Id::from(left));
+        tap(&mut app, Id::from(editor::Id::Close));
+        let kept = tasks
+            .try_iter()
+            .any(|task| matches!(task, Task::Profile(..)));
+        assert!(kept, "the profile kept");
+        assert_eq!(app.settings.listed()[0].name, "Preset 1");
+        let first = app.desk.panels()[0].items[0];
+        assert_eq!(first, lasso, "worn: the lasso first on the left");
     }
 
     #[test]

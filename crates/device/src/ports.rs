@@ -49,6 +49,7 @@ use crate::os::log::say;
 use crate::os::map::Map;
 use crate::os::net::NOT_PAIRED;
 use crate::os::net::Remote;
+use crate::overlay::editor::Rearrangement;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
 use crate::reader::worker::Done;
@@ -183,6 +184,8 @@ pub(crate) enum Outcome {
     Back(Box<Origin>),
     /// Repaint this, if anything.
     Drawn(Option<(Area, Class)>),
+    /// Keep this change to the presets, then repaint.
+    Arrange(Rearrangement),
 }
 
 /* API STRUCTURES */

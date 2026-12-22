@@ -21,6 +21,7 @@
 //! on the server once it is in reach.
 
 use stepanova_core::hash::Hash as Digest;
+use stepanova_core::profile::Docked;
 use stepanova_core::profile::Hand;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
@@ -99,6 +100,9 @@ pub(crate) enum Id {
     Redo,
     /// The page item.
     Page,
+    /// Where the tool in hand goes while presets are edited: before the
+    /// item at this place of the panel on this edge.
+    Place(Edge, usize),
 }
 
 /// What may be done to the note on view, or why nothing may.
@@ -198,6 +202,7 @@ enum Slot<'a> {
     Effort(Effort),
     Tier(Tier),
     Page(usize, usize),
+    Plus(Edge, usize),
     Contents,
     Version,
     Grip,
@@ -210,6 +215,7 @@ enum Slot<'a> {
 /// count if a book, its agent if a session, and whether it is past.
 struct State<'a> {
     pages: Option<(usize, usize)>,
+    editing: Option<bool>,
     agent: Option<Agent>,
     buffer: &'a Buffer,
     past: bool,
@@ -339,6 +345,7 @@ impl Kit {
                 None
             },
             Id::Panel(_) | Id::Undo | Id::Redo | Id::Version => None,
+            Id::Place(..) => None,
             Id::Prompt => None,
             Id::Paging(_) | Id::Page | Id::Contents | Id::Entry(_) => None,
         }
@@ -348,10 +355,13 @@ impl Kit {
 /// Adds the panels of a note on a `size` screen, as its kind arranges
 /// them: a PDF at page `current` of `total` also gets the reading panel,
 /// and a session, whose prompt item does `prompt`, the agent panel.
+/// While presets are edited, `editing` says whether a tool is in hand
+/// to place: no instrument shows as held, every panel is open, and where
+/// the tool can go shows.
 pub(crate) fn view<I>(
     scene: &mut Scene<I>,
     size: (i32, i32),
-    kit: &Kit,
+    (kit, panels, editing): (&Kit, &[Panel], Option<bool>),
     (pages, buffer): (Option<(usize, usize)>, &Buffer),
     (access, agent): (Access, Option<Agent>),
 ) where
@@ -359,14 +369,52 @@ pub(crate) fn view<I>(
 {
     let past = matches!(access, Access::Past(_));
     let state = State {
+        editing,
         buffer,
         pages,
         agent,
         past,
     };
-    arranged(pages.is_some(), agent.is_some())
+    panels
         .iter()
         .for_each(|panel| draw(scene, size, kit, panel, &state));
+    if editing == Some(true) {
+        [Edge::Left, Edge::Right, Edge::Top]
+            .into_iter()
+            .filter(|edge| {
+                panels
+                    .iter()
+                    .all(|panel| panel.edge != *edge)
+            })
+            .for_each(|edge| bare(scene, size, kit, edge));
+    }
+}
+
+/// Where the tool in hand can start a panel on `edge`, which has none: a
+/// lone place, docked as a panel there would be.
+fn bare<I>(scene: &mut Scene<I>, size: (i32, i32), kit: &Kit, edge: Edge)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let axis = match edge {
+        Edge::Left | Edge::Right => Axis::Vertical,
+        Edge::Top => Axis::Horizontal,
+    };
+    let slot = Slot::Plus(edge, 0);
+    let stack = stack(axis, [slot].into_iter());
+    let (w, h) = stack.size;
+    let shown = match edge {
+        Edge::Top => Edge::Top,
+        edge => side(kit, edge),
+    };
+    let (x, y) = match shown {
+        Edge::Top => ((size.0 - w) / 2, -OUTLINE),
+        edge => (across(edge, w, size.0), (size.1 - h) / 2),
+    };
+    let id = Id::Place(edge, 0).into();
+    widget::panel(scene, id, Area::sized(x, y, w, h), shown);
+    let area = stack.at(x, y).items[0];
+    widget::item(scene, id, area, Icon::Plus, Mode::Button);
 }
 
 /// The panels a document has by default, by its kind: a note's markup
@@ -431,14 +479,28 @@ fn draw<I>(
         Edge::Left | Edge::Right => Axis::Vertical,
         Edge::Top => Axis::Horizontal,
     };
+    let editing = state.editing.is_some();
+    let shown: Vec<Item> = panel
+        .items
+        .iter()
+        .copied()
+        .filter(|item| editing || item.fits(state))
+        .collect();
+    let plus =
+        |n| (state.editing == Some(true)).then_some(Slot::Plus(panel.edge, n));
     let items: Vec<Slot> = [Slot::Grip]
         .into_iter()
         .chain(
-            panel
-                .items
+            shown
                 .iter()
-                .map(|item| item.slot(state)),
+                .enumerate()
+                .flat_map(|(n, item)| {
+                    plus(n)
+                        .into_iter()
+                        .chain([item.slot(state)])
+                }),
         )
+        .chain(plus(shown.len()))
         .collect();
     let closed = stack(axis, items.iter().copied());
     let slots: Vec<Slot> = items
@@ -453,7 +515,7 @@ fn draw<I>(
     };
     let (w, h) = stack.size;
     let grip = Id::Grip(panel.edge).into();
-    if kit.panels.shut(panel.edge) {
+    if kit.panels.shut(panel.edge) && !editing {
         let holds = panel
             .items
             .contains(&Item::Tool(kit.held));
@@ -520,7 +582,7 @@ fn extension<'a>(panel: &Panel, kit: &Kit, state: &State<'a>) -> Vec<Slot<'a>> {
             .collect(),
         _ => Vec::new(),
     };
-    let shown = !state.past && !options.is_empty();
+    let shown = !state.past && state.editing.is_none() && !options.is_empty();
     [Slot::Rule]
         .into_iter()
         .chain(options)
@@ -588,7 +650,145 @@ fn bit(edge: Edge) -> u8 {
     }
 }
 
+impl Panel {
+    /// The panel `docked` keeps, if it names an edge: its items this
+    /// build does not know left out.
+    pub(crate) fn kept(docked: &Docked) -> Option<Self> {
+        let edge = match docked.edge {
+            0 => Edge::Left,
+            1 => Edge::Right,
+            2 => Edge::Top,
+            _ => return None,
+        };
+        let items = docked
+            .items
+            .iter()
+            .filter_map(|code| Item::of(*code))
+            .collect();
+        Some(Self { items, edge })
+    }
+
+    /// The panel as a preset keeps it.
+    pub(crate) fn docked(&self) -> Docked {
+        let edge = match self.edge {
+            Edge::Left => 0,
+            Edge::Right => 1,
+            Edge::Top => 2,
+        };
+        let items = self
+            .items
+            .iter()
+            .map(|item| item.code())
+            .collect();
+        Docked { items, edge }
+    }
+}
+
 impl Item {
+    /// Every item, in the order of their codes.
+    const ALL: [Item; 18] = [
+        Item::Tool(Tool::Pen),
+        Item::Tool(Tool::Highlighter),
+        Item::Tool(Tool::Eraser),
+        Item::Tool(Tool::Paste),
+        Item::Tool(Tool::Lasso),
+        Item::Tool(Tool::Rect),
+        Item::Tool(Tool::Cutoff),
+        Item::Undo,
+        Item::Redo,
+        Item::Version,
+        Item::Prompt,
+        Item::Contents,
+        Item::Page,
+        Item::Rule,
+        Item::Paging(Paging::First),
+        Item::Paging(Paging::Previous),
+        Item::Paging(Paging::Next),
+        Item::Paging(Paging::Last),
+    ];
+
+    /// The item's code in a kept preset, from 1.
+    fn code(self) -> u16 {
+        let at = Self::ALL
+            .iter()
+            .position(|item| *item == self)
+            .unwrap_or_default();
+        at as u16 + 1
+    }
+
+    /// The item `code` stands for, if this build knows it.
+    fn of(code: u16) -> Option<Self> {
+        let at = usize::from(code).checked_sub(1)?;
+        Self::ALL.get(at).copied()
+    }
+
+    /// What the item is called, as the preset editor lists it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Item::Tool(Tool::Highlighter) => "Highlighter",
+            Item::Paging(Paging::Previous) => "Previous",
+            Item::Tool(Tool::Cutoff) => "Cutoff",
+            Item::Tool(Tool::Eraser) => "Eraser",
+            Item::Tool(Tool::Lasso) => "Lasso",
+            Item::Tool(Tool::Rect) => "Rectangle",
+            Item::Tool(Tool::Paste) => "Paste",
+            Item::Paging(Paging::First) => "First",
+            Item::Paging(Paging::Next) => "Next",
+            Item::Paging(Paging::Last) => "Last",
+            Item::Tool(Tool::Pen) => "Pen",
+            Item::Contents => "Outline",
+            Item::Version => "Versions",
+            Item::Rule => "Separator",
+            Item::Prompt => "Send",
+            Item::Undo => "Undo",
+            Item::Redo => "Redo",
+            Item::Page => "Page",
+        }
+    }
+
+    /// The item's icon, if it has one: the page item shows numbers, and a
+    /// separator a line.
+    pub(crate) fn icon(self) -> Option<Icon> {
+        match self {
+            Item::Paging(turn) => Some(turn.icon()),
+            Item::Tool(tool) => Some(tool.icon()),
+            Item::Contents => Some(Icon::Contents),
+            Item::Version => Some(Icon::Version),
+            Item::Prompt => Some(Icon::Prompt),
+            Item::Undo => Some(Icon::Undo),
+            Item::Redo => Some(Icon::Redo),
+            Item::Page | Item::Rule => None,
+        }
+    }
+
+    /// The item a tap on panel widget `id` lands on, if it is one.
+    pub(crate) fn tapped(id: Id) -> Option<Self> {
+        match id {
+            Id::Paging(turn) => Some(Item::Paging(turn)),
+            Id::Tool(tool) => Some(Item::Tool(tool)),
+            Id::Contents => Some(Item::Contents),
+            Id::Version => Some(Item::Version),
+            Id::Prompt => Some(Item::Prompt),
+            Id::Undo => Some(Item::Undo),
+            Id::Redo => Some(Item::Redo),
+            Id::Page => Some(Item::Page),
+            _ => None,
+        }
+    }
+
+    /// Whether a document as `state` has it can use the item: paging and
+    /// the outline only in a book, the cutoff and prompt only in a
+    /// session.
+    fn fits(self, state: &State<'_>) -> bool {
+        match self {
+            Item::Paging(_) | Item::Page | Item::Contents => {
+                state.pages.is_some()
+            },
+            Item::Tool(Tool::Cutoff) | Item::Prompt => state.agent.is_some(),
+            _ => true,
+        }
+    }
+
     /// The place this item takes in a panel, as `state` shows it.
     fn slot<'a>(self, state: &State<'a>) -> Slot<'a> {
         let prompt = state
@@ -698,7 +898,8 @@ fn place<I>(
     let live = |mode| if past { Mode::Greyed } else { mode };
     match slot {
         Slot::Tool(tool) => {
-            let held = Mode::Toggle(tool == kit.held);
+            let held =
+                Mode::Toggle(tool == kit.held && state.editing.is_none());
             let held = match tool {
                 Tool::Lasso | Tool::Rect => held,
                 Tool::Cutoff if !cuts => Mode::Greyed,
@@ -780,6 +981,10 @@ fn place<I>(
             let id = Id::Contents.into();
             widget::item(scene, id, area, Icon::Contents, Mode::Button);
         },
+        Slot::Plus(edge, n) => {
+            let id = Id::Place(edge, n).into();
+            widget::item(scene, id, area, Icon::Plus, Mode::Button);
+        },
         Slot::Grip => widget::grip(scene, Id::Grip(bar).into(), area, axis),
         Slot::Rule => widget::rule(scene, Id::Panel(bar).into(), area),
         Slot::Entry(n, entry, chosen) => {
@@ -840,7 +1045,7 @@ mod test {
         view(
             &mut scene,
             (1620, 2160),
-            kit,
+            (kit, &arranged(false, true), None),
             (None, &Buffer::default()),
             (Access::Write, Some(agent)),
         );
@@ -937,7 +1142,7 @@ mod test {
         view(
             &mut scene,
             (1620, 2160),
-            kit,
+            (kit, &arranged(false, false), None),
             (None, &Buffer::default()),
             (Access::Write, None),
         );
@@ -1092,7 +1297,7 @@ mod test {
             view(
                 &mut scene,
                 (1620, 2160),
-                kit,
+                (kit, &arranged(false, false), None),
                 (None, &buffer),
                 (Access::Write, None),
             );

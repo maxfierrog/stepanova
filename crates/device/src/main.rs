@@ -55,6 +55,7 @@ mod os {
 }
 mod overlay {
     pub(crate) mod destinations;
+    pub(crate) mod editor;
     pub(crate) mod outline;
     pub(crate) mod versions;
     pub(crate) mod quick;

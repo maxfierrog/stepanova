@@ -43,7 +43,9 @@ use std::time::Instant;
 use crate::canvas::buffer::Buffer;
 use crate::canvas::panels;
 use crate::canvas::panels::Agent;
+use crate::canvas::panels::Item;
 use crate::canvas::panels::Kit;
+use crate::canvas::panels::Panel;
 use crate::canvas::panels::Prompt;
 use crate::canvas::panels::Tool;
 use crate::canvas::paper::Paper;
@@ -64,6 +66,10 @@ use crate::os::clock::stamp;
 use crate::overlay::destinations;
 use crate::overlay::destinations::Destinations;
 use crate::overlay::destinations::Row;
+use crate::overlay::editor;
+use crate::overlay::editor::Editor;
+use crate::overlay::editor::Listed;
+use crate::overlay::editor::Upshot;
 use crate::overlay::outline;
 use crate::overlay::versions;
 use crate::overlay::versions::Ask;
@@ -80,9 +86,11 @@ use crate::ui::ink::Nib;
 use crate::ui::ink::Shape;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
+use crate::ui::scene::Look;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
+use crate::ui::token::PAPER;
 use crate::ui::widget;
 use crate::ui::widget::LINK;
 use crate::ui::widget::Mode;
@@ -112,6 +120,8 @@ const UNSAVED: (i32, i32) = (88, 32);
 /// the questions of each session.
 pub(crate) struct Desk {
     unsaved: BTreeMap<DocID, String>,
+    preset: Option<Vec<Panel>>,
+    editing: Option<Editor>,
     heard: BTreeMap<DocID, Heard>,
     buffer: Buffer,
     asks: Params,
@@ -138,6 +148,8 @@ pub(crate) enum Id {
     Destinations(destinations::Id),
     /// The line saying the note cannot be saved.
     Unsaved,
+    /// The preset editor.
+    Editor(editor::Id),
     /// The button under a question that failed, sending it again.
     Again,
 }
@@ -152,6 +164,8 @@ impl Desk {
         Self {
             unsaved: BTreeMap::new(),
             heard: BTreeMap::new(),
+            editing: None,
+            preset: None,
             buffer: Buffer::default(),
             sheet: Sheet::default(),
             kit: Kit::default(),
@@ -287,7 +301,11 @@ impl Desk {
         ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
+        if let Some(outcome) = self.rearrange(id, size) {
+            return outcome;
+        }
         match id {
+            Id::Editor(_) => Outcome::Drawn(None),
             Id::Panel(panels::Id::Version) => {
                 self.sheet.versions(ports);
                 Outcome::Drawn(None)
@@ -780,10 +798,28 @@ impl Desk {
             + From<outline::Id>
             + From<versions::Id>
             + From<destinations::Id>
+            + From<editor::Id>
             + From<Act>
             + From<Id>,
     {
         let access = self.sheet.access();
+        if let Some(editor) = &self.editing {
+            let outside = Id::Editor(editor::Id::Outside).into();
+            let screen = Area::sized(0, 0, size.0, size.1);
+            scene.push(outside, screen, Look::fill(PAPER, 0.0));
+            scene.hole(screen);
+            scene.target(outside, screen);
+            let placing = Some(editor.chosen().is_some());
+            panels::view(
+                scene,
+                size,
+                (&self.kit, editor.panels(), placing),
+                (self.sheet.paging(), &self.buffer),
+                (access, self.agent()),
+            );
+            editor.view(scene, size);
+            return;
+        }
         self.sheet
             .shown()
             .links()
@@ -821,7 +857,7 @@ impl Desk {
         panels::view(
             scene,
             size,
-            &self.kit,
+            (&self.kit, &self.panels(), None),
             (self.sheet.paging(), &self.buffer),
             (access, self.agent()),
         );
@@ -1016,6 +1052,86 @@ impl Desk {
     /// As [`Sheet::doc`].
     pub(crate) fn doc(&self) -> Option<DocID> {
         self.sheet.doc()
+    }
+
+    /// Arranges the panels as `preset` does, or by the note's kind.
+    pub(crate) fn wear(&mut self, preset: Option<Vec<Panel>>) {
+        self.preset = preset;
+    }
+
+    /// The panels as they are arranged: as the editor has them while it
+    /// is open, else as worn.
+    pub(crate) fn panels(&self) -> Vec<Panel> {
+        match &self.editing {
+            Some(editor) => editor.panels().to_vec(),
+            None => self.worn(),
+        }
+    }
+
+    /// The panels as worn: by the preset, or by the note's kind.
+    fn worn(&self) -> Vec<Panel> {
+        let book = self.sheet.paging().is_some();
+        let session = self.agent().is_some();
+        self.preset
+            .clone()
+            .unwrap_or_else(|| panels::arranged(book, session))
+    }
+
+    /// Applies a tap on `id`, on a `size` screen, while the preset editor
+    /// is open: in its card, or on a panel, to place the tool in hand
+    /// there or take the one tapped in hand. Nothing if it is not open.
+    fn rearrange(&mut self, id: Id, size: (i32, i32)) -> Option<Outcome> {
+        let editor = self.editing.as_mut()?;
+        let ask = match id {
+            Id::Panel(panels::Id::Place(edge, at)) => {
+                editor.place(edge, at);
+                Upshot::Drawn
+            },
+            Id::Panel(id) => {
+                Item::tapped(id)
+                    .into_iter()
+                    .for_each(|item| editor.lift(item));
+                Upshot::Drawn
+            },
+            Id::Editor(id) => editor.tap(id),
+            _ => Upshot::Drawn,
+        };
+        let screen = Area::sized(0, 0, size.0, size.1);
+        let outcome = match ask {
+            Upshot::Close(change) => {
+                self.editing = None;
+                change.map_or(
+                    Outcome::Drawn(Some((screen, Class::Page))),
+                    Outcome::Arrange,
+                )
+            },
+            Upshot::Drawn => Outcome::Drawn(Some((screen, Class::Ui))),
+            Upshot::Change(change) => Outcome::Arrange(change),
+        };
+        Some(outcome)
+    }
+
+    /// Opens the preset editor over the note, which uses preset
+    /// `current`, or the default, among `presets`.
+    pub(crate) fn edit(&mut self, presets: Vec<Listed>, current: Option<u16>) {
+        self.sheet.card = None;
+        let panels = self.panels();
+        self.editing = Some(Editor::new(presets, current, panels));
+    }
+
+    /// Wears `preset` once a change to the presets was kept, the editor,
+    /// if open, listing `presets` with the note using `current`.
+    pub(crate) fn kept(
+        &mut self,
+        presets: Vec<Listed>,
+        current: Option<u16>,
+        preset: Option<Vec<Panel>>,
+    ) {
+        self.wear(preset);
+        let worn = self.worn();
+        if let Some(editor) = &mut self.editing {
+            editor.kept(presets, current, worn);
+        }
     }
 
     /// As [`Sheet::paint`].

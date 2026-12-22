@@ -46,16 +46,16 @@ use crate::ui::geom::Area;
 use crate::ui::geom::PANEL;
 use crate::ui::geom::Point;
 use crate::ui::ink;
-use crate::ui::ink::Mark;
 use crate::ui::ink::Shape;
-use crate::ui::ink::Width;
 use crate::ui::pixels::Pixels;
 use crate::ui::viewport::Viewport;
-use stepanova_core::color::Color;
 
 /* CONSTANTS */
 const ROUND: i64 = 10;
 const ARC: usize = 4;
+/// How far a link's frame reaches to either side of its line, in pixels:
+/// what it holds is what shows.
+const HAIR: i32 = 0;
 /// How far past the panel an image's scaling reaches, and the grid its
 /// window snaps out to, in pixels: a pan within it scales nothing again.
 const MARGIN: i32 = 256;
@@ -113,6 +113,16 @@ impl Sunk {
             .clip(Area::sized(0, 0, PANEL.1, PANEL.1))
     }
 
+    /// Where the part of its image that is scaled lands on the panel.
+    fn window(&self) -> Area {
+        let (x, y, _, _) = self
+            .area
+            .bounds()
+            .unwrap_or_default();
+        let (.., window) = self.scaled();
+        window.shift(x, y)
+    }
+
     /// Whether it lies within a screen of the panel: its image is then kept
     /// decoded, and further away, let go.
     fn near(&self) -> bool {
@@ -135,8 +145,8 @@ impl Sunk {
             Some((x0, y0, x1, y1)) => Area::new(
                 down(x0 - x).max(0),
                 down(y0 - y).max(0),
-                up(x1 - x).min(w),
-                up(y1 - y).min(h),
+                up(x1 - x).min(w) - 1,
+                up(y1 - y).min(h) - 1,
             ),
             None => Area::default(),
         };
@@ -561,7 +571,7 @@ impl Note {
             .filter(|sunk| sunk.area.meets(frame))
             .for_each(|sunk| {
                 if let Some(pixels) = self.scaled.get(&sunk.scaled()) {
-                    px.lay(sunk.seen(), pixels);
+                    px.lay(sunk.window(), pixels);
                 }
             });
         [true, false]
@@ -928,8 +938,7 @@ impl Note {
                     .frame()
                     .filter(|_| portal.linked)
                     .and_then(|bounds| {
-                        let mark = Mark::ink(Width::Thin, Color::Black);
-                        ink::outline(&rounded(bounds), mark, &scaled)
+                        ink::outline(&rounded(bounds), HAIR, &scaled)
                     });
                 let mask = portal.mask.first();
                 let origin = geom::Point::default();
@@ -1583,6 +1592,32 @@ mod test {
         note.adopt(png, Some(pixmap));
         assert!(note.missing().is_empty());
         shown
+    }
+
+    #[test]
+    fn an_image_partly_off_the_screen_is_painted_upright() {
+        let mut note = Note::default();
+        let png = Hash::of(b"png");
+        let across = ((-300, 50), (500, 350));
+        image(&mut note, across, (png, 0), (1, 1));
+        let mut halves = Pixmap::new(4, 4).unwrap();
+        halves
+            .pixels_mut()
+            .iter_mut()
+            .enumerate()
+            .for_each(|(n, pixel)| {
+                let level = if n % 4 < 2 { 0 } else { 255 };
+                let grey =
+                    tiny_skia::Color::from_rgba8(level, level, level, 255);
+                *pixel = grey.premultiply().to_color_u8();
+            });
+        note.scaled.clear();
+        note.adopt(png, Some(halves));
+        let data = painted(&note);
+        let row = |y: usize| &data[y * 400..(y + 1) * 400];
+        assert_eq!(row(60), row(340), "every row the same");
+        assert!(row(60)[0] < 0xff40_4040, "dark on the left");
+        assert_eq!(row(60)[399], WHITE);
     }
 
     #[test]

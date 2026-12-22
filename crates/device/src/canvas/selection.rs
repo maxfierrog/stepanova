@@ -9,7 +9,6 @@
 
 use std::hash::Hash;
 
-use stepanova_core::color::Color;
 use stepanova_core::geom;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
@@ -40,6 +39,8 @@ const ICON: i32 = 64;
 const EDGE: i32 = 16;
 const RULE: i32 = 2;
 const GAP: i32 = 24;
+/// How far the outline reaches to either side of its line, in pixels.
+const LINE: i32 = 1;
 
 /* ENUMERATIONS */
 
@@ -109,8 +110,7 @@ impl Selection {
     /// shape, closed.
     pub(crate) fn outline(&self, view: &Viewport) -> Option<ink::Shape> {
         let corners = self.shape.corners();
-        let mark = ink::Mark::ink(ink::Width::Thin, Color::Black);
-        ink::outline(&corners, mark, view)
+        ink::outline(&corners, LINE, view)
     }
 
     /// Adds the menu by the selection, seen at `view`, on a `size` screen;

@@ -232,37 +232,29 @@ impl Ink {
     }
 }
 
-/// A line in `mark` along the closed outline through `corners`, in
-/// document space, as the panel shows it at `view`; none without corners.
+/// A black line along the closed outline through `corners`, in document
+/// space, as the panel shows it at `view`, `reach` pixels to either side of
+/// it however near the page is seen; none without corners.
 pub(crate) fn outline(
     corners: &[geom::Point],
-    mark: Mark,
+    reach: i32,
     view: &Viewport,
 ) -> Option<Shape> {
-    let closed: Vec<geom::Point> = corners
+    let dots: Vec<Dot> = corners
         .iter()
         .chain(corners.first())
-        .copied()
+        .map(|at| (view.px(*at), reach))
         .collect();
-    line(&closed, mark, view)
-}
-
-/// A line in `mark` through `points`, in document space, as the panel
-/// shows it at `view`; none without points.
-pub(crate) fn line(
-    points: &[geom::Point],
-    mark: Mark,
-    view: &Viewport,
-) -> Option<Shape> {
-    let spots: Vec<Spot> = points
+    let bounds = dots
         .iter()
-        .map(|at| Spot {
-            pressure: PRESSURE,
-            at: *at,
-        })
-        .collect();
-    let stroke = Stroke::new(mark.brush, mark.paint, &spots)?;
-    Some(Shape::of(&stroke, view))
+        .map(|(p, r)| Area::around(p.x, p.y, *r))
+        .reduce(Area::join)?;
+    Some(Shape {
+        paint: Mark::ink(Width::Thin, Color::Black).paint,
+        apart: false,
+        bounds,
+        dots,
+    })
 }
 
 impl Shape {

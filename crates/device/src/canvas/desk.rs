@@ -409,7 +409,7 @@ impl Desk {
         )
     }
 
-    /// Pastes the buffer entry chosen where `stroke` touched the canvas: at
+    /// Pastes the buffer entry chosen where `stroke` touched the page: at
     /// its natural size where it was tapped, or fitted into the box it was
     /// drawn as, keeping its proportions. Returns the area to repaint.
     fn paste(&mut self, stroke: &Stroke) -> Option<Area> {
@@ -417,8 +417,7 @@ impl Desk {
             .spots()
             .map(|spot| spot.at)
             .collect();
-        let writable =
-            self.sheet.access().writable() && !self.sheet.paper.whole();
+        let writable = self.sheet.access().writable();
         let entry = self
             .buffer
             .chosen()
@@ -1345,6 +1344,7 @@ where
 pub(crate) mod test {
     use super::*;
 
+    use crate::canvas::buffer::test::taken;
     use crate::ui::snap;
     use std::f64::consts::TAU;
 
@@ -1733,6 +1733,36 @@ pub(crate) mod test {
             desk.sheet.regions[0].rect.min,
             layout.corner(1),
             "on page 2"
+        );
+    }
+
+    #[test]
+    fn a_copy_pastes_on_the_page_of_a_book_it_is_put_on() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = opened(letter(2));
+        desk.buffer
+            .take(taken(0, false), None);
+        desk.kit.held = Tool::Paste;
+        let place = desk
+            .sheet
+            .paper
+            .book()
+            .unwrap()
+            .layout()
+            .corner(1);
+        desk.sheet.note.look(
+            desk.sheet
+                .note
+                .view()
+                .top(place.y, 40),
+        );
+        desk.retire(3, drawn(&desk, (400, 600), (401, 601)), &ports);
+        let doc = desk.sheet.note.doc();
+        let kids = doc.kids(GlyphID::page(1));
+        assert_eq!(kids.len(), 1, "on the second page");
+        assert!(
+            matches!(doc.body(kids[0]), Some(Body::Portal(_))),
+            "a copy"
         );
     }
 

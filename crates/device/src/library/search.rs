@@ -21,7 +21,7 @@ use stepanova_core::path::Path;
 use crate::library::about;
 use crate::library::content::Content;
 use crate::library::content::Hits;
-use crate::library::content::underline;
+use crate::library::content::underlined;
 use crate::library::query::Field;
 use crate::library::query::Hit;
 use crate::library::query::Query;
@@ -621,21 +621,8 @@ fn row<I>(
     let title_w = width - MINI.0 - 32 - side - 32;
     let middle = y + 20 + MINI.1 / 2;
     let title = Area::sized(title_x, middle - 18, title_w, 36);
-    widget::text(
-        scene,
-        id,
-        title,
-        &meta.title,
-        BODY_STRONG,
-        TEXT_PRIMARY,
-    );
-    underline(
-        scene,
-        id,
-        title,
-        (&meta.title, marks),
-        BODY_STRONG,
-    );
+    let set = (BODY_STRONG, TEXT_PRIMARY);
+    underlined(scene, id, title, (&meta.title, marks), set);
     let facts = Area::sized(x + width - side, middle - 16, side, 32);
     widget::text(scene, id, facts, &summary, SMALL, TEXT_SECONDARY);
     scene.target(id, Area::sized(x, y, width, RESULT - 8));

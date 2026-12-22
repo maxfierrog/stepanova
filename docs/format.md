@@ -978,6 +978,9 @@ aside or `.old` files.
 | `id`         | the server's identity: 16 raw random bytes      |
 | `tls.der`    | its self-signed TLS certificate, DER            |
 | `tls.key`    | the certificate's private key, PKCS#8 DER, 0600 |
+| `LOCK`       | empty, locked by the one server running on it   |
+
+The folder, when the server makes it, is readable by its owner alone.
 
 `id`, `tls.der` and `tls.key` are made the first time the directory is
 opened, each written whole or not at all, and never again: a file that
@@ -1027,6 +1030,8 @@ newer layout is refused.
 |         | `item` | BLOB            | `Item`, unsealed                   |
 | `devices` | `device` | BLOB, key   | `DeviceID`, `raw 16`               |
 |         | `token` | BLOB           | `Hash` of the token it was granted |
+| `codes`   | `secret` | BLOB        | the pairing code's secret, `hash`  |
+|           | `until`  | INTEGER     | when it stops holding, Unix time   |
 
 A device is answered once paired: pairing grants it a token, kept in
 `devices` as its hash under the device's identity, and the device sends
@@ -1087,30 +1092,40 @@ the device refuses any other, saying the server's key is not the one
 paired with.
 
 A paired device sends its token, the bond's second line, as
-`Authorization: Bearer <token>` on every request. One gate runs before
-any request's body is read: it refuses with 403 a request carrying
-`Origin` or `Sec-Fetch-Site`, which browsers send and devices never do,
-and caps an envelope at 16 MB. The server answers a
-device only if the token is one it gave (it keeps each token's BLAKE3
-hash under the device), or if it was started `--open`. To any other, it
-answers `Hello`, `Pair` and `Pairing` alone, refuses every other request
+`Authorization: Bearer <token>` on every request. Who sent a request is
+told before its body is read: one carrying `Origin` or `Sec-Fetch-Site`,
+which browsers send and devices never do, is refused with 403. The server
+answers a device only if the token is one it gave (it keeps each token's
+BLAKE3 hash under the device), or if it was started `--open`. To any
+other, it answers `Hello` and `Pair` alone, refuses every other request
 `Allowed`, and answers 401 on the object routes, which the device reads
 as that refusal.
 
 | Method | Route               | Request body        | Answers                 |
 | ------ | ------------------- | ------------------- | ----------------------- |
-| `POST` | `/v1/message`       | sealed request      | 200, 400                |
+| `POST` | `/v1/message`       | sealed request      | 200, 400, 413           |
 | `GET`  | `/v1/object/<hash>` | none                | 200, 400, 401, 404      |
-| `PUT`  | `/v1/object/<hash>` | the object's bytes  | 204, 400, 401, 422, 500 |
+| `PUT`  | `/v1/object/<hash>` | the object's bytes  | 204, 400, 401, 422, 507 |
 
 - `<hash>` is 64 lowercase hex digits; any other is 400.
 - `POST`: the body is a sealed `Message::Request`; the 200 body is a
   sealed `Message::Response`. A body that does not open as a request gets
   400 with an empty body.
-- `GET`: 200 with the object's bytes, or 404. The device refuses bytes
-  whose hash is not the name.
-- `PUT`: 204 once stored; 422 if the bytes' hash is not the name or the
-  write fails; 500 if the server's task fails.
+- `GET`: 200 with the object's bytes, or 404 only if the server does not
+  hold it. The device refuses bytes whose hash is not the name.
+- `PUT`: 204 once stored; 422 if the bytes' hash is not the name; 507 if
+  the server's disk is full.
+- Any route: 500 if the server fails itself, 408 if the body stops coming,
+  404 for any other route or method. A device tries again later what got a
+  status from 500 on.
+
+An envelope is at most 16 MB, and a stranger's 16 KB, sent within 10
+seconds. A handshake is given 10 seconds; a request's head, and each read of
+its body, 60, so a connection unused for as long is closed: a device opens
+another after 30. The server keeps at most 128 connections open, 16 of them
+from one address, and closes any past that. A device gives a message and its
+answer 120 seconds in all, and takes at most 16 MB of answer, or 256 MB of
+checkpoint or tree; files are streamed.
 
 The routes are `wire::MESSAGES` and `wire::OBJECTS`.
 
@@ -1142,8 +1157,7 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 9   | `Cancel` | ticket `hash`                                      |
 | 10  | `Tiers`  | since `uint`                                       |
 | 11  | `Search` | the query `str`                                    |
-| 12  | `Pair`   | code `str`, device `raw 16`                        |
-| 13  | `Pairing`| none                                               |
+| 14  | `Pair`   | device `raw 16`, proof `hash`                      |
 
 In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
@@ -1163,16 +1177,22 @@ days since 1970 (UTC). `Search` asks for the glyphs whose text holds
 every word of the query as a word begins, whatever its case and accents,
 best first, at most 50.
 
-`Pairing` asks for a code to pair a device with; the server gives one
-(`Code`) only to its own computer, a request from a loopback address or
-from the very address it reached, and refuses it `Never` otherwise.
-`stepanova-server pair <address>` sends it and prints the code in two
-halves. A code is six of `ABCDEFGHJKMNPQRSTUVWXYZ`, holds ten
-minutes, and is spent by its use or five wrong codes; another replaces
-it. `Pair` sends the code as typed (case, spaces and dashes are ignored)
-and the device's id: `Grant`, with a token of 64 hex digits, if the code
-holds, and `Never` otherwise. Pairing a device again replaces its token.
-Both are protocol 3.
+Tags 12 and 13 were protocol 3's pairing, and are not used again.
+
+`Pair` pairs a device by a code, which neither side sends.
+`stepanova-server pair --dir <dir>` makes one: eight of
+`ABCDEFGHJKMNPQRSTUVWXYZ`, holding ten minutes, spent by its use, and
+replaced by the next. Both sides make the same secret of it
+(`core::pairing`): BLAKE3's `derive_key`, with the context `stepanova
+2026-12-22 pairing secret`, of the 32 bytes of the server's certificate's
+fingerprint and then the code's letters in capitals; hashed over 2^18
+times. The device's proof is the keyed BLAKE3 hash, under the secret, of a
+byte 0 and the device's id. The server compares it with its own, and
+answers `Grant`: a token of 64 hex digits, and the keyed hash of a byte 1,
+the device's id and the token. The device keeps the token, and pins the
+certificate, only if that proof holds. A proof that does not is refused
+`Never`, and does not spend the code. Pairing a device again replaces its
+token. It is protocol 4.
 
 ### Response
 
@@ -1187,8 +1207,7 @@ Both are protocol 3.
 | 6   | `Job`      | `JobState`                                  |
 | 7   | `Tiers`    | `[TierState]`                               |
 | 8   | `Hits`     | `[Hit]`                                     |
-| 9   | `Grant`    | token `str`                                 |
-| 10  | `Code`     | code `str`, holds `uint` (seconds)          |
+| 11  | `Grant`    | token `str`, proof `hash`                   |
 
 A refusal says why, in a sentence the device may show, and when the
 request is worth sending again:
@@ -1271,11 +1290,12 @@ not critical, so a build that does not know it drops it, and a hello
 without it reads as saying none. The device shows the server's under
 Settings, Server.
 
-`wire::PROTOCOL` is (2, 3). Its newest protocol is bumped with each new
+`wire::PROTOCOL` is (2, 4). Its newest protocol is bumped with each new
 request, response, item or refusal, and a side sends one only if the
 protocol both speak has it. Protocol 2 framed feed items and typed
 refusals; builds that speak only 1 cannot talk to it. Protocol 3 added
-pairing (`Pair`, `Pairing`, `Grant`, `Code`). Both the device
+pairing by a code sent, and protocol 4 replaced it with one proved
+(`Pair`, `Grant`; response tags 9 and 10 are not used again). Both the device
 and the server list `Tree` 1 and `Head` 1. The server's device id is its identity: 16 random bytes it
 makes the first time it opens its directory and keeps there in a file
 `id`. Two hellos agree

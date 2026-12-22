@@ -8,6 +8,7 @@
 //! sync pass.
 
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::error;
 use std::fmt;
 use std::io;
@@ -19,6 +20,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::Result;
 use anyhow::bail;
@@ -69,6 +71,16 @@ const READ: Duration = Duration::from_secs(30);
 /// How long one write of a request may wait on a link that stopped
 /// taking bytes, before the request fails as lost.
 const WRITE: Duration = Duration::from_secs(30);
+/// How long a message and its answer may take in all: one that drips in
+/// would keep every read in time, and never end.
+const ANSWER: Duration = Duration::from_secs(120);
+/// How long a connection may lie unused and still be used again: less
+/// than a server keeps one open.
+const IDLE: Duration = Duration::from_secs(30);
+/// The largest answer to a message, in bytes, as a server takes.
+const ENVELOPE: u64 = 16 << 20;
+/// The largest checkpoint or tree, in bytes: files are streamed instead.
+const OBJECT: u64 = 256 << 20;
 
 /* TYPE ALIASES */
 
@@ -80,10 +92,11 @@ pub(crate) type Key = Arc<Mutex<Option<Hash>>>;
 
 /// The server, at an address such as `https://10.11.99.2:7830`.
 pub(crate) struct Remote {
+    line: RefCell<(Agent, Instant)>,
     agreed: Cell<Option<u16>>,
     untrusted: Arc<AtomicBool>,
+    tls: Option<Arc<ClientConfig>>,
     token: Option<String>,
-    agent: Agent,
     base: String,
     key: Key,
 }
@@ -136,27 +149,22 @@ impl Remote {
             untrusted: Arc::clone(&untrusted),
             key: Arc::clone(&key),
         };
-        let agent = AgentBuilder::new()
-            .timeout_connect(CONNECT)
-            .timeout_write(WRITE)
-            .timeout_read(READ);
         let tls = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map(|tls| {
                 tls.dangerous()
                     .with_custom_certificate_verifier(Arc::new(pin))
                     .with_no_client_auth()
-            });
-        let agent = match tls {
-            Ok(tls) => agent.tls_config(Arc::new(tls)),
-            Err(_) => agent,
-        };
+            })
+            .ok()
+            .map(Arc::new);
         Self {
             agreed: Cell::new(None),
+            line: RefCell::new((agent(tls.clone()), Instant::now())),
             base: address.to_string(),
-            agent: agent.build(),
             token: None,
             untrusted,
+            tls,
             key,
         }
     }
@@ -206,10 +214,11 @@ impl Remote {
         let body = seal(&Message::Request(request));
         let url = format!("{}{MESSAGES}", self.base);
         let reply = self
-            .bearing(self.agent.post(&url))
+            .bearing(self.agent().post(&url))
+            .timeout(ANSWER)
             .send_bytes(&body)
-            .map_err(|e| self.failed(e.into()))?;
-        match open::<Message>(&read(reply)?)? {
+            .map_err(|e| self.failed(denied(e)))?;
+        match open::<Message>(&read(reply, ENVELOPE)?)? {
             Message::Response(Response::Refused { why, again }) => {
                 Err(Refused { again, why }.into())
             },
@@ -223,7 +232,7 @@ impl Remote {
     pub(crate) fn stream(&self, hash: Hash) -> Result<Body> {
         let url = format!("{}{OBJECTS}{hash}", self.base);
         let reply = self
-            .bearing(self.agent.get(&url))
+            .bearing(self.agent().get(&url))
             .call();
         let reader = reply
             .map_err(|e| self.failed(denied(e)))?
@@ -235,9 +244,10 @@ impl Remote {
     pub(crate) fn get(&self, hash: Hash) -> Result<Vec<u8>> {
         let url = format!("{}{OBJECTS}{hash}", self.base);
         let reply = self
-            .bearing(self.agent.get(&url))
+            .bearing(self.agent().get(&url))
             .call();
-        let bytes = read(reply.map_err(|e| self.failed(denied(e)))?)?;
+        let reply = reply.map_err(|e| self.failed(denied(e)))?;
+        let bytes = read(reply, OBJECT)?;
         if Hash::of(&bytes) != hash {
             bail!("The server sent other bytes for {hash}.");
         }
@@ -247,10 +257,22 @@ impl Remote {
     /// Sends object `hash`, whose bytes are `bytes`.
     pub(crate) fn put(&self, hash: Hash, bytes: &[u8]) -> Result<()> {
         let url = format!("{}{OBJECTS}{hash}", self.base);
-        self.bearing(self.agent.put(&url))
+        self.bearing(self.agent().put(&url))
             .send_bytes(bytes)
             .map_err(|e| self.failed(denied(e)))?;
         Ok(())
+    }
+
+    /// What sends requests, over connections kept from the last ones only
+    /// if they were not long ago: what lies between forgets a quiet
+    /// connection without a word, and a request sent on it would be lost.
+    fn agent(&self) -> Agent {
+        let mut line = self.line.borrow_mut();
+        if line.1.elapsed() > IDLE {
+            line.0 = agent(self.tls.clone());
+        }
+        line.1 = Instant::now();
+        line.0.clone()
     }
 
     /// `e`, a request's failure, as a refusal if the server showed a
@@ -409,13 +431,30 @@ pub(crate) fn again(e: &anyhow::Error) -> Option<Again> {
         .map(|refused| refused.again)
 }
 
-/// The body of `reply`.
-fn read(reply: Reply) -> Result<Vec<u8>> {
+/// The body of `reply`, if it is at most `most` bytes.
+fn read(reply: Reply, most: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reply
         .into_reader()
+        .take(most + 1)
         .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        bail!("The server's answer has no end.");
+    }
     Ok(bytes)
+}
+
+/// What sends requests over connections of its own, each step bounded in
+/// time, trusting servers as `tls` says.
+fn agent(tls: Option<Arc<ClientConfig>>) -> Agent {
+    let agent = AgentBuilder::new()
+        .timeout_connect(CONNECT)
+        .timeout_write(WRITE)
+        .timeout_read(READ);
+    match tls {
+        Some(tls) => agent.tls_config(tls).build(),
+        None => agent.build(),
+    }
 }
 
 #[cfg(test)]

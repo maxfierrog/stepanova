@@ -133,15 +133,16 @@ cargo run -p stepanova-server -- serve --dir ~/stepanova-library --address 10.11
 ```
 
 The server answers only the devices paired with it. To pair one, open
-*Settings → Server* on the device, choose the server, run the command it
-shows on the server's computer, and type the code that command prints:
+*Settings → Server* on the device, choose the server, make a code on the
+server's computer, and type it:
 
 ```sh
-cargo run -p stepanova-server -- pair 10.11.99.2
+cargo run -p stepanova-server -- pair --dir ~/stepanova-library
 ```
 
-`pair` asks the running server for a code, which it gives only to its own
-computer; a code is six letters, holds ten minutes, and serves once. The
+`pair` writes the code's secret to the library's folder, where a running
+server finds it; no code is ever given over the network. A code is eight
+letters, holds ten minutes, and serves once. The
 device keeps the server's address and the token pairing gave in the `bond`
 file of its store (`/home/root/.local/share/stepanova/bond`), and backs up
 from then on; Unpair forgets the token and keeps the address. Over USB
@@ -156,10 +157,10 @@ minutes, so a wiped store paired again restores the library.
 The server speaks only TLS. The first time it opens its directory it
 makes a self-signed certificate and keeps it there (`tls.der`, and its key
 in `tls.key`, readable by its owner alone); it prints the certificate's
-fingerprint as it starts, and `pair` prints it again. No authority signs
-it: the device pins the first certificate the server shows it, refuses
-any other after ("not the one paired with"), and shows the pinned one's
-fingerprint under Settings, Server, to compare with what `pair` printed.
+fingerprint as it starts. No authority signs it: pairing proves to the
+device that the server showing it knows the code, and the device then pins
+it, refuses any other after ("not the one paired with"), and shows its
+fingerprint under Settings, Server.
 Deleting `tls.der` and `tls.key` makes a new certificate, which paired
 devices then refuse until paired again.
 

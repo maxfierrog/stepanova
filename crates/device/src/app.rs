@@ -900,7 +900,7 @@ impl App {
             },
             (Query::Pair(address, _), answer) => {
                 let paired = match answer {
-                    Ok(Response::Grant(token)) => Ok(Bond {
+                    Ok(Response::Grant { token, .. }) => Ok(Bond {
                         token: Some(token),
                         pin: key,
                         address,

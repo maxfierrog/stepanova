@@ -50,6 +50,8 @@ use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
+use stepanova_core::pairing::Secret;
+use stepanova_core::pairing::proves;
 use stepanova_core::richtext::Block;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
@@ -90,6 +92,9 @@ use crate::store::docs::Task;
 
 /* CONSTANTS */
 
+/// Why a device does not pair with a server that cannot show it knows the
+/// code.
+const IMPOSTOR: &str = "What answers there is not the code's server.";
 const LONGEST: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_secs(15 * 60);
 const RETRY: Duration = Duration::from_secs(5);
@@ -1206,6 +1211,28 @@ pub(crate) fn query(
     remote.answer(request)
 }
 
+/// Pairs `device` with the server at `remote` by `code`, as typed: what it
+/// grants, once it proves that it knows the code too, under the very
+/// certificate it showed; or why there is none, as a person reads it.
+pub(crate) fn pair(
+    remote: &Remote,
+    device: DeviceID,
+    code: &str,
+) -> Result<Response, String> {
+    greet(remote, device).map_err(|e| told(&e))?;
+    let key = remote.key().ok_or(IMPOSTOR)?;
+    let secret = Secret::new(code, key);
+    let proof = secret.asks(device);
+    let answer = remote.answer(Request::Pair { device, proof })?;
+    let Response::Grant { token, proof } = &answer else {
+        return Ok(answer);
+    };
+    match proves(*proof, secret.grants(device, token)) {
+        true => Ok(answer),
+        false => Err(IMPOSTOR.to_owned()),
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -1275,6 +1302,7 @@ mod test {
     use stepanova_server::claude::Completion;
     use stepanova_server::claude::Models;
     use stepanova_server::http;
+    use stepanova_server::pair::code;
     use stepanova_server::reply::Formula;
     use tokio::runtime::Runtime;
 
@@ -1408,17 +1436,6 @@ mod test {
     ) -> Mirror {
         let (reports, _) = channel();
         Mirror::new(Remote::new(base), store.clone(), reports, device)
-    }
-
-    /// Pairs `device` with the server at `address` by `code`: the token the
-    /// server gave, or why it gave none.
-    fn pair(address: &Address, code: &str, device: DeviceID) -> Result<String> {
-        let code = code.to_owned();
-        let request = Request::Pair { code, device };
-        match Remote::new(address).ask(request)? {
-            Response::Grant(token) => Ok(token),
-            other => bail!("Unexpected answer: {other:?}"),
-        }
     }
 
     /// `address`, reached in the clear, as the servers these tests fake
@@ -1627,6 +1644,12 @@ mod test {
     /// A server that says hello, then refuses all else asked of it, worth
     /// asking `again` then; its address.
     fn refusing(again: Again) -> Address {
+        greeting(Response::refused(again, "Busy."))
+    }
+
+    /// A server that says hello, then answers all else asked of it with
+    /// `then`; its address.
+    fn greeting(then: Response) -> Address {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::spawn(move || {
@@ -1639,7 +1662,7 @@ mod test {
                         0 => {
                             Response::Hello(Hello::ours(DeviceID::new([9; 16])))
                         },
-                        _ => Response::refused(again, "Busy."),
+                        _ => then.clone(),
                     };
                     answer(&stream, &seal(&Message::Response(response)));
                 });
@@ -2250,8 +2273,9 @@ mod test {
     fn a_request_newer_than_the_server_speaks_is_never_sent() {
         let (address, asked) = elder();
         let device = DeviceID::new([4; 16]);
-        let remote = Remote::new(&address);
-        let paired = query(&remote, device, Request::Pairing);
+        let key = Arc::new(Mutex::new(Some(Hash::of(b"certificate"))));
+        let remote = Remote::keyed(&address, key);
+        let paired = pair(&remote, device, "KQMXABCD");
         assert_eq!(paired, Err(ELDER.to_owned()), "told why, at once");
         let found = query(&remote, device, Request::Search("x".into()));
         assert_eq!(
@@ -2317,10 +2341,7 @@ mod test {
         let (reports, heard) = channel();
         let ports = Ports::new(channel().0, tasks.clone(), channel().0)
             .reporting(reports, device);
-        let Response::Code { code, .. } = service.handle(Request::Pairing)
-        else {
-            panic!("a code");
-        };
+        let code = code(&dir.join("server")).unwrap();
         ports.query(Query::Pair(base, code));
         let paired = iter::from_fn(|| {
             heard
@@ -2328,7 +2349,7 @@ mod test {
                 .ok()
         })
         .find_map(|report| match report {
-            Report::Queried(_, Ok(Response::Grant(_)), key) => Some(key),
+            Report::Queried(_, Ok(Response::Grant { .. }), key) => Some(key),
             _ => None,
         });
         assert_eq!(
@@ -2338,6 +2359,36 @@ mod test {
         );
         drop((ports, tasks));
         keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_server_that_does_not_know_the_code_is_never_paired_with() {
+        let dir = scratch("impostor");
+        let service = Service::open(&dir.join("server")).unwrap();
+        let (service, base) = listening(service);
+        let device = DeviceID::new([4; 16]);
+        let remote = Remote::new(&base);
+        assert!(
+            pair(&remote, device, "KQMXABCD").is_err(),
+            "no code yet"
+        );
+        let elsewhere = Hash::of(b"the certificate of a machine between");
+        let code = code(&dir.join("server")).unwrap();
+        let relayed = Request::Pair {
+            proof: Secret::new(&code, elsewhere).asks(device),
+            device,
+        };
+        let refused = remote.answer(relayed);
+        assert_eq!(refused, Err("That is not the code.".to_owned()));
+        let key = Arc::new(Mutex::new(Some(elsewhere)));
+        let granting = greeting(Response::Grant {
+            token: "token".into(),
+            proof: elsewhere,
+        });
+        let paired = pair(&Remote::keyed(&granting, key), device, &code);
+        assert_eq!(paired, Err(IMPOSTOR.to_owned()));
+        drop(service);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2405,13 +2456,14 @@ mod test {
             Some(Again::Allowed),
             "not paired"
         );
-        let Response::Code { code, .. } = service.handle(Request::Pairing)
-        else {
-            panic!("a code");
+        let code = code(&dir.join("server")).unwrap();
+        let remote = Remote::new(&base);
+        let wrong = pair(&remote, device, "AAAAAAAA").unwrap_err();
+        assert_eq!(wrong, "That is not the code.");
+        let paired = pair(&remote, device, &code);
+        let Ok(Response::Grant { token, .. }) = paired else {
+            panic!("a token: {paired:?}");
         };
-        let wrong = pair(&base, "AAAAAA", device).unwrap_err();
-        assert_eq!(again(&wrong), Some(Again::Never), "{wrong:#}");
-        let token = pair(&base, &code, device).unwrap();
         let (reports, _) = channel();
         let remote = Remote::new(&base).carrying(Some(token));
         let paired = Mirror::new(remote, tasks.clone(), reports, device);

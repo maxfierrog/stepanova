@@ -241,16 +241,19 @@ pub(crate) struct Ports {
 /* IMPLEMENTATIONS */
 
 impl Query {
-    /// What `device` asks the server, to put the query.
-    fn request(&self, device: DeviceID) -> Request {
-        match self {
-            Query::Pair(_, code) => Request::Pair {
-                code: code.clone(),
-                device,
-            },
+    /// The answer of the server at `remote` to the query, put by `device`,
+    /// or why there is none.
+    fn put(
+        &self,
+        remote: &Remote,
+        device: DeviceID,
+    ) -> Result<Response, String> {
+        let request = match self {
+            Query::Pair(_, code) => return sync::pair(remote, device, code),
             Query::Search(query) => Request::Search(query.clone()),
             Query::Tiers(since) => Request::Tiers { since: *since },
-        }
+        };
+        sync::query(remote, device, request)
     }
 }
 
@@ -478,10 +481,9 @@ impl Ports {
                 .as_ref()
                 .and_then(Backup::remote),
         };
-        let request = query.request(device);
         thread::spawn(move || {
             let asked = AssertUnwindSafe(|| match &remote {
-                Some(remote) => sync::query(remote, device, request),
+                Some(remote) => query.put(remote, device),
                 None => Err(NOT_PAIRED.to_owned()),
             });
             let answer = panic::catch_unwind(asked)

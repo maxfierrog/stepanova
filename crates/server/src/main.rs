@@ -11,11 +11,9 @@
 
 use std::env;
 use std::fs;
-use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -26,14 +24,6 @@ use anyhow::bail;
 use clap::Parser;
 use clap::Subcommand;
 use stepanova_core::VERSION;
-use stepanova_core::codec::open;
-use stepanova_core::codec::seal;
-use stepanova_core::wire::Address;
-use stepanova_core::wire::MESSAGES;
-use stepanova_core::wire::Message;
-use stepanova_core::wire::PORT;
-use stepanova_core::wire::Request;
-use stepanova_core::wire::Response;
 use stepanova_server::Agent;
 use stepanova_server::BUDGET;
 use stepanova_server::DAILY;
@@ -45,8 +35,9 @@ use stepanova_server::claude::Models;
 use stepanova_server::devices;
 use stepanova_server::http;
 use stepanova_server::math::MathJax;
+use stepanova_server::pair::HOLDS;
+use stepanova_server::pair::code;
 use stepanova_server::revoke;
-use stepanova_server::tls;
 
 /* CONSTANTS */
 
@@ -103,12 +94,12 @@ enum Command {
         #[arg(long, default_value_t = DAILY)]
         daily_tokens: u64,
     },
-    /// Asks the server at `address`, running on this computer, for a code
-    /// to pair a device with, and prints it.
+    /// Prints a code to pair a device with the server keeping its library
+    /// in `dir`, running or not.
     Pair {
-        /// The server's address, as the device shows it, the port 7830 if
-        /// none is given.
-        address: String,
+        /// Where the library is kept.
+        #[arg(long)]
+        dir: PathBuf,
     },
     /// Lists the devices paired with the server keeping its library in
     /// `dir`, by identity.
@@ -144,7 +135,14 @@ struct Line {
 async fn main() -> Result<()> {
     let Line { command } = Line::parse();
     match command {
-        Command::Pair { address } => pair(&address),
+        Command::Pair { dir } => {
+            let code = code(&dir)?;
+            let (first, last) = code.split_at(code.len() / 2);
+            let holds = HOLDS.as_secs() / 60;
+            println!("{first} {last}");
+            println!("Type it on the tablet within {holds} minutes.");
+            Ok(())
+        },
         Command::Devices { dir } => {
             let devices = devices(&dir)?;
             if devices.is_empty() {
@@ -229,48 +227,9 @@ async fn main() -> Result<()> {
             let listener = http::bind(address).await?;
             let print = service.key().fingerprint();
             println!("stepanova-server {VERSION} on {address}, key {print}");
-            http::serve(service, listener).await
-        },
-    }
-}
-
-/// Asks the server at `address` for a code to pair a device with, and
-/// prints it in two halves, as the device takes it.
-fn pair(address: &str) -> Result<()> {
-    let Some(address) = Address::parse(address) else {
-        bail!(
-            "Not an address: {address}. Give a host, and a port if not {PORT}."
-        );
-    };
-    let body = seal(&Message::Request(Request::Pairing));
-    let (agent, shown) = tls::client()?;
-    let reply = agent
-        .post(&format!("{address}{MESSAGES}"))
-        .send_bytes(&body)?;
-    let key = *shown
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let mut bytes = Vec::new();
-    reply
-        .into_reader()
-        .read_to_end(&mut bytes)?;
-    match open::<Message>(&bytes)? {
-        Message::Response(Response::Code { code, holds }) => {
-            let (first, last) = code.split_at(code.len() / 2);
-            println!("{first} {last}");
-            println!(
-                "Enter it on the device within {} minutes.",
-                holds / 60
-            );
-            if let Some(key) = key {
-                let print = key.fingerprint();
-                println!("The server's key is {print}: Settings, Server, on");
-                println!("the device, shows the same once it is paired.");
-            }
+            http::serve(service, listener).await;
             Ok(())
         },
-        Message::Response(Response::Refused { why, .. }) => bail!("{why}"),
-        _ => bail!("The server did not give a code."),
     }
 }
 

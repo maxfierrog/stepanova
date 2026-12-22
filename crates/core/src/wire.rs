@@ -41,7 +41,7 @@ use crate::version::Mint;
 /// The protocols this build speaks, oldest to newest. The newest is bumped
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
-pub const PROTOCOL: (u16, u16) = (2, 3);
+pub const PROTOCOL: (u16, u16) = (2, 4);
 /// Where this build's source is, as both sides tell in their hellos.
 pub const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 /// Why a server refuses a device it has not paired with, as both sides
@@ -146,17 +146,14 @@ pub enum Request {
     },
     /// The glyphs whose text holds every word of a query, best first.
     Search(String),
-    /// Pairs `device` with the server by a code the server gave: a token
-    /// for its requests, if the code holds. Protocol 3.
+    /// Pairs `device` with the server by the code made there: a token for
+    /// its requests, if it proves that it knows it. Protocol 4.
     Pair {
-        /// The code, as the server's computer showed it.
-        code: String,
         /// The device.
         device: DeviceID,
+        /// Its proof (`pairing::Secret::asks`).
+        proof: Hash,
     },
-    /// A code to pair a device with: given only to the server's own
-    /// computer. Protocol 3.
-    Pairing,
 }
 
 /// What the server answers.
@@ -196,15 +193,13 @@ pub enum Response {
     Tiers(Vec<TierState>),
     /// What a search found, best first.
     Hits(Vec<Hit>),
-    /// The token a paired device sends with its requests. Protocol 3.
-    Grant(String),
-    /// A code to pair a device with, and how many seconds it holds.
-    /// Protocol 3.
-    Code {
-        /// The code.
-        code: String,
-        /// How many seconds it holds.
-        holds: u64,
+    /// The token a paired device sends with its requests. Protocol 4.
+    Grant {
+        /// The token.
+        token: String,
+        /// The server's proof that it knows the code too
+        /// (`pairing::Secret::grants`).
+        proof: Hash,
     },
 }
 
@@ -541,12 +536,11 @@ impl Encode for Request {
                 w.uint(11);
                 w.str(text);
             },
-            Request::Pair { code, device } => {
-                w.uint(12);
-                w.str(code);
+            Request::Pair { device, proof } => {
+                w.uint(14);
                 w.raw(device.bytes());
+                w.hash(proof);
             },
-            Request::Pairing => w.uint(13),
         }
     }
 }
@@ -589,11 +583,10 @@ impl Decode for Request {
             9 => Request::Cancel(r.hash()?),
             10 => Request::Tiers { since: r.uint()? },
             11 => Request::Search(r.str()?),
-            12 => Request::Pair {
-                code: r.str()?,
+            14 => Request::Pair {
                 device: device(r)?,
+                proof: r.hash()?,
             },
-            13 => Request::Pairing,
             _ => return Err(Error::Range),
         })
     }
@@ -653,14 +646,10 @@ impl Encode for Response {
                 hits.iter()
                     .for_each(|hit| w.put(hit));
             },
-            Response::Grant(token) => {
-                w.uint(9);
+            Response::Grant { token, proof } => {
+                w.uint(11);
                 w.str(token);
-            },
-            Response::Code { code, holds } => {
-                w.uint(10);
-                w.str(code);
-                w.uint(*holds);
+                w.hash(proof);
             },
         }
     }
@@ -710,10 +699,9 @@ impl Decode for Response {
                     .collect::<Result<Vec<Hit>>>()?;
                 Response::Hits(hits)
             },
-            9 => Response::Grant(r.str()?),
-            10 => Response::Code {
-                code: r.str()?,
-                holds: r.uint()?,
+            11 => Response::Grant {
+                token: r.str()?,
+                proof: r.hash()?,
             },
             _ => return Err(Error::Range),
         })
@@ -820,7 +808,7 @@ impl Request {
             | Request::Have(_)
             | Request::Ask(_)
             | Request::Job(_) => PROTOCOL.0,
-            Request::Pair { .. } | Request::Pairing => 3,
+            Request::Pair { .. } => 4,
         }
     }
 }
@@ -1044,10 +1032,11 @@ mod test {
         };
         let agreed = ours.agree(&elder);
         assert_eq!(agreed, Some(2));
-        assert!(
-            Request::Pairing.since() > 2,
-            "pairing came after 2"
-        );
+        let pair = Request::Pair {
+            device: DeviceID::new([1; 16]),
+            proof: Hash::of(b"proof"),
+        };
+        assert!(pair.since() > 2, "pairing came after 2");
         let feed = Request::Feed {
             since: 0,
             wait: false,
@@ -1298,14 +1287,12 @@ mod test {
                 next: 43,
             }),
             Message::Request(Request::Pair {
-                code: "K7Q4MX".into(),
                 device: DeviceID::new([8; 16]),
+                proof: a,
             }),
-            Message::Request(Request::Pairing),
-            Message::Response(Response::Grant("token".into())),
-            Message::Response(Response::Code {
-                code: "K7Q4MX".into(),
-                holds: 600,
+            Message::Response(Response::Grant {
+                token: "token".into(),
+                proof: b,
             }),
             Message::Response(Response::refused(Again::Later, "no")),
             Message::Response(Response::refused(Again::Never, "no")),
@@ -1330,7 +1317,7 @@ mod test {
     }
 
     /// How many kinds of message there are.
-    const KINDS: u8 = 25;
+    const KINDS: u8 = 23;
 
     /// The kind of `message`, numbered over requests and then responses.
     /// Every kind is named, so a new one fails to compile here until it
@@ -1348,23 +1335,21 @@ mod test {
                 Request::Delete(_) => 4,
                 Request::Cancel(_) => 9,
                 Request::Hello(_) => 0,
-                Request::Pairing => 13,
                 Request::Have(_) => 1,
                 Request::Ask(_) => 7,
                 Request::Job(_) => 8,
             },
             Message::Response(response) => match response {
-                Response::Conflict { .. } => 17,
-                Response::Refused { .. } => 19,
-                Response::Feed { .. } => 18,
-                Response::Code { .. } => 24,
-                Response::Missing(_) => 15,
-                Response::Ack { .. } => 16,
-                Response::Tiers(_) => 21,
-                Response::Hello(_) => 14,
-                Response::Grant(_) => 23,
-                Response::Hits(_) => 22,
-                Response::Job(_) => 20,
+                Response::Conflict { .. } => 16,
+                Response::Refused { .. } => 18,
+                Response::Feed { .. } => 17,
+                Response::Missing(_) => 14,
+                Response::Ack { .. } => 15,
+                Response::Tiers(_) => 20,
+                Response::Hello(_) => 13,
+                Response::Grant { .. } => 22,
+                Response::Hits(_) => 21,
+                Response::Job(_) => 19,
             },
         }
     }

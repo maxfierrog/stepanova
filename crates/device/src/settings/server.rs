@@ -4,15 +4,15 @@
 //! is not paired, a hint to start the server first, then three steps:
 //! choose a server, from the one it is set to, the computer at the end of
 //! its USB link, or an address typed; run the pair command shown on that
-//! computer; and type the code it prints, in two halves of three letters.
-//! Six letters typed pair the device, and a line under the code says how
-//! that goes. Once paired: the server's address, whether it is in reach
+//! computer; and type the code it prints, in two halves. Its last letter
+//! typed pairs the device, and a line under the code says how that goes. Once paired: the server's address, whether it is in reach
 //! (or why not), its version, the fingerprint of the certificate the device
 //! pinned, how many documents wait to be sent, Sync now, and Unpair, which
 //! acts at once and offers Undo while the pane shows.
 
 use std::hash::Hash;
 
+use stepanova_core::pairing::LENGTH;
 use stepanova_core::wire::Address;
 use stepanova_core::wire::PORT;
 
@@ -48,8 +48,8 @@ const FIRST: [&str; 2] = [
     "First start the server on the computer, its library in a folder",
     "you back up: stepanova-server serve --dir ~/Stepanova",
 ];
-/// How many letters a code has.
-const LENGTH: usize = 6;
+/// What prints a code to pair by, on the server's computer.
+const COMMAND: &str = "stepanova-server pair --dir ~/Stepanova";
 /// How far rows under a step are set in.
 const INDENT: i32 = 60;
 
@@ -261,7 +261,7 @@ impl Server {
 /* Utilities for Server */
 
 impl Server {
-    /// Applies `key` to the code: letters only, six at most; the sixth asks
+    /// Applies `key` to the code: letters only, as many as one has; the last asks
     /// to pair.
     fn press(&mut self, key: Key) -> Option<Pairing> {
         if self.addressing {
@@ -339,26 +339,13 @@ impl Server {
         if self.chosen == another {
             y = self.field(scene, (y, right));
         }
-        y = step(scene, (y, pane), 2, "Run on the computer");
-        let address = self
-            .address()
-            .map_or_else(|| "…".to_owned(), |address| address.shown());
-        let command = format!("stepanova-server pair {address}");
-        let room = right - LEFT - 100;
-        let lines = widget::wrap(&command, BODY, room, 2);
-        let more = 38 * (lines.len().max(1) as i32 - 1);
+        y = step(scene, (y, pane), 2, "Run on the server");
         let wide = right - LEFT - INDENT;
-        let area = Area::sized(LEFT + INDENT, y + 8, wide, 91 + more);
+        let area = Area::sized(LEFT + INDENT, y + 8, wide, 91);
         widget::boxed(scene, pane, area, LINE_DEFAULT);
-        lines
-            .iter()
-            .zip(0..)
-            .for_each(|(line, n)| {
-                let x = LEFT + INDENT + 20;
-                let text = Area::sized(x, y + 27 + 38 * n, room, 53);
-                widget::text(scene, pane, text, line, BODY, TEXT_PRIMARY);
-            });
-        y += 115 + more;
+        let text = Area::sized(LEFT + INDENT + 20, y + 27, wide - 40, 53);
+        widget::text(scene, pane, text, COMMAND, BODY, TEXT_PRIMARY);
+        y += 115;
         y = step(scene, (y, pane), 3, "Enter the code");
         self.boxes(scene, y + 8, pane);
         let line =
@@ -401,14 +388,14 @@ impl Server {
         let typing = self.addressing && self.typing.up();
         let words = (
             self.typed.as_str(),
-            "Address, such as 192.168.1.20",
+            "Address, such as notes.example.org",
         );
         widget::line(scene, id, at, words, BODY, typing);
         scene.target(id, area);
         y + 71 + 24
     }
 
-    /// The code's two boxes of three letters, from `y` down.
+    /// The code's two boxes of four letters, from `y` down.
     fn boxes<I>(&self, scene: &mut Scene<I>, y: i32, id: I)
     where
         I: Copy + Eq + Hash,
@@ -417,8 +404,8 @@ impl Server {
         [0, 1]
             .into_iter()
             .for_each(|half| {
-                let x = LEFT + INDENT + half * (167 + 24);
-                let area = Area::sized(x, y, 167, 117);
+                let x = LEFT + INDENT + half * (220 + 24);
+                let area = Area::sized(x, y, 220, 117);
                 let ring = match self.typing.up() && !self.addressing {
                     true => LINE_STRONG,
                     false => LINE_DEFAULT,
@@ -426,8 +413,8 @@ impl Server {
                 widget::boxed(scene, id, area, ring);
                 let part: String = letters
                     .iter()
-                    .skip(half as usize * 3)
-                    .take(3)
+                    .skip(half as usize * LENGTH / 2)
+                    .take(LENGTH / 2)
                     .collect();
                 let look =
                     Look::label(&part, DISPLAY, TEXT_PRIMARY, Align::Center);
@@ -596,20 +583,20 @@ mod test {
     }
 
     #[test]
-    fn six_letters_typed_pair_with_the_server_chosen() {
+    fn the_letters_typed_pair_with_the_server_chosen() {
         let set = Address::parse("studio.local").unwrap();
         let mut server = Server::new(Some(bond(set.clone(), None, None)));
         assert_eq!(server.addresses, [set.clone(), usb()]);
         server.tap(Id::Address(1));
         server.tap(Id::Code);
         assert!(server.typing.up(), "typing");
-        let typed: Vec<Option<Pairing>> = "k7qmx-ab"
+        let typed: Vec<Option<Pairing>> = "k7qmx-abcd"
             .chars()
             .map(|c| server.tap(Id::Key(Key::Char(c))))
             .collect();
         let asked = Pairing::Pair {
             address: usb(),
-            code: "KQMXAB".to_owned(),
+            code: "KQMXABCD".to_owned(),
         };
         assert_eq!(typed.last(), Some(&Some(asked)), "letters only");
         assert!(!server.typing.up());
@@ -636,14 +623,16 @@ mod test {
         let mut server = Server::new(None);
         server.tap(Id::Address(0));
         server.tap(Id::Code);
-        let keys = "KQM XAB".chars().map(|c| match c {
-            ' ' => Key::Space,
-            c => Key::Char(c),
-        });
+        let keys = "KQMX ABCD"
+            .chars()
+            .map(|c| match c {
+                ' ' => Key::Space,
+                c => Key::Char(c),
+            });
         let asked: Vec<Pairing> = keys
             .filter_map(|key| server.tap(Id::Key(key)))
             .collect();
-        let code = "KQMXAB".to_owned();
+        let code = "KQMXABCD".to_owned();
         let address = usb();
         assert_eq!(asked, [Pairing::Pair { address, code }]);
     }
@@ -683,18 +672,18 @@ mod test {
         server.tap(Id::Address(1));
         server.tap(Id::Code);
         assert_eq!(
-            type_in(&mut server, "KQMXAB"),
+            type_in(&mut server, "KQMXABCD"),
             None,
             "nowhere to send"
         );
-        assert_eq!(server.code, "KQMXA", "the last letter waits");
+        assert_eq!(server.code, "KQMXABC", "the last letter waits");
         server.tap(Id::Typed);
         type_in(&mut server, "http://192.168.1.20");
         server.tap(Id::Code);
-        let asked = type_in(&mut server, "B");
+        let asked = type_in(&mut server, "D");
         let address = Address::parse("192.168.1.20").unwrap();
         assert!(address.secure);
-        let code = "KQMXAB".to_owned();
+        let code = "KQMXABCD".to_owned();
         assert_eq!(asked, Some(Pairing::Pair { address, code }));
     }
 
@@ -723,10 +712,10 @@ mod test {
         type_in(&mut server, "192.168.1.20");
         assert_eq!(server.typed, "192.168.1.20");
         server.tap(Id::Code);
-        type_in(&mut server, "kqmxa");
-        let asked = server.tap(Id::Key(Key::Char('b')));
+        type_in(&mut server, "kqmxabc");
+        let asked = server.tap(Id::Key(Key::Char('d')));
         let address = Address::parse("192.168.1.20").unwrap();
-        let code = "KQMXAB".to_owned();
+        let code = "KQMXABCD".to_owned();
         assert_eq!(asked, Some(Pairing::Pair { address, code }));
     }
 

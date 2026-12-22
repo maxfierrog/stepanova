@@ -1,102 +1,86 @@
 //! # Pair Module
 //!
 //! Which devices the server answers, and how one comes to be answered. A
-//! device is paired with a code the server gives only to its own computer
-//! (`stepanova-server pair`): six letters, good for ten minutes and five
-//! tries, after which it is spent. A device that sends it gets a token,
-//! which it carries in every request after; the server keeps only the
-//! token's hash, under the device. Another code replaces the last. A server
-//! started open answers every device, paired or not.
+//! device is paired with a code made by whoever holds the server's folder
+//! (`stepanova-server pair`), never over the network: it serves once, and
+//! holds ten minutes. The device proves it knows the code, and gets a
+//! token with the server's own proof (see the core's pairing module),
+//! which it carries in every request after. The server keeps only the
+//! token's hash, under the device. Another code replaces the last. Wrong
+//! ones do not spend it, or a stranger could keep anyone from pairing:
+//! there are too many to try in the time. A server started open answers
+//! every device, paired or not.
 
 use std::fs::File;
 use std::io::Read;
+use std::path::Path;
 use std::time::Duration;
-use std::time::Instant;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use anyhow::Result;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::Hash;
+use stepanova_core::pairing::LENGTH;
+use stepanova_core::pairing::LETTERS;
+use stepanova_core::pairing::Secret;
+use stepanova_core::pairing::proves;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Response;
 
 use crate::Service;
 use crate::db::Db;
+use crate::tls::fingerprint;
 
 /* CONSTANTS */
 
 /// How long a code holds.
-const HOLDS: Duration = Duration::from_secs(10 * 60);
-/// How many wrong codes spend the one given.
-const WRONG: u32 = 5;
-/// What a code is made of: letters that cannot be misread, which the
-/// device's keyboard types without its digits.
-const LETTERS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ";
-/// How long a code is.
-const LENGTH: usize = 6;
+pub const HOLDS: Duration = Duration::from_secs(10 * 60);
 
-/* API STRUCTURES */
+/* IMPLEMENTATIONS */
 
-/// A code given to pair a device with: when it stops holding, and how many
-/// wrong codes were sent against it.
-pub(crate) struct Code {
-    until: Instant,
-    code: String,
-    wrong: u32,
+/// A fresh code to pair a device with, replacing any made before, for the
+/// server keeping its library in `dir`, running or not.
+pub fn code(dir: &Path) -> Result<String> {
+    let mut db = Db::held(dir)?;
+    let code: String = random(LENGTH)?
+        .into_iter()
+        .map(|byte| LETTERS[usize::from(byte) % LETTERS.len()] as char)
+        .collect();
+    let secret = Secret::new(&code, fingerprint(dir)?);
+    db.offer(secret.raw(), now() + HOLDS.as_secs())?;
+    Ok(code)
 }
 
 /* Utilities for Service */
 
 impl Service {
-    /// A fresh code to pair a device with, replacing any given before.
-    pub(crate) fn code(&self) -> Result<Response> {
-        let code: String = random(LENGTH)?
-            .into_iter()
-            .map(|byte| LETTERS[usize::from(byte) % LETTERS.len()] as char)
-            .collect();
-        *self.pairing() = Some(Code {
-            until: Instant::now() + HOLDS,
-            code: code.clone(),
-            wrong: 0,
-        });
-        let holds = HOLDS.as_secs();
-        Ok(Response::Code { code, holds })
-    }
-
-    /// Pairs `device` by `code`, as the person typed it: a token for it,
-    /// if the code is the one given and still holds, which spends it.
+    /// Pairs `device`, if `proof` shows it knows the code offered: a token
+    /// for it, and the server's own proof. The code is spent.
     pub(crate) fn pair(
         &self,
         db: &mut Db,
-        code: &str,
+        proof: Hash,
         device: DeviceID,
     ) -> Result<Response> {
-        let typed: String = code
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|ch| ch.to_ascii_uppercase())
-            .collect();
-        let mut pairing = self.pairing();
-        let Some(given) = pairing.as_mut() else {
-            return Ok(refused("No code was given."));
+        let Some(offered) = db.offered(now())? else {
+            return Ok(refused(
+                "No code holds. Make another on the server.",
+            ));
         };
-        if Instant::now() > given.until {
-            *pairing = None;
-            return Ok(refused("The code has expired."));
-        }
-        if typed != given.code {
-            given.wrong += 1;
-            if given.wrong >= WRONG {
-                *pairing = None;
-            }
+        let secret = Secret::kept(offered);
+        if !proves(proof, secret.asks(device)) {
             return Ok(refused("That is not the code."));
         }
-        *pairing = None;
         let token: String = random(32)?
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
         db.pair(device, Hash::of(token.as_bytes()))?;
-        Ok(Response::Grant(token))
+        Ok(Response::Grant {
+            proof: secret.grants(device, &token),
+            token,
+        })
     }
 
     /// Whether the server answers a device carrying `token`: if it is
@@ -118,6 +102,14 @@ fn refused(why: &str) -> Response {
     Response::refused(Again::Never, why)
 }
 
+/// Seconds since 1970.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 /// `count` random bytes.
 pub(crate) fn random(count: usize) -> Result<Vec<u8>> {
     let mut bytes = vec![0; count];
@@ -134,135 +126,127 @@ mod test {
 
     use std::env;
     use std::fs;
+    use std::path::PathBuf;
     use std::process;
     use std::sync::Arc;
 
     use stepanova_core::wire::Request;
 
+    const DEVICE: DeviceID = DeviceID::new([0xab; 16]);
+    const FEED: Request = Request::Feed {
+        since: 0,
+        wait: false,
+    };
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("{name}-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Pairs [`DEVICE`] with `service` by `code`, as a stranger does.
+    fn paired(service: &Arc<Service>, code: &str) -> Response {
+        let proof = Secret::new(code, service.key()).asks(DEVICE);
+        let pair = Request::Pair {
+            device: DEVICE,
+            proof,
+        };
+        service.serve(pair, false)
+    }
+
+    fn again(response: &Response) -> Option<Again> {
+        match response {
+            Response::Refused { again, .. } => Some(*again),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_device_is_answered_once_paired_by_a_code_from_the_servers_folder() {
+        let dir = scratch("pair");
+        assert!(code(&dir).is_err(), "no library there");
+        assert!(!dir.exists(), "and none made");
+        let service = Arc::new(Service::open(&dir).unwrap());
+        let refused = service.serve(FEED, false);
+        assert_eq!(again(&refused), Some(Again::Allowed));
+        let none = paired(&service, "AAAAAAAA");
+        assert_eq!(again(&none), Some(Again::Never), "no code made");
+        let replaced = code(&dir).unwrap();
+        let made = code(&dir).unwrap();
+        assert_eq!(made.len(), LENGTH);
+        let old = paired(&service, &replaced);
+        assert_eq!(
+            again(&old),
+            Some(Again::Never),
+            "another replaced it"
+        );
+        (0..20).for_each(|_| drop(paired(&service, "AAAAAAAA")));
+        let Response::Grant { token, proof } = paired(&service, &made) else {
+            panic!("a token, however many wrong codes came before");
+        };
+        let due = Secret::new(&made, service.key()).grants(DEVICE, &token);
+        assert!(
+            proves(proof, due),
+            "the server knows the code too"
+        );
+        assert!(
+            service
+                .allows(Some(&token))
+                .unwrap()
+        );
+        assert!(
+            !service
+                .allows(Some("guess"))
+                .unwrap()
+        );
+        let spent = paired(&service, &made);
+        assert_eq!(
+            again(&spent),
+            Some(Again::Never),
+            "a code serves once"
+        );
+        let late = Secret::new("LATELATE", service.key());
+        service
+            .tables()
+            .offer(late.raw(), now() - 1)
+            .unwrap();
+        let late = paired(&service, "LATELATE");
+        assert_eq!(
+            again(&late),
+            Some(Again::Never),
+            "it holds no longer"
+        );
+        drop(service);
+        let open = Service::open(&dir)
+            .unwrap()
+            .opened();
+        assert!(
+            open.allows(None).unwrap(),
+            "an open server answers all"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_device_revoked_is_refused_at_once() {
-        let dir = env::temp_dir().join(format!("revoke-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = scratch("revoke");
+        assert!(
+            devices(&dir).is_err(),
+            "no library, not no devices"
+        );
         let service = Arc::new(Service::open(&dir).unwrap());
-        let near = service.caller(None, true);
-        let Response::Code { code, .. } =
-            service.serve(Request::Pairing, &near)
-        else {
-            panic!("a code");
-        };
-        let device = DeviceID::new([0xab; 16]);
-        let pair = Request::Pair { code, device };
-        let Response::Grant(token) = service.serve(pair, &near) else {
+        let made = code(&dir).unwrap();
+        let Response::Grant { token, .. } = paired(&service, &made) else {
             panic!("a token");
         };
         let listed = devices(&dir).unwrap();
         assert_eq!(listed, ["ab".repeat(16)]);
         assert!(revoke(&dir, "ff").is_err(), "none starts so");
         assert_eq!(revoke(&dir, "ABAB").unwrap(), "ab".repeat(16));
-        let feed = Request::Feed {
-            since: 0,
-            wait: false,
-        };
-        let paired = service.caller(Some(&token), false);
-        let refused = service.serve(feed, &paired);
         assert!(
-            matches!(
-                refused,
-                Response::Refused {
-                    again: Again::Allowed,
-                    ..
-                }
-            ),
-            "{refused:?}"
-        );
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_device_is_answered_once_paired_by_a_code_from_the_server() {
-        let dir = env::temp_dir().join(format!("pair-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let service = Arc::new(Service::open(&dir).unwrap());
-        let device = DeviceID::new([4; 16]);
-        let [far, near] =
-            [false, true].map(|local| service.caller(None, local));
-        let feed = || Request::Feed {
-            since: 0,
-            wait: false,
-        };
-        let again = |response: &Response| match response {
-            Response::Refused { again, .. } => Some(*again),
-            _ => None,
-        };
-        let given = service.serve(Request::Pairing, &far);
-        assert_eq!(
-            again(&given),
-            Some(Again::Never),
-            "only on its computer"
-        );
-        assert_eq!(
-            again(&service.serve(feed(), &far)),
-            Some(Again::Allowed)
-        );
-        let pair = |code: &str| Request::Pair {
-            code: code.into(),
-            device,
-        };
-        let refused = service.serve(pair("AAAAAA"), &far);
-        assert_eq!(
-            again(&refused),
-            Some(Again::Never),
-            "no code given"
-        );
-        let Response::Code { code, holds } =
-            service.serve(Request::Pairing, &near)
-        else {
-            panic!("a code");
-        };
-        assert_eq!((code.len(), holds), (6, 600));
-        (0..WRONG).for_each(|_| drop(service.serve(pair("WRONG1"), &far)));
-        let spent = service.serve(pair(&code), &far);
-        assert_eq!(
-            again(&spent),
-            Some(Again::Never),
-            "five wrong spend it"
-        );
-        let Response::Code { code, .. } =
-            service.serve(Request::Pairing, &near)
-        else {
-            panic!("another code");
-        };
-        let typed = format!("{} {}", &code[..3], code[3..].to_lowercase());
-        let Response::Grant(token) = service.serve(pair(&typed), &far) else {
-            panic!("a token for the code as typed");
-        };
-        let paired = service.caller(Some(&token), false);
-        let answered = service.serve(feed(), &paired);
-        assert!(
-            matches!(answered, Response::Feed { .. }),
-            "{answered:?}"
-        );
-        let reused = service.serve(pair(&code), &far);
-        assert_eq!(
-            again(&reused),
-            Some(Again::Never),
-            "a code serves once"
-        );
-        let stranger = service.caller(Some("guess"), false);
-        assert_eq!(
-            again(&service.serve(feed(), &stranger)),
-            Some(Again::Allowed)
-        );
-        drop(service);
-        let open = Arc::new(
-            Service::open(&dir)
+            !service
+                .allows(Some(&token))
                 .unwrap()
-                .opened(),
-        );
-        let answered = open.serve(feed(), &open.caller(None, false));
-        assert!(
-            matches!(answered, Response::Feed { .. }),
-            "open to all"
         );
         fs::remove_dir_all(dir).unwrap();
     }

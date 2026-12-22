@@ -19,7 +19,7 @@ pub mod http;
 mod ink;
 mod jobs;
 pub mod math;
-mod pair;
+pub mod pair;
 pub mod reply;
 mod search;
 pub mod tls;
@@ -27,10 +27,12 @@ pub mod tls;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
+use std::fs::DirBuilder;
 use std::fs::File;
 use std::io;
 use std::io::ErrorKind;
 use std::io::Write;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -64,7 +66,7 @@ use crate::agent::Prompt;
 use crate::claude::Completion;
 use crate::claude::Models;
 use crate::db::Db;
-use crate::pair::Code;
+use crate::db::TABLES;
 use crate::pair::random;
 use crate::reply::Formula;
 
@@ -107,23 +109,15 @@ pub struct Agent {
 pub struct Service {
     running: Mutex<HashMap<Hash, Arc<AtomicBool>>>,
     failing: Mutex<HashSet<Tier>>,
-    pairing: Mutex<Option<Code>>,
     tls: Arc<ServerConfig>,
     agent: Option<Agent>,
     math: Option<Draw>,
     objects: Objects,
     db: Mutex<Db>,
+    _lock: File,
     id: DeviceID,
     open: bool,
     key: Hash,
-}
-
-/// Who sent a request, as the network tells: whether the server answers
-/// it, by the token it carried (or why that cannot be told), and whether
-/// it came from the server's own computer.
-pub(crate) struct Caller {
-    pub(crate) allowed: Result<bool, String>,
-    pub(crate) local: bool,
 }
 
 /* IMPLEMENTATIONS */
@@ -131,21 +125,30 @@ pub(crate) struct Caller {
 impl Service {
     /// The server keeping its objects and tables in `dir`, which is created
     /// if missing, and known by the identity it keeps there, made at random
-    /// the first time: a device tells servers apart by it.
+    /// the first time: a device tells servers apart by it. One server at a
+    /// time keeps a library, and its folder, when made here, only its owner
+    /// can read.
     pub fn open(dir: &Path) -> Result<Service> {
-        fs::create_dir_all(dir)?;
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let lock = File::create(dir.join("LOCK"))?;
+        if lock.try_lock().is_err() {
+            bail!("Another server is keeping {}.", dir.display());
+        }
         let id = identity(dir)?;
-        let db = Db::open(&dir.join("server.db"))?;
+        let db = Db::open(&dir.join(TABLES))?;
         let (tls, key) = tls::kept(dir)?;
         let service = Service {
             objects: Objects::open(&dir.join("objects"))?,
             running: Mutex::new(HashMap::new()),
-            pairing: Mutex::new(None),
             db: Mutex::new(db),
             failing: Mutex::default(),
             agent: None,
             open: false,
             math: None,
+            _lock: lock,
             tls,
             key,
             id,
@@ -186,35 +189,18 @@ impl Service {
         }
     }
 
-    /// Who sent a request carrying `token`, if any, from the server's own
-    /// computer if `local`.
-    pub(crate) fn caller(&self, token: Option<&str>, local: bool) -> Caller {
-        let allowed = self
-            .allows(token)
-            .map_err(|e| format!("{e:#}"));
-        Caller { allowed, local }
-    }
-
-    /// Answers `request` from `caller`: a device the server does not
-    /// answer (see [`Service::allows`]) only its hello and its pairing,
-    /// and a code only to the server's own computer.
+    /// Answers `request` from a device, paired with the server if `known`:
+    /// a stranger's only if it is a hello or a pairing.
     pub(crate) fn serve(
         self: &Arc<Self>,
         request: Request,
-        caller: &Caller,
+        known: bool,
     ) -> Response {
-        match (&request, &caller.allowed) {
-            (Request::Pairing, _) if !caller.local => Response::refused(
-                Again::Never,
-                "A code is given only on the server's own computer.",
-            ),
-            (
-                Request::Hello(_) | Request::Pair { .. } | Request::Pairing,
-                _,
-            )
-            | (_, Ok(true)) => self.handle(request),
-            (_, Ok(false)) => Response::refused(Again::Allowed, NOT_PAIRED),
-            (_, Err(why)) => Response::refused(Again::Later, why.clone()),
+        match (&request, known) {
+            (Request::Hello(_) | Request::Pair { .. }, _) | (_, true) => {
+                self.handle(request)
+            },
+            _ => Response::refused(Again::Allowed, NOT_PAIRED),
         }
     }
 
@@ -251,13 +237,6 @@ impl Service {
 /* Utilities for Service */
 
 impl Service {
-    /// The code given to pair a device with, if any, locked.
-    pub(crate) fn pairing(&self) -> MutexGuard<'_, Option<Code>> {
-        self.pairing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// The tables, locked; as a panic left them, if one did, SQLite having
     /// rolled back its own work.
     pub(crate) fn tables(&self) -> MutexGuard<'_, Db> {
@@ -314,10 +293,9 @@ impl Service {
             Request::Ask(_) => unreachable!("asked above"),
             Request::Tiers { since } => self.tiers(&db, since)?,
             Request::Search(text) => self.search(&db, &text)?,
-            Request::Pair { code, device } => {
-                self.pair(&mut db, &code, device)?
+            Request::Pair { device, proof } => {
+                self.pair(&mut db, proof, device)?
             },
-            Request::Pairing => self.code()?,
             Request::Job(ticket) => match db.job(&ticket)? {
                 Some((state, _)) => Response::Job(state),
                 None => Response::refused(Again::Never, "No such job."),
@@ -408,23 +386,22 @@ impl Service {
         Ok(found.transpose()?.is_some())
     }
 
-    /// Whether the server holds checkpoint `head` and its tree.
+    /// Whether the server holds checkpoint `head` and its tree; one that
+    /// cannot be read is an error, not a checkpoint it lacks.
     fn shows(&self, head: Hash) -> Result<bool> {
-        let tree = self
-            .objects
-            .read(&head)
-            .ok()
-            .map(|bytes| open::<Head>(&bytes))
-            .transpose()?
-            .map(|checkpoint| checkpoint.tree);
-        Ok(tree.is_some_and(|tree| self.objects.has(&tree)))
+        let bytes = match self.objects.read(&head) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            read => read?,
+        };
+        let checkpoint: Head = open(&bytes)?;
+        Ok(self.objects.has(&checkpoint.tree))
     }
 }
 
 /// Every device paired with the server keeping its tables in `dir`, by
 /// identity, in hex.
 pub fn devices(dir: &Path) -> Result<Vec<String>> {
-    let db = Db::open(&dir.join("server.db"))?;
+    let db = Db::held(dir)?;
     Ok(db
         .devices()?
         .iter()
@@ -436,7 +413,7 @@ pub fn devices(dir: &Path) -> Result<Vec<String>> {
 /// whose identity, in hex, starts with `prefix`, if only one does: its
 /// identity. Its token is refused from now on, even by a server running.
 pub fn revoke(dir: &Path, prefix: &str) -> Result<String> {
-    let mut db = Db::open(&dir.join("server.db"))?;
+    let mut db = Db::held(dir)?;
     let prefix = prefix.trim().to_ascii_lowercase();
     let found: Vec<DeviceID> = db
         .devices()?

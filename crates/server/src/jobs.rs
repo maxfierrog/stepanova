@@ -547,8 +547,10 @@ mod test {
     }
 
     /// The server keeping its tables in `dir`, opened again, answering with
-    /// `answerer`.
+    /// `answerer`. One before that stopped would have let go of its lock;
+    /// here it may still be answering.
     fn reopened(dir: &Path, answerer: Answerer) -> Arc<Service> {
+        let _ = fs::remove_file(dir.join("LOCK"));
         let draw = |tex: &str, _: bool| {
             Some(Formula {
                 svg: tex.as_bytes().to_vec(),

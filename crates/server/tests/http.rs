@@ -11,11 +11,14 @@ use std::process;
 use std::sync::Arc;
 use std::thread;
 
+use native_tls::TlsConnector;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::Hash;
+use stepanova_core::pairing::Secret;
 use stepanova_core::wire::Again;
+use stepanova_core::wire::Hello;
 use stepanova_core::wire::MESSAGES;
 use stepanova_core::wire::Message;
 use stepanova_core::wire::OBJECTS;
@@ -23,8 +26,9 @@ use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 use stepanova_server::Service;
 use stepanova_server::http;
-use stepanova_server::tls;
+use stepanova_server::pair::code;
 use tokio::runtime::Runtime;
+use ureq::AgentBuilder;
 
 /// The directory of the server `served(name)` runs.
 fn folder(name: &str) -> PathBuf {
@@ -47,7 +51,22 @@ fn served(name: &str) -> String {
 
 /// A client taking any server's certificate, as the server's is its own.
 fn client() -> ureq::Agent {
-    tls::client().unwrap().0
+    let tls = TlsConnector::builder()
+        .danger_accept_invalid_certs(true)
+        .danger_accept_invalid_hostnames(true)
+        .build()
+        .unwrap();
+    AgentBuilder::new()
+        .tls_connector(Arc::new(tls))
+        .build()
+}
+
+/// Who asks: a device paired by a code made in the server's folder.
+const DEVICE: DeviceID = DeviceID::new([3; 16]);
+
+/// A request any stranger may send.
+fn hello() -> Request {
+    Request::Hello(Hello::ours(DEVICE))
 }
 
 /// Sends `request` to the server at `base`, carrying `token` if any, and
@@ -79,7 +98,7 @@ fn bearing(request: ureq::Request, token: Option<&str>) -> ureq::Request {
 #[test]
 fn what_a_browser_sends_and_envelopes_too_large_are_refused() {
     let base = served("gate");
-    let hello = seal(&Message::Request(Request::Pairing));
+    let hello = seal(&Message::Request(hello()));
     let post = || client().post(&format!("{base}{MESSAGES}"));
     let headers = [
         ("Origin", "http://example.org"),
@@ -100,16 +119,13 @@ fn what_a_browser_sends_and_envelopes_too_large_are_refused() {
         post().send_bytes(&hello).is_ok(),
         "a device is answered"
     );
-    let large = vec![0; 17 << 20];
+    let large = vec![0; 17 << 10];
     let sent = post().send_bytes(&large);
     let refused = matches!(
         sent,
         Err(ureq::Error::Status(413, _) | ureq::Error::Transport(_))
     );
-    assert!(
-        refused,
-        "an envelope too large, answered or cut short"
-    );
+    assert!(refused, "a stranger's, larger than pairing takes");
 }
 
 #[test]
@@ -136,12 +152,14 @@ fn objects_and_envelopes_cross_the_link_once_paired() {
         unpaired,
         Err(ureq::Error::Status(401, _))
     ));
-    let Response::Code { code, .. } = ask(&base, None, Request::Pairing) else {
-        panic!("a code, on the server's own computer");
+    let code = code(&folder("link")).unwrap();
+    let der = fs::read(folder("link").join("tls.der")).unwrap();
+    let proof = Secret::new(&code, Hash::of(&der)).asks(DEVICE);
+    let pair = Request::Pair {
+        device: DEVICE,
+        proof,
     };
-    let device = DeviceID::new([3; 16]);
-    let pair = Request::Pair { code, device };
-    let Response::Grant(token) = ask(&base, None, pair) else {
+    let Response::Grant { token, .. } = ask(&base, None, pair) else {
         panic!("a token");
     };
     let token = Some(token.as_str());

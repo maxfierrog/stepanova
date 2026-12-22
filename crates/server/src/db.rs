@@ -36,6 +36,8 @@ use crate::search::OPEN;
 
 /* CONSTANTS */
 
+/// The file holding the tables, in the library's folder.
+pub const TABLES: &str = "server.db";
 /// The layout of the tables, which `PRAGMA user_version` records: 1, jobs
 /// counted in tries and no longer fed. A store without one is from before.
 const LAYOUT: i64 = 1;
@@ -107,6 +109,10 @@ const SCHEMA: &str = "
         device BLOB PRIMARY KEY,
         token BLOB NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS codes (
+        secret BLOB NOT NULL,
+        until INTEGER NOT NULL
+    );
 ";
 
 /* API STRUCTURES */
@@ -138,6 +144,16 @@ impl Db {
         }
         sql.pragma_update(None, "user_version", LAYOUT)?;
         Ok(Db { sql })
+    }
+
+    /// The tables of the library kept in `dir`, which must hold one: a
+    /// folder mistyped is no library without devices.
+    pub fn held(dir: &Path) -> Result<Db> {
+        let path = dir.join(TABLES);
+        if !path.is_file() {
+            bail!("There is no library in {}.", dir.display());
+        }
+        Db::open(&path)
     }
 
     /// The head of `doc`, if it has one, and the feed sequence it was set
@@ -460,16 +476,45 @@ impl Db {
         Ok(seq as u64)
     }
 
-    /// Pairs `device`, with the hash of the token it was given, in place of
-    /// any it had.
+    /// Offers to pair a device by the code whose secret is `secret`, until
+    /// `until`, in seconds since 1970, and by no other.
+    pub fn offer(&mut self, secret: Hash, until: u64) -> Result<()> {
+        let work = self.sql.transaction()?;
+        work.execute("DELETE FROM codes", [])?;
+        work.execute(
+            "INSERT INTO codes (secret, until) VALUES (?1, ?2)",
+            params![secret.bytes().as_slice(), until as i64],
+        )?;
+        work.commit()?;
+        Ok(())
+    }
+
+    /// The secret of the code that holds at `now`, if one does.
+    pub fn offered(&self, now: u64) -> Result<Option<Hash>> {
+        let secret = self
+            .sql
+            .query_row(
+                "SELECT secret FROM codes WHERE until > ?1",
+                params![now as i64],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?;
+        Ok(secret.and_then(|secret| hash(&secret)))
+    }
+
+    /// Answers `device` from now on, by the token whose hash is `token`,
+    /// in place of any before, and spends the code offered.
     pub fn pair(&mut self, device: DeviceID, token: Hash) -> Result<()> {
-        self.sql.execute(
+        let work = self.sql.transaction()?;
+        work.execute("DELETE FROM codes", [])?;
+        work.execute(
             "INSERT OR REPLACE INTO devices (device, token) VALUES (?1, ?2)",
             params![
                 device.bytes().as_slice(),
                 token.bytes().as_slice()
             ],
         )?;
+        work.commit()?;
         Ok(())
     }
 

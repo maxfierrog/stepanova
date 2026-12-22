@@ -12,7 +12,9 @@ publish.workspace = true
 stepanova-core.workspace = true
 anyhow.workspace = true
 rusqlite.workspace = true
-axum.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
 tokio.workspace = true
 clap.workspace = true
 pulldown-cmark.workspace = true
@@ -21,7 +23,7 @@ serde_json.workspace = true
 usvg.workspace = true
 base64.workspace = true
 native-tls.workspace = true
-ureq = { workspace = true, features = ["native-tls", "tls"] }
+ureq = { workspace = true, features = ["native-tls"] }
 rustls.workspace = true
 tokio-rustls.workspace = true
 rcgen.workspace = true

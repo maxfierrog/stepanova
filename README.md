@@ -12,8 +12,8 @@ exactly what you see.
 
 The design is developed incrementally through experimentation on the
 device. Notes, PDFs, links and versions, AI sessions, search, and backup to
-a server of your own all work on the emulator; this build has not yet run
-on a tablet, so treat a first run there as a trial.
+a server of your own all work on the emulator, and have begun to be tried
+on a tablet: treat a first run there as a trial.
 
 ## Layout
 
@@ -58,12 +58,18 @@ Cross-compilation, the emulator, and deploying to a device are covered in
    ```
 
 4. On the tablet, swipe in from the left edge for Settings, open *Server*,
-   choose `10.11.99.2`, run the command it shows on your computer, and type
-   the code it prints. Both show the server's key; they should match.
+   choose `10.11.99.2`, make a code on your computer, and type it:
+
+   ```sh
+   cargo run --release -p stepanova-server -- pair --dir ~/Stepanova
+   ```
+
 5. *Exit to reMarkable*, at the foot of Settings, returns to the stock
    interface.
 
-[`docs/toolchain.md`](docs/toolchain.md) has the details.
+[`docs/toolchain.md`](docs/toolchain.md) has the details, and
+[`docs/hosting.md`](docs/hosting.md) how to keep the server on a machine on
+the internet instead, reached from any network.
 
 ## Contributing
 

@@ -94,8 +94,9 @@ pub(crate) enum Event {
     /// Two fingers are moving together, from where they were when the
     /// second landed to where they are now.
     Pinching { from: [Point; 2], to: [Point; 2] },
-    /// One finger came in from a side edge of the screen.
-    Swipe(Side),
+    /// One finger came in from a side edge of the screen, from one point
+    /// to another.
+    Swipe(Side, [Point; 2]),
     /// One finger travelled from one point to another, not as an edge
     /// swipe.
     Drag { from: Point, to: Point },
@@ -516,10 +517,10 @@ impl Touch {
         let far = self.size.0 - 1 - EDGE;
         match (self.peak, from.x) {
             (1, x) if x > far && -travel >= TRAVEL => {
-                Some(Event::Swipe(Side::Right))
+                Some(Event::Swipe(Side::Right, [from, here]))
             },
             (1, x) if x < EDGE && travel >= TRAVEL => {
-                Some(Event::Swipe(Side::Left))
+                Some(Event::Swipe(Side::Left, [from, here]))
             },
             (1, _) if near && held < PRESS => Some(Event::Tap(here)),
             (1, _) if near && held >= PRESS => Some(Event::Press(here)),
@@ -1227,18 +1228,21 @@ mod test {
 
     #[test]
     fn edge_drags_inward_are_swipes() {
+        let swiped = |events: &[Option<Event>], side| {
+            let last = events.last().copied().flatten();
+            matches!(last, Some(Event::Swipe(s, _)) if s == side)
+        };
         let left = contact(10, 900, (400, 920));
-        assert_eq!(left.last(), Some(&Some(Event::Swipe(Side::Left))));
-        let right = contact(1610, 900, (1200, 900));
+        assert!(swiped(&left, Side::Left));
+        let path = [Point::new(10, 900), Point::new(400, 920)];
         assert_eq!(
-            right.last(),
-            Some(&Some(Event::Swipe(Side::Right)))
+            left.last(),
+            Some(&Some(Event::Swipe(Side::Left, path)))
         );
+        let right = contact(1610, 900, (1200, 900));
+        assert!(swiped(&right, Side::Right));
         let outward = contact(1610, 900, (1619, 900));
-        assert_ne!(
-            outward.last(),
-            Some(&Some(Event::Swipe(Side::Right)))
-        );
+        assert!(!swiped(&outward, Side::Right));
     }
 
     #[test]

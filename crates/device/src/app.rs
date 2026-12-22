@@ -82,6 +82,7 @@ use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::scene::Scene;
 use crate::ui::widget;
+use crate::ui::widget::Edge;
 
 /* CONSTANTS */
 
@@ -412,7 +413,9 @@ impl App {
             },
             Report::Input(Event::Fingers(0)) => self.landed(),
             Report::Input(Event::Drag { from, to }) => self.drag(from, to),
-            Report::Input(Event::Swipe(side)) => self.swipe(side),
+            Report::Input(Event::Swipe(side, [from, to])) => {
+                self.swipe(side, from, to)
+            },
             Report::Input(Event::Press(at)) => self.press(at),
             Report::Erase(at) => Some(self.desk.erase(at)),
             Report::Erased => {
@@ -546,7 +549,19 @@ impl App {
         }
     }
 
-    fn swipe(&mut self, side: Side) -> Damage {
+    /// A swipe in from the edge on `side`, from `from` to `to`: between
+    /// screens, unless it starts on a panel's grip, which it docks.
+    fn swipe(&mut self, side: Side, from: Point, to: Point) -> Damage {
+        let grip = match (self.view, self.hit(from)) {
+            (
+                View::Note,
+                Some(Id::Canvas(desk::Id::Panel(panels::Id::Grip(edge)))),
+            ) => Some(edge),
+            _ => None,
+        };
+        if let Some(edge) = grip {
+            return self.dock(edge, to);
+        }
         match (self.view, side) {
             (View::Library | View::Note, Side::Right) => {
                 self.under = self.view;
@@ -573,9 +588,14 @@ impl App {
                     .drag((dx, dy), &self.ports, self.size);
                 self.follow(outcome)
             },
-            (View::Note, _) => {
-                self.desk.drag(dy, self.size);
-                None
+            (View::Note, _) => match self.hit(from) {
+                Some(Id::Canvas(desk::Id::Panel(panels::Id::Grip(edge)))) => {
+                    self.dock(edge, to)
+                },
+                _ => {
+                    self.desk.drag(dy, self.size);
+                    None
+                },
             },
             _ => None,
         }
@@ -599,6 +619,17 @@ impl App {
             Outcome::Arrange(change) => self.arrange(change),
             Outcome::Drawn(damage) => damage,
         }
+    }
+
+    /// Docks the panel on `edge`, dragged by its grip to `to`, to the edge
+    /// nearest, kept as the note's preset.
+    fn dock(&mut self, edge: Edge, to: Point) -> Damage {
+        let doc = self.desk.doc()?;
+        let panels = self
+            .desk
+            .dock(edge, to, self.size)?;
+        let current = self.settings.uses(doc);
+        self.arrange(Rearrangement::Keep(current, panels))
     }
 
     /// Opens the preset editor over the note on view.
@@ -849,7 +880,7 @@ impl App {
             | Report::Snap(..)
             | Report::Erase(_)
             | Report::Erased => true,
-            Report::Input(Event::Swipe(_)) => true,
+            Report::Input(Event::Swipe(..)) => true,
             Report::Rendered(_)
             | Report::Filed(..)
             | Report::Answered(..)
@@ -1295,9 +1326,18 @@ mod test {
         app.step([report]);
     }
 
+    /// A swipe in from the edge on `side`, across the screen's middle.
+    fn swiped(side: Side) -> Report {
+        let path = match side {
+            Side::Left => [Point::new(10, 1000), Point::new(600, 1000)],
+            Side::Right => [Point::new(1610, 1000), Point::new(1000, 1000)],
+        };
+        Event::Swipe(side, path).into()
+    }
+
     fn note() -> (App, Receiver<Input>, Receiver<Task>) {
         let (mut app, rx, tasks) = app();
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Report::Tap(BLANK));
         while rx.try_recv().is_ok() {}
         (app, rx, tasks)
@@ -1306,7 +1346,7 @@ mod test {
     fn library() -> (App, Receiver<Task>) {
         let (mut app, _rx, tasks) = note();
         act(&mut app, Report::Stroke(1, stroke()));
-        act(&mut app, Event::Swipe(Side::Left).into());
+        act(&mut app, swiped(Side::Left));
         while tasks.try_recv().is_ok() {}
         (app, tasks)
     }
@@ -1314,7 +1354,7 @@ mod test {
     #[test]
     fn a_held_touch_acts_as_a_tap_except_on_a_panel_where_it_edits_presets() {
         let (mut app, _rx, _tasks) = app();
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         assert_eq!(app.view, View::Picker);
         act(&mut app, Event::Press(BLANK).into());
         assert_eq!(app.view, View::Note, "a held Blank opens a note");
@@ -1365,10 +1405,35 @@ mod test {
     }
 
     #[test]
+    fn a_panel_dragged_by_its_grip_docks_where_dropped_and_stays() {
+        let (mut app, _rx, _tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        let grip = Id::from(panels::Id::Grip(Edge::Left));
+        let from = app
+            .scene
+            .find(grip)
+            .expect("the markup grip");
+        let to = Point::new(1600, 1000);
+        act(
+            &mut app,
+            Event::Swipe(Side::Left, [from, to]).into(),
+        );
+        assert_eq!(app.view, View::Note, "no swipe to the library");
+        let edges: Vec<Edge> = app
+            .desk
+            .panels()
+            .iter()
+            .map(|panel| panel.edge)
+            .collect();
+        assert_eq!(edges, [Edge::Top, Edge::Right], "docked right");
+        assert_eq!(app.settings.listed().len(), 1, "kept as a preset");
+    }
+
+    #[test]
     fn a_blank_note_comes_from_the_picker() {
         let (mut app, _rx, _tasks) = app();
         assert_eq!(app.view, View::Library);
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         assert_eq!(app.view, View::Picker);
         act(&mut app, Report::Tap(BLANK));
         assert_eq!(app.view, View::Note);
@@ -1378,7 +1443,7 @@ mod test {
     #[test]
     fn an_untouched_note_never_reaches_the_library() {
         let (mut app, _rx, tasks) = note();
-        act(&mut app, Event::Swipe(Side::Left).into());
+        act(&mut app, swiped(Side::Left));
         assert_eq!(app.view, View::Library);
         assert!(app.shelf.shown() == 0);
         assert!(tasks.try_recv().is_err());
@@ -1399,7 +1464,7 @@ mod test {
         app.shelf.choose(hide, &app.ports);
         app.shelf
             .choose(select::Id::Done, &app.ports);
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Report::Tap(BLANK));
         assert!(app.shelf.shown() == 0);
     }
@@ -1414,7 +1479,7 @@ mod test {
         };
         act(&mut app, Report::Stroke(2, stroke()));
         act(&mut app, Report::Erase(Point::new(600, 510)));
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         assert!(
             tasks
                 .try_iter()
@@ -1438,7 +1503,7 @@ mod test {
     fn leaving_a_note_through_the_picker_and_settings_files_it() {
         let (mut app, _rx, _tasks) = note();
         act(&mut app, Report::Stroke(1, stroke()));
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         assert_eq!(app.view, View::Picker);
         act(&mut app, Report::Tap(Point::new(1575, 31)));
         act(&mut app, Report::Tap(Point::new(1000, 1280)));
@@ -1479,7 +1544,7 @@ mod test {
     #[test]
     fn versions_mint_show_past_ones_read_only_and_fork_them() {
         let (mut app, dir) = stored("versions");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
         let note = app.desk.doc().unwrap();
@@ -1568,7 +1633,7 @@ mod test {
     #[test]
     fn a_lasso_chooses_strokes_and_delete_removes_them() {
         let (mut app, _rx, _tasks) = app();
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
         let tap = |app: &mut App, id: Id| {
@@ -1607,7 +1672,7 @@ mod test {
     #[test]
     fn a_copy_pastes_as_a_portal_and_the_pen_goes_back() {
         let (mut app, dir) = stored("paste");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
         let tap = |app: &mut App, id: Id| {
@@ -1676,7 +1741,7 @@ mod test {
     #[test]
     fn a_link_leads_back_to_its_version_and_the_source_on_to_it() {
         let (mut app, dir) = stored("follow");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
         let tap = |app: &mut App, id: Id| {
@@ -1746,7 +1811,7 @@ mod test {
     #[test]
     fn a_region_linked_twice_lists_both_and_goes_to_either() {
         let (mut app, dir) = stored("relinked");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
         let tap = |app: &mut App, id: Id| {
@@ -1802,7 +1867,7 @@ mod test {
     #[test]
     fn a_link_to_a_document_that_is_gone_opens_its_version() {
         let (mut app, dir) = stored("gone");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
         let tap = |app: &mut App, id: Id| {
@@ -1851,11 +1916,11 @@ mod test {
     #[ignore = "R-6: leaving files the entry the note opened with"]
     fn leaving_a_note_keeps_the_entry_a_pull_filed_while_it_was_open() {
         let (mut app, dir) = stored("filedopen");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
         let doc = app.desk.doc().unwrap();
-        act(&mut app, Event::Swipe(Side::Left).into());
+        act(&mut app, swiped(Side::Left));
         app.follow(Outcome::Open(doc.into(), None));
         let theirs = Meta {
             title: "Renamed elsewhere".into(),
@@ -1863,7 +1928,7 @@ mod test {
             ..app.shelf.filed(doc).unwrap()
         };
         act(&mut app, Report::Filed(doc, Box::new(theirs)));
-        act(&mut app, Event::Swipe(Side::Left).into());
+        act(&mut app, swiped(Side::Left));
         assert_eq!(app.view, View::Library);
         let after = app.shelf.filed(doc).unwrap();
         drop(app);
@@ -1878,7 +1943,7 @@ mod test {
     #[ignore = "R-6: an open note never hears of a lock a pull filed"]
     fn a_note_a_pull_locks_while_open_takes_no_more_ink() {
         let (mut app, dir) = stored("lockedopen");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
         let doc = app.desk.doc().unwrap();
@@ -1897,11 +1962,11 @@ mod test {
     #[test]
     fn a_hidden_document_still_opens_by_link() {
         let (mut app, dir) = stored("hidden");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
         let doc = app.desk.doc().unwrap();
-        act(&mut app, Event::Swipe(Side::Left).into());
+        act(&mut app, swiped(Side::Left));
         assert_eq!(app.view, View::Library);
         let mut meta = app.shelf.filed(doc).unwrap();
         meta.hidden = true;
@@ -1918,13 +1983,13 @@ mod test {
     fn a_version_that_cannot_be_read_leaves_the_reader_where_they_are() {
         let (mut app, dir) = stored("unread");
         let write = |app: &mut App| {
-            act(app, Event::Swipe(Side::Right).into());
+            act(app, swiped(Side::Right));
             act(app, Event::Tap(BLANK).into());
             act(app, Report::Stroke(1, stroke()));
             app.desk.doc().unwrap()
         };
         let first = write(&mut app);
-        act(&mut app, Event::Swipe(Side::Left).into());
+        act(&mut app, swiped(Side::Left));
         let second = write(&mut app);
         let to = Location {
             version: Some(Hash::of(b"missing")),
@@ -2015,7 +2080,7 @@ mod test {
     #[test]
     fn taps_in_one_batch_hit_what_the_one_before_left() {
         let (mut app, _rx, _tasks) = app();
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         assert_eq!(app.view, View::Picker);
         let close = app
             .scene
@@ -2253,7 +2318,7 @@ mod test {
         app.shelf
             .choose(select::Id::Done, &app.ports);
         assert!(tasks.try_recv().is_err());
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         assert!(matches!(
             tasks.try_recv(),
             Ok(Task::Delete { .. })
@@ -2357,7 +2422,7 @@ mod test {
     #[test]
     fn other_networks_are_joined_in_remarkable() {
         let (mut app, dir) = stored("network");
-        act(&mut app, Event::Swipe(Side::Left).into());
+        act(&mut app, swiped(Side::Left));
         let network = sidebar::Id::Group(sidebar::Group::Network);
         tap(&mut app, Id::Sidebar(network));
         assert_eq!(app.after, None);
@@ -2489,7 +2554,7 @@ mod test {
     #[test]
     fn a_selection_on_a_past_version_never_deletes_from_the_working_copy() {
         let (mut app, dir) = stored("pastchosen");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, line(500)));
         tap(&mut app, Id::from(panels::Id::Version));
@@ -2528,7 +2593,7 @@ mod test {
     #[test]
     fn a_tap_between_keys_keeps_the_versions_card_and_its_message() {
         let (mut app, dir) = stored("keygap");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
         tap(&mut app, Id::from(panels::Id::Version));
@@ -2548,7 +2613,7 @@ mod test {
         );
         let doc = app.desk.doc().unwrap();
         tap(&mut app, Id::from(versions::Id::Close));
-        act(&mut app, Event::Swipe(Side::Left).into());
+        act(&mut app, swiped(Side::Left));
         let mints = app.shelf.entry(doc).unwrap().mints;
         drop(app);
         let _ = fs::remove_dir_all(dir);
@@ -2562,7 +2627,7 @@ mod test {
     #[test]
     fn choosing_a_version_puts_the_keyboard_away() {
         let (mut app, dir) = stored("keyrest");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
         tap(&mut app, Id::from(panels::Id::Version));
@@ -2585,7 +2650,7 @@ mod test {
     #[test]
     fn a_version_holds_the_content_its_digest_names() {
         let (mut app, dir) = stored("mintprint");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, line(500)));
         tap(&mut app, Id::from(panels::Id::Version));
@@ -2596,7 +2661,7 @@ mod test {
         );
         let doc = app.desk.doc().unwrap();
         tap(&mut app, Id::from(versions::Id::Close));
-        act(&mut app, Event::Swipe(Side::Left).into());
+        act(&mut app, swiped(Side::Left));
         let mint = app.shelf.entry(doc).unwrap().mints[0].clone();
         let version = app
             .ports
@@ -2610,7 +2675,7 @@ mod test {
     #[test]
     fn a_fork_the_store_refuses_files_nothing() {
         let (mut app, dir) = stored("forkfail");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Stroke(1, stroke()));
         let note = app.desk.doc().unwrap();
@@ -2655,7 +2720,7 @@ mod test {
     #[test]
     fn a_second_tap_on_a_bump_button_shows_no_past_version() {
         let (mut app, dir) = stored("twice");
-        act(&mut app, Event::Swipe(Side::Right).into());
+        act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         let tap = |app: &mut App, id: Id| {
             let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));

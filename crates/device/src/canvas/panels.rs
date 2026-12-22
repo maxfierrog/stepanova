@@ -32,6 +32,7 @@ use std::hash::Hash;
 use crate::canvas::buffer::Buffer;
 use crate::canvas::buffer::Entry;
 use crate::ui::geom::Area;
+use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
 use crate::ui::ink::Color;
 use crate::ui::ink::Mark;
@@ -460,6 +461,54 @@ pub(crate) fn arranged(book: bool, session: bool) -> Vec<Panel> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// `panels` with the one on `from` docked to the edge nearest `to` on a
+/// `size` screen instead, for the hand `kit` writes with (never the
+/// bottom): merged into the end of the panel already there, if any.
+/// None if it stays where it is.
+pub(crate) fn docked(
+    panels: &[Panel],
+    kit: &Kit,
+    (from, to): (Edge, Point),
+    size: (i32, i32),
+) -> Option<Vec<Panel>> {
+    let near = [
+        (Edge::Left, to.x),
+        (Edge::Right, size.0 - to.x),
+        (Edge::Top, to.y),
+    ];
+    let (shown, _) = near
+        .into_iter()
+        .min_by_key(|(_, gap)| *gap)?;
+    let edge = match shown {
+        Edge::Top => Edge::Top,
+        edge => side(kit, edge),
+    };
+    let moving = panels
+        .iter()
+        .find(|panel| panel.edge == from)?;
+    if edge == from {
+        return None;
+    }
+    let mut rest: Vec<Panel> = panels
+        .iter()
+        .filter(|panel| panel.edge != from)
+        .cloned()
+        .collect();
+    match rest
+        .iter_mut()
+        .find(|panel| panel.edge == edge)
+    {
+        Some(there) => there
+            .items
+            .extend(moving.items.iter().copied()),
+        None => rest.push(Panel {
+            items: moving.items.clone(),
+            edge,
+        }),
+    }
+    Some(rest)
 }
 
 /* Utilities for view */
@@ -1033,8 +1082,6 @@ mod test {
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
 
-    use crate::ui::geom::Point;
-
     fn session(kit: &Kit, prompt: Prompt) -> Scene<Id> {
         offered(kit, Agent { prompt, cuts: true })
     }
@@ -1213,6 +1260,50 @@ mod test {
         assert_eq!(kit.pen.color, Color::Black, "the pen's stays");
         let paint = Mark::highlight(Color::Pink).paint;
         assert_eq!(ink::rgb(paint), Color::Pink.tint(), "dries pink");
+    }
+
+    #[test]
+    fn a_panel_dragged_to_an_edge_docks_there_or_merges() {
+        let kit = Kit::default();
+        let note = arranged(false, false);
+        let size = (1620, 2160);
+        let top = Point::new(400, 30);
+        let merged = docked(&note, &kit, (Edge::Left, top), size).unwrap();
+        assert_eq!(merged.len(), 1, "one panel: {merged:?}");
+        let items = &merged[0].items;
+        assert_eq!(merged[0].edge, Edge::Top);
+        assert_eq!(
+            items.len(),
+            9,
+            "the markup panel's tools at the end"
+        );
+        assert_eq!(items[5], Item::Tool(Tool::Pen));
+        let right = Point::new(1600, 1000);
+        let moved = docked(&note, &kit, (Edge::Left, right), size).unwrap();
+        let edges: Vec<Edge> = moved
+            .iter()
+            .map(|panel| panel.edge)
+            .collect();
+        assert_eq!(edges, [Edge::Top, Edge::Right], "{moved:?}");
+        let left = Point::new(20, 1000);
+        assert_eq!(
+            docked(&note, &kit, (Edge::Left, left), size),
+            None
+        );
+        let lefty = Kit {
+            hand: Hand::Left,
+            ..Kit::default()
+        };
+        let across = docked(&note, &lefty, (Edge::Left, left), size).unwrap();
+        let edges: Vec<Edge> = across
+            .iter()
+            .map(|panel| panel.edge)
+            .collect();
+        assert_eq!(
+            edges,
+            [Edge::Top, Edge::Right],
+            "shown left for a left hand"
+        );
     }
 
     #[test]

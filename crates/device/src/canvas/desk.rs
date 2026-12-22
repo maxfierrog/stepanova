@@ -92,6 +92,7 @@ use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
 use crate::ui::token::PAPER;
 use crate::ui::widget;
+use crate::ui::widget::Edge;
 use crate::ui::widget::LINK;
 use crate::ui::widget::Mode;
 use crate::ui::widget::Slot;
@@ -1109,6 +1110,18 @@ impl Desk {
             Upshot::Change(change) => Outcome::Arrange(change),
         };
         Some(outcome)
+    }
+
+    /// The panels, with the one on `from` dragged by its grip to `to` on a
+    /// `size` screen: docked to the edge nearest, or merged into the panel
+    /// there. None if nothing moved.
+    pub(crate) fn dock(
+        &self,
+        from: Edge,
+        to: Point,
+        size: (i32, i32),
+    ) -> Option<Vec<Panel>> {
+        panels::docked(&self.panels(), &self.kit, (from, to), size)
     }
 
     /// Opens the preset editor over the note, which uses preset

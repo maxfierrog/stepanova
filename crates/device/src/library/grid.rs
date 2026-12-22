@@ -7,6 +7,7 @@
 //! it is the whole library. All of it is chrome, so the pen only taps here.
 
 use stepanova_core::hash::DocID;
+use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 
 use std::hash::Hash;
@@ -172,9 +173,19 @@ where
     let lines = (meta.title.as_str(), date.as_str());
     let id = Id::Doc(doc).into();
     widget::thumbnail(scene, id, (x, y), card.preview.clone(), lines);
-    if meta.locked {
-        widget::badge(scene, id, (x + 12, y + 12), Icon::Lock);
-    }
+    let away = match meta.home {
+        Home::Wanted => Some(Icon::Sync),
+        Home::Server => Some(Icon::Server),
+        Home::Device => None,
+    };
+    meta.locked
+        .then_some(Icon::Lock)
+        .into_iter()
+        .chain(away)
+        .zip(0..)
+        .for_each(|(icon, n)| {
+            widget::badge(scene, id, (x + 12 + 56 * n, y + 12), icon);
+        });
     if let Some(on) = card.chosen {
         let tick = Area::sized(x + THUMB.0 - 52, y + 12, 40, 40);
         widget::checkbox(scene, id, tick, on);

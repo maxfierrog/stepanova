@@ -6,7 +6,9 @@
 //! name; a checkpoint reaches its tree, and a tree whatever its glyphs name:
 //! a PDF's file, or the version a linked portal stamps, which reaches that
 //! version's tree in turn, so a link keeps its version after its source is
-//! deleted. The checkpoints a document has not yet pushed to the server,
+//! deleted. A document whose content is on the server alone reaches nothing,
+//! and neither do the links to it reach its versions, which are on the
+//! server with it. The checkpoints a document has not yet pushed to the server,
 //! back to the one it last acknowledged, are kept by their heads, so a push
 //! can prove its head descends from that one. What the app holds outside
 //! any document, such as the buffer's
@@ -28,9 +30,11 @@ use stepanova_core::codec::Object;
 use stepanova_core::codec::open;
 use stepanova_core::edit::Edit;
 use stepanova_core::glyph::Named;
+use stepanova_core::glyph::Sourced;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
 use stepanova_core::version;
@@ -40,48 +44,173 @@ use stepanova_core::version::Refs;
 use crate::store::docs::stored;
 use crate::store::journal::Journal;
 
-/* TYPE ALIASES */
+/* API STRUCTURES */
 
-/// What each tree read before names, by the tree's hash: trees never
-/// change, so a sweep reads each one once.
-pub(crate) type Known = HashMap<Hash, Vec<Named>>;
+/// What each checkpoint and each tree read before names, by its hash: they
+/// never change, so a sweep reads each one once.
+#[derive(Default)]
+pub(crate) struct Known {
+    trees: HashMap<Hash, Vec<Sourced>>,
+    heads: HashMap<Hash, Hash>,
+}
+
+/* STRUCTURES */
+
+/// Where everything the store keeps is reached from: what the documents on
+/// the device name, with the document each reaches it for, and what the app
+/// holds; and the documents whose content is on the server alone.
+struct Roots {
+    named: Vec<(Option<DocID>, Sourced)>,
+    away: HashSet<DocID>,
+    dirs: Vec<PathBuf>,
+}
 
 /* IMPLEMENTATIONS */
+
+impl Roots {
+    /// The roots of the documents under `root`, and `held`.
+    fn read(root: &Path, held: &[Sourced]) -> Result<Self> {
+        let names = fs::read_dir(root.join("docs"))?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<io::Result<Vec<_>>>()?;
+        let docs = names
+            .iter()
+            .filter_map(|name| DocID::parse(name.to_str()?))
+            .map(|doc| {
+                let dir = root
+                    .join("docs")
+                    .join(doc.to_string());
+                let meta = stored::<Meta>(&dir.join("meta"))?;
+                Ok((doc, dir, meta))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let (here, gone): (Vec<_>, Vec<_>) =
+            docs.into_iter()
+                .partition(|(_, _, meta)| {
+                    meta.as_ref()
+                        .is_none_or(|meta| meta.home == Home::Device)
+                });
+        let reached = here
+            .iter()
+            .map(|(doc, dir, meta)| {
+                let named = reached(dir, meta.as_ref())?;
+                Ok(named
+                    .into_iter()
+                    .map(|named| (Some(*doc), named))
+                    .collect())
+            })
+            .collect::<Result<Vec<Vec<_>>>>()?;
+        let held = held
+            .iter()
+            .map(|named| (None, *named));
+        Ok(Self {
+            away: gone
+                .into_iter()
+                .map(|(doc, ..)| doc)
+                .collect(),
+            dirs: here
+                .into_iter()
+                .map(|(_, dir, _)| dir)
+                .collect(),
+            named: reached
+                .into_iter()
+                .flatten()
+                .chain(held)
+                .collect(),
+        })
+    }
+
+    /// Every object reached in `objects`, as if the content of `without`
+    /// were on the server alone too, but for the versions of documents whose
+    /// content is.
+    fn follow(
+        &self,
+        known: (&Objects, &mut Known),
+        without: Option<DocID>,
+    ) -> Result<HashSet<Hash>> {
+        let gone = |doc| self.away.contains(&doc) || without == Some(doc);
+        let from = self
+            .named
+            .iter()
+            .filter(|(doc, _)| doc.is_none() || *doc != without)
+            .map(|(_, named)| *named)
+            .collect();
+        Ok(reach(known, from, gone)?
+            .into_iter()
+            .filter(|(source, _)| !source.is_some_and(gone))
+            .map(|(_, Named::Head(hash) | Named::File(hash))| hash)
+            .collect())
+    }
+
+    /// The versions links stamp in what `docs` name, or in all there is if
+    /// that is nothing, each with the document it is a version of.
+    fn stamps(
+        &self,
+        known: (&Objects, &mut Known),
+        docs: Option<&[DocID]>,
+    ) -> Result<HashSet<(DocID, Hash)>> {
+        let within = |doc: &Option<DocID>| {
+            docs.is_none_or(|docs| doc.is_some_and(|doc| docs.contains(&doc)))
+        };
+        let from = self
+            .named
+            .iter()
+            .filter(|(doc, _)| within(doc))
+            .map(|(_, named)| *named)
+            .collect();
+        Ok(
+            reach(known, from, |doc| self.away.contains(&doc))?
+                .into_iter()
+                .filter_map(|(source, named)| match named {
+                    Named::Head(head) => Some((source?, head)),
+                    Named::File(_) => None,
+                })
+                .collect(),
+        )
+    }
+}
+
+impl Known {
+    /// The tree of checkpoint `head`, if that is stored.
+    fn tree(&mut self, objects: &Objects, head: Hash) -> Result<Option<Hash>> {
+        if let Some(tree) = self.heads.get(&head) {
+            return Ok(Some(*tree));
+        }
+        let tree = read::<Head>(objects, &head)?.map(|read| read.tree);
+        self.heads
+            .extend(tree.map(|tree| (head, tree)));
+        Ok(tree)
+    }
+
+    /// What tree `tree` names, or nothing if it is not stored.
+    fn names(&mut self, objects: &Objects, tree: Hash) -> Result<Vec<Sourced>> {
+        if let Some(names) = self.trees.get(&tree) {
+            return Ok(names.clone());
+        }
+        let Some(read) = read::<Tree>(objects, &tree)? else {
+            return Ok(Vec::new());
+        };
+        let names = read.sourced();
+        self.trees
+            .insert(tree, names.clone());
+        Ok(names)
+    }
+}
 
 /// Removes every object of `objects` that neither a document under `root`
 /// nor `held` reaches. Returns how many it removed.
 pub(crate) fn sweep(
     root: &Path,
     objects: &Objects,
-    (held, known): (&[Named], &mut Known),
+    (held, known): (&[Sourced], &mut Known),
 ) -> Result<usize> {
-    let docs = fs::read_dir(root.join("docs"))?
-        .map(|entry| entry.map(|e| e.file_name()))
-        .collect::<io::Result<Vec<_>>>()?;
-    let dirs: Vec<PathBuf> = docs
-        .iter()
-        .filter_map(|name| DocID::parse(name.to_str()?))
-        .map(|doc| {
-            root.join("docs")
-                .join(doc.to_string())
-        })
-        .collect();
-    let roots = dirs
-        .iter()
-        .map(|dir| reached(dir))
-        .collect::<Result<Vec<Vec<Named>>>>()?;
-    let chains = dirs
+    let roots = Roots::read(root, held)?;
+    let chains = roots
+        .dirs
         .iter()
         .map(|dir| unpushed(dir, objects))
         .collect::<Result<Vec<Vec<Hash>>>>()?;
-    let mut keep = follow(
-        (objects, known),
-        roots
-            .into_iter()
-            .flatten()
-            .chain(held.iter().copied())
-            .collect(),
-    )?;
+    let mut keep = roots.follow((objects, known), None)?;
     keep.extend(chains.into_iter().flatten());
     let gone: Vec<Hash> = objects
         .list()?
@@ -90,40 +219,106 @@ pub(crate) fn sweep(
         .collect();
     gone.iter()
         .try_for_each(|hash| objects.remove(hash))?;
-    known.retain(|tree, _| keep.contains(tree));
+    known
+        .trees
+        .retain(|tree, _| keep.contains(tree));
+    known
+        .heads
+        .retain(|head, _| keep.contains(head));
     Ok(gone.len())
 }
 
-/// What the document in `dir` reaches directly: its latest checkpoint, its
-/// minted versions, and what its journal's records since name. A folder
-/// without refs is no document yet, and one without an entry has minted
-/// nothing.
-fn reached(dir: &Path) -> Result<Vec<Named>> {
+/// The bytes each of `docs` would free, were its content on the server
+/// alone: those of what nothing else under `root`, nor `held`, then reaches.
+pub(crate) fn weigh(
+    root: &Path,
+    objects: &Objects,
+    (held, known): (&[Sourced], &mut Known),
+    docs: &[DocID],
+) -> Result<Vec<(DocID, u64)>> {
+    let roots = Roots::read(root, held)?;
+    let whole = roots.follow((objects, known), None)?;
+    let sizes = whole
+        .into_iter()
+        .map(|hash| Ok((hash, size(&objects.path(&hash))?)))
+        .collect::<Result<Vec<(Hash, u64)>>>()?;
+    docs.iter()
+        .map(|doc| {
+            let left = roots.follow((objects, known), Some(*doc))?;
+            let freed = sizes
+                .iter()
+                .filter(|(hash, _)| !left.contains(hash))
+                .map(|(_, size)| size)
+                .sum();
+            Ok((*doc, freed))
+        })
+        .collect()
+}
+
+/// The versions that links of the documents under `root` stamp, those of
+/// documents whose content is on the server alone included, each with the
+/// document it is a version of; only what `docs` stamp, if any are given.
+pub(crate) fn stamped(
+    root: &Path,
+    known: (&Objects, &mut Known),
+    docs: Option<&[DocID]>,
+) -> Result<HashSet<(DocID, Hash)>> {
+    Roots::read(root, &[])?.stamps(known, docs)
+}
+
+/// What `from` reaches in `objects`, itself included: following checkpoints
+/// to their trees and trees to what they name, as `known` remembers it, or
+/// as reading them tells it, but not on from the versions of documents that
+/// are `gone`. A missing object reaches nothing.
+fn reach(
+    (objects, known): (&Objects, &mut Known),
+    from: Vec<Sourced>,
+    gone: impl Fn(DocID) -> bool,
+) -> Result<HashSet<Sourced>> {
+    let mut seen = HashSet::new();
+    let mut work = from;
+    while let Some(next) = work.pop() {
+        let (source, named) = next;
+        if !seen.insert(next) || source.is_some_and(&gone) {
+            continue;
+        }
+        let Named::Head(head) = named else {
+            continue;
+        };
+        let Some(tree) = known.tree(objects, head)? else {
+            continue;
+        };
+        seen.insert((None, Named::File(tree)));
+        work.extend(known.names(objects, tree)?);
+    }
+    Ok(seen)
+}
+
+/// What the document in `dir`, whose entry is `meta`, reaches directly: its
+/// latest checkpoint, its minted versions, and what its journal's records
+/// since name. A folder without refs is no document yet, and one without an
+/// entry has minted nothing.
+fn reached(dir: &Path, meta: Option<&Meta>) -> Result<Vec<Sourced>> {
     let Some(refs) = stored::<Refs>(&dir.join("refs"))? else {
         return Ok(Vec::new());
     };
-    let meta = stored::<Meta>(&dir.join("meta"))?;
-    if meta
-        .as_ref()
-        .is_some_and(Meta::unread)
-    {
+    if meta.is_some_and(Meta::unread) {
         bail!(
             "{} has versions this build cannot read.",
             dir.display()
         );
     }
-    let mints = meta
-        .map(|meta| meta.mints)
-        .unwrap_or_default();
+    let mints = meta.map_or(&[][..], |meta| &meta.mints);
     let (records, _) = Journal::replay(&dir.join("journal"), refs.seq)?;
     let journaled = records
         .iter()
         .filter_map(|(_, bytes)| open::<Edit>(bytes).ok())
         .flat_map(|edit| named(&edit));
     Ok(mints
-        .into_iter()
-        .map(|mint| Named::Head(mint.head))
-        .chain([Named::Head(refs.head)])
+        .iter()
+        .map(|mint| mint.head)
+        .chain([refs.head])
+        .map(|head| (None, Named::Head(head)))
         .chain(journaled)
         .collect())
 }
@@ -148,40 +343,6 @@ fn unpushed(dir: &Path, objects: &Objects) -> Result<Vec<Hash>> {
         .collect::<Result<_, _>>()?)
 }
 
-/// Every object `roots` reach in `objects`, following checkpoints to their
-/// trees and trees to what they name, as `known` remembers it of trees read
-/// before, or as reading them tells it. A missing object reaches nothing.
-fn follow(
-    (objects, known): (&Objects, &mut Known),
-    mut roots: Vec<Named>,
-) -> Result<HashSet<Hash>> {
-    let mut keep = HashSet::new();
-    while let Some(next) = roots.pop() {
-        let (Named::Head(hash) | Named::File(hash)) = next;
-        if !keep.insert(hash) {
-            continue;
-        }
-        let Named::Head(head) = next else {
-            continue;
-        };
-        let Some(head) = read::<Head>(objects, &head)? else {
-            continue;
-        };
-        keep.insert(head.tree);
-        if let Some(named) = known.get(&head.tree) {
-            roots.extend(named.iter().copied());
-            continue;
-        }
-        let Some(tree) = read::<Tree>(objects, &head.tree)? else {
-            continue;
-        };
-        let named = tree.named();
-        roots.extend(named.iter().copied());
-        known.insert(head.tree, named);
-    }
-    Ok(keep)
-}
-
 /// The object `hash` names, if it is stored.
 fn read<T: Object>(objects: &Objects, hash: &Hash) -> Result<Option<T>> {
     match objects.read(hash) {
@@ -191,11 +352,19 @@ fn read<T: Object>(objects: &Objects, hash: &Hash) -> Result<Option<T>> {
     }
 }
 
+/// The bytes the file at `path` takes, or none if there is no such file.
+fn size(path: &Path) -> io::Result<u64> {
+    match fs::metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
+        read => Ok(read?.len()),
+    }
+}
+
 /// What the trees an edit inserts, and the bodies it sets, name.
-fn named(edit: &Edit) -> Vec<Named> {
+fn named(edit: &Edit) -> Vec<Sourced> {
     match edit {
-        Edit::Insert { tree, .. } => tree.named(),
-        Edit::Set { body, .. } => body.named(),
+        Edit::Insert { tree, .. } => tree.sourced(),
+        Edit::Set { id, body } => Tree::leaf(*id, body.clone()).sourced(),
         Edit::Batch(edits) => edits
             .iter()
             .flat_map(named)

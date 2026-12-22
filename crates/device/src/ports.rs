@@ -37,7 +37,10 @@ use stepanova_core::wire::NOT_PAIRED;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 
+use tiny_skia::Pixmap;
+
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fs;
 use std::panic;
 use std::panic::AssertUnwindSafe;
@@ -80,6 +83,7 @@ use crate::ui::geom::Point;
 use crate::ui::ink::Nib;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
+use crate::ui::scene::Picture;
 use crate::ui::viewport::Viewport;
 
 pub(crate) use crate::store::docs::Loaded;
@@ -90,6 +94,12 @@ pub(crate) use crate::store::docs::Minting;
 const PATIENCE: Duration = Duration::from_secs(10);
 /// What a question asked aside says when its thread failed.
 const FAILED: &str = "The device failed to ask.";
+
+/* TYPE ALIASES */
+
+/// How a document coming back from the server went: well; or why it did not
+/// come, and whether it is tried again.
+pub(crate) type Landed = Result<(), (String, bool)>;
 
 /* ENUMERATIONS */
 
@@ -121,6 +131,8 @@ pub(crate) enum Report {
     /// The server restored a document, or changed its entry, which is now
     /// this.
     Filed(DocID, Box<Meta>),
+    /// A document came back from the server, or it did not.
+    Landed(DocID, Landed),
     /// The agent is done with a question: where its job ended.
     Answered(Asked, JobState),
     /// Whether a question waits for the version it was sent from to reach
@@ -442,6 +454,39 @@ impl Ports {
     /// the store could tell.
     pub(crate) fn waiting(&self) -> Option<usize> {
         self.ask(Task::Waiting)
+    }
+
+    /// The documents that may be unloaded, and the bytes each would free.
+    pub(crate) fn spare(&self) -> HashMap<DocID, u64> {
+        self.ask(Task::Spare)
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
+    }
+
+    /// Lets go of the content of `doc`, keeping `cover` as its preview;
+    /// nothing if the server does not hold all of it.
+    pub(crate) fn unload(
+        &self,
+        doc: DocID,
+        cover: Option<Vec<u8>>,
+    ) -> Option<()> {
+        self.ask(|reply| Task::Unload { reply, cover, doc })
+    }
+
+    /// Has `doc`, whose content is on the server alone, come back once that
+    /// is in reach, if `wanted`, or stay there.
+    pub(crate) fn want(&self, doc: DocID, wanted: bool) {
+        self.keep(Task::Want { doc, wanted });
+        self.back(Command::Fetch);
+    }
+
+    /// The preview kept of `doc`, whose content is on the server alone.
+    pub(crate) fn cover(&self, doc: DocID) -> Option<Picture> {
+        let png = self.ask(|reply| Task::Cover { reply, doc })?;
+        Pixmap::decode_png(&png)
+            .ok()
+            .map(Picture::new)
     }
 
     /// Deletes `doc` for good.

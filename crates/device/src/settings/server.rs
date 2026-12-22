@@ -103,9 +103,11 @@ pub(crate) enum Pairing {
 /// pairing goes, whether the server is in reach, or why not, whether a
 /// sync asked for is under way, how many documents wait to be sent, and
 /// the server's version and when the device last synced with it, if it
-/// has, and what the last sync left behind, if anything.
+/// has, what the last sync left behind, if anything, and how many
+/// documents have their content on the server alone.
 pub(crate) struct Server {
     synced: Option<(Option<String>, String, String)>,
+    pub(crate) away: usize,
     paired: Option<Bond>,
     undo: Option<Bond>,
     addresses: Vec<Address>,
@@ -153,6 +155,7 @@ impl Server {
             said: None,
             undo: None,
             chosen: 0,
+            away: 0,
             addresses,
             paired,
         }
@@ -436,7 +439,7 @@ impl Server {
 
     /// The server paired with, at `address`, from `y` down to `right`:
     /// when the device last synced with it, Sync now, its address and
-    /// fingerprint, and Unpair.
+    /// fingerprint, and Unpair, with what would be out of reach after.
     fn connected<I>(
         &self,
         scene: &mut Scene<I>,
@@ -509,6 +512,16 @@ impl Server {
             (LEFT, low + 8),
             "Unpair",
         );
+        let noun = match self.away {
+            0 => return,
+            1 => "1 document is".to_owned(),
+            n => format!("{n} documents are"),
+        };
+        let told = format!(
+            "{noun} only on this server, and won't open while unpaired."
+        );
+        let at = Area::sized(LEFT, low + 95, right - LEFT, 31);
+        widget::text(scene, pane, at, &told, CAPTION, TEXT_SECONDARY);
     }
 }
 

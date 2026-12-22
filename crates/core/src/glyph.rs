@@ -40,6 +40,7 @@ use crate::geom::Place;
 use crate::geom::Point;
 use crate::geom::Rect;
 use crate::geom::Sp;
+use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::path::Span;
 use crate::portal::Portal;
@@ -58,6 +59,11 @@ pub const PRESSURE: u16 = u16::MAX;
 const PAGES: u64 = 1 << 63;
 const DEPTH: u8 = 64;
 const PLACE: u16 = 2;
+
+/* TYPE ALIASES */
+
+/// A stored object, and the document it is a version of, if a link says so.
+pub type Sourced = (Option<DocID>, Named);
 
 /* ENUMERATIONS */
 
@@ -384,6 +390,26 @@ impl Tree {
                 self.kids
                     .iter()
                     .flat_map(Tree::named),
+            )
+            .collect()
+    }
+
+    /// Every stored object the glyphs of the tree name, each with the
+    /// document it is a version of, if a link stamps it.
+    pub fn sourced(&self) -> Vec<Sourced> {
+        let source = self
+            .body
+            .portal()
+            .filter(|portal| portal.linked)
+            .map(|portal| portal.origin.path.doc);
+        self.body
+            .named()
+            .into_iter()
+            .map(|named| (source, named))
+            .chain(
+                self.kids
+                    .iter()
+                    .flat_map(Tree::sourced),
             )
             .collect()
     }

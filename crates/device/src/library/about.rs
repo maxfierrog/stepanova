@@ -13,6 +13,7 @@
 use std::hash::Hash;
 
 use stepanova_core::hash::DocID;
+use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 
@@ -225,8 +226,17 @@ fn place(size: (i32, i32), thumb: Area, lines: usize) -> Area {
 
 /// What the card says of a document: its kind and size, then its dates.
 pub(crate) fn facts(meta: &Meta) -> [String; 2] {
-    let kind = format!("{} · On device", kind(meta));
+    let kind = format!("{} · {}", kind(meta), home(meta));
     [kind, dates(meta)]
+}
+
+/// Where a document's content is.
+pub(crate) fn home(meta: &Meta) -> &'static str {
+    match meta.home {
+        Home::Wanted => "Coming from the server",
+        Home::Device => "On device",
+        Home::Server => "On server",
+    }
 }
 
 /// When a document was made and last opened.
@@ -240,14 +250,17 @@ pub(crate) fn dates(meta: &Meta) -> String {
 }
 
 /// A document in one line, for a list: its kind and size, and when it
-/// was made.
+/// was made, or that its content is elsewhere.
 pub(crate) fn summary(meta: &Meta) -> String {
-    format!(
-        "{} · {} {}",
-        kind(meta),
-        made(meta),
-        day(meta.created)
-    )
+    match meta.home {
+        Home::Device => {
+            let made = made(meta);
+            format!("{} · {made} {}", kind(meta), day(meta.created))
+        },
+        Home::Server | Home::Wanted => {
+            format!("{} · {}", kind(meta), home(meta))
+        },
+    }
 }
 
 /// How a document came to be: added, for a file, or created, for a note
@@ -257,6 +270,11 @@ pub(crate) fn made(meta: &Meta) -> &'static str {
         Root::Session | Root::Canvas => "Created",
         Root::Pdf => "Added",
     }
+}
+
+/// A document's kind and size, and when it was last opened.
+pub(crate) fn idle(meta: &Meta) -> String {
+    format!("{} · Opened {}", kind(meta), day(meta.opened))
 }
 
 /// A document's kind, and how many pages or turns it has.

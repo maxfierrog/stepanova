@@ -1,14 +1,17 @@
 //! # Select Module
 //!
 //! Multiselect in the library: the selection, and the bar of staged toggles
-//! floating at the bottom ("N selected | Hide Lock Delete | Done"). A toggle
+//! floating at the bottom ("N selected | Hide Lock Unload Delete | Done"). A toggle
 //! shows the desired end state: it starts on only if every selected document
 //! already has that state, selecting more resets the starting state of the
-//! toggles left untouched, and an untouched toggle changes nothing. Delete
-//! greys out the other toggles while on. Done applies them all at once, and
+//! toggles left untouched, and an untouched toggle changes nothing. Unload
+//! frees the room a document takes on the tablet, and leaves it in the
+//! library and on the server; turned off, it has the document come back.
+//! Delete removes it from both, and greys out the other toggles while on. Done applies them all at once, and
 //! the floater that follows offers Undo.
 
 use stepanova_core::hash::DocID;
+use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 
 use std::collections::BTreeSet;
@@ -24,7 +27,12 @@ use crate::ui::widget::Slot;
 
 /* CONSTANTS */
 
-const ACTIONS: [Action; 3] = [Action::Hide, Action::Lock, Action::Delete];
+const ACTIONS: [Action; 4] = [
+    Action::Hide,
+    Action::Lock,
+    Action::Unload,
+    Action::Delete,
+];
 const BAR: i32 = 96;
 const FLOAT: i32 = 88;
 
@@ -34,6 +42,7 @@ const FLOAT: i32 = 88;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Action {
     Delete,
+    Unload,
     Hide,
     Lock,
 }
@@ -56,12 +65,13 @@ pub(crate) enum Id {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Selection {
     docs: BTreeSet<DocID>,
-    toggles: [Toggle; 3],
+    toggles: [Toggle; 4],
 }
 
 /// What Done changes: a flag set or cleared everywhere, or left alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Batch {
+    pub(crate) unload: Option<bool>,
     pub(crate) hide: Option<bool>,
     pub(crate) lock: Option<bool>,
     pub(crate) delete: bool,
@@ -81,11 +91,17 @@ impl Selection {
     /// A selection of `doc`, its toggles starting in its state.
     pub(crate) fn new(doc: DocID, catalog: &Catalog) -> Self {
         let mut selection = Self {
-            toggles: [Toggle::default(); 3],
+            toggles: [Toggle::default(); 4],
             docs: BTreeSet::from([doc]),
         };
         selection.refresh(catalog);
         selection
+    }
+
+    /// Whether the toggle for `action` is on.
+    #[cfg(test)]
+    pub(crate) fn on(&self, action: Action) -> bool {
+        self.toggles[slot(action)].on
     }
 
     /// Whether `doc` is selected.
@@ -129,6 +145,7 @@ impl Selection {
         };
         Batch {
             delete: change(Action::Delete).unwrap_or(false),
+            unload: change(Action::Unload),
             hide: change(Action::Hide),
             lock: change(Action::Lock),
         }
@@ -136,14 +153,11 @@ impl Selection {
 }
 
 impl Batch {
-    /// What the batch did to `count` documents, in words.
-    pub(crate) fn summary(&self, count: usize) -> String {
-        let noun = match count {
-            1 => "1 document".to_owned(),
-            n => format!("{n} documents"),
-        };
+    /// What the batch did to `count` documents, in words, but for unloading
+    /// them; nothing if that is all it did.
+    pub(crate) fn summary(&self, count: usize) -> Option<String> {
         let deeds: Vec<&str> = match self.delete {
-            true => vec!["deleted"],
+            true => vec!["deleted everywhere"],
             false => [
                 self.hide
                     .map(|on| if on { "hidden" } else { "unhidden" }),
@@ -154,7 +168,16 @@ impl Batch {
             .flatten()
             .collect(),
         };
-        format!("{noun} {}", deeds.join(", "))
+        let noun = counted(count);
+        (!deeds.is_empty()).then(|| format!("{noun} {}", deeds.join(", ")))
+    }
+}
+
+/// `count` documents, in words.
+pub(crate) fn counted(count: usize) -> String {
+    match count {
+        1 => "1 document".to_owned(),
+        n => format!("{n} documents"),
     }
 }
 
@@ -237,13 +260,19 @@ impl Selection {
         action == Action::Delete || !self.toggles[slot(Action::Delete)].on
     }
 
-    fn refresh(&mut self, catalog: &Catalog) {
+    /// Has the toggles left untouched show what the documents selected are.
+    pub(crate) fn refresh(&mut self, catalog: &Catalog) {
         let all = |flag: fn(&Meta) -> bool| {
             self.docs
                 .iter()
                 .all(|doc| catalog.get(*doc).is_some_and(flag))
         };
-        let starts = [all(|m| m.hidden), all(|m| m.locked), false];
+        let starts = [
+            all(|m| m.hidden),
+            all(|m| m.locked),
+            all(|m| m.home == Home::Server),
+            false,
+        ];
         self.toggles
             .iter_mut()
             .zip(starts)
@@ -256,6 +285,7 @@ impl Action {
     fn word(self) -> &'static str {
         match self {
             Action::Delete => "Delete",
+            Action::Unload => "Unload",
             Action::Hide => "Hide",
             Action::Lock => "Lock",
         }
@@ -264,7 +294,8 @@ impl Action {
 
 fn slot(action: Action) -> usize {
     match action {
-        Action::Delete => 2,
+        Action::Delete => 3,
+        Action::Unload => 2,
         Action::Hide => 0,
         Action::Lock => 1,
     }
@@ -297,6 +328,7 @@ mod test {
             Batch {
                 hide: None,
                 lock: None,
+                unload: None,
                 delete: false
             }
         );
@@ -317,7 +349,10 @@ mod test {
         sel.tap(Action::Lock);
         let batch = sel.batch();
         assert!(batch.delete && batch.lock.is_none());
-        assert_eq!(batch.summary(1), "1 document deleted");
+        assert_eq!(
+            batch.summary(1).as_deref(),
+            Some("1 document deleted everywhere")
+        );
     }
 
     #[test]
@@ -325,9 +360,11 @@ mod test {
         let batch = Batch {
             hide: Some(true),
             lock: Some(false),
-            delete: false,
+            ..Batch::default()
         };
-        assert_eq!(batch.summary(3), "3 documents hidden, unlocked");
+        let summary = batch.summary(3);
+        let says = "3 documents hidden, unlocked";
+        assert_eq!(summary.as_deref(), Some(says));
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //!   at, and the checkpoint the server last acknowledged
 //! - `docs/<doc>/meta`: the document's catalog entry
 //! - `docs/<doc>/journal/`: the edits since that checkpoint
+//! - `docs/<doc>/cover`: the preview of one whose content is on the server
 //! - `buffer` and `profile`: the selection buffer and the device's settings
 //! - `bond` and `cursor`: the server to back up to, and how far its feed
 //!   was pulled
@@ -38,6 +39,7 @@ use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Pdf;
+use stepanova_core::glyph::Sourced;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
@@ -59,6 +61,7 @@ use stepanova_core::version::Refs;
 use stepanova_core::version::Semver;
 use thiserror::Error;
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -87,8 +90,10 @@ use crate::os::map::map;
 use crate::os::random::fresh;
 use crate::ports::Report;
 use crate::store::asks::Questions;
+use crate::store::away::Wanted;
 use crate::store::backup::Acked;
 use crate::store::backup::Bond;
+use crate::store::backup::Kept;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
 use crate::store::backup::discard;
@@ -125,6 +130,35 @@ pub(crate) enum Task {
         next: u64,
         doc: DocID,
     },
+    /// Has a document whose content is on the server alone come back once
+    /// that is in reach, if wanted, or stay there.
+    Want { doc: DocID, wanted: bool },
+    /// Lets go of the content of a document the server holds whole, keeping
+    /// `cover`, a PNG, as its preview, and answers on `reply` once it has,
+    /// or with nothing if the server has yet to take any of it.
+    Unload {
+        reply: Reply<()>,
+        cover: Option<Vec<u8>>,
+        doc: DocID,
+    },
+    /// Stores the objects fetched for a document to come back, answering on
+    /// `reply` with whether it is still wanted.
+    Land {
+        reply: Reply<bool>,
+        objects: Vec<(Hash, Kept)>,
+        doc: DocID,
+    },
+    /// Answers on `reply` with the preview kept of a document whose content
+    /// is on the server alone.
+    Cover { reply: Reply<Vec<u8>>, doc: DocID },
+    /// Answers on the reply with the documents that may be unloaded, and
+    /// the bytes each would free.
+    Spare(Reply<Vec<(DocID, u64)>>),
+    /// Answers on the reply with the documents to come back.
+    Wanted(Reply<Vec<Wanted>>),
+    /// Answers on the reply with the documents whose content is on the
+    /// server alone.
+    Away(Reply<BTreeSet<DocID>>),
     /// Writes a new document holding `tree`, handing out ids from `next`,
     /// and its catalog entry, answering on `reply` once it is written, or
     /// with nothing if it could not be.
@@ -303,15 +337,15 @@ pub(crate) struct Minting {
 
 /// The store.
 pub(crate) struct Store {
-    journals: HashMap<DocID, Journal>,
+    pub(super) journals: HashMap<DocID, Journal>,
     blocked: HashSet<DocID>,
     pub(super) objects: Objects,
     device: DeviceID,
-    known: Known,
+    pub(super) known: Known,
     pub(super) holds: HashMap<Hash, Vec<Named>>,
     telling: Option<Sender<Report>>,
-    held: Vec<Named>,
-    untidy: bool,
+    held: Vec<Sourced>,
+    pub(super) untidy: bool,
     epoch: u64,
     pub(super) root: PathBuf,
     _lock: File,
@@ -365,7 +399,7 @@ impl Store {
             epoch: 0,
             holds: HashMap::new(),
             held: Vec::new(),
-            known: Known::new(),
+            known: Known::default(),
             _lock: lock,
             objects,
             device,
@@ -394,7 +428,7 @@ impl Store {
 
     /// `meta`, the entry of `doc`, with its turns counted if it is a
     /// session's kept before they were.
-    fn counted(&self, doc: DocID, meta: Meta) -> Meta {
+    pub(super) fn counted(&self, doc: DocID, meta: Meta) -> Meta {
         if meta.root != Root::Session || meta.count.is_some() {
             return meta;
         }
@@ -530,7 +564,7 @@ impl Store {
                     let swept = catch_unwind(AssertUnwindSafe(|| self.tidy()));
                     if swept.is_err() {
                         say!("store: a sweep panicked");
-                        self.known = Known::new();
+                        self.known = Known::default();
                     }
                     continue;
                 },
@@ -563,7 +597,8 @@ impl Store {
 
 impl Store {
     /// What the store takes of its disk.
-    fn footprint(&self) -> Result<Footprint> {
+    fn footprint(&mut self) -> Result<Footprint> {
+        self.tidy();
         let disk = device::disk(&self.root)
             .context("The disk's space cannot be read.")?;
         let documents = ["objects", "docs"]
@@ -601,6 +636,19 @@ impl Store {
                 next,
                 doc,
             } => reply.send(self.fork(doc, &meta, tree, next)),
+            Task::Unload { reply, cover, doc } => {
+                reply.send(self.unload(doc, cover))
+            },
+            Task::Land {
+                reply,
+                objects,
+                doc,
+            } => reply.send(self.land(doc, objects)),
+            Task::Want { doc, wanted } => self.want(doc, wanted),
+            Task::Cover { reply, doc } => reply.send(self.cover(doc)),
+            Task::Spare(reply) => reply.send(self.spare()),
+            Task::Wanted(reply) => reply.send(self.wanted()),
+            Task::Away(reply) => reply.send(Ok(self.away())),
             Task::Version { reply, head } => {
                 let version = self.version(head);
                 reply.send(version.with_context(|| format!("version {head}")))
@@ -678,7 +726,8 @@ impl Store {
             Task::Put { reply, bytes } => {
                 let put = self.objects.put(&bytes);
                 if let Ok(hash) = put {
-                    self.held.push(Named::File(hash));
+                    self.held
+                        .push((None, Named::File(hash)));
                 }
                 reply.send(put.map_err(Into::into))
             },
@@ -693,8 +742,10 @@ impl Store {
                 Ok(())
             },
             Task::Sync(_, task) => {
-                if let Task::Pull { pulled, .. } = *task {
-                    discard(pulled.objects);
+                match *task {
+                    Task::Pull { pulled, .. } => discard(pulled.objects),
+                    Task::Land { objects, .. } => discard(objects),
+                    _ => {},
                 }
                 Ok(())
             },
@@ -872,6 +923,9 @@ impl Store {
         if self.blocked.contains(&doc) {
             bail!("Document {doc} needs a checkpoint before more records.");
         }
+        if !self.journals.contains_key(&doc) {
+            self.here(doc)?;
+        }
         let dir = self.dir(doc).join("journal");
         let record = sealed(edit)?;
         let appended = self
@@ -898,6 +952,7 @@ impl Store {
         let Refs {
             head: parent, base, ..
         } = self.refs(doc)?;
+        self.here(doc)?;
         let head = self.head(Some(parent), &tree, next)?;
         self.journals
             .entry(doc)
@@ -917,6 +972,7 @@ impl Store {
 
     fn load(&mut self, doc: DocID) -> Result<Loaded> {
         let refs = self.refs(doc)?;
+        self.here(doc)?;
         let (content, fell) = self.newest(doc, refs.head)?;
         let mut loaded = Loaded {
             doc: content,
@@ -1121,20 +1177,25 @@ impl Store {
         Ok(replace(&self.root.join(name), lines.as_bytes())?)
     }
 
+    /// What sweeps keep apart from any document: the figures of answers yet
+    /// to be placed, and what the buffer's entries name.
+    pub(super) fn reserved(&self) -> Vec<Sourced> {
+        self.holds
+            .values()
+            .flatten()
+            .map(|named| (None, *named))
+            .chain(self.held.iter().copied())
+            .collect()
+    }
+
     /// Sweeps if anything may have come loose since the last sweep, saying
     /// what it swept or why it could not.
     fn tidy(&mut self) {
         if !mem::take(&mut self.untidy) {
             return;
         }
+        let held = self.reserved();
         let known = &mut self.known;
-        let held: Vec<Named> = self
-            .holds
-            .values()
-            .flatten()
-            .chain(&self.held)
-            .copied()
-            .collect();
         match gc::sweep(&self.root, &self.objects, (&held, known)) {
             Ok(0) => {},
             Ok(n) => say!("store: swept {n} old objects"),
@@ -1310,11 +1371,11 @@ pub(super) fn sealed<T: Object>(value: &T) -> Result<Vec<u8>> {
 }
 
 /// What the entries of `buffer` name, for sweeps to keep.
-fn named(buffer: &Buffer) -> Vec<Named> {
+fn named(buffer: &Buffer) -> Vec<Sourced> {
     buffer
         .entries
         .iter()
-        .flat_map(Tree::named)
+        .flat_map(Tree::sourced)
         .collect()
 }
 
@@ -1330,7 +1391,9 @@ mod test {
     use stepanova_core::wire::Address;
     use stepanova_core::wire::PROTOCOL;
 
+    use stepanova_core::link::Link;
     use stepanova_core::meta::Card;
+    use stepanova_core::meta::Home;
     use stepanova_core::meta::Synced;
 
     use stepanova_core::geom;
@@ -1341,6 +1404,7 @@ mod test {
     use stepanova_core::session::Turn;
 
     use crate::store::asks::ASKING;
+    use crate::store::backup::Acked;
     use crate::store::backup::Kept;
     use crate::store::backup::Pulled;
     use crate::store::backup::merged;
@@ -1746,7 +1810,7 @@ mod test {
             buffer,
             "kept across a restart"
         );
-        assert_eq!(store.held, vec![Named::File(held)]);
+        assert_eq!(store.held, vec![(None, Named::File(held))]);
     }
 
     /// A tree naming file `png`: a raster showing it.
@@ -1898,7 +1962,7 @@ mod test {
         store
             .point(doc, &Refs { base, ..refs })
             .unwrap();
-        let mut known = HashMap::new();
+        let mut known = Known::default();
         gc::sweep(dir.path(), &store.objects, (&[], &mut known)).unwrap();
         let head: Head = open(
             &store
@@ -2059,6 +2123,281 @@ mod test {
         );
         drop(tasks);
         worker.join().unwrap();
+    }
+
+    /// Has the server take all `store` would push of `doc`.
+    fn acked(store: &mut Store, doc: DocID) {
+        let outbox = store
+            .outbox(doc)
+            .unwrap()
+            .expect("something to push");
+        let mints = outbox.sent + outbox.mints.len() as u32;
+        let acked = Acked {
+            card: outbox.card.map(|(card, _)| card),
+            head: Some(outbox.head),
+            mints,
+        };
+        store.pushed(doc, acked).unwrap();
+        assert_eq!(store.outbox(doc).unwrap(), None);
+    }
+
+    /// Every object of `store`, by its name.
+    fn stored(store: &Store) -> Vec<(Hash, Kept)> {
+        let hashes = store.objects.list().unwrap();
+        hashes
+            .into_iter()
+            .map(|hash| {
+                let bytes = store.objects.read(&hash).unwrap();
+                (hash, Kept::Held(bytes))
+            })
+            .collect()
+    }
+
+    /// The entry of `doc`, as the library lists it.
+    fn listed(store: &Store, doc: DocID) -> Meta {
+        store
+            .catalog()
+            .into_iter()
+            .find(|(id, _)| *id == doc)
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn a_document_unloaded_leaves_all_but_its_entry_and_comes_back_whole() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let file = b"%PDF-1.4 a big book";
+        let doc = store
+            .import(file, &meta())
+            .unwrap();
+        assert!(
+            store.spare().unwrap().is_empty(),
+            "never backed up"
+        );
+        assert!(store.unload(doc, None).is_err());
+        assert!(store.load(doc).is_ok(), "and nothing let go of");
+        acked(&mut store, doc);
+        let spare = store.spare().unwrap();
+        assert_eq!(spare.len(), 1);
+        assert!(spare[0].1 >= file.len() as u64, "{spare:?}");
+        let content = store.load(doc).unwrap().doc.tree();
+        let server = stored(&store);
+        store
+            .unload(doc, Some(b"a preview".to_vec()))
+            .unwrap();
+        store.tidy();
+        assert_eq!(store.objects.list().unwrap(), Vec::new());
+        drop(store);
+        let mut store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.cover(doc).unwrap(), b"a preview");
+        assert_eq!(listed(&store, doc).home, Home::Server);
+        assert!(store.load(doc).is_err(), "nothing to open");
+        assert!(
+            store.refs(doc).is_ok(),
+            "nor is it taken for damaged"
+        );
+        assert_eq!(store.waiting(), 0);
+        assert_eq!(store.wanted().unwrap(), Vec::new());
+        store.want(doc, true).unwrap();
+        let wanted = store.wanted().unwrap();
+        let head = store.refs(doc).unwrap().head;
+        assert_eq!(wanted[0].heads, BTreeSet::from([head]));
+        assert!(store.land(doc, server).unwrap());
+        assert_eq!(listed(&store, doc).home, Home::Device);
+        assert_eq!(store.load(doc).unwrap().doc.tree(), content);
+        store.tidy();
+        assert!(store.load(doc).is_ok(), "and it is kept");
+    }
+
+    #[test]
+    fn a_document_wanted_no_longer_is_not_stored_as_it_comes() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let doc = store
+            .import(b"%PDF-1.4", &meta())
+            .unwrap();
+        acked(&mut store, doc);
+        let server = stored(&store);
+        store.unload(doc, None).unwrap();
+        store.tidy();
+        store.want(doc, true).unwrap();
+        store.want(doc, false).unwrap();
+        assert!(!store.land(doc, server).unwrap());
+        assert_eq!(store.objects.list().unwrap(), Vec::new());
+        assert_eq!(listed(&store, doc).home, Home::Server);
+    }
+
+    #[test]
+    fn an_edit_not_backed_up_keeps_its_note_on_the_tablet() {
+        let (_dir, mut store, doc) = noted();
+        acked(&mut store, doc);
+        assert_eq!(store.spare().unwrap().len(), 1);
+        let mut live = Doc::new(Body::Canvas);
+        let edit = wrote(&mut live, 50);
+        store
+            .journal(doc, 1, &edit)
+            .unwrap();
+        assert!(store.spare().unwrap().is_empty());
+        assert!(store.unload(doc, None).is_err());
+        store.task(checkpoint(doc, &live, 1));
+        assert!(store.unload(doc, None).is_err());
+        acked(&mut store, doc);
+        store.unload(doc, None).unwrap();
+        let more = insert(&live, 90);
+        assert!(
+            store
+                .journal(doc, 2, &more)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_entry_changed_while_its_content_is_away_is_pushed_alone() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let doc = store
+            .import(b"%PDF-1.4", &meta())
+            .unwrap();
+        acked(&mut store, doc);
+        store.unload(doc, None).unwrap();
+        store.tidy();
+        store.task(Task::Entry {
+            changes: vec![Change::Title("Renamed".into())],
+            doc,
+        });
+        assert_eq!(store.waiting(), 1);
+        let outbox = store.outbox(doc).unwrap().unwrap();
+        assert_eq!(outbox.card.unwrap().0.title, "Renamed");
+        assert_eq!(outbox.hashes, Vec::new());
+        acked(&mut store, doc);
+        assert_eq!(store.waiting(), 0);
+    }
+
+    #[test]
+    fn a_pull_leaves_the_content_of_a_document_away_on_the_server() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let doc = store
+            .import(b"%PDF-1.4", &meta())
+            .unwrap();
+        acked(&mut store, doc);
+        store.unload(doc, None).unwrap();
+        store.tidy();
+        let head = Hash::of(b"as another tablet left it");
+        let card = Card {
+            title: "Theirs".into(),
+            ..meta().card()
+        };
+        let pulled = Pulled {
+            card: Some(card),
+            head: Some(head),
+            ..Pulled::default()
+        };
+        let taken = store
+            .pull(doc, pulled)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (taken.title.as_str(), taken.home),
+            ("Theirs", Home::Server)
+        );
+        store.want(doc, true).unwrap();
+        let wanted = store.wanted().unwrap();
+        assert_eq!(wanted[0].heads, BTreeSet::from([head]));
+        assert_eq!(store.outbox(doc).unwrap(), None);
+    }
+
+    #[test]
+    fn a_link_to_a_document_does_not_keep_its_file_once_it_is_unloaded() {
+        let (_dir, mut store, note) = noted();
+        let file = b"%PDF-1.4 a big book";
+        let book = store
+            .import(file, &meta())
+            .unwrap();
+        acked(&mut store, book);
+        let head = store.refs(book).unwrap().head;
+        let origin = Origin {
+            version: Stamped {
+                number: Semver::next(None, Bump::Minor),
+                head,
+            },
+            cite: "Book".into(),
+            path: Path {
+                chain: Vec::new(),
+                sel: Selector::Whole,
+                doc: book,
+            },
+            when: Stamp(1),
+        };
+        let mask = vec![geom::Shape::Lasso(vec![
+            geom::Point::new(Sp(0), Sp(0)),
+            geom::Point::new(Sp(900), Sp(0)),
+            geom::Point::new(Sp(900), Sp(900)),
+        ])];
+        let portal = Portal {
+            taken: Print::new([0; 32]),
+            form: Form::Region,
+            linked: true,
+            mask,
+            origin,
+        };
+        let body = Body::Portal(Box::new(portal));
+        let mut live = Doc::new(Body::Canvas);
+        let edit = Edit::Insert {
+            tree: Tree {
+                kids: vec![Tree::leaf(GlyphID(2), Body::Snap)],
+                ..Tree::leaf(GlyphID(1), body)
+            },
+            parent: GlyphID::ROOT,
+            at: 0,
+        };
+        live.apply(&edit).unwrap();
+        store.task(checkpoint(note, &live, 1));
+        let links = Link::all(&live);
+        assert_eq!(links.len(), 1);
+        let entry = store.entry(note).unwrap();
+        store
+            .file(note, &Meta { links, ..entry })
+            .unwrap();
+        let spare = store.spare().unwrap();
+        assert!(
+            spare.is_empty(),
+            "the note's link is not backed up"
+        );
+        acked(&mut store, note);
+        let freed = store.spare().unwrap();
+        let freed = freed
+            .iter()
+            .find(|(doc, _)| *doc == book);
+        assert!(freed.unwrap().1 >= file.len() as u64, "{freed:?}");
+        let server = stored(&store);
+        store.unload(book, None).unwrap();
+        store.tidy();
+        assert!(!store.objects.has(&Hash::of(file)));
+        assert!(!store.objects.has(&head));
+        assert_eq!(
+            store
+                .load(note)
+                .unwrap()
+                .doc
+                .tree(),
+            live.tree()
+        );
+        wrote(&mut live, 40);
+        store.task(checkpoint(note, &live, 2));
+        assert!(
+            store
+                .outbox(note)
+                .unwrap()
+                .is_some()
+        );
+        store.want(book, true).unwrap();
+        let wanted = store.wanted().unwrap();
+        assert_eq!(wanted[0].stamps, BTreeSet::from([head]));
+        assert!(store.land(book, server).unwrap());
+        store.tidy();
+        assert!(store.objects.has(&Hash::of(file)));
     }
 
     #[test]

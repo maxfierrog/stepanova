@@ -4,7 +4,7 @@
 //! so far, the multiselect in progress, and what Undo would restore after
 //! Done. Hidden documents stay in the catalog but off the grid, which shows
 //! the newest opened first, in the sections the person divided it into.
-//! Deleting waits until Undo is gone. With one document selected, the About
+//! Deleting and unloading wait until Undo is gone. With one document selected, the About
 //! card can open over the grid, and the bar hides while it is open. The
 //! library has screens: search, then its pages, and, unless there are as
 //! many as may be, an empty one, which becomes a page once a section is
@@ -17,12 +17,15 @@
 use derive_more::From;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Change;
+use stepanova_core::meta::Home;
+use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
 use stepanova_core::profile::Open;
 use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Order;
 use stepanova_core::shelves::Page;
 use stepanova_core::shelves::Section;
+use stepanova_core::version::Stamp;
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -51,11 +54,13 @@ use crate::library::search::Search;
 use crate::library::select;
 use crate::library::select::Batch;
 use crate::library::select::Selection;
+use crate::os::device::volume;
 use crate::ports::Arrival;
 use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::ports::Query;
+use crate::settings::panes::Idle;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
@@ -82,6 +87,10 @@ use crate::ui::widget;
 
 /* CONSTANTS */
 
+/// A day, in milliseconds.
+const DAY: i64 = 86_400_000;
+/// The fewest bytes a document is suggested to be unloaded for.
+const LEAST: u64 = 100_000;
 const INDICATOR: i32 = 88;
 const FOOT: i32 = 28;
 const PAD: i32 = 40;
@@ -117,6 +126,8 @@ pub(crate) struct Shelf {
     select: Option<Selection>,
     failed: HashSet<DocID>,
     pub(crate) spared: HashSet<DocID>,
+    /// Whether a document is waited for, which the foot of the screen says.
+    pub(crate) awaits: bool,
     about: Option<Opened>,
     undo: Option<Undo>,
     search: Search,
@@ -135,10 +146,12 @@ struct Preview {
 }
 
 /// What Undo restores after Done: the selection with its toggles, the
-/// entries as they were, and the documents deleted only once Undo is gone.
+/// entries as they were, and the documents deleted or unloaded only once
+/// Undo is gone.
 struct Undo {
     before: Vec<(DocID, Meta)>,
     selection: Selection,
+    unloaded: Vec<DocID>,
     deleted: Vec<DocID>,
     summary: String,
 }
@@ -183,6 +196,7 @@ impl Shelf {
             select: None,
             failed: HashSet::new(),
             spared: HashSet::new(),
+            awaits: false,
             search: Search::default(),
             about: None,
             undo: None,
@@ -263,7 +277,7 @@ impl Shelf {
         thumbs: Open,
     ) {
         let hidden = self.pages.unhides();
-        let missing: Vec<(DocID, Meta)> = self
+        let missing: Vec<DocID> = self
             .catalog
             .recent()
             .iter()
@@ -273,39 +287,53 @@ impl Shelf {
                     .iter()
                     .filter(|_| hidden),
             )
-            .filter(|(doc, _)| {
-                let drawn = self.previews.contains_key(doc);
-                let skip =
-                    self.failed.contains(doc) || self.spared.contains(doc);
-                !drawn && !skip
-            })
-            .cloned()
+            .map(|(doc, _)| *doc)
             .collect();
         missing
             .into_iter()
-            .for_each(|(doc, meta)| {
-                let last = match thumbs {
-                    Open::Last => meta.last,
-                    Open::First => None,
-                };
+            .for_each(|doc| self.develop(doc, ports, size.0, thumbs));
+    }
+
+    /// Draws the preview of `doc`, unless there is one or it cannot be, on
+    /// a screen `width` wide, showing what `thumbs` says: from its content,
+    /// or as kept, if that is on the server alone.
+    pub(crate) fn develop(
+        &mut self,
+        doc: DocID,
+        ports: &Ports,
+        width: i32,
+        thumbs: Open,
+    ) {
+        let skip = self.previews.contains_key(&doc)
+            || self.failed.contains(&doc)
+            || self.spared.contains(&doc);
+        let Some(meta) = self
+            .catalog
+            .get(doc)
+            .filter(|_| !skip)
+        else {
+            return;
+        };
+        let last = match thumbs {
+            Open::Last => meta.last,
+            Open::First => None,
+        };
+        let picture = match meta.home {
+            Home::Server | Home::Wanted => ports.cover(doc),
+            Home::Device => {
                 ports.covering(Some(doc));
-                let picture = ports.load(doc).and_then(|loaded| {
-                    let mut paper = Paper::of(&loaded.doc, ports)?;
-                    let view = paper.start(last, size.0);
-                    let mut note = paper.note(loaded.doc, view);
-                    note.develop(ports);
-                    paper.develop(ports);
-                    paper.cover(&note, size.0)
-                });
+                let picture = sketch(doc, last, ports, width);
                 ports.covering(None);
-                match picture {
-                    Some(picture) => {
-                        self.previews
-                            .insert(doc, Preview::of(picture));
-                    },
-                    None => drop(self.failed.insert(doc)),
-                }
-            });
+                picture
+            },
+        };
+        match picture {
+            Some(picture) => {
+                self.previews
+                    .insert(doc, Preview::of(picture));
+            },
+            None => drop(self.failed.insert(doc)),
+        }
     }
 
     /// Applies a tap on the library's widgets on a `size` screen.
@@ -597,19 +625,109 @@ impl Shelf {
         self.catalog.recent().len()
     }
 
-    /// Lets go of Undo, deleting for good what Done deleted.
-    /// Returns the documents deleted.
-    pub(crate) fn forget(&mut self, ports: &Ports) -> Vec<DocID> {
-        let Some(undo) = self.undo.take() else {
-            return Vec::new();
+    /// Whether the content of `doc` is on the server alone.
+    pub(crate) fn away(&self, doc: DocID) -> bool {
+        self.catalog
+            .get(doc)
+            .is_some_and(|meta| meta.home != Home::Device)
+    }
+
+    /// How many documents have their content on the server alone.
+    pub(crate) fn unloaded(&self) -> usize {
+        self.docs()
+            .into_iter()
+            .filter(|doc| self.away(*doc))
+            .count()
+    }
+
+    /// Takes the content of `docs` as being at `home`.
+    pub(crate) fn house(&mut self, docs: &[DocID], home: Home) {
+        self.catalog
+            .change(docs, |meta| meta.home = home);
+        docs.iter().for_each(|doc| {
+            self.failed.remove(doc);
+        });
+        if let Some(selection) = &mut self.select {
+            selection.refresh(&self.catalog);
+        }
+    }
+
+    /// Unloads `doc`, keeping its preview. Returns whether it could be: the
+    /// server may have yet to take some of it.
+    pub(crate) fn unload(&mut self, doc: DocID, ports: &Ports) -> bool {
+        let cover = self
+            .previews
+            .get(&doc)
+            .and_then(|preview| {
+                preview
+                    .full
+                    .pixmap()
+                    .encode_png()
+                    .ok()
+            });
+        let done = ports.unload(doc, cover).is_some();
+        let home = match done {
+            true => Home::Server,
+            false => Home::Device,
         };
+        self.house(&[doc], home);
+        done
+    }
+
+    /// The documents unloading would free most of the room taken for
+    /// nothing, first the one that does best: the bytes each would free, as
+    /// `spare` says, times the days it was left unopened before `now`. The
+    /// one open, `but`, and those that would free next to nothing are left
+    /// out.
+    pub(crate) fn idle(
+        &self,
+        spare: &HashMap<DocID, u64>,
+        but: Option<DocID>,
+        now: Stamp,
+    ) -> Vec<Idle> {
+        let mut idle: Vec<(i128, Idle)> = spare
+            .iter()
+            .filter(|(doc, freed)| **freed >= LEAST && Some(**doc) != but)
+            .filter_map(|(doc, freed)| {
+                let meta = self.catalog.get(*doc)?;
+                let left = (now.0 - meta.opened.0).max(0) / DAY + 1;
+                let rank = i128::from(*freed) * i128::from(left);
+                Some((
+                    rank,
+                    Idle {
+                        title: meta.title.clone(),
+                        facts: about::idle(meta),
+                        home: meta.home,
+                        freed: *freed,
+                        doc: *doc,
+                    },
+                ))
+            })
+            .collect();
+        idle.sort_by_key(|(rank, idle)| (Reverse(*rank), idle.doc));
+        idle.into_iter()
+            .map(|(_, idle)| idle)
+            .collect()
+    }
+
+    /// Lets go of Undo, deleting and unloading for good what Done did.
+    /// Returns the documents deleted, and those unloaded.
+    pub(crate) fn forget(&mut self, ports: &Ports) -> (Vec<DocID>, Vec<DocID>) {
+        let Some(undo) = self.undo.take() else {
+            return Default::default();
+        };
+        let unloaded = undo
+            .unloaded
+            .into_iter()
+            .filter(|doc| self.unload(*doc, ports))
+            .collect();
         undo.deleted
             .iter()
             .for_each(|doc| {
                 self.previews.remove(doc);
                 ports.delete(*doc);
             });
-        undo.deleted
+        (undo.deleted, unloaded)
     }
 
     /// Adds the current screen, then the multiselect bar, Undo, or the
@@ -653,7 +771,10 @@ impl Shelf {
             },
         }
         let typing = self.screen == 0 && self.search.typing();
-        let busy = typing || self.select.is_some() || self.about.is_some();
+        let busy = typing
+            || self.awaits
+            || self.select.is_some()
+            || self.about.is_some();
         if let Some(undo) = &self.undo {
             select::undo(scene, size, &undo.summary);
         } else if !busy {
@@ -872,12 +993,77 @@ impl Shelf {
             .map(|(doc, meta)| (doc, flags(meta, batch)))
             .filter(|(_, changes)| !changes.is_empty())
             .for_each(|(doc, changes)| ports.change(doc, changes));
+        let (unloaded, says) = self.place(&chosen, batch.unload, ports);
+        let summary: Vec<String> = batch
+            .summary(chosen.len())
+            .into_iter()
+            .chain(says)
+            .collect();
         self.undo = Some(Undo {
-            summary: batch.summary(chosen.len()),
+            summary: summary.join(" · "),
             selection,
+            unloaded,
             deleted,
             before,
         });
+    }
+
+    /// Marks as unloaded those of `chosen` that can be, if `unload`, or has
+    /// those that were come back, if not. Returns those to unload once Undo
+    /// is gone, and what is to be said of it all.
+    fn place(
+        &mut self,
+        chosen: &[DocID],
+        unload: Option<bool>,
+        ports: &Ports,
+    ) -> (Vec<DocID>, Vec<String>) {
+        let Some(unload) = unload else {
+            return Default::default();
+        };
+        let (away, here): (Vec<DocID>, Vec<DocID>) = chosen
+            .iter()
+            .partition(|doc| self.away(**doc));
+        away.iter()
+            .for_each(|doc| ports.want(*doc, !unload));
+        if !unload {
+            self.house(&away, Home::Wanted);
+            let says = format!("{} coming back", select::counted(away.len()));
+            return (Vec::new(), vec![says]);
+        }
+        let coming = away
+            .iter()
+            .filter_map(|doc| self.catalog.get(*doc))
+            .filter(|meta| meta.home == Home::Wanted)
+            .count();
+        self.house(&away, Home::Server);
+        let spare = ports.spare();
+        let (ready, late): (Vec<DocID>, Vec<DocID>) = here
+            .into_iter()
+            .partition(|doc| spare.contains_key(doc));
+        self.house(&ready, Home::Server);
+        let freed: u64 = ready
+            .iter()
+            .filter_map(|doc| spare.get(doc))
+            .sum();
+        let done = (!ready.is_empty()).then(|| {
+            let count = select::counted(ready.len());
+            format!("{count} unloaded, {} freed", volume(freed))
+        });
+        let left = (coming > 0)
+            .then(|| format!("{} left on the server", select::counted(coming)));
+        let not = (!late.is_empty()).then(|| {
+            format!(
+                "{} not on the server yet",
+                select::counted(late.len())
+            )
+        });
+        (
+            ready,
+            done.into_iter()
+                .chain(left)
+                .chain(not)
+                .collect(),
+        )
     }
 
     fn revert(&mut self, ports: &Ports) {
@@ -887,7 +1073,16 @@ impl Shelf {
         let batch = undo.selection.batch();
         undo.before
             .into_iter()
-            .for_each(|(doc, meta)| {
+            .for_each(|(doc, mut meta)| {
+                let came = self
+                    .catalog
+                    .get(doc)
+                    .map(|meta| meta.home);
+                match (meta.home, came) {
+                    (Home::Device, _) | (_, None) => {},
+                    (_, Some(Home::Device)) => meta.home = Home::Device,
+                    (was, _) => ports.want(doc, was == Home::Wanted),
+                }
                 if !undo.deleted.contains(&doc) {
                     ports.change(doc, flags(&meta, batch));
                 }
@@ -1068,6 +1263,23 @@ fn flags(meta: &Meta, batch: Batch) -> Vec<Change> {
         .into_iter()
         .chain(locked)
         .collect()
+}
+
+/// The preview of `doc` drawn from its content, on a screen `width` wide:
+/// where it was left, if `last` says, or its first page or screen.
+fn sketch(
+    doc: DocID,
+    last: Option<Last>,
+    ports: &Ports,
+    width: i32,
+) -> Option<Picture> {
+    let loaded = ports.load(doc)?;
+    let mut paper = Paper::of(&loaded.doc, ports)?;
+    let view = paper.start(last, width);
+    let mut note = paper.note(loaded.doc, view);
+    note.develop(ports);
+    paper.develop(ports);
+    paper.cover(&note, width)
 }
 
 #[cfg(test)]
@@ -1348,6 +1560,151 @@ mod test {
         );
         shelf.tap(follow, &ports, SIDEWAYS);
         assert_eq!(shelf.pages(), before);
+    }
+
+    /// Answers `tasks` as a store that may unload `spare`, and keeps their
+    /// names: what is unloaded, and what is wanted or not.
+    fn stocked(
+        tasks: Receiver<Task>,
+        spare: Vec<(DocID, u64)>,
+    ) -> Receiver<(DocID, Option<bool>)> {
+        let (told, heard) = channel();
+        thread::spawn(move || {
+            tasks
+                .iter()
+                .for_each(|task| match task {
+                    Task::Spare(reply) => {
+                        drop(reply.send(Ok(spare.clone())));
+                    },
+                    Task::Want { doc, wanted } => {
+                        let _ = told.send((doc, Some(wanted)));
+                    },
+                    Task::Unload { reply, doc, .. } => {
+                        let _ = told.send((doc, None));
+                        drop(reply.send(Ok(())));
+                    },
+                    _ => {},
+                });
+        });
+        heard
+    }
+
+    /// Chooses `DOC`, taps `action`, and is done.
+    fn chose(shelf: &mut Shelf, action: Action, ports: &Ports) {
+        shelf.press(DOC);
+        shelf.choose(select::Id::Toggle(action), ports);
+        shelf.choose(select::Id::Done, ports);
+    }
+
+    #[test]
+    fn unloading_waits_until_undo_is_gone_and_is_taken_back_by_it() {
+        let (mut shelf, ports, tasks) = shelf();
+        let heard = stocked(tasks, vec![(DOC, 14_000_000)]);
+        chose(&mut shelf, Action::Unload, &ports);
+        assert!(shelf.away(DOC), "shown as unloaded at once");
+        assert_eq!(shelf.shown(), 1, "and still in the library");
+        let says = &shelf
+            .undo
+            .as_ref()
+            .unwrap()
+            .summary;
+        assert_eq!(says, "1 document unloaded, 14 MB freed");
+        shelf.choose(select::Id::Undo, &ports);
+        assert!(!shelf.away(DOC) && heard.try_recv().is_err());
+        shelf.choose(select::Id::Done, &ports);
+        let (gone, unloaded) = shelf.forget(&ports);
+        assert_eq!((gone, unloaded), (Vec::new(), vec![DOC]));
+        assert_eq!(heard.try_recv(), Ok((DOC, None)));
+    }
+
+    #[test]
+    fn what_the_server_lacks_is_not_unloaded_and_the_bar_says_so() {
+        let (mut shelf, ports, tasks) = shelf();
+        let _heard = stocked(tasks, Vec::new());
+        chose(&mut shelf, Action::Unload, &ports);
+        assert!(!shelf.away(DOC));
+        let says = &shelf
+            .undo
+            .as_ref()
+            .unwrap()
+            .summary;
+        assert_eq!(says, "1 document not on the server yet");
+        assert_eq!(shelf.forget(&ports), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn unload_turned_off_has_a_document_come_back() {
+        let (mut shelf, ports, tasks) = shelf();
+        let heard = stocked(tasks, Vec::new());
+        shelf.house(&[DOC], Home::Server);
+        chose(&mut shelf, Action::Unload, &ports);
+        let home = |shelf: &Shelf| {
+            shelf
+                .catalog
+                .get(DOC)
+                .unwrap()
+                .home
+        };
+        assert_eq!(home(&shelf), Home::Wanted);
+        assert_eq!(heard.recv(), Ok((DOC, Some(true))));
+        shelf.house(&[DOC], Home::Device);
+        shelf.choose(select::Id::Undo, &ports);
+        assert_eq!(home(&shelf), Home::Device, "it came meanwhile");
+    }
+
+    #[test]
+    fn a_document_coming_back_can_be_left_on_the_server_after_all() {
+        let (mut shelf, ports, tasks) = shelf();
+        let heard = stocked(tasks, Vec::new());
+        shelf.house(&[DOC], Home::Wanted);
+        chose(&mut shelf, Action::Unload, &ports);
+        assert_eq!(heard.recv(), Ok((DOC, Some(false))));
+        let undo = shelf.undo.as_ref().unwrap();
+        assert_eq!(undo.summary, "1 document left on the server");
+        shelf.press(DOC);
+        let on = |shelf: &Shelf| {
+            let select = shelf.select.as_ref().unwrap();
+            select.on(Action::Unload)
+        };
+        assert!(on(&shelf));
+        shelf.house(&[DOC], Home::Device);
+        assert!(!on(&shelf), "it came back while it was chosen");
+    }
+
+    #[test]
+    fn storage_suggests_the_biggest_left_the_longest_first() {
+        let day = 86_400_000;
+        let entry = |n: u8, days: i64| {
+            let opened = Stamp(day * (100 - days));
+            (
+                DocID::new([n; 16]),
+                Meta::new(format!("Book {n}"), opened),
+            )
+        };
+        let shelf = Shelf::new(vec![
+            entry(1, 1),
+            entry(2, 40),
+            entry(3, 2),
+            entry(4, 90),
+            entry(5, 90),
+        ]);
+        let spare = [
+            (1, 3_000_000),
+            (2, 2_000_000),
+            (3, 90_000_000),
+            (4, 50_000),
+            (5, 80_000_000),
+        ]
+        .map(|(n, freed)| (DocID::new([n; 16]), freed));
+        let open = Some(DocID::new([5; 16]));
+        let now = Stamp(day * 100);
+        let idle = shelf.idle(&HashMap::from(spare), open, now);
+        let titles: Vec<&str> = idle
+            .iter()
+            .map(|idle| idle.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Book 3", "Book 2", "Book 1"]);
+        assert_eq!(idle[0].freed, 90_000_000);
     }
 
     #[test]

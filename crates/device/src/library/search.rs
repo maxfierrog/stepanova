@@ -259,7 +259,7 @@ impl Search {
         let asked = self
             .content
             .as_ref()
-            .filter(|content| !content.query.is_empty());
+            .filter(|content| content.query == self.query.text.trim());
         match (self.query.is_empty(), asked) {
             (true, _) => self.recents(scene, list),
             (false, Some(content)) => content.view(scene, list, catalog),
@@ -718,6 +718,42 @@ mod test {
             .expect("the match shows");
         assert_eq!(scene.hit(at), Some(Id::Hit(0)));
         assert_eq!(search.tap(Id::Hit(0)), Some(Chosen::Place(path)));
+    }
+
+    #[test]
+    fn a_new_query_offline_finds_titles_not_old_content() {
+        let catalog = catalog();
+        let mut search = Search::default();
+        search.link(true);
+        search.tap(Id::Content);
+        typed(&mut search, "outer");
+        search.tap(Id::Key(Key::Action));
+        let path = Path {
+            chain: vec![GlyphID::page(4)],
+            sel: Selector::Whole,
+            doc: catalog[0].0,
+        };
+        let hit = Hit {
+            snippet: "the outer measure".into(),
+            marks: vec![(4, 9)],
+            path,
+        };
+        search.found("outer", Ok(vec![hit]));
+        search.link(false);
+        search.tap(Id::Content);
+        search.tap(Id::Clear);
+        typed(&mut search, "reading");
+        let mut scene: Scene<Id> = Scene::new();
+        search.view(&mut scene, (1620, 2160), &catalog, |_| None);
+        assert!(
+            scene.find(Id::Hit(0)).is_none(),
+            "the old content shows"
+        );
+        assert!(
+            scene
+                .find(Id::Result(catalog[1].0))
+                .is_some()
+        );
     }
 
     #[test]

@@ -826,6 +826,21 @@ mod test {
     }
 
     #[test]
+    fn keyboard_gaps_do_not_exit() {
+        let mut settings = Settings::new(Profile::default());
+        settings.choose(Group::Server);
+        settings
+            .server()
+            .tap(server::Id::Address(1));
+        let mut scene: Scene<Both> = Scene::new();
+        settings.view(&mut scene, (1620, 2160), &facts());
+        let exit = Some(Both::Side(sidebar::Id::Exit));
+        let hit = |x, y| scene.hit(Point::new(x, y));
+        assert_ne!(hit(100, 2018), exit, "between the period and 123");
+        assert_ne!(hit(256, 2040), exit, "between 123 and the colon");
+    }
+
+    #[test]
     fn display_holds_the_light_row_and_the_clock() {
         let settings = Settings::new(Profile::default());
         let mut scene: Scene<Both> = Scene::new();

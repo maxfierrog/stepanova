@@ -24,6 +24,7 @@ use std::fmt;
 use std::fs::File;
 use std::panic;
 use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -804,19 +805,18 @@ impl Mirror {
         let Response::Feed { items, next } = self.remote.ask(request)? else {
             bail!("The server sent no feed.");
         };
-        let taken: Vec<(DocID, Result<Option<Meta>>)> = latest(items)
+        let fell = latest(items)
             .into_iter()
             .filter(|(_, latest)| !latest.deleted)
-            .map(|(doc, latest)| (doc, self.take(doc, latest)))
-            .collect();
-        let cut = taken
-            .iter()
-            .any(|(_, taken)| matches!(taken, Err(e) if lost(e)));
-        taken
-            .into_iter()
-            .for_each(|(doc, taken)| self.filed(doc, taken));
-        if cut {
-            bail!("The server was lost while pulling.");
+            .find_map(|(doc, latest)| match self.take(doc, latest) {
+                Err(e) if fatal(&e) => Some(e),
+                taken => {
+                    self.filed(doc, taken);
+                    None
+                },
+            });
+        if let Some(e) = fell {
+            return Err(e);
         }
         if next != *cursor {
             *cursor = next;
@@ -924,8 +924,7 @@ impl Mirror {
         self.lacks(files)?
             .into_iter()
             .try_for_each(|file| {
-                let mut body = self.remote.stream(file)?;
-                let staged = objects.stage(file, &mut body)?;
+                let staged = self.staged(file, objects)?;
                 fetched.insert(file, Kept::Staged(staged));
                 anyhow::Ok(())
             })?;
@@ -936,8 +935,25 @@ impl Mirror {
             .collect();
         self.lacks(linked)?
             .into_iter()
-            .for_each(|linked| drop(self.shown(linked, objects, fetched)));
+            .try_for_each(|linked| {
+                match self.shown(linked, objects, fetched) {
+                    Err(e) if fatal(&e) => Err(e),
+                    _ => Ok(()),
+                }
+            })?;
         Ok(tree)
+    }
+
+    /// Streams file `file` from the server into `objects`: where it is
+    /// staged. Fails as the server lost only if reading it failed.
+    fn staged(&self, file: Hash, objects: &Objects) -> Result<PathBuf> {
+        let mut body = self.remote.stream(file)?;
+        objects
+            .stage(file, &mut body)
+            .map_err(|e| match body.cut() {
+                true => e.into(),
+                false => anyhow!("{file} cannot be staged: {e}"),
+            })
     }
 
     /// The page count of book `media`, read from where `fetched` staged
@@ -1163,6 +1179,8 @@ pub(crate) fn query(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use std::os::unix::fs::PermissionsExt;
 
     use crate::os::net::UNTRUSTED;
 
@@ -2687,6 +2705,71 @@ mod test {
         assert!(
             pushed.is_err(),
             "the push is dropped, never tried again"
+        );
+    }
+
+    #[test]
+    fn a_file_the_device_cannot_stage_is_not_the_server_lost() {
+        let dir = scratch("unstaged");
+        let (_service, base) = served(&dir.join("server"));
+        let (tasks, device, keeper) = kept(&dir.join("device"));
+        let (doc, _) = written(&tasks, "Book", letter(2));
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        let (tasks, other, keeper) = kept(&dir.join("other"));
+        let tmp = dir
+            .join("other")
+            .join("objects")
+            .join("tmp");
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o555)).unwrap();
+        let mirror = mirrored(&base, &tasks, other);
+        let mut cursor = 0;
+        let pulled = passed(&mirror, &[Command::Pull], &mut cursor);
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(pulled.is_ok(), "{pulled:?}");
+        assert_ne!(
+            cursor, 0,
+            "passed over, not fetched again every poll"
+        );
+    }
+
+    #[test]
+    fn a_server_lost_midway_through_a_pull_fails_the_pass() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let doc = DocID::new([7; 16]);
+        let head = Hash::of(b"a head the server never sends");
+        thread::spawn(move || {
+            let ours = Hello::ours(DeviceID::new([9; 16]), SOURCE);
+            let items = vec![Item::Head { doc, head }];
+            let answers = [
+                Response::Hello(ours),
+                Response::Feed { items, next: 1 },
+            ];
+            listener
+                .incoming()
+                .map_while(Result::ok)
+                .zip(answers)
+                .for_each(|(stream, response)| {
+                    answer(&stream, &seal(&Message::Response(response)));
+                });
+        });
+        let dir = scratch("lostpull");
+        let (tasks, device, keeper) = kept(&dir);
+        let mirror = mirrored(&plain(address), &tasks, device);
+        let mut cursor = 0;
+        let pulled = passed(&mirror, &[Command::Pull], &mut cursor);
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(
+            pulled.is_err(),
+            "the pass went through: {pulled:?}"
         );
     }
 

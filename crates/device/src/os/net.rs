@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::error;
 use std::fmt;
 use std::io;
+use std::io::ErrorKind;
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -83,6 +84,13 @@ pub(crate) struct Remote {
     agent: Agent,
     base: String,
     key: Key,
+}
+
+/// An object's bytes as the server sends them, read as they arrive, and
+/// whether reading them failed: the server lost, not the device.
+pub(crate) struct Body {
+    reader: Box<dyn Read + Send>,
+    cut: bool,
 }
 
 /// Why the server refused a request, and when it is worth sending again.
@@ -204,14 +212,15 @@ impl Remote {
 
     /// Object `hash`, as the server sends it, to read as it arrives: the
     /// reader checks nothing (see `Objects::stage`).
-    pub(crate) fn stream(&self, hash: Hash) -> Result<impl Read + use<>> {
+    pub(crate) fn stream(&self, hash: Hash) -> Result<Body> {
         let url = format!("{}{OBJECTS}{hash}", self.base);
         let reply = self
             .bearing(self.agent.get(&url))
             .call();
-        Ok(reply
+        let reader = reply
             .map_err(|e| self.failed(denied(e)))?
-            .into_reader())
+            .into_reader();
+        Ok(Body { reader, cut: false })
     }
 
     /// Object `hash`, refused unless its bytes are that object.
@@ -260,6 +269,23 @@ impl Remote {
             },
             None => request,
         }
+    }
+}
+
+impl Body {
+    /// Whether reading the bytes failed.
+    pub(crate) fn cut(&self) -> bool {
+        self.cut
+    }
+}
+
+impl Read for Body {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let read = self.reader.read(bytes);
+        self.cut |= read
+            .as_ref()
+            .is_err_and(|e| e.kind() != ErrorKind::Interrupted);
+        read
     }
 }
 

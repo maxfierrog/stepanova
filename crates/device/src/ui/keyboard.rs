@@ -64,6 +64,8 @@ pub(crate) enum Key {
     Space,
     /// The screen's action, such as Search.
     Action,
+    /// The board around the keys: types nothing.
+    Board,
 }
 
 /// What a press did to the line of text.
@@ -125,6 +127,7 @@ impl Keyboard {
                 Typed::Nothing
             },
             Key::Action => Typed::Done,
+            Key::Board => Typed::Nothing,
         }
     }
 
@@ -142,8 +145,9 @@ impl Keyboard {
         let top = size.1 - HEIGHT;
         let board = Area::sized(0, top, size.0, HEIGHT);
         let paper = Look::fill(PAPER, 0.0);
-        let id = wrap(Key::Space);
+        let id = wrap(Key::Board);
         scene.push(id, board, paper);
+        scene.target(id, board);
         scene.hole(board);
         let rule = Look::fill(LINE_DEFAULT, 0.0);
         scene.push(id, Area::sized(0, top, size.0, RULE), rule);
@@ -243,6 +247,7 @@ impl Keyboard {
             Key::Digits => ("123".to_owned(), BODY),
             Key::Space => ("space".to_owned(), BODY),
             Key::Action => (action.to_owned(), BODY_STRONG),
+            Key::Board => (String::new(), BODY),
         };
         scene.push(
             id,

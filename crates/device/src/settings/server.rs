@@ -205,6 +205,7 @@ impl Server {
             Id::Undo => {
                 let (address, token) = self.undo.take()?;
                 self.paired = Some((address.clone(), token.clone()));
+                self.typing.rest();
                 Some(Pairing::Undo { address, token })
             },
             Id::Sync => Some(Pairing::Sync),
@@ -220,6 +221,7 @@ impl Server {
             Ok(paired) => {
                 (self.said, self.undo) = (None, None);
                 self.paired = Some(paired);
+                self.typing.rest();
             },
             Err(why) => self.said = Some(why),
         }
@@ -258,6 +260,7 @@ impl Server {
         }
         let key = match key {
             Key::Char(c) if !c.is_ascii_alphabetic() => return None,
+            Key::Space => return None,
             Key::Char(_) if self.code.len() >= LENGTH => return None,
             key => key,
         };
@@ -574,6 +577,35 @@ mod test {
         server.tap(Id::Unpair);
         server.leave();
         assert_eq!(server.tap(Id::Undo), None, "not once left");
+    }
+
+    #[test]
+    fn a_code_typed_as_printed_is_sent_whole() {
+        let mut server = Server::new(None, None);
+        server.tap(Id::Address(0));
+        server.tap(Id::Code);
+        let keys = "KQM XAB".chars().map(|c| match c {
+            ' ' => Key::Space,
+            c => Key::Char(c),
+        });
+        let asked: Vec<Pairing> = keys
+            .filter_map(|key| server.tap(Id::Key(key)))
+            .collect();
+        let code = "KQMXAB".to_owned();
+        let address = usb();
+        assert_eq!(asked, [Pairing::Pair { address, code }]);
+    }
+
+    #[test]
+    fn undo_puts_the_keyboard_away() {
+        let mut server = Server::new(Some(usb()), Some("old".into()));
+        server.tap(Id::Unpair);
+        server.tap(Id::Code);
+        server.tap(Id::Undo);
+        assert!(
+            !server.typing.up(),
+            "the keyboard over the connected view"
+        );
     }
 
     #[test]

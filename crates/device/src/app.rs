@@ -392,6 +392,11 @@ impl App {
                 stroke,
                 &self.ports,
             )),
+            Report::Snap(seq, stroke) => Some(self.desk.snap(
+                seq,
+                stroke,
+                &self.ports,
+            )),
             Report::Input(Event::Tap(at)) | Report::Tap(at) => self.tap(at),
             Report::Input(Event::Pinch { from, to }) => self.pinch(from, to),
             Report::Input(Event::Pinching { from, to }) => {
@@ -808,7 +813,10 @@ impl App {
                 | Event::Pinch { .. }
                 | Event::Pinching { .. },
             ) => false,
-            Report::Stroke(..) | Report::Erase(_) | Report::Erased => true,
+            Report::Stroke(..)
+            | Report::Snap(..)
+            | Report::Erase(_)
+            | Report::Erased => true,
             Report::Input(Event::Swipe(_)) => true,
             Report::Rendered(_)
             | Report::Filed(..)

@@ -20,6 +20,8 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 use std::time::Instant;
 
+use stepanova_core::glyph::Stroke;
+
 use crate::os::display::Content;
 use crate::os::display::Display;
 use crate::os::display::Mode;
@@ -49,6 +51,10 @@ const FLUSH: Duration = Duration::from_millis(8);
 const IDLE: Duration = Duration::from_millis(50);
 const LATENCIES: usize = 100_000;
 const THRESHOLD: i32 = 40;
+/// How long the pen rests at the end of a stroke to snap it to a shape.
+const SNAP: Duration = Duration::from_millis(600);
+/// How far the pen may wander, in pixels, and still count as resting.
+const STILL: f64 = 8.0;
 /// How thick a landing outline is, in pixels.
 const EDGE: i32 = 2;
 
@@ -57,6 +63,8 @@ const EDGE: i32 = 2;
 /// What the pen's current contact with the panel is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Contact {
+    /// Down, its stroke finished by resting, until it lifts.
+    Held,
     Erase,
     Mark,
     Tap,
@@ -68,6 +76,7 @@ enum Contact {
 /// The panel, the stroke being written, and the strokes in flight.
 pub(crate) struct Screen {
     under: Vec<(Area, Vec<u32>)>,
+    rest: Option<(Point, Instant)>,
     pending: Vec<(u32, Ink)>,
     latencies: Vec<Duration>,
     oldest: Option<Sample>,
@@ -104,6 +113,7 @@ impl Screen {
             pending: Vec::new(),
             under: Vec::new(),
             holes: Vec::new(),
+            rest: None,
             stroke: None,
             oldest: None,
             lost: false,
@@ -136,7 +146,10 @@ impl Screen {
     fn next(&mut self, inputs: &Receiver<Input>) -> bool {
         let first = match inputs.recv_timeout(self.patience()) {
             Err(RecvTimeoutError::Disconnected) => return false,
-            Err(RecvTimeoutError::Timeout) => return true,
+            Err(RecvTimeoutError::Timeout) => {
+                self.hold();
+                return true;
+            },
             Ok(input) => input,
         };
         iter::once(first)
@@ -248,7 +261,7 @@ impl Screen {
         let down = sample.touching && sample.pressure > THRESHOLD;
         let here = Point::new(sample.x, sample.y);
         match (down, self.contact) {
-            (true, Contact::Tap) | (false, Contact::Up) => {},
+            (true, Contact::Tap | Contact::Held) | (false, Contact::Up) => {},
             (true, Contact::Erase) => self.erase(here),
             (true, Contact::Mark) => self.ink(sample),
             (true, Contact::Up) => self.land(sample),
@@ -293,6 +306,40 @@ impl Screen {
             .pixels()
             .segment(from, dot, op, &self.holes);
         self.dirty = self.dirty.join(area);
+        let moved = self
+            .rest
+            .is_none_or(|(at, _)| at.gap(here) > STILL);
+        if moved {
+            self.rest = Some((here, Instant::now()));
+        }
+        self.hold();
+    }
+
+    /// Finishes the stroke being written as one to snap to a shape once
+    /// the pen has rested on it long enough; the contact is then spent
+    /// until the pen lifts.
+    fn hold(&mut self) {
+        let rested = self
+            .rest
+            .is_some_and(|(_, since)| since.elapsed() >= SNAP);
+        if !rested || self.contact != Contact::Mark {
+            return;
+        }
+        self.contact = Contact::Held;
+        self.rest = None;
+        if let Some((seq, glyph)) = self.finish() {
+            self.tell(Report::Snap(seq, glyph));
+        }
+    }
+
+    /// The stroke being written, finished: numbered, and painted wet
+    /// until the app takes it.
+    fn finish(&mut self) -> Option<(u32, Stroke)> {
+        let ink = self.stroke.take()?;
+        let glyph = ink.glyph()?;
+        self.seq += 1;
+        self.pending.push((self.seq, ink));
+        Some((self.seq, glyph))
     }
 
     fn erase(&mut self, at: Point) {
@@ -304,15 +351,10 @@ impl Screen {
             self.tell(Report::Erased);
         }
         self.contact = Contact::Up;
-        let Some(ink) = self.stroke.take() else {
-            return;
-        };
-        let Some(glyph) = ink.glyph() else {
-            return;
-        };
-        self.seq += 1;
-        self.pending.push((self.seq, ink));
-        self.tell(Report::Stroke(self.seq, glyph));
+        self.rest = None;
+        if let Some((seq, glyph)) = self.finish() {
+            self.tell(Report::Stroke(seq, glyph));
+        }
     }
 
     fn tell(&mut self, report: Report) {

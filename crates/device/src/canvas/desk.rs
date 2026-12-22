@@ -58,6 +58,7 @@ use crate::canvas::sheet::Past;
 use crate::canvas::sheet::Sheet;
 use crate::canvas::sheet::Viewing;
 use crate::canvas::sheet::reach;
+use crate::canvas::snap;
 use crate::os::clock::ago;
 use crate::os::clock::stamp;
 use crate::overlay::destinations;
@@ -96,6 +97,10 @@ const BOX: i32 = 24;
 /// How far the button sending a failed question again keeps from the
 /// right of its sheet.
 const AGAIN: i32 = 24;
+
+/// The least a stroke snaps to a shape across, in pixels: about a
+/// centimetre, so a pause in writing never makes a letter a shape.
+const LEAST: i32 = 90;
 
 /// The height of the line saying a note cannot be saved, and how far down
 /// the screen it sits.
@@ -520,6 +525,28 @@ impl Desk {
                 (wet.join(placed), Class::Mark)
             },
         }
+    }
+
+    /// Takes a stroke finished by holding the pen still at its end: drawn
+    /// with the pen or the highlighter, as the shape it was meant as if it
+    /// is one, the wet stroke giving way to it; otherwise as it is.
+    pub(crate) fn snap(
+        &mut self,
+        seq: u32,
+        stroke: Stroke,
+        ports: &Ports,
+    ) -> (Area, Class) {
+        let view = self.sheet.note.view();
+        let wet = Shape::of(&stroke, &view).bounds;
+        let least =
+            view.sp(Point::new(LEAST, 0)).x - view.sp(Point::new(0, 0)).x;
+        let shapes = matches!(self.kit.held, Tool::Pen | Tool::Highlighter);
+        let shaped = snap::shape(&stroke, least).filter(|_| shapes);
+        let Some(shaped) = shaped else {
+            return self.retire(seq, stroke, ports);
+        };
+        let (area, _) = self.retire(seq, shaped, ports);
+        (area.join(wet), Class::Mark)
     }
 
     /// Takes `stroke` as the cutoff of the session turn it is drawn
@@ -1842,6 +1869,53 @@ pub(crate) mod test {
         ink.push(Point::new(x0, y0), 100);
         ink.push(Point::new(x1, y1), 100);
         ink.glyph().unwrap()
+    }
+
+    /// A stroke traced by hand through `points`, each side walked with a
+    /// wobble.
+    fn traced(desk: &Desk, points: &[(i32, i32)]) -> Stroke {
+        let mark = Mark::ink(Width::Medium, Color::Black);
+        let mut ink = Ink::new(mark, desk.sheet.note.view());
+        points.windows(2).for_each(|side| {
+            let ((x0, y0), (x1, y1)) = (side[0], side[1]);
+            (0..20).for_each(|n| {
+                let wobble = if n % 2 == 0 { 3 } else { -3 };
+                let x = x0 + (x1 - x0) * n / 20 + wobble;
+                let y = y0 + (y1 - y0) * n / 20;
+                ink.push(Point::new(x, y), 100);
+            });
+        });
+        ink.glyph().unwrap()
+    }
+
+    #[test]
+    fn a_stroke_held_at_its_end_is_stored_as_its_shape() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = Desk::new(Params::default());
+        desk.blank();
+        let corners = [
+            (300, 400),
+            (900, 410),
+            (905, 800),
+            (295, 795),
+            (300, 405),
+        ];
+        let shaped = desk.snap(1, traced(&desk, &corners), &ports);
+        let spots = |bodies: &[Body]| match bodies {
+            [Body::Stroke(stroke)] => stroke.spots().count(),
+            _ => panic!("one stroke: {bodies:?}"),
+        };
+        let bodies = inserted(desk.sheet.note.drain());
+        assert_eq!(spots(&bodies), 5, "four corners, closed");
+        assert_eq!(shaped.1, Class::Mark);
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Lasso));
+        desk.snap(2, traced(&desk, &corners), &ports);
+        let bodies = inserted(desk.sheet.note.drain());
+        assert!(
+            bodies.is_empty(),
+            "a lasso selects, and is no shape"
+        );
     }
 
     #[test]

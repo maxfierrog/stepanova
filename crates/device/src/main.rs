@@ -24,6 +24,7 @@ mod canvas {
     pub(crate) mod selection;
     pub(crate) mod session;
     pub(crate) mod sheet;
+    pub(crate) mod snap;
 }
 mod library {
     pub(crate) mod about;

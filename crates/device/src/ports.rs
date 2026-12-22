@@ -83,6 +83,9 @@ const FAILED: &str = "The device failed to ask.";
 pub(crate) enum Report {
     /// A finished stroke, numbered by the screen.
     Stroke(u32, Stroke),
+    /// A stroke finished by holding the pen still at its end, numbered by
+    /// the screen: to be taken as the shape it was meant as.
+    Snap(u32, Stroke),
     /// Something from the touchscreen or the buttons.
     Input(Event),
     /// The eraser touched the page here.

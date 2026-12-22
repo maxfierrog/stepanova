@@ -342,7 +342,8 @@ impl Server {
         y += 115;
         y = step(scene, (y, pane), 3, "Enter the code");
         self.boxes(scene, y + 8, pane);
-        let line = Area::sized(LEFT + INDENT, y + 141, right - LEFT, 36);
+        let line =
+            Area::sized(LEFT + INDENT, y + 141, right - LEFT - INDENT, 36);
         let said = self.said.as_deref().unwrap_or("");
         widget::text(scene, pane, line, said, BODY, TEXT_SECONDARY);
     }
@@ -531,9 +532,15 @@ where
     let at = Area::sized(LEFT + 92, y + 16, 900, 53);
     widget::text(scene, id, at, title, TITLE, TEXT_PRIMARY);
     widget::dot(scene, id, (LEFT + 92, y + 87), online);
-    let at = Area::sized(LEFT + 120, y + 77, 900, 36);
-    widget::text(scene, id, at, line, BODY, TEXT_SECONDARY);
-    y + 133
+    let lines = widget::wrap(line, BODY, 900, 2);
+    lines
+        .iter()
+        .zip(0..)
+        .for_each(|(line, n)| {
+            let at = Area::sized(LEFT + 120, y + 77 + 38 * n, 900, 36);
+            widget::text(scene, id, at, line, BODY, TEXT_SECONDARY);
+        });
+    y + 95 + 38 * lines.len().max(1) as i32
 }
 
 /// Step `n` of pairing, named `name`, from `y` down, as widget `id`;

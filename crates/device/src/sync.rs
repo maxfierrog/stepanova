@@ -1152,7 +1152,10 @@ pub(crate) fn greet(remote: &Remote, device: DeviceID) -> Result<(Hello, u16)> {
     let theirs = match remote.ask(Request::Hello(ours.clone())) {
         Ok(Response::Hello(theirs)) => theirs,
         Ok(other) => {
-            let why = format!("The server did not say hello: {other:?}");
+            say(format_args!(
+                "stepanova: sync: not a hello: {other:?}"
+            ));
+            let why = "The server did not say hello.".to_owned();
             return Err(Unheard(why).into());
         },
         Err(e) if lost(&e) || e.is::<Refused>() => return Err(e),

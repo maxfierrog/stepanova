@@ -83,6 +83,9 @@ use crate::ui::widget;
 
 /* CONSTANTS */
 
+/// Why the server's answer is of no use: not one this build expects.
+const UNEXPECTED: &str =
+    "The server gave an answer this build does not expect.";
 const TICK: Duration = Duration::from_secs(60);
 const MARGIN: (i32, i32) = (12, 10);
 const FINGERS: usize = 5;
@@ -660,7 +663,7 @@ impl App {
         answer: Result<Response, String>,
         key: Option<Hash>,
     ) -> Damage {
-        let unexpected = |other| format!("Unexpected answer: {other:?}");
+        let unexpected = |_| UNEXPECTED.to_owned();
         match (query, answer) {
             (Query::Search(query), answer) => {
                 let hits = match answer {

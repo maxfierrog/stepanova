@@ -1024,6 +1024,40 @@ fn tail(text: &str, kind: Type, room: i32) -> String {
         .map_or_else(|| "…".to_owned(), |at| cut(*at))
 }
 
+/// `text` broken at spaces into lines no wider than `width` in `kind`, at
+/// most `most` of them: the last ends with an ellipsis if text is left
+/// over, and a word wider than a line is left to the painter to cut.
+pub(crate) fn wrap(
+    text: &str,
+    kind: Type,
+    width: i32,
+    most: usize,
+) -> Vec<String> {
+    let lines = text.split_whitespace().fold(
+        Vec::new(),
+        |mut lines: Vec<String>, word| {
+            let joined = lines
+                .last()
+                .map(|line| format!("{line} {word}"))
+                .filter(|joined| measure(joined, kind) <= width);
+            match (joined, lines.last_mut()) {
+                (Some(joined), Some(line)) => *line = joined,
+                _ => lines.push(word.to_owned()),
+            }
+            lines
+        },
+    );
+    let over = lines.len() > most;
+    let mut kept: Vec<String> = lines
+        .into_iter()
+        .take(most)
+        .collect();
+    if let Some(last) = kept.last_mut().filter(|_| over) {
+        last.push('…');
+    }
+    kept
+}
+
 /// The width `text` takes in `kind`, in whole pixels.
 pub(crate) fn measure(text: &str, kind: Type) -> i32 {
     Line::measure(Face::Inter, text, kind.size, kind.weight).ceil() as i32
@@ -1196,6 +1230,22 @@ fn ring(color: u8, width: f32, radius: f32) -> Look {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn a_reason_wraps_at_spaces_to_the_lines_it_may_take() {
+        let why = "The server's key is not the one paired with; pair again \
+                   if it changed.";
+        let two = wrap(why, BODY, 900, 2);
+        assert_eq!(two.len(), 2, "{two:?}");
+        assert_eq!(two.join(" "), why, "nothing lost");
+        assert!(
+            two.iter()
+                .all(|line| measure(line, BODY) <= 900)
+        );
+        let one = wrap(why, BODY, 900, 1);
+        assert!(one[0].ends_with('…'), "{one:?}");
+        assert_eq!(wrap("Online", BODY, 900, 2), ["Online"]);
+    }
 
     use crate::ui::geom::Point;
 

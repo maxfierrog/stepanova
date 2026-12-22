@@ -43,6 +43,11 @@ const STAYS: u16 = 20;
 const LAMP: u16 = 22;
 const LOCKED: u16 = 24;
 const SHELVES: u16 = 26;
+const SLEEPS: u16 = 28;
+
+/// How many minutes left alone the tablet goes to sleep after, unless the
+/// person says otherwise.
+const IDLE: u16 = 20;
 
 /// How many steps the front light has.
 pub const STEPS: u8 = 10;
@@ -158,6 +163,9 @@ pub struct Settings {
     pub locked: Option<u8>,
     /// The front light.
     pub lamp: Lamp,
+    /// How many minutes left alone the tablet goes to sleep after; 0 for
+    /// never.
+    pub idle: u16,
 }
 
 /// The front light as the person set it.
@@ -184,6 +192,7 @@ impl Default for Settings {
             lamp: Lamp::default(),
             roams: true,
             locked: None,
+            idle: IDLE,
         }
     }
 }
@@ -275,6 +284,11 @@ impl Encode for Profile {
             false => ext.with(SHELVES, shelved(&self.shelves)),
             true => ext,
         };
+        let idle = self.settings.idle;
+        let ext = match idle == IDLE {
+            false => ext.with(SLEEPS, idle.to_le_bytes().to_vec()),
+            true => ext,
+        };
         w.put(&ext);
     }
 }
@@ -324,6 +338,10 @@ impl Decode for Profile {
                 },
                 _ => Lamp::default(),
             },
+            idle: match ext.get(SLEEPS) {
+                Some([low, high]) => u16::from_le_bytes([*low, *high]),
+                _ => IDLE,
+            },
             roams: ext.get(STAYS) != Some(&[1]),
             thumbs: choice(THUMBS, Open::First),
             open: choice(OPEN, Open::Last),
@@ -337,6 +355,7 @@ impl Decode for Profile {
             .without(TIER)
             .without(EFFORT)
             .without(LOCKED)
+            .without(SLEEPS)
             .without(STAYS)
             .without(LAMP)
             .without(ZONE)
@@ -524,6 +543,7 @@ mod test {
             clock: Clock::Half,
             hand: Hand::Left,
             locked: Some(3),
+            idle: 300,
             roams: false,
             lamp: Lamp {
                 boost: true,
@@ -609,6 +629,7 @@ mod test {
             lamp: Lamp::default(),
             roams: true,
             locked: None,
+            idle: IDLE,
         };
         assert_eq!(settings, expected);
     }

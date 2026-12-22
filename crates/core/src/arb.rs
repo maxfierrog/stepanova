@@ -427,6 +427,7 @@ fn profile() -> impl Strategy<Value = Profile> {
         option::of(0..4u8),
         lamp,
         vec(cut, 0..6),
+        any::<u16>(),
     );
     (open(), open(), clock, asks, hand, made, zone).prop_map(
         |(thumbs, open, clock, asks, hand, made, zone)| Profile {
@@ -434,6 +435,7 @@ fn profile() -> impl Strategy<Value = Profile> {
                 thumbs,
                 open,
                 locked: zone.2,
+                idle: zone.5,
                 roams: zone.1,
                 lamp: zone.3,
                 clock,

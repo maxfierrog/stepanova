@@ -169,6 +169,7 @@ pub(crate) struct App {
     guard: Guard,
     readings: Readings,
     seek: Instant,
+    used: Instant,
     settings: Settings,
     scene: Scene<Id>,
     size: (i32, i32),
@@ -351,6 +352,7 @@ impl App {
             shelf,
             readings: Readings::take(),
             seek: Instant::now(),
+            used: Instant::now(),
             asleep: None,
             guard: Guard::default(),
             lock: None,
@@ -472,6 +474,14 @@ impl App {
         }
         self.seek();
         self.desk.idle(&self.ports);
+        let alone = self
+            .settings
+            .idles()
+            .is_some_and(|idles| self.used.elapsed() >= idles);
+        if alone && self.asleep.is_none() {
+            let damage = self.sleep();
+            self.frame(damage.into_iter().collect());
+        }
     }
 
     /// Puts the tablet to sleep: what is open is kept, the light goes out,
@@ -605,6 +615,9 @@ impl App {
             report => report,
         };
         let person = matches!(report, Report::Input(_) | Report::Tap(_));
+        if person || self.moves(&report) {
+            self.used = Instant::now();
+        }
         if self.asleep.is_some() && person {
             return self.stir(&report);
         }
@@ -1061,6 +1074,10 @@ impl App {
                 };
             },
             panes::Id::Recode => return self.ask(Aim::Change),
+            panes::Id::Idle(minutes) => {
+                let profile = self.settings.idle(minutes);
+                self.ports.profile(profile);
+            },
             panes::Id::Roams(roams) => {
                 let profile = self.settings.roam(roams);
                 self.ports.profile(profile);
@@ -2025,6 +2042,29 @@ mod test {
             (1620, 2160),
             "unlocked, it follows at once"
         );
+    }
+
+    #[test]
+    fn left_alone_the_tablet_sleeps_unless_it_never_does() {
+        let (mut app, _rx, _tasks) = note();
+        let long = Duration::from_secs(21 * 60);
+        let Some(then) = Instant::now().checked_sub(long) else {
+            return;
+        };
+        app.used = then;
+        app.settings.idle(0);
+        app.due();
+        assert!(app.asleep.is_none(), "never");
+        app.settings.idle(20);
+        act(&mut app, Report::Stroke(1, stroke()));
+        app.due();
+        assert!(app.asleep.is_none(), "written in just now");
+        app.used = then;
+        app.due();
+        assert!(app.asleep.is_some());
+        act(&mut app, Event::Wake.into());
+        app.due();
+        assert!(app.asleep.is_none(), "awake, it is not alone");
     }
 
     #[test]

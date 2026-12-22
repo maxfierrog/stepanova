@@ -101,7 +101,7 @@ use crate::store::passcode::Passcode;
 /// tags, so their bytes decode unchanged (a converter that does nothing).
 /// The file holding the passcode.
 const PASSCODE: &str = "passcode";
-const READS: RangeInclusive<u32> = 1..=20;
+const READS: RangeInclusive<u32> = 1..=21;
 const ANSWER: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;

@@ -75,5 +75,11 @@ fn suspend() -> bool {
         say(format_args!("stepanova: sleep: {e}"));
     }
     let passed = day.elapsed().unwrap_or_default();
-    passed.saturating_sub(awake.elapsed()) >= SLEPT
+    let slept = passed.saturating_sub(awake.elapsed());
+    say(format_args!(
+        "stepanova: slept {} s of {} s",
+        slept.as_secs(),
+        passed.as_secs()
+    ));
+    slept >= SLEPT
 }

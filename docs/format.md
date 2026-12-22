@@ -156,6 +156,7 @@ Defined tags:
 | `Profile` | 22  | `LAMP`   | step 1 to 10, lit, boost: a byte each |
 | `Profile` | 24  | `LOCKED` | quarter turns, 0 to 3, a byte      |
 | `Profile` | 26  | `SHELVES`| the library's sections, as below   |
+| `Profile` | 28  | `SLEEPS` | minutes left alone before sleep, `u16`, little-endian; 0 never |
 
 `Body`, `Edit`, `Head`, `Card`, `Link`, `Path`, `Portal`, `Buffer`,
 `Message` and `Hello` end with a map that has no defined tags.
@@ -191,7 +192,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 21. It is bumped by every change to any encoder, and
+`codec::REVISION` is 22. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -224,8 +225,9 @@ keep. The store's `FORMAT` line carries it.
 | 20       | the front light and the rotation lock (`Profile` `LAMP`,    |
 |          | `LOCKED`)                                                   |
 | 21       | the library's sections (`Profile` `SHELVES`)                |
+| 22       | when the tablet sleeps by itself (`Profile` `SLEEPS`)       |
 
-The device store opens revisions 1 to 20 unchanged (`READS` in
+The device store opens revisions 1 to 21 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -741,7 +743,7 @@ Card fields are named by bits of a `uint16`, which are not extension tags:
 | clock | `uint`   | 0 hours 0 to 23, 1 hours 1 to 12; else 0          |
 | ext   | `ext`    | tags `THUMBS`, `OPEN`, `TIER`, `EFFORT`, `HAND`,  |
 |       |          | `PRESETS`, `USES`, `LAYOUTS`, `ZONE`, `STAYS`,    |
-|       |          | `LAMP`, `LOCKED`, `SHELVES`                       |
+|       |          | `LAMP`, `LOCKED`, `SHELVES`, `SLEEPS`             |
 
 `THUMBS` (what library thumbnails show) and `OPEN` (where documents open)
 each hold one raw byte: 0 for the first screen, 1 for the last. Both are
@@ -912,16 +914,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 21:
+revision, `blake3`, and a newline. At revision 22:
 
 ```
-stepanova-store 1 21 blake3
+stepanova-store 1 22 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-20 | rewritten for 21, then opens |
+| the line for a revision in `READS`, 1-21 | rewritten for 22, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 

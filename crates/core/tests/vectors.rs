@@ -475,6 +475,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             lamp: Lamp::default(),
             roams: true,
             locked: None,
+            idle: 20,
         },
         ext: Ext::default(),
         ..Profile::default()
@@ -556,6 +557,13 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         shelves,
         ..profile.clone()
     };
+    let sleeping = Profile {
+        settings: Settings {
+            idle: 60,
+            ..profile.settings
+        },
+        ..profile.clone()
+    };
     let asking = Profile {
         settings: Settings {
             asks: Params {
@@ -619,6 +627,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("zoned profile", seal(&zoned)),
         ("lit profile", seal(&lit)),
         ("shelved profile", seal(&shelved)),
+        ("sleeping profile", seal(&sleeping)),
     ]
 }
 
@@ -630,7 +639,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 21;
+const PINNED: u32 = 22;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -668,7 +677,8 @@ fn again(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         | "arranged profile"
         | "zoned profile"
         | "lit profile"
-        | "shelved profile" => { open::<Profile>(bytes) }
+        | "shelved profile"
+        | "sleeping profile" => { open::<Profile>(bytes) }
             .ok()
             .map(|v| seal(&v)),
         "buffer" => open::<Buffer>(bytes)

@@ -29,6 +29,7 @@ use stepanova_core::wire::TierState;
 
 use std::hash::Hash;
 use std::net::Ipv4Addr;
+use std::time::Duration;
 
 use crate::canvas::panels;
 use crate::canvas::panels::Panel;
@@ -81,6 +82,13 @@ const GAP: i32 = 8;
 /// The width of a usage bar at its fullest.
 const TRACK: i32 = 600;
 
+/// How long the tablet may be left alone, in minutes, before it sleeps.
+const IDLE: [(u16, &str); 4] = [
+    (5, "5 min"),
+    (20, "20 min"),
+    (60, "1 h"),
+    (0, "Never"),
+];
 /// What the passcode does and does not do.
 const SECURITY: [&str; 3] = [
     "It guards the screen. Whoever can sign in to the tablet over SSH can",
@@ -127,6 +135,8 @@ pub(crate) enum Id {
     Effort(Effort),
     /// A choice of how far back usage is counted.
     Period(Period),
+    /// A choice of how many minutes left alone the tablet sleeps after.
+    Idle(u16),
     /// The way to other networks, through reMarkable's own settings.
     Leave,
     Shutdown,
@@ -473,6 +483,20 @@ impl Settings {
         self.profile.clone()
     }
 
+    /// How long the tablet may be left alone before it sleeps, unless it
+    /// never does.
+    pub(crate) fn idles(&self) -> Option<Duration> {
+        let minutes = u64::from(self.profile.settings.idle);
+        (minutes > 0).then(|| Duration::from_secs(60 * minutes))
+    }
+
+    /// Takes how many minutes the tablet may be left alone before it
+    /// sleeps, 0 for always, and returns the profile to keep.
+    pub(crate) fn idle(&mut self, minutes: u16) -> Profile {
+        self.profile.settings.idle = minutes;
+        self.profile.clone()
+    }
+
     /// Whether the time zone follows where the tablet is.
     pub(crate) fn roams(&self) -> bool {
         self.profile.settings.roams
@@ -531,7 +555,10 @@ impl Settings {
                 let choices = (self.thumbs(), self.opens());
                 library(scene, y, right, choices);
             },
-            Group::Power => power(scene, y, right, facts, &self.system),
+            Group::Power => {
+                let idle = self.profile.settings.idle;
+                power(scene, (y, right), facts, (&self.system, idle));
+            },
             Group::Input => input(scene, y, right, self.hand()),
             Group::Agent => agent(scene, y, right, self),
             Group::Security => security(scene, (y, right), facts.guarded),
@@ -886,10 +913,9 @@ fn pick<I>(
 /// Restart and Power off.
 fn power<I>(
     scene: &mut Scene<I>,
-    y: i32,
-    right: i32,
+    (y, right): (i32, i32),
     facts: &Facts,
-    system: &System,
+    (system, idle): (&System, u16),
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
@@ -932,7 +958,13 @@ fn power<I>(
         BODY,
         TEXT_SECONDARY,
     );
-    let y = rule(scene, Id::Pane.into(), (y + 140 + GAP, right)) + GAP + 16;
+    let y = rule(scene, pane, (y + 140 + GAP, right)) + GAP;
+    label(scene, pane, y, 97, "Sleep when left alone");
+    let options = IDLE.map(|(minutes, name)| {
+        (Id::Idle(minutes).into(), name, minutes == idle)
+    });
+    widget::choices(scene, (right, y + 16), &options);
+    let y = rule(scene, pane, (y + 97 + GAP, right)) + GAP + 16;
     let restart = Id::Restart.into();
     let width = widget::pill(
         scene,
@@ -1201,9 +1233,16 @@ mod test {
         settings.choose(Group::Power);
         let mut scene: Scene<Both> = Scene::new();
         settings.view(&mut scene, (1620, 2160), &facts());
-        let hit = |x, y| scene.hit(Point::new(x, y));
-        assert_eq!(hit(560, 395), Some(Both::Pane(Id::Restart)));
-        assert_eq!(hit(800, 395), Some(Both::Pane(Id::Shutdown)));
+        let find = |id| {
+            scene
+                .find(Both::Pane(id))
+                .is_some()
+        };
+        assert!(find(Id::Restart) && find(Id::Shutdown));
+        assert!(find(Id::Idle(20)) && find(Id::Idle(0)));
+        assert_eq!(settings.idles(), Some(Duration::from_secs(1200)));
+        settings.idle(0);
+        assert_eq!(settings.idles(), None, "never");
     }
 
     #[test]

@@ -52,6 +52,7 @@ use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
+use crate::ui::token::CAPTION;
 use crate::ui::token::DISPLAY;
 use crate::ui::token::FILL_EMPTY;
 use crate::ui::token::FILL_INVERSE;
@@ -79,6 +80,13 @@ const GAP: i32 = 8;
 /// The width of a usage bar at its fullest.
 const TRACK: i32 = 600;
 
+/// What the passcode does and does not do.
+const SECURITY: [&str; 3] = [
+    "It guards the screen. Whoever can sign in to the tablet over SSH can",
+    "read the notes, and remove a passcode forgotten: delete the file",
+    "/home/root/.local/share/stepanova/passcode.",
+];
+
 /* ENUMERATIONS */
 
 /// How far back the Agent pane counts usage.
@@ -102,6 +110,10 @@ pub(crate) enum Id {
     Clock(Clock),
     /// A choice of whether the time zone follows where the tablet is.
     Roams(bool),
+    /// A choice of whether the tablet asks for a passcode on waking.
+    Guard(bool),
+    /// Another passcode in place of the one there is.
+    Recode,
     /// A choice of what library thumbnails show.
     Thumbs(Open),
     /// A choice of where documents open.
@@ -514,13 +526,13 @@ impl Settings {
             Group::Power => power(scene, y, right, facts, &self.system),
             Group::Input => input(scene, y, right, self.hand()),
             Group::Agent => agent(scene, y, right, self),
+            Group::Security => security(scene, (y, right), facts.guarded),
             Group::Storage => storage(scene, y, right, self.footprint),
             Group::Network => network(scene, y, right, &self.system),
             Group::About => about(scene, y, right, &self.system),
             Group::Server => self
                 .server
                 .view(scene, (y, right), size),
-            _ => {},
         }
     }
 }
@@ -596,6 +608,39 @@ fn display<I>(
         (Id::Roams(false).into(), "Fixed", !roams),
     ];
     widget::choices(scene, (right, y + 16), &options);
+}
+
+/// Security: whether the tablet asks for a passcode on waking, the way to
+/// another, and what it does not do.
+fn security<I>(scene: &mut Scene<I>, (y, right): (i32, i32), guarded: bool)
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let pane = Id::Pane.into();
+    label(scene, pane, y, 97, "Passcode on waking");
+    let options = [
+        (Id::Guard(true).into(), "On", guarded),
+        (Id::Guard(false).into(), "Off", !guarded),
+    ];
+    widget::choices(scene, (right, y + 16), &options);
+    let y = y + 97;
+    if guarded {
+        let x = right - widget::breadth("Change");
+        label(scene, pane, y, 97, "Passcode");
+        widget::button(scene, Id::Recode.into(), (x, y + 16), "Change");
+    }
+    let y = rule(
+        scene,
+        pane,
+        (y + if guarded { 97 } else { 0 }, right),
+    );
+    SECURITY
+        .iter()
+        .zip(0..)
+        .for_each(|(line, n)| {
+            let at = Area::sized(LEFT, y + 24 + 38 * n, right - LEFT, 31);
+            widget::text(scene, pane, at, line, CAPTION, TEXT_SECONDARY);
+        });
 }
 
 /// Library: what thumbnails show, and where documents open.
@@ -1102,6 +1147,7 @@ mod test {
         Facts {
             charge: Some(Charge::Charging),
             lamp: Lamp::default(),
+            guarded: false,
             locked: false,
             clock: Clock::Full,
             now: Now::default(),

@@ -823,6 +823,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `profile.old`                  | a profile that did not open, moved aside |
 | `cursor`                       | the feed sequence pulled up to           |
 | `bond`                         | the server backed up to, and its token   |
+| `passcode`                     | the passcode asked for on waking         |
 | `served`                       | the identity of the server synced with   |
 | `deleting`                     | documents the server has yet to delete   |
 | `asking`                       | questions awaiting their answers         |
@@ -850,6 +851,10 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   runs only while there is a token. Builds before it kept the address and
   token in files `server` and `token`; those are read, as `https`, when
   `bond` is missing, and removed when it is written.
+- `passcode` is two lines of 64 hex digits: a random salt, and the secret
+  `core::pairing::Secret` makes of the four digits with the salt in the
+  place of a certificate's fingerprint. There is none until one is set. A
+  file that is not that stops the app before it takes over the screen.
 - `served` holds the 16 bytes of the identity the server said in its last
   hello. When a hello says another, the device counts nothing as
   acknowledged (every `Refs.base` and `Meta.synced` cleared), sets

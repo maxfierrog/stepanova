@@ -221,7 +221,10 @@ bin/rmemu ssh 'cat /tmp/stepanova.log'
 
 On a device, run it the same way over SSH. Exit from Settings, with a
 five-finger tap, or, if nothing else works, by holding the power button for
-five seconds. If the process is killed hard, bring the stock UI back with
+five seconds. While a passcode locks the screen, ending the process in any
+way restarts the tablet, since the stock UI would come up unlocked: remove
+`/run/stepanova.locked` first to have it back instead. A forgotten passcode
+goes with `/home/root/.local/share/stepanova/passcode`. If the process is killed hard, bring the stock UI back with
 `ssh root@10.11.99.1 systemctl start xochitl`.
 
 Input device numbering differs between the emulator (pen on `event1`) and the

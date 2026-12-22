@@ -93,11 +93,14 @@ use crate::store::backup::discard;
 use crate::store::gc;
 use crate::store::gc::Known;
 use crate::store::journal::Journal;
+use crate::store::passcode::Passcode;
 
 /* CONSTANTS */
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
+/// The file holding the passcode.
+const PASSCODE: &str = "passcode";
 const READS: RangeInclusive<u32> = 1..=19;
 const ANSWER: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_secs(2);
@@ -187,6 +190,8 @@ pub(crate) enum Task {
     },
     /// Replaces the device's profile.
     Profile(Profile),
+    /// Keeps the passcode the tablet asks for, or that it asks for none.
+    Passcode(Option<Passcode>),
     /// Backs up to the server the bond names from now on, sending the
     /// token pairing gave and trusting the certificate it pins.
     Pair(Bond),
@@ -422,6 +427,19 @@ impl Store {
         self.kept("profile")
     }
 
+    /// The passcode the tablet asks for, if one is set. A file that cannot
+    /// be read, or is none, fails: it is never taken for no passcode.
+    pub(crate) fn passcode(&self) -> Result<Option<Passcode>> {
+        let path = self.root.join(PASSCODE);
+        match fs::read_to_string(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => bail!("{} cannot be read: {e}", path.display()),
+            Ok(text) => Passcode::read(&text)
+                .map(Some)
+                .with_context(|| format!("{} is damaged", path.display())),
+        }
+    }
+
     /// The device's identity.
     pub(crate) fn device(&self) -> DeviceID {
         self.device
@@ -631,6 +649,7 @@ impl Store {
                 let path = self.root.join("profile");
                 sealed(&profile).and_then(|bytes| replace(&path, &bytes))
             },
+            Task::Passcode(code) => self.lock(code),
             Task::Outbox { reply, doc } => reply.send(self.outbox(doc)),
             Task::Pushed { acked, doc } => self.pushed(doc, acked),
             Task::Footprint(reply) => reply.send(self.footprint()),
@@ -1014,6 +1033,16 @@ impl Store {
     /// Files `meta` as the catalog entry of `doc`, durably.
     pub(super) fn file(&self, doc: DocID, meta: &Meta) -> Result<()> {
         replace(&self.dir(doc).join(META), &sealed(meta)?)
+    }
+
+    /// Keeps `code` as the passcode the tablet asks for, or none.
+    fn lock(&self, code: Option<Passcode>) -> Result<()> {
+        let path = self.root.join(PASSCODE);
+        let Some(code) = code else {
+            fs::remove_file(&path)?;
+            return Ok(File::open(&self.root)?.sync_all()?);
+        };
+        replace(&path, code.text().as_bytes())
     }
 
     /// The root file `name`, sealed, as kept, or the default if there is
@@ -2585,6 +2614,22 @@ mod test {
                 .len(),
             1
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_passcode_persists_and_is_never_taken_for_none() {
+        let dir = root("passcode");
+        let mut store = Store::open(&dir).unwrap();
+        assert_eq!(store.passcode().unwrap(), None);
+        let code = Some(Passcode::new("0417"));
+        store.task(Task::Passcode(code));
+        assert_eq!(store.passcode().unwrap(), code);
+        fs::write(dir.join(PASSCODE), "junk").unwrap();
+        assert!(store.passcode().is_err(), "damaged, not gone");
+        store.task(Task::Passcode(None));
+        assert_eq!(store.passcode().unwrap(), None);
+        drop(store);
         fs::remove_dir_all(dir).unwrap();
     }
 

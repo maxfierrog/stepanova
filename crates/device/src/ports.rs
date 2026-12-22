@@ -63,6 +63,7 @@ use crate::store::docs;
 use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
 use crate::store::docs::Task;
+use crate::store::passcode::Passcode;
 use crate::sync;
 use crate::sync::Backup;
 use crate::sync::Command;
@@ -538,6 +539,12 @@ impl Ports {
         if let Some(backup) = &mut self.backup {
             backup.start(bond, docs);
         }
+    }
+
+    /// Keeps `code`, in the store, as the passcode the tablet asks for, or
+    /// that it asks for none.
+    pub(crate) fn passcode(&self, code: Option<Passcode>) {
+        self.keep(Task::Passcode(code));
     }
 
     /// Keeps, in the store, that the device backs up to the server `bond`

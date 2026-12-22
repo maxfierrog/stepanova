@@ -58,10 +58,15 @@ use crate::os::input::Side;
 use crate::os::light;
 use crate::os::network;
 use crate::os::network::Link;
+use crate::os::takeover;
 use crate::overlay::asleep;
 use crate::overlay::destinations;
 use crate::overlay::editor;
 use crate::overlay::editor::Rearrangement;
+use crate::overlay::lock;
+use crate::overlay::lock::Aim;
+use crate::overlay::lock::Lock;
+use crate::overlay::lock::Upshot;
 use crate::overlay::outline;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
@@ -81,6 +86,8 @@ use crate::settings::server::Pairing;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
 use crate::store::backup::Bond;
+use crate::store::passcode::Guard;
+use crate::store::passcode::Passcode;
 use crate::ui::geom::Area;
 use crate::ui::geom::Facing;
 use crate::ui::geom::Point;
@@ -120,6 +127,8 @@ enum Id {
     Sidebar(sidebar::Id),
     Picker(picker::Id),
     Quick(quick::Id),
+    /// A widget of the lock.
+    Lock(lock::Id),
     Library(shelf::Id),
     Canvas(desk::Id),
     Pane(panes::Id),
@@ -155,6 +164,8 @@ pub(crate) struct App {
     outlined: bool,
     after: Option<After>,
     asleep: Option<Arc<AtomicBool>>,
+    lock: Option<Lock>,
+    guard: Guard,
     readings: Readings,
     seek: Instant,
     settings: Settings,
@@ -205,6 +216,12 @@ impl From<grid::Id> for Id {
 impl From<select::Id> for Id {
     fn from(id: select::Id) -> Self {
         Id::Library(id.into())
+    }
+}
+
+impl From<lock::Id> for Id {
+    fn from(id: lock::Id) -> Self {
+        Id::Lock(id)
     }
 }
 
@@ -327,6 +344,8 @@ impl App {
             readings: Readings::take(),
             seek: Instant::now(),
             asleep: None,
+            guard: Guard::default(),
+            lock: None,
             under: View::Library,
             scene: Scene::new(),
             view: View::Library,
@@ -342,6 +361,14 @@ impl App {
     /// The same app, its Server pane as `server` has it.
     pub(crate) fn serving(mut self, server: Server) -> Self {
         self.settings.serving(server);
+        self
+    }
+
+    /// The same app, asking for `code`, if there is one, before it shows
+    /// anything.
+    pub(crate) fn guarded(mut self, code: Option<Passcode>) -> Self {
+        self.guard.code = code;
+        self.shut();
         self
     }
 
@@ -365,7 +392,9 @@ impl App {
             let batch: Vec<Report> = iter::once(first)
                 .chain(reports.try_iter())
                 .collect();
-            let stop = batch.iter().position(exit);
+            let stop = batch
+                .iter()
+                .position(|report| self.exits(report));
             let taken = batch
                 .into_iter()
                 .take(stop.unwrap_or(usize::MAX));
@@ -452,7 +481,66 @@ impl App {
         self.ports
             .sleep(Arc::clone(&asleep));
         self.asleep = Some(asleep);
+        self.shut();
         Some((self.area(), Class::Page))
+    }
+
+    /// Locks the screen, if there is a passcode to open it with.
+    fn shut(&mut self) {
+        if self.guard.code.is_some() {
+            self.lock = Some(Lock::new(Aim::Unlock, false));
+            takeover::seal(true);
+        }
+    }
+
+    /// Asks for the passcode, or for a new one, for `aim`.
+    fn ask(&mut self, aim: Aim) -> Damage {
+        let none = self.guard.code.is_none();
+        self.lock = Some(Lock::new(aim, none));
+        Some((self.area(), Class::Page))
+    }
+
+    /// Takes `report`, of the person's, while the passcode is asked for:
+    /// nothing but its pad answers, but for the button and the cover, which
+    /// put the tablet to sleep, and the way it is held.
+    fn locked(&mut self, report: &Report) -> Damage {
+        let at = match report {
+            Report::Input(Event::Power | Event::Cover(true)) => {
+                return self.sleep();
+            },
+            Report::Input(Event::Turn(turn)) => return self.turned(*turn),
+            Report::Input(Event::Tap(at) | Event::Press(at))
+            | Report::Tap(at) => *at,
+            _ => return None,
+        };
+        let Some(Id::Lock(id)) = self.hit(at) else {
+            return None;
+        };
+        let upshot = self
+            .lock
+            .as_mut()?
+            .tap(id, &mut self.guard)?;
+        if let Upshot::Set(code) = upshot {
+            self.guard.code = code;
+            self.ports.passcode(code);
+        }
+        self.lock = None;
+        takeover::seal(false);
+        self.desk.arm(&self.ports);
+        Some((self.area(), Class::Page))
+    }
+
+    /// Whether something covers all that is open: the sleep screen, or the
+    /// pad of the passcode.
+    fn covered(&self) -> bool {
+        self.asleep.is_some() || self.lock.is_some()
+    }
+
+    /// Whether `report` ends the app: a hand laid on a covered screen, as
+    /// in a bag, does not.
+    fn exits(&self, report: &Report) -> bool {
+        let hand = matches!(report, Report::Input(Event::Fingers(_)));
+        exit(report) && !(hand && self.covered())
     }
 
     /// Takes `report`, of the person's, while asleep: the button, the cover
@@ -465,7 +553,9 @@ impl App {
         let asleep = self.asleep.take_if(|_| wakes)?;
         asleep.store(false, Ordering::SeqCst);
         light::set(self.settings.lamp().level());
-        self.desk.arm(&self.ports);
+        if self.lock.is_none() {
+            self.desk.arm(&self.ports);
+        }
         self.readings = Readings::take();
         self.seek = Instant::now();
         Some((self.area(), Class::Page))
@@ -509,6 +599,9 @@ impl App {
         let person = matches!(report, Report::Input(_) | Report::Tap(_));
         if self.asleep.is_some() && person {
             return self.stir(&report);
+        }
+        if self.lock.is_some() && person {
+            return self.locked(&report);
         }
         if self.shelf.undoable() && self.moves(&report) {
             self.forget();
@@ -946,6 +1039,14 @@ impl App {
                 let profile = self.settings.count(clock);
                 self.ports.profile(profile);
             },
+            panes::Id::Guard(guards) => {
+                return match (guards, self.guard.code) {
+                    (false, Some(_)) => self.ask(Aim::Remove),
+                    (true, None) => self.ask(Aim::Change),
+                    _ => None,
+                };
+            },
+            panes::Id::Recode => return self.ask(Aim::Change),
             panes::Id::Roams(roams) => {
                 let profile = self.settings.roam(roams);
                 self.ports.profile(profile);
@@ -1443,6 +1544,7 @@ impl App {
         let damage = content
             .into_iter()
             .chain(chrome)
+            .filter(|(_, class)| !self.covered() || *class != Class::Mark)
             .map(|(area, class)| (area.clip(screen), class))
             .collect();
         self.scene = scene;
@@ -1463,6 +1565,10 @@ impl App {
         let size = self.size;
         if self.asleep.is_some() {
             asleep::view(&mut scene, Id::Asleep, size);
+            return scene;
+        }
+        if let Some(lock) = &self.lock {
+            lock.view(&mut scene, size);
             return scene;
         }
         match self.view {
@@ -1496,13 +1602,14 @@ impl App {
             link: self.readings.link,
             now: self.readings.now,
             locked: self.settings.locked().is_some(),
+            guarded: self.guard.code.is_some(),
             lamp: self.settings.lamp(),
         }
     }
 
     fn strip(&self, area: Area, class: Class) -> Strip {
         let mut strip = Strip::new(area, class);
-        if self.view == View::Note && self.asleep.is_none() {
+        if self.view == View::Note && !self.covered() {
             self.desk.paint(&mut strip);
         }
         strip.draw(&self.scene);
@@ -1859,6 +1966,53 @@ mod test {
             (1620, 2160),
             "unlocked, it follows at once"
         );
+    }
+
+    #[test]
+    fn with_a_passcode_waking_asks_for_it_and_nothing_goes_round_it() {
+        let (mut app, _rx, tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        app.ask(Aim::Change);
+        app.frame(Vec::new());
+        let typed = |app: &mut App, code: &str| {
+            code.bytes().for_each(|byte| {
+                let digit = Id::Lock(lock::Id::Digit(byte - b'0'));
+                let at = app
+                    .scene
+                    .find(digit)
+                    .expect("the pad");
+                act(app, Report::Tap(at));
+            });
+        };
+        typed(&mut app, "0417");
+        typed(&mut app, "0417");
+        let undo = Id::from(panels::Id::Undo);
+        assert!(app.scene.find(undo).is_some(), "set, and back");
+        let kept = tasks
+            .try_iter()
+            .any(|task| matches!(task, Task::Passcode(Some(_))));
+        assert!(kept);
+        act(&mut app, Event::Power.into());
+        act(&mut app, Event::Wake.into());
+        assert!(
+            app.scene.find(undo).is_none(),
+            "awake, and locked"
+        );
+        typed(&mut app, "0000");
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, Event::Tap(UNDO).into());
+        assert_eq!((app.view, app.desk.len()), (View::Note, 1));
+        assert!(app.scene.find(undo).is_none());
+        let hand = Report::Input(Event::Fingers(FINGERS));
+        assert!(
+            exit(&hand) && !app.exits(&hand),
+            "nor a hand on it"
+        );
+        act(&mut app, Event::Power.into());
+        act(&mut app, Event::Power.into());
+        typed(&mut app, "0417");
+        assert!(app.scene.find(undo).is_some(), "let in");
+        takeover::seal(false);
     }
 
     #[test]

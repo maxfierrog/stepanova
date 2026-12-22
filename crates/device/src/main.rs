@@ -65,6 +65,7 @@ mod overlay {
     pub(crate) mod versions;
     pub(crate) mod quick;
     pub(crate) mod asleep;
+    pub(crate) mod lock;
 }
 mod reader {
     pub(crate) mod outline;
@@ -82,6 +83,7 @@ mod store {
     pub(crate) mod asks;
     pub(crate) mod backup;
     pub(crate) mod docs;
+    pub(crate) mod passcode;
     mod gc;
     pub(crate) mod journal;
 }
@@ -167,6 +169,7 @@ fn main() -> Result<()> {
     let coverless = store.coverless();
     let mark = store.mark();
     let bond = store.bond()?;
+    let passcode = store.passcode()?;
     let device = store.device();
     let takeover = Takeover::begin()?;
     let display = Display::open()?;
@@ -204,6 +207,7 @@ fn main() -> Result<()> {
         let _farewell = farewell;
         App::new(ports, size, catalog, profile)
             .serving(Server::new(bond))
+            .guarded(passcode)
             .spare(coverless)
             .keeping(buffer)
             .run(inbox)

@@ -7,12 +7,16 @@
 //! detached watchdog also restores it however this process ends. The watchdog
 //! blocks reading a pipe whose write end only this process holds: the kernel
 //! closes it on any exit, including `SIGKILL` and aborts, so nothing polls.
+//! While the screen is locked, a file says so, and the tablet is restarted
+//! instead of the stock UI: it would start unlocked, whoever holds the
+//! tablet, where a restart asks for its own passcode.
 //! That makes ending the process outright a safe last resort: once an exit
 //! is asked for, [`bound`] ends the process if it is still running a few
 //! seconds later, so a stalled thread can never keep the panel. It ends it
 //! with `_exit`, which runs no destructors that could hang.
 
 use anyhow::Context;
+use anyhow::Error;
 use anyhow::Result;
 use anyhow::bail;
 use libc::_exit;
@@ -28,7 +32,9 @@ use signal_hook::consts::SIGTERM;
 use signal_hook::flag;
 
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::ChildStdin;
 use std::process::Command;
 use std::process::Stdio;
@@ -39,6 +45,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::os::log::say;
+use crate::os::power;
 
 /* CONSTANTS */
 
@@ -46,6 +53,8 @@ const LOCKFILES: [&str; 2] = ["/tmp/epframebuffer.lock", "/tmp/epd.lock"];
 const UNLOCK: &str = "/sys/power/wake_unlock";
 const LOCK: &str = "/sys/power/wake_lock";
 const NAME: &str = "stepanova";
+/// The file there is while the screen is locked, gone with a restart.
+const SEAL: &str = "/run/stepanova.locked";
 
 /* API STRUCTURES */
 
@@ -84,10 +93,28 @@ impl Takeover {
 
 impl Drop for Takeover {
     fn drop(&mut self) {
-        if let Err(e) = systemctl("start") {
+        let back = match Path::new(SEAL).exists() {
+            true => power::restart().map_err(Error::from),
+            false => systemctl("start"),
+        };
+        if let Err(e) = back {
             say(format_args!("stepanova: {e:#}"));
         }
         let _ = fs::write(UNLOCK, NAME);
+    }
+}
+
+/// Says whether the screen is locked, for whatever ends the takeover.
+pub(crate) fn seal(locked: bool) {
+    let sealed = match locked {
+        false => fs::remove_file(SEAL),
+        true => fs::write(SEAL, ""),
+    };
+    if let Err(e) = sealed.or_else(|e| match e.kind() {
+        ErrorKind::NotFound => Ok(()),
+        _ => Err(e),
+    }) {
+        say(format_args!("stepanova: lock: {e}"));
     }
 }
 
@@ -114,8 +141,10 @@ pub(crate) fn bound(after: Duration) {
 /* Utilities for Takeover */
 
 fn watchdog() -> Result<ChildStdin> {
-    let script =
-        format!("read _; systemctl start xochitl; echo {NAME} > {UNLOCK}");
+    let script = format!(
+        "read _; if [ -e {SEAL} ]; then systemctl reboot; \
+         else systemctl start xochitl; fi; echo {NAME} > {UNLOCK}"
+    );
     let mut child = Command::new("sh")
         .args(["-c", &script])
         .stdin(Stdio::piped())

@@ -94,6 +94,7 @@ pub(crate) struct Facts {
     pub(crate) charge: Option<Charge>,
     pub(crate) clock: Clock,
     pub(crate) link: Link,
+    pub(crate) guarded: bool,
     pub(crate) locked: bool,
     pub(crate) lamp: Lamp,
     pub(crate) now: Now,
@@ -377,6 +378,7 @@ mod test {
     fn facts() -> Facts {
         Facts {
             lamp: Lamp::default(),
+            guarded: false,
             locked: false,
             charge: Some(Charge::Charging),
             clock: Clock::Full,

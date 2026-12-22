@@ -41,6 +41,11 @@ use crate::ui::widget;
 
 /// The computer at the end of the USB link, as the device reaches it.
 const USB: &str = "10.11.99.2";
+/// What to do before pairing, the first time: start the server.
+const FIRST: [&str; 2] = [
+    "First start the server on the computer, its library in a folder",
+    "you back up: stepanova-server serve --dir ~/Stepanova",
+];
 /// How many letters a code has.
 const LENGTH: usize = 6;
 /// How far rows under a step are set in.
@@ -288,6 +293,14 @@ impl Server {
             widget::button(scene, undo, (LEFT, y + 8), "Undo");
             y += 88;
         }
+        FIRST
+            .iter()
+            .zip(0..)
+            .for_each(|(line, n)| {
+                let at = Area::sized(LEFT, y + 4 + 38 * n, right - LEFT, 31);
+                widget::text(scene, pane, at, line, CAPTION, TEXT_SECONDARY);
+            });
+        y += 4 + 38 * FIRST.len() as i32 + 16;
         y = step(scene, (y, pane), 1, "Choose a server");
         self.addresses
             .iter()

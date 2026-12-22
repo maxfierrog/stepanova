@@ -329,11 +329,15 @@ impl Backup {
 
 impl Mirror {
     /// Runs the thread from feed sequence `cursor`, and again, ever more
-    /// slowly, from there, after a pass that panics.
+    /// slowly, after a pass that panics, from where the store says it left
+    /// off.
     fn survive(&self, inbox: &Receiver<Command>, cursor: u64) {
         let mut wait = RETRY;
-        let run = || AssertUnwindSafe(|| self.run(inbox, cursor));
-        while let Err(panic) = panic::catch_unwind(run()) {
+        let mut from = (cursor, BTreeSet::new());
+        let run = |(cursor, first)| {
+            AssertUnwindSafe(move || self.run(inbox, cursor, first))
+        };
+        while let Err(panic) = panic::catch_unwind(run(from.clone())) {
             let why = panic
                 .downcast_ref::<&str>()
                 .map(|why| (*why).to_owned())
@@ -346,12 +350,31 @@ impl Mirror {
             say(format_args!("stepanova: sync: panicked: {why}"));
             thread::sleep(wait);
             wait = (wait * 2).min(LONGEST);
+            from = self.resumed().unwrap_or(from);
         }
     }
 
-    fn run(&self, inbox: &Receiver<Command>, mut cursor: u64) {
+    /// Where to run again from, as the store says the last pass left off:
+    /// the cursor, the protocol it was read under, which this thread takes,
+    /// and the deletes left, with a pull.
+    fn resumed(&self) -> Option<(u64, BTreeSet<Command>)> {
+        let ((cursor, read), deletes) = self.ask(Task::Resume).ok()??;
+        self.read.set(read);
+        let first = deletes
+            .into_iter()
+            .map(Command::Delete)
+            .chain([Command::Pull])
+            .collect();
+        Some((cursor, first))
+    }
+
+    fn run(
+        &self,
+        inbox: &Receiver<Command>,
+        mut cursor: u64,
+        mut waiting: BTreeSet<Command>,
+    ) {
         let mut pulled = Instant::now();
-        let mut waiting = BTreeSet::new();
         let mut pace = Pace::default();
         let mut backoff = RETRY;
         let mut failed = false;
@@ -2697,6 +2720,39 @@ mod test {
         let mirror = mirrored(&base, &tasks, device);
         passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
         assert_eq!(waiting(), 0, "taken");
+        drop((mirror, tasks));
+        keeper.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_thread_run_again_starts_from_where_the_store_says() {
+        let dir = scratch("resumed");
+        let (tasks, device, keeper) = kept(&dir);
+        let (doc, _) = written(&tasks, "Gone", letter(1));
+        tasks
+            .send(Task::Pulled(5, 2))
+            .unwrap();
+        tasks
+            .send(Task::Delete { doc })
+            .unwrap();
+        let mirror = mirrored(
+            &plain("127.0.0.1:9".parse().unwrap()),
+            &tasks,
+            device,
+        );
+        let from = mirror.resumed();
+        let first = BTreeSet::from([Command::Delete(doc), Command::Pull]);
+        assert_eq!(
+            from,
+            Some((5, first)),
+            "the cursor and the deletes left"
+        );
+        assert_eq!(
+            mirror.read.get(),
+            2,
+            "read under the protocol kept"
+        );
         drop((mirror, tasks));
         keeper.join().unwrap();
         fs::remove_dir_all(dir).unwrap();

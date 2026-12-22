@@ -50,6 +50,7 @@ use stepanova_core::objects::identity;
 use stepanova_core::objects::replace;
 use stepanova_core::portal::Buffer;
 use stepanova_core::profile::Profile;
+use stepanova_core::session;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::version::Head;
@@ -386,9 +387,24 @@ impl Store {
                 let meta = open::<Meta>(&bytes).inspect_err(|e| {
                     say!("store: meta {doc}: {e:?}");
                 });
-                Some((doc, meta.ok()?))
+                Some((doc, self.counted(doc, meta.ok()?)))
             })
             .collect()
+    }
+
+    /// `meta`, the entry of `doc`, with its turns counted if it is a
+    /// session's kept before they were.
+    fn counted(&self, doc: DocID, meta: Meta) -> Meta {
+        if meta.root != Root::Session || meta.count.is_some() {
+            return meta;
+        }
+        let content = self
+            .refs(doc)
+            .and_then(|refs| self.version(refs.head));
+        let count = content
+            .ok()
+            .and_then(|content| session::count(&content));
+        Meta { count, ..meta }
     }
 
     /// Files the PDF in `bytes` as a new document with catalog entry `meta`,
@@ -2311,6 +2327,27 @@ mod test {
             disk.size > 0 && disk.used <= disk.size,
             "{disk:?}"
         );
+    }
+
+    #[test]
+    fn a_session_kept_before_its_turns_were_counted_is_counted() {
+        let (_dir, mut store, _) = noted();
+        let doc = fresh();
+        let content = session::new(Sp(1 << 20));
+        let meta = Meta {
+            root: Root::Session,
+            ..meta()
+        };
+        store
+            .found(doc, &meta, &content)
+            .unwrap();
+        let listed = store
+            .catalog()
+            .into_iter()
+            .find(|(id, _)| *id == doc)
+            .unwrap();
+        assert_eq!(listed.1.count, session::count(&content));
+        assert!(listed.1.count.is_some());
     }
 
     #[test]

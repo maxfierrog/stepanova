@@ -49,7 +49,7 @@ where
     widget::divider(scene, id, line);
     [
         ((0, 0), "Note", Id::Blank),
-        ((x, y), "AI session", Id::Session),
+        ((x, y), "AIS", Id::Session),
     ]
     .into_iter()
     .for_each(|((x, y), name, blank)| {

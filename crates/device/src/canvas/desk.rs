@@ -271,6 +271,7 @@ impl Desk {
         open: Open,
     ) -> Meta {
         let meta = Meta {
+            count: session::count(&loaded.doc).or(meta.count),
             links: Link::all(&loaded.doc),
             opened: stamp(),
             ..meta
@@ -1765,7 +1766,7 @@ pub(crate) mod test {
         let arrange = Arrange::Column;
         let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
         let meta = Meta {
-            pages: Some(1),
+            count: Some(1),
             ..Meta::new("Measure".into(), Stamp(0))
         };
         let loaded = Loaded {
@@ -2064,7 +2065,7 @@ pub(crate) mod test {
         let arrange = Arrange::Column;
         let doc = Doc::new(Body::Pdf(Pdf { media, arrange }));
         let meta = Meta {
-            pages: Some(1),
+            count: Some(1),
             root: Root::Pdf,
             ..Meta::new("Measure".into(), Stamp(0))
         };
@@ -2291,6 +2292,8 @@ pub(crate) mod test {
             .note
             .doc()
             .kids(GlyphID::ROOT)[1];
+        let turns = desk.sheet.entry.meta.count;
+        assert_eq!(turns, Some(2), "a question and its answer");
         let sheet = desk.sheet.extent(turn).unwrap();
         let area = desk.sheet.note.area(sheet);
         let (x, y, ..) = area.bounds().unwrap();
@@ -2744,6 +2747,8 @@ pub(crate) mod test {
             panic!("a session created");
         };
         assert_eq!(meta.root, Root::Session);
+        let turns = desk.sheet.entry.meta.count;
+        assert_eq!(turns, Some(1), "the question being written");
         assert!(matches!(tree.body, Body::Session(_)));
         assert_eq!((tree.kids.len(), next), (1, 2), "one open turn");
         assert!(matches!(

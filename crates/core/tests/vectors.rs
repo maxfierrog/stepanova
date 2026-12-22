@@ -434,7 +434,7 @@ fn samples() -> Vec<Sample> {
         opened: Stamp(2),
         hidden: true,
         locked: false,
-        pages: Some(3),
+        count: Some(3),
         last: Some(Last {
             origin: point(-5, 1 << 40),
             page: Some(2),
@@ -514,7 +514,7 @@ fn samples() -> Vec<Sample> {
     };
     let kinded = Meta {
         root: Root::Session,
-        pages: None,
+        count: None,
         ..meta.clone()
     };
     let synced = Meta {

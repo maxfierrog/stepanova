@@ -47,7 +47,7 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
             });
         let now = stamp();
         let meta = Meta {
-            pages: Some(pages),
+            count: Some(pages),
             ..Meta::new(title, now)
         };
         let doc = store.import(&bytes, &meta)?;

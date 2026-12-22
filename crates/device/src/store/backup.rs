@@ -20,6 +20,7 @@ use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
 use stepanova_core::objects::replace;
+use stepanova_core::session;
 use stepanova_core::version;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
@@ -283,9 +284,9 @@ impl Store {
             .and_then(Root::of)
             .unwrap_or(Root::Canvas);
         let meta = Meta {
+            count: pages.or_else(|| session::count(&content)),
             links: Link::all(&content),
             synced,
-            pages,
             mints,
             root,
             ..Meta::new(String::new(), card.created).carded(card)

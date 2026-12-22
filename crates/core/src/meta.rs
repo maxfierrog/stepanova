@@ -28,7 +28,7 @@ const HIDDEN: u16 = 2;
 const LOCKED: u16 = 4;
 const MINTS: u16 = 10;
 const LINKS: u16 = 12;
-const PAGES: u16 = 6;
+const COUNT: u16 = 6;
 const SYNCED: u16 = 14;
 const ROOT: u16 = 16;
 const LAST: u16 = 8;
@@ -50,6 +50,8 @@ pub enum Change {
     Locked(bool),
     /// When it was last opened.
     Opened(Stamp),
+    /// How many pages or turns it has.
+    Count(Option<u32>),
     /// The screen it was last left at.
     Left(Last),
 }
@@ -67,7 +69,7 @@ pub enum Root {
 
 /* API STRUCTURES */
 
-/// A document's catalog entry. The flags, the page count, the last screen,
+/// A document's catalog entry. The flags, the count, the last screen,
 /// the versions and the links travel as non-critical extension tags:
 /// entries written before them read as an unflagged, unversioned note
 /// without links, a tag this build
@@ -86,8 +88,8 @@ pub struct Meta {
     pub hidden: bool,
     /// Its content cannot change.
     pub locked: bool,
-    /// For a PDF, its number of pages; a note has none.
-    pub pages: Option<u32>,
+    /// How many pages a PDF has, or turns a session; a note has none.
+    pub count: Option<u32>,
     /// The screen it was last left at, if it was left since this was kept.
     pub last: Option<Last>,
     /// Its versions, oldest first.
@@ -201,16 +203,16 @@ impl Root {
     /// What the library calls it.
     pub fn name(self) -> &'static str {
         match self {
-            Root::Session => "AI session",
+            Root::Session => "AIS",
             Root::Canvas => "Note",
             Root::Pdf => "PDF",
         }
     }
 
-    /// What an entry without its tag is: a PDF if it counts pages, or
-    /// else a note.
-    fn inferred(pages: Option<u32>) -> Root {
-        match pages {
+    /// What an entry without its tag is: a PDF if it has a count, or else a
+    /// note.
+    fn inferred(count: Option<u32>) -> Root {
+        match count {
             Some(_) => Root::Pdf,
             None => Root::Canvas,
         }
@@ -231,7 +233,7 @@ impl Meta {
             opened: now,
             hidden: false,
             locked: false,
-            pages: None,
+            count: None,
             last: None,
             title,
         }
@@ -274,16 +276,17 @@ impl Meta {
             Change::Hidden(hidden) => self.hidden = *hidden,
             Change::Locked(locked) => self.locked = *locked,
             Change::Opened(opened) => self.opened = *opened,
+            Change::Count(count) => self.count = *count,
             Change::Left(last) => self.last = Some(*last),
         }
     }
 
     /// The entry of a copy of this document titled `title`, made at
-    /// `now`: it keeps what the document is (its kind and page count), and
+    /// `now`: it keeps what the document is (its kind and count), and
     /// nothing of its history or flags.
     pub fn copy(&self, title: String, now: Stamp) -> Meta {
         Meta {
-            pages: self.pages,
+            count: self.count,
             root: self.root,
             ..Meta::new(title, now)
         }
@@ -301,7 +304,7 @@ impl Encode for Meta {
         w.put(&self.created);
         w.put(&self.opened);
         let flag = |on: bool| on.then(Vec::new);
-        let root = self.root != Root::inferred(self.pages);
+        let root = self.root != Root::inferred(self.count);
         let mints = !self.mints.is_empty();
         let links = !self.links.is_empty();
         let ext = [
@@ -309,7 +312,7 @@ impl Encode for Meta {
             (LOCKED, flag(self.locked)),
             (MINTS, mints.then(|| bytes(&self.mints))),
             (LINKS, links.then(|| bytes(&self.links))),
-            (PAGES, self.pages.as_ref().map(bytes)),
+            (COUNT, self.count.as_ref().map(bytes)),
             (LAST, self.last.as_ref().map(bytes)),
             (ROOT, root.then(|| bytes(&self.root))),
             (SYNCED, self.synced.as_ref().map(bytes)),
@@ -333,13 +336,13 @@ impl Decode for Meta {
         let (links, ext) = ext.take(LINKS, listed);
         let (synced, ext) = ext.take(SYNCED, start);
         let (root, ext) = ext.take(ROOT, start);
-        let pages = ext
-            .get(PAGES)
+        let count = ext
+            .get(COUNT)
             .and_then(|bytes| whole(bytes).ok());
         Ok(Meta {
-            pages,
+            count,
             synced,
-            root: root.unwrap_or(Root::inferred(pages)),
+            root: root.unwrap_or(Root::inferred(count)),
             last: ext.get(LAST).and_then(start),
             mints: mints.unwrap_or_default(),
             links: links.unwrap_or_default(),
@@ -348,7 +351,7 @@ impl Decode for Meta {
             ext: ext
                 .without(HIDDEN)
                 .without(LOCKED)
-                .without(PAGES)
+                .without(COUNT)
                 .without(LAST),
             created,
             opened,
@@ -467,7 +470,7 @@ mod test {
     #[test]
     fn a_tag_unread_counts_as_absent_and_unknown_tags_are_kept() {
         let ext = Ext::default()
-            .with(PAGES, vec![0xff])
+            .with(COUNT, vec![0xff])
             .with(10, vec![1, 2]);
         let mut w = Writer::new();
         w.uint(Kind::Meta as u64);
@@ -477,7 +480,7 @@ mod test {
         w.put(&Stamp(2));
         w.put(&ext.with(HIDDEN, Vec::new()));
         let meta = open::<Meta>(&w.finish()).unwrap();
-        assert_eq!((meta.pages, meta.hidden), (None, true));
+        assert_eq!((meta.count, meta.hidden), (None, true));
         assert_eq!(meta.ext.get(10), Some(&[1, 2][..]));
         let again = open::<Meta>(&seal(&meta)).unwrap();
         assert_eq!(again.ext.get(10), Some(&[1, 2][..]));

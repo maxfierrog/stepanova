@@ -10,8 +10,10 @@ work the same way. Every selection included in a prompt carries a reference to
 its source document and its location inside it, recursively, so the agent sees
 exactly what you see.
 
-The project is in its earliest stage. The design is developed incrementally
-through experimentation on the device.
+The design is developed incrementally through experimentation on the
+device. Notes, PDFs, links and versions, AI sessions, search, and backup to
+a server of your own all work on the emulator; this build has not yet run
+on a tablet, so treat a first run there as a trial.
 
 ## Layout
 
@@ -31,6 +33,37 @@ cargo device                  # cross-compile the device client for the Paper Pr
 
 Cross-compilation, the emulator, and deploying to a device are covered in
 [`docs/toolchain.md`](docs/toolchain.md).
+
+## Trying it on a tablet, over USB
+
+1. Turn on developer mode on the tablet (*Settings → General → Paper
+   Tablet → Software → Advanced*). **This factory-resets it**: sync your
+   documents first. The root password is then under *Help → About →
+   Copyrights and Licenses*.
+2. Start the server on your computer, its library in a folder you back up,
+   on the USB link's address. With `ANTHROPIC_API_KEY` set, AI sessions are
+   answered; `--daily-tokens` caps what they spend in a day:
+
+   ```sh
+   cargo run --release -p stepanova-server -- serve \
+       --dir ~/Stepanova --address 10.11.99.2:7830
+   ```
+
+3. Build the client and run it on the tablet:
+
+   ```sh
+   cargo device
+   scp target/aarch64-unknown-linux-gnu/release/stepanova root@10.11.99.1:/home/root/
+   ssh root@10.11.99.1 /home/root/stepanova
+   ```
+
+4. On the tablet, swipe in from the left edge for Settings, open *Server*,
+   choose `10.11.99.2`, run the command it shows on your computer, and type
+   the code it prints. Both show the server's key; they should match.
+5. *Exit to reMarkable*, at the foot of Settings, returns to the stock
+   interface.
+
+[`docs/toolchain.md`](docs/toolchain.md) has the details.
 
 ## Contributing
 

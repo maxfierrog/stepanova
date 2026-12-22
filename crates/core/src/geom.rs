@@ -173,19 +173,6 @@ impl Place {
         };
         Point::new(along(p.x, self.dx), along(p.y, self.dy))
     }
-
-    /// The point of the glyph at point `p` of its parent: the inverse of
-    /// [`Place::apply`], rounding up, so applying it lands within one step
-    /// of the scale of `p`: an sp, or `num / den` rounded up if larger.
-    pub fn local(&self, p: Point) -> Point {
-        let back = |v: Sp, d: Sp| {
-            let moved =
-                (i128::from(v.0) - i128::from(d.0)) * i128::from(self.den);
-            let up = -(-moved).div_euclid(i128::from(self.num));
-            Sp(clamp(up))
-        };
-        Point::new(back(p.x, self.dx), back(p.y, self.dy))
-    }
 }
 
 impl Encode for Place {
@@ -300,12 +287,6 @@ impl Rect {
             min: self.min + by,
             max: self.max + by,
         }
-    }
-
-    /// Its width and height.
-    pub fn size(&self) -> (Sp, Sp) {
-        let size = self.max - self.min;
-        (size.x, size.y)
     }
 
     /// The smallest rectangle holding both.
@@ -528,7 +509,7 @@ mod test {
     }
 
     #[test]
-    fn places_scale_by_floor_and_local_undoes_them_within_an_sp() {
+    fn places_scale_by_floor() {
         let p = |x, y| Point::new(Sp(x), Sp(y));
         assert_eq!(Place::IDENTITY.apply(p(-7, 9)), p(-7, 9));
         let half = Place::new(2, 4, p(100, -100)).unwrap();
@@ -542,16 +523,6 @@ mod test {
             p(98, -99),
             "floor, not truncation"
         );
-        [(7, 3, 3), (3, 7, 1), (1, 1, 1)]
-            .into_iter()
-            .for_each(|(num, den, step)| {
-                let place = Place::new(num, den, p(-11, 5)).unwrap();
-                (-40..40).for_each(|x| {
-                    let back = place.apply(place.local(p(x, -x)));
-                    assert!((back.x.0 - x).abs() <= step);
-                    assert!((back.y.0 + x).abs() <= step);
-                });
-            });
         assert_eq!(Place::new(0, 3, p(0, 0)), None);
     }
 

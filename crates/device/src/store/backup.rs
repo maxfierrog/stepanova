@@ -44,9 +44,6 @@ const CURSOR: &str = "cursor";
 const SERVED: &str = "served";
 /// The file naming the server backed up to, and the token it gave.
 const BOND: &str = "bond";
-/// The files that named them before, one each.
-const SERVER: &str = "server";
-const TOKEN: &str = "token";
 
 /* API STRUCTURES */
 
@@ -125,10 +122,10 @@ impl Bond {
 }
 
 impl Store {
-    /// Records that the server's feed was pulled up to sequence `next`,
-    /// read under `protocol`.
-    pub(super) fn advance(&self, next: u64, protocol: u16) -> Result<()> {
-        let text = format!("{next}\n{protocol}\n");
+    /// Records that the server's feed was pulled up to sequence `next`, by
+    /// a build that speaks up to the newest protocol of this one.
+    pub(super) fn advance(&self, next: u64) -> Result<()> {
+        let text = format!("{next}\n{}\n", PROTOCOL.1);
         replace(&self.root.join(CURSOR), text.as_bytes())
     }
 
@@ -138,46 +135,30 @@ impl Store {
         self.told(DELETING, DocID::parse)
     }
 
-    /// The sequence of the server's feed the device has pulled up to, and
-    /// the protocol it was read under: the oldest this build speaks, if
-    /// the cursor does not say.
-    pub(crate) fn cursor(&self) -> (u64, u16) {
+    /// The sequence of the server's feed the device has pulled up to: none,
+    /// so that it is read again, if a build that spoke only older protocols
+    /// did, which passed over the items newer ones brought.
+    pub(crate) fn cursor(&self) -> u64 {
         let text =
             fs::read_to_string(self.root.join(CURSOR)).unwrap_or_default();
-        let mut lines = text.lines().map(str::trim);
-        let next = lines
-            .next()
-            .and_then(|line| line.parse().ok());
-        let protocol = lines
-            .next()
-            .and_then(|line| line.parse().ok());
-        (next.unwrap_or(0), protocol.unwrap_or(PROTOCOL.0))
+        let mut lines = text
+            .lines()
+            .map(|line| line.trim().parse::<u64>().ok());
+        let next = lines.next().flatten();
+        let read = lines.next().flatten();
+        next.filter(|_| read >= Some(PROTOCOL.1.into()))
+            .unwrap_or_default()
     }
 
-    /// The server the library backs up to, if one is set; as the two files
-    /// that named it before say, if it was set before they became one,
-    /// reached over TLS as every server now is.
+    /// The server the library backs up to, if one is set.
     /// A bond that cannot be read fails, rather than read as never paired.
     pub(crate) fn bond(&self) -> Result<Option<Bond>> {
         let path = self.root.join(BOND);
         match fs::read_to_string(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(self.older()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => bail!("{} cannot be read: {e}", path.display()),
             Ok(text) => Ok(Bond::read(&text)),
         }
-    }
-
-    /// The server as the two files that named it before one did say.
-    fn older(&self) -> Option<Bond> {
-        let address = Address::parse(&self.line(SERVER)?)?;
-        Some(Bond {
-            address: Address {
-                secure: true,
-                ..address
-            },
-            token: self.line(TOKEN),
-            pin: None,
-        })
     }
 
     /// Forgets the token the server gave, keeping its address.
@@ -216,12 +197,11 @@ impl Store {
 
     /// Where backing up resumes: the sequence of the feed pulled up to,
     /// and the documents deleted that the server has yet to take as such.
-    pub(super) fn resume(&self) -> ((u64, u16), Vec<DocID>) {
+    pub(super) fn resume(&self) -> (u64, Vec<DocID>) {
         (self.cursor(), self.pending())
     }
 
-    /// Keeps `bond` as the server backed up to, in one file, in place of
-    /// any before.
+    /// Keeps `bond` as the server backed up to, in place of any before.
     pub(super) fn bind(&self, bond: &Bond) -> Result<()> {
         let token = bond
             .token
@@ -232,23 +212,7 @@ impl Store {
             .map(|pin| pin.to_string())
             .unwrap_or_default();
         let text = format!("{}\n{token}\n{pin}\n", bond.address);
-        replace(&self.root.join(BOND), text.as_bytes())?;
-        [SERVER, TOKEN]
-            .into_iter()
-            .try_for_each(|name| {
-                match fs::remove_file(self.root.join(name)) {
-                    Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
-                    _ => Ok(()),
-                }
-            })?;
-        Ok(())
-    }
-
-    /// The first line of the root file `name`, if it has one.
-    fn line(&self, name: &str) -> Option<String> {
-        let text = fs::read_to_string(self.root.join(name)).ok()?;
-        let line = text.lines().next()?.trim();
-        (!line.is_empty()).then(|| line.to_owned())
+        replace(&self.root.join(BOND), text.as_bytes())
     }
 
     /// Takes what the server holds of `doc`: stores the objects pulled for

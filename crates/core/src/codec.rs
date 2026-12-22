@@ -161,24 +161,6 @@ pub fn open<T: Object>(bytes: &[u8]) -> Result<T> {
     Ok(value)
 }
 
-impl Kind {
-    /// The kind written as `byte`, if there is one.
-    pub fn from_byte(byte: u8) -> Option<Kind> {
-        [
-            Kind::Tree,
-            Kind::Head,
-            Kind::Record,
-            Kind::Meta,
-            Kind::Refs,
-            Kind::Profile,
-            Kind::Buffer,
-            Kind::Message,
-        ]
-        .into_iter()
-        .find(|kind| *kind as u8 == byte)
-    }
-}
-
 impl Writer {
     /// An empty writer.
     pub fn new() -> Self {

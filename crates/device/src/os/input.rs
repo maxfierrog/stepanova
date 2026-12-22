@@ -387,8 +387,6 @@ impl Pen {
     }
 }
 
-impl Source {}
-
 impl Near {
     /// Notes an event of the pen's, whether it is in range, and whether it
     /// touches the screen.

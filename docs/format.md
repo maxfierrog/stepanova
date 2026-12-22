@@ -852,19 +852,17 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   whose names do not parse as one are skipped.
 - `objects/` holds trees, heads, and files (PDFs and PNGs).
 - `cursor` is two lines: the decimal `u64` sequence pulled up to, and the
-  decimal protocol the feed was read under. Each is read trimmed; a
-  missing or unreadable sequence is 0, and a missing protocol is the
-  oldest this build speaks (2), as builds before it wrote the sequence
-  alone.
+  decimal newest protocol the build that wrote it speaks. The sequence
+  is 0, and the feed read from the start, if either line is missing or does
+  not read, or a build of older protocols wrote it, which passed over the
+  items newer ones brought.
 - `bond` is three lines: the server's address, as a URL such as
   `https://10.11.99.2:7830` (`http://` only for a server typed so); the
   token it gave when the device was paired (Settings, Server), sent with
   every request, empty once unpaired, the address kept; and the hex
   fingerprint (BLAKE3) of the certificate the server is trusted by, empty
   until it first shows one, and again after each pairing. A sync thread
-  runs only while there is a token. Builds before it kept the address and
-  token in files `server` and `token`; those are read, as `https`, when
-  `bond` is missing, and removed when it is written.
+  runs only while there is a token.
 - `passcode` is two lines of 64 hex digits: a random salt, and the secret
   `core::pairing::Secret` makes of the four digits with the salt in the
   place of a certificate's fingerprint. There is none until one is set. A
@@ -1020,10 +1018,8 @@ pinned. A device's fingerprint of the server is the hash of `tls.der`.
 
 The database runs with `journal_mode = WAL` and `synchronous = FULL`.
 `PRAGMA user_version` records the tables' layout (`LAYOUT` in
-`crates/server/src/db.rs`), 1: a store with none whose `jobs` table
-exists is from layout 0, and opening lays it out anew (jobs lose `seq` and
-gain `tries`, and the feed's job rows, tag 4, are deleted); a store with a
-newer layout is refused.
+`crates/server/src/db.rs`), 1; a store with a newer layout is refused, and
+so is one with tables but no layout, from before there was one.
 
 ### Tables
 
@@ -1176,13 +1172,12 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 0   | `Hello`  | `Hello`                                            |
 | 1   | `Have`   | `[hash]`                                           |
 | 2   | `Commit` | doc `raw 16`, has base `bool`, base, head `hash`   |
-| 3   | `Feed`   | since `uint`, wait `bool`                          |
+| 3   | `Feed`   | since `uint`, then a byte 0                        |
 | 4   | `Delete` | doc `raw 16`                                       |
 | 5   | `Card`   | doc `raw 16`, fields `uint16`, `Card`              |
 | 6   | `Mint`   | doc `raw 16`, `Mint`                               |
 | 7   | `Ask`    | session `raw 16`, version `hash`, ticket `hash`,   |
 |     |          | turn `uint`                                        |
-| 8   | `Job`    | ticket `hash`                                      |
 | 9   | `Cancel` | ticket `hash`                                      |
 | 10  | `Tiers`  | since `uint`                                       |
 | 11  | `Search` | the query `str`                                    |
@@ -1197,16 +1192,17 @@ the checkpoint `version` (which the server must hold) has it, under
 ticket answers the job's state. It is refused `Later` while the server
 does not hold the version whole (its checkpoint, its tree, and every
 file the tree names; not the versions its links stamp), and `Never` if
-the server cannot read it, has no model, or the turn asks nothing there. `Job` asks
-for a job's state; `Cancel` takes a running job back, and answers its
-state; both are refused, never to be sent again, for a ticket the server
-knows no job under. `Tiers` asks what each
+the server cannot read it, has no model, or the turn asks nothing there.
+`Cancel` takes a running job back, and answers its state; it is refused,
+never to be sent again, for a ticket the server knows no job under. `Tiers`
+asks what each
 of the agent's tiers is, and what it cost from day since on, counted in
 days since 1970 (UTC). `Search` asks for the glyphs whose text holds
 every word of the query as a word begins, whatever its case and accents,
 best first, at most 50.
 
-Tags 12 and 13 were protocol 3's pairing, and are not used again.
+Tag 8 asked for a job's state, though no device did, and tags 12 and 13
+were protocol 3's pairing: they are not used again.
 
 `Pair` pairs a device by a code, which neither side sends.
 `stepanova-server pair --dir <dir>` makes one: eight of
@@ -1261,7 +1257,7 @@ does not know is skipped; one it knows must fill its frame exactly.
 | 1   | `Deleted` | doc `raw 16`                   |
 | 2   | `Card`    | doc `raw 16`, `Card`           |
 | 3   | `Mints`   | doc `raw 16`, `[Mint]`         |
-| 4   | reserved  | a job's state, fed by layout 0 |
+| 4   | reserved  | once a job's state             |
 
 ### Hit
 
@@ -1309,13 +1305,12 @@ names the question as the model read it (Server store, Contexts).
 | device  | `raw 16`             | the sender's `DeviceID`        |
 | low     | `uint16`             | oldest protocol spoken         |
 | high    | `uint16`             | newest protocol spoken         |
-| schemas | `[uint8, uint8]`     | kind byte, newest schema       |
+| schemas | `[uint, uint]`       | written empty, passed over     |
 | source  | `str`                | where the sender's source is   |
 | ext     | `ext`                | tag 2: the build's version;    |
 |         |                      | tag 4: a server's feed's last  |
 |         |                      | sequence, `u64`, little-endian |
 
-A schema entry whose kind byte is not a `Kind` this build knows is skipped.
 The version (tag 2, UTF-8, such as `0.1.0`) is the saying build's; it is
 not critical, so a build that does not know it drops it, and a hello
 without it reads as saying none. The device shows the server's under
@@ -1325,13 +1320,11 @@ put back to an earlier state, as from a backup: the device then counts
 nothing as acknowledged, reads the feed from the start and pushes every
 document, as it does for a server with a new identity.
 
-`wire::PROTOCOL` is (2, 4). Its newest protocol is bumped with each new
+`wire::PROTOCOL` is (3, 4). Its newest protocol is bumped with each new
 request, response, item or refusal, and a side sends one only if the
-protocol both speak has it. Protocol 2 framed feed items and typed
-refusals; builds that speak only 1 cannot talk to it. Protocol 3 added
-pairing by a code sent, and protocol 4 replaced it with one proved
-(`Pair`, `Grant`; response tags 9 and 10 are not used again). Both the device
-and the server list `Tree` 1 and `Head` 1. The server's device id is its identity: 16 random bytes it
+protocol both speak has it. Protocol 3 paired by a code sent, and protocol
+4 replaced it with one proved (`Pair`, `Grant`; response tags 9 and 10 are
+not used again). The server's device id is its identity: 16 random bytes it
 makes the first time it opens its directory and keeps there in a file
 `id`. Two hellos agree
 on the highest protocol in both ranges, if any; the device stops when
@@ -1339,11 +1332,7 @@ there is none. The device keeps the protocol agreed for the requests that
 follow, and refuses itself, before sending, any request newer than it
 (`Request::since`), telling the person the server is too old for it.
 Every exchange starts with a hello, a pass's and each query's (pairing,
-a search, the tiers) alike. When the protocol agreed is newer than the
-one the device's `cursor` was read under, the device reads the feed
-again from the start, which merging makes harmless, so that items it
-passed over as unknown are read once it knows them. The schema of a kind both read is the lower of the two
-listed, and none if either side does not list it.
+a search, the tiers) alike.
 
 ### Exchanges
 
@@ -1353,7 +1342,7 @@ Each device pass starts with `Hello`. Then, per command:
   object; `Commit` if the base is not the head; `Card` with the changed
   fields, if any; then `Mint` for each version not yet sent, in order;
 - delete: `Delete`;
-- pull: `Feed` with wait false; then `GET` of each object the device
+- pull: `Feed`; then `GET` of each object the device
   lacks. A pass that pushed or deleted anything ends with one, so that the
   cursor stands at the feed's end.
 
@@ -1449,8 +1438,6 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   non-empty `HIDDEN` or `LOCKED` value is rewritten empty.
 - The `REVISION` history does not name `Mint` tag `PRINT`, nor the earlier
   `LAST` value without a page, which `meta.rs` says is not read.
-- `Request::Feed` carries `wait`, documented as waiting for a change; the
-  server ignores it and answers at once.
 - The vectors' header says there is one sample of every object kind;
   `Message` (kind 8) has none.
 - The vectors' header says an encoder change changes a vector, but vectors

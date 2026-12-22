@@ -14,7 +14,6 @@ use proptest::prelude::*;
 use std::sync::Arc;
 
 use crate::codec::Ext;
-use crate::codec::Kind;
 use crate::codec::Object;
 use crate::codec::open;
 use crate::codec::seal;
@@ -488,7 +487,6 @@ fn message() -> impl Strategy<Value = Message> {
                 head,
             };
             let hello = Hello {
-                schemas: vec![(Kind::Tree, pick), (Kind::Head, 1)],
                 protocol: (fields, fields.saturating_add(1)),
                 device: DeviceID::new(id),
                 version: text.clone(),
@@ -513,10 +511,7 @@ fn message() -> impl Strategy<Value = Message> {
                     head,
                     doc,
                 }),
-                1 => Message::Request(Request::Feed {
-                    wait: n % 2 == 0,
-                    since: n,
-                }),
+                1 => Message::Request(Request::Feed(n)),
                 2 => Message::Request(Request::Card { fields, card, doc }),
                 3 => Message::Response(Response::Feed { items, next: n }),
                 4 => Message::Response(Response::Conflict { head: first }),

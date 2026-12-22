@@ -6,19 +6,13 @@
 //! from the system's tables, and until it settles on one, in the system's,
 //! which the tablet leaves at universal time.
 
-use libc::localtime_r;
-use libc::time;
-use libc::time_t;
-use libc::tm;
 use stepanova_core::profile::Clock;
 use stepanova_core::version::Stamp;
 use tz::DateTime;
 use tz::TimeZone;
+use tz::UtcDateTime;
 
-use std::fs;
-use std::mem;
-use std::path::Path;
-use std::ptr;
+use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 use std::time::Duration;
@@ -27,18 +21,17 @@ use std::time::UNIX_EPOCH;
 
 /* CONSTANTS */
 
-const DAY: time_t = 24 * 60 * 60;
+const DAY: i64 = 24 * 60 * 60;
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
     "Nov", "Dec",
 ];
 
-/// Where the system keeps the rules of every time zone, by name.
-const ZONES: &str = "/usr/share/zoneinfo";
-
-/// The time zone the app settled on, if it has.
-static ZONE: RwLock<Option<TimeZone>> = RwLock::new(None);
+/// The time zone the app settled on, or else the system's.
+static ZONE: LazyLock<RwLock<TimeZone>> = LazyLock::new(|| {
+    RwLock::new(TimeZone::local().unwrap_or_else(|_| TimeZone::utc()))
+});
 
 /* API STRUCTURES */
 
@@ -95,44 +88,28 @@ pub(crate) fn stamp() -> Stamp {
 
 /// Today, in days since 1970 (UTC), as the server counts usage.
 pub(crate) fn today() -> u64 {
-    let since = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    since.as_secs() / DAY as u64
+    (seconds() / DAY) as u64
 }
 
-/// The year, the month from 1, and the day of the month from 1, of day
-/// `days` since 1970 (UTC), in the Gregorian calendar.
-pub(crate) fn civil(days: u64) -> (u64, u8, u8) {
-    let since = days + 719_468;
-    let (era, of) = (since / 146_097, since % 146_097);
-    let year = (of - of / 1460 + of / 36_524 - of / 146_096) / 365;
-    let into = of - (365 * year + year / 4 - year / 100);
-    let march = (5 * into + 2) / 153;
-    let day = into - (153 * march + 2) / 5 + 1;
-    let month = if march < 10 { march + 3 } else { march - 9 };
-    let year = year + era * 400 + u64::from(month <= 2);
-    (year, month as u8, day as u8)
+/// The day of the month, from 1, of day `days` since 1970 (UTC).
+pub(crate) fn date(days: u64) -> u8 {
+    UtcDateTime::from_timespec(days as i64 * DAY, 0)
+        .map_or(1, |at| at.month_day())
 }
 
 /// The local time now.
 pub(crate) fn now() -> Now {
-    let seconds: time_t = unsafe { time(ptr::null_mut()) };
-    local(seconds)
+    local(seconds())
 }
 
 /// How long until the minute turns.
 pub(crate) fn turn() -> Duration {
-    let since = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let into = Duration::from_millis((since.as_millis() % 60_000) as u64);
-    Duration::from_secs(60).saturating_sub(into)
+    Duration::from_millis(60_000 - (stamp().0 % 60_000) as u64)
 }
 
 /// The local day of `at`, as "20 Dec 2026".
 pub(crate) fn day(at: Stamp) -> String {
-    let moment = local(at.0.div_euclid(1000) as time_t);
+    let moment = local(at.0.div_euclid(1000));
     let month = MONTHS[usize::from(moment.month % 12)];
     format!("{} {month} {}", moment.day, moment.year)
 }
@@ -140,7 +117,7 @@ pub(crate) fn day(at: Stamp) -> String {
 /// The local day of `at`, as "2 Dec", with the year only when it is not
 /// this year's.
 pub(crate) fn brief(at: Stamp) -> String {
-    let moment = local(at.0.div_euclid(1000) as time_t);
+    let moment = local(at.0.div_euclid(1000));
     let month = MONTHS[usize::from(moment.month % 12)];
     match moment.year == now().year {
         true => format!("{} {month}", moment.day),
@@ -151,12 +128,12 @@ pub(crate) fn brief(at: Stamp) -> String {
 /// The local day of `at` in words: "today", "yesterday", or as [`brief`]
 /// has it.
 pub(crate) fn ago(at: Stamp) -> String {
-    let day = |seconds: time_t| {
+    let day = |seconds| {
         let moment = local(seconds);
         (moment.year, moment.month, moment.day)
     };
-    let now: time_t = unsafe { time(ptr::null_mut()) };
-    let then = day(at.0.div_euclid(1000) as time_t);
+    let now = seconds();
+    let then = day(at.0.div_euclid(1000));
     match then {
         _ if then == day(now) => "today".to_owned(),
         _ if then == day(now - DAY) => "yesterday".to_owned(),
@@ -169,34 +146,32 @@ pub(crate) fn ago(at: Stamp) -> String {
 /// that name; if not, nothing changes.
 pub(crate) fn settle(zone: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/_+-".contains(c);
-    if zone.is_empty() || !zone.chars().all(plain) {
-        return false;
-    }
-    let rules = fs::read(Path::new(ZONES).join(zone))
-        .ok()
-        .and_then(|bytes| TimeZone::from_tz_data(&bytes).ok());
-    let Some(rules) = rules else {
+    let named = !zone.starts_with('/') && zone.chars().all(plain);
+    let rules = named.then(|| TimeZone::from_posix_tz(zone));
+    let Some(Ok(rules)) = rules else {
         return false;
     };
     *ZONE
         .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(rules);
+        .unwrap_or_else(PoisonError::into_inner) = rules;
     true
 }
 
+/// Seconds since the epoch.
+fn seconds() -> i64 {
+    stamp().0 / 1000
+}
+
 /// The local time `seconds` after the epoch.
-fn local(seconds: time_t) -> Now {
+fn local(seconds: i64) -> Now {
     let zone = ZONE
         .read()
         .unwrap_or_else(PoisonError::into_inner);
-    match &*zone {
-        Some(zone) => told(seconds, zone).unwrap_or_default(),
-        None => system(seconds),
-    }
+    told(seconds, &zone).unwrap_or_default()
 }
 
 /// The time `seconds` after the epoch in `zone`, if it has a rule for it.
-fn told(seconds: time_t, zone: &TimeZone) -> Option<Now> {
+fn told(seconds: i64, zone: &TimeZone) -> Option<Now> {
     let at = DateTime::from_timespec(seconds, 0, zone.as_ref()).ok()?;
     Some(Now {
         weekday: at.week_day(),
@@ -206,24 +181,6 @@ fn told(seconds: time_t, zone: &TimeZone) -> Option<Now> {
         year: at.year(),
         hour: at.hour(),
     })
-}
-
-/// The time `seconds` after the epoch in the system's time zone.
-fn system(seconds: time_t) -> Now {
-    let mut out: tm = unsafe { mem::zeroed() };
-    let done = unsafe { localtime_r(&seconds, &mut out) };
-    if done.is_null() {
-        return Now::default();
-    }
-    let byte = |v: i32| u8::try_from(v).unwrap_or(0);
-    Now {
-        weekday: byte(out.tm_wday),
-        year: out.tm_year + 1900,
-        minute: byte(out.tm_min),
-        month: byte(out.tm_mon),
-        hour: byte(out.tm_hour),
-        day: byte(out.tm_mday),
-    }
 }
 
 #[cfg(test)]
@@ -245,8 +202,7 @@ mod test {
 
     #[test]
     fn a_time_zone_tells_its_own_time_summer_and_winter() {
-        let bytes = fs::read(Path::new(ZONES).join("America/New_York"));
-        let zone = TimeZone::from_tz_data(&bytes.unwrap()).unwrap();
+        let zone = TimeZone::from_posix_tz("America/New_York").unwrap();
         let time = |seconds| {
             let now = told(seconds, &zone).unwrap();
             format!("{} {}", now.date(), now.time(Clock::Full))
@@ -257,7 +213,13 @@ mod test {
             "Sat 26 Jun 04:53",
             "daylight time"
         );
-        let known = ["", "../../../etc/passwd", "Nowhere/Land", "a b"];
+        let known = [
+            "",
+            "/etc/localtime",
+            "../passwd",
+            "No/Land",
+            "a b",
+        ];
         assert!(
             known
                 .iter()
@@ -267,11 +229,8 @@ mod test {
 
     #[test]
     fn day_numbers_read_as_dates() {
-        assert_eq!(civil(0), (1970, 1, 1));
-        assert_eq!(civil(59), (1970, 3, 1));
-        assert_eq!(civil(11_016), (2000, 2, 29));
-        assert_eq!(civil(20_484), (2026, 1, 31));
-        assert_eq!(civil(21_173), (2027, 12, 21));
+        let days = [0, 59, 11_016, 20_484, 21_173];
+        assert_eq!(days.map(date), [1, 1, 29, 31, 21]);
     }
 
     #[test]

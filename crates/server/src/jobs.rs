@@ -38,13 +38,13 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::Hash;
 use stepanova_core::portal::Origin;
 use stepanova_core::session::Answer;
+use stepanova_core::session::Asked;
 use stepanova_core::session::Reply;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Tier;
 use stepanova_core::session::Turn;
 use stepanova_core::version::Head;
 use stepanova_core::wire::Again;
-use stepanova_core::wire::Ask;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
 use stepanova_core::wire::TierState;
@@ -83,7 +83,7 @@ impl Service {
     /// which other requests go on using meanwhile; they are checked again
     /// before the job is recorded, in case the same question came twice.
     /// The question is drawn, and answered, on the job's own thread.
-    pub(crate) fn ask(self: &Arc<Self>, ask: Ask) -> Result<Response> {
+    pub(crate) fn ask(self: &Arc<Self>, ask: Asked) -> Result<Response> {
         if let Some(state) = self.settled(&self.tables(), &ask.ticket)? {
             return Ok(Response::Job(state));
         }
@@ -115,7 +115,7 @@ impl Service {
         if let Some(state) = self.settled(&db, &ask.ticket)? {
             return Ok(Response::Job(state));
         }
-        let twice = db.start(ask.ticket, ask.session)? > TRIES;
+        let twice = db.start(ask.ticket, ask.doc)? > TRIES;
         let spent: u64 = db
             .usage(today())?
             .iter()
@@ -131,7 +131,7 @@ impl Service {
         };
         if let Some(why) = why {
             let failed = JobState::Failed(why.into());
-            db.work(ask.ticket, ask.session, failed.clone())?;
+            db.work(ask.ticket, ask.doc, failed.clone())?;
             return Ok(Response::Job(failed));
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -223,7 +223,7 @@ impl Service {
     /// answer, or why there is none, unless the job was stopped meanwhile.
     fn run(
         &self,
-        ask: &Ask,
+        ask: &Asked,
         version: &Doc,
         answerer: &Answerer,
         stop: &AtomicBool,
@@ -253,7 +253,7 @@ impl Service {
             Ok(Some((JobState::Running, _)))
         );
         if running && !stop.load(Ordering::Relaxed) {
-            let recorded = db.work(ask.ticket, ask.session, state);
+            let recorded = db.work(ask.ticket, ask.doc, state);
             if let Err(e) = recorded {
                 eprintln!("stepanova-server: job {}: {e:#}", ask.ticket);
             }
@@ -630,7 +630,11 @@ mod test {
     fn settled(service: &Arc<Service>, ticket: Hash) -> Response {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let state = service.handle(Request::Job(ticket));
+            let job = service
+                .tables()
+                .job(&ticket)
+                .unwrap();
+            let state = Response::Job(job.unwrap().0);
             if state != Response::Job(JobState::Running)
                 || Instant::now() > deadline
             {
@@ -657,8 +661,8 @@ mod test {
         });
         let (service, dir) = served("tiers", answerer);
         let version = asked(&service);
-        let ask = |ticket: &[u8]| Ask {
-            session: DocID::new([3; 16]),
+        let ask = |ticket: &[u8]| Asked {
+            doc: DocID::new([3; 16]),
             ticket: Hash::of(ticket),
             turn: GlyphID(1),
             version,
@@ -706,13 +710,13 @@ mod test {
     fn a_question_the_server_stopped_answering_is_answered_after_a_restart() {
         let (waiting, release) = (Arc::default(), Arc::default());
         let (first, dir) = served("restart", blocking(&waiting, &release));
-        let ask = Ask {
-            session: DocID::new([3; 16]),
+        let ask = Asked {
+            doc: DocID::new([3; 16]),
             version: asked(&first),
             ticket: Hash::of(b"restart"),
             turn: GlyphID(1),
         };
-        let asking = Request::Ask(ask.clone());
+        let asking = Request::Ask(ask);
         let running = Response::Job(JobState::Running);
         assert_eq!(
             first.handle(asking.clone()),
@@ -744,8 +748,8 @@ mod test {
                 budget: BUDGET,
             });
         let service = Arc::new(service);
-        let ask = |ticket: &[u8]| Ask {
-            session: DocID::new([3; 16]),
+        let ask = |ticket: &[u8]| Asked {
+            doc: DocID::new([3; 16]),
             version: asked(&service),
             ticket: Hash::of(ticket),
             turn: GlyphID(1),
@@ -775,13 +779,13 @@ mod test {
     fn a_question_is_started_twice_at_most() {
         let (waiting, release) = (Arc::default(), Arc::default());
         let (first, dir) = served("tries", blocking(&waiting, &release));
-        let ask = Ask {
-            session: DocID::new([3; 16]),
+        let ask = Asked {
+            doc: DocID::new([3; 16]),
             version: asked(&first),
             ticket: Hash::of(b"tries"),
             turn: GlyphID(1),
         };
-        let asking = Request::Ask(ask.clone());
+        let asking = Request::Ask(ask);
         first.handle(asking.clone());
         waited(&waiting);
         let asked: Arc<AtomicBool> = Arc::default();
@@ -805,13 +809,13 @@ mod test {
             Err(Unanswered { tokens: 9, why }.into())
         });
         let (service, dir) = served("unanswered", failing);
-        let ask = Ask {
-            session: DocID::new([3; 16]),
+        let ask = Asked {
+            doc: DocID::new([3; 16]),
             version: asked(&service),
             ticket: Hash::of(b"unanswered"),
             turn: GlyphID(1),
         };
-        service.handle(Request::Ask(ask.clone()));
+        service.handle(Request::Ask(ask));
         let failed = JobState::Failed("The answer broke off.".into());
         assert_eq!(
             settled(&service, ask.ticket),
@@ -840,13 +844,13 @@ mod test {
             })
         });
         let (service, dir) = served("cut", answerer);
-        let ask = Ask {
-            session: DocID::new([3; 16]),
+        let ask = Asked {
+            doc: DocID::new([3; 16]),
             version: asked(&service),
             ticket: Hash::of(b"ticket"),
             turn: GlyphID(1),
         };
-        service.handle(Request::Ask(ask.clone()));
+        service.handle(Request::Ask(ask));
         let Response::Job(JobState::Done(answer)) =
             settled(&service, ask.ticket)
         else {
@@ -882,17 +886,17 @@ mod test {
             }],
             ..Tree::leaf(GlyphID::ROOT, session)
         };
-        let ask = Ask {
-            session: DocID::new([3; 16]),
+        let ask = Asked {
+            doc: DocID::new([3; 16]),
             version: stored(&service, &tree),
             ticket: Hash::of(b"ticket"),
             turn: GlyphID(1),
         };
-        let early = service.handle(Request::Ask(ask.clone()));
+        let early = service.handle(Request::Ask(ask));
         let why = "The server does not yet hold all of that version.";
         assert_eq!(early, Response::refused(Again::Later, why));
         service.objects.put(svg).unwrap();
-        let whole = service.handle(Request::Ask(ask.clone()));
+        let whole = service.handle(Request::Ask(ask));
         let why = "That turn asks nothing.";
         assert_eq!(
             whole,
@@ -900,7 +904,7 @@ mod test {
             "read"
         );
         let broken = Tree::leaf(GlyphID::ROOT, Body::Snap);
-        let broken = Ask {
+        let broken = Asked {
             version: stored(&service, &broken),
             ..ask
         };
@@ -930,24 +934,21 @@ mod test {
             })
         });
         let (service, dir) = served("answer", answerer);
-        let ask = Ask {
-            session: DocID::new([3; 16]),
+        let ask = Asked {
+            doc: DocID::new([3; 16]),
             version: asked(&service),
             ticket: Hash::of(b"ticket"),
             turn: GlyphID(1),
         };
         let fed = |service: &Arc<Service>| {
-            let since = Request::Feed {
-                since: 0,
-                wait: false,
-            };
+            let since = Request::Feed(0);
             match service.handle(since) {
                 Response::Feed { items, .. } => items.len(),
                 other => panic!("a feed: {other:?}"),
             }
         };
         let before = fed(&service);
-        let first = service.handle(Request::Ask(ask.clone()));
+        let first = service.handle(Request::Ask(ask));
         assert_eq!(first, Response::Job(JobState::Running));
         let Response::Job(JobState::Done(answer)) =
             settled(&service, ask.ticket)
@@ -972,7 +973,7 @@ mod test {
             service.objects.has(&figure.object),
             "its picture stored"
         );
-        let again = service.handle(Request::Ask(ask.clone()));
+        let again = service.handle(Request::Ask(ask));
         assert_eq!(
             again,
             Response::Job(JobState::Done(answer.clone())),
@@ -1006,24 +1007,21 @@ mod test {
                         })
                     });
                 let (service, dir) = served(&format!("unheld-{n}"), answerer);
-                let ask = Ask {
-                    session: DocID::new([3; 16]),
+                let ask = Asked {
+                    doc: DocID::new([3; 16]),
                     version: asked(&service),
                     ticket: Hash::of(&[n as u8]),
                     turn: GlyphID(1),
                 };
-                service.handle(Request::Ask(ask.clone()));
+                service.handle(Request::Ask(ask));
                 let state = settled(&service, ask.ticket);
                 assert!(
                     matches!(state, Response::Job(JobState::Failed(_))),
                     "answer {n}: {state:?}"
                 );
-                let feed = service.handle(Request::Feed {
-                    since: 0,
-                    wait: false,
-                });
+                let feed = service.handle(Request::Feed(0));
                 assert!(matches!(feed, Response::Feed { .. }), "{feed:?}");
-                let again = service.handle(Request::Job(ask.ticket));
+                let again = service.handle(Request::Ask(ask));
                 assert!(matches!(again, Response::Job(_)), "not poisoned");
                 fs::remove_dir_all(dir).unwrap();
             });
@@ -1043,17 +1041,17 @@ mod test {
             })
         });
         let (service, dir) = served("cancel", answerer);
-        let ask = Ask {
-            session: DocID::new([3; 16]),
+        let ask = Asked {
+            doc: DocID::new([3; 16]),
             version: asked(&service),
             ticket: Hash::of(b"slow"),
             turn: GlyphID(1),
         };
-        service.handle(Request::Ask(ask.clone()));
+        service.handle(Request::Ask(ask));
         let cancelled = service.handle(Request::Cancel(ask.ticket));
         assert_eq!(cancelled, Response::Job(JobState::Cancelled));
         thread::sleep(Duration::from_millis(100));
-        let state = service.handle(Request::Job(ask.ticket));
+        let state = service.handle(Request::Ask(ask));
         assert_eq!(
             state,
             Response::Job(JobState::Cancelled),

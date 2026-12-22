@@ -281,7 +281,7 @@ impl Service {
                     },
                 }
             },
-            Request::Feed { since, .. } => {
+            Request::Feed(since) => {
                 let (items, next) = db.feed(since)?;
                 Response::Feed { items, next }
             },
@@ -298,10 +298,6 @@ impl Service {
             Request::Search(text) => self.search(&db, &text)?,
             Request::Pair { device, proof } => {
                 self.pair(&mut db, proof, device)?
-            },
-            Request::Job(ticket) => match db.job(&ticket)? {
-                Some((state, _)) => Response::Job(state),
-                None => Response::refused(Again::Never, "No such job."),
             },
         })
     }
@@ -671,10 +667,7 @@ mod test {
             service.handle(commit(Some(second), unrelated)),
             Response::Refused { .. }
         ));
-        let feed = service.handle(Request::Feed {
-            since: seq,
-            wait: false,
-        });
+        let feed = service.handle(Request::Feed(seq));
         assert_eq!(
             feed,
             Response::Feed {
@@ -752,10 +745,8 @@ mod test {
             add(mint(patch, second)),
             Response::Ack { .. }
         ));
-        let Response::Feed { items, .. } = service.handle(Request::Feed {
-            since: 0,
-            wait: false,
-        }) else {
+        let Response::Feed { items, .. } = service.handle(Request::Feed(0))
+        else {
             panic!("a feed");
         };
         assert!(items.contains(&Item::Card {

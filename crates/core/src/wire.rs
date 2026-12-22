@@ -2,8 +2,8 @@
 //!
 //! What the device and the server say to each other, each message one
 //! sealed envelope. Every exchange starts with a hello in each direction:
-//! the range of protocols each speaks, and the newest schema of each kind
-//! of object each writes, so neither ever sends what the other cannot read.
+//! the range of protocols each speaks, so neither ever sends what the other
+//! cannot read.
 //! Objects travel apart, on a raw route of their own. A device offers the
 //! hashes of what it would send and is told which are missing; it commits a
 //! document's head by compare-and-swap against the head it last saw, which
@@ -25,15 +25,14 @@ use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
 use crate::glyph::GlyphID;
-use crate::glyph::Tree;
 use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
 use crate::path::Path;
 use crate::session::Answer;
+use crate::session::Asked;
 use crate::session::Tier;
-use crate::version::Head;
 use crate::version::Mint;
 
 /* CONSTANTS */
@@ -41,7 +40,7 @@ use crate::version::Mint;
 /// The protocols this build speaks, oldest to newest. The newest is bumped
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
-pub const PROTOCOL: (u16, u16) = (2, 4);
+pub const PROTOCOL: (u16, u16) = (3, 4);
 /// Where this build's source is, as both sides tell in their hellos.
 pub const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 /// Why a server refuses a device it has not paired with, as both sides
@@ -108,14 +107,8 @@ pub enum Request {
         /// The document.
         doc: DocID,
     },
-    /// What changed since sequence `since`, waiting a while for something
-    /// to if `wait` and nothing has.
-    Feed {
-        /// The sequence to read from.
-        since: u64,
-        /// Whether to wait for something to change.
-        wait: bool,
-    },
+    /// What changed since a sequence.
+    Feed(u64),
     /// Deletes `doc`.
     Delete(DocID),
     /// Sets the `fields` of `doc`'s card to those of `card`.
@@ -134,10 +127,10 @@ pub enum Request {
         /// The document.
         doc: DocID,
     },
-    /// Asks the agent a session's question.
-    Ask(Ask),
-    /// The state of the job under a ticket.
-    Job(Hash),
+    /// Asks the agent a session's question: the cut in the version it was
+    /// sent from carries the model parameters. Asked again, the answer is
+    /// where its job is.
+    Ask(Asked),
     /// Stops the job under a ticket.
     Cancel(Hash),
     /// What each tier is, and what it cost from day `since` on, counted
@@ -250,21 +243,6 @@ pub enum JobState {
 
 /* API STRUCTURES */
 
-/// A question for the agent: turn `turn` of session `session`, as version
-/// `version` holds it, answered under `ticket`. The cut in that version
-/// carries the model parameters.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ask {
-    /// The session.
-    pub session: DocID,
-    /// The version asked from, which the server must hold.
-    pub version: Hash,
-    /// What the answer comes under.
-    pub ticket: Hash,
-    /// The turn asked.
-    pub turn: GlyphID,
-}
-
 /// A glyph a search found: where it is, a snippet of its text, and the
 /// words of the snippet that matched, as ranges of its characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,13 +269,10 @@ pub struct TierState {
     pub up: bool,
 }
 
-/// One side's introduction: who it is, the protocols it speaks, the newest
-/// schema it writes of each kind, and where its source is (the AGPL's
-/// offer).
+/// One side's introduction: who it is, the protocols it speaks, and where
+/// its source is (the AGPL's offer).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hello {
-    /// The newest schema of each kind it writes.
-    pub schemas: Vec<(Kind, u8)>,
     /// The protocols it speaks, oldest to newest.
     pub protocol: (u16, u16),
     /// The version of the build saying it, if it says: empty if not.
@@ -404,14 +379,9 @@ impl fmt::Display for Address {
 }
 
 impl Hello {
-    /// This build's hello, as `device`: the protocols it speaks, its source,
-    /// and the newest schema of each kind it writes.
+    /// This build's hello, as `device`.
     pub fn ours(device: DeviceID) -> Hello {
         Hello {
-            schemas: vec![
-                (Kind::Tree, Tree::SCHEMA),
-                (Kind::Head, Head::SCHEMA),
-            ],
             version: env!("CARGO_PKG_VERSION").to_owned(),
             source: SOURCE.to_owned(),
             protocol: PROTOCOL,
@@ -431,19 +401,6 @@ impl Hello {
             .1
             .min(other.protocol.1);
         (low <= high).then_some(high)
-    }
-
-    /// The schema of `kind` that both sides read: the older of the two
-    /// they write, or none if `other` does not know the kind.
-    pub fn schema(&self, other: &Hello, kind: Kind) -> Option<u8> {
-        let of = |hello: &Hello| {
-            hello
-                .schemas
-                .iter()
-                .find(|(at, _)| *at == kind)
-                .map(|(_, schema)| *schema)
-        };
-        Some(of(self)?.min(of(other)?))
     }
 }
 
@@ -500,10 +457,10 @@ impl Encode for Request {
                 }
                 w.hash(head);
             },
-            Request::Feed { since, wait } => {
+            Request::Feed(since) => {
                 w.uint(3);
                 w.uint(*since);
-                w.bool(*wait);
+                w.bool(false);
             },
             Request::Delete(doc) => {
                 w.uint(4);
@@ -522,14 +479,10 @@ impl Encode for Request {
             },
             Request::Ask(ask) => {
                 w.uint(7);
-                w.raw(ask.session.bytes());
+                w.raw(ask.doc.bytes());
                 w.hash(&ask.version);
                 w.hash(&ask.ticket);
                 w.uint(ask.turn.0);
-            },
-            Request::Job(ticket) => {
-                w.uint(8);
-                w.hash(ticket);
             },
             Request::Cancel(ticket) => {
                 w.uint(9);
@@ -566,9 +519,10 @@ impl Decode for Request {
                 let head = r.hash()?;
                 Request::Commit { base, head, doc }
             },
-            3 => Request::Feed {
-                since: r.uint()?,
-                wait: r.bool()?,
+            3 => {
+                let since = r.uint()?;
+                r.bool()?;
+                Request::Feed(since)
             },
             4 => Request::Delete(doc(r)?),
             5 => Request::Card {
@@ -580,13 +534,12 @@ impl Decode for Request {
                 doc: doc(r)?,
                 mint: r.get()?,
             },
-            7 => Request::Ask(Ask {
-                session: doc(r)?,
+            7 => Request::Ask(Asked {
+                doc: doc(r)?,
                 version: r.hash()?,
                 ticket: r.hash()?,
                 turn: GlyphID(r.uint()?),
             }),
-            8 => Request::Job(r.hash()?),
             9 => Request::Cancel(r.hash()?),
             10 => Request::Tiers { since: r.uint()? },
             11 => Request::Search(r.str()?),
@@ -805,7 +758,6 @@ impl Request {
         match self {
             Request::Commit { .. }
             | Request::Tiers { .. }
-            | Request::Feed { .. }
             | Request::Card { .. }
             | Request::Mint { .. }
             | Request::Search(_)
@@ -813,8 +765,8 @@ impl Request {
             | Request::Cancel(_)
             | Request::Hello(_)
             | Request::Have(_)
-            | Request::Ask(_)
-            | Request::Job(_) => PROTOCOL.0,
+            | Request::Feed(_)
+            | Request::Ask(_) => PROTOCOL.0,
             Request::Pair { .. } => 4,
         }
     }
@@ -935,13 +887,7 @@ impl Encode for Hello {
         w.raw(self.device.bytes());
         w.uint(u64::from(self.protocol.0));
         w.uint(u64::from(self.protocol.1));
-        w.uint(self.schemas.len() as u64);
-        self.schemas
-            .iter()
-            .for_each(|(kind, schema)| {
-                w.uint(*kind as u64);
-                w.uint(u64::from(*schema));
-            });
+        w.uint(0);
         w.str(&self.source);
         let version = self.version.as_bytes().to_vec();
         let ext = match version.is_empty() {
@@ -967,13 +913,7 @@ impl Decode for Hello {
         };
         let protocol = (short(r)?, short(r)?);
         let count = r.count()?;
-        let listed = (0..count)
-            .map(|_| Ok((byte(r)?, byte(r)?)))
-            .collect::<Result<Vec<(u8, u8)>>>()?;
-        let schemas = listed
-            .into_iter()
-            .filter_map(|(kind, schema)| Some((Kind::from_byte(kind)?, schema)))
-            .collect();
+        (0..2 * count).try_for_each(|_| r.uint().map(drop))?;
         let source = r.str()?;
         let ext = r.get::<Ext>()?;
         let version = ext
@@ -987,7 +927,6 @@ impl Decode for Hello {
         Ok(Hello {
             device: DeviceID::new(raw),
             protocol,
-            schemas,
             version,
             source,
             tail,
@@ -1028,11 +967,6 @@ fn doc(r: &mut Reader<'_>) -> Result<DocID> {
     Ok(DocID::new(raw))
 }
 
-/// Reads a byte written as an unsigned number.
-fn byte(r: &mut Reader<'_>) -> Result<u8> {
-    u8::try_from(r.uint()?).map_err(|_| Error::Range)
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
@@ -1043,25 +977,17 @@ mod test {
     fn a_request_is_sent_only_under_a_protocol_that_has_it() {
         let ours = Hello::ours(DeviceID::new([1; 16]));
         let elder = Hello {
-            protocol: (2, 2),
+            protocol: (3, 3),
             ..ours.clone()
         };
         let agreed = ours.agree(&elder);
-        assert_eq!(agreed, Some(2));
+        assert_eq!(agreed, Some(3));
         let pair = Request::Pair {
             device: DeviceID::new([1; 16]),
             proof: Hash::of(b"proof"),
         };
-        assert!(pair.since() > 2, "pairing came after 2");
-        let feed = Request::Feed {
-            since: 0,
-            wait: false,
-        };
-        assert!(feed.since() <= 2);
-        assert_eq!(
-            ours.schema(&elder, Kind::Tree),
-            Some(Tree::SCHEMA)
-        );
+        assert!(pair.since() > 3, "pairing came after 3");
+        assert!(Request::Feed(0).since() <= 3);
     }
 
     #[test]
@@ -1125,51 +1051,35 @@ mod test {
     use crate::version::Semver;
     use crate::version::Stamp;
 
-    fn hello(protocol: (u16, u16), schemas: Vec<(Kind, u8)>) -> Hello {
+    fn hello(protocol: (u16, u16)) -> Hello {
         Hello {
             device: DeviceID::new([7; 16]),
             source: "https://example.org/source".into(),
             version: String::new(),
             tail: Some(300),
             protocol,
-            schemas,
         }
     }
 
     #[test]
-    fn both_sides_agree_on_the_newest_protocol_and_the_older_schema() {
-        let device = hello((1, 3), vec![(Kind::Tree, 2), (Kind::Head, 1)]);
-        let server = hello((2, 5), vec![(Kind::Tree, 1)]);
-        assert_eq!(device.agree(&server), Some(3));
-        assert_eq!(device.schema(&server, Kind::Tree), Some(1));
-        assert_eq!(
-            device.schema(&server, Kind::Head),
-            None,
-            "unknown there"
-        );
-        assert_eq!(device.agree(&hello((4, 5), Vec::new())), None);
+    fn both_sides_agree_on_the_newest_protocol() {
+        let device = hello((1, 3));
+        assert_eq!(device.agree(&hello((2, 5))), Some(3));
+        assert_eq!(device.agree(&hello((4, 5))), None);
     }
 
     #[test]
-    fn a_hello_naming_kinds_this_build_does_not_know_still_reads() {
+    fn a_hello_naming_schemas_as_protocol_3_does_still_reads() {
         let mut w = Writer::new();
         w.raw(&[7; 16]);
-        [1, 2, 2]
+        [2, 3, 2, 1, 1, 200, 1]
             .into_iter()
             .for_each(|n| w.uint(n));
-        [(Kind::Tree as u64, 2), (200, 1)]
-            .into_iter()
-            .for_each(|(kind, schema)| {
-                w.uint(kind);
-                w.uint(schema);
-            });
         w.str("https://example.org/source");
         w.put(&Ext::default());
         let bytes = w.finish();
-        let read = Reader::new(&bytes)
-            .get::<Hello>()
-            .unwrap();
-        assert_eq!(read.schemas, vec![(Kind::Tree, 2)]);
+        let read = Reader::new(&bytes).get::<Hello>();
+        assert_eq!(read.unwrap().protocol, (2, 3));
     }
 
     #[test]
@@ -1223,10 +1133,7 @@ mod test {
             head: a,
         };
         let messages = [
-            Message::Request(Request::Hello(hello(
-                (2, 4),
-                vec![(Kind::Tree, 1)],
-            ))),
+            Message::Request(Request::Hello(hello((2, 4)))),
             Message::Request(Request::Have(vec![a, b])),
             Message::Request(Request::Commit {
                 base: Some(a),
@@ -1238,10 +1145,7 @@ mod test {
                 head: b,
                 doc,
             }),
-            Message::Request(Request::Feed {
-                since: 41,
-                wait: true,
-            }),
+            Message::Request(Request::Feed(41)),
             Message::Request(Request::Delete(doc)),
             Message::Request(Request::Card {
                 fields: Card::TITLE | Card::LAST,
@@ -1252,13 +1156,12 @@ mod test {
                 mint: mint.clone(),
                 doc,
             }),
-            Message::Request(Request::Ask(Ask {
-                session: doc,
+            Message::Request(Request::Ask(Asked {
+                doc,
                 version: a,
                 ticket: b,
                 turn: GlyphID(4),
             })),
-            Message::Request(Request::Job(a)),
             Message::Request(Request::Cancel(b)),
             Message::Response(Response::Job(JobState::Running)),
             Message::Response(Response::Job(JobState::Cancelled)),
@@ -1314,10 +1217,7 @@ mod test {
             Message::Response(Response::refused(Again::Later, "no")),
             Message::Response(Response::refused(Again::Never, "no")),
             Message::Response(Response::refused(Again::Allowed, "no")),
-            Message::Response(Response::Hello(hello(
-                (2, 4),
-                vec![(Kind::Tree, 1)],
-            ))),
+            Message::Response(Response::Hello(hello((2, 4)))),
         ];
         messages
             .iter()
@@ -1350,7 +1250,7 @@ mod test {
     const PINNED: &str = include_str!("../tests/messages.txt");
 
     /// How many kinds of message there are.
-    const KINDS: u8 = 23;
+    const KINDS: u8 = 22;
 
     /// The kind of `message`, numbered over requests and then responses.
     /// Every kind is named, so a new one fails to compile here until it
@@ -1360,7 +1260,7 @@ mod test {
             Message::Request(request) => match request {
                 Request::Commit { .. } => 2,
                 Request::Tiers { .. } => 10,
-                Request::Feed { .. } => 3,
+                Request::Feed(_) => 3,
                 Request::Card { .. } => 5,
                 Request::Mint { .. } => 6,
                 Request::Pair { .. } => 12,
@@ -1370,7 +1270,6 @@ mod test {
                 Request::Hello(_) => 0,
                 Request::Have(_) => 1,
                 Request::Ask(_) => 7,
-                Request::Job(_) => 8,
             },
             Message::Response(response) => match response {
                 Response::Conflict { .. } => 16,
@@ -1380,7 +1279,7 @@ mod test {
                 Response::Ack { .. } => 15,
                 Response::Tiers(_) => 20,
                 Response::Hello(_) => 13,
-                Response::Grant { .. } => 22,
+                Response::Grant { .. } => 8,
                 Response::Hits(_) => 21,
                 Response::Job(_) => 19,
             },

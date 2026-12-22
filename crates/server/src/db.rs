@@ -38,22 +38,8 @@ use crate::search::OPEN;
 
 /// The file holding the tables, in the library's folder.
 pub const TABLES: &str = "server.db";
-/// The layout of the tables, which `PRAGMA user_version` records: 1, jobs
-/// counted in tries and no longer fed. A store without one is from before.
+/// The layout of the tables, which `PRAGMA user_version` records.
 const LAYOUT: i64 = 1;
-/// The step from the first layout to the next: jobs lose their feed
-/// sequence and gain their tries, and the job rows of the feed go (an
-/// item's first byte is its tag; 4 was a job's). It records the layout it
-/// leads to, [`LAYOUT`] 1, in the same transaction, so that a crash never
-/// leaves the step taken but not recorded, to be taken again.
-const FIRST: &str = "
-    BEGIN;
-    ALTER TABLE jobs DROP COLUMN seq;
-    ALTER TABLE jobs ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
-    DELETE FROM feed WHERE substr(item, 1, 1) = x'04';
-    PRAGMA user_version = 1;
-    COMMIT;
-";
 
 const SCHEMA: &str = "
     PRAGMA journal_mode = WAL;
@@ -138,10 +124,10 @@ impl Db {
             [],
             |row| row.get(0),
         )?;
-        sql.execute_batch(SCHEMA)?;
         if layout == 0 && tables > 0 {
-            sql.execute_batch(FIRST)?;
+            bail!("The tables are from before servers told their layout.");
         }
+        sql.execute_batch(SCHEMA)?;
         sql.pragma_update(None, "user_version", LAYOUT)?;
         Ok(Db { sql })
     }
@@ -656,45 +642,16 @@ mod test {
     use std::process;
 
     #[test]
-    fn tables_from_before_layouts_are_laid_out_anew() {
+    fn tables_from_before_layouts_are_refused() {
         let dir = env::temp_dir().join(format!("layout-{}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("server.db");
+        assert!(Db::open(&path).is_ok() && Db::open(&path).is_ok());
         let old = Connection::open(&path).unwrap();
-        old.execute_batch(
-            "CREATE TABLE jobs (ticket BLOB PRIMARY KEY, session BLOB NOT NULL,
-                 state BLOB NOT NULL, seq INTEGER NOT NULL);
-             CREATE TABLE feed (seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                 doc BLOB NOT NULL, item BLOB NOT NULL);
-             INSERT INTO jobs VALUES (x'01', x'02', x'00', 1);
-             INSERT INTO feed (doc, item) VALUES (x'02', x'0400');
-             INSERT INTO feed (doc, item) VALUES (x'02', x'0100');",
-        )
-        .unwrap();
-        drop(old);
-        let db = Db::open(&path).unwrap();
-        let count = |sql: &str| -> i64 {
-            db.sql
-                .query_row(sql, [], |row| row.get(0))
-                .unwrap()
-        };
-        assert_eq!(
-            count("SELECT tries FROM jobs"),
-            0,
-            "tries counted"
-        );
-        assert_eq!(
-            count("SELECT count(*) FROM feed"),
-            1,
-            "the job row gone"
-        );
-        assert_eq!(count("PRAGMA user_version"), LAYOUT);
-        drop(db);
-        assert!(
-            Db::open(&path).is_ok(),
-            "and opens again as it is"
-        );
+        old.pragma_update(None, "user_version", 0)
+            .unwrap();
+        assert!(Db::open(&path).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 

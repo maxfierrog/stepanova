@@ -113,16 +113,6 @@ struct Said {
 
 /* IMPLEMENTATIONS */
 
-impl Default for Models {
-    fn default() -> Self {
-        Self {
-            strongest: "claude-opus-5-5".into(),
-            balanced: "claude-sonnet-5-5".into(),
-            fast: "claude-haiku-5-5".into(),
-        }
-    }
-}
-
 impl Models {
     /// Every tier backed by `model`.
     pub fn all(model: &str) -> Self {

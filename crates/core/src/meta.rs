@@ -38,8 +38,6 @@ const LAST: u16 = 8;
 pub enum Change {
     /// The links the document holds.
     Links(Vec<Link>),
-    /// Its title.
-    Title(String),
     /// Kept out of the library, or not.
     Hidden(bool),
     /// Its content cannot change, or can.
@@ -284,7 +282,6 @@ impl Meta {
     pub fn apply(&mut self, change: &Change) {
         match change {
             Change::Links(links) => self.links = links.clone(),
-            Change::Title(title) => self.title = title.clone(),
             Change::Hidden(hidden) => self.hidden = *hidden,
             Change::Locked(locked) => self.locked = *locked,
             Change::Opened(opened) => self.opened = *opened,

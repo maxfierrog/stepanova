@@ -58,11 +58,9 @@ use stepanova_core::session::Asked;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::Again;
-use stepanova_core::wire::Ask;
 use stepanova_core::wire::Hello;
 use stepanova_core::wire::Item;
 use stepanova_core::wire::JobState;
-use stepanova_core::wire::PROTOCOL;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 
@@ -161,7 +159,6 @@ struct Left {
 pub(crate) struct Mirror {
     linked: RefCell<Option<Reach>>,
     pin: Cell<Option<Hash>>,
-    read: Cell<u16>,
     current: Arc<AtomicU64>,
     reports: Sender<Report>,
     store: Sender<Task>,
@@ -207,7 +204,6 @@ impl Mirror {
         Self {
             current: Arc::new(AtomicU64::new(0)),
             linked: RefCell::new(None),
-            read: Cell::new(PROTOCOL.1),
             pin: Cell::new(None),
             epoch: 0,
             reports,
@@ -265,8 +261,7 @@ impl Backup {
         let Some(token) = bond.token.clone() else {
             return;
         };
-        let Ok(Some(((cursor, read), deletes))) =
-            docs::ask(&self.store, Task::Resume)
+        let Ok(Some((cursor, deletes))) = docs::ask(&self.store, Task::Resume)
         else {
             return;
         };
@@ -287,7 +282,6 @@ impl Backup {
         let mirror = Mirror {
             current: Arc::clone(&self.current),
             epoch: self.current.load(Ordering::SeqCst),
-            read: Cell::new(read),
             pin: Cell::new(bond.pin),
             ..Mirror::new(remote, store, reports, self.device)
         };
@@ -370,11 +364,9 @@ impl Mirror {
     }
 
     /// Where to run again from, as the store says the last pass left off:
-    /// the cursor, the protocol it was read under, which this thread takes,
-    /// and the deletes left, with a pull.
+    /// the cursor, and the deletes left, with a pull.
     fn resumed(&self) -> Option<(u64, BTreeSet<Command>)> {
-        let ((cursor, read), deletes) = self.ask(Task::Resume).ok()??;
-        self.read.set(read);
+        let (cursor, deletes) = self.ask(Task::Resume).ok()??;
         let first = deletes
             .into_iter()
             .map(Command::Delete)
@@ -461,11 +453,7 @@ impl Mirror {
         cursor: &mut u64,
         pace: &mut Pace,
     ) -> Result<Left> {
-        let (theirs, agreed) = greet(&self.remote, self.device)?;
-        if agreed > self.read.get() {
-            *cursor = 0;
-            self.read.set(agreed);
-        }
+        let theirs = greet(&self.remote, self.device)?;
         self.heard();
         self.pinned();
         let server = theirs.device;
@@ -698,15 +686,9 @@ impl Mirror {
             }
             return Ok(false);
         }
-        let ask = Ask {
-            ticket: asked.ticket,
-            turn: asked.turn,
-            session: doc,
-            version,
-        };
         let state = match self
             .remote
-            .ask(Request::Ask(ask))?
+            .ask(Request::Ask(asked))?
         {
             Response::Job(state) => state,
             other => bail!("Unexpected answer: {other:?}"),
@@ -879,10 +861,7 @@ impl Mirror {
     /// it was, to be tried again, as it does at once if the server is lost
     /// midway or refuses the device.
     fn pull(&self, cursor: &mut u64) -> Result<()> {
-        let request = Request::Feed {
-            since: *cursor,
-            wait: false,
-        };
+        let request = Request::Feed(*cursor);
         let Response::Feed { items, next } = self.remote.ask(request)? else {
             bail!("The server sent no feed.");
         };
@@ -906,7 +885,7 @@ impl Mirror {
         }
         if next != *cursor {
             *cursor = next;
-            self.keep(Task::Pulled(next, self.read.get()));
+            self.keep(Task::Pulled(next));
         }
         Ok(())
     }
@@ -1238,11 +1217,10 @@ fn taken(response: Response) -> Result<()> {
 }
 
 /// Says hello to the server at `remote` as `device`, and keeps the newest
-/// protocol both speak for its later requests: the server's hello, and
-/// that protocol. Fails as [`Unheard`] if it answers, but not as a server
-/// this build can talk to; as refused if it is not the server the device
-/// trusts.
-pub(crate) fn greet(remote: &Remote, device: DeviceID) -> Result<(Hello, u16)> {
+/// protocol both speak for its later requests: the server's hello. Fails as
+/// [`Unheard`] if it answers, but not as a server this build can talk to; as
+/// refused if it is not the server the device trusts.
+pub(crate) fn greet(remote: &Remote, device: DeviceID) -> Result<Hello> {
     let ours = Hello::ours(device);
     let theirs = match remote.ask(Request::Hello(ours.clone())) {
         Ok(Response::Hello(theirs)) => theirs,
@@ -1261,7 +1239,7 @@ pub(crate) fn greet(remote: &Remote, device: DeviceID) -> Result<(Hello, u16)> {
         return Err(Unheard(why.to_owned()).into());
     };
     remote.agree(agreed);
-    Ok((theirs, agreed))
+    Ok(theirs)
 }
 
 /// The answer of the server at `remote` to `request` from `device`, asked
@@ -1677,10 +1655,7 @@ mod test {
 
     /// The head the server `service` holds of `doc`, if any.
     fn held(service: &Arc<Service>, doc: DocID) -> Option<Hash> {
-        let request = Request::Feed {
-            since: 0,
-            wait: false,
-        };
+        let request = Request::Feed(0);
         let Response::Feed { items, .. } = service.handle(request) else {
             panic!("a feed");
         };
@@ -1735,7 +1710,7 @@ mod test {
         plain(address)
     }
 
-    /// A server speaking only protocol 2, which says hello and refuses all
+    /// A server speaking only protocol 3, which says hello and refuses all
     /// else asked of it: its address, and how many requests but hellos
     /// reached it.
     fn elder() -> (Address, Arc<AtomicUsize>) {
@@ -1751,7 +1726,7 @@ mod test {
                     let ours = Hello::ours(DeviceID::new([9; 16]));
                     let response = match open::<Message>(&heard(&stream)) {
                         Ok(Message::Request(Request::Hello(_))) => {
-                            let old = (2, 2);
+                            let old = (3, 3);
                             Response::Hello(Hello {
                                 protocol: old,
                                 ..ours
@@ -1899,7 +1874,7 @@ mod test {
             Some(v2),
             "pushed as it waits"
         );
-        let job = service.handle(Request::Job(asked.ticket));
+        let job = service.handle(Request::Cancel(asked.ticket));
         assert_eq!(
             job,
             Response::refused(Again::Never, "No such job.")
@@ -1975,7 +1950,7 @@ mod test {
             Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
         let mut cursor = 0;
         passed(&mirror, &[Command::Push(doc)], &mut cursor).unwrap();
-        let job = || service.handle(Request::Job(asked.ticket));
+        let job = || service.handle(Request::Ask(asked));
         let deadline = Instant::now() + Duration::from_secs(10);
         let answer = loop {
             if let Response::Job(JobState::Done(answer)) = job() {
@@ -2040,7 +2015,7 @@ mod test {
             Mirror::new(Remote::new(&base), tasks.clone(), reports, device);
         let mut cursor = 0;
         passed(&mirror, &[Command::Push(doc)], &mut cursor).unwrap();
-        let job = || service.handle(Request::Job(asked.ticket));
+        let job = || service.handle(Request::Ask(asked));
         assert_eq!(
             job(),
             Response::Job(JobState::Running),
@@ -2150,10 +2125,7 @@ mod test {
         assert!(!folder.exists(), "the note is gone all the same");
         let gone = [Command::Delete(doc)];
         passed(&mirror, &gone, &mut 0).expect("the pass goes on");
-        let request = Request::Feed {
-            since: 0,
-            wait: false,
-        };
+        let request = Request::Feed(0);
         let Response::Feed { items, .. } = service.handle(request) else {
             panic!("a feed");
         };
@@ -2361,44 +2333,6 @@ mod test {
             1,
             "the search alone"
         );
-    }
-
-    #[test]
-    fn a_feed_read_under_an_older_protocol_is_read_again() {
-        let dir = scratch("reread");
-        let (_service, base) = served(&dir.join("server"));
-        let (tasks, device, keeper) = kept(&dir.join("device"));
-        let (doc, _) = written(&tasks, "Again", letter(1));
-        let mirror = mirrored(&base, &tasks, device);
-        let mut cursor = 0;
-        passed(&mirror, &[Command::Push(doc)], &mut cursor).unwrap();
-        let end = cursor;
-        assert!(end > 0, "a push reads the feed up to its end");
-        let elder = PROTOCOL.1 - 1;
-        tasks
-            .send(Task::Pulled(end, elder))
-            .unwrap();
-        let read = |under: u16| {
-            let mirror = Mirror {
-                read: Cell::new(under),
-                ..mirrored(&base, &tasks, device)
-            };
-            passed(&mirror, &[Command::Pull], &mut end.clone()).unwrap();
-            let (resumed, _) = ask(&tasks, Task::Resume)
-                .unwrap()
-                .unwrap();
-            resumed
-        };
-        assert_eq!(
-            read(PROTOCOL.1),
-            (end, elder),
-            "read on, to nothing"
-        );
-        let again = (end, PROTOCOL.1);
-        assert_eq!(read(elder), again, "read again from the start");
-        drop((mirror, tasks));
-        keeper.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2984,7 +2918,7 @@ mod test {
         let (tasks, device, keeper) = kept(&dir);
         let (doc, _) = written(&tasks, "Gone", letter(1));
         tasks
-            .send(Task::Pulled(5, 2))
+            .send(Task::Pulled(5))
             .unwrap();
         tasks
             .send(Task::Delete { doc })
@@ -3000,11 +2934,6 @@ mod test {
             from,
             Some((5, first)),
             "the cursor and the deletes left"
-        );
-        assert_eq!(
-            mirror.read.get(),
-            2,
-            "read under the protocol kept"
         );
         drop((mirror, tasks));
         keeper.join().unwrap();
@@ -3222,7 +3151,7 @@ mod test {
             .into_iter()
             .map(|(doc, _)| doc)
             .collect();
-        let (device, (cursor, _)) = (store.device(), store.cursor());
+        let (device, cursor) = (store.device(), store.cursor());
         let deletes = store
             .pending()
             .into_iter()
@@ -3345,18 +3274,15 @@ mod test {
         })
         .unwrap()
         .unwrap();
-        let title = Change::Title("Renamed".into());
-        let changes = vec![title];
+        let changes = vec![Change::Hidden(true)];
         tasks
             .send(Task::Entry { changes, doc })
             .unwrap();
         sync.send(Command::Push(doc))
             .unwrap();
         settled(&tasks, doc);
-        let Response::Feed { items, .. } = service.handle(Request::Feed {
-            since: 0,
-            wait: false,
-        }) else {
+        let Response::Feed { items, .. } = service.handle(Request::Feed(0))
+        else {
             panic!("a feed");
         };
         let heads: Vec<Hash> = items
@@ -3381,10 +3307,10 @@ mod test {
             .iter()
             .rev()
             .find_map(|item| match item {
-                Item::Card { card, .. } => Some(card.title.clone()),
+                Item::Card { card, .. } => Some(card.hidden),
                 _ => None,
             });
-        assert_eq!(card.as_deref(), Some("Renamed"));
+        assert_eq!(card, Some(true));
         let latest = ask(&tasks, |reply| Task::Outbox { reply, doc }).unwrap();
         assert_eq!(latest, Some(None), "nothing left to push");
         let tree = load(&tasks, doc).doc.tree();
@@ -3412,7 +3338,7 @@ mod test {
             panic!("nothing restored");
         };
         assert_eq!(restored, doc);
-        assert_eq!(meta.title, "Renamed");
+        assert!(meta.hidden);
         assert_eq!(meta.mints, mints);
         assert_eq!(meta.pages, Some(2));
         assert_eq!(seal(&load(&tasks, doc).doc.tree()), seal(&tree));

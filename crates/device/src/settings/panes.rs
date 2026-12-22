@@ -577,7 +577,7 @@ impl Period {
     /// as the server counts usage.
     fn since(self, today: u64) -> u64 {
         match self {
-            Period::Month => today - u64::from(clock::civil(today).2 - 1),
+            Period::Month => today - u64::from(clock::date(today) - 1),
             Period::Week => today.saturating_sub(6),
             Period::Today => today,
         }

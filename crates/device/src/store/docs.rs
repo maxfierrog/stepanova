@@ -13,7 +13,7 @@
 //! - `docs/<doc>/meta`: the document's catalog entry
 //! - `docs/<doc>/journal/`: the edits since that checkpoint
 //! - `buffer` and `profile`: the selection buffer and the device's settings
-//! - `server` and `cursor`: the server to back up to, and how far its feed
+//! - `bond` and `cursor`: the server to back up to, and how far its feed
 //!   was pulled
 //! - `coverless`, `covering`, `suspect`: previews that stopped the app
 //!
@@ -203,9 +203,9 @@ pub(crate) enum Task {
     /// server has yet to take.
     Waiting(Reply<usize>),
     /// Answers on the reply with where backing up resumes: the sequence of
-    /// the feed pulled up to and the protocol it was read under, and the
-    /// documents deleted that the server has yet to take as such.
-    Resume(Reply<((u64, u16), Vec<DocID>)>),
+    /// the feed pulled up to, and the documents deleted that the server has
+    /// yet to take as such.
+    Resume(Reply<(u64, Vec<DocID>)>),
     /// Reads a file stored for a document, such as a PDF, answering on
     /// `reply`.
     Media { reply: Reply<Map>, media: Hash },
@@ -248,8 +248,8 @@ pub(crate) enum Task {
         doc: DocID,
     },
     /// Records that the device has pulled the server's feed up to a
-    /// sequence, read under a protocol.
-    Pulled(u64, u16),
+    /// sequence.
+    Pulled(u64),
     /// Drops a question's ticket from those to take back: the server took
     /// it back, or had finished with it.
     Taken(Hash),
@@ -665,7 +665,7 @@ impl Store {
             Task::Pull { reply, pulled, doc } => {
                 reply.send(self.pull(doc, pulled))
             },
-            Task::Pulled(next, protocol) => self.advance(next, protocol),
+            Task::Pulled(next) => self.advance(next),
             Task::Buffer(buffer) => {
                 self.held = named(&buffer);
                 let path = self.root.join("buffer");
@@ -1366,6 +1366,7 @@ mod test {
     use super::*;
 
     use stepanova_core::wire::Address;
+    use stepanova_core::wire::PROTOCOL;
 
     use stepanova_core::meta::Card;
     use stepanova_core::meta::Synced;
@@ -1607,53 +1608,36 @@ mod test {
     }
 
     #[test]
-    fn the_server_and_its_token_are_kept_as_one_and_read_as_before() {
+    fn the_server_is_kept_and_its_address_outlives_its_token() {
         let dir = root("bond");
         let store = Store::open(&dir).unwrap();
         assert_eq!(store.bond().unwrap(), None);
-        fs::write(dir.join("server"), "http://10.11.99.2:7830\n").unwrap();
-        let address = Address::parse("10.11.99.2").unwrap();
-        let unpaired = Bond {
-            pin: None,
-            address: address.clone(),
-            token: None,
-        };
-        assert_eq!(
-            store.bond().unwrap(),
-            Some(unpaired.clone()),
-            "as before"
-        );
-        fs::write(dir.join("token"), "t0\n").unwrap();
         let paired = Bond {
-            pin: None,
-            token: Some("t0".into()),
-            ..unpaired.clone()
-        };
-        assert_eq!(
-            store.bond().unwrap(),
-            Some(paired),
-            "with its token"
-        );
-        store.unpair().unwrap();
-        assert_eq!(
-            store.bond().unwrap(),
-            Some(unpaired),
-            "its address kept"
-        );
-        assert!(!dir.join("server").exists() && !dir.join("token").exists());
-        let bond = Bond {
+            address: Address::parse("10.11.99.2").unwrap(),
             token: Some("t1".into()),
-            address: address.clone(),
             pin: None,
         };
-        store.bind(&bond).unwrap();
-        drop(store);
-        let again = Store::open(&dir)
-            .unwrap()
-            .bond()
-            .unwrap()
-            .unwrap();
-        assert_eq!(again.token.as_deref(), Some("t1"));
+        store.bind(&paired).unwrap();
+        assert_eq!(store.bond().unwrap(), Some(paired.clone()));
+        store.unpair().unwrap();
+        let unpaired = Bond {
+            token: None,
+            ..paired
+        };
+        assert_eq!(store.bond().unwrap(), Some(unpaired));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_feed_read_by_a_build_of_older_protocols_is_read_again() {
+        let dir = root("cursor");
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(store.cursor(), 0);
+        store.advance(5).unwrap();
+        assert_eq!(store.cursor(), 5);
+        let older = format!("5\n{}\n", PROTOCOL.1 - 1);
+        fs::write(dir.join("cursor"), older).unwrap();
+        assert_eq!(store.cursor(), 0);
         fs::remove_dir_all(dir).unwrap();
     }
 

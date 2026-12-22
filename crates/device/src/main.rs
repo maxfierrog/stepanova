@@ -23,6 +23,7 @@ mod canvas {
     pub(crate) mod panels;
     pub(crate) mod preview;
     pub(crate) mod reading;
+    mod rub;
     pub(crate) mod selection;
     pub(crate) mod session;
     pub(crate) mod sheet;

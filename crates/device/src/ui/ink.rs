@@ -117,14 +117,19 @@ impl Mark {
         }
     }
 
-    /// A highlighter's band, of `color`.
-    pub(crate) fn highlight(color: Color) -> Self {
+    /// A highlighter's band, of `width` and `color`.
+    pub(crate) fn highlight(width: Width, color: Color) -> Self {
+        let radius = match width {
+            Width::Medium => MARKER,
+            Width::Thick => 2 * MARKER,
+            Width::Thin => MARKER / 2,
+        };
         let paint = Paint {
             color: color.code(),
             tone: HIGHLIGHT,
         };
         Self {
-            brush: brush(MARKER, MARKER),
+            brush: brush(radius, radius),
             paint,
         }
     }
@@ -316,6 +321,24 @@ impl Shape {
             apart: true,
             bounds,
             dots,
+        }
+    }
+
+    /// `pieces` of a stroke of `paint` as one, whatever lies between them
+    /// left out.
+    pub(crate) fn joined(pieces: &[Shape], paint: Paint) -> Self {
+        let bands = pieces
+            .iter()
+            .flat_map(|piece| segments(&piece.dots, false))
+            .flat_map(|(a, b)| [a, b]);
+        Self {
+            dots: bands.collect(),
+            bounds: pieces
+                .iter()
+                .map(|piece| piece.bounds)
+                .fold(Area::default(), Area::join),
+            apart: true,
+            paint,
         }
     }
 
@@ -521,7 +544,10 @@ mod test {
 
     #[test]
     fn highlights_go_under_and_settle() {
-        let mark = ink(Mark::highlight(Color::Grey), &[(10, 10, 0)]);
+        let mark = ink(
+            Mark::highlight(Width::Medium, Color::Grey),
+            &[(10, 10, 0)],
+        );
         let shape = Shape::of(&mark.glyph().unwrap(), &Viewport::default());
         assert!(shape.paint.under() && settles(shape.paint));
         assert_eq!(shape.dots[0].1, MARKER as i32);

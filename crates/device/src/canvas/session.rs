@@ -931,7 +931,8 @@ fn area(view: &Viewport, rect: Rect) -> Area {
 mod test {
     use super::*;
 
-    use crate::canvas::note::REACH;
+    /// How near the eraser what it takes lies.
+    const REACH: i32 = 22;
 
     use stepanova_core::edit::Edit;
     use stepanova_core::glyph::Brush;

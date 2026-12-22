@@ -46,9 +46,9 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::canvas::note::Note;
-use crate::canvas::note::REACH;
 use crate::canvas::panels::Access;
 use crate::canvas::panels::Paging;
+use crate::canvas::panels::Rubber;
 use crate::canvas::paper::Paper;
 use crate::canvas::preview;
 use crate::canvas::selection::Selection;
@@ -608,6 +608,7 @@ impl Sheet {
     }
 
     pub(super) fn checkpoint(&mut self, ports: &Ports) {
+        self.note.lift();
         self.save(ports);
         self.entry
             .checkpoint(self.note.doc(), ports);
@@ -932,12 +933,13 @@ impl Sheet {
             .then(|| (pages.area(&view, page), class))
     }
 
-    /// Takes `stroke` as ink, unless the note, or the part of it under the
-    /// stroke, cannot change: then only its wet look is cleared.
-    pub(super) fn ink(&mut self, stroke: Stroke) -> (Area, Class) {
+    /// Takes `stroke` as ink, or, if it `marks` text and is drawn across
+    /// some, as a highlight of that, unless the note, or the part of it
+    /// under the stroke, cannot change: then only its wet look is cleared.
+    pub(super) fn ink(&mut self, stroke: Stroke, marks: bool) -> (Area, Class) {
         let wet = Shape::of(&stroke, &self.note.view()).bounds;
         let added = match self.access().writable() {
-            true => self.add(stroke),
+            true => self.add(stroke, marks),
             false => None,
         };
         match added {
@@ -953,24 +955,25 @@ impl Sheet {
         &mut self,
         wet: Stroke,
         shape: &Stroke,
+        marks: bool,
     ) -> (Area, Class) {
         let id = GlyphID(self.note.doc().next());
         let view = self.note.view();
         let [drawn, exact] =
             [&wet, shape].map(|stroke| Shape::of(stroke, &view).bounds);
-        let (area, class) = self.ink(wet);
+        let (area, class) = self.ink(wet, marks);
         match self.note.reshape(id, shape) {
             Some(_) => (area.join(drawn).join(exact), Class::Ui),
             None => (area, class),
         }
     }
 
-    /// Adds a finished stroke. A highlighter stroke across a PDF's text
+    /// Adds a finished stroke. One that `marks` text, across a PDF's,
     /// becomes a highlight of that text, repainted over where the wet
     /// stroke was; elsewhere it stays a stroke.
-    fn add(&mut self, stroke: Stroke) -> Option<Area> {
+    fn add(&mut self, stroke: Stroke, marks: bool) -> Option<Area> {
         let doc = self.note.doc();
-        let marks = match stroke.paint.under() {
+        let marks = match marks && stroke.paint.under() {
             true => self.paper.highlight(&stroke, doc),
             false => Vec::new(),
         };
@@ -981,18 +984,29 @@ impl Sheet {
         Some(self.note.mark(marks).join(wet))
     }
 
-    /// Erases the strokes and highlights near `at`, those on a session's
-    /// answers among them, letting go of what is chosen.
-    pub(super) fn erase(&mut self, at: Point) -> (Area, Class) {
+    /// Erases the strokes and highlights the eraser `rubber` goes over from
+    /// `from` to `at`, those on a session's answers among them, letting go
+    /// of what is chosen.
+    pub(super) fn erase(
+        &mut self,
+        (from, at): (Point, Point),
+        rubber: Rubber,
+    ) -> (Area, Class) {
         if !self.access().writable() {
             return (Area::default(), Class::Mark);
         }
         let view = self.note.view();
+        let reach = rubber.reach();
         let marked = match &self.paper {
-            Paper::Session(turns) => turns.marked(at, REACH, &view),
+            Paper::Session(turns) => turns.marked(at, reach, &view),
             Paper::Book(_) | Paper::Note => Vec::new(),
         };
-        let erased = self.note.erase(at, &marked);
+        let erased = match rubber.free {
+            true => self
+                .note
+                .rub((from, at), reach, &marked),
+            false => self.note.erase(at, reach, &marked),
+        };
         (erased.join(self.unchoose()), Class::Mark)
     }
 }

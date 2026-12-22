@@ -119,6 +119,7 @@ pub(crate) struct Desk {
     unsaved: BTreeMap<DocID, String>,
     editor: Option<Editor>,
     carried: Option<Carried>,
+    rubbed: Option<Point>,
     panels: Vec<Panel>,
     heard: BTreeMap<DocID, Heard>,
     buffer: Buffer,
@@ -169,6 +170,7 @@ impl Desk {
             panels: panels::arranged(Root::Canvas),
             editor: None,
             carried: None,
+            rubbed: None,
             buffer: Buffer::default(),
             sheet: Sheet::default(),
             kit: Kit::default(),
@@ -528,7 +530,9 @@ impl Desk {
         let retired = |ports: &Ports| ports.show(Cmd::Retire(seq));
         match self.kit.held {
             Tool::Highlighter | Tool::Eraser | Tool::Pen => {
-                let damage = self.sheet.ink(stroke);
+                let damage = self
+                    .sheet
+                    .ink(stroke, !self.kit.marker.free);
                 retired(ports);
                 damage
             },
@@ -565,7 +569,8 @@ impl Desk {
     ) -> (Area, Class) {
         match self.kit.held {
             Tool::Highlighter | Tool::Pen => {
-                let damage = self.sheet.snap(wet, &shape);
+                let marks = !self.kit.marker.free;
+                let damage = self.sheet.snap(wet, &shape, marks);
                 ports.show(Cmd::Retire(seq));
                 damage
             },
@@ -1023,14 +1028,21 @@ impl Desk {
         };
     }
 
-    /// As [`Sheet::erase`].
+    /// Erases with the eraser as it is set, going from where it last was,
+    /// if it is the same contact, to `at`, as [`Sheet::erase`] does.
     pub(crate) fn erase(&mut self, at: Point) -> (Area, Class) {
-        self.sheet.erase(at)
+        let from = self
+            .rubbed
+            .replace(at)
+            .unwrap_or(at);
+        self.sheet
+            .erase((from, at), self.kit.rubber)
     }
 
-    /// As [`Sheet::lift`].
+    /// Ends an eraser contact, as [`Sheet::lift`] does.
     pub(crate) fn lift(&mut self) {
-        self.sheet.lift()
+        self.rubbed = None;
+        self.sheet.lift();
     }
 
     /// As [`Sheet::drag`].
@@ -1473,9 +1485,11 @@ pub(crate) mod test {
             ink.glyph().unwrap()
         };
         desk.sheet
-            .ink(line(Mark::ink(Width::Thick, Color::Blue)));
-        desk.sheet
-            .ink(line(Mark::highlight(Color::Yellow)));
+            .ink(line(Mark::ink(Width::Thick, Color::Blue)), true);
+        desk.sheet.ink(
+            line(Mark::highlight(Width::Medium, Color::Yellow)),
+            true,
+        );
         let mut strip = Strip::new(Area::sized(600, 400, 1, 1), Class::Page);
         desk.paint(&mut strip);
         assert_eq!(strip.pixels, [Color::Blue.rgb()]);
@@ -1528,7 +1542,7 @@ pub(crate) mod test {
 
     fn highlighter(desk: &Desk, from: Point, to: Point) -> Stroke {
         let mut ink = Ink::new(
-            Mark::highlight(Color::Grey),
+            Mark::highlight(Width::Medium, Color::Grey),
             desk.sheet.note.view(),
         );
         ink.push(from, 100);
@@ -1887,6 +1901,33 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn a_free_highlighter_stays_as_drawn_across_text() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let highlights = |desk: &Desk| {
+            let doc = desk.sheet.note.doc();
+            doc.kids(GlyphID::page(0))
+                .iter()
+                .filter(|id| matches!(doc.body(**id), Some(Body::Highlight(_))))
+                .count()
+        };
+        desk.kit
+            .tap(panels::Id::Tool(Tool::Highlighter));
+        desk.kit
+            .tap(panels::Id::Free(true));
+        marked(&mut desk, LINE, &ports);
+        assert_eq!(
+            (highlights(&desk), desk.len()),
+            (0, 1),
+            "a stroke"
+        );
+        desk.kit
+            .tap(panels::Id::Free(false));
+        marked(&mut desk, LINE, &ports);
+        assert_eq!(highlights(&desk), 1, "and of the text again");
+    }
+
+    #[test]
     fn a_highlighter_across_text_highlights_it_and_elsewhere_marks() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
@@ -2196,7 +2237,7 @@ pub(crate) mod test {
         let mut desk = reading();
         desk.kit
             .tap(panels::Id::Tool(Tool::Highlighter));
-        let marker = Mark::highlight(Color::Yellow);
+        let marker = Mark::highlight(Width::Medium, Color::Yellow);
         held(
             &mut desk,
             marker,

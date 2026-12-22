@@ -154,6 +154,33 @@ const LOCK: &[&str] = &[
      21.33 10.67V14.67",
 ];
 const WAVE: &[&str] = &["M7 24C13 10 21 24 27 10"];
+/// An eraser's width: a circle as wide, of three.
+const ROUND: [&[&str]; 3] = [
+    &[
+        "M20 17C20 18.657 18.657 20 17 20C15.343 20 14 18.657 14 17C14 15.343 \
+       15.343 14 17 14C18.657 14 20 15.343 20 17Z",
+    ],
+    &[
+        "M24 17C24 20.866 20.866 24 17 24C13.134 24 10 20.866 10 17C10 13.134 \
+       13.134 10 17 10C20.866 10 24 13.134 24 17Z",
+    ],
+    &[
+        "M28 17C28 23.075 23.075 28 17 28C10.925 28 6 23.075 6 17C6 10.925 \
+       10.925 6 17 6C23.075 6 28 10.925 28 17Z",
+    ],
+];
+const TEXT: &[&str] = &["M10 8H24M17 8V22", "M7 28H27"];
+const FREE: &[&str] = &["M7 21C9 10 17 8 17 15C17 22 25 22 27 11"];
+const WHOLE: &[&str] = &[
+    "M6 26C11 15 16 23 20 15",
+    "M21 7L28 14M28 7L21 14",
+];
+const PART: &[&str] = &[
+    "M5 25C7.5 20 10 18 12 17.5",
+    "M22 16.5C24 15.5 26.5 13 28 9",
+    "M20 17C20 18.657 18.657 20 17 20C15.343 20 14 18.657 14 17C14 15.343 \
+     15.343 14 17 14C18.657 14 20 15.343 20 17Z",
+];
 const CHEVRON: &[&str] = &["M22 6L6 28L22 50"];
 const HIGHLIGHTER: &[&str] = &["M10 22L21 11L26 16L15 27H10V22Z", "M6 29H14"];
 const ERASER: &[&str] = &["M6 21L17 10L25 18L16 27H11L6 21Z", "M12 16L20 24"];
@@ -397,6 +424,16 @@ pub(crate) enum Icon {
     Chevron,
     /// A wave stroked this many pixels wide: a pen width.
     Wave(u8),
+    /// A circle, of three sizes from 0: an eraser's width.
+    Round(u8),
+    /// A letter over a line: a highlighter that keeps to text.
+    Text,
+    /// A loop: a highlighter that keeps to where it is drawn.
+    Free,
+    /// A stroke crossed out: an eraser that takes strokes whole.
+    Whole,
+    /// A stroke with a gap: an eraser that takes what it goes over.
+    Part,
     Eraser,
     /// The cross of a close button, in a 56 px square.
     Close,
@@ -610,7 +647,12 @@ impl Icon {
             Icon::Exit => EXIT,
             Icon::Next => NEXT,
             Icon::Last => LAST,
+            Icon::Round(n) => ROUND[usize::from(n).min(2)],
             Icon::Wave(_) => WAVE,
+            Icon::Whole => WHOLE,
+            Icon::Text => TEXT,
+            Icon::Free => FREE,
+            Icon::Part => PART,
             Icon::Eraser => ERASER,
             Icon::Close => CLOSE,
             Icon::Revert => REVERT,

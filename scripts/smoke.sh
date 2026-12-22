@@ -47,7 +47,8 @@ rmemu wait --idle 500 >/dev/null
 rmemu screenshot "$shot" --scale 0.25 >/dev/null
 
 rmemu ssh 'killall -TERM stepanova'
-await '! running stepanova && running xochitl'
+# What is left of Stepanova is the wait that brings it back.
+await 'running xochitl && rmemu ssh "kill -0 \$(cat /run/stepanova.wait)"'
 echo "smoke: exit ok, xochitl restored"
 
 rmemu ssh 'cat /tmp/stepanova.log' | grep -E 'stepanova: [1-9][0-9]* refreshes' \

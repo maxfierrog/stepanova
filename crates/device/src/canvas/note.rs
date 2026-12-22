@@ -28,6 +28,7 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Raster;
+use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::Hash;
@@ -37,6 +38,7 @@ use tiny_skia::Pixmap;
 
 use crate::canvas::layout::Layout;
 use crate::canvas::preview;
+use crate::canvas::rub::Way;
 use crate::canvas::selection::Act;
 use crate::canvas::session::line;
 use crate::ports::Ports;
@@ -52,9 +54,6 @@ use crate::ui::viewport::Viewport;
 use stepanova_core::color::Color;
 
 /* CONSTANTS */
-
-/// How near the eraser, in pixels, what it erases lies.
-pub(crate) const REACH: i32 = 22;
 const ROUND: i64 = 10;
 const ARC: usize = 4;
 /// How far past the panel an image's scaling reaches, and the grid its
@@ -78,6 +77,7 @@ pub(crate) struct Note {
     images: HashMap<Hash, Option<Pixmap>>,
     sunk: Vec<Sunk>,
     shapes: BTreeMap<GlyphID, Shape>,
+    cuts: BTreeMap<GlyphID, Vec<Vec<Spot>>>,
     layout: Option<Arc<Layout>>,
     undone: Vec<Edit>,
     done: Vec<Edit>,
@@ -160,6 +160,7 @@ impl Note {
             images: HashMap::new(),
             sunk: Vec::new(),
             shapes: BTreeMap::new(),
+            cuts: BTreeMap::new(),
             undone: Vec::new(),
             done: Vec::new(),
             log: Vec::new(),
@@ -432,61 +433,82 @@ impl Note {
             .unwrap_or_default()
     }
 
-    /// Erases every stroke and highlight near `at`, and the highlights
-    /// `marked`, which the paper found there. Everything one eraser
-    /// contact erases is undone in one step, until [`Note::lift`] or any
-    /// other change to the history. Returns the area to repaint.
-    pub(crate) fn erase(&mut self, at: Point, marked: &[GlyphID]) -> Area {
+    /// Erases every stroke and highlight within `reach` of `at`, and the
+    /// highlights `marked`, which the paper found there. Everything one
+    /// eraser contact erases is undone in one step, until [`Note::lift`] or
+    /// any other change to the history. Returns the area to repaint.
+    pub(crate) fn erase(
+        &mut self,
+        at: Point,
+        reach: i32,
+        marked: &[GlyphID],
+    ) -> Area {
         let near = self
             .shapes
             .iter()
-            .filter(|(_, shape)| shape.near(at, REACH))
+            .filter(|(_, shape)| shape.near(at, reach))
             .map(|(id, _)| *id);
-        let gone: Vec<Edit> = near
-            .chain(marked.iter().copied())
-            .filter(|id| {
-                let ink = matches!(
-                    self.doc.body(*id),
-                    Some(Body::Stroke(_) | Body::Highlight(_))
-                );
-                ink && !self.doc.frozen(*id)
-            })
-            .collect::<BTreeSet<GlyphID>>()
-            .into_iter()
-            .map(|id| Edit::Remove { id })
-            .collect();
-        if gone.is_empty() {
-            return Area::default();
-        }
-        let Some((area, inverse)) = self.run(&Edit::Batch(gone)) else {
-            return Area::default();
-        };
-        self.undone.clear();
-        let step = match (self.rubbing, self.done.pop()) {
-            (true, Some(Edit::Batch(earlier))) => Edit::Batch(
-                flat(inverse)
-                    .chain(earlier)
-                    .collect(),
-            ),
-            (_, Some(top)) => {
-                self.done.push(top);
-                inverse
-            },
-            (_, None) => inverse,
-        };
-        self.done.push(step);
-        self.rubbing = true;
-        area
+        self.take(
+            near.chain(marked.iter().copied())
+                .collect(),
+        )
     }
 
-    /// Ends an eraser contact: what it erases next is a new undo step.
+    /// Erases what lies within `reach` of the way from `from` to `at`: of a
+    /// stroke, only that part; highlights of text, and strokes within what
+    /// was placed as one, whole. What is left of a stroke is shown as it
+    /// is, and takes its place in the note with [`Note::lift`]. Returns the
+    /// area to repaint.
+    pub(crate) fn rub(
+        &mut self,
+        (from, at): (Point, Point),
+        reach: i32,
+        marked: &[GlyphID],
+    ) -> Area {
+        let round = [from, at]
+            .map(|p| Area::around(p.x, p.y, reach))
+            .into_iter()
+            .fold(Area::default(), Area::join);
+        let near: Vec<GlyphID> = self
+            .shapes
+            .iter()
+            .filter(|(_, shape)| shape.bounds.meets(round))
+            .map(|(id, _)| *id)
+            .filter(|id| !self.doc.frozen(*id))
+            .collect();
+        let (loose, fast): (Vec<GlyphID>, Vec<GlyphID>) =
+            near.into_iter().partition(|id| {
+                let stroke =
+                    matches!(self.doc.body(*id), Some(Body::Stroke(_)));
+                stroke && self.top(*id).0 == *id
+            });
+        let whole = fast.into_iter().filter(|id| {
+            self.shapes
+                .get(id)
+                .is_some_and(|shape| shape.near(at, reach))
+        });
+        let whole = whole
+            .chain(marked.iter().copied())
+            .collect();
+        let gone = self.take(whole);
+        loose
+            .into_iter()
+            .map(|id| self.carve(id, (from, at), reach))
+            .fold(gone, Area::join)
+    }
+
+    /// Ends an eraser contact: what is left of the strokes it cut takes
+    /// their place, and what it erases next is a new undo step.
     pub(crate) fn lift(&mut self) {
+        let cuts = mem::take(&mut self.cuts);
+        cuts.into_iter()
+            .for_each(|(id, left)| self.part(id, left));
         self.rubbing = false;
     }
 
     /// Reverts the latest edit. Returns the area to repaint.
     pub(crate) fn undo(&mut self) -> Area {
-        self.rubbing = false;
+        self.lift();
         let Some(inverse) = self.done.pop() else {
             return Area::default();
         };
@@ -500,7 +522,7 @@ impl Note {
 
     /// Reapplies the latest undone edit. Returns the area to repaint.
     pub(crate) fn redo(&mut self) -> Area {
-        self.rubbing = false;
+        self.lift();
         let Some(edit) = self.undone.pop() else {
             return Area::default();
         };
@@ -516,6 +538,7 @@ impl Note {
     /// question sent: journaled, but no step of the history, which it
     /// walls. Returns the area to repaint; nothing if it was refused.
     pub(crate) fn apply(&mut self, edit: &Edit) -> Option<Area> {
+        self.lift();
         let (area, _) = self.run(edit)?;
         self.wall();
         Some(area)
@@ -598,11 +621,142 @@ impl Note {
     /// Applies `edit` as one step of the history: the area to repaint;
     /// nothing if the note refuses it.
     fn record(&mut self, edit: Edit) -> Option<Area> {
-        self.rubbing = false;
+        self.lift();
         let (area, inverse) = self.run(&edit)?;
         self.done.push(inverse);
         self.undone.clear();
         Some(area)
+    }
+
+    /// Erases the ink among `ids` that may be, as part of this contact's
+    /// undo step. Returns the area to repaint.
+    fn take(&mut self, ids: BTreeSet<GlyphID>) -> Area {
+        let gone: Vec<Edit> = ids
+            .into_iter()
+            .filter(|id| {
+                let ink = matches!(
+                    self.doc.body(*id),
+                    Some(Body::Stroke(_) | Body::Highlight(_))
+                );
+                ink && !self.doc.frozen(*id)
+            })
+            .map(|id| Edit::Remove { id })
+            .collect();
+        if gone.is_empty() {
+            return Area::default();
+        }
+        self.rubbed(&Edit::Batch(gone))
+    }
+
+    /// Applies `edit` as part of this eraser contact's undo step. Returns
+    /// the area to repaint; none if the note refuses it.
+    fn rubbed(&mut self, edit: &Edit) -> Area {
+        let Some((area, inverse)) = self.run(edit) else {
+            return Area::default();
+        };
+        self.undone.clear();
+        let step = match (self.rubbing, self.done.pop()) {
+            (true, Some(Edit::Batch(earlier))) => Edit::Batch(
+                flat(inverse)
+                    .chain(earlier)
+                    .collect(),
+            ),
+            (_, Some(top)) => {
+                self.done.push(top);
+                inverse
+            },
+            (_, None) => inverse,
+        };
+        self.done.push(step);
+        self.rubbing = true;
+        area
+    }
+
+    /// Cuts stroke `id` where an eraser went over it, on the panel only.
+    /// Returns the area to repaint.
+    fn carve(
+        &mut self,
+        id: GlyphID,
+        (from, at): (Point, Point),
+        reach: i32,
+    ) -> Area {
+        let Some(Body::Stroke(stroke)) = self.doc.body(id) else {
+            return Area::default();
+        };
+        let view = self.view.within(self.top(id).1);
+        let zero = view.sp(Point::new(0, 0));
+        let way = Way {
+            reach: view.sp(Point::new(reach, 0)).x - zero.x,
+            from: view.sp(from),
+            to: view.sp(at),
+        };
+        let before = self
+            .cuts
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| vec![stroke.spots().collect()]);
+        let cut: Vec<Option<Vec<Vec<Spot>>>> = before
+            .iter()
+            .map(|piece| way.cut(piece))
+            .collect();
+        if cut.iter().all(Option::is_none) {
+            return Area::default();
+        }
+        let left: Vec<Vec<Spot>> = before
+            .into_iter()
+            .zip(cut)
+            .flat_map(|(piece, cut)| cut.unwrap_or_else(|| vec![piece]))
+            .collect();
+        let shapes: Vec<Shape> = left
+            .iter()
+            .filter_map(|p| Stroke::new(stroke.brush, stroke.paint, p))
+            .map(|piece| Shape::of(&piece, &view))
+            .collect();
+        let shown = Shape::joined(&shapes, stroke.paint);
+        self.cuts.insert(id, left);
+        self.shapes
+            .insert(id, shown)
+            .map_or(Area::default(), |shape| shape.bounds)
+    }
+
+    /// Puts what is `left` of stroke `id` in its place, in its layer, as
+    /// part of this eraser contact's undo step.
+    fn part(&mut self, id: GlyphID, left: Vec<Vec<Spot>>) {
+        let Some(Body::Stroke(stroke)) = self.doc.body(id) else {
+            return;
+        };
+        let parent = self
+            .doc
+            .up(id)
+            .unwrap_or(GlyphID::ROOT);
+        let kids = self.doc.kids(parent);
+        let at = kids
+            .iter()
+            .position(|kid| *kid == id)
+            .unwrap_or(kids.len());
+        let place = self
+            .doc
+            .place(id)
+            .unwrap_or(Place::IDENTITY);
+        let pieces = left
+            .iter()
+            .filter_map(|p| Stroke::new(stroke.brush, stroke.paint, p))
+            .zip(0..)
+            .map(|(piece, n)| Edit::Insert {
+                tree: Tree {
+                    place,
+                    ..Tree::leaf(
+                        GlyphID(self.doc.next() + n),
+                        Body::Stroke(piece),
+                    )
+                },
+                at: at as u32 + n as u32,
+                parent,
+            });
+        let edits = iter::once(Edit::Remove { id })
+            .chain(pieces)
+            .collect();
+        self.rubbed(&Edit::Batch(edits));
     }
 
     fn run(&mut self, edit: &Edit) -> Option<(Area, Edit)> {
@@ -957,6 +1111,9 @@ fn rounded(rect: geom::Rect) -> Vec<geom::Point> {
 mod test {
     use super::*;
 
+    /// How near the eraser what it takes lies.
+    const REACH: i32 = 22;
+
     use stepanova_core::codec::seal;
     use stepanova_core::glyph::Raster;
     use stepanova_core::hash::DocID;
@@ -1115,7 +1272,7 @@ mod test {
             3,
             "the stroke, the frame and its copy"
         );
-        note.erase(Point::new(250, 100), &[]);
+        note.erase(Point::new(250, 100), REACH, &[]);
         assert_eq!(note.len(), 2, "the stroke goes, the link stays");
     }
 
@@ -1165,12 +1322,84 @@ mod test {
         note.add(line(black(), (0, 0), (100, 0)));
         note.add(line(black(), (0, 50), (100, 50)));
         note.add(line(black(), (0, 500), (100, 500)));
-        let area = note.erase(Point::new(50, 2), &[]);
+        let area = note.erase(Point::new(50, 2), REACH, &[]);
         assert_eq!(note.len(), 2);
         assert!(area.contains(Point::new(50, 0)));
         assert!(
-            note.erase(Point::new(50, 400), &[])
+            note.erase(Point::new(50, 400), REACH, &[])
                 .empty()
+        );
+    }
+
+    #[test]
+    fn a_free_eraser_takes_what_it_goes_over_in_one_step() {
+        let mut note = Note::default();
+        note.add(line(black(), (0, 0), (600, 0)));
+        note.add(line(black(), (0, 300), (600, 300)));
+        note.drain();
+        let before = seal(&note.doc().tree());
+        let start = Doc::from(note.doc().tree(), note.doc().next()).unwrap();
+        let rub = |note: &mut Note, from: (i32, i32), to: (i32, i32)| {
+            let [from, to] = [from, to].map(|(x, y)| Point::new(x, y));
+            note.rub((from, to), REACH, &[])
+        };
+        let area = rub(&mut note, (200, -100), (200, 100));
+        assert!(area.contains(Point::new(200, 0)));
+        rub(&mut note, (400, 100), (400, -100));
+        let inked = |note: &Note, x: i32, y: i32| {
+            let at = Point::new(x, y);
+            note.shapes()
+                .any(|shape| shape.near(at, 0))
+        };
+        assert!(!inked(&note, 200, 0) && !inked(&note, 400, 0));
+        assert!(inked(&note, 300, 0) && inked(&note, 200, 300));
+        assert!(
+            note.drain().is_empty(),
+            "nothing is written meanwhile"
+        );
+        note.lift();
+        assert!(
+            !inked(&note, 200, 0) && inked(&note, 300, 0),
+            "the same"
+        );
+        let kids = note
+            .doc()
+            .kids(GlyphID::ROOT)
+            .to_vec();
+        assert_eq!(kids.len(), 4, "three pieces and the other stroke");
+        let Some(Body::Stroke(last)) = note.doc().body(kids[3]) else {
+            panic!("a stroke");
+        };
+        let under = last
+            .spots()
+            .all(|spot| spot.at.y > Sp(0));
+        assert!(under, "in the layer it was");
+        let mut again = start;
+        note.drain()
+            .iter()
+            .for_each(|edit| drop(again.apply(edit).unwrap()));
+        assert_eq!(
+            again.tree(),
+            note.doc().tree(),
+            "as it was written"
+        );
+        note.undo();
+        assert_eq!(seal(&note.doc().tree()), before, "one step back");
+        note.redo();
+        assert_eq!(
+            note.doc()
+                .kids(GlyphID::ROOT)
+                .len(),
+            4
+        );
+        rub(&mut note, (-100, 300), (700, 300));
+        note.undo();
+        assert_eq!(
+            note.doc()
+                .kids(GlyphID::ROOT)
+                .len(),
+            4,
+            "whole again"
         );
     }
 
@@ -1182,9 +1411,9 @@ mod test {
             .for_each(|y| {
                 note.add(line(black(), (0, y), (100, y)));
             });
-        note.erase(Point::new(50, 0), &[]);
-        note.erase(Point::new(50, 50), &[]);
-        note.erase(Point::new(50, 100), &[]);
+        note.erase(Point::new(50, 0), REACH, &[]);
+        note.erase(Point::new(50, 50), REACH, &[]);
+        note.erase(Point::new(50, 100), REACH, &[]);
         note.lift();
         assert_eq!(note.len(), 0);
         note.undo();
@@ -1192,9 +1421,9 @@ mod test {
         note.redo();
         assert_eq!(note.len(), 0);
         note.undo();
-        note.erase(Point::new(50, 0), &[]);
+        note.erase(Point::new(50, 0), REACH, &[]);
         note.lift();
-        note.erase(Point::new(50, 50), &[]);
+        note.erase(Point::new(50, 50), REACH, &[]);
         note.undo();
         assert_eq!(note.len(), 2, "a new contact is a new step");
     }
@@ -1207,12 +1436,12 @@ mod test {
             .for_each(|y| {
                 note.add(line(black(), (0, y), (100, y)));
             });
-        note.erase(Point::new(50, 0), &[]);
+        note.erase(Point::new(50, 0), REACH, &[]);
         note.lift();
-        note.erase(Point::new(50, 50), &[]);
+        note.erase(Point::new(50, 50), REACH, &[]);
         note.undo();
         assert_eq!(note.len(), 2);
-        note.erase(Point::new(50, 100), &[]);
+        note.erase(Point::new(50, 100), REACH, &[]);
         note.lift();
         note.undo();
         assert_eq!(
@@ -1229,7 +1458,7 @@ mod test {
         note.add(line(black(), (0, 0), (100, 0)));
         note.add(line(black(), (0, 50), (100, 50)));
         let both = seal(&note.doc().tree());
-        note.erase(Point::new(50, 0), &[]);
+        note.erase(Point::new(50, 0), REACH, &[]);
         assert_eq!(note.len(), 1);
         assert!(
             note.undo()
@@ -1250,7 +1479,7 @@ mod test {
     fn every_applied_edit_is_logged_and_replays() {
         let mut note = Note::default();
         note.add(line(black(), (0, 0), (100, 0)));
-        note.erase(Point::new(50, 0), &[]);
+        note.erase(Point::new(50, 0), REACH, &[]);
         note.undo();
         let edits = note.drain();
         assert_eq!(edits.len(), 3);
@@ -1265,7 +1494,11 @@ mod test {
     #[test]
     fn only_highlights_settle() {
         let mut note = Note::default();
-        let mark = line(Mark::highlight(Color::Grey), (10, 10), (20, 10));
+        let mark = line(
+            Mark::highlight(Width::Medium, Color::Grey),
+            (10, 10),
+            (20, 10),
+        );
         assert!(!note.add(mark).unwrap().empty());
         assert!(
             note.add(line(black(), (0, 0), (1, 1)))
@@ -1405,7 +1638,7 @@ mod test {
                 .map(|shape| shape.bounds)
                 .collect()
         };
-        note.erase(Point::new(250, 700), &[]);
+        note.erase(Point::new(250, 700), REACH, &[]);
         note.lift();
         assert_eq!(note.len(), 1, "the copy's stroke is erased");
         note.undo();

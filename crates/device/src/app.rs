@@ -411,12 +411,16 @@ impl App {
         reports.recv_timeout(deadline.saturating_duration_since(Instant::now()))
     }
 
+    /// Whether the desk shows.
+    fn shown(&self) -> bool {
+        self.view == View::Note && !self.covered()
+    }
+
     /// When what the open session says of a question it waits on is next to
     /// change, if it shows.
     fn ticks(&self) -> Option<Instant> {
-        let shows = self.view == View::Note && !self.covered();
-        shows
-            .then(|| self.desk.ticks())
+        self.shown()
+            .then(|| self.desk.ticks(self.area()))
             .flatten()
     }
 
@@ -1968,6 +1972,9 @@ impl App {
             .filter_map(|report| self.report(report))
             .collect();
         damage.extend(self.desk.arrange());
+        if self.shown() {
+            damage.extend(self.desk.beat(self.area()));
+        }
         self.desk.save(&self.ports);
         if self.view == View::Note {
             self.wear();

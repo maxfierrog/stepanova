@@ -67,6 +67,10 @@ use crate::trial::MODEL;
 /* CONSTANTS */
 
 const KEY: &str = "ANTHROPIC_API_KEY";
+/// The model asked, as the balanced tier has it.
+const BALANCED: &str = "claude-sonnet-5-6";
+/// How many glyphs one question and its answer may number.
+const APART: u64 = 50_000;
 /// The most one question may cost here, in millionths of a dollar.
 const MOST: u64 = 300_000;
 /// The value the library gives a constant, on the last page of a book.
@@ -81,6 +85,8 @@ const PAPER: &str = "https://arxiv.org/pdf/1706.03762";
 struct Talk {
     service: Arc<Service>,
     turns: Vec<Tree>,
+    /// Every step shown, of every question.
+    steps: Vec<String>,
     _dir: TempDir,
 }
 
@@ -92,7 +98,7 @@ impl Talk {
     fn with(api: Option<&Api>) -> Option<Talk> {
         let dir = tempdir().unwrap();
         let service = Service::open(dir.path()).unwrap();
-        let models = Models::all(MODEL);
+        let models = Models::all(api.map_or(BALANCED, |_| MODEL));
         let key = match api {
             None => env::var(KEY).expect("the key, in the environment"),
             Some(_) => "none".into(),
@@ -119,6 +125,7 @@ impl Talk {
         Some(Talk {
             service: Arc::new(service.answering(agent)),
             turns: Vec::new(),
+            steps: Vec::new(),
             _dir: dir,
         })
     }
@@ -130,7 +137,7 @@ impl Talk {
         let line = vec![at(0, 900), at(500, 900)];
         let params = Params::default();
         let cut = Cut { line, params };
-        let next = 1_000 * self.turns.len() as u64 + 1;
+        let next = APART * self.turns.len() as u64 + 1;
         let turn = |turn| Body::Turn(Box::new(turn));
         let asks = Tree {
             kids: ink(text)
@@ -168,15 +175,18 @@ impl Talk {
                 ..Tree::leaf(GlyphID(next), turn(answered))
             },
             Tree {
-                kids: vec![Tree::leaf(GlyphID(next + 999), reply)],
-                ..Tree::leaf(GlyphID(next + 998), turn(Turn::Reply { label }))
+                kids: vec![Tree::leaf(GlyphID(next + APART), reply)],
+                ..Tree::leaf(
+                    GlyphID(next + APART + 1),
+                    turn(Turn::Reply { label }),
+                )
             },
         ]);
         answer
     }
 
     /// The answer to turn `turn` of `doc`, printing what is done for it.
-    fn settled(&self, doc: &Doc, turn: GlyphID) -> Answer {
+    fn settled(&mut self, doc: &Doc, turn: GlyphID) -> Answer {
         let objects = &self.service.objects;
         let head = Head {
             tree: objects
@@ -193,7 +203,6 @@ impl Talk {
             doc: DocID::new([3; 16]),
             turn,
         };
-        let mut last = String::new();
         loop {
             let state = self
                 .service
@@ -210,10 +219,10 @@ impl Talk {
                 .service
                 .handle(Request::Doing(ask.ticket));
             if let Response::Doing { what, secs } = doing
-                && what != last
+                && self.steps.last() != Some(&what)
             {
                 println!("    ({secs} s: {what})");
-                last = what;
+                self.steps.push(what);
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -403,6 +412,29 @@ fn code_is_run_for_an_answer() {
         digits.contains("43775754491306390683"),
         "{digits}"
     );
+}
+
+#[test]
+#[ignore = "spends money"]
+fn the_parts_of_longer_work_are_named() {
+    let mut talk = Talk::with(None).unwrap();
+    let text = "How winding are rivers on average, according\nto two papers \
+                you find? Then check with a small\nsimulation of your own.";
+    talk.ask(text, &[]);
+    let said = [
+        "Thinking",
+        "Reading ",
+        "Running code",
+        "Searching the web",
+        "Working on its files",
+        "Writing the answer",
+    ];
+    let named = talk.steps.iter().filter(|step| {
+        !said
+            .iter()
+            .any(|said| step.starts_with(said))
+    });
+    assert!(named.count() > 0, "{:?}", talk.steps);
 }
 
 #[test]

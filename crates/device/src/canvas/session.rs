@@ -107,8 +107,10 @@ const BELOW: i64 = 55;
 const AFTER: i64 = 16;
 /// How far a sheet's grey line and progress mark are set in.
 const INSET: i64 = 60;
-/// The progress mark's dots, darkest first.
+/// The progress mark's dots, darkest first: at each beat every dot takes the
+/// shade of the one before it, so the darkest goes round.
 const DOTS: [u8; 3] = [ICON_DEFAULT, ICON_MUTED, TEXT_DISABLED];
+const BEAT: Duration = Duration::from_secs(1);
 /// Where they sit below the top of a waiting sheet, and how far in from
 /// their left the step the question is on begins.
 const DONE: i64 = 104;
@@ -159,14 +161,16 @@ pub(crate) type Heard = BTreeMap<GlyphID, Told>;
 /* API STRUCTURES */
 
 /// A session's turns, arranged: their boxes, those of the turns that never
-/// change again kept for the next arrangement, the figures read so far, and
-/// where the person is among them.
+/// change again kept for the next arrangement, the figures read so far,
+/// where the person is among them, and how often the progress mark moved,
+/// with when it last did.
 #[derive(Clone, Debug)]
 pub(crate) struct Turns {
     figures: HashMap<Hash, Option<Drawing>>,
     frozen: HashMap<GlyphID, Bubble>,
     bubbles: Vec<Bubble>,
     layout: Arc<Layout>,
+    beat: (usize, Instant),
     focus: Focus,
     size: Size,
     width: Sp,
@@ -330,6 +334,7 @@ impl Turns {
             figures: before
                 .map(|before| before.figures.clone())
                 .unwrap_or_default(),
+            beat: before.map_or((0, Instant::now()), |before| before.beat),
             focus: before
                 .map(|before| before.focus)
                 .unwrap_or_default(),
@@ -461,6 +466,48 @@ impl Turns {
             .map(|bubble| area(view, bubble.rect))
     }
 
+    /// When the progress mark of the question waiting is next to move, if
+    /// `view` shows it on `screen`.
+    pub(crate) fn beats(
+        &self,
+        view: &Viewport,
+        screen: Area,
+    ) -> Option<Instant> {
+        self.dots(view)
+            .filter(|dots| dots.meets(screen))
+            .map(|_| self.beat.1 + BEAT)
+    }
+
+    /// Moves the progress mark on if it is time to: where `view` shows it.
+    pub(crate) fn step(
+        &mut self,
+        view: &Viewport,
+        screen: Area,
+    ) -> Option<Area> {
+        let now = Instant::now();
+        self.beats(view, screen)
+            .filter(|due| *due <= now)?;
+        self.beat = (self.beat.0 + 1, now);
+        self.dots(view)
+    }
+
+    /// Where `view` shows the progress mark of the question waiting, if one
+    /// is.
+    fn dots(&self, view: &Viewport) -> Option<Area> {
+        let sheet = self
+            .bubbles
+            .iter()
+            .find(|bubble| matches!(bubble.inside, Inside::Waiting { .. }))?;
+        let scale = |n: i64| view.length(Sp(n * self.width.0 / DESIGN));
+        let corner = view.px(sheet.rect.min);
+        Some(Area::sized(
+            corner.x + scale(INSET),
+            corner.y + scale(DONE - 4),
+            scale(BESIDE - 8),
+            scale(20),
+        ))
+    }
+
     /// The boxes `view` shows meeting `area`.
     fn seen(&self, view: &Viewport, area: Area) -> Vec<&Bubble> {
         self.bubbles
@@ -503,6 +550,9 @@ impl Turns {
                 scene.push((), area, look);
             });
         DOTS.iter()
+            .cycle()
+            .skip(DOTS.len() - self.beat.0 % DOTS.len())
+            .take(DOTS.len())
             .zip(0..)
             .filter(|_| step.is_some())
             .for_each(|(color, n)| {
@@ -1410,6 +1460,42 @@ pub(crate) mod test {
         .unwrap();
         let turns = drawn(&doc);
         assert_eq!(shown(&turns), [(0, scaled(OPEN + ROOM), true)]);
+    }
+
+    #[test]
+    fn the_progress_mark_goes_round_each_second_and_loses_no_dot() {
+        let mut turns = drawn(&pending());
+        let view = Viewport::fit(turns.width, PANEL.0, Point::new(0, 0));
+        let screen = Area::new(0, 0, PANEL.0, PANEL.1);
+        let shades = |turns: &Turns| -> Vec<u8> {
+            let mut scene = Scene::new();
+            turns.mark(&turns.bubbles[1], &view, &mut scene);
+            scene
+                .nodes()
+                .iter()
+                .filter_map(|node| match node.look {
+                    Look::Disc { color } => Some(color),
+                    _ => None,
+                })
+                .collect()
+        };
+        let [dark, mid, light] = DOTS;
+        assert_eq!(shades(&turns), [dark, mid, light]);
+        assert_eq!(turns.step(&view, screen), None, "not yet");
+        let mut later = || {
+            turns.beat.1 -= BEAT;
+            let area = turns.step(&view, screen).unwrap();
+            assert!(
+                area.pixels() < 10_000,
+                "no more than the mark: {area:?}"
+            );
+            shades(&turns)
+        };
+        assert_eq!(later(), [light, dark, mid]);
+        assert_eq!(later(), [mid, light, dark]);
+        assert_eq!(later(), [dark, mid, light]);
+        let away = Area::new(0, 9000, PANEL.0, 9100);
+        assert_eq!(turns.beats(&view, away), None, "scrolled away");
     }
 
     #[test]

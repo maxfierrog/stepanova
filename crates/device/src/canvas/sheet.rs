@@ -247,6 +247,26 @@ impl Sheet {
         Some((area, Class::Ui))
     }
 
+    /// As [`Turns::beats`], of a session.
+    pub(super) fn beats(&self, screen: Area) -> Option<Instant> {
+        match &self.paper {
+            Paper::Session(turns) => turns.beats(&self.note.view(), screen),
+            _ => None,
+        }
+    }
+
+    /// Moves the progress mark of a session on, if it is time to: the area
+    /// to repaint.
+    pub(super) fn beat(&mut self, screen: Area) -> Option<(Area, Class)> {
+        let view = self.note.view();
+        match &mut self.paper {
+            Paper::Session(turns) => {
+                Some((turns.step(&view, screen)?, Class::Ui))
+            },
+            _ => None,
+        }
+    }
+
     /// Ends an eraser contact, closing its undo step.
     pub(super) fn lift(&mut self) {
         self.note.lift();

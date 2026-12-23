@@ -52,6 +52,9 @@ const CHIPS: &str = "/sys/bus/i2c/devices";
 const LEFT: &str = "vpdd_timeout_ms";
 /// The longest the display is waited for.
 const LONGEST: Duration = Duration::from_secs(60);
+/// How long after that it may be said to rest and not: the kernel ends a
+/// timer as long as its up to two seconds late.
+const LATE: Duration = Duration::from_millis(2_500);
 
 /* IMPLEMENTATIONS */
 
@@ -68,7 +71,8 @@ pub(crate) fn begin(
         while asleep.load(Ordering::SeqCst) {
             let backs = || busy.load(Ordering::SeqCst);
             let still = pauses(&asleep, backs, PATIENCE)
-                && pauses(&asleep, || holds(Path::new(CHIPS)), LONGEST);
+                && pauses(&asleep, || holds(Path::new(CHIPS)), LONGEST)
+                && pauses(&asleep, || true, LATE);
             if still && !battery::plugged() && suspend() {
                 let _ = keys.send(Event::Wake.into());
                 return;

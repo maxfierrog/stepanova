@@ -32,7 +32,12 @@ const MODELS: [(&str, &str); 2] = [
 ];
 const RELEASE: &str = "/etc/os-release";
 const MODEL: &str = "/proc/device-tree/model";
-const SHELLS: [&str; 2] = ["dropbear", "sshd"];
+/// Where the kernel lists the connections, over either kind of address, what
+/// it writes for the state of one that listens, and the port of SSH.
+const TABLES: &str = "/proc/net";
+const KINDS: [&str; 2] = ["tcp", "tcp6"];
+const LISTENS: &str = "0A";
+const SHELL: u16 = 22;
 const NETS: &str = "/sys/class/net";
 const USB: &str = "usb0";
 
@@ -99,12 +104,13 @@ pub(crate) fn model() -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
-/// Whether an SSH server is running.
+/// Whether SSH is served. A server is started for each connection and gone
+/// again after it, so what tells is that its port is listened on.
 pub(crate) fn ssh() -> bool {
-    listed("/proc")
+    KINDS
         .iter()
-        .filter_map(|dir| read(dir, "comm"))
-        .any(|name| SHELLS.contains(&name.as_str()))
+        .filter_map(|kind| read(Path::new(TABLES), kind))
+        .any(|table| serves(&table, SHELL))
 }
 
 /// The IPv4 address of the wireless interface, if it has one.
@@ -132,6 +138,22 @@ fn ipv4(name: &str) -> Option<Ipv4Addr> {
     .find_map(inet);
     unsafe { freeifaddrs(list) };
     found
+}
+
+/* Utilities for ssh */
+
+/// Whether `port` is listened on, as a `table` of the kernel's connections
+/// has it.
+fn serves(table: &str, port: u16) -> bool {
+    table.lines().any(|line| {
+        let mut words = line.split_whitespace().skip(1);
+        let here = words
+            .next()
+            .and_then(|at| at.rsplit_once(':'));
+        let on =
+            here.is_some_and(|(_, at)| u16::from_str_radix(at, 16) == Ok(port));
+        on && words.nth(1) == Some(LISTENS)
+    })
 }
 
 /* Utilities for address */
@@ -164,5 +186,18 @@ mod test {
     #[test]
     fn facts_do_not_fail_off_the_tablet() {
         let _ = (release(), model(), ssh(), address());
+    }
+
+    #[test]
+    fn ssh_is_served_whether_or_not_anyone_is_connected() {
+        let head = "  sl  local_address  remote_address  st tx_queue\n";
+        let any = "00000000000000000000000000000000";
+        let row = |port: &str, state: &str| {
+            format!("{head}   1: {any}:{port} {any}:0000 {state} 00000000\n")
+        };
+        assert!(serves(&row("0016", "0A"), 22), "listened on");
+        assert!(!serves(&row("0016", "01"), 22), "only connected");
+        assert!(!serves(&row("0035", "0A"), 22), "something else");
+        assert!(!serves(head, 22));
     }
 }

@@ -1524,13 +1524,18 @@ Any error is `Refused`, `Later`, with its message.
 
 - `Commit`: `Ack` with the head's sequence if the head is already the
   server's; else `Conflict` with the server's head (none if it has none)
-  if that is not the base; else `Refused`, `Never`, unless the head
-  descends from the base; else `Ack` with the new sequence. The head descends if the
-  server holds it and its tree, and, with a base, following
-  `Head.parent` through heads it holds reaches the base, or ends at one it
-  does not hold: a device sends every checkpoint since the last the server
-  took, so a gap means that the server lost some, and the device's word is
-  taken.
+  if that is not the base; else `Refused`, `Later`, unless the server holds
+  the head and its tree; else `Refused`, `Never`, unless the head descends
+  from the base; else `Ack` with the new sequence. Without a base there is
+  nothing to descend from. With one, following `Head.parent` through heads
+  the server holds must reach it, or end at a head the server does not hold
+  while the same device wrote both the head and the base: a device sends
+  every checkpoint since the last the server took, so a gap before one of
+  its own means that the server lost some, and the device's word is taken.
+  Over another device's base it is not: the head may follow an older
+  checkpoint, and what the other device wrote would be replaced. The device
+  answers `Conflict` by committing once more over the head it names, or
+  over none.
 - `Feed`: `next` is the sequence of the last item, or `since` if there
   are none.
 - `Card`: the server's card takes the fields the bits name, or the whole

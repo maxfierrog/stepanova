@@ -103,6 +103,9 @@ pub const BUDGET: u64 = 100_000;
 /// server is told otherwise.
 pub const DAILY: u64 = 5_000_000;
 
+/// Why a checkpoint does not take the place of the one held: that may hold
+/// what this one lacks.
+const FORKED: &str = "Another device changed it since; this copy lacks that.";
 /// How long the server waits, as it ends, for what answers questions to.
 const ENDING: Duration = Duration::from_secs(10);
 const STEP: Duration = Duration::from_millis(50);
@@ -340,10 +343,12 @@ impl Service {
                             head: held.map(|(now, _)| now),
                         }
                     },
-                    _ if !self.descends(head, base)? => Response::refused(
-                        Again::Never,
-                        "The head does not descend from its base.",
-                    ),
+                    _ if !self.shows(head)? => {
+                        Response::refused(Again::Later, "No such checkpoint.")
+                    },
+                    _ if !self.descends(head, base)? => {
+                        Response::refused(Again::Never, FORKED)
+                    },
                     _ => {
                         let seq = db.set(doc, head)?;
                         self.index(&mut db, doc, head);
@@ -446,14 +451,15 @@ impl Service {
     /// Whether checkpoint `head` descends from `base` through the parents
     /// of checkpoints, as far as the server holds them; a new document,
     /// with no base, has nothing to descend from. A device sends every
-    /// checkpoint since the one the server last took, so a gap before
-    /// `base` means that this server lost what it took, as one restored
-    /// from an older backup did, and the device's word is taken. The server
-    /// must hold `head` itself, and its tree.
+    /// checkpoint since the one the server last took, so a gap before a
+    /// `base` it wrote itself means that this server lost what it took, as
+    /// one restored from an older backup did, and the device's word is
+    /// taken. Before one another device wrote, it is not: `head` may well
+    /// follow from an older checkpoint than that.
     fn descends(&self, head: Hash, base: Option<Hash>) -> Result<bool> {
-        if !self.shows(head)? {
-            return Ok(false);
-        }
+        let Some(base) = base else {
+            return Ok(true);
+        };
         let mut last = None;
         let found = version::ancestry(&self.objects, head)
             .inspect(|step| {
@@ -462,9 +468,21 @@ impl Service {
                     .ok()
                     .map(|(_, at)| at.parent)
             })
-            .find(|step| !matches!(step, Ok((hash, _)) if Some(*hash) != base))
+            .find(|step| !matches!(step, Ok((hash, _)) if *hash != base))
             .transpose()?;
-        Ok(base.is_none() || found.is_some() || last.flatten().is_some())
+        let gap = last.flatten();
+        let own = || {
+            let author = self.author(head);
+            author.is_some() && author == self.author(base)
+        };
+        let named = found.is_some() || gap == Some(base);
+        Ok(named || gap.is_some() && own())
+    }
+
+    /// The device that wrote checkpoint `head`, if that can be read.
+    fn author(&self, head: Hash) -> Option<DeviceID> {
+        let bytes = self.objects.read(&head).ok()?;
+        Some(open::<Head>(&bytes).ok()?.device)
     }
 
     /// Whether the server holds checkpoint `head` and its tree; one that
@@ -556,13 +574,23 @@ mod test {
 
     /// Stores a checkpoint following `parent` and returns its hash.
     fn checkpoint(service: &Service, parent: Option<Hash>, n: u64) -> Hash {
+        wrote(service, 1, parent, n)
+    }
+
+    /// As [`checkpoint`], written by device `device`.
+    fn wrote(
+        service: &Service,
+        device: u8,
+        parent: Option<Hash>,
+        n: u64,
+    ) -> Hash {
         let tree = Tree::leaf(GlyphID::ROOT, Body::Canvas);
         let tree = seal(&tree);
         service
             .put(Hash::of(&tree), &tree)
             .unwrap();
         let head = Head {
-            device: DeviceID::new([1; 16]),
+            device: DeviceID::new([device; 16]),
             tree: Hash::of(&tree),
             time: Stamp(n as i64),
             next: n,
@@ -700,6 +728,30 @@ mod test {
                 next: later,
             }
         );
+    }
+
+    #[test]
+    fn a_gap_is_taken_on_a_devices_word_only_over_its_own_checkpoint() {
+        let (_dir, service) = service();
+        let commit = |doc, base, head| {
+            service.handle(Request::Commit { base, head, doc })
+        };
+        let taken = |response| matches!(response, Response::Ack { .. });
+        let lost = Some(Hash::of(b"a checkpoint the server lacks"));
+        let shared = DocID::new([3; 16]);
+        let theirs = wrote(&service, 2, lost, 1);
+        assert!(taken(commit(shared, None, theirs)));
+        let older = wrote(&service, 1, lost, 2);
+        let refused = commit(shared, Some(theirs), older);
+        assert!(!taken(refused), "another device's work replaced");
+        let named = wrote(&service, 1, Some(theirs), 3);
+        assert!(taken(commit(shared, Some(theirs), named)));
+        let own = DocID::new([4; 16]);
+        let backed = wrote(&service, 1, lost, 4);
+        assert!(taken(commit(own, None, backed)));
+        let later = wrote(&service, 1, lost, 5);
+        let restored = commit(own, Some(backed), later);
+        assert!(taken(restored), "a server restored from a backup");
     }
 
     #[test]

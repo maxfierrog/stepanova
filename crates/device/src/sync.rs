@@ -882,9 +882,11 @@ impl Mirror {
             })
     }
 
-    /// Commits checkpoint `head` of `doc` over `base`, or else over the
-    /// head the server holds, which it takes only if `head` descends from
-    /// it: a checkpoint of the device's own whose acknowledgement was lost.
+    /// Commits checkpoint `head` of `doc` over `base`, or else over what the
+    /// server says it holds: a head, which it takes only if `head` descends
+    /// from it, as from a checkpoint of the device's own whose
+    /// acknowledgement was lost; or none, the document having been deleted
+    /// from another device, where it comes back with what was written since.
     fn commit(
         &self,
         doc: DocID,
@@ -893,10 +895,9 @@ impl Mirror {
         let answer = self
             .remote
             .ask(Request::Commit { base, head, doc })?;
-        let Response::Conflict { head: Some(held) } = answer else {
+        let Response::Conflict { head: base } = answer else {
             return taken(answer);
         };
-        let base = Some(held);
         taken(
             self.remote
                 .ask(Request::Commit { base, head, doc })?,
@@ -1783,13 +1784,10 @@ mod test {
 
     /// The head the server `service` holds of `doc`, if any.
     fn held(service: &Arc<Service>, doc: DocID) -> Option<Hash> {
-        fed(service)
-            .into_iter()
-            .rev()
-            .find_map(|item| match item {
-                Item::Head { doc: of, head } if of == doc => Some(head),
-                _ => None,
-            })
+        latest(fed(service))
+            .remove(&doc)
+            .filter(|latest| !latest.deleted)
+            .and_then(|latest| latest.head)
     }
 
     /// A server in the clear answering the request numbered `n`, from 0,
@@ -3105,6 +3103,108 @@ mod test {
             head.is_some(),
             "the new server never gets the note"
         );
+    }
+
+    /// Has `store` hold `bytes` as a file, and checkpoints `doc` as record
+    /// `seq` naming it: the file.
+    fn redrawn(
+        store: &Sender<Task>,
+        (doc, seq): (DocID, u64),
+        bytes: &[u8],
+    ) -> Hash {
+        let bytes = bytes.to_vec();
+        let png = ask(store, |reply| Task::Put { bytes, reply })
+            .unwrap()
+            .unwrap();
+        draw(store, doc, (seq, png));
+        png
+    }
+
+    /// The file of the book `doc` is, as `service` holds it, if it does.
+    fn shows(service: &Arc<Service>, doc: DocID) -> Option<Hash> {
+        let head = service
+            .get(held(service, doc)?)
+            .unwrap();
+        let tree = open::<Head>(&head).unwrap().tree;
+        let tree: Tree = open(&service.get(tree).unwrap()).unwrap();
+        media(&tree.body)
+    }
+
+    /// The file of the book `body` is, if it is one.
+    fn media(body: &Body) -> Option<Hash> {
+        match body {
+            Body::Pdf(pdf) => Some(pdf.media),
+            _ => None,
+        }
+    }
+
+    /// Why a pass left something behind, as the last report `heard` of one
+    /// says; nothing if that says all is synced.
+    fn stuck(heard: &Receiver<Report>) -> Option<(Option<DocID>, String)> {
+        heard
+            .try_iter()
+            .filter_map(|report| match report {
+                Report::Stuck(doc, why) => Some(Some((doc, why))),
+                Report::Synced(..) => Some(None),
+                _ => None,
+            })
+            .last()
+            .expect("a pass that ended")
+    }
+
+    /// Sweeps `store`, as it does by itself once a document is deleted.
+    fn swept(store: &Sender<Task>) {
+        let gone = Task::Delete { doc: fresh() };
+        store
+            .send(Task::Buffer(Buffer::default()))
+            .unwrap();
+        store.send(gone).unwrap();
+        ask(store, Task::Footprint).unwrap();
+    }
+
+    #[test]
+    fn an_older_copy_never_replaces_what_another_device_wrote() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_one, ours, first) = kept(&dir.path().join("one"));
+        let (doc, _) = written(&ours, "Shared", letter(1));
+        swept(&ours);
+        let (mirror, heard) = hearing(&base, &ours, first);
+        let push = [Command::Push(doc)];
+        passed(&mirror, &push, &mut 0).unwrap();
+        let (_two, theirs, second) = kept(&dir.path().join("two"));
+        let other = mirrored(&base, &theirs, second);
+        passed(&other, &[Command::Pull], &mut 0).unwrap();
+        let newer = redrawn(&theirs, (doc, 2), b"an hour of work");
+        passed(&other, &push, &mut 0).unwrap();
+        redrawn(&ours, (doc, 2), b"a stray dot");
+        passed(&mirror, &push, &mut 0).unwrap();
+        assert_eq!(shows(&service, doc), Some(newer), "still there");
+        let (stuck, _) = stuck(&heard).expect("said to wait");
+        assert_eq!(stuck, Some(doc));
+    }
+
+    #[test]
+    fn what_is_written_in_a_note_deleted_elsewhere_is_backed_up() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, _) = written(&tasks, "Shared", letter(1));
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        let (push, mut cursor) = ([Command::Push(doc)], 0);
+        passed(&mirror, &push, &mut cursor).unwrap();
+        service.handle(Request::Delete(doc));
+        passed(&mirror, &[Command::Pull], &mut cursor).unwrap();
+        assert_eq!(
+            held(&service, doc),
+            None,
+            "not by its being there"
+        );
+        let newer = redrawn(&tasks, (doc, 2), b"written since");
+        passed(&mirror, &push, &mut cursor).unwrap();
+        assert_eq!(shows(&service, doc), Some(newer));
+        assert_eq!(stuck(&heard), None, "nothing waits");
+        assert_eq!(outbox(&tasks, doc), None);
     }
 
     #[test]

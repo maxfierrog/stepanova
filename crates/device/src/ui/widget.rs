@@ -842,6 +842,15 @@ pub(crate) fn switch<I>(
     scene.target(id, area);
 }
 
+/// A button filling `area` that says `label` on black: it does what the tap
+/// before asked for.
+pub(crate) fn firm<I>(scene: &mut Scene<I>, id: I, area: Area, label: &str)
+where
+    I: Copy + Eq + Hash,
+{
+    word(scene, id, area, label, BODY, Mode::Toggle(true));
+}
+
 /// Status dot: 16 pixels, its top left at `at`, filled while `on` (in
 /// reach, up) and a ring while not.
 pub(crate) fn dot<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), on: bool)

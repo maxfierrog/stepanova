@@ -1,7 +1,8 @@
 //! # Agent Settings Module
 //!
-//! The Agent pane: which model new questions start with, how hard it thinks,
-//! how large its answers are set, and what it has cost.
+//! The Agent pane: what the agent has cost, which model new questions start
+//! with, how hard it thinks, how large its answers are set, and what it is
+//! asked at set times.
 
 use std::hash::Hash;
 
@@ -17,6 +18,7 @@ use stepanova_core::wire::TierCost;
 use crate::canvas::session::sample;
 use crate::settings::jobs;
 use crate::settings::jobs::Job;
+use crate::settings::jobs::Spot;
 use crate::settings::panes::CHOICES;
 use crate::settings::panes::Id;
 use crate::settings::panes::LEFT;
@@ -70,8 +72,6 @@ const REACH: i32 = 24;
 const SPENT: i32 = 52;
 const TOTAL: i32 = 104;
 const LIMIT: i32 = 126;
-/// The height of a rule across the pane.
-const RULE: i32 = 50;
 /// How many scheduled jobs show at the least, if there are as many, rather
 /// than the sample.
 const FEW: usize = 3;
@@ -104,56 +104,48 @@ impl Period {
     }
 }
 
-/// Adds the pane from `y` down to `floor`, up to `right`: what new questions
-/// start with and how large answers are, as `chosen`; page `page` of the
-/// scheduled `jobs`; and, once the server has told of its `agent`, what that
-/// cost in `period`, and what answers there. Where the jobs would lack room,
-/// the sample of an answer is left out.
+/// Adds the pane from `y` down to `floor`, up to `right`: once the server has
+/// told of its `agent`, what that cost in `period`; what new questions start
+/// with and how large answers are, as `profile` has it; and the scheduled
+/// `jobs`, last, for there may be any number, as the person sees them from
+/// `spot`. Where they would lack room, the sample of an answer is left out.
 pub(super) fn view(
     scene: &mut Scene<Id>,
     ((y, floor), right): ((i32, i32), i32),
     profile: &Profile,
     (agent, period): (Option<&AgentState>, Period),
-    (jobs, page): (&[Job], usize),
+    (jobs, spot): (&[Job], Spot),
 ) {
     let pane = Id::Pane;
+    if spot.going.is_some() {
+        scene.target(
+            pane,
+            Area::sized(LEFT, y, right - LEFT, floor - y),
+        );
+    }
     let costs = agent.map_or(&[][..], |agent| &agent.tiers[..]);
     let chosen = &profile.settings;
+    let y = agent.map_or(y, |agent| {
+        let y = spent(scene, (y, right), agent, period);
+        rule(scene, pane, (y, right))
+    });
     let y = models(scene, (y, right), chosen.asks.tier, costs);
     let y = setting(scene, (y, right), profile, Part::Effort);
+    let y = agent.map_or(y, |agent| {
+        fact(scene, (y, right), "Answered by", &agent.program);
+        y + CHOICES
+    });
     let y = rule(scene, pane, (y, right));
     let y = setting(scene, (y, right), profile, Part::Answers);
-    let foot = floor - agent.map_or(0, |agent| bill(agent, period));
-    let y = match jobs {
-        [] => sheet(scene, (y + 16, right), chosen.answers) + 32,
-        jobs => {
-            let room = foot - (y + 16 + PEEK + 32);
-            let y = match room < jobs::tall(jobs.len().min(FEW)) {
-                false => sheet(scene, (y + 16, right), chosen.answers) + 32,
-                true => rule(scene, pane, (y, right)),
-            };
-            let room = ((y, foot), right);
-            let y = jobs::view(scene, room, jobs, page);
-            rule(scene, pane, (y, right))
-        },
+    let peek = y + 16 + PEEK + 32;
+    let few = jobs::tall(jobs.len().min(FEW));
+    let y = match jobs.is_empty() || floor - peek >= few {
+        true => sheet(scene, (y + 16, right), chosen.answers) + 32,
+        false => rule(scene, pane, (y, right)),
     };
-    let Some(agent) = agent else {
-        return;
-    };
-    let y = spent(scene, (y, right), agent, period);
-    let y = rule(scene, pane, (y, right));
-    fact(scene, (y, right), "Answered by", &agent.program);
-}
-
-/// How much room what `agent` cost in `period`, and what answers, takes.
-fn bill(agent: &AgentState, period: Period) -> i32 {
-    let some = agent
-        .tiers
-        .iter()
-        .filter(|cost| period.of(cost).micros > 0)
-        .count() as i32;
-    let limit = agent.daily.map_or(0, |_| LIMIT);
-    2 * RULE + TOTAL + some * SPENT + limit + CHOICES
+    if !jobs.is_empty() {
+        jobs::view(scene, ((y, floor), right), jobs, spot);
+    }
 }
 
 /// The models a question may be put to, from `y` down: a row for each tier,
@@ -277,8 +269,9 @@ fn words(scene: &mut Scene<Id>, id: Id, (x, y): (i32, i32), mark: Mark) {
 }
 
 /// What `agent` has cost in `period`, from `y` down: all of it, then each
-/// model that cost anything; and, if the server has a limit for each day,
-/// how much of it is used. Returns where it ends.
+/// model that cost anything in any period, so that nothing moves as another
+/// is chosen; and, if the server has a limit for each day, how much of it is
+/// used. Returns where it ends.
 fn spent(
     scene: &mut Scene<Id>,
     (y, right): (i32, i32),
@@ -299,13 +292,10 @@ fn spent(
             .map(|cost| period.of(cost).tokens)
             .sum()
     };
-    let costs = agent
+    let all: u64 = agent
         .tiers
         .iter()
-        .map(|cost| (cost.name.as_str(), period.of(cost).micros));
-    let all: u64 = costs
-        .clone()
-        .map(|(_, micros)| micros)
+        .map(|cost| period.of(cost).micros)
         .sum();
     let all = dollars(all);
     let wide = widget::measure(&all, DISPLAY);
@@ -314,18 +304,20 @@ fn spent(
     let of = format!("{} tokens", amount(tokens(period)));
     let at = Area::sized(LEFT + wide + 20, y + 39, 300, 36);
     widget::text(scene, pane, at, &of, BODY, TEXT_SECONDARY);
-    let y = costs
-        .filter(|(_, micros)| *micros > 0)
-        .fold(y + TOTAL, |y, (name, micros)| {
+    let y = agent
+        .tiers
+        .iter()
+        .filter(|cost| {
+            cost.month
+                .micros
+                .max(cost.today.micros)
+                > 0
+        })
+        .fold(y + TOTAL, |y, cost| {
             let at = Area::sized(LEFT, y + 8, 500, 36);
-            widget::text(scene, pane, at, name, BODY, TEXT_PRIMARY);
-            end(
-                scene,
-                pane,
-                (right, y + 8),
-                &dollars(micros),
-                BODY,
-            );
+            widget::text(scene, pane, at, &cost.name, BODY, TEXT_PRIMARY);
+            let cost = dollars(period.of(cost).micros);
+            end(scene, pane, (right, y + 8), &cost, BODY);
             y + SPENT
         });
     let Some(daily) = agent.daily else {

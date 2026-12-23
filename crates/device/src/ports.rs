@@ -142,6 +142,8 @@ pub(crate) enum Report {
     /// Whether a question waits for the version it was sent from to reach
     /// the server.
     Backing(Asked, bool),
+    /// What the server does for a question now, in a few words.
+    Doing(Asked, String),
     /// Whether the server can be reached, and if not, why.
     Link(Reach),
     /// A pass over the server ended well: everything asked of it is done.
@@ -174,8 +176,8 @@ pub(crate) enum Query {
     Pair(Address, String),
     /// Search the content of every document for a query.
     Search(String),
-    /// What each tier is, and what it cost from a day on.
-    Tiers(u64),
+    /// What answers questions, and what it has cost.
+    Agent,
 }
 
 /// Whether the server can be reached, and if not, why.
@@ -251,6 +253,9 @@ pub(crate) enum Outcome {
     /// Go to this location, filing this entry for its document first if it
     /// is new.
     Open(Location, Option<Box<Meta>>),
+    /// Go to this document, which an answer calls so: the tablet may not
+    /// have heard of it yet.
+    Cited(DocID, String),
     /// Go back to where a portal's content came from: the version taken,
     /// at the region taken, even if its document is gone.
     Back(Box<Origin>),
@@ -318,7 +323,7 @@ impl Query {
         let request = match self {
             Query::Pair(_, code) => return sync::pair(remote, device, code),
             Query::Search(query) => Request::Search(query.clone()),
-            Query::Tiers(since) => Request::Tiers { since: *since },
+            Query::Agent => Request::Agent,
         };
         sync::query(remote, device, request)
     }

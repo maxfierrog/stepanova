@@ -14,6 +14,7 @@
 //! word knows its characters in the text's plain text, as highlights count
 //! them, and the band of its line.
 
+use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
@@ -67,9 +68,11 @@ const GAPS: [char; 2] = [' ', '\t'];
 pub(crate) enum Mark {
     /// A shaped word, its outline's top left corner at `at`, from which
     /// its path is drawn; its characters in the plain text, if it is part
-    /// of it (a list's marker is not), and the top and foot of its line.
+    /// of it (a list's marker is not), the top and foot of its line, and
+    /// the document it leads to, if it does.
     Text {
         chars: Option<(u32, u32)>,
+        leads: Option<DocID>,
         path: Arc<Path>,
         line: (f32, f32),
         at: (f32, f32),
@@ -83,8 +86,10 @@ pub(crate) enum Mark {
 
 /// A piece of a paragraph, before it is placed.
 enum Piece {
-    /// A word, shaped, and its characters in the plain text.
+    /// A word, shaped, its characters in the plain text, and the document
+    /// it leads to, if it does.
     Word {
+        leads: Option<DocID>,
         chars: (u32, u32),
         line: Line,
         tone: u8,
@@ -105,6 +110,17 @@ enum Piece {
 
 /* API STRUCTURES */
 
+/// A run of words on one line that leads to a document: how far it goes
+/// from left to right, its characters in the plain text, and the top and
+/// foot of its line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Lead {
+    pub(crate) chars: (u32, u32),
+    pub(crate) line: (f32, f32),
+    pub(crate) span: (f32, f32),
+    pub(crate) doc: DocID,
+}
+
 /// Rich text laid out: what it shows, and how tall it is.
 #[derive(Debug, Default)]
 pub(crate) struct Flow {
@@ -112,9 +128,11 @@ pub(crate) struct Flow {
     pub(crate) height: f32,
 }
 
-/// How runs are set: their face, size, weight and tone.
+/// How runs are set: their face, size, weight and tone, and the document
+/// they lead to, if they do.
 #[derive(Clone, Copy)]
 struct Style {
+    leads: Option<DocID>,
     weight: f32,
     face: Face,
     size: f32,
@@ -122,6 +140,60 @@ struct Style {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Flow {
+    /// The runs of words that lead to documents, line by line.
+    pub(crate) fn leads(&self) -> Vec<Lead> {
+        self.marks
+            .iter()
+            .filter_map(Mark::lead)
+            .fold(Vec::new(), |mut runs: Vec<Lead>, word| {
+                match runs
+                    .last_mut()
+                    .filter(|run| run.joins(&word))
+                {
+                    Some(run) => {
+                        run.chars.1 = word.chars.1;
+                        run.span.1 = word.span.1;
+                    },
+                    None => runs.push(word),
+                }
+                runs
+            })
+    }
+}
+
+impl Lead {
+    /// Whether `next` goes on with the run on its line, a gap at the most
+    /// between them.
+    fn joins(&self, next: &Lead) -> bool {
+        let beside = next.chars.0 <= self.chars.1 + 1;
+        beside && self.doc == next.doc && self.line == next.line
+    }
+}
+
+impl Mark {
+    /// The word as a run of its own, if it leads to a document.
+    fn lead(&self) -> Option<Lead> {
+        let Mark::Text {
+            leads,
+            chars,
+            path,
+            line,
+            at,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(Lead {
+            span: (at.0, at.0 + path.bounds().width()),
+            chars: (*chars)?,
+            doc: (*leads)?,
+            line: *line,
+        })
+    }
+}
 
 /// `blocks` laid out `width` pixels wide, the text `size` pixels to the
 /// em.
@@ -168,6 +240,7 @@ fn one(
     let body = Style {
         weight: REGULAR,
         face: Face::Serif,
+        leads: None,
         tone: 0,
         size,
     };
@@ -267,7 +340,7 @@ fn list(
                 placed.extend(word(
                     path,
                     ((x, marker.ascent), band),
-                    (0, None),
+                    (0, None, None),
                 ));
             }
             marks.extend(
@@ -400,7 +473,12 @@ fn pieces(runs: &[Inline], style: Style, at: u32, room: f32) -> Vec<Piece> {
             },
             Inline::Code(text) => words(text, code(style), (at, room)),
             Inline::Unknown(unknown) => {
-                words(&unknown.plain, style, (at, room))
+                let leads = run.leads().or(style.leads);
+                words(
+                    &unknown.plain,
+                    Style { leads, ..style },
+                    (at, room),
+                )
             },
             Inline::Text(text) => words(text, style, (at, room)),
         })
@@ -430,8 +508,12 @@ fn words(text: &str, style: Style, (at, room): (u32, f32)) -> Vec<Piece> {
             .scan(at, |at, (part, line)| {
                 let start = *at;
                 *at += chars(part);
-                let (tone, chars) = (style.tone, (start, *at));
-                Some(Piece::Word { chars, line, tone })
+                Some(Piece::Word {
+                    leads: style.leads,
+                    chars: (start, *at),
+                    tone: style.tone,
+                    line,
+                })
             })
             .chain(gap)
             .collect::<Vec<Piece>>()
@@ -635,10 +717,16 @@ fn place(
 ) {
     row.iter().fold(left, |x, piece| {
         match piece {
-            Piece::Word { line, tone, chars } => {
+            Piece::Word {
+                leads,
+                chars,
+                line,
+                tone,
+            } => {
                 if let Some(path) = line.path.clone() {
                     let set = ((x, baseline), band);
-                    marks.extend(word(path, set, (*tone, Some(*chars))));
+                    let said = (*tone, Some(*chars), *leads);
+                    marks.extend(word(path, set, said));
                 }
             },
             Piece::Figure {
@@ -701,11 +789,12 @@ fn scale(figure: &Figure, size: f32, room: f32) -> f32 {
 
 /// The word whose outline is `path`, from its baseline's left end, set
 /// there at `at` on a line spanning `line`, in `tone`, being `chars` of
-/// the plain text: its path moved to start at its top left.
+/// the plain text and leading to `leads`: its path moved to start at its
+/// top left.
 fn word(
     path: Path,
     (at, line): ((f32, f32), (f32, f32)),
-    (tone, chars): (u8, Option<(u32, u32)>),
+    (tone, chars, leads): (u8, Option<(u32, u32)>, Option<DocID>),
 ) -> Option<Mark> {
     let bounds = path.bounds();
     let back = Transform::from_translate(-bounds.left(), -bounds.top());
@@ -713,6 +802,7 @@ fn word(
     let at = (at.0 + bounds.left(), at.1 + bounds.top());
     Some(Mark::Text {
         chars,
+        leads,
         path,
         line,
         at,
@@ -757,6 +847,7 @@ fn moved(mark: Mark, dy: f32) -> Mark {
     match mark {
         Mark::Text {
             chars,
+            leads,
             path,
             line,
             at,
@@ -765,6 +856,7 @@ fn moved(mark: Mark, dy: f32) -> Mark {
             line: (line.0 + dy, line.1 + dy),
             at: (at.0, at.1 + dy),
             chars,
+            leads,
             path,
             tone,
         },
@@ -823,6 +915,28 @@ mod test {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_link_leads_from_each_line_it_is_on() {
+        let doc = DocID::new([7; 16]);
+        let title = "On Rivers and the Seas They Fill";
+        let link = Inline::link(doc, title.into());
+        let runs = vec![
+            text("As you read in "),
+            link,
+            text(", water runs."),
+        ];
+        let blocks = [Block::Para(runs)];
+        let whole = flow(&blocks, 900.0, 20.0).leads();
+        let from = "As you read in ".chars().count() as u32;
+        let to = from + title.chars().count() as u32;
+        assert_eq!(whole.len(), 1, "{whole:?}");
+        assert_eq!((whole[0].chars, whole[0].doc), ((from, to), doc));
+        let broken = flow(&blocks, 260.0, 20.0).leads();
+        assert!(broken.len() > 1, "over several lines: {broken:?}");
+        assert!(broken.is_sorted_by_key(|lead| lead.line.0));
+        assert_eq!(broken.last().unwrap().chars.1, to);
     }
 
     #[test]

@@ -882,6 +882,27 @@ impl Sheet {
         to.unwrap_or(Outcome::Drawn(None))
     }
 
+    /// The words of answers on view that lead to documents: where each run
+    /// shows, and where it leads.
+    pub(super) fn leads(&self) -> Vec<(Area, DocID)> {
+        let Paper::Session(turns) = &self.paper else {
+            return Vec::new();
+        };
+        turns
+            .leads()
+            .into_iter()
+            .map(|(rect, doc)| (self.note.area(rect), doc))
+            .collect()
+    }
+
+    /// What the session on view calls the document `to` in an answer.
+    pub(super) fn cited(&self, to: DocID) -> Option<String> {
+        match &self.paper {
+            Paper::Session(turns) => turns.named(to, self.shown().doc()),
+            _ => None,
+        }
+    }
+
     /// Where link `id` on view came from.
     pub(super) fn origin(&self, id: GlyphID) -> Option<Origin> {
         match self.shown().doc().body(id) {

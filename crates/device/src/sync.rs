@@ -748,6 +748,7 @@ impl Mirror {
             other => bail!("Unexpected answer: {other:?}"),
         };
         if state == JobState::Running {
+            self.follow(asked);
             return Ok(true);
         }
         let held = match &state {
@@ -760,6 +761,17 @@ impl Mirror {
         }
         self.tell(Report::Answered(asked, state));
         Ok(false)
+    }
+
+    /// Reports what the server does for question `asked` now, if it says:
+    /// one too old to say is not asked for more.
+    fn follow(&self, asked: Asked) {
+        let told = self
+            .remote
+            .ask(Request::Doing(asked.ticket));
+        if let Ok(Response::Doing(what)) = told {
+            self.tell(Report::Doing(asked, what));
+        }
     }
 
     /// Stores the figures of `answer`, to `ticket`, that the device lacks,
@@ -2574,14 +2586,13 @@ mod test {
             Some(Vec::new()),
             "its figure is kept"
         );
-        let since = 0;
-        let told = Remote::new(&base).answer(Request::Tiers { since });
-        let Ok(Response::Tiers(tiers)) = told else {
-            panic!("the tiers: {told:?}");
+        let told = Remote::new(&base).answer(Request::Agent);
+        let Ok(Response::Agent(Some(state))) = told else {
+            panic!("the agent: {told:?}");
         };
-        assert_eq!((since, tiers.len()), (0, 3));
-        assert_eq!(tiers[2].tier, Tier::Strongest);
-        assert_eq!(tiers[2].model, "model");
+        assert_eq!(state.tiers.len(), 3);
+        assert_eq!(state.tiers[2].tier, Tier::Strongest);
+        assert_eq!(state.tiers[2].model, "model");
     }
 
     /// A server that cannot be reached fails every pass, and leaves the

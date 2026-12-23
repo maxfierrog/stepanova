@@ -114,6 +114,8 @@ use crate::ui::widget::Slot;
 
 const TAB: (i32, i32) = (10, 23);
 const STEPS: u32 = 1024;
+/// How far around words that lead to a document a tap follows them.
+const NEAR: i32 = 6;
 /// How far a stroke with a selecting instrument may stray and be a tap, in
 /// pixels.
 const STILL: f64 = 14.0;
@@ -167,6 +169,8 @@ pub(crate) enum Id {
     Back(GlyphID),
     /// The tab leading a region on to the links that lead to it.
     Forward(Key),
+    /// Words of an answer that lead to a document.
+    Lead(DocID),
     /// The card listing a region's destinations.
     Destinations(destinations::Id),
     /// The line saying the note cannot be saved.
@@ -382,6 +386,10 @@ impl Desk {
                 Outcome::Drawn(self.panel(again, ports, size))
             },
             Id::Destinations(id) => self.sheet.lead(id),
+            Id::Lead(to) => match self.sheet.cited(to) {
+                Some(title) => Outcome::Cited(to, title),
+                None => Outcome::Drawn(None),
+            },
             Id::Unsaved => Outcome::Drawn(None),
             Id::Return => self.back(),
         }
@@ -989,6 +997,13 @@ impl Desk {
             editor.view(scene, size);
             return;
         }
+        let view = self.sheet.note.view();
+        self.sheet
+            .leads()
+            .into_iter()
+            .for_each(|(area, doc)| {
+                scene.target(Id::Lead(doc).into(), area.grow(NEAR));
+            });
         let tabs = self.tabs(size);
         tabs.iter().for_each(|tab| {
             if let Some(area) = tab.framed {
@@ -1002,7 +1017,6 @@ impl Desk {
             };
             widget::link(scene, tab.id.into(), tab.area, icon, tab.count);
         });
-        let view = self.sheet.note.view();
         let sends = state
             .agent
             .is_some_and(|agent| agent.prompt == Prompt::Send);
@@ -1188,6 +1202,16 @@ impl Desk {
             Some(told) => heard.insert(turn, told),
             None => heard.remove(&turn),
         };
+    }
+
+    /// Takes that the server holds what question turn `turn` of session
+    /// `doc` was sent from.
+    pub(crate) fn backed(&mut self, (doc, turn): (DocID, GlyphID)) {
+        if let Some(heard) = self.heard.get_mut(&doc) {
+            heard.retain(|id, told| {
+                *id != turn || !matches!(told, Told::Unbacked(_))
+            });
+        }
     }
 
     /// Takes that `doc` cannot be saved, and `why`, or can again (none):

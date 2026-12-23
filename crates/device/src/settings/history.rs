@@ -8,8 +8,6 @@
 //! is how the tablet is set, so there is nothing to tap in it. Versions the
 //! tablet does not hold are asked of the server once the person goes there.
 
-use std::hash::Hash as Hashed;
-
 use stepanova_core::config::Piece;
 use stepanova_core::hash::Hash;
 use stepanova_core::profile::Clock;
@@ -197,15 +195,13 @@ impl History {
 
     /// Adds the pane from `y` down to `right`, on a `size` screen, the tablet
     /// being set as `now` says.
-    pub(crate) fn view<I>(
+    pub(crate) fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         size: (i32, i32),
         now: &Profile,
-    ) where
-        I: Copy + Eq + Hashed + From<Id>,
-    {
+    ) {
         let floor = size.1 - FOOT;
         let clock = now.settings.clock;
         let Some(chosen) = &self.chosen else {
@@ -226,7 +222,7 @@ impl History {
             let x = feet(scene, floor, (self.skip, fits), ends, LEFT);
             if let Some(fault) = &self.fault {
                 let at = Area::sized(x, floor + 24 + 20, right - x, 31);
-                let id = I::from(Id::Page);
+                let id = Id::Page;
                 widget::text(scene, id, at, fault, SMALL, TEXT_SECONDARY);
             }
             return;
@@ -245,7 +241,7 @@ impl History {
                 let area = Area::sized(LEFT, y + at * ROW, right - LEFT, ROW);
                 shown(scene, n, area, (change, now));
             });
-        let others = I::from(Id::Others);
+        let others = Id::Others;
         let at = (LEFT, floor + 24);
         let x = LEFT + widget::button(scene, others, at, "Other versions") + 16;
         let ends = (chosen.changes.len(), false);
@@ -256,15 +252,13 @@ impl History {
 impl Chosen {
     /// Adds when it was made, and the button for all its changes, from `y`
     /// up to `right`.
-    fn view<I>(
+    fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         now: &Profile,
-    ) where
-        I: Copy + Eq + Hashed + From<Id>,
-    {
-        let id = I::from(Id::Page);
+    ) {
+        let id = Id::Page;
         let at = Area::sized(LEFT, y + 15, right - LEFT, 41);
         let time = when(self.time, now.settings.clock);
         widget::text(scene, id, at, &time, HEADING, TEXT_PRIMARY);
@@ -278,7 +272,7 @@ impl Chosen {
         };
         if self.changes.len() > 1 {
             let x = right - widget::breadth(label);
-            widget::button(scene, Id::All.into(), (x, y), label);
+            widget::button(scene, Id::All, (x, y), label);
         }
         rule(scene, id, (y + widget::BUTTON, right));
     }
@@ -286,14 +280,11 @@ impl Chosen {
 
 impl Row {
     /// Adds the row, version `n`, in `area`.
-    fn view<I>(&self, scene: &mut Scene<I>, n: usize, area: Area, clock: Clock)
-    where
-        I: Copy + Eq + Hashed + From<Id>,
-    {
-        let id = I::from(match n {
+    fn view(&self, scene: &mut Scene<Id>, n: usize, area: Area, clock: Clock) {
+        let id = match n {
             0 => Id::Page,
             n => Id::Version(n),
-        });
+        };
         lines(
             scene,
             id,
@@ -314,26 +305,24 @@ impl Row {
 /// Adds row `n`, `change`, in `area`: what it is of, what it is and would be,
 /// and the button that makes it, or takes it back if that is how the tablet
 /// is set `now`.
-fn shown<I>(
-    scene: &mut Scene<I>,
+fn shown(
+    scene: &mut Scene<Id>,
     n: usize,
     area: Area,
     (change, now): (&Change<Piece>, &Profile),
-) where
-    I: Copy + Eq + Hashed + From<Id>,
-{
+) {
     let (x, y, right, _) = area.bounds().unwrap_or_default();
     let wide = widget::breadth("Restore");
     let edge = right - wide;
     let text = Area::sized(x, y, edge - x - 32, ROW);
     lines(
         scene,
-        Id::Page.into(),
+        Id::Page,
         text,
         (&change.name(), &change.told()),
     );
     let line = Area::sized(edge - 32, y + ROW - 1, wide + 32, 2);
-    widget::divider(scene, Id::Page.into(), line);
+    widget::divider(scene, Id::Page, line);
     let label = match now.says(&change.after) {
         false => "Restore",
         true => "Undo",
@@ -342,19 +331,17 @@ fn shown<I>(
         right - widget::breadth(label),
         y + (ROW - widget::BUTTON) / 2,
     );
-    widget::button(scene, Id::Change(n).into(), at, label);
+    widget::button(scene, Id::Change(n), at, label);
 }
 
 /// Adds a row's two lines in `area`, `strong` over `small`, and a rule under
 /// them.
-fn lines<I>(
-    scene: &mut Scene<I>,
-    id: I,
+fn lines(
+    scene: &mut Scene<Id>,
+    id: Id,
     area: Area,
     (strong, small): (&str, &str),
-) where
-    I: Copy + Eq + Hashed,
-{
+) {
     let (x, y, right, _) = area.bounds().unwrap_or_default();
     let at = Area::sized(x, y + 18, right - x, 36);
     widget::text(scene, id, at, strong, BODY_STRONG, TEXT_PRIMARY);
@@ -367,16 +354,13 @@ fn lines<I>(
 /// Adds the buttons to the rows after and before the `fits` shown from
 /// `skip`, of `len`, or of more than those, under `floor` from `x` on.
 /// Returns where the next goes.
-fn feet<I>(
-    scene: &mut Scene<I>,
+fn feet(
+    scene: &mut Scene<Id>,
     floor: i32,
     (skip, fits): (usize, usize),
     (len, more): (usize, bool),
     x: i32,
-) -> i32
-where
-    I: Copy + Eq + Hashed + From<Id>,
-{
+) -> i32 {
     let next = skip + fits;
     let older = (next < len || more).then_some((next.min(len), "Older"));
     let newer = (skip > 0).then(|| (skip.saturating_sub(fits), "Newer"));
@@ -384,7 +368,7 @@ where
         .into_iter()
         .chain(newer)
         .fold(x, |x, (from, label)| {
-            let id = I::from(Id::From(from));
+            let id = Id::From(from);
             x + widget::button(scene, id, (x, floor + 24), label) + 16
         })
 }

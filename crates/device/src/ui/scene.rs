@@ -183,6 +183,27 @@ impl<I: Copy + Eq + Hash> Scene<I> {
         self.targets.push((id, area));
     }
 
+    /// Adds all that `draw` does, on a scene whose widgets are some of these.
+    pub(crate) fn nest<J>(&mut self, draw: impl FnOnce(&mut Scene<J>))
+    where
+        J: Copy + Eq + Hash,
+        I: From<J>,
+    {
+        let mut scene = Scene::new();
+        draw(&mut scene);
+        scene
+            .nodes
+            .into_iter()
+            .for_each(|Node { look, area, id, .. }| {
+                self.push(id.into(), area, look);
+            });
+        scene
+            .targets
+            .into_iter()
+            .for_each(|(id, area)| self.target(id.into(), area));
+        self.holes.extend(scene.holes);
+    }
+
     /// Marks `area` as chrome, where the pen taps instead of inking.
     pub(crate) fn hole(&mut self, area: Area) {
         self.holes.push(area);

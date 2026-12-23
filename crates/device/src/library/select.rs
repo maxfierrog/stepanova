@@ -258,23 +258,21 @@ pub(crate) fn counted(count: usize) -> String {
 }
 
 /// Adds the multiselect bar on a `size` screen.
-pub(crate) fn bar<I>(
-    scene: &mut Scene<I>,
+pub(crate) fn bar(
+    scene: &mut Scene<Id>,
     size: (i32, i32),
     selection: &Selection,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
+) {
     let count = match selection.docs.len() {
         1 => Slot::Word {
             text: "About".into(),
-            id: Id::About.into(),
+            id: Id::About,
             mode: Mode::Button,
             kind: BODY,
         },
         n => Slot::Word {
             text: format!("{n} selected"),
-            id: Id::Count.into(),
+            id: Id::Count,
             kind: BODY_STRONG,
             mode: Mode::Label,
         },
@@ -287,14 +285,14 @@ pub(crate) fn bar<I>(
         };
         Slot::Word {
             text: action.word().to_owned(),
-            id: Id::Toggle(*action).into(),
+            id: Id::Toggle(*action),
             kind: BODY,
             mode,
         }
     });
     let tag = Slot::Word {
         text: "Tag".into(),
-        id: Id::Tags.into(),
+        id: Id::Tags,
         kind: BODY,
         mode: match selection.live(Action::Hide) {
             true => Mode::Toggle(!selection.tags.is_empty()),
@@ -303,42 +301,39 @@ pub(crate) fn bar<I>(
     };
     let done = Slot::Word {
         text: "Done".into(),
-        id: Id::Done.into(),
+        id: Id::Done,
         mode: Mode::Button,
         kind: BODY_STRONG,
     };
-    let flags: Vec<Slot<I>> = toggles.by_ref().take(2).collect();
-    let slots: Vec<Slot<I>> = [count, Slot::Rule]
+    let flags: Vec<Slot<Id>> = toggles.by_ref().take(2).collect();
+    let slots: Vec<Slot<Id>> = [count, Slot::Rule]
         .into_iter()
         .chain(flags)
         .chain([tag])
         .chain(toggles)
         .chain([Slot::Rule, done])
         .collect();
-    widget::floater(scene, Id::Bar.into(), size, BAR, &slots);
+    widget::floater(scene, Id::Bar, size, BAR, &slots);
 }
 
 /// Adds the floater that reports what Done did and offers Undo.
-pub(crate) fn undo<I>(scene: &mut Scene<I>, size: (i32, i32), summary: &str)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
+pub(crate) fn undo(scene: &mut Scene<Id>, size: (i32, i32), summary: &str) {
     let slots = [
         Slot::Word {
             text: summary.to_owned(),
             mode: Mode::Label,
-            id: Id::Bar.into(),
+            id: Id::Bar,
             kind: BODY,
         },
         Slot::Rule,
         Slot::Word {
             text: "Undo".into(),
             mode: Mode::Button,
-            id: Id::Undo.into(),
+            id: Id::Undo,
             kind: BODY_STRONG,
         },
     ];
-    widget::floater(scene, Id::Bar.into(), size, FLOAT, &slots);
+    widget::floater(scene, Id::Bar, size, FLOAT, &slots);
 }
 
 /* Utilities for Selection */

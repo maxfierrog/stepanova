@@ -173,8 +173,6 @@ type Damage = Option<(Area, Class)>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, From)]
 pub(crate) enum Id {
     #[from]
-    Sidebar(sidebar::Id),
-    #[from]
     Picker(picker::Id),
     #[from]
     Quick(quick::Id),
@@ -187,14 +185,8 @@ pub(crate) enum Id {
     #[from(desk::Id, panels::Id, outline::Id, versions::Id)]
     #[from(destinations::Id, typography::Id, editor::Id, Act)]
     Canvas(desk::Id),
-    #[from]
+    #[from(panes::Id, server::Id, sidebar::Id, wifi::Id, history::Id)]
     Pane(panes::Id),
-    #[from]
-    Server(server::Id),
-    #[from]
-    Wifi(wifi::Id),
-    #[from]
-    History(history::Id),
     #[from]
     Awaited(awaited::Id),
     Status,
@@ -993,17 +985,7 @@ impl App {
                 self.air();
                 None
             },
-            Id::Sidebar(sidebar::Id::Group(group)) => {
-                let wish = self.settings.choose(group);
-                self.grant(wish);
-                self.pane();
-                None
-            },
-            Id::Sidebar(sidebar::Id::Exit) => self.end(After::Return),
             Id::Pane(id) => self.adjust(id),
-            Id::Server(id) => self.serve(id),
-            Id::Wifi(id) => self.tune(id),
-            Id::History(id) => self.recall(id),
             Id::Picker(picker::Id::Blank(Band::Session)) => self.session(),
             Id::Picker(picker::Id::Blank(Band::Note)) => self.blank(),
             Id::Picker(picker::Id::Template(doc)) => self.copied(doc),
@@ -1495,6 +1477,17 @@ impl App {
 
     fn adjust(&mut self, id: panes::Id) -> Damage {
         match id {
+            panes::Id::Sidebar(sidebar::Id::Group(group)) => {
+                let wish = self.settings.choose(group);
+                self.grant(wish);
+                self.pane();
+            },
+            panes::Id::Sidebar(sidebar::Id::Exit) => {
+                return self.end(After::Return);
+            },
+            panes::Id::History(id) => return self.recall(id),
+            panes::Id::Server(id) => return self.serve(id),
+            panes::Id::Wifi(id) => return self.tune(id),
             panes::Id::Light(part) => {
                 self.light(part);
             },
@@ -1565,7 +1558,7 @@ impl App {
                 self.settings
                     .house(doc, Home::Wanted);
             },
-            panes::Id::Pane => {},
+            panes::Id::Sidebar(sidebar::Id::Title) | panes::Id::Pane => {},
         }
         None
     }
@@ -2488,7 +2481,7 @@ impl App {
             return scene;
         }
         if let Some(lock) = &self.lock {
-            lock.view(&mut scene, size);
+            scene.nest(|scene| lock.view(scene, size));
             return scene;
         }
         match self.view {
@@ -2498,22 +2491,27 @@ impl App {
                     .jobs(self.ports.device(), |doc| {
                         Some(self.entry(doc)?.title)
                     });
-                self.settings
-                    .view(&mut scene, size, (&self.facts(), &jobs));
+                let facts = self.facts();
+                scene.nest(|scene| {
+                    self.settings
+                        .view(scene, size, (&facts, &jobs));
+                });
             },
-            View::Library => self.shelf.view(&mut scene, size),
+            View::Library => scene.nest(|scene| self.shelf.view(scene, size)),
             View::Picker => {
                 let templates = self.shelf.templates();
-                self.picker
-                    .view(&mut scene, size, &templates);
+                scene.nest(|scene| {
+                    self.picker
+                        .view(scene, size, &templates)
+                });
             },
-            View::Note => self.desk.view(&mut scene, size),
+            View::Note => scene.nest(|scene| self.desk.view(scene, size)),
         }
         if let Some(awaited) = &self.awaited {
             let returns = self.view == View::Note && self.desk.returns();
             let lift = if returns { awaited::LIFT } else { 0 };
             let above = (size.0, size.1 - lift);
-            awaited.view(&mut scene, above, self.online);
+            scene.nest(|scene| awaited.view(scene, above, self.online));
         }
         let icon = match self.readings.link {
             Link::Airplane => Icon::Airplane,
@@ -2526,7 +2524,7 @@ impl App {
             let facts = self.facts();
             let wifi = self.settings.told(&facts);
             let wifi = (wifi.0.as_str(), wifi.1);
-            quick::view(&mut scene, size, &facts, wifi);
+            scene.nest(|scene| quick::view(scene, size, &facts, wifi));
         }
         scene
     }
@@ -4434,7 +4432,7 @@ mod test {
         app.scene
             .nodes()
             .iter()
-            .filter(|node| matches!(node.id, Id::History(_)))
+            .filter(|node| matches!(node.id, Id::Pane(panes::Id::History(_))))
             .filter_map(|node| match &node.look {
                 Look::Label { text, .. } => Some(text.clone()),
                 _ => None,
@@ -4957,9 +4955,9 @@ mod test {
         let (_dir, mut app) = stored();
         act(&mut app, swiped(Side::Left));
         let network = sidebar::Id::Group(sidebar::Group::Network);
-        tap(&mut app, Id::Sidebar(network));
+        tap(&mut app, network);
         assert_eq!(app.after, None);
-        tap(&mut app, Id::Sidebar(sidebar::Id::Exit));
+        tap(&mut app, sidebar::Id::Exit);
         assert_eq!(app.after, Some(After::Return));
     }
 

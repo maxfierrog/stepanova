@@ -293,23 +293,19 @@ impl Editor {
     }
 
     /// Adds the card on a `size` screen.
-    pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    pub(crate) fn view(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
         let floor = self.typing.bottom(size, size.1);
         let y = ((size.1 - CARD.1) / 2).min(floor - CARD.1 - 24);
         let x = (size.0 - CARD.0) / 2;
         let card = Area::sized(x, y, CARD.0, CARD.1);
-        widget::card(scene, Id::Card.into(), card);
+        widget::card(scene, Id::Card, card);
         self.list(scene, (x, y));
         let divider = Area::sized(x + LIST, y, 2, CARD.1);
-        widget::divider(scene, Id::Card.into(), divider);
+        widget::divider(scene, Id::Card, divider);
         self.header(scene, (x + LIST + 2, y));
         self.library(scene, (x + LIST + 2 + MARGIN, y + LIBRARY));
-        let wrap = |key| Id::Key(key).into();
         self.typing
-            .view(scene, size, "Done", wrap);
+            .view(scene, size, "Done", Id::Key);
     }
 }
 
@@ -449,10 +445,7 @@ impl Editor {
     }
 
     /// The arrangements' column, from the card's corner.
-    fn list<I>(&self, scene: &mut Scene<I>, (x, y): (i32, i32))
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    fn list(&self, scene: &mut Scene<Id>, (x, y): (i32, i32)) {
         let Wardrobe {
             presets,
             worn,
@@ -460,7 +453,7 @@ impl Editor {
         } = &self.wardrobe;
         let heading = Area::sized(x + INSET, y + 40, LIST - 2 * INSET, 31);
         let look = words("Arrangements", SMALL, TEXT_SECONDARY);
-        scene.push(Id::Card.into(), heading, look);
+        scene.push(Id::Card, heading, look);
         let all = (None, shared(*root), String::new());
         let made = presets.iter().map(|preset| {
             (
@@ -480,34 +473,26 @@ impl Editor {
         if presets.len() < MOST {
             let area = Area::sized(x + 53, below + 18, 253, 36);
             let look = words("New preset", BODY, TEXT_SECONDARY);
-            scene.push(Id::New.into(), area, look);
+            scene.push(Id::New, area, look);
             let icon = Look::Icon {
                 icon: Icon::Plus,
                 color: TEXT_SECONDARY,
             };
             let plus = Area::sized(x + 13, below + 20, 32, 32);
-            scene.push(Id::New.into(), plus, icon);
+            scene.push(Id::New, plus, icon);
             let row = Area::sized(x, below, LIST, ROW);
-            scene.target(Id::New.into(), row);
+            scene.target(Id::New, row);
         }
         let drop = match worn {
             Some(_) => "Delete preset",
             None => "Reset",
         };
-        widget::button(
-            scene,
-            Id::Drop.into(),
-            (x + INSET, y + FOOT),
-            drop,
-        );
+        widget::button(scene, Id::Drop, (x + INSET, y + FOOT), drop);
     }
 
     /// The name of the arrangement worn, and what can be done to it, from
     /// the column's corner.
-    fn header<I>(&self, scene: &mut Scene<I>, (x, y): (i32, i32))
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    fn header(&self, scene: &mut Scene<Id>, (x, y): (i32, i32)) {
         let side = widget::ITEM as i32;
         let right = x + CARD.0 - LIST - 2 - 24;
         let area = Area::sized(x + MARGIN, y + 40, 600, 58);
@@ -516,7 +501,7 @@ impl Editor {
             true => self.name.clone(),
             false => self.title(),
         };
-        let id = Id::Name.into();
+        let id = Id::Name;
         let hint = "Name it";
         widget::line(scene, id, area, (&title, hint), TITLE, typing);
         if self.wardrobe.worn.is_some() {
@@ -536,21 +521,18 @@ impl Editor {
                 true => Mode::Greyed,
                 false => Mode::Button,
             };
-            widget::item(scene, id.into(), area, icon, mode);
+            widget::item(scene, id, area, icon, mode);
         });
     }
 
     /// Every item, from `(x, y)`: each group's label, then its tiles.
-    fn library<I>(&self, scene: &mut Scene<I>, (x, y): (i32, i32))
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    fn library(&self, scene: &mut Scene<Id>, (x, y): (i32, i32)) {
         GROUPS
             .iter()
             .fold(y, |top, (name, items)| {
                 let label = Area::sized(x, top + 24, LABEL, 27);
                 let look = words(name, SMALL, TEXT_SECONDARY);
-                scene.push(Id::Card.into(), label, look);
+                scene.push(Id::Card, label, look);
                 items
                     .iter()
                     .zip(0..)
@@ -568,11 +550,8 @@ impl Editor {
     /// The tile of `item`, from `(x, y)`: its cell, ringed while in use
     /// and filled while in hand, over its name, or over what tapping it
     /// again does if it is both.
-    fn tile<I>(&self, scene: &mut Scene<I>, item: Item, (x, y): (i32, i32))
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let id = Id::Item(item).into();
+    fn tile(&self, scene: &mut Scene<Id>, item: Item, (x, y): (i32, i32)) {
+        let id = Id::Item(item);
         let side = widget::ITEM as i32;
         let cell = Area::sized(x + (TILE.0 - side) / 2, y + 12, side, side);
         let taken = self
@@ -595,15 +574,13 @@ impl Editor {
 
 /// The row of an arrangement, from `(x, top)`: its name, how many
 /// documents `uses` it, and a bar if it is the one worn.
-fn row<I>(
-    scene: &mut Scene<I>,
+fn row(
+    scene: &mut Scene<Id>,
     (id, worn): (Option<u16>, bool),
     (name, uses): (&str, &str),
     (x, top): (i32, i32),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = Id::Wear(id).into();
+) {
+    let id = Id::Wear(id);
     if worn {
         let bar = Area::sized(x, top + 16, 5, 40);
         scene.push(id, bar, Look::fill(FILL_INVERSE, 2.0));

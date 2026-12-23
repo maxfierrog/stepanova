@@ -9,6 +9,7 @@
 //! once the server has told them, and Storage shows the disk only once the
 //! store has measured it.
 
+use derive_more::From;
 use stepanova_core::VERSION;
 use stepanova_core::config::Part;
 use stepanova_core::config::Piece;
@@ -89,9 +90,17 @@ pub(super) const CHOICES: i32 = 97;
 const ROW: i32 = 108;
 /* ENUMERATIONS */
 
-/// The widgets of the panes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The widgets of Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, From)]
 pub(crate) enum Id {
+    #[from]
+    Sidebar(sidebar::Id),
+    #[from]
+    History(history::Id),
+    #[from]
+    Server(server::Id),
+    #[from]
+    Wifi(wifi::Id),
     /// A part of the light row, as in quick settings.
     Light(quick::Id),
     /// What a setting may be, by its place among the choices of its part.
@@ -429,24 +438,15 @@ impl Settings {
     }
 
     /// Adds Settings on a `size` screen, listing the scheduled `jobs`.
-    pub(crate) fn view<I>(
+    pub(crate) fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         size: (i32, i32),
         (facts, jobs): (&Facts, &[Job]),
-    ) where
-        I: Copy
-            + Eq
-            + Hash
-            + From<Id>
-            + From<sidebar::Id>
-            + From<history::Id>
-            + From<server::Id>
-            + From<wifi::Id>,
-    {
-        sidebar::view(scene, size, self.group);
+    ) {
+        scene.nest(|scene| sidebar::view(scene, size, self.group));
         let right = size.0 - MARGIN;
-        let pane = Id::Pane.into();
+        let pane = Id::Pane;
         let title = Area::sized(LEFT, TOP, right - LEFT - 100, 53);
         widget::text(
             scene,
@@ -485,23 +485,26 @@ impl Settings {
             },
             Group::Network => {
                 let link = (facts.link, facts.seeks);
-                self.wifi
-                    .view(scene, (y, right), size, link);
+                scene.nest(|scene| {
+                    self.wifi
+                        .view(scene, (y, right), size, link);
+                });
                 if !self.wifi.types() {
                     let y = size.1 - wifi::FOOT;
                     network(scene, (y, right), &self.system, facts.link);
                 }
             },
-            Group::History => {
+            Group::History => scene.nest(|scene| {
                 self.history
                     .view(scene, (y, right), size, &self.profile);
-            },
+            }),
             Group::About => {
                 about(scene, (y, right), &self.system, facts.link);
             },
-            Group::Server => self
-                .server
-                .view(scene, (y, right), size),
+            Group::Server => scene.nest(|scene| {
+                self.server
+                    .view(scene, (y, right), size);
+            }),
         }
     }
 }
@@ -528,18 +531,16 @@ impl System {
 /* Utilities for view */
 
 /// Display: the light row, then the clock.
-fn display<I>(
-    scene: &mut Scene<I>,
+fn display(
+    scene: &mut Scene<Id>,
     (y, right): (i32, i32),
     facts: &Facts,
     profile: &Profile,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+) {
+    let pane = Id::Pane;
     label(scene, pane, y, 92, "Light");
     light(scene, (right - 532, y + 16), facts.lamp);
-    let y = rule(scene, Id::Pane.into(), (y + 92 + GAP, right)) + GAP;
+    let y = rule(scene, Id::Pane, (y + 92 + GAP, right)) + GAP;
     let y = setting(scene, (y, right), profile, Part::Clock);
     label(scene, pane, y, CHOICES, "Time zone");
     let city = profile
@@ -552,52 +553,46 @@ fn display<I>(
     widget::text(scene, pane, at, &city, BODY, TEXT_SECONDARY);
     let roams = profile.settings.roams;
     let options = [
-        (Id::Roams(true).into(), "Automatic", roams),
-        (Id::Roams(false).into(), "Fixed", !roams),
+        (Id::Roams(true), "Automatic", roams),
+        (Id::Roams(false), "Fixed", !roams),
     ];
     widget::choices(scene, (right, y + 16), &options);
 }
 
 /// Security: whether the tablet asks for a passcode on waking, and the way
 /// to another.
-fn security<I>(scene: &mut Scene<I>, (y, right): (i32, i32), guarded: bool)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+fn security(scene: &mut Scene<Id>, (y, right): (i32, i32), guarded: bool) {
+    let pane = Id::Pane;
     label(scene, pane, y, CHOICES, "Passcode on waking");
     let options = [
-        (Id::Guard(true).into(), "On", guarded),
-        (Id::Guard(false).into(), "Off", !guarded),
+        (Id::Guard(true), "On", guarded),
+        (Id::Guard(false), "Off", !guarded),
     ];
     widget::choices(scene, (right, y + 16), &options);
     if guarded {
         let (x, y) = (right - widget::breadth("Change"), y + CHOICES);
         label(scene, pane, y, CHOICES, "Passcode");
-        widget::button(scene, Id::Recode.into(), (x, y + 16), "Change");
+        widget::button(scene, Id::Recode, (x, y + 16), "Change");
     }
 }
 
 /// The row of the setting `part` at `y`: its name, and what it may be up to
 /// `right`, with what `profile` says chosen. Returns where the row ends.
-pub(super) fn setting<I>(
-    scene: &mut Scene<I>,
+pub(super) fn setting(
+    scene: &mut Scene<Id>,
     (y, right): (i32, i32),
     profile: &Profile,
     part: Part,
-) -> i32
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    label(scene, Id::Pane.into(), y, CHOICES, part.name());
+) -> i32 {
+    label(scene, Id::Pane, y, CHOICES, part.name());
     let is = profile.piece(part);
-    let choices: Vec<(I, String, bool)> = part
+    let choices: Vec<(Id, String, bool)> = part
         .choices()
         .iter()
         .zip(0..)
-        .map(|(may, n)| (Id::Set(part, n).into(), may.told(), *may == is))
+        .map(|(may, n)| (Id::Set(part, n), may.told(), *may == is))
         .collect();
-    let choices: Vec<(I, &str, bool)> = choices
+    let choices: Vec<(Id, &str, bool)> = choices
         .iter()
         .map(|(id, name, on)| (*id, name.as_str(), *on))
         .collect();
@@ -607,18 +602,16 @@ where
 
 /// Storage, as in the design (6i): the disk's used space of its size, then
 /// a bar across the disk with what the documents take, and its legend.
-fn storage<I>(
-    scene: &mut Scene<I>,
+fn storage(
+    scene: &mut Scene<Id>,
     y: i32,
     right: i32,
     footprint: Option<Footprint>,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
+) {
     let Some(Footprint { documents, disk }) = footprint else {
         return;
     };
-    let pane = Id::Pane.into();
+    let pane = Id::Pane;
     let used = device::volume(disk.used);
     let width = widget::measure(&used, DISPLAY);
     let at = Area::sized(LEFT, y + 8, width, 68);
@@ -643,14 +636,11 @@ fn storage<I>(
 /// The documents Storage suggests to unload, `idle`, best first, as many as
 /// fit from `y.0` down to `y.1`: each with the bytes that would free, and a
 /// button to do it, or to have it come back once done.
-fn idle<I>(scene: &mut Scene<I>, y: (i32, i32), right: i32, idle: &[Idle])
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
+fn idle(scene: &mut Scene<Id>, y: (i32, i32), right: i32, idle: &[Idle]) {
     if idle.is_empty() {
         return;
     }
-    let pane = Id::Pane.into();
+    let pane = Id::Pane;
     let mut top = rule(scene, pane, (y.0, right));
     let heading = Area::sized(LEFT, top + 8, right - LEFT, 41);
     let name = "Unload to make room";
@@ -666,11 +656,8 @@ where
 }
 
 /// The row of `idle`, at `y`, up to `right`.
-fn row<I>(scene: &mut Scene<I>, (y, right): (i32, i32), idle: &Idle)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+fn row(scene: &mut Scene<Id>, (y, right): (i32, i32), idle: &Idle) {
+    let pane = Id::Pane;
     let (id, name) = match idle.home {
         Home::Wanted => (Id::Unload(idle.doc), "Coming back"),
         Home::Device => (Id::Unload(idle.doc), "Unload"),
@@ -680,10 +667,10 @@ where
     let edge = right - wide;
     let middle = y + (ROW - widget::BUTTON) / 2;
     let button = Area::sized(edge, middle, wide, widget::BUTTON);
-    widget::boxed(scene, id.into(), button, LINE_STRONG);
+    widget::boxed(scene, id, button, LINE_STRONG);
     let look = Look::label(name, BODY, TEXT_PRIMARY, Align::Center);
-    scene.push(id.into(), button, look);
-    scene.target(id.into(), button);
+    scene.push(id, button, look);
+    scene.target(id, button);
     let freed = device::volume(idle.freed);
     let taken = widget::measure(&freed, BODY_STRONG);
     let at = Area::sized(edge - 28 - taken, y + (ROW - 36) / 2, taken, 36);
@@ -717,15 +704,13 @@ where
 
 /// Power: the battery as a filled glyph with its charge and health, then
 /// Restart and Power off.
-fn power<I>(
-    scene: &mut Scene<I>,
+fn power(
+    scene: &mut Scene<Id>,
     (y, right): (i32, i32),
     facts: &Facts,
     (system, profile): (&System, &Profile),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+) {
+    let pane = Id::Pane;
     let level = facts.battery.unwrap_or(0);
     let glyph = Area::sized(LEFT, y + 31, 150, 70);
     let paper = Look::fill(PAPER, RADIUS_L);
@@ -767,7 +752,7 @@ fn power<I>(
     let y = rule(scene, pane, (y + 140 + GAP, right)) + GAP;
     let y = setting(scene, (y, right), profile, Part::Idle);
     let y = rule(scene, pane, (y + GAP, right)) + GAP + 16;
-    let restart = Id::Restart.into();
+    let restart = Id::Restart;
     let width = widget::pill(
         scene,
         restart,
@@ -775,21 +760,19 @@ fn power<I>(
         Icon::Restart,
         "Restart",
     );
-    let off = Id::Shutdown.into();
+    let off = Id::Shutdown;
     let at = (LEFT + width + 16, y);
     widget::pill(scene, off, at, Icon::Shutdown, "Power off");
 }
 
 /// About: the version and commit, facts about the tablet, and the licence.
-fn about<I>(
-    scene: &mut Scene<I>,
+fn about(
+    scene: &mut Scene<Id>,
     (y, right): (i32, i32),
     system: &System,
     link: Link,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+) {
+    let pane = Id::Pane;
     let name = format!("Stepanova {VERSION}");
     let at = Area::sized(LEFT, y, 600, 53);
     widget::text(scene, pane, at, &name, TITLE, TEXT_PRIMARY);
@@ -803,7 +786,7 @@ fn about<I>(
         ("SSH", Some(ssh.to_owned())),
     ];
     let end = listing(scene, (y + 113 + GAP + 12, right), &facts);
-    let y = rule(scene, Id::Pane.into(), (end + GAP, right)) + GAP;
+    let y = rule(scene, Id::Pane, (end + GAP, right)) + GAP;
     label(scene, pane, y, 88, "Licences");
     let look = Look::label(LICENCE, BODY, TEXT_SECONDARY, Align::End);
     scene.push(
@@ -815,15 +798,13 @@ fn about<I>(
 
 /// The rest of Network: the Wi-Fi and USB addresses, and whether SSH is
 /// served.
-fn network<I>(
-    scene: &mut Scene<I>,
+fn network(
+    scene: &mut Scene<Id>,
     (y, right): (i32, i32),
     system: &System,
     link: Link,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+) {
+    let pane = Id::Pane;
     let ssh = if system.ssh { "On" } else { "Off" };
     let facts = [
         ("Wi-Fi", system.air(link)),
@@ -847,15 +828,12 @@ fn network<I>(
 
 /// Rows from `top`, each a fact's name in grey and its value, those with
 /// no value left out, the values ending at `right`. Returns where they end.
-fn listing<I>(
-    scene: &mut Scene<I>,
+fn listing(
+    scene: &mut Scene<Id>,
     (top, right): (i32, i32),
     facts: &[(&str, Option<String>)],
-) -> i32
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+) -> i32 {
+    let pane = Id::Pane;
     let rows = (0..).map(|n| top + 48 * n);
     let shown = facts
         .iter()
@@ -873,11 +851,8 @@ where
 
 /// The light row as in quick settings, its top right at `at` plus its
 /// width: the lamp switch, ten equal steps, and boost.
-fn light<I>(scene: &mut Scene<I>, at: (i32, i32), lamp: Lamp)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = |part| Id::Light(part).into();
+fn light(scene: &mut Scene<Id>, at: (i32, i32), lamp: Lamp) {
+    let id = |part| Id::Light(part);
     let lamps = (Icon::LampOn, Icon::LampOff);
     widget::switch(
         scene,
@@ -965,8 +940,6 @@ mod test {
     use stepanova_core::wire::Spent;
     use stepanova_core::wire::TierCost;
 
-    use crate::app::Id as Both;
-
     use crate::os::clock::Now;
     use crate::os::device::Disk;
     use crate::ui::geom::Point;
@@ -1022,9 +995,9 @@ mod test {
         settings
             .server
             .tap(server::Id::Address(1));
-        let mut scene: Scene<Both> = Scene::new();
+        let mut scene: Scene<Id> = Scene::new();
         settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
-        let exit = Some(Both::Sidebar(sidebar::Id::Exit));
+        let exit = Some(Id::Sidebar(sidebar::Id::Exit));
         let hit = |x, y| scene.hit(Point::new(x, y));
         assert_ne!(hit(100, 2018), exit, "between the period and 123");
         assert_ne!(hit(256, 2040), exit, "between 123 and the colon");
@@ -1033,16 +1006,16 @@ mod test {
     #[test]
     fn display_holds_the_light_row_and_the_clock() {
         let settings = Settings::new(Profile::default());
-        let mut scene: Scene<Both> = Scene::new();
+        let mut scene: Scene<Id> = Scene::new();
         settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
         let hit = |x, y| scene.hit(Point::new(x, y));
-        let part = |id| Some(Both::Pane(Id::Light(id)));
+        let part = |id| Some(Id::Light(id));
         assert_eq!(hit(1038, 199), part(quick::Id::Lamp));
         assert_eq!(hit(1094, 199), part(quick::Id::Step(1)));
         assert_eq!(hit(1510, 199), part(quick::Id::Boost));
-        let stays = Some(Both::Pane(Id::Roams(false)));
+        let stays = Some(Id::Roams(false));
         assert_eq!(hit(1500, 432), stays);
-        let half = Some(Both::Pane(Id::Set(Part::Clock, 1)));
+        let half = Some(Id::Set(Part::Clock, 1));
         assert_eq!(hit(1500, 335), half);
     }
 
@@ -1051,7 +1024,7 @@ mod test {
         let mut settings = Settings::new(Profile::default());
         settings.system.address = Some(Ipv4Addr::new(192, 0, 2, 7));
         let shown = |settings: &Settings, link| {
-            let mut scene: Scene<Both> = Scene::new();
+            let mut scene: Scene<Id> = Scene::new();
             let facts = Facts { link, ..facts() };
             settings.view(&mut scene, (1620, 2160), (&facts, &[]));
             scene.nodes().iter().any(|node| {
@@ -1075,13 +1048,9 @@ mod test {
     fn power_offers_restart_and_power_off() {
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Power);
-        let mut scene: Scene<Both> = Scene::new();
+        let mut scene: Scene<Id> = Scene::new();
         settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
-        let find = |id| {
-            scene
-                .find(Both::Pane(id))
-                .is_some()
-        };
+        let find = |id| scene.find(id).is_some();
         assert!(find(Id::Restart) && find(Id::Shutdown));
         assert!(find(Id::Set(Part::Idle, 1)) && find(Id::Set(Part::Idle, 3)));
         assert_eq!(settings.idles(), Some(Duration::from_secs(1200)));
@@ -1098,7 +1067,7 @@ mod test {
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Storage);
         let drawn = |settings: &Settings| {
-            let mut scene: Scene<Both> = Scene::new();
+            let mut scene: Scene<Id> = Scene::new();
             settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
             scene.nodes().len()
         };
@@ -1129,9 +1098,9 @@ mod test {
         };
         settings.idle = (0..40).map(idle).collect();
         let shown = |settings: &Settings, id: Id| {
-            let mut scene: Scene<Both> = Scene::new();
+            let mut scene: Scene<Id> = Scene::new();
             settings.view(&mut scene, size, (&facts(), &[]));
-            scene.find(id.into())
+            scene.find(id)
         };
         let doc = DocID::new([0; 16]);
         assert!(shown(&settings, Id::Unload(doc)).is_some());
@@ -1153,12 +1122,12 @@ mod test {
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Agent);
         let drawn = |settings: &Settings, size: (i32, i32)| {
-            let mut scene: Scene<Both> = Scene::new();
+            let mut scene: Scene<Id> = Scene::new();
             settings.view(&mut scene, size, (&facts(), &[]));
             let nodes = scene.nodes();
             let foot = nodes
                 .iter()
-                .filter(|node| matches!(node.id, Both::Pane(_)))
+                .filter(|node| !matches!(node.id, Id::Sidebar(_)))
                 .filter_map(|node| node.area.bounds())
                 .map(|(.., foot)| foot)
                 .max();
@@ -1232,21 +1201,17 @@ mod test {
                 let mut seen: Vec<u16> = Vec::new();
                 let mut pages = 0;
                 loop {
-                    let mut scene: Scene<Both> = Scene::new();
+                    let mut scene: Scene<Id> = Scene::new();
                     settings.view(&mut scene, size, (&facts(), &jobs));
                     let foot = scene
                         .nodes()
                         .iter()
-                        .filter(|node| matches!(node.id, Both::Pane(_)))
+                        .filter(|node| !matches!(node.id, Id::Sidebar(_)))
                         .filter_map(|node| node.area.bounds())
                         .map(|(.., foot)| foot)
                         .max();
                     assert!(foot.unwrap() < size.1 - 20, "{size:?}: {foot:?}");
-                    let shown = |id| {
-                        scene
-                            .find(Both::Pane(id))
-                            .is_some()
-                    };
+                    let shown = |id| scene.find(id).is_some();
                     seen.extend((1..=9).filter(|id| {
                         shown(Id::Runs(*id, true))
                             && shown(Id::Runs(*id, false))
@@ -1269,12 +1234,12 @@ mod test {
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Agent);
         let shows = |settings: &Settings, id: Id| {
-            let mut scene: Scene<Both> = Scene::new();
+            let mut scene: Scene<Id> = Scene::new();
             settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
             scene
                 .nodes()
                 .iter()
-                .any(|node| node.id == Both::Pane(id))
+                .any(|node| node.id == id)
         };
         assert!(shows(&settings, Id::Set(Part::Tier, 2)));
         assert!(shows(&settings, Id::Set(Part::Effort, 2)));

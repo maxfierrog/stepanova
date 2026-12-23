@@ -5,8 +5,6 @@
 //! opens; and whether it is on for this tablet. They are made and changed in
 //! sessions.
 
-use std::hash::Hash;
-
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::profile::Clock;
@@ -83,23 +81,20 @@ pub(super) fn tall(jobs: usize) -> i32 {
 
 /// Adds `jobs` from `y` down to `floor`, up to `right`: page `page` of them,
 /// or the last, if they do not all fit. Returns where they end.
-pub(super) fn view<I>(
-    scene: &mut Scene<I>,
+pub(super) fn view(
+    scene: &mut Scene<Id>,
     ((y, floor), right): ((i32, i32), i32),
     jobs: &[Job],
     page: usize,
-) -> i32
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+) -> i32 {
+    let pane = Id::Pane;
     label(scene, pane, y, HEAD, "Scheduled jobs");
     let fits = fits(jobs.len(), floor - y);
     let pages = jobs.len().div_ceil(fits);
     let page = page.min(pages - 1);
     if pages > 1 {
         let ways = [page.saturating_sub(1), page + 1].map(Id::Jobs);
-        let ids = (pane, ways.map(I::from));
+        let ids = (pane, ways.map(Id::from));
         widget::pager(scene, ids, (right - PAGER, y), (page, pages));
     }
     jobs.iter()
@@ -113,11 +108,8 @@ where
 }
 
 /// The row of `job` at `y`, up to `right`.
-fn row<I>(scene: &mut Scene<I>, (y, right): (i32, i32), job: &Job)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = Id::Job(job.id).into();
+fn row(scene: &mut Scene<Id>, (y, right): (i32, i32), job: &Job) {
+    let id = Id::Job(job.id);
     let room = right - LEFT - CHIPS;
     let title = Area::sized(LEFT, y + 18, room, 36);
     widget::text(
@@ -140,7 +132,7 @@ where
     if job.session.is_some() {
         scene.target(id, Area::sized(LEFT, y, room, ROW));
     }
-    let runs = |on: bool| Id::Runs(job.id, on).into();
+    let runs = |on: bool| Id::Runs(job.id, on);
     let options = [
         (runs(true), "On", job.on),
         (runs(false), "Off", !job.on),

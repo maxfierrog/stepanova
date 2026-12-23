@@ -139,22 +139,20 @@ impl Opened {
 
 /// Adds the card `open` for `about`, hanging from the thumbnail at `thumb`,
 /// on a `size` screen, and the keyboard while the title is typed.
-pub(crate) fn view<I>(
-    scene: &mut Scene<I>,
+pub(crate) fn view(
+    scene: &mut Scene<Id>,
     size: (i32, i32),
     thumb: Area,
     (about, open): (&About, &Opened),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = Id::Card.into();
+) {
+    let id = Id::Card;
     let room = (size.0, open.typing.bottom(size, size.1));
     let card = place(room, thumb, about.facts.len());
     let (x, y, _, _) = card.bounds().unwrap_or_default();
-    widget::modal(scene, size, (Id::Outside.into(), id), card);
+    widget::modal(scene, size, (Id::Outside, id), card);
     title(scene, (x, y), (&about.title, open));
     let close = (x + WIDTH - 24 - widget::CLOSE, y + 28);
-    widget::close(scene, Id::Close.into(), close);
+    widget::close(scene, Id::Close, close);
     let rule = Area::sized(x + 40, y + 116, WIDTH - 64, 2);
     widget::divider(scene, id, rule);
     about
@@ -165,7 +163,7 @@ pub(crate) fn view<I>(
             let look = Look::label(line, SMALL, TEXT_SECONDARY, Align::Start);
             scene.push(id, Area::sized(x + 40, top, WIDTH - 64, 31), look);
         });
-    let key = |key| I::from(Id::Key(key));
+    let key = |key| Id::Key(key);
     open.typing
         .view(scene, size, "Done", key);
 }
@@ -175,14 +173,12 @@ pub(crate) fn view<I>(
 /// The title of the card `open` at (`x`, `y`) with a pencil after it, or,
 /// while it is typed, what is typed, in a box: white on black while the next
 /// key replaces it.
-fn title<I>(
-    scene: &mut Scene<I>,
+fn title(
+    scene: &mut Scene<Id>,
     (x, y): (i32, i32),
     (title, open): (&str, &Opened),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = Id::Title.into();
+) {
+    let id = Id::Title;
     let field = Area::sized(x + 16, y + 16, WIDTH - 128, 84);
     let wide = widget::measure(title, TITLE).min(WIDTH - 200);
     let words = Area::sized(x + 40, y + 30, wide, 53);

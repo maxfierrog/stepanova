@@ -3684,11 +3684,16 @@ mod test {
             })
             .collect();
         assert_eq!(
-            heads.last(),
-            Some(&mints[0].head),
-            "one commit per push, the latest checkpoint: the version's"
+            heads,
+            [mints[0].head],
+            "the version's, the latest"
         );
-        assert_eq!(heads.len(), 2);
+        let feed = service.handle(Request::Feed(0, false));
+        let writes = 5;
+        assert!(
+            matches!(feed, Response::Feed { next, .. } if next == writes),
+            "a head and a card, then one of each and a version"
+        );
         let versions = Item::Mints {
             mints: mints.clone(),
             doc,

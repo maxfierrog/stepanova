@@ -522,12 +522,16 @@ impl Db {
     }
 
     /// The changes after sequence `since`, oldest first, and the sequence
-    /// to read from next. A change of a kind this build does not know is
+    /// to read from next: the latest of each kind to each document, which
+    /// says all that those before did, so that an answer stays as small as
+    /// the library, however long it was written in, and not as large as its
+    /// history. A change of a kind this build does not know is
     /// passed over, and one it cannot read is logged and passed over, so
     /// neither holds a device back.
     pub fn feed(&self, since: u64) -> Result<(Vec<Item>, u64)> {
         let mut rows = self.sql.prepare(
-            "SELECT seq, item FROM feed WHERE seq > ?1 ORDER BY seq",
+            "SELECT max(seq), item FROM feed WHERE seq > ?1
+             GROUP BY doc, substr(item, 1, 1) ORDER BY 1",
         )?;
         let rows = rows
             .query_map([since], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -590,6 +594,34 @@ mod test {
         old.pragma_update(None, "user_version", 0)
             .unwrap();
         assert!(Db::open(&path).is_err());
+    }
+
+    #[test]
+    fn a_feed_holds_what_is_latest_of_each_document_alone() {
+        let dir = tempdir().unwrap();
+        let mut db = Db::open(&dir.path().join(TABLES)).unwrap();
+        let docs = [1, 2, 3].map(|n| DocID::new([n; 16]));
+        let head = |n: u8| Hash::of(&[n]);
+        (0..50).for_each(|n| {
+            db.set(docs[0], head(n)).unwrap();
+            db.set(docs[1], head(n)).unwrap();
+        });
+        db.set(docs[2], head(1)).unwrap();
+        db.delete(docs[2]).unwrap();
+        db.delete(docs[1]).unwrap();
+        let last = db.set(docs[1], head(9)).unwrap();
+        let (items, next) = db.feed(0).unwrap();
+        let points = |doc, head| Item::Head { doc, head };
+        let expected = [
+            points(docs[0], head(49)),
+            points(docs[2], head(1)),
+            Item::Deleted(docs[2]),
+            Item::Deleted(docs[1]),
+            points(docs[1], head(9)),
+        ];
+        assert_eq!(items, expected);
+        assert_eq!(next, last, "and is read up to its end");
+        assert_eq!(db.feed(last).unwrap(), (Vec::new(), last));
     }
 
     #[test]

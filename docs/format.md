@@ -1542,8 +1542,9 @@ Any error is `Refused`, `Later`, with its message.
   checkpoint, and what the other device wrote would be replaced. The device
   answers `Conflict` by committing once more over the head it names, or
   over none.
-- `Feed`: `next` is the sequence of the last item, or `since` if there
-  are none.
+- `Feed`: of the rows after `since`, the latest of each document and item
+  tag, which says all that those before did. `next` is the sequence of the
+  last item, or `since` if there are none.
 - `Card`: the server's card takes the fields the bits name, or the whole
   card if it has none. `Ack` carries the new sequence, or the card's
   sequence if nothing changed.

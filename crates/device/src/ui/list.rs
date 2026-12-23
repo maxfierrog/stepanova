@@ -69,7 +69,7 @@ pub(crate) fn last(heights: &[i32], room: i32) -> usize {
 
 /// Page `page` of `rows`, `fits` to each, or the last there is; and which it
 /// is, from 0, of how many.
-pub(crate) fn leaf<T>(
+pub(crate) fn page<T>(
     rows: &[T],
     fits: usize,
     page: usize,
@@ -104,7 +104,7 @@ mod test {
         assert_eq!(last(&[80, 300], 210), 1, "one shows, cut off");
         assert_eq!(last(&[80, 64], 210), 0);
         assert_eq!(last(&[], 210), 0);
-        assert_eq!(leaf(&[1, 2, 3], 2, 7), (&[3][..], (1, 2)));
-        assert_eq!(leaf::<u8>(&[], 0, 7), (&[][..], (0, 1)));
+        assert_eq!(page(&[1, 2, 3], 2, 7), (&[3][..], (1, 2)));
+        assert_eq!(page::<u8>(&[], 0, 7), (&[][..], (0, 1)));
     }
 }

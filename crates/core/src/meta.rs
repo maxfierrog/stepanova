@@ -12,11 +12,9 @@ use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
-use crate::codec::bytes;
 use crate::codec::record;
 use crate::codec::seal;
 use crate::codec::tagged;
-use crate::codec::whole;
 use crate::entry::Fact;
 use crate::geom::Point;
 use crate::glyph::Body;
@@ -437,73 +435,49 @@ impl Encode for Meta {
         w.str(&self.title);
         w.put(&self.created);
         w.put(&self.opened);
-        let flag = |on: bool| on.then(Vec::new);
         let root = self.root != Root::inferred(self.count);
-        let mints = !self.mints.is_empty();
-        let links = !self.links.is_empty();
-        let away = self.home != Home::Device;
-        let work = !self.work.is_empty();
-        let ext = [
-            (HIDDEN, flag(self.hidden)),
-            (LOCKED, flag(self.locked)),
-            (MINTS, mints.then(|| bytes(&self.mints))),
-            (LINKS, links.then(|| bytes(&self.links))),
-            (COUNT, self.count.as_ref().map(bytes)),
-            (AUTHOR, self.author.as_ref().map(bytes)),
-            (HOME, away.then(|| bytes(&self.home))),
-            (LAST, self.last.as_ref().map(bytes)),
-            (SENT, self.sent.as_ref().map(bytes)),
-            (ROOT, root.then(|| bytes(&self.root))),
-            (WORK, work.then(|| bytes(&self.work))),
-            (SYNCED, self.synced.as_ref().map(bytes)),
-        ]
-        .into_iter()
-        .filter_map(|(tag, value)| Some((tag, value?)))
-        .fold(self.ext.clone(), |ext, (tag, value)| {
-            ext.with(tag, value)
-        });
+        let ext = self
+            .ext
+            .clone()
+            .some(HIDDEN, self.hidden.then_some(&()))
+            .some(LOCKED, self.locked.then_some(&()))
+            .some(ROOT, root.then_some(&self.root))
+            .some(AUTHOR, self.author.as_ref())
+            .some(SYNCED, self.synced.as_ref())
+            .some(COUNT, self.count.as_ref())
+            .some(LAST, self.last.as_ref())
+            .some(SENT, self.sent.as_ref())
+            .own(MINTS, &self.mints)
+            .own(LINKS, &self.links)
+            .own(HOME, &self.home)
+            .own(WORK, &self.work);
         w.put(&ext);
     }
 }
 
 impl Decode for Meta {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let title = r.get()?;
-        let created = r.get()?;
-        let opened = r.get()?;
-        let ext: Ext = r.get()?;
-        let (mints, ext) = ext.take(MINTS, listed);
-        let (links, ext) = ext.take(LINKS, listed);
-        let (synced, ext) = ext.take(SYNCED, start);
-        let (root, ext) = ext.take(ROOT, start);
-        let (home, ext) = ext.take(HOME, start);
-        let (sent, ext) = ext.take(SENT, start);
-        let (work, ext) = ext.take(WORK, start);
-        let (author, ext) = ext.take(AUTHOR, |bytes| whole(bytes).ok());
-        let count = ext
-            .get(COUNT)
-            .and_then(|bytes| whole(bytes).ok());
+        let (title, created, opened) = (r.get()?, r.get()?, r.get()?);
+        let mut ext: Ext = r.get()?;
+        let count = ext.take(COUNT);
+        let root = ext.start(ROOT);
         Ok(Meta {
-            author,
-            count,
-            sent,
-            synced,
             root: root.unwrap_or(Root::inferred(count)),
-            last: ext.get(LAST).and_then(start),
-            mints: mints.unwrap_or_default(),
-            links: links.unwrap_or_default(),
-            home: home.unwrap_or_default(),
-            work: work.unwrap_or_default(),
-            hidden: ext.has(HIDDEN),
-            locked: ext.has(LOCKED),
-            ext: ext
-                .without(HIDDEN)
-                .without(LOCKED)
-                .without(COUNT)
-                .without(LAST),
+            hidden: ext.flag(HIDDEN),
+            locked: ext.flag(LOCKED),
+            author: ext.take(AUTHOR),
+            synced: ext.start(SYNCED),
+            last: ext.start(LAST),
+            sent: ext.start(SENT),
+            mints: ext.pull(MINTS),
+            links: ext.pull(LINKS),
+            home: ext.start(HOME).unwrap_or_default(),
+            work: ext.start(WORK).unwrap_or_default(),
             created,
             opened,
+            count,
             title,
+            ext,
         })
     }
 }
@@ -575,45 +549,24 @@ impl Encode for Card {
         w.put(&self.hidden);
         w.put(&self.locked);
         w.put(&self.last);
-        w.put(&match self.work.is_empty() {
-            false => Ext::default().with(Card::KNOWN, bytes(&self.work)),
-            true => Ext::default(),
-        });
+        w.put(&Ext::default().own(Card::KNOWN, &self.work));
     }
 }
 
 impl Decode for Card {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let title = r.get()?;
-        let created = r.get()?;
-        let hidden = r.get()?;
-        let locked = r.get()?;
-        let last = r.get()?;
-        let ext: Ext = r.get()?;
-        let work = ext
-            .get(Card::KNOWN)
-            .and_then(start);
         Ok(Card {
-            work: work.unwrap_or_default(),
-            created,
-            hidden,
-            locked,
-            title,
-            last,
+            title: r.get()?,
+            created: r.get()?,
+            hidden: r.get()?,
+            locked: r.get()?,
+            last: r.get()?,
+            work: r
+                .get::<Ext>()?
+                .start(Card::KNOWN)
+                .unwrap_or_default(),
         })
     }
-}
-
-/// The list `bytes` hold: an empty one is never written, so does not read.
-fn listed<T: Decode>(bytes: &[u8]) -> Option<Vec<T>> {
-    whole(bytes)
-        .ok()
-        .filter(|list: &Vec<T>| !list.is_empty())
-}
-
-/// The value `bytes` start with: a newer build may append to it.
-fn start<T: Decode>(bytes: &[u8]) -> Option<T> {
-    Reader::new(bytes).get().ok()
 }
 
 /// `theirs` if `take`, else `ours`.
@@ -628,8 +581,10 @@ fn pick<T>(take: bool, ours: T, theirs: T) -> T {
 mod test {
     use super::*;
 
+    use crate::codec::bytes;
     use crate::codec::open;
     use crate::codec::seal;
+    use crate::codec::whole;
 
     #[test]
     fn a_card_takes_only_the_fields_it_is_told_to() {
@@ -731,7 +686,7 @@ mod test {
         w.str("Measure");
         w.put(&Stamp(1));
         w.put(&Stamp(2));
-        w.put(&ext.with(HIDDEN, Vec::new()));
+        w.put(&ext.with(HIDDEN, vec![7]));
         let meta = open::<Meta>(&w.finish()).unwrap();
         assert_eq!((meta.count, meta.hidden), (None, true));
         assert_eq!(meta.ext.get(10), Some(&[1, 2][..]));

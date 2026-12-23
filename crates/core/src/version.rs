@@ -29,11 +29,9 @@ use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
-use crate::codec::bytes;
 use crate::codec::open;
 use crate::codec::record;
 use crate::codec::tagged;
-use crate::codec::whole;
 use crate::digest::Print;
 use crate::edit::Refusal;
 use crate::glyph::Doc;
@@ -300,30 +298,18 @@ impl Encode for Mint {
         w.hash(&self.head);
         w.str(&self.message);
         w.put(&self.time);
-        let ext = match self.print {
-            Some(print) => Ext::default().with(PRINT, bytes(&print)),
-            None => Ext::default(),
-        };
-        w.put(&ext);
+        w.put(&Ext::default().some(PRINT, self.print.as_ref()));
     }
 }
 
 impl Decode for Mint {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let number = r.get()?;
-        let head = r.get()?;
-        let message = r.get()?;
-        let time = r.get()?;
-        let ext: Ext = r.get()?;
-        let print = ext
-            .get(PRINT)
-            .and_then(|bytes| whole(bytes).ok());
         Ok(Mint {
-            message,
-            number,
-            print,
-            time,
-            head,
+            number: r.get()?,
+            head: r.get()?,
+            message: r.get()?,
+            time: r.get()?,
+            print: r.get::<Ext>()?.take(PRINT),
         })
     }
 }
@@ -356,33 +342,21 @@ impl Encode for Refs {
     fn encode(&self, w: &mut Writer) {
         w.hash(&self.head);
         w.uint(self.seq);
-        let ext = match &self.base {
-            Some(base) => Ext::default().with(BASE, base.bytes().to_vec()),
-            None => Ext::default(),
-        };
-        let ext = match self.past.is_empty() {
-            false => ext.with(PAST, bytes(&self.past)),
-            true => ext,
-        };
-        w.put(&ext);
+        w.put(
+            &Ext::default()
+                .some(BASE, self.base.as_ref())
+                .own(PAST, &self.past),
+        );
     }
 }
 
 impl Decode for Refs {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let head = r.hash()?;
-        let seq = r.uint()?;
-        let ext: Ext = r.get()?;
-        let base = ext
-            .get(BASE)
-            .and_then(|bytes| whole(bytes).ok());
-        let past = ext
-            .get(PAST)
-            .and_then(|bytes| whole(bytes).ok())
-            .unwrap_or_default();
+        let (head, seq) = (r.get()?, r.get()?);
+        let mut ext: Ext = r.get()?;
         Ok(Refs {
-            base,
-            past,
+            base: ext.take(BASE),
+            past: ext.pull(PAST),
             head,
             seq,
         })

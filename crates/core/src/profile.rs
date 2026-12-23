@@ -21,10 +21,8 @@ use crate::codec::Object;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
-use crate::codec::bytes;
 use crate::codec::record;
 use crate::codec::tagged;
-use crate::codec::whole;
 use crate::hash::DocID;
 use crate::meta::Root;
 use crate::routine::Routine;
@@ -276,80 +274,32 @@ impl Object for Profile {
 
 impl Encode for Profile {
     fn encode(&self, w: &mut Writer) {
-        let clock = match self.settings.clock {
-            Clock::Full => 0,
-            Clock::Half => 1,
-        };
-        w.uint(clock);
-        let choice = |open| match open {
-            Open::First => vec![0],
-            Open::Last => vec![1],
-        };
-        let asks = self.settings.asks;
-        let uses: Vec<(DocID, u16)> = self
-            .uses
-            .iter()
-            .map(|(doc, id)| (*doc, *id))
-            .collect();
-        let answers = match self.settings.answers {
-            Size::Medium => None,
-            Size::Small => Some(vec![0]),
-            Size::Large => Some(vec![2]),
-        };
-        let (knows, spent) = (self.knows, self.spent);
-        let Settings {
-            thumbs,
-            open,
-            hand,
-            roams,
-            locked,
-            idle,
-            lamp,
-            ..
-        } = self.settings;
-        let asked = asks != Params::default();
-        let lit = lamp != Lamp::default();
-        let ext = [
-            (THUMBS, Some(choice(thumbs))),
-            (OPEN, Some(choice(open))),
-            (TIER, asked.then(|| bytes(&asks.tier))),
-            (EFFORT, asked.then(|| bytes(&asks.effort))),
-            (HAND, (hand == Hand::Left).then(|| vec![1])),
-            (PRESETS, listed(&self.presets)),
-            (ROUTINES, listed(&self.routines)),
-            (LAYOUTS, listed(&self.layouts)),
-            (PAGES, listed(&self.pages)),
-            (USES, listed(&uses)),
-            (
-                ZONE,
-                (!self.zone.is_empty()).then(|| self.zone.clone().into()),
-            ),
-            (STAYS, (!roams).then(|| vec![1])),
-            (
-                LAMP,
-                lit.then(|| vec![lamp.step, lamp.on.into(), lamp.boost.into()]),
-            ),
-            (LOCKED, locked.map(|turns| vec![turns])),
-            (
-                SLEEPS,
-                (idle != IDLE).then(|| idle.to_le_bytes().to_vec()),
-            ),
-            (ANSWERS, answers),
-            (
-                KNOWS,
-                (knows != 0).then(|| knows.to_le_bytes().to_vec()),
-            ),
-            (
-                SPENT,
-                (spent != 0).then(|| spent.to_le_bytes().to_vec()),
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(tag, value)| Some((tag, value?)))
-        .fold(self.ext.clone(), |ext, (tag, value)| {
-            ext.with(tag, value)
-        });
-        w.put(&ext);
+        let set = &self.settings;
+        let asked = set.asks != Params::default();
+        let turns = set.locked.map(u16::from);
+        let idle = (set.idle != IDLE).then(|| set.idle.to_le_bytes());
+        let ext = self.ext.clone();
+        w.put(&set.clock);
+        w.put(
+            &ext.said(ZONE, &self.zone)
+                .some(THUMBS, Some(&set.thumbs))
+                .some(OPEN, Some(&set.open))
+                .some(TIER, asked.then_some(&set.asks.tier))
+                .some(EFFORT, asked.then_some(&set.asks.effort))
+                .some(LOCKED, turns.as_ref())
+                .some(SLEEPS, idle.as_ref())
+                .own(KNOWS, &self.knows.to_le_bytes())
+                .own(SPENT, &self.spent.to_le_bytes())
+                .own(ROUTINES, &self.routines)
+                .own(PRESETS, &self.presets)
+                .own(LAYOUTS, &self.layouts)
+                .own(ANSWERS, &set.answers)
+                .own(PAGES, &self.pages)
+                .own(STAYS, &!set.roams)
+                .own(USES, &self.uses)
+                .own(HAND, &set.hand)
+                .own(LAMP, &set.lamp),
+        );
     }
 }
 
@@ -359,92 +309,48 @@ impl Decode for Profile {
             1 => Clock::Half,
             _ => Clock::Full,
         };
-        let ext: Ext = r.get()?;
-        let choice = |tag, default| match ext.get(tag) {
-            Some([0]) => Open::First,
-            Some([1]) => Open::Last,
-            _ => default,
-        };
-        let asks = Params {
-            effort: read(&ext, EFFORT),
-            tier: read(&ext, TIER),
-        };
-        let hand = match ext.get(HAND) {
-            Some([1]) => Hand::Left,
-            _ => Hand::Right,
-        };
-        let zone = ext
-            .get(ZONE)
-            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-            .unwrap_or_default();
+        let mut ext: Ext = r.get()?;
+        let turns: Option<u16> = ext.take(LOCKED);
+        let (tier, effort) = (ext.take(TIER), ext.take(EFFORT));
+        let idle = ext.take(SLEEPS);
         let settings = Settings {
-            locked: match ext.get(LOCKED) {
-                Some([turns @ 0..=3]) => Some(*turns),
-                _ => None,
+            locked: turns.and_then(|n| {
+                u8::try_from(n)
+                    .ok()
+                    .filter(|n| *n < 4)
+            }),
+            thumbs: ext
+                .take(THUMBS)
+                .unwrap_or(Open::First),
+            open: ext
+                .take(OPEN)
+                .unwrap_or(Open::Last),
+            idle: idle.map_or(IDLE, u16::from_le_bytes),
+            answers: ext.pull(ANSWERS),
+            roams: !ext.pull::<bool>(STAYS),
+            hand: ext.pull(HAND),
+            lamp: ext.pull(LAMP),
+            asks: Params {
+                effort: effort.unwrap_or_default(),
+                tier: tier.unwrap_or_default(),
             },
-            lamp: match ext.get(LAMP) {
-                Some([step @ 1..=STEPS, on, boost]) => Lamp {
-                    boost: *boost == 1,
-                    on: *on == 1,
-                    step: *step,
-                },
-                _ => Lamp::default(),
-            },
-            idle: match ext.get(SLEEPS) {
-                Some([low, high]) => u16::from_le_bytes([*low, *high]),
-                _ => IDLE,
-            },
-            answers: match ext.get(ANSWERS) {
-                Some([0]) => Size::Small,
-                Some([2]) => Size::Large,
-                _ => Size::Medium,
-            },
-            roams: ext.get(STAYS) != Some(&[1]),
-            thumbs: choice(THUMBS, Open::First),
-            open: choice(OPEN, Open::Last),
-            asks,
             clock,
-            hand,
         };
-        let number = |tag| match ext.get(tag) {
-            Some([low, high]) => u16::from_le_bytes([*low, *high]),
-            _ => 0,
-        };
-        let (knows, spent) = (number(KNOWS), number(SPENT));
-        let ext = ext
-            .without(ANSWERS)
-            .without(KNOWS)
-            .without(SPENT)
-            .without(THUMBS)
-            .without(OPEN)
-            .without(TIER)
-            .without(EFFORT)
-            .without(LOCKED)
-            .without(SLEEPS)
-            .without(STAYS)
-            .without(LAMP)
-            .without(ZONE)
-            .without(HAND);
-        let (presets, ext) = ext.take(PRESETS, |bytes| whole(bytes).ok());
-        let (routines, ext) = ext.take(ROUTINES, |bytes| whole(bytes).ok());
-        let (layouts, ext) = ext.take(LAYOUTS, |bytes| whole(bytes).ok());
-        let (pages, ext) = ext.take(PAGES, |bytes| whole(bytes).ok());
-        let (lone, ext) = ext.take(SHELVES, |bytes| {
-            let shelves: Shelves = whole(bytes).ok()?;
-            Some(vec![Page::Upright(shelves)])
-        });
-        let (uses, ext) = ext.take(USES, |bytes| whole(bytes).ok());
-        let uses: Vec<(DocID, u16)> = uses.unwrap_or_default();
+        let lone: Option<Shelves> = ext.take(SHELVES);
+        let lone = lone.map(|shelves| vec![Page::Upright(shelves)]);
         Ok(Profile {
+            pages: ext
+                .take(PAGES)
+                .or(lone)
+                .unwrap_or_default(),
+            knows: u16::from_le_bytes(ext.pull(KNOWS)),
+            spent: u16::from_le_bytes(ext.pull(SPENT)),
+            zone: ext.text(ZONE),
+            routines: ext.pull(ROUTINES),
+            presets: ext.pull(PRESETS),
+            layouts: ext.pull(LAYOUTS),
+            uses: ext.pull(USES),
             settings,
-            routines: routines.unwrap_or_default(),
-            presets: presets.unwrap_or_default(),
-            layouts: layouts.unwrap_or_default(),
-            pages: pages.or(lone).unwrap_or_default(),
-            uses: uses.into_iter().collect(),
-            knows,
-            spent,
-            zone,
             ext,
         })
     }
@@ -461,6 +367,24 @@ tagged!(Hand { 0 => Right, 1 => Left });
 record!(Preset { id, name, panels });
 
 record!(Layout { root, panels });
+
+impl Encode for Lamp {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(self.step.into());
+        w.put(&(self.on, self.boost));
+    }
+}
+
+impl Decode for Lamp {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let step = r.small()?;
+        let (on, boost) = r.get()?;
+        match step {
+            1..=STEPS => Ok(Lamp { boost, step, on }),
+            _ => Err(Error::Range),
+        }
+    }
+}
 
 impl Encode for Docked {
     fn encode(&self, w: &mut Writer) {
@@ -487,24 +411,38 @@ impl Decode for Docked {
     }
 }
 
-/// The value of tag `tag` of `ext`, or the default if it does not read.
-fn read<T: Decode + Default>(ext: &Ext, tag: u16) -> T {
-    ext.get(tag)
-        .and_then(|bytes| whole(bytes).ok())
-        .unwrap_or_default()
-}
-
-/// The bytes of `list`, unless it is empty.
-fn listed<T: Encode>(list: &[T]) -> Option<Vec<u8>> {
-    (!list.is_empty()).then(|| bytes(list))
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
 
     use crate::codec::open;
     use crate::codec::seal;
+
+    #[test]
+    fn presets_a_newer_build_grew_are_kept_as_written() {
+        let preset = |id, name: &str| Preset {
+            panels: Vec::new(),
+            name: name.into(),
+            id,
+        };
+        [1u16, 2]
+            .into_iter()
+            .for_each(|many| {
+                let mut newer = Writer::new();
+                newer.uint(many.into());
+                (1..=many).for_each(|id| {
+                    newer.put(&preset(id, "Mine"));
+                    newer.uint(7);
+                });
+                let written = newer.finish();
+                let profile = Profile {
+                    ext: Ext::default().with(PRESETS, written.clone()),
+                    ..Profile::default()
+                };
+                let read: Profile = open(&seal(&profile)).unwrap();
+                assert_eq!(seal(&read), seal(&profile), "{many}");
+            });
+    }
 
     #[test]
     fn arrangements_that_cannot_be_read_are_kept_until_others_are_made() {

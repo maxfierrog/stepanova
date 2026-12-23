@@ -597,12 +597,10 @@ impl Encode for Message {
             Message::Response(response, last) => {
                 w.uint(1);
                 w.put(response);
-                last.map(|last| last.bytes().to_vec())
+                last.as_ref()
             },
         };
-        w.put(&last.map_or_else(Ext::default, |last| {
-            Ext::default().with(LAST, last)
-        }));
+        w.put(&Ext::default().some(LAST, last));
     }
 }
 
@@ -616,17 +614,11 @@ impl Decode for Message {
             },
             1 => {
                 let response = r.get()?;
-                Message::Response(response, news(&r.get()?, LAST))
+                Message::Response(response, r.get::<Ext>()?.take(LAST))
             },
             _ => return Err(Error::Range),
         })
     }
-}
-
-/// The item of the news `ext` names under `tag`, if it does.
-fn news(ext: &Ext, tag: u16) -> Option<NewsID> {
-    let bytes = ext.get(tag)?;
-    Some(NewsID::new(bytes.try_into().ok()?))
 }
 
 tagged!(Request {
@@ -886,19 +878,11 @@ impl Encode for Hello {
         w.put(&self.protocol);
         w.uint(0);
         w.str(&self.source);
-        let version = self.version.as_bytes().to_vec();
-        let ext = match version.is_empty() {
-            true => Ext::default(),
-            false => Ext::default().with(VERSION, version),
-        };
-        let ext = match self.tail {
-            Some(tail) => ext.with(TAIL, tail.to_le_bytes().to_vec()),
-            None => ext,
-        };
-        let ext = match self.heard {
-            Some(heard) => ext.with(HEARD, heard.bytes().to_vec()),
-            None => ext,
-        };
+        let tail = self.tail.map(u64::to_le_bytes);
+        let ext = Ext::default()
+            .said(VERSION, &self.version)
+            .some(TAIL, tail.as_ref())
+            .some(HEARD, self.heard.as_ref());
         w.put(&ext);
     }
 }
@@ -910,22 +894,16 @@ impl Decode for Hello {
         let count = r.count()?;
         (0..2 * count).try_for_each(|_| r.uint().map(drop))?;
         let source = r.str()?;
-        let ext = r.get::<Ext>()?;
-        let version = ext
-            .get(VERSION)
-            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-            .unwrap_or_default();
-        let tail = ext
-            .get(TAIL)
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u64::from_le_bytes);
+        let mut ext: Ext = r.get()?;
         Ok(Hello {
-            heard: news(&ext, HEARD),
+            heard: ext.take(HEARD),
             device,
             protocol,
-            version,
             source,
-            tail,
+            version: ext.text(VERSION),
+            tail: ext
+                .take(TAIL)
+                .map(u64::from_le_bytes),
         })
     }
 }

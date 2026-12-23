@@ -11,6 +11,7 @@
 
 use thiserror::Error;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::mem;
 use std::sync::Arc;
@@ -483,25 +484,75 @@ impl Ext {
             .map(|(_, value)| value.as_slice())
     }
 
-    /// What `read` makes of tag `tag`, and the extension without it; or, if
-    /// it is not there or does not read, nothing, and the extension as it
-    /// is, the tag kept.
-    pub fn take<T>(
-        self,
-        tag: u16,
-        read: impl FnOnce(&[u8]) -> Option<T>,
-    ) -> (Option<T>, Self) {
-        match self.get(tag).and_then(read) {
-            Some(value) => (Some(value), self.without(tag)),
-            None => (None, self),
+    /// Takes out what tag `tag` holds: nothing, the tag kept, if it is not
+    /// there or does not read.
+    pub fn take<T: Decode>(&mut self, tag: u16) -> Option<T> {
+        let read = whole(self.get(tag)?);
+        self.tags
+            .retain(|(t, _)| *t != tag || read.is_err());
+        read.ok()
+    }
+
+    /// As [`Ext::take`], of a value a newer build may append to: what
+    /// follows is passed over, and is not written again.
+    pub fn start<T: Decode>(&mut self, tag: u16) -> Option<T> {
+        let read = Reader::new(self.get(tag)?).get();
+        self.tags
+            .retain(|(t, _)| *t != tag || read.is_err());
+        read.ok()
+    }
+
+    /// As [`Ext::take`], the default if nothing: one written as such, which
+    /// none is, counts as unread.
+    pub fn pull<T: Decode + Default + PartialEq>(&mut self, tag: u16) -> T {
+        let before = self.clone();
+        let value = self.take(tag).unwrap_or_default();
+        if value == T::default() {
+            *self = before;
+        }
+        value
+    }
+
+    /// Takes out tag `tag`: whether it was there, whatever it holds.
+    pub fn flag(&mut self, tag: u16) -> bool {
+        self.start::<()>(tag).is_some()
+    }
+
+    /// Takes out tag `tag`: the text it holds, without its length.
+    pub fn text(&mut self, tag: u16) -> String {
+        let text = self
+            .get(tag)
+            .map(String::from_utf8_lossy);
+        let text = text.map_or(String::new(), Cow::into_owned);
+        self.tags
+            .retain(|(t, _)| *t != tag);
+        text
+    }
+
+    /// The extension with `text`, without its length, under tag `tag`, unless
+    /// it is empty.
+    pub fn said(self, tag: u16, text: &str) -> Self {
+        match text.is_empty() {
+            false => self.with(tag, text.into()),
+            true => self,
         }
     }
 
-    /// The extension without tag `tag`.
-    pub fn without(mut self, tag: u16) -> Self {
-        self.tags
-            .retain(|(t, _)| *t != tag);
-        self
+    /// The extension with `value` under tag `tag`, if there is one.
+    pub fn some<T: Encode>(self, tag: u16, value: Option<&T>) -> Self {
+        match value {
+            Some(value) => self.with(tag, bytes(value)),
+            None => self,
+        }
+    }
+
+    /// The extension with `value` under tag `tag`, unless it is the default.
+    pub fn own<T: Encode + Default + PartialEq>(
+        self,
+        tag: u16,
+        value: &T,
+    ) -> Self {
+        self.some(tag, Some(value).filter(|v| **v != T::default()))
     }
 
     /// The extension with tag `tag` set to `value`, replacing any before.
@@ -567,6 +618,30 @@ impl Encode for bool {
 impl Decode for bool {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         r.bool()
+    }
+}
+
+/// Nothing, as a tag that only marks holds.
+impl Encode for () {
+    fn encode(&self, _: &mut Writer) {}
+}
+
+impl Decode for () {
+    fn decode(_: &mut Reader<'_>) -> Result<Self> {
+        Ok(())
+    }
+}
+
+/// Bytes as many as the type says, without a length.
+impl<const N: usize> Encode for [u8; N] {
+    fn encode(&self, w: &mut Writer) {
+        w.raw(self);
+    }
+}
+
+impl<const N: usize> Decode for [u8; N] {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        r.array()
     }
 }
 

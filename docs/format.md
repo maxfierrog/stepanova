@@ -848,13 +848,10 @@ own, and never sent. 0, the content being on the device, is not written.
 Reading:
 
 - `HIDDEN` and `LOCKED` are set when present, whatever their value.
-- `COUNT`, `MINTS` and `LINKS` must read with no bytes left over. `LAST`,
-  `SYNCED`, `SENT` and `WORK` ignore bytes after their value.
-- A `COUNT` or `LAST` value that does not read counts as absent, and the
-  tag is dropped on rewrite.
-- A `MINTS`, `LINKS`, `SYNCED`, `HOME`, `AUTHOR` or `WORK` value that does
-  not read counts as absent, and the tag is kept on rewrite as an unknown
-  tag.
+- `ROOT`, `HOME`, `LAST`, `SYNCED`, `SENT` and `WORK` ignore bytes after their
+  value, which are not written again. The others must read with none left over.
+- A value that does not read counts as absent, and its tag is kept on rewrite
+  as an unknown one.
 - A `MINTS` list of no versions does not read.
 - While a `MINTS` tag is kept unread, the device adds no version to the
   entry, pushes none of its versions, and its store sweep removes nothing.
@@ -1885,13 +1882,9 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   `Profile` keep them; every other record drops tags it does not know.
 - `Error::Critical` reads "unknown critical extension", but the decoder
   refuses every odd tag. There is no list of known critical tags.
-- Tag values are read with different strictness: a bad `PLACE` refuses the
-  whole tree, while bad `BASE`, `PRINT` and `Meta` values read as absent.
-  `LAST` and `SYNCED` ignore trailing bytes; `PLACE`, `PRINT`, `COUNT`,
-  `MINTS` and `LINKS` do not.
-- `Meta`'s doc comment says tags from newer builds are kept, but a `COUNT`
-  or `LAST` value this build cannot read is dropped on rewrite, and a
-  non-empty `HIDDEN` or `LOCKED` value is rewritten empty.
+- A bad `PLACE` refuses the whole tree, and a bad `OWNER` the link, while any
+  other tag's value that does not read counts as absent.
+- A non-empty `HIDDEN` or `LOCKED` value of a `Meta` is rewritten empty.
 - The `REVISION` history does not name `Mint` tag `PRINT`, nor the earlier
   `LAST` value without a page, which `meta.rs` says is not read.
 - The vectors' header says an encoder change changes a vector, but vectors
@@ -1909,10 +1902,7 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   inline, so each checkpoint of a long session rewrites every answer.
   Options: a subtree object per turn, or replies stored by hash. Decide
   after measuring a session on the device.
-- **Card.** It drops unknown tags, has five fixed field bits, and its fields
-  are duplicated in `Meta`. Before tags arrive: nest `Card` in `Meta` with
-  unchanged bytes, use typed field bits, and keep unknown tags through
-  merges.
+- **Card.** It drops unknown tags, and its fields are duplicated in `Meta`.
 - **Server store.** The tables carry a layout (`PRAGMA user_version`); a
   library from before they did is refused, and values are still stored
   unsealed.

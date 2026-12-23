@@ -49,8 +49,9 @@ const SHORTEST: f32 = 8.0;
 const LIMITS: Limits = (1 << 30, Duration::from_secs(10));
 /// How wide an answer is, in points, its text set at 12.
 const ANSWER: f32 = 600.0;
-/// The size of a diagram's text, in points.
+/// The size of a diagram's text, and of a pie's title, in points.
 const TEXT: f32 = 12.0;
+const TITLE: f32 = 15.0;
 /// The longest side of a picture of one, in pixels, and the most of them to
 /// a point.
 const PICTURE: f32 = 1_500.0;
@@ -326,6 +327,15 @@ fn sound(source: &str) -> Result<String> {
              A[Customer] -->|has 0 or more| B[Order]."
         );
     }
+    let part = |line: &&str| line.trim().starts_with('"');
+    let parts = source.lines().filter(part).count();
+    if is("pie") && parts > SLICES.len() {
+        bail!(
+            "The parts of a pie are told apart by their greys, which end at \
+             {}: join the smallest into one, or write a table.",
+            SLICES.len()
+        );
+    }
     if !is("sequencediagram") {
         return Ok(source.to_owned());
     }
@@ -380,6 +390,12 @@ fn theme() -> Theme {
         font_family: "Inter".into(),
         background: paper,
         pie_colors: array::from_fn(|n| SLICES[n % SLICES.len()].to_owned()),
+        pie_section_text_color: ink.clone(),
+        pie_legend_text_color: ink.clone(),
+        pie_title_text_color: ink.clone(),
+        pie_title_text_size: TITLE,
+        pie_section_text_size: TEXT,
+        pie_legend_text_size: TEXT,
         pie_opacity: 1.0,
         font_size: TEXT,
         text_color: ink,
@@ -492,6 +508,8 @@ mod test {
                 .all(|grey| shown(grey) > 1),
             "each, and its square beside its name"
         );
+        let more = format!("{source}  \"6\" : 10\n");
+        assert!(why(Script::Mermaid, &more).contains("end at 6"));
     }
 
     #[test]

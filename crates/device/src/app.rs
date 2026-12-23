@@ -952,7 +952,8 @@ impl App {
     /// in the session, or there is none to come.
     fn taken(&self, asked: &Asked) {
         if asked.routine() {
-            self.ports.taken(asked.ticket);
+            self.ports
+                .taken(asked.doc, asked.ticket);
         }
     }
 
@@ -1534,6 +1535,7 @@ impl App {
                     .flatten();
                 self.settings.run(id, on);
                 self.keep();
+                self.ports.snapshot();
             },
             panes::Id::Unload(doc) => {
                 let chosen = *self.chosen();
@@ -5307,6 +5309,35 @@ mod test {
     }
 
     #[test]
+    fn a_model_chosen_while_an_answer_is_awaited_is_asked_next() {
+        let sent = |away: bool| {
+            let (_dir, mut app, _, done) = asked();
+            let doc = app.desk.doc().unwrap();
+            if away {
+                app.go(View::Library);
+            }
+            app.go(View::Settings);
+            app.reset(vec![Piece::Tier(Tier::Strongest)]);
+            app.go(View::Note);
+            if away {
+                app.open(doc.into());
+            }
+            app.rests = Instant::now();
+            act(&mut app, done);
+            last(&mut app);
+            write(&mut app, 9, 200);
+            tap(&mut app, panels::Id::Prompt);
+            waiting(&app)[0].0
+        };
+        assert_eq!(sent(false), Tier::Strongest);
+        assert_eq!(
+            sent(true),
+            Tier::Strongest,
+            "though it was closed"
+        );
+    }
+
+    #[test]
     fn what_a_routine_asked_leaves_what_was_written_to_undo() {
         let (_dir, mut app, _) = answered();
         let doc = app.desk.doc().unwrap();
@@ -5722,8 +5753,14 @@ mod test {
         app.frame(Vec::new());
         tap(&mut app, sidebar::Id::Group(Group::Agent));
         let on = |app: &App| app.settings.profile.routines[0].on;
+        let versions = app.ports.past().len();
         tap(&mut app, panes::Id::Runs(1, false));
         assert_eq!(on(&app), None);
+        assert_eq!(
+            app.ports.past().len(),
+            versions + 1,
+            "for the server to hear at once"
+        );
         tap(&mut app, panes::Id::Runs(1, true));
         assert_eq!(on(&app), Some(device));
         app.ports.flush();

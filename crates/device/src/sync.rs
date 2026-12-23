@@ -586,7 +586,7 @@ impl Mirror {
         }
         match left.why.clone() {
             Some((doc, why)) => self.tell(Report::Stuck(doc, why)),
-            None if left.waits || !self.owed()?.is_empty() => {
+            None if left.waits || !self.even()? => {
                 self.tell(Report::Rested);
             },
             None => {
@@ -682,6 +682,14 @@ impl Mirror {
     fn owed(&self) -> Result<Vec<DocID>> {
         let why = "The store cannot say what it owes.";
         self.need(why, |store| Ok(store.owed()))
+    }
+
+    /// Whether the server has taken all there is to tell it: what the store
+    /// owes it of its documents, and which are deleted.
+    fn even(&self) -> Result<bool> {
+        let gone = |store: &mut Store| Ok(store.pending());
+        let gone = self.need("The store cannot say what is deleted.", gone)?;
+        Ok(gone.is_empty() && self.owed()?.is_empty())
     }
 
     /// Tells the app the server said hello as one this build can talk to:
@@ -860,13 +868,16 @@ impl Mirror {
     /// every other question it lists, as [`Mirror::asked`] does: those
     /// `pace` says are due. Before one is asked the first time, all the
     /// store owes the server is sent, for the agent to read what was last
-    /// written. What fails is logged and tried again when due;
+    /// written, and it is not asked if it was taken back by then. What fails
+    /// is logged and tried again when due;
     /// a question the server refuses for good is reported failed, saying
     /// why.
     fn questions(&self, pace: &mut Pace) -> Result<()> {
-        let Some(listed) = self.ask(|store| store.questions())? else {
-            bail!("The store cannot list its questions.");
+        let list = || {
+            let why = "The store cannot list its questions.";
+            self.need(why, |store| store.questions())
         };
+        let mut listed = list()?;
         let due = pace.take(&listed.tickets(), Instant::now());
         listed
             .cancelling
@@ -877,17 +888,19 @@ impl Mirror {
                 pace.asked((*ticket, true), Instant::now(), false);
                 tolerate(cancelled, format_args!("cancel {ticket}")).map(drop)
             })?;
-        let fresh: Vec<&Asked> = listed
+        let fresh: Vec<Asked> = listed
             .asking
             .iter()
             .filter(|asked| !asked.routine())
             .filter(|asked| pace.fresh(&(asked.ticket, false)))
+            .copied()
             .collect();
         if !fresh.is_empty() {
             fresh
                 .into_iter()
-                .for_each(|asked| self.tell(Report::Backing(*asked, true)));
+                .for_each(|asked| self.tell(Report::Backing(asked, true)));
             self.sent()?;
+            listed = list()?;
         }
         listed
             .asking
@@ -1416,9 +1429,8 @@ impl Mirror {
             return self.need(UNKEPT, move |store| store.regret(doc));
         }
         taken(answer)?;
-        if let Some(heard) = self.remote.heard() {
-            self.keep(move |store| store.forget(doc, heard));
-        }
+        let heard = self.remote.heard();
+        self.keep(move |store| store.forget(doc, heard));
         Ok(())
     }
 
@@ -2969,18 +2981,19 @@ mod test {
         let dir = tempdir().unwrap();
         let (service, base) = agent(dir.path(), answering("It rose."));
         let (_keeper, tasks, device) = kept(&dir.path().join("device"));
-        let (doc, _) = opened(&tasks);
+        let [doc, second] = [(); 2].map(|()| opened(&tasks).0);
         let (mirror, answers) = hearing(&base, &tasks, device);
-        passed(&mirror, &[Command::Push(doc)]).unwrap();
-        let routine = |id, on| Routine {
+        let pushed = [doc, second].map(Command::Push);
+        passed(&mirror, &pushed).unwrap();
+        let routine = |session, on| Routine {
             params: Params::default(),
             times: vec![0, 720],
             title: "News".into(),
             words: "News?".into(),
             days: DAILY,
-            session: doc,
             on: Some(on),
-            id,
+            session,
+            id: 1,
         };
         let put = |bytes: Vec<u8>| {
             let hash = Hash::of(&bytes);
@@ -2991,11 +3004,11 @@ mod test {
             hash
         };
         let other = DeviceID::new([7; 16]);
-        [device, other]
+        [(doc, device), (second, other)]
             .into_iter()
-            .for_each(|on| {
+            .for_each(|(session, on)| {
                 let profile = Profile {
-                    routines: vec![routine(1, on)],
+                    routines: vec![routine(session, on)],
                     ..Profile::default()
                 };
                 let head = Head {
@@ -3049,7 +3062,7 @@ mod test {
         };
         assert_eq!(listed(), [asked], "until it is in the session");
         tasks
-            .send(Task::Taken(asked.ticket))
+            .send(Task::Taken(doc, asked.ticket))
             .unwrap();
         passed(&mirror, &[Command::Pull]).unwrap();
         assert!(
@@ -3929,6 +3942,73 @@ mod test {
             Some(&true),
             "the note, though not linked"
         );
+    }
+
+    #[test]
+    fn a_question_taken_back_while_the_rest_is_sent_is_not_asked() {
+        let dir = tempdir().unwrap();
+        let (_keeper, tasks, device) = kept(dir.path());
+        written(&tasks, "Notes", b"a file".to_vec());
+        asking(&tasks);
+        ask(&tasks, Task::Footprint).unwrap();
+        let (posed, poses) = channel();
+        let list = dir.path().join("asking");
+        assert!(!fs::read(&list).unwrap().is_empty());
+        let base = faked(move |_, request| {
+            let Some(Message::Request(request)) = request else {
+                return Some(Response::refused(Again::Never, "No."));
+            };
+            Some(match request {
+                Request::Hello(_) => hello(PROTOCOL),
+                Request::News(_) => Response::News {
+                    items: Vec::new().into(),
+                    last: None,
+                },
+                Request::Pose { .. } => {
+                    let _ = posed.send(());
+                    Response::Job(JobState::Failed("No.".into()))
+                },
+                _ => {
+                    let _ = fs::write(&list, "");
+                    Response::refused(Again::Never, "No.")
+                },
+            })
+        });
+        let (mirror, _answers) = hearing(&base, &tasks, device);
+        let _ = passed(&mirror, &[]);
+        assert!(poses.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_deletion_the_server_refuses_is_never_told_as_synced() {
+        let dir = tempdir().unwrap();
+        let (_keeper, tasks, device) = kept(dir.path());
+        let (note, _) = written(&tasks, "Notes", b"a file".to_vec());
+        let base = faked(move |_, request| {
+            let Some(Message::Request(request)) = request else {
+                return Some(Response::refused(Again::Never, "No."));
+            };
+            Some(match request {
+                Request::Versions { .. } => Response::Versions(Vec::new()),
+                Request::Have(_) => Response::Missing(Vec::new()),
+                Request::Hello(_) => hello(PROTOCOL),
+                Request::News(_) => Response::News {
+                    items: Vec::new().into(),
+                    last: None,
+                },
+                _ => Response::refused(Again::Never, "No."),
+            })
+        });
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        tasks
+            .send(Task::Delete { doc: note })
+            .unwrap();
+        let _ = passed(&mirror, &[Command::Delete(note)]);
+        let _ = passed(&mirror, &[]);
+        let told: Vec<Report> = heard.try_iter().collect();
+        let synced = |told: &Report| matches!(told, Report::Synced(..));
+        assert!(!told.iter().any(synced), "{}", told.len());
+        assert!(matches!(told.last(), Some(Report::Rested)));
     }
 
     #[test]
@@ -5083,7 +5163,10 @@ mod test {
         let (mirror, heard) = hearing(&base, &tasks, device);
         let commands = [Command::Push(doc), Command::Delete(doc)];
         passed(&mirror, &commands).unwrap();
-        assert_eq!(stuck(&heard), None);
+        let told = heard.try_iter().last();
+        assert!(!matches!(told, Some(Report::Stuck(..))));
+        let pending = made(&tasks, |store| Ok(store.pending()));
+        assert_eq!(pending, Some(Vec::new()));
     }
 
     #[test]

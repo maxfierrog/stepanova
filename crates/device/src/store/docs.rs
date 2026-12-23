@@ -257,9 +257,9 @@ pub(crate) enum Task {
     Buffer(Buffer),
     /// Answers on `reply` with what the store takes of its disk.
     Footprint(Reply<Footprint>),
-    /// Drops what a routine asked under a ticket from the questions, as its
-    /// answer is in the session.
-    Taken(Hash),
+    /// Drops what a routine asked of a session under a ticket from the
+    /// questions, as its answer is there, once that is saved.
+    Taken(DocID, Hash),
     /// Ends the store after the batch it arrives in, even while others,
     /// such as the sync thread, still hold a line to it.
     Close,
@@ -312,8 +312,9 @@ pub(crate) struct Minting {
 /// `promised`, what the sync thread was told is here of the document it is
 /// fetching, and therefore does not fetch, or is to send; `loose`, how many checkpoints
 /// were replaced since the last sweep; `blocked`, the documents whose
-/// journal takes no more records, each with the last it refused; and
-/// `unkept`, the root files yet to be written, each with what it is to
+/// journal takes no more records, each with the last it refused;
+/// `answered`, what routines asked, each with the session its answer was put
+/// in, until that is saved; and `unkept`, the root files yet to be written, each with what it is to
 /// hold, or nothing if it is to go; `retrying`, when those and what is
 /// `unsaved` are next tried, and after what wait; `settles`, when what the
 /// tablet is set to is next made a version of;
@@ -330,7 +331,8 @@ pub(crate) struct Store {
     pub(super) parting: HashSet<DocID>,
     pub(super) shown: HashSet<DocID>,
     pub(super) behind: HashSet<DocID>,
-    blocked: HashMap<DocID, u64>,
+    pub(super) blocked: HashMap<DocID, u64>,
+    pub(super) answered: Vec<(DocID, Hash)>,
     pub(super) objects: Objects,
     device: DeviceID,
     pub(super) known: Known,
@@ -405,6 +407,7 @@ impl Store {
             holds: HashMap::new(),
             unsaved: HashMap::new(),
             unkept: HashMap::new(),
+            answered: Vec::new(),
             promised: Vec::new(),
             held: Vec::new(),
             known: Known::default(),
@@ -794,7 +797,10 @@ impl Store {
                 let _ = done.send(());
                 Ok(())
             },
-            Task::Taken(ticket) => self.roomy(|store| store.taken(ticket)),
+            Task::Taken(doc, ticket) => {
+                self.answered.push((doc, ticket));
+                Ok(())
+            },
             Task::Sync(epoch, act) if epoch == self.epoch => act(self),
             Task::Sync(..) => Ok(()),
             Task::Epoch(epoch) => {
@@ -1448,8 +1454,9 @@ impl Store {
         }
     }
 
-    /// Makes every journal durable. One that cannot be is blocked, as a
-    /// record that failed: no more records until a checkpoint.
+    /// Makes every journal durable, and lets go of what is answered in them.
+    /// One that cannot be is blocked, as a record that failed: no more
+    /// records until a checkpoint.
     fn sync(&mut self) {
         let failed: Vec<(DocID, anyhow::Error)> = self
             .journals
@@ -1464,6 +1471,7 @@ impl Store {
                 say!("store: {doc}: {e}");
                 self.block(doc, &e);
             });
+        self.acquit();
     }
 
     /// Takes no more records for `doc` until a checkpoint, as `e`, a write
@@ -3453,6 +3461,36 @@ pub(crate) mod test {
         let mut store = Store::open(dir.path()).unwrap();
         let loaded = store.load(doc).unwrap();
         assert_eq!(loaded.doc.tree(), live.tree(), "saved by itself");
+    }
+
+    #[test]
+    fn what_a_routine_asked_is_awaited_until_its_answer_is_saved() {
+        let (dir, mut store, doc) = noted();
+        let asked = Asked {
+            version: Hash::of(b"version"),
+            ticket: Hash::of(b"monday"),
+            turn: GlyphID::ROOT,
+            doc,
+        };
+        store.ran(asked).unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        stop(&mut store, doc);
+        let edit = wrote(&mut live, 40);
+        store.task(Task::Journal { edit, doc, seq: 1 });
+        jam(&dir, true);
+        store.task(checkpoint(doc, &live, 1));
+        store.task(Task::Taken(doc, asked.ticket));
+        store.sync();
+        assert_eq!(
+            store.asking(),
+            [asked],
+            "the answer could be lost"
+        );
+        jam(&dir, false);
+        fs::remove_file(store.dir(doc).join("journal")).unwrap();
+        store.retry();
+        store.sync();
+        assert!(store.asking().is_empty(), "it is saved");
     }
 
     #[test]

@@ -502,10 +502,10 @@ impl Ports {
         self.keep(Task::Promise(values));
     }
 
-    /// Has the store list what a routine asked under `ticket` no more: its
-    /// answer is in the session.
-    pub(crate) fn taken(&self, ticket: Hash) {
-        self.keep(Task::Taken(ticket));
+    /// Has the store list what a routine asked of `doc` under `ticket` no
+    /// more, once its answer is saved there.
+    pub(crate) fn taken(&self, doc: DocID, ticket: Hash) {
+        self.keep(Task::Taken(doc, ticket));
     }
 
     /// Changes the catalog entry of `doc` as `changes` say.

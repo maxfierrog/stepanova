@@ -252,13 +252,13 @@ impl Desk {
     }
 
     /// Starts new questions with `asks`, as Settings now say, and so the one
-    /// being written, unless something else was chosen for that.
+    /// being written, or to be written next, unless something else was chosen
+    /// for that.
     pub(crate) fn ask(&mut self, asks: Params) {
-        let chosen = self.kit.cut != self.params();
-        self.asks = asks;
-        if !chosen {
-            self.kit.cut = self.params();
+        if self.kit.cut == self.asks {
+            self.kit.cut = asks;
         }
+        self.asks = asks;
     }
 
     /// Sets the text of answers in `size` from now on.
@@ -327,7 +327,7 @@ impl Desk {
             note,
             ..Sheet::default()
         };
-        self.kit.cut = self.params();
+        self.kit.cut = self.asks;
         Some(())
     }
 
@@ -366,7 +366,7 @@ impl Desk {
             note,
             ..Sheet::default()
         };
-        self.kit.cut = self.params();
+        self.kit.cut = self.asks;
         meta
     }
 

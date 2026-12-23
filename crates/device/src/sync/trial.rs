@@ -1397,6 +1397,35 @@ fn what_a_deletion_never_saw_is_kept_though_the_tablet_lost_its_place() {
 }
 
 #[test]
+fn a_document_the_server_lists_no_more_is_listed_again_though_unloaded() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    let tables = |from: &Path, to: &Path| {
+        fs::create_dir_all(to).unwrap();
+        ["server.db", "server.db-wal", "server.db-shm"]
+            .into_iter()
+            .for_each(|name| {
+                let _ = fs::remove_file(to.join(name));
+                let _ = fs::copy(from.join(name), to.join(name));
+            });
+    };
+    let kept = pair
+        .far
+        .root
+        .with_extension("kept");
+    pair.far
+        .stopped(|root| tables(root, &kept));
+    let doc = one.note("Second", b"since");
+    assert!(one.synced());
+    one.unload(doc);
+    assert!(one.synced());
+    pair.far
+        .stopped(|root| tables(&kept, root));
+    assert!(one.synced() && two.synced());
+    assert!(two.docs().contains_key(&doc));
+}
+
+#[test]
 fn a_note_deleted_after_the_server_went_back_stays_deleted() {
     let pair = Pair::new();
     let one = &pair.tablets[0];

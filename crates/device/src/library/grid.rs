@@ -156,7 +156,8 @@ pub(crate) fn view<I>(
         .for_each(|(card, area)| match grid.rows {
             false => {
                 let id = Id::Doc(card.doc).into();
-                thumbnail(scene, id, card, area);
+                let under = about::credits(card.meta, PREVIEW.0);
+                thumbnail(scene, id, (card, &under), area);
             },
             true => {
                 let id = Id::Doc(card.doc).into();
@@ -172,19 +173,19 @@ pub(crate) fn view<I>(
 
 /* Utilities for view */
 
-/// Adds the thumbnail of `card` as widget `id` at the top left of `area`.
+/// Adds the thumbnail of `card` as widget `id` at the top left of `area`, with
+/// the lines `under` under its title.
 pub(crate) fn thumbnail<I>(
     scene: &mut Scene<I>,
     id: I,
-    card: &Card<'_>,
+    (card, under): (&Card<'_>, &[String]),
     area: Area,
 ) where
     I: Copy + Eq + Hash,
 {
     let meta = card.meta;
     let (x, y, _, _) = area.bounds().unwrap_or_default();
-    let under = about::credits(meta, PREVIEW.0);
-    let words = (meta.title.as_str(), &under[..]);
+    let words = (meta.title.as_str(), under);
     widget::thumbnail(scene, id, (x, y), card.preview.clone(), words);
     let away = match meta.home {
         Home::Wanted => Some(Icon::Sync),

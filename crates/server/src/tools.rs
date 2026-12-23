@@ -897,6 +897,75 @@ mod test {
     }
 
     #[test]
+    fn it_looks_at_a_page_and_as_close_as_it_asks() {
+        let (_dir, tools) = tools();
+        let base = site("application/pdf", pages(&["Rivers end.", "Two"]));
+        let given = json!({ "url": base, "title": "On Rivers" });
+        let (added, _) = used(&tools, "import", given);
+        let doc = added
+            .split(['(', ')'])
+            .nth(1)
+            .unwrap();
+        let look = |more: Value| {
+            let mut args = more;
+            args["doc"] = json!(doc);
+            used(&tools, "look", args)
+        };
+        let (all, failed) = look(json!({}));
+        assert!(!failed && all.contains("(picture)"), "{all}");
+        assert_eq!(tools.job.step(), "Looking at On Rivers");
+        let close = json!({ "at": 1, "area": [20, 30, 120, 90] });
+        let (close, failed) = look(close);
+        assert!(
+            !failed && close.contains("[20, 30, 120, 90]"),
+            "{close}"
+        );
+        let (short, failed) = look(json!({ "at": 1, "area": [20, 30] }));
+        assert!(failed && short == AREA, "{short}");
+        assert!(look(json!({ "at": 3 })).1, "it has two pages");
+        assert!(look(json!({ "version": "9.0.0" })).1);
+        let (own, failed) = used(&tools, "look", json!({}));
+        assert!(failed, "the session is not there: {own}");
+    }
+
+    #[test]
+    fn a_question_tells_what_the_tablet_could_not_send() {
+        let (_dir, tools) = tools();
+        let (service, asking) = (&tools.service, tools.ask.doc);
+        assert!(
+            service
+                .lagging(&[], asking)
+                .is_none()
+        );
+        assert!(
+            service
+                .lagging(&[asking], asking)
+                .is_none()
+        );
+        let base = site("application/pdf", pages(&["Rivers end."]));
+        let given = json!({ "url": base, "title": "On Rivers" });
+        let (added, _) = used(&tools, "import", given);
+        let link = added
+            .split(['(', ')'])
+            .nth(1)
+            .unwrap();
+        let doc = named(&json!({ "doc": link })).unwrap();
+        let lost = DocID::new([8; 16]);
+        let told = service.lagging(&[asking, doc, lost], asking);
+        let Some(Part::Text(told)) = told else {
+            panic!("it is told");
+        };
+        assert!(
+            told.contains(&format!("- [On Rivers]({link})")),
+            "{told}"
+        );
+        assert!(
+            told.ends_with("- one the server never had"),
+            "{told}"
+        );
+    }
+
+    #[test]
     fn a_pdf_is_downloaded_and_added_once() {
         let (_dir, tools) = tools();
         let base = site("application/pdf", pages(&["Rivers end.", "Two"]));

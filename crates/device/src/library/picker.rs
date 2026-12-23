@@ -166,7 +166,7 @@ fn shelve<I>(
         .filter_map(|(card, n)| Some((card, grid.place(n)?)))
         .for_each(|(card, area)| {
             let id = Id::Template(card.doc).into();
-            thumbnail(scene, id, card, area);
+            thumbnail(scene, id, (card, &[]), area);
         });
     if pages > 1 {
         let ways = [Way::Back, Way::Next].map(|way| Id::Turn(band, way));

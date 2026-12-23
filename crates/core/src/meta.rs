@@ -298,6 +298,29 @@ impl Sent {
     }
 }
 
+/// Whether nobody gave a document its `title`: it is blank, or only says what
+/// the document is and the day it was made.
+pub fn unnamed(title: &str) -> bool {
+    let made = |root: &Root| {
+        let day = title
+            .strip_prefix(root.name())?
+            .strip_prefix(", ")?;
+        let mut parts = day.split(' ');
+        let (day, month) = (parts.next()?, parts.next()?);
+        let year = parts.next()?;
+        let day = day.parse::<u8>().is_ok()
+            && month
+                .chars()
+                .all(char::is_alphabetic)
+            && year.parse::<u16>().is_ok();
+        (day && parts.next().is_none()).then_some(())
+    };
+    title.is_empty()
+        || [Root::Session, Root::Canvas]
+            .iter()
+            .any(|root| made(root).is_some())
+}
+
 impl Root {
     /// The kind of document whose root is `body`, if it can be a root.
     pub fn of(body: &Body) -> Option<Root> {
@@ -318,6 +341,12 @@ impl Root {
             Root::Epub => "EPUB",
             Root::Pdf => "PDF",
         }
+    }
+
+    /// The title of one made on `day`, as "20 Dec 2026", until it is given
+    /// another: see [`unnamed`].
+    pub fn dated(self, day: &str) -> String {
+        format!("{}, {day}", self.name())
     }
 
     /// What an entry without its tag is: a PDF if it has a count, or else a
@@ -702,5 +731,30 @@ mod test {
         assert_eq!(meta.ext.get(10), Some(&[1, 2][..]));
         let again = open::<Meta>(&seal(&meta)).unwrap();
         assert_eq!(again.ext.get(10), Some(&[1, 2][..]));
+    }
+
+    #[test]
+    fn a_title_that_only_says_the_day_is_none() {
+        let blank =
+            [Root::Session, Root::Canvas].map(|root| root.dated("3 Dec 2026"));
+        assert!(
+            blank
+                .iter()
+                .all(|title| unnamed(title))
+        );
+        assert!(unnamed("") && Fact::Title("AIS, 23 Dec 2026".into()).blank());
+        let named = [
+            "Rivers, 23 Dec 2026",
+            "AIS, 23 Dec 2026 on rivers",
+            "Note, 3 rivers",
+            "Note, of 23 rivers",
+            "Notes",
+            "AIS",
+        ];
+        assert!(
+            !named
+                .iter()
+                .any(|title| unnamed(title))
+        );
     }
 }

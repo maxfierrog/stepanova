@@ -29,6 +29,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Work;
+use stepanova_core::meta::unnamed;
 use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
@@ -702,6 +703,20 @@ impl Service {
                 "The tablet could not send what was last written in these, so \
                  the server's are older. Say so if it matters:{}",
                 lines.concat()
+            ))
+        })
+    }
+
+    /// That the session `asking` is still to be named, unless it is.
+    pub(crate) fn unnamed(&self, asking: DocID) -> Option<Part> {
+        let (card, _) = self.tables().card(asking).ok()??;
+        unnamed(&card.title).then(|| {
+            Part::Text(format!(
+                "This session has no name yet, and the user finds it in the \
+                 library by that. Before you answer, give it a title with \
+                 the describe tool, once you know what it is about: two to \
+                 six words, as one would call a chapter, in sentence case. \
+                 Its id is {asking}. Do not tell of it."
             ))
         })
     }

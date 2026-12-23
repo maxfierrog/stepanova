@@ -226,6 +226,10 @@
             "type": "string",
             "description": "The document's id, as another tool gave it."
           },
+          "title": {
+            "type": "string",
+            "description": "What to call a session or a note that nobody named yet, which the library calls by the day it was made: what it is about, in two to six words. Any other title is the user's to change."
+          },
           "authors": {
             "type": "array",
             "items": {

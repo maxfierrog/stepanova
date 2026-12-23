@@ -32,6 +32,7 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Root;
 use stepanova_core::meta::Work;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
@@ -81,6 +82,8 @@ const MOST: u64 = 300_000;
 /// The value the library gives a constant, on the last page of a book.
 const VALUE: &str = "3.71428";
 
+/// The session every question here is asked in.
+const SESSION: DocID = DocID::new([3; 16]);
 /// A paper anyone may download.
 const PAPER: &str = "https://arxiv.org/pdf/1706.03762";
 
@@ -216,7 +219,7 @@ impl Talk {
         let ask = Asked {
             version: objects.put(&seal(&head)).unwrap(),
             ticket: Hash::of(&turn.0.to_le_bytes()),
-            doc: DocID::new([3; 16]),
+            doc: SESSION,
             turn,
         };
         loop {
@@ -469,6 +472,26 @@ fn the_parts_of_longer_work_are_named() {
             .any(|said| step.starts_with(said))
     });
     assert!(named.count() > 0, "{:?}", talk.steps);
+}
+
+#[test]
+#[ignore = "spends money"]
+fn a_session_is_named_for_what_it_is_about() {
+    let mut talk = Talk::with(None).expect("the program runs");
+    let session = Doc::new(Body::Session(Session { width: Sp(0) }));
+    let title = Root::Session.dated("23 Dec 2026");
+    kept(&talk.service, (SESSION, &title), &session);
+    let answer = talk.ask("Why is the sky blue?", &[]);
+    let card = talk.service.tables().card(SESSION);
+    let (card, _) = card.unwrap().expect("it is there");
+    println!("=== It is called: {}", card.title);
+    let words = card.title.split(' ').count();
+    assert!((2..=6).contains(&words), "{}", card.title);
+    let said = answer.reply.source.to_lowercase();
+    assert!(
+        !said.contains("title") && !said.contains("named"),
+        "{said}"
+    );
 }
 
 #[test]

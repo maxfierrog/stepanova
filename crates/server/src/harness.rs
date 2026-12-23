@@ -304,6 +304,7 @@ impl Harness {
             .linked(version, ask.turn)
             .into_iter()
             .chain(service.lagging(job.behind(), ask.doc))
+            .chain(service.unnamed(ask.doc))
             .collect();
         let asked = question(prompt, &given, ask.doc);
         let effort = prompt.params.effort.name();

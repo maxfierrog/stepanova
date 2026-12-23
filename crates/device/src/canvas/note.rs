@@ -734,6 +734,17 @@ impl Note {
         self.run(edit);
     }
 
+    /// Applies `edit`, which puts something above the turn being written in:
+    /// journaled, and no step of the history, of which what was done can
+    /// still be undone. Returns the area to repaint; nothing if it was
+    /// refused.
+    pub(crate) fn deliver(&mut self, edit: &Edit) -> Option<Area> {
+        self.lift();
+        let (area, _) = self.run(edit)?;
+        self.undone.clear();
+        Some(area)
+    }
+
     /// Forgets the history, as when a step of it can no longer be undone
     /// or redone: the document changed under it in a way its record does
     /// not allow.

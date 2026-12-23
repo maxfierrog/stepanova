@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 thiserror.workspace = true
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
 roxmltree = "0.21.3"
 tiny-skia.workspace = true
 zune-jpeg = "0.5.17"

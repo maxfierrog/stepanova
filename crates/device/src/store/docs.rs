@@ -257,9 +257,9 @@ pub(crate) enum Task {
     Buffer(Buffer),
     /// Answers on `reply` with what the store takes of its disk.
     Footprint(Reply<Footprint>),
-    /// Drops what a routine asked under a ticket from the questions, as its
-    /// answer is in the session.
-    Taken(Hash),
+    /// Drops what a routine asked of a session under a ticket from the
+    /// questions, as its answer is there, once that is saved.
+    Taken(DocID, Hash),
     /// Ends the store after the batch it arrives in, even while others,
     /// such as the sync thread, still hold a line to it.
     Close,
@@ -312,8 +312,9 @@ pub(crate) struct Minting {
 /// `promised`, what the sync thread was told is here of the document it is
 /// fetching, and therefore does not fetch, or is to send; `loose`, how many checkpoints
 /// were replaced since the last sweep; `blocked`, the documents whose
-/// journal takes no more records, each with the last it refused; and
-/// `unkept`, the root files yet to be written, each with what it is to
+/// journal takes no more records, each with the last it refused;
+/// `answered`, what routines asked, each with the session its answer was put
+/// in, until that is saved; and `unkept`, the root files yet to be written, each with what it is to
 /// hold, or nothing if it is to go; `retrying`, when those and what is
 /// `unsaved` are next tried, and after what wait; `settles`, when what the
 /// tablet is set to is next made a version of;
@@ -330,7 +331,8 @@ pub(crate) struct Store {
     pub(super) parting: HashSet<DocID>,
     pub(super) shown: HashSet<DocID>,
     pub(super) behind: HashSet<DocID>,
-    blocked: HashMap<DocID, u64>,
+    pub(super) blocked: HashMap<DocID, u64>,
+    pub(super) answered: Vec<(DocID, Hash)>,
     pub(super) objects: Objects,
     device: DeviceID,
     pub(super) known: Known,
@@ -405,6 +407,7 @@ impl Store {
             holds: HashMap::new(),
             unsaved: HashMap::new(),
             unkept: HashMap::new(),
+            answered: Vec::new(),
             promised: Vec::new(),
             held: Vec::new(),
             known: Known::default(),
@@ -794,7 +797,10 @@ impl Store {
                 let _ = done.send(());
                 Ok(())
             },
-            Task::Taken(ticket) => self.roomy(|store| store.taken(ticket)),
+            Task::Taken(doc, ticket) => {
+                self.answered.push((doc, ticket));
+                Ok(())
+            },
             Task::Sync(epoch, act) if epoch == self.epoch => act(self),
             Task::Sync(..) => Ok(()),
             Task::Epoch(epoch) => {
@@ -1045,10 +1051,12 @@ impl Store {
             .into_iter()
             .for_each(|value| {
                 let done = match value {
-                    Value::Entry(doc, fact) => {
-                        self.change(doc, &[Change::Fact(fact)])
+                    Value::Entry(doc, fact) => self.roomy(|store| {
+                        store.change(doc, &[Change::Fact(fact.clone())])
+                    }),
+                    Value::Config(piece) => {
+                        self.roomy(|store| store.set(piece.clone()))
                     },
-                    Value::Config(piece) => self.set(piece),
                     Value::Own(..) => Ok(()),
                 };
                 if let Err(e) = done {
@@ -1446,8 +1454,9 @@ impl Store {
         }
     }
 
-    /// Makes every journal durable. One that cannot be is blocked, as a
-    /// record that failed: no more records until a checkpoint.
+    /// Makes every journal durable, and lets go of what is answered in them.
+    /// One that cannot be is blocked, as a record that failed: no more
+    /// records until a checkpoint.
     fn sync(&mut self) {
         let failed: Vec<(DocID, anyhow::Error)> = self
             .journals
@@ -1462,6 +1471,7 @@ impl Store {
                 say!("store: {doc}: {e}");
                 self.block(doc, &e);
             });
+        self.acquit();
     }
 
     /// Takes no more records for `doc` until a checkpoint, as `e`, a write
@@ -1756,6 +1766,30 @@ pub(crate) mod test {
         Body::Pdf(Pdf { media, arrange })
     }
 
+    /// A store with a note the server has some of: a stroke of it is in a
+    /// checkpoint since, and another in its journal. Holds the store, the
+    /// note, and what it holds.
+    fn owing() -> (TempDir, Store, DocID, Doc) {
+        let (dir, mut store, doc) = noted();
+        let mut live = Doc::new(Body::Canvas);
+        [40, 140, 240]
+            .into_iter()
+            .zip(1..)
+            .for_each(|(y, seq)| {
+                let edit = wrote(&mut live, y);
+                store.task(Task::Journal { edit, doc, seq });
+                if seq < 3 {
+                    store.task(checkpoint(doc, &live, seq));
+                }
+                if seq == 1 {
+                    acked(&mut store, doc);
+                }
+            });
+        let refs = store.refs(doc).unwrap();
+        assert!(refs.base.is_some() && refs.base != Some(refs.head));
+        (dir, store, doc, live)
+    }
+
     /// What makes `doc`, a blank note.
     fn created(doc: DocID) -> Task {
         Task::Create {
@@ -1957,6 +1991,12 @@ pub(crate) mod test {
             [two],
             "until it is back"
         );
+        let wanted = store.wanted().unwrap();
+        assert_eq!(
+            wanted[0].doc, doc,
+            "and it is to come back for that"
+        );
+        assert_eq!(store.entry(doc).unwrap().home, Home::Wanted);
         assert_eq!(filed(&store, Home::Device), [two, later]);
         let answer = Answer {
             reply: session::Reply {
@@ -3430,6 +3470,36 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn what_a_routine_asked_is_awaited_until_its_answer_is_saved() {
+        let (dir, mut store, doc) = noted();
+        let asked = Asked {
+            version: Hash::of(b"version"),
+            ticket: Hash::of(b"monday"),
+            turn: GlyphID::ROOT,
+            doc,
+        };
+        store.ran(asked).unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        stop(&mut store, doc);
+        let edit = wrote(&mut live, 40);
+        store.task(Task::Journal { edit, doc, seq: 1 });
+        jam(&dir, true);
+        store.task(checkpoint(doc, &live, 1));
+        store.task(Task::Taken(doc, asked.ticket));
+        store.sync();
+        assert_eq!(
+            store.asking(),
+            [asked],
+            "the answer could be lost"
+        );
+        jam(&dir, false);
+        fs::remove_file(store.dir(doc).join("journal")).unwrap();
+        store.retry();
+        store.sync();
+        assert!(store.asking().is_empty(), "it is saved");
+    }
+
+    #[test]
     fn a_note_begun_while_nothing_can_be_written_is_saved_later() {
         let dir = tempdir().unwrap();
         let (telling, heard) = channel();
@@ -3926,5 +3996,51 @@ pub(crate) mod test {
         assert!(Store::open(dir.path()).is_err());
         drop(first);
         assert!(Store::open(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn a_document_left_without_an_entry_is_kept_with_what_was_never_sent() {
+        let (dir, store, doc, live) = owing();
+        fs::remove_file(store.dir(doc).join(META)).unwrap();
+        drop(store);
+        let mut store = Store::open(dir.path()).unwrap();
+        assert_eq!(listed(&store, doc).title, "Untitled");
+        assert_eq!(store.load(doc).unwrap().doc.tree(), live.tree());
+    }
+
+    #[test]
+    fn a_document_with_nothing_that_reads_is_left_as_it_is() {
+        let (dir, store, doc, _) = owing();
+        let folder = store.dir(doc);
+        damage(&store, store.refs(doc).unwrap().head);
+        drop(store);
+        fs::write(folder.join(META), b"damaged").unwrap();
+        (0..2).for_each(|_| drop(Store::open(dir.path()).unwrap()));
+        assert!(folder.join("journal").exists(), "never sent");
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(listed(&store, doc).home, Home::Device);
+    }
+
+    #[test]
+    fn an_unloaded_document_whose_entry_is_damaged_stays_on_the_server() {
+        let (dir, mut store, doc) = noted();
+        store.task(Task::Pair(bond()));
+        acked(&mut store, doc);
+        store
+            .read(NewsID::new([5; 16]))
+            .unwrap();
+        parted(&mut store, doc);
+        store.tidy();
+        let entry = store.dir(doc).join(META);
+        drop(store);
+        fs::write(&entry, b"damaged").unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(listed(&store, doc).home, Home::Server);
+        assert!(
+            store.trail().read.is_none(),
+            "its entry comes again"
+        );
+        let old = fs::read(entry.with_extension("old")).unwrap();
+        assert_eq!(old, b"damaged", "to look into");
     }
 }

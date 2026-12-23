@@ -16,6 +16,8 @@ use crate::css::Props;
 use crate::css::Sheet;
 use crate::css::Tag;
 use crate::markup;
+use crate::mend::BLOCKS;
+use crate::mend::RAW;
 use crate::package::Entry;
 use crate::package::Package;
 use crate::package::Target;
@@ -43,6 +45,18 @@ const INSET: f32 = 12.0;
 const APART: f32 = 6.0;
 /// What stands between the cells of a table's row.
 const CELL: char = '\t';
+/// The elements of a formula whose parts are not one after another, and the
+/// most parts such a one has.
+const FORMULAS: [&str; 7] = [
+    "munderover",
+    "msubsup",
+    "munder",
+    "mover",
+    "mfrac",
+    "msup",
+    "msub",
+];
+const PARTS: usize = 3;
 /// The elements whose text is a heading, the more important first.
 const HEADS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
 /// What stands in for a file that cannot be read.
@@ -143,14 +157,10 @@ impl Weaver {
             .map(|bytes| markup::text(&bytes))
             .unwrap_or_default();
         let mut room = String::new();
-        let doc = markup::parse(&text, &mut room);
-        let body = doc.as_ref().and_then(|doc| {
-            markup::first(doc.root(), "body")
-                .or_else(|| markup::first(doc.root(), "svg"))
-        });
-        let (Some(doc), Some(body)) = (&doc, body) else {
+        let Some(doc) = markup::page(&text, &mut room) else {
             return self.lost();
         };
+        let body = markup::shown(&doc).unwrap_or(doc.root_element());
         self.sheet = Sheet::default();
         doc.descendants()
             .filter_map(|node| sheet(node, file, archive, sheets))
@@ -173,8 +183,12 @@ impl Weaver {
     /// Adds element `node`, which stands in `room`, `around` saying how what
     /// holds it looks.
     fn node(&mut self, node: Node, around: &Props, room: Room) {
-        let id = node.attribute("id");
-        self.place(id);
+        let anchor = node.tag_name().name() == "a";
+        self.place(node.attribute("id"));
+        self.place(
+            node.attribute("name")
+                .filter(|_| anchor),
+        );
         self.path.push(tag(node));
         let style = node.attribute("style");
         let look = self
@@ -182,7 +196,7 @@ impl Weaver {
             .look(&self.path, around, style);
         match look.display {
             Display::Block | Display::Item => self.block(node, &look, room),
-            Display::Inline => self.part(node, &look, room),
+            Display::Inline | Display::Cell => self.part(node, &look, room),
             Display::None => {},
         }
         self.path.pop();
@@ -234,12 +248,16 @@ impl Weaver {
         match node.tag_name().name() {
             "br" => return self.end(look, room),
             "img" | "image" => return self.image(node, look, room),
-            "td" | "th" if self.open => self.push(CELL, look, room),
+            _ if look.display == Display::Cell && self.open => {
+                self.push(CELL, look, room);
+            },
             _ => {},
         }
         if self.path.len() > DEPTH {
-            return self.say(&markup::words(node), look, room);
+            return self.flat(node, look, room);
         }
+        let (before, after) = signs(node);
+        self.say(&before, look, room);
         node.children().for_each(|kid| {
             if let Some(text) = kid
                 .text()
@@ -251,6 +269,30 @@ impl Weaver {
                 self.node(kid, look, room);
             }
         });
+        self.say(after, look, room);
+    }
+
+    /// Adds what `node`, which is too deep to look any other way than `look`
+    /// says, holds, in `room`: its text, by paragraphs, and its images.
+    fn flat(&mut self, node: Node, look: &Props, room: Room) {
+        let hidden = |node: &Node| {
+            node.parent_element()
+                .is_some_and(|over| RAW.contains(&over.tag_name().name()))
+        };
+        node.descendants()
+            .skip(1)
+            .filter(|node| !hidden(node))
+            .for_each(|node| match node.tag_name().name() {
+                "img" | "image" => self.image(node, look, room),
+                "br" => self.end(look, room),
+                name if BLOCKS.contains(&name) => self.close(),
+                _ => {
+                    let said = node
+                        .text()
+                        .filter(|_| node.is_text());
+                    self.say(said.unwrap_or_default(), look, room);
+                },
+            });
     }
 
     /// Adds `text`, looking as `look` says, in `room`: its white space run
@@ -282,7 +324,7 @@ impl Weaver {
             return;
         }
         if !look.pre {
-            self.trim();
+            self.trim(|c| matches!(c, ' ' | CELL));
         }
         self.push('\n', look, room);
     }
@@ -351,9 +393,8 @@ impl Weaver {
         self.open = true;
     }
 
-    /// Takes the space off the end of what is open.
-    fn trim(&mut self) {
-        let gap = |c: &char| c.is_whitespace() && *c != '\u{a0}';
+    /// Takes what is a `gap` off the end of what is open.
+    fn trim(&mut self, gap: fn(char) -> bool) {
         let Some(para) = self.text.paras.last_mut() else {
             return;
         };
@@ -362,7 +403,7 @@ impl Weaver {
                 .text
                 .plain
                 .last()
-                .is_some_and(gap)
+                .is_some_and(|c| gap(*c))
         {
             self.text.plain.pop();
             para.chars.end -= 1;
@@ -380,7 +421,7 @@ impl Weaver {
         if !mem::take(&mut self.open) {
             return;
         }
-        self.trim();
+        self.trim(|c| c.is_whitespace() && c != '\u{a0}');
         let empty = self
             .text
             .paras
@@ -501,15 +542,71 @@ fn tag(node: Node) -> Tag {
             .unwrap_or_default()
     };
     Tag {
-        name: node
-            .tag_name()
-            .name()
+        name: lifted(node)
+            .unwrap_or(node.tag_name().name())
             .to_lowercase(),
         id: said("id").to_owned(),
         classes: said("class")
             .split_whitespace()
             .map(str::to_owned)
             .collect(),
+    }
+}
+
+/// Which part, from 0, `node` is of the one of [`FORMULAS`] around it, with
+/// what that is called, if one is.
+fn part<'a>(node: Node<'a, '_>) -> Option<(&'a str, usize)> {
+    let over = node
+        .parent_element()?
+        .tag_name()
+        .name();
+    let before = |node: Node| {
+        node.prev_siblings()
+            .skip(1)
+            .filter(Node::is_element)
+            .take(PARTS)
+            .count()
+    };
+    FORMULAS
+        .contains(&over)
+        .then(|| (over, before(node)))
+}
+
+/// What `node` would be in HTML, if it is what a formula has above or below
+/// its line.
+fn lifted(node: Node) -> Option<&'static str> {
+    match part(node)? {
+        ("msup" | "mover", 1) | ("msubsup" | "munderover", 2) => Some("sup"),
+        ("msub" | "munder" | "msubsup" | "munderover", 1) => Some("sub"),
+        _ => None,
+    }
+}
+
+/// What a line has to say before and after `node` for how a formula draws
+/// it: that it is under another, in a fraction, or under a root; in brackets
+/// if it is of several signs.
+fn signs(node: Node) -> (String, &'static str) {
+    let part = part(node).filter(|(over, _)| *over == "mfrac");
+    let root = node.tag_name().name() == "msqrt";
+    if part.is_none() && !root {
+        return (String::new(), "");
+    }
+    let under = matches!(part, Some((_, 1)));
+    let sign = [("/", under), ("√", root)]
+        .into_iter()
+        .filter(|(_, there)| *there)
+        .map(|(sign, _)| sign)
+        .collect();
+    let several = node
+        .descendants()
+        .filter(Node::is_text)
+        .filter_map(|node| node.text())
+        .filter(|text| !text.trim().is_empty())
+        .nth(1)
+        .is_some();
+    match several {
+        true => (sign + "(", ")"),
+        false => (sign, ""),
     }
 }
 

@@ -8,6 +8,7 @@
 //! nothing says who asks. A web page is given as its text, each link with
 //! its address.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::io::ErrorKind;
 use std::io::Read;
@@ -215,9 +216,11 @@ fn public(ip: Ipv4Addr) -> bool {
 }
 
 /// The text of the web page `html`: what its tags hold, but for what is no
-/// text, each link followed by its address.
+/// text, each link followed by its address. A tag found never to be closed
+/// is not looked for again.
 fn plain(html: &str) -> String {
     let (mut out, mut link) = (String::new(), None);
+    let mut open = BTreeSet::new();
     let mut rest = html;
     while let Some((before, after)) = rest.split_once('<') {
         said(&mut out, before);
@@ -238,11 +241,15 @@ fn plain(html: &str) -> String {
         let closes = tag.starts_with('/');
         let unread = UNREAD.contains(&name.as_str()) && !closes;
         let holds = unread && !(name == "svg" && tag.ends_with('/'));
-        rest = match holds {
-            true => past(after, &name),
-            false => after,
-        };
+        let looked = holds && !open.contains(&name);
+        let past = looked
+            .then(|| past(after, &name))
+            .flatten();
+        rest = past.unwrap_or(after);
         mark(&mut out, &mut link, (&name, closes, tag));
+        if looked && past.is_none() {
+            open.insert(name);
+        }
     }
     said(&mut out, rest);
     let words = |line: &str| {
@@ -278,9 +285,9 @@ fn mark(
     }
 }
 
-/// What of `html` follows what tag `name` holds: all of it, if the tag is
-/// never closed. A page's head ends where its body starts, too.
-fn past<'a>(html: &'a str, name: &str) -> &'a str {
+/// What of `html` follows what tag `name` holds, if the tag is closed. A
+/// page's head ends where its body starts, too.
+fn past<'a>(html: &'a str, name: &str) -> Option<&'a str> {
     let close = format!("</{name}");
     let ends: &[&str] = match name {
         "head" => &[&close, "<body"],
@@ -300,7 +307,7 @@ fn past<'a>(html: &'a str, name: &str) -> &'a str {
             ends.iter()
                 .any(|end| starts(*at, end))
         })
-        .map_or(html, |at| &html[at..])
+        .map(|at| &html[at..])
 }
 
 /// What `tag` gives as its attribute `name`.
@@ -369,6 +376,7 @@ mod test {
     use std::io::Write;
     use std::net::TcpListener;
     use std::thread;
+    use std::time::Instant;
 
     #[test]
     fn only_the_open_internet_is_reached() {
@@ -485,6 +493,13 @@ mod test {
         pages
             .into_iter()
             .for_each(|page| assert_eq!(plain(page), "Rivers", "{page}"));
+        let open = "<svg><script>".repeat(200_000);
+        let since = Instant::now();
+        assert_eq!(plain(&format!("{open}Rivers")), "Rivers");
+        assert!(
+            since.elapsed() < Duration::from_secs(10),
+            "looked for once"
+        );
     }
 
     #[test]

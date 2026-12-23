@@ -13,9 +13,9 @@
 //! a link to elsewhere: what runs there is not trusted to say where a name
 //! leads.
 
+use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
-use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
 use std::iter;
@@ -24,12 +24,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::time::SystemTime;
 
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
 use rustix::fs::OFlags;
+use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 use stepanova_core::VERSION;
@@ -102,6 +104,12 @@ const AREA: &str = "Give the area as [left, top, right, bottom], in points, \
 const BUBBLES: [&str; 3] = ["bubble", "draw", "settings"];
 /// The JSON-RPC code of a method unknown.
 const UNKNOWN: i64 = -32_601;
+
+/* TYPE ALIASES */
+
+/// A kind of thing the agent writes: the word that says it is one, and those
+/// that go with it.
+pub(crate) type Kind = (&'static str, &'static [&'static str]);
 
 /* API STRUCTURES */
 
@@ -334,12 +342,11 @@ impl Tools {
             .unwrap_or(1)
             .max(1);
         let fetched = self.fetched(url)?;
-        let saved = match from {
-            1 => format!(
-                ", saved in your folder as \"{}\"",
-                self.saved(&fetched)?
-            ),
-            _ => String::new(),
+        let saved = (from == 1).then(|| self.saved(&fetched));
+        let saved = match saved {
+            Some(Ok(name)) => format!(", saved in your folder as {name:?}"),
+            Some(Err(e)) => format!(", not saved in your folder: {e:#}"),
+            None => String::new(),
         };
         let about = format!(
             "{} is {}, {} bytes{saved}.",
@@ -374,7 +381,8 @@ impl Tools {
     }
 
     /// Keeps `fetched` in the session's folder: the name it is kept under,
-    /// which no file there had.
+    /// which no file there has, or, if there are too many alike, the oldest
+    /// of them had.
     fn saved(&self, fetched: &Fetched) -> Result<String> {
         let name = kept(&fetched.url, &fetched.kind);
         let (stem, dot) = name
@@ -382,25 +390,37 @@ impl Tools {
             .map_or((name.as_str(), String::new()), |(stem, dot)| {
                 (stem, format!(".{dot}"))
             });
-        let names = (1..ALIKE).map(|n| match n {
-            1 => name.clone(),
-            _ => format!("{stem}-{n}{dot}"),
-        });
-        for name in names {
-            let made = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(self.work.join(&name));
-            match made {
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {},
-                Err(e) => return Err(e.into()),
-                Ok(mut file) => {
-                    file.write_all(&fetched.bytes)?;
-                    return Ok(name);
-                },
-            }
+        let names: Vec<(String, Option<SystemTime>)> = (1..ALIKE)
+            .map(|n| match n {
+                1 => name.clone(),
+                _ => format!("{stem}-{n}{dot}"),
+            })
+            .map(|name| {
+                let there = self
+                    .work
+                    .join(&name)
+                    .symlink_metadata();
+                let since = there.map(|file| {
+                    file.modified()
+                        .unwrap_or(SystemTime::UNIX_EPOCH)
+                });
+                (name, since.ok())
+            })
+            .collect();
+        let (name, since) = names
+            .into_iter()
+            .min_by_key(|(_, since)| *since)
+            .context("No name is left.")?;
+        let path = self.work.join(&name);
+        if since.is_some() {
+            fs::remove_file(&path)?;
         }
-        bail!("The folder holds too many files named {name}.")
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?
+            .write_all(&fetched.bytes)?;
+        Ok(name)
     }
 
     fn import(&self, args: &Value) -> Result<Vec<Part>> {
@@ -726,10 +746,50 @@ fn extra(name: &str, args: &Value) -> Option<String> {
         .keys()
         .map(String::as_str)
         .collect();
+    let takes = only(&takes);
     Some(format!(
-        "Nothing was done: {name} takes no {other}, only {}.",
-        takes.join(", ")
+        "Nothing was done: {name} takes no {other}, {takes}."
     ))
+}
+
+/// Fails if `given`, a thing of the first of `kinds` whose word it says,
+/// says something else than what goes with that: passed over, that would
+/// seem to have been heeded.
+pub(crate) fn fits(given: &Value, kinds: &[Kind]) -> Result<()> {
+    let said = kinds
+        .iter()
+        .find(|(kind, _)| given.get(kind).is_some());
+    let Some((kind, takes)) = said else {
+        return Ok(());
+    };
+    let other = given
+        .as_object()
+        .into_iter()
+        .flat_map(Map::keys)
+        .find(|word| word != kind && !takes.contains(&word.as_str()));
+    match other {
+        Some(other) => bail!(
+            "{other:?} does not go with {kind:?}, {}.",
+            only(takes)
+        ),
+        None => Ok(()),
+    }
+}
+
+/// That there is nothing but `words`.
+fn only(words: &[&str]) -> String {
+    match words {
+        [] => "nor does anything".into(),
+        words => format!("only {}", words.join(", ")),
+    }
+}
+
+/// Whether `args` say that `name` is so, or is not, if they say either.
+pub(crate) fn flag(args: &Value, name: &str) -> Option<bool> {
+    let given = &args[name];
+    given
+        .as_bool()
+        .or_else(|| given.as_str()?.trim().parse().ok())
 }
 
 /// The text `args` give as `name`, unless it is blank.
@@ -806,7 +866,11 @@ fn pages(opening: &Opening) -> String {
 /// to read on.
 fn piece(text: &str, n: usize) -> String {
     let end = |start: usize| before(text, start.saturating_add(TEXT));
-    let start = (1..n).fold(0, |start, _| end(start));
+    let start = (1..n)
+        .try_fold(0, |start, _| {
+            (start < text.len()).then(|| end(start))
+        })
+        .unwrap_or(text.len());
     let end = end(start);
     let more = match end < text.len() {
         false => String::new(),
@@ -857,11 +921,11 @@ fn kept(url: &str, kind: &str) -> String {
 pub(crate) mod test {
     use super::*;
 
-    use std::fs;
     use std::io::ErrorKind;
     use std::net::TcpListener;
     use std::os::unix::fs::symlink;
     use std::thread;
+    use std::time::Duration;
 
     use stepanova_core::glyph::GlyphID;
     use stepanova_epub::pack;
@@ -942,6 +1006,38 @@ pub(crate) mod test {
             }
         });
         format!("http://{at}")
+    }
+
+    #[test]
+    fn a_folder_full_of_one_name_keeps_the_latest_of_it() {
+        let (_dir, tools) = tools();
+        let fetched = Fetched {
+            url: "https://a.org/api/query?q=1".into(),
+            kind: "application/json".into(),
+            bytes: b"{}".to_vec(),
+        };
+        let first = tools.saved(&fetched).unwrap();
+        let second = tools.saved(&fetched).unwrap();
+        assert_eq!((&first[..], &second[..]), ("query", "query-2"));
+        (3..ALIKE).for_each(|n| {
+            fs::write(
+                tools
+                    .work
+                    .join(format!("query-{n}")),
+                "",
+            )
+            .unwrap();
+        });
+        let old = SystemTime::now() - Duration::from_secs(60);
+        File::options()
+            .write(true)
+            .open(tools.work.join("query-7"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(tools.saved(&fetched).unwrap(), "query-7");
+        let kept = fs::read(tools.work.join("query-7")).unwrap();
+        assert_eq!(kept, b"{}", "in the place of the oldest");
     }
 
     #[test]
@@ -1092,11 +1188,21 @@ pub(crate) mod test {
             .find(|tool| tool["name"] == name);
         let told = tool.unwrap().to_string();
         let told: Vec<&str> = told
-            .split(|c: char| !c.is_alphanumeric())
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
             .collect();
         words
             .iter()
             .all(|(word, _)| told.contains(word))
+    }
+
+    /// As [`tells`], with all that goes with each of `kinds`.
+    pub(crate) fn spells(name: &str, kinds: &[Kind]) -> bool {
+        let with: Vec<(&str, ())> = kinds
+            .iter()
+            .flat_map(|(_, takes)| takes.iter())
+            .map(|word| (*word, ()))
+            .collect();
+        tells(name, kinds) && tells(name, &with)
     }
 
     #[test]
@@ -1304,6 +1410,10 @@ pub(crate) mod test {
         assert!(rest.ends_with("né the end"), "{rest}");
         assert!(!rest.contains("saved"), "it already is: {rest}");
         assert!(piece("short", 9).is_empty());
+        assert!(
+            piece("short", usize::MAX).is_empty(),
+            "nor counted to"
+        );
     }
 
     #[test]

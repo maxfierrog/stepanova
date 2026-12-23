@@ -211,6 +211,9 @@ struct State {
 /// type only when it changes, so each slot keeps its own.
 #[derive(Default)]
 struct Touch {
+    /// Whether the press just told was told as its finger lifted, which is
+    /// still to be told.
+    lifts: bool,
     pair: Option<([usize; 2], [Point; 2])>,
     shown: Option<([Point; 2], Instant)>,
     late: bool,
@@ -525,6 +528,9 @@ impl Touch {
     /// since it was last told, or the press a lone finger makes by resting
     /// still for long enough, made once, while it is still down.
     fn tick(&mut self) -> Option<Event> {
+        if mem::take(&mut self.lifts) {
+            return Some(Event::Fingers(0));
+        }
         self.by |= self.near.near();
         if self.wait() > Duration::ZERO {
             return None;
@@ -538,6 +544,9 @@ impl Touch {
 
     /// How long until something comes of the fingers staying as they are.
     fn wait(&self) -> Duration {
+        if self.lifts {
+            return Duration::ZERO;
+        }
         if let (true, Some((_, at))) = (self.late, self.shown) {
             return STEP.saturating_sub(at.elapsed());
         }
@@ -635,6 +644,7 @@ impl Touch {
         }
         let gesture = self.gesture(raw.time);
         self.reset();
+        self.lifts = matches!(gesture, Some(Event::Press(_)));
         Some(gesture.unwrap_or(Event::Fingers(0)))
     }
 

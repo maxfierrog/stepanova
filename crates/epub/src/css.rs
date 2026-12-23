@@ -36,6 +36,8 @@ pub(crate) enum Display {
     Inline,
     /// On its own, one under the other.
     Block,
+    /// In the line around it, apart from the cell before it.
+    Cell,
     /// On its own, with a marker beside it.
     Item,
     /// Not at all.
@@ -489,7 +491,7 @@ fn says(name: &str, value: &str) -> Vec<Say> {
             vec![Say::Display(Display::None)]
         },
         "font-size" => one(size(value).map(Say::Size)),
-        "display" => vec![Say::Display(display(value))],
+        "display" => one(display(value).map(Say::Display)),
         "margin" => margins(value),
         _ => Vec::new(),
     }
@@ -611,14 +613,18 @@ fn case(value: &str) -> Option<Case> {
     }
 }
 
-/// How `value` sits among others.
-fn display(value: &str) -> Display {
+/// How `value` has an element sit among others, if it says.
+fn display(value: &str) -> Option<Display> {
     match value {
-        "list-item" => Display::Item,
-        "none" => Display::None,
-        value if value.starts_with("inline") => Display::Inline,
-        "contents" | "initial" | "ruby" => Display::Inline,
-        _ => Display::Block,
+        "table" | "table-row" | "table-caption" | "table-row-group"
+        | "table-header-group" | "table-footer-group" | "block" | "flex"
+        | "grid" | "flow-root" => Some(Display::Block),
+        "contents" | "initial" | "ruby" => Some(Display::Inline),
+        value if value.starts_with("inline") => Some(Display::Inline),
+        "table-cell" => Some(Display::Cell),
+        "list-item" => Some(Display::Item),
+        "none" => Some(Display::None),
+        _ => None,
     }
 }
 

@@ -20,6 +20,8 @@ use crate::book::Fault;
 const MOST: u64 = 32 << 20;
 /// The most that is unpacked of all, however often each is read, in bytes.
 const ALL: u64 = 256 << 20;
+/// How much of a file its start is, in bytes.
+const FIRST: u64 = 64 << 10;
 /// What the list of files ends with, its length, and the longest remark
 /// that may follow it.
 const END: &[u8] = b"PK\x05\x06";
@@ -90,9 +92,24 @@ impl<'a> Archive<'a> {
     /// What file `name` holds; nothing if it is not there, cannot be
     /// unpacked, or is too large.
     pub(crate) fn read(&mut self, name: &str) -> Option<Vec<u8>> {
+        let (held, whole) = self.unpacked(name, MOST)?;
+        let mut sum = Crc::new();
+        sum.update(&held);
+        let sound = whole && sum.sum() == self.files.get(name)?.sum;
+        sound.then_some(held)
+    }
+
+    /// What file `name` starts with, whole if it is short.
+    pub(crate) fn start(&mut self, name: &str) -> Option<Vec<u8>> {
+        Some(self.unpacked(name, FIRST)?.0)
+    }
+
+    /// At most `most` bytes of what file `name` holds, from its start, and
+    /// whether that is all.
+    fn unpacked(&mut self, name: &str, most: u64) -> Option<(Vec<u8>, bool)> {
         let file = *self.files.get(name)?;
         let packed = file.within(self.bytes)?;
-        let most = MOST.min(self.left);
+        let most = most.min(self.left);
         let mut held = Vec::new();
         let read = match file.way {
             0 => packed
@@ -103,12 +120,10 @@ impl<'a> Archive<'a> {
                 .read_to_end(&mut held),
             _ => return None,
         };
-        let size = held.len() as u64;
-        self.left -= size.min(most);
-        let mut sum = Crc::new();
-        sum.update(&held);
-        let whole = read.is_ok() && size <= most && sum.sum() == file.sum;
-        whole.then_some(held)
+        let whole = read.is_ok() && held.len() as u64 <= most;
+        held.truncate(most as usize);
+        self.left -= held.len() as u64;
+        Some((held, whole))
     }
 }
 
@@ -174,6 +189,7 @@ mod test {
         assert_eq!(archive.read("a/b.txt").unwrap(), b"held");
         assert_eq!(archive.read("c").unwrap(), b"");
         assert_eq!(archive.read("../a/b.txt"), None);
+        assert_eq!(archive.start("a/b.txt").unwrap(), b"held");
         let remarked = [&bytes[..], b"a remark"].concat();
         let mut archive = Archive::open(&remarked).unwrap();
         assert!(archive.read("c").is_some());
@@ -191,6 +207,14 @@ mod test {
             .filter(|_| archive.read("fits").is_some())
             .count();
         assert!(again < 8, "nor again and again: {again}");
+        let mut archive = Archive::open(&bytes).unwrap();
+        let starts = (0..100).filter_map(|_| archive.start("bomb"));
+        assert!(
+            starts
+                .map(|start| start.len())
+                .all(|size| size == FIRST as usize)
+        );
+        assert!(archive.read("fits").is_some(), "they cost little");
     }
 
     #[test]

@@ -50,9 +50,21 @@ pub fn decoded(bytes: &[u8]) -> String {
     }
 }
 
-/// The character HTML calls `name`, XML's own five left out.
+/// The character HTML calls `name`, XML's own five left out; and, as every
+/// browser has it, the one Windows-1252 has where `name` is a number that
+/// Unicode has no letter for.
 pub fn letter(name: &str) -> Option<char> {
     static LETTERS: OnceLock<HashMap<&str, char>> = OnceLock::new();
+    if let Some(number) = name.strip_prefix('#') {
+        let code = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => u8::from_str_radix(hex, 16),
+            None => number.parse(),
+        };
+        return code
+            .ok()
+            .filter(|code| (0x80..=0x9f).contains(code))
+            .map(|code| western(&code));
+    }
     LETTERS
         .get_or_init(|| {
             NAMES

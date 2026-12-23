@@ -140,10 +140,7 @@ impl Tome {
                 .collect();
             let plates: HashMap<String, (u32, u32)> = paths
                 .into_iter()
-                .filter_map(|path| {
-                    let size = plate::size(&epub.file(path)?)?;
-                    Some((path.to_owned(), size))
-                })
+                .filter_map(|path| Some((path.to_owned(), epub.size(path)?)))
                 .collect();
             Read {
                 english: epub.speaks("en"),

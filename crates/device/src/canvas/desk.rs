@@ -252,13 +252,13 @@ impl Desk {
     }
 
     /// Starts new questions with `asks`, as Settings now say, and so the one
-    /// being written, unless something else was chosen for that.
+    /// being written, or to be written next, unless something else was chosen
+    /// for that.
     pub(crate) fn ask(&mut self, asks: Params) {
-        let chosen = self.kit.cut != self.params();
-        self.asks = asks;
-        if !chosen {
-            self.kit.cut = self.params();
+        if self.kit.cut == self.asks {
+            self.kit.cut = asks;
         }
+        self.asks = asks;
     }
 
     /// Sets the text of answers in `size` from now on.
@@ -327,7 +327,7 @@ impl Desk {
             note,
             ..Sheet::default()
         };
-        self.kit.cut = self.params();
+        self.kit.cut = self.asks;
         Some(())
     }
 
@@ -366,7 +366,7 @@ impl Desk {
             note,
             ..Sheet::default()
         };
-        self.kit.cut = self.params();
+        self.kit.cut = self.asks;
         meta
     }
 
@@ -562,7 +562,7 @@ impl Desk {
         let shows = self
             .sheet
             .beneath()
-            .shows(note.doc(), owner);
+            .shows(note.doc(), (owner, shape.bounds()));
         let some = shows || !glyphs.is_empty();
         some.then_some(Selection {
             passage: None,
@@ -1175,6 +1175,13 @@ impl Desk {
         self.sheet.paging()
     }
 
+    /// What the next paste places.
+    #[cfg(test)]
+    pub(crate) fn taken(&self) -> Option<&Tree> {
+        let (_, entry) = self.buffer.chosen()?;
+        Some(&entry.tree)
+    }
+
     /// Locks the note, as Lock in the library would.
     #[cfg(test)]
     pub(crate) fn lock(&mut self) {
@@ -1325,6 +1332,11 @@ impl Desk {
         left(self.sheet.note.doc())
             .flat_map(Applet::values)
             .collect()
+    }
+
+    /// Whether `things` is how what those are of is, as far as it knows.
+    pub(crate) fn knows(&self, things: &Things) -> bool {
+        self.things == *things
     }
 
     /// Takes `things` as how what those are of is.

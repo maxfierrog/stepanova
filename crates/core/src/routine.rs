@@ -81,14 +81,22 @@ impl Routine {
         format!("{}, {}", days(self.days), joined(&times))
     }
 
-    /// The ticket of its run for `device` due at `due`, in seconds since
-    /// 1970: the same however often it is made, so it runs once.
-    pub fn ticket(&self, device: DeviceID, due: i64) -> Hash {
+    /// Whether it runs when `other` does, and for the same tablet.
+    pub fn keeps(&self, other: &Routine) -> bool {
+        (self.id, self.on, self.days, &self.times)
+            == (other.id, other.on, other.days, &other.times)
+    }
+
+    /// The ticket of its run for `device` at minute `minute` of day `day`,
+    /// counted since 1970 on the tablet's clock: the same however often it is
+    /// made, and wherever the tablet is taken meanwhile, so it runs once.
+    pub fn ticket(&self, device: DeviceID, (day, minute): (i64, u16)) -> Hash {
         let mut w = Writer::new();
         w.str("routine");
         w.raw(device.bytes());
         w.uint(self.id.into());
-        w.raw(&due.to_le_bytes());
+        w.raw(&day.to_le_bytes());
+        w.uint(minute.into());
         Hash::of(&w.finish())
     }
 }
@@ -205,12 +213,21 @@ mod test {
             ..news.clone()
         };
         assert_eq!(
-            news.ticket(one, 60),
-            same.ticket(one, 60),
+            news.ticket(one, (1, 60)),
+            same.ticket(one, (1, 60)),
             "reworded"
         );
-        assert_ne!(news.ticket(one, 60), news.ticket(one, 120));
-        assert_ne!(news.ticket(one, 60), news.ticket(two, 60));
-        assert_ne!(news.ticket(one, 60), other.ticket(one, 60));
+        assert_ne!(
+            news.ticket(one, (1, 60)),
+            news.ticket(one, (1, 120))
+        );
+        assert_ne!(
+            news.ticket(one, (1, 60)),
+            news.ticket(two, (1, 60))
+        );
+        assert_ne!(
+            news.ticket(one, (1, 60)),
+            other.ticket(one, (1, 60))
+        );
     }
 }

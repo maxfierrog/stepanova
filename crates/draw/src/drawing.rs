@@ -11,6 +11,7 @@ use svgtypes::SimplePathSegment;
 use svgtypes::SimplifyingPathParser;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
+use tiny_skia::Mask;
 use tiny_skia::Paint;
 use tiny_skia::Path;
 use tiny_skia::PathBuilder;
@@ -24,6 +25,10 @@ use tiny_skia::Transform;
 
 /// How many parts of a point a coordinate is written in.
 const FINE: f32 = 1000.0;
+/// How far out of a drawing's sides a shape may reach before it is cut
+/// there, in points: as a line along one does, or a slanted letter of a
+/// formula.
+const OVER: f32 = 4.0;
 /// What says that a path is filled only where it does not cross itself.
 const EVEN: &str = " fill-rule=\"evenodd\"";
 /// The colour of a shape that says none.
@@ -87,7 +92,8 @@ impl Drawing {
     }
 
     /// Paints it on `out`, where `at` takes its points to: once, and as
-    /// often as `again` says.
+    /// often as `again` says. What reaches out of one that is there only once
+    /// is left out.
     pub fn paint(&self, out: &mut PixmapMut, at: Transform, again: Again) {
         let room =
             Rect::from_xywh(0.0, 0.0, out.width() as f32, out.height() as f32);
@@ -117,11 +123,38 @@ impl Drawing {
         .for_each(|(column, row)| {
             let by = (column as f32 * wide, row as f32 * tall);
             let at = at.pre_translate(by.0, by.1);
+            let edge = self.edge((out.width(), out.height()), at, again);
             self.shapes
                 .iter()
                 .filter(|shape| shape.meets(&shown, by))
-                .for_each(|shape| shape.paint(out, at));
+                .for_each(|shape| shape.paint(out, at, edge.as_ref()));
         });
+    }
+
+    /// What of a picture of `size` it may be painted on, `at` taking its
+    /// points there, if not all: it is there once, as `again` says, and some
+    /// of it reaches out of its sides.
+    fn edge(
+        &self,
+        size: (u32, u32),
+        at: Transform,
+        again: Again,
+    ) -> Option<Mask> {
+        let own = Rect::from_xywh(0.0, 0.0, self.size.0, self.size.1)?;
+        let out = |shape: &Shape| {
+            let bounds = shape.path.bounds();
+            bounds.left() < -OVER
+                || bounds.top() < -OVER
+                || bounds.right() > own.right() + OVER
+                || bounds.bottom() > own.bottom() + OVER
+        };
+        if again != Again::Never || !self.shapes.iter().any(out) {
+            return None;
+        }
+        let mut mask = Mask::new(size.0, size.1)?;
+        let own = PathBuilder::from_rect(own);
+        mask.fill_path(&own, FillRule::Winding, true, at);
+        Some(mask)
     }
 }
 
@@ -160,14 +193,16 @@ impl Shape {
             && bounds.bottom() + by.1 >= area.top()
     }
 
-    fn paint(&self, out: &mut PixmapMut, at: Transform) {
+    /// Paints it on `out`, where `at` takes its points to, and where `edge`
+    /// lets it.
+    fn paint(&self, out: &mut PixmapMut, at: Transform, edge: Option<&Mask>) {
         let [b, g, r, _] = self.rgb.to_le_bytes();
         let mut paint = Paint {
             anti_alias: true,
             ..Paint::default()
         };
         paint.set_color(Color::from_rgba8(r, g, b, 255));
-        out.fill_path(&self.path, &paint, self.rule, at, None);
+        out.fill_path(&self.path, &paint, self.rule, at, edge);
     }
 }
 
@@ -322,6 +357,32 @@ mod test {
             .into_iter()
             .for_each(|y| assert_eq!(below(12, y), 0x80, "at {y}"));
         assert_eq!(below(50, 165), 0);
+    }
+
+    #[test]
+    fn what_reaches_out_of_it_is_cut_at_its_sides() {
+        let bar = |d| Drawing {
+            shapes: vec![Shape {
+                rule: FillRule::Winding,
+                path: path(d).unwrap(),
+                rgb: 0,
+            }],
+            ..drawing()
+        };
+        let shown = |drawing: Drawing, again| {
+            let mut sheet = Pixmap::new(200, 100).unwrap();
+            sheet.fill(Color::WHITE);
+            let at = Transform::from_translate(20.0, 20.0);
+            drawing.paint(&mut sheet.as_mut(), at, again);
+            move |x, y| sheet.pixel(x, y).unwrap().red()
+        };
+        let long = shown(bar("M-90 10H190V30H-90Z"), Again::Never);
+        assert_eq!((long(25, 40), long(115, 40)), (0, 0));
+        assert_eq!((long(15, 40), long(125, 40)), (255, 255));
+        let near = shown(bar("M-3 10H50V30H-3Z"), Again::Never);
+        assert_eq!(near(18, 40), 0, "hardly out");
+        let paper = shown(bar("M-90 10H190V30H-90Z"), Again::Below);
+        assert_eq!(paper(125, 40), 0);
     }
 
     #[test]

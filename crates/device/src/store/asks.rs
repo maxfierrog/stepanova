@@ -13,6 +13,7 @@
 
 use anyhow::Result;
 use std::collections::BTreeSet;
+use std::mem;
 use std::time::Duration;
 
 use stepanova_core::codec::open;
@@ -34,6 +35,7 @@ use stepanova_core::session::Turn;
 use stepanova_core::version::Head;
 
 use crate::os::clock;
+use crate::os::log::say;
 use crate::store::docs::Store;
 
 /* CONSTANTS */
@@ -87,7 +89,8 @@ impl Store {
     }
 
     /// The questions listed, to ask and to take back: but for those of a
-    /// routine whose session is on the server alone, which wait for it.
+    /// routine whose session is on the server alone, which wait for it to
+    /// come back, as [`Store::wanted`] has it.
     pub(crate) fn questions(&self) -> Result<Questions> {
         let here = |doc: DocID| {
             self.entry(doc)
@@ -220,6 +223,26 @@ impl Store {
         let mut cancelling = self.listed(CANCELLING, Hash::parse)?;
         cancelling.retain(|kept| *kept != ticket);
         self.list(CANCELLING, &cancelling)
+    }
+
+    /// Drops what is answered in sessions all saved from the questions. Until
+    /// they are, the tablet stopping would lose the answers, which are then
+    /// asked for again.
+    pub(super) fn acquit(&mut self) {
+        let (kept, saved) = mem::take(&mut self.answered)
+            .into_iter()
+            .partition(|(doc, _)| {
+                self.unsaved.contains_key(doc) || self.blocked.contains_key(doc)
+            });
+        let saved: Vec<(DocID, Hash)> = saved;
+        self.answered = kept;
+        saved
+            .into_iter()
+            .for_each(|(doc, ticket)| {
+                if let Err(e) = self.roomy(|store| store.taken(ticket)) {
+                    say!("store: {doc} still awaits {ticket}: {e:#}");
+                }
+            });
     }
 
     /// Lists each of `turns` of session `doc` as it now stands: awaiting

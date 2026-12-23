@@ -33,6 +33,7 @@ use usvg::PaintOrder;
 use usvg::Resolvers;
 use usvg::Stroke;
 use usvg::Tree;
+use usvg::roxmltree::Document;
 
 /* CONSTANTS */
 
@@ -42,6 +43,13 @@ const FINE: f32 = 8.0;
 const DASH: f32 = 0.5;
 /// The most shapes one has.
 const SHAPES: usize = 50_000;
+/// The elements that would be left out unsaid, each with what to do instead.
+const LEFT: [(&str, &str); 3] = [
+    ("foreignObject", "write its text in <text>"),
+    ("clipPath", "end each shape where it is to end"),
+    ("image", "draw plain shapes"),
+];
+const UNREAD: &str = "It is no SVG that can be read";
 /// The faces text is set in, in the order they are looked in for a
 /// character.
 const FACES: [&[u8]; 5] = [
@@ -59,6 +67,21 @@ struct Type;
 
 /* IMPLEMENTATIONS */
 
+/// What `svg`, as someone wrote it, draws, as [`plain`] has it, or why it
+/// cannot be: also where something of it would be left out unsaid.
+pub(crate) fn whole(svg: &str) -> Result<Drawing> {
+    let doc = Document::parse(svg).context(UNREAD)?;
+    let left = doc.descendants().find_map(|node| {
+        let name = node.tag_name().name();
+        LEFT.iter()
+            .find(|(left, _)| *left == name)
+    });
+    if let Some((name, instead)) = left {
+        bail!("It has <{name}>, which is not drawn: {instead}.");
+    }
+    plain(svg)
+}
+
 /// What `svg` draws, in plain shapes, or why it cannot be: one of its units
 /// is a point.
 pub(crate) fn plain(svg: &str) -> Result<Drawing> {
@@ -74,8 +97,7 @@ pub(crate) fn plain(svg: &str) -> Result<Drawing> {
         },
         font: &Type,
     };
-    let tree = Tree::from_str(svg, &options, &resolvers)
-        .context("It is no SVG that can be read")?;
+    let tree = Tree::from_str(svg, &options, &resolvers).context(UNREAD)?;
     let mut shapes = Vec::new();
     group(tree.root(), 1.0, &mut shapes)?;
     let size = (tree.size().width(), tree.size().height());
@@ -375,5 +397,24 @@ mod test {
         let image = "<image href=\"/etc/hosts\" width=\"9\" height=\"9\"/>";
         let looked = plain(&svg((9, 9), image));
         assert!(looked.is_ok_and(|drawing| drawing.shapes.is_empty()));
+    }
+
+    #[test]
+    fn what_would_be_left_out_unsaid_is_refused() {
+        let why = |inside: &str| {
+            let inside = format!("<rect width=\"9\" height=\"9\"/>{inside}");
+            let drawn = whole(&svg((100, 50), &inside));
+            drawn
+                .err()
+                .map(|why| format!("{why:#}"))
+                .unwrap_or_default()
+        };
+        let clip = "<clipPath id=\"c\"><circle r=\"9\"/></clipPath>";
+        assert!(why(clip).contains("<clipPath>"), "{}", why(clip));
+        assert!(why("<image href=\"a.png\"/>").contains("<image>"));
+        let words = "<foreignObject><p>Hello</p></foreignObject>";
+        assert!(why(words).contains("<text>"));
+        assert_eq!(why("<text y=\"30\">&lt;image&gt;</text>"), "");
+        assert!(whole("<svg").is_err());
     }
 }

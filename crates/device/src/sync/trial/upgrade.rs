@@ -13,11 +13,31 @@
 
 use super::*;
 
+use std::cell::Cell;
 use std::sync::LazyLock;
 
+use stepanova_core::applet::Applet;
+use stepanova_core::applet::Control;
+use stepanova_core::applet::Look;
+use stepanova_core::applet::Part;
+use stepanova_core::applet::State;
+use stepanova_core::applet::Value;
+use stepanova_core::backdrop::Again;
+use stepanova_core::backdrop::Backdrop;
 use stepanova_core::codec::REVISION;
+use stepanova_core::config::Piece;
+use stepanova_core::geom::Sp;
 use stepanova_core::meta::Home;
+use stepanova_core::profile::Docked;
+use stepanova_core::profile::Preset;
 use stepanova_core::profile::Size;
+use stepanova_core::richtext::Block;
+use stepanova_core::richtext::Figure;
+use stepanova_core::routine::Routine;
+use stepanova_core::session;
+use stepanova_core::session::Answer;
+use stepanova_core::session::Params;
+use stepanova_core::session::Reply;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use stepanova_core::wire::JobState;
@@ -48,6 +68,13 @@ const LEFT: [&str; 8] = [
     "Plain",
     "Unloaded",
 ];
+/// The documents that hold what came with revision 30, which older stores
+/// do not have.
+const NOVEL: [&str; 2] = ["Briefed", "Weekly"];
+/// A drawing, in a note and in an answer.
+const DRAWN: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+                     viewBox=\"0 0 60 10\"><path d=\"M0 4H60V6H0Z\" \
+                     fill=\"#808080\"/></svg>";
 
 /// Where the files are.
 fn shelf() -> PathBuf {
@@ -164,6 +191,7 @@ fn filled(root: &Path) {
         seq: 1,
     };
     one.tasks.send(written).unwrap();
+    let briefed = novel(&one);
     let (asked, _) = asking(&one.tasks);
     one.title(asked.doc, "Asked");
     until(|| answered(&one).then_some(()));
@@ -179,12 +207,126 @@ fn filled(root: &Path) {
     let mut set = Profile::default();
     set.settings.answers = Size::Large;
     set.zone = "Europe/Oslo".into();
+    set.uses.insert(edited, 1);
+    set.presets.push(Preset {
+        panels: vec![Docked {
+            items: vec![1, 2],
+            place: Some(500),
+            edge: 3,
+        }],
+        name: "Mine".into(),
+        id: 1,
+    });
+    set.routines.push(Routine {
+        on: Some(one.mirror.device),
+        params: Params::default(),
+        times: vec![7 * 60],
+        title: "News".into(),
+        words: "What is new?".into(),
+        session: briefed,
+        days: 0x7f,
+        id: 2,
+    });
+    set.spent = 2;
     one.tasks
         .send(Task::Profile(set))
         .unwrap();
     [one, two]
         .into_iter()
         .for_each(|tablet| drop(tablet.settled()));
+}
+
+/// Has `tablet` hold a template on printed paper, "Weekly", and a session a
+/// scheduled job answered in, "Briefed", with a drawing and an interactive
+/// bubble, a tap on which is in its journal alone: the session.
+fn novel(tablet: &Tablet) -> DocID {
+    let bytes = DRAWN.as_bytes().to_vec();
+    let drawing = ask(&tablet.tasks, |reply| Task::Put { reply, bytes });
+    let drawing = drawing.unwrap().unwrap();
+    let create = |doc, title: &str, held: &Doc| {
+        let mut meta = Meta::new(title.into(), Stamp(1));
+        meta.hidden = held.tree().body == Body::Canvas;
+        if meta.hidden {
+            meta.work.tags = vec!["Template".into()];
+        }
+        let task = Task::Create {
+            next: held.next(),
+            tree: held.tree(),
+            meta,
+            doc,
+        };
+        tablet.tasks.send(task).unwrap();
+    };
+    let paper = Backdrop {
+        again: Again::Below,
+        source: drawing,
+        drawing,
+    };
+    let mut weekly = Doc::new(Body::Canvas);
+    let printed = Tree::leaf(GlyphID(1), Body::Backdrop(paper));
+    let printed = Edit::insert(GlyphID::ROOT, 0, printed);
+    weekly.apply(&printed).unwrap();
+    create(fresh(), "Weekly", &weekly);
+    let state = |label: &str, own, size| State {
+        says: vec![
+            Value::Own(0, own),
+            Value::Config(Piece::Answers(size)),
+        ],
+        label: label.into(),
+    };
+    let control = Control {
+        states: vec![
+            state("Small", 0, Size::Small),
+            state("Large", 1, Size::Large),
+        ],
+        label: "Answers".into(),
+        look: Look::Choice,
+    };
+    let applet = Applet {
+        parts: vec![Part::Control(control)],
+        own: vec![0],
+    };
+    let figure = Figure {
+        object: drawing,
+        height: Sp(100),
+        width: Sp(600),
+    };
+    let answer = Answer {
+        reply: Reply {
+            blocks: vec![Block::Image(figure)],
+            source: "A drawing.".into(),
+        },
+        applets: vec![applet.clone()],
+        label: "model".into(),
+        context: drawing,
+    };
+    let mut briefed = session::new(Sp(1 << 24));
+    let given = session::deliver(&briefed, answer).unwrap();
+    briefed.apply(&given).unwrap();
+    let doc = fresh();
+    create(doc, "Briefed", &briefed);
+    let tapped = Edit::Set {
+        body: Body::Applet(Box::new(applet.put(&[Value::Own(0, 1)]))),
+        id: bubble(&briefed),
+    };
+    briefed.apply(&tapped).unwrap();
+    let tapped = Task::Journal {
+        edit: tapped,
+        seq: 1,
+        doc,
+    };
+    tablet.tasks.send(tapped).unwrap();
+    doc
+}
+
+/// The interactive bubble in session `doc`.
+fn bubble(doc: &Doc) -> GlyphID {
+    doc.kids(GlyphID::ROOT)
+        .iter()
+        .flat_map(|turn| doc.kids(*turn))
+        .copied()
+        .find(|id| matches!(doc.body(*id), Some(Body::Applet(_))))
+        .unwrap()
 }
 
 /// What [`filled`] leaves, as a file of `older` holds it.
@@ -261,9 +403,11 @@ fn titled(tablet: &Tablet) -> BTreeMap<String, (DocID, Meta)> {
         .collect()
 }
 
+/// The titles of what `tablet` has, but for [`NOVEL`].
 fn titles(tablet: &Tablet) -> Vec<String> {
     titled(tablet)
         .into_keys()
+        .filter(|title| !NOVEL.contains(&title.as_str()))
         .collect()
 }
 
@@ -336,6 +480,45 @@ fn an_older_store_opens_with_all_that_was_written_in_it() {
 }
 
 #[test]
+fn what_came_with_the_last_revisions_is_read_in_this_one() {
+    let read = Cell::new(0);
+    upgraded(|_, [one, _]| {
+        if !titled(one).contains_key("Briefed") {
+            return;
+        }
+        read.set(read.get() + 1);
+        let profile = profile(one);
+        assert_eq!(profile.presets[0].name, "Mine");
+        assert_eq!(profile.uses.len(), 1);
+        let job = &profile.routines[0];
+        assert_eq!(
+            (&*job.title, job.on),
+            ("News", Some(one.mirror.device))
+        );
+        let briefed = content(one, "Briefed");
+        assert_eq!(titled(one)["Briefed"].0, job.session);
+        let Some(Body::Applet(applet)) = briefed.body(bubble(&briefed)) else {
+            panic!("a bubble");
+        };
+        assert_eq!(
+            applet.own,
+            [1],
+            "tapped, which is in the journal alone"
+        );
+        let weekly = content(one, "Weekly");
+        let paper = weekly.body(weekly.kids(GlyphID::ROOT)[0]);
+        let Some(Body::Backdrop(paper)) = paper else {
+            panic!("printed paper");
+        };
+        assert_eq!(paper.again, Again::Below);
+    });
+    assert!(
+        read.get() > 1,
+        "in the last one kept, and in this"
+    );
+}
+
+#[test]
 fn a_question_an_older_build_asked_is_answered_in_this_one() {
     upgraded(|_, [one, _]| assert!(answered(one)));
 }
@@ -361,11 +544,13 @@ fn older_tablets_come_to_agree_whichever_syncs_first() {
                     });
                 one.want(titled(one)["Unloaded"].0);
                 assert!(one.synced());
-                LEFT.into_iter().for_each(|title| {
-                    let [here, there] =
-                        [one, two].map(|tablet| content(tablet, title).tree());
-                    assert_eq!(here, there, "{title}");
-                });
+                titled(one)
+                    .into_keys()
+                    .for_each(|title| {
+                        let [here, there] = [one, two]
+                            .map(|tablet| content(tablet, &title).tree());
+                        assert_eq!(here, there, "{title}");
+                    });
                 let line = Line::Config(one.mirror.device);
                 let (_, latest) = far
                     .latest(line)

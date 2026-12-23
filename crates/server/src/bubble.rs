@@ -38,9 +38,12 @@ use crate::Service;
 use crate::jobs::Job;
 use crate::settings;
 use crate::shelf::clipped;
+use crate::tools::Kind;
+use crate::tools::fits;
 use crate::tools::identified;
 use crate::tools::said;
 use crate::tools::word;
+use crate::work::TAKES;
 use crate::work::facts;
 
 /* CONSTANTS */
@@ -60,6 +63,19 @@ const LOOKS: [(&str, Look); 5] = [
     ("slider", Look::Slider),
     ("check", Look::Check),
 ];
+/// What each kind of part says.
+const SAYS: [Kind; 8] = [
+    ("text", &[]),
+    ("row", &[]),
+    ("when", &["parts"]),
+    ("button", &["set", "name"]),
+    ("switch", &["set", "name", "start"]),
+    ("check", &["set", "name", "start"]),
+    ("choice", &["options", "name", "start"]),
+    ("slider", &["options", "name", "start"]),
+];
+/// What an option says.
+const OPTION: [Kind; 1] = [("label", &["set"])];
 
 /* STRUCTURES */
 
@@ -182,6 +198,7 @@ impl Composer<'_> {
         if self.parts > PARTS {
             bail!("A bubble has at most {PARTS} parts.");
         }
+        fits(given, &SAYS)?;
         if let Some(text) = said(given, "text") {
             let text = self.job.placed(text);
             return Ok(Part::Text(self.service.set(&text, true)?));
@@ -257,6 +274,7 @@ impl Composer<'_> {
                 options
                     .iter()
                     .map(|option| {
+                        fits(option, &OPTION)?;
                         let name = said(option, "label")
                             .or(option.as_str())
                             .context("Each option needs a label.")?;
@@ -277,9 +295,8 @@ impl Composer<'_> {
                     Some(_) => "Undo",
                     None => "Back",
                 };
-                let back = said(given, "back").unwrap_or(back);
                 vec![
-                    (clipped(back, LABEL), &nothing),
+                    (back.to_owned(), &nothing),
                     (label.clone(), &given["set"]),
                 ]
             },
@@ -491,6 +508,7 @@ impl World {
         asker: (DeviceID, DocID),
     ) -> Result<Vec<Value>> {
         let docs = documents(item)?;
+        fits(item, &[("doc", &TAKES), ("docs", &TAKES)])?;
         if docs.is_empty()
             && let Some(value) = self.arrange(item, asker)?
         {
@@ -685,11 +703,13 @@ pub(crate) mod test {
     use tempfile::TempDir;
     use tempfile::tempdir;
 
+    use crate::tools::test::spells;
     use crate::tools::test::tells;
 
     #[test]
     fn the_agent_is_told_every_control_there_is() {
         assert!(tells("bubble", &LOOKS));
+        assert!(spells("bubble", &SAYS) && spells("bubble", &OPTION));
         assert!(!tells("bubble", &[("lever", Look::Button)]));
     }
 
@@ -935,7 +955,19 @@ pub(crate) mod test {
             ),
             (
                 set(json!([{ "doc": id, "owner": "me" }])),
+                "does not go with \"doc\"",
+            ),
+            (
+                set(json!([{ "owner": "me" }])),
                 "nothing of a document",
+            ),
+            (
+                json!([{ "switch": "Large", "sets": [] }]),
+                "\"sets\" does not go with \"switch\", only set, name, start",
+            ),
+            (
+                json!([{ "text": "Words.", "name": "it" }]),
+                "\"name\" does not go with \"text\", nor does anything",
             ),
             (
                 set(json!([{ "doc": none, "tag": "New" }])),

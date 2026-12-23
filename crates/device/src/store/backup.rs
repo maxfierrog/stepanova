@@ -294,7 +294,9 @@ impl Store {
                 let here = meta.home == Home::Device;
                 self.refs(*doc)
                     .map_or(here, |refs| {
-                        let held = refs.base == Some(refs.head);
+                        let held = refs
+                            .base
+                            .is_none_or(|base| base == refs.head);
                         (here || held) && owes(&refs, meta)
                     })
             })
@@ -466,10 +468,16 @@ impl Store {
         Ok(Some(meta))
     }
 
-    /// Records that the server, whose news then ended with item `heard`,
-    /// took the deletion of `doc`.
-    pub(crate) fn forget(&self, doc: DocID, heard: NewsID) -> Result<()> {
-        self.hear(heard)?;
+    /// Records that the server, whose news then ended with item `heard`, if
+    /// it has any, took the deletion of `doc`.
+    pub(crate) fn forget(
+        &self,
+        doc: DocID,
+        heard: Option<NewsID>,
+    ) -> Result<()> {
+        heard
+            .into_iter()
+            .try_for_each(|heard| self.hear(heard))?;
         self.deleting(doc, None)
     }
 
@@ -574,7 +582,8 @@ impl Store {
     /// latest and every unsent version's checkpoint, tree, and the files
     /// that tree names, but for a version whose checkpoint is not here. Of a
     /// document whose content is on the server
-    /// alone, only the entry. Nothing if the server has everything, or if
+    /// alone, only the entry, and the checkpoint it took, in case it no
+    /// longer lists it. Nothing if the server has everything, or if
     /// it is not known to hold that content, as after it changed; nor if
     /// there is no such document, as once it is deleted. Sweeps leave all of
     /// it alone until that is recorded, or another document seen to.
@@ -586,7 +595,10 @@ impl Store {
         let refs = self.connected(doc)?;
         let meta = self.entry(doc)?;
         let away = meta.home != Home::Device;
-        let lost = away && refs.base != Some(refs.head);
+        let lost = away
+            && refs
+                .base
+                .is_some_and(|base| base != refs.head);
         if !owes(&refs, &meta) || lost {
             return Ok(None);
         }
@@ -604,6 +616,9 @@ impl Store {
             true => Vec::new(),
         };
         if !away {
+            if refs.base.is_none() {
+                self.point(doc, &refs.clone().sent())?;
+            }
             hashes.extend(self.shown(refs.head)?);
             let named = mints
                 .iter()

@@ -156,6 +156,12 @@ const RECENT: usize = 6;
 const REST: Duration = Duration::from_millis(800);
 /// The longest the pen is taken to be down with no word of its lift.
 const HOLD: Duration = Duration::from_secs(30);
+/// How long after a finger last did something it is taken to rest, and to be
+/// done, though it is on the screen still.
+const HAND: Duration = Duration::from_secs(2);
+/// How soon after a tap another at its place, and how close to it, is taken
+/// for the same one made twice.
+const TWICE: (Duration, f64) = (Duration::from_millis(700), 40.0);
 
 /* TYPE ALIASES */
 
@@ -224,11 +230,15 @@ pub(crate) struct App {
     after: Option<After>,
     asleep: Option<Arc<AtomicBool>>,
     awaited: Option<Awaited>,
-    /// Answers to the open session, until the pen rests.
+    /// What moves the page on view, until nothing touches it.
     late: Vec<Report>,
+    /// Whether a bubble on it shows how things were, until then too.
+    behind: bool,
+    /// Where and when a tap last changed what another would take back.
+    flipped: Option<(Point, Instant)>,
     picker: Picker,
-    /// Whether a finger is on the screen.
-    touched: bool,
+    /// Until when a finger on the screen is taken to be doing something.
+    touched: Option<Instant>,
     /// When the pen is at rest from.
     rests: Instant,
     lock: Option<Lock>,
@@ -312,7 +322,9 @@ impl App {
             rests: Instant::now(),
             picker: Picker::default(),
             late: Vec::new(),
-            touched: false,
+            behind: false,
+            flipped: None,
+            touched: None,
             asleep: None,
             awaited: None,
             guard: Guard::default(),
@@ -397,7 +409,7 @@ impl App {
             }
         }
         self.shelf.name(&self.ports);
-        self.rests = Instant::now();
+        (self.rests, self.touched) = (Instant::now(), None);
         let late = mem::take(&mut self.late);
         late.into_iter()
             .for_each(|report| {
@@ -439,8 +451,7 @@ impl App {
             .quick
             .then(|| Instant::now() + clock::turn());
         let owed = self.owed().map(|_| Instant::now());
-        let late = !self.late.is_empty() && !self.touched;
-        let late = late.then_some(self.rests);
+        let late = self.waits().then(|| self.stills());
         let deadline = [
             Some(poll),
             late,
@@ -470,11 +481,11 @@ impl App {
             .flatten()
     }
 
-    /// Does what is due: answers once the pen rests, fresh readings once
-    /// they are stale, or once the shown clock has turned, how long a
-    /// question has waited, and a checkpoint after a quiet minute.
+    /// Does what is due: what moves the page once nothing touches it, fresh
+    /// readings once they are stale, or once the shown clock has turned, how
+    /// long a question has waited, and a checkpoint after a quiet minute.
     fn due(&mut self) {
-        if !self.late.is_empty() && self.still() {
+        if self.waits() && self.still() {
             let late = mem::take(&mut self.late);
             self.step(late);
         }
@@ -655,6 +666,10 @@ impl App {
         if self.shelf.undoable() && self.moves(&report) {
             self.forget();
         }
+        if self.shifts(&report) && !self.still() {
+            self.late.push(report);
+            return None;
+        }
         match report {
             Report::Down(leaf) => {
                 self.strays = leaf != self.leaf;
@@ -740,18 +755,12 @@ impl App {
                     .as_ref()
                     .is_some_and(cited);
                 match waits && !self.shelf.away(doc) {
-                    true => self.landed(doc, Ok(())),
+                    true => self.report(Report::Landed(doc, Ok(()))),
                     false => self.refile(doc),
                 }
             },
             Report::Landed(doc, landed) => self.landed(doc, landed),
             Report::Gone(doc) => self.gone(doc),
-            Report::Answered(asked, _)
-                if self.desk.holds(asked.doc) && !self.still() =>
-            {
-                self.late.push(report);
-                None
-            },
             Report::Answered(asked, state) => self.answered(&asked, state),
             Report::Backing(Asked { doc, turn, .. }, false) => {
                 self.desk.backed((doc, turn));
@@ -844,14 +853,39 @@ impl App {
         }
     }
 
-    /// Whether nothing moves on the page: no pen, and no finger.
-    fn still(&self) -> bool {
-        !self.touched && Instant::now() >= self.rests
+    /// Whether `report` moves the page on view, or puts another there, which
+    /// nothing may under a pen or a finger.
+    fn shifts(&self, report: &Report) -> bool {
+        match report {
+            Report::Landed(doc, Ok(())) => self
+                .awaited
+                .as_ref()
+                .is_some_and(|awaited| awaited.waits(*doc)),
+            Report::Answered(asked, _) => self.desk.holds(asked.doc),
+            Report::Set(_) => self.view == View::Note,
+            _ => false,
+        }
     }
 
-    /// Takes from `report` whether a finger is on the page, or the pen is
-    /// writing, erasing or placing, or did a moment ago: an answer moves the
-    /// page, which it must not under either. A tap says it is done.
+    /// Whether anything waits until nothing touches the page.
+    fn waits(&self) -> bool {
+        self.behind || !self.late.is_empty()
+    }
+
+    /// Whether nothing touches the page: no pen, and no finger.
+    fn still(&self) -> bool {
+        Instant::now() >= self.stills()
+    }
+
+    /// From when nothing does, unless something touches it again.
+    fn stills(&self) -> Instant {
+        self.touched
+            .map_or(self.rests, |until| until.max(self.rests))
+    }
+
+    /// Takes from `report` whether a finger is doing something on the page,
+    /// or the pen is writing, erasing or placing, or did a moment ago. A tap
+    /// says it is done.
     fn pen(&mut self, report: &Report) {
         match report {
             Report::Input(
@@ -859,7 +893,7 @@ impl App {
                 | Event::Pinching { .. }
                 | Event::Fingers(1..)
                 | Event::Press(_),
-            ) => self.touched = true,
+            ) => self.touched = Some(Instant::now() + HAND),
             Report::Input(
                 Event::Fingers(0)
                 | Event::Pinch { .. }
@@ -868,7 +902,7 @@ impl App {
                 | Event::Tap(_)
                 | Event::Dab(_)
                 | Event::Palm,
-            ) => self.touched = false,
+            ) => self.touched = None,
             _ => {},
         }
         let more = match report {
@@ -918,7 +952,8 @@ impl App {
     /// in the session, or there is none to come.
     fn taken(&self, asked: &Asked) {
         if asked.routine() {
-            self.ports.taken(asked.ticket);
+            self.ports
+                .taken(asked.doc, asked.ticket);
         }
     }
 
@@ -930,8 +965,28 @@ impl App {
         None
     }
 
+    /// A finger tapping at `at`: nothing, if that would only take back what
+    /// a tap there just did, as the screen has yet to show it.
     fn tap(&mut self, at: Point) -> Damage {
-        match self.hit(at)? {
+        let id = self.hit(at)?;
+        let again = |(then, since): (Point, Instant)| {
+            since.elapsed() < TWICE.0 && at.gap(then) <= TWICE.1
+        };
+        let flipped = self.flipped.take();
+        if !flips(id) {
+            return self.touch(id);
+        }
+        if flipped.is_some_and(again) {
+            return None;
+        }
+        let damage = self.touch(id);
+        self.flipped = Some((at, Instant::now()));
+        damage
+    }
+
+    /// Does what `id`, tapped, is for.
+    fn touch(&mut self, id: Id) -> Damage {
+        match id {
             Id::Status => {
                 self.quick ^= true;
                 self.read();
@@ -952,8 +1007,8 @@ impl App {
             Id::Picker(picker::Id::Blank(Band::Session)) => self.session(),
             Id::Picker(picker::Id::Blank(Band::Note)) => self.blank(),
             Id::Picker(picker::Id::Template(doc)) => self.copied(doc),
-            Id::Picker(picker::Id::Turn(band, way)) => {
-                self.picker.turn(band, way);
+            Id::Picker(picker::Id::Turn(band, page)) => {
+                self.picker.turn(band, page);
                 None
             },
             Id::Canvas(id) => {
@@ -1480,6 +1535,7 @@ impl App {
                     .flatten();
                 self.settings.run(id, on);
                 self.keep();
+                self.ports.snapshot();
             },
             panes::Id::Unload(doc) => {
                 let chosen = *self.chosen();
@@ -1561,6 +1617,15 @@ impl App {
         self.desk.ask(now.asks);
         if (now.thumbs, now.answers) != (then.thumbs, then.answers) {
             self.shelf.redraw();
+        }
+        if self.view == View::Note {
+            self.worn = match self.desk.doc() {
+                None => self
+                    .worn
+                    .filter(|preset| self.settings.has(*preset)),
+                Some(doc) => self.settings.worn(doc),
+            };
+            self.dress();
         }
         self.turned(self.felt)
     }
@@ -2057,17 +2122,16 @@ impl App {
             }
             return None;
         }
+        let source = self.shelf.filed(doc)?;
+        let Some(template) = self.ports.look(doc) else {
+            return self.unread(doc.into());
+        };
         self.leave(true);
         self.under = View::Library;
-        let source = self.shelf.filed(doc)?;
         let look = (self.chosen().answers, self.size.0);
         let begun = self
-            .ports
-            .look(doc)
-            .and_then(|template| {
-                self.desk
-                    .copy((&source, &template.doc), look, &self.ports)
-            });
+            .desk
+            .copy((&source, &template.doc), look, &self.ports);
         if begun.is_none() {
             return self.unread(doc.into());
         }
@@ -2336,8 +2400,11 @@ impl App {
             .into_iter()
             .filter_map(|report| self.report(report))
             .collect();
-        self.desk
-            .learn(self.things_of(&self.desk.asks_of()));
+        let things = self.things_of(&self.desk.asks_of());
+        self.behind = !self.desk.knows(&things) && !self.still();
+        if !self.behind {
+            self.desk.learn(things);
+        }
         damage.extend(self.desk.arrange());
         if self.shown() {
             damage.extend(self.desk.beat(self.area()));
@@ -2502,6 +2569,14 @@ fn exit(report: &Report) -> bool {
     }
 }
 
+/// Whether a tap where `id` is changes what another there takes back.
+fn flips(id: Id) -> bool {
+    matches!(
+        id,
+        Id::Canvas(desk::Id::Panel(panels::Id::Prompt) | desk::Id::State(..))
+    )
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -2541,6 +2616,7 @@ mod test {
     use stepanova_core::path::Selector;
     use stepanova_core::portal::Stamped;
     use stepanova_core::profile::Clock;
+    use stepanova_core::profile::Docked;
     use stepanova_core::profile::Hand;
     use stepanova_core::profile::Open;
     use stepanova_core::profile::Size;
@@ -2563,6 +2639,7 @@ mod test {
     use stepanova_core::version::Stamp;
     use stepanova_epub::pack;
     use tempfile::tempdir;
+    use tiny_skia::Pixmap;
 
     use crate::canvas::desk::test::commands;
     use crate::canvas::panels::Item;
@@ -2763,6 +2840,7 @@ mod test {
     fn tap(app: &mut App, id: impl Into<Id>) -> Point {
         let id = id.into();
         let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
+        app.flipped = None;
         act(app, Report::Tap(at));
         at
     }
@@ -3404,6 +3482,7 @@ mod test {
             .house(&[first], Home::Server);
         app.follow(Outcome::Open(first.into(), None));
         assert!(app.awaited.is_some());
+        app.rests = Instant::now();
         act(&mut app, Report::Landed(first, Ok(())));
         assert_eq!(app.desk.doc(), Some(first));
         let strokes = app.desk.len();
@@ -5192,6 +5271,320 @@ mod test {
         assert!(app.late.is_empty());
     }
 
+    /// Goes to the last turn of the session on view.
+    fn last(app: &mut App) {
+        tap(app, panels::Id::Paging(Paging::Last));
+        app.rests = Instant::now();
+    }
+
+    /// Writes a line `y` pixels down the screen, as stroke `seq`.
+    fn write(app: &mut App, seq: u32, y: i32) {
+        let corner = app
+            .told
+            .0
+            .view
+            .sp(Point::new(0, 0));
+        act(app, Report::Stroke(seq, line(y).moved(corner)));
+    }
+
+    /// How the questions waiting in the session on view are asked.
+    fn waiting(app: &App) -> Vec<(Tier, Effort)> {
+        app.ports.flush();
+        let content = app
+            .ports
+            .load(app.desk.doc().unwrap())
+            .unwrap()
+            .doc;
+        let asked = |turn: &GlyphID| match content.turn(*turn) {
+            Some(Turn::Ask(Stage::Pending { cut, .. })) => {
+                Some((cut.params.tier, cut.params.effort))
+            },
+            _ => None,
+        };
+        content
+            .kids(GlyphID::ROOT)
+            .iter()
+            .filter_map(asked)
+            .collect()
+    }
+
+    #[test]
+    fn a_model_chosen_while_an_answer_is_awaited_is_asked_next() {
+        let sent = |away: bool| {
+            let (_dir, mut app, _, done) = asked();
+            let doc = app.desk.doc().unwrap();
+            if away {
+                app.go(View::Library);
+            }
+            app.go(View::Settings);
+            app.reset(vec![Piece::Tier(Tier::Strongest)]);
+            app.go(View::Note);
+            if away {
+                app.open(doc.into());
+            }
+            app.rests = Instant::now();
+            act(&mut app, done);
+            last(&mut app);
+            write(&mut app, 9, 200);
+            tap(&mut app, panels::Id::Prompt);
+            waiting(&app)[0].0
+        };
+        assert_eq!(sent(false), Tier::Strongest);
+        assert_eq!(
+            sent(true),
+            Tier::Strongest,
+            "though it was closed"
+        );
+    }
+
+    #[test]
+    fn what_a_routine_asked_leaves_what_was_written_to_undo() {
+        let (_dir, mut app, _) = answered();
+        let doc = app.desk.doc().unwrap();
+        last(&mut app);
+        write(&mut app, 9, 200);
+        write(&mut app, 10, 400);
+        let count = |app: &App| {
+            let content = app.ports.load(doc).unwrap().doc;
+            let turns = content.kids(GlyphID::ROOT);
+            content
+                .kids(turns[turns.len() - 1])
+                .len()
+        };
+        app.rests = Instant::now();
+        let report = ran(&app, doc, b"monday");
+        act(&mut app, report);
+        assert_eq!(count(&app), 2);
+        tap(&mut app, panels::Id::Undo);
+        assert_eq!(count(&app), 1);
+        tap(&mut app, panels::Id::Undo);
+        assert_eq!(count(&app), 0);
+    }
+
+    #[test]
+    fn a_choice_stays_with_its_ink_as_an_answer_comes_above_it() {
+        let (_dir, mut app, _) = answered();
+        let doc = app.desk.doc().unwrap();
+        last(&mut app);
+        write(&mut app, 9, 500);
+        tap(&mut app, panels::Id::Tool(Tool::Lasso));
+        let around = [
+            (450, 450),
+            (760, 450),
+            (760, 700),
+            (450, 700),
+            (450, 460),
+        ];
+        let corner = app
+            .told
+            .0
+            .view
+            .sp(Point::new(0, 0));
+        let shape = drawn(Width::Thin, &around).moved(corner);
+        act(&mut app, Report::Stroke(10, shape));
+        let before = find(&app, Act::Copy).expect("a menu");
+        app.rests = Instant::now();
+        let report = ran(&app, doc, b"monday");
+        act(&mut app, report);
+        assert_eq!(find(&app, Act::Copy), Some(before));
+    }
+
+    #[test]
+    fn what_a_bubble_puts_on_the_panels_shows_and_lasts() {
+        let (_dir, mut app, _) = answered();
+        let root = app.desk.root();
+        let few = Docked {
+            items: vec![1, 2],
+            place: None,
+            edge: 0,
+        };
+        assert!(shows(&app, panels::Id::Tool(Tool::Lasso)));
+        app.change(&[Value::Config(Piece::Layout(
+            root,
+            Some(vec![few]),
+        ))]);
+        app.step([]);
+        assert!(
+            !shows(&app, panels::Id::Tool(Tool::Lasso)),
+            "at once"
+        );
+        let area = app
+            .desk
+            .framed(Edge::Left, app.size);
+        let (x, y, _, y1) = area
+            .and_then(|area| area.bounds())
+            .unwrap();
+        let from = Point::new(x + 20, (y + y1) / 2);
+        let to = Point::new(from.x, from.y + 200);
+        act(&mut app, Event::Press(from).into());
+        act(&mut app, Event::Dragging { from, to }.into());
+        act(&mut app, Event::Drag { from, to }.into());
+        let kept: usize = app
+            .settings
+            .profile
+            .layouts
+            .iter()
+            .filter(|layout| layout.root == root)
+            .flat_map(|layout| &layout.panels)
+            .map(|panel| panel.items.len())
+            .sum();
+        assert_eq!(kept, 2, "sliding one keeps what the bubble chose");
+    }
+
+    #[test]
+    fn a_hand_left_on_the_screen_holds_nothing_back_for_long() {
+        let (_dir, mut app, _, done) = asked();
+        act(&mut app, Event::Fingers(1).into());
+        act(&mut app, done);
+        app.due();
+        assert_eq!(app.late.len(), 1);
+        assert!(app.stills() <= Instant::now() + HAND);
+        app.touched = Some(Instant::now());
+        app.due();
+        assert!(app.late.is_empty(), "it rests, and moves nothing");
+    }
+
+    /// How many rows of what was last taken are inked in the image of what
+    /// lay under it, 40 across, if there is one.
+    fn printed_rows(app: &App) -> Option<usize> {
+        let entry = app.desk.taken()?;
+        let png = entry.files().first().copied()?;
+        let map = app.ports.media(png)?;
+        let image = Pixmap::decode_png(map.as_ref()).unwrap();
+        let inked = |y: &u32| {
+            image
+                .pixel(40, *y)
+                .is_some_and(|pixel| pixel.red() < 0xf0)
+        };
+        Some(
+            (0..image.height())
+                .filter(inked)
+                .count(),
+        )
+    }
+
+    #[test]
+    fn printed_paper_goes_with_a_link_and_not_under_copied_ink() {
+        let (_dir, mut app, template) = offering();
+        tap(&mut app, picker::Id::Template(template));
+        act(&mut app, Report::Stroke(1, line(600)));
+        tap(&mut app, panels::Id::Tool(Tool::Lasso));
+        let around = |low| {
+            let at = [
+                (400, 60),
+                (900, 60),
+                (900, low),
+                (400, low),
+                (400, 70),
+            ];
+            drawn(Width::Thin, &at)
+        };
+        act(&mut app, Report::Stroke(2, around(700)));
+        tap(&mut app, Act::Copy);
+        assert_eq!(printed_rows(&app), None, "just the ink");
+        act(&mut app, Report::Stroke(3, around(700)));
+        tap(&mut app, Act::Link);
+        assert!(printed_rows(&app).is_some_and(|rows| rows > 100));
+        act(&mut app, Report::Stroke(4, around(500)));
+        assert!(!shows(&app, Act::Delete), "it is not written");
+        tap(&mut app, Act::Copy);
+        assert!(printed_rows(&app).is_some_and(|rows| rows > 60));
+    }
+
+    #[test]
+    fn a_template_that_does_not_read_leaves_what_is_open() {
+        let (dir, mut app, template) = offering();
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let doc = app.desk.doc().unwrap();
+        app.ports.flush();
+        act(&mut app, swiped(Side::Right));
+        let docs = dir.path().join("docs");
+        fs::read_dir(docs.join(template.to_string()))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file() && !path.ends_with("meta"))
+            .for_each(|path| fs::write(path, b"x").unwrap());
+        tap(&mut app, picker::Id::Template(template));
+        act(&mut app, swiped(Side::Left));
+        assert_eq!(
+            (app.view, app.desk.doc()),
+            (View::Note, Some(doc))
+        );
+    }
+
+    /// Taps at `at`, where a tap just did something, as soon after it as a
+    /// finger does, however long the test took over it.
+    fn again(app: &mut App, at: Point) {
+        let (there, _) = app.flipped.unwrap();
+        app.flipped = Some((there, Instant::now()));
+        act(app, Report::Tap(at));
+    }
+
+    #[test]
+    fn a_question_sent_with_two_taps_is_not_called_back() {
+        let (_dir, mut app) = stored();
+        app.session();
+        act(&mut app, Report::Link(Reach::Up));
+        act(&mut app, Report::Stroke(1, line(500)));
+        let at = tap(&mut app, panels::Id::Prompt);
+        again(&mut app, at);
+        assert_eq!(waiting(&app).len(), 1);
+        app.flipped = Some((at, Instant::now() - TWICE.0));
+        act(&mut app, Report::Tap(at));
+        assert!(
+            waiting(&app).is_empty(),
+            "a tap made later is meant"
+        );
+    }
+
+    #[test]
+    fn a_bubble_tapped_twice_stays_changed() {
+        let (_dir, mut app, _, bubble) = bubbled(both);
+        let clock = |app: &App| app.settings.profile.settings.clock;
+        let before = clock(&app);
+        let at = tap(&mut app, desk::Id::State(bubble, (0, 1)));
+        assert_ne!(clock(&app), before);
+        again(&mut app, at);
+        assert_ne!(clock(&app), before);
+    }
+
+    #[test]
+    fn a_bubble_grows_only_once_the_pen_rests() {
+        let (_dir, mut app, note, _) = bubbled(|note| {
+            let tag = Fact::Tag("New".into(), true);
+            let hint = Block::Para(vec![Inline::Text("A hint.".into())]);
+            vec![
+                control(
+                    applet::Look::Switch,
+                    vec![vec![Value::Own(0, 0)], vec![Value::Own(0, 1)]],
+                ),
+                Part::While(
+                    vec![Value::Entry(note, tag)],
+                    vec![Part::Text(vec![hint; 4])],
+                ),
+            ]
+        });
+        last(&mut app);
+        write(&mut app, 9, 300);
+        let at = |app: &App| {
+            let foot = app.desk.foot().unwrap();
+            (foot, app.told.0.view)
+        };
+        let before = at(&app);
+        let mut meta = app.shelf.filed(note).unwrap();
+        meta.work.tags.push("New".into());
+        act(&mut app, Report::Filed(note, Box::new(meta)));
+        assert!(app.waits());
+        assert_eq!(at(&app), before, "not while writing");
+        app.rests = Instant::now();
+        app.due();
+        assert!(!app.waits());
+        let after = at(&app);
+        assert_eq!(after.0, before.0, "the ink stays where it is");
+        assert_ne!(after.1, before.1, "though more is above it");
+    }
+
     /// What a routine asked of session `doc` under `ticket`, answered.
     fn ran(app: &App, doc: DocID, ticket: &[u8]) -> Report {
         let asked = Asked {
@@ -5368,8 +5761,14 @@ mod test {
         app.frame(Vec::new());
         tap(&mut app, sidebar::Id::Group(Group::Agent));
         let on = |app: &App| app.settings.profile.routines[0].on;
+        let versions = app.ports.past().len();
         tap(&mut app, panes::Id::Runs(1, false));
         assert_eq!(on(&app), None);
+        assert_eq!(
+            app.ports.past().len(),
+            versions + 1,
+            "for the server to hear at once"
+        );
         tap(&mut app, panes::Id::Runs(1, true));
         assert_eq!(on(&app), Some(device));
         app.ports.flush();
@@ -5874,7 +6273,14 @@ mod test {
         let from = find(&app, panels::Id::Tool(Tool::Highlighter)).unwrap();
         act(&mut app, Event::Press(from).into());
         act(&mut app, Report::Filed(note, Box::new(meta)));
-        assert_eq!(app.desk.doc(), Some(note));
+        assert_ne!(app.desk.doc(), Some(note), "not under a finger");
+        app.touched = Some(Instant::now());
+        app.due();
+        assert_eq!(
+            app.desk.doc(),
+            Some(note),
+            "but under a resting one"
+        );
         act(&mut app, Event::Fingers(0).into());
         assert!(!arranging(&app));
     }

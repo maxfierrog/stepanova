@@ -159,8 +159,9 @@ pub struct Refs {
     /// The checkpoint the server last acknowledged, if any: the base the
     /// next push commits against, and where the chain still to push starts.
     pub base: Option<Hash>,
-    /// Checkpoints the server held before that one, oldest first, as many as
-    /// are kept: the latest checkpoint has all that was in them.
+    /// Checkpoints the server held before that one, or may have been given
+    /// before it acknowledged any, oldest first, as many as are kept: the
+    /// latest checkpoint has all that was in them.
     pub past: Vec<Hash>,
     /// The latest checkpoint.
     pub head: Hash,
@@ -262,19 +263,23 @@ pub fn ancestry(
 }
 
 /// Checkpoint `head` and those before it, newest first, as far as `objects`
-/// holds them and they read, up to `base`, which is not among them; and
-/// whether that is all of them: with no `base`, it always is.
+/// holds them and they read, up to `base`, which is not among them and need
+/// not be held; and whether that is all of them: with no `base`, it always
+/// is.
 pub fn since(
     objects: &Objects,
     head: Hash,
     base: Option<Hash>,
 ) -> (Vec<(Hash, Head)>, bool) {
-    let mut steps = ancestry(objects, head)
+    let after: Vec<(Hash, Head)> = ancestry(objects, head)
         .map_while(Read::ok)
-        .peekable();
-    let based = |(hash, _): &(Hash, Head)| Some(*hash) == base;
-    let after = iter::from_fn(|| steps.next_if(|step| !based(step))).collect();
-    (after, base.is_none() || steps.peek().is_some())
+        .take_while(|(hash, _)| Some(*hash) != base)
+        .collect();
+    let before = match after.last() {
+        Some((_, last)) => last.parent,
+        None => Some(head),
+    };
+    (after, base.is_none() || before == base)
 }
 
 /// Whether a document whose content has digest `print` is what the
@@ -330,6 +335,14 @@ impl Refs {
             base,
             ..self
         }
+    }
+
+    /// The same as its latest checkpoint is sent to a server that is not
+    /// known to hold anything of it: should the answer be lost, it is
+    /// known as one that may be there.
+    pub fn sent(self) -> Self {
+        let head = Some(self.head);
+        self.based(head).based(None)
     }
 }
 
@@ -419,6 +432,9 @@ mod test {
         assert_eq!(again.past, [hash(2)], "in one place only");
         let lost = again.based(None);
         assert_eq!(lost.past, [hash(2), hash(1)], "not forgotten");
+        let sent = lost.clone().sent().sent();
+        assert_eq!(sent.past, [hash(2), hash(1), hash(0)], "once");
+        assert_eq!((sent.base, sent.head), (None, hash(0)));
         let last = 10 + LONG;
         let long = (10..=last).fold(lost, |refs, n| refs.based(Some(hash(n))));
         assert_eq!(long.past.len(), LONG);

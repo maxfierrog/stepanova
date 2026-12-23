@@ -109,6 +109,12 @@ impl Awaited {
         }
     }
 
+    /// Waits for it, whatever it said until now.
+    pub(crate) fn again(&mut self) {
+        self.text = None;
+        self.why = None;
+    }
+
     /// Whether it is `doc` that is waited for.
     pub(crate) fn waits(&self, doc: DocID) -> bool {
         self.text.is_none() && self.to.doc == doc

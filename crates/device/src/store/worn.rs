@@ -6,7 +6,9 @@
 //! server holds, which may be the only good copy. So one that is newer than
 //! what the server last took is opened, and otherwise the document waits
 //! until the sync thread has fetched that again; it opens at an older
-//! checkpoint only if no server has it, or none is paired with.
+//! checkpoint only if no server has it, or none is paired with. A document
+//! that shows a damaged file, such as a book, waits for that the same way,
+//! and opens as it is where there is none to wait for.
 
 use anyhow::Error;
 use anyhow::Result;
@@ -79,13 +81,54 @@ impl Store {
             };
             self.point(doc, &refs)?;
         }
+        self.seek(doc)?;
+        bail!("The latest checkpoint of {doc} has to come from the server.");
+    }
+
+    /// Has the sync thread fetch `doc` again, and tells the app it is on its
+    /// way.
+    fn seek(&mut self, doc: DocID) -> Result<()> {
         self.worn.insert(doc, false);
         let meta = Meta {
             home: Home::Wanted,
             ..self.entry(doc)?
         };
         self.tell(Report::Filed(doc, Box::new(meta)));
-        bail!("The latest checkpoint of {doc} has to come from the server.");
+        Ok(())
+    }
+
+    /// Fails, for it to be fetched again, if any of `files`, which `doc`
+    /// shows, is damaged or missing, and the server took them. Each is gone
+    /// through once.
+    pub(super) fn check(&mut self, doc: DocID, files: &[Hash]) -> Result<()> {
+        let damaged: Vec<&Hash> = files
+            .iter()
+            .filter(|file| !self.intact(**file))
+            .collect();
+        let base = self
+            .refs(doc)
+            .ok()
+            .and_then(|refs| refs.base);
+        let lost = self.worn.get(&doc) == Some(&true);
+        if damaged.is_empty() || lost || base.is_none() || !self.paired() {
+            return Ok(());
+        }
+        self.seek(doc)?;
+        bail!("What {doc} shows has to come from the server.");
+    }
+
+    /// Whether `file` holds what it was stored as.
+    fn intact(&mut self, file: Hash) -> bool {
+        if let Some(sound) = self.known.files.get(&file) {
+            return *sound;
+        }
+        let sound = self
+            .media(file)
+            .is_ok_and(|held| Hash::of(&held) == file);
+        self.known
+            .files
+            .insert(file, sound);
+        sound
     }
 
     /// The newest checkpoint that reads of those, up to `refs.head`, that

@@ -427,7 +427,9 @@ impl Store {
                         .objects
                         .put(bytes)
                         .map(drop)?),
-                })
+                })?;
+                self.known.files.remove(hash);
+                Ok(())
             })
     }
 

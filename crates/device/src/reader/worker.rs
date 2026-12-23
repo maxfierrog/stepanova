@@ -85,8 +85,8 @@ fn latest(mut jobs: Vec<Job>) -> Vec<Job> {
     let Some(last) = jobs.last() else {
         return jobs;
     };
-    let (key, zoom) = (last.source.key(), last.zoom);
-    jobs.retain(|job| job.source.key() == key && job.zoom == zoom);
+    let (source, zoom) = (last.source.clone(), last.zoom);
+    jobs.retain(|job| job.source.is(&source) && job.zoom == zoom);
     let mut pages = HashSet::new();
     jobs.reverse();
     jobs.retain(|job| pages.insert(job.page));
@@ -103,7 +103,7 @@ fn work(queue: &Receiver<Job>, reply: &Sender<Report>) {
         };
         let source = first.source.clone();
         waiting = match source.open() {
-            Some(book) => serve((&book, source.key()), jobs, queue, reply),
+            Some(book) => serve((&book, &source), jobs, queue, reply),
             None => next(queue),
         };
     }
@@ -120,13 +120,13 @@ fn next(queue: &Receiver<Job>) -> Option<Vec<Job>> {
     ))
 }
 
-/// Renders `jobs`, of `book`, whose key is `key`, and those that follow for it,
-/// with one press, one at a time, taking in newer requests after each so stale
-/// ones are dropped, until jobs for another volume arrive, which it returns,
-/// none arrive for a while, when it lets the file and its press go, or the app
-/// is gone.
+/// Renders `jobs`, of `book`, which `source` opened, and those that follow for
+/// it, with one press, one at a time, taking in newer requests after each so
+/// stale ones are dropped, until jobs for another volume arrive, which it
+/// returns, none arrive for a while, when it lets the file and its press go, or
+/// the app is gone.
 fn serve(
-    (book, key): (&Volume, Hash),
+    (book, source): (&Volume, &Source),
     mut jobs: Vec<Job>,
     queue: &Receiver<Job>,
     reply: &Sender<Report>,
@@ -137,7 +137,7 @@ fn serve(
             jobs = wait(queue)?;
         }
         match jobs.first() {
-            Some(job) if job.source.key() == key => {},
+            Some(job) if job.source.is(source) => {},
             _ => return Some(jobs),
         }
         render(&press, jobs.remove(0), reply)?;
@@ -186,13 +186,20 @@ impl Job {
 mod test {
     use super::*;
 
+    use std::sync::Arc;
+    use std::sync::LazyLock;
+
     use stepanova_pdf::book::Bytes;
     use stepanova_pdf::pack::letter;
     use stepanova_pdf::pack::swelling;
 
+    /// The file every [`job`] is of.
+    static FILE: LazyLock<Arc<Bytes>> =
+        LazyLock::new(|| Bytes::new(Vec::new()));
+
     fn job(page: usize, zoom: u32, y: i32) -> Job {
         Job {
-            source: Source::Pdf(Bytes::new(Vec::new()), Hash::of(b"pdf")),
+            source: Source::Pdf(Arc::clone(&FILE), Hash::of(b"pdf")),
             window: (0, y, 10, 10),
             shift: (0.0, 0.0),
             scale: 1.0,
@@ -225,6 +232,24 @@ mod test {
             .map(|job| job.page)
             .collect();
         assert_eq!(order, [9, 4, 8, 3, 5], "in the order asked");
+    }
+
+    #[test]
+    fn a_book_whose_file_came_anew_is_opened_again() {
+        let (reply, heard) = channel();
+        let jobs = spawn(reply);
+        let ask = |count: usize, page: usize| {
+            let name = Hash::of(b"book");
+            jobs.send(Job {
+                source: Source::Pdf(Bytes::new(letter(count)), name),
+                ..job(page, 70, 0)
+            })
+            .unwrap();
+            let drawn = heard.recv_timeout(Duration::from_secs(60));
+            matches!(drawn, Ok(Report::Rendered(done)) if done.page == page)
+        };
+        assert!(ask(1, 0));
+        assert!(ask(2, 1), "a page the file before had not");
     }
 
     #[test]

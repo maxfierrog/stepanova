@@ -744,6 +744,12 @@ impl App {
             },
             Report::Filed(doc, meta) => {
                 self.desk.filed(doc, &meta);
+                if meta.home == Home::Wanted {
+                    self.awaited
+                        .iter_mut()
+                        .filter(|awaited| awaited.to.doc == doc)
+                        .for_each(Awaited::again);
+                }
                 self.shelf.file(doc, *meta, None);
                 let cited = |awaited: &Awaited| awaited.waits(doc);
                 let waits = self

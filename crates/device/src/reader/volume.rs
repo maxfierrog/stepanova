@@ -65,6 +65,18 @@ impl Source {
         }
     }
 
+    /// Whether `other` opens the very same volume: not one read from another
+    /// file of the same name, as from one that was damaged since.
+    pub(crate) fn is(&self, other: &Source) -> bool {
+        match (self, other) {
+            (Source::Epub(one), Source::Epub(other)) => Arc::ptr_eq(one, other),
+            (Source::Pdf(one, _), Source::Pdf(other, _)) => {
+                Arc::ptr_eq(one, other)
+            },
+            _ => false,
+        }
+    }
+
     /// What tells its pages from any other volume's.
     pub(crate) fn key(&self) -> Hash {
         match self {

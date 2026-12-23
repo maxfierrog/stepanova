@@ -35,6 +35,9 @@ use crate::tls::fingerprint;
 
 /// How long a code holds.
 pub const HOLDS: Duration = Duration::from_secs(10 * 60);
+/// What a device is told that does not know the code, whether or not there is
+/// one: a stranger does not learn when to try.
+const WRONG: &str = "That code does not hold.";
 
 /* IMPLEMENTATIONS */
 
@@ -62,15 +65,13 @@ impl Service {
         proof: Hash,
         device: DeviceID,
     ) -> Result<Response> {
-        let Some(offered) = db.offered(now())? else {
-            return Ok(refused(
-                "No code holds. Make another on the server.",
-            ));
+        let secret = db
+            .offered(now())?
+            .map(Secret::kept)
+            .filter(|secret| proves(proof, secret.asks(device)));
+        let Some(secret) = secret else {
+            return Ok(Response::refused(Again::Never, WRONG));
         };
-        let secret = Secret::kept(offered);
-        if !proves(proof, secret.asks(device)) {
-            return Ok(refused("That is not the code."));
-        }
         let token = Hash::new(random()?).to_string();
         db.pair(device, Hash::of(token.as_bytes()))?;
         Ok(Response::Grant {
@@ -91,11 +92,6 @@ impl Service {
         self.tables()
             .paired(Hash::of(token.as_bytes()))
     }
-}
-
-/// A refusal of a pairing, to be tried again with another code.
-fn refused(why: &str) -> Response {
-    Response::refused(Again::Never, why)
 }
 
 /// Seconds since 1970.

@@ -9,34 +9,39 @@
 //! refused, since devices never send the headers browsers do; objects are
 //! read and written only for a device the server answers (401 otherwise);
 //! and a stranger may send only the few bytes that pairing takes, at once.
-//! Nothing waits for ever: a handshake, a request's head and every read of
-//! its body are bounded in time, which also ends what a pulled cable left
-//! half sent; so are the connections open, in all and from one place; and
-//! a stranger's lasts no longer than pairing takes. The service's work runs
-//! off the network's threads.
+//! Nothing waits for ever: a handshake, a request's head, every read of
+//! its body and every piece of an answer taken are bounded in time, which
+//! also ends what a pulled cable left half sent; so are the connections open,
+//! in all and from one place; and a stranger's lasts no longer than pairing
+//! takes. The service's work runs off the network's threads.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::future::pending;
 use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::task::Context;
+use std::task::Poll;
 use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::Result;
 use http_body_util::BodyExt;
-use http_body_util::Full;
 use http_body_util::Limited;
 use hyper::Method;
 use hyper::Request;
 use hyper::Response as Reply;
 use hyper::StatusCode;
+use hyper::body::Body;
 use hyper::body::Bytes;
+use hyper::body::Frame;
 use hyper::body::Incoming;
+use hyper::body::SizeHint;
 use hyper::header::AUTHORIZATION;
 use hyper::header::HeaderMap;
 use hyper::header::ORIGIN;
@@ -50,9 +55,11 @@ use stepanova_core::hash::Hash;
 use stepanova_core::wire::MESSAGES;
 use stepanova_core::wire::Message;
 use stepanova_core::wire::OBJECTS;
+use stepanova_core::wire::Request as Asked;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::select;
+use tokio::sync::Mutex as Knocks;
 use tokio::task;
 use tokio::time;
 use tokio::time::timeout;
@@ -82,16 +89,32 @@ const ROOM: usize = 128;
 const EACH: usize = 16;
 /// How long one may last on which no device paired has asked for anything.
 const STAY: Duration = Duration::from_secs(30);
+/// How long a stranger's pairing waits, one after another: those who try
+/// one code after another try few while one holds.
+const KNOCK: Duration = Duration::from_millis(50);
+static KNOCKS: Knocks<()> = Knocks::const_new(());
+/// How much of an answer is given at once.
+const PIECE: usize = 64 << 10;
 
 /* TYPE ALIASES */
 
 /// How many connections are open from each place.
 type Crowd = Arc<Mutex<HashMap<IpAddr, usize>>>;
 
-/// Whether a device paired has asked for something on a connection.
-type Known = Arc<AtomicBool>;
-
 /* STRUCTURES */
+
+/// How a connection fares: when anything last moved on it, and whether a
+/// device paired has asked for something on it.
+struct Pulse {
+    beat: Mutex<Instant>,
+    known: AtomicBool,
+}
+
+/// An answer's bytes, of which every piece taken is a beat of `pulse`.
+struct Given {
+    pulse: Arc<Pulse>,
+    rest: Bytes,
+}
 
 /// A connection's place among those open, given up when dropped.
 struct Seat {
@@ -178,13 +201,14 @@ async fn converse(service: Arc<Service>, tls: TlsAcceptor, tcp: TcpStream) {
     let Ok(Ok(stream)) = timeout(BRIEF, tls.accept(tcp)).await else {
         return;
     };
-    let known = Known::default();
+    let pulse = Arc::new(Pulse::default());
     let answering = service_fn(|request| {
-        let (service, known) = (Arc::clone(&service), Arc::clone(&known));
+        let (service, pulse) = (Arc::clone(&service), Arc::clone(&pulse));
         async move {
-            let answer = answer(service, request, known).await;
+            let answer = answer(service, request, &pulse).await;
             let (code, bytes) = answer.unwrap_or_else(|code| (code, vec![]));
-            let mut reply = Reply::new(Full::new(Bytes::from(bytes)));
+            let rest = Bytes::from(bytes);
+            let mut reply = Reply::new(Given { pulse, rest });
             *reply.status_mut() = code;
             Ok::<_, Infallible>(reply)
         }
@@ -195,37 +219,88 @@ async fn converse(service: Arc<Service>, tls: TlsAcceptor, tcp: TcpStream) {
         .serve_connection(TokioIo::new(stream), answering);
     select! {
         _ = serving => {},
-        () = outstayed(&known, STAY) => {},
+        () = pulse.stops(STAY, QUIET) => {},
     }
 }
 
-/// Waits until a connection has lasted for `stay` and is a stranger's; one
-/// that is `known` then may last.
-async fn outstayed(known: &Known, stay: Duration) {
-    time::sleep(stay).await;
-    if known.load(Ordering::Relaxed) {
-        pending::<()>().await;
+impl Default for Pulse {
+    fn default() -> Self {
+        Self {
+            beat: Mutex::new(Instant::now()),
+            known: AtomicBool::default(),
+        }
+    }
+}
+
+impl Pulse {
+    /// Notes that something moved.
+    fn beats(&self) {
+        *locked(&self.beat) = Instant::now();
+    }
+
+    /// Waits until the connection has lasted for `stay` and is a stranger's,
+    /// or nothing has moved on it for `still`.
+    async fn stops(&self, stay: Duration, still: Duration) {
+        time::sleep(stay).await;
+        let lasts = || {
+            self.known.load(Ordering::Relaxed)
+                && locked(&self.beat).elapsed() < still
+        };
+        while lasts() {
+            time::sleep(stay).await;
+        }
+    }
+}
+
+impl Body for Given {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.pulse.beats();
+        let most = self.rest.len().min(PIECE);
+        let piece = self.rest.split_to(most);
+        Poll::Ready((most > 0).then(|| Ok(Frame::data(piece))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.rest.is_empty()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.rest.len() as u64)
     }
 }
 
 /// The status and body `service` answers `request` with, or the status it
-/// refuses it with, its connection `familiar` once a device paired sent one.
-/// What fails on the server's side is a 500, which a device tries again.
+/// refuses it with, its connection's `pulse` told of what moves, and of a
+/// device paired. What fails on the server's side is a 500, which a device
+/// tries again. A device is asked for anew once all it sent has come, which
+/// may take long: it may have been revoked.
 async fn answer(
     service: Arc<Service>,
     request: Request<Incoming>,
-    familiar: Known,
+    pulse: &Pulse,
 ) -> Result<(StatusCode, Vec<u8>), StatusCode> {
+    pulse.beats();
     let (head, body) = request.into_parts();
     if head.headers.contains_key(ORIGIN) || head.headers.contains_key(FETCH) {
         return Err(StatusCode::FORBIDDEN);
     }
     let token = token(&head.headers);
     let asked = Arc::clone(&service);
-    let known = working(move || asked.allows(token.as_deref()))
-        .await?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    familiar.fetch_or(known, Ordering::Relaxed);
+    let allowed = move || {
+        asked
+            .allows(token.as_deref())
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    };
+    let known = working(allowed.clone()).await??;
+    pulse
+        .known
+        .fetch_or(known, Ordering::Relaxed);
     let path = head.uri.path();
     let named = path
         .strip_prefix(OBJECTS)
@@ -233,16 +308,23 @@ async fn answer(
     match (head.method, named) {
         (Method::POST, None) if path == MESSAGES => {
             let body = match known {
-                true => taken(body, ENVELOPE).await?,
-                false => timeout(BRIEF, taken(body, STRANGE))
+                true => taken(body, ENVELOPE, pulse).await?,
+                false => timeout(BRIEF, taken(body, STRANGE, pulse))
                     .await
                     .map_err(|_| StatusCode::REQUEST_TIMEOUT)??,
             };
             let Ok(Message::Request(request)) = open::<Message>(&body) else {
                 return Err(StatusCode::BAD_REQUEST);
             };
-            let answer = working(move || service.reply(request, known)).await?;
-            Ok((StatusCode::OK, seal(&answer)))
+            if !known && matches!(request, Asked::Pair { .. }) {
+                let _one = KNOCKS.lock().await;
+                time::sleep(KNOCK).await;
+            }
+            let reply = move || {
+                let known = allowed()?;
+                Ok::<_, StatusCode>(service.reply(request, known))
+            };
+            Ok((StatusCode::OK, seal(&working(reply).await??)))
         },
         (_, Some(_)) if !known => Err(StatusCode::UNAUTHORIZED),
         (Method::GET, Some(hash)) => {
@@ -253,11 +335,15 @@ async fn answer(
             Ok((StatusCode::OK, bytes))
         },
         (Method::PUT, Some(hash)) => {
-            let (hash, body) = (hash?, taken(body, usize::MAX).await?);
-            let stored = working(move || service.put(hash, &body))
-                .await?
-                .map_err(|e| failed(e.kind()))?;
-            match stored {
+            let hash = hash?;
+            let body = taken(body, usize::MAX, pulse).await?;
+            let stored = move || match allowed()? {
+                true => service
+                    .put(hash, &body)
+                    .map_err(|e| failed(e.kind())),
+                false => Err(StatusCode::UNAUTHORIZED),
+            };
+            match working(stored).await?? {
                 false => Err(StatusCode::UNPROCESSABLE_ENTITY),
                 true => Ok((StatusCode::NO_CONTENT, Vec::new())),
             }
@@ -286,8 +372,12 @@ fn failed(kind: ErrorKind) -> StatusCode {
 }
 
 /// All of `body`, if it is at most `most` bytes, and more of it always
-/// comes within [`QUIET`].
-async fn taken(body: Incoming, most: usize) -> Result<Vec<u8>, StatusCode> {
+/// comes within [`QUIET`], each a beat of `pulse`.
+async fn taken(
+    body: Incoming,
+    most: usize,
+    pulse: &Pulse,
+) -> Result<Vec<u8>, StatusCode> {
     let mut body = Limited::new(body, most);
     let mut bytes = Vec::new();
     loop {
@@ -297,6 +387,7 @@ async fn taken(body: Incoming, most: usize) -> Result<Vec<u8>, StatusCode> {
         let Some(frame) = frame else {
             return Ok(bytes);
         };
+        pulse.beats();
         let frame = frame.map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
         if let Ok(data) = frame.into_data() {
             bytes.extend_from_slice(&data);
@@ -355,12 +446,19 @@ mod test {
             .build()
             .unwrap();
         let brief = Duration::from_millis(20);
-        let left = |known: bool| {
-            let known = Known::new(known.into());
+        let left = |known: bool, still: Duration| {
+            let pulse = Pulse {
+                known: known.into(),
+                ..Pulse::default()
+            };
             let stay =
-                async { timeout(brief * 5, outstayed(&known, brief)).await };
+                async { timeout(brief * 10, pulse.stops(brief, still)).await };
             runtime.block_on(stay).is_ok()
         };
-        assert!(left(false) && !left(true));
+        assert!(left(false, QUIET) && !left(true, QUIET));
+        assert!(
+            left(true, brief * 3),
+            "but not once nothing moves"
+        );
     }
 }

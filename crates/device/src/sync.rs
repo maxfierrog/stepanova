@@ -3882,7 +3882,10 @@ mod test {
             device,
         };
         let refused = remote.answer(relayed);
-        assert_eq!(refused, Err("That is not the code.".to_owned()));
+        assert_eq!(
+            refused,
+            Err("That code does not hold.".to_owned())
+        );
         let key = Arc::new(Mutex::new(Some(elsewhere)));
         let granting = greeting(vec![Response::Grant {
             token: "token".into(),
@@ -3910,7 +3913,7 @@ mod test {
         let code = code(&dir.path().join("server")).unwrap();
         let remote = Remote::new(&base);
         let wrong = pair(&remote, device, "AAAAAAAA").unwrap_err();
-        assert_eq!(wrong, "That is not the code.");
+        assert_eq!(wrong, "That code does not hold.");
         let paired = pair(&remote, device, &code);
         let Ok(Response::Grant { token, .. }) = paired else {
             panic!("a token: {paired:?}");

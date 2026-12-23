@@ -38,7 +38,6 @@ use crate::codec::bytes;
 use crate::codec::knows;
 use crate::codec::record;
 use crate::codec::tagged;
-use crate::codec::whole;
 use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
@@ -695,7 +694,10 @@ impl Encode for Items {
 impl Decode for Items {
     /// Each item is framed, so one that does not read hides no other.
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let read = r.list(|r| Ok(Item::read(r.bytes()?)))?;
+        let read = r.list(|r| {
+            let bytes = r.bytes()?;
+            Ok(r.within(bytes, Item::known))
+        })?;
         Ok(Self {
             unread: read
                 .iter()
@@ -720,10 +722,17 @@ impl Item {
     /// The item `bytes` hold, and nothing more; none if its tag is one this
     /// build does not know, whatever follows the tag.
     pub fn read(bytes: &[u8]) -> Result<Option<Item>> {
-        match knows::<Item>(Reader::new(bytes).uint()?) {
-            true => whole(bytes).map(Some),
-            false => Ok(None),
+        Self::known(&mut Reader::new(bytes))
+    }
+
+    /// As [`Item::read`], of all `r` has.
+    fn known(r: &mut Reader<'_>) -> Result<Option<Item>> {
+        if !knows::<Item>(r.clone().uint()?) {
+            return Ok(None);
         }
+        let item = r.get()?;
+        r.end()?;
+        Ok(Some(item))
     }
 }
 

@@ -4,9 +4,13 @@
 use std::fs;
 use std::fs::Permissions;
 use std::io::Read;
+use std::io::Write;
+use std::io::pipe;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use native_tls::TlsConnector;
 use stepanova_core::codec::open;
@@ -24,6 +28,7 @@ use stepanova_core::wire::Response;
 use stepanova_server::Service;
 use stepanova_server::http;
 use stepanova_server::pair::code;
+use stepanova_server::revoke;
 use tempfile::TempDir;
 use tempfile::tempdir;
 use tokio::runtime::Runtime;
@@ -69,6 +74,11 @@ fn ask(base: &str, token: Option<&str>, request: Request) -> Response {
     let reply = bearing(client().post(&format!("{base}{MESSAGES}")), token)
         .send_bytes(&body)
         .unwrap();
+    read(reply)
+}
+
+/// The answer `reply` holds.
+fn read(reply: ureq::Response) -> Response {
     let mut bytes = Vec::new();
     reply
         .into_reader()
@@ -77,6 +87,22 @@ fn ask(base: &str, token: Option<&str>, request: Request) -> Response {
     match open::<Message>(&bytes).unwrap() {
         Message::Response(response, _) => response,
         Message::Request(_) => panic!("a request back"),
+    }
+}
+
+/// The token [`DEVICE`] has once paired with the server at `base`, whose
+/// folder is `dir`.
+fn paired(dir: &Path, base: &str) -> String {
+    let code = code(dir).unwrap();
+    let der = fs::read(dir.join("tls.der")).unwrap();
+    let proof = Secret::new(&code, Hash::of(&der)).asks(DEVICE);
+    let pair = Request::Pair {
+        device: DEVICE,
+        proof,
+    };
+    match ask(base, None, pair) {
+        Response::Grant { token, .. } => token,
+        refused => panic!("{refused:?}"),
     }
 }
 
@@ -122,6 +148,30 @@ fn what_a_browser_sends_and_envelopes_too_large_are_refused() {
 }
 
 #[test]
+fn a_device_revoked_while_it_sends_is_refused() {
+    let (dir, base) = served();
+    let token = paired(dir.path(), &base);
+    let url = format!("{base}{MESSAGES}");
+    let said = seal(&Message::Request(Request::Feed(0, false)));
+    let (last, first) = said.split_last().unwrap();
+    let (rest, mut sent) = pipe().unwrap();
+    sent.write_all(first).unwrap();
+    let asking = thread::spawn(move || {
+        let reply = bearing(client().post(&url), Some(&token)).send(rest);
+        read(reply.unwrap())
+    });
+    thread::sleep(Duration::from_millis(300));
+    revoke(dir.path(), "03").unwrap();
+    sent.write_all(&[*last]).unwrap();
+    drop(sent);
+    let refused = asking.join().unwrap();
+    assert!(
+        matches!(refused, Response::Refused { .. }),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn objects_and_envelopes_cross_the_link_once_paired() {
     let (dir, base) = served();
     let bytes = b"an object";
@@ -145,16 +195,7 @@ fn objects_and_envelopes_cross_the_link_once_paired() {
         unpaired,
         Err(ureq::Error::Status(401, _))
     ));
-    let code = code(dir.path()).unwrap();
-    let der = fs::read(dir.path().join("tls.der")).unwrap();
-    let proof = Secret::new(&code, Hash::of(&der)).asks(DEVICE);
-    let pair = Request::Pair {
-        device: DEVICE,
-        proof,
-    };
-    let Response::Grant { token, .. } = ask(&base, None, pair) else {
-        panic!("a token");
-    };
+    let token = paired(dir.path(), &base);
     let token = Some(token.as_str());
     assert_eq!(
         ask(&base, token, Request::Have(vec![hash])),

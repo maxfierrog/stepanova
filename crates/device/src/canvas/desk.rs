@@ -1319,6 +1319,11 @@ impl Desk {
         self.sheet.due()
     }
 
+    /// As [`Sheet::checkpoint`].
+    pub(crate) fn checkpoint(&mut self, ports: &Ports) {
+        self.sheet.checkpoint(ports);
+    }
+
     /// As [`Sheet::idle`].
     pub(crate) fn idle(&mut self, ports: &Ports) {
         self.sheet.idle(ports)

@@ -434,13 +434,14 @@ impl App {
         }
     }
 
-    /// Puts the tablet to sleep: what is open is kept, the light goes out,
-    /// and a screen saying so covers it all until it wakes.
+    /// Puts the tablet to sleep: what is open is kept and backed up, for
+    /// which there is time while the display holds its voltage, the light
+    /// goes out, and a screen saying so covers it all until it wakes.
     fn sleep(&mut self) -> Damage {
         self.clear();
         self.quick = false;
         self.loosen();
-        self.desk.save(&self.ports);
+        self.desk.checkpoint(&self.ports);
         self.ports.flush();
         light::set(0.0);
         self.ports
@@ -2976,6 +2977,34 @@ mod test {
         act(&mut app, Report::Down(leaf));
         act(&mut app, Report::Landed(first, Ok(())));
         assert_eq!(app.desk.doc(), here, "before the pen has lifted");
+    }
+
+    #[test]
+    fn what_was_just_written_is_backed_up_on_going_to_sleep() {
+        let (mut app, _rx, tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        let store = thread::spawn(move || {
+            let mut kept = 0;
+            tasks
+                .iter()
+                .for_each(|task| match task {
+                    Task::Checkpoint { .. } => kept += 1,
+                    Task::Flush(done) => {
+                        let _ = done.send(());
+                    },
+                    _ => {},
+                });
+            kept
+        });
+        act(&mut app, Event::Power.into());
+        act(&mut app, Event::Wake.into());
+        act(&mut app, Event::Power.into());
+        drop(app);
+        assert_eq!(
+            store.join().unwrap(),
+            1,
+            "once, as nothing changed since"
+        );
     }
 
     #[test]

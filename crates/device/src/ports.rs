@@ -79,7 +79,9 @@ use crate::store::backup::Bond;
 use crate::store::docs;
 use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
+use crate::store::docs::Store;
 use crate::store::docs::Task;
+use crate::store::docs::tell;
 #[cfg(test)]
 use crate::store::elsewhere::Fate;
 use crate::store::history::Past;
@@ -538,7 +540,7 @@ impl Ports {
     /// How many documents have something the server has yet to take, if
     /// the store could tell.
     pub(crate) fn waiting(&self) -> Option<usize> {
-        self.ask(Task::Waiting)
+        self.ask(tell(|store| Ok(store.pushes().len())))
     }
 
     /// The documents that may be unloaded, and the bytes each would free.
@@ -569,7 +571,7 @@ impl Ports {
 
     /// The preview kept of `doc`, whose content is on the server alone.
     pub(crate) fn cover(&self, doc: DocID) -> Option<Picture> {
-        let png = self.ask(|reply| Task::Cover { reply, doc })?;
+        let png = self.ask(tell(move |store| store.cover(doc)))?;
         Pixmap::decode_png(&png)
             .ok()
             .map(Picture::new)
@@ -595,7 +597,7 @@ impl Ports {
 
     /// The versions of how the tablet was set that it holds, latest first.
     pub(crate) fn past(&self) -> Vec<Past> {
-        self.ask(Task::Past)
+        self.ask(tell(|store| store.past()))
             .unwrap_or_default()
     }
 
@@ -814,12 +816,7 @@ impl Ports {
 
     #[cfg(test)]
     pub(crate) fn fate(&self, doc: DocID) -> Option<Fate> {
-        self.ask(|reply| {
-            Task::Sync(
-                0,
-                Box::new(move |store| reply.send(store.cede(doc))),
-            )
-        })
+        self.ask(tell(move |store| store.cede(doc)))
     }
 
     /// Tells the store `doc` is closed: from then on it may change, as it
@@ -830,7 +827,7 @@ impl Ports {
 
     /// What the store takes of its disk, if it can tell.
     pub(crate) fn footprint(&self) -> Option<Footprint> {
-        self.ask(Task::Footprint)
+        self.ask(tell(Store::footprint))
     }
 
     /// Stores `bytes` as a file, kept until the next hold; its hash, or
@@ -841,7 +838,7 @@ impl Ports {
 
     /// The stored file `media`, such as a PDF.
     pub(crate) fn media(&self, media: Hash) -> Option<Mmap> {
-        self.ask(|reply| Task::Media { reply, media })
+        self.ask(tell(move |store| store.media(media)))
     }
 
     /// Checkpoints `doc` as `content` stands at journal record `seq`, and
@@ -903,7 +900,7 @@ impl Ports {
 
     /// The document checkpoint `head` names.
     pub(crate) fn version(&self, head: Hash) -> Option<Doc> {
-        self.ask(|reply| Task::Version { reply, head })
+        self.ask(tell(move |store| store.version(head)))
     }
 
     /// The stored PDF `media`, opened, unless it is missing or unreadable.

@@ -4828,7 +4828,7 @@ mod test {
         act(&mut app, Report::Synced(None, String::new()));
         let asked = tasks
             .try_iter()
-            .any(|task| matches!(task, Task::Waiting(_)));
+            .any(|task| matches!(task, Task::Tell(_)));
         assert!(!asked, "a note shows: the store is not asked");
     }
 

@@ -97,7 +97,6 @@ use crate::store::backup::Bond;
 use crate::store::gc;
 use crate::store::gc::Known;
 use crate::store::history::PROFILE;
-use crate::store::history::Past;
 use crate::store::journal::Journal;
 use crate::store::passcode::Passcode;
 use crate::store::room::Unsaved;
@@ -154,11 +153,8 @@ pub(crate) enum Task {
         cover: Option<Vec<u8>>,
         doc: DocID,
     },
-    /// Answers on `reply` with the preview kept of a document whose content
-    /// is on the server alone.
-    Cover { reply: Reply<Vec<u8>>, doc: DocID },
-    /// Answers on the reply with the documents that may be unloaded, and
-    /// the bytes each would free.
+    /// Answers on the reply with the documents that may be unloaded, and the
+    /// bytes each would free.
     Spare(Reply<Vec<(DocID, u64)>>),
     /// Writes a new document holding `tree`, handing out ids from `next`,
     /// and its catalog entry, answering on `reply` once it is written, or
@@ -170,8 +166,6 @@ pub(crate) enum Task {
         next: u64,
         doc: DocID,
     },
-    /// Loads the document checkpoint `head` names, answering on `reply`.
-    Version { reply: Reply<Doc>, head: Hash },
     /// Takes a checkpoint of a document at journal record `seq`.
     Checkpoint {
         tree: Tree,
@@ -223,9 +217,6 @@ pub(crate) enum Task {
     /// Makes a version of how the tablet is set, if it changed since the
     /// latest, without waiting for the person to leave it alone.
     Snapshot,
-    /// Answers on the reply with the versions of how the tablet was set that
-    /// it holds, latest first.
-    Past(Reply<Vec<Past>>),
     /// Keeps the passcode the tablet asks for, or that it asks for none.
     Passcode(Option<Passcode>),
     /// Backs up to the server the bond names from now on, sending the
@@ -233,12 +224,9 @@ pub(crate) enum Task {
     Pair(Bond),
     /// Forgets the token the server gave, so nothing is backed up.
     Unpair,
-    /// Answers on the reply with how many documents have something the
-    /// server has yet to take.
-    Waiting(Reply<usize>),
-    /// Reads a file stored for a document, such as a PDF, answering on
-    /// `reply`.
-    Media { reply: Reply<Mmap>, media: Hash },
+    /// Answers a question of the app's, which leaves what is kept as it is:
+    /// each change has a task of its own.
+    Tell(Act),
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
     /// A sync thread starts at this epoch: the tasks of those started
@@ -250,8 +238,6 @@ pub(crate) enum Task {
     /// Keeps `buffer` as the selection buffer, and what it names through
     /// sweeps, in place of what was kept before.
     Buffer(Buffer),
-    /// Answers on `reply` with what the store takes of its disk.
-    Footprint(Reply<Footprint>),
     /// Drops what a routine asked of a session under a ticket from the
     /// questions, as its answer is there, once that is saved.
     Taken(DocID, Hash),
@@ -615,7 +601,7 @@ impl Store {
 
 impl Store {
     /// What the store takes of its disk.
-    fn footprint(&mut self) -> Result<Footprint> {
+    pub(crate) fn footprint(&mut self) -> Result<Footprint> {
         self.tidy();
         let disk = device::disk(&self.root)
             .context("The disk's space cannot be read.")?;
@@ -716,19 +702,14 @@ impl Store {
             Task::Want { doc, wanted } => {
                 self.roomy(|store| store.want(doc, wanted))
             },
-            Task::Cover { reply, doc } => reply.send(self.cover(doc)),
             Task::Spare(reply) => reply.send(self.spare()),
-            Task::Version { reply, head } => {
-                let version = self.version(head);
-                reply.send(version.with_context(|| format!("version {head}")))
-            },
             Task::Delete { doc } => {
                 self.untidy = true;
                 self.discard(doc)
             },
             Task::Pair(bond) => self.roomy(|store| store.bind(&bond)),
             Task::Unpair => self.unpair(),
-            Task::Waiting(reply) => reply.send(Ok(self.pushes().len())),
+            Task::Tell(act) => act(self),
             Task::Entry { doc, changes } => {
                 self.roomy(|store| store.change(doc, &changes))
             },
@@ -755,7 +736,6 @@ impl Store {
                 minting,
                 doc,
             } => reply.send(self.mint(doc, minting)),
-            Task::Media { reply, media } => reply.send(self.media(media)),
             Task::Profile(profile) => {
                 self.unsettled();
                 sealed(&profile)
@@ -766,12 +746,10 @@ impl Store {
                 self.keep(PROMISE, kept)
             },
             Task::Snapshot => self.snapshot(),
-            Task::Past(reply) => reply.send(self.past()),
             Task::Passcode(code) => {
                 let text = code.map(|code| code.text().into());
                 self.keep(PASSCODE, text)
             },
-            Task::Footprint(reply) => reply.send(self.footprint()),
             Task::Close => Ok(()),
             Task::Buffer(buffer) => {
                 self.held = named(&buffer);
@@ -955,7 +933,7 @@ impl Store {
     }
 
     /// The document checkpoint `head` names.
-    pub(super) fn version(&self, head: Hash) -> Result<Doc> {
+    pub(crate) fn version(&self, head: Hash) -> Result<Doc> {
         Ok(version::doc(&self.objects, &head)?)
     }
 
@@ -1526,6 +1504,14 @@ pub(crate) fn wait<T>(
     asked(store, task, None)
 }
 
+/// The task to answer with what `act` makes of the store, which changes
+/// nothing it keeps.
+pub(crate) fn tell<T: Send + 'static>(
+    act: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
+) -> impl FnOnce(Reply<T>) -> Task {
+    |reply| Task::Tell(Box::new(move |store| reply.send(act(store))))
+}
+
 fn asked<T>(
     store: &Sender<Task>,
     task: impl FnOnce(Reply<T>) -> Task,
@@ -2023,18 +2009,18 @@ pub(crate) mod test {
         let late = || {
             let (tasks, inbox) = channel::<Task>();
             thread::spawn(move || {
-                let Ok(Task::Waiting(reply)) = inbox.recv() else {
+                let Ok(Task::Spare(reply)) = inbox.recv() else {
                     return;
                 };
                 thread::sleep(Duration::from_millis(200));
-                let _ = reply.send(Ok(0));
+                let _ = reply.send(Ok(Vec::new()));
             });
             tasks
         };
         let patience = Some(Duration::from_millis(20));
-        let hurried = super::asked(&late(), Task::Waiting, patience);
+        let hurried = super::asked(&late(), Task::Spare, patience);
         assert_eq!(hurried.unwrap(), None, "the app gives up");
-        let waited = wait(&late(), Task::Waiting);
+        let waited = wait(&late(), Task::Spare);
         assert!(waited.unwrap().is_some(), "the sync thread waits");
     }
 
@@ -2315,7 +2301,7 @@ pub(crate) mod test {
         );
         let (tasks, inbox) = channel();
         let worker = thread::spawn(move || store.run(inbox));
-        let answer = ask(&tasks, |reply| Task::Version { reply, head });
+        let answer = ask(&tasks, tell(move |store| store.version(head)));
         let version = answer.unwrap().unwrap();
         assert_eq!(
             seal(&version.tree()),
@@ -2625,7 +2611,7 @@ pub(crate) mod test {
         worker.join().unwrap();
         let (worker, tasks) = kept(&dir);
         assert!(
-            ask(&tasks, |reply| Task::Version { reply, head })
+            ask(&tasks, tell(move |store| store.version(head)))
                 .unwrap()
                 .is_some(),
             "kept by the checkpoint"
@@ -3230,7 +3216,7 @@ pub(crate) mod test {
         assert!(store.objects.has(&pdf.media));
         let (reply, answer) = asked();
         let media = pdf.media;
-        store.task(Task::Media { reply, media });
+        store.task(tell(move |store| store.media(media))(reply));
         let map = answer.recv().unwrap().unwrap();
         assert_eq!(map.as_ref(), b"%PDF-1.4 bytes");
         drop(map);
@@ -3557,7 +3543,7 @@ pub(crate) mod test {
         tasks
             .send(checkpoint(doc, &live, 1))
             .unwrap();
-        ask(&tasks, Task::Waiting).unwrap();
+        ask(&tasks, tell(|store| Ok(store.pushes()))).unwrap();
         jam(&dir, false);
         drop(tasks);
         keeper.join().unwrap();

@@ -2319,6 +2319,7 @@ mod test {
     use crate::ports::Loaded;
     use crate::store::docs::Minting;
     use crate::store::docs::Reply;
+    use crate::store::docs::tell;
 
     /// A server on a free loopback port, and its address.
     fn served(dir: &Path) -> (Arc<Service>, Address) {
@@ -3510,7 +3511,7 @@ mod test {
             .send(Task::Profile(profile))
             .unwrap();
         store.send(Task::Snapshot).unwrap();
-        ask(store, Task::Footprint).unwrap();
+        ask(store, tell(Store::footprint)).unwrap();
     }
 
     /// After how many minutes the versions `service` holds of how `device`
@@ -3817,7 +3818,7 @@ mod test {
         let (_keeper, tasks, device) = kept(dir.path());
         written(&tasks, "Notes", b"a file".to_vec());
         asking(&tasks);
-        ask(&tasks, Task::Footprint).unwrap();
+        ask(&tasks, tell(Store::footprint)).unwrap();
         let (posed, poses) = channel();
         let list = dir.path().join("asking");
         assert!(!fs::read(&list).unwrap().is_empty());
@@ -3967,9 +3968,9 @@ mod test {
         let adding = Arc::new(move |_: &Prompt, _: &AtomicBool| {
             thread::sleep(Duration::from_millis(300));
             let (_keeper, tasks, device) = kept(&other);
-            let (doc, _) = written(&tasks, "Rivers", b"png".to_vec());
+            written(&tasks, "Rivers", b"png".to_vec());
             let mirror = mirrored(server.wait(), &tasks, device);
-            passed(&mirror, &[Command::Push(doc)]).unwrap();
+            passed(&mirror, Command::Sync).unwrap();
             Ok(Completion {
                 markdown: "Added.".into(),
                 model: "model".into(),
@@ -4019,7 +4020,7 @@ mod test {
         sent.hashes
             .iter()
             .for_each(|&media| {
-                let bytes = ask(&tasks, |reply| Task::Media { reply, media });
+                let bytes = ask(&tasks, tell(move |store| store.media(media)));
                 let bytes = bytes.unwrap().unwrap();
                 service
                     .put(media, bytes.as_ref())
@@ -4207,7 +4208,7 @@ mod test {
         let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         written(&tasks, "Waiting", letter(1));
         let waiting = || {
-            ask(&tasks, Task::Waiting)
+            ask(&tasks, tell(|store| Ok(store.pushes().len())))
                 .unwrap()
                 .unwrap()
         };
@@ -4333,7 +4334,7 @@ mod test {
                 let mirror = mirrored(&base, &tasks, device);
                 passed(&mirror, Command::Sync).unwrap();
                 load(&tasks, doc);
-                let media = |reply| Task::Media { reply, media: png };
+                let media = tell(move |store| store.media(png));
                 let file = ask(&tasks, media).unwrap();
                 assert!(file.is_some(), "its file, after the {name} cut");
             });
@@ -4608,7 +4609,7 @@ mod test {
             .unwrap()
             .expect("the server holds it whole");
         made(store, move |store| store.part(doc)).unwrap();
-        ask(store, Task::Footprint).unwrap();
+        ask(store, tell(Store::footprint)).unwrap();
     }
 
     /// Has `store` unload `doc`, and says nothing of the server holding it.
@@ -4624,7 +4625,7 @@ mod test {
     fn checked(mirror: &Mirror, tasks: &Sender<Task>) {
         passed(mirror, Command::Look).unwrap();
         swept(tasks);
-        ask(tasks, Task::Footprint).unwrap();
+        ask(tasks, tell(Store::footprint)).unwrap();
     }
 
     #[test]
@@ -4892,7 +4893,7 @@ mod test {
             .send(Task::Buffer(Buffer::default()))
             .unwrap();
         store.send(gone).unwrap();
-        ask(store, Task::Footprint).unwrap();
+        ask(store, tell(Store::footprint)).unwrap();
     }
 
     #[test]
@@ -4948,7 +4949,7 @@ mod test {
         let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (well, _) = written(&tasks, "Well", letter(1));
         let (broken, _) = written(&tasks, "Broken", letter(2));
-        ask(&tasks, Task::Waiting).unwrap();
+        ask(&tasks, tell(|store| Ok(store.pushes().len()))).unwrap();
         let folder = dir
             .path()
             .join("device/docs")
@@ -4959,7 +4960,10 @@ mod test {
         assert!(held(&service, well).is_some());
         let (doc, _) = stuck(&heard).expect("not synced");
         assert_eq!(doc, Some(broken));
-        assert_eq!(ask(&tasks, Task::Waiting).unwrap(), Some(1));
+        assert_eq!(
+            ask(&tasks, tell(|store| Ok(store.pushes().len()))).unwrap(),
+            Some(1)
+        );
     }
 
     #[test]

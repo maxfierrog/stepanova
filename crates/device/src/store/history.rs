@@ -93,7 +93,7 @@ impl Store {
 
     /// The versions the tablet holds, latest first, each following the next,
     /// up to one it does not hold or that does not read.
-    pub(super) fn past(&self) -> Result<Vec<Past>> {
+    pub(crate) fn past(&self) -> Result<Vec<Past>> {
         let steps = self
             .config()?
             .map(|refs| self.steps(refs.head).collect());

@@ -98,15 +98,15 @@ const ROOM: i64 = 1080;
 /// less, so that it stays about where the sheet awaiting the answer was.
 const LITTLE: i64 = 120;
 /// The height of the sheet an answer waits on.
-const WAITING: i64 = 160;
+const WAITING: i64 = DONE + 12 + INSET;
 /// The gap before a question's box.
 const BEFORE: i64 = 40;
 /// The room under a sent question's writing.
 const BELOW: i64 = 55;
 /// The gap before an answer's box, or the sheet waiting for it.
 const AFTER: i64 = 16;
-/// The margin on either side of an answer's text, and of what the sheet
-/// waiting for it says.
+/// The margin all round an answer's text, and what the sheet waiting for it
+/// says.
 const INSET: i64 = 90;
 /// The progress mark's dots, darkest first: at each beat every dot takes the
 /// shade of the one before it, so the darkest goes round.
@@ -114,22 +114,24 @@ const DOTS: [u8; 3] = [ICON_DEFAULT, ICON_MUTED, TEXT_DISABLED];
 const BEAT: Duration = Duration::from_secs(1);
 /// Where they sit below the top of a waiting sheet, and how far in from
 /// their left the step the question is on begins.
-const DONE: i64 = 104;
+const DONE: i64 = LABEL + 64;
 const BESIDE: i64 = 110;
 /// How many seconds what is said of a waiting question stays the same.
 const TICK: u64 = 10;
-/// The room above an answer's text.
-const ABOVE: i64 = 48;
+/// The room above an answer's first line: the margin, less what the line has
+/// above its letters.
+const ABOVE: i64 = INSET - 8;
 /// The gap between an answer's text and its grey line.
 const SPACE: i64 = 24;
 /// How thick the line under words that lead to a document is, in pixels.
 const UNDER: i32 = 2;
 /// The height of a grey line.
 const LINE: i64 = 27;
-/// The room under an answer's grey line.
-const FOOT: i64 = 68;
+/// The room under an answer's grey line: the margin, less what the line has
+/// under its letters.
+const FOOT: i64 = INSET - 6;
 /// Where a waiting sheet's grey line sits below its top.
-const LABEL: i64 = 40;
+const LABEL: i64 = INSET - 6;
 /// How far apart the lines saying why a question failed are.
 const STEP: i64 = 36;
 /// The room beside them, for the button that sends it again.
@@ -1114,7 +1116,7 @@ fn boxes(
         Some(Told::Failed { why, .. }) => {
             let room = DESIGN - 2 * INSET - BUTTON;
             let why = wrap(why, CAPTION, room as i32, LINES);
-            let height = 2 * LABEL + why.len() as i64 * STEP;
+            let height = LABEL + why.len() as i64 * STEP + FOOT;
             let height = px(height.max(WAITING));
             Some((None, sized(height, Inside::Failed { why })))
         },

@@ -2617,7 +2617,7 @@ pub(crate) mod test {
         let sheet = desk.sheet.extent(turn).unwrap();
         let area = desk.sheet.note.area(sheet);
         let (x, y, ..) = area.bounds().unwrap();
-        let (left, line) = (x + 200, y + 68);
+        let (left, line) = (x + 200, y + 110);
         desk.kit.held = Tool::Rect;
         let (from, to) = ((left, y + 10), (left + 700, y + 160));
         desk.retire(1, drawn(&desk, from, to), &ports, SIZE);

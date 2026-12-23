@@ -224,6 +224,8 @@ pub(crate) struct App {
     awaited: Option<Awaited>,
     /// Answers to the open session, until the pen rests.
     late: Vec<Report>,
+    /// Whether a finger is on the screen.
+    touched: bool,
     /// When the pen is at rest from.
     rests: Instant,
     lock: Option<Lock>,
@@ -243,7 +245,7 @@ pub(crate) struct App {
     strays: bool,
     told: (Leaf, Nib),
     under: View,
-    warned: bool,
+    warned: Vec<DocID>,
     leaf: u32,
     panel: (i32, i32),
     felt: Facing,
@@ -292,7 +294,7 @@ impl App {
             ports,
             felt: Facing::Up,
             strays: false,
-            warned: false,
+            warned: Vec::new(),
             told: (Leaf::default(), Nib::Rest),
             leaf: 0,
             turn: Facing::Up,
@@ -306,6 +308,7 @@ impl App {
             used: Instant::now(),
             rests: Instant::now(),
             late: Vec::new(),
+            touched: false,
             asleep: None,
             awaited: None,
             guard: Guard::default(),
@@ -432,7 +435,8 @@ impl App {
             .quick
             .then(|| Instant::now() + clock::turn());
         let owed = self.owed().map(|_| Instant::now());
-        let late = (!self.late.is_empty()).then_some(self.rests);
+        let late = !self.late.is_empty() && !self.touched;
+        let late = late.then_some(self.rests);
         let deadline = [
             Some(poll),
             late,
@@ -466,7 +470,7 @@ impl App {
     /// they are stale, or once the shown clock has turned, how long a
     /// question has waited, and a checkpoint after a quiet minute.
     fn due(&mut self) {
-        if !self.late.is_empty() && Instant::now() >= self.rests {
+        if !self.late.is_empty() && self.still() {
             let late = mem::take(&mut self.late);
             self.step(late);
         }
@@ -739,8 +743,7 @@ impl App {
             Report::Landed(doc, landed) => self.landed(doc, landed),
             Report::Gone(doc) => self.gone(doc),
             Report::Answered(asked, _)
-                if self.desk.holds(asked.doc)
-                    && Instant::now() < self.rests =>
+                if self.desk.holds(asked.doc) && !self.still() =>
             {
                 self.late.push(report);
                 None
@@ -778,6 +781,10 @@ impl App {
                     self.measure();
                     self.count();
                 }
+                None
+            },
+            Report::Rested => {
+                self.settings.server.rested();
                 None
             },
             Report::Stuck(doc, why) => {
@@ -833,10 +840,33 @@ impl App {
         }
     }
 
-    /// Takes from `report` whether the pen is writing, erasing or placing, or
-    /// did a moment ago: an answer moves the page, which it must not under
-    /// the pen. A tap says it is done.
+    /// Whether nothing moves on the page: no pen, and no finger.
+    fn still(&self) -> bool {
+        !self.touched && Instant::now() >= self.rests
+    }
+
+    /// Takes from `report` whether a finger is on the page, or the pen is
+    /// writing, erasing or placing, or did a moment ago: an answer moves the
+    /// page, which it must not under either. A tap says it is done.
     fn pen(&mut self, report: &Report) {
+        match report {
+            Report::Input(
+                Event::Dragging { .. }
+                | Event::Pinching { .. }
+                | Event::Fingers(1..)
+                | Event::Press(_),
+            ) => self.touched = true,
+            Report::Input(
+                Event::Fingers(0)
+                | Event::Pinch { .. }
+                | Event::Drag { .. }
+                | Event::Swipe(..)
+                | Event::Tap(_)
+                | Event::Dab(_)
+                | Event::Palm,
+            ) => self.touched = false,
+            _ => {},
+        }
         let more = match report {
             Report::Stroke(..)
             | Report::Snap { .. }
@@ -865,8 +895,9 @@ impl App {
             JobState::Failed(why) => Some(why.clone()),
             JobState::Done(_) | JobState::Cancelled | JobState::Running => None,
         };
-        let (settled, meta) =
-            sheet::closed(asked, state.ended()?, meta, &self.ports)?;
+        let closed = sheet::closed(asked, state.ended()?, meta, &self.ports);
+        self.ports.shut(asked.doc);
+        let (settled, meta) = closed?;
         self.shelf
             .file(asked.doc, meta, None);
         let told = why.and_then(|why| Told::failed(why, &settled, asked.turn));
@@ -1680,19 +1711,27 @@ impl App {
         self.ports.pair(bond, docs);
     }
 
-    /// Whether the app stays, though the person ends it: the first time,
-    /// if writing is not saved yet. It then shows that note, whose line
-    /// says why.
+    /// Whether the app stays, though the person ends it: once for each note
+    /// with writing that is not saved yet. It then shows that note, whose
+    /// line says why.
     fn stays(&mut self) -> bool {
-        let unsaved = self
+        let unsaved: Vec<DocID> = self
             .desk
             .unkept()
-            .filter(|doc| self.shelf.filed(*doc).is_some());
-        let first = unsaved.filter(|_| !self.warned);
-        self.warned = unsaved.is_some();
+            .filter(|doc| {
+                self.desk.doc() == Some(*doc)
+                    || self.shelf.filed(*doc).is_some()
+            })
+            .collect();
+        self.warned
+            .retain(|doc| unsaved.contains(doc));
+        let first = unsaved
+            .into_iter()
+            .find(|doc| !self.warned.contains(doc));
         let Some(doc) = first else {
             return false;
         };
+        self.warned.push(doc);
         self.after = None;
         let damage = self.open(doc.into());
         self.frame(damage.into_iter().collect());
@@ -1944,6 +1983,8 @@ impl App {
             self.grant(wish);
         }
         self.awaited = None;
+        self.clear();
+        self.loosen();
         self.desk.settle();
         self.shelf.settle();
         self.quick = false;
@@ -1955,7 +1996,9 @@ impl App {
             },
             View::Note => {
                 let doc = self.desk.doc();
-                self.worn = doc.and_then(|doc| self.settings.worn(doc));
+                if let Some(doc) = doc {
+                    self.worn = self.settings.worn(doc);
+                }
                 self.desk
                     .met(self.shelf.recent(doc, RECENT));
                 self.dress();
@@ -1970,6 +2013,7 @@ impl App {
     fn blank(&mut self) -> Damage {
         self.leave(true);
         self.desk.blank();
+        self.worn = None;
         self.go(View::Note)
     }
 
@@ -1977,6 +2021,7 @@ impl App {
         self.leave(true);
         self.desk
             .session(self.size.0, &self.ports);
+        self.worn = None;
         self.go(View::Note)
     }
 
@@ -1991,10 +2036,11 @@ impl App {
             self.fetch(to);
             return None;
         }
-        let here = self.view == View::Note && self.desk.doc() == Some(to.doc);
-        let damage = match here {
-            true => (self.area(), Class::Page),
-            false => self.load(to.doc)?,
+        let here = self.desk.doc() == Some(to.doc);
+        let damage = match (here, self.view) {
+            (true, View::Note) => (self.area(), Class::Page),
+            (true, _) => self.go(View::Note)?,
+            (false, _) => self.load(to.doc)?,
         };
         let head = to.version.filter(|head| {
             !self
@@ -2173,6 +2219,13 @@ impl App {
             .take_if(|awaited| awaited.waits(doc));
         self.shelf.lose(doc);
         self.lose(&[doc]);
+        self.settings.lose(doc);
+        let here = self.desk.doc();
+        self.desk
+            .met(self.shelf.recent(here, RECENT));
+        if self.view == View::Settings {
+            self.measure();
+        }
         None
     }
 
@@ -2432,6 +2485,7 @@ mod test {
     use crate::canvas::panels::Paging;
     use crate::canvas::panels::Tool;
     use crate::canvas::reading::Reading;
+    use crate::library::select::Action;
     use crate::os::clock::stamp;
     use crate::os::wifi::Air;
     use crate::os::wifi::Lock;
@@ -2447,6 +2501,7 @@ mod test {
     use crate::store::docs::Loaded;
     use crate::store::docs::Store;
     use crate::store::docs::Task;
+    use crate::store::elsewhere::Fate;
     use crate::sync::Command;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
@@ -5205,5 +5260,202 @@ mod test {
         keeper.join().unwrap();
         let store = Store::open(dir.path()).unwrap();
         assert!(store.catalog().len() == 1);
+    }
+
+    /// Chooses the first document of `app`'s library, by holding it.
+    fn chosen(app: &mut App) -> (DocID, Meta) {
+        let doc = app.shelf.docs()[0];
+        let at = find(app, grid::Id::Doc(doc)).unwrap();
+        act(app, Event::Press(at).into());
+        act(app, Event::Fingers(0).into());
+        (doc, app.shelf.filed(doc).unwrap())
+    }
+
+    #[test]
+    fn a_choice_ends_with_the_last_document_of_it_deleted_elsewhere() {
+        let mut app = shelved(3);
+        let (doc, _) = chosen(&mut app);
+        tap(&mut app, select::Id::About);
+        act(&mut app, Report::Gone(doc));
+        assert!(!app.shelf.selecting(), "nothing is chosen");
+        assert!(!shows(&app, about::Id::Card));
+        let (from, to) = (Point::new(1200, 1000), Point::new(400, 1010));
+        act(&mut app, Event::Drag { from, to }.into());
+        assert!(shows(&app, shelf::Id::Add), "the library turns");
+    }
+
+    #[test]
+    fn news_of_a_document_just_deleted_does_not_bring_it_back() {
+        let mut app = shelved(3);
+        let (doc, meta) = chosen(&mut app);
+        tap(&mut app, select::Id::Toggle(Action::Delete));
+        tap(&mut app, select::Id::Done);
+        let newer = Meta {
+            title: "Filled in".into(),
+            ..meta
+        };
+        act(&mut app, Report::Filed(doc, Box::new(newer)));
+        assert!(!shows(&app, grid::Id::Doc(doc)));
+        tap(&mut app, select::Id::Undo);
+        let back = app.shelf.filed(doc).unwrap();
+        assert_eq!(
+            back.title, "Filled in",
+            "undone, it is as it has become"
+        );
+    }
+
+    #[test]
+    fn undo_takes_back_what_done_did_and_nothing_that_came_since() {
+        let mut app = shelved(3);
+        let (doc, meta) = chosen(&mut app);
+        tap(&mut app, select::Id::Toggle(Action::Lock));
+        tap(&mut app, select::Id::Done);
+        let newer = Meta {
+            title: "Filled in".into(),
+            locked: true,
+            ..meta
+        };
+        act(&mut app, Report::Filed(doc, Box::new(newer)));
+        tap(&mut app, select::Id::Undo);
+        let now = app.shelf.filed(doc).unwrap();
+        assert_eq!((&*now.title, now.locked), ("Filled in", false));
+    }
+
+    #[test]
+    fn a_title_only_looked_at_is_not_given_again() {
+        let mut app = shelved(3);
+        let (doc, meta) = chosen(&mut app);
+        tap(&mut app, select::Id::About);
+        tap(&mut app, about::Id::Title);
+        let newer = Meta {
+            title: "Filled in".into(),
+            ..meta
+        };
+        act(&mut app, Report::Filed(doc, Box::new(newer)));
+        tap(&mut app, about::Id::Close);
+        let now = app.shelf.filed(doc).unwrap();
+        assert_eq!(now.title, "Filled in");
+    }
+
+    #[test]
+    fn an_answer_does_not_move_the_page_under_a_finger() {
+        let (_dir, mut app, _, done) = asked();
+        let before = app.told.0.view;
+        let (from, to) = (Point::new(800, 900), Point::new(800, 1500));
+        act(&mut app, Event::Fingers(1).into());
+        act(&mut app, Event::Dragging { from, to }.into());
+        act(&mut app, done);
+        app.due();
+        assert_eq!(app.told.0.view, before);
+        assert_eq!(app.late.len(), 1, "it waits");
+        act(&mut app, Event::Drag { from, to }.into());
+        app.due();
+        assert!(app.late.is_empty(), "until the finger is lifted");
+    }
+
+    #[test]
+    fn a_panel_in_hand_is_let_go_of_as_another_document_shows() {
+        let (_dir, mut app, note) = answered();
+        let meta = app.shelf.filed(note).unwrap();
+        app.shelf = Shelf::new(Vec::new());
+        tap(&mut app, desk::Id::Lead(note));
+        let from = find(&app, panels::Id::Tool(Tool::Highlighter)).unwrap();
+        act(&mut app, Event::Press(from).into());
+        act(&mut app, Report::Filed(note, Box::new(meta)));
+        assert_eq!(app.desk.doc(), Some(note));
+        act(&mut app, Event::Fingers(0).into());
+        assert!(!arranging(&app));
+    }
+
+    #[test]
+    fn a_preset_chosen_for_a_new_note_lasts_through_settings() {
+        let (mut app, _rx, _tasks) = note();
+        held(&mut app, UNDO);
+        tap(&mut app, editor::Id::New);
+        tap(&mut app, editor::Id::Close);
+        let worn = app.worn;
+        assert!(worn.is_some());
+        app.go(View::Settings);
+        app.go(View::Note);
+        assert_eq!(app.worn, worn);
+        app.blank();
+        assert_eq!(app.worn, None, "it is not the next one's");
+    }
+
+    #[test]
+    fn the_exit_shows_every_note_that_is_not_saved_once() {
+        let (_dir, mut app) = written();
+        let one = app.desk.doc().unwrap();
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let two = app.desk.doc().unwrap();
+        assert!(
+            app.shelf.filed(two).is_none(),
+            "new, and on the desk"
+        );
+        app.go(View::Settings);
+        let why = || Some("the device is full".to_owned());
+        act(&mut app, Report::Saving(one, why()));
+        act(&mut app, Report::Saving(two, why()));
+        let mut seen: Vec<DocID> = iter::from_fn(|| {
+            app.stays()
+                .then(|| app.desk.doc().unwrap())
+        })
+        .collect();
+        seen.sort();
+        let mut both = vec![one, two];
+        both.sort();
+        assert_eq!(seen, both);
+        act(&mut app, Report::Saving(one, None));
+        assert!(!app.stays());
+        act(&mut app, Report::Saving(one, why()));
+        assert!(app.stays(), "a failure since is shown, too");
+    }
+
+    #[test]
+    fn a_document_deleted_elsewhere_is_no_longer_the_one_before() {
+        let (_dir, mut app) = written();
+        let one = app.desk.doc().unwrap();
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        assert!(shows(&app, panels::Id::Back));
+        app.ports.delete(one);
+        act(&mut app, Report::Gone(one));
+        let back = app
+            .scene
+            .find(Id::from(panels::Id::Back));
+        assert!(back.is_none(), "it would lead nowhere");
+    }
+
+    #[test]
+    fn only_what_is_on_the_desk_is_open() {
+        let (_dir, mut app, done) = {
+            let (dir, app, _, done) = asked();
+            (dir, app, done)
+        };
+        let doc = app.desk.doc().unwrap();
+        let fate = |app: &App| {
+            app.ports
+                .fate(doc)
+                .expect("a store")
+        };
+        assert_eq!(fate(&app), Fate::Open);
+        app.go(View::Settings);
+        assert!(app.open(doc.into()).is_some());
+        assert_eq!(app.view, View::Note);
+        assert_eq!(
+            fate(&app),
+            Fate::Open,
+            "shown again, it is still open"
+        );
+        app.go(View::Library);
+        act(&mut app, done);
+        assert_ne!(fate(&app), Fate::Open, "answered while closed");
+        app.develop();
+        assert_ne!(fate(&app), Fate::Open, "its preview drawn");
     }
 }

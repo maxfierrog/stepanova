@@ -1069,6 +1069,16 @@ mod test {
         assert_eq!(items, all.into(), "told both ways");
     }
 
+    /// The service of `dir`, just closed: opened once no program that another
+    /// test began meanwhile still holds its lock.
+    fn reopened(dir: &Path) -> Service {
+        iter::repeat_with(|| Service::open(dir))
+            .inspect(|_| thread::sleep(Duration::from_millis(20)))
+            .take(100)
+            .find_map(Result::ok)
+            .expect("nothing holds the lock")
+    }
+
     #[test]
     fn an_entry_from_before_they_had_versions_is_given_its_first() {
         let (dir, service) = service();
@@ -1093,14 +1103,14 @@ mod test {
             .unwrap()
             .execute("DELETE FROM lines", [])
             .unwrap();
-        let again = Service::open(dir.path()).unwrap();
+        let again = reopened(dir.path());
         let (made, same) = of(&again);
         assert_eq!(
             (again.says(made).unwrap(), same),
             (card.clone(), card)
         );
         drop(again);
-        let again = Service::open(dir.path()).unwrap();
+        let again = reopened(dir.path());
         assert_eq!(of(&again).0, made, "once");
     }
 
@@ -1162,14 +1172,7 @@ mod test {
         let (dir, service) = service();
         assert!(Service::open(dir.path()).is_err());
         drop(service);
-        let opens = iter::repeat_with(|| {
-            thread::sleep(Duration::from_millis(20));
-            Service::open(dir.path()).is_ok()
-        });
-        assert!(
-            opens.take(100).any(|open| open),
-            "once no program begun meanwhile still holds the lock"
-        );
+        reopened(dir.path());
     }
 
     #[test]

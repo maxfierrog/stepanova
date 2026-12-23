@@ -206,8 +206,12 @@ pub(crate) enum Task {
     /// Appends edit number `seq` to a document's journal.
     Journal { edit: Edit, doc: DocID, seq: u64 },
     /// Loads a document as of every earlier task, answering on `reply`: it
-    /// is open from then on.
-    Load { reply: Reply<Loaded>, doc: DocID },
+    /// is open from then on if it `opens`, and may not change by itself.
+    Load {
+        reply: Reply<Loaded>,
+        opens: bool,
+        doc: DocID,
+    },
     /// Takes a document as closed.
     Shut(DocID),
     /// Changes a document's catalog entry as `changes` say, field by field;
@@ -794,10 +798,10 @@ impl Store {
                 self.save(doc, unsaved)
             },
             Task::Journal { edit, doc, seq } => self.journal(doc, seq, &edit),
-            Task::Load { reply, doc } => {
+            Task::Load { reply, opens, doc } => {
                 let loaded = self.load(doc);
                 self.shown
-                    .extend(loaded.is_ok().then_some(doc));
+                    .extend((opens && loaded.is_ok()).then_some(doc));
                 reply.send(loaded.with_context(|| format!("load {doc}")))
             },
             Task::Shut(doc) => {
@@ -1944,7 +1948,8 @@ mod test {
     }
 
     fn load(tasks: &Sender<Task>, doc: DocID) -> Option<Loaded> {
-        ask(tasks, |reply| Task::Load { reply, doc }).unwrap()
+        let opens = true;
+        ask(tasks, |reply| Task::Load { reply, opens, doc }).unwrap()
     }
 
     #[test]

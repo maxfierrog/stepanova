@@ -280,13 +280,23 @@ impl Shelf {
     }
 
     /// Files `doc` under `meta`, replacing its old entry, with `picture` as
-    /// its preview if there is one.
+    /// its preview if there is one. If the person has just deleted it, that
+    /// is how it comes back, if they undo that.
     pub(crate) fn file(
         &mut self,
         doc: DocID,
         meta: Meta,
         picture: Option<Picture>,
     ) {
+        if let Some(undo) = &mut self.undo
+            && undo.deleted.contains(&doc)
+        {
+            undo.before
+                .iter_mut()
+                .filter(|(of, _)| *of == doc)
+                .for_each(|(_, was)| *was = meta.clone());
+            return;
+        }
         self.catalog.put(doc, meta);
         if let Some(picture) = picture {
             self.previews
@@ -829,6 +839,15 @@ impl Shelf {
         if let Some(select) = &mut self.select {
             select.lose(doc, &self.catalog);
         }
+        if self
+            .select
+            .take_if(|select| select.empty())
+            .is_some()
+        {
+            self.tags = None;
+        }
+        self.about
+            .take_if(|open| open.doc() == doc);
         if let Some(undo) = &mut self.undo {
             undo.selection
                 .lose(doc, &self.catalog);
@@ -839,6 +858,8 @@ impl Shelf {
             undo.deleted
                 .retain(|of| *of != doc);
         }
+        self.undo
+            .take_if(|undo| undo.selection.empty());
     }
 
     /// Adds the current screen, then the multiselect bar, Undo, or the
@@ -1198,6 +1219,8 @@ impl Shelf {
         )
     }
 
+    /// Takes back what Done did, and nothing else: an entry stays as it has
+    /// come to be since in all that Done left alone.
     fn revert(&mut self, ports: &Ports) {
         let Some(undo) = self.undo.take() else {
             return;
@@ -1205,18 +1228,25 @@ impl Shelf {
         let batch = undo.selection.batch();
         undo.before
             .into_iter()
-            .for_each(|(doc, mut meta)| {
-                let came = self
-                    .catalog
-                    .get(doc)
-                    .map(|meta| meta.home);
-                match (meta.home, came) {
-                    (Home::Device, _) | (_, None) => {},
-                    (_, Some(Home::Device)) => meta.home = Home::Device,
-                    (was, _) => ports.want(doc, was == Home::Wanted),
-                }
+            .for_each(|(doc, was)| {
+                let now = self.catalog.get(doc).cloned();
+                let home = match (was.home, now.as_ref().map(|now| now.home)) {
+                    (Home::Device, _) | (_, None) => was.home,
+                    (_, Some(Home::Device)) => Home::Device,
+                    (home, _) => {
+                        ports.want(doc, home == Home::Wanted);
+                        home
+                    },
+                };
+                let back = flags(&was, &batch);
+                let mut meta = Meta {
+                    home,
+                    ..now.unwrap_or(was)
+                };
+                back.iter()
+                    .for_each(|change| meta.apply(change));
                 if !undo.deleted.contains(&doc) {
-                    ports.change(doc, flags(&meta, &batch));
+                    ports.change(doc, back);
                 }
                 self.file(doc, meta, None);
             });
@@ -1413,7 +1443,7 @@ fn sketch(
     ports: &Ports,
     (width, size): (i32, Size),
 ) -> Option<Picture> {
-    let loaded = ports.load(doc)?;
+    let loaded = ports.look(doc)?;
     let mut paper = Paper::of(&loaded.doc, size, ports)?;
     let view = paper.start(last, width);
     let mut note = paper.note(loaded.doc, view);

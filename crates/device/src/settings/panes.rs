@@ -188,6 +188,12 @@ impl Settings {
             .for_each(|idle| idle.home = home);
     }
 
+    /// Suggests `doc`, which is gone, no more to be unloaded.
+    pub(crate) fn lose(&mut self, doc: DocID) {
+        self.idle
+            .retain(|idle| idle.doc != doc);
+    }
+
     /// Settings on Display, as `profile` has them, its arrangements brought
     /// up to the panel items this build has.
     pub(crate) fn new(mut profile: Profile) -> Self {

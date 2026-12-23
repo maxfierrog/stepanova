@@ -68,10 +68,12 @@ pub(crate) enum Id {
 /* API STRUCTURES */
 
 /// The card while it is open: the document it is of, what is typed over the
-/// document's title, if anything is, and whether the next key replaces it.
+/// document's title, if anything is, what that was as typing began, and
+/// whether the next key replaces it.
 pub(crate) struct Opened {
     naming: Option<String>,
     typing: Typing,
+    before: String,
     whole: bool,
     doc: DocID,
 }
@@ -91,6 +93,7 @@ impl Opened {
     pub(crate) fn new(doc: DocID) -> Self {
         Self {
             typing: Typing::default(),
+            before: String::new(),
             naming: None,
             whole: false,
             doc,
@@ -107,6 +110,7 @@ impl Opened {
         self.whole = self.naming.is_none();
         if self.whole {
             self.naming = Some(title.to_owned());
+            title.clone_into(&mut self.before);
             self.typing.open(false);
         }
     }
@@ -123,12 +127,13 @@ impl Opened {
         self.typing.press(key, title) != Typed::Done
     }
 
-    /// Ends the typing, if any: the title typed, unless it is blank.
+    /// Ends the typing, if any: the title typed, unless it is blank, or as
+    /// it was when typing began.
     pub(crate) fn named(&mut self) -> Option<String> {
         self.typing.rest();
         let title = self.naming.take()?;
         let title = title.trim();
-        (!title.is_empty()).then(|| title.to_owned())
+        (!title.is_empty() && title != self.before).then(|| title.to_owned())
     }
 }
 

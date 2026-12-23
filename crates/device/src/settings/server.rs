@@ -116,6 +116,8 @@ pub(crate) struct Server {
     typed: String,
     reach: Reach,
     code: String,
+    /// The code last sent to pair by.
+    sent: String,
 }
 
 /* IMPLEMENTATIONS */
@@ -141,6 +143,7 @@ impl Server {
             typing: Typing::default(),
             typed: String::new(),
             code: String::new(),
+            sent: String::new(),
             addressing: false,
             syncing: false,
             waiting: None,
@@ -165,6 +168,11 @@ impl Server {
     /// Takes that the device begins to sync with the server.
     pub(crate) fn sync(&mut self) {
         self.syncing = self.reach == Reach::Up;
+    }
+
+    /// Takes that the device is done syncing for now, though not with all.
+    pub(crate) fn rested(&mut self) {
+        self.syncing = false;
     }
 
     /// How the device stands with the server, in a word or two.
@@ -250,10 +258,13 @@ impl Server {
     }
 
     /// Takes how pairing went: the bond with the server, holding the token
-    /// it gave and the certificate it showed, or why it gave none. What
-    /// was synced before was another pairing's, and is forgotten.
+    /// it gave and the certificate it showed, or why it gave none. The code
+    /// it went by is of no more use, unlike one typed since. What was
+    /// synced before was another pairing's, and is forgotten.
     pub(crate) fn paired(&mut self, paired: Result<Bond, String>) {
-        self.code.clear();
+        if self.code == self.sent {
+            self.code.clear();
+        }
         match paired {
             Ok(paired) => {
                 (self.said, self.undo) = (None, None);
@@ -318,6 +329,7 @@ impl Server {
         };
         self.said = Some("Pairing…".to_owned());
         let code = self.code.clone();
+        self.sent.clone_from(&code);
         Some(Pairing::Pair { address, code })
     }
 
@@ -774,5 +786,29 @@ mod test {
         server.synced((None, "0.1.0".into()), "14:03".into());
         assert_eq!(server.told(), "Connected", "done");
         assert_eq!(usb().shown(), "10.11.99.2");
+    }
+
+    #[test]
+    fn a_pairing_that_fails_late_leaves_the_code_typed_since() {
+        let mut server = Server::new(None);
+        let mut key = |key| server.tap(Id::Key(key));
+        "kqmxabcd".chars().for_each(|c| {
+            key(Key::Char(c));
+        });
+        key(Key::Back);
+        key(Key::Back);
+        server.paired(Err("That is not the code.".into()));
+        assert_eq!(server.code, "KQMXAB");
+    }
+
+    #[test]
+    fn a_pass_that_ends_with_something_waiting_is_over() {
+        let mut server = Server::new(None);
+        server.paired(Ok(bond(usb(), Some("token"), None)));
+        server.link(Reach::Up);
+        server.sync();
+        assert_eq!(server.told(), "Syncing…");
+        server.rested();
+        assert_eq!(server.told(), "Connected");
     }
 }

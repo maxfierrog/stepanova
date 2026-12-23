@@ -29,6 +29,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
+use std::sync::mpsc::channel;
 use std::thread;
 
 use stepanova_core::codec::open;
@@ -41,6 +42,8 @@ use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
+use stepanova_core::profile::Settings;
+use stepanova_core::shelves::SCREEN;
 use stepanova_core::version::Bump;
 use stepanova_core::version::Head;
 use stepanova_core::version::Line;
@@ -55,7 +58,9 @@ use stepanova_server::Service;
 use tempfile::TempDir;
 use tempfile::tempdir;
 
+use crate::library::shelf::Shelf;
 use crate::ports::Loaded;
+use crate::ports::Ports;
 use crate::ports::Report;
 use crate::store::docs::Minting;
 use crate::store::docs::Task;
@@ -290,6 +295,14 @@ impl Tablet {
                 matches!(told, Report::Synced(..) | Report::Stuck(..))
             })
             .last()
+    }
+
+    /// Draws the library, and with it the preview of every document.
+    fn browse(&self) {
+        let (screen, jobs) = (channel().0, channel().0);
+        let ports = Ports::new(screen, self.tasks.clone(), jobs);
+        let mut shelf = Shelf::new(self.docs().into_iter().collect());
+        shelf.fill(&ports, SCREEN, &Settings::default());
     }
 
     /// Whether a pass says that all is synced.
@@ -725,11 +738,12 @@ impl World {
             .into_keys()
             .collect();
         let doc = self.dice.pick(&docs);
-        match (self.dice.roll(24), doc) {
+        match (self.dice.roll(26), doc) {
             (0..=5, Some(doc)) => self.write(n, doc),
             (6..=8, Some(doc)) => self.retitle(n, doc),
             (9, Some(doc)) => self.delete(n, doc),
             (22..=23, Some(doc)) => self.mint(n, doc),
+            (24..=25, _) => self.browse(n),
             (10, _) => self.keep(n),
             (11, _) => self.restore(n),
             (12, _) => self.preserve(),
@@ -788,6 +802,12 @@ impl World {
         self.spent.extend(seen);
         self.tablets[n].delete(doc);
         self.note(n, format!("deletes {doc}"));
+    }
+
+    /// Looks through the library of tablet `n`.
+    fn browse(&mut self, n: usize) {
+        self.tablets[n].browse();
+        self.note(n, "shows its library".into());
     }
 
     /// Syncs tablet `n` over a link that may lose anything.
@@ -1189,4 +1209,18 @@ fn whatever_happens_in_many_worlds_nothing_is_lost() {
     let from = given("SEED").unwrap_or(100);
     let count = given("WORLDS").unwrap_or(100);
     (from..from + count).for_each(lived);
+}
+
+#[test]
+fn a_document_looked_at_in_the_library_goes_on_following_the_other_tablet() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    one.browse();
+    two.write(pair.doc, b"an hour of work");
+    assert!(two.synced() && one.synced());
+    assert_eq!(pair.shown(), holds(b"an hour of work", "Shared"));
+    one.browse();
+    two.delete(pair.doc);
+    assert!(two.synced() && one.synced());
+    assert_eq!(pair.shown(), None);
 }

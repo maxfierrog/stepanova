@@ -581,7 +581,9 @@ impl Mirror {
             .try_for_each(|command| self.perform(command, pace, &mut left))?;
         match left.why.clone() {
             Some((doc, why)) => self.tell(Report::Stuck(doc, why)),
-            None if left.waits || !self.owed()?.is_empty() => {},
+            None if left.waits || !self.owed()?.is_empty() => {
+                self.tell(Report::Rested);
+            },
             None => {
                 let key = self.remote.key();
                 self.tell(Report::Synced(key, theirs.version));
@@ -2276,7 +2278,8 @@ mod test {
 
     /// The document `doc` as the store loads it.
     pub(super) fn load(store: &Sender<Task>, doc: DocID) -> Loaded {
-        ask(store, |reply| Task::Load { reply, doc })
+        let opens = true;
+        ask(store, |reply| Task::Load { reply, opens, doc })
             .unwrap()
             .unwrap()
     }
@@ -3642,7 +3645,8 @@ mod test {
         let mirror = mirrored(&base, &tasks, device);
         let _commands = mirror.spawn(vec![Command::Push(doc)]);
         thread::sleep(Duration::from_secs(1));
-        let loaded = ask(&tasks, |reply| Task::Load { reply, doc });
+        let opens = false;
+        let loaded = ask(&tasks, |reply| Task::Load { reply, opens, doc });
         assert!(
             matches!(loaded, Ok(Some(_))),
             "the store still answers the app"
@@ -3988,7 +3992,8 @@ mod test {
             fs::write(&path, b"worn").unwrap();
         };
         let opened = || {
-            let load = |reply| Task::Load { reply, doc };
+            let opens = true;
+            let load = |reply| Task::Load { reply, opens, doc };
             ask(&tasks, load).unwrap()
         };
         let landed = || {

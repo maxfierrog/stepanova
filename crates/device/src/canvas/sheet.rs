@@ -855,12 +855,12 @@ impl Sheet {
 
     /// Where what is taken of glyph `id` of the note on view ends, chosen
     /// whole: where it lies, and a little around it if it is something on
-    /// the paper, or a note.
+    /// the paper, or a note. A page is there though nothing is on it yet.
     pub(super) fn outline(&self, id: GlyphID) -> Option<geom::Rect> {
         let extent = self.extent(id)?;
-        let by = match self.shown().doc().body(id)? {
-            Body::Stroke(_) | Body::Portal(_) | Body::Canvas => ROUND,
-            Body::Highlight(_) => CLOSE,
+        let by = match self.shown().doc().body(id) {
+            Some(Body::Stroke(_) | Body::Portal(_) | Body::Canvas) => ROUND,
+            Some(Body::Highlight(_)) => CLOSE,
             _ => return Some(extent),
         };
         let by = Scale::PANEL.sp(by);

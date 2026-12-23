@@ -2282,9 +2282,15 @@ pub(crate) mod test {
         (dir, Ports::new(channel().0, tasks, channel().0))
     }
 
-    /// As [`reading`], the PDF in the store behind `ports`, its text
-    /// highlighted.
+    /// As [`filed`], its text highlighted.
     fn shelved(ports: &Ports) -> Desk {
+        let mut desk = filed(ports);
+        marked(&mut desk, LINE, ports);
+        desk
+    }
+
+    /// As [`reading`], the PDF in the store behind `ports`.
+    fn filed(ports: &Ports) -> Desk {
         let file = page(OUTER);
         let media = ports.put(file.clone()).unwrap();
         let book = Book::open(Bytes::new(file), media).unwrap();
@@ -2301,7 +2307,6 @@ pub(crate) mod test {
         let mut desk = Desk::new(Params::default());
         let paper = Paper::Book(Box::new(Reading::new(book)));
         desk.open(id, meta, loaded, paper, 1620, Open::First);
-        marked(&mut desk, LINE, ports);
         desk
     }
 
@@ -2375,6 +2380,18 @@ pub(crate) mod test {
         let note = Some((Kind::Document, 3));
         assert_eq!(tapped(&mut desk, paper, &ports), note);
         assert_eq!(tapped(&mut blank(), paper, &ports), None, "empty");
+    }
+
+    #[test]
+    fn a_page_with_nothing_on_it_is_there_to_link() {
+        let (_dir, ports) = stocked();
+        let mut desk = filed(&ports);
+        let on = (300, 1500);
+        let picked = tapped(&mut desk, on, &ports);
+        assert_eq!(picked, Some((Kind::Page, 0)));
+        let id = linked(&mut desk, (400, 800), &ports);
+        let path = &portal(&desk, id).origin.path;
+        assert_eq!(path.chain, [GlyphID::page(0)]);
     }
 
     #[test]

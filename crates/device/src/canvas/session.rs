@@ -15,7 +15,9 @@
 //! a session looks the same whatever width it was made at. The boxes of
 //! closed turns, a question answered and its answer, never change but for
 //! the answer's highlights, so they are arranged once and kept while their
-//! turns stay closed.
+//! turns stay closed. The interactive bubbles an answer leaves are boxes of
+//! their own under it, of its turn, laid out anew only when what they are of
+//! changed.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -25,6 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
+use stepanova_core::applet::Applet;
 use stepanova_core::geom;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Scale;
@@ -51,6 +54,10 @@ use stepanova_core::session::Turn;
 use tiny_skia::Path;
 use tiny_skia::Pixmap;
 
+use crate::canvas::applet;
+use crate::canvas::applet::Choice;
+use crate::canvas::applet::Item;
+use crate::canvas::applet::Things;
 use crate::canvas::focus::Focus;
 use crate::canvas::layout::Layout;
 use crate::canvas::preview::screen;
@@ -158,6 +165,10 @@ type Framed = (Option<GlyphID>, Bubble);
 /// does not say, by turn.
 pub(crate) type Heard = BTreeMap<GlyphID, Told>;
 
+/// What a session is arranged with that it does not hold: what is heard of
+/// its questions, and how what its interactive bubbles are of is.
+pub(crate) type Known<'a> = (&'a Heard, &'a Things);
+
 /* API STRUCTURES */
 
 /// A session's turns, arranged: their boxes, those of the turns that never
@@ -171,6 +182,7 @@ pub(crate) struct Turns {
     bubbles: Vec<Bubble>,
     layout: Arc<Layout>,
     beat: (usize, Instant),
+    things: Things,
     focus: Focus,
     size: Size,
     width: Sp,
@@ -204,6 +216,8 @@ enum Inside {
     },
     /// A question's box.
     Question,
+    /// An interactive bubble an answer left.
+    Applet(Posed),
     /// The sheet a sent question waits on: the grey line naming the tier
     /// and effort asked, and how long ago, over a progress mark and the
     /// step it is on.
@@ -239,6 +253,17 @@ pub(crate) struct Progress {
 #[derive(Clone, Debug)]
 struct Laid(Arc<Flow>);
 
+/// An interactive bubble, glyph `id`, laid out for how things are: the same
+/// as long as it, those and the size of its text are, and equal only to
+/// itself.
+#[derive(Clone, Debug)]
+struct Posed {
+    laid: Arc<applet::Laid>,
+    applet: Applet,
+    things: Things,
+    id: GlyphID,
+}
+
 /* IMPLEMENTATIONS */
 
 impl PartialEq for Laid {
@@ -248,6 +273,14 @@ impl PartialEq for Laid {
 }
 
 impl Eq for Laid {}
+
+impl PartialEq for Posed {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.laid, &other.laid)
+    }
+}
+
+impl Eq for Posed {}
 
 impl PartialEq for Turns {
     /// Whether the turns are arranged alike: what they have read and laid
@@ -267,7 +300,7 @@ impl Turns {
     pub(crate) fn new(
         doc: &Doc,
         (size, before): (Size, Option<&Turns>),
-        heard: &Heard,
+        (heard, things): Known,
     ) -> Option<Self> {
         let Some(Body::Session(Session { width })) = doc.body(GlyphID::ROOT)
         else {
@@ -288,10 +321,16 @@ impl Turns {
                 let told = heard
                     .get(id)
                     .filter(|told| told.holds(doc, *id));
-                let boxes = match kept {
+                let mut boxes = match kept {
                     Some(bubble) => vec![(Some(*id), bubble.remarked(doc))],
                     None => boxes(doc, (*id, told), (width, size), &px),
                 };
+                let left = applets(doc, *id).map(|(glyph, applet)| {
+                    let of = (glyph, applet, things);
+                    let bubble = pose(of, (size, before), width, &px);
+                    (Some(*id), bubble)
+                });
+                boxes.extend(left);
                 (*id, boxes)
             })
             .collect();
@@ -310,7 +349,8 @@ impl Turns {
                 let gap = match bubble.inside {
                     Inside::Waiting { .. }
                     | Inside::Answer { .. }
-                    | Inside::Failed { .. } => px(AFTER),
+                    | Inside::Failed { .. }
+                    | Inside::Applet(_) => px(AFTER),
                     Inside::Question => px(BEFORE),
                 };
                 let top = end.map_or(0, |end| end + gap);
@@ -321,10 +361,22 @@ impl Turns {
             .collect();
         let frames = placed
             .iter()
-            .filter_map(|(frame, bubble)| {
-                let (min, max) = (bubble.rect.min, bubble.rect.max);
-                Some(((*frame)?, min, (width, max.y - min.y)))
-            })
+            .filter_map(|(frame, bubble)| Some(((*frame)?, bubble.rect)))
+            .fold(
+                Vec::new(),
+                |mut all: Vec<(GlyphID, Rect)>, (id, rect)| {
+                    match all
+                        .last_mut()
+                        .filter(|last| last.0 == id)
+                    {
+                        Some((_, turn)) => *turn = turn.join(rect),
+                        None => all.push((id, rect)),
+                    }
+                    all
+                },
+            )
+            .into_iter()
+            .map(|(id, Rect { min, max })| (id, min, (width, max.y - min.y)))
             .collect();
         Some(Self {
             bubbles: placed
@@ -339,6 +391,7 @@ impl Turns {
                 .map(|before| before.focus)
                 .unwrap_or_default(),
             layout: Arc::new(Layout::new(frames)),
+            things: things.clone(),
             frozen,
             width,
             size,
@@ -350,13 +403,20 @@ impl Turns {
         self.size
     }
 
+    /// The turns of `doc`, another version of the same session, arranged
+    /// with nothing heard of its questions.
+    pub(crate) fn again(&self, doc: &Doc) -> Option<Self> {
+        let known = (&Heard::new(), &self.things);
+        Turns::new(doc, (self.size, Some(self)), known)
+    }
+
     /// Reads the figures of the answers' formulas not read yet.
     pub(crate) fn develop(&mut self, ports: &Ports) {
         let missing: Vec<Hash> = self
             .bubbles
             .iter()
-            .filter_map(Bubble::flow)
-            .flat_map(|flow| &flow.marks)
+            .flat_map(Bubble::flows)
+            .flat_map(|(flow, _)| &flow.marks)
             .filter_map(|mark| match mark {
                 Mark::Figure { object, .. } => Some(*object),
                 Mark::Text { .. } | Mark::Bar { .. } => None,
@@ -532,7 +592,7 @@ impl Turns {
                 (slice::from_ref(label), LABEL, Some(step))
             },
             Inside::Failed { why } => (&why[..], LABEL, None),
-            Inside::Question => return,
+            Inside::Question | Inside::Applet(_) => return,
         };
         let kind = Type::new(CAPTION.size * scale(1000) as f32 / 1000.0, 400.0);
         let w = view.length(bubble.rect.max.x - bubble.rect.min.x);
@@ -772,13 +832,40 @@ impl Turns {
         self.bubbles
             .iter()
             .flat_map(|bubble| {
-                let leads = bubble
-                    .flow()
-                    .map(Flow::leads)
-                    .unwrap_or_default();
-                leads
+                bubble
+                    .flows()
                     .into_iter()
-                    .map(|lead| (self.spanned(bubble, &lead), lead.doc))
+                    .flat_map(|(flow, at)| {
+                        flow.leads()
+                            .into_iter()
+                            .map(move |lead| (lead, at))
+                    })
+                    .map(|(lead, at)| {
+                        (self.spanned(bubble, (&lead, at)), lead.doc)
+                    })
+            })
+            .collect()
+    }
+
+    /// Where a tap chooses which state of a control of which interactive
+    /// bubble, in document space.
+    pub(crate) fn choices(&self) -> Vec<(Rect, (GlyphID, Choice))> {
+        self.bubbles
+            .iter()
+            .filter_map(|bubble| match &bubble.inside {
+                Inside::Applet(posed) => Some((bubble, posed)),
+                _ => None,
+            })
+            .flat_map(|(bubble, posed)| {
+                posed
+                    .laid
+                    .spots
+                    .iter()
+                    .map(|((x, y, wide, tall), choice)| {
+                        let size = (*wide, *tall);
+                        let rect = self.placed(bubble, (*x, *y), size);
+                        (rect, (posed.id, *choice))
+                    })
             })
             .collect()
     }
@@ -788,12 +875,9 @@ impl Turns {
     pub(crate) fn named(&self, to: DocID, doc: &Doc) -> Option<String> {
         self.bubbles
             .iter()
-            .find_map(|bubble| {
-                let Inside::Answer { id, flow, .. } = &bubble.inside else {
-                    return None;
-                };
+            .flat_map(|bubble| bubble.texts(doc))
+            .find_map(|(flow, plain)| {
                 let (from, to) = flow
-                    .0
                     .leads()
                     .into_iter()
                     .filter(|lead| lead.doc == to)
@@ -802,7 +886,6 @@ impl Turns {
                         true => (all.0, next.1),
                         false => all,
                     })?;
-                let plain = answer(doc, *id)?.plain();
                 let long = (to - from) as usize;
                 Some(
                     plain
@@ -814,20 +897,26 @@ impl Turns {
             })
     }
 
-    /// Where `lead`, on the answer `bubble` holds, lies in document space,
-    /// as tall as its line.
-    fn spanned(&self, bubble: &Bubble, lead: &Lead) -> Rect {
+    /// Where `lead`, of a text that begins `from` the corner of what
+    /// `bubble` holds, lies in document space, as tall as its line.
+    fn spanned(
+        &self,
+        bubble: &Bubble,
+        (lead, from): (&Lead, (f32, f32)),
+    ) -> Rect {
         let size = (
             lead.span.1 - lead.span.0,
             lead.line.1 - lead.line.0,
         );
-        self.placed(bubble, (lead.span.0, lead.line.0), size)
+        let at = (from.0 + lead.span.0, from.1 + lead.line.0);
+        self.placed(bubble, at, size)
     }
 
     /// Where a part of an answer's laid out text, at `at` and `size` in
     /// its layout's pixels, lies in document space, set on `bubble`: in
     /// from its corner by the answer's margins, scaled with the session.
-    /// Everything of an answer is drawn, banded and touched through this.
+    /// Everything of an answer, and of an interactive bubble, is drawn,
+    /// banded and touched through this.
     fn placed(
         &self,
         bubble: &Bubble,
@@ -842,31 +931,58 @@ impl Turns {
         Rect {
             min: geom::Point::new(
                 sp(origin.x, at.0, INSET),
-                sp(origin.y, at.1, ABOVE),
+                sp(origin.y, at.1, bubble.above()),
             ),
             max: geom::Point::new(
                 sp(origin.x, at.0 + size.0, INSET),
-                sp(origin.y, at.1 + size.1, ABOVE),
+                sp(origin.y, at.1 + size.1, bubble.above()),
             ),
         }
     }
 
-    /// Adds the text of the answer `bubble` holds, if any, as `view` shows
-    /// it: each part where [`Turns::placed`] puts it, scaled with the view.
+    /// Adds the texts `bubble` holds, and the controls among them, as `view`
+    /// shows them: each part where [`Turns::placed`] puts it, scaled with
+    /// the view.
     fn text(&self, bubble: &Bubble, view: &Viewport, scene: &mut Scene<()>) {
-        let Inside::Answer { flow, .. } = &bubble.inside else {
-            return;
-        };
-        let length = |n: i64| view.length(Sp(n * self.width.0 / DESIGN));
-        let scale = length(10_000) as f32 / 10_000.0;
+        bubble
+            .flows()
+            .into_iter()
+            .for_each(|text| self.write(bubble, text, view, scene));
+        let scale = self.scale(view);
+        bubble
+            .looks()
+            .for_each(|(look, (x, y, wide, tall))| {
+                let rect = self.placed(bubble, (*x, *y), (*wide, *tall));
+                let look = look.scaled(scale);
+                scene.push((), area(view, rect), look);
+            });
+    }
+
+    /// How many screen pixels `view` shows a pixel of the layout as.
+    fn scale(&self, view: &Viewport) -> f32 {
+        let many = 10_000;
+        let shown = view.length(Sp(many * self.width.0 / DESIGN));
+        shown as f32 / many as f32
+    }
+
+    /// Adds `flow`, of the texts `bubble` holds the one that begins `from`
+    /// the corner of them all, as `view` shows it.
+    fn write(
+        &self,
+        bubble: &Bubble,
+        (flow, from): (&Flow, (f32, f32)),
+        view: &Viewport,
+        scene: &mut Scene<()>,
+    ) {
+        let scale = self.scale(view);
         let drawn = |at: (f32, f32), size: (f32, f32)| {
+            let at = (from.0 + at.0, from.1 + at.1);
             let rect = self.placed(bubble, at, size);
             let corner = view.px(rect.min);
             let (w, h) = ((size.0 * scale).ceil(), (size.1 * scale).ceil());
             Area::sized(corner.x, corner.y, w as i32 + 1, h as i32 + 1)
         };
-        flow.0
-            .marks
+        flow.marks
             .iter()
             .for_each(|mark| match mark {
                 Mark::Text { path, at, tone, .. } => {
@@ -901,10 +1017,10 @@ impl Turns {
                     scene.push((), drawn((rect.x(), rect.y()), size), look);
                 },
             });
-        flow.0
-            .leads()
+        flow.leads()
             .iter()
-            .filter_map(|lead| area(view, self.spanned(bubble, lead)).bounds())
+            .map(|lead| self.spanned(bubble, (lead, from)))
+            .filter_map(|rect| area(view, rect).bounds())
             .for_each(|(x, _, right, foot)| {
                 let under = Area::sized(x, foot, right - x, UNDER);
                 scene.push((), under, Look::fill(TEXT_SECONDARY, 0.0));
@@ -925,13 +1041,59 @@ impl Bubble {
         }
     }
 
-    /// Its answer's laid out text, if it is an answer's.
-    fn flow(&self) -> Option<&Flow> {
+    /// The texts it holds: each laid out, and where it begins.
+    fn flows(&self) -> Vec<(&Flow, (f32, f32))> {
         match &self.inside {
             Inside::Waiting { .. }
             | Inside::Failed { .. }
-            | Inside::Question => None,
-            Inside::Answer { flow, .. } => Some(&flow.0),
+            | Inside::Question => Vec::new(),
+            Inside::Answer { flow, .. } => vec![(&flow.0, (0.0, 0.0))],
+            Inside::Applet(posed) => posed
+                .laid
+                .texts()
+                .map(|(flow, _, at)| (flow, at))
+                .collect(),
+        }
+    }
+
+    /// The same texts, each laid out and as plain text, those of an answer
+    /// as `doc` holds it.
+    fn texts(&self, doc: &Doc) -> Vec<(&Flow, String)> {
+        match &self.inside {
+            Inside::Waiting { .. }
+            | Inside::Failed { .. }
+            | Inside::Question => Vec::new(),
+            Inside::Answer { flow, id, .. } => answer(doc, *id)
+                .map(|reply| (&*flow.0, reply.plain()))
+                .into_iter()
+                .collect(),
+            Inside::Applet(posed) => posed
+                .laid
+                .texts()
+                .map(|(flow, plain, _)| (flow, plain.to_owned()))
+                .collect(),
+        }
+    }
+
+    /// The parts of its controls, if it is an interactive bubble.
+    fn looks(&self) -> impl Iterator<Item = (&Look, &applet::Frame)> {
+        let items = match &self.inside {
+            Inside::Applet(posed) => &posed.laid.items[..],
+            _ => &[],
+        };
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Look(look, frame) => Some((look, frame)),
+                Item::Text(..) => None,
+            })
+    }
+
+    /// The room above what it holds.
+    fn above(&self) -> i64 {
+        match &self.inside {
+            Inside::Applet(posed) => above(&posed.laid),
+            _ => ABOVE,
         }
     }
 
@@ -948,6 +1110,7 @@ impl Bubble {
             },
             Inside::Waiting { .. }
             | Inside::Failed { .. }
+            | Inside::Applet(_)
             | Inside::Question => self.clone(),
         }
     }
@@ -1167,6 +1330,82 @@ fn boxes(
     }
 }
 
+/// The interactive bubbles turn `id` of `doc` left, each with its glyph.
+fn applets(doc: &Doc, id: GlyphID) -> impl Iterator<Item = (GlyphID, &Applet)> {
+    let kids = match doc.turn(id) {
+        Some(Turn::Reply { .. }) => doc.kids(id),
+        _ => &[],
+    };
+    kids.iter()
+        .filter_map(|kid| match doc.body(*kid) {
+            Some(Body::Applet(applet)) => Some((*kid, &**applet)),
+            _ => None,
+        })
+}
+
+/// The interactive bubbles `doc`, a session, holds.
+pub(crate) fn left(doc: &Doc) -> impl Iterator<Item = &Applet> {
+    doc.kids(GlyphID::ROOT)
+        .iter()
+        .flat_map(|turn| applets(doc, *turn))
+        .map(|(_, applet)| applet)
+}
+
+/// The box of interactive bubble `id`, which is `applet`, things being as
+/// `things` say, `width` wide and at the top, sized by `px`, its text of
+/// `size`: as `before` laid it out, if nothing it follows from changed.
+fn pose(
+    (id, applet, things): (GlyphID, &Applet, &Things),
+    (size, before): (Size, Option<&Turns>),
+    width: Sp,
+    px: &impl Fn(i64) -> i64,
+) -> Bubble {
+    let things = things.of(applet);
+    let kept = before
+        .filter(|before| before.size == size)
+        .and_then(|before| {
+            before
+                .bubbles
+                .iter()
+                .find_map(|bubble| match &bubble.inside {
+                    Inside::Applet(posed) if posed.id == id => Some(posed),
+                    _ => None,
+                })
+        })
+        .filter(|posed| posed.applet == *applet && posed.things == things)
+        .cloned();
+    let posed = kept.unwrap_or_else(|| {
+        let room = (DESIGN - 2 * INSET) as f32;
+        Posed {
+            laid: Arc::new(applet::lay(applet, &things, (room, em(size)))),
+            applet: applet.clone(),
+            things,
+            id,
+        }
+    });
+    let foot = match posed.laid.boxed(posed.laid.height) {
+        true => INSET,
+        false => FOOT,
+    };
+    let height = above(&posed.laid) + posed.laid.height.ceil() as i64 + foot;
+    Bubble {
+        rect: Rect {
+            max: geom::Point::new(width, Sp(px(height))),
+            min: geom::Point::default(),
+        },
+        inside: Inside::Applet(posed),
+    }
+}
+
+/// The room above an interactive bubble `laid` out: less where words come
+/// first, which have room above their letters.
+fn above(laid: &applet::Laid) -> i64 {
+    match laid.boxed(0.0) {
+        true => INSET,
+        false => ABOVE,
+    }
+}
+
 /// The highlights on the text of reply turn `id` of `doc`, each with its
 /// glyph.
 fn highlights(doc: &Doc, id: GlyphID) -> Vec<(GlyphID, Highlight)> {
@@ -1270,6 +1509,13 @@ fn area(view: &Viewport, rect: Rect) -> Area {
 pub(crate) mod test {
     use super::*;
 
+    use stepanova_core::applet::Look as Kind;
+    use stepanova_core::applet::Part;
+    use stepanova_core::applet::Value;
+
+    use crate::canvas::applet::test::control;
+    use crate::canvas::applet::test::words;
+
     /// How near the eraser what it takes lies.
     const REACH: i32 = 22;
 
@@ -1344,6 +1590,7 @@ pub(crate) mod test {
             },
             label: "balanced · medium".into(),
             context: Hash::of(b"context"),
+            applets: Vec::new(),
         };
         let mut doc = pending.clone();
         let edit = session::answer(&doc, &Hash::of(b"ticket"), answer);
@@ -1353,7 +1600,43 @@ pub(crate) mod test {
 
     /// The turns of `doc`, laid out afresh, nothing told of them.
     fn drawn(doc: &Doc) -> Turns {
-        Turns::new(doc, (Size::Medium, None), &Heard::new()).unwrap()
+        Turns::new(
+            doc,
+            (Size::Medium, None),
+            (&Heard::new(), &Things::default()),
+        )
+        .unwrap()
+    }
+
+    /// `doc`, its answer left a bubble of words and a switch, whose own value
+    /// is 0: with the bubble's glyph.
+    fn bubbled(doc: &Doc) -> (Doc, GlyphID) {
+        let own = [0, 1].map(|is| vec![Value::Own(0, is)]);
+        let applet = Applet {
+            parts: vec![
+                words("Try it."),
+                Part::Control(control(Kind::Switch, own.to_vec())),
+                Part::While(
+                    own[1].clone(),
+                    vec![words("A hint, which takes some room.")],
+                ),
+            ],
+            own: vec![0],
+        };
+        let mut doc = doc.clone();
+        let reply = *doc
+            .kids(GlyphID::ROOT)
+            .iter()
+            .find(|turn| matches!(doc.turn(**turn), Some(Turn::Reply { .. })))
+            .unwrap();
+        let id = GlyphID(doc.next());
+        doc.apply(&Edit::Insert {
+            tree: Tree::leaf(id, Body::Applet(Box::new(applet))),
+            at: doc.kids(reply).len() as u32,
+            parent: reply,
+        })
+        .unwrap();
+        (doc, id)
     }
 
     /// Where `turns`' boxes sit on a Paper Pro's screen as they open: the
@@ -1568,8 +1851,12 @@ pub(crate) mod test {
     fn what_is_told_of_a_question_shows_under_it_while_it_holds() {
         let pending = pending();
         let label = |heard: &Heard| {
-            let turns =
-                Turns::new(&pending, (Size::Medium, None), heard).unwrap();
+            let turns = Turns::new(
+                &pending,
+                (Size::Medium, None),
+                (heard, &Things::default()),
+            )
+            .unwrap();
             match &turns.bubbles[1].inside {
                 Inside::Waiting { label, step } => {
                     (label.clone(), step.clone())
@@ -1608,8 +1895,12 @@ pub(crate) mod test {
         let why = "No model is set up.";
         let failed = Told::failed(why.into(), &returned, GlyphID(1));
         let heard = Heard::from([(GlyphID(1), failed.unwrap())]);
-        let turns =
-            Turns::new(&returned, (Size::Medium, None), &heard).unwrap();
+        let turns = Turns::new(
+            &returned,
+            (Size::Medium, None),
+            (&heard, &Things::default()),
+        )
+        .unwrap();
         let foot = 5 * LITTLE;
         assert_eq!(
             shown(&turns),
@@ -1632,8 +1923,12 @@ pub(crate) mod test {
         );
         let mut note = Note::open(returned, Some(turns.shared()));
         assert!(note.add(stroke(200)).is_some(), "written in");
-        let changed =
-            Turns::new(note.doc(), (Size::Medium, None), &heard).unwrap();
+        let changed = Turns::new(
+            note.doc(),
+            (Size::Medium, None),
+            (&heard, &Things::default()),
+        )
+        .unwrap();
         assert_eq!(changed.bubbles.len(), 2, "still told");
     }
 
@@ -1643,7 +1938,12 @@ pub(crate) mod test {
         let sheet = |why: &str| {
             let failed = Told::failed(why.into(), &doc, GlyphID(1));
             let heard = Heard::from([(GlyphID(1), failed.unwrap())]);
-            let turns = Turns::new(&doc, (Size::Medium, None), &heard).unwrap();
+            let turns = Turns::new(
+                &doc,
+                (Size::Medium, None),
+                (&heard, &Things::default()),
+            )
+            .unwrap();
             let bubble = turns.bubbles[1].clone();
             let Inside::Failed { why } = bubble.inside else {
                 panic!("why it failed");
@@ -1695,7 +1995,7 @@ pub(crate) mod test {
         let back = Turns::new(
             &pending,
             (Size::Medium, Some(&turns)),
-            &Heard::new(),
+            (&Heard::new(), &Things::default()),
         )
         .unwrap();
         let fresh = drawn(&pending);
@@ -1709,12 +2009,19 @@ pub(crate) mod test {
         let height = sheet.rect.max.y.0 - sheet.rect.min.y.0;
         let margins = ABOVE + SPACE + LINE + FOOT + tall.ceil() as i64;
         assert_eq!(height, margins * px(1620).0 / DESIGN);
-        let again =
-            Turns::new(&doc, (Size::Medium, Some(&turns)), &Heard::new())
-                .unwrap();
+        let again = Turns::new(
+            &doc,
+            (Size::Medium, Some(&turns)),
+            (&Heard::new(), &Things::default()),
+        )
+        .unwrap();
         assert_eq!(&again.bubbles[1], sheet, "laid out once");
         let sized = |size| {
-            let turns = Turns::new(&doc, (size, Some(&turns)), &Heard::new());
+            let turns = Turns::new(
+                &doc,
+                (size, Some(&turns)),
+                (&Heard::new(), &Things::default()),
+            );
             held(&turns.unwrap().bubbles[1])
                 .1
                 .height
@@ -1732,7 +2039,11 @@ pub(crate) mod test {
         [Size::Small, Size::Medium, Size::Large]
             .into_iter()
             .for_each(|size| {
-                let turns = Turns::new(&doc, (size, None), &Heard::new());
+                let turns = Turns::new(
+                    &doc,
+                    (size, None),
+                    (&Heard::new(), &Things::default()),
+                );
                 let turns = turns.unwrap();
                 let (_, flow) = held(&turns.bubbles[1]);
                 let sides = flow
@@ -1761,7 +2072,9 @@ pub(crate) mod test {
         let doc = answered(&pending(), &"Cover the set. ".repeat(80));
         let turns = drawn(&doc);
         let sized = (Size::Large, Some(&turns));
-        let grown = Turns::new(&doc, sized, &Heard::new()).unwrap();
+        let grown =
+            Turns::new(&doc, sized, (&Heard::new(), &Things::default()))
+                .unwrap();
         let last = turns.layout.len() - 1;
         let view = Viewport::fit(turns.width, 1620, Point::new(0, 0))
             .top(turns.layout.corner(last).y, 300);
@@ -1872,5 +2185,79 @@ pub(crate) mod test {
         assert!(note.add(stroke(200)).is_some());
         assert_eq!(note.doc().kids(GlyphID(1)).len(), 1);
         assert_eq!(note.edits(), 1);
+    }
+
+    #[test]
+    fn a_bubble_stands_under_its_answer_and_moves_what_follows() {
+        let plain = answered(&pending(), "Yes.");
+        let (doc, id) = bubbled(&plain);
+        let (without, turns) = (drawn(&plain), drawn(&doc));
+        assert_eq!(turns.bubbles.len(), without.bubbles.len() + 1);
+        let at = turns
+            .bubbles
+            .iter()
+            .position(|b| matches!(b.inside, Inside::Applet(_)))
+            .unwrap();
+        let (answer, bubble) = (&turns.bubbles[at - 1], &turns.bubbles[at]);
+        assert!(matches!(answer.inside, Inside::Answer { .. }));
+        assert_eq!(bubble.rect.min.x, answer.rect.min.x);
+        assert_eq!(bubble.rect.max.x, answer.rect.max.x);
+        assert!(bubble.rect.min.y > answer.rect.max.y, "apart");
+        let (last, before) = (&turns.layout, &without.layout);
+        assert_eq!(
+            last.len(),
+            before.len(),
+            "in the answer's own turn"
+        );
+        let choices = turns.choices();
+        let [(spot, (glyph, choice))] = &choices[..] else {
+            panic!("one state to go to: {choices:?}");
+        };
+        assert_eq!((*glyph, *choice), (id, (0, 1)));
+        assert!(bubble.rect.holds(spot.min) && bubble.rect.holds(spot.max));
+    }
+
+    #[test]
+    fn a_bubble_is_laid_out_again_only_as_what_it_shows_changes() {
+        let (doc, id) = bubbled(&answered(&pending(), "Yes."));
+        let turns = drawn(&doc);
+        let posed = |turns: &Turns| {
+            turns
+                .bubbles
+                .iter()
+                .find_map(|bubble| match &bubble.inside {
+                    Inside::Applet(posed) => Some((posed.clone(), bubble.rect)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (first, small) = posed(&turns);
+        let again = |doc: &Doc| {
+            let known = (&Heard::new(), &Things::default());
+            Turns::new(doc, (Size::Medium, Some(&turns)), known).unwrap()
+        };
+        let (same, _) = posed(&again(&doc));
+        assert!(Arc::ptr_eq(&first.laid, &same.laid), "kept");
+        let mut on = doc.clone();
+        let body = Body::Applet(Box::new(Applet {
+            own: vec![1],
+            ..first.applet.clone()
+        }));
+        on.apply(&Edit::Set { id, body })
+            .unwrap();
+        let (_, large) = posed(&again(&on));
+        let tall = |rect: Rect| rect.max.y.0 - rect.min.y.0;
+        assert!(tall(large) > tall(small), "the hint shows");
+        let words: Vec<String> = again(&on)
+            .bubbles
+            .iter()
+            .flat_map(|bubble| bubble.texts(&on))
+            .map(|(_, plain)| plain)
+            .collect();
+        assert_eq!(
+            words.len(),
+            3,
+            "the answer, and both texts: {words:?}"
+        );
     }
 }

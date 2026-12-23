@@ -6,6 +6,8 @@
 
 use std::slice;
 
+use anyhow::Result;
+use anyhow::bail;
 use serde_json::Value;
 use stepanova_core::meta::Work;
 
@@ -44,6 +46,67 @@ pub(crate) fn filled(args: &Value, known: Work) -> Work {
         id: text("id", SHORT, known.id),
         tags: list("tags", known.tags),
     }
+}
+
+/// `known`, with each part that `args` give and it lacks, and the subjects
+/// they give besides its own. Fails if they give something else than it says:
+/// that is the user's to choose.
+pub(crate) fn added(args: &Value, known: Work) -> Result<Work> {
+    let has = |tag: &String| known.tagged(tag).is_some();
+    let given = filled(args, Work::default());
+    let more: Vec<String> = given
+        .tags
+        .iter()
+        .filter(|tag| !has(tag))
+        .cloned()
+        .collect();
+    let work = filled(args, known.clone());
+    let other: Vec<&str> = [
+        (
+            "authors",
+            known.authors.join(", "),
+            work.authors.join(", "),
+        ),
+        (
+            "publisher",
+            known.publisher.clone(),
+            work.publisher.clone(),
+        ),
+        (
+            "language",
+            known.language.clone(),
+            work.language.clone(),
+        ),
+        (
+            "edition",
+            known.edition.clone(),
+            work.edition.clone(),
+        ),
+        (
+            "source",
+            known.source.clone(),
+            work.source.clone(),
+        ),
+        ("about", known.about.clone(), work.about.clone()),
+        ("date", known.date.clone(), work.date.clone()),
+        ("id", known.id.clone(), work.id.clone()),
+    ]
+    .into_iter()
+    .filter(|(_, is, to)| !is.is_empty() && is != to)
+    .map(|(name, ..)| name)
+    .collect();
+    if !other.is_empty() {
+        bail!(
+            "The library says something else of its {} already. Leave that \
+             out here, and if it should change, offer that with the bubble \
+             tool: then it is the user who changes it, and can take it back.",
+            other.join(", ")
+        );
+    }
+    Ok(Work {
+        tags: [known.tags, more].concat(),
+        ..work
+    })
 }
 
 /// What is not known of `work` that most have, if anything is not.

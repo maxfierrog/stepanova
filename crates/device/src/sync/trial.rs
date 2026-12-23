@@ -34,6 +34,7 @@ use std::thread;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::digest::Print;
+use stepanova_core::entry::Fact;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -364,7 +365,7 @@ impl Tablet {
 
     /// Titles `doc` `title`.
     fn title(&self, doc: DocID, title: &str) {
-        self.change(doc, Change::Title(title.into()));
+        self.change(doc, Change::Fact(Fact::Title(title.into())));
     }
 
     /// Deletes `doc`.
@@ -627,7 +628,7 @@ fn a_change_is_sent_whole_wherever_the_link_goes_down() {
         let one = &pair.tablets[0];
         one.write(pair.doc, b"since");
         one.title(pair.doc, "Retitled");
-        one.change(pair.doc, Change::Hidden(true));
+        one.change(pair.doc, Change::Fact(Fact::Hidden(true)));
     };
     wherever_it_stops(work, |pair| {
         assert_eq!(pair.shown(), holds(b"since", "Retitled"));
@@ -1041,7 +1042,7 @@ fn an_entry_changed_on_both_tablets_keeps_what_each_changed() {
     let pair = Pair::new();
     let [one, two] = &pair.tablets;
     one.title(pair.doc, "Ours");
-    two.change(pair.doc, Change::Hidden(true));
+    two.change(pair.doc, Change::Fact(Fact::Hidden(true)));
     two.title(pair.doc, "Theirs");
     assert!(one.synced());
     pair.agree();

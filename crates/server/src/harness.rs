@@ -863,7 +863,9 @@ pub(crate) mod test {
     use std::net::TcpListener;
     use std::process::id;
 
+    use stepanova_core::hash::Hash;
     use stepanova_core::meta::Work;
+    use stepanova_core::profile::Profile;
     use stepanova_core::session::Answer;
     use stepanova_core::session::Params;
     use stepanova_core::wire::JobState;
@@ -876,6 +878,8 @@ pub(crate) mod test {
     use crate::Answerer;
     use crate::agent;
     use crate::book::test::printed;
+    use crate::bubble::test::DEVICE;
+    use crate::bubble::test::set_so;
     use crate::claude::Models;
     use crate::jobs::SPENT;
     use crate::jobs::test::ask;
@@ -956,14 +960,15 @@ pub(crate) mod test {
         /// What its question ends as.
         fn asked(&self) -> JobState {
             let ask = ask(&self.service, b"trial");
-            self.service
-                .handle(Request::Ask(ask));
+            self.ended(Request::Ask(ask), ask.ticket)
+        }
+
+        /// What the job `request` starts, under `ticket`, ends as.
+        fn ended(&self, request: Request, ticket: Hash) -> JobState {
+            self.service.handle(request);
             let since = Instant::now();
             loop {
-                let job = self
-                    .service
-                    .tables()
-                    .job(&ask.ticket);
+                let job = self.service.tables().job(&ticket);
                 let (state, _) = job.unwrap().unwrap();
                 let waits = since.elapsed() < Duration::from_secs(90);
                 if state != JobState::Running || !waits {
@@ -1029,6 +1034,50 @@ pub(crate) mod test {
     fn home(name: &str) -> String {
         let home = env::var("HOME").unwrap();
         format!("{home}/{name}")
+    }
+
+    #[test]
+    fn a_bubble_is_left_for_a_tablet_that_shows_one() {
+        let set = json!([{ "setting": "clock", "to": "12" }]);
+        let parts = json!([{ "button": "12 hours", "set": set }]);
+        let uses = || {
+            let parts = json!({ "parts": parts });
+            vec![("mcp__library__bubble", parts)]
+        };
+        let Some(trial) = Trial::of(uses(), Limits::default()) else {
+            return;
+        };
+        set_so(&trial.service, &Profile::default());
+        let ask = ask(&trial.service, b"trial");
+        let device = DEVICE;
+        let ended = trial.ended(Request::Pose { device, ask }, ask.ticket);
+        let JobState::Done(answer) = ended else {
+            panic!("an answer: {ended:?}");
+        };
+        let results = trial.api.results();
+        assert!(
+            results[0].contains("\"12 hours\": not pressed"),
+            "{results:?}"
+        );
+        let [applet] = &answer.applets[..] else {
+            panic!("a bubble: {answer:?}");
+        };
+        assert_eq!(applet.controls().len(), 1);
+        let again = |request| match trial.service.handle(request) {
+            Response::Job(JobState::Done(answer)) => answer.applets.len(),
+            other => panic!("the same answer: {other:?}"),
+        };
+        assert_eq!(again(Request::Pose { device, ask }), 1);
+        assert_eq!(
+            again(Request::Ask(ask)),
+            0,
+            "none for a tablet that would not know what it is"
+        );
+        let older = Trial::of(uses(), Limits::default()).unwrap();
+        set_so(&older.service, &Profile::default());
+        assert!(older.answered().applets.is_empty());
+        let results = older.api.results();
+        assert!(!results[0].contains("not pressed"), "{results:?}");
     }
 
     #[test]

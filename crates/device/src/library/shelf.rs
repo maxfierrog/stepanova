@@ -15,6 +15,7 @@
 //! page's number there, then tapping another, has the two trade places.
 
 use derive_more::From;
+use stepanova_core::entry::Fact;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Home;
@@ -666,7 +667,26 @@ impl Shelf {
         };
         self.catalog
             .change(&[doc], |meta| meta.title = title.clone());
-        ports.change(doc, vec![Change::Title(title)]);
+        ports.change(doc, vec![Change::Fact(Fact::Title(title))]);
+    }
+
+    /// Has the library say `facts` of `doc`, if it is one of its documents.
+    pub(crate) fn amend(&mut self, doc: DocID, facts: &[Fact], ports: &Ports) {
+        let changes: Vec<Change> = facts
+            .iter()
+            .cloned()
+            .map(Change::Fact)
+            .collect();
+        let known = self
+            .catalog
+            .change(&[doc], |meta| {
+                changes
+                    .iter()
+                    .for_each(|change| meta.apply(change));
+            });
+        if !known.is_empty() {
+            ports.change(doc, changes);
+        }
     }
 
     /// Closes the About card, back to multiselect.
@@ -1319,10 +1339,10 @@ where
 fn flags(meta: &Meta, batch: Batch) -> Vec<Change> {
     let hidden = batch
         .hide
-        .map(|_| Change::Hidden(meta.hidden));
+        .map(|_| Change::Fact(Fact::Hidden(meta.hidden)));
     let locked = batch
         .lock
-        .map(|_| Change::Locked(meta.locked));
+        .map(|_| Change::Fact(Fact::Locked(meta.locked)));
     hidden
         .into_iter()
         .chain(locked)
@@ -1453,8 +1473,8 @@ mod test {
         assert_eq!(
             changes,
             vec![
-                vec![Change::Hidden(true)],
-                vec![Change::Hidden(false)]
+                vec![Change::Fact(Fact::Hidden(true))],
+                vec![Change::Fact(Fact::Hidden(false))]
             ],
             "an untouched Lock toggle changes nothing"
         );
@@ -1836,7 +1856,7 @@ mod test {
                 .get(DOC)
                 .map(|meta| meta.title.clone());
             assert_eq!(title.as_deref(), Some("on rivers"), "{end:?}");
-            let kept = vec![Change::Title("on rivers".into())];
+            let kept = vec![Change::Fact(Fact::Title("on rivers".into()))];
             assert!(matches!(
                 tasks.try_recv(),
                 Ok(Task::Entry { changes, .. }) if changes == kept

@@ -7,6 +7,9 @@
 //! same fact does one have to give way. A tag is the same one whatever its
 //! capitals, and their order is no fact.
 
+use std::mem;
+
+use crate::codec::tagged;
 use crate::meta::Card;
 use crate::meta::Last;
 use crate::meta::Work;
@@ -50,6 +53,76 @@ pub enum Fact {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Fact {
+    /// Whether it and `other` are of the same thing.
+    pub fn of(&self, other: &Fact) -> bool {
+        match (self, other) {
+            (Fact::Tag(one, _), Fact::Tag(two, _)) => same(one, two),
+            _ => mem::discriminant(self) == mem::discriminant(other),
+        }
+    }
+
+    /// Whether it and `other` say the same of the same thing, however either
+    /// spells a tag.
+    pub fn same(&self, other: &Fact) -> bool {
+        match (self, other) {
+            (Fact::Tag(_, one), Fact::Tag(_, two)) => {
+                one == two && self.of(other)
+            },
+            _ => self == other,
+        }
+    }
+
+    /// What it is of, as the library names it.
+    pub fn name(&self) -> String {
+        let name = match self {
+            Fact::Tag(tag, _) => {
+                return format!("Tag \u{201c}{tag}\u{201d}");
+            },
+            Fact::Publisher(_) => "Publisher",
+            Fact::Language(_) => "Language",
+            Fact::Authors(_) => "Authors",
+            Fact::Edition(_) => "Edition",
+            Fact::Created(_) => "Created",
+            Fact::Last(_) => "Last screen",
+            Fact::Source(_) => "Source",
+            Fact::Hidden(_) => "Hidden",
+            Fact::Locked(_) => "Locked",
+            Fact::About(_) => "About",
+            Fact::Title(_) => "Title",
+            Fact::Date(_) => "Date",
+            Fact::Id(_) => "Number",
+        };
+        name.to_owned()
+    }
+
+    /// What it says, in a few words.
+    pub fn told(&self) -> String {
+        let text = match self {
+            Fact::Publisher(text)
+            | Fact::Language(text)
+            | Fact::Edition(text)
+            | Fact::Source(text)
+            | Fact::About(text)
+            | Fact::Title(text)
+            | Fact::Date(text)
+            | Fact::Id(text) => text.clone(),
+            Fact::Tag(_, true) | Fact::Hidden(true) | Fact::Locked(true) => {
+                "Yes".into()
+            },
+            Fact::Tag(..) | Fact::Hidden(_) | Fact::Locked(_) => "No".into(),
+            Fact::Authors(authors) => authors.join(", "),
+            Fact::Created(created) => created.0.to_string(),
+            Fact::Last(Some(_)) => "Elsewhere".into(),
+            Fact::Last(None) => String::new(),
+        };
+        match text.is_empty() {
+            true => "None".into(),
+            false => text,
+        }
+    }
+}
 
 impl Work {
     /// Tag `tag`, whatever its capitals, as it spells it, if it has it.
@@ -183,6 +256,23 @@ impl Card {
             })
     }
 }
+
+tagged!(Fact {
+    0 => Title(title),
+    1 => Authors(authors),
+    2 => Date(date),
+    3 => Publisher(publisher),
+    4 => Edition(edition),
+    5 => Language(language),
+    6 => Id(id),
+    7 => Source(source),
+    8 => About(about),
+    9 => Tag(tag, has),
+    10 => Created(created),
+    11 => Hidden(hidden),
+    12 => Locked(locked),
+    13 => Last(last),
+});
 
 /// Whether tags `one` and `other` are the same, whatever their capitals.
 fn same(one: &str, other: &str) -> bool {

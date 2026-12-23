@@ -23,6 +23,7 @@ use crate::codec::Result;
 use crate::codec::Writer;
 use crate::codec::bytes;
 use crate::codec::record;
+use crate::codec::tagged;
 use crate::codec::whole;
 use crate::hash::DocID;
 use crate::meta::Root;
@@ -430,6 +431,14 @@ impl Decode for Profile {
         })
     }
 }
+
+tagged!(Size { 0 => Small, 1 => Medium, 2 => Large });
+
+tagged!(Open { 0 => First, 1 => Last });
+
+tagged!(Clock { 0 => Full, 1 => Half });
+
+tagged!(Hand { 0 => Right, 1 => Left });
 
 record!(Preset { id, name, panels });
 

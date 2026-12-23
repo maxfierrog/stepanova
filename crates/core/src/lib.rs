@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod applet;
 #[cfg(test)]
 mod arb;
 pub mod capture;

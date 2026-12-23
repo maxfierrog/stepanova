@@ -12,7 +12,9 @@
 //! store only through its ports.
 
 use derive_more::From;
+use stepanova_core::applet::Value;
 use stepanova_core::config::Piece;
+use stepanova_core::entry::Fact;
 use stepanova_core::geom;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -27,6 +29,7 @@ use stepanova_core::session::Asked;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
 
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::iter;
 use std::mem;
@@ -38,6 +41,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::canvas::applet::Things;
 use crate::canvas::desk;
 use crate::canvas::desk::Desk;
 use crate::canvas::panels;
@@ -1182,7 +1186,78 @@ impl App {
                 damage
             },
             Outcome::Drawn(damage) => damage,
+            Outcome::Change(values) => self.change(&values),
         }
+    }
+
+    /// Has things be as `values` say, as a control of an interactive bubble
+    /// does: how the tablet is set, as one version of it, and what the
+    /// library says of documents.
+    fn change(&mut self, values: &[Value]) -> Damage {
+        self.ports.promise(values.to_vec());
+        self.ports.snapshot();
+        let pieces: Vec<Piece> = values
+            .iter()
+            .filter_map(|value| match value {
+                Value::Config(piece) => Some(piece.clone()),
+                Value::Entry(..) | Value::Own(..) => None,
+            })
+            .collect();
+        values
+            .iter()
+            .filter_map(|value| match value {
+                Value::Entry(doc, fact) => Some((*doc, fact.clone())),
+                Value::Config(_) | Value::Own(..) => None,
+            })
+            .fold(BTreeMap::new(), |mut all, (doc, fact)| {
+                let facts: &mut Vec<Fact> = all.entry(doc).or_default();
+                facts.push(fact);
+                all
+            })
+            .into_iter()
+            .for_each(|(doc, facts)| self.amend(doc, facts));
+        let damage = match pieces.is_empty() {
+            false => self.reset(pieces),
+            true => None,
+        };
+        self.ports.snapshot();
+        self.ports.promise(Vec::new());
+        damage
+    }
+
+    /// Has the library say `facts` of `doc`.
+    fn amend(&mut self, doc: DocID, facts: Vec<Fact>) {
+        self.shelf
+            .amend(doc, &facts, &self.ports);
+        if let Some(meta) = self.shelf.filed(doc) {
+            self.desk.filed(doc, &meta);
+        }
+    }
+
+    /// How what the interactive bubbles of the note on view are of is.
+    fn things(&self) -> Things {
+        let profile = &self.settings.profile;
+        let asked = self.desk.asks_of();
+        let values = asked
+            .iter()
+            .filter(|value| value.settable())
+            .filter_map(|value| match value {
+                Value::Config(piece) => {
+                    Some(Value::Config(profile.piece(piece.part())))
+                },
+                Value::Entry(doc, fact) => {
+                    let card = self.shelf.filed(*doc)?.card();
+                    Some(Value::Entry(*doc, card.fact(fact)))
+                },
+                Value::Own(..) => None,
+            })
+            .collect();
+        let titles = asked
+            .iter()
+            .filter_map(|value| value.doc())
+            .filter_map(|doc| Some((doc, self.shelf.filed(doc)?.title)))
+            .collect();
+        Things { titles, values }
     }
 
     /// Lets the person arrange the panels of the note on view.
@@ -2099,7 +2174,7 @@ impl App {
         if let Some((doc, meta, picture)) = left {
             let changes = meta
                 .last
-                .map(Change::Left)
+                .map(|last| Change::Fact(Fact::Last(Some(last))))
                 .into_iter()
                 .chain([
                     Change::Links(meta.links.clone()),
@@ -2124,6 +2199,7 @@ impl App {
             .into_iter()
             .filter_map(|report| self.report(report))
             .collect();
+        self.desk.learn(self.things());
         damage.extend(self.desk.arrange());
         if self.shown() {
             damage.extend(self.desk.beat(self.area()));
@@ -2284,67 +2360,73 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
+    use std::fs;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc::channel;
+    use std::thread;
+
+    use stepanova_core::applet;
+    use stepanova_core::applet::Applet;
+    use stepanova_core::applet::Control;
+    use stepanova_core::applet::Part;
+    use stepanova_core::applet::State;
+    use stepanova_core::color::Color;
+    use stepanova_core::digest::digest;
+    use stepanova_core::epub::Epub;
+    use stepanova_core::epub::Setting;
     use stepanova_core::geom::Sp;
+    use stepanova_core::glyph::Arrange;
+    use stepanova_core::glyph::Body;
+    use stepanova_core::glyph::Doc;
+    use stepanova_core::glyph::GlyphID;
+    use stepanova_core::glyph::Pdf;
+    use stepanova_core::glyph::Stroke;
+    use stepanova_core::hash::DeviceID;
     use stepanova_core::meta::Root;
     use stepanova_core::panels::LONGEST;
+    use stepanova_core::path::Path;
+    use stepanova_core::path::Selector;
+    use stepanova_core::portal::Stamped;
     use stepanova_core::profile::Clock;
     use stepanova_core::profile::Hand;
     use stepanova_core::profile::Open;
     use stepanova_core::profile::Size;
     use stepanova_core::richtext::Block;
     use stepanova_core::richtext::Inline;
-    use stepanova_core::session::Effort;
-    use stepanova_core::session::Tier;
-    use stepanova_core::shelves::Filter;
-
-    use crate::canvas::reading::Reading;
-    use crate::os::wifi::Air;
-    use crate::os::wifi::Lock;
-    use crate::os::wifi::Network;
-    use crate::settings::sidebar::Group;
     use stepanova_core::session;
     use stepanova_core::session::Answer;
+    use stepanova_core::session::Effort;
     use stepanova_core::session::Stage;
+    use stepanova_core::session::Tier;
     use stepanova_core::session::Turn;
-
-    use crate::store::docs::Task;
-
-    use stepanova_core::path::Path;
-    use stepanova_core::path::Selector;
-    use stepanova_core::portal::Stamped;
-
-    use stepanova_core::glyph::Stroke;
-
-    use stepanova_core::glyph::Arrange;
-    use stepanova_core::glyph::Body;
-    use stepanova_core::glyph::Doc;
-    use stepanova_core::glyph::Pdf;
-
-    use crate::reader::pdf::Book;
-    use crate::reader::pdf::Bytes;
-    use crate::reader::pdf::test::letter;
-    use crate::reader::worker::Job;
-    use crate::store::docs::Loaded;
-
+    use stepanova_core::shelves::Filter;
+    use stepanova_core::version::Bump;
     use stepanova_core::version::Stamp;
+    use stepanova_epub::pack;
     use tempfile::TempDir;
     use tempfile::tempdir;
 
-    use crate::os::clock::stamp;
-    use crate::store::docs::Store;
-
-    use crate::ports::Input;
-
     use crate::canvas::desk::test::commands;
-
-    use std::fs;
-    use std::sync::mpsc::channel;
-    use std::thread;
-
-    use stepanova_core::version::Bump;
-
     use crate::canvas::panels::Item;
+    use crate::canvas::panels::Paging;
     use crate::canvas::panels::Tool;
+    use crate::canvas::reading::Reading;
+    use crate::os::clock::stamp;
+    use crate::os::wifi::Air;
+    use crate::os::wifi::Lock;
+    use crate::os::wifi::Network;
+    use crate::ports::Input;
+    use crate::reader::edition::test::counted;
+    use crate::reader::pdf::Book;
+    use crate::reader::pdf::Bytes;
+    use crate::reader::pdf::test::letter;
+    use crate::reader::setting::Dial;
+    use crate::reader::worker::Job;
+    use crate::settings::sidebar::Group;
+    use crate::store::docs::Loaded;
+    use crate::store::docs::Store;
+    use crate::store::docs::Task;
     use crate::sync::Command;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
@@ -2355,21 +2437,6 @@ mod test {
     use crate::ui::scene::Node;
     use crate::ui::viewport::Viewport;
     use crate::ui::widget::Edge;
-    use stepanova_core::color::Color;
-
-    use stepanova_core::digest::digest;
-    use stepanova_core::glyph::GlyphID;
-
-    use std::fs::Permissions;
-    use std::os::unix::fs::PermissionsExt;
-
-    use crate::canvas::panels::Paging;
-    use crate::reader::edition::test::counted;
-    use crate::reader::setting::Dial;
-    use stepanova_core::epub::Epub;
-    use stepanova_core::epub::Setting;
-    use stepanova_core::hash::DeviceID;
-    use stepanova_epub::pack;
 
     const THUMB: Point = Point { x: 200, y: 300 };
     const BLANK: Point = Point { x: 200, y: 500 };
@@ -4507,9 +4574,158 @@ mod test {
             },
             label: "Sonnet 5.6 · balanced · medium".into(),
             context: Hash::of(b"context"),
+            applets: Vec::new(),
         };
         let done = Report::Answered(asked, JobState::Done(answer));
         (dir, app, note, done)
+    }
+
+    /// As [`answered`], with a bubble of `parts` under the answer, its own
+    /// value 0: the bubble's glyph.
+    fn bubbled(
+        parts: impl FnOnce(DocID) -> Vec<Part>,
+    ) -> (TempDir, App, DocID, GlyphID) {
+        let (dir, mut app, note, done) = asked();
+        let Report::Answered(asked, JobState::Done(answer)) = done else {
+            panic!("an answer");
+        };
+        let applet = Applet {
+            parts: parts(note),
+            own: vec![0],
+        };
+        let done = JobState::Done(Answer {
+            applets: vec![applet],
+            ..answer
+        });
+        act(&mut app, Report::Answered(asked, done));
+        app.ports.flush();
+        let doc = app.desk.doc().unwrap();
+        let content = app.ports.load(doc).unwrap().doc;
+        let bubble = content
+            .kids(GlyphID::ROOT)
+            .iter()
+            .flat_map(|turn| content.kids(*turn))
+            .find(|id| matches!(content.body(**id), Some(Body::Applet(_))));
+        let bubble = *bubble.expect("the bubble, in the answer's turn");
+        (dir, app, note, bubble)
+    }
+
+    /// Taps control 0 of `bubble` to go to state `to`.
+    fn choose(app: &mut App, bubble: GlyphID, to: u16) {
+        tap(app, desk::Id::State(bubble, (0, to)));
+    }
+
+    /// A control with a state for each of `states`.
+    fn control(look: applet::Look, states: Vec<Vec<Value>>) -> Part {
+        Part::Control(Control {
+            states: states
+                .into_iter()
+                .map(|says| State {
+                    label: "Do".into(),
+                    says,
+                })
+                .collect(),
+            label: "Control".into(),
+            look,
+        })
+    }
+
+    /// A button that sets the clock to 12 hours and tags `note` "New".
+    fn both(note: DocID) -> Vec<Part> {
+        let states = [(Clock::Full, false), (Clock::Half, true)];
+        let states = states.map(|(clock, has)| {
+            let tag = Fact::Tag("New".into(), has);
+            vec![
+                Value::Config(Piece::Clock(clock)),
+                Value::Entry(note, tag),
+            ]
+        });
+        vec![control(applet::Look::Button, states.into())]
+    }
+
+    #[test]
+    fn a_bubble_makes_a_change_and_takes_it_back_exactly() {
+        let (dir, mut app, note, bubble) = bubbled(both);
+        let state = |app: &App| {
+            let card = app
+                .shelf
+                .filed(note)
+                .unwrap()
+                .card();
+            (app.settings.profile.clone(), card)
+        };
+        let before = state(&app);
+        (0..3).for_each(|n| {
+            choose(&mut app, bubble, 1);
+            let (profile, card) = state(&app);
+            assert_eq!(profile.settings.clock, Clock::Half);
+            assert_eq!(card.work.tags, ["New"]);
+            assert!(
+                !shows(&app, desk::Id::State(bubble, (0, 1))),
+                "made already"
+            );
+            choose(&mut app, bubble, 0);
+            assert_eq!(state(&app), before, "time {n}");
+        });
+        let past = app.ports.past();
+        assert_eq!(past.len(), 7, "a version a tap");
+        assert_eq!(past[0].profile, before.0, "and on the disk");
+        assert!(!dir.path().join("promise").exists());
+    }
+
+    #[test]
+    fn what_was_changed_since_a_bubble_was_used_is_let_be() {
+        let (_dir, mut app, note, bubble) = bubbled(both);
+        choose(&mut app, bubble, 1);
+        app.settings.profile.settings.clock = Clock::Full;
+        let retagged = Fact::Tag("New".into(), false);
+        app.amend(note, vec![retagged]);
+        app.step([]);
+        choose(&mut app, bubble, 1);
+        let titled = Fact::Title("Mine".into());
+        app.amend(note, vec![titled]);
+        app.step([]);
+        choose(&mut app, bubble, 0);
+        let meta = app.shelf.filed(note).unwrap();
+        assert_eq!(meta.title, "Mine", "not of the bubble");
+        assert!(meta.work.tags.is_empty());
+        app.shelf = Shelf::new(Vec::new());
+        app.step([]);
+        choose(&mut app, bubble, 1);
+        let clock = app.settings.profile.settings.clock;
+        assert_eq!(clock, Clock::Half, "the rest still goes");
+        assert!(app.shelf.filed(note).is_none());
+    }
+
+    #[test]
+    fn what_a_bubble_shows_is_kept_with_its_session() {
+        let own = |is| vec![Value::Own(0, is)];
+        let hint = Block::Para(vec![Inline::Text("A hint.".into())]);
+        let (_dir, mut app, _, bubble) = bubbled(|_| {
+            let switch = control(applet::Look::Switch, vec![own(0), own(1)]);
+            vec![
+                switch,
+                Part::While(own(1), vec![Part::Text(vec![hint])]),
+            ]
+        });
+        let doc = app.desk.doc().unwrap();
+        let before = app.settings.profile.clone();
+        choose(&mut app, bubble, 1);
+        assert!(shows(&app, desk::Id::State(bubble, (0, 0))));
+        app.ports.flush();
+        let content = app.ports.load(doc).unwrap().doc;
+        let Some(Body::Applet(applet)) = content.body(bubble) else {
+            panic!("the bubble");
+        };
+        assert_eq!(applet.own, [1], "as it was left");
+        assert_eq!(app.settings.profile, before);
+        tap(&mut app, panels::Id::Undo);
+        assert!(
+            shows(&app, desk::Id::State(bubble, (0, 0))),
+            "the bubble undoes it, and nothing else"
+        );
+        choose(&mut app, bubble, 0);
+        assert!(shows(&app, desk::Id::State(bubble, (0, 1))));
     }
 
     #[test]
@@ -4592,6 +4808,7 @@ mod test {
             },
             label: "balanced · medium".into(),
             context: Hash::of(b"context"),
+            applets: Vec::new(),
         };
         let answered = Report::Answered(asked, JobState::Done(answer));
         let damage = app.report(answered);

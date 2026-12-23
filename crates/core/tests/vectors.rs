@@ -10,13 +10,21 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 
+use stepanova_core::applet::Applet;
+use stepanova_core::applet::Control;
+use stepanova_core::applet::Look;
+use stepanova_core::applet::Part;
+use stepanova_core::applet::State;
+use stepanova_core::applet::Value;
 use stepanova_core::codec::Ext;
 use stepanova_core::codec::Object;
 use stepanova_core::codec::REVISION;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
+use stepanova_core::config::Piece;
 use stepanova_core::digest::Print;
 use stepanova_core::edit::Edit;
+use stepanova_core::entry::Fact;
 use stepanova_core::epub::BOOK;
 use stepanova_core::epub::Epub;
 use stepanova_core::epub::Setting;
@@ -347,6 +355,43 @@ fn samples() -> Vec<Sample> {
             }),
         )
     };
+    let sizes = [Size::Small, Size::Large].map(|size| {
+        let tag = Fact::Tag("Large".into(), size == Size::Large);
+        State {
+            says: vec![
+                Value::Config(Piece::Answers(size)),
+                Value::Entry(DocID::new([7; 16]), tag),
+            ],
+            label: format!("{size:?}"),
+        }
+    });
+    let hints = [0, 1].map(|is| State {
+        says: vec![Value::Own(0, is)],
+        label: is.to_string(),
+    });
+    let sized = Part::Control(Control {
+        states: sizes.into(),
+        look: Look::Choice,
+        label: "Size".into(),
+    });
+    let hinted = Part::Control(Control {
+        states: hints.into(),
+        look: Look::Switch,
+        label: "Hint".into(),
+    });
+    let bubble = Tree::leaf(
+        GlyphID(9),
+        Body::Applet(Box::new(Applet {
+            parts: vec![
+                Part::Row(vec![sized, hinted]),
+                Part::While(
+                    vec![Value::Own(0, 1)],
+                    vec![Part::Text(reply().blocks)],
+                ),
+            ],
+            own: vec![1],
+        })),
+    );
     let mut passage = quoted.clone();
     if let Body::Portal(portal) = &mut passage.kids[0].body {
         portal.origin.path = Path {
@@ -853,6 +898,7 @@ fn samples() -> Vec<Sample> {
         sample("sent meta", &sent),
         sample("entry card", &sent.card()),
         sample("doubted refs", &doubted),
+        sample("bubble tree", &bubble),
     ]
 }
 

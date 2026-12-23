@@ -19,6 +19,8 @@ use std::iter;
 use std::mem;
 use std::sync::Arc;
 
+use crate::applet;
+use crate::applet::Applet;
 use crate::codec::Decode;
 use crate::codec::Encode;
 use crate::codec::Error;
@@ -84,6 +86,8 @@ pub enum Body {
     Pdf(Pdf),
     /// The root of an EPUB: its text, set as it says, and highlights of it.
     Epub(Epub),
+    /// An interactive bubble of a reply.
+    Applet(Box<Applet>),
     /// The root of a handwritten note: an unbounded surface for strokes.
     Canvas,
     /// A PDF page, holding what is written on it in its own space.
@@ -366,6 +370,11 @@ impl Body {
             Body::Raster(raster) => vec![Named::File(raster.png)],
             Body::Pdf(pdf) => vec![Named::File(pdf.media)],
             Body::Epub(epub) => vec![Named::File(epub.media)],
+            Body::Applet(applet) => applet
+                .figures()
+                .into_iter()
+                .map(Named::File)
+                .collect(),
             Body::Opaque(opaque) => opaque.named.clone(),
             Body::Portal(_)
             | Body::Highlight(_)
@@ -389,16 +398,24 @@ impl Body {
     /// of them.
     fn framed(&self) -> Body {
         match self {
+            Body::Applet(applet) => Body::Opaque(Box::new(applet.framed())),
             Body::Epub(epub) => Body::Opaque(Box::new(epub.framed())),
             body => body.clone(),
         }
     }
 
-    /// `body`, out of its frame if this build knows the kind framed.
+    /// `body`, out of its frame if this build knows the kind framed, and,
+    /// of an applet, every part of it.
     fn known(body: Body) -> Result<Body> {
         match body {
             Body::Opaque(frame) if frame.kind == epub::KIND => {
                 Epub::read(&frame).map(Body::Epub)
+            },
+            Body::Opaque(frame) if frame.kind == applet::KIND => {
+                Ok(match Applet::read(&frame) {
+                    Some(applet) => Body::Applet(Box::new(applet)),
+                    None => Body::Opaque(frame),
+                })
             },
             body => Ok(body),
         }
@@ -587,6 +604,7 @@ impl Doc {
             Body::Session(_)
             | Body::Raster(_)
             | Body::Opaque(_)
+            | Body::Applet(_)
             | Body::Reply(_)
             | Body::Turn(_)
             | Body::Epub(_)
@@ -874,6 +892,7 @@ impl Doc {
         let kind = mem::discriminant(&node.body) == mem::discriminant(body);
         let moves = match (&node.body, body) {
             (Body::Turn(from), Body::Turn(to)) => from.moves(to) || self.lax,
+            (Body::Applet(from), Body::Applet(to)) => from.moves(to),
             (Body::Portal(from), Body::Portal(to)) => {
                 from.linked == to.linked && from.origin == to.origin
             },
@@ -1157,7 +1176,7 @@ tagged!(Body {
     9 => Turn(turn),
     10 => Reply(reply),
     11 => Opaque(opaque),
-} (framed, known) { Epub } ext);
+} (framed, known) { Epub, Applet } ext);
 
 tagged!(Arrange { 0 => Column, 1 => Row, 2 => Spreads });
 

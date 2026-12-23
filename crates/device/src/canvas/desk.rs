@@ -11,6 +11,8 @@
 //! it: the pen rests, and late ink is wiped.
 
 use derive_more::From;
+use stepanova_core::applet::Applet;
+use stepanova_core::applet::Value;
 use stepanova_core::geom;
 use stepanova_core::geom::Place;
 use stepanova_core::geom::Scale;
@@ -45,6 +47,8 @@ use std::mem;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::canvas::applet::Choice;
+use crate::canvas::applet::Things;
 use crate::canvas::buffer::Buffer;
 use crate::canvas::panels;
 use crate::canvas::panels::Access;
@@ -62,6 +66,7 @@ use crate::canvas::selection::Selection;
 use crate::canvas::session::Heard;
 use crate::canvas::session::Told;
 use crate::canvas::session::blank;
+use crate::canvas::session::left;
 use crate::canvas::sheet::Card;
 use crate::canvas::sheet::Entry;
 use crate::canvas::sheet::Past;
@@ -140,6 +145,7 @@ const UNSAVED: (i32, i32) = (88, 32);
 pub(crate) struct Desk {
     unsaved: BTreeMap<DocID, String>,
     editor: Option<Editor>,
+    things: Things,
     carried: Option<Carried>,
     rubbed: Option<geom::Point>,
     panels: Vec<Panel>,
@@ -187,6 +193,8 @@ pub(crate) enum Id {
     Editor(editor::Id),
     /// The button under a question that failed, sending it again.
     Again,
+    /// A state of a control of an interactive bubble.
+    State(GlyphID, Choice),
 }
 
 /* STRUCTURES */
@@ -216,6 +224,7 @@ impl Desk {
     pub(crate) fn new(asks: Params) -> Self {
         Self {
             unsaved: BTreeMap::new(),
+            things: Things::default(),
             heard: BTreeMap::new(),
             panels: panels::arranged(Root::Canvas),
             editor: None,
@@ -396,6 +405,10 @@ impl Desk {
             Id::Type(id) => {
                 self.sheet.dial(id);
                 Outcome::Drawn(None)
+            },
+            Id::State(id, choice) => match self.sheet.pick(id, choice, ports) {
+                values if values.is_empty() => Outcome::Drawn(None),
+                values => Outcome::Change(values),
             },
             Id::Unsaved => Outcome::Drawn(None),
             Id::Return => self.back(),
@@ -1011,6 +1024,13 @@ impl Desk {
             .for_each(|(area, doc)| {
                 scene.target(Id::Lead(doc).into(), area.grow(NEAR));
             });
+        self.sheet
+            .choices()
+            .into_iter()
+            .for_each(|(area, (id, choice))| {
+                scene.target(Id::State(id, choice).into(), area);
+                scene.hole(area);
+            });
         let tabs = self.tabs(size);
         tabs.iter().for_each(|tab| {
             if let Some(area) = tab.framed {
@@ -1210,7 +1230,7 @@ impl Desk {
     }
 
     /// As [`Sheet::arrange`], with what is heard of the session's
-    /// questions.
+    /// questions, and known of what its interactive bubbles are of.
     pub(crate) fn arrange(&mut self) -> Option<(Area, Class)> {
         let doc = self.sheet.entry.doc;
         let mut heard = doc.and_then(|doc| self.heard.get_mut(&doc));
@@ -1218,8 +1238,23 @@ impl Desk {
             .iter_mut()
             .flat_map(|heard| heard.values_mut())
             .for_each(Told::tick);
+        let none = Heard::new();
+        let heard = heard.map_or(&none, |heard| &*heard);
         self.sheet
-            .arrange(heard.unwrap_or(&mut Heard::new()), self.size)
+            .arrange((heard, &self.things), self.size)
+    }
+
+    /// What the interactive bubbles of the open note are of, if it holds
+    /// any.
+    pub(crate) fn asks_of(&self) -> Vec<&Value> {
+        left(self.sheet.note.doc())
+            .flat_map(Applet::values)
+            .collect()
+    }
+
+    /// Takes `things` as how what those are of is.
+    pub(crate) fn learn(&mut self, things: Things) {
+        self.things = things;
     }
 
     /// As [`Sheet::beat`].
@@ -3792,6 +3827,7 @@ pub(crate) mod test {
             },
             label: "Sonnet 5.6 · balanced · medium".into(),
             context: Digest::of(b"context"),
+            applets: Vec::new(),
         };
         [0, 300, 4000, -900]
             .into_iter()

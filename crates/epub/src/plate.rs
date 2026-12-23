@@ -1,6 +1,6 @@
 //! # Plate Module
 //!
-//! The images in a book, PNG or JPEG, whose sizes are read, and bounded,
+//! The images in an EPUB, PNG or JPEG, whose sizes are read, and bounded,
 //! before any is decoded: a file may claim any size.
 
 use std::panic::catch_unwind;
@@ -23,7 +23,7 @@ const MOST: u64 = 24_000_000;
 
 /// The width and height of the image `file` is, if it is one that can be
 /// shown.
-pub(crate) fn size(file: &[u8]) -> Option<(u32, u32)> {
+pub fn size(file: &[u8]) -> Option<(u32, u32)> {
     let (w, h) = match file {
         _ if file.starts_with(PNG) => {
             let side = |at: usize| {
@@ -53,7 +53,7 @@ pub(crate) fn size(file: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// The image `file` is, if it is one that can be shown.
-pub(crate) fn decode(file: &[u8]) -> Option<Pixmap> {
+pub fn decode(file: &[u8]) -> Option<Pixmap> {
     let (w, h) = size(file)?;
     if file.starts_with(PNG) {
         let read = || Pixmap::decode_png(file).ok();
@@ -72,17 +72,12 @@ pub(crate) fn decode(file: &[u8]) -> Option<Pixmap> {
 }
 
 #[cfg(test)]
-pub(crate) mod test {
+mod test {
     use super::*;
 
     use tiny_skia::Color;
 
-    /// A PNG `w` wide and `h` tall, all of `color`.
-    pub(crate) fn png((w, h): (u32, u32), color: Color) -> Vec<u8> {
-        let mut image = Pixmap::new(w, h).unwrap();
-        image.fill(color);
-        image.encode_png().unwrap()
-    }
+    use crate::pack::png;
 
     #[test]
     fn an_image_is_measured_before_it_is_decoded() {

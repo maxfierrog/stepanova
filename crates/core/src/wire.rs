@@ -164,6 +164,8 @@ pub enum Request {
     /// Asks as [`Request::Ask`] does, from a device that shows interactive
     /// bubbles, and whose configuration they may be of. Protocol 8.
     Pose {
+        /// The documents it has changes to that it could not send.
+        behind: Vec<DocID>,
         /// The device.
         device: DeviceID,
         /// The question.
@@ -637,7 +639,7 @@ tagged!(Request {
     17 => News(after),
     18 => Move { line, from, to },
     19 => Versions { line, from },
-    20 => Pose { ask, device },
+    20 => Pose { device, ask, behind },
 });
 
 tagged!(Response {
@@ -1312,6 +1314,7 @@ mod test {
             ),
             Message::Request(Request::Pose {
                 device: DeviceID::new([7; 16]),
+                behind: vec![doc],
                 ask: Asked {
                     turn: GlyphID(4),
                     version: a,

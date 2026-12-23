@@ -3,8 +3,9 @@
 //! A book of the library as the agent reads it, part by part: a PDF by its
 //! pages, and an EPUB, whose pages are only how a device sets it, by
 //! sections: each a chapter, or as much of a long one as is read at once,
-//! ending where a paragraph does. A panic while an EPUB is read is caught:
-//! the file reads as unreadable.
+//! ending where a paragraph does. A page is looked at as it is, and a
+//! section by the images in it, each read from the file as it is drawn. A
+//! panic while an EPUB is read is caught: the file reads as unreadable.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -12,23 +13,31 @@ use std::panic::catch_unwind;
 use std::sync::Arc;
 
 use stepanova_core::epub::BOOK;
+use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
+use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Span;
 use stepanova_epub::book::Epub;
+use stepanova_epub::plate;
 use stepanova_epub::text::Kind;
 use stepanova_epub::text::Para;
 use stepanova_epub::text::READER;
 use stepanova_epub::text::Text;
-use tiny_skia::Pixmap;
 
 use crate::book::Book;
+use crate::ink::Mark;
+use crate::ink::Painter;
 
 /* CONSTANTS */
 
 /// The most bytes of text a section holds, but for one of a single longer
 /// paragraph: fewer than are given at once.
 const LONG: usize = 30_000;
+/// The most images of a section there are to see.
+const PLATES: usize = 24;
+/// The room between them, in sp.
+const GAP: i64 = 24 << 16;
 
 /* ENUMERATIONS */
 
@@ -42,21 +51,24 @@ pub(crate) enum Tome {
 
 /* API STRUCTURES */
 
-/// The text of the EPUB stored as `media`, in sections.
+/// The EPUB in `bytes`, stored as `media`: its text, in sections.
 pub(crate) struct Prose {
     sections: Vec<Section>,
+    bytes: Vec<u8>,
     media: Hash,
 }
 
 /* STRUCTURES */
 
 /// A part of an EPUB: its characters, its text, the heading it comes under,
-/// with whether that starts it, and its paragraphs: the characters before
-/// the end of each, and the byte of its text each starts at.
+/// with whether that starts it, its paragraphs: the characters before the
+/// end of each, and the byte of its text each starts at; and the images in
+/// it, by their paths in the file.
 #[derive(Default)]
 struct Section {
     heading: Option<(String, bool)>,
     paras: Vec<(u32, usize)>,
+    plates: Vec<String>,
     chars: Range<u32>,
     text: String,
 }
@@ -67,9 +79,9 @@ impl Tome {
     /// The PDF or the EPUB in `bytes`, stored as `media`, unless it is
     /// neither, or cannot be read, or has nothing in it.
     pub(crate) fn open(bytes: Vec<u8>, media: Hash) -> Option<Self> {
-        let bytes = match Prose::open(&bytes, media) {
-            Some(prose) => return Some(Tome::Epub(prose)),
-            None => bytes,
+        let bytes = match Prose::open(bytes, media) {
+            Ok(prose) => return Some(Tome::Epub(prose)),
+            Err(bytes) => bytes,
         };
         let book = Book::open(bytes, media)?;
         Some(Tome::Pdf(Box::new(book)))
@@ -112,13 +124,54 @@ impl Tome {
         }
     }
 
-    /// The picture of part `n`, from 0, and the area it fills in the part's
-    /// space: a PDF's page, as an EPUB has no pages to show.
-    pub(crate) fn picture(&self, n: usize) -> Option<(Pixmap, Rect)> {
-        match self {
-            Tome::Pdf(book) => book.picture(n),
-            Tome::Epub(_) => None,
-        }
+    /// What there is to see in part `n`, from 0, in its space: a PDF's page,
+    /// or the images in a section, one under another, a pixel to the point.
+    pub(crate) fn marks(self: &Arc<Self>, n: usize) -> Vec<Mark> {
+        let prose = match &**self {
+            Tome::Pdf(book) => {
+                let tome = Arc::clone(self);
+                let paint: Painter = Box::new(move |area, scale| {
+                    let Tome::Pdf(book) = &*tome else {
+                        return None;
+                    };
+                    Some((book.picture(n, area, scale)?, area))
+                });
+                let page = book.area(n);
+                return page
+                    .map(|area| Mark::Page(paint, area))
+                    .into_iter()
+                    .collect();
+            },
+            Tome::Epub(prose) => prose,
+        };
+        let plates = prose
+            .sections
+            .get(n)
+            .map(|section| section.plates.as_slice())
+            .unwrap_or_default();
+        let sized = plates.iter().filter_map(|path| {
+            let size = plate::size(&prose.file(path)?)?;
+            Some((path.clone(), size))
+        });
+        sized
+            .take(PLATES)
+            .scan(0, |top, (path, (wide, high))| {
+                let px = |side: u32| i64::from(side) << 16;
+                let area = Rect {
+                    max: Point::new(Sp(px(wide)), Sp(*top + px(high))),
+                    min: Point::new(Sp(0), Sp(*top)),
+                };
+                *top += px(high) + GAP;
+                let tome = Arc::clone(self);
+                let paint: Painter = Box::new(move |_, _| {
+                    let Tome::Epub(prose) = &*tome else {
+                        return None;
+                    };
+                    Some((plate::decode(&prose.file(&path)?)?, area))
+                });
+                Some(Mark::Page(paint, area))
+            })
+            .collect()
     }
 
     /// Which part, from 0, `span` starts in, and the byte of its text the
@@ -163,13 +216,32 @@ impl Tome {
 /* Utilities for Prose */
 
 impl Prose {
-    /// The EPUB in `bytes`, stored as `media`, unless it cannot be read or
-    /// has no text.
-    fn open(bytes: &[u8], media: Hash) -> Option<Self> {
-        let read = || Some(Epub::open(bytes).ok()?.text());
-        let text = catch_unwind(read).ok()??;
-        let sections = sections(&text);
-        (!sections.is_empty()).then_some(Self { sections, media })
+    /// The EPUB in `bytes`, stored as `media`, or the bytes back, if it
+    /// cannot be read or has no text.
+    fn open(bytes: Vec<u8>, media: Hash) -> Result<Self, Vec<u8>> {
+        let read = || Some(Epub::open(&bytes).ok()?.text());
+        let text = catch_unwind(read).ok().flatten();
+        let sections = text
+            .map(|text| sections(&text))
+            .unwrap_or_default();
+        match sections.is_empty() {
+            true => Err(bytes),
+            false => Ok(Self {
+                sections,
+                bytes,
+                media,
+            }),
+        }
+    }
+
+    /// The file at `path` in it, if it can be read.
+    fn file(&self, path: &str) -> Option<Vec<u8>> {
+        let read = || {
+            Epub::open(&self.bytes)
+                .ok()?
+                .file(path)
+        };
+        catch_unwind(read).ok()?
     }
 }
 
@@ -209,6 +281,11 @@ fn sections(text: &Text) -> Vec<Section> {
                 last.paras
                     .push((last.chars.end, last.text.len()));
                 last.text.push_str(&said);
+                last.plates
+                    .extend(match &para.kind {
+                        Kind::Image(path, _) => Some(path.clone()),
+                        Kind::Rule | Kind::Text => None,
+                    });
             }
         });
     sections
@@ -264,7 +341,7 @@ mod test {
                 .ends_with("The end.\n")
         );
         assert_eq!(&*tome.text(4), "", "no such section");
-        assert!(tome.picture(1).is_none());
+        assert!(Arc::new(tome).marks(1).is_empty(), "no images");
     }
 
     #[test]
@@ -295,10 +372,14 @@ mod test {
     #[test]
     fn a_pdf_is_read_by_page_and_nothing_else_is() {
         let bytes = printed(&["One.", "Two."]);
-        let tome = Tome::open(bytes, Hash::of(b"")).unwrap();
+        let tome = Arc::new(Tome::open(bytes, Hash::of(b"")).unwrap());
         assert_eq!((tome.kind(), tome.len()), (("PDF", "page"), 2));
         assert_eq!(&*tome.text(1), "Two.");
-        assert!(tome.contents().is_empty() && tome.picture(0).is_some());
+        assert_eq!(
+            (tome.contents().len(), tome.marks(0).len()),
+            (0, 1)
+        );
+        assert!(tome.marks(2).is_empty(), "no such page");
         assert!(Tome::open(b"a page".to_vec(), Hash::of(b"")).is_none());
     }
 }

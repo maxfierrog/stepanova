@@ -276,6 +276,22 @@ impl Rect {
         }
     }
 
+    /// What both hold, if they share more than an edge.
+    pub fn meet(self, other: Rect) -> Option<Rect> {
+        let shared = Rect {
+            min: Point::new(
+                self.min.x.max(other.min.x),
+                self.min.y.max(other.min.y),
+            ),
+            max: Point::new(
+                self.max.x.min(other.max.x),
+                self.max.y.min(other.max.y),
+            ),
+        };
+        let (min, max) = (shared.min, shared.max);
+        (min.x < max.x && min.y < max.y).then_some(shared)
+    }
+
     /// The smallest rectangle holding both.
     pub fn join(self, other: Rect) -> Rect {
         Rect {

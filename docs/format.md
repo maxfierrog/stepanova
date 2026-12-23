@@ -1465,7 +1465,8 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 18  | `Move`   | `Line`, has from `bool`, from `hash` if has, has   |
 |     |          | to `bool`, to `hash` if has                        |
 | 19  | `Versions` | `Line`, has from `bool`, from `hash` if has      |
-| 20  | `Pose`   | device `raw 16`, then as `Ask`                     |
+| 20  | `Pose`   | device `raw 16`, then as `Ask`, then a count and   |
+|     |          | the documents not sent, each `raw 16`              |
 
 In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
@@ -1498,7 +1499,9 @@ best first, at most 50.
 
 `Pose` is `Ask` from a device that shows interactive bubbles, and says which
 it is: the answer may leave some, made for how that device was last set, as
-its line of versions says. Either may ask for what the other started; `Ask` is
+its line of versions says. It also names the documents the device has changes
+to that it could not send before it asked, for the agent to know that what the
+server holds of them is not the latest. Either may ask for what the other started; `Ask` is
 answered without them. It is protocol 8.
 
 `Doing` asks what is being done for the job under `ticket`, to show while

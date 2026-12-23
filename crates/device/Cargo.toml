@@ -28,7 +28,6 @@ skrifa = "0.50.0"
 svgtypes = "0.16.2"
 tiny-skia.workspace = true
 tz-rs = "0.7.3"
-zune-jpeg = "0.5.17"
 ureq = { workspace = true, features = ["tls"] }
 rustls.workspace = true
 

@@ -273,7 +273,8 @@ fn at(x: i64, y: i64) -> Point {
 /// at twice its size.
 fn ink(text: &str) -> Vec<Body> {
     let page = Book::open(printed(&[text]), Hash::of(b"ink")).unwrap();
-    let (sheet, _) = page.picture(0).unwrap();
+    let area = page.area(0).unwrap();
+    let sheet = page.picture(0, area, 2.0).unwrap();
     let wide = sheet.width() as usize;
     let brush = Brush {
         min: Sp(1 << 16),

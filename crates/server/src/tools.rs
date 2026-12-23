@@ -36,6 +36,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Work;
+use stepanova_core::session::Asked;
 use stepanova_core::wire::Hit;
 use stepanova_core::wire::Response;
 use stepanova_core::wire::Spent;
@@ -60,6 +61,8 @@ use crate::shelf::Range;
 use crate::shelf::before;
 use crate::shelf::clipped;
 use crate::shelf::linked;
+use crate::sight::View;
+use crate::sight::area;
 use crate::work::added;
 use crate::work::filled;
 use crate::work::missing;
@@ -82,6 +85,9 @@ const ALIKE: usize = 1_000;
 const LOOKS: &str = "Looking through the library";
 /// The tools, as the protocol lists them.
 const LISTED: &str = include_str!("tools.json");
+/// Why an area cannot be looked at.
+const AREA: &str = "Give the area as [left, top, right, bottom], in points, \
+                    as pictures and links tell theirs.";
 /// Those of them only a tablet that shows interactive bubbles has use for.
 const BUBBLES: [&str; 2] = ["bubble", "settings"];
 /// The JSON-RPC code of a method unknown.
@@ -94,7 +100,7 @@ pub(crate) struct Tools {
     pub(crate) service: Arc<Service>,
     pub(crate) job: Arc<Job>,
     /// The question it is for.
-    pub(crate) ticket: Hash,
+    pub(crate) ask: Asked,
     /// How many documents it has filed.
     pub(crate) filed: AtomicUsize,
     /// The session's folder.
@@ -152,7 +158,7 @@ impl Tools {
             .unwrap_or_default();
         println!(
             "stepanova-server: job {}: {name} {}",
-            self.ticket,
+            self.ask.ticket,
             clipped(&args.to_string(), LOGGED)
         );
         let done = match name {
@@ -166,6 +172,7 @@ impl Tools {
             "fetch" => self.fetch(args),
             "links" => self.links(args),
             "list" => self.list(args),
+            "look" => self.look(args),
             "read" => self.read(args),
             "step" => self.step(args),
             _ => Err(anyhow!("There is no such tool.")),
@@ -244,9 +251,6 @@ impl Tools {
             .service
             .volume(named(args)?, edition)?;
         let range = Range {
-            pictures: args["pictures"]
-                .as_bool()
-                .unwrap_or(false),
             from: counted(args, "from").unwrap_or(1),
             to: counted(args, "to"),
         };
@@ -254,6 +258,46 @@ impl Tools {
         self.job
             .does(&format!("Reading {title}"));
         self.service.read(&volume, &range)
+    }
+
+    /// Shows a document, or, with none named, the session asking, its
+    /// question first.
+    fn look(&self, args: &Value) -> Result<Vec<Part>> {
+        let edition = match (said(args, "version"), said(args, "doc")) {
+            (Some(number), _) => Edition::Numbered(number),
+            (None, None) => Edition::Stored(self.ask.version),
+            (None, Some(_)) => Edition::Latest,
+        };
+        let doc = match said(args, "doc") {
+            Some(_) => named(args)?,
+            None => self.ask.doc,
+        };
+        let volume = self.service.volume(doc, edition)?;
+        let sides: Option<Vec<f64>> = args["area"]
+            .as_array()
+            .map(|sides| {
+                sides
+                    .iter()
+                    .filter_map(Value::as_f64)
+                    .collect()
+            });
+        let area = sides
+            .map(|sides| area(&sides).context(AREA))
+            .transpose()?;
+        let mut view = View {
+            from: counted(args, "from"),
+            at: counted(args, "at"),
+            to: counted(args, "to"),
+            area,
+        };
+        let any = view.at.or(view.from).or(view.to);
+        if doc == self.ask.doc && any.is_none() {
+            view.at = volume.turn(self.ask.turn);
+        }
+        let title = &volume.title;
+        self.job
+            .does(&format!("Looking at {title}"));
+        self.service.look(&volume, &view)
     }
 
     fn links(&self, args: &Value) -> Result<Vec<Part>> {
@@ -679,11 +723,21 @@ mod test {
     use std::os::unix::fs::symlink;
     use std::thread;
 
+    use stepanova_core::glyph::GlyphID;
     use stepanova_epub::pack;
     use tempfile::TempDir;
     use tempfile::tempdir;
 
     use crate::book::test::printed as pages;
+    use crate::jobs::Asker;
+
+    /// A tablet that could not send `behind`.
+    fn asker(behind: &[DocID]) -> Asker {
+        Asker {
+            device: DeviceID::new([4; 16]),
+            behind: behind.to_vec(),
+        }
+    }
 
     /// The tools of a library in a new folder, a session's folder in it,
     /// reaching this computer alone.
@@ -695,9 +749,14 @@ mod test {
         let tools = Tools {
             web: Web::reaching(|ip| ip.is_loopback()).unwrap(),
             service: Arc::new(service.unwrap()),
-            job: Arc::new(Job::begun(Some(DeviceID::new([4; 16])))),
+            job: Arc::new(Job::begun(Some(asker(&[])))),
             filed: AtomicUsize::new(0),
-            ticket: Hash::of(b"asked"),
+            ask: Asked {
+                ticket: Hash::of(b"asked"),
+                version: Hash::of(b"sent"),
+                doc: DocID::new([5; 16]),
+                turn: GlyphID(1),
+            },
             work,
         };
         (dir, tools)

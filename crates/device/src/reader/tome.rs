@@ -14,6 +14,7 @@ use std::sync::PoisonError;
 
 use stepanova_core::hash::Hash;
 use stepanova_epub::book::Epub;
+use stepanova_epub::plate;
 use stepanova_epub::text::Kind;
 use stepanova_epub::text::Text;
 use tiny_skia::Pixmap;
@@ -23,7 +24,6 @@ use crate::reader::compose::compose;
 use crate::reader::edition::Edition;
 use crate::reader::edition::Spec;
 use crate::reader::pdf::Bytes;
-use crate::reader::plate;
 use crate::ui::scene::Picture;
 
 /* API STRUCTURES */

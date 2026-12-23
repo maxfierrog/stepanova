@@ -922,14 +922,13 @@ mod test {
 
     use crate::reader::edition::Edition;
     use crate::reader::pdf::Bytes;
-    use crate::reader::plate;
     use crate::reader::tome::Tome;
 
     const UPRIGHT: (i32, i32) = (1620, 2160);
     const SIDEWAYS: (i32, i32) = (2160, 1620);
 
     fn set(pages: &[&str], size: (i32, i32)) -> Edition {
-        let plate = plate::test::png((400, 200), Color::BLACK);
+        let plate = pack::png((400, 200), Color::BLACK);
         let css = b".r { text-align: right } h2 { page-break-before: always }";
         let extra: [(&str, &[u8]); 2] = [("a.css", css), ("i.png", &plate)];
         let bytes = pack::book(("T", "A"), pages, &extra);

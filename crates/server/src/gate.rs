@@ -19,6 +19,7 @@ use std::io::BufRead;
 use std::io::BufReader;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -278,15 +279,18 @@ async fn answer(keeper: Arc<Keeper>, request: Request<Incoming>) -> Reply {
     let (head, body) = request.into_parts();
     let foreign = head.headers.contains_key(ORIGIN);
     let path = head.uri.path().to_owned();
-    if foreign || !keeper.knows(&head.headers, &path) {
-        return barred(StatusCode::UNAUTHORIZED);
-    }
     let asks = [MESSAGES, COUNT].contains(&path.as_str());
-    if !asks && path != TOOLS {
-        return barred(StatusCode::NOT_FOUND);
-    }
-    if head.method != Method::POST {
-        return barred(StatusCode::METHOD_NOT_ALLOWED);
+    let refused = match head.method {
+        _ if foreign || !keeper.knows(&head.headers, &path) => {
+            Some(StatusCode::UNAUTHORIZED)
+        },
+        _ if !asks && path != TOOLS => Some(StatusCode::NOT_FOUND),
+        Method::POST => None,
+        _ => Some(StatusCode::METHOD_NOT_ALLOWED),
+    };
+    if let Some(status) = refused {
+        passed_over(body).await;
+        return barred(status);
     }
     let Ok(body) = Limited::new(body, LARGEST)
         .collect()
@@ -636,8 +640,14 @@ fn whole(status: StatusCode, body: &Value) -> Reply {
     reply
 }
 
-/// A refusal with `status`, saying its name: a client that gets an empty one
-/// as the connection closes, having yet to send all it asks, may fail on it.
+/// Reads `body` to its end, or [`LARGEST`] bytes of it, and keeps none: a
+/// client whose request is not read may never read the reply.
+async fn passed_over(body: Incoming) {
+    let mut body = pin!(Limited::new(body, LARGEST));
+    while let Some(Ok(_)) = body.frame().await {}
+}
+
+/// A refusal with `status`, saying its name.
 fn barred(status: StatusCode) -> Reply {
     let why = status
         .canonical_reason()
@@ -660,6 +670,9 @@ mod test {
 
     use std::sync::atomic::AtomicUsize;
 
+    use stepanova_core::glyph::GlyphID;
+    use stepanova_core::hash::DocID;
+    use stepanova_core::session::Asked;
     use tempfile::TempDir;
     use tempfile::tempdir;
     use ureq::post;
@@ -684,7 +697,12 @@ mod test {
         let tools = Tools {
             filed: AtomicUsize::new(0),
             work: dir.path().to_owned(),
-            ticket: Hash::of(b"asked"),
+            ask: Asked {
+                ticket: Hash::of(b"asked"),
+                version: Hash::of(b"sent"),
+                doc: DocID::new([5; 16]),
+                turn: GlyphID(1),
+            },
             job: Arc::new(Job::begun(None)),
             service: Arc::clone(&service),
             web: Web::new().unwrap(),
@@ -878,7 +896,7 @@ mod test {
         let list = json!({ "id": "a", "method": "tools/list" });
         let (_, tools) = call(list);
         let tools = &tools.unwrap()["result"]["tools"];
-        assert_eq!(tools.as_array().unwrap().len(), 9);
+        assert_eq!(tools.as_array().unwrap().len(), 10);
         let (_, done) = call(json!({
             "params": { "name": "delete", "arguments": {} },
             "method": "tools/call",

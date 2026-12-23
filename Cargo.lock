@@ -1769,7 +1769,6 @@ dependencies = [
  "tokio",
  "tz-rs",
  "ureq",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -1779,6 +1778,8 @@ dependencies = [
  "flate2",
  "roxmltree",
  "thiserror",
+ "tiny-skia",
+ "zune-jpeg",
 ]
 
 [[package]]

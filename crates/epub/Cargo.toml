@@ -12,6 +12,8 @@ publish.workspace = true
 thiserror.workspace = true
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 roxmltree = "0.21.3"
+tiny-skia.workspace = true
+zune-jpeg = "0.5.17"
 
 [features]
 # Packs EPUBs, for the tests of what reads them.

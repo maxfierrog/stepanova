@@ -40,7 +40,7 @@
     },
     {
       "name": "read",
-      "description": "Reads a document of the library, by page (a PDF), section (an EPUB) or turn (a session): its text, pictures of what is handwritten, and what it links to. Reads as much as fits, and says where to read on.",
+      "description": "Reads a document of the library, by page (a PDF), section (an EPUB) or turn (a session): its text, pictures of what has no text, and what it links to. Reads as much as fits, and says where to read on.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -56,10 +56,6 @@
             "type": "integer",
             "description": "The last."
           },
-          "pictures": {
-            "type": "boolean",
-            "description": "Also give pictures of pages that have text: for figures, formulas, and what is written on them. A few pages at a time."
-          },
           "version": {
             "type": "string",
             "description": "An earlier version, such as 0.1.0, as a link names it."
@@ -68,6 +64,43 @@
         "required": [
           "doc"
         ]
+      }
+    },
+    {
+      "name": "look",
+      "description": "Shows what a document of the library looks like: its handwriting, drawings, figures, formulas and layout, with all that the user wrote on it. Give at to see one page, section, turn or part whole, and area with it to see that area close up, as sharp as you need. Give neither to find your way: every page is shown small, under its number, from where you say. An area is [left, top, right, bottom], in points from the top left of the page: each picture says which area it shows, and each link which it leads to. Of an EPUB, it shows the images.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "doc": {
+            "type": "string",
+            "description": "The document's id, as another tool gave it. Without one, the session you are answering in, and in it the question."
+          },
+          "at": {
+            "type": "integer",
+            "description": "The one page, section, turn or part to look at, from 1."
+          },
+          "area": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "description": "The area of it to see close up: [left, top, right, bottom]."
+          },
+          "from": {
+            "type": "integer",
+            "description": "The first to show small, from 1."
+          },
+          "to": {
+            "type": "integer",
+            "description": "The last to show small."
+          },
+          "version": {
+            "type": "string",
+            "description": "An earlier version, such as 0.1.0, as a link names it."
+          }
+        },
+        "required": []
       }
     },
     {

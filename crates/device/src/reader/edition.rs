@@ -29,6 +29,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::path::Extractor;
 use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
+use stepanova_epub::plate;
 use stepanova_epub::text::Case;
 use stepanova_epub::text::READER;
 use tiny_skia::Color;
@@ -42,7 +43,6 @@ use tiny_skia::Transform;
 
 use crate::reader::outline::Heading;
 use crate::reader::pdf::Bitmap;
-use crate::reader::plate;
 use crate::reader::text::Layer;
 use crate::reader::tome::Tome;
 use crate::ui::text::Face;

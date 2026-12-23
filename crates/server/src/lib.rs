@@ -37,6 +37,7 @@ pub mod reply;
 mod search;
 mod settings;
 mod shelf;
+mod sight;
 mod spending;
 pub mod tls;
 mod tome;
@@ -99,6 +100,7 @@ use crate::db::TABLES;
 use crate::harness::Harness;
 use crate::harness::forget;
 use crate::import::drafted;
+use crate::jobs::Asker;
 use crate::jobs::Job;
 use crate::reply::Formula;
 use crate::reply::Tex;
@@ -370,9 +372,11 @@ impl Service {
 
     fn answer(self: &Arc<Self>, request: Request) -> Result<Response> {
         match request {
-            Request::Pose { ask, device } => {
-                return self.ask(ask, Some(device));
-            },
+            Request::Pose {
+                behind,
+                device,
+                ask,
+            } => return self.ask(ask, Some(Asker { behind, device })),
             Request::Ask(ask) => return self.ask(ask, None),
             Request::Agent => return self.agent(),
             _ => {},

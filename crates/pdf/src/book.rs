@@ -26,6 +26,7 @@ use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
+use stepanova_core::path::Heading;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -37,7 +38,6 @@ use std::sync::Arc;
 use tiny_skia::Pixmap as Sheet;
 
 use crate::outline;
-use crate::outline::Heading;
 use crate::text;
 use crate::text::Layer;
 

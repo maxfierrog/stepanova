@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use stepanova_core::meta::Last;
-use stepanova_pdf::outline::Heading;
+use stepanova_core::path::Heading;
 
 use crate::canvas::focus::Focus;
 use crate::canvas::layout::Layout;

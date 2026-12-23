@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::mem;
 
 use roxmltree::Node;
+use stepanova_core::path::Heading;
 
 use crate::archive::Archive;
 use crate::css::Display;
@@ -23,7 +24,6 @@ use crate::package::Package;
 use crate::package::Target;
 use crate::package::resolve;
 use crate::text::Align;
-use crate::text::Head;
 use crate::text::Kind;
 use crate::text::Length;
 use crate::text::Para;
@@ -111,7 +111,7 @@ pub(crate) fn weave(archive: &mut Archive, package: &Package) -> Text {
 }
 
 /// The entries `listed`, each leading to where `places` says it does.
-fn contents(listed: Vec<Entry>, places: &HashMap<Target, u32>) -> Vec<Head> {
+fn contents(listed: Vec<Entry>, places: &HashMap<Target, u32>) -> Vec<Heading> {
     listed
         .into_iter()
         .map(|Entry { title, to, depth }| {
@@ -120,7 +120,7 @@ fn contents(listed: Vec<Entry>, places: &HashMap<Target, u32>) -> Vec<Head> {
                 .get(&to)
                 .or_else(|| places.get(&whole))
                 .copied();
-            Head { title, at, depth }
+            Heading { title, at, depth }
         })
         .collect()
 }
@@ -478,7 +478,7 @@ impl Weaver {
             .collect::<Vec<&str>>()
             .join(" ");
         if level < 3 && !title.is_empty() {
-            self.text.heads.push(Head {
+            self.text.heads.push(Heading {
                 at: Some(from as u32),
                 depth: level,
                 title,

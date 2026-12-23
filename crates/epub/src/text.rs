@@ -9,6 +9,8 @@
 
 use std::ops::Range;
 
+use stepanova_core::path::Heading;
+
 /* CONSTANTS */
 
 /// The version of the rules that number a book's characters.
@@ -62,21 +64,9 @@ pub struct Text {
     /// Its paragraphs, in reading order.
     pub paras: Vec<Para>,
     /// Its headings, as it lists them, or else as they stand in it.
-    pub heads: Vec<Head>,
+    pub heads: Vec<Heading>,
     /// Every character, a line's end after each paragraph's.
     pub plain: Vec<char>,
-}
-
-/// An entry of a book's contents: what it says, how deep it is, from 0, and
-/// the character it leads to, if that is in the text.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Head {
-    /// What it says.
-    pub title: String,
-    /// The character it leads to.
-    pub at: Option<u32>,
-    /// How deep it is.
-    pub depth: u8,
 }
 
 /// A paragraph.

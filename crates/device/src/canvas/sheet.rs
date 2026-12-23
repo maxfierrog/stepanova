@@ -1408,12 +1408,13 @@ impl Sheet {
             return None;
         }
         self.card = None;
-        let reading = self.paper.book()?;
         let outline::Id::Entry(n) = id else {
             return None;
         };
-        let page = reading.contents().get(n)?.page?;
-        let view = reading.reach(&self.note.view(), page);
+        let now = self.note.view();
+        let reading = self.paper.book_mut()?;
+        let at = reading.contents().get(n)?.at?;
+        let view = reading.visit(at, &now);
         Some(self.go(view, size))
     }
 

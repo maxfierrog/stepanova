@@ -104,7 +104,30 @@ pub struct Extractor {
     pub engine: u8,
 }
 
+/// An entry of a book's contents, or of any list of places in one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Heading {
+    /// The place it leads to, if that is there: a character of an EPUB, or
+    /// a page of a PDF.
+    pub at: Option<u32>,
+    /// What it says.
+    pub title: String,
+    /// How deep it is, from 0.
+    pub depth: u8,
+}
+
 /* IMPLEMENTATIONS */
+
+/// Which of `entries` place `at` comes under, if any: the last that leads
+/// there or to a place before.
+pub fn under(entries: &[Heading], at: u32) -> Option<usize> {
+    let begun = |entry: &Heading| {
+        entry
+            .at
+            .is_some_and(|from| from <= at)
+    };
+    entries.iter().rposition(begun)
+}
 
 record!(Path { doc, chain, sel } ext);
 

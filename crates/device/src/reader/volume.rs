@@ -11,12 +11,12 @@ use derive_more::From;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
+use stepanova_core::path::Heading;
 use stepanova_core::path::Span;
 use stepanova_pdf::book::Bitmap;
 use stepanova_pdf::book::Book;
 use stepanova_pdf::book::Bytes;
 use stepanova_pdf::book::Press as Sheets;
-use stepanova_pdf::outline::Heading;
 use stepanova_pdf::text::Layer;
 use tiny_skia::Pixmap;
 
@@ -95,10 +95,19 @@ impl Volume {
     pub(crate) fn outline(&self) -> Vec<Heading> {
         match self {
             Volume::Epub(edition) => match edition.spec() {
-                Some(_) => edition.outline(),
+                Some(_) => edition.tome().text().heads.clone(),
                 None => Vec::new(),
             },
             Volume::Pdf(book) => book.outline(),
+        }
+    }
+
+    /// The page place `at` is on: a character of an EPUB, or itself a page of
+    /// a PDF.
+    pub(crate) fn leaf(&self, at: u32) -> usize {
+        match self {
+            Volume::Epub(edition) => edition.leaf(at),
+            Volume::Pdf(_) => at as usize,
         }
     }
 

@@ -904,8 +904,8 @@ impl Desk {
             },
             panels::Id::Contents => {
                 let reading = self.sheet.paper.book()?;
-                let page = reading.current(&self.sheet.note.view());
-                let read = (reading.contents(), page);
+                let at = reading.at(&self.sheet.note.view());
+                let read = (reading.contents(), at);
                 if !read.0.is_empty() {
                     let scroll = outline::opened(read, size);
                     self.sheet.card = Some(Card::Outline(scroll));
@@ -1094,10 +1094,12 @@ impl Desk {
                 scene.nest(|scene| overlay.view(scene, size, &timeline));
             },
             (Some(Card::Outline(scroll)), Some(reading)) => {
-                let page = reading.current(&self.sheet.note.view());
-                let entries = reading.contents();
-                let shown = (entries, page, *scroll);
-                scene.nest(|scene| outline::view(scene, size, title, shown));
+                let at = reading.at(&self.sheet.note.view());
+                let leaf = |at| reading.pages().book().leaf(at);
+                let shown = (reading.contents(), at, *scroll);
+                scene.nest(|scene| {
+                    outline::view(scene, size, title, shown, leaf);
+                });
             },
             (Some(Card::Destinations(card)), _) => {
                 if let Some((region, _)) = self.sheet.region(card.key) {

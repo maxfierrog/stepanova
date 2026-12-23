@@ -1908,6 +1908,7 @@ dependencies = [
  "flate2",
  "gif",
  "roxmltree",
+ "stepanova-core",
  "thiserror",
  "tiny-skia",
  "zune-jpeg",

@@ -353,6 +353,7 @@ mod test {
     use crate::canvas::reading::Reading;
     use crate::canvas::sheet::Entry;
     use crate::canvas::sheet::Viewing;
+    use crate::overlay::outline;
     use crate::reader::edition::Spec;
     use crate::reader::edition::test::counted;
     use crate::reader::edition::test::sought;
@@ -500,6 +501,22 @@ mod test {
         sheet.widen(SIZE.1);
         bind(&mut sheet, &tome, (SIZE.1, SIZE.0));
         shows(&sheet);
+    }
+
+    #[test]
+    fn an_entry_of_the_outline_stays_the_place_however_it_is_set() {
+        let body = format!("{}<h2>Two</h2><p>{}</p>", long(), counted(900));
+        let (mut sheet, tome) = open(&[&body]);
+        sheet.dial(typography::Id::Turn(Dial::Size, 0));
+        bind(&mut sheet, &tome, SIZE);
+        sheet.choose(outline::Id::Entry(1), SIZE);
+        let (at, _) = page(&sheet);
+        let two = tome.text().heads[1].at.unwrap();
+        assert_eq!(at - 1, edition(&sheet).leaf(two));
+        sheet.dial(typography::Id::Turn(Dial::Size, 7));
+        bind(&mut sheet, &tome, SIZE);
+        let (at, _) = page(&sheet);
+        assert_eq!(at - 1, edition(&sheet).leaf(two), "still at it");
     }
 
     #[test]

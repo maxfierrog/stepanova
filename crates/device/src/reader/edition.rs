@@ -29,12 +29,12 @@ use stepanova_core::hash::Hash;
 use stepanova_core::path::Extractor;
 use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
+use stepanova_core::path::under;
 use stepanova_epub::plate;
 use stepanova_epub::text;
 use stepanova_epub::text::Case;
 use stepanova_epub::text::READER;
 use stepanova_pdf::book::Bitmap;
-use stepanova_pdf::outline::Heading;
 use stepanova_pdf::text::Layer;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
@@ -265,20 +265,6 @@ impl Edition {
         vec![(sp(w), sp(h)); self.leaves.len()]
     }
 
-    /// The contents, each with the page it is on.
-    pub(crate) fn outline(&self) -> Vec<Heading> {
-        self.tome
-            .text()
-            .heads
-            .iter()
-            .map(|head| Heading {
-                page: head.at.map(|at| self.leaf(at)),
-                title: head.title.clone(),
-                depth: head.depth,
-            })
-            .collect()
-    }
-
     /// The page character `at` is on.
     pub(crate) fn leaf(&self, at: u32) -> usize {
         self.leaves
@@ -299,15 +285,8 @@ impl Edition {
 
     /// The heading character `at` comes under, if any.
     pub(crate) fn chapter(&self, at: u32) -> Option<&str> {
-        self.tome
-            .text()
-            .heads
-            .iter()
-            .rfind(|head| {
-                head.at
-                    .is_some_and(|from| from <= at)
-            })
-            .map(|head| head.title.as_str())
+        let heads = &self.tome.text().heads;
+        Some(&heads[under(heads, at)?].title)
     }
 
     /// The text of page `n`, and which character of the book each of its

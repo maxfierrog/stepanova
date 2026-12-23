@@ -940,6 +940,7 @@ impl Mirror {
     /// waits, asked again when due; so does an answer whose figures could
     /// not be held, which is paid for and fetched again rather than given
     /// up. The server is told what changed here that it could not be sent.
+    /// Once it is answered, what the agent added meanwhile is pulled next.
     /// Returns whether it is working on the question. What a routine asked
     /// was never sent from here.
     fn asked(&self, asked: Asked) -> Result<bool> {
@@ -967,6 +968,9 @@ impl Mirror {
             return Ok(false);
         }
         self.tell(Report::Answered(asked, state));
+        self.late
+            .borrow_mut()
+            .insert(Command::Pull);
         Ok(false)
     }
 
@@ -2409,6 +2413,7 @@ mod test {
     use stepanova_server::claude::Completion;
     use stepanova_server::claude::Models;
     use stepanova_server::http;
+    use stepanova_server::import::import;
     use stepanova_server::pair::code;
     use stepanova_server::reply::Formula;
     use stepanova_server::reply::each;
@@ -2419,6 +2424,7 @@ mod test {
     use crate::os::random::fresh;
     use crate::ports::Loaded;
     use crate::reader::pdf::test::letter;
+    use crate::reader::pdf::test::pages;
     use crate::store::docs::Minting;
     use crate::store::docs::Reply;
 
@@ -4003,6 +4009,36 @@ mod test {
         assert_eq!(state.tiers.len(), 3);
         assert_eq!(state.tiers[2].tier, Tier::Strongest);
         assert_eq!(state.tiers[2].model, "model");
+    }
+
+    #[test]
+    fn what_the_agent_added_comes_right_after_its_answer() {
+        let dir = tempdir().unwrap();
+        let (book, server) = (
+            dir.path().join("Rivers.pdf"),
+            dir.path().join("server"),
+        );
+        fs::write(&book, pages(&["Rivers end."])).unwrap();
+        let adding = Arc::new(move |_: &Prompt, _: &AtomicBool| {
+            thread::sleep(Duration::from_millis(300));
+            import(&server, &book).unwrap();
+            Ok(Completion {
+                markdown: "Added.".into(),
+                model: "model".into(),
+                spent: Spent::default(),
+                cut: false,
+            })
+        });
+        let (_service, base) = agent(dir.path(), adding);
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (asked, _) = asking(&tasks);
+        let (mirror, reports) = hearing(&base, &tasks, device);
+        let _commands = mirror.spawn(vec![Command::Push(asked.doc)]);
+        let filed = first(&reports, |report| match report {
+            Report::Filed(_, meta) => Some(meta.title),
+            _ => None,
+        });
+        assert_eq!(filed.as_deref(), Some("Rivers"));
     }
 
     /// A server that cannot be reached fails every pass, and leaves the

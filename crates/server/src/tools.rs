@@ -436,8 +436,8 @@ impl Tools {
             .file(&bytes, (title, work))?;
         let (link, about) = (linked(title, doc), opening.about);
         Ok(vec![Part::Text(format!(
-            "Added: {link}, {about}. It reaches the tablet when that next \
-             syncs.{}",
+            "Added: {link}, {about}. It comes to the tablet with your \
+             answer.{}",
             self.wanting(doc)?
         ))])
     }
@@ -488,8 +488,8 @@ impl Tools {
                     .template(title, &paper)?;
                 let link = linked(title, doc);
                 format!(
-                    "Made: {link}. It is offered for a new note once the \
-                     tablet next syncs. It looks so."
+                    "Made: {link}. It comes to the tablet with your answer, \
+                     and is offered for new notes from then on. It looks so."
                 )
             },
         };

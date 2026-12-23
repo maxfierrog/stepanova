@@ -251,9 +251,14 @@ impl Desk {
         self.kit.hand = hand;
     }
 
-    /// Starts new questions with `asks`, as Settings now say.
+    /// Starts new questions with `asks`, as Settings now say, and so the one
+    /// being written, unless something else was chosen for that.
     pub(crate) fn ask(&mut self, asks: Params) {
+        let chosen = self.kit.cut != self.params();
         self.asks = asks;
+        if !chosen {
+            self.kit.cut = self.params();
+        }
     }
 
     /// Sets the text of answers in `size` from now on.
@@ -1968,6 +1973,7 @@ pub(crate) mod test {
     use stepanova_core::path::Selector;
     use stepanova_core::portal::Portal;
     use stepanova_core::session::Answer;
+    use stepanova_core::session::Effort;
     use stepanova_core::session::Reply;
     use stepanova_core::session::Tier;
     use stepanova_core::version::Stamp;
@@ -4066,6 +4072,29 @@ pub(crate) mod test {
             ),
             "the copy asks nothing: {tree:?}"
         );
+    }
+
+    #[test]
+    fn a_question_being_written_follows_settings_until_it_has_its_own() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = session(&ports);
+        let before = desk.asks;
+        let harder = Params {
+            effort: Effort::High,
+            ..before
+        };
+        assert_ne!(harder, before);
+        desk.ask(harder);
+        assert_eq!(
+            desk.kit.cut, harder,
+            "changed by a bubble above it"
+        );
+        desk.kit
+            .tap(panels::Id::Tier(Tier::Strongest));
+        let own = desk.kit.cut;
+        desk.ask(before);
+        assert_eq!(desk.kit.cut, own, "chosen for it");
+        assert_eq!(desk.params(), before, "but not for the next");
     }
 
     #[test]

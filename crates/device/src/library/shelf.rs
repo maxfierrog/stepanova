@@ -888,19 +888,7 @@ impl Shelf {
 
     /// Adds the current screen, then the multiselect bar, Undo, or the
     /// screen indicator, on a `size` screen.
-    pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
-    where
-        I: Copy
-            + Eq
-            + Hash
-            + From<grid::Id>
-            + From<select::Id>
-            + From<about::Id>
-            + From<search::Id>
-            + From<arrange::Id>
-            + From<tags::Id>
-            + From<Id>,
-    {
+    pub(crate) fn view(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
         match self.screen {
             0 => {
                 let minis = |doc| {
@@ -909,8 +897,11 @@ impl Shelf {
                         .mini
                         .clone()
                 };
-                self.search
-                    .view(scene, size, self.catalog.recent(), minis);
+                scene.nest(|scene| {
+                    let recent = self.catalog.recent();
+                    self.search
+                        .view(scene, size, recent, minis)
+                });
             },
             n if n > self.pages.count() => blank(scene, size),
             n => match &self.arranging {
@@ -921,7 +912,9 @@ impl Shelf {
                         size.0 > size.1,
                         self.pages.count() > 1,
                     );
-                    arranging.view(scene, (&shelves, stand), size);
+                    scene.nest(|scene| {
+                        arranging.view(scene, (&shelves, stand), size)
+                    });
                     return;
                 },
                 None => self.grid(scene, size),
@@ -933,7 +926,7 @@ impl Shelf {
             || self.select.is_some()
             || self.about.is_some();
         if let Some(undo) = &self.undo {
-            select::undo(scene, size, &undo.summary);
+            scene.nest(|scene| select::undo(scene, size, &undo.summary));
         } else if !busy {
             self.indicator(scene, size);
         }
@@ -978,10 +971,7 @@ impl Shelf {
     /// The screen indicator at the bottom centre of a `size` screen: a mark
     /// for each screen, a line under the current one, and one page's number
     /// the other way about while that page is in hand.
-    fn indicator<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    fn indicator(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
         let count = self.screens();
         let widths: Vec<i32> = (0..count)
             .map(|n| match self.sign(n) {
@@ -993,7 +983,7 @@ impl Shelf {
         let width = inner + 2 * PAD;
         let (x, y) = ((size.0 - width) / 2, size.1 - FOOT - INDICATOR);
         let card = Area::sized(x, y, width, INDICATOR);
-        let id = Id::Indicator.into();
+        let id = Id::Indicator;
         let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L);
         scene.push(id, card, Look::fill(PAPER, RADIUS_L));
         scene.push(id, card, ring);
@@ -1006,7 +996,7 @@ impl Shelf {
                 let reach =
                     Area::sized(left - GAP / 2, y, wide + GAP, INDICATOR);
                 self.mark(scene, n, reach);
-                scene.target(Id::Screen(n).into(), reach);
+                scene.target(Id::Screen(n), reach);
                 left + wide + GAP
             });
     }
@@ -1021,11 +1011,8 @@ impl Shelf {
     }
 
     /// The indicator's mark for screen `n`, in the middle of `area`.
-    fn mark<I>(&self, scene: &mut Scene<I>, n: usize, area: Area)
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let id = Id::Screen(n).into();
+    fn mark(&self, scene: &mut Scene<Id>, n: usize, area: Area) {
+        let id = Id::Screen(n);
         let (x, y, _, _) = area.bounds().unwrap_or_default();
         let middle = y + INDICATOR / 2;
         let (wide, _) = area.size();
@@ -1058,16 +1045,7 @@ impl Shelf {
         self.screen
     }
 
-    fn grid<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
-    where
-        I: Copy
-            + Eq
-            + Hash
-            + From<grid::Id>
-            + From<select::Id>
-            + From<about::Id>
-            + From<tags::Id>,
-    {
+    fn grid(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
         let screen = Area::sized(0, 0, size.0, size.1);
         scene.target(grid::Id::Blank.into(), screen);
         scene.hole(screen);
@@ -1077,7 +1055,8 @@ impl Shelf {
         let (plots, bars) = plots(&shelves, size);
         plots.iter().for_each(|plot| {
             let cards = self.cards(plot);
-            grid::view(scene, plot, &cards, plots.len() == 1);
+            let whole = plots.len() == 1;
+            scene.nest(|scene| grid::view(scene, plot, &cards, whole));
         });
         bars.iter().for_each(|bar| {
             let line = Look::fill(LINE_DEFAULT, 0.0);
@@ -1086,11 +1065,12 @@ impl Shelf {
         if let Some(open) = &self.about
             && let Some((thumb, about)) = self.card_of(open.doc(), size)
         {
-            about::view(scene, size, thumb, (&about, open));
+            let shown = (&about, open);
+            scene.nest(|scene| about::view(scene, size, thumb, shown));
         } else if let Some(selection) = &self.select {
-            select::bar(scene, size, selection);
+            scene.nest(|scene| select::bar(scene, size, selection));
             if let Some(tags) = &self.tags {
-                tags.view(scene, size);
+                scene.nest(|scene| tags.view(scene, size));
             }
         }
     }
@@ -1425,11 +1405,8 @@ fn page(size: (i32, i32)) -> (Area, Class) {
 
 /// The empty screen after the last page of a `size` screen: its name, and
 /// the button that adds a section.
-fn blank<I>(scene: &mut Scene<I>, size: (i32, i32))
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = Id::Indicator.into();
+fn blank(scene: &mut Scene<Id>, size: (i32, i32)) {
+    let id = Id::Indicator;
     let screen = Area::sized(0, 0, size.0, size.1);
     scene.target(id, screen);
     scene.hole(screen);
@@ -1439,7 +1416,7 @@ where
     scene.push(id, at, look);
     let name = "Add a section";
     let x = (size.0 - widget::breadth(name)) / 2;
-    widget::button(scene, Id::Add.into(), (x, middle), name);
+    widget::button(scene, Id::Add, (x, middle), name);
 }
 
 /// The changes that give an entry the flags `meta` has, of those `batch`

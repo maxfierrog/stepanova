@@ -82,16 +82,14 @@ impl Picker {
     }
 
     /// Adds the picker, offering `templates`, on a `size` screen.
-    pub(crate) fn view<I>(
+    pub(crate) fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         size: (i32, i32),
         templates: &Templates<'_>,
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    ) {
         let (w, h) = size;
-        let id = Id::Page.into();
+        let id = Id::Page;
         let title = Area::sized(MARGIN, 60, w / 2, 53);
         widget::text(scene, id, title, "New", TITLE, TEXT_PRIMARY);
         let (line, notes, sessions) = match w > h {
@@ -117,27 +115,25 @@ impl Picker {
 
 /// Adds `band` in `area` under its `name`: its Blank tile, page `page` of
 /// `templates`, or the last there is, and a pager if there are more.
-fn shelve<I>(
-    scene: &mut Scene<I>,
+fn shelve(
+    scene: &mut Scene<Id>,
     area: Area,
     (band, name): (Band, &str),
     (templates, page): (&[Card<'_>], usize),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
+) {
     let (left, top, _, _) = area.bounds().unwrap_or_default();
     let (wide, tall) = area.size();
     let (x, y) = (left + MARGIN, top + TOP);
     let room = Area::sized(x, y, wide - 2 * MARGIN, tall - TOP);
     let grid = Grid::within(room, false);
     let heading = Area::sized(x, y + HEAD, room.size().0 / 2, 41);
-    let id = Id::Page.into();
+    let id = Id::Page;
     widget::text(scene, id, heading, name, HEADING, TEXT_PRIMARY);
     if let Some((x, y, _, _)) = grid
         .place(0)
         .and_then(|at| at.bounds())
     {
-        widget::tile(scene, Id::Blank(band).into(), (x, y), "Blank");
+        widget::tile(scene, Id::Blank(band), (x, y), "Blank");
     }
     let (across, down) = grid.fits;
     let some = (across * down).max(2) - 1;
@@ -152,14 +148,14 @@ fn shelve<I>(
         .zip(1..=some)
         .filter_map(|(card, n)| Some((card, grid.place(n)?)))
         .for_each(|(card, area)| {
-            let id = Id::Template(card.doc).into();
+            let id = Id::Template(card.doc);
             thumbnail(scene, id, (card, &[]), area);
         });
     if pages > 1 {
         let ways = [page.saturating_sub(1), page + 1];
         let ways = ways.map(|page| Id::Turn(band, page));
         let at = (x + room.size().0 - PAGER, y + HEAD - 14);
-        let ids = (id, ways.map(I::from));
+        let ids = (id, ways.map(Id::from));
         widget::pager(scene, ids, at, (page, pages));
     }
 }

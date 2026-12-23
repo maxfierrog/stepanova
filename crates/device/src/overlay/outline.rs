@@ -52,14 +52,12 @@ pub(crate) enum Id {
 /// `page`, on a `size` screen. As many entries as fit are shown, from
 /// `first`, if the card was scrolled, or else from the first, or from the
 /// section being read if it would not fit otherwise.
-pub(crate) fn view<I>(
-    scene: &mut Scene<I>,
+pub(crate) fn view(
+    scene: &mut Scene<Id>,
     size: (i32, i32),
     title: &str,
     (entries, page, first): (&[Heading], usize, Option<usize>),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
+) {
     let room = room(size);
     let current = section(entries, page);
     let from = first
@@ -83,10 +81,10 @@ pub(crate) fn view<I>(
     let x = (size.0 - WIDTH) / 2;
     let y = (size.1 - card_height) / 2;
     let card = Area::sized(x, y, WIDTH, card_height);
-    let card_id = Id::Card.into();
-    widget::modal(scene, size, (Id::Outside.into(), card_id), card);
+    let card_id = Id::Card;
+    widget::modal(scene, size, (Id::Outside, card_id), card);
     let right = x + WIDTH - 30;
-    let ids = (card_id, Id::Close.into());
+    let ids = (card_id, Id::Close);
     widget::header(
         scene,
         ids,
@@ -175,17 +173,15 @@ fn height(entry: &Heading) -> i32 {
     }
 }
 
-fn row<I>(
-    scene: &mut Scene<I>,
+fn row(
+    scene: &mut Scene<Id>,
     n: usize,
     entry: &Heading,
     at: (i32, i32),
     on: bool,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
+) {
     let (x, y) = at;
-    let id = Id::Entry(n).into();
+    let id = Id::Entry(n);
     let height = height(entry);
     let middle = y + height / 2;
     let fill = |color| Look::fill(color, 0.0);

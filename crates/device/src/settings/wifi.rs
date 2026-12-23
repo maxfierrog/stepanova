@@ -262,22 +262,20 @@ impl Wifi {
     /// Adds the pane from `y` down, `right` its right edge, on a `size`
     /// screen, the tablet's link being `link`, and having just begun to
     /// look for a network if it `seeks`.
-    pub(crate) fn view<I>(
+    pub(crate) fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         size: (i32, i32),
         (link, seeks): (Link, bool),
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let id = I::from(Id::Air);
+    ) {
+        let id = Id::Air;
         let on = link != Link::Airplane;
         let at = Area::sized(LEFT, y + 30, 100, 36);
         widget::text(scene, id, at, "Wi-Fi", BODY, TEXT_PRIMARY);
         let radio = [
-            (Id::Radio(true).into(), "On", on),
-            (Id::Radio(false).into(), "Off", !on),
+            (Id::Radio(true), "On", on),
+            (Id::Radio(false), "Off", !on),
         ];
         widget::choices(scene, (right, y + 16), &radio);
         let at = Area::sized(LEFT + 120, y + 30, right - LEFT - 340, 36);
@@ -292,7 +290,7 @@ impl Wifi {
             },
             Page::Password(name) => {
                 self.password(scene, (y + 156, right), name);
-                let key = |key| I::from(Id::Key(key));
+                let key = |key| Id::Key(key);
                 self.typing
                     .view(scene, size, "Join", key);
             },
@@ -543,18 +541,16 @@ impl Wifi {
 impl Wifi {
     /// The networks, from `y` down to `floor`, as many as fit, and the way
     /// to the rest.
-    fn list<I>(
+    fn list(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (y, right, floor): (i32, i32, i32),
         now: Now,
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    ) {
         if !self.looked() {
             let at = Area::sized(LEFT, y + 22, right - LEFT, 36);
             let says = "Looking for networks\u{2026}";
-            let id = Id::Air.into();
+            let id = Id::Air;
             widget::text(scene, id, at, says, BODY, TEXT_SECONDARY);
             return;
         }
@@ -576,7 +572,7 @@ impl Wifi {
         if parts {
             let y = y + ROW * (self.head - self.skip) as i32 + EDGE;
             let area = Area::sized(LEFT, y, right - LEFT, 2);
-            widget::divider(scene, Id::Air.into(), area);
+            widget::divider(scene, Id::Air, area);
         }
         if whole {
             return;
@@ -586,23 +582,21 @@ impl Wifi {
             1 => (last, "1 more network".to_owned()),
             left => (last, format!("{left} more networks")),
         };
-        let more = I::from(Id::More(next));
+        let more = Id::More(next);
         widget::button(scene, more, (LEFT, floor - 71), &label);
     }
 
     /// Network `n` of the list, at `y`: its name, what it wants or what
     /// came of it, and its signal; ringed if the tablet is on it, or is
     /// joining it.
-    fn row<I>(
+    fn row(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         (n, network): (usize, &Network),
         now: Now,
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let id = I::from(Id::Network(n));
+    ) {
+        let id = Id::Network(n);
         let name = network.name.as_str();
         let x = LEFT - REACH;
         let area = Area::sized(x, y, right + REACH - x, ROW);
@@ -642,16 +636,13 @@ impl Wifi {
 
     /// What `network` wants, or what came of joining it, ending at `end`.
     /// Returns where it starts.
-    fn remark<I>(
+    fn remark(
         &self,
-        scene: &mut Scene<I>,
-        id: I,
+        scene: &mut Scene<Id>,
+        id: Id,
         (y, end): (i32, i32),
         network: &Network,
-    ) -> i32
-    where
-        I: Copy + Eq + Hash,
-    {
+    ) -> i32 {
         let failed = self.failed(&network.name);
         let (words, kind, color) = match (failed, network.lock) {
             (Some(Refusal::Password), _) => {
@@ -681,15 +672,13 @@ impl Wifi {
     }
 
     /// The page of the network the tablet is on, from `y` down.
-    fn known<I>(
+    fn known(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         name: &str,
         gone: bool,
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    ) {
         let says = match gone {
             false => "Connected",
             true => "Forgotten",
@@ -699,20 +688,18 @@ impl Wifi {
             false => (Id::Forget, "Forget"),
             true => (Id::Undo, "Undo"),
         };
-        widget::button(scene, id.into(), (x, y + 148), label);
+        widget::button(scene, id, (x, y + 148), label);
     }
 
     /// The field the password of `name` is typed in, from `y` down to
     /// `right`, as it is typed: the person has to get it right.
-    fn password<I>(
+    fn password(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         name: &str,
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let id = I::from(Id::Password);
+    ) {
+        let id = Id::Password;
         let area = Area::sized(LEFT, y + 80, right - LEFT, 88);
         widget::boxed(scene, id, area, LINE_STRONG);
         let at = Area::sized(LEFT + 24, y + 100, right - LEFT - 48, 48);
@@ -735,7 +722,7 @@ impl Wifi {
             .iter()
             .any(|network| network.known && network.name == name);
         if known {
-            let forget = I::from(Id::Forget);
+            let forget = Id::Forget;
             widget::button(scene, forget, (x, y + 260), "Forget");
         }
     }
@@ -744,21 +731,18 @@ impl Wifi {
 /// What every network's page has, from `y` down to `right`: its `name`,
 /// what it `says` at its height, and under that the way back. Returns where
 /// the next button goes.
-fn page<I>(
-    scene: &mut Scene<I>,
+fn page(
+    scene: &mut Scene<Id>,
     (y, right): (i32, i32),
     name: &str,
     (at, says): (i32, &str),
-) -> i32
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = I::from(Id::Air);
+) -> i32 {
+    let id = Id::Air;
     let title = Area::sized(LEFT, y, right - LEFT, 53);
     widget::text(scene, id, title, name, TITLE, TEXT_PRIMARY);
     let line = Area::sized(LEFT, at, right - LEFT, 36);
     widget::text(scene, id, line, says, BODY, TEXT_PRIMARY);
-    let others = I::from(Id::Others);
+    let others = Id::Others;
     LEFT + widget::button(scene, others, (LEFT, at + 68), "Other networks") + 16
 }
 

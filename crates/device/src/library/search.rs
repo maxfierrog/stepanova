@@ -250,14 +250,13 @@ impl Search {
 
     /// Adds the screen for the documents of `catalog` on a `size` screen,
     /// each result with its preview from `minis`.
-    pub(crate) fn view<I, M>(
+    pub(crate) fn view<M>(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         size: (i32, i32),
         catalog: &[(DocID, Meta)],
         minis: M,
     ) where
-        I: Copy + Eq + Hash + From<Id>,
         M: Fn(DocID) -> Option<Picture>,
     {
         let width = size.0 - 2 * SIDE - 4;
@@ -277,9 +276,8 @@ impl Search {
             (false, Some(content)) => content.view(scene, list, catalog),
             (false, None) => self.results(scene, list, catalog, minis),
         }
-        let wrap = |key| Id::Key(key).into();
         self.typing
-            .view(scene, size, "Search", wrap);
+            .view(scene, size, "Search", Id::Key);
     }
 }
 
@@ -356,11 +354,8 @@ impl Search {
         self.recent.truncate(RECENT);
     }
 
-    fn query_box<I>(&self, scene: &mut Scene<I>, area: Area)
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let id = Id::Query.into();
+    fn query_box(&self, scene: &mut Scene<Id>, area: Area) {
+        let id = Id::Query;
         let (x, y, _, _) = area.bounds().unwrap_or_default();
         let (w, h) = area.size();
         scene.push(id, area, Look::fill(PAPER, RADIUS_L));
@@ -394,7 +389,7 @@ impl Search {
         widget::line(scene, id, line, words, HEADING, self.typing.up());
         if !empty {
             let clear = Area::sized(x + w - 20 - 40, middle - 20, 40, 40);
-            let clear_id = Id::Clear.into();
+            let clear_id = Id::Clear;
             scene.push(
                 clear_id,
                 clear,
@@ -408,12 +403,9 @@ impl Search {
     }
 
     /// The recent searches, under their heading, in `list`.
-    fn recents<I>(&self, scene: &mut Scene<I>, list: Area)
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    fn recents(&self, scene: &mut Scene<Id>, list: Area) {
         let (x, y, _, bottom) = list.bounds().unwrap_or_default();
-        let id = Id::Heading.into();
+        let id = Id::Heading;
         let heading = Area::sized(x, y, 400, 42);
         widget::text(
             scene,
@@ -429,7 +421,7 @@ impl Search {
             .enumerate()
             .take_while(|(n, _)| first + (*n as i32 + 1) * RECALL <= bottom)
             .for_each(|(n, query)| {
-                let id = Id::Recent(n).into();
+                let id = Id::Recent(n);
                 let top = first + n as i32 * RECALL;
                 let middle = top + RECALL / 2;
                 let icon = Area::sized(x, middle - 17, 34, 34);
@@ -458,14 +450,13 @@ impl Search {
 
     /// The documents of `catalog` found, under a heading counting them, in
     /// `list`.
-    fn results<I, M>(
+    fn results<M>(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         list: Area,
         catalog: &[(DocID, Meta)],
         minis: M,
     ) where
-        I: Copy + Eq + Hash + From<Id>,
         M: Fn(DocID) -> Option<Picture>,
     {
         let (x, y, right, bottom) = list.bounds().unwrap_or_default();
@@ -475,7 +466,7 @@ impl Search {
             1 => "1 result".to_owned(),
             n => format!("{n} results"),
         };
-        let header = Id::Heading.into();
+        let header = Id::Heading;
         widget::text(
             scene,
             header,
@@ -510,7 +501,7 @@ impl Search {
             .for_each(|(n, (doc, meta, hit))| {
                 let area =
                     Area::sized(x, first + n as i32 * RESULT, width, RESULT);
-                let id = Id::Result(*doc).into();
+                let id = Id::Result(*doc);
                 row(scene, id, area, meta, &hit.marks, minis(*doc));
             });
     }
@@ -518,20 +509,18 @@ impl Search {
 
 /// The facet chips, and the box choosing content, `on` or not and live
 /// or not, from `at`, `width` wide.
-fn facets_row<I>(
-    scene: &mut Scene<I>,
+fn facets_row(
+    scene: &mut Scene<Id>,
     at: (i32, i32),
     width: i32,
     (on, live): (bool, bool),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
+) {
     let (x, y) = at;
     let mut left = x;
     Field::ALL
         .into_iter()
         .for_each(|field| {
-            let id = Id::Facet(field).into();
+            let id = Id::Facet(field);
             let wide = widget::measure(field.label(), SMALL) + 40 + 4;
             let area = Area::sized(left, y, wide, CHIP);
             widget::boxed(scene, id, area, LINE_DEFAULT);
@@ -547,7 +536,7 @@ fn facets_row<I>(
             scene.target(id, area);
             left += wide + 12;
         });
-    let id = Id::Content.into();
+    let id = Id::Content;
     let words = "Include content";
     let wide = widget::measure(words, BODY);
     let right = x + width;
@@ -570,10 +559,7 @@ fn facets_row<I>(
 }
 
 /// A token's chip at `at`, its field then its value. Returns its width.
-fn chip<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), token: &Token) -> i32
-where
-    I: Copy + Eq + Hash,
-{
+fn chip(scene: &mut Scene<Id>, id: Id, at: (i32, i32), token: &Token) -> i32 {
     let field = token.field.label();
     let (a, b) = (
         widget::measure(field, SMALL),
@@ -597,7 +583,7 @@ where
 }
 
 /// A document's row in `area`: its preview's frame, its title with the
-/// `marks` underlined, and its summary, if the title leaves room for it.
+/// `marks` underlined, and its summary, for which a long title is cut.
 pub(crate) fn row<I>(
     scene: &mut Scene<I>,
     id: I,
@@ -621,7 +607,7 @@ pub(crate) fn row<I>(
     let title_x = x + MINI.0 + 32;
     let room = width - MINI.0 - 32;
     let left = room - 32 - widget::measure(&meta.title, BODY_STRONG);
-    let summary = about::summary(meta, left);
+    let summary = about::summary(meta, (left, room / 2));
     let side = widget::measure(&summary, SMALL);
     let both = !summary.is_empty();
     let title_w = if both { room - side - 32 } else { room };

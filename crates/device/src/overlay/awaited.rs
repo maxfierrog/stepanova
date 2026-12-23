@@ -116,14 +116,12 @@ impl Awaited {
 
     /// Adds the floater to a `size` screen, saying the document is on its
     /// way if the server is in reach, as `online` says.
-    pub(crate) fn view<I>(
+    pub(crate) fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         size: (i32, i32),
         online: bool,
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    ) {
         let title = &self.title;
         let (text, stop) = match (&self.why, online) {
             _ if self.text.is_some() => (
@@ -146,17 +144,17 @@ impl Awaited {
             Slot::Word {
                 text,
                 mode: Mode::Label,
-                id: Id::Card.into(),
+                id: Id::Card,
                 kind: BODY,
             },
             Slot::Rule,
             Slot::Word {
                 text: stop.to_owned(),
                 mode: Mode::Button,
-                id: Id::Stop.into(),
+                id: Id::Stop,
                 kind: BODY_STRONG,
             },
         ];
-        widget::floater(scene, Id::Card.into(), size, TALL, &slots);
+        widget::floater(scene, Id::Card, size, TALL, &slots);
     }
 }

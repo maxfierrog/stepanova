@@ -115,11 +115,8 @@ impl Lock {
     }
 
     /// Adds the lock on a `size` screen.
-    pub(crate) fn view<I>(&self, scene: &mut Scene<I>, (w, h): (i32, i32))
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let screen = I::from(Id::Screen);
+    pub(crate) fn view(&self, scene: &mut Scene<Id>, (w, h): (i32, i32)) {
+        let screen = Id::Screen;
         let top = h / 2 - RISE;
         let title = match (self.known, &self.first) {
             (true, Some(_)) => "Type it again",
@@ -157,7 +154,6 @@ impl Lock {
                 let x = left + n % 3 * (wide + gap);
                 let y = top + 225 + n / 3 * (tall + gap);
                 let area = Area::sized(x, y, wide, tall);
-                let id = I::from(id);
                 widget::boxed(scene, id, area, LINE_DEFAULT);
                 let look =
                     Look::label(&face, DISPLAY, TEXT_PRIMARY, Align::Center);
@@ -167,7 +163,7 @@ impl Lock {
         if self.aim != Aim::Unlock {
             let x = (w - widget::breadth("Cancel")) / 2;
             let at = (x, top + 225 + 4 * (tall + gap) + 24);
-            widget::button(scene, I::from(Id::Cancel), at, "Cancel");
+            widget::button(scene, Id::Cancel, at, "Cancel");
         }
         scene.hole(Area::sized(0, 0, w, h));
     }

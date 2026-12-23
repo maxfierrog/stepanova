@@ -8,8 +8,6 @@
 //! is how the tablet is set, so there is nothing to tap in it. Versions the
 //! tablet does not hold are asked of the server once the person goes there.
 
-use std::hash::Hash as Hashed;
-
 use stepanova_core::config::Piece;
 use stepanova_core::hash::Hash;
 use stepanova_core::profile::Clock;
@@ -197,15 +195,13 @@ impl History {
 
     /// Adds the pane from `y` down to `right`, on a `size` screen, the tablet
     /// being set as `now` says.
-    pub(crate) fn view<I>(
+    pub(crate) fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         size: (i32, i32),
         now: &Profile,
-    ) where
-        I: Copy + Eq + Hashed + From<Id>,
-    {
+    ) {
         let floor = size.1 - FOOT;
         let clock = now.settings.clock;
         let Some(chosen) = &self.chosen else {
@@ -226,7 +222,7 @@ impl History {
             let x = feet(scene, floor, (self.skip, fits), ends, LEFT);
             if let Some(fault) = &self.fault {
                 let at = Area::sized(x, floor + 24 + 20, right - x, 31);
-                let id = I::from(Id::Page);
+                let id = Id::Page;
                 widget::text(scene, id, at, fault, SMALL, TEXT_SECONDARY);
             }
             return;
@@ -245,7 +241,7 @@ impl History {
                 let area = Area::sized(LEFT, y + at * ROW, right - LEFT, ROW);
                 shown(scene, n, area, (change, now));
             });
-        let others = I::from(Id::Others);
+        let others = Id::Others;
         let at = (LEFT, floor + 24);
         let x = LEFT + widget::button(scene, others, at, "Other versions") + 16;
         let ends = (chosen.changes.len(), false);
@@ -256,18 +252,20 @@ impl History {
 impl Chosen {
     /// Adds when it was made, and the button for all its changes, from `y`
     /// up to `right`.
-    fn view<I>(
+    fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         now: &Profile,
-    ) where
-        I: Copy + Eq + Hashed + From<Id>,
-    {
-        let id = I::from(Id::Page);
+    ) {
+        let id = Id::Page;
         let at = Area::sized(LEFT, y + 15, right - LEFT, 41);
         let time = when(self.time, now.settings.clock);
         widget::text(scene, id, at, &time, HEADING, TEXT_PRIMARY);
+        if self.changes.is_empty() {
+            let look = Look::label("Now", SMALL, TEXT_SECONDARY, Align::End);
+            scene.push(id, at, look);
+        }
         let made = self
             .changes
             .iter()
@@ -278,7 +276,7 @@ impl Chosen {
         };
         if self.changes.len() > 1 {
             let x = right - widget::breadth(label);
-            widget::button(scene, Id::All.into(), (x, y), label);
+            widget::button(scene, Id::All, (x, y), label);
         }
         rule(scene, id, (y + widget::BUTTON, right));
     }
@@ -286,20 +284,15 @@ impl Chosen {
 
 impl Row {
     /// Adds the row, version `n`, in `area`.
-    fn view<I>(&self, scene: &mut Scene<I>, n: usize, area: Area, clock: Clock)
-    where
-        I: Copy + Eq + Hashed + From<Id>,
-    {
-        let id = I::from(match n {
+    fn view(&self, scene: &mut Scene<Id>, n: usize, area: Area, clock: Clock) {
+        let id = match n {
             0 => Id::Page,
             n => Id::Version(n),
-        });
-        lines(
-            scene,
-            id,
-            area,
-            (&when(self.time, clock), &self.names),
-        );
+        };
+        let now = widget::measure("Now", SMALL) + 32;
+        let room = if n == 0 { now } else { 0 };
+        let words = (&*when(self.time, clock), &*self.names);
+        lines(scene, id, (area, room), words);
         match n {
             0 => {
                 let look =
@@ -314,26 +307,22 @@ impl Row {
 /// Adds row `n`, `change`, in `area`: what it is of, what it is and would be,
 /// and the button that makes it, or takes it back if that is how the tablet
 /// is set `now`.
-fn shown<I>(
-    scene: &mut Scene<I>,
+fn shown(
+    scene: &mut Scene<Id>,
     n: usize,
     area: Area,
     (change, now): (&Change<Piece>, &Profile),
-) where
-    I: Copy + Eq + Hashed + From<Id>,
-{
-    let (x, y, right, _) = area.bounds().unwrap_or_default();
-    let wide = widget::breadth("Restore");
-    let edge = right - wide;
-    let text = Area::sized(x, y, edge - x - 32, ROW);
+) {
+    let (_, y, right, _) = area.bounds().unwrap_or_default();
+    let told = change.told(now.settings.clock);
+    let room = widget::breadth("Restore") + 32;
+    let told = fitted(&told, area.size().0 - room);
     lines(
         scene,
-        Id::Page.into(),
-        text,
-        (&change.name(), &change.told()),
+        Id::Page,
+        (area, room),
+        (&change.name(), &told),
     );
-    let line = Area::sized(edge - 32, y + ROW - 1, wide + 32, 2);
-    widget::divider(scene, Id::Page.into(), line);
     let label = match now.says(&change.after) {
         false => "Restore",
         true => "Undo",
@@ -342,41 +331,49 @@ fn shown<I>(
         right - widget::breadth(label),
         y + (ROW - widget::BUTTON) / 2,
     );
-    widget::button(scene, Id::Change(n).into(), at, label);
+    widget::button(scene, Id::Change(n), at, label);
 }
 
-/// Adds a row's two lines in `area`, `strong` over `small`, and a rule under
-/// them.
-fn lines<I>(
-    scene: &mut Scene<I>,
-    id: I,
-    area: Area,
+/// What `told` says a change is, from what to what, in a line of `room`
+/// pixels, each of the two having half of it at least.
+fn fitted(told: &[String], room: i32) -> String {
+    let [was, is] = told else {
+        return told.concat();
+    };
+    let is = format!(" → {is}");
+    let rest = room - widget::measure(&format!("…{is}"), SMALL);
+    let was = widget::wrap(was, SMALL, rest.max(room / 2), 1);
+    format!("{}{is}", was.concat())
+}
+
+/// Adds a row's two lines in `area`, `strong` over `small`, leaving `room` at
+/// its end, and a rule under all of it.
+fn lines(
+    scene: &mut Scene<Id>,
+    id: Id,
+    (area, room): (Area, i32),
     (strong, small): (&str, &str),
-) where
-    I: Copy + Eq + Hashed,
-{
-    let (x, y, right, _) = area.bounds().unwrap_or_default();
-    let at = Area::sized(x, y + 18, right - x, 36);
+) {
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let (wide, _) = area.size();
+    let at = Area::sized(x, y + 18, wide - room, 36);
     widget::text(scene, id, at, strong, BODY_STRONG, TEXT_PRIMARY);
-    let at = Area::sized(x, y + 58, right - x, 32);
+    let at = Area::sized(x, y + 58, wide - room, 32);
     widget::text(scene, id, at, small, SMALL, TEXT_SECONDARY);
-    let line = Area::sized(x, y + ROW - 1, right - x, 2);
+    let line = Area::sized(x, y + ROW - 1, wide, 2);
     widget::divider(scene, id, line);
 }
 
 /// Adds the buttons to the rows after and before the `fits` shown from
 /// `skip`, of `len`, or of more than those, under `floor` from `x` on.
 /// Returns where the next goes.
-fn feet<I>(
-    scene: &mut Scene<I>,
+fn feet(
+    scene: &mut Scene<Id>,
     floor: i32,
     (skip, fits): (usize, usize),
     (len, more): (usize, bool),
     x: i32,
-) -> i32
-where
-    I: Copy + Eq + Hashed + From<Id>,
-{
+) -> i32 {
     let next = skip + fits;
     let older = (next < len || more).then_some((next.min(len), "Older"));
     let newer = (skip > 0).then(|| (skip.saturating_sub(fits), "Newer"));
@@ -384,7 +381,7 @@ where
         .into_iter()
         .chain(newer)
         .fold(x, |x, (from, label)| {
-            let id = I::from(Id::From(from));
+            let id = Id::From(from);
             x + widget::button(scene, id, (x, floor + 24), label) + 16
         })
 }
@@ -467,6 +464,8 @@ mod test {
 
     use stepanova_core::hash::DeviceID;
     use stepanova_core::version::Head;
+
+    use crate::ui::scene::Node;
 
     const SIZE: (i32, i32) = (1620, 2160);
 
@@ -625,6 +624,68 @@ mod test {
                 .find(Id::Version(2))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_version_the_tablet_is_set_as_is_marked_as_that() {
+        let mut history = History::default();
+        history.open(versions(0..3));
+        history.tap(Id::Version(1), &slept(1));
+        let marked = |history: &History| {
+            words(history)
+                .iter()
+                .any(|word| word == "Now")
+        };
+        assert!(marked(&history));
+        history.tap(Id::Version(1), &slept(0));
+        assert!(!marked(&history), "it has something otherwise");
+    }
+
+    #[test]
+    fn a_long_value_leaves_room_for_the_one_it_would_be() {
+        let long = "Neural networks, Philosophy, Attention and more";
+        let told = |was: &str, is: &str, room| {
+            let told = [was, is].map(str::to_owned);
+            let line = fitted(&told, room);
+            (widget::measure(&line, SMALL) <= room, line)
+        };
+        let whole = told("20 min", "1 h", 500);
+        assert_eq!(whole, (true, "20 min → 1 h".to_owned()));
+        let (fits, line) = told(long, "All documents", 500);
+        assert!(
+            fits && line.ends_with("… → All documents"),
+            "{line}"
+        );
+        let (_, line) = told(long, long, 500);
+        assert!(line.starts_with("Neural networks"), "{line}");
+        let only = fitted(&["Changed".to_owned()], 500);
+        assert_eq!(only, "Changed", "what became of it");
+    }
+
+    #[test]
+    fn the_names_of_many_changes_stop_short_of_the_mark_of_the_latest() {
+        let now = slept(0);
+        let mut history = History::default();
+        history.open(versions(0..3));
+        let scene = drawn(&history, &now);
+        let ends = |row: Id| {
+            let names = scene
+                .nodes()
+                .iter()
+                .filter(|node| node.id == row);
+            let label = |node: &&Node<Id>| match &node.look {
+                Look::Label { text, .. } => text == "Sleep after",
+                _ => false,
+            };
+            names
+                .filter(label)
+                .filter_map(|node| node.area.bounds())
+                .map(|(_, _, right, _)| right)
+                .max()
+        };
+        let mark = 1540 - widget::measure("Now", SMALL);
+        assert!(ends(Id::Page).unwrap() < mark);
+        assert_eq!(ends(Id::Version(1)), Some(1539), "to the margin");
     }
 
     #[test]

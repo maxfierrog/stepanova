@@ -189,19 +189,17 @@ impl Selection {
 
     /// Adds the menu by the selection, seen at `view`, on a `size` screen,
     /// with what `offer` says it may do.
-    pub(crate) fn menu<I>(
+    pub(crate) fn menu(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Act>,
         size: (i32, i32),
         view: &Viewport,
         offer: &Offer,
-    ) where
-        I: Copy + Eq + Hash + From<Act>,
-    {
+    ) {
         let word = |text: &str, act: Act, mode| Slot::Word {
             text: text.to_owned(),
             kind: BODY_STRONG,
-            id: act.into(),
+            id: act,
             mode,
         };
         let may = |may| if may { Mode::Button } else { Mode::Greyed };
@@ -210,7 +208,7 @@ impl Selection {
             .as_ref()
             .map(|name| Slot::Word {
                 text: name.clone(),
-                id: Act::Menu.into(),
+                id: Act::Menu,
                 mode: Mode::Label,
                 kind: BODY,
             });
@@ -226,7 +224,7 @@ impl Selection {
             ])
             .chain(turn)
             .chain([word("Delete", Act::Delete, may(offer.deletes))]);
-        let slots: Vec<Slot<I>> = words
+        let slots: Vec<Slot<Act>> = words
             .flat_map(|word| [Slot::Rule, word])
             .skip(1)
             .collect();
@@ -244,15 +242,15 @@ impl Selection {
             false => (y0 - GAP - tall).max(GAP),
         };
         if !single {
-            widget::bar(scene, Act::Menu.into(), (x, y), MENU, &slots);
+            widget::bar(scene, Act::Menu, (x, y), MENU, &slots);
             return;
         }
         let card = Area::sized(x, y, width, tall);
-        widget::card(scene, Act::Menu.into(), card);
+        widget::card(scene, Act::Menu, card);
         scene.hole(card);
-        widget::row(scene, Act::Menu.into(), (x, y), MENU, &slots);
+        widget::row(scene, Act::Menu, (x, y), MENU, &slots);
         let rule = Area::sized(x, y + MENU, width, RULE);
-        widget::divider(scene, Act::Menu.into(), rule);
+        widget::divider(scene, Act::Menu, rule);
         let layers = [
             (Act::Raise, Icon::Raise),
             (Act::Lower, Icon::Lower),
@@ -268,9 +266,9 @@ impl Selection {
                 let left = x + EDGE + room * n as i32 / 3;
                 let area = Area::sized(left, top, ICON, ICON);
                 let color = if deletable { ICON_DEFAULT } else { ICON_MUTED };
-                scene.push(act.into(), area, Look::Icon { color, icon });
+                scene.push(act, area, Look::Icon { color, icon });
                 if deletable {
-                    scene.target(act.into(), area);
+                    scene.target(act, area);
                 }
             });
     }

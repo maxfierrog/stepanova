@@ -76,21 +76,19 @@ pub(crate) enum Id {
 
 /// Adds the card for a book set as `setting` on a `size` screen, its steps
 /// to be tapped only if it is `live`.
-pub(crate) fn view<I>(
-    scene: &mut Scene<I>,
+pub(crate) fn view(
+    scene: &mut Scene<Id>,
     size: (i32, i32),
     (setting, live): (&Setting, bool),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let card = Id::Card.into();
+) {
+    let card = Id::Card;
     let (width, height) = (
         2 * PAD + LABEL + CHIPS,
         2 * PAD + ROW * DIALS.len() as i32 - (ROW - widget::CHIP),
     );
     let (x, y) = ((size.0 - width) / 2, size.1 - FOOT - height);
     let area = Area::sized(x, y, width, height);
-    widget::modal(scene, size, (Id::Outside.into(), card), area);
+    widget::modal(scene, size, (Id::Outside, card), area);
     let tops = (0..).map(|n| y + PAD + ROW * n);
     DIALS
         .iter()
@@ -109,7 +107,7 @@ pub(crate) fn view<I>(
                     let turned = dial.turned(setting, step);
                     let kind = kind(*dial, &turned);
                     let on = dial.at(setting) == step;
-                    let id = Id::Turn(*dial, step).into();
+                    let id = Id::Turn(*dial, step);
                     option(scene, (id, live), chip, (said, kind, on));
                 });
         });
@@ -133,14 +131,12 @@ fn kind(dial: Dial, setting: &Setting) -> Type {
 
 /// Adds the chip `id` in `area`, reading `said` in `kind`, ringed while it
 /// is `on`, and answering taps while it is `live`.
-fn option<I>(
-    scene: &mut Scene<I>,
-    (id, live): (I, bool),
+fn option(
+    scene: &mut Scene<Id>,
+    (id, live): (Id, bool),
     area: Area,
     (said, kind, on): (&str, Type, bool),
-) where
-    I: Copy + Eq + Hash,
-{
+) {
     let (color, width) = match (on, live) {
         (true, _) => (LINE_STRONG, STROKE_CHOSEN),
         (false, true) => (LINE_DEFAULT, STROKE_DEFAULT),

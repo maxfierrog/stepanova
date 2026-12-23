@@ -189,25 +189,18 @@ impl Versions {
     }
 
     /// Adds the overlay for `timeline` on a `size` screen.
-    pub(crate) fn view<I>(
+    pub(crate) fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         size: (i32, i32),
         timeline: &Timeline,
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    ) {
         let acts = timeline.changed && timeline.past.is_none();
         let actions = self.room(timeline);
         let rows = self.shown(size, timeline);
         let card = self.card(size, timeline);
         let (x, y, _, _) = card.bounds().unwrap_or_default();
-        widget::modal(
-            scene,
-            size,
-            (Id::Outside.into(), Id::Card.into()),
-            card,
-        );
+        widget::modal(scene, size, (Id::Outside, Id::Card), card);
         header(scene, (x, y), timeline.title);
         let top = y + TOP + HEADER;
         let gaps = if rows.len() > 1 { actions } else { 0 };
@@ -230,9 +223,8 @@ impl Versions {
                 .map(|m| m.number);
             self.actions(scene, (x, top + ROW), last);
         }
-        let wrap = |key| Id::Key(key).into();
         self.typing
-            .view(scene, size, "Done", wrap);
+            .view(scene, size, "Done", Id::Key);
     }
 
     /// Scrolls the timeline after a drag of `dy` pixels down, on a `size`
@@ -329,19 +321,17 @@ impl Versions {
 
     /// The message field and the bump buttons, from `at`, for versions
     /// after `last`.
-    fn actions<I>(
+    fn actions(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         at: (i32, i32),
         last: Option<Semver>,
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    ) {
         let (x, y) = at;
         let left = x + LEFT + NODE + GAP;
         let width = x + WIDTH - RIGHT - left;
         let field = Area::sized(left, y + 8, width, FIELD);
-        let id = Id::Message.into();
+        let id = Id::Message;
         let color = if self.typing.up() { LINE_STRONG } else { LINE_DEFAULT };
         widget::boxed(scene, id, field, color);
         let inside = Area::sized(left + 24, y + 8 + 16, width - 48, 36);
@@ -354,7 +344,7 @@ impl Versions {
             .into_iter()
             .enumerate()
             .for_each(|(n, (bump, name))| {
-                let id = Id::Bump(bump).into();
+                let id = Id::Bump(bump);
                 let area = Area::sized(
                     left + n as i32 * (wide + 16),
                     top,
@@ -430,18 +420,15 @@ fn rows(timeline: &Timeline) -> Vec<Row> {
 }
 
 /// The header, with the fork button beside the close button.
-fn header<I>(scene: &mut Scene<I>, at: (i32, i32), title: &str)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
+fn header(scene: &mut Scene<Id>, at: (i32, i32), title: &str) {
     let (x, y) = at;
     let right = x + WIDTH - RIGHT;
     let words = ("Versions", title);
-    let ids = (Id::Card.into(), Id::Close.into());
+    let ids = (Id::Card, Id::Close);
     widget::header(scene, ids, (x + LEFT, y + TOP), right, words);
     let side = widget::CLOSE;
     let fork = Area::sized(right - 2 * side - 8, y + TOP, side, side);
-    let id = Id::Fork.into();
+    let id = Id::Fork;
     scene.push(
         id,
         fork.grow(-11),
@@ -455,28 +442,18 @@ where
 
 /// The timeline's line, from the first row's node at `at` down `span`
 /// pixels to the last's.
-fn line<I>(scene: &mut Scene<I>, at: (i32, i32), span: i32)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
+fn line(scene: &mut Scene<Id>, at: (i32, i32), span: i32) {
     let (x, y) = at;
     if span <= 0 {
         return;
     }
     let rule = Area::sized(x + LEFT + NODE / 2 - 1, y + ROW / 2, 3, span);
-    scene.push(
-        Id::Card.into(),
-        rule,
-        Look::fill(LINE_SUBTLE, 0.0),
-    );
+    scene.push(Id::Card, rule, Look::fill(LINE_SUBTLE, 0.0));
 }
 
-fn draw<I>(scene: &mut Scene<I>, row: &Row, at: (i32, i32))
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
+fn draw(scene: &mut Scene<Id>, row: &Row, at: (i32, i32)) {
     let (x, y) = at;
-    let id = row.id.into();
+    let id = row.id;
     let middle = y + ROW / 2;
     let node = Area::sized(x + LEFT, middle - NODE / 2, NODE, NODE);
     let fill = if row.on { FILL_INVERSE } else { PAPER };
@@ -534,10 +511,7 @@ where
 }
 
 /// A small tag, such as "Latest", starting at `at`'s x, centred on its y.
-fn tag<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), words: &str)
-where
-    I: Copy + Eq + Hash,
-{
+fn tag(scene: &mut Scene<Id>, id: Id, at: (i32, i32), words: &str) {
     let (x, middle) = at;
     let wide = widget::measure(words, CAPTION_STRONG) + 24;
     let area = Area::sized(x, middle - 17, wide, 34);

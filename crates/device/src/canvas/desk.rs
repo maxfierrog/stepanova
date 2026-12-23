@@ -1024,24 +1024,11 @@ impl Desk {
     }
 
     /// Adds the note's panels, and any overlay, on a `size` screen.
-    pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
-    where
-        I: Copy
-            + Eq
-            + Hash
-            + From<panels::Id>
-            + From<outline::Id>
-            + From<versions::Id>
-            + From<destinations::Id>
-            + From<typography::Id>
-            + From<editor::Id>
-            + From<Act>
-            + From<Id>,
-    {
+    pub(crate) fn view(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
         let state = self.state();
         let kit = (&self.kit, self.panels.as_slice());
         if let Some(editor) = &self.editor {
-            let outside = Id::Editor(editor::Id::Outside).into();
+            let outside = Id::Editor(editor::Id::Outside);
             let screen = Area::sized(0, 0, size.0, size.1);
             scene.push(outside, screen, Look::fill(PAPER, 0.0));
             scene.hole(screen);
@@ -1050,8 +1037,8 @@ impl Desk {
                 self.places(scene, size);
                 return;
             }
-            panels::view(scene, size, kit, &state);
-            editor.view(scene, size);
+            scene.nest(|scene| panels::view(scene, size, kit, &state));
+            scene.nest(|scene| editor.view(scene, size));
             return;
         }
         let view = self.sheet.note.view();
@@ -1059,19 +1046,19 @@ impl Desk {
             .leads()
             .into_iter()
             .for_each(|(area, doc)| {
-                scene.target(Id::Lead(doc).into(), area.grow(NEAR));
+                scene.target(Id::Lead(doc), area.grow(NEAR));
             });
         self.sheet
             .choices()
             .into_iter()
             .for_each(|(area, (id, choice))| {
-                scene.target(Id::State(id, choice).into(), area);
+                scene.target(Id::State(id, choice), area);
                 scene.hole(area);
             });
         let tabs = self.tabs(size);
         tabs.iter().for_each(|tab| {
             if let Some(area) = tab.framed {
-                widget::brackets(scene, tab.id.into(), area);
+                widget::brackets(scene, tab.id, area);
             }
         });
         tabs.iter().for_each(|tab| {
@@ -1079,7 +1066,7 @@ impl Desk {
                 Id::Back(_) => Icon::Backlink,
                 _ => Icon::Forward,
             };
-            widget::link(scene, tab.id.into(), tab.area, icon, tab.count);
+            widget::link(scene, tab.id, tab.area, icon, tab.count);
         });
         let sends = state
             .agent
@@ -1093,17 +1080,21 @@ impl Desk {
         }
         match self.carried {
             Some(_) => self.places(scene, size),
-            None => panels::view(scene, size, kit, &state),
+            None => {
+                scene.nest(|scene| panels::view(scene, size, kit, &state));
+            },
         }
         let title = &self.sheet.entry.meta.title;
         match (&self.sheet.card, self.sheet.paper.book()) {
             (Some(Card::Versions(overlay)), _) => {
-                overlay.view(scene, size, &self.sheet.timeline());
+                let timeline = self.sheet.timeline();
+                scene.nest(|scene| overlay.view(scene, size, &timeline));
             },
             (Some(Card::Outline(first)), Some(reading)) => {
                 let page = reading.current(&self.sheet.note.view());
                 let entries = reading.contents();
-                outline::view(scene, size, title, (entries, page, *first));
+                let shown = (entries, page, *first);
+                scene.nest(|scene| outline::view(scene, size, title, shown));
             },
             (Some(Card::Destinations(card)), _) => {
                 if let Some((region, _)) = self.sheet.region(card.key) {
@@ -1117,24 +1108,26 @@ impl Desk {
                         .iter()
                         .map(row)
                         .collect();
-                    card.view(scene, size, (right + 1, foot + 1), &rows);
+                    let tab = (right + 1, foot + 1);
+                    scene.nest(|scene| card.view(scene, size, tab, &rows));
                 }
             },
             (Some(Card::Type), _) => {
                 if let Some(setting) = self.sheet.setting() {
                     let live = self.sheet.dials();
-                    typography::view(scene, size, (&setting, live));
+                    let shown = (&setting, live);
+                    scene.nest(|scene| typography::view(scene, size, shown));
                 }
             },
             _ => {},
         }
         if let (Some(chosen), None) = (&self.sheet.chosen, &self.sheet.card) {
             let offer = self.sheet.offer(chosen);
-            chosen.menu(scene, size, &view, &offer);
+            scene.nest(|scene| chosen.menu(scene, size, &view, &offer));
         }
         if self.sheet.card.is_none() {
             self.trail
-                .view(scene, Id::Return.into(), size);
+                .view(scene, Id::Return, size);
         }
         let unsaved = self
             .sheet
@@ -1654,10 +1647,7 @@ impl Desk {
     }
 
     /// The places of the panels on a `size` screen, with the one in hand.
-    fn places<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
-    where
-        I: Copy + Eq + Hash + From<panels::Id>,
-    {
+    fn places(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
         let moved = self
             .carried
             .and_then(|(edge, path)| self.docked(edge, path?, size));
@@ -1930,25 +1920,19 @@ fn fitted(
 
 /// The button sending a failed question again, at the right of the sheet
 /// whose `bounds` are given, centred in its height.
-fn again<I>(scene: &mut Scene<I>, (_, y0, x1, y1): (i32, i32, i32, i32))
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
+fn again(scene: &mut Scene<Id>, (_, y0, x1, y1): (i32, i32, i32, i32)) {
     let label = "Try again";
     let x = x1 - AGAIN - widget::breadth(label);
     let y = (y0 + y1 - widget::BUTTON) / 2;
-    let width = widget::button(scene, Id::Again.into(), (x, y), label);
+    let width = widget::button(scene, Id::Again, (x, y), label);
     scene.hole(Area::sized(x, y, width, widget::BUTTON));
 }
 
 /// The line saying the open note cannot be saved, and `why`, at the top
 /// centre of a screen `width` wide: a card as floaters are, its words a
 /// label that answers no taps.
-fn unsaved_line<I>(scene: &mut Scene<I>, width: i32, why: &str)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = Id::Unsaved.into();
+fn unsaved_line(scene: &mut Scene<Id>, width: i32, why: &str) {
+    let id = Id::Unsaved;
     let slots = [Slot::Word {
         text: format!("Not saved: {why}"),
         mode: Mode::Label,

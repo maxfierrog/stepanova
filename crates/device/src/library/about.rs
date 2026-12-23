@@ -44,6 +44,9 @@ use crate::ui::widget::wrap;
 const MARGIN: i32 = 60;
 const WIDTH: i32 = 1060;
 const HANG: i32 = 24;
+/// How far apart lines are, and how much further those of another matter.
+const LINE: i32 = 39;
+const GAP: i32 = 20;
 /// How many lines what a work is about takes at most.
 const ABOUT: usize = 7;
 /// How large the pencil after the title is.
@@ -81,8 +84,9 @@ pub(crate) struct Opened {
 /// What the card says about a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct About {
-    /// Lines of facts, each a few joined by middle dots.
-    pub(crate) facts: Vec<String>,
+    /// Lines of facts, each a few joined by middle dots, by what they tell
+    /// of.
+    pub(crate) facts: Vec<Vec<String>>,
     pub(crate) title: String,
 }
 
@@ -139,33 +143,39 @@ impl Opened {
 
 /// Adds the card `open` for `about`, hanging from the thumbnail at `thumb`,
 /// on a `size` screen, and the keyboard while the title is typed.
-pub(crate) fn view<I>(
-    scene: &mut Scene<I>,
+pub(crate) fn view(
+    scene: &mut Scene<Id>,
     size: (i32, i32),
     thumb: Area,
     (about, open): (&About, &Opened),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = Id::Card.into();
+) {
+    let id = Id::Card;
     let room = (size.0, open.typing.bottom(size, size.1));
-    let card = place(room, thumb, about.facts.len());
+    let card = place(room, thumb, tall(&about.facts));
     let (x, y, _, _) = card.bounds().unwrap_or_default();
-    widget::modal(scene, size, (Id::Outside.into(), id), card);
+    widget::modal(scene, size, (Id::Outside, id), card);
     title(scene, (x, y), (&about.title, open));
     let close = (x + WIDTH - 24 - widget::CLOSE, y + 28);
-    widget::close(scene, Id::Close.into(), close);
+    widget::close(scene, Id::Close, close);
     let rule = Area::sized(x + 40, y + 116, WIDTH - 64, 2);
     widget::divider(scene, id, rule);
-    about
+    let lines = about
         .facts
         .iter()
-        .zip((0..).map(|n| y + 150 + 39 * n))
-        .for_each(|(line, top)| {
+        .enumerate()
+        .flat_map(|(n, facts)| {
+            facts
+                .iter()
+                .map(move |line| (n, line))
+        });
+    lines
+        .enumerate()
+        .for_each(|(at, (n, line))| {
+            let top = y + 150 + LINE * at as i32 + GAP * n as i32;
             let look = Look::label(line, SMALL, TEXT_SECONDARY, Align::Start);
             scene.push(id, Area::sized(x + 40, top, WIDTH - 64, 31), look);
         });
-    let key = |key| I::from(Id::Key(key));
+    let key = |key| Id::Key(key);
     open.typing
         .view(scene, size, "Done", key);
 }
@@ -175,14 +185,12 @@ pub(crate) fn view<I>(
 /// The title of the card `open` at (`x`, `y`) with a pencil after it, or,
 /// while it is typed, what is typed, in a box: white on black while the next
 /// key replaces it.
-fn title<I>(
-    scene: &mut Scene<I>,
+fn title(
+    scene: &mut Scene<Id>,
     (x, y): (i32, i32),
     (title, open): (&str, &Opened),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = Id::Title.into();
+) {
+    let id = Id::Title;
     let field = Area::sized(x + 16, y + 16, WIDTH - 128, 84);
     let wide = widget::measure(title, TITLE).min(WIDTH - 200);
     let words = Area::sized(x + 40, y + 30, wide, 53);
@@ -218,10 +226,18 @@ fn title<I>(
     scene.push(id, words, look);
 }
 
-/// The card's area: below the thumbnail, or above it when there is no
-/// room, centred on it within the screen's margins, and never off its top.
-fn place(size: (i32, i32), thumb: Area, lines: usize) -> Area {
-    let height = 182 + 39 * lines as i32;
+/// How tall the lines of `facts` are, all told.
+fn tall(facts: &[Vec<String>]) -> i32 {
+    let gaps = facts.len().saturating_sub(1) as i32;
+    let lines: usize = facts.iter().map(Vec::len).sum();
+    LINE * lines as i32 + GAP * gaps
+}
+
+/// The card's area, for facts `tall` pixels tall: below the thumbnail, or
+/// above it when there is no room, centred on it within the screen's
+/// margins, and never off its top.
+fn place(size: (i32, i32), thumb: Area, tall: i32) -> Area {
+    let height = 182 + tall;
     let (x0, y0, x1, y1) = thumb.bounds().unwrap_or_default();
     let centre = (x0 + x1 + 1) / 2;
     let x = (centre - WIDTH / 2).clamp(MARGIN, size.0 - MARGIN - WIDTH);
@@ -233,10 +249,10 @@ fn place(size: (i32, i32), thumb: Area, lines: usize) -> Area {
     Area::sized(x, y, WIDTH, height)
 }
 
-/// What the card says of a document: who wrote it, when it appeared and
-/// what else is known of the work, what it is about, and then its kind and
+/// What the card says of a document, as far as it is known: who wrote it,
+/// when it appeared and what it goes by; what it is about; and its kind and
 /// size, and its dates.
-pub(crate) fn facts(meta: &Meta) -> Vec<String> {
+pub(crate) fn facts(meta: &Meta) -> Vec<Vec<String>> {
     let work = &meta.work;
     let by = match &meta.by()[..] {
         [] => String::new(),
@@ -247,19 +263,27 @@ pub(crate) fn facts(meta: &Meta) -> Vec<String> {
         work.publisher.clone(),
         work.language.clone(),
     ]);
-    let known = [
+    let known = vec![
         (by, 2),
         (appeared, 2),
         (work.edition.clone(), 2),
         (joined([work.id.clone(), bare(&work.source)]), 1),
-        (work.tags.join(", "), 2),
-        (work.about.clone(), ABOUT),
     ];
-    let kind = format!("{} · {}", kind(meta), home(meta));
-    known
+    let about = vec![
+        (work.about.clone(), ABOUT),
+        (work.tags.join(", "), 2),
+    ];
+    let file = format!("{} · {}", kind(meta), home(meta));
+    [known, about, vec![(file, 1), (dates(meta), 1)]]
         .into_iter()
-        .flat_map(|(said, most)| wrap(&said, SMALL, WIDTH - 80, most))
-        .chain([kind, dates(meta)])
+        .map(|facts| {
+            let lines = |(said, most): (String, usize)| {
+                wrap(&said, SMALL, WIDTH - 80, most)
+            };
+            facts.into_iter().flat_map(lines)
+        })
+        .map(Iterator::collect)
+        .filter(|facts: &Vec<String>| !facts.is_empty())
         .collect()
 }
 
@@ -310,11 +334,13 @@ pub(crate) fn credits(meta: &Meta, width: i32) -> Vec<String> {
         .collect()
 }
 
-/// A document in one line, for a list with `width` pixels for it: that it
-/// holds an answer not seen yet, if it does, who wrote it, its kind and size, when it was written or appeared, and where its
-/// content is if that is elsewhere; or as [`credits`] has it if that is too
-/// long; or nothing.
-pub(crate) fn summary(meta: &Meta, width: i32) -> String {
+/// A document in one line, for a list whose titles leave it `free` pixels:
+/// that it holds an answer not seen yet, if it does, who wrote it, its kind
+/// and size, when it was written or appeared, and where its content is if
+/// that is elsewhere. Where that is too long, who and when; or who and the
+/// year it appeared, for which a title gives way to `most` pixels; or
+/// nothing.
+pub(crate) fn summary(meta: &Meta, (free, most): (i32, i32)) -> String {
     let away = match meta.home {
         Home::Server | Home::Wanted => home(meta).to_owned(),
         Home::Device => String::new(),
@@ -323,15 +349,26 @@ pub(crate) fn summary(meta: &Meta, width: i32) -> String {
         true => "New answer".to_owned(),
         false => String::new(),
     };
-    let (by, dated) = (by(meta, width), dated(meta));
-    let few = [news.clone(), by.clone(), dated.clone()];
+    let (by, dated) = (by(meta, free), dated(meta));
+    let year = match meta.work.date.is_empty() {
+        true => Some(&*dated),
+        false => dated.split(' ').next_back(),
+    };
+    let year = year.unwrap_or_default().to_owned();
+    let least = joined([news.clone(), by.clone(), year]);
+    let few = joined([news.clone(), by.clone(), dated.clone()]);
+    let all = joined([news, by, kind(meta), dated, away]);
+    let fits =
+        |(line, room): &(String, i32)| widget::measure(line, SMALL) <= *room;
     [
-        joined([news, by, kind(meta), dated, away]),
-        joined(few),
+        (all, free),
+        (few, free),
+        (least.clone(), free),
+        (least, most),
     ]
     .into_iter()
-    .find(|line| widget::measure(line, SMALL) <= width)
-    .unwrap_or_default()
+    .find(fits)
+    .map_or_else(String::new, |(line, _)| line)
 }
 
 /// Who wrote a document, if anything says: both of two if `width` pixels
@@ -413,7 +450,7 @@ mod test {
 
     fn about() -> About {
         About {
-            facts: vec!["Note · On device".into(), "Created 20 Dec".into()],
+            facts: vec![vec!["Note · On device".into(), "Created".into()]],
             title: "Note, 20 Dec 2026".into(),
         }
     }
@@ -421,10 +458,10 @@ mod test {
     #[test]
     fn the_card_hangs_below_its_thumbnail_and_above_near_the_bottom() {
         let thumb = Area::sized(445, 149, 345, 617);
-        let card = place((1620, 2160), thumb, 2);
+        let card = place((1620, 2160), thumb, 78);
         assert_eq!(card.bounds().map(|b| b.1), Some(790));
         let low = Area::sized(445, 1529, 345, 617);
-        let card = place((1620, 2160), low, 2);
+        let card = place((1620, 2160), low, 78);
         assert!(
             card.bounds()
                 .is_some_and(|b| b.3 <= 1529)
@@ -434,11 +471,13 @@ mod test {
     #[test]
     fn a_book_names_its_author_first() {
         let mut meta = Meta::new("It".into(), Stamp(0));
-        assert_eq!(facts(&meta).len(), 2);
+        assert_eq!(facts(&meta).len(), 1, "nothing else is known");
         meta.author = Some("Friedrich Nietzsche".into());
-        assert_eq!(facts(&meta)[0], "By Friedrich Nietzsche");
-        assert_eq!(facts(&meta).len(), 3);
-        assert!(summary(&meta, 900).starts_with("Friedrich Nietzsche · Note"));
+        assert_eq!(facts(&meta)[0], ["By Friedrich Nietzsche"]);
+        assert_eq!(facts(&meta).len(), 2);
+        assert!(
+            summary(&meta, (900, 0)).starts_with("Friedrich Nietzsche · Note")
+        );
     }
 
     #[test]
@@ -457,22 +496,27 @@ mod test {
         let mut meta = Meta::new("Attention".into(), Stamp(0));
         meta.work = known;
         let told = facts(&meta);
-        assert_eq!(told.len(), 2 + 1 + 1 + 1 + ABOUT + 2, "{told:?}");
-        assert!(told[1].ends_with('…'), "as many authors as fit");
+        let lines: Vec<usize> = told.iter().map(Vec::len).collect();
+        assert_eq!(lines, [2 + 1 + 1, ABOUT + 1, 2], "{told:?}");
+        assert!(
+            told[0][1].ends_with('…'),
+            "as many authors as fit"
+        );
         assert_eq!(
-            told[2..5],
+            told[0][2..],
             [
                 "12 Jun 2017 · NeurIPS · English",
                 "arXiv 1706.03762 · arxiv.org/pdf/1706.03762",
-                "Attention, Translation",
             ]
         );
+        assert_eq!(told[1][ABOUT], "Attention, Translation");
         assert!(
             told.iter()
+                .flatten()
                 .all(|line| widget::measure(line, SMALL) < WIDTH - 64)
         );
         assert_eq!(
-            summary(&meta, 900),
+            summary(&meta, (900, 0)),
             "Ashish Vaswani et al. · Note · 12 Jun 2017"
         );
         let written = ["1895", "2017-06", "2017-13-01", "c. 380 BC", ""];
@@ -522,14 +566,35 @@ mod test {
         let note = of(Root::Canvas, &[], "");
         assert_eq!(under(&note), day(added), "a note, when created");
         assert_eq!(under(&of(Root::Session, &[], "")), day(added));
-        assert_eq!(summary(&book, 330), "Friedrich Nietzsche · 1895");
-        assert_eq!(summary(&book, 100), "", "no room");
+        assert_eq!(
+            summary(&book, (330, 0)),
+            "Friedrich Nietzsche · 1895"
+        );
+        assert_eq!(summary(&book, (100, 100)), "", "no room");
+        let paper = Meta {
+            work: Work {
+                date: "2022-11-02".into(),
+                ..book.work.clone()
+            },
+            ..book.clone()
+        };
+        let said =
+            [(440, 0), (330, 0), (100, 330)].map(|room| summary(&paper, room));
+        assert_eq!(
+            said,
+            [
+                "Friedrich Nietzsche · 2 Nov 2022",
+                "Friedrich Nietzsche · 2022",
+                "Friedrich Nietzsche · 2022"
+            ],
+            "the year at least, though the title gives way"
+        );
         let away = Meta {
             home: Home::Server,
             ..book
         };
         assert_eq!(
-            summary(&away, 900),
+            summary(&away, (900, 0)),
             "Friedrich Nietzsche · EPUB · 1895 · On server"
         );
         let answered = Meta {
@@ -539,7 +604,7 @@ mod test {
         };
         let when = day(added);
         assert_eq!(
-            summary(&answered, 900),
+            summary(&answered, (900, 0)),
             format!("New answer · AIS · 4 turns · {when}")
         );
     }
@@ -579,7 +644,7 @@ mod test {
         let hit = |x, y| scene.hit(Point::new(x, y));
         assert_eq!(hit(100, 100), Some(Id::Outside));
         assert_eq!(hit(600, 900), Some(Id::Card));
-        let (x, y, _, _) = place((1620, 2160), thumb, 2)
+        let (x, y, _, _) = place((1620, 2160), thumb, 78)
             .bounds()
             .unwrap();
         assert_eq!(hit(x + WIDTH - 52, y + 56), Some(Id::Close));

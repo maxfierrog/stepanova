@@ -142,11 +142,8 @@ impl Tags {
 
     /// Adds the card on a `size` screen, and the keyboard while a tag is
     /// typed.
-    pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let id = I::from(Id::Card);
+    pub(crate) fn view(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
+        let id = Id::Card;
         let leaves = self.leaves(size);
         let leaf = self
             .leaf
@@ -161,11 +158,11 @@ impl Tags {
         let height = TOP.0 + rows as i32 * TOP.1 + foot;
         let (x, y) = ((size.0 - WIDTH) / 2, self.floor(size) - height);
         let card = Area::sized(x, y, WIDTH, height);
-        widget::modal(scene, size, (Id::Outside.into(), id), card);
+        widget::modal(scene, size, (Id::Outside, id), card);
         let title = Area::sized(x + SIDE, y + 30, WIDTH - 200, 53);
         widget::text(scene, id, title, "Tags", TITLE, TEXT_PRIMARY);
         let close = (x + WIDTH - 24 - widget::CLOSE, y + 28);
-        widget::close(scene, Id::Close.into(), close);
+        widget::close(scene, Id::Close, close);
         let rule = Area::sized(x + SIDE, y + 116, WIDTH - 2 * SIDE, 2);
         widget::divider(scene, id, rule);
         leaves
@@ -179,7 +176,7 @@ impl Tags {
             (x + SIDE, y + height - FOOT + 16),
             (leaf, leaves.len()),
         );
-        let key = |key| I::from(Id::Key(key));
+        let key = |key| Id::Key(key);
         self.typing
             .view(scene, size, "Add", key);
     }
@@ -260,14 +257,11 @@ impl Tags {
     }
 
     /// The chips of the tags numbered `row`, from the left at `x` and `y`.
-    fn row<I>(&self, scene: &mut Scene<I>, (x, y): (i32, i32), row: &[usize])
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    fn row(&self, scene: &mut Scene<Id>, (x, y): (i32, i32), row: &[usize]) {
         row.iter().fold(x, |x, n| {
             let (tag, on) = &self.tags[*n];
             let chip = Area::sized(x, y, wide(tag), widget::CHIP);
-            widget::chip(scene, Id::Tag(*n).into(), chip, (tag, *on));
+            widget::chip(scene, Id::Tag(*n), chip, (tag, *on));
             x + wide(tag) + widget::APART
         });
     }
@@ -275,15 +269,13 @@ impl Tags {
     /// What is under the chips, from the left at `x` and `y`: what is typed,
     /// or the button to type a new tag, and leaf `at` of `count`, with the
     /// ways to the others.
-    fn foot<I>(
+    fn foot(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (x, y): (i32, i32),
         (at, count): (usize, usize),
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let id = I::from(Id::Card);
+    ) {
+        let id = Id::Card;
         let end = x + WIDTH - 2 * SIDE;
         if let Some(typed) = self
             .typed
@@ -297,7 +289,7 @@ impl Tags {
             return;
         }
         if self.adds {
-            widget::button(scene, Id::New.into(), (x, y), "New tag");
+            widget::button(scene, Id::New, (x, y), "New tag");
         }
         if count < 2 {
             return;
@@ -311,7 +303,7 @@ impl Tags {
             .into_iter()
             .for_each(|(next, x)| {
                 let area = Area::sized(x, y, button, button);
-                let id = I::from(Id::Turn(next));
+                let id = Id::Turn(next);
                 let icon = if next { Icon::Next } else { Icon::Previous };
                 let color = ICON_DEFAULT;
                 widget::boxed(scene, id, area, LINE_STRONG);

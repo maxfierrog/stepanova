@@ -109,16 +109,14 @@ impl Period {
 /// scheduled `jobs`; and, once the server has told of its `agent`, what that
 /// cost in `period`, and what answers there. Where the jobs would lack room,
 /// the sample of an answer is left out.
-pub(super) fn view<I>(
-    scene: &mut Scene<I>,
+pub(super) fn view(
+    scene: &mut Scene<Id>,
     ((y, floor), right): ((i32, i32), i32),
     profile: &Profile,
     (agent, period): (Option<&AgentState>, Period),
     (jobs, page): (&[Job], usize),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+) {
+    let pane = Id::Pane;
     let costs = agent.map_or(&[][..], |agent| &agent.tiers[..]);
     let chosen = &profile.settings;
     let y = models(scene, (y, right), chosen.asks.tier, costs);
@@ -161,16 +159,13 @@ fn bill(agent: &AgentState, period: Period) -> i32 {
 /// The models a question may be put to, from `y` down: a row for each tier,
 /// the `chosen` one ringed, with the model it is, and what that costs or why
 /// it does not answer, as `costs` has it. Returns where they end.
-fn models<I>(
-    scene: &mut Scene<I>,
+fn models(
+    scene: &mut Scene<Id>,
     (y, right): (i32, i32),
     chosen: Tier,
     costs: &[TierCost],
-) -> i32
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+) -> i32 {
+    let pane = Id::Pane;
     label(scene, pane, y, 60, "Model");
     if costs
         .iter()
@@ -195,15 +190,13 @@ where
 
 /// The row of the model of `tier`, choice `n`, `on` if chosen, at `y`: its
 /// name, and what it costs or why it does not answer, if `cost` is known.
-fn model<I>(
-    scene: &mut Scene<I>,
+fn model(
+    scene: &mut Scene<Id>,
     (y, right): (i32, i32),
     (tier, n, on): (Tier, u8, bool),
     cost: Option<&TierCost>,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = Id::Set(Part::Tier, n).into();
+) {
+    let id = Id::Set(Part::Tier, n);
     let wide = right - LEFT + 2 * REACH;
     if on {
         let ringed = Area::sized(LEFT - REACH, y + 4, wide, ROW - 8);
@@ -241,11 +234,8 @@ fn model<I>(
 /// The top of a sheet with an answer in letters of `size`, from `y` down,
 /// going under the rule that ends it: what is no button does not look like
 /// one. Returns where it ends.
-fn sheet<I>(scene: &mut Scene<I>, (y, right): (i32, i32), size: Size) -> i32
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+fn sheet(scene: &mut Scene<Id>, (y, right): (i32, i32), size: Size) -> i32 {
+    let pane = Id::Pane;
     let (x, wide) = (LEFT + INSET, right - LEFT - 2 * INSET);
     let whole = Area::sized(x, y, wide, PEEK + UNDER);
     let ring = Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_L);
@@ -264,10 +254,7 @@ where
 
 /// Draws `mark`, if it is of text that shows on the sheet, from the corner
 /// `x`, `y` of its text.
-fn words<I>(scene: &mut Scene<I>, id: I, (x, y): (i32, i32), mark: Mark)
-where
-    I: Copy + Eq + Hash,
-{
+fn words(scene: &mut Scene<Id>, id: Id, (x, y): (i32, i32), mark: Mark) {
     let Mark::Text { path, line, at, .. } = mark else {
         return;
     };
@@ -292,21 +279,18 @@ where
 /// What `agent` has cost in `period`, from `y` down: all of it, then each
 /// model that cost anything; and, if the server has a limit for each day,
 /// how much of it is used. Returns where it ends.
-fn spent<I>(
-    scene: &mut Scene<I>,
+fn spent(
+    scene: &mut Scene<Id>,
     (y, right): (i32, i32),
     agent: &AgentState,
     period: Period,
-) -> i32
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+) -> i32 {
+    let pane = Id::Pane;
     let periods = [
         (Period::Today, "Today"),
         (Period::Month, "This month"),
     ]
-    .map(|(each, name)| (Id::Period(each).into(), name, each == period));
+    .map(|(each, name)| (Id::Period(each), name, each == period));
     widget::choices(scene, (right, y + 16), &periods);
     let tokens = |period: Period| -> u64 {
         agent
@@ -358,29 +342,25 @@ where
 
 /// A row at `y` saying that what is called `name` is `value`, which ends at
 /// `right`.
-fn fact<I>(
-    scene: &mut Scene<I>,
+fn fact(
+    scene: &mut Scene<Id>,
     (y, right): (i32, i32),
     name: &str,
     value: &str,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
+) {
+    let pane = Id::Pane;
     label(scene, pane, y, CHOICES, name);
     end(scene, pane, (right, y + 30), value, BODY);
 }
 
 /// `text` in grey, ending at `right`, its line from `y` down.
-fn end<I>(
-    scene: &mut Scene<I>,
-    id: I,
+fn end(
+    scene: &mut Scene<Id>,
+    id: Id,
     (right, y): (i32, i32),
     text: &str,
     kind: Type,
-) where
-    I: Copy + Eq + Hash,
-{
+) {
     let look = Look::label(text, kind, TEXT_SECONDARY, Align::End);
     scene.push(id, Area::sized(right - 500, y, 500, 36), look);
 }

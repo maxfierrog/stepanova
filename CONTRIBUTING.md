@@ -64,6 +64,16 @@ semantic versioning.
   [emulator](docs/toolchain.md#emulator). CI also checks dependency licenses
   against [`deny.toml`](deny.toml).
 
+## Tests
+
+- About one test per 100 lines of code, and one for every fault fixed, which
+  fails without the fix.
+- What tablets and a server do together is tested on whole ones: with the
+  helpers of `crates/device/src/sync/trial.rs`, and by what its random worlds
+  do. Something new that syncs becomes something the worlds do.
+- A revision of the format that goes onto a tablet leaves a store in
+  `crates/device/src/sync/older` before the next one is begun.
+
 ## Documentation
 
 - **API documentation** lives in rustdoc comments. Every `pub` item is

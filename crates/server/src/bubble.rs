@@ -31,6 +31,7 @@ use stepanova_core::entry::Fact;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Card;
+use stepanova_core::profile::Clock;
 use stepanova_core::profile::Profile;
 use stepanova_core::version::Line;
 
@@ -174,6 +175,13 @@ impl World {
     fn says(&self, value: &Value) -> Option<Value> {
         let piece = |part| Some(self.profile.as_ref()?.piece(part));
         value.now(|doc| self.cards.get(&doc).cloned(), piece)
+    }
+
+    /// How the tablet tells hours.
+    fn clock(&self) -> Clock {
+        self.profile
+            .as_ref()
+            .map_or_else(Clock::default, |profile| profile.settings.clock)
     }
 }
 
@@ -420,7 +428,7 @@ impl Composer<'_> {
         let is = State {
             label: match &as_in(&self.now)[..] {
                 [Value::Config(Piece::Layout(_, Some(_)))] => "Yours".into(),
-                [value] => value.told(),
+                [value] => value.told(self.now.clock()),
                 _ => "As it was".into(),
             },
             says: as_in(&self.now),

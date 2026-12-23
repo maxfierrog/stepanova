@@ -134,6 +134,9 @@ const FORGOTTEN: &str = "The server's news does not hold that.";
 /// How long the server waits, as it ends, for what answers questions to.
 const ENDING: Duration = Duration::from_secs(10);
 const STEP: Duration = Duration::from_millis(50);
+/// How many times, a step apart, a library is tried that another server
+/// keeps: that one may be on its way out.
+const TRIES: u32 = 20;
 
 /* TYPE ALIASES */
 
@@ -216,7 +219,11 @@ impl Service {
             .mode(0o700)
             .create(dir)?;
         let lock = File::create(dir.join("LOCK"))?;
-        if lock.try_lock().is_err() {
+        let free = (0..TRIES).any(|n| {
+            thread::sleep(STEP * n.min(1));
+            lock.try_lock().is_ok()
+        });
+        if !free {
             bail!("Another server is keeping {}.", dir.display());
         }
         let path = dir.join("id");
@@ -717,8 +724,6 @@ pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod test {
     use super::*;
 
-    use std::iter;
-
     use rusqlite::Connection;
     use stepanova_core::codec::seal;
     use stepanova_core::edit::Edit;
@@ -1088,16 +1093,6 @@ mod test {
         assert_eq!(items, all.into(), "told both ways");
     }
 
-    /// The service of `dir`, just closed: opened once no program that another
-    /// test began meanwhile still holds its lock.
-    fn reopened(dir: &Path) -> Service {
-        iter::repeat_with(|| Service::open(dir))
-            .inspect(|_| thread::sleep(Duration::from_millis(20)))
-            .take(100)
-            .find_map(Result::ok)
-            .expect("nothing holds the lock")
-    }
-
     #[test]
     fn an_entry_from_before_they_had_versions_is_given_its_first() {
         let (dir, service) = service();
@@ -1122,14 +1117,14 @@ mod test {
             .unwrap()
             .execute("DELETE FROM lines", [])
             .unwrap();
-        let again = reopened(dir.path());
+        let again = Service::open(dir.path()).unwrap();
         let (made, same) = of(&again);
         assert_eq!(
             (again.says(made).unwrap(), same),
             (card.clone(), card)
         );
         drop(again);
-        let again = reopened(dir.path());
+        let again = Service::open(dir.path()).unwrap();
         assert_eq!(of(&again).0, made, "once");
     }
 
@@ -1152,7 +1147,7 @@ mod test {
                 [docs[0].bytes()],
             )
             .unwrap();
-        let again = reopened(dir.path());
+        let again = Service::open(dir.path()).unwrap();
         let versions = docs.map(|doc| {
             let at = again.tables().at(Line::Entry(doc));
             at.unwrap().is_some()
@@ -1217,8 +1212,13 @@ mod test {
     fn a_library_is_kept_by_one_server_at_a_time() {
         let (dir, service) = service();
         assert!(Service::open(dir.path()).is_err());
-        drop(service);
-        reopened(dir.path());
+        let ends = thread::spawn(move || {
+            thread::sleep(2 * STEP);
+            drop(service);
+        });
+        let next = Service::open(dir.path());
+        assert!(next.is_ok(), "one on its way out is waited for");
+        ends.join().unwrap();
     }
 
     #[test]

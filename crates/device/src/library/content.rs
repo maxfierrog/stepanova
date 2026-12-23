@@ -82,17 +82,15 @@ impl Content {
 
     /// Adds the results in `list`, each document titled as `catalog` has
     /// it, each match a widget of its own.
-    pub(crate) fn view<I>(
+    pub(crate) fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         list: Area,
         catalog: &[(DocID, Meta)],
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    ) {
         let (x, y, right, bottom) = list.bounds().unwrap_or_default();
-        let header = Id::Heading.into();
-        let say = |scene: &mut Scene<I>, text: &str| {
+        let header = Id::Heading;
+        let say = |scene: &mut Scene<Id>, text: &str| {
             let area = Area::sized(x, y, right - x, 42);
             widget::text(scene, header, area, text, HEADING, TEXT_PRIMARY);
         };
@@ -160,16 +158,14 @@ impl Content {
 impl Content {
     /// Adds the document titled `title`, holding matches `found` of
     /// `hits`, from `top` down between `x` and `right`.
-    fn group<I>(
+    fn group(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (top, x, right): (i32, i32, i32),
         (title, found): (&str, &[usize]),
         hits: &[Hit],
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let head = Id::Heading.into();
+    ) {
+        let head = Id::Heading;
         let at = Area::sized(x + PAGE, top + 28, right - x - 400, 36);
         widget::text(scene, head, at, title, BODY_STRONG, TEXT_PRIMARY);
         let count = match found.len() {
@@ -189,7 +185,7 @@ impl Content {
             .zip(0..)
             .for_each(|(n, row)| {
                 let area = Area::sized(x, rows + row * ROW, right - x, ROW);
-                matched(scene, Id::Hit(*n).into(), area, &hits[*n]);
+                matched(scene, Id::Hit(*n), area, &hits[*n]);
             });
         let shown = found.len().min(SHOWN) as i32;
         let more = found.len().saturating_sub(SHOWN);
@@ -253,10 +249,7 @@ fn counted(matches: usize, docs: usize) -> String {
 
 /// Adds match `hit` in `area`, as widget `id`: its page, if it is on one,
 /// and its snippet, its matched words underlined.
-fn matched<I>(scene: &mut Scene<I>, id: I, area: Area, hit: &Hit)
-where
-    I: Copy + Eq + Hash,
-{
+fn matched(scene: &mut Scene<Id>, id: Id, area: Area, hit: &Hit) {
     let (x, y, right, _) = area.bounds().unwrap_or_default();
     let page = hit
         .path

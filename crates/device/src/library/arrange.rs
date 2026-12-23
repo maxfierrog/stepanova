@@ -305,14 +305,12 @@ impl Arranging {
 
     /// Adds the page `shelves` divides, being arranged, on a `size` screen;
     /// it stands to the rest of the library as `stand` says.
-    pub(crate) fn view<I>(
+    pub(crate) fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (shelves, stand): (&Shelves, Stand),
         size: (i32, i32),
-    ) where
-        I: Copy + Eq + Hash + From<Id> + From<tags::Id>,
-    {
+    ) {
         let (plots, bars) = plots(shelves, size);
         let remover = |spot| match (plots.len(), stand.goes) {
             (1, true) => Some((Id::Discard, "Remove page")),
@@ -325,7 +323,7 @@ impl Arranging {
         });
         bars.iter()
             .for_each(|bar| separator(scene, bar));
-        let blank = I::from(Id::Blank);
+        let blank = Id::Blank;
         let naming = plots
             .iter()
             .find(|plot| Some(plot.spot) == self.naming);
@@ -339,7 +337,7 @@ impl Arranging {
                 let at = Area::sized(84, foot - 104, size.0 - 168, 36);
                 let words = (plot.section.title.as_str(), "Title");
                 widget::line(scene, blank, at, words, BODY, true);
-                let key = |key| I::from(Id::Key(key));
+                let key = |key| Id::Key(key);
                 self.typing
                     .view(scene, size, "Done", key);
             },
@@ -347,7 +345,7 @@ impl Arranging {
         }
         scene.hole(Area::sized(0, 0, size.0, size.1));
         if let Some((_, card)) = &self.card {
-            card.view(scene, size);
+            scene.nest(|scene| card.view(scene, size));
         }
     }
 }
@@ -415,10 +413,7 @@ fn show(shelves: &mut Shelves, spot: u32, filter: Filter) -> bool {
 
 /// Done, at the foot of a `size` screen, after what `stand` says of the
 /// other way round, and the button to follow that.
-fn foot<I>(scene: &mut Scene<I>, stand: Stand, size: (i32, i32))
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
+fn foot(scene: &mut Scene<Id>, stand: Stand, size: (i32, i32)) {
     let buttons = [
         (Id::Follow, stand.follows),
         (Id::Done, Some("Done")),
@@ -437,7 +432,7 @@ where
     let words = said.map_or(0, |(_, wide)| wide);
     let x = (size.0 - words - across + APART) / 2;
     if let Some((says, wide)) = said {
-        let id = I::from(Id::Blank);
+        let id = Id::Blank;
         let card = Area::sized(x, y, wide + across - APART, widget::BUTTON)
             .grow(APART);
         scene.push(id, card, Look::fill(PAPER, RADIUS_L));
@@ -447,19 +442,17 @@ where
         widget::text(scene, id, at, says, BODY, TEXT_PRIMARY);
     }
     buttons.fold(x + words, |x, (id, name)| {
-        x + widget::button(scene, I::from(id), (x, y), name) + APART
+        x + widget::button(scene, id, (x, y), name) + APART
     });
 }
 
 /// The section of `plot`, to arrange: with the choice of a tag, if there are
 /// any `tags`, and the button `remover`, if there is one.
-fn section<I>(
-    scene: &mut Scene<I>,
+fn section(
+    scene: &mut Scene<Id>,
     plot: &Plot<'_>,
     (tags, remover): (bool, Option<(Id, &str)>),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
+) {
     let Plot {
         section,
         inner,
@@ -468,7 +461,7 @@ fn section<I>(
     } = *plot;
     let (x, y, _, _) = inner.bounds().unwrap_or_default();
     let (wide, tall) = inner.size();
-    let id = I::from(Id::Title(spot));
+    let id = Id::Title(spot);
     let field = Area::sized(x, y + 49, wide.min(700), 71);
     widget::boxed(scene, id, field, LINE_DEFAULT);
     let at = Area::sized(x + 20, y + 65, wide.min(700) - 40, 41);
@@ -487,31 +480,26 @@ fn section<I>(
     };
     let tagged = (tags || tag.is_some()).then(|| {
         let name = tag.as_deref().unwrap_or("Tag");
-        (Id::Tags(spot).into(), name, tag.is_some())
+        (Id::Tags(spot), name, tag.is_some())
     });
-    let filters: Vec<(I, &str, bool)> = FILTERS
+    let filters: Vec<(Id, &str, bool)> = FILTERS
         .iter()
         .enumerate()
         .map(|(n, (filter, name))| {
             let chosen = section.filter == *filter;
-            (Id::Filter(spot, n).into(), *name, chosen)
+            (Id::Filter(spot, n), *name, chosen)
         })
         .chain(tagged)
         .collect();
     let orders = ORDERS.map(|(order, name)| {
         (
-            Id::Order(spot, order).into(),
+            Id::Order(spot, order),
             name,
             section.order == order,
         )
     });
-    let faces = FACES.map(|(rows, name)| {
-        (
-            Id::Rows(spot, rows).into(),
-            name,
-            section.rows == rows,
-        )
-    });
+    let faces = FACES
+        .map(|(rows, name)| (Id::Rows(spot, rows), name, section.rows == rows));
     let choices = [
         ("Show", &filters[..]),
         ("Sort by", &orders[..]),
@@ -541,14 +529,14 @@ fn section<I>(
     .flatten()
     .fold(x, |x, (id, name)| {
         let at = (x, y + UNDER);
-        x + widget::button(scene, I::from(id), at, name) + APART
+        x + widget::button(scene, id, at, name) + APART
     });
 }
 
 /// How wide the chip of each of `options` is, and the rows it takes to keep
 /// them within `wide`, after what they choose.
-fn rows<I>(
-    options: &[(I, &str, bool)],
+fn rows(
+    options: &[(Id, &str, bool)],
     wide: i32,
 ) -> (Vec<i32>, Vec<Range<usize>>) {
     let widths: Vec<i32> = options
@@ -566,16 +554,13 @@ fn rows<I>(
 /// row's top left at `x` and `y`, in as many rows, `apart` from each other,
 /// as it takes to keep them within `wide`. Returns where the next row
 /// starts.
-fn chips<I>(
-    scene: &mut Scene<I>,
+fn chips(
+    scene: &mut Scene<Id>,
     (x, y): (i32, i32),
     (wide, apart): (i32, i32),
-    (name, options): (&str, &[(I, &str, bool)]),
-) -> i32
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = I::from(Id::Blank);
+    (name, options): (&str, &[(Id, &str, bool)]),
+) -> i32 {
+    let id = Id::Blank;
     let at = Area::sized(x, y + 17, CAPTION, 31);
     widget::text(scene, id, at, name, SMALL, TEXT_SECONDARY);
     let (widths, rows) = rows(options, wide);
@@ -597,11 +582,8 @@ fn within(at: u32, spot: u32) -> bool {
 }
 
 /// The separator `bar`, with its grip.
-fn separator<I>(scene: &mut Scene<I>, bar: &Bar)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = I::from(Id::Blank);
+fn separator(scene: &mut Scene<Id>, bar: &Bar) {
+    let id = Id::Blank;
     scene.push(id, bar.area, Look::fill(LINE_STRONG, 0.0));
     scene.push(id, bar.grip(), Look::fill(FILL_INVERSE, 6.0));
 }

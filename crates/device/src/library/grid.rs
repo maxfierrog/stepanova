@@ -126,15 +126,13 @@ impl Grid {
 
 /// Adds the section of `plot` showing `cards`, in order, the page peeking
 /// in if it is `whole` library.
-pub(crate) fn view<I>(
-    scene: &mut Scene<I>,
+pub(crate) fn view(
+    scene: &mut Scene<Id>,
     plot: &Plot<'_>,
     cards: &[Card<'_>],
     whole: bool,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = Id::Blank.into();
+) {
+    let id = Id::Blank;
     let (x, y, _, _) = plot
         .inner
         .bounds()
@@ -155,12 +153,12 @@ pub(crate) fn view<I>(
         .filter_map(|(n, card)| Some((card, grid.place(n)?)))
         .for_each(|(card, area)| match grid.rows {
             false => {
-                let id = Id::Doc(card.doc).into();
+                let id = Id::Doc(card.doc);
                 let under = about::credits(card.meta, PREVIEW.0);
                 thumbnail(scene, id, (card, &under), area);
             },
             true => {
-                let id = Id::Doc(card.doc).into();
+                let id = Id::Doc(card.doc);
                 row(scene, id, area, card.meta, &[], card.mini.clone());
                 let (x, y, _, _) = area.bounds().unwrap_or_default();
                 if let Some(on) = card.chosen {

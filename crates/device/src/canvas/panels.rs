@@ -529,14 +529,12 @@ impl Kit {
 /// While they are edited, no instrument shows as held, every panel is open
 /// with every item it has, and once an item is in hand, so is every place
 /// it can go, on each edge.
-pub(crate) fn view<I>(
-    scene: &mut Scene<I>,
+pub(crate) fn view(
+    scene: &mut Scene<Id>,
     size: (i32, i32),
     (kit, panels): (&Kit, &[Panel]),
     state: &State<'_>,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
+) {
     panels
         .iter()
         .for_each(|panel| draw(scene, size, kit, panel, state));
@@ -778,15 +776,13 @@ fn join(panels: &mut Vec<Panel>, mut panel: Panel) {
 
 /// Adds `panel` on a `size` screen: open, or shut to a tab that shows the
 /// instrument in hand if it holds it.
-fn draw<I>(
-    scene: &mut Scene<I>,
+fn draw(
+    scene: &mut Scene<Id>,
     size: (i32, i32),
     kit: &Kit,
     panel: &Panel,
     state: &State<'_>,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
+) {
     let Laid {
         slots,
         stack,
@@ -799,11 +795,11 @@ fn draw<I>(
             .items
             .contains(&held)
             .then(|| kit.held.icon());
-        let id = Id::Grip(panel.edge).into();
+        let id = Id::Grip(panel.edge);
         widget::tab(scene, id, tab(edge, frame, size.0), edge, icon);
         return;
     }
-    widget::panel(scene, Id::Panel(panel.edge).into(), frame, edge);
+    widget::panel(scene, Id::Panel(panel.edge), frame, edge);
     slots
         .iter()
         .zip(stack.items)
@@ -1398,23 +1394,21 @@ impl Slot<'_> {
 }
 
 /// Adds `slot` in `area` of the panel on `edge`.
-fn place<I>(
-    scene: &mut Scene<I>,
+fn place(
+    scene: &mut Scene<Id>,
     slot: Slot<'_>,
     area: Area,
     kit: &Kit,
     edge: Edge,
     state: &State<'_>,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
+) {
     match slot {
         Slot::Item(Item::Page) => {
             let (current, total) = state.pages.unwrap_or_default();
-            widget::paging(scene, Id::Page.into(), area, current, total);
+            widget::paging(scene, Id::Page, area, current, total);
         },
         Slot::Item(Item::Rule) => {
-            widget::rule(scene, Id::Panel(edge).into(), area);
+            widget::rule(scene, Id::Panel(edge), area);
         },
         Slot::Item(item) => {
             let icon = match (item, state.agent) {
@@ -1423,17 +1417,17 @@ fn place<I>(
                 _ => item.icon().unwrap_or(Icon::Plus),
             };
             let mode = item.mode(kit, state);
-            widget::item(scene, item.id(edge).into(), area, icon, mode);
+            widget::item(scene, item.id(edge), area, icon, mode);
         },
         Slot::Held(item, n) => {
             let from = state
                 .editing
                 .and_then(|editing| editing.from);
-            let id = Id::Item(edge, n).into();
+            let id = Id::Item(edge, n);
             tile(scene, id, area, item, from == Some((edge, n)));
         },
         Slot::Plus(n) => {
-            let id = Id::Place(edge, n).into();
+            let id = Id::Place(edge, n);
             widget::item(scene, id, area, Icon::Plus, Mode::Button);
         },
         Slot::Width(width) => {
@@ -1442,7 +1436,7 @@ fn place<I>(
                 Tool::Eraser => (kit.rubber.width, width.rubber()),
                 _ => (kit.pen.width, width.icon()),
             };
-            let id = Id::Width(width).into();
+            let id = Id::Width(width);
             widget::option(scene, id, area, icon, width == now);
         },
         Slot::Free(free) => {
@@ -1452,46 +1446,40 @@ fn place<I>(
                 _ => (kit.marker.free, [Icon::Text, Icon::Free]),
             };
             let icon = icons[usize::from(free)];
-            widget::option(
-                scene,
-                Id::Free(free).into(),
-                area,
-                icon,
-                free == now,
-            );
+            widget::option(scene, Id::Free(free), area, icon, free == now);
         },
         Slot::Color(color) => {
             let chosen = color == kit.pen.color;
-            let id = Id::Color(color).into();
+            let id = Id::Color(color);
             widget::swatch(scene, id, area, color.rgb(), chosen);
         },
         Slot::Tint(color) => {
             let chosen = color == kit.marker.color;
-            let id = Id::Tint(color).into();
+            let id = Id::Tint(color);
             widget::swatch(scene, id, area, color.tint(), chosen);
         },
         Slot::Effort(effort) => {
             let chosen = effort == kit.cut.effort;
             let icon = Icon::Effort(level(&Effort::ALL, effort));
-            let id = Id::Effort(effort).into();
+            let id = Id::Effort(effort);
             widget::option(scene, id, area, icon, chosen);
         },
         Slot::Tier(tier) => {
             let chosen = tier == kit.cut.tier;
             let icon = Icon::Tier(level(&Tier::ALL, tier));
-            widget::option(scene, Id::Tier(tier).into(), area, icon, chosen);
+            widget::option(scene, Id::Tier(tier), area, icon, chosen);
         },
         Slot::Visit(n, visit) => {
-            let id = Id::Visit(n).into();
+            let id = Id::Visit(n);
             widget::cover(scene, id, area, visit.mini.as_ref());
         },
         Slot::Entry(n, entry, chosen) => {
-            let id = Id::Entry(n).into();
+            let id = Id::Entry(n);
             let mini = (entry.mini.as_ref(), entry.linked());
             widget::entry(scene, id, area, mini, chosen);
         },
         Slot::Grip => {
-            widget::grip(scene, Id::Grip(edge).into(), area, edge.axis());
+            widget::grip(scene, Id::Grip(edge), area, edge.axis());
         },
     }
 }

@@ -110,12 +110,9 @@ impl Group {
 }
 
 /// Adds the column on a `size` screen with `chosen` marked.
-pub(crate) fn view<I>(scene: &mut Scene<I>, size: (i32, i32), chosen: Group)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
+pub(crate) fn view(scene: &mut Scene<Id>, size: (i32, i32), chosen: Group) {
     scene.hole(Area::sized(0, 0, size.0, size.1));
-    let title = Id::Title.into();
+    let title = Id::Title;
     let look = Look::label("Settings", TITLE, TEXT_PRIMARY, Align::Start);
     scene.push(title, Area::sized(MARGIN, MARGIN, 300, 53), look);
     let tops = GROUPS
@@ -130,14 +127,14 @@ where
         .iter()
         .zip(tops)
         .for_each(|(&group, y)| {
-            let id = Id::Group(group).into();
+            let id = Id::Group(group);
             let area = Area::sized(0, y, WIDTH, ROW);
             let name = group.name();
             let on = group == chosen;
             widget::group(scene, id, area, group.icon(), name, on);
         });
     let exit = (MARGIN, size.1 - MARGIN - widget::EXIT.1);
-    widget::exit(scene, Id::Exit.into(), exit);
+    widget::exit(scene, Id::Exit, exit);
     let divider = Area::sized(WIDTH, 0, 2, size.1);
     widget::divider(scene, title, divider);
 }

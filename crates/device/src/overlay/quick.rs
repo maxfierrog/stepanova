@@ -138,19 +138,17 @@ pub(crate) fn lit(lamp: Lamp, id: Id) -> Lamp {
 
 /// Adds quick settings over everything else on a `size` screen, `wifi` the
 /// network the tablet is on, or Wi-Fi itself, and how it stands.
-pub(crate) fn view<I>(
-    scene: &mut Scene<I>,
+pub(crate) fn view(
+    scene: &mut Scene<Id>,
     size: (i32, i32),
     facts: &Facts,
     wifi: (&str, &str),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
+) {
     let x = (size.0 - CARD.0) / 2;
     let y = (size.1 - CARD.1) / 2;
     let card = Area::sized(x, y, CARD.0, CARD.1);
-    let id = Id::Card.into();
-    widget::modal(scene, size, (Id::Outside.into(), id), card);
+    let id = Id::Card;
+    widget::modal(scene, size, (Id::Outside, id), card);
     let at =
         |dx: i32, dy: i32, w: i32, h: i32| Area::sized(x + dx, y + dy, w, h);
     battery(scene, facts, &at);
@@ -204,12 +202,11 @@ impl Tile {
     }
 }
 
-fn battery<I, F>(scene: &mut Scene<I>, facts: &Facts, at: &F)
+fn battery<F>(scene: &mut Scene<Id>, facts: &Facts, at: &F)
 where
-    I: Copy + Eq + Hash + From<Id>,
     F: Fn(i32, i32, i32, i32) -> Area,
 {
-    let id = Id::Card.into();
+    let id = Id::Card;
     let level = facts.battery.unwrap_or(0);
     fill(scene, id, at(30, 56, 108, 56), PAPER, RADIUS_L);
     ring(
@@ -279,12 +276,11 @@ where
     );
 }
 
-fn clock<I, F>(scene: &mut Scene<I>, now: Now, clock: Clock, at: &F)
+fn clock<F>(scene: &mut Scene<Id>, now: Now, clock: Clock, at: &F)
 where
-    I: Copy + Eq + Hash + From<Id>,
     F: Fn(i32, i32, i32, i32) -> Area,
 {
-    let id = Id::Card.into();
+    let id = Id::Card;
     let time = now.time(clock);
     let date = now.date();
     let text = TEXT_PRIMARY;
@@ -309,22 +305,15 @@ where
     );
 }
 
-fn light<I, F>(scene: &mut Scene<I>, lamp: Lamp, at: &F)
+fn light<F>(scene: &mut Scene<Id>, lamp: Lamp, at: &F)
 where
-    I: Copy + Eq + Hash + From<Id>,
     F: Fn(i32, i32, i32, i32) -> Area,
 {
     let (x, y, _, _) = at(30, 183, 60, 60)
         .bounds()
         .unwrap_or_default();
     let lamps = (Icon::LampOn, Icon::LampOff);
-    widget::switch(
-        scene,
-        Id::Lamp.into(),
-        (x, y),
-        lamp.shines(),
-        lamps,
-    );
+    widget::switch(scene, Id::Lamp, (x, y), lamp.shines(), lamps);
     (1..=STEPS).for_each(|step| {
         let x = 114 + (f32::from(step - 1) * STRIDE).round() as i32;
         let area = at(x, 191, 46, 44);
@@ -332,7 +321,7 @@ where
             true => FILL_LEVEL,
             false => FILL_EMPTY,
         };
-        let id = Id::Step(step).into();
+        let id = Id::Step(step);
         fill(scene, id, area, shade, RADIUS_S);
         scene.target(id, area.grow(6));
     });
@@ -340,21 +329,12 @@ where
         .bounds()
         .unwrap_or_default();
     let boosts = (Icon::BoostOn, Icon::Boost);
-    widget::switch(
-        scene,
-        Id::Boost.into(),
-        (x, y),
-        lamp.boost,
-        boosts,
-    );
+    widget::switch(scene, Id::Boost, (x, y), lamp.boost, boosts);
 }
 
 /// The Wi-Fi tile filling `area`: the network it is on, and how it stands.
-fn network<I>(scene: &mut Scene<I>, area: Area, (name, says): (&str, &str))
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = Id::Tile(Tile::Wifi).into();
+fn network(scene: &mut Scene<Id>, area: Area, (name, says): (&str, &str)) {
+    let id = Id::Tile(Tile::Wifi);
     let (x, y, _, _) = area.bounds().unwrap_or_default();
     let wide = area.size().0 - 44;
     fill(scene, id, area, PAPER, RADIUS_L);
@@ -373,15 +353,13 @@ where
 
 /// A tile filling `area`: filled if it is `on`, its name on the last lines,
 /// or, if it `says` anything, above that, as Wi-Fi's is.
-fn tile<I>(
-    scene: &mut Scene<I>,
+fn tile(
+    scene: &mut Scene<Id>,
     tile: Tile,
     area: Area,
     (on, says): (bool, &str),
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let id = Id::Tile(tile).into();
+) {
+    let id = Id::Tile(tile);
     let (x, y, _, _) = area.bounds().unwrap_or_default();
     let (inset, color, kind) = match on {
         true => (20, TEXT_INVERSE, SMALL_STRONG),
@@ -429,17 +407,15 @@ fn tile<I>(
     scene.target(id, area);
 }
 
-fn label<I>(
-    scene: &mut Scene<I>,
-    id: I,
+fn label(
+    scene: &mut Scene<Id>,
+    id: Id,
     area: Area,
     text: &str,
     kind: Type,
     color: u8,
     align: Align,
-) where
-    I: Copy + Eq + Hash,
-{
+) {
     if text.is_empty() {
         return;
     }
@@ -447,17 +423,11 @@ fn label<I>(
     scene.push(id, area, look);
 }
 
-fn fill<I>(scene: &mut Scene<I>, id: I, area: Area, color: u8, radius: f32)
-where
-    I: Copy + Eq + Hash,
-{
+fn fill(scene: &mut Scene<Id>, id: Id, area: Area, color: u8, radius: f32) {
     scene.push(id, area, Look::fill(color, radius));
 }
 
-fn ring<I>(scene: &mut Scene<I>, id: I, area: Area, color: u8, width: f32)
-where
-    I: Copy + Eq + Hash,
-{
+fn ring(scene: &mut Scene<Id>, id: Id, area: Area, color: u8, width: f32) {
     let look = Look::ring(color, width, RADIUS_L);
     scene.push(id, area, look);
 }

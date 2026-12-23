@@ -87,15 +87,13 @@ impl Destinations {
     /// Adds the card listing `rows` on a `size` screen, its top right
     /// under the tab whose bottom right is at `tab`, raised as far as it
     /// must be to stay on the screen.
-    pub(crate) fn view<I>(
+    pub(crate) fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         size: (i32, i32),
         tab: (i32, i32),
         rows: &[Row],
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    ) {
         let pages = rows.len().div_ceil(PAGE);
         let page = self
             .page
@@ -124,12 +122,7 @@ impl Destinations {
             .min(size.1 - height - GAP)
             .max(GAP);
         let card = Area::sized(x, y, width, height);
-        widget::modal(
-            scene,
-            size,
-            (Id::Outside.into(), Id::Card.into()),
-            card,
-        );
+        widget::modal(scene, size, (Id::Outside, Id::Card), card);
         shown
             .iter()
             .enumerate()
@@ -137,17 +130,17 @@ impl Destinations {
                 let top = y + PAD + k as i32 * (ROW + RULE);
                 if k > 0 {
                     let rule = Area::sized(x, top - RULE, width, RULE);
-                    widget::divider(scene, Id::Card.into(), rule);
+                    widget::divider(scene, Id::Card, rule);
                 }
-                line(scene, Id::Row(*n).into(), (x, top, width), row);
+                line(scene, Id::Row(*n), (x, top, width), row);
             });
         if paged {
             let top = y + PAD + count * ROW + (count - 1) * RULE;
             let rule = Area::sized(x, top, width, RULE);
-            widget::divider(scene, Id::Card.into(), rule);
+            widget::divider(scene, Id::Card, rule);
             let at = (x + width / 2, top + RULE);
-            let ways = [Id::Previous, Id::Next].map(I::from);
-            let ids = (Id::Card.into(), ways);
+            let ways = [Id::Previous, Id::Next].map(Id::from);
+            let ids = (Id::Card, ways);
             widget::pager(scene, ids, at, (page, pages));
         }
     }
@@ -156,14 +149,12 @@ impl Destinations {
 /* Utilities for Destinations */
 
 /// Adds `row` as widget `id`, a row `width` wide from `(x, top)`.
-fn line<I>(
-    scene: &mut Scene<I>,
-    id: I,
+fn line(
+    scene: &mut Scene<Id>,
+    id: Id,
     (x, top, width): (i32, i32, i32),
     row: &Row,
-) where
-    I: Copy + Eq + Hash,
-{
+) {
     let title = Area::sized(x + LEFT, top + 16, width - LEFT - RIGHT, 36);
     let below = Area::sized(x + LEFT, top + 56, width - LEFT - RIGHT, 27);
     widget::text(

@@ -278,19 +278,17 @@ impl Server {
 
     /// Adds the pane from `y` down, `right` its right edge, on a `size`
     /// screen.
-    pub(crate) fn view<I>(
+    pub(crate) fn view(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         size: (i32, i32),
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
+    ) {
         match &self.paired {
             Some(bond) => self.connected(scene, (y, right), bond),
             None => self.pairing(scene, (y, right)),
         }
-        let key = |key| I::from(Id::Key(key));
+        let key = |key| Id::Key(key);
         self.typing
             .view(scene, size, "Done", key);
     }
@@ -334,16 +332,13 @@ impl Server {
     }
 
     /// The three steps, from `y` down to `right`.
-    fn pairing<I>(&self, scene: &mut Scene<I>, (y, right): (i32, i32))
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let pane = I::from(Id::Code);
+    fn pairing(&self, scene: &mut Scene<Id>, (y, right): (i32, i32)) {
+        let pane = Id::Code;
         let up = self.reach == Reach::Up;
         let state = (up, "Not paired", said(&self.reach));
         let mut y = status(scene, (y, pane), state);
         if self.undo.is_some() {
-            let undo = I::from(Id::Undo);
+            let undo = Id::Undo;
             widget::button(scene, undo, (LEFT, y + 8), "Undo");
             y += 88;
         }
@@ -357,14 +352,14 @@ impl Server {
                 let shown = address.shown();
                 let row = (shown.as_str(), kind, n == self.chosen);
                 let area = Area::sized(LEFT, at, right - LEFT, 60);
-                let id = I::from(Id::Address(n));
+                let id = Id::Address(n);
                 widget::radio(scene, id, (area, INDENT), row);
             });
         let another = self.addresses.len();
         let at = y + 68 * another as i32;
         let area = Area::sized(LEFT, at, right - LEFT, 60);
         let row = ("Another address", "", self.chosen == another);
-        let id = I::from(Id::Address(another));
+        let id = Id::Address(another);
         widget::radio(scene, id, (area, INDENT), row);
         y = at + 68 + 8;
         if self.chosen == another {
@@ -403,11 +398,8 @@ impl Server {
 
     /// The field the address is typed in, from `y` down to `right`, its
     /// hint shown until something is typed; where what follows starts.
-    fn field<I>(&self, scene: &mut Scene<I>, (y, right): (i32, i32)) -> i32
-    where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let id = I::from(Id::Typed);
+    fn field(&self, scene: &mut Scene<Id>, (y, right): (i32, i32)) -> i32 {
+        let id = Id::Typed;
         let x = LEFT + INDENT;
         let area = Area::sized(x, y, right - x, 71);
         let ring = match self.addressing && self.typing.up() {
@@ -424,10 +416,7 @@ impl Server {
     }
 
     /// The code's two boxes of four letters, from `y` down.
-    fn boxes<I>(&self, scene: &mut Scene<I>, y: i32, id: I)
-    where
-        I: Copy + Eq + Hash,
-    {
+    fn boxes(&self, scene: &mut Scene<Id>, y: i32, id: Id) {
         let letters: Vec<char> = self.code.chars().collect();
         [0, 1]
             .into_iter()
@@ -454,15 +443,13 @@ impl Server {
     /// The server paired with, at `address`, from `y` down to `right`:
     /// when the device last synced with it, Sync now, its address and
     /// fingerprint, and Unpair, with what would be out of reach after.
-    fn connected<I>(
+    fn connected(
         &self,
-        scene: &mut Scene<I>,
+        scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         bond: &Bond,
-    ) where
-        I: Copy + Eq + Hash + From<Id>,
-    {
-        let pane = I::from(Id::Code);
+    ) {
+        let pane = Id::Code;
         let address = &bond.address;
         let line = match (&self.reach, &self.stuck, &self.synced) {
             (Reach::Up, ..) if self.syncing => "Syncing…".to_owned(),
@@ -480,12 +467,12 @@ impl Server {
             .map(|waiting| format!("{waiting} waiting"));
         let x = match &waiting {
             Some(label) => {
-                let id = I::from(Id::Waiting);
+                let id = Id::Waiting;
                 LEFT + widget::button(scene, id, (LEFT, y + 8), label) + 16
             },
             None => LEFT,
         };
-        widget::button(scene, I::from(Id::Sync), (x, y + 8), "Sync now");
+        widget::button(scene, Id::Sync, (x, y + 8), "Sync now");
         let top = rule(scene, pane, (y + 103, right));
         let address = address.authority();
         let (shown, version) = match &self.synced {
@@ -520,12 +507,7 @@ impl Server {
             pane,
             (top + 6 + 42 * rows.count() as i32, right),
         );
-        widget::button(
-            scene,
-            I::from(Id::Unpair),
-            (LEFT, low + 8),
-            "Unpair",
-        );
+        widget::button(scene, Id::Unpair, (LEFT, low + 8), "Unpair");
         let noun = match self.away {
             0 => return,
             1 => "1 document".to_owned(),
@@ -559,14 +541,11 @@ fn usb() -> Address {
 /// The server icon, `title` beside it, and under that `line`, saying
 /// whether the server is in reach, from `y` down, as widget `id`; where
 /// what follows starts.
-fn status<I>(
-    scene: &mut Scene<I>,
-    (y, id): (i32, I),
+fn status(
+    scene: &mut Scene<Id>,
+    (y, id): (i32, Id),
     (online, title, line): (bool, &str, &str),
-) -> i32
-where
-    I: Copy + Eq + Hash,
-{
+) -> i32 {
     let icon = Look::Icon {
         color: TEXT_PRIMARY,
         icon: Icon::Server,
@@ -588,10 +567,7 @@ where
 
 /// Step `n` of pairing, named `name`, from `y` down, as widget `id`;
 /// where its rows start.
-fn step<I>(scene: &mut Scene<I>, (y, id): (i32, I), n: u8, name: &str) -> i32
-where
-    I: Copy + Eq + Hash,
-{
+fn step(scene: &mut Scene<Id>, (y, id): (i32, Id), n: u8, name: &str) -> i32 {
     let circle = Area::sized(LEFT, y + 16, 40, 40);
     let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, 20.0);
     scene.push(id, circle, ring);

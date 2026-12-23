@@ -816,13 +816,14 @@ impl Ports {
         loaded
     }
 
-    /// What comes of `doc` if it is taken as deleted elsewhere, which it
-    /// then is.
+    /// Hands the store `task`.
     #[cfg(test)]
     pub(crate) fn hand(&self, task: Task) {
         self.keep(task);
     }
 
+    /// What comes of `doc` if it is taken as deleted elsewhere, which it
+    /// then is.
     #[cfg(test)]
     pub(crate) fn fate(&self, doc: DocID) -> Option<Fate> {
         self.ask(tell(move |store| store.cede(doc)))

@@ -2,9 +2,9 @@
 //!
 //! The document the person asked for whose content is on the server alone:
 //! where to go once it is here, and a floater at the foot of the screen that
-//! says it is on its way, or that it comes once the server is in reach, or
-//! why it did not come, or that it is gone or does not read. It stops waiting for it at a tap,
-//! or once the person goes on to something else.
+//! says it is on its way, or that it comes once the server is in reach, or why
+//! it did not come, or that it is gone or does not read. It stops waiting for
+//! it at a tap, or once the person goes on to something else.
 
 use std::hash::Hash;
 

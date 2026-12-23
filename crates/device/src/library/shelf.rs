@@ -1,18 +1,18 @@
 //! # Shelf Module
 //!
-//! The library's state: every document's catalog entry, the previews drawn
-//! so far, the multiselect in progress, and what Undo would restore after
-//! Done. Hidden documents stay in the catalog but off the grid, which shows
-//! the newest opened first, in the sections the person divided it into.
-//! Deleting and unloading wait until Undo is gone. With one document selected, the About
-//! card can open over the grid, and the bar hides while it is open. The
-//! library has screens: search, then its pages, and, unless there are as
-//! many as may be, an empty one, which becomes a page once a section is
-//! added to it. Holding blank space or a section's title on a page arranges
-//! its sections (see the arrange module). A floating indicator at the
-//! bottom centre shows the screens, the current one marked, unless a
-//! multiselect, its Undo, the About card or the keyboard is up; holding a
-//! page's number there, then tapping another, has the two trade places.
+//! The library's state: every document's catalog entry, the previews drawn so
+//! far, the multiselect in progress, and what Undo would restore after Done.
+//! Hidden documents stay in the catalog but off the grid, which shows the
+//! newest opened first, in the sections the person divided it into. Deleting
+//! and unloading wait until Undo is gone. With one document selected, the About
+//! card can open over the grid, and the bar hides while it is open. The library
+//! has screens: search, then its pages, and, unless there are as many as may
+//! be, an empty one, which becomes a page once a section is added to it.
+//! Holding blank space or a section's title on a page arranges its sections
+//! (see the arrange module). A floating indicator at the bottom centre shows
+//! the screens, the current one marked, unless a multiselect, its Undo, the
+//! About card or the keyboard is up; holding a page's number there, then
+//! tapping another, has the two trade places.
 
 use derive_more::From;
 use stepanova_core::entry::Fact;

@@ -723,8 +723,8 @@ impl Desk {
         }
     }
 
-    /// Takes a finished stroke from the `size` screen, which stops painting
-    /// it wet. Returns the area to repaint: where a highlight settles, or where a
+    /// Takes a finished stroke from the `size` screen, which stops painting it
+    /// wet. Returns the area to repaint: where a highlight settles, or where a
     /// refused stroke must be wiped.
     pub(crate) fn retire(
         &mut self,

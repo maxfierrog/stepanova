@@ -749,14 +749,13 @@ impl Mirror {
         self.linked(wanted.stamps, haul)
     }
 
-    /// Takes back every question the store lists to take back, then asks
-    /// every other question it lists, as [`Mirror::asked`] does: those
-    /// `pace` says are due. Before one is asked the first time, all the
-    /// store owes the server is sent, for the agent to read what was last
-    /// written, and it is not asked if it was taken back by then. What fails
-    /// is logged and tried again when due;
-    /// a question the server refuses for good is reported failed, saying
-    /// why.
+    /// Takes back every question the store lists to take back, then asks every
+    /// other question it lists, as [`Mirror::asked`] does: those `pace` says
+    /// are due. Before one is asked the first time, all the store owes the
+    /// server is sent, for the agent to read what was last written, and it is
+    /// not asked if it was taken back by then. What fails is logged and tried
+    /// again when due; a question the server refuses for good is reported
+    /// failed, saying why.
     fn questions(&self, pace: &mut Pace, left: &mut Left) -> Result<()> {
         let list = || {
             let why = "The store cannot list its questions.";
@@ -819,18 +818,17 @@ impl Mirror {
         }
     }
 
-    /// Puts question `asked` to the server, from the version it was sent
-    /// from, once the server holds that version (asked as the server
-    /// alone knows it, whatever history the device keeps), reporting
-    /// whether it does yet and pushing its session again while it does
-    /// not, and reports its answer, its figures stored
-    /// first, once the job is no longer running. Until then the question
-    /// waits, asked again when due; so does an answer whose figures could
-    /// not be held, which is paid for and fetched again rather than given
-    /// up. The server is told what changed here that it could not be sent.
-    /// Once it is answered, what the agent added meanwhile is pulled next.
-    /// Returns whether it is working on the question. What a routine asked
-    /// was never sent from here.
+    /// Puts question `asked` to the server, from the version it was sent from,
+    /// once the server holds that version (asked as the server alone knows it,
+    /// whatever history the device keeps), reporting whether it does yet and
+    /// pushing its session again while it does not, and reports its answer, its
+    /// figures stored first, once the job is no longer running. Until then the
+    /// question waits, asked again when due; so does an answer whose figures
+    /// could not be held, which is paid for and fetched again rather than given
+    /// up. The server is told what changed here that it could not be sent. Once
+    /// it is answered, what the agent added meanwhile is pulled next. Returns
+    /// whether it is working on the question. What a routine asked was never
+    /// sent from here.
     fn asked(&self, asked: Asked) -> Result<bool> {
         if !asked.routine() && !self.backed(asked)? {
             return Ok(false);
@@ -1388,10 +1386,10 @@ impl Mirror {
     }
 
     /// Does, in the middle of a pull, what a person waits for: sends what
-    /// changed and fetches the documents the store wants back, if the app
-    /// asked for that since it was last looked, and asks the questions due. What `rest`
-    /// has of a document goes in before it is pushed: after, it would be older
-    /// than what the server then holds, and undo a change just sent.
+    /// changed and fetches the documents the store wants back, if the app asked
+    /// for that since it was last looked, and asks the questions due. What
+    /// `rest` has of a document goes in before it is pushed: after, it would be
+    /// older than what the server then holds, and undo a change just sent.
     fn aside(
         &self,
         rest: &mut Rest,

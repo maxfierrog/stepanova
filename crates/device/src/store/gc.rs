@@ -1,20 +1,19 @@
 //! # GC Module
 //!
-//! What the store keeps of its objects: everything a live document reaches,
-//! and nothing else. A document reaches its latest checkpoint, the versions
-//! it minted, and what the records of its journal not yet checkpointed
-//! name; a checkpoint reaches its tree, and a tree whatever its glyphs name:
-//! a PDF's file, or the version a linked portal stamps, which reaches that
-//! version's tree in turn, so a link keeps its version after its source is
-//! deleted. A document whose content is on the server alone reaches nothing,
-//! and neither do the links to it reach its versions, which are on the
-//! server with it. The checkpoints a document has not yet pushed to the server,
-//! back to the one it last acknowledged, are kept by their heads, so a push
-//! can prove its head descends from that one. What the app holds outside
-//! any document, such as the buffer's
-//! entries, is kept too. A sweep removes the rest. It removes nothing while
-//! anything it would follow cannot be read, rather than guess. Trees never
-//! change, so what each names is remembered between sweeps.
+//! What the store keeps of its objects: everything a live document reaches, and
+//! nothing else. A document reaches its latest checkpoint, the versions it
+//! minted, and what the records of its journal not yet checkpointed name; a
+//! checkpoint reaches its tree, and a tree whatever its glyphs name: a PDF's
+//! file, or the version a linked portal stamps, which reaches that version's
+//! tree in turn, so a link keeps its version after its source is deleted. A
+//! document whose content is on the server alone reaches nothing, and neither
+//! do the links to it reach its versions, which are on the server with it. The
+//! checkpoints a document has not yet pushed to the server, back to the one it
+//! last acknowledged, are kept by their heads, so a push can prove its head
+//! descends from that one. What the app holds outside any document, such as the
+//! buffer's entries, is kept too. A sweep removes the rest. It removes nothing
+//! while anything it would follow cannot be read, rather than guess. Trees
+//! never change, so what each names is remembered between sweeps.
 
 use std::collections::HashMap;
 use std::collections::HashSet;

@@ -1,13 +1,13 @@
 //! # Arrange Module
 //!
-//! Arranging a page of the library, once blank space or a section's title
-//! is held: in place of its documents, each section shows what it shows and
-//! how, a choice of each, a tag among them, from a card of all there are,
-//! ways to put another section beside or below it,
-//! and to remove it, or, if it is alone, the page; its title is typed over
-//! once tapped; and each separator has a grip at its middle, to drag it by.
-//! Every change is made at once, for the way round the screen is. Done, at
-//! the bottom, shows the documents again, beside word of the other way.
+//! Arranging a page of the library, once blank space or a section's title is
+//! held: in place of its documents, each section shows what it shows and how, a
+//! choice of each, a tag among them, from a card of all there are, ways to put
+//! another section beside or below it, and to remove it, or, if it is alone,
+//! the page; its title is typed over once tapped; and each separator has a grip
+//! at its middle, to drag it by. Every change is made at once, for the way
+//! round the screen is. Done, at the bottom, shows the documents again, beside
+//! word of the other way.
 
 use std::hash::Hash;
 use std::iter;

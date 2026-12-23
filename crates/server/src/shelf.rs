@@ -777,10 +777,10 @@ impl Service {
             })
     }
 
-    /// The documents of the library whose titles, authors and subjects have
-    /// the words of `text`, latest changed first, from the one numbered
-    /// `from`, counted
-    /// from 1, each with who wrote it, and for a book what is not known.
+    /// The documents of the library whose titles, authors and subjects have the
+    /// words of `text`, latest changed first, from the one numbered `from`,
+    /// counted from 1, each with who wrote it, and for a book what is not
+    /// known.
     pub(crate) fn listed(&self, text: &str, from: usize) -> Result<String> {
         let cards = {
             let db = self.tables();

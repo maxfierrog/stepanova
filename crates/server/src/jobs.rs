@@ -214,16 +214,15 @@ impl Job {
 
 impl Service {
     /// Takes `ask` as a job, unless it is one already: the job's state. A
-    /// version the server does not yet hold whole is refused for now, and
-    /// one it cannot read for good.
-    /// A job recorded as running that no thread runs, as when the server
-    /// stopped while answering, is started again, up to [`TRIES`] starts in
-    /// all. The version is read, and the turn checked, without the tables,
-    /// which other requests go on using meanwhile; they are checked again
-    /// before the job is recorded, in case the same question came twice.
-    /// The question is drawn, and answered, on the job's own thread, for
-    /// `asker`, if that shows interactive bubbles: the answer to any other
-    /// has none.
+    /// version the server does not yet hold whole is refused for now, and one
+    /// it cannot read for good. A job recorded as running that no thread runs,
+    /// as when the server stopped while answering, is started again, up to
+    /// [`TRIES`] starts in all. The version is read, and the turn checked,
+    /// without the tables, which other requests go on using meanwhile; they are
+    /// checked again before the job is recorded, in case the same question came
+    /// twice. The question is drawn, and answered, on the job's own thread, for
+    /// `asker`, if that shows interactive bubbles: the answer to any other has
+    /// none.
     pub(crate) fn ask(
         self: &Arc<Self>,
         ask: Asked,

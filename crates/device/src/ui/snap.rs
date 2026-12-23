@@ -1,15 +1,15 @@
 //! # Snap Module
 //!
-//! Shapes drawn by hand, made exact. A stroke the pen rests at the end of
-//! is taken as the shape it was meant as, which the pen then holds by that
-//! end until it lifts, if it is plainly one: a line; a
-//! line broken by one or two sharp corners; a closed figure of three to
-//! eight straight sides; or an ellipse. A line or a side near level or
-//! upright is made so, four near right angles make a rectangle, and near
-//! equal sides or radii a square or a circle. Anything else, a curve, a
-//! scribble or a word, is no shape, and stays as it was drawn. A
-//! highlighter writes no letters and mostly follows lines of text, so a
-//! line of its may be as short as a word, and slope more and be made level.
+//! Shapes drawn by hand, made exact. A stroke the pen rests at the end of is
+//! taken as the shape it was meant as, which the pen then holds by that end
+//! until it lifts, if it is plainly one: a line; a line broken by one or two
+//! sharp corners; a closed figure of three to eight straight sides; or an
+//! ellipse. A line or a side near level or upright is made so, four near right
+//! angles make a rectangle, and near equal sides or radii a square or a circle.
+//! Anything else, a curve, a scribble or a word, is no shape, and stays as it
+//! was drawn. A highlighter writes no letters and mostly follows lines of text,
+//! so a line of its may be as short as a word, and slope more and be made
+//! level.
 //!
 //! The stroke is read as points evenly spaced along it, so neither its
 //! speed nor the rest at its end weighs on what it is. A corner is where it

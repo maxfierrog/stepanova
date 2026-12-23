@@ -2171,10 +2171,10 @@ impl App {
         self.go(View::Note)
     }
 
-    /// Goes to `to`: opens its document unless it is open, shows the
-    /// version it names, if any, read-only, and brings its region into
-    /// view; or says that it does not read. If that version is no longer there to read, it is the working
-    /// copy that shows; and if the document's content is on the server
+    /// Goes to `to`: opens its document unless it is open, shows the version it
+    /// names, if any, read-only, and brings its region into view; or says that
+    /// it does not read. If that version is no longer there to read, it is the
+    /// working copy that shows; and if the document's content is on the server
     /// alone, the reader stays where they are until it has come back.
     fn open(&mut self, to: Location) -> Damage {
         self.awaited = None;

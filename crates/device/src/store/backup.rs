@@ -265,8 +265,8 @@ impl Store {
         }
     }
 
-    /// The server the library backs up to, if one is set.
-    /// A bond that cannot be read fails, rather than read as never paired.
+    /// The server the library backs up to, if one is set. A bond that cannot be
+    /// read fails, rather than read as never paired.
     pub(crate) fn bond(&self) -> Result<Option<Bond>> {
         let path = self.root.join(BOND);
         match fs::read_to_string(&path) {
@@ -599,18 +599,17 @@ impl Store {
         self.file(doc, &meta)
     }
 
-    /// What a push of `doc` carries besides its entry: the base the server
-    /// last acknowledged and the latest checkpoint, the versions it has yet
-    /// to take, and every object the server may need for them: the
-    /// checkpoints back to the base, as far as they are kept, and the
-    /// latest and every unsent version's checkpoint, tree, and the files
-    /// that tree names, but for a version whose checkpoint is not here. Of a
-    /// document whose content is on the server
-    /// alone, only the entry, and the checkpoint it took, in case it no
-    /// longer lists it. Nothing if the server has everything, or if
-    /// it is not known to hold that content, as after it changed; nor if
-    /// there is no such document, as once it is deleted. Sweeps leave all of
-    /// it alone until that is recorded, or another document seen to.
+    /// What a push of `doc` carries besides its entry: the base the server last
+    /// acknowledged and the latest checkpoint, the versions it has yet to take,
+    /// and every object the server may need for them: the checkpoints back to
+    /// the base, as far as they are kept, and the latest and every unsent
+    /// version's checkpoint, tree, and the files that tree names, but for a
+    /// version whose checkpoint is not here. Of a document whose content is on
+    /// the server alone, only the entry, and the checkpoint it took, in case it
+    /// no longer lists it. Nothing if the server has everything, or if it is
+    /// not known to hold that content, as after it changed; nor if there is no
+    /// such document, as once it is deleted. Sweeps leave all of it alone until
+    /// that is recorded, or another document seen to.
     pub(crate) fn outbox(&mut self, doc: DocID) -> Result<Option<Outbox>> {
         if !self.exists(doc) {
             return Ok(None);

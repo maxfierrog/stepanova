@@ -8,12 +8,12 @@
 //! blocks reading a pipe whose write end only this process holds: the kernel
 //! closes it on any exit, including `SIGKILL` and aborts, so nothing polls.
 //! While the screen is locked, a file says so, and the tablet is restarted
-//! instead of the stock UI: it would start unlocked, whoever holds the
-//! tablet, where a restart asks for its own passcode.
-//! That makes ending the process outright a safe last resort: once an exit
-//! is asked for, [`bound`] ends the process if it is still running a few
-//! seconds later, so a stalled thread can never keep the panel. It ends it
-//! with `_exit`, which runs no destructors that could hang.
+//! instead of the stock UI: it would start unlocked, whoever holds the tablet,
+//! where a restart asks for its own passcode. That makes ending the process
+//! outright a safe last resort: once an exit is asked for, [`bound`] ends the
+//! process if it is still running a few seconds later, so a stalled thread can
+//! never keep the panel. It ends it with `_exit`, which runs no destructors
+//! that could hang.
 //!
 //! Signals that end the process are blocked in every thread, and one thread
 //! waits for them, rather than handled: the vendor engine puts a handler of

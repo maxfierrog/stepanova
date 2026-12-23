@@ -19,6 +19,9 @@ use stepanova_core::meta::Root;
 use stepanova_core::profile::Size;
 use stepanova_core::session::Turn;
 use stepanova_draw::sheet::Printed;
+use tiny_skia::Color;
+use tiny_skia::Pixmap;
+use tiny_skia::Transform;
 
 use crate::canvas::applet::Things;
 use crate::canvas::focus::Focus;
@@ -40,6 +43,11 @@ use crate::ui::geom::Point;
 use crate::ui::paint::Strip;
 use crate::ui::scene::Picture;
 use crate::ui::viewport::Viewport;
+
+/* CONSTANTS */
+
+/// The pixels per point an image of a page is taken at, at least.
+const DPI: f32 = 229.0 / 72.0;
 
 /* ENUMERATIONS */
 
@@ -197,9 +205,14 @@ impl Paper {
         matches!(self, Paper::Session(_))
     }
 
-    /// Whether glyph `owner` of `doc` shows something of its own, there to
-    /// be taken whatever is written on it: a PDF's page, or an answer.
-    pub(crate) fn shows(&self, doc: &Doc, owner: GlyphID) -> bool {
+    /// Whether glyph `owner` of `doc` shows something of its own within
+    /// `region`, in document space, there to be taken whatever is written on
+    /// it: a PDF's page, an answer, or what is printed on a note's paper.
+    pub(crate) fn shows(
+        &self,
+        doc: &Doc,
+        (owner, region): (GlyphID, geom::Rect),
+    ) -> bool {
         match self {
             Paper::Session(_) => {
                 matches!(doc.turn(owner), Some(Turn::Reply { .. }))
@@ -207,7 +220,43 @@ impl Paper {
             Paper::Book(reading) => {
                 reading.root() == Root::Pdf && owner.number().is_some()
             },
-            Paper::Note(_) => false,
+            Paper::Note(printed) => {
+                let area = printed.area(Some(region));
+                let meets = area.and_then(|area| area.meet(region));
+                owner == GlyphID::ROOT && meets.is_some()
+            },
+        }
+    }
+
+    /// What glyph `owner` of `doc` shows of its own within `region`, in
+    /// document space, as an image, its highlighted text included, as close
+    /// as `view` or closer; nothing if it shows nothing there.
+    pub(crate) fn picture(
+        &self,
+        doc: &Doc,
+        (owner, region): (GlyphID, geom::Rect),
+        view: Viewport,
+    ) -> Option<Pixmap> {
+        match self {
+            Paper::Book(reading) => {
+                let page = owner.number()?;
+                let layout = reading.layout();
+                let region = region.moved(-layout.offset(owner)?);
+                let scale = DPI.max(view.density());
+                let book = reading.pages().book();
+                let mut image = book.picture(page as usize, region, scale)?;
+                preview::highlight(&mut image, doc, owner, region);
+                Some(image)
+            },
+            Paper::Session(turns) => turns.picture(owner, region, view),
+            Paper::Note(printed) => {
+                let (view, (w, h)) = preview::around(region, view)?;
+                let mut image = Pixmap::new(w as u32, h as u32)?;
+                image.fill(Color::WHITE);
+                let at = view.points(Transform::identity());
+                printed.paint(&mut image.as_mut(), at);
+                Some(image)
+            },
         }
     }
 
@@ -398,8 +447,10 @@ mod test {
         );
         assert!(notes.again(&note).is_none());
         let root = GlyphID::ROOT;
+        let near = geom::Rect::default();
         assert!(
-            !sessions.shows(&session, root) && !notes.shows(&note, root),
+            !sessions.shows(&session, (root, near))
+                && !notes.shows(&note, (root, near)),
             "only a book's pages and answers"
         );
         let wide = 1620;

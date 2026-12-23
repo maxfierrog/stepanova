@@ -64,7 +64,6 @@ use crate::canvas::panels::Access;
 use crate::canvas::panels::Paging;
 use crate::canvas::panels::Rubber;
 use crate::canvas::paper::Paper;
-use crate::canvas::preview;
 use crate::canvas::quote;
 use crate::canvas::selection::Act;
 use crate::canvas::selection::Kind;
@@ -105,7 +104,6 @@ const QUIET: Duration = Duration::from_secs(60);
 /// The same while its edits cannot be journaled, so that nothing else has
 /// what is written.
 const SOON: Duration = Duration::from_secs(5);
-const DPI: f32 = 229.0 / 72.0;
 /// How far around ink or something pasted its outline goes, and around a
 /// highlight, whose lines are close, in panel pixels.
 const ROUND: i64 = 12;
@@ -195,8 +193,8 @@ pub(super) struct Region {
 /* STRUCTURES */
 
 /// What a capture is taken over: the shape in the space of what it was
-/// chosen from, and what lies under it, if anything: the raster of a page
-/// or an answer.
+/// chosen from, and what lies under it, if anything: the raster of a page,
+/// an answer or printed paper.
 struct Ground {
     under: Option<Body>,
     shape: geom::Shape,
@@ -226,8 +224,9 @@ impl Sheet {
     /// questions, what its interactive bubbles are of as `things` say, and
     /// its answers' text of `size`, if its note or any of those changed
     /// since they were last arranged: the area to repaint, if any box
-    /// changed. In another size of text, the turn in focus stays where it
-    /// is on the screen.
+    /// changed. In another size of text, or as a bubble shows something
+    /// else, the turn in focus stays where it is on the screen; and what is
+    /// chosen stays on what it was chosen from.
     pub(super) fn arrange(
         &mut self,
         (heard, things): Known,
@@ -241,6 +240,7 @@ impl Sheet {
         if same && self.heard == *heard && self.things == *things {
             return None;
         }
+        let kept = turns.size() != size || self.things != *things;
         (self.arranged, self.heard) = (edits, heard.clone());
         self.things = things.clone();
         let before = (size, Some(&**turns));
@@ -250,7 +250,14 @@ impl Sheet {
         }
         let view = self.note.view();
         let area = turns.change(&fresh, &view);
-        let kept = (turns.size() != size).then(|| turns.kept(&fresh, &view));
+        let kept = kept.then(|| turns.kept(&fresh, &view));
+        if let Some(chosen) = &mut self.chosen {
+            let starts = [turns.shared(), fresh.shared()]
+                .map(|layout| layout.offset(chosen.owner));
+            if let [Some(was), Some(is)] = starts {
+                chosen.shape = chosen.shape.moved(is - was);
+            }
+        }
         self.note.arrange(fresh.shared());
         kept.into_iter()
             .for_each(|view| self.note.look(view));
@@ -556,7 +563,10 @@ impl Sheet {
     ) -> Option<(Area, Class)> {
         let doc = self.note.doc();
         let edit = session::settle(doc, asked, state.ended()?)?;
-        let area = self.note.apply(&edit)?;
+        let area = match asked.routine() {
+            true => self.note.deliver(&edit)?,
+            false => self.note.apply(&edit)?,
+        };
         self.save(ports);
         Some((area, Class::Ui))
     }
@@ -908,7 +918,8 @@ impl Sheet {
                         .filter(|kid| note.near(**kid, area))
                         .any(|kid| capture::covered(doc, *kid, shape))
                 };
-                let there = self.beneath().shows(doc, leaf) || held();
+                let part = (leaf, rect);
+                let there = self.beneath().shows(doc, part) || held();
                 there.then_some((region, rect))
             })
     }
@@ -1190,7 +1201,7 @@ impl Sheet {
         if let Some(whole) = cited {
             return self.quote((whole.id, None), &source, linked, ports);
         }
-        let ground = self.ground(chosen, ports)?;
+        let ground = self.ground(chosen, linked, ports)?;
         let content = self.shown().doc();
         let owner = (chosen.owner, ground.under);
         let taken = (&ground.shape, chosen.glyphs.as_slice());
@@ -1351,35 +1362,27 @@ impl Sheet {
     }
 
     /// What a capture of `chosen` is taken over: its shape in the space of
-    /// what it was chosen from, and on a page or an answer, an image of what
-    /// that shows within it, its highlighted text included, put in the
-    /// store.
-    fn ground(&self, chosen: &Selection, ports: &Ports) -> Option<Ground> {
-        let corner = self.corner(chosen.owner)?;
-        let shape = chosen.shape.moved(-corner);
-        let (note, view) = (self.shown(), self.note.view());
-        if !self
-            .beneath()
-            .shows(note.doc(), chosen.owner)
-        {
+    /// what it was chosen from, and an image of what that shows of its own
+    /// within it, put in the store. Of what is written on printed paper, the
+    /// print goes only with a link, `linked`: a copy is to be put elsewhere.
+    fn ground(
+        &self,
+        chosen: &Selection,
+        linked: bool,
+        ports: &Ports,
+    ) -> Option<Ground> {
+        let (doc, paper) = (self.shown().doc(), self.beneath());
+        let shape = chosen
+            .shape
+            .moved(-self.corner(chosen.owner)?);
+        let part = (chosen.owner, chosen.shape.bounds());
+        let ink = !linked && !chosen.glyphs.is_empty();
+        let bare = ink && matches!(paper, Paper::Note(_));
+        if bare || !paper.shows(doc, part) {
             return Some(Ground { under: None, shape });
         }
-        let region = shape.bounds();
-        let image = match (self.paper.book(), chosen.owner.number()) {
-            (Some(reading), Some(page)) => {
-                let scale = DPI.max(view.density());
-                let book = reading.pages().book();
-                let mut image = book.picture(page as usize, region, scale)?;
-                let doc = note.doc();
-                preview::highlight(&mut image, doc, chosen.owner, region);
-                image
-            },
-            _ => {
-                let turns = self.beneath().turns()?;
-                let region = chosen.shape.bounds();
-                turns.picture(chosen.owner, region, view)?
-            },
-        };
+        let image = paper.picture(doc, part, self.note.view())?;
+        let region = part.1;
         let raster = Raster {
             height: region.max.y - region.min.y,
             width: region.max.x - region.min.x,

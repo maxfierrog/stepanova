@@ -36,8 +36,8 @@ const PAGER: i32 = 130;
 /// The widgets of the picker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Id {
-    /// Another page of a band.
-    Turn(Band, Way),
+    /// A page of a band, to turn to.
+    Turn(Band, usize),
     /// A copy of a template.
     Template(DocID),
     /// Something new and blank.
@@ -53,15 +53,6 @@ pub(crate) enum Band {
     Session,
     /// Everything else, to write on.
     Note,
-}
-
-/// Which way to turn a band's pages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Way {
-    /// To the page after.
-    Next,
-    /// To the page before.
-    Back,
 }
 
 /* API STRUCTURES */
@@ -82,16 +73,12 @@ pub(crate) struct Templates<'a> {
 /* IMPLEMENTATIONS */
 
 impl Picker {
-    /// Turns to another page of `band`, `way` from the one on view.
-    pub(crate) fn turn(&mut self, band: Band, way: Way) {
-        let page = match band {
-            Band::Session => &mut self.sessions,
-            Band::Note => &mut self.notes,
-        };
-        *page = match way {
-            Way::Back => page.saturating_sub(1),
-            Way::Next => *page + 1,
-        };
+    /// Turns to page `page` of `band`.
+    pub(crate) fn turn(&mut self, band: Band, page: usize) {
+        match band {
+            Band::Session => self.sessions = page,
+            Band::Note => self.notes = page,
+        }
     }
 
     /// Adds the picker, offering `templates`, on a `size` screen.
@@ -169,7 +156,8 @@ fn shelve<I>(
             thumbnail(scene, id, (card, &[]), area);
         });
     if pages > 1 {
-        let ways = [Way::Back, Way::Next].map(|way| Id::Turn(band, way));
+        let ways = [page.saturating_sub(1), page + 1];
+        let ways = ways.map(|page| Id::Turn(band, page));
         let at = (x + room.size().0 - PAGER, y + HEAD - 14);
         let ids = (id, ways.map(I::from));
         widget::pager(scene, ids, at, (page, pages));
@@ -249,23 +237,26 @@ mod test {
         let screen = (1620, 2160);
         let next = |picker| {
             let hit = shown(picker, screen, 7);
-            let found = (1300..1600).find_map(|x| {
+            let found = (1300..1600).rev().find_map(|x| {
                 let id = hit(x, 205)?;
-                matches!(id, Id::Turn(_, Way::Next)).then_some(id)
+                matches!(id, Id::Turn(..)).then_some(id)
             });
             (found, hit(600, 500), hit(1000, 500))
         };
         let (turn, first, _) = next(picker);
-        assert_eq!(turn, Some(Id::Turn(Band::Note, Way::Next)));
+        assert_eq!(turn, Some(Id::Turn(Band::Note, 1)));
         assert_eq!(first, Some(Id::Template(doc(1))));
-        picker.turn(Band::Note, Way::Next);
+        picker.turn(Band::Note, 1);
         assert_eq!(next(picker).1, Some(Id::Template(doc(4))));
-        picker.turn(Band::Note, Way::Next);
+        picker.turn(Band::Note, 2);
         let (turn, first, second) = next(picker);
         assert_eq!(first, Some(Id::Template(doc(7))));
-        assert_eq!((turn, second), (None, None), "the last");
-        picker.turn(Band::Note, Way::Back);
-        assert_eq!(next(picker).1, Some(Id::Template(doc(4))));
+        assert_eq!(second, None, "the last");
+        assert_eq!(
+            turn,
+            Some(Id::Turn(Band::Note, 1)),
+            "and back only"
+        );
         let gone = shown(picker, screen, 2);
         assert_eq!(gone(600, 500), Some(Id::Template(doc(1))));
     }

@@ -275,11 +275,15 @@ impl Settings {
     /// the preset is gone.
     pub(crate) fn worn(&self, doc: DocID) -> Option<u16> {
         let worn = *self.profile.uses.get(&doc)?;
+        self.has(worn).then_some(worn)
+    }
+
+    /// Whether there is a preset `id`.
+    pub(crate) fn has(&self, id: u16) -> bool {
         self.profile
             .presets
             .iter()
-            .any(|preset| preset.id == worn)
-            .then_some(worn)
+            .any(|preset| preset.id == id)
     }
 
     /// Has `doc` wear preset `worn`, or what all of its kind share; whether

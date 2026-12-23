@@ -33,6 +33,7 @@ use tiny_skia::Stroke;
 use tiny_skia::Transform;
 
 use std::collections::HashMap;
+use std::iter;
 
 use crate::canvas::note::Layer;
 use crate::canvas::note::Note;
@@ -63,6 +64,12 @@ const LEADING: f32 = 1.25;
 const BESIDE: f32 = 28.0;
 /// How small a quotation may be drawn and its first words still be read.
 const LEGIBLE: f32 = 0.42;
+/// The zooms an image of a part of a document is taken at, if it may, and at
+/// the least.
+const CLOSE: u32 = 200;
+const FAR: u32 = 25;
+/// How many pixels it may have.
+const MOST: i64 = 12_000_000;
 
 /* TYPE ALIASES */
 
@@ -116,6 +123,26 @@ pub(crate) fn screen(pixels: &[u32], size: (i32, i32)) -> Option<Pixmap> {
         .collect();
     let screen = IntSize::from_wh(size.0 as u32, size.1 as u32)?;
     Pixmap::from_vec(bytes, screen)
+}
+
+/// What an image of just `region` of a document, in its space, is seen from,
+/// and its size: as close as `view`, or closer, unless it is large; nothing
+/// if it is too large from however far.
+pub(crate) fn around(
+    region: geom::Rect,
+    view: Viewport,
+) -> Option<(Viewport, (i32, i32))> {
+    let (from, to) = (region.min, region.max);
+    let zoom = view.zoom().max(CLOSE);
+    iter::successors(Some(zoom), |zoom| Some(zoom / 2))
+        .take_while(|zoom| *zoom >= FAR)
+        .map(|zoom| {
+            let view = view.zoomed(zoom, 0);
+            let wide = view.length(to.x - from.x).max(1);
+            let tall = view.length(to.y - from.y).max(1);
+            (view.top(from.y, 0).left(from.x, 0), (wide, tall))
+        })
+        .find(|(_, (w, h))| i64::from(*w) * i64::from(*h) <= MOST)
 }
 
 /// The images the rasters of `tree` show, from the store.

@@ -59,6 +59,7 @@ use crate::canvas::applet::Item;
 use crate::canvas::applet::Things;
 use crate::canvas::focus::Focus;
 use crate::canvas::layout::Layout;
+use crate::canvas::preview;
 use crate::canvas::preview::screen;
 use crate::ports::Ports;
 use crate::ui::flow::Flow;
@@ -143,11 +144,6 @@ const STEP: i64 = 36;
 const BUTTON: i64 = 260;
 /// How many of them there are at most.
 const LINES: usize = 5;
-/// The zooms an answer's image is taken at, if it may, and at the least.
-const CLOSE: u32 = 200;
-const FAR: u32 = 25;
-/// How many pixels an answer's image may have.
-const MOST: i64 = 12_000_000;
 /// How many characters a highlight quotes on either side of its text.
 const CONTEXT: usize = 32;
 
@@ -764,24 +760,7 @@ impl Turns {
                 Inside::Answer { id: turn, .. } => turn == id,
                 _ => false,
             })?;
-        let size = |view: &Viewport| {
-            let (from, to) = (region.min, region.max);
-            (
-                view.length(to.x - from.x).max(1),
-                view.length(to.y - from.y).max(1),
-            )
-        };
-        let zoom = view.zoom().max(CLOSE);
-        let view = iter::successors(Some(zoom), |zoom| Some(zoom / 2))
-            .take_while(|zoom| *zoom >= FAR)
-            .map(|zoom| view.zoomed(zoom, 0))
-            .find(|view| {
-                let (w, h) = size(view);
-                i64::from(w) * i64::from(h) <= MOST
-            })?
-            .top(region.min.y, 0)
-            .left(region.min.x, 0);
-        let (w, h) = size(&view);
+        let (view, (w, h)) = preview::around(region, view)?;
         let mut strip = Strip::new(Area::sized(0, 0, w, h), Class::Page);
         let mut scene = Scene::new();
         self.mark(bubble, &view, &mut scene);

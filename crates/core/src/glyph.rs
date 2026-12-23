@@ -373,13 +373,9 @@ impl Body {
                 .collect(),
             Body::Raster(raster) => vec![Named::File(raster.png)],
             Body::Pdf(pdf) => vec![Named::File(pdf.media)],
-            Body::Epub(epub) => vec![Named::File(epub.media)],
             Body::Backdrop(backdrop) => backdrop.framed().named,
-            Body::Applet(applet) => applet
-                .figures()
-                .into_iter()
-                .map(Named::File)
-                .collect(),
+            Body::Applet(applet) => applet.framed().named,
+            Body::Epub(epub) => epub.framed().named,
             Body::Opaque(opaque) => opaque.named.clone(),
             Body::Portal(_)
             | Body::Highlight(_)

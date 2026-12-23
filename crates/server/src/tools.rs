@@ -171,6 +171,7 @@ impl Tools {
         );
         let done = match name {
             _ if self.job.stopped() => Err(anyhow!("Taken back.")),
+            _ if let Some(why) = extra(name, args) => Err(anyhow!(why)),
             "describe" => self.describe(args),
             "template" => self.template(args),
             "settings" => self.settings(),
@@ -706,6 +707,26 @@ fn shown(part: &Part) -> Value {
     }
 }
 
+/// Why `args` are not what tool `name` takes, if they hold something it does
+/// not list: passed over, that would seem to have been heeded.
+fn extra(name: &str, args: &Value) -> Option<String> {
+    let listed: Value = serde_json::from_str(LISTED).ok()?;
+    let tool = listed["tools"]
+        .as_array()?
+        .iter()
+        .find(|tool| tool["name"] == name)?;
+    let takes = tool["inputSchema"]["properties"].as_object()?;
+    let other = args
+        .as_object()?
+        .keys()
+        .find(|arg| !takes.contains_key(*arg))?;
+    let takes: Vec<&str> = takes.keys().map(String::as_str).collect();
+    Some(format!(
+        "Nothing was done: {name} takes no {other}, only {}.",
+        takes.join(", ")
+    ))
+}
+
 /// The text `args` give as `name`, unless it is blank.
 pub(crate) fn said<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
     args[name]
@@ -1028,6 +1049,23 @@ mod test {
             told.ends_with("- one the server never had"),
             "{told}"
         );
+    }
+
+    #[test]
+    fn a_tool_refuses_what_it_does_not_take() {
+        let (_dir, tools) = tools();
+        [
+            ("describe", json!({ "doc": "x", "author": "Ann Writer" })),
+            ("read", json!({ "doc": "x", "page": 3 })),
+            ("list", json!({ "query": "rivers" })),
+        ]
+        .into_iter()
+        .for_each(|(name, args)| {
+            let (told, failed) = used(&tools, name, args);
+            assert!(failed && told.contains("Nothing was done"), "{told}");
+        });
+        let (told, failed) = used(&tools, "list", json!({ "from": 1 }));
+        assert!(!failed, "{told}");
     }
 
     #[test]

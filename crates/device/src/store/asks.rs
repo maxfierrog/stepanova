@@ -46,8 +46,8 @@ pub(super) const ASKING: &str = "asking";
 const CANCELLING: &str = "cancelling";
 const MINUTE: Duration = Duration::from_secs(60);
 /// For how many minutes after a routine is due its answer is looked for each
-/// minute: about as long as the agent takes.
-const ANSWERED: u16 = 10;
+/// minute: as long as the agent may take.
+const ANSWERED: u16 = 30;
 /// How many minutes ahead of its being due it is thought of.
 const AHEAD: u16 = 15;
 
@@ -182,18 +182,22 @@ impl Store {
         self.settle_asks(doc, &turns)
     }
 
-    /// Stores `objects`, held for the question under `ticket` while it
-    /// awaits its answer.
+    /// Holds the `figures` of the answer to the question under `ticket` while
+    /// it awaits that, those the store lacked being `objects`.
     pub(crate) fn hold(
         &mut self,
         ticket: Hash,
+        figures: &[Hash],
         objects: &[Vec<u8>],
     ) -> Result<()> {
-        let names = objects
+        let names: Vec<Sourced> = figures
             .iter()
-            .map(|bytes| Ok((None, Named::File(self.objects.put(bytes)?))))
-            .collect::<Result<Vec<Sourced>>>()?;
+            .map(|figure| (None, Named::File(*figure)))
+            .collect();
         self.guard(Why::Asked(ticket), names);
+        objects
+            .iter()
+            .try_for_each(|bytes| self.objects.put(bytes).map(drop))?;
         Ok(())
     }
 

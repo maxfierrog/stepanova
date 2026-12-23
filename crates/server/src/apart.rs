@@ -8,17 +8,21 @@
 //! again for one [`Task`].
 
 use std::env;
+use std::fs;
+use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Read;
 use std::io::Write;
 use std::io::stdin;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
 use std::process::exit;
+use std::sync::OnceLock;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
@@ -34,6 +38,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::family::Family;
+use crate::log;
 use crate::opener;
 use crate::sketch;
 use crate::sketch::Script;
@@ -56,6 +61,8 @@ const BOOK: &str = "book";
 /// Where Linux keeps the program running, even once another was installed in
 /// its place, or none.
 const ITSELF: &str = "/proc/self/exe";
+/// The copy of this program, once [`settle`] has made it.
+static COPY: OnceLock<PathBuf> = OnceLock::new();
 
 /* TYPE ALIASES */
 
@@ -116,6 +123,27 @@ impl Task {
     }
 }
 
+/// Has what is run apart from now on be a copy of this program in `dir`, but
+/// on Linux, which keeps the program running: another installed in its place
+/// may answer otherwise.
+pub fn settle(dir: &Path) {
+    let path = dir.join("apart");
+    let copied = || {
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {},
+        }
+        fs::copy(env::current_exe()?, &path)
+    };
+    if cfg!(target_os = "linux") {
+        return;
+    }
+    match copied() {
+        Ok(_) => drop(COPY.set(path)),
+        Err(e) => log(format_args!("no copy of the program: {e}")),
+    }
+}
+
 impl Aide {
     /// The program `command` runs, given `given` before it is asked.
     pub(crate) fn new(
@@ -141,9 +169,10 @@ impl Aide {
         if env::var_os(APART).is_some() {
             bail!("It is apart already.");
         }
-        let program = match cfg!(target_os = "linux") {
-            true => PathBuf::from(ITSELF),
-            false => env::current_exe()?,
+        let program = match (cfg!(target_os = "linux"), COPY.get()) {
+            (true, _) => PathBuf::from(ITSELF),
+            (false, Some(copy)) => copy.clone(),
+            (false, None) => env::current_exe()?,
         };
         let mut command = Command::new(program);
         command.env_clear().env(APART, "1");
@@ -165,7 +194,8 @@ impl Aide {
     /// ends, or takes more than it may and is ended.
     pub(crate) fn ask(&mut self, question: &Value) -> Result<Value> {
         let mut running = match self.running.take() {
-            None => Running::of(&mut self.command, &self.given)?,
+            None => Running::of(&mut self.command, &self.given)
+                .inspect_err(|e| log(format_args!("not started: {e:#}")))?,
             Some(running) => running,
         };
         let answer = running.ask(question, self.limits)?;

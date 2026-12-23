@@ -832,7 +832,7 @@ impl Doc {
             let sent = at != id
                 && matches!(&node.body, Body::Turn(turn) if turn.frozen());
             let opaque = matches!(node.body, Body::Opaque(_));
-            if linked || opaque || (sent && !self.lax) {
+            if linked || ((opaque || sent) && !self.lax) {
                 return true;
             }
             if at == GlyphID::ROOT {
@@ -1090,6 +1090,9 @@ fn placed(body: &Body, (parent, host): (GlyphID, &Body)) -> bool {
     let Body::Highlight(highlight) = body else {
         return true;
     };
+    if matches!(host, Body::Opaque(_)) {
+        return true;
+    }
     let quads = &highlight.span.quads;
     if matches!(host, Body::Turn(turn) if matches!(**turn, Turn::Reply { .. }))
     {
@@ -1466,6 +1469,32 @@ pub(crate) mod test {
         assert!(doc.kids(GlyphID::ROOT).is_empty());
         doc.apply(&redo).unwrap();
         assert_eq!(doc.kids(GlyphID::page(2)).len(), 2);
+    }
+
+    #[test]
+    fn what_stands_on_an_opaque_glyph_loads_with_it() {
+        let strange = Body::Opaque(Box::new(Opaque {
+            named: Vec::new(),
+            bytes: vec![1],
+            kind: 99,
+        }));
+        let kids = [
+            Body::Stroke(stroke(&[(0, 0, 0)])),
+            Body::Highlight(highlight()),
+        ]
+        .map(|body| Tree::leaf(GlyphID(2), body));
+        kids.into_iter().for_each(|kid| {
+            let host = |id| Tree {
+                kids: vec![kid.clone()],
+                ..Tree::leaf(id, strange.clone())
+            };
+            let under = Tree {
+                kids: vec![host(GlyphID(1))],
+                ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+            };
+            assert!(Doc::from(host(GlyphID::ROOT), 10).is_ok());
+            assert!(Doc::from(under, 10).is_ok());
+        });
     }
 
     #[test]

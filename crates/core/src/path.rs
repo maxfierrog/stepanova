@@ -126,7 +126,12 @@ pub fn under(entries: &[Heading], at: u32) -> Option<usize> {
             .at
             .is_some_and(|from| from <= at)
     };
-    entries.iter().rposition(begun)
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| begun(entry))
+        .max_by_key(|(_, entry)| entry.at)
+        .map(|(n, _)| n)
 }
 
 record!(Path { doc, chain, sel } ext);
@@ -210,6 +215,18 @@ mod test {
 
     use crate::geom::Point;
     use crate::geom::Sp;
+
+    #[test]
+    fn a_place_is_under_the_last_entry_before_it_however_they_are_listed() {
+        let entry = |at| Heading {
+            title: String::new(),
+            at: Some(at),
+            depth: 0,
+        };
+        let entries = [0, 100, 5_000, 20].map(entry);
+        let found = [0, 50, 100, 6_000].map(|at| under(&entries, at));
+        assert_eq!(found, [Some(0), Some(3), Some(1), Some(2)]);
+    }
 
     #[test]
     fn spans_round_trip_and_refuse_reversed_ranges() {

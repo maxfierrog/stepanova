@@ -27,6 +27,9 @@ use crate::version::Stamp;
 
 /* CONSTANTS */
 
+/// What earlier builds called a session in the title they gave it.
+const SESSION: &str = "AI session";
+
 const HIDDEN: u16 = 2;
 const LOCKED: u16 = 4;
 const MINTS: u16 = 10;
@@ -300,9 +303,9 @@ impl Sent {
 /// Whether nobody gave a document its `title`: it is blank, or only says what
 /// the document is and the day it was made.
 pub fn unnamed(title: &str) -> bool {
-    let made = |root: &Root| {
+    let made = |name: &&str| {
         let day = title
-            .strip_prefix(root.name())?
+            .strip_prefix(name)?
             .strip_prefix(", ")?;
         let mut parts = day.split(' ');
         let (day, month) = (parts.next()?, parts.next()?);
@@ -315,9 +318,9 @@ pub fn unnamed(title: &str) -> bool {
         (day && parts.next().is_none()).then_some(())
     };
     title.is_empty()
-        || [Root::Session, Root::Canvas]
+        || [Root::Session.name(), Root::Canvas.name(), SESSION]
             .iter()
-            .any(|root| made(root).is_some())
+            .any(|name| made(name).is_some())
 }
 
 impl Root {
@@ -742,6 +745,10 @@ mod test {
                 .all(|title| unnamed(title))
         );
         assert!(unnamed("") && Fact::Title("AIS, 23 Dec 2026".into()).blank());
+        assert!(
+            unnamed("AI session, 21 Dec 2026"),
+            "of an earlier build"
+        );
         let named = [
             "Rivers, 23 Dec 2026",
             "AIS, 23 Dec 2026 on rivers",

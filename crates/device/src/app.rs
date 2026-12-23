@@ -232,8 +232,8 @@ pub(crate) struct App {
     late: Vec<News>,
     /// Whether a bubble on it shows how things were, until then too.
     behind: bool,
-    /// Where and when a tap last changed what another would take back.
-    flipped: Option<(Point, Instant)>,
+    /// Where and when a tap last did something, and what was there then.
+    tapped: Option<(Point, Instant, Scene<Id>)>,
     picker: Picker,
     /// Until when a finger on the screen is taken to be doing something.
     touched: Option<Instant>,
@@ -320,7 +320,7 @@ impl App {
             picker: Picker::default(),
             late: Vec::new(),
             behind: false,
-            flipped: None,
+            tapped: None,
             touched: None,
             asleep: None,
             awaited: None,
@@ -578,6 +578,7 @@ impl App {
             self.guard.code = code;
             self.ports.passcode(code);
         }
+        self.tapped = Some((at, clock::instant(), self.view()));
         self.lock = None;
         takeover::seal(false);
         Some((self.area(), Class::Page))
@@ -612,6 +613,7 @@ impl App {
         light::set(self.chosen().lamp.level());
         self.tuned = Some(clock::instant());
         self.read();
+        self.ports.sync();
         self.seek = clock::instant();
         self.turned(self.felt);
         Some((self.area(), Class::Page))
@@ -667,6 +669,12 @@ impl App {
         }
         if self.lock.is_some() && person {
             return self.locked(&report);
+        }
+        if let Report::Input(Event::Tap(at)) | Report::Pen(Pen::Tap(at)) =
+            &report
+            && self.twice(*at)
+        {
+            return None;
         }
         if self.shelf.undoable() && self.moves(&report) {
             self.forget();
@@ -1011,23 +1019,30 @@ impl App {
         None
     }
 
-    /// A finger tapping at `at`: nothing, if that would only take back what
-    /// a tap there just did, as the screen has yet to show it.
+    /// A finger tapping at `at`.
     fn tap(&mut self, at: Point) -> Damage {
-        let id = self.hit(at)?;
-        let again = |(then, since): (Point, Instant)| {
-            clock::instant() < since + TWICE.0 && at.gap(then) <= TWICE.1
-        };
-        let flipped = self.flipped.take();
-        if !flips(id) {
-            return self.touch(id);
-        }
-        if flipped.is_some_and(again) {
-            return None;
-        }
+        let scene = self.view();
+        let id = scene.hit(at)?;
         let damage = self.touch(id);
-        self.flipped = Some((at, clock::instant()));
+        self.tapped = Some((at, clock::instant(), scene));
         damage
+    }
+
+    /// Whether a tap at `at` is the second of one made twice, by a finger
+    /// that could not mean it, as the screen has yet to show what the first
+    /// did: it would act on what that put there, or take it back.
+    fn twice(&self, at: Point) -> bool {
+        let Some((then, since, seen)) = &self.tapped else {
+            return false;
+        };
+        if clock::instant() >= *since + TWICE.0 || at.gap(*then) > TWICE.1 {
+            return false;
+        }
+        self.hit(at).is_some_and(|id| {
+            let was = seen.hit(at);
+            let runs = runs(id) && was.is_some_and(runs);
+            flips(id) || (was != Some(id) && !runs)
+        })
     }
 
     /// Does what `id`, tapped, is for.
@@ -1051,6 +1066,11 @@ impl App {
                 None
             },
             Id::Canvas(id) => {
+                if let desk::Id::State(..) = id {
+                    let things = self.things_of(&self.desk.asks_of());
+                    self.desk.learn(things);
+                    self.desk.arrange();
+                }
                 let trace = self.desk.trace(self.size.0);
                 let outcome = self
                     .desk
@@ -2216,9 +2236,10 @@ impl App {
             },
         };
         let head = to.version.filter(|head| {
-            !self
-                .desk
-                .stands(*head, &to, &self.ports)
+            self.desk.sheet.shows(Some(*head))
+                || !self
+                    .desk
+                    .stands(*head, &to, &self.ports)
         });
         let version =
             head.and_then(|head| Some((head, self.ports.version(head)?)));
@@ -2641,17 +2662,40 @@ fn exit(report: &Report) -> bool {
     }
 }
 
+/// Whether `id` is tapped several times in a row, though each tap has it
+/// name something else: the page of a list to turn to.
+fn runs(id: Id) -> bool {
+    matches!(
+        id,
+        Id::Canvas(desk::Id::Destinations(destinations::Id::Turn(_)))
+            | Id::Pane(panes::Id::Wifi(wifi::Id::More(_)))
+            | Id::Library(shelf::Id::Screen(_))
+            | Id::Picker(picker::Id::Turn(..))
+            | Id::Pane(panes::Id::Jobs(_))
+    )
+}
+
 /// Whether a tap where `id` is changes what another there takes back.
 fn flips(id: Id) -> bool {
     matches!(
         id,
-        Id::Canvas(desk::Id::Panel(panels::Id::Prompt) | desk::Id::State(..))
+        Id::Canvas(
+            desk::Id::Panel(panels::Id::Prompt)
+                | desk::Id::State(..)
+                | desk::Id::Editor(editor::Id::Drop)
+        ) | Id::Pane(
+            panes::Id::Bin(_)
+                | panes::Id::History(history::Id::Change(_) | history::Id::All)
+        )
     )
 }
 
 #[cfg(test)]
 mod test {
+    mod leads;
+    mod pages;
     mod person;
+    mod twice;
 
     use super::*;
 
@@ -2920,7 +2964,7 @@ mod test {
     fn tap(app: &mut App, id: impl Into<Id>) -> Point {
         let id = id.into();
         let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
-        app.flipped = None;
+        app.tapped = None;
         act(app, Report::Pen(Pen::Tap(at)));
         at
     }
@@ -5679,8 +5723,8 @@ mod test {
     /// Taps at `at`, where a tap just did something, as soon after it as a
     /// finger does, however long the test took over it.
     fn again(app: &mut App, at: Point) {
-        let (there, _) = app.flipped.unwrap();
-        app.flipped = Some((there, clock::instant()));
+        let (there, _, seen) = app.tapped.take().unwrap();
+        app.tapped = Some((there, clock::instant(), seen));
         act(app, Report::Pen(Pen::Tap(at)));
     }
 

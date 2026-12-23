@@ -6,7 +6,14 @@
 //! may have changed since they were written: it is still as one of them if
 //! it has what is that one's own and nothing that is only the others'. To
 //! make it as another is to put that one's own in the place of those, and
-//! to leave alone all that none of them brought.
+//! to leave alone all that none of them brought. A thing of theirs that was
+//! itself changed since is known by what makes it `kin` to what it was, and
+//! stays as it was changed.
+
+/* TYPE ALIASES */
+
+/// Whether one thing is another, changed.
+type Kin<T> = fn(&T, &T) -> bool;
 
 /* API STRUCTURES */
 
@@ -17,15 +24,17 @@ pub struct Graft<'a, T> {
     /// they share come before it.
     own: Vec<Vec<(usize, &'a T)>>,
     lists: Vec<&'a [T]>,
+    kin: Kin<T>,
 }
 
 /* IMPLEMENTATIONS */
 
 impl<'a, T: Clone + PartialEq> Graft<'a, T> {
-    /// That of `lists`; nothing if they differ only as wholes: where one has
+    /// That of `lists`, of things that are the same one, changed, if they
+    /// are `kin`; nothing if they differ only as wholes: where one has
     /// a thing twice, or what they share stands in another order, or they
     /// have nothing of their own.
-    pub fn new(lists: Vec<&'a [T]>) -> Option<Self> {
+    pub fn new(lists: Vec<&'a [T]>, kin: Kin<T>) -> Option<Self> {
         let shares = |thing: &T| {
             lists
                 .iter()
@@ -61,7 +70,7 @@ impl<'a, T: Clone + PartialEq> Graft<'a, T> {
         let differ = own
             .iter()
             .any(|own| !own.is_empty());
-        (alike && differ && !twice).then_some(Graft { own, lists })
+        (alike && differ && !twice).then_some(Graft { own, lists, kin })
     }
 
     /// What list `n` has of its own.
@@ -75,6 +84,7 @@ impl<'a, T: Clone + PartialEq> Graft<'a, T> {
     /// Whether `now` is as each of the lists: those it has all of, or, if
     /// there is none, those it has some of.
     pub fn stands(&self, now: &[T]) -> Vec<bool> {
+        let now = self.known(now);
         let has = |thing: &&T| now.contains(thing);
         let clear = |n: usize| {
             !now.iter()
@@ -103,9 +113,16 @@ impl<'a, T: Clone + PartialEq> Graft<'a, T> {
     /// others stood, or else where they stand in it. Never empty, if the
     /// list is not.
     pub fn moved(&self, to: usize, now: &[T]) -> Vec<T> {
+        let known = self.known(now);
+        let changed = |thing: T| {
+            let at = known
+                .iter()
+                .position(|one| *one == thing);
+            at.map_or(thing, |at| now[at].clone())
+        };
         let made: Vec<T> = self.own[to]
             .iter()
-            .fold(now.to_vec(), |mut all, (gap, thing)| {
+            .fold(known.clone(), |mut all, (gap, thing)| {
                 if !all.contains(thing) {
                     let at = self.place(to, (*gap, thing), &all);
                     all.insert(at, (*thing).clone());
@@ -114,11 +131,49 @@ impl<'a, T: Clone + PartialEq> Graft<'a, T> {
             })
             .into_iter()
             .filter(|thing| !self.only_others(to, thing))
+            .map(changed)
             .collect();
         match made.is_empty() {
             true => self.lists[to].to_vec(),
             false => made,
         }
+    }
+
+    /// The things of `now` as the lists have them: each that none of them
+    /// has, as the only one it is kin to, if `now` lacks that.
+    fn known(&self, now: &[T]) -> Vec<T> {
+        let theirs = self
+            .lists
+            .iter()
+            .copied()
+            .flatten()
+            .fold(Vec::new(), |mut all: Vec<&T>, thing| {
+                if !all.contains(&thing) {
+                    all.push(thing);
+                }
+                all
+            });
+        now.iter()
+            .enumerate()
+            .map(|(n, thing)| {
+                let mut kin = theirs
+                    .iter()
+                    .filter(|one| (self.kin)(one, thing));
+                let only = kin
+                    .next()
+                    .filter(|_| kin.next().is_none());
+                let taken = |one: &T| {
+                    now.contains(one)
+                        || now[..n]
+                            .iter()
+                            .any(|other| (self.kin)(one, other))
+                };
+                match only {
+                    Some(one) if !taken(one) => (*one).clone(),
+                    _ => thing.clone(),
+                }
+            })
+            .collect()
     }
 
     /// Whether some of the lists have `thing`, but not list `n`.
@@ -194,6 +249,11 @@ mod test {
     use proptest::sample::subsequence;
     use proptest::strategy::Strategy;
 
+    /// Whether two things are one, changed: a digit is any other.
+    fn kin(one: &char, two: &char) -> bool {
+        one == two || (one.is_ascii_digit() && two.is_ascii_digit())
+    }
+
     /// What the lists `lists`, a letter for each thing, make of `now`: which
     /// it is as, and what it is made as each.
     fn made(lists: &[&str], now: &str) -> (Vec<bool>, Vec<String>) {
@@ -207,7 +267,7 @@ mod test {
             .collect();
         let now: Vec<char> = now.chars().collect();
         let count = lists.len();
-        let graft = Graft::new(lists).unwrap();
+        let graft = Graft::new(lists, kin).unwrap();
         let moved = (0..count)
             .map(|to| {
                 graft
@@ -272,6 +332,16 @@ mod test {
             ),
             (&["a", "aN"], "N", [false, true], ["a", "N"]),
             (&["abc", "c"], "c", [false, true], ["abc", "c"]),
+            (&["a", "a1"], "a2", [false, true], ["a", "a2"]),
+            (&["a1", "a"], "a2", [true, false], ["a2", "a"]),
+            (&["1b", "1"], "2x", [false, true], ["2bx", "2x"]),
+            (
+                &["a1", "a2"],
+                "a3",
+                [false, false],
+                ["a13", "a23"],
+            ),
+            (&["a", "a1"], "a12", [false, true], ["a2", "a12"]),
         ];
         cases
             .into_iter()
@@ -286,7 +356,7 @@ mod test {
         let of = |one: &str, two: &str| {
             let [one, two] = [one, two].map(|list| list.chars().collect());
             let (one, two): (Vec<char>, Vec<char>) = (one, two);
-            Graft::new(vec![&one[..], &two[..]]).is_some()
+            Graft::new(vec![&one[..], &two[..]], char::eq).is_some()
         };
         assert!(of("ab", "abc"));
         assert!(!of("ab", "ba"), "in another order");
@@ -321,7 +391,7 @@ mod test {
         fn a_change_is_made_and_taken_back_whatever_was_put_in(
             (one, two, now) in changed(),
         ) {
-            let Some(graft) = Graft::new(vec![&one, &two]) else {
+            let Some(graft) = Graft::new(vec![&one, &two], u8::eq) else {
                 return Ok(());
             };
             let sorted = |mut list: Vec<u8>| {

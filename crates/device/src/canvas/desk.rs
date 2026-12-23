@@ -369,6 +369,7 @@ impl Desk {
         if self.buffer.forget(docs) {
             ports.buffer(self.buffer.kept());
         }
+        self.trail.forget(docs);
     }
 
     /// Applies a tap on the note's widgets, on a `size` screen.
@@ -416,7 +417,7 @@ impl Desk {
                 Outcome::Drawn(self.panel(again, ports, size))
             },
             Id::Destinations(id) => self.sheet.lead(id),
-            Id::Lead(goal) => self.sheet.follow(goal),
+            Id::Lead(goal) => self.sheet.follow(goal, size),
             Id::Type(id) => {
                 self.sheet.dial(id);
                 Outcome::Drawn(None)
@@ -1673,12 +1674,19 @@ impl Desk {
     /// screen is told, as the pen writes by it.
     pub(crate) fn retrace(&mut self, trace: &Trace, wide: i32) {
         let view = match self.sheet.beneath() {
-            _ if trace.to.part.is_some() => self.sheet.note.view(),
             Paper::Book(_) | Paper::Session(_) => {
                 trace.view.across(trace.wide, wide)
             },
             Paper::Note(_) => trace.view,
         };
+        if trace.to.part.is_some() {
+            let (now, page) = (self.sheet.note.view(), self.sheet.paging());
+            self.sheet.look(view);
+            if self.sheet.paging() != page {
+                self.sheet.look(now);
+            }
+            return;
+        }
         self.sheet.look(view);
     }
 

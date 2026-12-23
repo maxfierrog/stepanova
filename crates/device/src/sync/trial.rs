@@ -9,6 +9,7 @@
 
 mod life;
 mod upgrade;
+mod waits;
 
 use std::cmp::Ordering as Order;
 use std::collections::BTreeMap;

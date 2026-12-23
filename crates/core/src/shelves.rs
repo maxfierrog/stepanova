@@ -8,6 +8,8 @@
 //! is called by its spot: 1 for the whole, and for the parts of spot n, 2n
 //! and 2n + 1.
 
+use std::collections::HashSet;
+
 use crate::codec::Decode;
 use crate::codec::Encode;
 use crate::codec::Error;
@@ -192,6 +194,20 @@ impl Page {
         }
     }
 
+    /// Whether `other` is this page, arranged otherwise: its sections show
+    /// the same documents, however large and in whatever order they are.
+    pub fn kin(&self, other: &Page) -> bool {
+        let shown = |page: &Page| -> HashSet<Filter> {
+            [false, true]
+                .into_iter()
+                .filter_map(|sideways| page.own(sideways))
+                .flat_map(Shelves::filters)
+                .cloned()
+                .collect()
+        };
+        shown(self) == shown(other)
+    }
+
     /// The page divided as `shelves` with the screen `sideways`, or
     /// upright, and the other way as it was.
     pub fn with(self, sideways: bool, shelves: Shelves) -> Self {
@@ -231,6 +247,16 @@ impl Shelves {
                     _ => &mut split.second,
                 }),
             })
+    }
+
+    /// Which documents its sections show, in order.
+    fn filters(&self) -> Vec<&Filter> {
+        match self {
+            Shelves::Section(section) => vec![&section.filter],
+            Shelves::Split(split) => {
+                [split.first.filters(), split.second.filters()].concat()
+            },
+        }
     }
 
     /// The titles of its sections, in order.

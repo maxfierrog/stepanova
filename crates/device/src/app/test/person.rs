@@ -340,7 +340,7 @@ impl Person {
             .push(format!("taps {id:?}"));
         let was = self.tree();
         self.act([Event::Tap(self.on(at)).into()]);
-        self.app.flipped = None;
+        self.app.tapped = None;
         self.tree() != was
     }
 

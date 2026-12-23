@@ -6,6 +6,11 @@
 //! put away or a turned screen leave neither blank room nor a drag that does
 //! nothing.
 
+/* CONSTANTS */
+
+/// How far a finger goes up or down at the least to scroll a list.
+const LEAST: i32 = 24;
+
 /* API STRUCTURES */
 
 /// How many rows a list is scrolled past.
@@ -47,6 +52,9 @@ impl Scroll {
 /// The rows of `height` pixels a drag of `dy` pixels down scrolls a list:
 /// as many as it nearly covers, at least one, down the list if it went up.
 pub(crate) fn rows(dy: i32, height: i32) -> i32 {
+    if dy.abs() < LEAST {
+        return 0;
+    }
     let rows = ((dy.abs() + height / 2) / height).max(1);
     if dy < 0 { rows } else { -rows }
 }
@@ -84,6 +92,14 @@ pub(crate) fn page<T>(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn a_drag_straight_across_scrolls_nothing() {
+        [-LEAST + 1, 0, LEAST - 1]
+            .into_iter()
+            .for_each(|dy| assert_eq!(rows(dy, 60), 0, "{dy}"));
+        assert_eq!([rows(-LEAST, 60), rows(LEAST, 60)], [1, -1]);
+    }
 
     #[test]
     fn a_drag_goes_on_from_what_shows_whatever_the_list_has_become() {

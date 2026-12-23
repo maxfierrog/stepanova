@@ -297,9 +297,18 @@ fn lines(list: Node, path: &str, depth: u8, out: &mut Vec<Entry>) {
         if let (Some(label), Some(href)) = (label, href) {
             enter(words(label), resolve(path, href), depth, out);
         }
+        let mut under = Vec::new();
         if let (Some(list), true) = (named("ol"), depth < DEPTH) {
-            lines(list, path, depth + 1, out);
+            lines(list, path, depth + 1, &mut under);
         }
+        let first = under
+            .first()
+            .map(|entry: &Entry| entry.to.clone());
+        if let (None, Some(name), Some(to)) = (label, named("span"), first) {
+            enter(words(name), to, depth, out);
+        }
+        let room = ENTRIES.saturating_sub(out.len());
+        out.extend(under.into_iter().take(room));
     });
 }
 

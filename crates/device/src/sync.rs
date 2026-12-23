@@ -85,6 +85,7 @@ use crate::import::Facts;
 use crate::os::clock::stamp;
 use crate::os::log::say;
 use crate::os::map::map;
+use crate::os::net::FULL;
 use crate::os::net::Failing;
 use crate::os::net::Key;
 use crate::os::net::PARTED;
@@ -139,8 +140,6 @@ const OFFERS: usize = 8;
 /// What follows the title of a document written on two tablets, where what
 /// was written on the other is kept as one of its own.
 const OTHER: &str = "(other copy)";
-/// The status a server out of room answers with.
-const FULL: u16 = 507;
 const LONGEST: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_secs(15 * 60);
 const RETRY: Duration = Duration::from_secs(5);
@@ -215,7 +214,8 @@ struct Left {
 }
 
 /// What a pull has yet to take in, by document, and the first failure of
-/// what it did that has it pulled again.
+/// what it did that has it pulled again; nothing, outside of one.
+#[derive(Default)]
 struct Rest {
     docs: BTreeMap<DocID, Latest>,
     late: Option<Error>,
@@ -407,11 +407,16 @@ impl Mirror {
     /// Runs the thread, and again, ever more slowly, after a pass that panics.
     fn survive(&self) {
         let mut wait = RETRY;
+        let mut since = Instant::now();
         let run = || AssertUnwindSafe(|| self.run());
         while let Err(panic) = panic::catch_unwind(run()) {
             self.panicked(&*panic);
+            if since.elapsed() > LONGEST {
+                wait = RETRY;
+            }
             thread::sleep(wait);
             wait = (wait * 2).min(LONGEST);
+            since = Instant::now();
         }
     }
 
@@ -502,38 +507,42 @@ impl Mirror {
         }
     }
 
-    /// One pass over the server, in phases: a hello; what the server has yet
-    /// to take, but for deletions; the documents the store wants back; the
+    /// One pass over the server, in phases: a hello; what the server has yet to
+    /// take, but for deletions; the documents the store wants back; the
     /// questions it lists that `pace` says are due, taken back, then asked;
-    /// then the deletions; and a pull. Only the documents and the questions,
-    /// if `command` is but to look, unless the device starts over with the
-    /// server. What the server refuses for good, and lists of questions that
-    /// cannot be read, are logged and passed over; what it cannot do for now
-    /// is to be tried again, each document on its own. Once done, it says what
-    /// is stuck, or, if the store owes the server nothing, that all is synced,
-    /// with the server's identity; if anything is owed still, or changed
-    /// meanwhile, it says neither. Fails, for the whole pass to be tried
-    /// again, if the server or the store cannot be reached or understood, or
-    /// stops answering midway.
+    /// then the deletions; a pull; and what that has the store want or ask.
+    /// Only the documents and the questions, if `command` is but to look,
+    /// unless the device starts over with the server. What the server refuses
+    /// for good, and lists of questions that cannot be read, are logged and
+    /// passed over; what it cannot do for now is to be tried again, each
+    /// document on its own. Once done, it says what is stuck, or, if the store
+    /// owes the server nothing, that all is synced, with the server's identity;
+    /// if anything is owed still, or changed meanwhile, it says neither. Fails,
+    /// for the whole pass to be tried again, if the server or the store cannot
+    /// be reached or understood, or stops answering midway.
     fn pass(&self, command: Command, pace: &mut Pace) -> Result<Left> {
         let (theirs, anew) = self.begin()?;
         let whole = anew || command == Command::Sync;
         let mut left = Left::default();
+        let mut rest = Rest::default();
         if whole {
-            self.sent(&mut left)?;
+            for owed in self.pushed()? {
+                self.settle(owed, &mut left)?;
+                let called = self.called().is_some();
+                self.tend(called, &mut rest, pace, &mut left)?;
+            }
         }
-        self.fetches(&mut left)?;
-        tolerate(self.audit(&mut left), "documents unloaded")?;
-        tolerate(self.questions(pace, &mut left), "questions")?;
+        self.tend(true, &mut rest, pace, &mut left)?;
         if whole {
             self.deleted(&mut left)?;
             let pulled = self.pull(pace, &mut left);
             left.noted(None, pulled)?;
             tolerate(self.strays(), "versions linked")?;
+            self.tend(true, &mut rest, pace, &mut left)?;
         }
         self.tell(match left.why.clone() {
             Some((doc, why)) => News::Stuck(doc, why),
-            None if left.waits || !self.owed()?.is_empty() => News::Rested,
+            None if left.waits || self.owes()? => News::Rested,
             None => News::Synced(self.remote.key(), Box::new(theirs)),
         });
         Ok(left)
@@ -619,6 +628,26 @@ impl Mirror {
         self.need(why, |store| Ok(store.owed()))
     }
 
+    /// The same, but for deletions, with a version of how the tablet is set
+    /// now.
+    fn pushed(&self) -> Result<Vec<Owed>> {
+        let why = "The store cannot say what it owes.";
+        let mut owed = self.need(why, |store| {
+            store.recorded();
+            Ok(store.owed())
+        })?;
+        owed.retain(|owed| !matches!(owed, Owed::Deletion(_)));
+        Ok(owed)
+    }
+
+    /// Whether there is any, or will be once the settings are left alone.
+    fn owes(&self) -> Result<bool> {
+        let why = "The store cannot say what it owes.";
+        self.need(why, |store| {
+            Ok(store.settling() || !store.owed().is_empty())
+        })
+    }
+
     /// Tells the app the server said hello as one this build can talk to: it
     /// is in reach, unless it has refused the device, which only a pass going
     /// through belies.
@@ -641,8 +670,9 @@ impl Mirror {
     }
 
     /// Tells the app what a pass that failed with `e` says: whether the
-    /// server is out of reach, cannot be talked to, or refuses the device; or
-    /// whether the network answers in its place.
+    /// server is out of reach, cannot be talked to, or refuses the device;
+    /// whether the network answers in its place; or what else stands in the
+    /// way, as a server that is out of room.
     fn fell(&self, e: &Error) {
         let refused = e
             .downcast_ref::<Refused>()
@@ -653,7 +683,7 @@ impl Mirror {
             (Some(refused), _) => Reach::Refused(refused.why.clone()),
             (_, Some(Unheard(why))) => Reach::Unheard(why.clone()),
             _ if lost(e) => Reach::Down,
-            _ => return,
+            _ => return self.tell(News::Stuck(None, told(e))),
         };
         self.reach(reach);
     }
@@ -669,12 +699,18 @@ impl Mirror {
     }
 
     /// Sends the server all it has yet to take, but for deletions, as far as
-    /// it takes it, noting in `left` what it does not.
-    fn sent(&self, left: &mut Left) -> Result<()> {
-        self.owed()?
+    /// it takes it, noting in `left` what it does not. What `rest` has of a
+    /// document goes in before it is pushed: after, it would be older than
+    /// what the server then holds, and undo a change just sent.
+    fn sent(&self, rest: &mut Rest, left: &mut Left) -> Result<()> {
+        self.pushed()?
             .into_iter()
-            .filter(|owed| !matches!(owed, Owed::Deletion(_)))
-            .try_for_each(|owed| self.settle(owed, left))
+            .try_for_each(|owed| {
+                let doc = owed.doc();
+                let known = doc.and_then(|doc| rest.docs.remove_entry(&doc));
+                known.map_or(Ok(()), |known| self.admit(known, rest, left))?;
+                self.settle(owed, left)
+            })
     }
 
     /// Tells the server of the deletions it has yet to take, as
@@ -697,13 +733,73 @@ impl Mirror {
         left.noted(owed.doc(), done)
     }
 
+    /// Does what a person waits for: fetches the documents the store wants
+    /// back, and sees to those unloaded, if the app `called` for that; and
+    /// asks the questions due, as [`Mirror::questions`] says.
+    fn tend(
+        &self,
+        called: bool,
+        rest: &mut Rest,
+        pace: &mut Pace,
+        left: &mut Left,
+    ) -> Result<()> {
+        if called {
+            self.fetches(left)?;
+            tolerate(self.audit(left), "documents unloaded")?;
+        }
+        tolerate(self.questions(rest, pace, left), "questions").map(drop)
+    }
+
+    /// Has the store know the version that the server is at of each document
+    /// it wants back, as another tablet may have written in it since the news
+    /// was last read. Returns those documents.
+    fn sought_back(&self, left: &mut Left) -> Result<Vec<Wanted>> {
+        let list = || self.ask(Store::wanted);
+        let wanted = list()?.unwrap_or_default();
+        let mut newer = false;
+        for wanted in wanted
+            .iter()
+            .filter(|wanted| !wanted.worn)
+        {
+            let known = wanted.latest;
+            let line = Line::Content(wanted.doc);
+            let latest = self
+                .latest(line)?
+                .map(|(latest, _)| latest)
+                .filter(|latest| Some(*latest) != known);
+            let Some((latest, known)) = latest.zip(known) else {
+                continue;
+            };
+            if !self.passed(line, (latest, None), known)? {
+                continue;
+            }
+            let latest = Latest {
+                head: Some(latest),
+                ..Latest::default()
+            };
+            let meta = self.take(wanted.doc, latest, left)?;
+            self.filed(wanted.doc, meta);
+            newer = true;
+        }
+        match newer {
+            true => Ok(list()?.unwrap_or_default()),
+            false => Ok(wanted),
+        }
+    }
+
     /// Fetches every document the store wants back, and tells the app how
     /// each went. One the server cannot send for now is tried again; one it
     /// refuses, or does not have, is wanted no longer.
     fn fetches(&self, left: &mut Left) -> Result<()> {
-        let wanted = self
-            .ask(Store::wanted)?
-            .unwrap_or_default();
+        let wanted = match self.sought_back(left) {
+            Err(e) if fatal(&e) => return Err(e),
+            Err(e) => {
+                say!("sync: what is newer: {e:#}");
+                self.ask(Store::wanted)?
+                    .unwrap_or_default()
+            },
+            Ok(wanted) => wanted,
+        };
         wanted
             .into_iter()
             .try_for_each(|wanted| {
@@ -766,11 +862,16 @@ impl Mirror {
     /// Takes back every question the store lists to take back, then asks every
     /// other question it lists, as [`Mirror::asked`] does: those `pace` says
     /// are due. Before one is asked the first time, all the store owes the
-    /// server is sent, for the agent to read what was last written, and it is
-    /// not asked if it was taken back by then. What fails is logged and tried
-    /// again when due; a question the server refuses for good is reported
-    /// failed, saying why.
-    fn questions(&self, pace: &mut Pace, left: &mut Left) -> Result<()> {
+    /// server is sent, once what a pull has in `rest` of that went in, for the
+    /// agent to read what was last written, and it is not asked if it was taken
+    /// back by then. What fails is logged and tried again when due; a question
+    /// the server refuses for good is reported failed, saying why.
+    fn questions(
+        &self,
+        rest: &mut Rest,
+        pace: &mut Pace,
+        left: &mut Left,
+    ) -> Result<()> {
         let list = || {
             let why = "The store cannot list its questions.";
             self.need(why, |store| store.questions())
@@ -797,7 +898,7 @@ impl Mirror {
             fresh
                 .into_iter()
                 .for_each(|asked| self.tell(News::Backing(asked, true)));
-            self.sent(left)?;
+            self.sent(rest, left)?;
             listed = list()?;
         }
         listed
@@ -899,21 +1000,24 @@ impl Mirror {
         }
     }
 
-    /// Stores the figures of `answer`, to `ticket`, that the device lacks,
-    /// held until the question is answered.
+    /// Stores the figures of `answer`, to `ticket`, that the device lacks: all
+    /// are held until the question is answered.
     fn hold(&self, ticket: Hash, answer: &Answer) -> Result<()> {
-        let figures = answer
-            .figures()
-            .into_iter()
+        let figures = answer.figures();
+        let named = figures
+            .iter()
+            .copied()
             .map(Named::File)
             .collect();
         let objects = self
-            .lacks(figures)?
+            .lacks(named)?
             .into_iter()
             .map(|figure| self.remote.get(figure))
             .collect::<Result<Vec<_>>>()?;
         let why = "The store cannot hold the answer's figures.";
-        self.need(why, move |store| store.hold(ticket, &objects))
+        self.need(why, move |store| {
+            store.hold(ticket, &figures, &objects)
+        })
     }
 
     /// Takes back the question under `ticket`, dropping it from the store's
@@ -1399,11 +1503,9 @@ impl Mirror {
         Ok(())
     }
 
-    /// Does, in the middle of a pull, what a person waits for: sends what
-    /// changed and fetches the documents the store wants back, if the app asked
-    /// for that since it was last looked, and asks the questions due. What
-    /// `rest` has of a document goes in before it is pushed: after, it would be
-    /// older than what the server then holds, and undo a change just sent.
+    /// Does, in the middle of a pull, what a person waits for, as
+    /// [`Mirror::tend`] says; and first sends what changed, if the app asked
+    /// for that since it was last looked.
     fn aside(
         &self,
         rest: &mut Rest,
@@ -1411,22 +1513,10 @@ impl Mirror {
         left: &mut Left,
     ) -> Result<()> {
         let called = self.called();
-        let docs = match called {
-            Some(Command::Sync) => {
-                self.need(UNREAD, |store| Ok(store.pushes()))?
-            },
-            Some(Command::Look) | None => Vec::new(),
-        };
-        docs.into_iter()
-            .try_for_each(|doc| {
-                let known = rest.docs.remove_entry(&doc);
-                known.map_or(Ok(()), |known| self.admit(known, rest, left))?;
-                self.settle(Owed::Doc(doc), left)
-            })?;
-        if called.is_some() {
-            self.fetches(left)?;
+        if called == Some(Command::Sync) {
+            self.sent(rest, left)?;
         }
-        tolerate(self.questions(pace, left), "questions").map(drop)
+        self.tend(called.is_some(), rest, pace, left)
     }
 
     /// What the app asked for since it was last looked what it did. If that
@@ -4719,6 +4809,65 @@ mod test {
             .unwrap();
         assert!(came(), "the app did");
         load(&tasks, doc);
+    }
+
+    #[test]
+    fn a_question_sent_during_a_pull_undoes_nothing_the_pull_has_yet_to_do() {
+        let dir = tempdir().unwrap();
+        let (service, base) = agent(dir.path(), answering("Yes."));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let mirror = mirrored(&base, &tasks, device);
+        let docs = [("One", 1), ("Two", 2)]
+            .map(|(title, n)| written(&tasks, title, letter(n)).0);
+        let last = docs.into_iter().max().unwrap();
+        passed(&mirror, Command::Sync).unwrap();
+        let card = Card {
+            title: "By the agent".into(),
+            ..carded(&service, last).unwrap()
+        };
+        service.handle(Request::Card {
+            fields: Card::TITLE,
+            doc: last,
+            card,
+        });
+        let changes = vec![Change::Fact(Fact::Hidden(true))];
+        tasks
+            .send(Task::Entry { changes, doc: last })
+            .unwrap();
+        let _asked = asking(&tasks);
+        mirror
+            .changed(
+                fed(&service).into(),
+                &mut Pace::default(),
+                &mut Left::default(),
+            )
+            .unwrap();
+        let here = made(&tasks, move |store| {
+            let mut docs = store.catalog().into_iter();
+            Ok(docs.find(|(doc, _)| *doc == last))
+        });
+        let here = here.flatten().unwrap().1;
+        let there = carded(&service, last).unwrap();
+        assert_eq!(
+            [
+                (here.title, here.hidden),
+                (there.title, there.hidden)
+            ],
+            [(); 2].map(|()| ("By the agent".into(), true))
+        );
+    }
+
+    #[test]
+    fn why_a_pass_fails_is_told_though_the_server_is_in_reach() {
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        mirror.fell(&anyhow!("The server has no room."));
+        assert_eq!(
+            stuck(&heard),
+            Some((None, "The server has no room.".into()))
+        );
     }
 
     #[test]

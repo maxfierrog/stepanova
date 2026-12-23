@@ -99,6 +99,24 @@ impl Store {
         Ok(steps.unwrap_or_default())
     }
 
+    /// Whether the tablet was set to something no version says yet, one of
+    /// which is to be made.
+    pub(crate) fn settling(&self) -> bool {
+        self.settles.is_some()
+            && self.root.join(PROFILE).exists()
+            && self.said().is_ok_and(|same| !same)
+    }
+
+    /// Makes one at once, if so, for the server to have all there is.
+    pub(crate) fn recorded(&mut self) {
+        if !self.settling() {
+            return;
+        }
+        if let Err(e) = self.snapshot() {
+            say!("store: no version of the settings: {e:#}");
+        }
+    }
+
     /// Whether the server has yet to take any of the versions.
     pub(super) fn ahead(&self) -> Result<bool> {
         let refs = self.config()?;
@@ -234,22 +252,27 @@ impl Store {
             })
     }
 
-    /// Writes a version of how the tablet is set, unless the latest says the
-    /// same: the time zone too, if anything runs by it. Returns whether it
-    /// did. After one that does not read, it does.
-    fn versioned(&self) -> Result<bool> {
-        let (profile, refs) = (self.profile()?, self.config()?);
-        let latest = refs
-            .as_ref()
+    /// Whether the latest version says how the tablet is set: the time zone
+    /// too, if anything runs by it. One that does not read says nothing.
+    fn said(&self) -> Result<bool> {
+        let profile = self.profile()?;
+        let latest = self
+            .config()?
             .and_then(|refs| self.steps(refs.head).next());
         let timeless = profile.routines.is_empty();
-        let same = |Past { profile: past, .. }: Past| {
+        Ok(latest.is_some_and(|Past { profile: past, .. }| {
             past.changes(&profile).is_empty()
                 && (timeless || past.zone == profile.zone)
-        };
-        if latest.is_some_and(same) {
+        }))
+    }
+
+    /// Writes a version of how the tablet is set, unless the latest says the
+    /// same. Returns whether it did.
+    fn versioned(&self) -> Result<bool> {
+        if self.said()? {
             return Ok(false);
         }
+        let (profile, refs) = (self.profile()?, self.config()?);
         let head = self.checkpointing(Head {
             tree: self
                 .objects
@@ -520,6 +543,23 @@ mod test {
             .settings
             .idle;
         assert_eq!(now, 30, "and the tablet stays as it is set");
+    }
+
+    #[test]
+    fn settings_that_do_not_read_are_as_their_latest_version_has_them() {
+        let (dir, mut store) = store();
+        [5, 30]
+            .into_iter()
+            .for_each(|idle| {
+                made(&mut store, idle);
+            });
+        drop(store);
+        fs::write(dir.path().join(PROFILE), b"damaged").unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        (0..2).for_each(|_| {
+            let now = store.profile().unwrap();
+            assert_eq!(now.settings.idle, 30, "however often it is asked");
+        });
     }
 
     #[test]

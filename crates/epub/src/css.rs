@@ -20,6 +20,8 @@ use crate::text::Length;
 const NATIVE: &str = include_str!("native.css");
 /// The most rules a book has.
 const RULES: usize = 2000;
+/// How deep blocks of rules may stand in one another.
+const NESTS: usize = 8;
 /// The most elements a rule names, each within the one before.
 const STEPS: usize = 8;
 /// How many pixels, and points, there are to the em of the text around.
@@ -182,11 +184,19 @@ impl Default for Sheet {
 impl Sheet {
     /// Adds the rules `text` holds.
     pub(crate) fn add(&mut self, text: &str) {
+        self.within(text, 0);
+    }
+
+    /// As [`Sheet::add`], of `text` that is `depth` blocks deep.
+    fn within(&mut self, text: &str, depth: usize) {
+        if depth > NESTS || self.rules.len() >= RULES {
+            return;
+        }
         let mut rest = bare(text);
         while let Some((head, body, after)) = block(&rest) {
             let head = head.trim();
             match head.strip_prefix('@') {
-                Some(at) if screens(at) => self.add(body),
+                Some(at) if screens(at) => self.within(body, depth + 1),
                 Some(_) => {},
                 None => self.rule(head, body),
             }
@@ -683,6 +693,18 @@ mod test {
         (1..=path.len()).fold(Props::default(), |around, n| {
             sheet.look(&path[..n], &around, None)
         })
+    }
+
+    #[test]
+    fn rules_within_more_blocks_than_any_book_has_are_passed_over() {
+        let deep = |depth: usize| {
+            let (open, shut) = ("@media all { ", " }");
+            let rule = "p { text-align: center }";
+            let rules = [&open.repeat(depth), rule, &shut.repeat(depth)];
+            look(&rules.concat(), &["p"]).align
+        };
+        assert_eq!(deep(2), Align::Center);
+        assert_ne!(deep(20_000), Align::Center);
     }
 
     #[test]

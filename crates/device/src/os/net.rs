@@ -24,7 +24,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::time::Instant;
+use std::time::SystemTime;
 
 use anyhow::Result;
 use anyhow::bail;
@@ -75,6 +75,8 @@ pub(crate) const UNTRUSTED: &str =
 /// Why a request was not sent: the server does not speak a protocol that
 /// has it.
 pub(crate) const ELDER: &str = "The server is too old for this.";
+/// The status a server out of room answers with.
+pub(crate) const FULL: u16 = 507;
 const CONNECT: Duration = Duration::from_secs(5);
 const READ: Duration = Duration::from_secs(30);
 /// How long one write of a request may wait on a link that stopped
@@ -107,7 +109,7 @@ pub(crate) type Key = Arc<Mutex<Option<Hash>>>;
 
 /// The server, at an address such as `https://10.11.99.2:7830`.
 pub(crate) struct Remote {
-    line: RefCell<(Agent, Instant)>,
+    line: RefCell<(Agent, SystemTime)>,
     heard: Cell<Option<NewsID>>,
     agreed: Cell<Option<u16>>,
     untrusted: Arc<AtomicBool>,
@@ -136,7 +138,7 @@ pub(crate) struct Refused {
 /// Why a request failed though the server answered: it failed itself,
 /// with this status. Worth sending again later, as it is.
 #[derive(Debug, Failure)]
-#[error("The server failed ({0}).")]
+#[error("{}", failing(*.0))]
 pub(crate) struct Failing(pub(crate) u16);
 
 /* STRUCTURES */
@@ -180,7 +182,7 @@ impl Remote {
         Self {
             heard: Cell::new(None),
             agreed: Cell::new(None),
-            line: RefCell::new((agent(tls.clone()), Instant::now())),
+            line: RefCell::new((agent(tls.clone()), SystemTime::now())),
             base: address.to_string(),
             near: near(&address.host),
             token: None,
@@ -307,13 +309,15 @@ impl Remote {
 
     /// What sends requests, over connections kept from the last ones only
     /// if they were not long ago: what lies between forgets a quiet
-    /// connection without a word, and a request sent on it would be lost.
+    /// connection without a word, and a request sent on it would be lost. By
+    /// the clock of the day, which goes on while the tablet sleeps.
     fn agent(&self) -> Agent {
         let mut line = self.line.borrow_mut();
-        if line.1.elapsed() > IDLE {
+        let quiet = line.1.elapsed();
+        if quiet.map_or(true, |quiet| quiet > IDLE) {
             line.0 = agent(self.tls.clone());
         }
-        line.1 = Instant::now();
+        line.1 = SystemTime::now();
         line.0.clone()
     }
 
@@ -429,6 +433,14 @@ fn absent(e: Error) -> anyhow::Error {
         }
         .into(),
         e => denied(e),
+    }
+}
+
+/// What a server that failed with status `code` says.
+fn failing(code: u16) -> String {
+    match code {
+        FULL => "The server has no room left.".into(),
+        _ => format!("The server failed ({code})."),
     }
 }
 
@@ -564,5 +576,9 @@ mod test {
         assert_eq!(again(&e), None, "not refused");
         assert!(!lost(&e), "the server answered");
         assert_eq!(told(&e), "The server failed (503).");
+        assert_eq!(
+            told(&Failing(FULL).into()),
+            "The server has no room left."
+        );
     }
 }

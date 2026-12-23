@@ -43,6 +43,7 @@ use stepanova_server::DAILY;
 use stepanova_server::Service;
 use stepanova_server::agent::Prompt;
 use stepanova_server::apart::Task;
+use stepanova_server::apart::settle;
 use stepanova_server::claude::Claude;
 use stepanova_server::claude::Completion;
 use stepanova_server::claude::Models;
@@ -271,6 +272,7 @@ impl Serve {
         ensure!(!self.open || near(self.address.ip()), OPEN);
         let vault = self.vaulted()?;
         let service = Service::open(&self.dir)?;
+        settle(&self.dir.canonicalize()?);
         let service = match self.open {
             true => service.opened(),
             false => service,

@@ -149,8 +149,41 @@ impl Sheet {
             .and_then(|reading| reading.seek(&span, &view));
         if let Some(view) = sought {
             self.go(view, size);
+            if !self.sees(&span, size) {
+                self.center(&span, size);
+            }
         }
         true
+    }
+
+    /// Whether the first line of `span` is on a `size` screen.
+    pub(crate) fn sees(&self, span: &Span, size: (i32, i32)) -> bool {
+        let Some(line) = self
+            .shown()
+            .lines(span)
+            .first()
+            .copied()
+        else {
+            return true;
+        };
+        let (view, (w, h)) = (self.note.view(), size);
+        let (min, max) = (view.px(line.min), view.px(line.max));
+        min.y >= 0 && max.y <= h && max.x > 0 && min.x < w
+    }
+
+    /// Moves the view so that the first line of `span` is a third down.
+    fn center(&mut self, span: &Span, size: (i32, i32)) {
+        let line = self.shown().lines(span)[0];
+        let view = self
+            .note
+            .view()
+            .top(line.min.y, size.1 / 3);
+        let from = view.px(line.min).x;
+        let view = match (0..size.0).contains(&from) {
+            true => view,
+            false => view.left(line.min.x, size.0 / 8),
+        };
+        self.go(view, size);
     }
 }
 
@@ -530,7 +563,10 @@ mod test {
         let [(_, goal)] = sheet.leads()[..] else {
             panic!("one mark leads");
         };
-        let stays = matches!(sheet.follow(goal), Outcome::Drawn(None));
+        let stays = matches!(
+            sheet.follow(goal, (1620, 2160)),
+            Outcome::Drawn(None)
+        );
         assert!(stays, "nor is there a way back from it");
     }
 
@@ -552,7 +588,7 @@ mod test {
             area.bounds()
                 .is_some_and(|(x, ..)| x > 0)
         );
-        let Outcome::Open(to, None) = sheet.follow(goal) else {
+        let Outcome::Open(to, None) = sheet.follow(goal, (1620, 2160)) else {
             panic!("it goes nowhere");
         };
         assert!(sheet.seek(to.part.as_ref().unwrap(), SIZE));

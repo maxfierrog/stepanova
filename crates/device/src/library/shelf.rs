@@ -298,17 +298,34 @@ impl Shelf {
         self.failed.remove(&doc);
     }
 
-    /// Draws the previews still missing, on a `size` screen, showing what
-    /// `thumbs` says: the first page or screen, or the last one left.
+    /// Draws the previews missing of what is on view on a `size` screen,
+    /// showing what `chosen` says: the first page or screen, or the last one
+    /// left.
     pub(crate) fn fill(
         &mut self,
         ports: &Ports,
         size: (i32, i32),
         chosen: &Settings,
     ) {
+        let shelves = self
+            .pages
+            .layout(self.screen, size);
+        let (plots, _) = plots(&shelves, size);
+        let shown: Vec<DocID> = plots
+            .iter()
+            .flat_map(|plot| self.cards(plot))
+            .map(|card| card.doc)
+            .collect();
+        shown
+            .into_iter()
+            .for_each(|doc| self.develop(doc, ports, size.0, chosen));
+    }
+
+    /// The document whose preview to draw next while there is nothing else
+    /// to do, ready for when it comes on view; none if none is missing.
+    pub(crate) fn owed(&self) -> Option<DocID> {
         let hidden = self.pages.unhides();
-        let missing: Vec<DocID> = self
-            .catalog
+        self.catalog
             .recent()
             .iter()
             .chain(
@@ -318,10 +335,14 @@ impl Shelf {
                     .filter(|_| hidden),
             )
             .map(|(doc, _)| *doc)
-            .collect();
-        missing
-            .into_iter()
-            .for_each(|doc| self.develop(doc, ports, size.0, chosen));
+            .find(|doc| self.lacks(*doc))
+    }
+
+    /// Whether `doc` has no preview though one could be drawn.
+    pub(crate) fn lacks(&self, doc: DocID) -> bool {
+        !self.previews.contains_key(&doc)
+            && !self.failed.contains(&doc)
+            && !self.spared.contains(&doc)
     }
 
     /// Draws the preview of `doc`, unless there is one or it cannot be, on
@@ -334,13 +355,10 @@ impl Shelf {
         width: i32,
         chosen: &Settings,
     ) {
-        let skip = self.previews.contains_key(&doc)
-            || self.failed.contains(&doc)
-            || self.spared.contains(&doc);
         let Some(meta) = self
             .catalog
             .get(doc)
-            .filter(|_| !skip)
+            .filter(|_| self.lacks(doc))
         else {
             return;
         };

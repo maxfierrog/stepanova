@@ -374,6 +374,7 @@ impl App {
     fn wait(&mut self, reports: &Receiver<Report>) -> Option<Report> {
         let mut next = self.receive(reports);
         while let Err(RecvTimeoutError::Timeout) = next {
+            self.develop();
             self.due();
             next = self.receive(reports);
         }
@@ -389,11 +390,18 @@ impl App {
         let minute = self
             .quick
             .then(|| Instant::now() + clock::turn());
-        let deadline = [Some(poll), minute, self.look, self.desk.due()]
-            .into_iter()
-            .flatten()
-            .min()
-            .unwrap_or(poll);
+        let owed = self.owed().map(|_| Instant::now());
+        let deadline = [
+            Some(poll),
+            minute,
+            self.look,
+            self.desk.due(),
+            owed,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(poll);
         reports.recv_timeout(deadline.saturating_duration_since(Instant::now()))
     }
 
@@ -766,14 +774,11 @@ impl App {
         self.refile(asked.doc)
     }
 
-    /// Draws `doc`'s preview again, its content changed away from the
-    /// desk: at once if the library shows, else when it next does. The
-    /// frame repaints only its tile, which the scene's diff finds.
+    /// Draws `doc`'s preview again when it next shows, its content changed
+    /// away from the desk. The frame repaints only its tile, which the
+    /// scene's diff finds.
     fn refile(&mut self, doc: DocID) -> Damage {
         self.shelf.stale(doc);
-        if self.view == View::Library {
-            self.fill();
-        }
         None
     }
 
@@ -1077,7 +1082,6 @@ impl App {
             Outcome::Shelve(damage) => {
                 self.settings.profile.pages = self.shelf.pages();
                 self.keep();
-                self.fill();
                 damage
             },
             Outcome::Drawn(damage) => damage,
@@ -1469,7 +1473,28 @@ impl App {
             .profile(self.settings.profile.clone());
     }
 
-    /// Draws the library's missing previews.
+    /// The document whose preview is to be drawn while nothing else is to
+    /// be done, if the library shows.
+    fn owed(&self) -> Option<DocID> {
+        let shows = self.view == View::Library && !self.covered();
+        shows
+            .then(|| self.shelf.owed())
+            .flatten()
+    }
+
+    /// Draws one preview the library will want: no more at a time, so that
+    /// a tap meanwhile is answered at once.
+    fn develop(&mut self) {
+        let Some(doc) = self.owed() else {
+            return;
+        };
+        let chosen = *self.chosen();
+        self.shelf
+            .develop(doc, &self.ports, self.size.0, &chosen);
+        self.frame(Vec::new());
+    }
+
+    /// Draws the previews missing of what the library shows.
     fn fill(&mut self) {
         let chosen = *self.chosen();
         self.shelf
@@ -1506,7 +1531,6 @@ impl App {
         self.loosen();
         self.ports.show(Cmd::Turn(turn));
         self.desk.widen(wide, &self.ports);
-        self.fill();
         Some((self.area(), Class::Page))
     }
 
@@ -1663,7 +1687,6 @@ impl App {
         self.shelf.settle();
         self.quick = false;
         match view {
-            View::Library => self.fill(),
             View::Settings => {
                 self.read();
                 self.settings.open();
@@ -1680,7 +1703,7 @@ impl App {
                     .show(Cmd::Leaf(self.leaf));
                 self.desk.show(&self.ports);
             },
-            View::Picker => {},
+            View::Library | View::Picker => {},
         }
         self.view = view;
         Some((self.area(), Class::Page))
@@ -1918,6 +1941,9 @@ impl App {
             self.wear();
         }
         self.shelf.awaits = self.awaited.is_some();
+        if self.view == View::Library {
+            self.fill();
+        }
         self.frame(damage);
         if mem::take(&mut self.flash) {
             self.ports.show(Cmd::Clean);
@@ -2946,6 +2972,28 @@ mod test {
         assert_eq!(app.size, (1620, 2160), "not while it sleeps");
         act(&mut app, Event::Power.into());
         assert_eq!(app.size, (2160, 1620));
+    }
+
+    #[test]
+    fn previews_out_of_sight_are_drawn_one_at_a_time_when_nothing_else_is() {
+        let mut app = shelved(40);
+        app.fill();
+        let left = |app: &App| {
+            let owed = (0..40)
+                .map(|n| DocID::new([n; 16]))
+                .filter(|doc| app.shelf.lacks(*doc));
+            owed.count()
+        };
+        let before = left(&app);
+        assert!(
+            (1..40).contains(&before),
+            "those on view: {before}"
+        );
+        app.develop();
+        assert_eq!(left(&app), before - 1);
+        act(&mut app, swiped(Side::Right));
+        assert_eq!(app.view, View::Picker);
+        assert_eq!(app.owed(), None, "not while something else shows");
     }
 
     #[test]
@@ -3997,6 +4045,7 @@ mod test {
         assert_eq!(words[0], doc.to_string());
         app.leave(false);
         app.go(View::Library);
+        app.step([]);
         let waiting = app
             .shelf
             .preview(doc)
@@ -4015,6 +4064,7 @@ mod test {
             damage.is_none(),
             "only its tile, which the diff finds"
         );
+        app.step([]);
         let content = app.ports.load(doc).unwrap().doc;
         let turns = content.kids(GlyphID::ROOT);
         assert_eq!(turns.len(), 3, "the turn, its answer, a new turn");

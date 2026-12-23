@@ -31,6 +31,7 @@ use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
 use stepanova_core::hash::Hash as Digest;
 use stepanova_core::link;
 use stepanova_core::link::Key;
@@ -576,6 +577,52 @@ impl Sheet {
             .paper
             .reach(&self.note.view(), n)?;
         Some(self.go(view, size))
+    }
+
+    /// The screen on view, relative to the question being written, if there
+    /// is ink in it and a `size` screen shows some of it.
+    pub(super) fn writing(&self, size: (i32, i32)) -> Option<Last> {
+        let doc = self.note.doc();
+        let open = *doc.kids(GlyphID::ROOT).last()?;
+        let corner = self.corner(open)?;
+        let view = self.note.view();
+        let there = !doc.kids(open).is_empty() && view.px(corner).y < size.1;
+        there.then(|| view.last(None, corner))
+    }
+
+    /// Makes room for the answer that a routine asked for in `context`, now
+    /// that it is here, above the question to write. One who was `writing`
+    /// that, as [`Sheet::writing`] had it, keeps it where it was on the `size`
+    /// screen; one at it, still blank, the view `last`, goes to the answer, as
+    /// [`Sheet::greet`] has it; any other stays. Returns the area to repaint,
+    /// if the view moved.
+    pub(super) fn receive(
+        &mut self,
+        context: &Hash,
+        (last, writing): (Last, Option<Last>),
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        if self.viewing.past().is_some() {
+            return None;
+        }
+        let doc = self.note.doc();
+        let n = delivered(doc, context)?;
+        let below = *doc
+            .kids(GlyphID::ROOT)
+            .get(n + 1)?;
+        let view = match writing {
+            Some(writing) => Viewport::from(writing, self.corner(below)?),
+            None if last.page == Some(n as u32) => self
+                .paper
+                .reach(&self.note.view(), n)?,
+            None => return None,
+        };
+        Some(self.go(view, size))
+    }
+
+    /// The screen on view, to come back to, as [`Paper::last`] has it.
+    pub(super) fn last(&self) -> Last {
+        self.paper.last(&self.note.view())
     }
 
     /// Brings the sheet the last question waits on, or the one saying why it
@@ -1680,24 +1727,30 @@ pub(super) fn reach(arrival: &Arrival) -> Outcome {
     Outcome::Open(to, None)
 }
 
-/// Ends question `asked` of a session not on the desk, filed as `meta`, as
-/// its job ended, with `answer` or without one: the session loaded through
-/// `ports`, changed, journaled and checkpointed, as an entry of its own. It
-/// opens at the answer from then on. Returns the session as it now stands,
-/// and its entry.
+/// Ends question `asked` of a session not on the desk, `loaded` and filed as
+/// `meta`, as its job ended, with `answer` or without one: the session
+/// changed, journaled and checkpointed through `ports`, as an entry of its
+/// own. It opens at the answer from then on. Returns the session as it now
+/// stands, and its entry.
 pub(crate) fn closed(
     asked: &Asked,
     answer: Option<Answer>,
-    meta: Meta,
+    (loaded, meta): (Loaded, Meta),
     ports: &Ports,
 ) -> Option<(Doc, Meta)> {
-    let loaded = ports.load(asked.doc)?;
     let mut entry = Entry::of(asked.doc, meta, &loaded);
     let mut content = loaded.doc;
+    let context = answer
+        .as_ref()
+        .map(|answer| answer.context);
     let edit = session::settle(&content, asked, answer)?;
     content.apply(&edit).ok()?;
     entry.journal(vec![edit], ports);
-    let there = reply(&content, asked.turn).zip(entry.meta.last);
+    let there = match asked.routine() {
+        true => context.and_then(|context| delivered(&content, &context)),
+        false => reply(&content, asked.turn),
+    };
+    let there = there.zip(entry.meta.last);
     if let Some((n, last)) = there {
         entry.meta.last = Some(Last {
             origin: geom::Point::new(last.origin.x, Sp(0)),
@@ -1730,6 +1783,15 @@ fn reply(doc: &Doc, turn: GlyphID) -> Option<usize> {
         + 1;
     let answer = doc.turn(*turns.get(next)?)?;
     matches!(answer, Turn::Reply { .. }).then_some(next)
+}
+
+/// Which turn of session `doc`, from 0, is the answer that a routine asked
+/// for in `context`, if it is there.
+fn delivered(doc: &Doc, context: &Hash) -> Option<usize> {
+    let answer = session::delivered(doc, context)?;
+    doc.kids(GlyphID::ROOT)
+        .iter()
+        .position(|id| *id == answer)
 }
 
 /// Which question or answer of session `doc` turn `id` is, as follows the

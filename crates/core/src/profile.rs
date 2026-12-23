@@ -27,6 +27,7 @@ use crate::codec::tagged;
 use crate::codec::whole;
 use crate::hash::DocID;
 use crate::meta::Root;
+use crate::routine::Routine;
 use crate::session::Params;
 use crate::shelves::Page;
 use crate::shelves::Shelves;
@@ -52,6 +53,7 @@ const PAGES: u16 = 30;
 const ANSWERS: u16 = 32;
 const KNOWS: u16 = 34;
 const SPENT: u16 = 36;
+const ROUTINES: u16 = 38;
 
 /// How many minutes left alone the tablet goes to sleep after, unless the
 /// person says otherwise.
@@ -120,6 +122,8 @@ pub struct Profile {
     pub uses: BTreeMap<DocID, u16>,
     /// The presets the person made.
     pub presets: Vec<Preset>,
+    /// What the agent is asked at set times.
+    pub routines: Vec<Routine>,
     /// The settings.
     pub settings: Settings,
     /// The time zone the tablet was last known to be in, by its name, such
@@ -132,8 +136,8 @@ pub struct Profile {
     /// arrangements were last brought up to what it has; 0 if that was
     /// before revision 28.
     pub knows: u16,
-    /// The highest id a preset ever had, still there or not; 0 if none had
-    /// one, or not since revision 30.
+    /// The highest id a preset or a routine ever had, still there or not; 0
+    /// if none had one, or not since revision 30.
     pub spent: u16,
     /// Tags this build does not know, kept as they were.
     pub ext: Ext,
@@ -312,6 +316,7 @@ impl Encode for Profile {
             (EFFORT, asked.then(|| bytes(&asks.effort))),
             (HAND, (hand == Hand::Left).then(|| vec![1])),
             (PRESETS, listed(&self.presets)),
+            (ROUTINES, listed(&self.routines)),
             (LAYOUTS, listed(&self.layouts)),
             (PAGES, listed(&self.pages)),
             (USES, listed(&uses)),
@@ -421,6 +426,7 @@ impl Decode for Profile {
             .without(ZONE)
             .without(HAND);
         let (presets, ext) = ext.take(PRESETS, |bytes| whole(bytes).ok());
+        let (routines, ext) = ext.take(ROUTINES, |bytes| whole(bytes).ok());
         let (layouts, ext) = ext.take(LAYOUTS, |bytes| whole(bytes).ok());
         let (pages, ext) = ext.take(PAGES, |bytes| whole(bytes).ok());
         let (lone, ext) = ext.take(SHELVES, |bytes| {
@@ -431,6 +437,7 @@ impl Decode for Profile {
         let uses: Vec<(DocID, u16)> = uses.unwrap_or_default();
         Ok(Profile {
             settings,
+            routines: routines.unwrap_or_default(),
             presets: presets.unwrap_or_default(),
             layouts: layouts.unwrap_or_default(),
             pages: pages.or(lone).unwrap_or_default(),

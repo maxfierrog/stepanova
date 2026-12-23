@@ -55,6 +55,9 @@ pub const PLAIN: Extractor = Extractor {
 pub enum Turn {
     /// The agent's reply.
     Reply {
+        /// The context the agent saw, where no question above it has that:
+        /// it was asked by a routine.
+        context: Option<Hash>,
         /// What its grey line says: the model that answered, the tier and
         /// the effort asked with, and anything the server left out of the
         /// context.
@@ -144,7 +147,8 @@ pub struct Params {
 }
 
 /// A question awaiting its answer: the turn of session `doc` that asks it,
-/// sent from version `version`, under `ticket`. As a line, it is the four
+/// sent from version `version`, under `ticket`; or, where that is the root,
+/// what a routine asked in it. As a line, it is the four
 /// in that order (session, turn, ticket, version), apart by spaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Asked {
@@ -213,6 +217,11 @@ impl Answer {
 }
 
 impl Asked {
+    /// Whether a routine asked it, and so no turn did.
+    pub fn routine(&self) -> bool {
+        self.turn == GlyphID::ROOT
+    }
+
     /// The question `line` names, as [`Asked`] writes it.
     pub fn parse(line: &str) -> Option<Self> {
         let mut words = line.split(' ');
@@ -526,7 +535,7 @@ pub fn count(doc: &Doc) -> Option<u32> {
 /// What ends question `asked` of `doc` once its job ended with `answer`,
 /// or with none, as when it failed or was taken back: the answer placed
 /// under it; or the turn returned to being written, unless it waits on
-/// another ticket by then.
+/// another ticket by then. Of a routine's, only the answer.
 pub fn settle(
     doc: &Doc,
     asked: &Asked,
@@ -537,6 +546,7 @@ pub fn settle(
         .and_then(|turn| self::asked(asked.doc, asked.turn, turn));
     let waits = now.is_some_and(|now| now.ticket == asked.ticket);
     match answer {
+        Some(answer) if asked.routine() => deliver(doc, answer),
         Some(answer) => self::answer(doc, &asked.ticket, answer),
         None if waits => cancel(doc, asked.turn),
         None => None,
@@ -590,29 +600,8 @@ pub fn answer(doc: &Doc, ticket: &Hash, answer: Answer) -> Option<Edit> {
             },
             _ => None,
         })?;
-    let Answer {
-        applets,
-        context,
-        reply,
-        label,
-    } = answer;
-    let next = doc.next();
-    let applets = applets
-        .into_iter()
-        .map(|applet| Body::Applet(Box::new(applet)));
-    let kids: Vec<Tree> = iter::once(Body::Reply(Arc::new(reply)))
-        .chain(applets)
-        .zip(next + 1..)
-        .map(|(body, id)| Tree::leaf(GlyphID(id), body))
-        .collect();
-    let after = next + 1 + kids.len() as u64;
-    let reply = Tree {
-        kids,
-        ..Tree::leaf(
-            GlyphID(next),
-            Body::Turn(Box::new(Turn::Reply { label })),
-        )
-    };
+    let context = answer.context;
+    let (reply, after) = replied(doc, answer, None);
     let open = Tree::leaf(GlyphID(after), Body::Turn(Box::new(Turn::open())));
     let place = |tree, n| Edit::Insert {
         parent: GlyphID::ROOT,
@@ -624,6 +613,79 @@ pub fn answer(doc: &Doc, ticket: &Hash, answer: Answer) -> Option<Edit> {
         place(reply, 1),
         place(open, 2),
     ]))
+}
+
+/// The edit that puts `answer`, which a routine asked for, into `doc`: above
+/// the question being written or awaited, if there is one, or else last,
+/// with a new open turn below. Nothing if it is there already.
+pub fn deliver(doc: &Doc, answer: Answer) -> Option<Edit> {
+    if delivered(doc, &answer.context).is_some() {
+        return None;
+    }
+    let turns = doc.kids(GlyphID::ROOT);
+    let (_, turn) = last(doc)?;
+    let at = turns.len() - usize::from(!turn.closed());
+    let context = Some(answer.context);
+    let (reply, after) = replied(doc, answer, context);
+    let open = Tree::leaf(GlyphID(after), Body::Turn(Box::new(Turn::open())));
+    let place = |tree, at: usize| Edit::Insert {
+        parent: GlyphID::ROOT,
+        at: at as u32,
+        tree,
+    };
+    let below = turn
+        .closed()
+        .then(|| place(open, at + 1));
+    Some(Edit::Batch(
+        iter::once(place(reply, at))
+            .chain(below)
+            .collect(),
+    ))
+}
+
+/// The answer in `doc` that a routine asked for in `context`, if it is
+/// there.
+pub fn delivered(doc: &Doc, context: &Hash) -> Option<GlyphID> {
+    let asked = |id: &&GlyphID| {
+        matches!(
+            doc.turn(**id),
+            Some(Turn::Reply { context: Some(is), .. }) if is == context
+        )
+    };
+    doc.kids(GlyphID::ROOT)
+        .iter()
+        .find(asked)
+        .copied()
+}
+
+/// The reply turn that has `answer`, and `asked` as its context, new in
+/// `doc`; and the id after those it has.
+fn replied(doc: &Doc, answer: Answer, asked: Option<Hash>) -> (Tree, u64) {
+    let Answer {
+        applets,
+        reply,
+        label,
+        ..
+    } = answer;
+    let next = doc.next();
+    let applets = applets
+        .into_iter()
+        .map(|applet| Body::Applet(Box::new(applet)));
+    let kids: Vec<Tree> = iter::once(Body::Reply(Arc::new(reply)))
+        .chain(applets)
+        .zip(next + 1..)
+        .map(|(body, id)| Tree::leaf(GlyphID(id), body))
+        .collect();
+    let after = next + 1 + kids.len() as u64;
+    let turn = Turn::Reply {
+        context: asked,
+        label,
+    };
+    let reply = Tree {
+        kids,
+        ..Tree::leaf(GlyphID(next), Body::Turn(Box::new(turn)))
+    };
+    (reply, after)
 }
 
 record!(Session { width });
@@ -642,11 +704,11 @@ impl Encode for Turn {
                 w.uint(0);
                 stage_to(w, stage);
             },
-            Turn::Reply { label } => {
+            Turn::Reply { context, label } => {
                 w.uint(1);
                 w.str(label);
                 w.uint(3);
-                w.bool(false);
+                w.put(context);
                 w.bool(false);
             },
         }
@@ -660,26 +722,27 @@ impl Decode for Turn {
             0 => None,
             _ => return Err(Error::Range),
         };
-        let stage = match r.uint()? {
-            0 => Some(Stage::Open),
-            1 => Some(Stage::Cut(r.get()?)),
-            2 => {
+        let stage = match (r.uint()?, label) {
+            (3, Some(label)) => return reply(r, label),
+            (_, Some(_)) => return Err(Error::Range),
+            (0, _) => Stage::Open,
+            (1, _) => Stage::Cut(r.get()?),
+            (2, _) => {
                 r.hash()?;
-                Some(Stage::Cut(r.get()?))
+                Stage::Cut(r.get()?)
             },
-            4 => Some(Stage::Pending {
+            (3, _) => match r.get()? {
+                (Some(context), Some(cut)) => Stage::Answered { context, cut },
+                _ => return Err(Error::Range),
+            },
+            (4, _) => Stage::Pending {
                 ticket: r.hash()?,
                 version: r.hash()?,
                 cut: r.get()?,
-            }),
-            3 => sealed(r)?,
+            },
             _ => return Err(Error::Range),
         };
-        match (label, stage) {
-            (None, Some(stage)) => Ok(Turn::Ask(stage)),
-            (Some(label), None) => Ok(Turn::Reply { label }),
-            _ => Err(Error::Range),
-        }
+        Ok(Turn::Ask(stage))
     }
 }
 
@@ -748,14 +811,11 @@ fn stage_to(w: &mut Writer, stage: &Stage) {
     }
 }
 
-/// Reads the sealed state: a question answered, its context and cut both
-/// there, or nothing, as a reply has.
-fn sealed(r: &mut Reader<'_>) -> Result<Option<Stage>> {
+/// Reads the reply `label` belongs to, from its sealed state: the context,
+/// if it has that itself, and no cut.
+fn reply(r: &mut Reader<'_>, label: String) -> Result<Turn> {
     match r.get()? {
-        (Some(context), Some(cut)) => {
-            Ok(Some(Stage::Answered { context, cut }))
-        },
-        (None, None) => Ok(None),
+        (context, None::<Cut>) => Ok(Turn::Reply { context, label }),
         _ => Err(Error::Range),
     }
 }
@@ -960,6 +1020,7 @@ mod test {
             source: String::new(),
         }));
         let replied = Body::Turn(Box::new(Turn::Reply {
+            context: None,
             label: "fast · low".into(),
         }));
         assert!(
@@ -1111,6 +1172,83 @@ mod test {
         let line = [point(0, -1), point(1000, -1)];
         let nothing = cutoff(&doc, GlyphID(1), &line, cut.params);
         assert_eq!(nothing, None, "nothing left to ask");
+    }
+
+    fn answered(context: &[u8]) -> Answer {
+        let source = String::from("What is new.");
+        Answer {
+            reply: Reply {
+                blocks: vec![Block::Para(vec![Inline::Text(source.clone())])],
+                source,
+            },
+            context: Hash::of(context),
+            label: "Fast · low".into(),
+            applets: vec![sample()],
+        }
+    }
+
+    #[test]
+    fn what_a_routine_asked_is_answered_above_what_is_being_written() {
+        let mut doc = new(Sp(1_000));
+        let ink = Edit::Insert {
+            tree: Tree::leaf(GlyphID(2), ink_from((0, 0), (90, 30))),
+            parent: GlyphID(1),
+            at: 0,
+        };
+        doc.apply(&ink).unwrap();
+        let ran = Asked {
+            doc: DocID::new([1; 16]),
+            version: Hash::of(b"v"),
+            ticket: Hash::of(b"t"),
+            turn: GlyphID::ROOT,
+        };
+        assert_eq!(Asked::parse(&ran.to_string()), Some(ran));
+        assert!(ran.routine());
+        assert_eq!(settle(&doc, &ran, None), None, "failed: nothing");
+        let first = settle(&doc, &ran, Some(answered(b"one"))).unwrap();
+        doc.apply(&first).unwrap();
+        let turns = doc.kids(GlyphID::ROOT).to_vec();
+        assert_eq!(turns.len(), 2, "no other to write in");
+        assert_eq!(
+            turns[1],
+            GlyphID(1),
+            "still last, still written in"
+        );
+        assert_eq!(
+            doc.kids(turns[0]).len(),
+            2,
+            "the reply and its bubble"
+        );
+        assert_eq!(delivered(&doc, &Hash::of(b"one")), Some(turns[0]));
+        assert_eq!(delivered(&doc, &Hash::of(b"two")), None);
+        assert_eq!(
+            settle(&doc, &ran, Some(answered(b"one"))),
+            None,
+            "it comes once, however often it is told"
+        );
+        let closing = close(&doc, Params::default()).unwrap();
+        doc.apply(&closing).unwrap();
+        let session = DocID::new([1; 16]);
+        let (asked, sending) = send(&doc, session, Hash::of(b"v"), 3).unwrap();
+        doc.apply(&sending).unwrap();
+        let second = settle(&doc, &ran, Some(answered(b"two"))).unwrap();
+        doc.apply(&second).unwrap();
+        let turns = doc.kids(GlyphID::ROOT).to_vec();
+        assert_eq!(turns.len(), 3);
+        assert_eq!(
+            last(&doc).unwrap().0,
+            GlyphID(1),
+            "awaited meanwhile"
+        );
+        let own = settle(&doc, &asked, Some(answered(b"own"))).unwrap();
+        doc.apply(&own).unwrap();
+        assert_eq!(doc.kids(GlyphID::ROOT).len(), 5);
+        assert_eq!(last(&doc).unwrap().1, &Turn::open());
+        assert_eq!(
+            count(&doc),
+            Some(4),
+            "but for the one to write in"
+        );
     }
 
     #[test]
@@ -1327,6 +1465,11 @@ mod test {
                 cut: cut(),
             }),
             Turn::Reply {
+                context: None,
+                label: "balanced · high".into(),
+            },
+            Turn::Reply {
+                context: Some(Hash::of(b"context")),
                 label: "balanced · high".into(),
             },
         ];

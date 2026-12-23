@@ -15,6 +15,8 @@ use anyhow::bail;
 use serde_json::Value;
 use stepanova_core::config::Part;
 use stepanova_core::config::Piece;
+use stepanova_core::hash::DeviceID;
+use stepanova_core::hash::DocID;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Hand;
 use stepanova_core::profile::Open;
@@ -24,7 +26,9 @@ use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
 use stepanova_core::session::Tier;
 
+use crate::agenda;
 use crate::layout;
+use crate::tools::said;
 
 /* CONSTANTS */
 
@@ -74,9 +78,20 @@ enum Setting {
 
 /* IMPLEMENTATIONS */
 
-/// Has `profile` say what `args` ask of how the tablet is set: the part
-/// that is of, or none if they ask nothing of it.
-pub(crate) fn set(profile: &mut Profile, args: &Value) -> Result<Option<Part>> {
+/// Has `profile` say what `args` ask of how the tablet is set, by one asking
+/// from the tablet and the session of `asker`: the part that is of, or none
+/// if they ask nothing of it.
+pub(crate) fn set(
+    profile: &mut Profile,
+    args: &Value,
+    asker: (DeviceID, DocID),
+) -> Result<Option<Part>> {
+    if let Some(title) = said(args, "job") {
+        let piece = agenda::set(profile, (title, args), asker)?;
+        let part = piece.part();
+        profile.put(piece);
+        return Ok(Some(part));
+    }
     let Some(name) = args["setting"].as_str() else {
         return layout::set(profile, args);
     };
@@ -103,9 +118,10 @@ pub(crate) fn set(profile: &mut Profile, args: &Value) -> Result<Option<Part>> {
     Ok(Some(part))
 }
 
-/// How `profile` has the tablet set: a setting on each line, with what else
-/// it may be, and then how the library and panels are arranged.
-pub(crate) fn told(profile: &Profile) -> String {
+/// How `profile` has tablet `device` set: a setting on each line, with what
+/// else it may be, then its scheduled jobs, and then how the library and
+/// panels are arranged.
+pub(crate) fn told(profile: &Profile, device: DeviceID) -> String {
     let settings: Vec<String> = ALL
         .iter()
         .map(|setting| {
@@ -116,7 +132,11 @@ pub(crate) fn told(profile: &Profile) -> String {
         })
         .collect();
     let settings = settings.join("\n");
-    format!("{settings}\n\n{}", layout::told(profile))
+    let jobs = agenda::told(profile, device);
+    format!(
+        "{settings}\n\n{jobs}\n\n{}",
+        layout::told(profile)
+    )
 }
 
 impl Setting {
@@ -259,7 +279,7 @@ impl Setting {
 }
 
 /// Whether there is a time zone named `name`, as far as this computer knows.
-fn zoned(name: &str) -> bool {
+pub(crate) fn zoned(name: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/_+-".contains(c);
     let named =
         name.contains('/') && !name.starts_with('/') && name.chars().all(plain);
@@ -275,6 +295,9 @@ mod test {
 
     use serde_json::json;
 
+    const ASKER: (DeviceID, DocID) =
+        (DeviceID::new([1; 16]), DocID::new([2; 16]));
+
     #[test]
     fn every_setting_reads_back_as_it_is_told() {
         ALL.into_iter()
@@ -287,7 +310,7 @@ mod test {
                         let mut profile = Profile::default();
                         let args =
                             json!({ "setting": setting.name(), "to": to });
-                        let part = set(&mut profile, &args)
+                        let part = set(&mut profile, &args, ASKER)
                             .unwrap()
                             .unwrap();
                         assert_eq!(setting.is(&profile), to, "{setting:?}");
@@ -298,7 +321,7 @@ mod test {
                         assert_eq!(setting.is(&other), to, "as one piece");
                     });
             });
-        let told = told(&Profile::default());
+        let told = told(&Profile::default(), ASKER.0);
         assert!(told.contains("- clock, how"), "{told}");
     }
 
@@ -307,7 +330,10 @@ mod test {
         let mut profile = Profile::default();
         let mut refused = |setting: &str, to: Value| {
             let args = json!({ "setting": setting, "to": to });
-            format!("{:#}", set(&mut profile, &args).unwrap_err())
+            format!(
+                "{:#}",
+                set(&mut profile, &args, ASKER).unwrap_err()
+            )
         };
         assert!(refused("passcode", json!("none")).contains("no setting"));
         let why = refused("sleep", json!(7));
@@ -317,7 +343,7 @@ mod test {
         refused("zone", json!("Nowhere/At_All"));
         assert_eq!(profile, Profile::default(), "nothing is changed");
         let args = json!({ "setting": "sleep", "to": 60 });
-        set(&mut profile, &args).unwrap();
+        set(&mut profile, &args, ASKER).unwrap();
         assert_eq!(profile.settings.idle, 60, "a number will do");
     }
 }

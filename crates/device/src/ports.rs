@@ -502,6 +502,12 @@ impl Ports {
         self.keep(Task::Promise(values));
     }
 
+    /// Has the store list what a routine asked under `ticket` no more: its
+    /// answer is in the session.
+    pub(crate) fn taken(&self, ticket: Hash) {
+        self.keep(Task::Taken(ticket));
+    }
+
     /// Changes the catalog entry of `doc` as `changes` say.
     pub(crate) fn change(&self, doc: DocID, changes: Vec<Change>) {
         let shared = changes.iter().any(|change| {
@@ -660,6 +666,13 @@ impl Ports {
         }
     }
 
+    /// The device they are of, once it is told.
+    pub(crate) fn device(&self) -> Option<DeviceID> {
+        self.reports
+            .as_ref()
+            .map(|(_, device)| *device)
+    }
+
     /// Asks the server `query`, off the app's thread, apart from backing
     /// up: pairing at the address it names, and the rest at the server
     /// the device is paired with. The app hears the answer, or why there
@@ -808,6 +821,11 @@ impl Ports {
 
     /// What comes of `doc` if it is taken as deleted elsewhere, which it
     /// then is.
+    #[cfg(test)]
+    pub(crate) fn hand(&self, task: Task) {
+        self.keep(task);
+    }
+
     #[cfg(test)]
     pub(crate) fn fate(&self, doc: DocID) -> Option<Fate> {
         self.ask(|reply| Task::Cede(reply, doc))

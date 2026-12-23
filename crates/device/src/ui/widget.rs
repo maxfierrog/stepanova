@@ -934,14 +934,18 @@ where
     scene.push(id, area, line);
 }
 
-/// The subtle separator before a tool's parameters in a vertical panel.
+/// The subtle separator between a panel's items, across the panel: standing
+/// where `area` does, in a horizontal one.
 pub(crate) fn rule<I>(scene: &mut Scene<I>, id: I, area: Area)
 where
     I: Copy + Eq + Hash,
 {
-    let (x, y, _, _) = area.bounds().unwrap_or_default();
-    let line = Look::fill(LINE_SUBTLE, 0.0);
-    scene.push(id, Area::sized(x + 10, y + 5, 38, 2), line);
+    let (x0, y0, x1, y1) = area.bounds().unwrap_or_default();
+    let line = match y1 - y0 > x1 - x0 {
+        true => Area::sized(x0 + 5, y0 + 10, 2, 38),
+        false => Area::sized(x0 + 10, y0 + 5, 38, 2),
+    };
+    scene.push(id, line, Look::fill(LINE_SUBTLE, 0.0));
 }
 
 /// A hidden panel's grip: a small square peeking from the edge it is docked
@@ -1448,6 +1452,16 @@ mod test {
     }
 
     use crate::ui::geom::Point;
+
+    #[test]
+    fn a_separator_goes_across_its_panel() {
+        let mut scene = Scene::new();
+        rule(&mut scene, 1, Area::sized(0, 0, 12, 58));
+        rule(&mut scene, 1, Area::sized(0, 0, 58, 12));
+        let [stands, lies] = [0, 1].map(|n| scene.nodes()[n].area);
+        assert_eq!(stands, Area::sized(5, 10, 2, 38));
+        assert_eq!(lies, Area::sized(10, 5, 38, 2));
+    }
 
     #[test]
     fn held_items_are_filled_and_tappable_to_their_edge() {

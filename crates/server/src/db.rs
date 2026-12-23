@@ -28,6 +28,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::hash::NewsID;
 use stepanova_core::meta::Card;
+use stepanova_core::session::Asked;
 use stepanova_core::session::Tier;
 use stepanova_core::version::Line;
 use stepanova_core::version::Mint;
@@ -199,6 +200,25 @@ impl Db {
             |row| row.get(0).map(Hash::new),
         );
         Ok(row.optional()?)
+    }
+
+    /// The version each device's configuration is at.
+    pub fn tablets(&self) -> Result<Vec<(DeviceID, Hash)>> {
+        let lines = self
+            .sql
+            .prepare("SELECT line, head FROM lines")?
+            .query_and_then([], |row| {
+                let line: Line = whole(&row.get::<_, Vec<u8>>(0)?)?;
+                Ok((line, Hash::new(row.get(1)?)))
+            })?
+            .collect::<Result<Vec<(Line, Hash)>>>()?;
+        Ok(lines
+            .into_iter()
+            .filter_map(|(line, head)| match line {
+                Line::Config(device) => Some((device, head)),
+                Line::Content(_) | Line::Entry(_) => None,
+            })
+            .collect())
     }
 
     /// Makes `to` the latest version of how `device` is set. Returns the feed
@@ -444,6 +464,27 @@ impl Db {
              ON CONFLICT (ticket) DO UPDATE SET state = ?3",
             params![ticket.bytes(), session.bytes(), bytes(&state),],
         )?;
+        Ok(())
+    }
+
+    /// Records what routine `ask`, on for `device`, came to, as `state`, and
+    /// tells the news of it, each run as a thing of its own.
+    pub fn ran(
+        &mut self,
+        device: DeviceID,
+        ask: Asked,
+        state: JobState,
+    ) -> Result<()> {
+        let step = self.sql.transaction()?;
+        step.execute(
+            "INSERT INTO jobs (ticket, session, state) VALUES (?1, ?2, ?3)
+             ON CONFLICT (ticket) DO UPDATE SET state = ?3",
+            params![ask.ticket.bytes(), ask.doc.bytes(), bytes(&state)],
+        )?;
+        let mut run = [0; 16];
+        run.copy_from_slice(&ask.ticket.bytes()[..16]);
+        record(&step, DocID::new(run), &Item::Ran { device, ask })?;
+        step.commit()?;
         Ok(())
     }
 

@@ -62,7 +62,7 @@ pub enum Change {
 }
 
 /// What kind of document an entry is, by its root.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Root {
     /// A conversation with the agent.
     Session,

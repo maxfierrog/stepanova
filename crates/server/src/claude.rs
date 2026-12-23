@@ -513,6 +513,7 @@ mod test {
             speaker,
         };
         Prompt {
+            above: String::new(),
             left: 0,
             turns: vec![
                 said(Speaker::User, Part::Image(b"png".to_vec())),

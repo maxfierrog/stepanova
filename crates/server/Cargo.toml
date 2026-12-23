@@ -33,6 +33,7 @@ tokio-rustls.workspace = true
 rcgen.workspace = true
 hayro = "=0.10.0"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+tz-rs.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]

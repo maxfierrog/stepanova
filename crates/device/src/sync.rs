@@ -474,13 +474,14 @@ impl Mirror {
             let Ok(listed) = self.ask(Task::Questions) else {
                 return;
             };
-            let tickets = listed
-                .unwrap_or_default()
-                .tickets();
-            let pull = POLL.saturating_sub(pulled.elapsed());
-            let next = pace
-                .next(&tickets, Instant::now())
-                .min(pull);
+            let listed = listed.unwrap_or_default();
+            let tickets = listed.tickets();
+            let pull = listed
+                .soon
+                .unwrap_or(POLL)
+                .min(POLL.saturating_sub(pulled.elapsed()));
+            let now = Instant::now();
+            let next = pace.next(&tickets, now).min(pull);
             let wanted = self
                 .ask(Task::Wanted)
                 .ok()
@@ -494,7 +495,7 @@ impl Mirror {
             };
             match inbox.recv_timeout(pause) {
                 Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) if pulled.elapsed() >= POLL => {
+                Err(RecvTimeoutError::Timeout) if now.elapsed() >= pull => {
                     waiting.insert(Command::Pull);
                 },
                 Err(RecvTimeoutError::Timeout) => {},
@@ -889,6 +890,7 @@ impl Mirror {
         let fresh: Vec<&Asked> = listed
             .asking
             .iter()
+            .filter(|asked| !asked.routine())
             .filter(|asked| pace.fresh(&(asked.ticket, false)))
             .collect();
         if !fresh.is_empty() {
@@ -948,20 +950,10 @@ impl Mirror {
     /// waits, asked again when due; so does an answer whose figures could
     /// not be held, which is paid for and fetched again rather than given
     /// up. The server is told what changed here that it could not be sent.
-    /// Returns whether it is working on the question.
+    /// Returns whether it is working on the question. What a routine asked
+    /// was never sent from here.
     fn asked(&self, asked: Asked) -> Result<bool> {
-        let Asked { version, doc, .. } = asked;
-        let lacks = match self
-            .remote
-            .ask(Request::Have(vec![version]))?
-        {
-            Response::Missing(lacks) => lacks,
-            other => bail!("Unexpected answer: {other:?}"),
-        };
-        let waits = !lacks.is_empty();
-        self.tell(Report::Backing(asked, waits));
-        if waits {
-            tolerate(self.push(doc), format_args!("push {doc}"))?;
+        if !asked.routine() && !self.backed(asked)? {
             return Ok(false);
         }
         let state = match self.remote.ask(Request::Pose {
@@ -986,6 +978,25 @@ impl Mirror {
         }
         self.tell(Report::Answered(asked, state));
         Ok(false)
+    }
+
+    /// Whether the server holds the version question `asked` was sent from,
+    /// which is reported; if not, pushes its session again.
+    fn backed(&self, asked: Asked) -> Result<bool> {
+        let Asked { version, doc, .. } = asked;
+        let lacks = match self
+            .remote
+            .ask(Request::Have(vec![version]))?
+        {
+            Response::Missing(lacks) => lacks,
+            other => bail!("Unexpected answer: {other:?}"),
+        };
+        let waits = !lacks.is_empty();
+        self.tell(Report::Backing(asked, waits));
+        if waits {
+            tolerate(self.push(doc), format_args!("push {doc}"))?;
+        }
+        Ok(!waits)
     }
 
     /// Reports what the server does for question `asked` now, if it says:
@@ -1483,12 +1494,15 @@ impl Mirror {
         left: &mut Left,
     ) -> Result<()> {
         let Items { items, unread } = items;
+        let ran = ran(&items, self.device);
         let docs = latest(items);
         let mut rest = Rest { late: None, docs };
         while let Some(next) = rest.docs.pop_first() {
             self.admit(next, &mut rest, left)?;
             self.aside(&mut rest, pace, left)?;
         }
+        ran.into_iter()
+            .for_each(|asked| self.keep(Task::Ran(asked)));
         let unread = (unread > 0).then(|| anyhow!(NEWER));
         match rest.late.or(unread) {
             Some(e) => Err(e),
@@ -2186,9 +2200,20 @@ fn latest(items: Vec<Item>) -> BTreeMap<DocID, Latest> {
                 };
                 docs.insert(doc, latest);
             },
-            Item::Card { .. } | Item::Moved { .. } => {},
+            Item::Card { .. } | Item::Moved { .. } | Item::Ran { .. } => {},
         });
     docs
+}
+
+/// What `items` say routines on for `device` asked, and is answered.
+fn ran(items: &[Item], device: DeviceID) -> Vec<Asked> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Ran { device: on, ask } if *on == device => Some(*ask),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The versions of `line` the server at `remote` holds from `from` on, or
@@ -2371,6 +2396,8 @@ mod test {
     use stepanova_core::meta::Meta;
     use stepanova_core::portal::Buffer;
     use stepanova_core::profile::Profile;
+    use stepanova_core::routine::DAILY;
+    use stepanova_core::routine::Routine;
     use stepanova_core::session;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Params;
@@ -2930,6 +2957,99 @@ mod test {
             answer.label, "model · strongest · high",
             "the answer is to the question the turn shows"
         );
+    }
+
+    #[test]
+    fn what_a_routine_asked_meanwhile_comes_with_the_news() {
+        let dir = tempdir().unwrap();
+        let (service, base) = agent(dir.path(), answering("It rose."));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, _) = opened(&tasks);
+        let (mirror, answers) = hearing(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)]).unwrap();
+        let routine = |id, on| Routine {
+            params: Params::default(),
+            times: vec![0, 720],
+            title: "News".into(),
+            words: "News?".into(),
+            days: DAILY,
+            session: doc,
+            on: Some(on),
+            id,
+        };
+        let put = |bytes: Vec<u8>| {
+            let hash = Hash::of(&bytes);
+            mirror
+                .remote
+                .put(hash, &bytes)
+                .unwrap();
+            hash
+        };
+        let other = DeviceID::new([7; 16]);
+        [device, other]
+            .into_iter()
+            .for_each(|on| {
+                let profile = Profile {
+                    routines: vec![routine(1, on)],
+                    ..Profile::default()
+                };
+                let head = Head {
+                    tree: put(seal(&profile)),
+                    time: Stamp(1),
+                    parent: None,
+                    device: on,
+                    next: 0,
+                };
+                let moved = service.handle(Request::Move {
+                    line: Line::Config(on),
+                    to: Some(put(seal(&head))),
+                    from: None,
+                });
+                assert!(matches!(moved, Response::Ack { .. }));
+            });
+        service.attend();
+        until(|| (runs(&service) == 2).then_some(()));
+        let (asked, state) = reported(&mirror, &[Command::Pull], &answers);
+        assert!(asked.routine());
+        assert_eq!(asked.doc, doc);
+        let JobState::Done(answer) = state else {
+            panic!("an answer: {state:?}");
+        };
+        assert!(
+            answer
+                .reply
+                .source
+                .ends_with("It rose.")
+        );
+        let listed = || {
+            ask(&tasks, Task::Questions)
+                .unwrap()
+                .unwrap()
+                .asking
+        };
+        assert_eq!(listed(), [asked], "until it is in the session");
+        tasks
+            .send(Task::Taken(asked.ticket))
+            .unwrap();
+        passed(&mirror, &[Command::Pull]).unwrap();
+        assert!(
+            listed().is_empty(),
+            "nor what is on for another tablet"
+        );
+    }
+
+    /// Of how many runs the news of `service` tells.
+    fn runs(service: &Arc<Service>) -> usize {
+        let Response::News { items, .. } = service.handle(Request::News(None))
+        else {
+            panic!("news");
+        };
+        let ran = |item: &&Item| matches!(item, Item::Ran { .. });
+        items
+            .items
+            .iter()
+            .filter(ran)
+            .count()
     }
 
     #[test]

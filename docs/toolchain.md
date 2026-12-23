@@ -174,7 +174,8 @@ unpairs one, as for a lost tablet: its token is refused from then on,
 even by the server already running. Unpair on the device keeps its token
 for Undo; revoking is the server's side.
 
-The agent answers sessions' questions when `ANTHROPIC_API_KEY` is set for
+The agent answers sessions' questions, and runs what is scheduled in them by
+the tablet's clock while the server is up, when `ANTHROPIC_API_KEY` is set for
 `serve`. The tiers' models are `--strongest`, `--balanced` and `--fast`
 (Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5 unless given). Formulas in its
 replies are drawn by MathJax through Node; without it they show as LaTeX:

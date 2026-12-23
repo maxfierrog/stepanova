@@ -100,6 +100,7 @@ mod reader {
 mod settings {
     pub(crate) mod agent;
     pub(crate) mod history;
+    pub(crate) mod jobs;
     pub(crate) mod panes;
     pub(crate) mod server;
     pub(crate) mod sidebar;

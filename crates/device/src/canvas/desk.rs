@@ -25,6 +25,8 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash as Digest;
 use stepanova_core::link::Key;
 use stepanova_core::link::Link;
+#[cfg(test)]
+use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::portal;
@@ -1184,6 +1186,24 @@ impl Desk {
         self.sheet.holds(doc)
     }
 
+    /// The screen on view, to come back to.
+    #[cfg(test)]
+    pub(crate) fn last(&self) -> Last {
+        self.sheet.last()
+    }
+
+    /// Where on the screen the session's last turn starts.
+    #[cfg(test)]
+    pub(crate) fn foot(&self) -> Option<Point> {
+        let turns = self
+            .sheet
+            .note
+            .doc()
+            .kids(GlyphID::ROOT);
+        let corner = self.sheet.corner(*turns.last()?)?;
+        Some(self.seen().px(corner))
+    }
+
     /// As [`Sheet::answered`], going to the answer, on the `size` screen,
     /// from wherever the person is; or hearing why the question failed, if
     /// it did, and showing that, unless they have gone half a screen from
@@ -1199,8 +1219,12 @@ impl Desk {
             JobState::Failed(why) => Some(why.clone()),
             JobState::Done(_) | JobState::Cancelled | JobState::Running => None,
         };
-        let done = matches!(state, JobState::Done(_));
+        let context = match &state {
+            JobState::Done(answer) => Some(answer.context),
+            _ => None,
+        };
         let params = self.params();
+        let was = (self.sheet.last(), self.sheet.writing(size));
         let damage = self
             .sheet
             .answered(asked, state, ports);
@@ -1208,12 +1232,14 @@ impl Desk {
         let doc = self.sheet.note.doc();
         let told = why.and_then(|why| Told::failed(why, doc, asked.turn));
         self.hear((asked.doc, asked.turn), told);
-        let damage = damage?;
+        let damage = self.arranged(damage?);
         if !failed {
-            self.arrange();
-            let there = done
-                .then(|| self.sheet.greet(asked.turn, size))
-                .flatten();
+            let there = context.and_then(|context| match asked.routine() {
+                true => self
+                    .sheet
+                    .receive(&context, was, size),
+                false => self.sheet.greet(asked.turn, size),
+            });
             return there.or(Some(damage));
         }
         self.kit.cut = params;
@@ -1225,14 +1251,23 @@ impl Desk {
     /// [`Sheet::attend`] does. Returns the area to repaint for it all.
     fn attend(
         &mut self,
-        (area, class): (Area, Class),
+        damage: (Area, Class),
         within: ((i32, i32), i32),
     ) -> (Area, Class) {
-        let grown = self.arrange();
-        let area = grown.map_or(area, |(grown, _)| area.join(grown));
+        let damage = self.arranged(damage);
         self.sheet
             .attend(within)
-            .unwrap_or((area, class))
+            .unwrap_or(damage)
+    }
+
+    /// Arranges the session, `damage` done to it. Returns the area to repaint
+    /// for both.
+    fn arranged(&mut self, (area, class): (Area, Class)) -> (Area, Class) {
+        let grown = self.arrange();
+        (
+            grown.map_or(area, |(grown, _)| area.join(grown)),
+            class,
+        )
     }
 
     /// As [`Sheet::prepare`].

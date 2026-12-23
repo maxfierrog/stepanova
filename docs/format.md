@@ -168,6 +168,7 @@ Defined tags:
 | `Profile` | 32  | `ANSWERS`| one raw byte                       |
 | `Profile` | 34  | `KNOWS`  | `u16`, little-endian               |
 | `Profile` | 36  | `SPENT`  | `u16`, little-endian               |
+| `Profile` | 38  | `ROUTINES`| the scheduled jobs, as below      |
 
 `Body`, `Edit`, `Head`, `Card`, `Path`, `Portal`, `Buffer`, `Message` and
 `Hello` end with a map that has no defined tags.
@@ -261,7 +262,8 @@ keep. The store's `FORMAT` line carries it.
 |          | bubbles (`Body` 11, kind 13); a section of documents with a |
 |          | tag (`Profile` `PAGES`); the ids presets had (`Profile`     |
 |          | `SPENT`); what is printed on a note's paper (`Body` 11,     |
-|          | kind 14)                                                    |
+|          | kind 14); the scheduled jobs (`Profile` `ROUTINES`), whose  |
+|          | answers have a context (`Turn`)                             |
 
 The device store opens revisions 1 to 29 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
@@ -436,9 +438,10 @@ before revision 14, holds a ticket `hash` and `Cut` but no version, and
 reads as `Cut`: the question taken back.
 
 Any other role or state number is `Range`, and so is a combination no
-turn has: a reply's state is always 3 with neither context nor cut (any
-other is `Range`), and a question's state 3 always has both (an answered
-question); a question with only one of them is `Range`.
+turn has: a reply's state is always 3 without a cut (any other is `Range`), and a question's state 3 always has both (an answered
+question); a question with only one of them is `Range`. From revision 30 a
+reply's state may have a context and no cut: a scheduled job asked for it, and
+no turn holds the question.
 
 `Cut`: the line as `[Point]` (at least 2 points, else `Range`), the tier
 `uint` (0 `Fast`, 1 `Balanced`, 2 `Strongest`), the effort `uint` (0
@@ -520,7 +523,7 @@ A `Piece` is what a `Profile` says of one part, each as the profile has it: 0
 `Layout`, a root and its panels, if it has its own; 1 `Preset`, an id and the
 preset, if there is one; 2 `Uses`; 3 `Locked`; 4 `Zone`, none if it follows the
 tablet; 5 `Pages`; 6 `Asks`; 7 `Answers`; 8 `Thumbs`; 9 `Clock`; 10 `Open`; 11
-`Hand`; 12 `Idle`. No piece is of a passcode, a pairing or a network. A `Fact`
+`Hand`; 12 `Idle`; 13 `Routine`, an id and the job, if there is one. No piece is of a passcode, a pairing or a network. A `Fact`
 is what a `Card` says of one thing: 0 `Title`; 1 `Authors`; 2 `Date`; 3
 `Publisher`; 4 `Edition`; 5 `Language`; 6 `Id`; 7 `Source`; 8 `About`; 9 `Tag`,
 a tag and whether it has it; 10 `Created`; 11 `Hidden`; 12 `Locked`; 13 `Last`.
@@ -671,7 +674,8 @@ as kid 0 only, then highlights and `Applet`s, and takes them at any time. An
 
 A session takes a turn only at the end of its column, and only after a
 turn that is closed, a reply or an answered question, so at most one
-question is open, cut or pending, and it is last. No turn is ever removed.
+question is open, cut or pending, and it is last. A reply with a context of its
+own, a scheduled job's, goes right above that one. No turn is ever removed.
 A `Set` of a turn may only move a question from open to cut, from cut to
 open, cut, or pending, and from pending to cut or answered; a reply never
 changes. A question is cut as it is sent: whatever lies wholly below the
@@ -944,7 +948,7 @@ Card fields are named by bits of a `uint16`, which are not extension tags:
 | ext   | `ext`    | tags `THUMBS`, `OPEN`, `TIER`, `EFFORT`, `HAND`,  |
 |       |          | `PRESETS`, `USES`, `LAYOUTS`, `ZONE`, `STAYS`,    |
 |       |          | `LAMP`, `LOCKED`, `SHELVES`, `SLEEPS`, `PAGES`,   |
-|       |          | `ANSWERS`, `KNOWS`, `SPENT`                       |
+|       |          | `ANSWERS`, `KNOWS`, `SPENT`, `ROUTINES`           |
 
 `THUMBS` (what library thumbnails show) and `OPEN` (where documents open)
 each hold one raw byte: 0 for the first screen, 1 for the last. Both are
@@ -989,8 +993,16 @@ medium. `KNOWS` holds the highest item code the device had when it last
 brought `LAYOUTS` up to what documents of each kind have at first: it adds
 items newer than that to them, once, and writes its own highest. It is
 missing before revision 27, which reads as 0. `SPENT` holds the highest id
-a preset ever had, so that none has it again; it is missing until one is
-made or taken away, which reads as 0.
+a preset or a job ever had, so that none has it again; it is missing until one
+is made or taken away, which reads as 0.
+
+`ROUTINES` holds what the agent is asked at set times, written only when there
+is some: a `uint` count, then for each a `core::routine::Routine`: its id
+(`uint16`, never a preset's); its title and its words (`str`); the days it runs
+on (`uint16`, Monday the lowest bit); the minutes of the day it runs at, by the
+clock of `ZONE` (`[uint16]`); the session its answers go to (`raw 16`); tier
+and effort, as in `Cut`; and whether it is on (`bool`) and, if so, the device
+it runs for (`raw 16`).
 
 `PAGES` is the library's pages in order, written unless the person left the
 library as it was, one section, "All documents": a `uint` count, then for
@@ -1121,6 +1133,8 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   else drops it, and lists its ticket in `cancelling` unless the turn is now
   `Answered`. Loading or restoring a session lists its pending turns again, in
   case a list was not written; deleting it moves its questions to `cancelling`.
+  A scheduled job's is listed with turn 0 once the news tells it is answered
+  (`Item` `Ran`), and dropped once the answer is in the session.
   The lists are all the sync thread knows of questions: each pass reads them,
   after its pushes, takes back every ticket in `cancelling`, dropping it once
   the server took it back or had finished with it, then asks every other
@@ -1364,6 +1378,13 @@ recorded as running when the server starts is started again when it is next
 asked for, up to two starts in all (`TRIES` in `crates/server/src/jobs.rs`);
 then it fails.
 
+A run of a scheduled job is a job too, its ticket the BLAKE3 hash that
+`Routine::ticket` makes of the device, the routine's id and the time it was
+due, so that none runs twice. The server starts it by itself, up to three times
+(`crates/server/src/routines.rs`), and once it is done tells the news of it
+(`Ran`), under the first 16 bytes of its ticket in place of a document. If it
+fails each time, its answer says why.
+
 `words` is an FTS5 table (tokenizer `unicode61 remove_diacritics 2`) of
 what documents say, never their ink: a row for each reply, its plain
 text, and for each highlight, the text it quotes, with the glyph's chain.
@@ -1384,6 +1405,7 @@ again.
 | set a device  | `Moved`                     | upsert into `lines`           |
 | add a version | `Mints`, every version      | insert into `mints`           |
 | delete        | `Deleted`                   | delete from `docs` only       |
+| end a run     | `Ran`                       | upsert into `jobs`            |
 
 A document given a head after it was deleted, or its first, is told of whole:
 its entry and versions, if it has any, are told again after its `Head`.
@@ -1598,6 +1620,7 @@ the device does not count it as taken in, to read it again once updated.
 | 3   | `Mints`   | doc `raw 16`, `[Mint]`         |
 | 4   | reserved  | once a job's state             |
 | 5   | `Moved`   | `Line`, version `hash`         |
+| 6   | `Ran`     | device `raw 16`, `Asked`       |
 
 A move of a document's content is told as its `Head` or as `Deleted`.
 

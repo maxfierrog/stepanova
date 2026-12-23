@@ -7,11 +7,13 @@
 //! back. Loading or restoring a session reconciles them with what it holds,
 //! and deleting it takes its questions back. Only the device that sent a
 //! question lists it, and so asks it and seals its answer: a session from
-//! another device waits for that one's checkpoint. The sync thread reads
-//! the lists on every pass.
+//! another device waits for that one's checkpoint. What a routine asked is
+//! listed too, once the server says it is answered, until the answer is in
+//! its session. The sync thread reads the lists on every pass.
 
 use anyhow::Result;
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use stepanova_core::codec::open;
 use stepanova_core::edit::Edit;
@@ -21,18 +23,29 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Named;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Home;
+use stepanova_core::routine::DAY;
+use stepanova_core::routine::Routine;
+use stepanova_core::routine::WEEK;
 use stepanova_core::session;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use stepanova_core::version::Head;
 
+use crate::os::clock;
 use crate::store::docs::Store;
 
 /* CONSTANTS */
 
 pub(super) const ASKING: &str = "asking";
 const CANCELLING: &str = "cancelling";
+const MINUTE: Duration = Duration::from_secs(60);
+/// For how many minutes after a routine is due its answer is looked for each
+/// minute: about as long as the agent takes.
+const ANSWERED: u16 = 10;
+/// How many minutes ahead of its being due it is thought of.
+const AHEAD: u16 = 15;
 
 /* API STRUCTURES */
 
@@ -44,6 +57,9 @@ pub(crate) struct Questions {
     pub(crate) asking: Vec<Asked>,
     /// The tickets of those to take back.
     pub(crate) cancelling: Vec<Hash>,
+    /// How long until what a routine asks may next be answered, if one is due
+    /// soon, or was just now.
+    pub(crate) soon: Option<Duration>,
 }
 
 /* IMPLEMENTATIONS */
@@ -70,12 +86,43 @@ impl Store {
         self.told(ASKING, Asked::parse)
     }
 
-    /// The questions listed, to ask and to take back.
+    /// The questions listed, to ask and to take back: but for those of a
+    /// routine whose session is on the server alone, which wait for it.
     pub(super) fn questions(&self) -> Result<Questions> {
+        let here = |doc: DocID| {
+            self.entry(doc)
+                .is_ok_and(|meta| meta.home == Home::Device)
+        };
+        let mut asking = self.listed(ASKING, Asked::parse)?;
+        asking.retain(|asked| !asked.routine() || here(asked.doc));
         Ok(Questions {
             cancelling: self.listed(CANCELLING, Hash::parse)?,
-            asking: self.listed(ASKING, Asked::parse)?,
+            soon: self.awaited(),
+            asking,
         })
+    }
+
+    /// How long until what a routine on for this tablet asks may next be
+    /// answered, if that is soon.
+    fn awaited(&self) -> Option<Duration> {
+        let mut routines = self.profile().ok()?.routines;
+        routines.retain(|routine| routine.on == Some(self.device()));
+        let now = clock::now();
+        let [day, hour, minute] =
+            [(now.weekday + 6) % 7, now.hour, now.minute].map(u16::from);
+        let turns = turns(&routines, day * DAY + hour * 60 + minute)?;
+        Some(clock::turn() + MINUTE * u32::from(turns - 1))
+    }
+
+    /// Lists `asked`, which a routine asked and the server has the answer
+    /// to, if the library has its session.
+    pub(super) fn ran(&self, asked: Asked) -> Result<()> {
+        let mut asking = self.listed(ASKING, Asked::parse)?;
+        if asking.contains(&asked) || self.entry(asked.doc).is_err() {
+            return Ok(());
+        }
+        asking.push(asked);
+        self.list(ASKING, &asking)
     }
 
     /// Keeps the questions as `edits`, journaled to `doc`, change them: a
@@ -83,16 +130,17 @@ impl Store {
     /// answered while awaiting is listed to take back.
     pub(super) fn track(&mut self, doc: DocID, edit: &Edit) -> Result<()> {
         let sets = sets(edit);
-        if sets.is_empty() {
-            return Ok(());
-        }
         let turns: Vec<(GlyphID, Option<&Turn>)> = sets
             .into_iter()
+            .filter(|(id, _)| *id != GlyphID::ROOT)
             .map(|(id, body)| match body {
                 Body::Turn(turn) => (id, Some(&**turn)),
                 _ => (id, None),
             })
             .collect();
+        if turns.is_empty() {
+            return Ok(());
+        }
         self.settle_asks(doc, &turns)
     }
 
@@ -106,7 +154,7 @@ impl Store {
         let listed: Vec<GlyphID> = self
             .asking()
             .into_iter()
-            .filter(|asked| asked.doc == doc)
+            .filter(|asked| asked.doc == doc && !asked.routine())
             .map(|asked| asked.turn)
             .collect();
         let turns: Vec<(GlyphID, Option<&Turn>)> = content
@@ -158,9 +206,17 @@ impl Store {
         written.is_some_and(|head| head.device == self.device())
     }
 
-    /// Drops `ticket` from the questions to take back: the server took it
-    /// back, or had finished with it.
-    pub(super) fn taken(&self, ticket: Hash) -> Result<()> {
+    /// Drops `ticket` from the questions to take back, as the server took it
+    /// back, or had finished with it; and what a routine asked under it from
+    /// those awaiting their answers, as its answer is in the session.
+    pub(super) fn taken(&mut self, ticket: Hash) -> Result<()> {
+        let mut asking = self.listed(ASKING, Asked::parse)?;
+        let was = asking.len();
+        asking.retain(|kept| !kept.routine() || kept.ticket != ticket);
+        if asking.len() != was {
+            self.holds.remove(&ticket);
+            return self.list(ASKING, &asking);
+        }
         let mut cancelling = self.listed(CANCELLING, Hash::parse)?;
         cancelling.retain(|kept| *kept != ticket);
         self.list(CANCELLING, &cancelling)
@@ -231,5 +287,52 @@ fn sets(edit: &Edit) -> Vec<(GlyphID, &Body)> {
             .collect(),
         Edit::Set { id, body } => vec![(*id, body)],
         Edit::Insert { .. } | Edit::Remove { .. } => Vec::new(),
+    }
+}
+
+/// How often the minute turns, at minute `at` of the week, until what one of
+/// `routines` asks may be answered: once at the least; nothing if none is due
+/// soon, or was just now.
+fn turns(routines: &[Routine], at: u16) -> Option<u16> {
+    let due = |at: u16| {
+        routines
+            .iter()
+            .any(|routine| routine.due(at % WEEK))
+    };
+    (1..=AHEAD)
+        .find(|turn| (1..=ANSWERED).any(|ago| due(at + WEEK + turn - ago)))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_core::session::Params;
+
+    #[test]
+    fn an_answer_is_looked_for_each_minute_once_a_routine_was_due() {
+        let sundays = [Routine {
+            session: DocID::new([1; 16]),
+            words: "What is new?".into(),
+            params: Params::default(),
+            title: "News".into(),
+            times: vec![DAY - 3],
+            days: 0b100_0000,
+            on: None,
+            id: 1,
+        }];
+        let at = WEEK - 3;
+        let turns = |at: u16| turns(&sundays, at % WEEK);
+        assert_eq!(turns(at - AHEAD), None, "it is not due soon");
+        assert_eq!(
+            turns(at + 1 - AHEAD),
+            Some(AHEAD),
+            "a minute after"
+        );
+        assert_eq!(turns(at), Some(1));
+        assert_eq!(turns(at + 5), Some(1), "on Monday");
+        assert_eq!(turns(at + ANSWERED - 1), Some(1));
+        assert_eq!(turns(at + ANSWERED), None, "not for ever");
+        assert_eq!(super::turns(&[], at), None);
     }
 }

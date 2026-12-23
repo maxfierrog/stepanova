@@ -10,6 +10,7 @@
 //! where the tablet is, not how the person wants it.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use crate::codec::tagged;
 use crate::hash::DocID;
@@ -22,13 +23,14 @@ use crate::profile::Open;
 use crate::profile::Preset;
 use crate::profile::Profile;
 use crate::profile::Size;
+use crate::routine::Routine;
 use crate::session::Params;
 use crate::shelves::Page;
 use crate::version::Change;
 
 /* CONSTANTS */
 
-/// The parts every profile has, but for its presets.
+/// The parts every profile has, but for its presets and routines.
 const PARTS: [Part; 15] = [
     Part::Pages,
     Part::Layout(Root::Canvas),
@@ -50,10 +52,12 @@ const PARTS: [Part; 15] = [
 /* ENUMERATIONS */
 
 /// A part of a configuration, which one piece says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Part {
     /// How the panels of all documents of a kind are arranged.
     Layout(Root),
+    /// What the agent is asked at set times, with an id.
+    Routine(u16),
     /// The preset with an id.
     Preset(u16),
     /// How large the text of answers is.
@@ -86,6 +90,9 @@ pub enum Piece {
     /// The panels of all documents of a kind, or none if they are as the
     /// device has them.
     Layout(Root, Option<Vec<Docked>>),
+    /// What the agent is asked at set times, with an id, or none if there
+    /// is none.
+    Routine(u16, Option<Routine>),
     /// The preset with an id, or none if there is none.
     Preset(u16, Option<Preset>),
     /// The preset each document uses, by its id.
@@ -134,6 +141,13 @@ impl Profile {
                     .find(|preset| preset.id == id)
                     .cloned(),
             ),
+            Part::Routine(id) => Piece::Routine(
+                id,
+                self.routines
+                    .iter()
+                    .find(|routine| routine.id == id)
+                    .cloned(),
+            ),
             Part::Zone => {
                 Piece::Zone((!settings.roams).then(|| self.zone.clone()))
             },
@@ -170,11 +184,19 @@ impl Profile {
                 self.layouts
                     .extend(panels.map(|panels| Layout { panels, root }));
             },
-            Piece::Preset(id, Some(preset)) => self.seat(id, preset),
-            Piece::Preset(id, None) => {
+            Piece::Routine(id, routine) => {
                 self.spent = self.spent.max(id);
-                self.presets
-                    .retain(|preset| preset.id != id);
+                let routine = routine.map(|routine| Routine { id, ..routine });
+                seat(&mut self.routines, (id, routine), |routine| {
+                    routine.id
+                });
+            },
+            Piece::Preset(id, preset) => {
+                self.spent = self.spent.max(id);
+                let preset = preset.map(|preset| Preset { id, ..preset });
+                seat(&mut self.presets, (id, preset), |preset| {
+                    preset.id
+                });
             },
             Piece::Zone(zone) => {
                 settings.roams = zone.is_none();
@@ -195,24 +217,16 @@ impl Profile {
 
     /// The changes that make it say what `then` does, every piece of it.
     pub fn changes(&self, then: &Profile) -> Vec<Change<Piece>> {
-        let theirs = then
-            .presets
-            .iter()
-            .filter(|preset| {
-                self.presets
-                    .iter()
-                    .all(|mine| mine.id != preset.id)
-            });
-        let presets = self
-            .presets
-            .iter()
-            .chain(theirs)
-            .map(|preset| Part::Preset(preset.id));
+        let mut known = BTreeSet::new();
+        let named = self
+            .named()
+            .chain(then.named())
+            .filter(|part| known.insert(*part));
         let (pages, rest) = PARTS.split_at(1);
         pages
             .iter()
             .copied()
-            .chain(presets)
+            .chain(named)
             .chain(rest.iter().copied())
             .map(|part| Change {
                 before: self.piece(part),
@@ -222,32 +236,33 @@ impl Profile {
             .collect()
     }
 
-    /// An id for a new preset, if there is one left: one that none ever
-    /// had, as versions, bubbles and documents may still mean one gone by
-    /// its id.
+    /// An id for a new preset or routine, if there is one left: one that none
+    /// ever had, as versions, bubbles and documents may still mean one gone
+    /// by its id.
     pub fn vacant(&self) -> Option<u16> {
         self.presets
             .iter()
             .map(|preset| preset.id)
+            .chain(
+                self.routines
+                    .iter()
+                    .map(|routine| routine.id),
+            )
             .chain(self.uses.values().copied())
             .fold(self.spent, u16::max)
             .checked_add(1)
     }
 
-    /// Puts `preset` in place of the one with `id`, or else where that
-    /// belongs among them, in the order of their ids.
-    fn seat(&mut self, id: u16, preset: Preset) {
-        self.spent = self.spent.max(id);
-        let preset = Preset { id, ..preset };
-        let place = self
-            .presets
+    /// The parts the person made and named: presets, then routines.
+    fn named(&self) -> impl Iterator<Item = Part> {
+        let routines = self
+            .routines
             .iter()
-            .position(|other| other.id >= id)
-            .unwrap_or(self.presets.len());
-        match self.presets.get_mut(place) {
-            Some(other) if other.id == id => *other = preset,
-            _ => self.presets.insert(place, preset),
-        }
+            .map(|routine| Part::Routine(routine.id));
+        self.presets
+            .iter()
+            .map(|preset| Part::Preset(preset.id))
+            .chain(routines)
     }
 }
 
@@ -272,14 +287,14 @@ impl Change<Piece> {
     /// From what it changes to what, in a few words: how a preset was
     /// renamed; or, where both sound the same, what became of it.
     pub fn told(&self) -> String {
+        let called = (self.before.called(), self.after.called());
+        if let (Some(was), Some(is)) = called
+            && was != is
+        {
+            return format!("\u{201c}{was}\u{201d} → \u{201c}{is}\u{201d}");
+        }
         let (from, to) = (self.before.told(), self.after.told());
         match (&self.before, &self.after) {
-            (Piece::Preset(_, Some(was)), Piece::Preset(_, Some(is)))
-                if was.name != is.name =>
-            {
-                let (was, is) = (&was.name, &is.name);
-                format!("\u{201c}{was}\u{201d} → \u{201c}{is}\u{201d}")
-            },
             _ if from != to => format!("{from} → {to}"),
             (Piece::Uses(was), Piece::Uses(is)) => {
                 let moved = |(doc, id)| was.get(doc) != Some(id);
@@ -296,6 +311,7 @@ impl Change<Piece> {
                 )
             },
             (Piece::Locked(_), _) => "Turned around".into(),
+            (Piece::Routine(..), _) => "Changed".into(),
             _ => "Rearranged".into(),
         }
     }
@@ -306,6 +322,7 @@ impl Piece {
     pub fn part(&self) -> Part {
         match self {
             Piece::Layout(root, _) => Part::Layout(*root),
+            Piece::Routine(id, _) => Part::Routine(*id),
             Piece::Preset(id, _) => Part::Preset(*id),
             Piece::Answers(_) => Part::Answers,
             Piece::Locked(_) => Part::Locked,
@@ -321,17 +338,35 @@ impl Piece {
         }
     }
 
-    /// Whether it is a preset there is not, and so not what that is called.
+    /// Whether it is a preset or a routine there is not, and so not what that
+    /// is called.
     pub fn gone(&self) -> bool {
-        matches!(self, Piece::Preset(_, None))
+        matches!(
+            self,
+            Piece::Preset(_, None) | Piece::Routine(_, None)
+        )
     }
 
-    /// What it is of, as Settings names it: a preset by its own name.
+    /// What the person calls it, if they named it.
+    fn called(&self) -> Option<&str> {
+        match self {
+            Piece::Routine(_, Some(routine)) => Some(&routine.title),
+            Piece::Preset(_, Some(preset)) => Some(&preset.name),
+            _ => None,
+        }
+    }
+
+    /// What it is of, as Settings names it: what the person named, by that
+    /// name.
     pub fn name(&self) -> String {
+        if let Some(called) = self.called() {
+            let what = match self {
+                Piece::Routine(..) => "Job",
+                _ => "Preset",
+            };
+            return format!("{what} \u{201c}{called}\u{201d}");
+        }
         let name = match self {
-            Piece::Preset(_, Some(preset)) => {
-                return format!("Preset \u{201c}{}\u{201d}", preset.name);
-            },
             Piece::Layout(Root::Session, _) => "AIS panels",
             Piece::Layout(Root::Canvas, _) => "Note panels",
             Piece::Layout(Root::Epub, _) => "EPUB panels",
@@ -342,7 +377,8 @@ impl Piece {
             Piece::Asks(_) => "New questions",
             Piece::Hand(_) => "Writing hand",
             Piece::Thumbs(_) => "Thumbnails",
-            Piece::Preset(_, None) => "Preset",
+            Piece::Preset(..) => "Preset",
+            Piece::Routine(..) => "Job",
             Piece::Locked(_) => "Rotation",
             Piece::Zone(_) => "Time zone",
             Piece::Open(_) => "Open at",
@@ -358,7 +394,11 @@ impl Piece {
             Piece::Preset(_, Some(Preset { panels, .. }))
             | Piece::Layout(_, Some(panels)) => arranged(panels),
             Piece::Layout(_, None) => "Standard".into(),
-            Piece::Preset(_, None) => "None".into(),
+            Piece::Preset(_, None) | Piece::Routine(_, None) => "None".into(),
+            Piece::Routine(_, Some(routine)) => match routine.on {
+                Some(_) => routine.when(Clock::Full),
+                None => "Off".into(),
+            },
             Piece::Locked(Some(turns)) if turns % 2 == 0 => {
                 "Locked upright".into()
             },
@@ -405,7 +445,26 @@ tagged!(Piece {
     10 => Open(open),
     11 => Hand(hand),
     12 => Idle(minutes),
+    13 => Routine(id, routine),
 });
+
+/// Puts `thing` in the place of the one of `all` with its id, or else where
+/// that belongs among them, in the order of `id_of` them; or takes that one
+/// away, if there is no thing.
+fn seat<T>(
+    all: &mut Vec<T>,
+    (id, thing): (u16, Option<T>),
+    id_of: impl Fn(&T) -> u16,
+) {
+    let place = all
+        .iter()
+        .position(|other| id_of(other) >= id)
+        .unwrap_or(all.len());
+    let taken = all
+        .get(place)
+        .is_some_and(|other| id_of(other) == id);
+    all.splice(place..place + usize::from(taken), thing);
+}
 
 /// `panels` by how many there are, and items in all.
 fn arranged(panels: &[Docked]) -> String {
@@ -442,8 +501,10 @@ fn titled(pages: &[Page]) -> String {
 mod test {
     use super::*;
 
+    use crate::hash::DeviceID;
     use crate::profile::Lamp;
     use crate::profile::Settings;
+    use crate::routine::DAILY;
     use crate::session::Effort;
     use crate::session::Tier;
     use crate::shelves::Section;
@@ -462,6 +523,19 @@ mod test {
         }
     }
 
+    fn routine(id: u16, title: &str) -> Routine {
+        Routine {
+            on: Some(DeviceID::new([3; 16])),
+            session: DocID::new([2; 16]),
+            params: Params::default(),
+            words: "What is new?".into(),
+            title: title.into(),
+            times: vec![420],
+            days: DAILY,
+            id,
+        }
+    }
+
     /// A profile that says something of its own of every part.
     fn full() -> Profile {
         let section = Section {
@@ -474,6 +548,7 @@ mod test {
                 Page::Upright(Shelves::Section(section)),
             ],
             presets: vec![preset(1, "Reading"), preset(4, "Drawing")],
+            routines: vec![routine(2, "News"), routine(3, "Rivers")],
             uses: BTreeMap::from([(DocID::new([1; 16]), 4)]),
             zone: "America/New_York".into(),
             spent: 4,
@@ -503,7 +578,7 @@ mod test {
     fn making_the_changes_makes_it_the_other_and_back_again() {
         let (bare, full) = (Profile::default(), full());
         let changes = bare.changes(&full);
-        assert_eq!(changes.len(), 14, "{changes:#?}");
+        assert_eq!(changes.len(), 16, "{changes:#?}");
         let made = |mut profile: Profile, changes: &[Change<Piece>]| {
             changes
                 .iter()
@@ -523,18 +598,59 @@ mod test {
     }
 
     #[test]
-    fn a_preset_goes_and_comes_back_where_it_was() {
+    fn a_preset_or_a_routine_goes_and_comes_back_where_it_was() {
         let before = full();
         let mut after = before.clone();
         after.put(Piece::Preset(1, None));
         after.put(Piece::Preset(4, None));
-        assert!(after.presets.is_empty());
+        after.put(Piece::Routine(3, None));
+        after.put(Piece::Routine(2, None));
+        assert!(after.presets.is_empty() && after.routines.is_empty());
         before
             .changes(&after)
             .into_iter()
             .rev()
             .for_each(|change| after.put(change.before));
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn what_becomes_of_a_routine_is_told_in_a_few_words() {
+        let mut profile = full();
+        let told = |profile: &mut Profile, to: Option<Routine>| {
+            let change = Change {
+                before: profile.piece(Part::Routine(2)),
+                after: Piece::Routine(2, to),
+            };
+            profile.put(change.after.clone());
+            format!("{}: {}", change.name(), change.told())
+        };
+        let is = routine(2, "News");
+        let off = Routine {
+            on: None,
+            ..is.clone()
+        };
+        let reworded = Routine {
+            words: "What else?".into(),
+            ..off.clone()
+        };
+        let renamed = Routine {
+            title: "The news".into(),
+            ..reworded.clone()
+        };
+        [
+            (Some(off), "Job “News”: Every day, 07:00 → Off"),
+            (Some(reworded), "Job “News”: Changed"),
+            (
+                Some(renamed),
+                "Job “The news”: “News” → “The news”",
+            ),
+            (None, "Job “The news”: Off → None"),
+            (Some(is), "Job “News”: None → Every day, 07:00"),
+        ]
+        .into_iter()
+        .for_each(|(to, says)| assert_eq!(told(&mut profile, to), says));
+        assert_eq!(profile, full(), "where it was, as it was");
     }
 
     #[test]
@@ -608,6 +724,8 @@ mod test {
                 "Library pages: All documents → All documents · Papers",
                 "Preset “Reading”: None → 1 panel, 3 items",
                 "Preset “Drawing”: None → 1 panel, 3 items",
+                "Job “News”: None → Every day, 07:00",
+                "Job “Rivers”: None → Every day, 07:00",
                 "PDF panels: Standard → 1 panel, 3 items",
                 "Documents with a preset: 0 → 1",
                 "Thumbnails: First page → Last screen",

@@ -323,6 +323,7 @@ async fn main() -> Result<()> {
             };
             let service = Arc::new(service);
             let listener = http::bind(address).await?;
+            service.attend();
             let print = service.key().fingerprint();
             println!("stepanova-server {VERSION} on {address}, key {print}");
             if open {

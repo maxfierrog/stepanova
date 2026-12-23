@@ -58,6 +58,7 @@ use stepanova_core::objects::replace;
 use stepanova_core::portal::Buffer;
 use stepanova_core::profile::Profile;
 use stepanova_core::session;
+use stepanova_core::session::Asked;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::version::Head;
@@ -403,8 +404,11 @@ pub(crate) enum Task {
     Hear { reply: Reply<()>, last: NewsID },
     /// Records that the server's news was taken in up to an item.
     Read(NewsID),
+    /// Lists what a routine asked, which the server has the answer to.
+    Ran(Asked),
     /// Drops a question's ticket from those to take back: the server took
-    /// it back, or had finished with it.
+    /// it back, or had finished with it; or what a routine asked under it, as
+    /// its answer is in the session.
     Taken(Hash),
     /// Stores `objects`, an answer's figures, held for the question under
     /// `ticket` until it is answered or taken back.
@@ -912,6 +916,7 @@ impl Store {
                 self.discard(doc)
             },
             Task::Taken(ticket) => self.taken(ticket),
+            Task::Ran(asked) => self.ran(asked),
             Task::Pair(bond) => self.roomy(|store| store.bind(&bond)),
             Task::Resume(reply) => reply.send(Ok(self.resume())),
             Task::Unpair => self.unpair(),
@@ -2106,6 +2111,47 @@ pub(crate) mod test {
             1,
             "and found again on loading"
         );
+        let runs = |ticket: &[u8]| Asked {
+            ticket: Hash::of(ticket),
+            turn: GlyphID::ROOT,
+            version,
+            doc,
+        };
+        let (news, later) = (runs(b"news"), runs(b"later"));
+        [news, later, news]
+            .into_iter()
+            .for_each(|asked| store.task(Task::Ran(asked)));
+        store.load(doc).unwrap();
+        assert_eq!(
+            store.asking().len(),
+            3,
+            "each once, loaded or not"
+        );
+        store.task(Task::Taken(news.ticket));
+        assert_eq!(
+            store.asking(),
+            [two, later],
+            "it is in the session"
+        );
+        let elsewhere = Asked {
+            doc: DocID::new([8; 16]),
+            ..news
+        };
+        store.task(Task::Ran(elsewhere));
+        assert_eq!(store.asking().len(), 2, "of no session here");
+        let filed = |store: &Store, home: Home| {
+            let meta = store.entry(doc).unwrap();
+            store
+                .file(doc, &Meta { home, ..meta })
+                .unwrap();
+            store.questions().unwrap().asking
+        };
+        assert_eq!(
+            filed(&store, Home::Server),
+            [two],
+            "until it is back"
+        );
+        assert_eq!(filed(&store, Home::Device), [two, later]);
         let answer = Answer {
             reply: session::Reply {
                 blocks: Vec::new(),
@@ -2117,7 +2163,7 @@ pub(crate) mod test {
         };
         let edit = session::settle(&live, &two, Some(answer)).unwrap();
         journal(&mut store, &mut live, edit);
-        assert!(store.asking().is_empty(), "answered");
+        assert_eq!(store.asking(), [later], "answered");
         assert!(
             cancelling(&store).is_empty(),
             "nothing to take back"

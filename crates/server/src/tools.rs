@@ -493,9 +493,11 @@ impl Tools {
         self.job
             .does("Making something to tap");
         let device = self.waits()?;
-        let applet = self
-            .service
-            .composed(args, device)?;
+        let applet = self.service.composed(
+            args,
+            (device, self.ask.doc),
+            &self.job.left(),
+        )?;
         let now = |value: &_| {
             self.service
                 .now(value, Some(device))
@@ -514,11 +516,12 @@ impl Tools {
     fn settings(&self) -> Result<Vec<Part>> {
         self.job
             .does("Looking at the settings");
+        let device = self.waits()?;
         let profile = self
             .service
-            .profile(self.waits()?)?
+            .profile(device)?
             .context("The tablet has not told yet how it is set.")?;
-        Ok(vec![Part::Text(settings::told(&profile))])
+        Ok(vec![Part::Text(settings::told(&profile, device))])
     }
 
     /// The tablet that waits for the answer, if it shows bubbles.

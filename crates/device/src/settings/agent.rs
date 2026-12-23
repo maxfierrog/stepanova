@@ -14,6 +14,8 @@ use stepanova_core::wire::Spent;
 use stepanova_core::wire::TierCost;
 
 use crate::canvas::session::sample;
+use crate::settings::jobs;
+use crate::settings::jobs::Job;
 use crate::settings::panes::Id;
 use crate::settings::panes::LEFT;
 use crate::settings::panes::label;
@@ -60,9 +62,17 @@ const UNDER: i32 = 96;
 /// The height of a model's row, and how far its ring goes past the pane.
 const ROW: i32 = 84;
 const REACH: i32 = 24;
-/// The height of a row of choices, and of a row of what was spent.
+/// The height of a row of choices, of a row of what was spent, of all that
+/// was, and of the limit for each day.
 const CHOICES: i32 = 97;
 const SPENT: i32 = 52;
+const TOTAL: i32 = 104;
+const LIMIT: i32 = 126;
+/// The height of a rule across the pane.
+const RULE: i32 = 50;
+/// How many scheduled jobs show at the least, if there are as many, rather
+/// than the sample.
+const FEW: usize = 3;
 /// Where a model's name starts, and how wide what it writes costs.
 const NAME: i32 = 200;
 const PRICE: i32 = 170;
@@ -92,14 +102,17 @@ impl Period {
     }
 }
 
-/// Adds the pane from `y` down to `right`: what new questions start with
-/// and how large answers are, as `chosen`, and, once the server has told of
-/// its `agent`, what that cost in `period`, and what answers there.
+/// Adds the pane from `y` down to `floor`, up to `right`: what new questions
+/// start with and how large answers are, as `chosen`; page `page` of the
+/// scheduled `jobs`; and, once the server has told of its `agent`, what that
+/// cost in `period`, and what answers there. Where the jobs would lack room,
+/// the sample of an answer is left out.
 pub(super) fn view<I>(
     scene: &mut Scene<I>,
-    (y, right): (i32, i32),
+    ((y, floor), right): ((i32, i32), i32),
     chosen: &profile::Settings,
     (agent, period): (Option<&AgentState>, Period),
+    (jobs, page): (&[Job], usize),
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
@@ -126,13 +139,38 @@ pub(super) fn view<I>(
         (Id::Letter(size).into(), name.to_owned(), on)
     });
     choices(scene, (y, right), "Text size", &sizes);
-    let y = sheet(scene, (y + CHOICES + 16, right), chosen.answers);
+    let foot = floor - agent.map_or(0, |agent| bill(agent, period));
+    let y = y + CHOICES;
+    let y = match jobs {
+        [] => sheet(scene, (y + 16, right), chosen.answers) + 32,
+        jobs => {
+            let room = foot - (y + 16 + PEEK + 32);
+            let y = match room < jobs::tall(jobs.len().min(FEW)) {
+                false => sheet(scene, (y + 16, right), chosen.answers) + 32,
+                true => rule(scene, pane, (y, right)),
+            };
+            let room = ((y, foot), right);
+            let y = jobs::view(scene, room, jobs, page);
+            rule(scene, pane, (y, right))
+        },
+    };
     let Some(agent) = agent else {
         return;
     };
-    let y = spent(scene, (y + 32, right), agent, period);
+    let y = spent(scene, (y, right), agent, period);
     let y = rule(scene, pane, (y, right));
     fact(scene, (y, right), "Answered by", &agent.program);
+}
+
+/// How much room what `agent` cost in `period`, and what answers, takes.
+fn bill(agent: &AgentState, period: Period) -> i32 {
+    let some = agent
+        .tiers
+        .iter()
+        .filter(|cost| period.of(cost).micros > 0)
+        .count() as i32;
+    let limit = agent.daily.map_or(0, |_| LIMIT);
+    2 * RULE + TOTAL + some * SPENT + limit + CHOICES
 }
 
 /// The models a question may be put to, from `y` down: a row for each tier,
@@ -309,7 +347,7 @@ where
     widget::text(scene, pane, at, &of, BODY, TEXT_SECONDARY);
     let y = costs
         .filter(|(_, micros)| *micros > 0)
-        .fold(y + 104, |y, (name, micros)| {
+        .fold(y + TOTAL, |y, (name, micros)| {
             let at = Area::sized(LEFT, y + 8, 500, 36);
             widget::text(scene, pane, at, name, BODY, TEXT_PRIMARY);
             end(
@@ -330,7 +368,7 @@ where
     let wide = right - LEFT;
     let filled = wide as u64 * today.min(daily) / daily.max(1);
     widget::meter(scene, pane, (LEFT, y + 80, wide), filled as i32);
-    y + 126
+    y + LIMIT
 }
 
 /// A row of `options` called `name`, at `y`, ending at `right`.

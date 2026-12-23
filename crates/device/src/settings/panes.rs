@@ -11,6 +11,7 @@
 
 use stepanova_core::VERSION;
 use stepanova_core::config::Piece;
+use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Root;
@@ -45,6 +46,7 @@ use crate::settings::agent;
 use crate::settings::agent::Period;
 use crate::settings::history;
 use crate::settings::history::History;
+use crate::settings::jobs::Job;
 use crate::settings::server;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
@@ -123,6 +125,12 @@ pub(crate) enum Id {
     Letter(Size),
     /// A choice of how far back what was spent is counted.
     Period(Period),
+    /// A page of the scheduled jobs.
+    Jobs(usize),
+    /// Opens the session of a scheduled job.
+    Job(u16),
+    /// A choice of whether a scheduled job runs, for this tablet.
+    Runs(u16, bool),
     /// A choice of how many minutes left alone the tablet sleeps after.
     Idle(u16),
     /// Unloads a document.
@@ -148,6 +156,8 @@ pub(crate) struct Settings {
     pub(crate) history: History,
     pub(crate) wifi: Wifi,
     pub(crate) period: Period,
+    /// The page of the scheduled jobs shown.
+    pub(crate) page: usize,
     system: System,
     pub(crate) group: Group,
 }
@@ -220,6 +230,7 @@ impl Settings {
             period: Period::default(),
             footprint: None,
             idle: Vec::new(),
+            page: 0,
             group: Group::Display,
             agent: None,
             profile,
@@ -412,12 +423,36 @@ impl Settings {
         (minutes > 0).then(|| Duration::from_secs(60 * minutes))
     }
 
-    /// Adds Settings on a `size` screen.
+    /// The scheduled jobs, as the tablet `device` lists them, `name` telling
+    /// what each session in the library is called.
+    pub(crate) fn jobs(
+        &self,
+        device: Option<DeviceID>,
+        name: impl Fn(DocID) -> Option<String>,
+    ) -> Vec<Job> {
+        let on = (device, self.profile.settings.clock);
+        self.profile
+            .routines
+            .iter()
+            .map(|routine| Job::new(routine, on, name(routine.session)))
+            .collect()
+    }
+
+    /// Has scheduled job `id` run for the tablet `on`, or for none.
+    pub(crate) fn run(&mut self, id: u16, on: Option<DeviceID>) {
+        self.profile
+            .routines
+            .iter_mut()
+            .filter(|routine| routine.id == id)
+            .for_each(|routine| routine.on = on);
+    }
+
+    /// Adds Settings on a `size` screen, listing the scheduled `jobs`.
     pub(crate) fn view<I>(
         &self,
         scene: &mut Scene<I>,
         size: (i32, i32),
-        facts: &Facts,
+        (facts, jobs): (&Facts, &[Job]),
     ) where
         I: Copy
             + Eq
@@ -458,7 +493,8 @@ impl Settings {
             Group::Agent => {
                 let told = (self.agent.as_ref(), self.period);
                 let chosen = &self.profile.settings;
-                agent::view(scene, (y, right), chosen, told);
+                let room = ((y, size.1 - MARGIN / 2), right);
+                agent::view(scene, room, chosen, told, (jobs, self.page));
             },
             Group::Security => security(scene, (y, right), facts.guarded),
             Group::Storage => {
@@ -1008,6 +1044,9 @@ mod test {
     use crate::os::device::Disk;
     use crate::os::network::Link;
     use crate::ui::geom::Point;
+    use stepanova_core::routine::DAILY;
+    use stepanova_core::routine::Routine;
+    use stepanova_core::session::Params;
 
     fn facts() -> Facts {
         Facts {
@@ -1025,6 +1064,31 @@ mod test {
         }
     }
 
+    /// What answers on a server, and has cost something this month.
+    fn costing() -> AgentState {
+        let cost = |tier| TierCost {
+            allowed: Some(tier != Tier::Strongest),
+            price: Some((2_000_000, 10_000_000)),
+            month: Spent {
+                micros: 620_000,
+                tokens: 90_000,
+            },
+            model: "claude-sonnet-5-5".into(),
+            name: "Sonnet 5.5".into(),
+            today: Spent::default(),
+            up: true,
+            tier,
+        };
+        AgentState {
+            powers: vec!["reads your library".into(), "runs code".into()],
+            program: "Claude Code 2.1.354".into(),
+            tiers: Tier::ALL.map(cost).to_vec(),
+            priced: "2026-12-22".into(),
+            daily: Some(400_000),
+            reach: Reach::Confined,
+        }
+    }
+
     #[test]
     fn keyboard_gaps_do_not_exit() {
         let mut settings = Settings::new(Profile::default());
@@ -1033,7 +1097,7 @@ mod test {
             .server
             .tap(server::Id::Address(1));
         let mut scene: Scene<Both> = Scene::new();
-        settings.view(&mut scene, (1620, 2160), &facts());
+        settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
         let exit = Some(Both::Sidebar(sidebar::Id::Exit));
         let hit = |x, y| scene.hit(Point::new(x, y));
         assert_ne!(hit(100, 2018), exit, "between the period and 123");
@@ -1044,7 +1108,7 @@ mod test {
     fn display_holds_the_light_row_and_the_clock() {
         let settings = Settings::new(Profile::default());
         let mut scene: Scene<Both> = Scene::new();
-        settings.view(&mut scene, (1620, 2160), &facts());
+        settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
         let hit = |x, y| scene.hit(Point::new(x, y));
         let part = |id| Some(Both::Pane(Id::Light(id)));
         assert_eq!(hit(1038, 199), part(quick::Id::Lamp));
@@ -1061,7 +1125,7 @@ mod test {
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Power);
         let mut scene: Scene<Both> = Scene::new();
-        settings.view(&mut scene, (1620, 2160), &facts());
+        settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
         let find = |id| {
             scene
                 .find(Both::Pane(id))
@@ -1084,7 +1148,7 @@ mod test {
         settings.choose(Group::Storage);
         let drawn = |settings: &Settings| {
             let mut scene: Scene<Both> = Scene::new();
-            settings.view(&mut scene, (1620, 2160), &facts());
+            settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
             scene.nodes().len()
         };
         let bare = drawn(&settings);
@@ -1115,7 +1179,7 @@ mod test {
         settings.idle = (0..40).map(idle).collect();
         let shown = |settings: &Settings, id: Id| {
             let mut scene: Scene<Both> = Scene::new();
-            settings.view(&mut scene, size, &facts());
+            settings.view(&mut scene, size, (&facts(), &[]));
             scene.find(id.into())
         };
         let doc = DocID::new([0; 16]);
@@ -1139,7 +1203,7 @@ mod test {
         settings.choose(Group::Agent);
         let drawn = |settings: &Settings, size: (i32, i32)| {
             let mut scene: Scene<Both> = Scene::new();
-            settings.view(&mut scene, size, &facts());
+            settings.view(&mut scene, size, (&facts(), &[]));
             let nodes = scene.nodes();
             let foot = nodes
                 .iter()
@@ -1166,27 +1230,7 @@ mod test {
             has(&bare, "Balanced") && !has(&bare, "$"),
             "{bare:?}"
         );
-        let cost = |tier| TierCost {
-            allowed: Some(tier != Tier::Strongest),
-            price: Some((2_000_000, 10_000_000)),
-            month: Spent {
-                micros: 620_000,
-                tokens: 90_000,
-            },
-            model: "claude-sonnet-5-5".into(),
-            name: "Sonnet 5.5".into(),
-            today: Spent::default(),
-            up: true,
-            tier,
-        };
-        settings.agent = Some(AgentState {
-            powers: vec!["reads your library".into(), "runs code".into()],
-            program: "Claude Code 2.1.354".into(),
-            tiers: Tier::ALL.map(cost).to_vec(),
-            priced: "2026-12-22".into(),
-            daily: Some(400_000),
-            reach: Reach::Confined,
-        });
+        settings.agent = Some(costing());
         let (told, _) = drawn(&settings, (1620, 2160));
         let shown = [
             "Sonnet 5.5",
@@ -1209,12 +1253,73 @@ mod test {
     }
 
     #[test]
+    fn the_agent_pane_lists_every_job_a_page_at_a_time() {
+        let mine = Some(DeviceID::new([1; 16]));
+        let mut settings = Settings::new(Profile::default());
+        settings.choose(Group::Agent);
+        settings.agent = Some(costing());
+        settings.profile.routines = (1..=9)
+            .map(|id| Routine {
+                on: mine.filter(|_| id % 2 == 1),
+                session: DocID::new([id; 16]),
+                title: format!("Job {id}"),
+                params: Params::default(),
+                words: "News?".into(),
+                times: vec![420],
+                days: DAILY,
+                id: id.into(),
+            })
+            .collect();
+        let name =
+            |doc| (doc != DocID::new([2; 16])).then(|| "Rivers".to_owned());
+        let jobs = settings.jobs(mine, name);
+        let on = settings.jobs(None, name);
+        assert_ne!(on, jobs, "on for this tablet alone");
+        [(1620, 2160), (2160, 1620)]
+            .into_iter()
+            .for_each(|size| {
+                let mut seen: Vec<u16> = Vec::new();
+                let mut pages = 0;
+                loop {
+                    let mut scene: Scene<Both> = Scene::new();
+                    settings.view(&mut scene, size, (&facts(), &jobs));
+                    let foot = scene
+                        .nodes()
+                        .iter()
+                        .filter(|node| matches!(node.id, Both::Pane(_)))
+                        .filter_map(|node| node.area.bounds())
+                        .map(|(.., foot)| foot)
+                        .max();
+                    assert!(foot.unwrap() < size.1 - 20, "{size:?}: {foot:?}");
+                    let shown = |id| {
+                        scene
+                            .find(Both::Pane(id))
+                            .is_some()
+                    };
+                    seen.extend((1..=9).filter(|id| {
+                        shown(Id::Runs(*id, true))
+                            && shown(Id::Runs(*id, false))
+                    }));
+                    assert!(!shown(Id::Job(2)), "it leads nowhere");
+                    pages += 1;
+                    if !shown(Id::Jobs(pages)) {
+                        break;
+                    }
+                    settings.page = pages;
+                }
+                settings.page = 0;
+                assert_eq!(seen, Vec::from_iter(1..=9), "{size:?}");
+                assert!(pages > 1);
+            });
+    }
+
+    #[test]
     fn agent_chooses_what_new_questions_start_with() {
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Agent);
         let shows = |settings: &Settings, id: Id| {
             let mut scene: Scene<Both> = Scene::new();
-            settings.view(&mut scene, (1620, 2160), &facts());
+            settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
             scene
                 .nodes()
                 .iter()

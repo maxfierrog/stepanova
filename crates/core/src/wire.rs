@@ -332,6 +332,13 @@ pub enum Item {
         /// The version it is at.
         to: Hash,
     },
+    /// What a routine asked has its answer, for the tablet it runs for.
+    Ran {
+        /// The tablet.
+        device: DeviceID,
+        /// What it asked, which names no turn.
+        ask: Asked,
+    },
 }
 
 /// The changes the news carries.
@@ -671,6 +678,7 @@ tagged!(Item {
     2 => Card { doc, card },
     3 => Mints { doc, mints },
     5 => Moved { line, to },
+    6 => Ran { device, ask },
 });
 
 /// Each item is framed with its length, and one whose tag this build does
@@ -715,7 +723,7 @@ impl Item {
     /// build does not know, whatever follows the tag.
     pub fn read(bytes: &[u8]) -> Result<Option<Item>> {
         match Reader::new(bytes).uint()? {
-            0..=3 | 5 => whole(bytes).map(Some),
+            0..=3 | 5 | 6 => whole(bytes).map(Some),
             _ => Ok(None),
         }
     }
@@ -1332,6 +1340,22 @@ mod test {
                     label: "Fast".into(),
                     context: b,
                 })),
+                Some(news),
+            ),
+            Message::Response(
+                Response::News {
+                    items: vec![Item::Ran {
+                        device: DeviceID::new([7; 16]),
+                        ask: Asked {
+                            turn: GlyphID::ROOT,
+                            version: a,
+                            ticket: b,
+                            doc,
+                        },
+                    }]
+                    .into(),
+                    last: Some(news),
+                },
                 Some(news),
             ),
         ];

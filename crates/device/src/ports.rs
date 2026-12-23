@@ -12,6 +12,7 @@ use anyhow::Error;
 use derive_more::From;
 use memmap2::Mmap;
 use stepanova_core::edit::Edit;
+use stepanova_core::geom;
 use stepanova_core::geom::Rect;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
@@ -127,12 +128,13 @@ pub(crate) enum Report {
     /// The pen came down on the page that was numbered so when it did: what
     /// it writes, erases or puts there until it lifts is told next.
     Down(u32),
-    /// The eraser touched the page here.
-    Erase(Point),
+    /// The eraser touched the page here, a place on the page as it showed.
+    Erase(geom::Point),
     /// The eraser left the page.
     Erased,
-    /// The pen, down to put something on the page, is here.
-    Place(Point),
+    /// The pen, down to put something on the page, is here, a place on it
+    /// too.
+    Place(geom::Point),
     /// It lifted, where it last was.
     Placed,
     /// The pen tapped chrome here.
@@ -214,19 +216,17 @@ pub(crate) enum Input {
 
 /// What the app asks of the screen.
 pub(crate) enum Cmd {
-    /// Strips to present, and the chrome holes the panel shows after them.
+    /// Strips to present, and the chrome holes the panel shows after them,
+    /// round the page the pen then finds.
     Frame {
         strips: Vec<Strip>,
         holes: Vec<Area>,
+        leaf: Leaf,
     },
-    /// The app holds stroke `seq`: every later strip includes it.
-    Retire(u32),
     /// What the pen does from its next contact on.
     Nib(Nib),
-    /// Where the page is seen from, for strokes written from now on.
-    Viewport(Viewport),
-    /// Another document is on view, and its page is numbered so.
-    Leaf(u32),
+    /// The app holds stroke `seq`: every later strip includes it.
+    Retire(u32),
     /// How the screen is turned on the panel from now on: the whole of it is
     /// drawn next.
     Turn(Facing),
@@ -320,6 +320,14 @@ pub(crate) struct Arrival {
 pub(crate) struct Visit {
     pub(crate) mini: Option<Picture>,
     pub(crate) doc: DocID,
+}
+
+/// The page a frame shows: its number, another each time a document is
+/// shown, and where it is seen from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Leaf {
+    pub(crate) view: Viewport,
+    pub(crate) number: u32,
 }
 
 /// The app's channels to the screen and the store.

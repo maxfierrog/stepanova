@@ -31,6 +31,7 @@ use crate::os::takeover::Takeover;
 use crate::ports::Cmd;
 use crate::ports::Cue;
 use crate::ports::Input;
+use crate::ports::Leaf;
 use crate::ports::Outline;
 use crate::ports::Report;
 use crate::ui::geom::Area;
@@ -38,9 +39,7 @@ use crate::ui::geom::Facing;
 use crate::ui::geom::PANEL;
 use crate::ui::geom::Point;
 use crate::ui::ink::Ink;
-use crate::ui::ink::Mark;
 use crate::ui::ink::Nib;
-use crate::ui::ink::Width;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::pixels::BLACK;
@@ -49,8 +48,6 @@ use crate::ui::pixels::Pixels;
 use crate::ui::pixels::WHITE;
 use crate::ui::snap;
 use crate::ui::snap::Exact;
-use crate::ui::viewport::Viewport;
-use stepanova_core::color::Color;
 
 /* CONSTANTS */
 
@@ -112,12 +109,11 @@ pub(crate) struct Screen {
     display: Display,
     contact: Contact,
     flushed: Instant,
-    view: Viewport,
     dirty: Area,
     stained: bool,
     lost: bool,
     turn: Facing,
-    leaf: u32,
+    leaf: Leaf,
     nib: Nib,
     seq: u32,
 }
@@ -243,8 +239,6 @@ impl Screen {
             .fill(screen, WHITE);
         display.refresh(screen, Mode::Content, Content::Mono, true);
         Self {
-            nib: Nib::Mark(Mark::ink(Width::Medium, Color::Black)),
-            view: Viewport::default(),
             flushed: Instant::now(),
             dirty: Area::default(),
             latencies: Vec::new(),
@@ -262,7 +256,8 @@ impl Screen {
             place: None,
             stained: false,
             lost: false,
-            leaf: 0,
+            leaf: Leaf::default(),
+            nib: Nib::Rest,
             seq: 0,
             display,
             app,
@@ -311,12 +306,18 @@ impl Screen {
 
     fn apply(&mut self, cmd: Cmd) -> bool {
         match cmd {
-            Cmd::Frame { strips, holes } => self.present(strips, holes),
+            Cmd::Frame {
+                strips,
+                holes,
+                leaf,
+            } => {
+                self.leaf = leaf;
+                self.present(strips, holes);
+            },
             Cmd::Retire(seq) => self.retire(seq),
-            Cmd::Viewport(view) => self.view = view,
-            Cmd::Leaf(leaf) => self.leaf = leaf,
             Cmd::Turn(turn) => self.turned(turn),
             Cmd::Outline(outline) => self.outline(outline),
+            Cmd::Nib(nib) => self.nib = nib,
             Cmd::Clean => {
                 let screen = self.display.screen();
                 let palette = self
@@ -327,7 +328,6 @@ impl Screen {
                 self.display
                     .refresh(screen, mode, content, true);
             },
-            Cmd::Nib(nib) => self.nib = nib,
             Cmd::Quit => return false,
         }
         true
@@ -502,7 +502,7 @@ impl Screen {
             self.tell(Report::Tap(here));
             return;
         }
-        self.tell(Report::Down(self.leaf));
+        self.tell(Report::Down(self.leaf.number));
         self.pen(sample);
     }
 
@@ -513,7 +513,7 @@ impl Screen {
         let here = Point::new(sample.x, sample.y);
         let stroke = self
             .stroke
-            .get_or_insert_with(|| Ink::new(mark, self.view));
+            .get_or_insert_with(|| Ink::new(mark, self.leaf.view));
         let dot = stroke.push(here, sample.pressure);
         let from = stroke.previous().unwrap_or(dot);
         let op = stroke.op();
@@ -547,10 +547,15 @@ impl Screen {
         };
         self.rest = Some(Rest::new(rest.at, rest.last));
         let least = self
+            .leaf
             .view
             .sp(Point::new(LEAST, 0))
             .x
-            - self.view.sp(Point::new(0, 0)).x;
+            - self
+                .leaf
+                .view
+                .sp(Point::new(0, 0))
+                .x;
         let made = self
             .stroke
             .as_ref()
@@ -568,7 +573,7 @@ impl Screen {
             .map_or(Area::default(), |ink| ink.bounds());
         self.contact = Contact::Held;
         self.held = Some(Held {
-            ink: Ink::of(&shape, self.view),
+            ink: Ink::of(&shape, self.leaf.view),
             swept: Area::default(),
             rest: rest.at,
             moved: false,
@@ -596,12 +601,12 @@ impl Screen {
         let Some(to) = held.to.take() else {
             return;
         };
-        let to = Some(self.view.sp(to));
+        let to = Some(self.leaf.view.sp(to));
         let Some(shape) = held.exact.stroke(to) else {
             return;
         };
         let before = held.ink.bounds();
-        held.ink = Ink::of(&shape, self.view);
+        held.ink = Ink::of(&shape, self.leaf.view);
         self.redraw(before);
     }
 
@@ -681,14 +686,14 @@ impl Screen {
     }
 
     fn erase(&mut self, at: Point) {
-        self.tell(Report::Erase(at));
+        self.tell(Report::Erase(self.leaf.view.sp(at)));
     }
 
     /// Says where the pen has taken what goes with it, if that is news.
     fn point(&mut self) {
         if let Some(at) = self.place.take() {
             self.flushed = Instant::now();
-            self.tell(Report::Place(at));
+            self.tell(Report::Place(self.leaf.view.sp(at)));
         }
     }
 
@@ -855,6 +860,10 @@ fn wave(class: Class, palette: Palette) -> (Mode, Content) {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::ui::ink::Mark;
+    use crate::ui::ink::Width;
+    use crate::ui::viewport::Viewport;
+    use stepanova_core::color::Color;
 
     use std::sync::mpsc::channel;
 
@@ -867,13 +876,17 @@ mod test {
     }
 
     impl Slate {
+        /// One with a pen in hand.
         fn new() -> Self {
             let (app, heard) = channel();
-            Self {
+            let mut slate = Self {
                 screen: Screen::new(Display::idle(PANEL), app),
                 time: Duration::ZERO,
                 heard,
-            }
+            };
+            let mark = Mark::ink(Width::Medium, Color::Black);
+            slate.told(Cmd::Nib(Nib::Mark(mark)));
+            slate
         }
 
         /// Does `cmd`, as the screen's loop does.
@@ -885,7 +898,12 @@ mod test {
         /// Has the app paint `area` white, with `holes` ink keeps out of.
         fn frame(&mut self, area: Area, holes: Vec<Area>) {
             let strips = vec![Strip::new(area, Class::Page)];
-            self.told(Cmd::Frame { strips, holes });
+            let leaf = self.screen.leaf;
+            self.told(Cmd::Frame {
+                strips,
+                holes,
+                leaf,
+            });
         }
 
         /// The pen `down` or not at `x`, 300 down.
@@ -1015,8 +1033,11 @@ mod test {
     fn a_stroke_is_told_where_the_view_and_the_leaf_say() {
         let mut slate = Slate::new();
         let view = Viewport::default().shift(0, 700);
-        slate.told(Cmd::Viewport(view));
-        slate.told(Cmd::Leaf(7));
+        slate.told(Cmd::Frame {
+            leaf: Leaf { number: 7, view },
+            strips: Vec::new(),
+            holes: Vec::new(),
+        });
         slate.pen(300, true);
         slate.pen(400, true);
         slate.pen(400, false);
@@ -1030,6 +1051,35 @@ mod test {
             .px(first)
             .gap(Point::new(300, 300));
         assert!(gap < 2.0, "{gap}");
+    }
+
+    #[test]
+    fn the_eraser_is_told_where_on_the_page_that_shows() {
+        let mut slate = Slate::new();
+        let views = [0, 700].map(|y| Viewport::default().shift(0, y));
+        slate.told(Cmd::Nib(Nib::Erase));
+        views.iter().for_each(|view| {
+            slate.told(Cmd::Frame {
+                leaf: Leaf {
+                    view: *view,
+                    number: 7,
+                },
+                strips: Vec::new(),
+                holes: Vec::new(),
+            });
+            slate.pen(300, true);
+        });
+        let erased: Vec<Point> = slate
+            .heard
+            .try_iter()
+            .filter_map(|report| match report {
+                Report::Erase(at) => Some(at),
+                _ => None,
+            })
+            .zip(&views)
+            .map(|(at, view)| view.px(at))
+            .collect();
+        assert_eq!(erased, [Point::new(300, 300); 2]);
     }
 
     #[test]

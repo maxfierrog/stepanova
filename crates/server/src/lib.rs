@@ -21,6 +21,8 @@ pub mod confine;
 mod db;
 mod family;
 mod fetch;
+#[cfg(target_os = "linux")]
+mod filter;
 mod gate;
 pub mod harness;
 pub mod http;
@@ -55,11 +57,14 @@ mod work;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::fs;
 use std::fs::DirBuilder;
 use std::fs::File;
+use std::fs::Permissions;
 use std::io;
 use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -217,13 +222,18 @@ impl Service {
     /// The server keeping its objects and tables in `dir`, which is created
     /// if missing, and known by the identity it keeps there, made at random
     /// the first time: a device tells servers apart by it. One server at a
-    /// time keeps a library, and its folder, when made here, only its owner
-    /// can read.
+    /// time keeps a library, and only its owner can open its folder.
     pub fn open(dir: &Path) -> Result<Service> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(dir)?;
+        if fs::set_permissions(dir, Permissions::from_mode(0o700)).is_err() {
+            eprintln!(
+                "stepanova-server: {} may be open to all",
+                dir.display()
+            );
+        }
         let lock = File::create(dir.join("LOCK"))?;
         let free = (0..TRIES).any(|n| {
             thread::sleep(STEP * n.min(1));
@@ -304,7 +314,8 @@ impl Service {
     }
 
     /// Answers `request` from a device, paired with the server if `known`:
-    /// a stranger's only if it is a hello or a pairing.
+    /// a stranger's only if it is a hello or a pairing, and the hello says no
+    /// more than who answers.
     pub(crate) fn serve(
         self: &Arc<Self>,
         request: Request,
@@ -314,9 +325,8 @@ impl Service {
             locked(&self.seen).insert(theirs.device, now());
         }
         match (&request, known) {
-            (Request::Hello(_) | Request::Pair { .. }, _) | (_, true) => {
-                self.handle(request)
-            },
+            (Request::Pair { .. }, _) | (_, true) => self.handle(request),
+            (Request::Hello(_), _) => Response::Hello(Hello::ours(self.id)),
             _ => Response::refused(Again::Allowed, NOT_PAIRED),
         }
     }

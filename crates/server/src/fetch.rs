@@ -1,12 +1,12 @@
 //! # Fetch Module
 //!
-//! What the agent reads of the web: a page or a file, by its address. The
-//! agent asks for addresses it found in text nobody vouches for, so only
-//! the open internet is reached: a name that leads to this computer, or to
-//! the network it is on, is refused, however it is written and wherever a
-//! page sends on to. How much is read, and for how long, are bounded, and
-//! nothing says who asks. A web page is given as its text, each link with
-//! its address.
+//! What the agent reads of the web: a page or a file, by its address. The agent
+//! asks for addresses it found in text nobody vouches for, so only the open
+//! internet is reached: a name that leads to this computer, by any address it
+//! has, or to the network it is on, is refused, however it is written and
+//! wherever a page sends on to. How much is read, and for how long, are
+//! bounded, and nothing says who asks. A web page is given as its text, each
+//! link with its address.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -17,6 +17,7 @@ use std::net::Ipv4Addr;
 use std::net::Ipv6Addr;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
+use std::net::UdpSocket;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,6 +34,8 @@ use ureq::AgentBuilder;
 /// The most a file may hold, in bytes.
 const LARGEST: u64 = 100 << 20;
 const CONNECT: Duration = Duration::from_secs(15);
+/// What machines at Azure ask of themselves, at an address like any other.
+const KEEPER: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
 /// How long a file may take, all told.
 const WHOLE: Duration = Duration::from_secs(120);
 const REDIRECTS: u32 = 5;
@@ -175,15 +178,18 @@ fn resolved(
 }
 
 /// Whether `ip` is on the open internet: not this computer, not the
-/// network it is on, and nothing kept for special use.
+/// network it is on, and nothing kept for special use. Only an address of
+/// this computer's can be bound here.
 fn open(ip: IpAddr) -> bool {
-    match ip {
+    let own = || UdpSocket::bind((ip, 0)).is_ok();
+    let apart = match ip {
         IpAddr::V4(ip) => public(ip),
         IpAddr::V6(ip) => match embedded(ip) {
             Some(within) => public(within),
             None => ip.segments()[0] & 0xe000 == 0x2000,
         },
-    }
+    };
+    apart && !own()
 }
 
 /// The IPv4 address `ip` stands for, if it is one written as IPv6: mapped,
@@ -201,7 +207,8 @@ fn embedded(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     }
 }
 
-/// Whether `ip` is on the open internet.
+/// Whether `ip` is on the open internet: the last of those that are not is
+/// one that a company's machines find their keeper at.
 fn public(ip: Ipv4Addr) -> bool {
     let [a, b, c, _] = ip.octets();
     let special = matches!(
@@ -216,7 +223,7 @@ fn public(ip: Ipv4Addr) -> bool {
             | (198, 51, 100)
             | (203, 0, 113)
     );
-    !special
+    !special && ip != KEEPER
 }
 
 /// The text of the web page `html`: what its tags hold, but for what is no

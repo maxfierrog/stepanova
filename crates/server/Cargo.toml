@@ -36,6 +36,9 @@ rcgen.workspace = true
 tz-rs.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 stepanova-epub = { workspace = true, features = ["pack"] }
 stepanova-pdf = { workspace = true, features = ["pack"] }

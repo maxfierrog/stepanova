@@ -1810,7 +1810,7 @@ fn fitted(
 /// the sheet that says why, whose `bounds` are given, centred in its height.
 fn again(scene: &mut Scene<Id>, (_, y0, x1, y1): (i32, i32, i32, i32)) {
     let label = "Try again";
-    let x = x1 - widget::breadth(label);
+    let x = x1 + 1 - widget::breadth(label);
     let y = (y0 + y1 - widget::BUTTON) / 2;
     let width = widget::button(scene, Id::Again, (x, y), label);
     scene.hole(Area::sized(x, y, width, widget::BUTTON));

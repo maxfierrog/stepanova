@@ -10,7 +10,6 @@ use stepanova_core::profile::Clock;
 use stepanova_core::version::Stamp;
 use tz::DateTime;
 use tz::TimeZone;
-use tz::UtcDateTime;
 
 use std::sync::LazyLock;
 use std::sync::PoisonError;
@@ -84,17 +83,6 @@ pub(crate) fn stamp() -> Stamp {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     Stamp(since.as_millis() as i64)
-}
-
-/// Today, in days since 1970 (UTC), as the server counts usage.
-pub(crate) fn today() -> u64 {
-    (seconds() / DAY) as u64
-}
-
-/// The day of the month, from 1, of day `days` since 1970 (UTC).
-pub(crate) fn date(days: u64) -> u8 {
-    UtcDateTime::from_timespec(days as i64 * DAY, 0)
-        .map_or(1, |at| at.month_day())
 }
 
 /// The local time now.
@@ -225,12 +213,6 @@ mod test {
                 .iter()
                 .all(|name| !settle(name))
         );
-    }
-
-    #[test]
-    fn day_numbers_read_as_dates() {
-        let days = [0, 59, 11_016, 20_484, 21_173];
-        assert_eq!(days.map(date), [1, 1, 29, 31, 21]);
     }
 
     #[test]

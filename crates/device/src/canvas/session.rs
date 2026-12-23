@@ -32,6 +32,7 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Stroke;
+use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
@@ -53,6 +54,7 @@ use crate::canvas::layout::Layout;
 use crate::canvas::preview::screen;
 use crate::ports::Ports;
 use crate::ui::flow::Flow;
+use crate::ui::flow::Lead;
 use crate::ui::flow::Mark;
 use crate::ui::flow::flow;
 use crate::ui::geom::Area;
@@ -109,6 +111,8 @@ const MEASURE: f32 = 60.0;
 const ABOVE: i64 = 48;
 /// The gap between an answer's text and its grey line.
 const SPACE: i64 = 24;
+/// How thick the line under words that lead to a document is, in pixels.
+const UNDER: i32 = 2;
 /// The height of a grey line.
 const LINE: i64 = 27;
 /// The room under an answer's grey line.
@@ -166,6 +170,9 @@ pub(crate) enum Told {
     /// It failed, saying why: told while its turn is as it was when it
     /// failed, whatever is written in it since.
     Failed { why: String, turn: Turn },
+    /// The server works on it, doing this: told while its turn waits under
+    /// this ticket.
+    Doing { ticket: Hash, what: String },
     /// The version it was sent from is not yet on the server: told while
     /// its turn waits under this ticket.
     Unbacked(Hash),
@@ -683,6 +690,64 @@ impl Turns {
             })
     }
 
+    /// The runs of the answers' text that lead to documents: where each
+    /// lies in document space, line by line, and where it leads.
+    pub(crate) fn leads(&self) -> Vec<(Rect, DocID)> {
+        self.bubbles
+            .iter()
+            .flat_map(|bubble| {
+                let leads = bubble
+                    .flow()
+                    .map(Flow::leads)
+                    .unwrap_or_default();
+                leads
+                    .into_iter()
+                    .map(|lead| (self.spanned(bubble, &lead), lead.doc))
+            })
+            .collect()
+    }
+
+    /// What the answers, those of `doc`, call the document `to` where they
+    /// first lead to it: its title.
+    pub(crate) fn named(&self, to: DocID, doc: &Doc) -> Option<String> {
+        self.bubbles
+            .iter()
+            .find_map(|bubble| {
+                let Inside::Answer { id, flow, .. } = &bubble.inside else {
+                    return None;
+                };
+                let (from, to) = flow
+                    .0
+                    .leads()
+                    .into_iter()
+                    .filter(|lead| lead.doc == to)
+                    .map(|lead| lead.chars)
+                    .reduce(|all, next| match next.0 <= all.1 + 1 {
+                        true => (all.0, next.1),
+                        false => all,
+                    })?;
+                let plain = answer(doc, *id)?.plain();
+                let long = (to - from) as usize;
+                Some(
+                    plain
+                        .chars()
+                        .skip(from as usize)
+                        .take(long)
+                        .collect(),
+                )
+            })
+    }
+
+    /// Where `lead`, on the answer `bubble` holds, lies in document space,
+    /// as tall as its line.
+    fn spanned(&self, bubble: &Bubble, lead: &Lead) -> Rect {
+        let size = (
+            lead.span.1 - lead.span.0,
+            lead.line.1 - lead.line.0,
+        );
+        self.placed(bubble, (lead.span.0, lead.line.0), size)
+    }
+
     /// Where a part of an answer's laid out text, at `at` and `size` in
     /// its layout's pixels, lies in document space, set on `bubble`: in
     /// from its corner by the answer's margins, scaled with the session.
@@ -760,6 +825,14 @@ impl Turns {
                     scene.push((), drawn((rect.x(), rect.y()), size), look);
                 },
             });
+        flow.0
+            .leads()
+            .iter()
+            .filter_map(|lead| area(view, self.spanned(bubble, lead)).bounds())
+            .for_each(|(x, _, right, foot)| {
+                let under = Area::sized(x, foot, right - x, UNDER);
+                scene.push((), under, Look::fill(TEXT_SECONDARY, 0.0));
+            });
     }
 }
 
@@ -823,7 +896,7 @@ impl Told {
     pub(crate) fn holds(&self, doc: &Doc, id: GlyphID) -> bool {
         match self {
             Told::Failed { turn, .. } => doc.turn(id) == Some(turn),
-            Told::Unbacked(ticket) => matches!(
+            Told::Doing { ticket, .. } | Told::Unbacked(ticket) => matches!(
                 doc.turn(id),
                 Some(Turn::Ask(Stage::Pending { ticket: now, .. }))
                     if now == ticket
@@ -894,15 +967,21 @@ fn boxes(
             let height = px(height.max(WAITING));
             Some((None, sized(height, Inside::Failed { why })))
         },
-        Some(Told::Unbacked(_)) | None => None,
+        Some(Told::Doing { .. } | Told::Unbacked(_)) | None => None,
     };
     match doc.turn(id) {
         Some(Turn::Ask(Stage::Pending { cut, .. })) => {
+            let asked = cut.params.label();
             let label = match told {
                 Some(Told::Unbacked(_)) => {
-                    format!("{} · waiting to back up", cut.params.label())
+                    format!("{asked} · waiting to back up")
                 },
-                Some(Told::Failed { .. }) | None => cut.params.label(),
+                Some(Told::Doing { what, .. }) => {
+                    let label = format!("{asked} · {what}");
+                    let room = DESIGN - 2 * INSET;
+                    wrap(&label, CAPTION, room as i32, 1).concat()
+                },
+                Some(Told::Failed { .. }) | None => asked,
             };
             vec![
                 (Some(id), sent()),
@@ -1251,6 +1330,20 @@ pub(crate) mod test {
         assert_eq!(label(&unbacked), waits);
         let other = Told::Unbacked(Hash::of(b"another ticket"));
         assert_eq!(label(&Heard::from([(GlyphID(1), other)])), asked);
+        let doing = |what: String| {
+            let ticket = Hash::of(b"ticket");
+            label(&Heard::from([(
+                GlyphID(1),
+                Told::Doing { ticket, what },
+            )]))
+        };
+        let reads = doing("reading On Rivers, page 4".into());
+        assert_eq!(
+            reads,
+            format!("{asked} · reading On Rivers, page 4")
+        );
+        let long = doing("reading a title that goes on ".repeat(9));
+        assert!(long.ends_with('…'), "on one line: {long}");
         let returned = staged(vec![Stage::Cut(cut(556))]);
         let why = "No model is set up.";
         let failed = Told::failed(why.into(), &returned, GlyphID(1));

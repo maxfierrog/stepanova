@@ -633,14 +633,37 @@ impl App {
                     self.desk.arm(&self.ports);
                 }
                 self.shelf.file(doc, *meta, None);
-                self.refile(doc)
+                let cited = |awaited: &Awaited| awaited.to.doc == doc;
+                let waits = self
+                    .awaited
+                    .as_ref()
+                    .is_some_and(cited);
+                match waits && !self.shelf.away(doc) {
+                    true => self.landed(doc, Ok(())),
+                    false => self.refile(doc),
+                }
             },
             Report::Landed(doc, landed) => self.landed(doc, landed),
             Report::Answered(asked, state) => self.answered(&asked, state),
-            Report::Backing(asked, waits) => {
-                let told = waits.then_some(Told::Unbacked(asked.ticket));
+            Report::Backing(Asked { doc, turn, .. }, false) => {
+                self.desk.backed((doc, turn));
+                None
+            },
+            Report::Backing(asked, true) => {
+                let told = Told::Unbacked(asked.ticket);
                 self.desk
-                    .hear((asked.doc, asked.turn), told);
+                    .hear((asked.doc, asked.turn), Some(told));
+                None
+            },
+            Report::Doing(
+                Asked {
+                    ticket, doc, turn, ..
+                },
+                what,
+            ) => {
+                let told =
+                    (!what.is_empty()).then_some(Told::Doing { ticket, what });
+                self.desk.hear((doc, turn), told);
                 None
             },
             Report::Link(reach) => {
@@ -762,7 +785,9 @@ impl App {
                 let follows = !paneled
                     && matches!(
                         outcome,
-                        Outcome::Open(_, None) | Outcome::Back(_)
+                        Outcome::Open(_, None)
+                            | Outcome::Cited(..)
+                            | Outcome::Back(_)
                     );
                 let damage = self.follow(outcome);
                 match (trace, damage, &mut self.awaited) {
@@ -1010,6 +1035,7 @@ impl App {
                 }
                 self.open(to)
             },
+            Outcome::Cited(doc, title) => self.cited(doc, &title),
             Outcome::Back(origin) => {
                 let to = Location::from(&*origin);
                 self.open(to)
@@ -1188,10 +1214,7 @@ impl App {
                 self.desk.letter(size);
                 self.shelf.redraw();
             },
-            panes::Id::Period(period) => {
-                self.settings.period = period;
-                self.pane();
-            },
+            panes::Id::Period(period) => self.settings.period = period,
             panes::Id::Unload(doc) => {
                 let chosen = *self.chosen();
                 self.shelf
@@ -1279,11 +1302,11 @@ impl App {
                 self.settings.server.paired(paired);
                 None
             },
-            (Query::Tiers(since), Ok(Response::Tiers(tiers))) => {
-                self.settings.tiers(since, tiers);
+            (Query::Agent, Ok(Response::Agent(state))) => {
+                self.settings.agent = state;
                 None
             },
-            (Query::Tiers(_), _) => None,
+            (Query::Agent, _) => None,
         }
     }
 
@@ -1540,11 +1563,11 @@ impl Readings {
 
 impl App {
     /// Fills the shown settings pane with what it shows from elsewhere:
-    /// the server's tiers for Agent, the store's footprint for Storage.
+    /// what answers on the server for Agent, the store's footprint for
+    /// Storage.
     fn pane(&mut self) {
-        if let Some(since) = self.settings.asking() {
-            self.ports
-                .query(Query::Tiers(since));
+        if self.settings.group == Group::Agent {
+            self.ports.query(Query::Agent);
         }
         if self.settings.group == Group::Network {
             self.ports.wifi(Errand::Look);
@@ -1659,6 +1682,17 @@ impl App {
                 .bring(region, &self.ports, self.size);
         }
         Some(damage)
+    }
+
+    /// Goes to `doc`, which an answer calls `title`: if the tablet has not
+    /// heard of it, once it has come from the server, which is asked now.
+    fn cited(&mut self, doc: DocID, title: &str) -> Damage {
+        if self.shelf.filed(doc).is_some() {
+            return self.open(doc.into());
+        }
+        self.awaited = Some(Awaited::new(doc.into(), title));
+        self.ports.sync(Vec::new());
+        None
     }
 
     /// Has the document of `to` come back from the server, to go to `to`
@@ -1963,6 +1997,8 @@ mod test {
     use stepanova_core::profile::Hand;
     use stepanova_core::profile::Open;
     use stepanova_core::profile::Size;
+    use stepanova_core::richtext::Block;
+    use stepanova_core::richtext::Inline;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Tier;
     use stepanova_core::shelves::Filter;
@@ -3506,7 +3542,7 @@ mod test {
         let reports = [
             Report::Link(Reach::Up),
             Report::Synced(None, String::new()),
-            Report::Queried(Query::Tiers(0), Err("Offline".into()), None),
+            Report::Queried(Query::Agent, Err("Offline".into()), None),
             Report::Queried(
                 Query::Search("outer".into()),
                 Ok(Response::Hits(Vec::new())),
@@ -3630,6 +3666,57 @@ mod test {
             1,
             "no stray turn"
         );
+    }
+
+    /// An app on a real store, a session on view whose answer leads to a
+    /// note, and that note.
+    fn answered() -> (TempDir, App, DocID) {
+        let (dir, mut app) = written();
+        let note = app.desk.doc().unwrap();
+        app.session();
+        act(&mut app, Report::Link(Reach::Up));
+        act(&mut app, Report::Stroke(1, line(500)));
+        tap(&mut app, panels::Id::Prompt);
+        let listed = fs::read_to_string(dir.path().join("asking")).unwrap();
+        let asked = Asked::parse(listed.trim()).unwrap();
+        let link = Inline::link(note, "On Rivers".into());
+        let said = [Inline::Text("See ".into()), link];
+        let answer = Answer {
+            reply: session::Reply {
+                blocks: vec![Block::Para(said.into())],
+                source: "See On Rivers.".into(),
+            },
+            label: "Sonnet 5.6 · balanced · medium".into(),
+            context: Hash::of(b"context"),
+        };
+        let done = Report::Answered(asked, JobState::Done(answer));
+        act(&mut app, done);
+        (dir, app, note)
+    }
+
+    #[test]
+    fn words_of_an_answer_lead_to_a_document_and_back() {
+        let (_dir, mut app, note) = answered();
+        let session = app.desk.doc();
+        tap(&mut app, desk::Id::Lead(note));
+        assert_eq!(app.desk.doc(), Some(note));
+        tap(&mut app, desk::Id::Return);
+        assert_eq!(app.desk.doc(), session);
+    }
+
+    #[test]
+    fn a_document_an_answer_names_opens_once_the_tablet_has_it() {
+        let (_dir, mut app, note) = answered();
+        let session = app.desk.doc();
+        let meta = app.shelf.filed(note).unwrap();
+        app.shelf = Shelf::new(Vec::new());
+        tap(&mut app, desk::Id::Lead(note));
+        assert_eq!(app.desk.doc(), session, "it is not here yet");
+        assert!(shows(&app, awaited::Id::Stop));
+        act(&mut app, Report::Filed(note, Box::new(meta)));
+        assert_eq!(app.desk.doc(), Some(note));
+        assert!(!shows(&app, awaited::Id::Stop));
+        assert!(shows(&app, desk::Id::Return), "the way back");
     }
 
     #[test]

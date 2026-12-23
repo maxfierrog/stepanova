@@ -13,6 +13,7 @@
 
 use anyhow::Result;
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use stepanova_core::codec::open;
 use stepanova_core::edit::Edit;
@@ -23,18 +24,28 @@ use stepanova_core::glyph::Named;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Home;
+use stepanova_core::routine::DAY;
+use stepanova_core::routine::Routine;
+use stepanova_core::routine::WEEK;
 use stepanova_core::session;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use stepanova_core::version::Head;
 
+use crate::os::clock;
 use crate::store::docs::Store;
 
 /* CONSTANTS */
 
 pub(super) const ASKING: &str = "asking";
 const CANCELLING: &str = "cancelling";
+const MINUTE: Duration = Duration::from_secs(60);
+/// For how many minutes after a routine is due its answer is looked for each
+/// minute: about as long as the agent takes.
+const ANSWERED: u16 = 10;
+/// How many minutes ahead of its being due it is thought of.
+const AHEAD: u16 = 15;
 
 /* API STRUCTURES */
 
@@ -46,6 +57,9 @@ pub(crate) struct Questions {
     pub(crate) asking: Vec<Asked>,
     /// The tickets of those to take back.
     pub(crate) cancelling: Vec<Hash>,
+    /// How long until what a routine asks may next be answered, if one is due
+    /// soon, or was just now.
+    pub(crate) soon: Option<Duration>,
 }
 
 /* IMPLEMENTATIONS */
@@ -83,8 +97,21 @@ impl Store {
         asking.retain(|asked| !asked.routine() || here(asked.doc));
         Ok(Questions {
             cancelling: self.listed(CANCELLING, Hash::parse)?,
+            soon: self.awaited(),
             asking,
         })
+    }
+
+    /// How long until what a routine on for this tablet asks may next be
+    /// answered, if that is soon.
+    fn awaited(&self) -> Option<Duration> {
+        let mut routines = self.profile().ok()?.routines;
+        routines.retain(|routine| routine.on == Some(self.device()));
+        let now = clock::now();
+        let [day, hour, minute] =
+            [(now.weekday + 6) % 7, now.hour, now.minute].map(u16::from);
+        let turns = turns(&routines, day * DAY + hour * 60 + minute)?;
+        Some(clock::turn() + MINUTE * u32::from(turns - 1))
     }
 
     /// Lists `asked`, which a routine asked and the server has the answer
@@ -260,5 +287,52 @@ fn sets(edit: &Edit) -> Vec<(GlyphID, &Body)> {
             .collect(),
         Edit::Set { id, body } => vec![(*id, body)],
         Edit::Insert { .. } | Edit::Remove { .. } => Vec::new(),
+    }
+}
+
+/// How often the minute turns, at minute `at` of the week, until what one of
+/// `routines` asks may be answered: once at the least; nothing if none is due
+/// soon, or was just now.
+fn turns(routines: &[Routine], at: u16) -> Option<u16> {
+    let due = |at: u16| {
+        routines
+            .iter()
+            .any(|routine| routine.due(at % WEEK))
+    };
+    (1..=AHEAD)
+        .find(|turn| (1..=ANSWERED).any(|ago| due(at + WEEK + turn - ago)))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_core::session::Params;
+
+    #[test]
+    fn an_answer_is_looked_for_each_minute_once_a_routine_was_due() {
+        let sundays = [Routine {
+            session: DocID::new([1; 16]),
+            words: "What is new?".into(),
+            params: Params::default(),
+            title: "News".into(),
+            times: vec![DAY - 3],
+            days: 0b100_0000,
+            on: None,
+            id: 1,
+        }];
+        let at = WEEK - 3;
+        let turns = |at: u16| turns(&sundays, at % WEEK);
+        assert_eq!(turns(at - AHEAD), None, "it is not due soon");
+        assert_eq!(
+            turns(at + 1 - AHEAD),
+            Some(AHEAD),
+            "a minute after"
+        );
+        assert_eq!(turns(at), Some(1));
+        assert_eq!(turns(at + 5), Some(1), "on Monday");
+        assert_eq!(turns(at + ANSWERED - 1), Some(1));
+        assert_eq!(turns(at + ANSWERED), None, "not for ever");
+        assert_eq!(super::turns(&[], at), None);
     }
 }

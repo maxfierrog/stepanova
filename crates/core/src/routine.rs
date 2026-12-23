@@ -18,6 +18,8 @@ use crate::session::Params;
 
 /// The minutes of a day.
 pub const DAY: u16 = 24 * 60;
+/// The minutes of a week.
+pub const WEEK: u16 = 7 * DAY;
 /// The most times a day one runs.
 pub const TIMES: usize = 24;
 /// Every day of the week, by their bits.
@@ -61,6 +63,13 @@ pub struct Routine {
 /* IMPLEMENTATIONS */
 
 impl Routine {
+    /// Whether it is due at minute `at` of the week, counted from Monday's
+    /// first.
+    pub fn due(&self, at: u16) -> bool {
+        let (day, minute) = (at / DAY, at % DAY);
+        self.days >> day & 1 == 1 && self.times.contains(&minute)
+    }
+
     /// When it runs, in a few words, hours counted as `clock` does:
     /// "Weekdays, 07:00 and 18:30".
     pub fn when(&self, clock: Clock) -> String {
@@ -136,6 +145,19 @@ fn joined(words: &[String]) -> String {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn it_is_due_on_its_days_at_its_times() {
+        let fridays = routine(0b001_0000, &[5, DAY - 1]);
+        let due: Vec<u16> = (0..WEEK)
+            .filter(|at| fridays.due(*at))
+            .collect();
+        assert_eq!(due, [4 * DAY + 5, 5 * DAY - 1]);
+        assert!(
+            routine(DAILY, &[0]).due(6 * DAY),
+            "Sunday's first"
+        );
+    }
 
     fn routine(days: u16, times: &[u16]) -> Routine {
         Routine {

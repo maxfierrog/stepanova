@@ -27,7 +27,7 @@ memmap2 = "0.9.12"
 strsim = "0.11.1"
 skrifa.workspace = true
 tiny-skia.workspace = true
-tz-rs = "0.7.3"
+tz-rs.workspace = true
 ureq = { workspace = true, features = ["tls"] }
 rustls.workspace = true
 

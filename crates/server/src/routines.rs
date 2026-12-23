@@ -91,6 +91,7 @@ pub(crate) struct Keeper {
 struct Agenda {
     routines: Vec<(Routine, i64)>,
     zone: TimeZone,
+    clock: Clock,
     head: Hash,
 }
 
@@ -99,11 +100,11 @@ struct Agenda {
 pub(crate) struct Due {
     pub(crate) routine: Routine,
     pub(crate) device: DeviceID,
-    /// The time, on the tablet's clock: "Wednesday 23 December".
+    /// The day, on the tablet's clock: "Wednesday 23 December".
     pub(crate) day: String,
+    /// The time of day, as the tablet tells it: "07:00".
+    pub(crate) time: String,
     pub(crate) year: i32,
-    /// The minute of the day.
-    pub(crate) minute: u16,
     pub(crate) ticket: Hash,
     /// Whether it is not tried again.
     pub(crate) last: bool,
@@ -224,6 +225,7 @@ impl Service {
             })
             .collect::<Result<_>>()?;
         Ok(Agenda {
+            clock: profile.settings.clock,
             routines,
             zone,
             head,
@@ -330,8 +332,11 @@ impl Agenda {
                         local.month_day(),
                         MONTHS[month]
                     ),
-                    minute: u16::from(local.hour()) * 60
-                        + u16::from(local.minute()),
+                    time: hour(
+                        u16::from(local.hour()) * 60
+                            + u16::from(local.minute()),
+                        self.clock,
+                    ),
                     ticket: routine.ticket(device, at),
                     routine: routine.clone(),
                     year: local.year(),
@@ -400,13 +405,14 @@ impl Due {
     /// What the agent is asked: the words agreed on, and where they come
     /// from.
     pub(crate) fn asks(&self) -> String {
-        let Due { day, year, .. } = self;
+        let Due {
+            day, year, time, ..
+        } = self;
         let Routine { title, words, .. } = &self.routine;
-        let at = hour(self.minute, Clock::Full);
         format!(
             "(Nobody wrote this just now. It is the scheduled job {title:?}, \
              in the words the user agreed to, run by itself as due on {day} \
-             {year}, {at}. Its title and the day stand above your answer \
+             {year}, {time}. Its title and the day stand above your answer \
              already.)\n\n{words}"
         )
     }
@@ -416,7 +422,7 @@ impl Due {
         let Routine { title, times, .. } = &self.routine;
         let at = match times.len() {
             0 | 1 => String::new(),
-            _ => format!(", {}", hour(self.minute, Clock::Full)),
+            _ => format!(", {}", self.time),
         };
         format!("## {title}\n\n{}{at}\n\n", self.day)
     }
@@ -483,6 +489,7 @@ mod test {
             zone: TimeZone::from_posix_tz("America/New_York").unwrap(),
             routines: vec![(routine, since)],
             head: Hash::of(b"head"),
+            clock: Clock::Full,
         }
     }
 
@@ -492,7 +499,7 @@ mod test {
         let (at, _) = agenda.latest(&routine, now)?;
         let due = agenda.due(DEVICE, now).pop()?;
         assert_eq!(due.ticket, routine.ticket(DEVICE, at));
-        Some((format!("{} {}", due.day, due.minute), at))
+        Some((format!("{} {}", due.day, due.time), at))
     }
 
     #[test]
@@ -502,27 +509,47 @@ mod test {
         let told = |now| latest(seven.clone(), now).unwrap();
         assert_eq!(
             told(MONDAY),
-            ("Monday 9 March 420".into(), MONDAY - hour)
+            ("Monday 9 March 07:00".into(), MONDAY - hour)
         );
         assert_eq!(told(MONDAY - hour), told(MONDAY), "to the second");
         assert_eq!(
             told(MONDAY - hour - 1),
-            ("Sunday 8 March 420".into(), MONDAY - 25 * hour)
+            ("Sunday 8 March 07:00".into(), MONDAY - 25 * hour)
         );
         assert_eq!(
             told(MONDAY - 26 * hour),
-            ("Saturday 7 March 420".into(), MONDAY - 48 * hour),
+            (
+                "Saturday 7 March 07:00".into(),
+                MONDAY - 48 * hour
+            ),
             "an hour more the day the clock lost one"
         );
         let skipped = latest(routine(DAILY, &[150]), MONDAY - 26 * hour);
         assert_eq!(
             skipped.unwrap().0,
-            "Sunday 8 March 180",
+            "Sunday 8 March 03:00",
             "half past two never was: the first time after"
         );
         let twice = 1_793_520_000;
         let (_, at) = latest(routine(DAILY, &[90]), twice).unwrap();
         assert_eq!(at, 1_793_511_000, "the first of two, once");
+    }
+
+    #[test]
+    fn a_run_is_told_by_the_hours_the_tablet_counts() {
+        let evening = routine(DAILY, &[60, 18 * 60 + 30]);
+        let agenda = Agenda {
+            clock: Clock::Half,
+            ..agenda(evening, i64::MIN)
+        };
+        let due = agenda
+            .due(DEVICE, MONDAY)
+            .pop()
+            .unwrap();
+        assert_eq!(
+            due.heading(),
+            "## Rivers\n\nMonday 9 March, 1:00 AM\n\n"
+        );
     }
 
     #[test]
@@ -534,7 +561,7 @@ mod test {
             latest(work.clone(), sunday)
                 .unwrap()
                 .0,
-            "Friday 6 March 420"
+            "Friday 6 March 07:00"
         );
         assert_eq!(
             latest(routine(0, &[420]), MONDAY),
@@ -550,7 +577,7 @@ mod test {
         let twice = routine(DAILY, &[7 * 60, 7 * 60 + 30]);
         assert_eq!(
             latest(twice, MONDAY).unwrap().0,
-            "Monday 9 March 450",
+            "Monday 9 March 07:30",
             "of those missed, the latest alone"
         );
         let due = |since| agenda(work.clone(), since).due(DEVICE, MONDAY);

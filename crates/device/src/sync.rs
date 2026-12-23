@@ -474,13 +474,14 @@ impl Mirror {
             let Ok(listed) = self.ask(Task::Questions) else {
                 return;
             };
-            let tickets = listed
-                .unwrap_or_default()
-                .tickets();
-            let pull = POLL.saturating_sub(pulled.elapsed());
-            let next = pace
-                .next(&tickets, Instant::now())
-                .min(pull);
+            let listed = listed.unwrap_or_default();
+            let tickets = listed.tickets();
+            let pull = listed
+                .soon
+                .unwrap_or(POLL)
+                .min(POLL.saturating_sub(pulled.elapsed()));
+            let now = Instant::now();
+            let next = pace.next(&tickets, now).min(pull);
             let wanted = self
                 .ask(Task::Wanted)
                 .ok()
@@ -494,7 +495,7 @@ impl Mirror {
             };
             match inbox.recv_timeout(pause) {
                 Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) if pulled.elapsed() >= POLL => {
+                Err(RecvTimeoutError::Timeout) if now.elapsed() >= pull => {
                     waiting.insert(Command::Pull);
                 },
                 Err(RecvTimeoutError::Timeout) => {},

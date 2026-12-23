@@ -108,9 +108,9 @@ use crate::store::room::full;
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
+const READS: RangeInclusive<u32> = 1..=28;
 /// The file holding the passcode.
 const PASSCODE: &str = "passcode";
-const READS: RangeInclusive<u32> = 1..=28;
 const ANSWER: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
@@ -734,7 +734,9 @@ impl Store {
                 self.promised.clear();
                 reply.send(landed)
             },
-            Task::Want { doc, wanted } => self.want(doc, wanted),
+            Task::Want { doc, wanted } => {
+                self.roomy(|store| store.want(doc, wanted))
+            },
             Task::Cover { reply, doc } => reply.send(self.cover(doc)),
             Task::Spare(reply) => reply.send(self.spare()),
             Task::Wanted(reply) => reply.send(self.wanted()),
@@ -753,7 +755,7 @@ impl Store {
                 self.discard(doc)
             },
             Task::Taken(ticket) => self.taken(ticket),
-            Task::Pair(bond) => self.bind(&bond),
+            Task::Pair(bond) => self.roomy(|store| store.bind(&bond)),
             Task::Resume(reply) => reply.send(Ok(self.resume())),
             Task::Unpair => self.unpair(),
             Task::Pin(key) => self.pin(key),
@@ -809,7 +811,7 @@ impl Store {
                 let path = self.root.join("profile");
                 sealed(&profile).and_then(|bytes| Ok(replace(&path, &bytes)?))
             },
-            Task::Passcode(code) => self.lock(code),
+            Task::Passcode(code) => self.roomy(|store| store.lock(code)),
             Task::Outbox { reply, doc } => reply.send(self.outbox(doc)),
             Task::Pushed { acked, doc } => self.pushed(doc, acked),
             Task::Footprint(reply) => reply.send(self.footprint()),
@@ -2994,6 +2996,31 @@ mod test {
             .collect();
         assert_eq!(left, [other], "neither back nor half there");
         assert_eq!(store.pending(), [doc], "still to tell the server");
+    }
+
+    #[test]
+    fn a_checkpoint_cut_short_loses_nothing_the_journal_holds() {
+        let dir = tempdir().unwrap();
+        let doc = fresh();
+        let mut store = Store::open(dir.path()).unwrap();
+        store
+            .create(doc, &meta(), Body::Canvas)
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        let edit = wrote(&mut live, 50);
+        store
+            .journal(doc, 1, &edit)
+            .unwrap();
+        let folder = store.dir(doc);
+        let mode = |m| fs::set_permissions(&folder, Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let cut = store.checkpoint(doc, 1, &live.tree(), live.next());
+        mode(0o755).unwrap();
+        assert!(cut.is_err(), "its refs cannot be written");
+        drop(store);
+        let mut store = Store::open(dir.path()).unwrap();
+        let loaded = store.load(doc).unwrap();
+        assert_eq!(loaded.doc.tree(), live.tree());
     }
 
     #[test]

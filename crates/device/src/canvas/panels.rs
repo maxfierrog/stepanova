@@ -854,7 +854,8 @@ fn laid<'a>(
         start - track.first,
         track.end - start - track.long,
     );
-    let start = match added > after && before > after {
+    let ahead = !options.is_empty() && added > after && before > after;
+    let start = match ahead {
         false => {
             slots.extend(options);
             start

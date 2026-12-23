@@ -55,6 +55,15 @@ impl Display {
         Ok(Self { buffer, engine })
     }
 
+    /// A panel of `size` that shows nothing, for tests of what is drawn on
+    /// it.
+    #[cfg(test)]
+    pub(crate) fn idle(size: (i32, i32)) -> Self {
+        let engine = Engine::idle(size);
+        let buffer = engine.buffer();
+        Self { buffer, engine }
+    }
+
     /// Width in pixels.
     pub(crate) fn width(&self) -> i32 {
         self.buffer.width as i32

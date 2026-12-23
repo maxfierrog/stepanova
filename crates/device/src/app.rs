@@ -221,6 +221,7 @@ pub(crate) struct App {
     online: bool,
     strays: bool,
     under: View,
+    warned: bool,
     leaf: u32,
     panel: (i32, i32),
     felt: Facing,
@@ -269,6 +270,7 @@ impl App {
             ports,
             felt: Facing::Up,
             strays: false,
+            warned: false,
             leaf: 0,
             turn: Facing::Up,
             panel: size,
@@ -343,6 +345,10 @@ impl App {
                 .iter()
                 .position(|report| self.exits(report));
             let last = stop.and_then(|n| batch.get(n));
+            let ended = matches!(
+                last,
+                Some(Report::Quit | Report::Input(Event::Leave))
+            );
             if let Some(Report::Input(event)) = last {
                 say!("leaving: {event:?}");
             }
@@ -355,7 +361,7 @@ impl App {
                 self.after
                     .get_or_insert(After::Return);
             }
-            if self.after.is_some() {
+            if self.after.is_some() && (ended || !self.stays()) {
                 break;
             }
         }
@@ -1474,6 +1480,25 @@ impl App {
         self.ports.pair(bond, docs);
     }
 
+    /// Whether the app stays, though the person ends it: the first time,
+    /// if writing is not saved yet. It then shows that note, whose line
+    /// says why.
+    fn stays(&mut self) -> bool {
+        let unsaved = self
+            .desk
+            .unkept()
+            .filter(|doc| self.shelf.filed(*doc).is_some());
+        let first = unsaved.filter(|_| !self.warned);
+        self.warned = unsaved.is_some();
+        let Some(doc) = first else {
+            return false;
+        };
+        self.after = None;
+        let damage = self.open(doc.into());
+        self.frame(damage.into_iter().collect());
+        true
+    }
+
     fn end(&mut self, after: After) -> Damage {
         say!("leaving: tapped {after:?}");
         self.after = Some(after);
@@ -2166,6 +2191,7 @@ mod test {
     use stepanova_core::version::Bump;
 
     use crate::canvas::panels::Item;
+    use crate::canvas::panels::LONGEST;
     use crate::canvas::panels::Tool;
     use crate::sync::Command;
     use crate::ui::ink::Ink;
@@ -4177,6 +4203,7 @@ mod test {
         act(&mut app, Report::Link(Reach::Up));
         act(&mut app, Report::Stroke(1, line(500)));
         tap(&mut app, panels::Id::Prompt);
+        app.ports.flush();
         let listed = fs::read_to_string(dir.path().join("asking")).unwrap();
         let asked = Asked::parse(listed.trim()).unwrap();
         let link = Inline::link(note, "On Rivers".into());
@@ -4446,5 +4473,104 @@ mod test {
         );
         assert!(exit(&Report::Quit));
         assert!(!exit(&Report::Input(Event::Fingers(2))));
+    }
+
+    #[test]
+    fn a_panel_slid_along_takes_as_many_items_as_it_may() {
+        let (mut app, _rx, _tasks) = note();
+        held(&mut app, UNDO);
+        let from = find(&app, panels::Id::Grip(Edge::Top)).unwrap();
+        let to = Point::new(from.x - 200, from.y);
+        act(&mut app, Event::Press(from).into());
+        act(&mut app, Event::Dragging { from, to }.into());
+        act(&mut app, Event::Drag { from, to }.into());
+        let place = panels::Id::Place(Edge::Top, 0);
+        (0..LONGEST).for_each(|_| {
+            tap(&mut app, editor::Id::Item(Item::Rule));
+            tap(&mut app, place);
+        });
+        let most = app
+            .settings
+            .panels(None, Root::Canvas)
+            .iter()
+            .map(|panel| panel.items.len())
+            .max();
+        assert_eq!(most, Some(LONGEST));
+    }
+
+    #[test]
+    fn the_first_exit_shows_unsaved_writing_and_the_second_leaves() {
+        let dir = tempdir().unwrap();
+        let (telling, heard) = channel();
+        let store = Store::open(dir.path())
+            .unwrap()
+            .telling(telling);
+        let (tasks, inbox) = channel();
+        let keeper = thread::spawn(move || store.run(inbox));
+        let (tx, _rx) = channel();
+        let closing = tasks.clone();
+        let mut app = App::new(
+            Ports::new(tx, tasks, channel().0),
+            (1620, 2160),
+            Vec::new(),
+            Profile::default(),
+        );
+        app.frame(vec![(app.area(), Class::Page)]);
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        app.ports.flush();
+        let doc = app.desk.doc().unwrap();
+        let docs = dir.path().join("docs");
+        let folder = fs::read_dir(&docs)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let folders = [
+            folder.clone(),
+            folder.join("journal"),
+            dir.path().join("objects"),
+        ];
+        let mode = |m| {
+            folders
+                .iter()
+                .filter(|f| f.exists())
+                .for_each(|f| {
+                    fs::set_permissions(f, Permissions::from_mode(m)).unwrap();
+                })
+        };
+        app.desk.checkpoint(&app.ports);
+        app.ports.flush();
+        mode(0o555);
+        act(&mut app, Report::Stroke(2, line(700)));
+        app.ports.flush();
+        let told: Vec<Report> = heard.try_iter().collect();
+        told.into_iter()
+            .for_each(|report| act(&mut app, report));
+        app.ports.flush();
+        act(&mut app, swiped(Side::Left));
+        assert!(app.view == View::Library);
+        app.after = Some(After::Shutdown);
+        assert!(app.stays(), "the first time");
+        assert_eq!((app.after, app.desk.doc()), (None, Some(doc)));
+        assert!(app.view == View::Note);
+        assert_eq!(app.desk.len(), 2, "whole");
+        app.after = Some(After::Shutdown);
+        assert!(!app.stays(), "the second");
+        mode(0o755);
+        app.desk.checkpoint(&app.ports);
+        app.ports.flush();
+        heard
+            .try_iter()
+            .for_each(|report| act(&mut app, report));
+        app.after = Some(After::Return);
+        assert!(!app.stays(), "once saved");
+        drop(app);
+        closing.send(Task::Close).unwrap();
+        keeper.join().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.catalog().len() == 1);
     }
 }

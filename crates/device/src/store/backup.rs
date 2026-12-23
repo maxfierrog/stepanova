@@ -391,14 +391,14 @@ impl Store {
 
     /// Makes nothing of `doc` count as acknowledged by the server.
     fn unsynced(&self, doc: DocID) -> Result<()> {
-        let refs = Refs {
-            base: None,
-            ..self.refs(doc)?
-        };
-        self.point(doc, &refs)?;
+        let (refs, meta) = (self.refs(doc)?, self.entry(doc)?);
+        if refs.base.is_none() && meta.synced.is_none() {
+            return Ok(());
+        }
+        self.point(doc, &Refs { base: None, ..refs })?;
         let meta = Meta {
             synced: None,
-            ..self.entry(doc)?
+            ..meta
         };
         self.file(doc, &meta)
     }

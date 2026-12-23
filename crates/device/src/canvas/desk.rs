@@ -1259,12 +1259,28 @@ impl Desk {
     }
 
     /// Takes that `doc` cannot be saved, and `why`, or can again (none):
-    /// shown over it while it is open.
-    pub(crate) fn saving(&mut self, doc: DocID, why: Option<String>) {
-        match why {
-            Some(why) => self.unsaved.insert(doc, why),
-            None => self.unsaved.remove(&doc),
+    /// shown over it while it is open. If it is, the store gets all of it,
+    /// to hold until it can save it.
+    pub(crate) fn saving(
+        &mut self,
+        doc: DocID,
+        why: Option<String>,
+        ports: &Ports,
+    ) {
+        let Some(why) = why else {
+            self.unsaved.remove(&doc);
+            return;
         };
+        self.unsaved.insert(doc, why);
+        if self.sheet.holds(doc) {
+            self.checkpoint(ports);
+        }
+    }
+
+    /// Whether the open note cannot be saved.
+    fn unsaved(&self) -> bool {
+        self.doc()
+            .is_some_and(|doc| self.unsaved.contains_key(&doc))
     }
 
     /// Erases with the eraser as it is set, going from where it last was,
@@ -1318,7 +1334,7 @@ impl Desk {
 
     /// As [`Sheet::due`].
     pub(crate) fn due(&self) -> Option<Instant> {
-        self.sheet.due()
+        self.sheet.due(self.unsaved())
     }
 
     /// As [`Sheet::checkpoint`].
@@ -1328,7 +1344,8 @@ impl Desk {
 
     /// As [`Sheet::idle`].
     pub(crate) fn idle(&mut self, ports: &Ports) {
-        self.sheet.idle(ports)
+        self.sheet
+            .idle(self.unsaved(), ports)
     }
 
     /// As [`Sheet::doc`].

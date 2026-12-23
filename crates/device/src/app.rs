@@ -716,6 +716,7 @@ impl App {
                     .server
                     .synced((print, version), time);
                 if self.view == View::Settings {
+                    self.measure();
                     self.count();
                 }
                 None
@@ -738,7 +739,8 @@ impl App {
                 self.heard(query, answer, key)
             },
             Report::Saving(doc, why) => {
-                self.desk.saving(doc, why);
+                self.desk
+                    .saving(doc, why, &self.ports);
                 None
             },
             Report::Zoned(zone) => self.zoned(zone),
@@ -3965,9 +3967,15 @@ mod test {
 
     #[test]
     fn a_note_that_cannot_be_saved_says_so_while_it_cannot() {
-        let (mut app, _rx, _tasks) = note();
+        let (mut app, _rx, tasks) = note();
         act(&mut app, Report::Stroke(1, stroke()));
         let doc = app.desk.doc().unwrap();
+        let held = || {
+            tasks
+                .try_iter()
+                .filter(|task| matches!(task, Task::Checkpoint { .. }))
+                .count()
+        };
         let shown = |app: &App| {
             app.scene
                 .nodes()
@@ -3981,8 +3989,14 @@ mod test {
             Report::Saving(DocID::new([7; 16]), full.clone()),
         );
         assert!(!shown(&app), "another note's");
+        assert_eq!(held(), 0);
         act(&mut app, Report::Saving(doc, full));
         assert!(shown(&app), "its own");
+        assert_eq!(held(), 1, "the store has it at once");
+        act(&mut app, Report::Stroke(2, stroke()));
+        let soon = Instant::now() + Duration::from_secs(5);
+        let due = app.desk.due();
+        assert!(due.is_some_and(|due| due <= soon), "and again");
         act(&mut app, Report::Saving(doc, None));
         assert!(!shown(&app), "saved again");
     }

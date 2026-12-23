@@ -96,6 +96,9 @@ use crate::ui::viewport::middle;
 /* CONSTANTS */
 
 const QUIET: Duration = Duration::from_secs(60);
+/// The same while its edits cannot be journaled, so that nothing else has
+/// what is written.
+const SOON: Duration = Duration::from_secs(5);
 const DPI: f32 = 229.0 / 72.0;
 /// How far around ink or something pasted its outline goes, and around a
 /// highlight, whose lines are close, in panel pixels.
@@ -629,14 +632,19 @@ impl Sheet {
         }
     }
 
-    /// When the note will have been quiet long enough to checkpoint.
-    pub(super) fn due(&self) -> Option<Instant> {
-        self.entry.due()
+    /// When the note will have been quiet long enough to checkpoint, sooner
+    /// if it is `unsaved`.
+    pub(super) fn due(&self, unsaved: bool) -> Option<Instant> {
+        let wait = if unsaved { SOON } else { QUIET };
+        self.entry
+            .edited
+            .map(|edited| edited + wait)
     }
 
-    /// Checkpoints the note if it has been quiet for a minute.
-    pub(super) fn idle(&mut self, ports: &Ports) {
-        if self.entry.quiet() {
+    /// Checkpoints the note if it has been quiet that long.
+    pub(super) fn idle(&mut self, unsaved: bool, ports: &Ports) {
+        let due = self.due(unsaved);
+        if due.is_some_and(|due| due <= Instant::now()) {
             self.checkpoint(ports);
         }
     }
@@ -1458,11 +1466,6 @@ impl Entry {
         self.kept();
     }
 
-    /// When the note will have been quiet long enough to checkpoint.
-    pub(super) fn due(&self) -> Option<Instant> {
-        self.edited.map(|t| t + QUIET)
-    }
-
     /// Takes the count of the turns `content`, its session, has, if that is
     /// what it is. Returns the change to the entry, if it changed.
     fn counted(&mut self, content: &Doc) -> Option<Change> {
@@ -1472,12 +1475,6 @@ impl Entry {
         }
         self.meta.count = count;
         Some(Change::Count(count))
-    }
-
-    /// Whether the note has been quiet long enough to checkpoint.
-    pub(super) fn quiet(&self) -> bool {
-        self.edited
-            .is_some_and(|t| t.elapsed() >= QUIET)
     }
 
     /// Counts everything journaled as checkpointed, nothing left to wait

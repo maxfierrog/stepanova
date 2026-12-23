@@ -37,6 +37,7 @@ use stepanova_epub::book::Epub;
 use stepanova_epub::book::Fault;
 
 use crate::db::Db;
+use crate::tome::Tome;
 
 /* CONSTANTS */
 
@@ -69,6 +70,12 @@ pub fn import(dir: &Path, path: &Path) -> Result<Filed> {
         Err(fault) => bail!("{} cannot be read: {fault}.", path.display()),
         Ok(read) => read,
     };
+    if Tome::open(bytes.clone(), Hash::of(&bytes)).is_none() {
+        bail!(
+            "{} is damaged: it cannot be read.",
+            path.display()
+        );
+    }
     let title = title.unwrap_or_else(|| {
         path.file_stem()
             .map_or("Untitled".into(), |stem| {
@@ -182,14 +189,15 @@ mod test {
     use tempfile::tempdir;
 
     use crate::Service;
+    use crate::book::test::printed;
 
     #[test]
     fn a_pdf_is_filed_for_devices_to_pull_from_a_server_running() {
         let dir = tempdir().unwrap();
         let service = Arc::new(Service::open(dir.path()).unwrap());
         let file = dir.path().join("On Rivers.pdf");
-        let bytes = b"\n%PDF-1.7 the rest";
-        fs::write(&file, bytes).unwrap();
+        let bytes = printed(&["Rivers end."]);
+        fs::write(&file, &bytes).unwrap();
         let (doc, title, _) = import(dir.path(), &file).unwrap();
         assert_eq!(title, "On Rivers");
         let feed = service.handle(Request::Feed(0, false));
@@ -213,10 +221,18 @@ mod test {
         let Some(Body::Pdf(pdf)) = content.body(GlyphID::ROOT) else {
             panic!("no book");
         };
-        assert_eq!(pdf.media, Hash::of(bytes));
+        assert_eq!(pdf.media, Hash::of(&bytes));
         assert_eq!(service.get(pdf.media).unwrap(), bytes);
         let (again, ..) = import(dir.path(), &file).unwrap();
         assert_ne!(again, doc, "a document of its own each time");
+        fs::write(&file, b"%PDF-1.7 the rest").unwrap();
+        let broken = import(dir.path(), &file).unwrap_err();
+        assert!(
+            broken
+                .to_string()
+                .contains("damaged"),
+            "{broken}"
+        );
     }
 
     #[test]

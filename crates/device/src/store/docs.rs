@@ -356,6 +356,13 @@ pub(crate) enum Task {
         still: bool,
         doc: DocID,
     },
+    /// Forgets the version of `doc` that `number` names, which nothing holds
+    /// any more, answering once done.
+    Unname {
+        reply: Reply<()>,
+        number: Semver,
+        doc: DocID,
+    },
     /// Makes the latest checkpoint of `doc` follow `latest`, which the server
     /// holds, answering once done.
     Join {
@@ -929,6 +936,9 @@ impl Store {
             Task::Cede(reply, doc) => reply.send(self.cede(doc)),
             Task::Unsync { reply, still, doc } => {
                 reply.send(self.roomy(|store| store.unsynced(doc, still)))
+            },
+            Task::Unname { reply, number, doc } => {
+                reply.send(self.roomy(|store| store.unname(doc, number)))
             },
             Task::Join { reply, latest, doc } => {
                 reply.send(self.roomy(|store| store.join(doc, latest)))

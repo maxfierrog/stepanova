@@ -1039,7 +1039,9 @@ impl Mirror {
     /// Sends the objects the server lacks, then commits the latest
     /// checkpoint, sends what changed in the entry and adds each version, in
     /// that order, noting in `acked` what the server took and stopping at
-    /// what it does not. If the server holds something of the document that
+    /// what it does not. A version of a checkpoint that neither holds is
+    /// forgotten: it went with a server that was put back to an earlier
+    /// state. If the server holds something of the document that
     /// was written elsewhere, that is followed first; and if it was deleted
     /// from another device, it comes back with what was written since, its
     /// entry and its versions with it: returns whether it is to be sent
@@ -1069,6 +1071,17 @@ impl Mirror {
             .mints
             .iter()
             .try_for_each(|mint| {
+                let lost = !outbox.hashes.contains(&mint.head)
+                    && !self
+                        .missing(vec![mint.head])?
+                        .is_empty();
+                if lost {
+                    let number = mint.number;
+                    say!("sync: {doc}: {number} is nowhere now");
+                    return self
+                        .ask(|reply| Task::Unname { reply, number, doc })?
+                        .ok_or_else(|| anyhow!(UNKEPT));
+                }
                 let mint = mint.clone();
                 taken(
                     self.remote

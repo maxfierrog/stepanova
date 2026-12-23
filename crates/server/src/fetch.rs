@@ -22,6 +22,8 @@ use std::time::Duration;
 use anyhow::Result;
 use anyhow::bail;
 use native_tls::TlsConnector;
+use stepanova_epub::letters::decoded;
+use stepanova_epub::letters::letter;
 use ureq::Agent;
 use ureq::AgentBuilder;
 
@@ -63,22 +65,6 @@ pub(crate) const LINES: [&str; 22] = [
     "tr",
     "ul",
     "p",
-];
-/// The characters a page names most.
-const ENTITIES: [(&str, &str); 13] = [
-    ("nbsp", " "),
-    ("lt", "<"),
-    ("gt", ">"),
-    ("quot", "\""),
-    ("apos", "'"),
-    ("ndash", "–"),
-    ("mdash", "—"),
-    ("lsquo", "‘"),
-    ("rsquo", "’"),
-    ("ldquo", "“"),
-    ("rdquo", "”"),
-    ("hellip", "…"),
-    ("amp", "&"),
 ];
 
 /* API STRUCTURES */
@@ -147,13 +133,17 @@ impl Web {
 impl Fetched {
     /// Its text, if it is a web page or plain text.
     pub(crate) fn text(&self) -> Option<String> {
-        let text = || String::from_utf8_lossy(&self.bytes);
-        let kind = self.kind.as_str();
-        match kind {
-            "text/html" | "application/xhtml+xml" => Some(plain(&text())),
-            "application/json" | "application/xml" => Some(text().into()),
-            _ if kind.starts_with("text/") => Some(text().into()),
-            _ => None,
+        let kind = self.kind.to_ascii_lowercase();
+        let ends = |with: &str| kind.ends_with(with);
+        let plainly = kind.starts_with("text/")
+            || ["/json", "/xml", "+json", "+xml"]
+                .into_iter()
+                .any(ends);
+        match kind.as_str() {
+            "text/html" | "application/xhtml+xml" => {
+                Some(plain(&decoded(&self.bytes)))
+            },
+            _ => plainly.then(|| decoded(&self.bytes)),
         }
     }
 }
@@ -246,7 +236,9 @@ fn plain(html: &str) -> String {
             .unwrap_or_default()
             .to_ascii_lowercase();
         let closes = tag.starts_with('/');
-        rest = match UNREAD.contains(&name.as_str()) && !closes {
+        let unread = UNREAD.contains(&name.as_str()) && !closes;
+        let holds = unread && !(name == "svg" && tag.ends_with('/'));
+        rest = match holds {
             true => past(after, &name),
             false => after,
         };
@@ -286,14 +278,29 @@ fn mark(
     }
 }
 
-/// What of `html` follows the end of tag `name`.
+/// What of `html` follows what tag `name` holds: all of it, if the tag is
+/// never closed. A page's head ends where its body starts, too.
 fn past<'a>(html: &'a str, name: &str) -> &'a str {
-    html.match_indices("</")
-        .find(|(at, _)| {
-            html.get(at + 2..at + 2 + name.len())
-                .is_some_and(|end| end.eq_ignore_ascii_case(name))
+    let close = format!("</{name}");
+    let ends: &[&str] = match name {
+        "head" => &[&close, "<body"],
+        _ => &[&close],
+    };
+    let starts = |at: usize, end: &str| {
+        let whole = !html[at..]
+            .chars()
+            .nth(end.len())
+            .is_some_and(char::is_alphanumeric);
+        let found = html.get(at..at + end.len());
+        whole && found.is_some_and(|found| found.eq_ignore_ascii_case(end))
+    };
+    html.match_indices('<')
+        .map(|(at, _)| at)
+        .find(|at| {
+            ends.iter()
+                .any(|end| starts(*at, end))
         })
-        .map_or("", |(at, _)| &html[at..])
+        .map_or(html, |at| &html[at..])
 }
 
 /// What `tag` gives as its attribute `name`.
@@ -343,10 +350,16 @@ fn character(name: &str) -> Option<String> {
         };
         return char::from_u32(code).map(String::from);
     }
-    ENTITIES
-        .iter()
-        .find(|(entity, _)| *entity == name)
-        .map(|(_, character)| (*character).to_owned())
+    let own = match name {
+        "nbsp" => Some(' '),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        _ => letter(name),
+    };
+    own.map(String::from)
 }
 
 #[cfg(test)]
@@ -448,6 +461,48 @@ mod test {
             plain(html),
             "On Rivers\nA short note & more, in full \
              (https://a.org/r.pdf?a=1&b=2).\none\ntwo — A &bogus;"
+        );
+    }
+
+    /// The text of a page of kind `kind` that is `bytes`.
+    fn read(kind: &str, bytes: &[u8]) -> Option<String> {
+        let page = Fetched {
+            bytes: bytes.to_vec(),
+            kind: kind.into(),
+            url: String::new(),
+        };
+        page.text()
+    }
+
+    #[test]
+    fn a_page_no_one_closed_up_is_read_all_the_same() {
+        let pages = [
+            "<head><title>No<body><p>Rivers",
+            "<HEAD>No</HEAD><header>Rivers</header>",
+            "<p>Ri<svg width=3 />vers",
+            "<svg><text>No</text></svg><script>no</scripts></script>Rivers",
+        ];
+        pages
+            .into_iter()
+            .for_each(|page| assert_eq!(plain(page), "Rivers", "{page}"));
+    }
+
+    #[test]
+    fn what_is_text_is_read_whatever_it_is_called() {
+        let feed = "<feed><title>é</title></feed>";
+        [
+            "application/atom+xml",
+            "application/ld+json",
+            "text/x-tex",
+        ]
+        .into_iter()
+        .for_each(|kind| {
+            assert_eq!(read(kind, feed.as_bytes()).unwrap(), feed);
+        });
+        assert_eq!(read("image/png", b"PNG"), None);
+        assert_eq!(
+            read("text/html", b"<p>caf\xe9 &pi;").unwrap(),
+            "café π"
         );
     }
 }

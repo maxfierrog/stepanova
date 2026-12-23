@@ -25,6 +25,7 @@ use stepanova_core::version;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Refs;
+use stepanova_core::version::Semver;
 use stepanova_core::wire::Address;
 use stepanova_core::wire::PROTOCOL;
 
@@ -551,12 +552,25 @@ impl Store {
         self.file(doc, &meta)
     }
 
+    /// Forgets the version of `doc` that `number` names, unless the server
+    /// took it.
+    pub(super) fn unname(&self, doc: DocID, number: Semver) -> Result<()> {
+        let mut meta = self.entry(doc)?;
+        let mut rest = meta
+            .mints
+            .split_off(held(&meta) as usize);
+        rest.retain(|mint| mint.number != number);
+        meta.mints.extend(rest);
+        self.file(doc, &meta)
+    }
+
     /// What a push of `doc` carries besides its entry: the base the server
     /// last acknowledged and the latest checkpoint, the versions it has yet
     /// to take, and every object the server may need for them: the
     /// checkpoints back to the base, as far as they are kept, and the
     /// latest and every unsent version's checkpoint, tree, and the files
-    /// that tree names. Of a document whose content is on the server
+    /// that tree names, but for a version whose checkpoint is not here. Of a
+    /// document whose content is on the server
     /// alone, only the entry. Nothing if the server has everything, or if
     /// it is not known to hold that content, as after it changed; nor if
     /// there is no such document, as once it is deleted. Sweeps leave all of
@@ -586,13 +600,13 @@ impl Store {
             false => self.chain(&refs),
             true => Vec::new(),
         };
-        iter::once(refs.head)
-            .chain(mints.iter().map(|mint| mint.head))
-            .filter(|_| !away)
-            .try_for_each(|head| {
-                hashes.extend(self.shown(head)?);
-                anyhow::Ok(())
-            })?;
+        if !away {
+            hashes.extend(self.shown(refs.head)?);
+            let named = mints
+                .iter()
+                .filter_map(|mint| self.shown(mint.head).ok());
+            hashes.extend(named.flatten());
+        }
         hashes.sort();
         hashes.dedup();
         self.promised = hashes

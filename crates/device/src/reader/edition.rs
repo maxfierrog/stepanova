@@ -390,25 +390,31 @@ impl Edition {
         }
     }
 
-    /// The characters `span` is of: those it counts, if this reader counted
-    /// them, or else the nearest that say what it quotes; if none do, those
-    /// it counts.
+    /// The characters `span` is of: those it counts, if they say what it
+    /// quotes, or else the nearest that do, as when another reader counted
+    /// them, or read less of the book; if none do, those it counts.
     pub(crate) fn find(&self, span: &Span) -> Range<u32> {
         let counted = span.from..span.to;
-        if span.extractor.version == READER {
-            return counted;
-        }
         let plain = &self.tome.text().plain;
         let sought: Vec<char> = span.quote.exact.chars().collect();
         let blank = |c: char| if c.is_whitespace() { ' ' } else { c };
+        let says = |held: &[char]| {
+            held.len() >= sought.len()
+                && held
+                    .iter()
+                    .zip(&sought)
+                    .all(|(a, b)| blank(*a) == blank(*b))
+        };
+        if plain
+            .get(span.from as usize..)
+            .is_some_and(says)
+        {
+            return counted;
+        }
         plain
             .windows(sought.len().max(1))
             .enumerate()
-            .filter(|(_, held)| {
-                held.iter()
-                    .zip(&sought)
-                    .all(|(a, b)| blank(*a) == blank(*b))
-            })
+            .filter(|(_, held)| says(held))
             .map(|(at, _)| at as u32)
             .min_by_key(|at| at.abs_diff(span.from))
             .map_or(counted, |at| at..at + sought.len() as u32)
@@ -887,12 +893,11 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_passage_another_reader_counted_is_found_by_what_it_says() {
+    fn a_passage_counted_otherwise_is_found_by_what_it_says() {
         let page = format!("<p>{}</p>", counted(500));
         let edition = set(&[&page], 3);
         let chars = sought(&edition, "word300 word301");
         let mut span = edition.span(chars.clone());
-        span.extractor.version = READER + 1;
         (span.from, span.to) = (span.from - 40, span.to - 40);
         assert_eq!(edition.find(&span), chars);
         "nothing says this".clone_into(&mut span.quote.exact);

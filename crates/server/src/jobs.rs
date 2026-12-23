@@ -228,6 +228,10 @@ impl Service {
         if let Some(state) = self.settled(&db, &ask.ticket)? {
             return Ok(Response::Job(state));
         }
+        if self.ending.load(Ordering::Relaxed) {
+            let why = "The server is ending.";
+            return Ok(Response::refused(Again::Later, why));
+        }
         let twice = db.start(ask.ticket, ask.doc)? > TRIES;
         let spent = spent(&db)?;
         let over = agent
@@ -976,6 +980,34 @@ pub(crate) mod test {
         };
         assert_eq!(answer.reply.source, "Yes.");
         release.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_question_asked_again_as_the_server_ends_is_not_started_there() {
+        let (waiting, release) = (Arc::default(), Arc::default());
+        let (_dir, service) = served(blocking(&waiting, &release));
+        let ask = ask(&service, b"ending");
+        service.handle(Request::Ask(ask));
+        waited(&waiting);
+        release.store(true, Ordering::Relaxed);
+        service.halt();
+        let other = Asked {
+            ticket: Hash::of(b"other"),
+            ..ask
+        };
+        let later = service.handle(Request::Ask(other));
+        assert!(
+            matches!(
+                later,
+                Response::Refused {
+                    again: Again::Later,
+                    ..
+                }
+            ),
+            "{later:?}"
+        );
+        let job = service.tables().job(&other.ticket);
+        assert_eq!(job.unwrap(), None, "no try of it is spent");
     }
 
     #[test]

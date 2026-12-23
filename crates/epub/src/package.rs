@@ -141,7 +141,8 @@ pub(crate) fn resolve(base: &str, href: &str) -> Target {
 
 /// The path of the package that `text`, a container, names.
 fn rooted(text: &str) -> Option<String> {
-    let doc = markup::parse(text)?;
+    let mut room = String::new();
+    let doc = markup::parse(text, &mut room)?;
     let root = first(doc.root(), "rootfile")?;
     let path = root.attribute("full-path")?;
     Some(resolve("", path).0)
@@ -150,7 +151,7 @@ fn rooted(text: &str) -> Option<String> {
 /// Whether `text`, which lists what is locked and how, locks more than
 /// fonts.
 fn locks(text: &str) -> bool {
-    let Some(doc) = markup::parse(text) else {
+    let Some(doc) = markup::strict(text) else {
         return true;
     };
     doc.descendants()
@@ -161,7 +162,8 @@ fn locks(text: &str) -> bool {
 
 /// The package `text` describes, itself at `path`.
 fn described(text: &str, path: &str) -> Option<Package> {
-    let doc = markup::parse(text)?;
+    let mut room = String::new();
+    let doc = markup::parse(text, &mut room)?;
     let root = doc.root();
     let said = |name: &'static str| {
         root.descendants()
@@ -255,7 +257,8 @@ fn has(list: &str, word: &str) -> bool {
 /// The contents that `text` lists, itself at `path`: a page's nested lists,
 /// or the older kind's nested points.
 fn listed(text: &str, path: &str) -> Vec<Entry> {
-    let Some(doc) = markup::parse(text) else {
+    let mut room = String::new();
+    let Some(doc) = markup::parse(text, &mut room) else {
         return Vec::new();
     };
     let mut out = Vec::new();

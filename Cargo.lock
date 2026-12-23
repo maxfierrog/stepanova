@@ -1792,6 +1792,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "icu_normalizer",
  "native-tls",
  "pulldown-cmark",
  "rcgen",

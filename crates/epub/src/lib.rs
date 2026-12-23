@@ -9,6 +9,7 @@
 //! bounded, and it names only what is in it.
 
 pub mod book;
+pub mod letters;
 pub mod text;
 
 #[cfg(any(test, feature = "pack"))]
@@ -17,5 +18,6 @@ pub mod pack;
 mod archive;
 mod css;
 mod markup;
+mod mend;
 mod package;
 mod weave;

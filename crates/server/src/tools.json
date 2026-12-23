@@ -92,13 +92,17 @@
     },
     {
       "name": "fetch",
-      "description": "Downloads a web page or file into your folder, and gives its text.",
+      "description": "Downloads a web page or file into your folder, and gives its text: as much as fits, and where to read on.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "url": {
             "type": "string",
             "description": "Its address."
+          },
+          "from": {
+            "type": "integer",
+            "description": "The part to read on from, from 1, as an earlier answer said."
           }
         },
         "required": [

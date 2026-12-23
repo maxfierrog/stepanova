@@ -142,7 +142,8 @@ impl Weaver {
             .read(file)
             .map(|bytes| markup::text(&bytes))
             .unwrap_or_default();
-        let doc = markup::parse(&text);
+        let mut room = String::new();
+        let doc = markup::parse(&text, &mut room);
         let body = doc.as_ref().and_then(|doc| {
             markup::first(doc.root(), "body")
                 .or_else(|| markup::first(doc.root(), "svg"))

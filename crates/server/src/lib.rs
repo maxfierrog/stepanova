@@ -28,6 +28,7 @@ mod ink;
 pub mod jobs;
 mod layout;
 pub mod math;
+pub mod opener;
 pub mod pair;
 pub mod prices;
 #[cfg(test)]
@@ -78,12 +79,10 @@ use stepanova_core::objects::Objects;
 use stepanova_core::objects::identity;
 use stepanova_core::session::Tier;
 use stepanova_core::version;
-use stepanova_core::version::Bump;
 use stepanova_core::version::Head;
 use stepanova_core::version::Line;
 use stepanova_core::version::Mint;
 use stepanova_core::version::Read;
-use stepanova_core::version::Semver;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Hello;
 use stepanova_core::wire::Message;
@@ -162,6 +161,8 @@ pub struct Agent {
 pub struct Service {
     running: Mutex<HashMap<Hash, Arc<Job>>>,
     failing: Mutex<HashSet<Tier>>,
+    /// Whether it is ending, and so starts no more jobs.
+    ending: AtomicBool,
     books: Mutex<Vec<Arc<Tome>>>,
     tls: Arc<ServerConfig>,
     agent: Option<Agent>,
@@ -215,6 +216,7 @@ impl Service {
         let service = Service {
             objects: Objects::open(&dir.join("objects"))?,
             running: Mutex::new(HashMap::new()),
+            ending: AtomicBool::default(),
             db: Mutex::new(db),
             failing: Mutex::default(),
             books: Mutex::default(),
@@ -323,6 +325,8 @@ impl Service {
     /// running, so that a device that asks again has them answered anew.
     pub fn halt(&self) {
         let since = Instant::now();
+        self.ending
+            .store(true, Ordering::Relaxed);
         locked(&self.running)
             .values()
             .for_each(|job| {
@@ -576,9 +580,9 @@ impl Service {
     }
 
     /// Adds version `mint` to `doc`, once the document has a head, if its
-    /// number follows the latest version's by one bump, and the server holds
-    /// its checkpoint and that checkpoint's tree, which differs from the
-    /// latest version's. A version already added is acknowledged again.
+    /// number comes after the latest version's, and the server holds its
+    /// checkpoint and that checkpoint's tree. A version already added is
+    /// acknowledged again.
     fn mint(&self, db: &mut Db, doc: DocID, mint: Mint) -> Result<Response> {
         let mints = db.mints(doc)?;
         if let Some((held, seq)) = mints
@@ -593,25 +597,20 @@ impl Service {
                 },
             });
         }
-        let latest = mints
+        let follows = mints
             .last()
-            .map(|(latest, _)| latest);
-        let number = latest.map(|latest| latest.number);
-        let follows = [Bump::Major, Bump::Minor, Bump::Patch]
-            .into_iter()
-            .any(|bump| Semver::next(number, bump) == mint.number);
+            .is_none_or(|(latest, _)| latest.number < mint.number);
         let held = db.head(doc)?.is_some() && self.shows(mint.head)?;
-        let same = latest.is_some_and(|latest| latest.head == mint.head);
-        Ok(match (follows, held, same) {
-            (true, true, false) => Response::Ack {
+        Ok(match (follows, held) {
+            (true, true) => Response::Ack {
                 seq: db.minted(doc, mint)?,
             },
-            (false, ..) => Response::refused(Again::Never, "The number skips."),
-            (_, false, _) => {
-                Response::refused(Again::Later, "No such checkpoint.")
+            (false, _) => {
+                let why = "A later version is named already.";
+                Response::refused(Again::Never, why)
             },
-            (.., true) => {
-                Response::refused(Again::Never, "Nothing new to mint.")
+            (_, false) => {
+                Response::refused(Again::Later, "No such checkpoint.")
             },
         })
     }
@@ -707,6 +706,8 @@ mod test {
     use tempfile::tempdir;
 
     use stepanova_core::glyph::Tree;
+    use stepanova_core::version::Bump;
+    use stepanova_core::version::Semver;
 
     use stepanova_core::codec::seal;
     use stepanova_core::edit::Edit;
@@ -1117,6 +1118,33 @@ mod test {
     }
 
     #[test]
+    fn an_entry_that_does_not_read_is_passed_over() {
+        let (dir, service) = service();
+        let docs = ["A Diary", "A Letter"].map(|title| {
+            service
+                .file(b"%PDF-1.4 one", (title, Work::default()))
+                .unwrap()
+        });
+        drop(service);
+        let tables = Connection::open(dir.path().join(TABLES)).unwrap();
+        tables
+            .execute("DELETE FROM lines", [])
+            .unwrap();
+        tables
+            .execute(
+                "UPDATE cards SET card = x'00' WHERE doc = ?1",
+                [docs[0].bytes()],
+            )
+            .unwrap();
+        let again = reopened(dir.path());
+        let versions = docs.map(|doc| {
+            let at = again.tables().at(Line::Entry(doc));
+            at.unwrap().is_some()
+        });
+        assert_eq!(versions, [false, true], "the server starts");
+    }
+
+    #[test]
     fn a_gap_is_taken_only_by_what_names_the_servers_checkpoint() {
         let (_dir, service) = service();
         let commit = |doc, base, head| {
@@ -1253,20 +1281,24 @@ mod test {
         );
         let patch = Semver::next(Some(one), Bump::Patch);
         let refused = |response| matches!(response, Response::Refused { .. });
-        assert!(refused(add(mint(patch, first))), "nothing new");
         let second = checkpoint(&service, Some(first), 2);
         service.handle(commit(Some(first), second));
         let skip = Semver::next(Some(patch), Bump::Patch);
-        assert!(
-            refused(add(mint(skip, second))),
-            "a skipped number"
-        );
         let absent = Hash::of(b"absent");
-        assert!(refused(add(mint(patch, absent))), "not held");
-        assert!(matches!(
-            add(mint(patch, second)),
-            Response::Ack { .. }
-        ));
+        assert!(refused(add(mint(skip, absent))), "not held");
+        assert!(
+            !refused(add(mint(skip, second))),
+            "one between was lost"
+        );
+        assert!(
+            refused(add(mint(patch, second))),
+            "an earlier number"
+        );
+        let again = Semver::next(Some(skip), Bump::Patch);
+        assert!(
+            !refused(add(mint(again, second))),
+            "the same, named again"
+        );
         let Response::Feed { items, .. } =
             service.handle(Request::Feed(0, false))
         else {
@@ -1279,7 +1311,11 @@ mod test {
         assert_eq!(
             items.items.last(),
             Some(&Item::Mints {
-                mints: vec![mint(one, first), mint(patch, second)],
+                mints: vec![
+                    mint(one, first),
+                    mint(skip, second),
+                    mint(again, second),
+                ],
                 doc,
             })
         );

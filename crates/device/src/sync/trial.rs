@@ -320,6 +320,13 @@ impl Tablet {
         fs::write(self.root.join("cursor"), "12\n\n6\n").unwrap();
     }
 
+    /// Asks for the content of `doc`, which is on the server alone.
+    fn want(&self, doc: DocID) {
+        self.tasks
+            .send(Task::Want { doc, wanted: true })
+            .unwrap();
+    }
+
     /// Has the content of `doc` be on the server alone.
     fn unload(&self, doc: DocID) {
         unloaded(&self.tasks, doc);
@@ -1419,6 +1426,38 @@ fn a_tablet_put_back_offers_no_version_the_server_has() {
     one.sync();
     assert!(one.synced(), "nothing is offered twice");
     assert_eq!(far.mints(doc).len(), 2);
+}
+
+#[test]
+fn a_named_version_that_is_nowhere_does_not_stop_those_after_it() {
+    let pair = Pair::new();
+    let one = &pair.tablets[0];
+    let kept = pair
+        .far
+        .root
+        .with_extension("kept");
+    pair.far
+        .stopped(|root| copied(root, &kept));
+    one.write(pair.doc, b"second");
+    one.mint(pair.doc, "Lost");
+    assert!(one.synced());
+    one.unload(pair.doc);
+    assert!(one.synced());
+    pair.far.stopped(returned);
+    one.sync();
+    one.want(pair.doc);
+    one.sync();
+    one.write(pair.doc, b"third");
+    one.mint(pair.doc, "Kept");
+    pair.agree();
+    let named: Vec<String> = pair
+        .far
+        .mints(pair.doc)
+        .into_iter()
+        .map(|mint| mint.message)
+        .collect();
+    assert_eq!(named.last().map(String::as_str), Some("Kept"));
+    assert!(!named.contains(&"Lost".to_owned()), "{named:?}");
 }
 
 #[test]

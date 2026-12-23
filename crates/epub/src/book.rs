@@ -313,7 +313,9 @@ mod test {
             "<div>".repeat(30_000),
             "</div>".repeat(30_000)
         );
-        let text = text(&["<p>not closed", &deep, "<p>on</p>"], "");
+        let empty = [("a.css", &b""[..]), ("p0.xhtml", b"no page")];
+        let bytes = book(BY, &["", &deep, "<p>on</p>"], &empty);
+        let text = Epub::open(&bytes).unwrap().text();
         let lines = lines(&text);
         assert!(
             lines[0].contains("could not be read"),

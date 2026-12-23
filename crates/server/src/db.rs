@@ -280,20 +280,28 @@ impl Db {
     }
 
     /// The documents that have a card and no version of it, as before
-    /// entries had versions, each with that card.
+    /// entries had versions, each with that card, unless it does not read:
+    /// that is told, and passed over.
     pub fn unversioned(&self) -> Result<Vec<(DocID, Card)>> {
-        let cards: Vec<(DocID, Card)> = self
+        let cards: Vec<(DocID, Vec<u8>)> = self
             .sql
             .prepare("SELECT doc, card FROM cards ORDER BY seq")?
             .query_and_then([], |row| {
-                let card = whole(&row.get::<_, Vec<u8>>(1)?)?;
-                anyhow::Ok((DocID::new(row.get(0)?), card))
+                anyhow::Ok((DocID::new(row.get(0)?), row.get(1)?))
             })?
             .collect::<Result<_>>()?;
+        let read = |(doc, card): (DocID, Vec<u8>)| {
+            whole(&card)
+                .inspect_err(|e| {
+                    eprintln!("stepanova-server: {doc}'s entry: {e:#}");
+                })
+                .ok()
+                .map(|card| (doc, card))
+        };
         cards
             .into_iter()
             .filter_map(|(doc, card)| match self.at(Line::Entry(doc)) {
-                Ok(None) => Some(Ok((doc, card))),
+                Ok(None) => read((doc, card)).map(Ok),
                 Ok(Some(_)) => None,
                 Err(e) => Some(Err(e)),
             })

@@ -5,18 +5,16 @@
 //! that swell, and the names HTML has for characters put as the characters
 //! they stand for.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
 use roxmltree::Document;
 use roxmltree::Node;
 use roxmltree::ParsingOptions;
 
+use crate::letters::decoded;
+use crate::letters::letter;
+use crate::mend::mended;
+
 /* CONSTANTS */
 
-/// The names HTML has for characters, each with its code point: XML's own
-/// five left out.
-const NAMES: &str = include_str!("entities.txt");
 const DOCTYPE: &str = "<!DOCTYPE";
 /// The most nodes a file may have.
 const NODES: u32 = 400_000;
@@ -27,26 +25,25 @@ const LONGEST: usize = 10;
 
 /// The XML in `bytes` as text to [`parse`].
 pub(crate) fn text(bytes: &[u8]) -> String {
-    let wide = |of: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|unit| of(*unit))
-            .collect();
-        String::from_utf16_lossy(&units)
-    };
-    let text = match bytes {
-        [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
-        [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
-        _ => String::from_utf8_lossy(bytes).into_owned(),
-    };
-    let text = text.trim_start_matches('\u{feff}');
-    named(&typeless(text))
+    let text = decoded(bytes);
+    named(&typeless(text.trim_start_matches('\u{feff}')))
 }
 
-/// The document `text` holds, as [`text`] gave it.
-pub(crate) fn parse(text: &str) -> Option<Document<'_>> {
+/// The document `text` holds, as [`text`] gave it: as it is, or else as it
+/// was meant to be, written in `room`.
+pub(crate) fn parse<'a>(
+    text: &'a str,
+    room: &'a mut String,
+) -> Option<Document<'a>> {
+    if let Some(doc) = strict(text) {
+        return Some(doc);
+    }
+    *room = mended(text);
+    strict(room)
+}
+
+/// The document `text` holds, if it is written as XML has to be.
+pub(crate) fn strict(text: &str) -> Option<Document<'_>> {
     let options = ParsingOptions {
         nodes_limit: NODES,
         ..ParsingOptions::default()
@@ -80,7 +77,15 @@ pub(crate) fn words(node: Node) -> String {
 
 /// `text` without its document type, whatever that defines.
 fn typeless(text: &str) -> String {
-    let Some(at) = text.find(DOCTYPE) else {
+    let types = |at: &usize| {
+        text[*at..]
+            .get(..DOCTYPE.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(DOCTYPE))
+    };
+    let mut starts = text
+        .match_indices("<!")
+        .map(|(at, _)| at);
+    let Some(at) = starts.find(types) else {
         return text.to_owned();
     };
     let mut depth = 0;
@@ -131,31 +136,14 @@ fn named(text: &str) -> String {
     })
 }
 
-/// The character HTML calls `name`.
-fn letter(name: &str) -> Option<char> {
-    static LETTERS: OnceLock<HashMap<&str, char>> = OnceLock::new();
-    LETTERS
-        .get_or_init(|| {
-            NAMES
-                .lines()
-                .filter_map(|line| line.split_once(' '))
-                .filter_map(|(name, code)| {
-                    let code = u32::from_str_radix(code, 16).ok()?;
-                    Some((name, char::from_u32(code)?))
-                })
-                .collect()
-        })
-        .get(name)
-        .copied()
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
 
     fn read(bytes: &[u8]) -> Option<String> {
         let text = text(bytes);
-        let doc = parse(&text)?;
+        let mut room = String::new();
+        let doc = parse(&text, &mut room)?;
         Some(words(doc.root()))
     }
 
@@ -181,6 +169,8 @@ mod test {
         assert_eq!(read(swells).unwrap(), "&b;");
         let plain = b"<?xml version='1.0'?>\n<!DOCTYPE html>\n<p>x</p>";
         assert_eq!(read(plain).unwrap(), "x");
+        let small = b"<!doctype html [<!ENTITY a \"b\">]>\n<p>x</p>";
+        assert_eq!(read(small).unwrap(), "x");
     }
 
     #[test]
@@ -191,7 +181,9 @@ mod test {
             .collect();
         assert_eq!(read(&wide).unwrap(), "ж");
         assert_eq!(read("\u{feff}<p>ж</p>".as_bytes()).unwrap(), "ж");
-        assert_eq!(read(b"<p>not closed"), None);
+        assert_eq!(read(b"<p>not closed").unwrap(), "not closed");
+        assert_eq!(read(b"no page"), None);
+        assert_eq!(read(b"<p>caf\xe9</p>").unwrap(), "café");
     }
 
     #[test]

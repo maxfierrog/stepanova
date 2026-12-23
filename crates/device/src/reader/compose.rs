@@ -452,7 +452,10 @@ impl Setter<'_> {
             .map(|(n, (from, to))| {
                 let indent = if n == 0 { indent } else { 0.0 };
                 let room = (left + indent, across - indent);
-                self.row(&line, from..*to, room, para.align)
+                self.empty(&line, from..*to, room)
+                    .unwrap_or_else(|| {
+                        self.row(&line, from..*to, room, para.align)
+                    })
             })
             .filter(|row| !row.chars.is_empty())
             .collect();
@@ -620,6 +623,34 @@ impl Setter<'_> {
             chars,
             base,
         }
+    }
+
+    /// The line with nothing on it that `bits` of `line` are, if they stand
+    /// between two breaks and are spaces at most: as [`Setter::row`] has it.
+    fn empty(
+        &self,
+        line: &Line,
+        bits: Range<usize>,
+        (left, room): (f32, f32),
+    ) -> Option<Row> {
+        let ends = |at: usize| matches!(line.bits.get(at), Some(Bit::End));
+        let blank = line
+            .bits
+            .get(bits.clone())?
+            .iter()
+            .all(|bit| matches!(bit, Bit::Space(_)));
+        if !blank || !ends(bits.start.checked_sub(1)?) || !ends(bits.end) {
+            return None;
+        }
+        let (chars, look) = line.held.get(bits.end)?.clone();
+        let look = &self.looks[usize::from(look)];
+        let (tall, base) = self.pitch(look.size);
+        Some(Row {
+            held: Held::Words(Vec::new(), None),
+            area: (left, 0.0, room, tall),
+            chars,
+            base,
+        })
     }
 
     /// Ends `word` with a hyphen, and makes it as wide as that is.
@@ -1113,6 +1144,34 @@ mod test {
                 let off = x + w / 2.0 - size.0 as f32 / 2.0;
                 assert!(off.abs() < 1.0, "{off} off on {size:?}");
             });
+    }
+
+    #[test]
+    fn a_line_left_empty_stays_empty() {
+        let heights = |page: &str| -> Vec<f32> {
+            let edition = set(&[page], UPRIGHT);
+            lines(&edition)
+                .iter()
+                .map(|(_, row, _)| row.area.1)
+                .collect()
+        };
+        let down = |page: &str| {
+            let heights = heights(page);
+            assert_eq!(heights.len(), 2, "{page}");
+            heights[1] - heights[0]
+        };
+        let line = down("<p>One<br/>Two</p>");
+        let apart = down("<p>One<br/><br/>Two</p>");
+        assert!(
+            (apart - 2.0 * line).abs() < 0.1,
+            "{apart} by {line}"
+        );
+        let line = down("<pre>a\nb</pre>");
+        let apart = down("<pre>a \n\n  \n\nb\n\n</pre>");
+        assert!(
+            (apart - 4.0 * line).abs() < 0.1,
+            "{apart} by {line}"
+        );
     }
 
     #[test]

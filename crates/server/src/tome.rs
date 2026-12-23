@@ -20,6 +20,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::path::Span;
 use stepanova_epub::book::Epub;
 use stepanova_epub::plate;
+use stepanova_epub::text;
 use stepanova_epub::text::Kind;
 use stepanova_epub::text::Para;
 use stepanova_epub::text::READER;
@@ -51,9 +52,11 @@ pub(crate) enum Tome {
 
 /* API STRUCTURES */
 
-/// The EPUB in `bytes`, stored as `media`: its text, in sections.
+/// The EPUB in `bytes`, stored as `media`: its text, in sections, and every
+/// character of it.
 pub(crate) struct Prose {
     sections: Vec<Section>,
+    plain: Vec<char>,
     bytes: Vec<u8>,
     media: Hash,
 }
@@ -175,25 +178,26 @@ impl Tome {
     }
 
     /// Which part, from 0, `span` starts in, and the byte of its text the
-    /// paragraph does, if it counts the characters of an EPUB as this build
-    /// does.
+    /// paragraph does, if it is of the characters of an EPUB: where they say
+    /// what it quotes, or else, if it counts them as this build does, where
+    /// they are by its count.
     pub(crate) fn holds(&self, span: &Span) -> Option<(usize, usize)> {
         let by = &span.extractor;
-        match self {
-            Tome::Epub(prose) if (by.engine, by.version) == (BOOK, READER) => {
-                prose
-                    .sections
-                    .iter()
-                    .enumerate()
-                    .find_map(|(n, section)| {
-                        let mut paras = section.paras.iter();
-                        let (_, at) =
-                            paras.find(|(end, _)| span.from < *end)?;
-                        Some((n, *at))
-                    })
-            },
-            Tome::Epub(_) | Tome::Pdf(_) => None,
-        }
+        let prose = match self {
+            Tome::Epub(prose) if by.engine == BOOK => prose,
+            Tome::Epub(_) | Tome::Pdf(_) => return None,
+        };
+        let from = text::find(&prose.plain, span.from, &span.quote.exact)
+            .or((by.version == READER).then_some(span.from))?;
+        prose
+            .sections
+            .iter()
+            .enumerate()
+            .find_map(|(n, section)| {
+                let mut paras = section.paras.iter();
+                let (_, at) = paras.find(|(end, _)| from < *end)?;
+                Some((n, *at))
+            })
     }
 
     /// The headings of an EPUB, with the part, from 0, each starts.
@@ -221,13 +225,14 @@ impl Prose {
     fn open(bytes: Vec<u8>, media: Hash) -> Result<Self, Vec<u8>> {
         let read = || Some(Epub::open(&bytes).ok()?.text());
         let text = catch_unwind(read).ok().flatten();
-        let sections = text
-            .map(|text| sections(&text))
-            .unwrap_or_default();
+        let text = text.unwrap_or_default();
+        let sections = sections(&text);
+        let plain = text.plain;
         match sections.is_empty() {
             true => Err(bytes),
             false => Ok(Self {
                 sections,
+                plain,
                 bytes,
                 media,
             }),
@@ -367,6 +372,31 @@ mod test {
         assert_eq!(holds(6, BOOK), Some((1, 0)));
         assert_eq!(holds(600, BOOK), None);
         assert_eq!(holds(4, 0), None, "counted otherwise");
+    }
+
+    #[test]
+    fn a_passage_another_build_counted_is_found_by_what_it_quotes() {
+        let pages = [
+            "<h1>One</h1><p>a long one</p>",
+            "<h1>Two</h1><p>The end.</p>",
+        ];
+        let tome = tome(&pages).unwrap();
+        let mut span = Span {
+            extractor: Default::default(),
+            quote: Default::default(),
+            quads: Vec::new(),
+            from: 5,
+            to: 13,
+        };
+        span.extractor.engine = BOOK;
+        span.extractor.version = READER - 1;
+        assert_eq!(tome.holds(&span), None, "it quotes nothing");
+        span.quote.exact = "The end.".into();
+        assert_eq!(tome.holds(&span).unwrap().0, 1);
+        span.quote.exact = "Not in it.".into();
+        assert_eq!(tome.holds(&span), None);
+        span.extractor.version = READER;
+        assert_eq!(tome.holds(&span).unwrap().0, 0, "by its count");
     }
 
     #[test]

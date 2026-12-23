@@ -16,9 +16,9 @@ const EMPTY: [&str; 13] = [
     "img", "wbr", "br", "hr",
 ];
 /// The elements whose text is not markup.
-const RAW: [&str; 2] = ["script", "style"];
+pub(crate) const RAW: [&str; 2] = ["script", "style"];
 /// The elements that end a paragraph left open.
-const BLOCKS: [&str; 21] = [
+pub(crate) const BLOCKS: [&str; 21] = [
     "blockquote",
     "section",
     "article",
@@ -165,7 +165,7 @@ impl Mend {
         let mut rest = text;
         while let Some((name, value, after)) = attribute(rest) {
             rest = after;
-            let name = proper(name);
+            let name = proper(name).to_ascii_lowercase();
             let declares = name.starts_with("xmlns");
             if name.is_empty() || declares || !seen.insert(name.clone()) {
                 continue;
@@ -188,7 +188,7 @@ impl Mend {
             Some("p") => BLOCKS.contains(&name),
             Some("td" | "th") => matches!(name, "td" | "th" | "tr"),
             Some("dt" | "dd") => matches!(name, "dt" | "dd"),
-            Some(last @ ("li" | "tr" | "option")) => last == name,
+            Some(last @ ("a" | "li" | "tr" | "option")) => last == name,
             _ => false,
         }
     }
@@ -405,7 +405,7 @@ mod test {
                     <img src=a/b.png alt = 'x>y'>";
         assert_eq!(
             fixed(page),
-            "<html><p Class=\"x\" id=\"a&quot;b\" hidden=\"hidden\" \
+            "<html><p class=\"x\" id=\"a&quot;b\" hidden=\"hidden\" \
              title=\"1&lt;2\">A</p>\
              <img src=\"a/b.png\" alt=\"x&gt;y\"/></html>"
         );

@@ -301,11 +301,11 @@
         "properties": {
           "mermaid": {
             "type": "string",
-            "description": "The diagram, in Mermaid: a flowchart, or a sequence, state, class, entity, mindmap, timeline, gantt, pie, quadrant or xychart diagram. It is laid out for you, in black, white and greys. Some 10 boxes and short labels read well; prefer TD to LR when there are more than 4 in a row."
+            "description": "The diagram, in Mermaid: a flowchart, or a sequence, state, class, mindmap, timeline, gantt, pie, quadrant or xychart diagram. It is laid out for you, in black, white and greys. Some 10 boxes and short labels read well; prefer TD to LR when there are more than 4 in a row."
           },
           "svg": {
             "type": "string",
-            "description": "The whole <svg>, with a viewBox from 0 0, one unit a point. An answer is some 600 points wide and a screen of it some 800 tall, its text at 12: what is wider is shown smaller, text and all. Plain shapes in one colour each, lines, dashes, groups, transforms, <use>, and <text> with text-anchor, are drawn; gradients, patterns, masks, filters, markers and images are not: draw an arrowhead as a small filled path. Text is set in Inter, Literata (serif) or JetBrains Mono (monospace), and wraps nowhere: 11 to 13, and leave room for it. The panel shows few colours, and muted: black lines 1 to 1.5 wide, greys for what is behind, and a colour such as #b3261e, #1f5fa8 or #2e7d32 only to tell things apart."
+            "description": "The whole <svg>, with a viewBox from 0 0, one unit a point. An answer is some 600 points wide and a screen of it some 800 tall, its text at 12: what is wider is shown smaller, text and all. Plain shapes in one colour each, lines, dashes, groups, transforms, <use>, and <text> with text-anchor, are drawn; gradients, patterns, masks, clips, filters, markers and images are not: draw an arrowhead as a small filled path, and end a curve where its axes do. What reaches out of the viewBox is cut off there. Text is set in Inter, Literata (serif) or JetBrains Mono (monospace), and wraps nowhere: 11 to 13, and leave room for it. The panel shows few colours, and muted: black lines 1 to 1.5 wide, greys for what is behind, and a colour such as #b3261e, #1f5fa8 or #2e7d32 only to tell things apart."
           }
         }
       }
@@ -318,7 +318,7 @@
         "properties": {
           "svg": {
             "type": "string",
-            "description": "The whole <svg>, with a viewBox from 0 0, one unit a point. A new note shows 509 points across and 679 down, and scrolls on below: a page is viewBox=\"0 0 509 679\", or taller. Plain shapes in one colour each, lines, dashes, groups, transforms, <use> and <text> are drawn; gradients, patterns, masks, filters and images are not. Text is set in Inter, Literata (serif) or JetBrains Mono (monospace), and wraps nowhere. It is printed under handwriting on paper that shows few pale tones: draw what is written on or between in a grey from #aaa to #888, 0.5 to 1 wide, headings in #333 at 9 to 14, and leave 24 to 30 for a line of handwriting and some 30 free at every edge."
+            "description": "The whole <svg>, with a viewBox from 0 0, one unit a point. A new note shows 509 points across and 679 down, and scrolls on below: a page is viewBox=\"0 0 509 679\", or taller. Plain shapes in one colour each, lines, dashes, groups, transforms, <use> and <text> are drawn; gradients, patterns, masks, clips, filters and images are not. Text is set in Inter, Literata (serif) or JetBrains Mono (monospace), and wraps nowhere. It is printed under handwriting on paper that shows few pale tones: draw what is written on or between in a grey from #aaa to #888, 0.5 to 1 wide, headings in #333 at 9 to 14, and leave 24 to 30 for a line of handwriting and some 30 free at every edge."
           },
           "title": {
             "type": "string",

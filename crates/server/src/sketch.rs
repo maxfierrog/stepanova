@@ -6,6 +6,7 @@
 //! code that says which it is written in, so that whoever reads the answer
 //! again reads what was drawn; a device shows the shapes.
 
+use std::array;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -27,6 +28,7 @@ use crate::apart::Chore;
 use crate::apart::given;
 use crate::apart::say;
 use crate::plain::plain;
+use crate::plain::whole;
 
 /* CONSTANTS */
 
@@ -61,6 +63,15 @@ const EDGE: &str = "#999999";
 const GROUND: &str = "#f4f4f4";
 const TINT: &str = "#e8e8e8";
 const PAPER: &str = "#ffffff";
+/// The greys of a pie's slices, one after another, each far from those
+/// beside it, and pale enough to read black on.
+const SLICES: [&str; 6] = [
+    "#c4c4c4", "#8a8a8a", "#e2e2e2", "#a6a6a6", "#d2d2d2", "#979797",
+];
+/// What starts a part of a sequence that is in a frame, and what ends it.
+const FRAMES: [&str; 6] = ["critical", "break", "loop", "alt", "opt", "par"];
+const END: &str = "end";
+const NOTE: &str = "note";
 
 /* ENUMERATIONS */
 
@@ -105,7 +116,7 @@ impl Script {
     fn plain(self, source: &str) -> Result<Drawing> {
         match self {
             Script::Mermaid => diagram(source),
-            Script::Svg => plain(source),
+            Script::Svg => whole(source),
         }
     }
 
@@ -277,6 +288,7 @@ fn bare(before: &str) -> bool {
 /// The diagram `source` describes in Mermaid, in ink: each colour as the
 /// grey that is as dark, so that what is written on it is read as well.
 fn diagram(source: &str) -> Result<Drawing> {
+    let source = &sound(source)?;
     let options = RenderOptions {
         layout: LayoutConfig {
             fast_text_metrics: true,
@@ -295,6 +307,66 @@ fn diagram(source: &str) -> Result<Drawing> {
         .iter_mut()
         .for_each(|shape| shape.rgb = grey(shape.rgb));
     Ok(drawing)
+}
+
+/// `source`, a diagram in Mermaid, without what would be drawn where it is
+/// not said to be, which is when someone is at work in a sequence; or why it
+/// cannot be drawn, if that would show something else than it says.
+fn sound(source: &str) -> Result<String> {
+    let first = |line: &str| {
+        let word = line.split_whitespace().next();
+        word.unwrap_or_default()
+            .to_lowercase()
+    };
+    let words: Vec<String> = source
+        .lines()
+        .map(first)
+        .filter(|word| !word.is_empty() && !word.starts_with("%%"))
+        .collect();
+    let is = |kind: &str| {
+        words
+            .iter()
+            .any(|word| word == kind)
+    };
+    let counts = |line: &str| {
+        let ties = line.contains("--") || line.contains("..");
+        ties && line.contains('"')
+    };
+    let counted = is("classdiagram") && source.lines().any(counts);
+    if is("erdiagram") || counted {
+        bail!(
+            "How many there are of each would not show at the ends of its \
+             lines: draw a flowchart that says so on its arrows, such as \
+             A[Customer] -->|has 0 or more| B[Order]."
+        );
+    }
+    if !is("sequencediagram") {
+        return Ok(source.to_owned());
+    }
+    let framed = words.windows(2).any(|pair| {
+        let opens = pair[0] == NOTE && FRAMES.contains(&pair[1].as_str());
+        opens || (pair[0] == END && pair[1] == NOTE)
+    });
+    if framed {
+        bail!(
+            "A note right before or after a part in a frame would be drawn \
+             in it: put a message between them, or say it in the text."
+        );
+    }
+    let kept = source
+        .lines()
+        .filter(|line| !matches!(&*first(line), "activate" | "deactivate"))
+        .map(|line| {
+            let (sent, said) = line.split_at(
+                line.find(':')
+                    .unwrap_or(line.len()),
+            );
+            let sent = sent
+                .replace(">>+", ">>")
+                .replace(">>-", ">>");
+            sent + said + "\n"
+        });
+    Ok(kept.collect())
 }
 
 /// What a diagram is drawn in: black lines on white, in the type of the
@@ -321,6 +393,8 @@ fn theme() -> Theme {
         line_color: ink.clone(),
         font_family: "Inter".into(),
         background: paper,
+        pie_colors: array::from_fn(|n| SLICES[n % SLICES.len()].to_owned()),
+        pie_opacity: 1.0,
         font_size: TEXT,
         text_color: ink,
         ..Theme::mermaid_default()
@@ -389,6 +463,58 @@ mod test {
         );
         let pixels = Pixmap::decode_png(&flow.picture().unwrap()).unwrap();
         assert_eq!(pixels.width(), (2.0 * wide).ceil() as u32);
+    }
+
+    #[test]
+    fn a_diagram_says_nothing_its_source_does_not() {
+        let head = "sequenceDiagram\n  T->>S: Push\n  S-->>T: Taken\n";
+        let note = "  Note over T,S: Both hold it\n";
+        let part = "  loop Daily\n    T->>S: New?\n  end\n";
+        let sequence = |rest: &[&str]| head.to_owned() + &rest.concat();
+        let framed = "drawn in it";
+        let refused = |source: &str| why(Script::Mermaid, source);
+        assert!(refused(&sequence(&[note, "\n", part])).contains(framed));
+        assert!(refused(&sequence(&[part, note])).contains(framed));
+        assert_eq!(
+            refused(&sequence(&[part, "  T->>S: a\n", note])),
+            ""
+        );
+        let plain = sound(head).unwrap();
+        let active = "sequenceDiagram\n  T->>+S: Push\n  activate S\n  \
+                      S-->>-T: Taken\n  deactivate S\n";
+        assert_eq!(sound(active).unwrap(), plain);
+        let sum = "sequenceDiagram\n  T->>S: 1 >>+ 1\n";
+        assert_eq!(sound(sum).unwrap(), sum, "words stay as they are");
+        let many = "erDiagram\n  A ||--o{ B : has\n";
+        assert!(refused(many).contains("draw a flowchart"));
+        let many = "classDiagram\n  A \"1\" --> \"many\" B : has\n";
+        assert!(refused(many).contains("draw a flowchart"));
+        assert_eq!(refused("classDiagram\n  A <|-- B\n"), "");
+    }
+
+    #[test]
+    fn a_pie_s_slices_are_told_apart() {
+        let slices: String = (0..6)
+            .map(|n| format!("  \"{n}\" : 10\n"))
+            .collect();
+        let source = format!("pie title Hours\n{slices}");
+        let pie = Sketch::of(Script::Mermaid, &source).unwrap();
+        let greys: Vec<u32> = SLICES
+            .iter()
+            .filter_map(|grey| u32::from_str_radix(&grey[1..], 16).ok())
+            .collect();
+        let shown = |grey: &u32| {
+            let shapes = pie.drawing.shapes.iter();
+            shapes
+                .filter(|shape| shape.rgb == *grey)
+                .count()
+        };
+        assert!(
+            greys
+                .iter()
+                .all(|grey| shown(grey) > 1),
+            "each, and its square beside its name"
+        );
     }
 
     #[test]

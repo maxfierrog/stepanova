@@ -42,6 +42,25 @@ pub(crate) fn parse<'a>(
     strict(room)
 }
 
+/// The page `text` holds, as [`parse`] reads it, but as it was meant to be
+/// if it shows nothing as it is; and what of it is shown, all of it if it
+/// does not say.
+pub(crate) fn page<'a>(
+    text: &'a str,
+    room: &'a mut String,
+) -> Option<Document<'a>> {
+    if let Some(doc) = strict(text).filter(|doc| shown(doc).is_some()) {
+        return Some(doc);
+    }
+    *room = mended(text);
+    strict(room)
+}
+
+/// What `doc`, a page, shows, if it says.
+pub(crate) fn shown<'a, 'i>(doc: &'a Document<'i>) -> Option<Node<'a, 'i>> {
+    first(doc.root(), "body").or_else(|| first(doc.root(), "svg"))
+}
+
 /// The document `text` holds, if it is written as XML has to be.
 pub(crate) fn strict(text: &str) -> Option<Document<'_>> {
     let options = ParsingOptions {

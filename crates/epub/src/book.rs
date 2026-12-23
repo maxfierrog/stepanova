@@ -7,6 +7,7 @@ use thiserror::Error;
 
 use crate::archive::Archive;
 use crate::package::Package;
+use crate::plate;
 use crate::text::Text;
 use crate::weave::weave;
 
@@ -75,6 +76,13 @@ impl<'a> Epub<'a> {
         self.archive.read(path)
     }
 
+    /// The width and height of its image `path`, if that can be shown: only
+    /// the start of the file is read, unless that does not say.
+    pub fn size(&mut self, path: &str) -> Option<(u32, u32)> {
+        let start = self.archive.start(path)?;
+        plate::size(&start).or_else(|| plate::size(&self.archive.read(path)?))
+    }
+
     /// Its text.
     pub fn text(&mut self) -> Text {
         weave(&mut self.archive, &self.package)
@@ -87,6 +95,7 @@ mod test {
 
     use crate::pack::book;
     use crate::pack::pack;
+    use crate::pack::png;
     use crate::text::Align;
     use crate::text::Case;
     use crate::text::Kind;
@@ -322,6 +331,124 @@ mod test {
             "{lines:?}"
         );
         assert_eq!(lines[1..], ["deep down", "on"]);
+    }
+
+    #[test]
+    fn what_windows_wrote_by_number_is_what_it_meant() {
+        let said = "don&#146;t &#147;go&#148; 1914&#x96;1918";
+        let meant = "don’t “go” 1914–1918";
+        let strict = text(&[&format!("<p>{said}</p>")], "");
+        assert_eq!(lines(&strict), [meant]);
+        let mended = text(&[&format!("<p>{said}<br></p>")], "");
+        assert_eq!(lines(&mended), [meant]);
+    }
+
+    #[test]
+    fn an_image_is_measured_by_the_start_of_its_file() {
+        let whole = png((30, 20), tiny_skia::Color::BLACK);
+        let app = [&b"\xff\xe1\xff\xff"[..], &[0; 65_533]].concat();
+        let frame = b"\xff\xc0\0\x0b\x08\0\x05\0\x09\x01\x01\x11\0";
+        let scan = b"\xff\xda\0\x08\x01\x01\0\0\x3f\0\0\0";
+        let photo = [&b"\xff\xd8"[..], &app, &app, frame, scan].concat();
+        let extra = [("cover.png", &whole[..]), ("a.jpg", &photo)];
+        let bytes = book(BY, &["<p>One.</p>"], &extra);
+        let mut epub = Epub::open(&bytes).unwrap();
+        assert_eq!(epub.size("book/cover.png"), Some((30, 20)));
+        assert_eq!(
+            epub.size("book/a.jpg"),
+            Some((9, 5)),
+            "far into it"
+        );
+        assert_eq!(epub.size("book/b.jpg"), None);
+    }
+
+    #[test]
+    fn a_table_s_rows_hold_together_whatever_sheet_says_what_it_is() {
+        let css = ".t { display: table } .r { display: table-row }
+            .c { display: table-cell } b { display: inherit }";
+        let page = "<table class='t'><tr class='r'><td class='c'>1914</td>\
+            <td class='c'>12</td></tr></table>\
+            <div class='r'><span class='c'>a</span><i class='c'>b</i></div>\
+            <p>a <b>b</b> c</p>";
+        assert_eq!(
+            lines(&text(&[page], css)),
+            ["1914\t12", "a\tb", "a b c"]
+        );
+    }
+
+    #[test]
+    fn a_page_in_capitals_or_without_a_body_is_read() {
+        let read = |page: &str| {
+            let pages = [("p0.xhtml", page.as_bytes())];
+            let bytes = book(BY, &[""], &pages);
+            Epub::open(&bytes).unwrap().text()
+        };
+        let head = "<HEAD><TITLE>t</TITLE></HEAD>";
+        let capitals = format!("<HTML>{head}<BODY><P>One.</P></BODY></HTML>");
+        assert_eq!(lines(&read(&capitals)), ["One."]);
+        let shown = "<HTML><BODY><P>One.<IMG SRC=\"a.png\" ALT=\"A\"></HTML>";
+        assert_eq!(
+            read(shown).paras[1].kind,
+            Kind::Image("book/a.png".into(), "A".into())
+        );
+        let bare = "<html><head><title>t</title></head><p>One.</p>x</html>";
+        assert_eq!(lines(&read(bare)), ["One.", "x"]);
+        assert_eq!(lines(&read("<p>One.<br>Two.")), ["One.\nTwo."]);
+    }
+
+    #[test]
+    fn anchors_left_open_part_nothing_and_are_led_to() {
+        let page: String = (0..200)
+            .map(|n| format!("<a name=\"n{n}\"><p>Para {n}.</p>"))
+            .collect();
+        let list = |n| {
+            format!(
+                "<navPoint><navLabel><text>Ch</text></navLabel>\
+                 <content src='p0.xhtml#n{n}'/></navPoint>"
+            )
+        };
+        let list = [list(0), list(199)].concat();
+        let list = format!("<ncx><navMap>{list}</navMap></ncx>");
+        let bytes = book(BY, &[&page], &[("toc.ncx", list.as_bytes())]);
+        let text = Epub::open(&bytes).unwrap().text();
+        assert_eq!(text.paras.len(), 200);
+        let to = text.heads[1].at.unwrap();
+        assert_eq!(
+            said(&text, &text.paras[text.para(to)]),
+            "Para 199."
+        );
+    }
+
+    #[test]
+    fn what_is_too_deep_keeps_its_paragraphs_and_images() {
+        let page = format!(
+            "{}<p>a<style>p {{}}</style></p><p>b<br/>c</p><img src='d'/>{}",
+            "<div>".repeat(90),
+            "</div>".repeat(90)
+        );
+        let text = text(&[&page], "");
+        assert_eq!(lines(&text), ["a", "b\nc", ""]);
+        assert_eq!(
+            text.paras[2].kind,
+            Kind::Image("book/d".into(), String::new())
+        );
+    }
+
+    #[test]
+    fn a_formula_says_in_a_line_what_it_draws() {
+        let page = "<p>As <math><semantics><mrow><msup><mi>x</mi><mn>2</mn>\
+            </msup><mo>+</mo><msub><mi>y</mi><mi>n</mi></msub><mo>=</mo>\
+            <mfrac><mn>1</mn><msqrt><mi>a</mi><mo>+</mo><mi>b</mi></msqrt>\
+            </mfrac></mrow><annotation encoding='x'>x^2</annotation>\
+            </semantics></math> grows</p>";
+        let text = text(&[page], "");
+        assert_eq!(lines(&text), ["As x2+yn=1/√(a+b) grows"]);
+        let rises: Vec<f32> = text.paras[0]
+            .runs
+            .iter()
+            .map(|run| run.style.rise)
+            .collect();
+        assert!(rises[1] > 0.0 && rises[3] < 0.0, "{rises:?}");
     }
 
     #[test]

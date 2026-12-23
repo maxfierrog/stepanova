@@ -30,6 +30,7 @@ use stepanova_core::path::Extractor;
 use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
 use stepanova_epub::plate;
+use stepanova_epub::text;
 use stepanova_epub::text::Case;
 use stepanova_epub::text::READER;
 use tiny_skia::Color;
@@ -394,30 +395,12 @@ impl Edition {
     /// quotes, or else the nearest that do, as when another reader counted
     /// them, or read less of the book; if none do, those it counts.
     pub(crate) fn find(&self, span: &Span) -> Range<u32> {
-        let counted = span.from..span.to;
-        let plain = &self.tome.text().plain;
-        let sought: Vec<char> = span.quote.exact.chars().collect();
-        let blank = |c: char| if c.is_whitespace() { ' ' } else { c };
-        let says = |held: &[char]| {
-            held.len() >= sought.len()
-                && held
-                    .iter()
-                    .zip(&sought)
-                    .all(|(a, b)| blank(*a) == blank(*b))
-        };
-        if plain
-            .get(span.from as usize..)
-            .is_some_and(says)
-        {
-            return counted;
+        let quote = span.quote.exact.as_str();
+        let long = quote.chars().count() as u32;
+        match text::find(&self.tome.text().plain, span.from, quote) {
+            Some(at) if at != span.from => at..at + long,
+            Some(_) | None => span.from..span.to,
         }
-        plain
-            .windows(sought.len().max(1))
-            .enumerate()
-            .filter(|(_, held)| says(held))
-            .map(|(at, _)| at as u32)
-            .min_by_key(|at| at.abs_diff(span.from))
-            .map_or(counted, |at| at..at + sought.len() as u32)
     }
 
     /// Where the characters `span` is of are, as [`Edition::lines`] has it:

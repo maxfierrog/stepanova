@@ -25,7 +25,7 @@ use crate::hash::NewsID;
 /// older build would not keep, so stores can tell old bytes and older
 /// builds refuse what they would misread. `docs/format.md` lists what each
 /// adds.
-pub const REVISION: u32 = 29;
+pub const REVISION: u32 = 30;
 
 const CRITICAL: u16 = 1;
 

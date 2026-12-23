@@ -763,6 +763,11 @@ fn samples() -> Vec<Sample> {
         time: Stamp(1_766_000_000_000),
         next: 3,
     };
+    let set = Head {
+        tree: Hash::of(b"profile"),
+        next: 0,
+        ..head
+    };
     let refs = Refs {
         head: Hash::of(b"head"),
         base: None,
@@ -825,6 +830,7 @@ fn samples() -> Vec<Sample> {
         sample("authored meta", &authored),
         sample("known meta", &known),
         sample("shared meta", &shared),
+        sample("configuration head", &set),
     ]
 }
 
@@ -836,7 +842,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 29;
+const PINNED: u32 = 30;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");

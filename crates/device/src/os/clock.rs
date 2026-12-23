@@ -95,6 +95,11 @@ pub(crate) fn turn() -> Duration {
     Duration::from_millis(60_000 - (stamp().0 % 60_000) as u64)
 }
 
+/// The local time of day of `at`, as "14:02" or "2:02 PM".
+pub(crate) fn hour(at: Stamp, clock: Clock) -> String {
+    local(at.0.div_euclid(1000)).time(clock)
+}
+
 /// The local day of `at`, as "20 Dec 2026".
 pub(crate) fn day(at: Stamp) -> String {
     let moment = local(at.0.div_euclid(1000));

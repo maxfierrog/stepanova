@@ -218,6 +218,11 @@ impl Shelf {
         Self { pages, ..self }
     }
 
+    /// Divides the library as `pages` say from now on.
+    pub(crate) fn divide(&mut self, pages: Vec<Page>) {
+        self.pages = Pages::new(pages);
+    }
+
     /// The library's pages, to keep.
     pub(crate) fn pages(&self) -> Vec<Page> {
         self.pages.kept()

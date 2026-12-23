@@ -159,8 +159,14 @@ impl Profile {
         }
     }
 
-    /// Has it say `piece` of its part, and the rest as it did; but no
-    /// document uses a preset taken away.
+    /// Whether it says `piece` of its part.
+    pub fn says(&self, piece: &Piece) -> bool {
+        self.piece(piece.part()) == *piece
+    }
+
+    /// Has it say `piece` of its part, and the rest as it did. A document
+    /// that uses a preset taken away has what all of its kind have, until
+    /// the preset is back.
     pub fn put(&mut self, piece: Piece) {
         let settings = &mut self.settings;
         match piece {
@@ -174,8 +180,6 @@ impl Profile {
             Piece::Preset(id, None) => {
                 self.presets
                     .retain(|preset| preset.id != id);
-                self.uses
-                    .retain(|_, used| *used != id);
             },
             Piece::Zone(zone) => {
                 settings.roams = zone.is_none();
@@ -248,6 +252,15 @@ impl Change {
         }
     }
 
+    /// What makes the change, `now` being how things are, or takes it back
+    /// if it is made.
+    pub fn turned(&self, now: &Profile) -> Piece {
+        match now.says(&self.after) {
+            false => self.after.clone(),
+            true => self.before.clone(),
+        }
+    }
+
     /// What changes, as Settings names it: a preset by its own name.
     pub fn name(&self) -> &str {
         match (&self.after, &self.before) {
@@ -259,6 +272,25 @@ impl Change {
 }
 
 impl Piece {
+    /// The part it is of.
+    pub fn part(&self) -> Part {
+        match self {
+            Piece::Layout(root, _) => Part::Layout(*root),
+            Piece::Preset(id, _) => Part::Preset(*id),
+            Piece::Answers(_) => Part::Answers,
+            Piece::Locked(_) => Part::Locked,
+            Piece::Thumbs(_) => Part::Thumbs,
+            Piece::Pages(_) => Part::Pages,
+            Piece::Clock(_) => Part::Clock,
+            Piece::Zone(_) => Part::Zone,
+            Piece::Asks(_) => Part::Asks,
+            Piece::Open(_) => Part::Open,
+            Piece::Hand(_) => Part::Hand,
+            Piece::Idle(_) => Part::Idle,
+            Piece::Uses(_) => Part::Uses,
+        }
+    }
+
     /// What it is of, as Settings names it.
     pub fn name(&self) -> &'static str {
         match self {
@@ -438,7 +470,7 @@ mod test {
         let mut after = before.clone();
         after.put(Piece::Preset(1, None));
         after.put(Piece::Preset(4, None));
-        assert!(after.uses.is_empty(), "no document uses it");
+        assert!(after.presets.is_empty());
         before
             .changes(&after)
             .into_iter()

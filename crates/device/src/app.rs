@@ -12,6 +12,7 @@
 //! store only through its ports.
 
 use derive_more::From;
+use stepanova_core::config::Piece;
 use stepanova_core::geom;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -95,6 +96,8 @@ use crate::ports::Ports;
 use crate::ports::Query;
 use crate::ports::Reach;
 use crate::ports::Report;
+use crate::settings::history;
+use crate::settings::history::Deed;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
 use crate::settings::server;
@@ -177,6 +180,8 @@ pub(crate) enum Id {
     Server(server::Id),
     #[from]
     Wifi(wifi::Id),
+    #[from]
+    History(history::Id),
     #[from]
     Awaited(awaited::Id),
     Status,
@@ -498,6 +503,7 @@ impl App {
         self.quick = false;
         self.loosen();
         self.desk.checkpoint(&self.ports);
+        self.ports.snapshot();
         self.ports.flush();
         light::set(0.0);
         let asleep = Arc::new(AtomicBool::new(true));
@@ -791,6 +797,20 @@ impl App {
                 None
             },
             Report::Zoned(zone) => self.zoned(zone),
+            Report::Versioned => {
+                self.ports.configure();
+                if self.settings.group == Group::History {
+                    let past = self.ports.past();
+                    self.settings.history.renew(past);
+                }
+                None
+            },
+            Report::Older(from, told) => {
+                self.settings
+                    .history
+                    .heard(from, told);
+                None
+            },
             Report::Wifi(air, joined) => {
                 let shown = self.airing();
                 self.settings
@@ -875,6 +895,7 @@ impl App {
             Id::Pane(id) => self.adjust(id),
             Id::Server(id) => self.serve(id),
             Id::Wifi(id) => self.tune(id),
+            Id::History(id) => self.recall(id),
             Id::Picker(picker::Id::Session) => self.session(),
             Id::Picker(picker::Id::Blank) => self.blank(),
             Id::Canvas(id) => {
@@ -1353,6 +1374,55 @@ impl App {
         None
     }
 
+    /// Applies a tap on the History pane's widget `id`. How the tablet is set
+    /// as a version is chosen is a version too, to go back to.
+    fn recall(&mut self, id: history::Id) -> Damage {
+        if let history::Id::Version(_) = id {
+            self.ports.snapshot();
+        }
+        let now = &self.settings.profile;
+        match self
+            .settings
+            .history
+            .tap(id, now)?
+        {
+            Deed::Older(from) => self.ports.older(from),
+            Deed::Set(pieces) => return self.reset(pieces),
+        }
+        None
+    }
+
+    /// Has the tablet be set as `pieces` say from now on.
+    fn reset(&mut self, pieces: Vec<Piece>) -> Damage {
+        let was = *self.chosen();
+        pieces
+            .into_iter()
+            .for_each(|piece| self.settings.profile.put(piece));
+        self.keep();
+        self.obey(was)
+    }
+
+    /// Has all that follows the settings follow them as they now are, `was`
+    /// being what the person had chosen: what a control of each does as it is
+    /// tapped. The note on view, if there is one, is dressed as it shows.
+    fn obey(&mut self, was: Chosen) -> Damage {
+        let (now, zone) = (*self.chosen(), self.settings.profile.zone.clone());
+        self.desk.hand(now.hand);
+        self.desk.letter(now.answers);
+        self.desk.ask(now.asks);
+        self.shelf
+            .divide(self.settings.profile.pages.clone());
+        if (now.thumbs, now.answers) != (was.thumbs, was.answers) {
+            self.shelf.redraw();
+        }
+        match now.roams {
+            false => drop(clock::settle(&zone)),
+            true => self.seek = Instant::now(),
+        }
+        self.readings.now = clock::now();
+        self.turned(self.felt)
+    }
+
     /// Applies a tap on the Server pane's widget `id`, pairing, unpairing
     /// or pairing again as it asks.
     fn serve(&mut self, id: server::Id) -> Damage {
@@ -1723,13 +1793,18 @@ impl Readings {
 impl App {
     /// Fills the shown settings pane with what it shows from elsewhere:
     /// what answers on the server for Agent, the store's footprint for
-    /// Storage.
+    /// Storage, the versions of the settings for History.
     fn pane(&mut self) {
         if self.settings.group == Group::Agent {
             self.ports.query(Query::Agent);
         }
         if self.settings.group == Group::Network {
             self.ports.wifi(Errand::Look);
+        }
+        if self.settings.group == Group::History {
+            self.ports.snapshot();
+            let past = self.ports.past();
+            self.settings.history.open(past);
         }
         if self.settings.group == Group::Storage {
             let (spare, now) = (self.ports.spare(), stamp());
@@ -2895,7 +2970,8 @@ mod test {
         let doc = app.desk.doc().unwrap();
         act(&mut app, Event::Power.into());
         let sent: Vec<Command> = commands.try_iter().collect();
-        assert_eq!(sent, [Command::Push(doc)]);
+        let both = [Command::Push(doc), Command::Config];
+        assert_eq!(sent, both, "and how the tablet is set");
         let loaded = app.ports.load(doc).unwrap();
         assert_eq!((loaded.kept, loaded.seq), (1, 1), "checkpointed");
         act(&mut app, Event::Power.into());
@@ -3819,6 +3895,64 @@ mod test {
             s.asks.effort = Effort::High
         });
         choose(Group::Power, panes::Id::Idle(0), |s| s.idle = 0);
+    }
+
+    /// The words History shows, in Settings.
+    fn recounted(app: &App) -> Vec<String> {
+        app.scene
+            .nodes()
+            .iter()
+            .filter(|node| matches!(node.id, Id::History(_)))
+            .filter_map(|node| match &node.look {
+                Look::Label { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_setting_comes_back_from_history_and_goes_again() {
+        let (_dir, mut app) = stored();
+        app.go(View::Settings);
+        app.frame(Vec::new());
+        app.ports.snapshot();
+        let history = sidebar::Id::Group(Group::History);
+        tap(&mut app, sidebar::Id::Group(Group::Input));
+        tap(&mut app, panes::Id::Hand(Hand::Left));
+        tap(&mut app, sidebar::Id::Group(Group::Library));
+        tap(&mut app, panes::Id::Thumbs(Open::Last));
+        tap(&mut app, history);
+        let shown = recounted(&app);
+        assert!(
+            shown.contains(&"Thumbnails \u{b7} Writing hand".to_owned()),
+            "{shown:?}"
+        );
+        let set = |app: &App| (app.chosen().hand, app.chosen().thumbs);
+        let now = (Hand::Left, Open::Last);
+        let first = (Hand::Right, Open::First);
+        tap(&mut app, history::Id::Version(1));
+        tap(&mut app, history::Id::Change(0));
+        assert_eq!(
+            set(&app),
+            (Hand::Left, Open::First),
+            "one by itself"
+        );
+        tap(&mut app, history::Id::Change(0));
+        assert_eq!(set(&app), now, "and taken back");
+        tap(&mut app, history::Id::All);
+        assert_eq!(set(&app), first);
+        assert!(recounted(&app).contains(&"Undo all".to_owned()));
+        tap(&mut app, history::Id::All);
+        assert_eq!(set(&app), now);
+        tap(&mut app, history::Id::All);
+        tap(&mut app, history);
+        let kept = app.ports.past();
+        let hands: Vec<Hand> = kept
+            .iter()
+            .map(|past| past.profile.settings.hand)
+            .collect();
+        let was = [Hand::Right, Hand::Left, Hand::Right];
+        assert_eq!(hands, was, "going back is a version too");
     }
 
     #[test]

@@ -61,6 +61,7 @@ use stepanova_core::richtext::Block;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Head;
+use stepanova_core::version::Line;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Hello;
@@ -99,6 +100,8 @@ use crate::store::docs;
 use crate::store::docs::Gone;
 use crate::store::docs::Reply;
 use crate::store::docs::Task;
+use crate::store::history::Parcel;
+use crate::store::history::Past;
 
 /* CONSTANTS */
 
@@ -141,6 +144,8 @@ type Listed = (Hash, bool);
 /// commands: the store lists them, and every pass reads the lists.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Command {
+    /// Pushes the versions of how the tablet is set that the server lacks.
+    Config,
     /// Pushes what the server lacks of a document.
     Push(DocID),
     /// Deletes a document on the server.
@@ -531,8 +536,12 @@ impl Mirror {
         let pull = !pushes.is_empty()
             || !deletes.is_empty()
             || commands.contains(&Command::Pull);
+        let config = commands
+            .contains(&Command::Config)
+            .then_some(Command::Config);
         pushes
             .into_iter()
+            .chain(config)
             .try_for_each(|command| self.perform(command, pace, &mut left))?;
         self.fetches(&mut left)?;
         tolerate(self.audit(&mut left), "documents unloaded")?;
@@ -570,6 +579,7 @@ impl Mirror {
         if commands.contains(&Command::Pull) {
             let owed = self.owed()?;
             commands.extend(owed.into_iter().map(Command::Push));
+            commands.insert(Command::Config);
         }
         Ok(theirs)
     }
@@ -655,6 +665,7 @@ impl Mirror {
         let done = match &command {
             Command::Delete(doc) => self.remove(*doc),
             Command::Push(doc) => self.push(*doc),
+            Command::Config => self.configure(),
             Command::Asks | Command::Fetch | Command::Pull => Ok(()),
         };
         Self::noted(command, done, left)
@@ -676,7 +687,10 @@ impl Mirror {
         say!("sync: {command:?}: {e:#}");
         let doc = match &command {
             Command::Delete(doc) | Command::Push(doc) => Some(*doc),
-            Command::Asks | Command::Fetch | Command::Pull => None,
+            Command::Config
+            | Command::Fetch
+            | Command::Asks
+            | Command::Pull => None,
         };
         left.why
             .get_or_insert_with(|| (doc, told(&e)));
@@ -945,7 +959,7 @@ impl Mirror {
             .try_for_each(|hash| self.put(hash))?;
         let (base, head) = (outbox.base, outbox.head);
         if base != Some(head) {
-            self.commit(doc, (base, head))?;
+            self.shift(Line::Content(doc), (base, head))?;
             acked.head = Some(head);
         }
         if let Some((card, fields)) = outbox.card.clone() {
@@ -1038,26 +1052,76 @@ impl Mirror {
         Ok(())
     }
 
-    /// Commits checkpoint `head` of `doc` over `base`, or else over what the
-    /// server says it holds: a head, which it takes only if `head` descends
-    /// from it, as from a checkpoint of the device's own whose
-    /// acknowledgement was lost; or none, the document having been deleted
+    /// Moves `line` on the server from version `from` to `to`, or else from
+    /// where the server says it is: at a version, which it leaves only if
+    /// `to` descends from that, as from one of the device's own whose
+    /// acknowledgement was lost; or at none, a document having been deleted
     /// from another device, where it comes back with what was written since.
-    fn commit(
+    fn shift(
         &self,
-        doc: DocID,
-        (base, head): (Option<Hash>, Hash),
+        line: Line,
+        (from, to): (Option<Hash>, Hash),
     ) -> Result<()> {
+        let to = Some(to);
         let answer = self
             .remote
-            .ask(Request::Commit { base, head, doc })?;
-        let Response::Conflict { head: base } = answer else {
+            .ask(Request::Move { line, from, to })?;
+        let Response::Conflict { head: from } = answer else {
             return taken(answer);
         };
         taken(
             self.remote
-                .ask(Request::Commit { base, head, doc })?,
+                .ask(Request::Move { line, from, to })?,
         )
+    }
+
+    /// Pushes the versions of how the tablet is set that the server lacks.
+    /// If the latest it holds is one they do not know of, as after either
+    /// was put back to an earlier state, or another tablet's, if this one
+    /// is new, they are made to follow it first: nothing is lost of either.
+    fn configure(&self) -> Result<()> {
+        let line = Line::Config(self.device);
+        let Some(parcel) = self.parcel()? else {
+            return Ok(());
+        };
+        let latest = versions(&self.remote, line, None)?
+            .into_iter()
+            .next()
+            .filter(|(latest, _)| parcel.base != Some(*latest))
+            .filter(|(latest, _)| !parcel.hashes.contains(latest));
+        let parcel = match latest {
+            None => parcel,
+            Some((latest, head)) => {
+                let objects = [head.tree, latest]
+                    .into_iter()
+                    .map(|hash| self.remote.get(hash))
+                    .collect::<Result<_>>()?;
+                self.ask(|reply| Task::Rejoin {
+                    objects,
+                    reply,
+                    latest,
+                })?
+                .ok_or_else(|| anyhow!(UNKEPT))?;
+                match self.parcel()? {
+                    Some(parcel) => parcel,
+                    None => return Ok(()),
+                }
+            },
+        };
+        self.missing(parcel.hashes)?
+            .into_iter()
+            .try_for_each(|hash| self.put(hash))?;
+        self.shift(line, (parcel.base, parcel.head))?;
+        if let Some(heard) = self.remote.heard() {
+            self.keep(Task::Shifted(parcel.head, heard));
+        }
+        Ok(())
+    }
+
+    /// What a push of how the tablet is set carries, if anything.
+    fn parcel(&self) -> Result<Option<Parcel>> {
+        self.ask(Task::Parcel)?
+            .ok_or_else(|| anyhow!("The tablet cannot read how it is set."))
     }
 
     /// Deletes `doc` on the server, if the store has it deleted here: one
@@ -1615,8 +1679,44 @@ fn latest(items: Vec<Item>) -> BTreeMap<DocID, Latest> {
                     .or_default()
                     .deleted = true
             },
+            Item::Moved { .. } => {},
         });
     docs
+}
+
+/// The versions of `line` the server at `remote` holds from `from` on, or
+/// from its latest.
+fn versions(
+    remote: &Remote,
+    line: Line,
+    from: Option<Hash>,
+) -> Result<Vec<(Hash, Head)>> {
+    match remote.ask(Request::Versions { line, from })? {
+        Response::Versions(versions) => Ok(versions),
+        other => bail!("Unexpected answer: {other:?}"),
+    }
+}
+
+/// The versions of how `device` was set that the server at `remote` holds
+/// from version `from` on, with what each says, or why there are none.
+pub(crate) fn older(
+    remote: &Remote,
+    device: DeviceID,
+    from: Hash,
+) -> Result<Vec<Past>, String> {
+    let line = Line::Config(device);
+    let read = |(_, head): (Hash, Head)| {
+        let profile = open(&remote.get(head.tree)?).map_err(newer)?;
+        anyhow::Ok(Past { profile, head })
+    };
+    greet(remote, device, None)
+        .and_then(|_| versions(remote, line, Some(from)))
+        .and_then(|held| {
+            held.into_iter()
+                .map(read)
+                .collect()
+        })
+        .map_err(|e| told(&e))
 }
 
 /// Fails unless `response` says the server took what it was sent.
@@ -1747,6 +1847,7 @@ mod test {
     use stepanova_core::meta::Change;
     use stepanova_core::meta::Meta;
     use stepanova_core::portal::Buffer;
+    use stepanova_core::profile::Profile;
     use stepanova_core::session;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Params;
@@ -2826,6 +2927,113 @@ mod test {
             held(&second, new).is_some(),
             "what it lost is back"
         );
+    }
+
+    /// Has the tablet sleep after `idle` minutes, and makes a version of it.
+    fn idles(store: &Sender<Task>, idle: u16) {
+        let mut profile = Profile::default();
+        profile.settings.idle = idle;
+        store
+            .send(Task::Profile(profile))
+            .unwrap();
+        store.send(Task::Snapshot).unwrap();
+        ask(store, Task::Footprint).unwrap();
+    }
+
+    /// After how many minutes the versions `service` holds of how `device`
+    /// was set had it sleep, latest first.
+    fn slept(remote: &Remote, device: DeviceID) -> Vec<u16> {
+        let line = Line::Config(device);
+        let latest = versions(remote, line, None).unwrap()[0].0;
+        older(remote, device, latest)
+            .unwrap()
+            .into_iter()
+            .map(|past| past.profile.settings.idle)
+            .collect()
+    }
+
+    /// The versions the tablet has yet to send of how it is set.
+    fn unsent(store: &Sender<Task>) -> Option<Parcel> {
+        ask(store, Task::Parcel)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn how_the_tablet_is_set_is_backed_up_version_by_version() {
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        [5, 30]
+            .into_iter()
+            .for_each(|idle| idles(&tasks, idle));
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Config]).unwrap();
+        assert_eq!(slept(&mirror.remote, device), [30, 5]);
+        assert_eq!(unsent(&tasks), None);
+        let before = mirror.trail().unwrap();
+        passed(&mirror, &[Command::Pull]).unwrap();
+        assert_eq!(slept(&mirror.remote, device), [30, 5]);
+        assert_eq!(
+            mirror.trail().unwrap(),
+            before,
+            "nothing went again"
+        );
+        idles(&tasks, 45);
+        passed(&mirror, &[Command::Pull]).unwrap();
+        assert_eq!(slept(&mirror.remote, device), [45, 30, 5]);
+    }
+
+    #[test]
+    fn a_tablet_put_back_or_new_goes_on_from_the_versions_the_server_has() {
+        let dir = tempdir().unwrap();
+        let [at, backup] =
+            ["device", "backup"].map(|name| dir.path().join(name));
+        let (_service, base) = served(&dir.path().join("server"));
+        let (keeper, tasks, device) = kept(&at);
+        idles(&tasks, 5);
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Config]).unwrap();
+        copied(&at, &backup);
+        idles(&tasks, 30);
+        passed(&mirror, &[Command::Config]).unwrap();
+        drop((mirror, tasks, keeper));
+        let _ = fs::remove_file(backup.join("LOCK"));
+        let (_back, tasks, same) = kept(&backup);
+        assert_eq!(same, device);
+        idles(&tasks, 45);
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Config]).unwrap();
+        assert_eq!(slept(&mirror.remote, device), [45, 30, 5]);
+        assert_eq!(unsent(&tasks), None);
+        let (_new, tasks, other) = kept(&dir.path().join("new"));
+        idles(&tasks, 60);
+        let mirror = mirrored(&base, &tasks, other);
+        passed(&mirror, &[Command::Pull]).unwrap();
+        assert_eq!(slept(&mirror.remote, other), [60, 45, 30, 5]);
+        assert_eq!(slept(&mirror.remote, device), [45, 30, 5]);
+    }
+
+    #[test]
+    fn a_server_put_back_takes_the_versions_it_lost_again() {
+        let dir = tempdir().unwrap();
+        let [at, backup, back] =
+            ["server", "backup", "back"].map(|name| dir.path().join(name));
+        let (_first, base) = served(&at);
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        idles(&tasks, 5);
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Pull]).unwrap();
+        copied(&at, &backup);
+        [30, 45]
+            .into_iter()
+            .for_each(|idle| idles(&tasks, idle));
+        passed(&mirror, &[Command::Pull]).unwrap();
+        let (_second, base) = restored(&backup, &back);
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Pull]).unwrap();
+        assert_eq!(slept(&mirror.remote, device), [45, 30, 5]);
+        assert_eq!(unsent(&tasks), None);
     }
 
     #[test]

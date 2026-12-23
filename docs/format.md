@@ -200,7 +200,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 29. It is bumped by every change to any encoder, and
+`codec::REVISION` is 30. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -252,8 +252,10 @@ keep. The store's `FORMAT` line carries it.
 |          | `AUTHOR`)                                                   |
 | 29       | what is known of the work a document holds (`Work`, `Meta`  |
 |          | `WORK`, `Card` `KNOWN`)                                     |
+| 30       | the versions of how the device is set: heads whose tree is  |
+|          | a `Profile`, named by the store's `config`                  |
 
-The device store opens revisions 1 to 28 unchanged (`READS` in
+The device store opens revisions 1 to 29 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -660,7 +662,7 @@ batch is a whole `Edit` with its own map. A batch inside a batch is
 | ---------- | -------- | ------------------------------------- |
 | has parent | `bool`   |                                       |
 | parent     | `hash`   | present only if has parent            |
-| tree       | `hash`   | the `Tree` object                     |
+| tree       | `hash`   | the `Tree`, or `Profile`, object      |
 | next       | `uint`   | the next counted glyph id             |
 | device     | `raw 16` | the `DeviceID` that wrote it          |
 | time       | `Stamp`  |                                       |
@@ -964,6 +966,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `buffer.old`                   | a buffer that did not open, moved aside  |
 | `profile`                      | sealed `Profile`                         |
 | `profile.old`                  | a profile that did not open, moved aside |
+| `config`                       | sealed `Refs`: the profile's versions    |
 | `cursor`                       | how far the server's news was followed   |
 | `bond`                         | the server backed up to, and its token   |
 | `passcode`                     | the passcode asked for on waking         |
@@ -983,6 +986,12 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 - `reserve` holds nothing: it is removed when a checkpoint, an entry, a new
   document or a deletion finds the disk full, to be written in its room, and
   made again after a sweep. A store without one is whole.
+- `config` says where the versions of `profile` stand: the latest, and the one
+  the server last took, if any; its sequence is 0. A version is a `Head`
+  whose tree is a sealed `Profile` and whose next id is 0. One is made of
+  `profile` once that is a minute old, before what changes much of it at
+  once, before the device sleeps and as the store closes, unless the latest
+  says the same.
 - `cursor` is three lines: the hex `NewsID` of the last item of the server's
   news taken in, that of the last item the server told of, each empty if
   there is none, and the decimal newest protocol the build that wrote it
@@ -1028,7 +1037,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 
 ### Writes
 
-`FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `cursor`,
+`FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `config`, `cursor`,
 `bond`, `passcode`, `deleting`, `asking`, `cancelling`,
 `coverless`, `suspect` and `cover` are replaced whole: written to
 `<name>.tmp`, synced, renamed over the file, and the directory synced. The
@@ -1044,16 +1053,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 29:
+revision, `blake3`, and a newline. At revision 30:
 
 ```
-stepanova-store 1 29 blake3
+stepanova-store 1 30 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-28 | rewritten for 29, then opens |
+| the line for a revision in `READS`, 1-29 | rewritten for 30, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 
@@ -1121,6 +1130,8 @@ It keeps:
   name;
 - the checkpoints from `refs.head` back to, not including, `refs.base`, as
   heads alone (none when there is no base);
+- the profile's versions the server has yet to take, the one it last took, and
+  the last hundred in any case, each with its profile;
 - what the selection buffer's entries name, and the files the app stored
   outside any document since the buffer was last replaced or the store
   opened;
@@ -1188,6 +1199,9 @@ so is one with tables but no layout, from before there was one.
 | `docs`  | `doc`  | BLOB, key       | `DocID`, `raw 16`                  |
 |         | `head` | BLOB            | `Hash`, `raw 32`                   |
 |         | `seq`  | INTEGER         | feed sequence of the write         |
+| `lines` | `line` | BLOB, key       | `Line`, unsealed                   |
+|         | `head` | BLOB            | the version it is at, `hash`       |
+|         | `seq`  | INTEGER         | feed sequence of the write         |
 | `cards` | `doc`  | BLOB, key       | `DocID`                            |
 |         | `card` | BLOB            | `Card`, unsealed                   |
 |         | `seq`  | INTEGER         | feed sequence of the write         |
@@ -1215,7 +1229,8 @@ so is one with tables but no layout, from before there was one.
 |         | `head` | BLOB            | the head `words` holds of it       |
 | `scheme` | `version` | INTEGER     | the indexer's version, one row     |
 | `feed`  | `seq`  | INTEGER, key    | autoincrement                      |
-|         | `doc`  | BLOB            | `DocID`                            |
+|         | `doc`  | BLOB            | `DocID`, or the `DeviceID` whose   |
+|         |        |                 | settings it is of                  |
 |         | `item` | BLOB            | `Item`, unsealed                   |
 |         | `name` | BLOB, unique    | `NewsID`, `raw 16`, random         |
 | `devices` | `device` | BLOB, key   | `DeviceID`, `raw 16`               |
@@ -1228,10 +1243,14 @@ A device is answered once paired: pairing grants it a token, kept in
 the token with every request;
 `revoke` deletes its row.
 
+`lines` holds the lines that are not a document's content, which is in
+`heads`: how each device is set. The server never drops a version of either,
+nor the objects it names.
+
 A stored `Card`, `Mint` or `Item` must decode with no bytes left over.
 
-Every write to a document's head, card or versions adds one `feed` row and
-changes one table in one transaction, and a document the server adds itself
+Every write to a line, or to a document's card or versions, adds one `feed` row
+and changes one table in one transaction, and a document the server adds itself
 gets its head and its card in one; the row's `seq` is the write's sequence. The
 feed is the server's news: rows are only ever added to it. A row's `name` tells
 it from any other server's, and from those the same server writes after it is
@@ -1360,9 +1379,21 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 15  | `Doing`  | ticket `hash`                                      |
 | 16  | `Agent`  |                                                    |
 | 17  | `News`   | has after `bool`, after `raw 16` if has            |
+| 18  | `Move`   | `Line`, has from `bool`, from `hash` if has, has   |
+|     |          | to `bool`, to `hash` if has                        |
+| 19  | `Versions` | `Line`, has from `bool`, from `hash` if has      |
 
 In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
+
+A `Line` is what has versions, each following the one before: `uint` 0 and a
+`DocID`, what that document holds, whose versions' trees are `Tree`s; or 1 and
+a `DeviceID`, how that device is set, whose versions' trees are `Profile`s.
+`Move` points a line at a version, saying which one it was at, or at none,
+which deletes it. `Commit` and `Delete` are the same of a document's content,
+as devices before protocol 7 say it; `Delete` does not say what it deletes.
+`Versions` asks for the heads of a line from one on, or from its latest, each
+followed by the one it follows. Both are protocol 7.
 
 `Ask` puts the question turn `turn` of session `session` to the agent, as
 the checkpoint `version` (which the server must hold) has it, under
@@ -1419,6 +1450,7 @@ token. It is protocol 4.
 | 13  | `Agent`    | has `bool`, `AgentState` if has             |
 | 14  | `News`     | `[bytes]`, each an `Item`; has last `bool`, |
 |     |            | last `raw 16` if has                        |
+| 15  | `Versions` | a count, then each version's `hash`, `Head` |
 
 `Doing` is how long ago the server took the question, and the step it is on
 in a few words, such as "Comparing the two papers": 0 and empty if no such
@@ -1450,6 +1482,9 @@ the device does not count it as taken in, to read it again once updated.
 | 2   | `Card`    | doc `raw 16`, `Card`           |
 | 3   | `Mints`   | doc `raw 16`, `[Mint]`         |
 | 4   | reserved  | once a job's state             |
+| 5   | `Moved`   | `Line`, version `hash`         |
+
+A move of a document's content is told as its `Head` or as `Deleted`.
 
 ### Hit
 
@@ -1576,8 +1611,14 @@ pass's and each query's (pairing, a search, the tiers) alike.
 Each device pass starts with `Hello`. Then, per command:
 
 - push: `Have` with the hashes the server may need; `PUT` of each missing
-  object; `Commit` if the base is not the head; `Card` with the changed
+  object; `Move` if the base is not the head; `Card` with the changed
   fields, if any; then `Mint` for each version not yet sent, in order;
+- how the device is set, in every pass that pulls, and once there is a new
+  version of it: `Versions` of its line if the server lacks any. If the latest
+  the server holds is not one the device knows, as after either was put back
+  to an earlier state, or for a new device, `GET` of that and its profile, and
+  the versions the server lacks are made to follow it; then as a push, without
+  a card or versions;
 - delete: `Delete`;
 - pull: `News`; then `GET` of each object the device lacks: a checkpoint
   counts as held only with its tree and the files that names. They are
@@ -1601,7 +1642,9 @@ The server answers:
 | -------- | --------------------------------------------------------- |
 | `Hello`  | `Hello`, its own, naming the item heard if it holds it    |
 | `Have`   | `Missing`, the hashes it does not hold                    |
-| `Commit` | `Ack`, `Conflict` or `Refused`, below                     |
+| `Move`,  | `Ack`, `Conflict` or `Refused`, below                     |
+| `Commit` |                                                           |
+| `Versions` | `Versions`, up to 32, as far as they are held           |
 | `Feed`   | `Feed`: items after `since`, oldest first                 |
 | `News`   | `News`: items after the one named, or all, oldest first;  |
 |          | `Refused`, `Later`, if the news does not hold that one    |
@@ -1611,24 +1654,29 @@ The server answers:
 
 Any error is `Refused`, `Later`, with its message.
 
-- `Commit`: `Ack` with the head's sequence if the head is already the
-  server's; else `Conflict` with the server's head (none if it has none)
-  if that is not the base; else `Refused`, `Later`, unless the server holds
-  the head and its tree; else `Refused`, `Never`, unless the head descends
-  from the base; else `Ack` with the new sequence. Without a base there is
-  nothing to descend from. With one, following `Head.parent` through heads
-  the server holds must reach it, or end at a head the server does not hold
-  while the same device wrote both the head and the base: a device sends
-  every checkpoint since the last the server took, so a gap before one of
-  its own means that the server lost some, and the device's word is taken.
-  Over another device's base it is not: the head may follow an older
-  checkpoint, and what the other device wrote would be replaced. The device
-  answers `Conflict` by committing once more over the head it names, or
-  over none.
+- `Move`, and `Commit`, whose base is the version moved from and whose head the
+  one moved to: `Ack` with the head's sequence if the head is already the
+  server's; else `Conflict` with the server's head (none if it has none) if
+  that is not the base; else, moved to none, `Ack` once the document is
+  deleted, or `Refused`, `Never`, for how a device is set; else `Refused`,
+  `Later`, unless the server holds the head and its tree; else `Refused`,
+  `Never`, unless the head descends from the base; else `Ack` with the new
+  sequence. Without a base there is nothing to descend from. With one,
+  following `Head.parent` through heads the server holds must reach it, or end
+  at a head the server does not hold while the same device wrote both the head
+  and the base: a device sends every checkpoint since the last the server took,
+  so a gap before one of its own means that the server lost some, and the
+  device's word is taken. Over another device's base it is not: the head may
+  follow an older checkpoint, and what the other device wrote would be
+  replaced. The device answers `Conflict` by moving once more from the head it
+  names, or from none.
+- `Versions`: of how a device is set, asked from its latest by one that has
+  none here yet, the versions of the device whose settings moved last, which
+  its own are to follow.
 - `Feed`, `News`: of the rows after `since`, the latest of each document and
-  item tag, which says all that those before did. `next` is the sequence of the
-  last item, or `since` if there are none; `last` is the name of the last row,
-  if there is any.
+  item tag, or of each line, which says all that those before did. `next` is
+  the sequence of the last item, or `since` if there are none; `last` is the
+  name of the last row, if there is any.
 - `Card`: the server's card takes the fields the bits name, or the whole
   card if it has none. `Ack` carries the new sequence, or the card's
   sequence if nothing changed.

@@ -418,6 +418,7 @@ impl Store {
                     .map_or_else(|e| e.is::<io::Error>(), |_| true)
             })
             .try_for_each(|doc| self.unsynced(doc))?;
+        self.unshifted()?;
         self.trace(Trail::default())
     }
 

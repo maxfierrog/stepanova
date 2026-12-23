@@ -221,16 +221,17 @@ impl Store {
     }
 
     /// Writes a version of how the tablet is set, unless the latest says the
-    /// same. Returns whether it did. After one that does not read, it does.
+    /// same: the time zone too, if anything runs by it. Returns whether it
+    /// did. After one that does not read, it does.
     fn versioned(&self) -> Result<bool> {
         let (profile, refs) = (self.profile()?, self.config()?);
         let latest = refs
             .as_ref()
             .and_then(|refs| self.steps(refs.head).next());
-        let same = |past: Past| {
-            past.profile
-                .changes(&profile)
-                .is_empty()
+        let timeless = profile.routines.is_empty();
+        let same = |Past { profile: past, .. }: Past| {
+            past.changes(&profile).is_empty()
+                && (timeless || past.zone == profile.zone)
         };
         if latest.is_some_and(same) {
             return Ok(false);
@@ -280,6 +281,11 @@ impl Store {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use stepanova_core::hash::DocID;
+    use stepanova_core::routine::DAILY;
+    use stepanova_core::routine::Routine;
+    use stepanova_core::session::Params;
 
     use std::fs;
     use std::fs::Permissions;
@@ -369,6 +375,35 @@ mod test {
         idle(&mut store, 30);
         store.task(Task::Snapshot);
         assert_eq!(told(&store), [30, first], "back as it was");
+    }
+
+    #[test]
+    fn where_the_tablet_is_makes_a_version_once_something_runs_by_it() {
+        let (_dir, mut store) = store();
+        let mut profile = Profile::default();
+        let mut settle = |zone: &str, routines: &[Routine]| {
+            profile.zone = zone.into();
+            profile.routines = routines.to_vec();
+            store.task(Task::Profile(profile.clone()));
+            store.task(Task::Snapshot);
+            told(&store).len()
+        };
+        assert_eq!(settle("Europe/Lisbon", &[]), 1);
+        assert_eq!(settle("Asia/Tokyo", &[]), 1, "nothing goes by it");
+        let news = Routine {
+            on: Some(DeviceID::new([1; 16])),
+            session: DocID::new([2; 16]),
+            params: Params::default(),
+            words: "News?".into(),
+            title: "News".into(),
+            times: vec![420],
+            days: DAILY,
+            id: 1,
+        };
+        let runs = [news];
+        assert_eq!(settle("Asia/Tokyo", &runs), 2);
+        assert_eq!(settle("Europe/Lisbon", &runs), 3);
+        assert_eq!(settle("Europe/Lisbon", &runs), 3, "as it was");
     }
 
     #[test]

@@ -733,7 +733,10 @@ impl Doc {
         if self.frozen(parent) {
             return Err(Refusal::Frozen(parent));
         }
-        if !fits || at as usize > host.kids.len() || !self.follows(parent, at) {
+        if !fits
+            || at as usize > host.kids.len()
+            || !self.follows(&tree.body, (parent, at))
+        {
             return Err(Refusal::Rejects(parent));
         }
         if tree.body == Body::Page && tree.id.number().is_none() {
@@ -952,10 +955,11 @@ impl Doc {
         Ok(Edit::Set { body, id })
     }
 
-    /// Whether a turn may go at index `at` of `parent`, if that is a
+    /// Whether turn `body` may go at index `at` of `parent`, if that is a
     /// session: only after the last turn, and only once that is closed, so
-    /// one question at most is open, and it is last.
-    fn follows(&self, parent: GlyphID, at: u32) -> bool {
+    /// one question at most is open, and it is last; what a routine asked is
+    /// answered above that one.
+    fn follows(&self, body: &Body, (parent, at): (GlyphID, u32)) -> bool {
         let Some(Body::Session(_)) = self.body(parent) else {
             return true;
         };
@@ -963,8 +967,17 @@ impl Doc {
         let last = kids
             .last()
             .and_then(|id| self.turn(*id));
-        let end = at as usize == kids.len();
-        self.lax || (end && last.is_none_or(Turn::closed))
+        let own = matches!(
+            body,
+            Body::Turn(turn)
+                if matches!(**turn, Turn::Reply { context: Some(_), .. })
+        );
+        let end = match last.is_none_or(Turn::closed) {
+            false if own => Some(kids.len() - 1),
+            true => Some(kids.len()),
+            false => None,
+        };
+        self.lax || end == Some(at as usize)
     }
 
     /// Removes an empty page's node.
@@ -1500,6 +1513,7 @@ pub(crate) mod test {
             "nor in it"
         );
         let reply = Turn::Reply {
+            context: None,
             label: "Fast".into(),
         };
         let asked = Turn::Ask(Stage::Open);

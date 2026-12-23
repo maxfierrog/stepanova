@@ -90,6 +90,7 @@ struct World {
 
 /// Makes an applet of what the agent wrote.
 struct Composer<'a> {
+    asker: (DeviceID, DocID),
     named: BTreeMap<String, Vec<State>>,
     service: &'a Service,
     own: Vec<u16>,
@@ -100,21 +101,28 @@ struct Composer<'a> {
 /* Utilities for Service */
 
 impl Service {
-    /// The interactive bubble `args` describe, for the tablet `device`.
+    /// The interactive bubble `args` describe, for the tablet and the session
+    /// of `asker`, where the answer has those of `left` already.
     pub(crate) fn composed(
         &self,
         args: &Json,
-        device: DeviceID,
+        asker: (DeviceID, DocID),
+        left: &[Applet],
     ) -> Result<Applet> {
+        let mut profile = self.profile(asker.0)?;
+        if let Some(profile) = &mut profile {
+            profile.spent = profile.spent.max(given(left));
+        }
         let now = World {
-            profile: self.profile(device)?,
             cards: BTreeMap::new(),
+            profile,
         };
         let mut composer = Composer {
             named: BTreeMap::new(),
             own: Vec::new(),
             service: self,
             parts: 0,
+            asker,
             now,
         };
         let parts = composer.all(&args["parts"], 1)?;
@@ -367,7 +375,10 @@ impl Composer<'_> {
             .try_for_each(|item| self.look_up(item))?;
         let drafts = states
             .iter()
-            .map(|(_, set)| self.now.drafted(items(set)))
+            .map(|(_, set)| {
+                self.now
+                    .drafted(items(set), self.asker)
+            })
             .collect::<Result<Vec<(World, Vec<Value>)>>>()?;
         let things = drafts
             .iter()
@@ -420,6 +431,11 @@ impl Composer<'_> {
             },
             says: as_in(&self.now),
         };
+        let spent = drafts
+            .iter()
+            .filter_map(|(draft, _)| draft.profile.as_ref())
+            .map(|profile| profile.spent)
+            .max();
         let states: Vec<State> = states
             .iter()
             .zip(&drafts)
@@ -443,6 +459,9 @@ impl Composer<'_> {
         let known = states
             .iter()
             .any(|state| alike(state, &is));
+        if let (Some(profile), Some(spent)) = (&mut self.now.profile, spent) {
+            profile.spent = spent;
+        }
         Ok(iter::once(is)
             .filter(|_| picks && !known)
             .chain(states)
@@ -475,20 +494,28 @@ impl Composer<'_> {
 
 impl World {
     /// It once all that `items` say is so, and what they are of.
-    fn drafted(&self, items: &[Json]) -> Result<(World, Vec<Value>)> {
+    fn drafted(
+        &self,
+        items: &[Json],
+        asker: (DeviceID, DocID),
+    ) -> Result<(World, Vec<Value>)> {
         let mut draft = self.clone();
         let things = items
             .iter()
-            .map(|item| draft.make(item))
+            .map(|item| draft.make(item, asker))
             .collect::<Result<Vec<Vec<Value>>>>()?;
         Ok((draft, things.concat()))
     }
 
     /// Has it be as `item` says: what that is of.
-    fn make(&mut self, item: &Json) -> Result<Vec<Value>> {
+    fn make(
+        &mut self,
+        item: &Json,
+        asker: (DeviceID, DocID),
+    ) -> Result<Vec<Value>> {
         let docs = documents(item)?;
         if docs.is_empty()
-            && let Some(value) = self.arrange(item)?
+            && let Some(value) = self.arrange(item, asker)?
         {
             return Ok(vec![value]);
         }
@@ -522,13 +549,34 @@ impl World {
 impl World {
     /// Has the tablet be set as `item` says, if it says anything of that:
     /// the piece of it that is of.
-    fn arrange(&mut self, item: &Json) -> Result<Option<Value>> {
+    fn arrange(
+        &mut self,
+        item: &Json,
+        asker: (DeviceID, DocID),
+    ) -> Result<Option<Value>> {
         let Some(profile) = &mut self.profile else {
             bail!("cannot be: the tablet has not told how it is set.");
         };
-        let part = settings::set(profile, item)?;
+        let part = settings::set(profile, item, asker)?;
         Ok(part.map(|part| Value::Config(profile.piece(part))))
     }
+}
+
+/// The highest id that anything the bubbles in `left` would make has, so
+/// that no other is given it: 0 if they make none.
+fn given(left: &[Applet]) -> u16 {
+    left.iter()
+        .flat_map(Applet::controls)
+        .flat_map(|control| &control.states)
+        .flat_map(|state| &state.says)
+        .filter_map(|value| match value {
+            Value::Config(Piece::Preset(id, _) | Piece::Routine(id, _)) => {
+                Some(*id)
+            },
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// What `set` lists: nothing if there is none, or itself if it is no list.
@@ -690,6 +738,7 @@ pub(crate) mod test {
     use stepanova_core::meta::Work;
     use stepanova_core::profile::Clock;
     use stepanova_core::profile::Size;
+    use stepanova_core::session::Tier;
     use stepanova_core::version::Head;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Request;
@@ -698,6 +747,7 @@ pub(crate) mod test {
     use tempfile::tempdir;
 
     pub(crate) const DEVICE: DeviceID = DeviceID::new([4; 16]);
+    const SESSION: DocID = DocID::new([6; 16]);
 
     /// A server that knows how [`DEVICE`] is set, and holds two documents,
     /// the first tagged "Rivers".
@@ -724,6 +774,15 @@ pub(crate) mod test {
 
     /// Has the server told that [`DEVICE`] is set as `profile` says.
     pub(crate) fn set_so(service: &Arc<Service>, profile: &Profile) {
+        set_at(service, profile, Stamp(1));
+    }
+
+    /// As [`set_so`], from `time` on.
+    pub(crate) fn set_at(
+        service: &Arc<Service>,
+        profile: &Profile,
+        time: Stamp,
+    ) {
         let line = Line::Config(DEVICE);
         let from = service.tables().at(line).unwrap();
         let from = from.map(|(head, _)| head);
@@ -732,8 +791,8 @@ pub(crate) mod test {
             .put(&seal(profile))
             .unwrap();
         let head = Head {
-            time: Stamp(1),
             device: DEVICE,
+            time,
             parent: from,
             next: 1,
             tree,
@@ -750,7 +809,7 @@ pub(crate) mod test {
     /// The bubble of `parts`, or why there is none.
     fn made(service: &Service, parts: Json) -> Result<Applet, String> {
         service
-            .composed(&json!({ "parts": parts }), DEVICE)
+            .composed(&json!({ "parts": parts }), (DEVICE, SESSION), &[])
             .map_err(|error| format!("{error:#}"))
     }
 
@@ -946,9 +1005,136 @@ pub(crate) mod test {
             "parts": set(json!([{ "setting": "clock", "to": "12" }])),
         });
         let told = service
-            .composed(&clock, other)
+            .composed(&clock, (other, SESSION), &[])
             .unwrap_err();
         assert!(format!("{told:#}").contains("has not told"));
+    }
+
+    /// What each state of the first control of `applet` has as its first
+    /// value.
+    fn pieces(applet: &Applet, control: usize) -> Vec<Piece> {
+        applet.controls()[control]
+            .states
+            .iter()
+            .filter_map(|state| match &state.says[0] {
+                Value::Config(piece) => Some(piece.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_job_is_offered_changed_and_taken_away() {
+        let (_dir, service, _) = served();
+        let job = json!({
+            "days": ["Monday", "thu"],
+            "times": ["18:30", "07:00"],
+            "words": "What is new in rivers?",
+            "model": "fast",
+            "job": "Rivers",
+        });
+        let parts = json!([{ "switch": "Rivers", "set": [job] }]);
+        let applet = made(&service, parts).unwrap();
+        let [
+            Piece::Routine(1, None),
+            Piece::Routine(1, Some(routine)),
+        ] = &pieces(&applet, 0)[..]
+        else {
+            panic!("none, then one: {applet:?}");
+        };
+        assert_eq!(
+            routine.when(Clock::Full),
+            "Mondays and Thursdays, 07:00 and 18:30"
+        );
+        assert_eq!(
+            (routine.on, routine.session),
+            (Some(DEVICE), SESSION)
+        );
+        assert_eq!(routine.params.tier, Tier::Fast);
+        let mut profile = Profile::default();
+        profile.put(Piece::Routine(1, Some(routine.clone())));
+        set_so(&service, &profile);
+        let told = settings::told(&profile, DEVICE);
+        let line = format!(
+            "- \"Rivers\", on: Mondays and Thursdays, 07:00 and 18:30, fast · \
+             medium, answered in the session {SESSION}, asked: \"What is new \
+             in rivers?\""
+        );
+        assert!(told.contains(&line), "{told}");
+        let parts = json!([
+            { "button": "Daily", "set": { "job": "rivers",
+                "days": "every day", "title": "The rivers" } },
+            { "button": "Stop", "set": { "job": "Rivers", "on": false } },
+            { "button": "Remove", "set": { "job": "Rivers",
+                "remove": true } },
+        ]);
+        let applet = made(&service, parts).unwrap();
+        let after = |control| pieces(&applet, control)[1].clone();
+        let Piece::Routine(1, Some(daily)) = after(0) else {
+            panic!("the same one, changed");
+        };
+        assert_eq!(daily.title, "The rivers");
+        assert_eq!(daily.words, routine.words, "as it was");
+        assert_eq!(after(1).told(), "Off");
+        assert_eq!(after(2), Piece::Routine(1, None));
+    }
+
+    #[test]
+    fn a_job_that_could_not_run_is_refused() {
+        let (_dir, service, _) = served();
+        [
+            (json!({ "times": ["07:00"] }), "needs words"),
+            (json!({ "words": "Hm?" }), "needs times"),
+            (
+                json!({ "words": "Hm?", "times": ["24:00"] }),
+                "1 to 24",
+            ),
+            (json!({ "words": "Hm?", "times": [] }), "1 to 24"),
+            (json!({ "days": ["Noneday"] }), "every day"),
+            (json!({ "days": [] }), "every day"),
+            (json!({ "model": "best" }), "no model"),
+            (json!({ "effort": "most" }), "no effort"),
+            (json!({ "remove": true }), "no job"),
+        ]
+        .into_iter()
+        .for_each(|(mut job, why)| {
+            job["job"] = "News".into();
+            let parts = json!([{ "button": "Do", "set": job }]);
+            let told = made(&service, parts).unwrap_err();
+            assert!(told.contains(why), "{told}, not {why}");
+        });
+    }
+
+    #[test]
+    fn what_several_controls_would_make_never_shares_an_id() {
+        let (_dir, service, _) = served();
+        let job = |title: &str| {
+            json!({ "button": title, "set": {
+                "job": title, "times": ["07:00"], "words": "What is new?",
+            } })
+        };
+        let panels = json!([{ "edge": "left", "items": ["Pen"] }]);
+        let parts = json!([
+            { "button": "Reading", "set": {
+                "preset": "Reading", "panels": panels } },
+            job("Rivers"),
+            job("Lakes"),
+        ]);
+        let first = made(&service, parts).unwrap();
+        let ids = |applet: &Applet| -> Vec<u16> {
+            (0..applet.controls().len())
+                .filter_map(|control| match pieces(applet, control)[1] {
+                    Piece::Preset(id, _) | Piece::Routine(id, _) => Some(id),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(ids(&first), [1, 2, 3]);
+        let args = json!({ "parts": [job("Seas")] });
+        let second = service
+            .composed(&args, (DEVICE, SESSION), &[first])
+            .unwrap();
+        assert_eq!(ids(&second), [4], "nor under one answer");
     }
 
     #[test]

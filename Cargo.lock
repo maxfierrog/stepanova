@@ -1825,6 +1825,7 @@ dependencies = [
  "tiny-skia",
  "tokio",
  "tokio-rustls",
+ "tz-rs",
  "ureq",
  "usvg",
 ]

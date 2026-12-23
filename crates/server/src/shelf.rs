@@ -1465,6 +1465,7 @@ pub(crate) mod test {
             source: "Four.".into(),
         }));
         let turn = Turn::Reply {
+            context: None,
             label: "Fast".into(),
         };
         let tree = Tree {
@@ -1569,6 +1570,7 @@ pub(crate) mod test {
                 source: text.into(),
             }));
             let turn = Turn::Reply {
+                context: None,
                 label: "Fast".into(),
             };
             let tree = Tree {

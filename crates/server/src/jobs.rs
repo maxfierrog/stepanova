@@ -37,7 +37,6 @@ use stepanova_core::codec::Reader;
 use stepanova_core::codec::Writer;
 use stepanova_core::codec::open;
 use stepanova_core::glyph::Doc;
-use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
@@ -71,6 +70,7 @@ use crate::locked;
 use crate::prices::name;
 use crate::reply::Tex;
 use crate::reply::convert;
+use crate::routines::Due;
 
 /* CONSTANTS */
 
@@ -81,6 +81,10 @@ const TRIES: u64 = 2;
 const STEP: usize = 80;
 /// The most interactive bubbles an answer leaves.
 const BUBBLES: usize = 5;
+/// About how many tokens of a session what is asked at set times reads.
+const RECALL: u64 = 20_000;
+/// Why a question goes unanswered that the server began too often.
+const STOPPED: &str = "The server stopped while answering it, twice.";
 /// Why a question goes unanswered once the day's tokens are spent.
 pub(crate) const SPENT: &str =
     "The day's tokens are spent; send it again after midnight (UTC).";
@@ -105,6 +109,13 @@ pub struct Job {
     left: Mutex<Vec<Applet>>,
     stop: AtomicBool,
     since: Instant,
+}
+
+/// A job as it was begun: how many times it was, and the job, or why there
+/// is none.
+pub(crate) struct Begun {
+    pub(crate) job: Result<Arc<Job>, &'static str>,
+    pub(crate) tries: u64,
 }
 
 /* IMPLEMENTATIONS */
@@ -218,10 +229,14 @@ impl Service {
         if let Some(state) = self.settled(&self.tables(), &ask.ticket)? {
             return Ok(Response::Job(state));
         }
-        let Some(agent) = &self.agent else {
+        if ask.routine() {
+            let why = "The server knows of no such run.";
+            return Ok(Response::refused(Again::Never, why));
+        }
+        if self.agent.is_none() {
             let why = "The server has no API key, so it cannot answer.";
             return Ok(Response::refused(Again::Never, why));
-        };
+        }
         let version = match self.whole(ask.version) {
             Err(e) if !e.is::<io::Error>() => {
                 let why = format!("That version cannot be read: {e:#}");
@@ -250,33 +265,55 @@ impl Service {
             let why = "The server is ending.";
             return Ok(Response::refused(Again::Later, why));
         }
-        let twice = db.start(ask.ticket, ask.doc)? > TRIES;
-        let spent = spent(&db)?;
-        let over = agent
-            .daily
-            .is_some_and(|daily| spent >= daily);
-        let why = match (twice, over) {
-            (true, _) => Some("The server stopped while answering it, twice."),
-            (_, true) => Some(SPENT),
-            _ => None,
+        let job = match self.begin(&mut db, (ask, asker), TRIES)? {
+            Begun { job: Err(why), .. } => {
+                let failed = JobState::Failed(why.into());
+                db.work(ask.ticket, ask.doc, failed.clone())?;
+                return Ok(Response::Job(failed));
+            },
+            Begun { job: Ok(job), .. } => job,
         };
-        if let Some(why) = why {
-            let failed = JobState::Failed(why.into());
-            db.work(ask.ticket, ask.doc, failed.clone())?;
-            return Ok(Response::Job(failed));
-        }
-        let job = Arc::new(Job::begun(asker));
-        locked(&self.running).insert(ask.ticket, Arc::clone(&job));
         drop(db);
         let service = Arc::clone(self);
-        thread::spawn(move || service.run(&ask, &version, &job));
+        thread::spawn(move || service.run((&ask, &version), &job, None));
         Ok(Response::Job(JobState::Running))
+    }
+
+    /// Records `ask` as a job begun once more, for `asker`: the job, or why
+    /// it is not to be answered, as if it was begun more than `most` times.
+    pub(crate) fn begin(
+        &self,
+        db: &mut Db,
+        (ask, asker): (Asked, Option<Asker>),
+        most: u64,
+    ) -> Result<Begun> {
+        let tries = db.start(ask.ticket, ask.doc)?;
+        let spent = spent(db)?;
+        let daily = self
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.daily);
+        let over = daily.is_some_and(|daily| spent >= daily);
+        let job = match (tries > most, over) {
+            (true, _) => Err(STOPPED),
+            (_, true) => Err(SPENT),
+            _ => {
+                let job = Arc::new(Job::begun(asker));
+                locked(&self.running).insert(ask.ticket, Arc::clone(&job));
+                Ok(job)
+            },
+        };
+        Ok(Begun { tries, job })
     }
 
     /// The state of the job under `ticket`, as `db` records it, unless
     /// there is none, or it is recorded as running with no thread to run
     /// it, and so is to be started.
-    fn settled(&self, db: &Db, ticket: &Hash) -> Result<Option<JobState>> {
+    pub(crate) fn settled(
+        &self,
+        db: &Db,
+        ticket: &Hash,
+    ) -> Result<Option<JobState>> {
         let runs = || locked(&self.running).contains_key(ticket);
         Ok(match db.job(ticket)? {
             Some((JobState::Running, _)) if !runs() => None,
@@ -352,18 +389,29 @@ impl Service {
         Ok(Response::Job(JobState::Cancelled))
     }
 
-    /// Answers `ask` from `version`, then records the answer, or why there
-    /// is none, unless the job was taken back meanwhile.
-    fn run(self: &Arc<Self>, ask: &Asked, version: &Doc, job: &Arc<Job>) {
+    /// Answers `ask` from `version`, or what is `due`, then records the
+    /// answer, or why there is none, unless the job was taken back meanwhile.
+    pub(crate) fn run(
+        self: &Arc<Self>,
+        (ask, version): (&Asked, &Doc),
+        job: &Arc<Job>,
+        due: Option<&Due>,
+    ) {
         let answered = catch_unwind(AssertUnwindSafe(|| {
             let agent = self
                 .agent
                 .as_ref()
                 .ok_or_else(|| anyhow!("The server has no agent."))?;
             let prompt = self
-                .drawn((version, ask.turn), job.device())?
+                .looking(job.device(), |look| match due {
+                    None => prompt(version, ask.turn, look),
+                    Some(due) => Some(due.prompt(version, look)),
+                })?
                 .ok_or_else(|| anyhow!("That turn asks nothing."))?
-                .within(agent.budget);
+                .within(match due {
+                    Some(_) => agent.budget.min(RECALL),
+                    None => agent.budget,
+                });
             self.answered(&prompt, job, || match &agent.harness {
                 Some(harness) => {
                     harness.answer(self, (ask, version), &prompt, job)
@@ -379,6 +427,12 @@ impl Service {
         if let JobState::Failed(why) = &state {
             eprintln!("stepanova-server: job {}: {why}", ask.ticket);
         }
+        let state = match (due, state) {
+            (Some(due), JobState::Failed(why)) if due.last => self
+                .excuse(due, &why)
+                .map_or(JobState::Failed(why), JobState::Done),
+            (_, state) => state,
+        };
         let mut db = self.tables();
         locked(&self.running).remove(&ask.ticket);
         let running = matches!(
@@ -386,7 +440,12 @@ impl Service {
             Ok(Some((JobState::Running, _)))
         );
         if running && !job.stopped() {
-            let recorded = db.work(ask.ticket, ask.doc, state);
+            let recorded = match (due, &state) {
+                (Some(due), JobState::Done(_)) => {
+                    db.ran(due.device, *ask, state)
+                },
+                _ => db.work(ask.ticket, ask.doc, state),
+            };
             if let Err(e) = recorded {
                 eprintln!("stepanova-server: job {}: {e:#}", ask.ticket);
             }
@@ -427,9 +486,10 @@ impl Service {
         {
             bail!("The model answered nothing.");
         }
+        let source = format!("{}{}", prompt.above, completion.markdown);
         let reply = Reply {
-            blocks: self.set(&completion.markdown)?,
-            source: completion.markdown,
+            blocks: self.set(&source)?,
+            source,
         };
         let mut w = Writer::new();
         w.put(&reply);
@@ -479,17 +539,6 @@ impl Service {
         Ok(converted.blocks)
     }
 
-    /// Turn `turn` of `version` as the model reads it, drawn with the
-    /// images, stored questions and facts of quoted sources the server
-    /// holds, and how `device` is set; nothing if it asks nothing.
-    fn drawn(
-        &self,
-        (version, turn): (&Doc, GlyphID),
-        device: Option<DeviceID>,
-    ) -> Result<Option<Prompt>> {
-        self.looking(device, |look| prompt(version, turn, look))
-    }
-
     /// What `draw` makes with what the server holds: images, stored
     /// questions, facts of quoted sources, and how what interactive bubbles
     /// are of is, on `device`. Fails if one of them cannot be read, rather
@@ -527,7 +576,7 @@ impl Service {
 
     /// Stores `parts`, a question as the model reads it: each image as an
     /// object, and a list of the parts naming them, whose name it returns.
-    fn keep(&self, parts: &[Part]) -> Result<Hash> {
+    pub(crate) fn keep(&self, parts: &[Part]) -> Result<Hash> {
         let listed = parts
             .iter()
             .map(|part| match part {
@@ -562,7 +611,7 @@ impl Service {
     /// the tree names, such as a quoted image. The versions its links stamp
     /// may be missing; a push sends them only as far as the device holds
     /// them.
-    fn whole(&self, head: Hash) -> Result<Option<Doc>> {
+    pub(crate) fn whole(&self, head: Hash) -> Result<Option<Doc>> {
         if !self.shows(head)? {
             return Ok(None);
         }
@@ -740,7 +789,7 @@ pub(crate) mod test {
             .unwrap()
     }
 
-    fn served(answerer: Answerer) -> (TempDir, Arc<Service>) {
+    pub(crate) fn served(answerer: Answerer) -> (TempDir, Arc<Service>) {
         let dir = tempdir().unwrap();
         let service = reopened(dir.path(), answerer);
         (dir, service)
@@ -777,7 +826,7 @@ pub(crate) mod test {
     /// The server keeping its tables in `dir`, opened again, answering with
     /// `answerer`. One before that stopped would have let go of its lock;
     /// here it may still be answering.
-    fn reopened(dir: &Path, answerer: Answerer) -> Arc<Service> {
+    pub(crate) fn reopened(dir: &Path, answerer: Answerer) -> Arc<Service> {
         let _ = fs::remove_file(dir.join("LOCK"));
         let draw = each(|tex| {
             Some(Formula {
@@ -834,7 +883,7 @@ pub(crate) mod test {
 
     /// The state of the job under `ticket` once it is not running, or the
     /// last one seen after a while.
-    fn settled(service: &Arc<Service>, ticket: Hash) -> Response {
+    pub(crate) fn settled(service: &Arc<Service>, ticket: Hash) -> Response {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let job = service
@@ -1136,7 +1185,10 @@ pub(crate) mod test {
             source: "$$x$$".into(),
         }));
         let label = "Fast".into();
-        let turn = Body::Turn(Box::new(Turn::Reply { label }));
+        let turn = Body::Turn(Box::new(Turn::Reply {
+            context: None,
+            label,
+        }));
         let session = Body::Session(Session {
             width: Sp(500 << 16),
         });

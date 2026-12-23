@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+mod agenda;
 pub mod agent;
 mod book;
 mod bubble;
@@ -35,6 +36,7 @@ pub mod prices;
 #[cfg(test)]
 mod real;
 pub mod reply;
+mod routines;
 mod search;
 mod settings;
 mod shelf;

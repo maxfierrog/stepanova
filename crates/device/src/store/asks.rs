@@ -7,8 +7,9 @@
 //! back. Loading or restoring a session reconciles them with what it holds,
 //! and deleting it takes its questions back. Only the device that sent a
 //! question lists it, and so asks it and seals its answer: a session from
-//! another device waits for that one's checkpoint. The sync thread reads
-//! the lists on every pass.
+//! another device waits for that one's checkpoint. What a routine asked is
+//! listed too, once the server says it is answered, until the answer is in
+//! its session. The sync thread reads the lists on every pass.
 
 use anyhow::Result;
 use std::collections::BTreeSet;
@@ -21,6 +22,7 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Named;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Home;
 use stepanova_core::session;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Stage;
@@ -70,12 +72,30 @@ impl Store {
         self.told(ASKING, Asked::parse)
     }
 
-    /// The questions listed, to ask and to take back.
+    /// The questions listed, to ask and to take back: but for those of a
+    /// routine whose session is on the server alone, which wait for it.
     pub(super) fn questions(&self) -> Result<Questions> {
+        let here = |doc: DocID| {
+            self.entry(doc)
+                .is_ok_and(|meta| meta.home == Home::Device)
+        };
+        let mut asking = self.listed(ASKING, Asked::parse)?;
+        asking.retain(|asked| !asked.routine() || here(asked.doc));
         Ok(Questions {
             cancelling: self.listed(CANCELLING, Hash::parse)?,
-            asking: self.listed(ASKING, Asked::parse)?,
+            asking,
         })
+    }
+
+    /// Lists `asked`, which a routine asked and the server has the answer
+    /// to, if the library has its session.
+    pub(super) fn ran(&self, asked: Asked) -> Result<()> {
+        let mut asking = self.listed(ASKING, Asked::parse)?;
+        if asking.contains(&asked) || self.entry(asked.doc).is_err() {
+            return Ok(());
+        }
+        asking.push(asked);
+        self.list(ASKING, &asking)
     }
 
     /// Keeps the questions as `edits`, journaled to `doc`, change them: a
@@ -83,16 +103,17 @@ impl Store {
     /// answered while awaiting is listed to take back.
     pub(super) fn track(&mut self, doc: DocID, edit: &Edit) -> Result<()> {
         let sets = sets(edit);
-        if sets.is_empty() {
-            return Ok(());
-        }
         let turns: Vec<(GlyphID, Option<&Turn>)> = sets
             .into_iter()
+            .filter(|(id, _)| *id != GlyphID::ROOT)
             .map(|(id, body)| match body {
                 Body::Turn(turn) => (id, Some(&**turn)),
                 _ => (id, None),
             })
             .collect();
+        if turns.is_empty() {
+            return Ok(());
+        }
         self.settle_asks(doc, &turns)
     }
 
@@ -106,7 +127,7 @@ impl Store {
         let listed: Vec<GlyphID> = self
             .asking()
             .into_iter()
-            .filter(|asked| asked.doc == doc)
+            .filter(|asked| asked.doc == doc && !asked.routine())
             .map(|asked| asked.turn)
             .collect();
         let turns: Vec<(GlyphID, Option<&Turn>)> = content
@@ -158,9 +179,17 @@ impl Store {
         written.is_some_and(|head| head.device == self.device())
     }
 
-    /// Drops `ticket` from the questions to take back: the server took it
-    /// back, or had finished with it.
-    pub(super) fn taken(&self, ticket: Hash) -> Result<()> {
+    /// Drops `ticket` from the questions to take back, as the server took it
+    /// back, or had finished with it; and what a routine asked under it from
+    /// those awaiting their answers, as its answer is in the session.
+    pub(super) fn taken(&mut self, ticket: Hash) -> Result<()> {
+        let mut asking = self.listed(ASKING, Asked::parse)?;
+        let was = asking.len();
+        asking.retain(|kept| !kept.routine() || kept.ticket != ticket);
+        if asking.len() != was {
+            self.holds.remove(&ticket);
+            return self.list(ASKING, &asking);
+        }
         let mut cancelling = self.listed(CANCELLING, Hash::parse)?;
         cancelling.retain(|kept| *kept != ticket);
         self.list(CANCELLING, &cancelling)

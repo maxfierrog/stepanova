@@ -86,6 +86,7 @@ use stepanova_core::richtext::Inline;
 use stepanova_core::richtext::Unknown;
 use stepanova_core::richtext::outline;
 use stepanova_core::richtext::svg;
+use stepanova_core::routine::Routine;
 use stepanova_core::session::Cut;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
@@ -405,6 +406,25 @@ fn samples() -> Vec<Sample> {
         )],
         ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
     };
+    let delivered = Tree {
+        kids: vec![Tree {
+            kids: vec![Tree::leaf(
+                GlyphID(2),
+                Body::Reply(Arc::new(reply())),
+            )],
+            ..Tree::leaf(
+                GlyphID(1),
+                Body::Turn(Box::new(Turn::Reply {
+                    context: Some(Hash::of(b"context")),
+                    label: "Strongest · medium".into(),
+                })),
+            )
+        }],
+        ..Tree::leaf(
+            GlyphID::ROOT,
+            Body::Session(Session { width: Sp(1_000) }),
+        )
+    };
     let mut passage = quoted.clone();
     if let Body::Portal(portal) = &mut passage.kids[0].body {
         portal.origin.path = Path {
@@ -452,6 +472,7 @@ fn samples() -> Vec<Sample> {
     });
     let reply = reply();
     let answered = Turn::Reply {
+        context: None,
         label: "Strongest · medium".into(),
     };
     let callout = Unknown {
@@ -742,6 +763,20 @@ fn samples() -> Vec<Sample> {
         }],
         ..profile.clone()
     };
+    let routine = Profile {
+        routines: vec![Routine {
+            on: Some(DeviceID::new([2; 16])),
+            session: DocID::new([7; 16]),
+            words: "What is new in rivers?".into(),
+            title: "Rivers".into(),
+            params: Params::default(),
+            times: vec![420, 1110],
+            days: 0b1_1111,
+            id: 2,
+        }],
+        spent: 2,
+        ..profile.clone()
+    };
     let zoned = Profile {
         settings: Settings {
             roams: false,
@@ -928,6 +963,8 @@ fn samples() -> Vec<Sample> {
         sample("tagged profile", &tagging),
         sample("numbered profile", &numbered),
         sample("printed tree", &paper),
+        sample("routine profile", &routine),
+        sample("delivered tree", &delivered),
     ]
 }
 

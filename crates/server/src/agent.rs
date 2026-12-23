@@ -141,6 +141,8 @@ pub struct Prompt {
     pub turns: Vec<Said>,
     /// The model parameters.
     pub params: Params,
+    /// What stands above the answer, in Markdown.
+    pub above: String,
     /// How many of the earliest turns are left out.
     pub left: usize,
 }
@@ -162,33 +164,91 @@ pub fn prompt(doc: &Doc, turn: GlyphID, look: &Lookups) -> Option<Prompt> {
     let at = turns
         .iter()
         .position(|id| *id == turn)?;
-    let marks = lit(doc, &turns[..at]);
-    let left = bubbles(doc, &turns[..at], look.now);
-    let mut turns: Vec<Said> = turns[..=at]
-        .iter()
-        .filter_map(|id| {
-            let kept = match doc.turn(*id)? {
-                Turn::Ask(Stage::Answered { context, .. }) => {
-                    (look.stored)(context)
-                },
-                Turn::Ask(_) | Turn::Reply { .. } => None,
-            };
-            let speaker = Speaker::User;
-            match kept {
-                Some(parts) => Some(Said { parts, speaker }),
-                None => said(doc, *id, look),
-            }
-        })
-        .collect();
+    let (before, _) = turns.split_at(at);
+    let mut turns = heard(doc, &turns[..=at], look);
     if let Some(asked) = turns.last_mut() {
-        asked.parts.extend(marks);
-        asked.parts.extend(left);
+        asked
+            .parts
+            .extend(since(doc, before, look));
     }
     Some(Prompt {
+        above: String::new(),
         left: 0,
         turns,
         params,
     })
+}
+
+/// The question a routine asks in session `doc`, `asks` and with `params`:
+/// after all that is asked and answered there, and what the user made of it.
+pub fn repeated(
+    doc: &Doc,
+    (asks, params): (String, Params),
+    look: &Lookups,
+) -> Prompt {
+    let closed: Vec<GlyphID> = doc
+        .kids(GlyphID::ROOT)
+        .iter()
+        .copied()
+        .filter(|id| {
+            doc.turn(*id)
+                .is_some_and(Turn::closed)
+        })
+        .collect();
+    let speaker = Speaker::User;
+    let parts: Vec<Part> = since(doc, &closed, look).collect();
+    let made = (!parts.is_empty()).then_some(Said { parts, speaker });
+    let asked = Said {
+        parts: vec![Part::Text(asks)],
+        speaker,
+    };
+    Prompt {
+        turns: heard(doc, &closed, look)
+            .into_iter()
+            .chain(made)
+            .chain([asked])
+            .collect(),
+        above: String::new(),
+        left: 0,
+        params,
+    }
+}
+
+/// `turns` of `doc`, as the model reads them: what was asked as it was
+/// stored then, by a turn or by a routine, if it is, or else drawn.
+fn heard(doc: &Doc, turns: &[GlyphID], look: &Lookups) -> Vec<Said> {
+    let speaker = Speaker::User;
+    let stored = |context: &Hash| {
+        let parts = (look.stored)(context)?;
+        Some(Said { parts, speaker })
+    };
+    turns
+        .iter()
+        .flat_map(|id| match doc.turn(*id) {
+            Some(Turn::Ask(Stage::Answered { context, .. })) => [
+                stored(context).or_else(|| said(doc, *id, look)),
+                None,
+            ],
+            Some(Turn::Reply { context, .. }) => [
+                context.as_ref().and_then(stored),
+                said(doc, *id, look),
+            ],
+            _ => [said(doc, *id, look), None],
+        })
+        .flatten()
+        .collect()
+}
+
+/// What the user made of the answers among `turns` of `doc`: what they
+/// highlighted, and how they left each interactive bubble.
+fn since(
+    doc: &Doc,
+    turns: &[GlyphID],
+    look: &Lookups,
+) -> impl Iterator<Item = Part> + use<> {
+    lit(doc, turns)
+        .into_iter()
+        .chain(bubbles(doc, turns, look.now))
 }
 
 impl Prompt {
@@ -720,6 +780,7 @@ pub(crate) mod test {
     #[test]
     fn a_long_session_is_cut_to_its_budget_half_a_budget_at_a_time() {
         let talk = |count: usize| Prompt {
+            above: String::new(),
             turns: (0..count)
                 .map(|n| Said {
                     parts: vec![Part::Text("x".repeat(297))],
@@ -801,6 +862,7 @@ pub(crate) mod test {
                 ..leaf(
                     3,
                     turn(Turn::Reply {
+                        context: None,
                         label: "Fast".into(),
                     }),
                 )

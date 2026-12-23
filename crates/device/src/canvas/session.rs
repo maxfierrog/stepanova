@@ -1315,7 +1315,7 @@ fn boxes(
                 .chain(failed)
                 .collect()
         },
-        Some(Turn::Reply { label }) => {
+        Some(Turn::Reply { label, .. }) => {
             let flow = answer(doc, id)
                 .map(|reply| set(reply, size))
                 .unwrap_or_default();

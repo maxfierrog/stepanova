@@ -892,15 +892,19 @@ impl App {
             let damage =
                 self.desk
                     .answered(asked, state, &self.ports, self.size);
+            self.taken(asked);
             return damage.filter(|_| self.view == View::Note);
         }
         let meta = self.shelf.filed(asked.doc)?;
+        let loaded = self.ports.load(asked.doc)?;
         let why = match &state {
             JobState::Failed(why) => Some(why.clone()),
             JobState::Done(_) | JobState::Cancelled | JobState::Running => None,
         };
-        let closed = sheet::closed(asked, state.ended()?, meta, &self.ports);
+        let entry = (loaded, meta);
+        let closed = sheet::closed(asked, state.ended()?, entry, &self.ports);
         self.ports.shut(asked.doc);
+        self.taken(asked);
         let (settled, meta) = closed?;
         self.shelf
             .file(asked.doc, meta, None);
@@ -908,6 +912,14 @@ impl App {
         self.desk
             .hear((asked.doc, asked.turn), told);
         self.refile(asked.doc)
+    }
+
+    /// Has the store let go of `asked`, if a routine asked it: its answer is
+    /// in the session, or there is none to come.
+    fn taken(&self, asked: &Asked) {
+        if asked.routine() {
+            self.ports.taken(asked.ticket);
+        }
     }
 
     /// Draws `doc`'s preview again when it next shows, its content changed
@@ -1476,6 +1488,21 @@ impl App {
                 self.shelf.redraw();
             },
             panes::Id::Period(period) => self.settings.period = period,
+            panes::Id::Jobs(page) => self.settings.page = page,
+            panes::Id::Job(id) => {
+                let routines = &self.settings.profile.routines;
+                let job = routines
+                    .iter()
+                    .find(|routine| routine.id == id)?;
+                return self.open(job.session.into());
+            },
+            panes::Id::Runs(id, on) => {
+                let on = on
+                    .then(|| self.ports.device())
+                    .flatten();
+                self.settings.run(id, on);
+                self.keep();
+            },
             panes::Id::Unload(doc) => {
                 let chosen = *self.chosen();
                 self.shelf
@@ -2415,9 +2442,13 @@ impl App {
         }
         match self.view {
             View::Settings => {
-                let facts = self.facts();
+                let jobs = self
+                    .settings
+                    .jobs(self.ports.device(), |doc| {
+                        Some(self.entry(doc)?.title)
+                    });
                 self.settings
-                    .view(&mut scene, size, &facts);
+                    .view(&mut scene, size, (&self.facts(), &jobs));
             },
             View::Library => self.shelf.view(&mut scene, size),
             View::Picker => {
@@ -2529,9 +2560,12 @@ mod test {
     use stepanova_core::profile::Size;
     use stepanova_core::richtext::Block;
     use stepanova_core::richtext::Inline;
+    use stepanova_core::routine::DAILY;
+    use stepanova_core::routine::Routine;
     use stepanova_core::session;
     use stepanova_core::session::Answer;
     use stepanova_core::session::Effort;
+    use stepanova_core::session::Params;
     use stepanova_core::session::Stage;
     use stepanova_core::session::Tier;
     use stepanova_core::session::Turn;
@@ -5094,6 +5128,167 @@ mod test {
             "at the answer"
         );
         assert!(app.late.is_empty());
+    }
+
+    /// What a routine asked of session `doc` under `ticket`, answered.
+    fn ran(app: &App, doc: DocID, ticket: &[u8]) -> Report {
+        let asked = Asked {
+            version: Hash::of(b"version"),
+            ticket: Hash::of(ticket),
+            turn: GlyphID::ROOT,
+            doc,
+        };
+        app.ports.hand(Task::Ran(asked));
+        let answer = Answer {
+            reply: session::Reply {
+                blocks: vec![Block::Para(vec![Inline::Text(
+                    "It rose.".into(),
+                )])],
+                source: "It rose.".into(),
+            },
+            context: Hash::of(&[ticket, b"context"].concat()),
+            label: "balanced · medium".into(),
+            applets: Vec::new(),
+        };
+        Report::Answered(asked, JobState::Done(answer))
+    }
+
+    /// What is listed as awaiting its answer by the store in `dir`, once it
+    /// did all that `app` told it to.
+    fn awaits(app: &App, dir: &TempDir) -> String {
+        app.ports.flush();
+        fs::read_to_string(dir.path().join("asking")).unwrap_or_default()
+    }
+
+    #[test]
+    fn what_a_routine_asked_is_answered_above_what_is_being_written() {
+        let (dir, mut app, _) = answered();
+        let doc = app.desk.doc().unwrap();
+        let turns = |app: &App| {
+            let content = app.ports.load(doc).unwrap().doc;
+            content
+                .kids(GlyphID::ROOT)
+                .to_vec()
+        };
+        let page = |app: &App| app.desk.last().page.unwrap();
+        let report = ran(&app, doc, b"sunday");
+        assert!(awaits(&app, &dir).contains(&doc.to_string()));
+        act(&mut app, report);
+        assert_eq!(page(&app), 1, "the answer being read");
+        assert_eq!(awaits(&app, &dir), "", "it is in the session");
+        tap(&mut app, panels::Id::Paging(Paging::Last));
+        assert_eq!(page(&app), 3, "where to write");
+        let report = ran(&app, doc, b"monday");
+        act(&mut app, report);
+        assert_eq!(page(&app), 3, "at the answer");
+        let [.., monday, open] = turns(&app)[..] else {
+            panic!("an answer, and the turn to write in");
+        };
+        tap(&mut app, panels::Id::Paging(Paging::Next));
+        assert_eq!(page(&app), 4);
+        let corner = app
+            .told
+            .0
+            .view
+            .sp(Point::new(0, 0));
+        let ink = line(200).moved(corner);
+        act(&mut app, Report::Stroke(9, ink));
+        let before = app.desk.last();
+        let report = ran(&app, doc, b"tuesday");
+        act(&mut app, report);
+        assert_eq!(turns(&app).len(), 5, "not under the pen");
+        app.rests = Instant::now();
+        app.due();
+        let [.., was, _, is] = turns(&app)[..] else {
+            panic!("one answer more, above it");
+        };
+        assert_eq!((was, is), (monday, open));
+        let after = app.desk.last();
+        assert_eq!(
+            after.origin, before.origin,
+            "the ink did not move"
+        );
+        assert_eq!(after.page, Some(5));
+        let again = ran(&app, doc, b"tuesday");
+        act(&mut app, again);
+        assert_eq!(
+            turns(&app).len(),
+            6,
+            "told twice, it is there once"
+        );
+        assert_eq!(awaits(&app, &dir), "");
+    }
+
+    #[test]
+    fn what_a_routine_asked_is_answered_into_its_session_once_left() {
+        let (dir, mut app) = written();
+        app.session();
+        act(&mut app, Report::Stroke(1, line(500)));
+        let doc = app.desk.doc().unwrap();
+        app.leave(false);
+        app.go(View::Library);
+        app.step([]);
+        let report = ran(&app, doc, b"monday");
+        act(&mut app, report);
+        let content = app.ports.load(doc).unwrap().doc;
+        assert_eq!(content.kids(GlyphID::ROOT).len(), 2);
+        let left = app.shelf.filed(doc).unwrap().last;
+        let left = left.unwrap();
+        assert_eq!((left.page, left.origin.y), (Some(0), Sp(0)));
+        assert_eq!(awaits(&app, &dir), "");
+        let report = ran(&app, doc, b"tuesday");
+        let Report::Answered(asked, _) = report else {
+            panic!("an answer");
+        };
+        let failed = JobState::Failed("The server knows of none.".into());
+        act(&mut app, Report::Answered(asked, failed));
+        assert_eq!(awaits(&app, &dir), "", "there is none to come");
+        app.open(doc.into());
+        assert_eq!(
+            app.desk.last().page,
+            Some(0),
+            "it opens at the answer"
+        );
+    }
+
+    #[test]
+    fn a_job_is_switched_off_and_leads_to_its_session_in_settings() {
+        let (_dir, mut app) = written();
+        app.session();
+        act(&mut app, Report::Stroke(1, line(500)));
+        let doc = app.desk.doc().unwrap();
+        let (reports, _heard) = channel();
+        let device = DeviceID::new([4; 16]);
+        let idle = Ports::new(channel().0, channel().0, channel().0);
+        app.ports =
+            mem::replace(&mut app.ports, idle).reporting(reports, device);
+        let job = Routine {
+            params: Params::default(),
+            words: "News?".into(),
+            title: "News".into(),
+            on: Some(device),
+            times: vec![420],
+            days: DAILY,
+            session: doc,
+            id: 1,
+        };
+        app.settings
+            .profile
+            .put(Piece::Routine(1, Some(job)));
+        app.go(View::Settings);
+        app.frame(Vec::new());
+        tap(&mut app, sidebar::Id::Group(Group::Agent));
+        let on = |app: &App| app.settings.profile.routines[0].on;
+        tap(&mut app, panes::Id::Runs(1, false));
+        assert_eq!(on(&app), None);
+        tap(&mut app, panes::Id::Runs(1, true));
+        assert_eq!(on(&app), Some(device));
+        app.ports.flush();
+        tap(&mut app, panes::Id::Job(1));
+        assert_eq!(
+            (app.view, app.desk.doc()),
+            (View::Note, Some(doc))
+        );
     }
 
     #[test]

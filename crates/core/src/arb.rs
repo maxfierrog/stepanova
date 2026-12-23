@@ -50,6 +50,7 @@ use crate::glyph::Raster;
 use crate::glyph::Spot;
 use crate::glyph::Stroke;
 use crate::glyph::Tree;
+use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
@@ -82,6 +83,8 @@ use crate::profile::Settings;
 use crate::profile::Size;
 use crate::richtext::Block;
 use crate::richtext::Inline;
+use crate::routine::DAILY;
+use crate::routine::Routine;
 use crate::session::Cut;
 use crate::session::Effort;
 use crate::session::Params;
@@ -587,7 +590,28 @@ fn profile() -> impl Strategy<Value = Profile> {
         any::<u16>(),
         0..4,
     );
-    let made = (vec(preset, 0..4), vec(layout, 0..4), uses);
+    let agreed = (
+        any::<u16>(),
+        ".{0,12}",
+        vec(any::<u16>(), 0..4),
+        any::<bool>(),
+    )
+        .prop_map(|(id, words, times, on)| Routine {
+            on: on.then(|| DeviceID::new([7; 16])),
+            session: DocID::new([id as u8; 16]),
+            params: Params::default(),
+            title: words.clone(),
+            days: id & DAILY,
+            words,
+            times,
+            id,
+        });
+    let made = (
+        vec(preset, 0..4),
+        vec(layout, 0..4),
+        uses,
+        vec(agreed, 0..3),
+    );
     let lamp = (any::<bool>(), 1..=STEPS, any::<bool>())
         .prop_map(|(boost, step, on)| Lamp { boost, step, on });
     let cut = (1..40u32, any::<bool>(), 0..1000u16);
@@ -634,6 +658,7 @@ fn profile() -> impl Strategy<Value = Profile> {
                 presets: made.0,
                 layouts: made.1,
                 uses: made.2,
+                routines: made.3,
                 ext,
             },
         )
@@ -694,7 +719,10 @@ fn session_edit() -> impl Strategy<Value = Edit> {
             context: Hash::of(b"c"),
             cut,
         })),
-        Just(Turn::Reply { label: "l".into() }),
+        option::of(Just(Hash::of(b"c"))).prop_map(|context| Turn::Reply {
+            label: "l".into(),
+            context,
+        }),
     ];
     let turn = || {
         stage

@@ -1399,6 +1399,7 @@ pub(crate) mod test {
             speaker,
         };
         let prompt = Prompt {
+            above: String::new(),
             turns: vec![
                 said(Speaker::Agent, "Shall I add it?"),
                 said(Speaker::User, "What does this say?"),

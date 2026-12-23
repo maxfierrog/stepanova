@@ -191,7 +191,10 @@ impl Talk {
                 kids: vec![Tree::leaf(GlyphID(next + APART), reply)],
                 ..Tree::leaf(
                     GlyphID(next + APART + 1),
-                    turn(Turn::Reply { label }),
+                    turn(Turn::Reply {
+                        context: None,
+                        label,
+                    }),
                 )
             },
         ]);

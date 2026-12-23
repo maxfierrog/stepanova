@@ -254,7 +254,13 @@ pub enum Item {
 
 /// The changes a feed carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Items(pub Vec<Item>);
+pub struct Items {
+    /// Those this build reads.
+    pub items: Vec<Item>,
+    /// How many more there are, of kinds this build knows, that it cannot
+    /// read, as a newer one may write them. They are not written again.
+    pub unread: usize,
+}
 
 /// Where an agent's job is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -538,20 +544,36 @@ tagged!(Item {
 /// not know is passed over.
 impl Encode for Items {
     fn encode(&self, w: &mut Writer) {
-        let frames: Vec<Vec<u8>> = self.0.iter().map(bytes).collect();
+        let frames: Vec<Vec<u8>> = self
+            .items
+            .iter()
+            .map(bytes)
+            .collect();
         w.put(&frames);
     }
 }
 
 impl Decode for Items {
+    /// Each item is framed, so one that does not read hides no other.
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let items = r.list(|r| Item::read(r.bytes()?))?;
-        Ok(Items(
-            items
+        let read = r.list(|r| Ok(Item::read(r.bytes()?)))?;
+        Ok(Self {
+            unread: read
+                .iter()
+                .filter(|item| item.is_err())
+                .count(),
+            items: read
                 .into_iter()
                 .flatten()
+                .flatten()
                 .collect(),
-        ))
+        })
+    }
+}
+
+impl From<Vec<Item>> for Items {
+    fn from(items: Vec<Item>) -> Self {
+        Self { items, unread: 0 }
     }
 }
 
@@ -856,8 +878,23 @@ mod test {
         let feed: Response = Reader::new(&w.finish())
             .get()
             .unwrap();
-        let items = Items(vec![Item::Deleted(doc); 2]);
+        let items = vec![Item::Deleted(doc); 2].into();
         assert_eq!(feed, Response::Feed { items, next: 7 });
+        let longer = [&known[..], b"a field of tomorrow"].concat();
+        let mut w = Writer::new();
+        w.put(&vec![longer, known]);
+        let items: Items = Reader::new(&w.finish())
+            .get()
+            .unwrap();
+        let read = vec![Item::Deleted(doc)];
+        let expected = Items {
+            items: read,
+            unread: 1,
+        };
+        assert_eq!(
+            items, expected,
+            "one that does not read is counted"
+        );
         let mut w = Writer::new();
         w.uint(5);
         w.uint(9);
@@ -950,7 +987,7 @@ mod test {
             Message::Response(Response::Ack { seq: 42 }),
             Message::Response(Response::Conflict { head: None }),
             Message::Response(Response::Feed {
-                items: Items(vec![
+                items: Items::from(vec![
                     Item::Head { doc, head: a },
                     Item::Deleted(doc),
                     Item::Card { card, doc },

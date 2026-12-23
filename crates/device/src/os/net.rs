@@ -55,6 +55,8 @@ use ureq::Response as Reply;
 
 /* CONSTANTS */
 
+/// Why an object the server does not hold is not had.
+const PARTED: &str = "The server does not hold all of it.";
 /// Why the server answered nothing, when it could not be reached.
 const UNREACHED: &str = "The server cannot be reached.";
 /// Why a server is refused: it showed a certificate other than the one
@@ -235,7 +237,7 @@ impl Remote {
             .bearing(self.agent().get(&url))
             .call();
         let reader = reply
-            .map_err(|e| self.failed(denied(e)))?
+            .map_err(|e| self.failed(absent(e)))?
             .into_reader();
         Ok(Body { reader, cut: false })
     }
@@ -246,7 +248,7 @@ impl Remote {
         let reply = self
             .bearing(self.agent().get(&url))
             .call();
-        let reply = reply.map_err(|e| self.failed(denied(e)))?;
+        let reply = reply.map_err(|e| self.failed(absent(e)))?;
         let bytes = read(reply, OBJECT)?;
         if Hash::of(&bytes) != hash {
             bail!("The server sent other bytes for {hash}.");
@@ -374,6 +376,19 @@ impl ServerCertVerifier for Pin {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+/// `e`, what asking for an object failed with, as [`denied`], or as a
+/// refusal for good if the server does not hold it.
+fn absent(e: Error) -> anyhow::Error {
+    match e {
+        Error::Status(404, _) => Refused {
+            why: PARTED.into(),
+            again: Again::Never,
+        }
+        .into(),
+        e => denied(e),
     }
 }
 

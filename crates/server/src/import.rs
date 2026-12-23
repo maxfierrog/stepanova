@@ -172,7 +172,8 @@ mod test {
         let Response::Feed { items, .. } = feed else {
             panic!("{feed:?}");
         };
-        let [Item::Head { head, .. }, Item::Card { card, .. }] = &items.0[..]
+        let [Item::Head { head, .. }, Item::Card { card, .. }] =
+            &items.items[..]
         else {
             panic!("{items:?}");
         };

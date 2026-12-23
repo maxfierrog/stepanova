@@ -78,7 +78,6 @@ use stepanova_core::version::Mint;
 use stepanova_core::version::Semver;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Hello;
-use stepanova_core::wire::Items;
 use stepanova_core::wire::NOT_PAIRED;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
@@ -359,7 +358,7 @@ impl Service {
             Request::Feed(since, _) => {
                 let (items, next) = db.feed(since)?;
                 Response::Feed {
-                    items: Items(items),
+                    items: items.into(),
                     next,
                 }
             },
@@ -724,7 +723,7 @@ mod test {
         assert_eq!(
             feed,
             Response::Feed {
-                items: Items(vec![Item::Head { doc, head: second }]),
+                items: vec![Item::Head { doc, head: second }].into(),
                 next: later,
             }
         );
@@ -826,12 +825,12 @@ mod test {
         else {
             panic!("a feed");
         };
-        assert!(items.0.contains(&Item::Card {
+        assert!(items.items.contains(&Item::Card {
             card: expected,
             doc
         }));
         assert_eq!(
-            items.0.last(),
+            items.items.last(),
             Some(&Item::Mints {
                 mints: vec![mint(one, first), mint(patch, second)],
                 doc,

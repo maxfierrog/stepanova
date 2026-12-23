@@ -1372,7 +1372,9 @@ Any other value reads as `Later`.
 ### Item
 
 A feed frames each item with its length. An item whose tag this build
-does not know is skipped; one it knows must fill its frame exactly.
+does not know is skipped. One it knows must fill its frame exactly: one
+that does not, as a newer build's may not, is passed over and counted, and
+the device leaves its cursor before it, to read it again once updated.
 
 | Tag | Item      | Fields after the tag           |
 | --- | --------- | ------------------------------ |
@@ -1499,9 +1501,13 @@ Each device pass starts with `Hello`. Then, per command:
   object; `Commit` if the base is not the head; `Card` with the changed
   fields, if any; then `Mint` for each version not yet sent, in order;
 - delete: `Delete`;
-- pull: `Feed`; then `GET` of each object the device
-  lacks. A pass that pushed or deleted anything ends with one, so that the
-  cursor stands at the feed's end.
+- pull: `Feed`; then `GET` of each object the device lacks: a checkpoint
+  counts as held only with its tree and the files that names. They are
+  stored with each checkpoint after all it names. A new document whose
+  latest checkpoint cannot be had whole, or read, is entered with `HOME` 2:
+  its content on the server alone, to come once wanted. A pass that pushed
+  or deleted anything ends with a pull, so that the cursor stands at the
+  feed's end.
 
 A command refused `Later`, or answered with a status from 500 on, is kept
 and tried again, the gap doubling up to 15 minutes, while the pass goes on

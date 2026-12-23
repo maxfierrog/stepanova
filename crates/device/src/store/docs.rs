@@ -2236,7 +2236,7 @@ mod test {
         store.want(doc, true).unwrap();
         let wanted = store.wanted().unwrap();
         let head = store.refs(doc).unwrap().head;
-        assert_eq!(wanted[0].heads, BTreeSet::from([head]));
+        assert_eq!(wanted[0].latest, Some(head));
         assert!(store.land(doc, server).unwrap());
         assert_eq!(listed(&store, doc).home, Home::Device);
         assert_eq!(store.load(doc).unwrap().doc.tree(), content);
@@ -2338,7 +2338,7 @@ mod test {
         );
         store.want(doc, true).unwrap();
         let wanted = store.wanted().unwrap();
-        assert_eq!(wanted[0].heads, BTreeSet::from([head]));
+        assert_eq!(wanted[0].latest, Some(head));
         assert_eq!(store.outbox(doc).unwrap(), None);
     }
 
@@ -2432,7 +2432,7 @@ mod test {
         damage(&store, worn);
         store.want(book, true).unwrap();
         let wanted = store.wanted().unwrap();
-        assert_eq!(wanted[0].heads, BTreeSet::from([head]));
+        assert_eq!(wanted[0].latest, Some(head));
         assert_eq!(
             wanted[0].stamps,
             BTreeSet::from([head]),

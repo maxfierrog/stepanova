@@ -28,6 +28,7 @@ use stepanova_core::version::Refs;
 use crate::store::backup::Kept;
 use crate::store::backup::discard;
 use crate::store::backup::owes;
+use crate::store::backup::rooted;
 use crate::store::docs::Store;
 use crate::store::gc;
 use crate::store::journal::Journal;
@@ -39,12 +40,14 @@ const COVER: &str = "cover";
 
 /* API STRUCTURES */
 
-/// A document to come back from the server: it, its latest checkpoint and
-/// those of its versions, and those that links to it stamp.
+/// A document to come back from the server: it, its latest checkpoint,
+/// if its refs read, those of its versions, and those that links to it
+/// stamp.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Wanted {
     pub(crate) stamps: BTreeSet<Hash>,
-    pub(crate) heads: BTreeSet<Hash>,
+    pub(crate) latest: Option<Hash>,
+    pub(crate) mints: Vec<Hash>,
     pub(crate) doc: DocID,
 }
 
@@ -111,20 +114,27 @@ impl Store {
         Ok(docs
             .into_iter()
             .map(|(doc, meta)| {
+                let latest = self
+                    .refs(doc)
+                    .ok()
+                    .map(|refs| refs.head);
                 let mints = meta
                     .mints
                     .iter()
-                    .map(|mint| mint.head);
-                let latest = self
-                    .refs(doc)
-                    .map(|refs| refs.head);
-                let heads = mints.chain(latest).collect();
+                    .map(|mint| mint.head)
+                    .filter(|head| Some(*head) != latest)
+                    .collect();
                 let stamps = stamps
                     .iter()
                     .filter(|(source, _)| *source == doc)
                     .map(|(_, head)| *head)
                     .collect();
-                Wanted { stamps, heads, doc }
+                Wanted {
+                    stamps,
+                    latest,
+                    mints,
+                    doc,
+                }
             })
             .collect())
     }
@@ -158,6 +168,7 @@ impl Store {
         let content = self.version(self.refs(doc)?.head)?;
         let meta = Meta {
             count: session::count(&content).or(meta.count),
+            root: rooted(&content).unwrap_or(meta.root),
             links: Link::all(&content),
             home: Home::Device,
             ..meta

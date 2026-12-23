@@ -9,6 +9,7 @@
 use anyhow::Result;
 use anyhow::bail;
 use stepanova_core::codec::open;
+use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
@@ -38,6 +39,7 @@ use std::path::PathBuf;
 
 use crate::import::Facts;
 use crate::os::clock::stamp;
+use crate::os::log::say;
 use crate::store::docs::Store;
 
 /* CONSTANTS */
@@ -226,9 +228,9 @@ impl Store {
     }
 
     /// Takes what the server holds of `doc`: stores the objects pulled for
-    /// it, then restores the document if the device lacks it, or else takes
-    /// what the server holds of its entry, as `merged` says. Returns the
-    /// entry if it changed.
+    /// it, then restores the document if the device lacks it, whether those
+    /// could be stored or not, or else takes what the server holds of its
+    /// entry, as `merged` says. Returns the entry if it changed.
     pub(super) fn pull(
         &mut self,
         doc: DocID,
@@ -241,10 +243,14 @@ impl Store {
             discard(pulled.objects);
             return Ok(None);
         }
-        self.adopt(pulled.objects.clone())?;
+        let adopted = self.adopt(pulled.objects.clone());
         if !self.exists(doc) {
+            if let Err(e) = adopted {
+                say!("store: {doc}: {e:#}");
+            }
             return self.restore(doc, pulled);
         }
+        adopted?;
         let meta = self.entry(doc)?;
         if let (true, Some(head)) = (meta.home != Home::Device, pulled.head) {
             self.follow(doc, head)?;
@@ -276,7 +282,10 @@ impl Store {
     /// Writes document `doc`, which the device lacks, as the server holds
     /// it: its latest checkpoint, stored already, as both its head and its
     /// base, and an entry made of its card and versions, all acknowledged;
-    /// a question it waits on is listed.
+    /// a question it waits on is listed. If that checkpoint does not read,
+    /// not having come whole or being a newer build's, the document is
+    /// entered as one whose content is on the server alone: so it is seen,
+    /// and comes once wanted, when that can be had.
     fn restore(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
         let Pulled {
             mints,
@@ -288,7 +297,10 @@ impl Store {
         let Some(head) = head else {
             return Ok(None);
         };
-        let content = self.version(head)?;
+        let content = self
+            .version(head)
+            .inspect_err(|e| say!("store: {doc} left on the server: {e:#}"))
+            .ok();
         let mints = mints.unwrap_or_default();
         let card =
             card.unwrap_or_else(|| Meta::new(UNTITLED.into(), stamp()).card());
@@ -296,20 +308,26 @@ impl Store {
             mints: mints.len() as u32,
             card: card.clone(),
         });
-        let root = content
-            .body(GlyphID::ROOT)
-            .and_then(Root::of)
-            .unwrap_or(Root::Canvas);
+        let blank = Meta::new(String::new(), card.created);
+        let entry = match &content {
+            Some(content) => Meta {
+                count: facts
+                    .count
+                    .or_else(|| session::count(content)),
+                author: facts.author,
+                root: rooted(content).unwrap_or(Root::Canvas),
+                links: Link::all(content),
+                ..blank
+            },
+            None => Meta {
+                home: Home::Server,
+                ..blank
+            },
+        };
         let meta = Meta {
-            count: facts
-                .count
-                .or_else(|| session::count(&content)),
-            author: facts.author,
-            links: Link::all(&content),
             synced,
             mints,
-            root,
-            ..Meta::new(String::new(), card.created).carded(card)
+            ..entry.carded(card)
         };
         self.settle(doc, &meta, |_| {
             Ok(Refs {
@@ -318,7 +336,9 @@ impl Store {
                 head,
             })
         })?;
-        self.reconciled(doc, &content);
+        if let Some(content) = &content {
+            self.reconciled(doc, content);
+        }
         Ok(Some(meta))
     }
 
@@ -509,6 +529,13 @@ impl Store {
         });
         self.file(doc, &meta)
     }
+}
+
+/// What kind of document `content` is, if its root says.
+pub(super) fn rooted(content: &Doc) -> Option<Root> {
+    content
+        .body(GlyphID::ROOT)
+        .and_then(Root::of)
 }
 
 /// The versions of `meta` once the server holds `theirs`, and how many of

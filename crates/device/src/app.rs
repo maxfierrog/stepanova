@@ -360,6 +360,9 @@ impl App {
         }
         self.shelf.name(&self.ports);
         self.forget();
+        if let Some(Wish::Ask(Errand::Forget(name))) = self.settings.leave() {
+            self.ports.forget(&name);
+        }
         let strokes = self.desk.len();
         self.leave(false);
         self.ports.flush();

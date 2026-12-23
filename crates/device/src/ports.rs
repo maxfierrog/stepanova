@@ -651,6 +651,12 @@ impl Ports {
         });
     }
 
+    /// Has the network service forget `name` as the app ends, which waits
+    /// for it.
+    pub(crate) fn forget(&self, name: &str) {
+        let _ = wifi::forget(name).inspect_err(|e| say!("wifi: {e:#}"));
+    }
+
     /// Finds out which time zone the tablet is in, off the app's thread,
     /// which hears it ([`Report::Zoned`]).
     pub(crate) fn locate(&self) {

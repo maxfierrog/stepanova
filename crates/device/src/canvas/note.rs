@@ -795,8 +795,25 @@ impl Note {
     /// What is on the note as seen from `view`, as [`Note::stacked`] orders
     /// it.
     pub(crate) fn seen(&self, view: &Viewport) -> Vec<Layer> {
-        let mut drawn: HashMap<GlyphID, Layer> = self
+        self.shaped(self.order(), view)
+    }
+
+    /// The same, of what is on page `page` only.
+    pub(crate) fn upon(&self, page: GlyphID, view: &Viewport) -> Vec<Layer> {
+        let on = self
             .order()
+            .into_iter()
+            .filter(|(id, _)| self.doc.up(*id) == Some(page))
+            .collect();
+        self.shaped(on, view)
+    }
+
+    fn shaped(
+        &self,
+        order: Vec<(GlyphID, geom::Point)>,
+        view: &Viewport,
+    ) -> Vec<Layer> {
+        let mut drawn: HashMap<GlyphID, Layer> = order
             .into_iter()
             .flat_map(|(id, frame)| self.drawn(id, frame, view, None))
             .collect();

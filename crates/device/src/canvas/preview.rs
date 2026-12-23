@@ -9,7 +9,6 @@
 use stepanova_core::capture;
 use stepanova_core::geom;
 use stepanova_core::geom::Place;
-use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
@@ -148,9 +147,9 @@ fn shrunk(pixels: &[u32], size: (i32, i32)) -> Option<Picture> {
     Some(Picture::new(pixmap))
 }
 
-/// The preview of a PDF, `book`, written on in `doc`: page `page` with its
-/// ink, as wide as the thumbnail.
-pub(crate) fn cover(book: &Book, doc: &Doc, page: usize) -> Option<Picture> {
+/// The preview of a PDF, `book`, written on in `note`: page `page` with
+/// what is on it, as wide as the thumbnail.
+pub(crate) fn cover(book: &Book, note: &Note, page: usize) -> Option<Picture> {
     let (w, h) = PREVIEW;
     let (width, _) = *book.sizes().get(page)?;
     let scale = w as f32 * 65_536.0 / width.0 as f32;
@@ -166,7 +165,20 @@ pub(crate) fn cover(book: &Book, doc: &Doc, page: usize) -> Option<Picture> {
         Transform::identity(),
         None,
     );
-    strokes(&mut pixmap, doc, page, width);
+    let id = GlyphID::page(page as u32);
+    let corner = note
+        .layout()
+        .and_then(|layout| layout.offset(id))
+        .unwrap_or_default();
+    let view = Viewport::fit(width, SPAN, Point::new(0, 0)).within(-corner);
+    let scale = w as f32 / view.length(width).max(1) as f32;
+    let at = Transform::from_scale(scale, scale);
+    lay(
+        &mut pixmap,
+        note,
+        &note.upon(id, &view),
+        (at, scale),
+    );
     Some(Picture::new(pixmap))
 }
 
@@ -299,9 +311,19 @@ pub(super) fn show(
     pixmap: &mut Pixmap,
     note: &Note,
     view: &Viewport,
+    through: (Transform, f32),
+) {
+    lay(pixmap, note, &note.seen(view), through);
+}
+
+/// Draws `layers` of `note` onto `pixmap`, as [`show`] does.
+fn lay(
+    pixmap: &mut Pixmap,
+    note: &Note,
+    layers: &[Layer],
     (at, scale): (Transform, f32),
 ) {
-    note.seen(view)
+    layers
         .iter()
         .for_each(|layer| match layer {
             Layer::Ink(shape) => draw(pixmap, shape, scale, at),
@@ -419,25 +441,6 @@ fn layers(pixmap: &mut Pixmap, shapes: &[&Shape], scale: f32, at: Transform) {
     under
         .chain(over)
         .for_each(|shape| draw(pixmap, shape, scale, at));
-}
-
-/// Draws the strokes on a PDF's page `page`, `width` sp wide, at the
-/// thumbnail's width.
-fn strokes(pixmap: &mut Pixmap, doc: &Doc, page: usize, width: Sp) {
-    let view = Viewport::fit(width, SPAN, Point::new(0, 0));
-    let scale = PREVIEW.0 as f32 / view.length(width).max(1) as f32;
-    let shapes: Vec<Shape> = doc
-        .kids(GlyphID::page(page as u32))
-        .iter()
-        .filter_map(|id| Shape::glyph(doc.body(*id)?, &view))
-        .collect();
-    let shapes: Vec<&Shape> = shapes.iter().collect();
-    layers(
-        pixmap,
-        &shapes,
-        scale,
-        Transform::from_scale(scale, scale),
-    );
 }
 
 /// Lays the highlights on page `page` of `doc` on `image`, which shows

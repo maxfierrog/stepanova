@@ -448,6 +448,7 @@ impl Shelf {
         ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
+        self.moving = None;
         match id {
             Id::Grid(grid::Id::Doc(doc)) if !self.selecting() => {
                 self.press(doc);
@@ -1562,6 +1563,10 @@ mod test {
         assert_eq!(shelf.moving, Some(1));
         shelf.tap(Id::Grid(grid::Id::Blank), &ports, UPRIGHT);
         assert_eq!(shelf.moving, None, "let go of anywhere else");
+        shelf.hold(Id::Screen(1), &ports, UPRIGHT);
+        shelf.hold(Id::Grid(grid::Id::Blank), &ports, UPRIGHT);
+        assert_eq!(shelf.moving, None, "or by holding something else");
+        shelf.tap(Id::Arrange(arrange::Id::Done), &ports, UPRIGHT);
         shelf.hold(Id::Screen(1), &ports, UPRIGHT);
         let traded = shelf.tap(Id::Screen(3), &ports, UPRIGHT);
         assert!(matches!(traded, Outcome::Shelve(None)));

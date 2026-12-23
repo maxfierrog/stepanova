@@ -6,6 +6,7 @@
 use stepanova_core::shelves::SHARES;
 use stepanova_core::shelves::Section;
 use stepanova_core::shelves::Shelves;
+use stepanova_core::shelves::Split;
 use stepanova_core::shelves::WHOLE;
 
 use crate::ui::geom::Area;
@@ -35,12 +36,14 @@ pub(crate) struct Plot<'a> {
     pub(crate) spot: u32,
 }
 
-/// A separator: the spot it divides, that spot's room, and whether it runs
-/// across, between a part and the one below it.
+/// A separator: the spot it divides, that spot's room, whether it runs
+/// across, between a part and the one below it, and the least each of the
+/// two may measure that way.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bar {
     pub(crate) area: Area,
     pub(crate) spot: u32,
+    leasts: (i32, i32),
     below: bool,
     room: Area,
 }
@@ -58,7 +61,7 @@ pub(crate) fn plots(
     while let Some((part, spot, room)) = left.pop() {
         match part {
             Shelves::Split(split) => {
-                let bar = Bar::new((spot, room), split.below, split.share);
+                let bar = Bar::new((spot, room), split);
                 let [first, second] = bar.sides();
                 left.push((&split.second, 2 * spot + 1, second));
                 left.push((&split.first, 2 * spot, first));
@@ -83,10 +86,10 @@ pub(crate) fn fit(shelves: &mut Shelves, size: (i32, i32)) -> bool {
         let Shelves::Split(split) = part else {
             continue;
         };
-        let (first, second) = (least(&split.first), least(&split.second));
-        let (whole, a, b) = match split.below {
-            false => (room.size().0, first.0, second.0),
-            true => (room.size().1, first.1, second.1),
+        let (a, b) = leasts(split);
+        let whole = match split.below {
+            false => room.size().0,
+            true => room.size().1,
         };
         let share = match a + b <= whole {
             true => i32::from(split.share)
@@ -96,12 +99,21 @@ pub(crate) fn fit(shelves: &mut Shelves, size: (i32, i32)) -> bool {
         };
         let share = u16::try_from(share).unwrap_or(500);
         split.share = share.clamp(SHARES.0, SHARES.1);
-        let bar = Bar::new((WHOLE, room), split.below, split.share);
+        let bar = Bar::new((WHOLE, room), split);
         let [before, after] = bar.sides();
         left.push((&mut split.first, before));
         left.push((&mut split.second, after));
     }
     wide <= size.0 && tall <= size.1
+}
+
+/// The least each part of `split` may measure, the way it is divided.
+fn leasts(split: &Split) -> (i32, i32) {
+    let (first, second) = (least(&split.first), least(&split.second));
+    match split.below {
+        false => (first.0, second.0),
+        true => (first.1, second.1),
+    }
 }
 
 /// The least `shelves` may measure for each of its sections to measure what
@@ -139,7 +151,8 @@ impl<'a> Plot<'a> {
 }
 
 impl Bar {
-    fn new((spot, room): (u32, Area), below: bool, share: u16) -> Self {
+    fn new((spot, room): (u32, Area), split: &Split) -> Self {
+        let Split { below, share, .. } = *split;
         let (x, y, _, _) = room.bounds().unwrap_or_default();
         let (wide, tall) = room.size();
         let part = |whole: i32| whole * i32::from(share) / 1000 - THICK / 2;
@@ -148,6 +161,7 @@ impl Bar {
             true => Area::sized(x, y + part(tall), wide, THICK),
         };
         Self {
+            leasts: leasts(split),
             below,
             room,
             area,
@@ -190,12 +204,18 @@ impl Bar {
             .bounds()
             .unwrap_or_default();
         let (wide, tall) = self.room.size();
-        let (at, whole, least) = match self.below {
-            false => (to.x - x, wide, LEAST.0),
-            true => (to.y - y, tall, LEAST.1),
+        let (at, whole) = match self.below {
+            false => (to.x - x, wide),
+            true => (to.y - y, tall),
         };
-        let least = least.min(whole / 2);
-        let at = at.clamp(least, whole - least);
+        let (before, after) = match self.leasts {
+            (a, b) if a + b <= whole => (a, b),
+            (a, b) => {
+                let part = whole * a / (a + b);
+                (part, whole - part)
+            },
+        };
+        let at = at.clamp(before, whole - after);
         let share = (at * 1000 / whole.max(1)) as u16;
         share.clamp(SHARES.0, SHARES.1)
     }
@@ -219,6 +239,27 @@ mod test {
     use super::*;
 
     const SIZE: (i32, i32) = (1620, 2160);
+
+    #[test]
+    fn a_separator_leaves_the_sections_nested_beside_it_their_room() {
+        let size = (SIZE.1, SIZE.0);
+        let mut shelves = Shelves::default();
+        let drag = |shelves: &mut Shelves, x: i32| {
+            let (_, bars) = plots(shelves, size);
+            let share = bars[0].share(Point::new(x, 800));
+            shelves.share(1, share);
+        };
+        shelves.divide(1, false);
+        drag(&mut shelves, size.0);
+        shelves.divide(2, false);
+        drag(&mut shelves, 0);
+        let (plots, _) = plots(&shelves, size);
+        let narrow = plots
+            .iter()
+            .map(|plot| plot.area.size().0)
+            .min();
+        assert!(narrow >= Some(LEAST.0 - THICK), "{narrow:?}");
+    }
 
     #[test]
     fn sections_and_separators_cover_the_screen_and_never_meet() {

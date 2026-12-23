@@ -2396,6 +2396,25 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn the_preview_of_a_book_shows_what_is_pasted_on_its_page() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = opened(letter(1));
+        let shot = |desk: &Desk| {
+            let picture = desk
+                .sheet
+                .paper
+                .cover(&desk.sheet.note, SIZE.0)
+                .unwrap();
+            picture.pixmap().data().to_vec()
+        };
+        let before = shot(&desk);
+        desk.buffer
+            .take(taken(0, false), &HashMap::new());
+        pasted(&mut desk, (900, 600), &ports);
+        assert!(before != shot(&desk));
+    }
+
+    #[test]
     fn a_page_with_nothing_on_it_is_there_to_link() {
         let (_dir, ports) = stocked();
         let mut desk = filed(&ports);

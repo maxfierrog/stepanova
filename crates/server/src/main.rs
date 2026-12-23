@@ -204,12 +204,17 @@ async fn main() -> Result<()> {
             println!("Type it on the tablet within {holds} minutes.");
             Ok(())
         },
-        Command::Import { dir, files } => files.iter().try_for_each(|file| {
-            let (doc, title, author) = import(&dir, file)?;
-            let by = author.map_or(String::new(), |by| format!(", by {by}"));
-            println!("{doc} {title}{by}");
-            Ok(())
-        }),
+        Command::Import { dir, files } => {
+            let missed = files
+                .iter()
+                .filter_map(|file| filed(&dir, file).err())
+                .inspect(|e| eprintln!("{e:#}"))
+                .count();
+            match missed {
+                0 => Ok(()),
+                _ => bail!("{missed} of {} not imported.", files.len()),
+            }
+        },
         Command::Devices { dir } => {
             let devices = devices(&dir)?;
             if devices.is_empty() {
@@ -315,6 +320,14 @@ async fn main() -> Result<()> {
             Ok(())
         },
     }
+}
+
+/// Files `file` into the library in `dir`, and says as what.
+fn filed(dir: &Path, file: &Path) -> Result<()> {
+    let (doc, title, author) = import(dir, file)?;
+    let by = author.map_or(String::new(), |by| format!(", by {by}"));
+    println!("{doc} {title}{by}");
+    Ok(())
 }
 
 /// The agent that puts questions to `claude`, for the library in `dir`:

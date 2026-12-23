@@ -5794,6 +5794,27 @@ mod test {
     }
 
     #[test]
+    fn words_a_past_version_does_not_say_lead_nowhere() {
+        let (_dir, mut app, note, done) = asked();
+        let session = app.desk.doc().unwrap();
+        let before = app
+            .ports
+            .load(session)
+            .unwrap()
+            .doc;
+        act(&mut app, done);
+        assert!(shows(&app, desk::Id::Lead(note)));
+        let past = (Hash::of(b"before the answer"), before);
+        app.desk
+            .recall(Some(past), app.size);
+        app.scene = app.view();
+        assert!(
+            !shows(&app, desk::Id::Lead(note)),
+            "no answer is there"
+        );
+    }
+
+    #[test]
     fn a_document_an_answer_names_opens_once_the_tablet_has_it() {
         let (_dir, mut app, note) = answered();
         let session = app.desk.doc();

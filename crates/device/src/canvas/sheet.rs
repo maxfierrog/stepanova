@@ -1016,7 +1016,7 @@ impl Sheet {
     /// The words of answers on view that lead to documents: where each run
     /// shows, and where it leads.
     pub(super) fn leads(&self) -> Vec<(Area, DocID)> {
-        let Paper::Session(turns) = &self.paper else {
+        let Paper::Session(turns) = self.beneath() else {
             return Vec::new();
         };
         turns
@@ -1078,7 +1078,7 @@ impl Sheet {
 
     /// What the session on view calls the document `to` in an answer.
     pub(super) fn cited(&self, to: DocID) -> Option<String> {
-        match &self.paper {
+        match self.beneath() {
             Paper::Session(turns) => turns.named(to, self.shown().doc()),
             _ => None,
         }

@@ -10,7 +10,8 @@
 //! screen, still backing up, and is suspended once it no longer is. What is
 //! being backed up as it goes to sleep is waited for, but not for ever. Nor can
 //! it be suspended while the display still holds its voltage, as it does
-//! for half a minute after it last drew.
+//! for half a minute after it last drew: trying to would only turn its
+//! radios off and on again.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -32,7 +33,7 @@ use crate::ports::Report;
 
 /* CONSTANTS */
 
-/// How long the panel gets to finish showing the sleep screen.
+/// How long the panel gets to begin showing the sleep screen.
 const SETTLE: Duration = Duration::from_secs(2);
 /// How long to wait before trying again: while the tablet is plugged in, or
 /// after something kept it from sleeping.
@@ -45,26 +46,29 @@ const LOOK: Duration = Duration::from_millis(200);
 /// put right by at once.
 const SLEPT: Duration = Duration::from_secs(1);
 /// Where the kernel lists the chips on its buses, and what the one that
-/// powers the display calls how long it holds its voltage, in milliseconds.
+/// powers the display calls how much longer it holds its voltage, in
+/// milliseconds: all of it while it draws.
 const CHIPS: &str = "/sys/bus/i2c/devices";
-const HOLD: &str = "vpdd_length";
-/// The longest hold believed.
+const LEFT: &str = "vpdd_timeout_ms";
+/// The longest the display is waited for.
 const LONGEST: Duration = Duration::from_secs(60);
 
 /* IMPLEMENTATIONS */
 
-/// Suspends the tablet once the sleep screen shows and backing up, `busy`
-/// while it is, pauses, for as long as `asleep` holds, and tells `keys` once
-/// it wakes.
+/// Suspends the tablet once the sleep screen shows, backing up, `busy` while
+/// it is, pauses, and the display rests, for as long as `asleep` holds, and
+/// tells `keys` once it wakes.
 pub(crate) fn begin(
     asleep: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
     keys: Sender<Report>,
 ) {
     thread::spawn(move || {
-        thread::sleep(SETTLE + held(Path::new(CHIPS)));
+        thread::sleep(SETTLE);
         while asleep.load(Ordering::SeqCst) {
-            let still = pauses((&asleep, &busy), PATIENCE);
+            let backs = || busy.load(Ordering::SeqCst);
+            let still = pauses(&asleep, backs, PATIENCE)
+                && pauses(&asleep, || holds(Path::new(CHIPS)), LONGEST);
             if still && !battery::plugged() && suspend() {
                 let _ = keys.send(Event::Wake.into());
                 return;
@@ -76,25 +80,28 @@ pub(crate) fn begin(
 
 /* Utilities for begin */
 
-/// Waits while `busy` holds, but no longer than `limit`: whether `asleep`
-/// still does then.
-fn pauses((asleep, busy): (&AtomicBool, &AtomicBool), limit: Duration) -> bool {
+/// Waits while `busy`, but no longer than `limit`: whether `asleep` still
+/// holds then.
+fn pauses(
+    asleep: &AtomicBool,
+    busy: impl Fn() -> bool,
+    limit: Duration,
+) -> bool {
     let from = Instant::now();
     let still = || asleep.load(Ordering::SeqCst);
-    while still() && busy.load(Ordering::SeqCst) && from.elapsed() < limit {
+    while still() && busy() && from.elapsed() < limit {
         thread::sleep(LOOK);
     }
     still()
 }
 
-/// How long the display holds its voltage after it drew, as the one of the
-/// `chips` that powers it says; no time, if none does.
-fn held(chips: &Path) -> Duration {
+/// Whether the display holds its voltage yet, as the one of the `chips` that
+/// powers it says; not, if none does.
+fn holds(chips: &Path) -> bool {
     listed(chips)
         .iter()
-        .find_map(|chip| number(chip, HOLD))
-        .map_or(Duration::ZERO, Duration::from_millis)
-        .min(LONGEST)
+        .find_map(|chip| number(chip, LEFT))
+        .is_some_and(|left| left > 0)
 }
 
 /// Suspends the tablet, and returns once it is awake again: whether it
@@ -125,9 +132,10 @@ mod test {
     #[test]
     fn what_is_being_backed_up_is_waited_for_but_not_for_ever() {
         let (asleep, busy) = (AtomicBool::new(true), AtomicBool::new(true));
+        let backs = || busy.load(Ordering::SeqCst);
         let from = Instant::now();
         let limit = Duration::from_millis(500);
-        assert!(pauses((&asleep, &busy), limit));
+        assert!(pauses(&asleep, backs, limit));
         assert!(from.elapsed() >= limit, "waited for");
         let from = Instant::now();
         thread::scope(|scope| {
@@ -135,29 +143,31 @@ mod test {
                 thread::sleep(LOOK);
                 busy.store(false, Ordering::SeqCst);
             });
-            assert!(pauses((&asleep, &busy), PATIENCE));
+            assert!(pauses(&asleep, backs, PATIENCE));
         });
         assert!(from.elapsed() >= LOOK, "until it is done");
         busy.store(true, Ordering::SeqCst);
         asleep.store(false, Ordering::SeqCst);
         assert!(
-            !pauses((&asleep, &busy), PATIENCE),
+            !pauses(&asleep, backs, PATIENCE),
             "woken meanwhile"
         );
     }
 
     #[test]
-    fn the_display_is_waited_for_as_long_as_it_says_it_holds() {
+    fn the_display_is_waited_for_until_it_says_it_rests() {
         let root = tempdir().unwrap();
         let chips = root.path();
-        assert_eq!(held(chips), Duration::ZERO, "none says");
+        assert!(!holds(chips), "none says");
         fs::create_dir(chips.join("1-0036")).unwrap();
         let chip = chips.join("1-0048");
         fs::create_dir(&chip).unwrap();
-        let says = |text: &str| fs::write(chip.join(HOLD), text).unwrap();
+        let says = |text: &str| fs::write(chip.join(LEFT), text).unwrap();
         says("30000\n");
-        assert_eq!(held(chips), Duration::from_secs(30));
-        says("4000000000\n");
-        assert_eq!(held(chips), LONGEST, "not for weeks");
+        assert!(holds(chips), "it draws");
+        says("116\n");
+        assert!(holds(chips));
+        says("0\n");
+        assert!(!holds(chips));
     }
 }

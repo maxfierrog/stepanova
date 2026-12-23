@@ -1924,7 +1924,7 @@ mod test {
             panic!("an answer: {answered:?}");
         };
         assert_eq!(
-            answer.label, "strongest · high",
+            answer.label, "model · strongest · high",
             "the answer is to the question the turn shows"
         );
     }

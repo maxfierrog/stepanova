@@ -749,11 +749,12 @@ fn before(text: &str, at: usize) -> usize {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     use tempfile::TempDir;
     use tempfile::tempdir;
+    use tiny_skia::Pixmap;
 
     use stepanova_core::capture::Source;
     use stepanova_core::capture::capture;
@@ -783,18 +784,22 @@ mod test {
     use crate::jobs::test::asked;
     use crate::jobs::test::stored;
 
-    fn served() -> (TempDir, Service) {
+    pub(crate) fn served() -> (TempDir, Service) {
         let dir = tempdir().unwrap();
         let service = Service::open(dir.path()).unwrap();
         (dir, service)
     }
 
-    fn at(x: i64, y: i64) -> Point {
+    pub(crate) fn at(x: i64, y: i64) -> Point {
         Point::new(Sp(x << 16), Sp(y << 16))
     }
 
     /// Makes `doc` what document `id`, titled `title`, holds in `service`.
-    fn kept(service: &Service, (id, title): (DocID, &str), doc: &Doc) -> Hash {
+    pub(crate) fn kept(
+        service: &Service,
+        (id, title): (DocID, &str),
+        doc: &Doc,
+    ) -> Hash {
         let head = stored(service, &doc.tree());
         let mut db = service.tables();
         db.set(id, head).unwrap();
@@ -804,7 +809,7 @@ mod test {
     }
 
     /// Document `id` of `service`, as its latest version has it.
-    fn latest(service: &Service, id: DocID) -> (Doc, Source) {
+    pub(crate) fn latest(service: &Service, id: DocID) -> (Doc, Source) {
         let (head, _) = service
             .tables()
             .head(id)
@@ -824,7 +829,12 @@ mod test {
     }
 
     /// A link to the words `exact` on page `page`, from 0, of PDF `id`.
-    fn quoting(service: &Service, id: DocID, page: u32, exact: &str) -> Tree {
+    pub(crate) fn quoting(
+        service: &Service,
+        id: DocID,
+        page: u32,
+        exact: &str,
+    ) -> Tree {
         let (mut book, source) = latest(service, id);
         let area = Rect {
             min: at(72, 80),
@@ -852,8 +862,12 @@ mod test {
             at: 0,
         })
         .unwrap();
+        let png = Pixmap::new(128, 15)
+            .unwrap()
+            .encode_png()
+            .unwrap();
         let picture = Raster {
-            png: Hash::of(b"picture"),
+            png: service.objects.put(&png).unwrap(),
             height: Sp(15 << 16),
             width: Sp(128 << 16),
             px: (128, 15),
@@ -862,7 +876,7 @@ mod test {
     }
 
     /// A link to all that note `id` holds.
-    fn whole(service: &Service, id: DocID) -> Tree {
+    pub(crate) fn whole(service: &Service, id: DocID) -> Tree {
         let (note, source) = latest(service, id);
         let around = Shape::Rect(Rect {
             min: at(-1000, -1000),
@@ -880,7 +894,7 @@ mod test {
     }
 
     /// `doc` with `entry` pasted in `parent`.
-    fn pasted(mut doc: Doc, parent: GlyphID, entry: &Tree) -> Doc {
+    pub(crate) fn pasted(mut doc: Doc, parent: GlyphID, entry: &Tree) -> Doc {
         let place = Place::new(1, 1, at(0, 0)).unwrap();
         let count = doc.kids(parent).len() as u32;
         let edit = paste(&doc, parent, count, entry, place);

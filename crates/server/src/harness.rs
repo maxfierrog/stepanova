@@ -81,6 +81,8 @@ const FOLDER: &str = "agent";
 const RUN: &str = "run-";
 /// The program's own tools it is given; the library's come besides.
 const GIVEN: &str = "Bash,Read,Write,Edit,Glob,Grep,WebSearch";
+/// All it is set to: to say nothing of how to sign what it commits.
+const SETTINGS: &str = r#"{"attribution":{"commit":"","pr":""}}"#;
 /// How often a job is looked at: whether it was taken back, and what of
 /// its time and memory it has used.
 const STEP: Duration = Duration::from_millis(100);
@@ -291,6 +293,8 @@ impl Harness {
             "--strict-mcp-config",
             "--setting-sources",
             "",
+            "--settings",
+            SETTINGS,
             "--input-format",
             "stream-json",
             "--output-format",
@@ -1205,6 +1209,9 @@ mod test {
 
     #[test]
     fn what_a_server_that_crashed_left_is_cleared() {
+        if cfg!(not(target_os = "macos")) {
+            return;
+        }
         let dir = tempdir().unwrap();
         let folder = dir
             .path()

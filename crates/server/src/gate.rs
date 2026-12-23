@@ -494,8 +494,12 @@ fn close(body: &mut Value) {
     }
     let last = body["messages"]
         .as_array_mut()
-        .and_then(|messages| messages.last_mut());
-    let Some(last) = last.filter(|last| last["role"] == "user") else {
+        .and_then(|messages| {
+            messages
+                .iter_mut()
+                .rfind(|message| message["role"] == "user")
+        });
+    let Some(last) = last else {
         return;
     };
     let word = json!({ "type": "text", "text": CLOSE });
@@ -596,9 +600,12 @@ mod test {
             .set(extra.0, extra.1)
             .send_string(&body.to_string());
         match sent {
-            Ok(reply) | Err(ureq::Error::Status(_, reply)) => {
-                (reply.status(), reply.into_string().unwrap())
-            },
+            Ok(reply) | Err(ureq::Error::Status(_, reply)) => (
+                reply.status(),
+                reply
+                    .into_string()
+                    .unwrap_or_default(),
+            ),
             Err(e) => panic!("{e}"),
         }
     }

@@ -28,6 +28,8 @@ pub mod jobs;
 pub mod math;
 pub mod pair;
 pub mod prices;
+#[cfg(test)]
+mod real;
 pub mod reply;
 mod search;
 mod shelf;

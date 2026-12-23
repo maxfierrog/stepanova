@@ -1131,6 +1131,25 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn a_question_stopped_as_the_server_ends_stays_to_be_answered() {
+        let answerer: Answerer = Arc::new(|_: &Prompt, stop: &AtomicBool| {
+            while !stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            bail!("Taken back.")
+        });
+        let (dir, service) = served(answerer);
+        let ask = ask(&service, b"ended");
+        service.handle(Request::Ask(ask));
+        service.halt();
+        assert!(locked(&service.running).is_empty(), "it ended");
+        let next = reopened(dir.path(), answering("Yes."));
+        next.handle(Request::Ask(ask));
+        let state = settled(&next, ask.ticket);
+        assert!(matches!(state, Response::Job(JobState::Done(_))));
+    }
+
+    #[test]
     fn a_job_taken_back_stays_cancelled() {
         let answerer: Answerer = Arc::new(|_: &Prompt, stop: &AtomicBool| {
             while !stop.load(Ordering::Relaxed) {

@@ -28,6 +28,8 @@ use std::num::NonZeroU32;
 /// What the address of a link to a document of the library starts with,
 /// before the document's id.
 pub const SCHEME: &str = "stepanova:";
+/// What stands for a formula in plain text.
+const FIGURE: char = '\u{fffc}';
 
 /* ENUMERATIONS */
 
@@ -227,16 +229,24 @@ impl Builder<'_> {
             Mark::Strong => self.inline(Inline::Strong(runs)),
             Mark::Emph => self.inline(Inline::Emph(runs)),
             Mark::Link(doc) if (self.held)(&doc) => {
-                let title: String = runs
+                let title = runs
                     .iter()
                     .map(Inline::plain)
-                    .collect();
-                self.inline(Inline::link(doc, title));
+                    .collect::<String>()
+                    .replace(FIGURE, "");
+                match title.trim().is_empty() {
+                    false => self.inline(Inline::link(doc, title)),
+                    true => self.spliced(runs),
+                }
             },
-            Mark::Splice | Mark::Link(_) => runs
-                .into_iter()
-                .for_each(|run| self.inline(run)),
+            Mark::Splice | Mark::Link(_) => self.spliced(runs),
         }
+    }
+
+    /// Adds `runs` to the runs they are in.
+    fn spliced(&mut self, runs: Vec<Inline>) {
+        runs.into_iter()
+            .for_each(|run| self.inline(run));
     }
 
     /// Adds `text` where text goes: to code being written, or as a run.
@@ -423,13 +433,21 @@ mod test {
         let (held, gone) = (DocID::new([7; 16]), DocID::new([8; 16]));
         let markdown = format!(
             "See [On *Rivers*]({SCHEME}{held}), [gone]({SCHEME}{gone}) or \
-             [bad]({SCHEME}7)."
+             [bad]({SCHEME}7), [`f` $x$]({SCHEME}{held}), [$x$]({SCHEME}{held})"
         );
         let converted = convert(&markdown, &drawn, &|doc| *doc == held);
         let link = Inline::link(held, "On Rivers".into());
-        let rest = text(", gone or bad.");
-        let para = Block::Para(vec![text("See "), link, rest]);
-        assert_eq!(converted.blocks, [para]);
+        let code = Inline::link(held, "f ".into());
+        let Block::Para(runs) = &converted.blocks[0] else {
+            panic!("a paragraph");
+        };
+        let rest = [text(", gone or bad, "), code, text(", ")];
+        assert_eq!(runs[..2], [text("See "), link]);
+        assert_eq!(runs[2..5], rest);
+        assert!(
+            matches!(runs[5..], [Inline::Math { .. }]),
+            "no title"
+        );
     }
 
     #[test]

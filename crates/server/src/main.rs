@@ -15,6 +15,7 @@
 use std::env;
 use std::fs;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -263,40 +264,18 @@ async fn main() -> Result<()> {
                 },
                 (None, Ok(key)) => {
                     let (dollars, minutes, turns) = LEAST;
-                    let dollars = question_dollars.max(dollars);
+                    let minutes = question_minutes.max(minutes);
                     let limits = Limits {
-                        time: Duration::from_secs(
-                            60 * question_minutes.max(minutes),
-                        ),
-                        micros: (dollars * 1e6) as u64,
+                        micros: (question_dollars.max(dollars) * 1e6) as u64,
+                        time: Duration::from_secs(60 * minutes),
                         turns: question_turns.max(turns),
                     };
-                    let claude = Claude::new(key, models.clone(), long_cache)?;
-                    let claude = Arc::new(claude);
-                    let harness = match agent {
-                        Some(Answers::Direct) => None,
-                        _ => {
-                            let asked = Arc::clone(&claude);
-                            let limits = (limits, unconfined);
-                            Harness::find(&dir, asked, limits)
-                                .inspect_err(|e| told(e))
-                                .ok()
-                        },
-                    };
-                    if agent == Some(Answers::Code) && harness.is_none() {
-                        bail!("Claude Code was asked for, and cannot run.");
-                    }
-                    announce(harness.as_ref());
-                    let asked = Arc::clone(&claude);
-                    let answerer = move |prompt: &Prompt, stop: &AtomicBool| {
-                        asked.complete(prompt, stop)
-                    };
+                    let claude = Claude::new(key, models, long_cache)?;
+                    let how = (agent, limits, unconfined);
                     service.answering(Agent {
-                        claude: Some(claude),
-                        harness,
                         budget,
                         daily,
-                        ..Agent::new(Arc::new(answerer), models)
+                        ..asking(&dir, Arc::new(claude), how)?
                     })
                 },
                 (None, Err(_)) => {
@@ -325,6 +304,35 @@ async fn main() -> Result<()> {
             Ok(())
         },
     }
+}
+
+/// The agent that puts questions to `claude`, for the library in `dir`:
+/// through Claude Code, each question held to `limits`, unless `agent` says
+/// otherwise or it cannot run here. Says which.
+fn asking(
+    dir: &Path,
+    claude: Arc<Claude>,
+    (agent, limits, unconfined): (Option<Answers>, Limits, bool),
+) -> Result<Agent> {
+    let harness = match agent {
+        Some(Answers::Direct) => None,
+        _ => Harness::find(dir, Arc::clone(&claude), (limits, unconfined))
+            .inspect_err(told)
+            .ok(),
+    };
+    if agent == Some(Answers::Code) && harness.is_none() {
+        bail!("Claude Code was asked for, and cannot run.");
+    }
+    announce(harness.as_ref());
+    let models = claude.models().clone();
+    let asked = Arc::clone(&claude);
+    let answerer =
+        move |prompt: &Prompt, stop: &AtomicBool| asked.complete(prompt, stop);
+    Ok(Agent {
+        claude: Some(claude),
+        harness,
+        ..Agent::new(Arc::new(answerer), models)
+    })
 }
 
 /// Waits until the server is told to end: from its terminal, or by the

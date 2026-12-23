@@ -206,6 +206,9 @@ mod test {
 
     #[test]
     fn a_process_left_behind_is_known_by_its_folder() {
+        if !Path::new(FINDER).exists() {
+            return;
+        }
         let dir = tempdir().unwrap();
         let folder = dir.path().canonicalize().unwrap();
         let left = Command::new("/bin/sh")

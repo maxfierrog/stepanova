@@ -21,7 +21,7 @@ const MILLION: u64 = 1_000_000;
 
 /// Each model's prices, by how its name starts: a model takes the first
 /// line it matches.
-const PRICES: [(&str, Price); 14] = [
+const PRICES: [(&str, Price); 16] = [
     (
         "claude-fable-5-2",
         dollars([8.0, 10.0, 16.0, 0.2, 40.0]),
@@ -52,6 +52,14 @@ const PRICES: [(&str, Price); 14] = [
     ),
     (
         "claude-opus-4-7",
+        dollars([5.0, 6.25, 10.0, 0.5, 25.0]),
+    ),
+    (
+        "claude-opus-4-6",
+        dollars([5.0, 6.25, 10.0, 0.5, 25.0]),
+    ),
+    (
+        "claude-opus-4-5",
         dollars([5.0, 6.25, 10.0, 0.5, 25.0]),
     ),
     (

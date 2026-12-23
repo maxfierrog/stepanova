@@ -301,7 +301,7 @@ impl Composer<'_> {
             (None, Look::Button) => {
                 let back = match given.get("set") {
                     Some(_) => "Undo",
-                    None => "Back",
+                    None => "Hide",
                 };
                 vec![
                     (back.to_owned(), &nothing),
@@ -919,6 +919,14 @@ pub(crate) mod test {
         let after = applet.put(&on);
         assert_eq!(shown(&after), [true, false]);
         assert!(told(&after, &|_| None).starts_with("- switch \"Hint\": at"));
+        let parts = json!([{ "button": "Show a hint", "name": "hint" }]);
+        let hint = made(&service, parts).unwrap();
+        let said: Vec<&str> = hint.controls()[0]
+            .states
+            .iter()
+            .map(|state| state.label.as_str())
+            .collect();
+        assert_eq!(said, ["Hide", "Show a hint"]);
     }
 
     #[test]

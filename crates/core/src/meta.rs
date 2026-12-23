@@ -34,6 +34,7 @@ const ROOT: u16 = 16;
 const LAST: u16 = 8;
 const HOME: u16 = 18;
 const AUTHOR: u16 = 20;
+const WORK: u16 = 22;
 
 /* ENUMERATIONS */
 
@@ -110,7 +111,7 @@ pub struct Meta {
     /// How many pages a PDF has, turns a session, or words an EPUB, whose
     /// pages are as many as its type makes them; a note has none.
     pub count: Option<u32>,
-    /// Who wrote it, if its file says.
+    /// Who wrote it, if its file says: shown while `work` does not.
     pub author: Option<String>,
     /// The screen it was last left at, if it was left since this was kept.
     pub last: Option<Last>,
@@ -122,10 +123,37 @@ pub struct Meta {
     pub root: Root,
     /// Where its content is.
     pub home: Home,
+    /// What is known of the work it holds.
+    pub work: Work,
     /// The links it holds, as the working copy was last saved.
     pub links: Vec<Link>,
     /// Tags this build does not know.
     pub ext: Ext,
+}
+
+/// What a library's catalogue says of a work besides its title, as whoever
+/// filed it found out: a part that is not known, or that such a work does
+/// not have, is empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Who wrote it, in the order it names them.
+    pub authors: Vec<String>,
+    /// Who published it, or the journal, conference or archive it is in.
+    pub publisher: String,
+    /// What it is about, each in a word or a few.
+    pub tags: Vec<String>,
+    /// The language it is in here.
+    pub language: String,
+    /// Which edition or translation this is, if there are others.
+    pub edition: String,
+    /// The address it was had from.
+    pub source: String,
+    /// What it says, in a few sentences.
+    pub about: String,
+    /// When it first appeared: "2017-06-12", "2017-06", "1895", or in words.
+    pub date: String,
+    /// The number it is known by, and of which kind: "DOI 10.1000/182".
+    pub id: String,
 }
 
 /// What the server last acknowledged of a document's entry: its card, and
@@ -170,9 +198,18 @@ pub struct Card {
     pub hidden: bool,
     /// Its content cannot change.
     pub locked: bool,
+    /// What is known of the work it holds.
+    pub work: Work,
 }
 
 /* IMPLEMENTATIONS */
+
+impl Work {
+    /// Whether nothing is known.
+    pub fn is_empty(&self) -> bool {
+        *self == Work::default()
+    }
+}
 
 impl Card {
     /// Its creation time.
@@ -185,8 +222,12 @@ impl Card {
     pub const TITLE: u16 = 1;
     /// Its last screen.
     pub const LAST: u16 = 8;
+    /// The work it holds.
+    pub const WORK: u16 = 32;
     /// Every field.
-    pub const ALL: u16 = 31;
+    pub const ALL: u16 = 63;
+    /// The tag of its extension that holds the work.
+    const KNOWN: u16 = 2;
 
     /// The fields in which it and `other` differ.
     pub fn differs(&self, other: &Card) -> u16 {
@@ -196,6 +237,7 @@ impl Card {
             (Card::LOCKED, self.locked != other.locked),
             (Card::TITLE, self.title != other.title),
             (Card::LAST, self.last != other.last),
+            (Card::WORK, self.work != other.work),
         ]
         .into_iter()
         .filter(|(_, differ)| *differ)
@@ -210,6 +252,7 @@ impl Card {
             hidden: pick(take(Card::HIDDEN), self.hidden, other.hidden),
             locked: pick(take(Card::LOCKED), self.locked, other.locked),
             title: pick(take(Card::TITLE), self.title, other.title.clone()),
+            work: pick(take(Card::WORK), self.work, other.work.clone()),
             last: pick(take(Card::LAST), self.last, other.last),
         }
     }
@@ -255,6 +298,7 @@ impl Meta {
             ext: Ext::default(),
             links: Vec::new(),
             mints: Vec::new(),
+            work: Work::default(),
             home: Home::Device,
             root: Root::Canvas,
             synced: None,
@@ -273,6 +317,7 @@ impl Meta {
     pub fn card(&self) -> Card {
         Card {
             title: self.title.clone(),
+            work: self.work.clone(),
             created: self.created,
             hidden: self.hidden,
             locked: self.locked,
@@ -288,7 +333,25 @@ impl Meta {
             locked: card.locked,
             title: card.title,
             last: card.last,
+            work: card.work,
             ..self
+        }
+    }
+
+    /// Who wrote it: as is known of the work, or else as its file says.
+    pub fn by(&self) -> Vec<&str> {
+        match self.work.authors.is_empty() {
+            false => self
+                .work
+                .authors
+                .iter()
+                .map(String::as_str)
+                .collect(),
+            true => self
+                .author
+                .as_deref()
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -313,11 +376,12 @@ impl Meta {
     }
 
     /// The entry of a copy of this document titled `title`, made at
-    /// `now`: it keeps what the document is (its kind, count and author),
-    /// and nothing of its history or flags.
+    /// `now`: it keeps what the document is (its kind, its count and the
+    /// work it holds), and nothing of its history or flags.
     pub fn copy(&self, title: String, now: Stamp) -> Meta {
         Meta {
             author: self.author.clone(),
+            work: self.work.clone(),
             count: self.count,
             root: self.root,
             ..Meta::new(title, now)
@@ -340,6 +404,7 @@ impl Encode for Meta {
         let mints = !self.mints.is_empty();
         let links = !self.links.is_empty();
         let away = self.home != Home::Device;
+        let work = !self.work.is_empty();
         let ext = [
             (HIDDEN, flag(self.hidden)),
             (LOCKED, flag(self.locked)),
@@ -350,6 +415,7 @@ impl Encode for Meta {
             (HOME, away.then(|| bytes(&self.home))),
             (LAST, self.last.as_ref().map(bytes)),
             (ROOT, root.then(|| bytes(&self.root))),
+            (WORK, work.then(|| bytes(&self.work))),
             (SYNCED, self.synced.as_ref().map(bytes)),
         ]
         .into_iter()
@@ -372,6 +438,7 @@ impl Decode for Meta {
         let (synced, ext) = ext.take(SYNCED, start);
         let (root, ext) = ext.take(ROOT, start);
         let (home, ext) = ext.take(HOME, start);
+        let (work, ext) = ext.take(WORK, start);
         let (author, ext) = ext.take(AUTHOR, |bytes| whole(bytes).ok());
         let count = ext
             .get(COUNT)
@@ -385,6 +452,7 @@ impl Decode for Meta {
             mints: mints.unwrap_or_default(),
             links: links.unwrap_or_default(),
             home: home.unwrap_or_default(),
+            work: work.unwrap_or_default(),
             hidden: ext.has(HIDDEN),
             locked: ext.has(LOCKED),
             ext: ext
@@ -428,7 +496,45 @@ impl Decode for Last {
     }
 }
 
-record!(Card { title, created, hidden, locked, last } ext);
+record!(Work {
+    authors, date, publisher, edition, language, id, source, about, tags
+} ext);
+
+impl Encode for Card {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.title);
+        w.put(&self.created);
+        w.put(&self.hidden);
+        w.put(&self.locked);
+        w.put(&self.last);
+        w.put(&match self.work.is_empty() {
+            false => Ext::default().with(Card::KNOWN, bytes(&self.work)),
+            true => Ext::default(),
+        });
+    }
+}
+
+impl Decode for Card {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let title = r.get()?;
+        let created = r.get()?;
+        let hidden = r.get()?;
+        let locked = r.get()?;
+        let last = r.get()?;
+        let ext: Ext = r.get()?;
+        let work = ext
+            .get(Card::KNOWN)
+            .and_then(start);
+        Ok(Card {
+            work: work.unwrap_or_default(),
+            created,
+            hidden,
+            locked,
+            title,
+            last,
+        })
+    }
+}
 
 /// The list `bytes` hold: an empty one is never written, so does not read.
 fn listed<T: Decode>(bytes: &[u8]) -> Option<Vec<T>> {
@@ -472,6 +578,44 @@ mod test {
         assert!(!merged.hidden, "a field not named stays");
         assert_eq!(merged.with(&theirs, Card::ALL), theirs);
         assert_eq!(meta.clone().carded(meta.card()), meta);
+    }
+
+    #[test]
+    fn what_is_known_of_a_work_is_shared_and_goes_before_what_its_file_says() {
+        let meta = Meta {
+            author: Some("nietzsche_f".into()),
+            ..Meta::new("The Antichrist".into(), Stamp(1))
+        };
+        assert_eq!(meta.by(), ["nietzsche_f"]);
+        let mut found = meta.card();
+        found.work.authors = vec!["Friedrich Nietzsche".into()];
+        found.work.date = "1895".into();
+        assert_eq!(meta.card().differs(&found), Card::WORK);
+        let known = meta.clone().carded(found.clone());
+        assert_eq!(known.by(), ["Friedrich Nietzsche"]);
+        assert_eq!(
+            known
+                .copy("Again".into(), Stamp(2))
+                .work,
+            found.work
+        );
+        assert_eq!(open::<Meta>(&seal(&known)), Ok(known));
+        let before = {
+            let mut w = Writer::new();
+            w.str("The Antichrist");
+            w.put(&Stamp(1));
+            w.put(&false);
+            w.put(&false);
+            w.put(&None::<Last>);
+            w.ext();
+            w.finish()
+        };
+        assert_eq!(
+            whole::<Card>(&before),
+            Ok(meta.card()),
+            "as it was"
+        );
+        assert_eq!(bytes(&meta.card()), before);
     }
 
     #[test]

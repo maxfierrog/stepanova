@@ -48,6 +48,7 @@ use crate::meta::Last;
 use crate::meta::Meta;
 use crate::meta::Root;
 use crate::meta::Synced;
+use crate::meta::Work;
 use crate::path::Extractor;
 use crate::path::Path;
 use crate::path::Quote;
@@ -380,6 +381,7 @@ fn meta() -> impl Strategy<Value = Meta> {
                         hidden: !hidden,
                         locked,
                         last,
+                        work: known(b),
                     },
                     mints,
                 });
@@ -389,6 +391,7 @@ fn meta() -> impl Strategy<Value = Meta> {
                 Meta {
                     root: roots[a.rem_euclid(4) as usize],
                     home: homes[b.rem_euclid(3) as usize],
+                    work: known(a),
                     created: Stamp(a),
                     opened: Stamp(b),
                     synced,
@@ -404,6 +407,20 @@ fn meta() -> impl Strategy<Value = Meta> {
                 }
             },
         )
+}
+
+/// Something known of a work, or nothing, as `n` has it.
+fn known(n: i64) -> Work {
+    let some = |of: i64| (n.rem_euclid(of) != 0).then(|| format!("{n}"));
+    Work {
+        publisher: some(2).unwrap_or_default(),
+        language: some(3).unwrap_or_default(),
+        about: some(5).unwrap_or_default(),
+        authors: some(2).into_iter().collect(),
+        date: some(3).unwrap_or_default(),
+        tags: some(5).into_iter().collect(),
+        ..Work::default()
+    }
 }
 
 fn profile() -> impl Strategy<Value = Profile> {

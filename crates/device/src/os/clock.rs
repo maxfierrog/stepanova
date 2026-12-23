@@ -102,6 +102,28 @@ pub(crate) fn day(at: Stamp) -> String {
     format!("{} {month} {}", moment.day, moment.year)
 }
 
+/// The date `written` as "2017-06-12", as "12 Jun 2017", or as "2017-06",
+/// as "Jun 2017"; any other as it is.
+pub(crate) fn spelled(written: &str) -> String {
+    let parts: Option<Vec<usize>> = written
+        .split('-')
+        .map(|part| part.parse().ok())
+        .collect();
+    let month = |n: usize| {
+        MONTHS
+            .get(n.checked_sub(1)?)
+            .copied()
+    };
+    let spelled = match parts.as_deref() {
+        Some([year, n, day]) => {
+            month(*n).map(|month| format!("{day} {month} {year}"))
+        },
+        Some([year, n]) => month(*n).map(|month| format!("{month} {year}")),
+        _ => None,
+    };
+    spelled.unwrap_or_else(|| written.to_owned())
+}
+
 /// The local day of `at`, as "2 Dec", with the year only when it is not
 /// this year's.
 pub(crate) fn brief(at: Stamp) -> String {

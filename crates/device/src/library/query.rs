@@ -4,11 +4,12 @@
 //! matched against catalog entries as they are typed. Matching ignores
 //! case and accents and tolerates a typo: every word of the text must
 //! match a word of the title, which it does if it begins it, or if it is
-//! within one edit of it (two for long words). Tokens narrow by field:
-//! title, type (PDF or note), date, location (all documents are on the
-//! device until there is a server), author, and tag (which no document has
-//! yet). A match reports the title's matched words, as character ranges, to
-//! underline, and what it cost, so the closest matches can come first.
+//! within one edit of it (two for long words), or a word of its authors or
+//! subjects. Tokens narrow by field: title, type (PDF or note), date (when
+//! it was made or opened, or the work appeared), location, author, and tag
+//! (what a work is about). A match reports the title's matched words, as
+//! character ranges, to underline, and what it cost, so the closest matches
+//! can come first.
 
 use std::ops::Range;
 
@@ -17,6 +18,7 @@ use stepanova_core::meta::Root;
 use strsim::osa_distance;
 
 use crate::library::about;
+use crate::os::clock::spelled;
 
 /* CONSTANTS */
 
@@ -169,7 +171,8 @@ impl Query {
     }
 
     /// How `meta` matches, if it does: every token narrows to it, and
-    /// every word of the text and title tokens matches a word of its title.
+    /// every word of the title tokens matches a word of its title, and of
+    /// the text, one of its title, its authors or its subjects.
     pub(crate) fn matches(&self, meta: &Meta) -> Option<Hit> {
         let narrowed = self
             .tokens
@@ -180,15 +183,33 @@ impl Query {
             return None;
         }
         let title = words(&fold(&meta.title));
-        let best = |word: &String| {
-            title
+        let around: Vec<String> = meta
+            .by()
+            .into_iter()
+            .chain(
+                meta.work
+                    .tags
+                    .iter()
+                    .map(String::as_str),
+            )
+            .flat_map(|text| words(&fold(text)))
+            .map(|(word, _)| word)
+            .collect();
+        let best = |(word, free): &(String, bool)| {
+            let titled = title
                 .iter()
                 .filter_map(|(candidate, range)| {
-                    Some((cost(word, candidate)?, range.clone()))
-                })
+                    Some((cost(word, candidate)?, Some(range.clone())))
+                });
+            let around = around
+                .iter()
+                .filter(|_| *free)
+                .filter_map(|candidate| Some((cost(word, candidate)?, None)));
+            titled
+                .chain(around)
                 .min_by_key(|(cost, _)| *cost)
         };
-        let found: Vec<(usize, Range<usize>)> = self
+        let found: Vec<(usize, Option<Range<usize>>)> = self
             .words()
             .iter()
             .map(best)
@@ -199,7 +220,7 @@ impl Query {
             .sum();
         let mut marks: Vec<Range<usize>> = found
             .into_iter()
-            .map(|(_, range)| range)
+            .filter_map(|(_, range)| range)
             .collect();
         marks.sort_by_key(|range| range.start);
         marks.dedup();
@@ -210,15 +231,19 @@ impl Query {
 /* Utilities for Query */
 
 impl Query {
-    /// The folded words to find in titles: the text's and title tokens'.
-    fn words(&self) -> Vec<String> {
+    /// The folded words to find, title tokens' and the text's, each with
+    /// whether it is the text's, and so may be found beside the title.
+    fn words(&self) -> Vec<(String, bool)> {
         self.tokens
             .iter()
             .filter(|t| t.field == Field::Title)
-            .map(|t| t.value.as_str())
-            .chain([self.text.as_str()])
-            .flat_map(|text| words(&fold(text)))
-            .map(|(word, _)| word)
+            .map(|t| (t.value.as_str(), false))
+            .chain([(self.text.as_str(), true)])
+            .flat_map(|(text, free)| {
+                words(&fold(text))
+                    .into_iter()
+                    .map(move |(word, _)| (word, free))
+            })
             .collect()
     }
 }
@@ -233,13 +258,16 @@ fn narrows(token: &Token, meta: &Meta) -> bool {
             root => has(root.name()),
         },
         Field::Location => has(about::home(meta)),
-        Field::Date => has(&about::dates(meta)),
+        Field::Date => {
+            has(&about::dates(meta)) || has(&spelled(&meta.work.date))
+        },
         Field::Title => has(&meta.title),
-        Field::Author => meta
-            .author
-            .as_deref()
-            .is_some_and(has),
-        Field::Tag => false,
+        Field::Author => meta.by().into_iter().any(has),
+        Field::Tag => meta
+            .work
+            .tags
+            .iter()
+            .any(|tag| has(tag)),
     }
 }
 
@@ -308,6 +336,7 @@ fn plain(c: char) -> char {
 mod test {
     use super::*;
 
+    use stepanova_core::meta::Work;
     use stepanova_core::version::Stamp;
 
     fn meta(title: &str, count: Option<u32>) -> Meta {
@@ -419,6 +448,46 @@ mod test {
             ..book
         };
         assert!(author.matches(&book).is_some());
+    }
+
+    #[test]
+    fn a_work_is_found_by_who_wrote_it_and_what_it_is_about() {
+        let mut book = meta("Twilight of the Idols", Some(90));
+        assert!(
+            query("nietzsche")
+                .matches(&book)
+                .is_none()
+        );
+        book.work = Work {
+            authors: vec!["Friedrich Nietzsche".into()],
+            tags: vec!["Moral philosophy".into()],
+            date: "1889-01-24".into(),
+            ..Work::default()
+        };
+        let marks = query("nietzche idols")
+            .matches(&book)
+            .unwrap()
+            .marks;
+        assert_eq!(
+            (marks.len(), marks[0].start),
+            (1, 16),
+            "the title's"
+        );
+        assert!(
+            query("philos")
+                .matches(&book)
+                .is_some()
+        );
+        let narrowed = |field, value: &str| {
+            let mut query = query("");
+            query.start(field);
+            query.line().push_str(value);
+            query.matches(&book).is_some()
+        };
+        assert!(narrowed(Field::Tag, "moral"));
+        assert!(narrowed(Field::Date, "jan 1889"));
+        assert!(narrowed(Field::Author, "friedrich"));
+        assert!(!narrowed(Field::Title, "nietzsche"));
     }
 
     #[test]

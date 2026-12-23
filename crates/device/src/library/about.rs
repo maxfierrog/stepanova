@@ -18,6 +18,7 @@ use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 
 use crate::os::clock::day;
+use crate::os::clock::spelled;
 
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
@@ -36,12 +37,15 @@ use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
 use crate::ui::widget;
+use crate::ui::widget::wrap;
 
 /* CONSTANTS */
 
 const MARGIN: i32 = 60;
 const WIDTH: i32 = 1060;
 const HANG: i32 = 24;
+/// How many lines what a work is about takes at most.
+const ABOUT: usize = 7;
 /// How large the pencil after the title is.
 const PENCIL: i32 = 36;
 
@@ -224,16 +228,53 @@ fn place(size: (i32, i32), thumb: Area, lines: usize) -> Area {
     Area::sized(x, y, WIDTH, height)
 }
 
-/// What the card says of a document: its kind and size, then its dates.
+/// What the card says of a document: who wrote it, when it appeared and
+/// what else is known of the work, what it is about, and then its kind and
+/// size, and its dates.
 pub(crate) fn facts(meta: &Meta) -> Vec<String> {
+    let work = &meta.work;
+    let by = match &meta.by()[..] {
+        [] => String::new(),
+        by => format!("By {}", by.join(", ")),
+    };
+    let appeared = joined([
+        spelled(&work.date),
+        work.publisher.clone(),
+        work.language.clone(),
+    ]);
+    let known = [
+        (by, 2),
+        (appeared, 2),
+        (work.edition.clone(), 2),
+        (joined([work.id.clone(), bare(&work.source)]), 1),
+        (work.tags.join(", "), 2),
+        (work.about.clone(), ABOUT),
+    ];
     let kind = format!("{} · {}", kind(meta), home(meta));
-    let by = meta
-        .author
-        .as_ref()
-        .map(|author| format!("By {author}"));
-    by.into_iter()
+    known
+        .into_iter()
+        .flat_map(|(said, most)| wrap(&said, SMALL, WIDTH - 80, most))
         .chain([kind, dates(meta)])
         .collect()
+}
+
+/// What there is of `parts`, parted by middle dots.
+fn joined<const N: usize>(parts: [String; N]) -> String {
+    let some: Vec<String> = parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
+    some.join(" · ")
+}
+
+/// The web address `source` without what every one has.
+fn bare(source: &str) -> String {
+    let rest = source
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_start_matches("www.");
+    rest.trim_end_matches('/')
+        .to_owned()
 }
 
 /// Where a document's content is.
@@ -255,18 +296,18 @@ pub(crate) fn dates(meta: &Meta) -> String {
     )
 }
 
-/// A document in one line, for a list: its kind and size, and when it
-/// was made, or that its content is elsewhere.
+/// A document in one line, for a list: who wrote it, if anything says, its
+/// kind and size, and when it was made, or that its content is elsewhere.
 pub(crate) fn summary(meta: &Meta) -> String {
-    match meta.home {
-        Home::Device => {
-            let made = made(meta);
-            format!("{} · {made} {}", kind(meta), day(meta.created))
-        },
-        Home::Server | Home::Wanted => {
-            format!("{} · {}", kind(meta), home(meta))
-        },
-    }
+    let by = match &meta.by()[..] {
+        [one, _, _, ..] => format!("{one} and others"),
+        few => few.join(" and "),
+    };
+    let last = match meta.home {
+        Home::Device => format!("{} {}", made(meta), day(meta.created)),
+        Home::Server | Home::Wanted => home(meta).to_owned(),
+    };
+    joined([by, kind(meta), last])
 }
 
 /// How a document came to be: added, for a file, or created, for a note
@@ -321,6 +362,7 @@ mod test {
     use super::*;
 
     use crate::ui::geom::Point;
+    use stepanova_core::meta::Work;
     use stepanova_core::version::Stamp;
 
     fn about() -> About {
@@ -350,6 +392,45 @@ mod test {
         meta.author = Some("Friedrich Nietzsche".into());
         assert_eq!(facts(&meta)[0], "By Friedrich Nietzsche");
         assert_eq!(facts(&meta).len(), 3);
+        assert!(summary(&meta).starts_with("Friedrich Nietzsche · Note"));
+    }
+
+    #[test]
+    fn all_that_is_known_of_a_work_is_told_in_lines_that_fit() {
+        let known = Work {
+            source: "https://arxiv.org/pdf/1706.03762".into(),
+            authors: vec!["Ashish Vaswani".into(); 30],
+            tags: vec!["Attention".into(), "Translation".into()],
+            about: "A network of attention alone. ".repeat(60),
+            id: "arXiv 1706.03762".into(),
+            publisher: "NeurIPS".into(),
+            language: "English".into(),
+            date: "2017-06-12".into(),
+            edition: String::new(),
+        };
+        let mut meta = Meta::new("Attention".into(), Stamp(0));
+        meta.work = known;
+        let told = facts(&meta);
+        assert_eq!(told.len(), 2 + 1 + 1 + 1 + ABOUT + 2, "{told:?}");
+        assert!(told[1].ends_with('…'), "as many authors as fit");
+        assert_eq!(
+            told[2..5],
+            [
+                "12 Jun 2017 · NeurIPS · English",
+                "arXiv 1706.03762 · arxiv.org/pdf/1706.03762",
+                "Attention, Translation",
+            ]
+        );
+        assert!(
+            told.iter()
+                .all(|line| widget::measure(line, SMALL) < WIDTH - 64)
+        );
+        assert!(summary(&meta).starts_with("Ashish Vaswani and others · "));
+        let written = ["1895", "2017-06", "2017-13-01", "c. 380 BC", ""];
+        assert_eq!(
+            written.map(spelled),
+            ["1895", "Jun 2017", "2017-13-01", "c. 380 BC", ""]
+        );
     }
 
     #[test]

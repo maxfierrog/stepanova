@@ -146,6 +146,8 @@ Defined tags:
 | `Meta`    | 16  | `ROOT`   | `uint`: the root body's tag        |
 | `Meta`    | 18  | `HOME`   | `uint`: where its content is       |
 | `Meta`    | 20  | `AUTHOR` | `str`                              |
+| `Meta`    | 22  | `WORK`   | `Work`                             |
+| `Card`    | 2   | `KNOWN`  | `Work`                             |
 | `Profile` | 2   | `THUMBS` | one raw byte                       |
 | `Profile` | 4   | `OPEN`   | one raw byte                       |
 | `Profile` | 6   | `TIER`   | one raw byte                       |
@@ -198,7 +200,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 28. It is bumped by every change to any encoder, and
+`codec::REVISION` is 29. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -248,8 +250,10 @@ keep. The store's `FORMAT` line carries it.
 | 28       | EPUBs (`Body` 11, kind 12) and passages of their text       |
 |          | (`Selector` 2, kind 3); who wrote a document (`Meta`        |
 |          | `AUTHOR`)                                                   |
+| 29       | what is known of the work a document holds (`Work`, `Meta`  |
+|          | `WORK`, `Card` `KNOWN`)                                     |
 
-The device store opens revisions 1 to 27 unchanged (`READS` in
+The device store opens revisions 1 to 28 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -729,6 +733,7 @@ Other tags are dropped.
 | 16  | `ROOT`   | its kind is not the inferred  | root body tag, `uint`      |
 | 18  | `HOME`   | its content is not here       | `uint`, as below           |
 | 20  | `AUTHOR` | its file says who wrote it    | `str`                      |
+| 22  | `WORK`   | something is known of it      | `Work`                     |
 
 The `SYNCED` version count is a `uint32`: how many of the versions, oldest
 first, the server holds.
@@ -750,12 +755,13 @@ own, and never sent. 0, the content being on the device, is not written.
 Reading:
 
 - `HIDDEN` and `LOCKED` are set when present, whatever their value.
-- `COUNT`, `MINTS` and `LINKS` must read with no bytes left over. `LAST`
-  and `SYNCED` ignore bytes after their value.
+- `COUNT`, `MINTS` and `LINKS` must read with no bytes left over. `LAST`,
+  `SYNCED` and `WORK` ignore bytes after their value.
 - A `COUNT` or `LAST` value that does not read counts as absent, and the
   tag is dropped on rewrite.
-- A `MINTS`, `LINKS`, `SYNCED`, `HOME` or `AUTHOR` value that does not read
-  counts as absent, and the tag is kept on rewrite as an unknown tag.
+- A `MINTS`, `LINKS`, `SYNCED`, `HOME`, `AUTHOR` or `WORK` value that does
+  not read counts as absent, and the tag is kept on rewrite as an unknown
+  tag.
 - A `MINTS` list of no versions does not read.
 - While a `MINTS` tag is kept unread, the device adds no version to the
   entry, pushes none of its versions, and its store sweep removes nothing.
@@ -773,6 +779,29 @@ Page n must fit a `uint32`, else `Range`. For an EPUB, whose pages are only
 how it is set, n is instead the character the person was at, on the page the
 screen was at, and the origin is in the space of that page.
 
+### Work
+
+What is known of the work a document holds, besides its title: as the agent
+found out when it added the document, or was asked to since, or, for an EPUB
+filed on the server, who its file says wrote it. A part that is not known is
+empty.
+
+| Field     | Encoding | Notes                                             |
+| --------- | -------- | ------------------------------------------------- |
+| authors   | `[str]`  | in the order the work names them                  |
+| date      | `str`    | when it first appeared: `2017-06-12`, `2017-06`,  |
+|           |          | `1895`, or in words                               |
+| publisher | `str`    | or the journal, conference or archive it is in    |
+| edition   | `str`    | which edition or translation this is              |
+| language  | `str`    | in English                                        |
+| id        | `str`    | the number it is known by, and of which kind      |
+| source    | `str`    | the address it was had from                       |
+| about     | `str`    | what it says, in a few sentences                  |
+| tags      | `[str]`  | what it is about                                  |
+| ext       | `ext`    | no defined tags; dropped                          |
+
+The device shows `authors`, or while there are none, `AUTHOR`.
+
 ### Card
 
 What of an entry the device and the server share.
@@ -785,7 +814,10 @@ What of an entry the device and the server share.
 | locked   | `bool`   |                              |
 | has last | `bool`   |                              |
 | last     | `Last`   | present only if has last     |
-| ext      | `ext`    | no defined tags; dropped     |
+| ext      | `ext`    | tag below; others dropped    |
+
+Tag 2, `KNOWN`, holds the `Work`, and is written when any of it is known. It
+ignores bytes after its value, and one that does not read counts as absent.
 
 Card fields are named by bits of a `uint16`, which are not extension tags:
 
@@ -796,7 +828,8 @@ Card fields are named by bits of a `uint16`, which are not extension tags:
 | 4   | `LOCKED`  |
 | 8   | `LAST`    |
 | 16  | `CREATED` |
-| 31  | `ALL`     |
+| 32  | `WORK`    |
+| 63  | `ALL`     |
 
 ### Link
 
@@ -1012,16 +1045,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 28:
+revision, `blake3`, and a newline. At revision 29:
 
 ```
-stepanova-store 1 28 blake3
+stepanova-store 1 29 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-27 | rewritten for 28, then opens |
+| the line for a revision in `READS`, 1-28 | rewritten for 29, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 
@@ -1502,19 +1535,20 @@ put back to an earlier state, as from a backup: the device then counts
 nothing as acknowledged, reads the feed from the start and pushes every
 document, as it does for a server with a new identity.
 
-`wire::PROTOCOL` is (3, 5). Its newest protocol is bumped with each new
-request, response, item or refusal, and a side sends one only if the
-protocol both speak has it. Protocol 3 paired by a code sent, and protocol
-4 replaced it with one proved (`Pair`, `Grant`; response tags 9 and 10 are
-not used again). The server's device id is its identity: 16 random bytes it
-makes the first time it opens its directory and keeps there in a file
-`id`. Two hellos agree
-on the highest protocol in both ranges, if any; the device stops when
-there is none. The device keeps the protocol agreed for the requests that
-follow, and refuses itself, before sending, any request newer than it
-(`Request::since`), telling the person the server is too old for it.
-Every exchange starts with a hello, a pass's and each query's (pairing,
-a search, the tiers) alike.
+`wire::PROTOCOL` is (3, 6). Its newest protocol is bumped with each new
+request, response, item or refusal, and a side sends one only if the protocol
+both speak has it. Protocol 6 added no message but the `Work` in a `Card`,
+which older builds drop: a device that comes to speak it reads the feed again
+from the start, and so has what it dropped. Protocol 3 paired by a code sent,
+and protocol 4 replaced it with one proved (`Pair`, `Grant`; response tags 9
+and 10 are not used again). The server's device id is its identity: 16 random
+bytes it makes the first time it opens its directory and keeps there in a
+file `id`. Two hellos agree on the highest protocol in both ranges, if any;
+the device stops when there is none. The device keeps the protocol agreed for
+the requests that follow, and refuses itself, before sending, any request
+newer than it (`Request::since`), telling the person the server is too old
+for it. Every exchange starts with a hello, a pass's and each query's
+(pairing, a search, the tiers) alike.
 
 ### Exchanges
 

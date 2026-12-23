@@ -4,7 +4,7 @@
 //! as a new document: by its owner, a PDF titled by its file name and an
 //! EPUB as it titles itself, or by the agent. Devices pull them as they pull
 //! what another device wrote, so a server running meanwhile need not be
-//! told; who wrote a book they read in its file, as they count its words.
+//! told.
 
 use std::fs;
 use std::path::Path;
@@ -24,7 +24,9 @@ use stepanova_core::glyph::Pdf;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Work;
 use stepanova_core::objects::Objects;
 use stepanova_core::objects::identity;
 use stepanova_core::objects::random;
@@ -74,19 +76,25 @@ pub fn import(dir: &Path, path: &Path) -> Result<Filed> {
     });
     let objects = Objects::beside(&dir.join("objects"));
     let device = identity(&dir.join("id"))?;
-    let (doc, _) = file(&mut db, (&objects, device), &bytes, &title)?;
+    let known = (title.as_str(), Work::default());
+    let (doc, _) = file(&mut db, (&objects, device), &bytes, known)?;
     Ok((doc, title, author))
 }
 
 /// Files the PDF or EPUB in `bytes` as a new document titled `title`, in
 /// `db` and `objects`, as written by `device`: the document, and its head.
+/// `work` is what is known of the work it holds, but for who wrote it, if
+/// that is for its file to say.
 pub(crate) fn file(
     db: &mut Db,
     (objects, device): (&Objects, DeviceID),
     bytes: &[u8],
-    title: &str,
+    (title, mut work): (&str, Work),
 ) -> Result<(DocID, Hash)> {
-    let (root, ..) = read(bytes)?;
+    let (root, _, author) = read(bytes)?;
+    if work.authors.is_empty() {
+        work.authors.extend(author);
+    }
     let media = objects.put(bytes)?;
     let content = Doc::new(root(media));
     let head = Head {
@@ -99,7 +107,8 @@ pub(crate) fn file(
     let head = objects.put(&seal(&head))?;
     let doc = DocID::new(random()?);
     db.set(doc, head)?;
-    db.carded(doc, Meta::new(title.to_owned(), stamp()).card())?;
+    let card = Meta::new(title.to_owned(), stamp()).card();
+    db.carded(doc, Card { work, ..card })?;
     Ok((doc, head))
 }
 
@@ -209,11 +218,14 @@ mod test {
         let Response::Feed { items, .. } = feed else {
             panic!("{feed:?}");
         };
-        let Item::Head { head, .. } = items.items[0] else {
+        let [Item::Head { head, .. }, Item::Card { card, .. }] =
+            &items.items[..]
+        else {
             panic!("{items:?}");
         };
+        assert_eq!(card.work.authors, ["A. Writer"]);
         let objects = Objects::beside(&dir.path().join("objects"));
-        let content = version::doc(&objects, &head).unwrap();
+        let content = version::doc(&objects, head).unwrap();
         let Some(Body::Epub(epub)) = content.body(GlyphID::ROOT) else {
             panic!("no book");
         };

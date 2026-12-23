@@ -19,6 +19,8 @@ use stepanova_core::wire::Hit;
 
 use crate::library::search::Id;
 use crate::ui::geom::Area;
+use crate::ui::list;
+use crate::ui::list::Scroll;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
@@ -64,8 +66,8 @@ pub(crate) type Hits = Result<Vec<Hit>, String>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Content {
     pub(crate) hits: Option<Hits>,
+    pub(crate) scroll: Scroll,
     pub(crate) query: String,
-    pub(crate) skip: usize,
 }
 
 /* IMPLEMENTATIONS */
@@ -113,7 +115,10 @@ impl Content {
         };
         groups
             .iter()
-            .skip(self.skip)
+            .skip(
+                self.scroll
+                    .first(last(&groups, list)),
+            )
             .scan(y + 61, |top, (doc, found)| {
                 let at = *top;
                 *top += height(found.len());
@@ -125,31 +130,20 @@ impl Content {
             });
     }
 
-    /// Scrolls the results by `rows` documents, of those `catalog` holds,
-    /// no further than shows the last whole in `list`: whether they moved.
-    pub(crate) fn scroll(
+    /// Scrolls the results by a drag of so many pixels down over documents
+    /// as tall as `drag` says, of those `catalog` holds, no further than
+    /// shows the last whole in `list`: whether they moved.
+    pub(crate) fn drag(
         &mut self,
-        rows: i32,
+        drag: (i32, i32),
         catalog: &[(DocID, Meta)],
         list: Area,
     ) -> bool {
         let Some(Ok(hits)) = &self.hits else {
             return false;
         };
-        let heights: Vec<i32> = groups(hits, catalog)
-            .iter()
-            .map(|(_, found)| height(found.len()))
-            .collect();
-        let (_, top, _, bottom) = list.bounds().unwrap_or_default();
-        let room = bottom - top - 61;
-        let last = (0..heights.len())
-            .find(|&n| heights[n..].iter().sum::<i32>() <= room)
-            .unwrap_or(heights.len().saturating_sub(1));
-        let before = self.skip;
-        self.skip = before
-            .saturating_add_signed(rows as isize)
-            .min(last);
-        self.skip != before
+        let last = last(&groups(hits, catalog), list);
+        self.scroll.drag(drag, last)
     }
 }
 
@@ -234,6 +228,16 @@ fn groups(hits: &[Hit], catalog: &[(DocID, Meta)]) -> Vec<(DocID, Vec<usize>)> {
                 groups
             },
         )
+}
+
+/// The first of the last screenful of `groups` in `list`.
+fn last(groups: &[(DocID, Vec<usize>)], list: Area) -> usize {
+    let heights: Vec<i32> = groups
+        .iter()
+        .map(|(_, found)| height(found.len()))
+        .collect();
+    let (_, top, _, bottom) = list.bounds().unwrap_or_default();
+    list::last(&heights, bottom - top - 61)
 }
 
 /// "N matches in M documents".
@@ -429,7 +433,7 @@ mod test {
         let mut content = Content {
             hits: Some(Ok(hits)),
             query: "outer".into(),
-            skip: 0,
+            scroll: Scroll::default(),
         };
         let list = Area::sized(24, 372, 1572, 1648);
         let drawn = |content: &Content| {
@@ -448,14 +452,20 @@ mod test {
             first.find(Id::Hit(33)).is_none(),
             "the last not yet"
         );
-        assert!(content.scroll(100, &catalog, list), "scrolled");
+        assert!(
+            content.drag((-100, 1), &catalog, list),
+            "scrolled"
+        );
         assert!(
             drawn(&content)
                 .find(Id::Hit(33))
                 .is_some(),
             "the last"
         );
-        assert!(!content.scroll(1, &catalog, list), "no further");
+        assert!(
+            !content.drag((-1, 1), &catalog, list),
+            "no further"
+        );
     }
 
     #[test]

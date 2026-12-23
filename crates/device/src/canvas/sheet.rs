@@ -65,6 +65,7 @@ use crate::canvas::panels::Paging;
 use crate::canvas::panels::Rubber;
 use crate::canvas::paper::Paper;
 use crate::canvas::quote;
+use crate::canvas::reading::Reading;
 use crate::canvas::selection::Act;
 use crate::canvas::selection::Kind;
 use crate::canvas::selection::Offer;
@@ -93,6 +94,7 @@ use crate::reader::worker::Done;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::ink::Shape;
+use crate::ui::list::Scroll;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::viewport::Viewport;
@@ -121,8 +123,8 @@ const UNDER: i32 = 40;
 pub(super) enum Card {
     Destinations(Destinations),
     Versions(Versions),
-    /// The outline, from its first entry shown, once scrolled.
-    Outline(Option<usize>),
+    /// The outline, and how far it is scrolled.
+    Outline(Scroll),
     /// How an EPUB is set.
     Type,
 }
@@ -298,28 +300,15 @@ impl Sheet {
                 versions.drag(dy, size, &self.timeline());
                 Some(Card::Versions(versions))
             },
-            Some(Card::Outline(first)) => {
-                Some(Card::Outline(self.scrolled(first, dy, size)))
+            Some(Card::Outline(mut scroll)) => {
+                let book = self.paper.book();
+                let entries = book.map_or(&[][..], Reading::contents);
+                outline::drag(&mut scroll, entries, (dy, size));
+                Some(Card::Outline(scroll))
             },
             other => other,
         };
         self.card = card;
-    }
-
-    /// The outline's first entry shown after a drag of `dy` pixels down on
-    /// a `size` screen, from `first`.
-    fn scrolled(
-        &self,
-        first: Option<usize>,
-        dy: i32,
-        size: (i32, i32),
-    ) -> Option<usize> {
-        let Some(reading) = self.paper.book() else {
-            return first;
-        };
-        let page = reading.current(&self.note.view());
-        let read = (reading.contents(), page);
-        Some(outline::scrolled(read, size, (first, dy)))
     }
 
     /// What fingers moving from `from` to `to` would do, on a `size` screen,
@@ -1013,9 +1002,8 @@ impl Sheet {
             .map_or(&[][..], |region| &region.arrivals);
         let to = match id {
             destinations::Id::Row(n) => arrivals.get(n).map(reach),
-            destinations::Id::Previous | destinations::Id::Next => {
-                let next = id == destinations::Id::Next;
-                card.turn(next, arrivals.len());
+            destinations::Id::Turn(page) => {
+                card.page = page;
                 return Outcome::Drawn(None);
             },
             destinations::Id::Card => return Outcome::Drawn(None),

@@ -492,32 +492,35 @@ where
     scene.target(id, Area::sized(at.0, at.1, PREVIEW.0, BELOW + 36));
 }
 
-/// Adds the pager for page `page` of `pages`, centred on `at`, the top of
-/// its row: the way back, "page / pages", the way on, each greyed at its
-/// end. The words are widget `id`, the ways `ways`.
+/// Adds the pager for page `page` of `pages`, if there are more than one,
+/// centred on `at`, the top of its row: the way back, "page / pages", the
+/// way on, each greyed at its end. The words are widget `id`, and the way
+/// to a page is widget `turn` of it.
 pub(crate) fn pager<I>(
     scene: &mut Scene<I>,
-    (id, ways): (I, [I; 2]),
+    (id, turn): (I, impl Fn(usize) -> I),
     (x, top): (i32, i32),
     (page, pages): (usize, usize),
 ) where
     I: Copy + Eq + Hash,
 {
+    if pages < 2 {
+        return;
+    }
     let label = format!("{} / {pages}", page + 1);
     let (wide, y) = (measure(&label, CAPTION), top + 16);
     let words = Area::sized(x - wide / 2, y, wide, ARROW);
     let look = Look::label(&label, CAPTION, TEXT_PRIMARY, Align::Start);
     scene.push(id, words, look);
-    let [back, next] = ways;
     [
         (
-            back,
+            turn(page.saturating_sub(1)),
             Icon::Left,
             x - wide / 2 - 40 - ARROW,
             page > 0,
         ),
         (
-            next,
+            turn(page + 1),
             Icon::Right,
             x + wide / 2 + 40,
             page + 1 < pages,
@@ -1200,13 +1203,6 @@ pub(crate) fn cover<I>(
     }
     scene.push(id, page, ring(LINE_STRONG, 1.0, 0.0));
     scene.target(id, area);
-}
-
-/// The rows of `height` pixels a drag of `dy` pixels down scrolls a list:
-/// as many as it nearly covers, at least one, down the list if it went up.
-pub(crate) fn rows(dy: i32, height: i32) -> i32 {
-    let rows = ((dy.abs() + height / 2) / height).max(1);
-    if dy < 0 { rows } else { -rows }
 }
 
 /// The end of `text` that fits in `room` pixels in `kind`, after an

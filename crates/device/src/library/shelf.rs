@@ -73,6 +73,7 @@ use crate::settings::panes::Idle;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
+use crate::ui::list;
 use crate::ui::paint::Class;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
@@ -578,9 +579,8 @@ impl Shelf {
             return Outcome::Drawn(moved.then_some(page(size)));
         }
         if self.screen == 0 {
-            let rows = widget::rows(dy, search::RESULT);
             self.search
-                .scroll(rows, self.catalog.recent(), size);
+                .scroll(dy, self.catalog.recent(), size);
             return Outcome::Drawn(None);
         }
         let area = self.scroll(from, dy, size);
@@ -633,7 +633,7 @@ impl Shelf {
         let count = self.stock(plot.section).len();
         let (columns, _) = grid.fits;
         let before = self.first(plot, count);
-        let rows = widget::rows(dy, grid.step);
+        let rows = list::rows(dy, grid.step);
         let top = before / columns;
         let skip = top.saturating_add_signed(rows as isize) * columns;
         let (spot, area) = (plot.spot, plot.area);

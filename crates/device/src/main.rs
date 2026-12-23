@@ -128,6 +128,7 @@ mod ui {
     pub(crate) mod icon;
     pub(crate) mod ink;
     pub(crate) mod keyboard;
+    pub(crate) mod list;
     pub(crate) mod layout;
     pub(crate) mod paint;
     pub(crate) mod pixels;

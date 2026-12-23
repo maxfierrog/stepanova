@@ -11,6 +11,7 @@ use std::hash::Hash;
 use stepanova_core::link::Key;
 
 use crate::ui::geom::Area;
+use crate::ui::list;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY_STRONG;
 use crate::ui::token::CAPTION;
@@ -36,10 +37,8 @@ const RULE: i32 = 2;
 pub(crate) enum Id {
     /// The destination at this place, newest first.
     Row(usize),
-    /// The pager's way to the page before.
-    Previous,
-    /// The pager's way to the page after.
-    Next,
+    /// A page, to turn to.
+    Turn(usize),
     /// Everything outside the card.
     Outside,
     /// The card itself.
@@ -52,8 +51,8 @@ pub(crate) enum Id {
 /// lists, and the page on view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Destinations {
+    pub(crate) page: usize,
     pub(crate) key: Key,
-    page: usize,
 }
 
 /// A destination as the card shows it.
@@ -73,17 +72,6 @@ impl Destinations {
         Self { key, page: 0 }
     }
 
-    /// Shows the page after, if `next`, or before, of `count` destinations.
-    pub(crate) fn turn(&mut self, next: bool, count: usize) {
-        let last = count
-            .div_ceil(PAGE)
-            .saturating_sub(1);
-        self.page = match next {
-            true => (self.page + 1).min(last),
-            false => self.page.saturating_sub(1),
-        };
-    }
-
     /// Adds the card listing `rows` on a `size` screen, its top right
     /// under the tab whose bottom right is at `tab`, raised as far as it
     /// must be to stay on the screen.
@@ -94,20 +82,11 @@ impl Destinations {
         tab: (i32, i32),
         rows: &[Row],
     ) {
-        let pages = rows.len().div_ceil(PAGE);
-        let page = self
-            .page
-            .min(pages.saturating_sub(1));
-        let shown: Vec<(usize, &Row)> = rows
-            .iter()
-            .enumerate()
-            .skip(page * PAGE)
-            .take(PAGE)
-            .collect();
+        let (shown, (page, pages)) = list::leaf(rows, PAGE, self.page);
         let paged = pages > 1;
         let wide = shown
             .iter()
-            .map(|(_, row)| {
+            .map(|row| {
                 let title = widget::measure(&row.title, BODY_STRONG);
                 title.max(widget::measure(&row.line, CAPTION))
             })
@@ -126,21 +105,21 @@ impl Destinations {
         shown
             .iter()
             .enumerate()
-            .for_each(|(k, (n, row))| {
-                let top = y + PAD + k as i32 * (ROW + RULE);
-                if k > 0 {
+            .for_each(|(n, row)| {
+                let top = y + PAD + n as i32 * (ROW + RULE);
+                if n > 0 {
                     let rule = Area::sized(x, top - RULE, width, RULE);
                     widget::divider(scene, Id::Card, rule);
                 }
-                line(scene, Id::Row(*n), (x, top, width), row);
+                let id = Id::Row(page * PAGE + n);
+                line(scene, id, (x, top, width), row);
             });
         if paged {
             let top = y + PAD + count * ROW + (count - 1) * RULE;
             let rule = Area::sized(x, top, width, RULE);
             widget::divider(scene, Id::Card, rule);
             let at = (x + width / 2, top + RULE);
-            let ways = [Id::Previous, Id::Next].map(Id::from);
-            let ids = (Id::Card, ways);
+            let ids = (Id::Card, Id::Turn);
             widget::pager(scene, ids, at, (page, pages));
         }
     }
@@ -211,13 +190,13 @@ mod test {
         assert!(scene.find(Id::Row(4)).is_some());
         assert!(scene.find(Id::Row(5)).is_none(), "five a page");
         assert!(
-            scene.find(Id::Previous).is_none(),
+            scene.find(Id::Turn(0)).is_none(),
             "nothing before"
         );
-        card.turn(true, rows.len());
+        card.page = 1;
         let scene = view(&card);
         assert!(scene.find(Id::Row(6)).is_some());
-        assert!(scene.find(Id::Next).is_none(), "nothing after");
+        assert!(scene.find(Id::Turn(2)).is_none(), "nothing after");
     }
 
     #[test]
@@ -235,9 +214,29 @@ mod test {
             .find(Id::Row(4))
             .expect("the fifth row");
         let next = scene
-            .find(Id::Next)
+            .find(Id::Turn(1))
             .expect("the pager");
         assert!(last.y < 2160, "the fifth row is at y {}", last.y);
         assert!(next.y < 2160, "the pager is at y {}", next.y);
+    }
+
+    #[test]
+    fn the_way_back_is_from_the_page_shown_once_destinations_went() {
+        let mut card = Destinations::new(Key {
+            sel: Hash::of(b"sel"),
+            doc: DocID::new([1; 16]),
+            leaf: GlyphID::ROOT,
+        });
+        card.page = 2;
+        let mut scene: Scene<Id> = Scene::new();
+        card.view(&mut scene, (1620, 2160), (1200, 600), &rows(6));
+        assert!(
+            scene.find(Id::Row(5)).is_some(),
+            "the last there is"
+        );
+        assert!(
+            scene.find(Id::Turn(0)).is_some(),
+            "and the way back"
+        );
     }
 }

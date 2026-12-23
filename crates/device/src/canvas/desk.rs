@@ -904,8 +904,11 @@ impl Desk {
             },
             panels::Id::Contents => {
                 let reading = self.sheet.paper.book()?;
-                if !reading.contents().is_empty() {
-                    self.sheet.card = Some(Card::Outline(None));
+                let page = reading.current(&self.sheet.note.view());
+                let read = (reading.contents(), page);
+                if !read.0.is_empty() {
+                    let scroll = outline::opened(read, size);
+                    self.sheet.card = Some(Card::Outline(scroll));
                 }
                 None
             },
@@ -1090,10 +1093,10 @@ impl Desk {
                 let timeline = self.sheet.timeline();
                 scene.nest(|scene| overlay.view(scene, size, &timeline));
             },
-            (Some(Card::Outline(first)), Some(reading)) => {
+            (Some(Card::Outline(scroll)), Some(reading)) => {
                 let page = reading.current(&self.sheet.note.view());
                 let entries = reading.contents();
-                let shown = (entries, page, *first);
+                let shown = (entries, page, *scroll);
                 scene.nest(|scene| outline::view(scene, size, title, shown));
             },
             (Some(Card::Destinations(card)), _) => {
@@ -1999,6 +2002,7 @@ pub(crate) mod test {
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
+    use crate::ui::list::Scroll;
     use crate::ui::pixels::BLACK;
     use crate::ui::snap;
     use crate::ui::token::GROUND;
@@ -2247,7 +2251,7 @@ pub(crate) mod test {
                 .map(|(_, c)| c)
         };
         assert_eq!(class(&mut desk, &jobs[0]), Some(Class::Page));
-        desk.sheet.card = Some(Card::Outline(None));
+        desk.sheet.card = Some(Card::Outline(Scroll::default()));
         assert_eq!(
             class(&mut desk, &jobs[1]),
             Some(Class::Ui),
@@ -2956,7 +2960,7 @@ pub(crate) mod test {
     fn the_outline_stays_open_for_taps_on_its_card() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = reading();
-        desk.sheet.card = Some(Card::Outline(None));
+        desk.sheet.card = Some(Card::Outline(Scroll::default()));
         desk.tap(Id::Outline(outline::Id::Card), &ports, SIZE);
         let open =
             |desk: &Desk| matches!(desk.sheet.card, Some(Card::Outline(_)));

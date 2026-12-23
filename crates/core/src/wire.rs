@@ -36,6 +36,7 @@ use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
 use crate::codec::bytes;
+use crate::codec::knows;
 use crate::codec::record;
 use crate::codec::tagged;
 use crate::codec::whole;
@@ -722,9 +723,9 @@ impl Item {
     /// The item `bytes` hold, and nothing more; none if its tag is one this
     /// build does not know, whatever follows the tag.
     pub fn read(bytes: &[u8]) -> Result<Option<Item>> {
-        match Reader::new(bytes).uint()? {
-            0..=3 | 5 | 6 => whole(bytes).map(Some),
-            _ => Ok(None),
+        match knows::<Item>(Reader::new(bytes).uint()?) {
+            true => whole(bytes).map(Some),
+            false => Ok(None),
         }
     }
 }
@@ -1377,62 +1378,45 @@ mod test {
             written, pinned,
             "what a peer of another build reads"
         );
-        let kinds: BTreeSet<u8> = messages.iter().map(kind).collect();
+        let requests = messages
+            .iter()
+            .filter_map(|message| match message {
+                Message::Request(request) => Some(bytes(request)),
+                Message::Response(..) => None,
+            });
+        let responses = messages
+            .iter()
+            .filter_map(|message| match message {
+                Message::Response(response, _) => Some(bytes(response)),
+                Message::Request(_) => None,
+            });
         assert_eq!(
-            kinds,
-            (0..KINDS).collect(),
-            "every kind is listed"
+            tags(requests),
+            kinds::<Request>(),
+            "every request"
         );
+        assert_eq!(
+            tags(responses),
+            kinds::<Response>(),
+            "every response"
+        );
+    }
+
+    /// What each of `encoded` is tagged with.
+    fn tags(encoded: impl Iterator<Item = Vec<u8>>) -> BTreeSet<u64> {
+        encoded
+            .map(|bytes| Reader::new(&bytes).uint().unwrap())
+            .collect()
+    }
+
+    /// The tags of the kinds of `T`.
+    fn kinds<T: Decode>() -> BTreeSet<u64> {
+        (0..64)
+            .filter(|tag| knows::<T>(*tag))
+            .collect()
     }
 
     /// Each message of the round trip, encoded, in hex, one per line. A line
     /// changes only with the protocol: a peer of another build reads these.
     const PINNED: &str = include_str!("../tests/messages.txt");
-
-    /// How many kinds of message there are.
-    const KINDS: u8 = 32;
-
-    /// The kind of `message`, numbered over requests and then responses.
-    /// Every kind is named, so a new one fails to compile here until it
-    /// is numbered, and the round trip then fails until it is listed.
-    fn kind(message: &Message) -> u8 {
-        match message {
-            Message::Request(request) => match request {
-                Request::Versions { .. } => 29,
-                Request::Commit { .. } => 2,
-                Request::Tiers { .. } => 10,
-                Request::Feed(..) => 3,
-                Request::Card { .. } => 5,
-                Request::Mint { .. } => 6,
-                Request::Pair { .. } => 12,
-                Request::Move { .. } => 28,
-                Request::Search(_) => 11,
-                Request::Delete(_) => 4,
-                Request::Cancel(_) => 9,
-                Request::Hello(_) => 0,
-                Request::Have(_) => 1,
-                Request::Doing(_) => 22,
-                Request::News(_) => 26,
-                Request::Agent => 23,
-                Request::Ask(_) => 7,
-                Request::Pose { .. } => 31,
-            },
-            Message::Response(response, _) => match response {
-                Response::Conflict { .. } => 16,
-                Response::Refused { .. } => 18,
-                Response::Versions(_) => 30,
-                Response::Feed { .. } => 17,
-                Response::Missing(_) => 14,
-                Response::Ack { .. } => 15,
-                Response::Tiers(_) => 20,
-                Response::Hello(_) => 13,
-                Response::Grant { .. } => 8,
-                Response::Doing { .. } => 24,
-                Response::News { .. } => 27,
-                Response::Agent(_) => 25,
-                Response::Hits(_) => 21,
-                Response::Job(_) => 19,
-            },
-        }
-    }
 }

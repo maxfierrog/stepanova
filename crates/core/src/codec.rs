@@ -234,6 +234,11 @@ pub fn whole<T: Decode>(bytes: &[u8]) -> Result<T> {
     Ok(value)
 }
 
+/// Whether one of the kinds of `T` is tagged `tag`.
+pub fn knows<T: Decode>(tag: u64) -> bool {
+    !matches!(whole::<T>(&bytes(&tag)), Err(Error::Range))
+}
+
 /// The sealed bytes of `value`: kind, schema, then the body.
 pub fn seal<T: Object>(value: &T) -> Vec<u8> {
     let mut w = Writer::new();

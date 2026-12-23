@@ -581,7 +581,8 @@ fn profile() -> impl Strategy<Value = Profile> {
         .prop_map(|(boost, step, on)| Lamp { boost, step, on });
     let cut = (1..40u32, any::<bool>(), 0..1000u16);
     let sizes = [Size::Medium, Size::Small, Size::Large];
-    let read = (0..3usize, any::<u16>()).prop_map(move |(n, k)| (sizes[n], k));
+    let read = (0..3usize, any::<u16>(), any::<u16>())
+        .prop_map(move |(n, known, spent)| (sizes[n], known, spent));
     let zone = (
         ".{0,12}",
         any::<bool>(),
@@ -617,6 +618,7 @@ fn profile() -> impl Strategy<Value = Profile> {
                 },
                 pages: pages(&zone.4),
                 knows: zone.6.1,
+                spent: zone.6.2,
                 zone: zone.0,
                 presets: made.0,
                 layouts: made.1,

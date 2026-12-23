@@ -576,7 +576,13 @@ mod test {
         assert_eq!(other.presets.len(), 1, "the same one");
         assert_eq!(other.presets[0].panels[0].items, [8]);
         assert!(told(&other).contains("- \"Reading\": [{"));
-        assert_eq!(so(&other, &gone).unwrap(), start);
+        let after = so(&other, &gone).unwrap();
+        assert_eq!(after.presets, []);
+        let again = so(&after, &given(&["Pen"])).unwrap();
+        assert_eq!(
+            again.presets[0].id, 2,
+            "the first may still be meant"
+        );
     }
 
     #[test]

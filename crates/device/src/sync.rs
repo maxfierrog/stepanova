@@ -637,9 +637,10 @@ impl Mirror {
     /// Settles what the server, which says `there` of `doc`, still counts as
     /// having taken of it, once the device starts over. What it lists as
     /// deleted was so after what the device last had it take, if the device
-    /// is `lost`, and goes from there too; otherwise it may have come back
-    /// since, and is sent again, unless its content is not here to send.
-    /// Its entry is a version of the server's still if that has it.
+    /// is `lost` and the server has that, and goes from there too; otherwise
+    /// it may have come back since, and is sent again, unless its content is
+    /// not here to send. Its entry is a version of the server's still if
+    /// that has it.
     fn settled(
         &self,
         doc: DocID,
@@ -647,17 +648,19 @@ impl Mirror {
         lost: bool,
     ) -> Result<()> {
         let gone = there.is_some_and(|there| there.deleted);
+        let names = self
+            .names(doc)?
+            .unwrap_or_default();
+        let head: Vec<Hash> = names.head.into_iter().collect();
         if gone
-            && (lost
+            && (lost && self.missing(head)?.is_empty()
                 || self
                     .away([doc].into())?
                     .contains(&doc))
         {
             return Ok(());
         }
-        let held = self
-            .names(doc)?
-            .and_then(|names| names.held);
+        let held = names.held;
         let latest = there.and_then(|there| there.entry);
         let still = match (held, latest) {
             (Some(held), Some(latest)) => {

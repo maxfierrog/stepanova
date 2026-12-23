@@ -145,13 +145,14 @@ struct Pair {
 
 /// Two tablets and a server that live through whatever `dice` bring, and
 /// what is known of them: what each file written took the place of, on the
-/// tablet it was written, and each title given, over which, but for those
-/// given while a tablet was adrift, not having synced since the server was
-/// put back, as then nothing says which is newer; the files that need not be kept, deleted by
-/// someone who had seen them or lost with an earlier state put back; and
-/// what was done, to tell by if anything fails.
+/// tablet it was written, and each title a document was given another
+/// over, but for those given while a tablet was adrift, not having synced
+/// since it or the server was put back, as then nothing says which is
+/// newer, and for those of a document then deleted; the files that need not be kept,
+/// deleted by someone who had seen them or lost with an earlier state put
+/// back; and what was done, to tell by if anything fails.
 struct World {
-    titles: HashMap<String, String>,
+    titles: HashSet<(DocID, String)>,
     adrift: BTreeSet<usize>,
     over: HashMap<Hash, Hash>,
     written: HashSet<Hash>,
@@ -780,7 +781,7 @@ impl World {
         Self {
             dice: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
             written: HashSet::new(),
-            titles: HashMap::new(),
+            titles: HashSet::new(),
             adrift: BTreeSet::new(),
             over: HashMap::new(),
             spent: HashSet::new(),
@@ -855,7 +856,7 @@ impl World {
         self.titles.extend(
             before
                 .filter(|_| self.adrift.is_empty())
-                .map(|before| (title.clone(), before)),
+                .map(|before| (doc, before)),
         );
         self.tablets[n].title(doc, &title);
         self.note(n, format!("titles {doc} {title}"));
@@ -867,10 +868,14 @@ impl World {
         self.note(n, format!("names a version of {doc}: {message}"));
     }
 
+    /// Has tablet `n` delete `doc`, and with it any title it had there:
+    /// written in elsewhere, it comes back as it is known there.
     fn delete(&mut self, n: usize, doc: DocID) {
         let seen = self.tablets[n].shows(doc);
         let seen = self.line(seen);
         self.spent.extend(seen);
+        self.titles
+            .retain(|(titled, _)| *titled != doc);
         self.tablets[n].delete(doc);
         self.note(n, format!("deletes {doc}"));
     }
@@ -944,6 +949,7 @@ impl World {
     fn restore(&mut self, n: usize) {
         self.reopen(n, returned);
         self.note(n, "is put back".into());
+        self.adrift.insert(n);
         self.forgive();
     }
 
@@ -1061,13 +1067,12 @@ impl World {
 impl World {
     /// Checks that no document has a title another was given over.
     fn named(&self) {
-        let old: HashSet<&String> = self.titles.values().collect();
-        let stale: Vec<String> = self
+        let stale: Vec<(DocID, String)> = self
             .tablets
             .iter()
-            .flat_map(|tablet| tablet.docs().into_values())
-            .map(|meta| meta.title)
-            .filter(|title| old.contains(title))
+            .flat_map(|tablet| tablet.docs())
+            .map(|(doc, meta)| (doc, meta.title))
+            .filter(|titled| self.titles.contains(titled))
             .collect();
         assert!(stale.is_empty(), "given over: {stale:?}");
     }
@@ -1369,6 +1374,26 @@ fn a_title_stands_though_the_server_went_back_before_it() {
     pair.far.stopped(returned);
     pair.agree();
     assert_eq!(pair.titled().as_deref(), Some("Changed"));
+}
+
+#[test]
+fn what_a_deletion_never_saw_is_kept_though_the_tablet_lost_its_place() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    let kept = pair
+        .far
+        .root
+        .with_extension("kept");
+    pair.far
+        .stopped(|root| copied(root, &kept));
+    one.write(pair.doc, b"since");
+    assert!(one.synced());
+    pair.far.stopped(returned);
+    two.delete(pair.doc);
+    assert!(two.synced());
+    one.lose();
+    pair.agree();
+    assert_eq!(pair.shown(), holds(b"since", "Shared"));
 }
 
 #[test]

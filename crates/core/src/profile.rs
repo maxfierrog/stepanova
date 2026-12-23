@@ -51,6 +51,7 @@ const SLEEPS: u16 = 28;
 const PAGES: u16 = 30;
 const ANSWERS: u16 = 32;
 const KNOWS: u16 = 34;
+const SPENT: u16 = 36;
 
 /// How many minutes left alone the tablet goes to sleep after, unless the
 /// person says otherwise.
@@ -131,6 +132,9 @@ pub struct Profile {
     /// arrangements were last brought up to what it has; 0 if that was
     /// before revision 28.
     pub knows: u16,
+    /// The highest id a preset ever had, still there or not; 0 if none had
+    /// one, or not since revision 30.
+    pub spent: u16,
     /// Tags this build does not know, kept as they were.
     pub ext: Ext,
 }
@@ -288,7 +292,7 @@ impl Encode for Profile {
             Size::Small => Some(vec![0]),
             Size::Large => Some(vec![2]),
         };
-        let knows = self.knows;
+        let (knows, spent) = (self.knows, self.spent);
         let Settings {
             thumbs,
             open,
@@ -329,6 +333,10 @@ impl Encode for Profile {
             (
                 KNOWS,
                 (knows != 0).then(|| knows.to_le_bytes().to_vec()),
+            ),
+            (
+                SPENT,
+                (spent != 0).then(|| spent.to_le_bytes().to_vec()),
             ),
         ]
         .into_iter()
@@ -393,13 +401,15 @@ impl Decode for Profile {
             clock,
             hand,
         };
-        let knows = match ext.get(KNOWS) {
+        let number = |tag| match ext.get(tag) {
             Some([low, high]) => u16::from_le_bytes([*low, *high]),
             _ => 0,
         };
+        let (knows, spent) = (number(KNOWS), number(SPENT));
         let ext = ext
             .without(ANSWERS)
             .without(KNOWS)
+            .without(SPENT)
             .without(THUMBS)
             .without(OPEN)
             .without(TIER)
@@ -426,6 +436,7 @@ impl Decode for Profile {
             pages: pages.or(lone).unwrap_or_default(),
             uses: uses.into_iter().collect(),
             knows,
+            spent,
             zone,
             ext,
         })

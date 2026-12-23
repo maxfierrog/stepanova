@@ -172,6 +172,7 @@ impl Profile {
             },
             Piece::Preset(id, Some(preset)) => self.seat(id, preset),
             Piece::Preset(id, None) => {
+                self.spent = self.spent.max(id);
                 self.presets
                     .retain(|preset| preset.id != id);
             },
@@ -221,21 +222,22 @@ impl Profile {
             .collect()
     }
 
-    /// An id for a new preset: the first none has and no document still
-    /// means one gone by, if there is one left.
+    /// An id for a new preset, if there is one left: one that none ever
+    /// had, as versions, bubbles and documents may still mean one gone by
+    /// its id.
     pub fn vacant(&self) -> Option<u16> {
-        (1..=u16::MAX).find(|id| {
-            self.presets
-                .iter()
-                .map(|preset| preset.id)
-                .chain(self.uses.values().copied())
-                .all(|taken| taken != *id)
-        })
+        self.presets
+            .iter()
+            .map(|preset| preset.id)
+            .chain(self.uses.values().copied())
+            .fold(self.spent, u16::max)
+            .checked_add(1)
     }
 
     /// Puts `preset` in place of the one with `id`, or else where that
     /// belongs among them, in the order of their ids.
     fn seat(&mut self, id: u16, preset: Preset) {
+        self.spent = self.spent.max(id);
         let preset = Preset { id, ..preset };
         let place = self
             .presets
@@ -436,6 +438,7 @@ mod test {
             presets: vec![preset(1, "Reading"), preset(4, "Drawing")],
             uses: BTreeMap::from([(DocID::new([1; 16]), 4)]),
             zone: "America/New_York".into(),
+            spent: 4,
             ..Profile::default()
         };
         [
@@ -494,6 +497,18 @@ mod test {
             .rev()
             .for_each(|change| after.put(change.before));
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn a_new_preset_never_has_the_id_of_one_gone() {
+        let mut profile = full();
+        assert_eq!(profile.vacant(), Some(5));
+        profile.put(Piece::Uses(BTreeMap::new()));
+        profile.put(Piece::Preset(4, None));
+        assert_eq!(profile.vacant(), Some(5), "4 may still be meant");
+        assert_eq!(Profile::default().vacant(), Some(1));
+        profile.spent = u16::MAX;
+        assert_eq!(profile.vacant(), None);
     }
 
     #[test]

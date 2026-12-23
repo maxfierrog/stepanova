@@ -856,6 +856,65 @@ fn wave(class: Class, palette: Palette) -> (Mode, Content) {
 mod test {
     use super::*;
 
+    use std::sync::mpsc::channel;
+
+    /// A screen no engine shows, what it tells the app, and how long the pen
+    /// has been at it.
+    struct Slate {
+        heard: Receiver<Report>,
+        screen: Screen,
+        time: Duration,
+    }
+
+    impl Slate {
+        fn new() -> Self {
+            let (app, heard) = channel();
+            Self {
+                screen: Screen::new(Display::idle(PANEL), app),
+                time: Duration::ZERO,
+                heard,
+            }
+        }
+
+        /// Does `cmd`, as the screen's loop does.
+        fn told(&mut self, cmd: Cmd) {
+            let _ = self.screen.apply(cmd);
+            self.screen.dirty = Area::default();
+        }
+
+        /// Has the app paint `area` white, with `holes` ink keeps out of.
+        fn frame(&mut self, area: Area, holes: Vec<Area>) {
+            let strips = vec![Strip::new(area, Class::Page)];
+            self.told(Cmd::Frame { strips, holes });
+        }
+
+        /// The pen `down` or not at `x`, 300 down.
+        fn pen(&mut self, x: i32, down: bool) {
+            self.time += Duration::from_millis(5);
+            self.screen.pen(Sample {
+                pressure: if down { 2000 } else { 0 },
+                time: self.time,
+                touching: down,
+                eraser: false,
+                y: 300,
+                x,
+            });
+            self.screen.dirty = Area::default();
+        }
+
+        /// How many pixels of the panel are inked.
+        fn inked(&mut self) -> usize {
+            let area = self.screen.display.screen();
+            self.screen
+                .display
+                .pixels()
+                .copy(area)
+                .iter()
+                .filter(|pixel| **pixel != WHITE)
+                .count()
+        }
+    }
+
     #[test]
     fn an_outline_leaves_what_it_passed_over_as_it_was() {
         let screen = Area::sized(0, 0, 40, 40);
@@ -926,5 +985,75 @@ mod test {
         assert_eq!(wave(Class::Page, Palette::Mono).0, Mode::Content);
         let color = wave(Class::Ui, Palette::Color);
         assert_eq!(color, (Mode::Content, Content::Color));
+    }
+
+    #[test]
+    fn a_frame_keeps_wet_ink_until_it_is_retired() {
+        let mut slate = Slate::new();
+        let all = Area::sized(0, 0, PANEL.0, PANEL.1);
+        slate.pen(300, true);
+        slate.pen(400, true);
+        slate.frame(all, Vec::new());
+        assert!(slate.inked() > 0, "under the pen");
+        slate.pen(400, false);
+        slate.frame(all, Vec::new());
+        assert!(slate.inked() > 0, "until the app has it");
+        let seq = slate
+            .heard
+            .try_iter()
+            .find_map(|report| match report {
+                Report::Stroke(seq, _) => Some(seq),
+                _ => None,
+            });
+        slate.told(Cmd::Retire(seq.expect("the stroke")));
+        assert!(slate.screen.pending.is_empty());
+        slate.frame(all, Vec::new());
+        assert_eq!(slate.inked(), 0);
+    }
+
+    #[test]
+    fn a_stroke_is_told_where_the_view_and_the_leaf_say() {
+        let mut slate = Slate::new();
+        let view = Viewport::default().shift(0, 700);
+        slate.told(Cmd::Viewport(view));
+        slate.told(Cmd::Leaf(7));
+        slate.pen(300, true);
+        slate.pen(400, true);
+        slate.pen(400, false);
+        let told: Vec<Report> = slate.heard.try_iter().collect();
+        assert!(matches!(told[0], Report::Down(7)));
+        let Report::Stroke(_, stroke) = &told[1] else {
+            panic!("a stroke");
+        };
+        let first = stroke.spots().next().unwrap().at;
+        let gap = view
+            .px(first)
+            .gap(Point::new(300, 300));
+        assert!(gap < 2.0, "{gap}");
+    }
+
+    #[test]
+    fn turning_ends_the_stroke_and_turns_what_ink_keeps_off() {
+        let mut slate = Slate::new();
+        let hole = Area::sized(0, 0, 200, 200);
+        slate.frame(hole, vec![hole]);
+        slate.pen(300, true);
+        slate.pen(400, true);
+        slate.told(Cmd::Turn(Facing::Right));
+        let kept = slate
+            .heard
+            .try_iter()
+            .any(|report| matches!(report, Report::Stroke(..)));
+        assert!(kept, "what was written");
+        assert_eq!(
+            slate.screen.walls,
+            [Facing::Right.area(hole, PANEL)]
+        );
+        slate.pen(500, true);
+        assert_eq!(
+            slate.screen.contact,
+            Contact::Tap,
+            "until it lifts"
+        );
     }
 }

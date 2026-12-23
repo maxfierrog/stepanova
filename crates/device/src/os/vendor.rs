@@ -221,6 +221,37 @@ impl Engine {
     }
 }
 
+#[cfg(test)]
+impl Engine {
+    /// An engine that shows nothing, over a framebuffer of `size` pixels
+    /// kept until the process ends, for tests of what is drawn into it.
+    pub(crate) fn idle((width, height): (i32, i32)) -> Self {
+        unsafe extern "C" fn swap(
+            _: *mut c_void,
+            _: Rect,
+            _: c_int,
+            _: c_int,
+        ) -> c_ulong {
+            1
+        }
+        unsafe extern "C" fn events(_: c_int, _: c_int) {}
+        let (width, height) = (width as usize, height as usize);
+        let pixels = Box::leak(vec![0u32; width * height].into_boxed_slice());
+        let buffer = Buffer {
+            pixels: pixels.as_mut_ptr().cast(),
+            stride: width * 4,
+            height,
+            width,
+        };
+        Self {
+            instance: null_mut(),
+            swap: Swap::Plain(swap),
+            events,
+            buffer,
+        }
+    }
+}
+
 impl Rect {
     /// Builds a rectangle from its origin and size.
     pub(crate) fn new(x: i32, y: i32, w: i32, h: i32) -> Self {

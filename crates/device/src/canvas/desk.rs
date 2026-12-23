@@ -1304,6 +1304,11 @@ impl Desk {
         }
     }
 
+    /// A note that cannot be saved, if there is one.
+    pub(crate) fn unkept(&self) -> Option<DocID> {
+        self.unsaved.keys().next().copied()
+    }
+
     /// Whether the open note cannot be saved.
     fn unsaved(&self) -> bool {
         self.doc()

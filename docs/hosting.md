@@ -124,22 +124,25 @@ runs in the system's sandbox. It and the commands it runs:
 
 - write only in the session's own folder, `agent/<session>/work` in the
   library's folder, and in a folder of the question's own, removed after;
-- cannot read the library's folder, your home folder, or your keychains;
+- cannot read the library's folder, your home folder, or your keychains,
+  and open no terminal;
 - reach no network but the server, which passes on its requests to Claude,
   so the API key never leaves the server, and fetches pages for it, from
   public addresses alone;
 - load none of your own Claude Code settings, memory, hooks or plugins.
 
-Its tools add to the library and never delete, change or unpair. What the
-sandbox does not stop is a tricked model putting words it has read into a
-web search or a page's address.
+Its tools add to the library and never delete, change or unpair. It is told
+to ask you before it adds anything; the server itself only holds it to ten
+documents a question. What the sandbox does not stop is a tricked model
+putting words it has read into a web search or a page's address.
 
 Each question is held to `--question-dollars` (1), `--question-minutes`
 (10) and `--question-turns` (40 requests to the model): near them, it is
-told to answer with what it has. `--daily-tokens` holds for the day. Every
-request reads the question so far again, which counts in full toward the
-day's tokens though it costs a tenth or less, so Claude Code needs a higher
-limit than direct questions do.
+told to answer with what it has. One whose code takes more than 6 GB of
+memory, 4 GB of disk or 256 processes is ended. `--daily-tokens` holds for
+the day. Every request reads the question so far again, which counts in
+full toward the day's tokens though it costs a tenth or less, so Claude
+Code needs a higher limit than direct questions do.
 
 `--unconfined` runs it with no sandbox, as the server's own user: it can
 then manage the machine, and so can whatever tricks it. No device can turn

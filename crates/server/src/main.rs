@@ -274,6 +274,7 @@ async fn main() -> Result<()> {
                         micros: (question_dollars.max(dollars) * 1e6) as u64,
                         time: Duration::from_secs(60 * minutes),
                         turns: question_turns.max(turns),
+                        ..Limits::default()
                     };
                     let claude = Claude::new(key, models, long_cache)?;
                     let claude = match api {

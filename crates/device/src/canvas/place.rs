@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use stepanova_core::epub::Setting;
 use stepanova_core::geom;
+use stepanova_core::glyph::GlyphID;
 use stepanova_core::meta::Last;
 use stepanova_core::meta::Root;
 use stepanova_core::path::Span;
@@ -17,6 +18,7 @@ use stepanova_core::path::Span;
 use crate::canvas::layout::Layout;
 use crate::canvas::pages::Pages;
 use crate::canvas::reading::Reading;
+use crate::ports::Part;
 use crate::ports::Ports;
 use crate::reader::edition::Edition;
 use crate::reader::edition::Spec;
@@ -137,6 +139,15 @@ impl Reading {
     pub(crate) fn read(&self, view: &Viewport) -> Option<Span> {
         let at = self.at(view);
         Some(self.edition()?.span(at..at + 1))
+    }
+
+    /// Place `at` as it stays, however the book is set: in an EPUB, a word or
+    /// so of it, and in a PDF, the page.
+    pub(crate) fn part(&self, at: u32) -> Part {
+        match self.edition() {
+            Some(edition) => Part::Passage(edition.span(at..at + 1)),
+            None => Part::Glyph(GlyphID::page(at)),
+        }
     }
 
     /// Takes the start of `span`, which the person marked, as their place in

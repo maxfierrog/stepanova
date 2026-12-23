@@ -61,6 +61,7 @@ use crate::canvas::focus::Focus;
 use crate::canvas::layout::Layout;
 use crate::canvas::preview;
 use crate::canvas::preview::screen;
+use crate::ports::Goal;
 use crate::ports::Ports;
 use crate::ui::flow::Flow;
 use crate::ui::flow::Lead;
@@ -802,7 +803,7 @@ impl Turns {
 
     /// The runs of the answers' text that lead to documents: where each
     /// lies in document space, line by line, and where it leads.
-    pub(crate) fn leads(&self) -> Vec<(Rect, DocID)> {
+    pub(crate) fn leads(&self) -> Vec<(Rect, Goal)> {
         self.bubbles
             .iter()
             .flat_map(|bubble| {
@@ -815,7 +816,8 @@ impl Turns {
                             .map(move |lead| (lead, at))
                     })
                     .map(|(lead, at)| {
-                        (self.spanned(bubble, (&lead, at)), lead.doc)
+                        let goal = Goal::Doc(lead.doc);
+                        (self.spanned(bubble, (&lead, at)), goal)
                     })
             })
             .collect()

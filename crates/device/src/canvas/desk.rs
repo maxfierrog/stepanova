@@ -95,6 +95,7 @@ use crate::overlay::versions::Ask;
 use crate::ports::Arrival;
 use crate::ports::Cmd;
 use crate::ports::Cue;
+use crate::ports::Goal;
 use crate::ports::Loaded;
 use crate::ports::Location;
 use crate::ports::Outcome;
@@ -182,8 +183,8 @@ pub(crate) enum Id {
     Back(GlyphID),
     /// The tab leading a region on to the links that lead to it.
     Forward(Key),
-    /// Words of an answer that lead to a document.
-    Lead(DocID),
+    /// Words that lead somewhere.
+    Lead(Goal),
     /// The card listing a region's destinations.
     Destinations(destinations::Id),
     /// The card an EPUB is set with.
@@ -434,10 +435,7 @@ impl Desk {
                 Outcome::Drawn(self.panel(again, ports, size))
             },
             Id::Destinations(id) => self.sheet.lead(id),
-            Id::Lead(to) => match self.sheet.cited(to) {
-                Some(title) => Outcome::Cited(to, title),
-                None => Outcome::Drawn(None),
-            },
+            Id::Lead(goal) => self.sheet.follow(goal),
             Id::Type(id) => {
                 self.sheet.dial(id);
                 Outcome::Drawn(None)
@@ -1048,8 +1046,8 @@ impl Desk {
         self.sheet
             .leads()
             .into_iter()
-            .for_each(|(area, doc)| {
-                scene.target(Id::Lead(doc), area.grow(NEAR));
+            .for_each(|(area, goal)| {
+                scene.target(Id::Lead(goal), area.grow(NEAR));
             });
         self.sheet
             .choices()

@@ -84,6 +84,7 @@ use crate::overlay::versions::Timeline;
 use crate::overlay::versions::Versions;
 use crate::ports::Arrival;
 use crate::ports::Cue;
+use crate::ports::Goal;
 use crate::ports::Loaded;
 use crate::ports::Location;
 use crate::ports::Minting;
@@ -1013,17 +1014,57 @@ impl Sheet {
         to.unwrap_or(Outcome::Drawn(None))
     }
 
-    /// The words of answers on view that lead to documents: where each run
-    /// shows, and where it leads.
-    pub(super) fn leads(&self) -> Vec<(Area, DocID)> {
-        let Paper::Session(turns) = self.beneath() else {
-            return Vec::new();
+    /// The words on view that lead somewhere: where each run shows, and where
+    /// it leads.
+    pub(super) fn leads(&self) -> Vec<(Area, Goal)> {
+        let view = self.note.view();
+        let leads = match self.beneath() {
+            Paper::Session(turns) => turns.leads(),
+            Paper::Book(reading) => reading.leads(&view),
+            Paper::Note(_) => Vec::new(),
         };
-        turns
-            .leads()
+        leads
             .into_iter()
-            .map(|(rect, doc)| (self.note.area(rect), doc))
+            .map(|(rect, goal)| (self.note.area(rect), goal))
             .collect()
+    }
+
+    /// Goes to `goal`, where words on view lead: nowhere if that is on the
+    /// page in focus already, as a note at its foot is.
+    pub(super) fn follow(&self, goal: Goal) -> Outcome {
+        let to = match goal {
+            Goal::Doc(to) => self
+                .cited(to)
+                .map(|title| Outcome::Cited(to, title)),
+            Goal::Place(at) => self
+                .spot(at)
+                .filter(|_| !self.focused(at))
+                .map(|to| Outcome::Open(to, None)),
+        };
+        to.unwrap_or(Outcome::Drawn(None))
+    }
+
+    /// Whether place `at` in the book on view is on the page in focus.
+    fn focused(&self, at: u32) -> bool {
+        self.beneath()
+            .book()
+            .is_some_and(|reading| {
+                let page = reading.current(&self.note.view());
+                reading.pages().book().leaf(at) == page
+            })
+    }
+
+    /// Place `at` in the book on view, in the version on view.
+    pub(super) fn spot(&self, at: u32) -> Option<Location> {
+        let reading = self.beneath().book()?;
+        Some(Location {
+            version: self
+                .viewing
+                .past()
+                .map(|past| past.head),
+            part: Some(reading.part(at)),
+            doc: self.doc()?,
+        })
     }
 
     /// Where a tap chooses which state of a control of which interactive
@@ -1077,7 +1118,7 @@ impl Sheet {
     }
 
     /// What the session on view calls the document `to` in an answer.
-    pub(super) fn cited(&self, to: DocID) -> Option<String> {
+    fn cited(&self, to: DocID) -> Option<String> {
         match self.beneath() {
             Paper::Session(turns) => turns.named(to, self.shown().doc()),
             _ => None,

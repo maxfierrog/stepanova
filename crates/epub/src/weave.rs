@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::mem;
+use std::ops::Range;
 
 use roxmltree::Node;
 use stepanova_core::path::Heading;
@@ -25,6 +26,7 @@ use crate::package::Target;
 use crate::package::resolve;
 use crate::text::Align;
 use crate::text::Kind;
+use crate::text::Lead;
 use crate::text::Length;
 use crate::text::Para;
 use crate::text::Run;
@@ -67,6 +69,7 @@ const LOST: &str = "This part of the book could not be read.";
 /// A book's text being woven: what is done, the paragraph that is open, and
 /// what the next one starts with.
 struct Weaver {
+    leads: Vec<(Range<u32>, Target)>,
     places: HashMap<Target, u32>,
     marker: Option<String>,
     sheet: Sheet,
@@ -97,8 +100,17 @@ pub(crate) fn weave(archive: &mut Archive, package: &Package) -> Text {
         .iter()
         .for_each(|file| weaver.file(archive, file, &mut sheets));
     let listed = package.contents(archive);
-    let mut text = weaver.text;
-    let heads = contents(listed, &weaver.places);
+    let (mut text, places) = (weaver.text, weaver.places);
+    let heads = contents(listed, &places);
+    let lead = |(chars, to)| {
+        let to = led(&to, &places)?;
+        Some(Lead { chars, to })
+    };
+    text.leads = weaver
+        .leads
+        .into_iter()
+        .filter_map(lead)
+        .collect();
     if heads
         .iter()
         .filter(|head| head.at.is_some())
@@ -115,14 +127,19 @@ fn contents(listed: Vec<Entry>, places: &HashMap<Target, u32>) -> Vec<Heading> {
     listed
         .into_iter()
         .map(|Entry { title, to, depth }| {
-            let whole = (to.0.clone(), None);
-            let at = places
-                .get(&to)
-                .or_else(|| places.get(&whole))
-                .copied();
+            let at = led(&to, places);
             Heading { title, at, depth }
         })
         .collect()
+}
+
+/// Where `places` says `to` is, or else its file.
+fn led(to: &Target, places: &HashMap<Target, u32>) -> Option<u32> {
+    let whole = || places.get(&(to.0.clone(), None));
+    places
+        .get(to)
+        .or_else(whole)
+        .copied()
 }
 
 impl Weaver {
@@ -130,6 +147,7 @@ impl Weaver {
     fn new() -> Self {
         Self {
             places: HashMap::new(),
+            leads: Vec::new(),
             sheet: Sheet::default(),
             text: Text::default(),
             file: String::new(),
@@ -181,7 +199,7 @@ impl Weaver {
     }
 
     /// Adds element `node`, which stands in `room`, `around` saying how what
-    /// holds it looks.
+    /// holds it looks. How the lines it is in are set, that alone says.
     fn node(&mut self, node: Node, around: &Props, room: Room) {
         let anchor = node.tag_name().name() == "a";
         self.place(node.attribute("id"));
@@ -191,13 +209,25 @@ impl Weaver {
         );
         self.path.push(tag(node));
         let style = node.attribute("style");
-        let look = self
+        let mut look = self
             .sheet
             .look(&self.path, around, style);
+        if look.display == Display::Inline {
+            (look.align, look.indent) = (around.align, around.indent);
+        }
+        let from = self.text.plain.len() as u32;
         match look.display {
             Display::Block | Display::Item => self.block(node, &look, room),
             Display::Inline | Display::Cell => self.part(node, &look, room),
             Display::None => {},
+        }
+        let chars = from..self.text.plain.len() as u32;
+        let href = node
+            .attribute("href")
+            .filter(|_| anchor && !chars.is_empty());
+        if let Some(href) = href {
+            let to = resolve(&self.file, href);
+            self.leads.push((chars, to));
         }
         self.path.pop();
     }

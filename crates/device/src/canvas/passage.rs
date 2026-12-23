@@ -345,6 +345,7 @@ mod test {
     use stepanova_core::color::Color;
     use stepanova_core::glyph::Doc;
     use stepanova_core::glyph::Stroke;
+    use stepanova_core::hash::DocID;
     use stepanova_core::hash::Hash;
     use stepanova_pdf::book::Bytes;
 
@@ -354,6 +355,7 @@ mod test {
     use crate::canvas::sheet::Entry;
     use crate::canvas::sheet::Viewing;
     use crate::overlay::outline;
+    use crate::ports::Outcome;
     use crate::reader::edition::Spec;
     use crate::reader::edition::test::counted;
     use crate::reader::edition::test::sought;
@@ -517,6 +519,47 @@ mod test {
         bind(&mut sheet, &tome, SIZE);
         let (at, _) = page(&sheet);
         assert_eq!(at - 1, edition(&sheet).leaf(two), "still at it");
+    }
+
+    #[test]
+    fn words_that_lead_to_the_page_on_view_lead_nowhere() {
+        let body = "<p>Rain<a href='#n'><sup>7</sup></a> falls.</p>\
+                    <p id='n'>7. It does.</p>";
+        let (mut sheet, _) = open(&[body]);
+        sheet.entry.doc = Some(DocID::new([7; 16]));
+        let [(_, goal)] = sheet.leads()[..] else {
+            panic!("one mark leads");
+        };
+        let stays = matches!(sheet.follow(goal), Outcome::Drawn(None));
+        assert!(stays, "nor is there a way back from it");
+    }
+
+    #[test]
+    fn a_tap_on_words_that_lead_in_the_book_goes_there() {
+        let body = format!(
+            "<p>Rain<a href='#n'><sup>7</sup></a> falls.</p>{}\
+             <p id='n'>7. It does.</p><p>{}</p>",
+            long(),
+            counted(900)
+        );
+        let (mut sheet, _) = open(&[&body]);
+        sheet.entry.doc = Some(DocID::new([7; 16]));
+        let leads = sheet.leads();
+        let [(area, goal)] = leads[..] else {
+            panic!("one mark leads: {leads:?}");
+        };
+        assert!(
+            area.bounds()
+                .is_some_and(|(x, ..)| x > 0)
+        );
+        let Outcome::Open(to, None) = sheet.follow(goal) else {
+            panic!("it goes nowhere");
+        };
+        assert!(sheet.seek(to.part.as_ref().unwrap(), SIZE));
+        let chars = sought(edition(&sheet), "7. It does.");
+        let (at, _) = page(&sheet);
+        assert_eq!(at - 1, edition(&sheet).leaf(chars.start));
+        assert!(at > 5 && sheet.leads().is_empty());
     }
 
     #[test]

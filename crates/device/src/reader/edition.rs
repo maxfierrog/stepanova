@@ -17,6 +17,7 @@ use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 
 use stepanova_core::epub::BOOK;
@@ -33,6 +34,7 @@ use stepanova_core::path::under;
 use stepanova_epub::plate;
 use stepanova_epub::text;
 use stepanova_epub::text::Case;
+use stepanova_epub::text::Lead;
 use stepanova_epub::text::READER;
 use stepanova_pdf::book::Bitmap;
 use stepanova_pdf::text::Layer;
@@ -48,6 +50,7 @@ use tiny_skia::Transform;
 use crate::reader::tome::Tome;
 use crate::ui::text::Face;
 use crate::ui::text::Sort;
+use crate::ui::token::TEXT_SECONDARY;
 
 /* CONSTANTS */
 
@@ -61,6 +64,8 @@ const LEAN: f32 = 0.2;
 /// highlight covers it.
 const ABOVE: f32 = 0.8;
 const BELOW: f32 = 0.24;
+/// How thick the line under words that lead elsewhere is, in pixels.
+const UNDER: f32 = 2.0;
 /// How many characters around a passage are kept with it.
 const CONTEXT: u32 = 32;
 
@@ -83,6 +88,10 @@ pub(crate) enum Held {
 /// room they take there.
 type Found = HashMap<Span, Vec<(usize, Rect)>>;
 
+/// Words that lead elsewhere: the room each line of them takes on a page, and
+/// the character it leads to.
+type Leads = Vec<(Rect, u32)>;
+
 /* API STRUCTURES */
 
 /// What a book is set for: its setting, and the screen it is read on.
@@ -96,6 +105,8 @@ pub(crate) struct Spec {
 pub(crate) struct Edition {
     /// What it was set for; none while it is not.
     spec: Option<Spec>,
+    /// Those of each page, looked for once.
+    leads: Vec<OnceLock<Leads>>,
     leaves: Vec<Leaf>,
     size: (i32, i32),
     looks: Vec<Look>,
@@ -209,6 +220,10 @@ impl Edition {
         let sides = [size.0.to_le_bytes(), size.1.to_le_bytes()].concat();
         let parts = [&tome.media().bytes()[..], &steps, &sides].concat();
         Self {
+            leads: leaves
+                .iter()
+                .map(|_| OnceLock::new())
+                .collect(),
             key: Hash::of(&parts),
             found: Mutex::default(),
             spec: Some(spec),
@@ -224,6 +239,7 @@ impl Edition {
         Self {
             leaves: vec![Leaf::default()],
             found: Mutex::default(),
+            leads: Vec::new(),
             looks: Vec::new(),
             key: tome.media(),
             spec: None,
@@ -418,6 +434,14 @@ impl Edition {
             .collect()
     }
 
+    /// The words of page `n` that lead elsewhere in the book.
+    pub(crate) fn leads(&self, n: usize) -> &[(Rect, u32)] {
+        let find = || self.led(&self.range(n), n);
+        self.leads
+            .get(n)
+            .map_or(&[], |leads| leads.get_or_init(find))
+    }
+
     /// The characters of page `n` from the first word with its middle in
     /// `shape`, in page space, to the last, if any has.
     pub(crate) fn within(&self, n: usize, shape: &Shape) -> Option<Range<u32>> {
@@ -486,6 +510,24 @@ impl Galley<'_> {
 /* Utilities for Edition */
 
 impl Edition {
+    /// As [`Edition::leads`], of page `n`, which holds `chars`.
+    fn led(&self, chars: &Range<u32>, n: usize) -> Leads {
+        let on = |lead: &&Lead| {
+            lead.chars.start < chars.end && chars.start < lead.chars.end
+        };
+        let leads = &self.tome.text().leads;
+        leads
+            .iter()
+            .filter(on)
+            .flat_map(|lead| {
+                let lines = self.lines(&lead.chars).into_iter();
+                lines.map(|(page, area)| (page, (area, lead.to)))
+            })
+            .filter(|(page, _)| *page == n)
+            .map(|(_, lead)| lead)
+            .collect()
+    }
+
     /// The words of page `n`, each with the room it takes, in page space.
     fn words(&self, n: usize) -> impl Iterator<Item = (&Word, Rect)> {
         self.leaves
@@ -656,6 +698,19 @@ impl Galley<'_> {
                 y - h < foot && y + 2.0 * h > top
             })
             .for_each(|row| self.row(&mut sheet, row, at));
+        let shade = TEXT_SECONDARY;
+        let mut grey = Paint::default();
+        grey.set_color_rgba8(shade, shade, shade, 255);
+        self.edition
+            .leads(n)
+            .iter()
+            .filter_map(|(area, _)| {
+                let (x, y) = (px(area.min.x), px(area.max.y));
+                Frame::from_xywh(x, y, px(area.max.x) - x, UNDER)
+            })
+            .for_each(|line| {
+                sheet.fill_rect(line, &grey, at, None);
+            });
         let pixels = sheet
             .data()
             .as_chunks::<4>()

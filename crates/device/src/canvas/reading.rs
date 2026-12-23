@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use stepanova_core::geom::Rect;
 use stepanova_core::meta::Last;
 use stepanova_core::path::Heading;
 
@@ -13,6 +14,7 @@ use crate::canvas::focus::Focus;
 use crate::canvas::layout::Layout;
 use crate::canvas::pages::Pages;
 use crate::canvas::place::Place;
+use crate::ports::Goal;
 use crate::ports::Ports;
 use crate::reader::volume::Volume;
 use crate::ui::geom::Area;
@@ -65,6 +67,23 @@ impl Reading {
     /// The outline, in reading order.
     pub(crate) fn contents(&self) -> &[Heading] {
         &self.contents
+    }
+
+    /// The words at `view` that lead elsewhere in the book: where each line
+    /// of them is, in document space, and the place it leads to.
+    pub(crate) fn leads(&self, view: &Viewport) -> Vec<(Rect, Goal)> {
+        let (page, layout) = (self.current(view), self.layout());
+        (page.saturating_sub(1)..=page + 1)
+            .filter(|n| *n < layout.len())
+            .flat_map(|n| {
+                let leads = self.pages.book().leads(n);
+                leads
+                    .iter()
+                    .map(move |(area, to)| {
+                        (area.moved(layout.corner(n)), Goal::Place(*to))
+                    })
+            })
+            .collect()
     }
 
     /// Where the person is in it, and where its pages sit.

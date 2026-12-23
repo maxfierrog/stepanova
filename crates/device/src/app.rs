@@ -2656,6 +2656,7 @@ mod test {
     use crate::os::wifi::Air;
     use crate::os::wifi::Lock;
     use crate::os::wifi::Network;
+    use crate::ports::Goal;
     use crate::ports::Input;
     use crate::reader::edition::test::counted;
     use crate::reader::setting::Dial;
@@ -5787,7 +5788,7 @@ mod test {
     fn words_of_an_answer_lead_to_a_document_and_back() {
         let (_dir, mut app, note) = answered();
         let session = app.desk.doc();
-        tap(&mut app, desk::Id::Lead(note));
+        tap(&mut app, desk::Id::Lead(Goal::Doc(note)));
         assert_eq!(app.desk.doc(), Some(note));
         tap(&mut app, desk::Id::Return);
         assert_eq!(app.desk.doc(), session);
@@ -5803,13 +5804,13 @@ mod test {
             .unwrap()
             .doc;
         act(&mut app, done);
-        assert!(shows(&app, desk::Id::Lead(note)));
+        assert!(shows(&app, desk::Id::Lead(Goal::Doc(note))));
         let past = (Hash::of(b"before the answer"), before);
         app.desk
             .recall(Some(past), app.size);
         app.scene = app.view();
         assert!(
-            !shows(&app, desk::Id::Lead(note)),
+            !shows(&app, desk::Id::Lead(Goal::Doc(note))),
             "no answer is there"
         );
     }
@@ -5820,7 +5821,7 @@ mod test {
         let session = app.desk.doc();
         let meta = app.shelf.filed(note).unwrap();
         app.shelf = Shelf::new(Vec::new());
-        tap(&mut app, desk::Id::Lead(note));
+        tap(&mut app, desk::Id::Lead(Goal::Doc(note)));
         assert_eq!(app.desk.doc(), session, "it is not here yet");
         assert!(shows(&app, awaited::Id::Stop));
         act(&mut app, Report::Filed(note, Box::new(meta)));
@@ -6294,7 +6295,7 @@ mod test {
         let (_dir, mut app, note) = answered();
         let meta = app.shelf.filed(note).unwrap();
         app.shelf = Shelf::new(Vec::new());
-        tap(&mut app, desk::Id::Lead(note));
+        tap(&mut app, desk::Id::Lead(Goal::Doc(note)));
         let from = find(&app, panels::Id::Tool(Tool::Highlighter)).unwrap();
         act(&mut app, Event::Press(from).into());
         act(&mut app, Report::Filed(note, Box::new(meta)));

@@ -102,6 +102,15 @@ impl Volume {
         }
     }
 
+    /// The words of page `n` that lead elsewhere in it: the room each line of
+    /// them takes, in page space, and the place it leads to.
+    pub(crate) fn leads(&self, n: usize) -> &[(Rect, u32)] {
+        match self {
+            Volume::Epub(edition) => edition.leads(n),
+            Volume::Pdf(_) => &[],
+        }
+    }
+
     /// The page place `at` is on: a character of an EPUB, or itself a page of
     /// a PDF.
     pub(crate) fn leaf(&self, at: u32) -> usize {

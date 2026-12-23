@@ -26,6 +26,7 @@ use stepanova_core::applet::Told;
 use stepanova_core::applet::Value;
 use stepanova_core::codec::bytes;
 use stepanova_core::codec::whole;
+use stepanova_core::config::Piece;
 use stepanova_core::entry::Fact;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
@@ -413,6 +414,7 @@ impl Composer<'_> {
         };
         let is = State {
             label: match &as_in(&self.now)[..] {
+                [Value::Config(Piece::Layout(_, Some(_)))] => "Yours".into(),
                 [value] => value.told(),
                 _ => "As it was".into(),
             },

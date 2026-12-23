@@ -1773,7 +1773,7 @@ mod test {
             .as_ref()
             .unwrap()
             .summary;
-        assert_eq!(says, "1 document tagged seas, untagged Lakes");
+        assert_eq!(says, "1 document tagged “seas”, untagged “Lakes”");
         shelf.choose(select::Id::Undo, &ports);
         assert_eq!(tags(&shelf), ["Lakes"]);
         let sent: Vec<Vec<Change>> = tasks

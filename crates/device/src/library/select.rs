@@ -243,7 +243,7 @@ impl Batch {
             .collect();
         match tags[..] {
             [] => None,
-            [tag] => Some(format!("{done} {tag}")),
+            [tag] => Some(format!("{done} \u{201c}{tag}\u{201d}")),
             _ => Some(format!("{done} with {} tags", tags.len())),
         }
     }
@@ -487,7 +487,7 @@ mod test {
         );
         assert_eq!(
             sel.batch().summary(2).as_deref(),
-            Some("2 documents tagged with 2 tags, untagged Seas")
+            Some("2 documents tagged with 2 tags, untagged “Seas”")
         );
     }
 

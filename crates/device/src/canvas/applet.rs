@@ -628,7 +628,7 @@ impl Setter<'_> {
             more => format!(" and {more} more"),
         };
         let of = (!titles.is_empty() || !more.is_empty())
-            .then(|| (format!("· {}{more}", titles.join(", ")), false));
+            .then(|| (format!("· {}{more}", titles.join("; ")), false));
         [(told.name.clone(), false)]
             .into_iter()
             .chain(says)
@@ -995,7 +995,7 @@ pub(super) mod test {
         let told = joined(&shown);
         assert_eq!(told.matches('→').count(), 1, "{told}");
         assert!(
-            told.ends_with("Part 5, Part 6 and 3 more"),
+            told.ends_with("Part 5; Part 6 and 3 more"),
             "{told}"
         );
     }

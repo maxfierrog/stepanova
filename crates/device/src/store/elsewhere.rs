@@ -79,7 +79,7 @@ impl Store {
     /// Has the latest checkpoint of `doc` follow `latest`, which the server
     /// holds, and which has something it lacks: what the document holds stays
     /// as it is, as the app may have it open.
-    pub(super) fn join(&mut self, doc: DocID, latest: Hash) -> Result<()> {
+    pub(crate) fn join(&mut self, doc: DocID, latest: Hash) -> Result<()> {
         let refs = self.refs(doc)?;
         let ours: Head = open(&self.objects.read(&refs.head)?)?;
         let joined = Head {
@@ -96,7 +96,7 @@ impl Store {
     /// Takes `doc` as deleted elsewhere: it goes from here too, its entry
     /// first, so that what is left of it if power is lost is no document.
     /// What is changed in its entry alone goes with it.
-    pub(super) fn cede(&mut self, doc: DocID) -> Result<Fate> {
+    pub(crate) fn cede(&mut self, doc: DocID) -> Result<Fate> {
         if !self.exists(doc) {
             return Ok(Fate::Gone);
         }

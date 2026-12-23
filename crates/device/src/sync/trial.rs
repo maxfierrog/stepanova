@@ -88,6 +88,7 @@ use crate::sync::test::copied;
 use crate::sync::test::hearing;
 use crate::sync::test::kept;
 use crate::sync::test::load;
+use crate::sync::test::made;
 use crate::sync::test::media;
 use crate::sync::test::object;
 use crate::sync::test::redrawn;
@@ -465,17 +466,14 @@ impl Tablet {
 
     /// The versions of `doc` the tablet knows by name.
     fn names(&self, doc: DocID) -> Names {
-        ask(&self.tasks, |reply| Task::Names(reply, doc))
-            .unwrap()
+        made(&self.tasks, move |store| store.names(doc))
             .flatten()
             .unwrap_or_default()
     }
 
     /// The documents that have something the server has yet to take.
     fn owes(&self) -> Vec<DocID> {
-        ask(&self.tasks, Task::Owed)
-            .unwrap()
-            .unwrap()
+        made(&self.tasks, |store| Ok(store.owed())).unwrap()
     }
 }
 

@@ -40,6 +40,7 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use anyhow::Context;
 use anyhow::Error;
 use anyhow::Result;
 use anyhow::anyhow;
@@ -101,7 +102,7 @@ use crate::store::backup::Pulled;
 use crate::store::backup::Trail;
 use crate::store::docs;
 use crate::store::docs::Gone;
-use crate::store::docs::Reply;
+use crate::store::docs::Store;
 use crate::store::docs::Task;
 use crate::store::elsewhere::Fate;
 use crate::store::entries::Draft;
@@ -449,7 +450,9 @@ impl Mirror {
     /// What to run first again, as the store says the last pass left off:
     /// the deletes left, with a pull, which takes up the pushes left too.
     fn resumed(&self) -> Option<BTreeSet<Command>> {
-        let (_, deletes) = self.ask(Task::Resume).ok()??;
+        let (_, deletes) = self
+            .ask(|store| Ok(store.resume()))
+            .ok()??;
         let first = deletes
             .into_iter()
             .map(Command::Delete)
@@ -470,7 +473,7 @@ impl Mirror {
             if self.stale() {
                 return;
             }
-            let Ok(listed) = self.ask(Task::Questions) else {
+            let Ok(listed) = self.ask(|store| store.questions()) else {
                 return;
             };
             let listed = listed.unwrap_or_default();
@@ -482,7 +485,7 @@ impl Mirror {
             let now = Instant::now();
             let next = pace.next(&tickets, now).min(pull);
             let wanted = self
-                .ask(Task::Wanted)
+                .ask(Store::wanted)
                 .ok()
                 .flatten();
             let awaited = wanted.is_some_and(|wanted| !wanted.is_empty());
@@ -621,17 +624,14 @@ impl Mirror {
     /// says what it was told. What the server has of each document tells
     /// what it still counts as having taken.
     fn anew(&self, lost: bool) -> Result<()> {
-        let docs = self
-            .ask(Task::Docs)?
-            .ok_or_else(|| anyhow!(UNREAD))?;
+        let docs = self.need(UNREAD, |store| Ok(store.ids()))?;
         if !docs.is_empty() {
             let (items, _) = self.news(None)?;
             let there = latest(items.items);
             docs.into_iter()
                 .try_for_each(|doc| self.settled(doc, there.get(&doc), lost))?;
         }
-        self.ask(Task::Doubt)?
-            .ok_or_else(|| anyhow!("The store cannot start over."))
+        self.need("The store cannot start over.", Store::doubt)
     }
 
     /// Settles what the server, which says `there` of `doc`, still counts as
@@ -669,22 +669,19 @@ impl Mirror {
             (Some(_), None) => false,
             (None, _) => lost,
         };
-        self.ask(|reply| Task::Unsync { reply, still, doc })?
-            .ok_or_else(|| anyhow!(UNKEPT))
+        self.need(UNKEPT, move |store| store.unsynced(doc, still))
     }
 
     /// How far the device follows the server's news.
     fn trail(&self) -> Result<Trail> {
-        let (trail, _) = self
-            .ask(Task::Resume)?
-            .ok_or_else(|| anyhow!("The store cannot say where it is."))?;
-        Ok(trail)
+        let why = "The store cannot say where it is.";
+        self.need(why, |store| Ok(store.trail()))
     }
 
     /// The documents that have something the server has yet to take.
     fn owed(&self) -> Result<Vec<DocID>> {
-        self.ask(Task::Owed)?
-            .ok_or_else(|| anyhow!("The store cannot say what it owes."))
+        let why = "The store cannot say what it owes.";
+        self.need(why, |store| Ok(store.owed()))
     }
 
     /// Tells the app the server said hello as one this build can talk to:
@@ -704,7 +701,7 @@ impl Mirror {
         if key.is_some() && key != self.pin.get() {
             self.pin.set(key);
             key.into_iter()
-                .for_each(|key| self.keep(Task::Pin(key)));
+                .for_each(|key| self.keep(move |store| store.pin(key)));
         }
     }
 
@@ -794,7 +791,7 @@ impl Mirror {
     /// refuses, or does not have, is wanted no longer.
     fn fetches(&self, left: &mut Left) -> Result<()> {
         let wanted = self
-            .ask(Task::Wanted)?
+            .ask(Store::wanted)?
             .unwrap_or_default();
         wanted
             .into_iter()
@@ -812,8 +809,7 @@ impl Mirror {
                                     .insert(Command::Fetch),
                             ),
                             false => {
-                                let wanted = false;
-                                self.keep(Task::Want { doc, wanted });
+                                self.keep(move |store| store.want(doc, false));
                             },
                         }
                         Err((told(&e), passing(&e)))
@@ -838,17 +834,13 @@ impl Mirror {
             if !worn || again(&e) != Some(Again::Never) {
                 return Err(e);
             }
-            self.keep(Task::Lost(doc));
+            self.keep(move |store| store.lose(doc));
             left.missed(doc, Some(told(&e)));
             return Ok(true);
         }
-        let landed = self.ask(|reply| Task::Land {
-            reply,
-            objects,
-            doc,
-        })?;
+        let landed = self.fetched(move |store| store.land(doc, &objects));
         left.missed(doc, haul.missed);
-        landed.ok_or_else(|| anyhow!(UNKEPT))
+        landed
     }
 
     /// Fetches into `haul` what of the document `wanted` is to come back.
@@ -872,7 +864,7 @@ impl Mirror {
     /// a question the server refuses for good is reported failed, saying
     /// why.
     fn questions(&self, pace: &mut Pace) -> Result<()> {
-        let Some(listed) = self.ask(Task::Questions)? else {
+        let Some(listed) = self.ask(|store| store.questions())? else {
             bail!("The store cannot list its questions.");
         };
         let due = pace.take(&listed.tickets(), Instant::now());
@@ -1022,13 +1014,9 @@ impl Mirror {
             .lacks(figures)?
             .into_iter()
             .map(|figure| self.remote.get(figure))
-            .collect::<Result<_>>()?;
-        self.ask(|reply| Task::Hold {
-            objects,
-            reply,
-            ticket,
-        })?
-        .ok_or_else(|| anyhow!("The store cannot hold the answer's figures."))
+            .collect::<Result<Vec<_>>>()?;
+        let why = "The store cannot hold the answer's figures.";
+        self.need(why, move |store| store.hold(ticket, &objects))
     }
 
     /// Takes back the question under `ticket`, dropping it from the store's
@@ -1043,7 +1031,7 @@ impl Mirror {
             Ok(other) => bail!("Unexpected answer: {other:?}"),
             Err(e) => return Err(e),
         }
-        self.keep(Task::Taken(ticket));
+        self.keep(move |store| store.taken(ticket));
         Ok(())
     }
 
@@ -1057,9 +1045,7 @@ impl Mirror {
     /// Returns whether there is more, once what it holds from elsewhere is
     /// followed.
     fn give(&self, doc: DocID) -> Result<bool> {
-        let outbox = self
-            .ask(|reply| Task::Outbox { reply, doc })?
-            .ok_or_else(|| anyhow!(UNREAD))?;
+        let outbox = self.need(UNREAD, move |store| store.outbox(doc))?;
         let Some(outbox) = outbox else {
             return Ok(false);
         };
@@ -1069,7 +1055,7 @@ impl Mirror {
         };
         let sent = self.send((doc, &outbox), &mut acked);
         acked.heard = self.remote.heard();
-        self.keep(Task::Pushed { acked, doc });
+        self.keep(move |store| store.pushed(doc, acked));
         sent
     }
 
@@ -1116,8 +1102,7 @@ impl Mirror {
                     let number = mint.number;
                     say!("sync: {doc}: {number} is nowhere now");
                     return self
-                        .ask(|reply| Task::Unname { reply, number, doc })?
-                        .ok_or_else(|| anyhow!(UNKEPT));
+                        .need(UNKEPT, move |store| store.unname(doc, number));
                 }
                 let mint = mint.clone();
                 taken(
@@ -1132,9 +1117,7 @@ impl Mirror {
 
     /// Has the store take the server as having nothing of `doc`.
     fn unsync(&self, doc: DocID) -> Result<()> {
-        let still = false;
-        self.ask(|reply| Task::Unsync { reply, still, doc })?
-            .ok_or_else(|| anyhow!(UNKEPT))
+        self.need(UNKEPT, move |store| store.unsynced(doc, false))
     }
 
     /// Has what the device has of `doc` follow `latest`, which the server
@@ -1160,13 +1143,12 @@ impl Mirror {
             say!("sync: {doc} was written elsewhere too, and both are kept");
             self.spare(doc, latest)?;
         }
-        self.ask(|reply| Task::Join { reply, latest, doc })?
-            .ok_or_else(|| anyhow!(UNKEPT))
+        self.need(UNKEPT, move |store| store.join(doc, latest))
     }
 
     /// The tree of checkpoint `head`, if the store holds that.
     fn tree(&self, head: Hash) -> Result<Option<Hash>> {
-        let held = self.ask(|reply| Task::Media { reply, media: head })?;
+        let held = self.ask(move |store| store.media(head))?;
         let checkpoint = held.and_then(|held| open::<Head>(&held).ok());
         Ok(checkpoint.map(|checkpoint| checkpoint.tree))
     }
@@ -1217,9 +1199,11 @@ impl Mirror {
     /// whether there was one.
     fn offer(&self, doc: DocID) -> Result<bool> {
         let line = Line::Entry(doc);
-        let draft = self
-            .ask(|reply| Task::Draft(reply, doc))?
-            .ok_or_else(|| anyhow!(UNREAD))?;
+        let draft = self.need(UNREAD, move |store| {
+            store
+                .draft(doc)
+                .with_context(|| format!("entry of {doc}"))
+        })?;
         let Some(Draft { objects, from, to }) = draft else {
             return Ok(false);
         };
@@ -1252,13 +1236,9 @@ impl Mirror {
             .remote
             .heard()
             .ok_or_else(|| anyhow!("The server did not say when."))?;
-        self.ask(|reply| Task::Entered {
-            reply,
-            heard,
-            doc,
-            to,
-        })?
-        .ok_or_else(|| anyhow!(UNKEPT))?;
+        self.need(UNKEPT, move |store| {
+            store.entered(doc, (to, heard))
+        })?;
         Ok(true)
     }
 
@@ -1276,7 +1256,7 @@ impl Mirror {
     /// Sends the server object `hash`, which the store holds.
     fn put(&self, hash: Hash) -> Result<()> {
         let bytes = self
-            .ask(|reply| Task::Media { reply, media: hash })?
+            .ask(move |store| store.media(hash))?
             .ok_or_else(|| anyhow!("{hash} cannot be read."))?;
         self.remote
             .put(hash, bytes.as_ref())
@@ -1288,7 +1268,7 @@ impl Mirror {
     /// holds all of it is the store to let go of that.
     fn audit(&self, left: &mut Left) -> Result<()> {
         let distant = self
-            .ask(Task::Distant)?
+            .ask(|store| Ok(store.distant()))?
             .unwrap_or_default();
         let hashes: BTreeSet<Hash> = distant
             .iter()
@@ -1322,7 +1302,7 @@ impl Mirror {
             false => return Ok(()),
         };
         match sent {
-            Ok(()) => self.keep(Task::Part(doc)),
+            Ok(()) => self.keep(move |store| store.part(doc)),
             Err(e) if fatal(&e) => return Err(e),
             Err(e) => left.missed(doc, Some(told(&e))),
         }
@@ -1376,13 +1356,10 @@ impl Mirror {
                 let objects = [head.tree, latest]
                     .into_iter()
                     .map(|hash| self.remote.get(hash))
-                    .collect::<Result<_>>()?;
-                self.ask(|reply| Task::Rejoin {
-                    objects,
-                    reply,
-                    latest,
-                })?
-                .ok_or_else(|| anyhow!(UNKEPT))?;
+                    .collect::<Result<Vec<_>>>()?;
+                self.need(UNKEPT, move |store| {
+                    store.rejoin(latest, &objects)
+                })?;
                 match self.parcel()? {
                     Some(parcel) => parcel,
                     None => return Ok(()),
@@ -1400,24 +1377,24 @@ impl Mirror {
             bail!("The server holds others: {done:?}.");
         }
         if let Some(heard) = self.remote.heard() {
-            self.keep(Task::Shifted(parcel.head, heard));
+            self.keep(move |store| store.shifted(parcel.head, heard));
         }
         Ok(())
     }
 
     /// What a push of how the tablet is set carries, if anything.
     fn parcel(&self) -> Result<Option<Parcel>> {
-        self.ask(Task::Parcel)?
-            .ok_or_else(|| anyhow!("The tablet cannot read how it is set."))
+        self.need(
+            "The tablet cannot read how it is set.",
+            Store::parcel,
+        )
     }
 
     /// Deletes `doc` on the server, if the store has it deleted here: one
     /// it could not delete is still there. What is deleted is named: if the
     /// server holds something of it from elsewhere, that comes back.
     fn remove(&self, doc: DocID) -> Result<()> {
-        let held = self
-            .ask(|reply| Task::Deletion(reply, doc))?
-            .ok_or_else(|| anyhow!(UNREAD))?;
+        let held = self.need(UNREAD, move |store| store.deletion(doc))?;
         let Some(held) = held else {
             say!("sync: {doc} is not deleted here");
             return Ok(());
@@ -1437,13 +1414,11 @@ impl Mirror {
         };
         if let Response::Conflict { .. } = answer {
             say!("sync: {doc} was written elsewhere, and comes back");
-            return self
-                .ask(|reply| Task::Regret(reply, doc))?
-                .ok_or_else(|| anyhow!(UNKEPT));
+            return self.need(UNKEPT, move |store| store.regret(doc));
         }
         taken(answer)?;
         if let Some(heard) = self.remote.heard() {
-            self.keep(Task::Forget(doc, heard));
+            self.keep(move |store| store.forget(doc, heard));
         }
         Ok(())
     }
@@ -1469,11 +1444,10 @@ impl Mirror {
         let Some(last) = last.filter(|last| Some(*last) != read) else {
             return Ok(());
         };
-        self.ask(|reply| Task::Hear { reply, last })?
-            .ok_or_else(|| anyhow!(UNKEPT))?;
+        self.need(UNKEPT, move |store| store.hear(last))?;
         self.changed(items, pace, left)?;
         if !left.waits {
-            self.keep(Task::Read(last));
+            self.keep(move |store| store.read(last));
         }
         Ok(())
     }
@@ -1500,7 +1474,7 @@ impl Mirror {
             self.aside(&mut rest, pace, left)?;
         }
         ran.into_iter()
-            .for_each(|asked| self.keep(Task::Ran(asked)));
+            .for_each(|asked| self.keep(move |store| store.ran(asked)));
         let unread = (unread > 0).then(|| anyhow!(NEWER));
         match rest.late.or(unread) {
             Some(e) => Err(e),
@@ -1597,10 +1571,7 @@ impl Mirror {
         if !here || !versions(&self.remote, line, None)?.is_empty() {
             return Ok(());
         }
-        let fate = self
-            .ask(|reply| Task::Cede(reply, doc))?
-            .ok_or_else(|| anyhow!(UNKEPT))?;
-        match fate {
+        match self.need(UNKEPT, move |store| store.cede(doc))? {
             Fate::Gone => self.tell(Report::Gone(doc)),
             Fate::Kept => return self.settle(Command::Push(doc), left),
             Fate::Open => left.waits = true,
@@ -1689,15 +1660,13 @@ impl Mirror {
     /// The versions of `doc` the device knows by name, if it has that
     /// document.
     fn names(&self, doc: DocID) -> Result<Option<Names>> {
-        self.ask(|reply| Task::Names(reply, doc))?
-            .ok_or_else(|| anyhow!(UNREAD))
+        self.need(UNREAD, move |store| store.names(doc))
     }
 
     /// Hands the store `pulled`, what the server holds of `doc`. Returns its
     /// entry, if that changed.
     fn merge(&self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
-        self.ask(|reply| Task::Pull { reply, pulled, doc })?
-            .ok_or_else(|| anyhow!(UNKEPT))
+        self.fetched(move |store| store.pull(doc, &pulled))
     }
 
     /// What the server holds of the entry of `doc`, unless the device has
@@ -1762,9 +1731,7 @@ impl Mirror {
 
     /// Nothing fetched yet.
     fn haul(&self) -> Result<Haul> {
-        let objects = self
-            .ask(Task::Objects)?
-            .ok_or_else(|| anyhow!(UNKEPT))?;
+        let objects = self.need(UNKEPT, |store| Ok(store.staging()))?;
         Ok(Haul {
             fetched: Fetched::new(),
             missed: None,
@@ -1777,8 +1744,7 @@ impl Mirror {
         if docs.is_empty() {
             return Ok(docs);
         }
-        self.ask(|reply| Task::Away { reply, docs })?
-            .ok_or_else(|| anyhow!(UNREAD))
+        self.need(UNREAD, move |store| Ok(store.away(&docs)))
     }
 
     /// Fetches the versions the device lacks that links stamp, of documents
@@ -1786,7 +1752,7 @@ impl Mirror {
     /// opening at them.
     fn strays(&self) -> Result<()> {
         let strays = self
-            .ask(Task::Strays)?
+            .ask(Store::strays)?
             .unwrap_or_default();
         if strays.is_empty() {
             return Ok(());
@@ -1794,8 +1760,7 @@ impl Mirror {
         let mut haul = self.haul()?;
         self.linked(strays, &mut haul)?;
         let objects = haul.fetched;
-        self.ask(|reply| Task::Adopt { reply, objects })?
-            .ok_or_else(|| anyhow!(UNKEPT))
+        self.fetched(move |store| store.adopt(&objects))
     }
 
     /// Fetches into `haul` what the device lacks of checkpoint `head` and of
@@ -1841,7 +1806,7 @@ impl Mirror {
             false => Some(self.shown(head, haul)?),
             true => match self.tree(head)? {
                 Some(media) => self
-                    .ask(|reply| Task::Media { reply, media })?
+                    .ask(move |store| store.media(media))?
                     .and_then(|held| open(&held).ok()),
                 None => None,
             },
@@ -1937,7 +1902,10 @@ impl Mirror {
         let roomless = |e: &io::Error| e.kind() == ErrorKind::StorageFull;
         let staged = match stage()? {
             Err((e, false)) if roomless(&e) => {
-                self.ask(Task::Clear)?;
+                self.ask(|store| {
+                    store.clear();
+                    Ok(())
+                })?;
                 stage()?
             },
             staged => staged,
@@ -1969,7 +1937,7 @@ impl Mirror {
             },
             Some(Kept::Held(bytes)) => Bytes::new(bytes.clone()),
             None => Bytes::new(
-                self.ask(|reply| Task::Media { reply, media })
+                self.ask(move |store| store.media(media))
                     .ok()??,
             ),
         };
@@ -1978,8 +1946,8 @@ impl Mirror {
 
     /// Those of `named` the device lacks, or holds only in part.
     fn lacks(&self, named: Vec<Named>) -> Result<Vec<Hash>> {
-        self.ask(|reply| Task::Lacks { reply, named })?
-            .ok_or_else(|| anyhow!("The store cannot say what it lacks."))
+        let why = "The store cannot say what it lacks.";
+        self.need(why, move |store| Ok(store.lacks(&named)))
     }
 
     /// Tells the app of `doc`'s entry, if it changed: `meta`.
@@ -1989,22 +1957,56 @@ impl Mirror {
         }
     }
 
-    /// Asks the store for `task`, and waits for its answer however long it
+    /// Asks the store for what `act` makes of it, and waits however long that
     /// takes: the sync thread keeps nothing alive meanwhile, and a late
-    /// answer read as none would drop a push or fail a question.
-    fn ask<T>(&self, task: impl FnOnce(Reply<T>) -> Task) -> Result<Option<T>> {
-        let epoch = self.epoch;
+    /// answer read as none would drop a push or fail a question. Nothing if
+    /// it failed, or if a sync thread has started since this one.
+    fn ask<T: Send + 'static>(
+        &self,
+        act: impl Fn(&mut Store) -> Result<T> + Send + 'static,
+    ) -> Result<Option<T>> {
+        self.once(move |store| store.roomy(act))
+    }
+
+    /// As [`Mirror::ask`], but `act` is tried once, whatever room there is.
+    fn once<T: Send + 'static>(
+        &self,
+        act: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
+    ) -> Result<Option<T>> {
         docs::wait(&self.store, |reply| {
-            Task::Sync(epoch, Box::new(task(reply)))
+            let act = move |store: &mut Store| reply.send(act(store));
+            Task::Sync(self.epoch, Box::new(act))
         })
     }
 
-    /// Sends the store `task`, done only if no sync thread has started
-    /// since this one.
-    fn keep(&self, task: Task) {
+    /// Has the store keep by `act` the last of what was fetched. Once: it
+    /// makes room as it goes, and what it moved into place is not staged for
+    /// a second try.
+    fn fetched<T: Send + 'static>(
+        &self,
+        act: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.once(move |store| store.fetched(act))?
+            .ok_or_else(|| anyhow!(UNKEPT))
+    }
+
+    /// As [`Mirror::ask`], but failing, for this reason, without an answer.
+    fn need<T: Send + 'static>(
+        &self,
+        why: &'static str,
+        act: impl Fn(&mut Store) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.ask(act)?
+            .ok_or_else(|| anyhow!(why))
+    }
+
+    /// Has the store do `act`, unless a sync thread has started since this
+    /// one, without waiting for it.
+    fn keep(&self, act: impl Fn(&mut Store) -> Result<()> + Send + 'static) {
+        let act = |store: &mut Store| store.roomy(act);
         let _ = self
             .store
-            .send(Task::Sync(self.epoch, Box::new(task)));
+            .send(Task::Sync(self.epoch, Box::new(act)));
     }
 
     /// Tells the app `report`, unless a sync thread has started since this
@@ -2416,7 +2418,7 @@ mod test {
     use crate::ports::Loaded;
     use crate::reader::pdf::test::letter;
     use crate::store::docs::Minting;
-    use crate::store::docs::Store;
+    use crate::store::docs::Reply;
 
     /// A server on a free loopback port, and its address.
     fn served(dir: &Path) -> (Arc<Service>, Address) {
@@ -2469,6 +2471,17 @@ mod test {
         task: impl FnOnce(Reply<T>) -> Task,
     ) -> Result<Option<T>> {
         docs::ask(store, task)
+    }
+
+    /// What `act` makes of `store`, asked as a sync thread asks it.
+    pub(super) fn made<T: Send + 'static>(
+        store: &Sender<Task>,
+        act: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
+    ) -> Option<T> {
+        ask(store, |reply| {
+            Task::Sync(0, Box::new(move |store| reply.send(act(store))))
+        })
+        .unwrap()
     }
 
     /// The document `doc` as the store loads it.
@@ -2743,25 +2756,18 @@ mod test {
 
     /// What the store would push of `doc`.
     fn outbox(store: &Sender<Task>, doc: DocID) -> Option<Outbox> {
-        ask(store, |reply| Task::Outbox { reply, doc })
-            .unwrap()
-            .flatten()
+        made(store, move |store| store.outbox(doc)).flatten()
     }
 
     /// Has `store` take the latest version of the entry of `doc` as taken by
     /// the server.
     fn entered(store: &Sender<Task>, doc: DocID) {
-        let draft = ask(store, |reply| Task::Draft(reply, doc))
-            .unwrap()
-            .flatten()
-            .expect("something to send");
-        ask(store, |reply| Task::Entered {
-            heard: TOLD,
-            to: draft.to,
-            reply,
-            doc,
+        made(store, move |store| {
+            let draft = store
+                .draft(doc)?
+                .expect("something to send");
+            store.entered(doc, (draft.to, TOLD))
         })
-        .unwrap()
         .expect("room for it");
     }
 
@@ -3013,8 +3019,7 @@ mod test {
                 .ends_with("It rose.")
         );
         let listed = || {
-            ask(&tasks, Task::Questions)
-                .unwrap()
+            made(&tasks, |store| store.questions())
                 .unwrap()
                 .asking
         };
@@ -3219,9 +3224,7 @@ mod test {
                 .is_some(),
             "restored"
         );
-        let listed = ask(&two, Task::Questions)
-            .unwrap()
-            .unwrap();
+        let listed = made(&two, |store| store.questions()).unwrap();
         assert!(
             listed.asking.is_empty(),
             "not its question to ask"
@@ -3249,7 +3252,7 @@ mod test {
         tasks
             .send(Task::Delete { doc })
             .unwrap();
-        let listed = ask(&tasks, Task::Questions).unwrap();
+        let listed = made(&tasks, |store| store.questions());
         assert_eq!(listed, None, "the lists cannot be read");
         let folder = dir
             .path()
@@ -3612,9 +3615,7 @@ mod test {
 
     /// The versions the tablet has yet to send of how it is set.
     fn unsent(store: &Sender<Task>) -> Option<Parcel> {
-        ask(store, Task::Parcel)
-            .unwrap()
-            .unwrap()
+        made(store, Store::parcel).unwrap()
     }
 
     #[test]
@@ -3968,15 +3969,12 @@ mod test {
             .flat_map(Block::figures)
             .collect();
         assert_eq!(figures.len(), 1);
-        let lacks = ask(&tasks, |reply| Task::Lacks {
-            named: figures
-                .into_iter()
-                .map(Named::File)
-                .collect(),
-            reply,
-        });
+        let named: Vec<Named> = figures
+            .into_iter()
+            .map(Named::File)
+            .collect();
         assert_eq!(
-            lacks.unwrap(),
+            made(&tasks, move |store| Ok(store.lacks(&named))),
             Some(Vec::new()),
             "its figure is kept"
         );
@@ -4081,6 +4079,40 @@ mod test {
     }
 
     #[test]
+    fn what_was_fetched_is_stored_in_one_try() {
+        let dir = tempdir().unwrap();
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let remote = Remote::new(&Address::parse("127.0.0.1:9").unwrap());
+        let mirror = Mirror::new(remote, tasks.clone(), channel().0, device);
+        let bytes = b"a book".to_vec();
+        let book = Hash::of(&bytes);
+        let objects = mirror
+            .need(UNKEPT, |store| Ok(store.staging()))
+            .unwrap();
+        let staged = objects
+            .stage(book, &mut &bytes[..])
+            .unwrap();
+        let come = [(book, Kept::Staged(staged))];
+        let tried = Arc::new(AtomicU64::new(0));
+        let tries = tried.clone();
+        let full = mirror.fetched(move |store| {
+            tries.fetch_add(1, Ordering::Relaxed);
+            store.adopt(&come)?;
+            Err::<(), _>(io::Error::from(ErrorKind::StorageFull).into())
+        });
+        assert!(full.is_err());
+        assert_eq!(
+            tried.load(Ordering::Relaxed),
+            1,
+            "it is moved by then"
+        );
+        assert!(
+            objects.has(&book),
+            "and stays, to be named or swept"
+        );
+    }
+
+    #[test]
     fn what_a_sync_thread_replaced_does_reaches_neither_store_nor_app() {
         let dir = tempdir().unwrap();
         let (_keeper, tasks, device) = kept(&dir.path().join("device"));
@@ -4094,19 +4126,27 @@ mod test {
                 mints: 1,
                 ..Acked::default()
             };
-            Task::Sync(epoch, Box::new(Task::Pushed { acked, doc }))
+            Task::Sync(
+                epoch,
+                Box::new(move |store| store.pushed(doc, acked)),
+            )
         };
         tasks.send(acked(0)).unwrap();
-        let sent = |tasks: &Sender<Task>| outbox(tasks, doc).map(|o| o.sent);
+        let sent = |tasks: &Sender<Task>| {
+            let outbox = ask(tasks, |reply| {
+                Task::Sync(1, Box::new(move |s| reply.send(s.outbox(doc))))
+            });
+            outbox
+                .unwrap()
+                .flatten()
+                .map(|outbox| outbox.sent)
+        };
         assert_eq!(
             sent(&tasks),
             Some(0),
             "the replaced thread's dropped"
         );
-        let unanswered = ask(&tasks, |reply| {
-            Task::Sync(0, Box::new(Task::Outbox { reply, doc }))
-        });
-        assert!(matches!(unanswered, Ok(None)), "nor answered");
+        assert_eq!(outbox(&tasks, doc), None, "nor answered");
         tasks.send(acked(1)).unwrap();
         assert_eq!(
             sent(&tasks),
@@ -4217,9 +4257,7 @@ mod test {
             mints: 1,
             ..Acked::default()
         };
-        tasks
-            .send(Task::Pushed { acked, doc })
-            .unwrap();
+        made(&tasks, move |store| store.pushed(doc, acked)).unwrap();
         minted(&tasks, (doc, png), 2);
         let left = outbox(&tasks, doc).expect("the second version");
         assert_eq!((left.sent, left.mints.len()), (1, 1));
@@ -4560,50 +4598,28 @@ mod test {
         passed(&mirror, &[Command::Push(doc)]).unwrap();
         assert_eq!(outbox(&tasks, doc), None, "backed up");
         let (_keeper, tasks, other) = kept(&dir.path().join("other"));
-        let (proxy, inbox) = channel();
-        let copies = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&copies);
-        let store = tasks.clone();
-        let forward = thread::spawn(move || {
-            inbox
-                .iter()
-                .for_each(|task: Task| {
-                    let inner = match &task {
-                        Task::Sync(_, inner) => inner.as_ref(),
-                        task => task,
-                    };
-                    if let Task::Pull { pulled, .. } = inner {
-                        let books =
-                            pulled
-                                .objects
-                                .iter()
-                                .filter(|(hash, kept)| {
-                                    let staged =
-                                        matches!(kept, Kept::Staged(_));
-                                    *hash == Hash::of(&book) && staged
-                                });
-                        counted.fetch_add(books.count(), Ordering::Relaxed);
-                    }
-                    store.send(task).unwrap();
-                })
-        });
-        let (reports, filed) = channel();
-        let remote = Remote::new(&base);
-        let mirror = Mirror::new(remote, proxy, reports, other);
+        let (mirror, filed) = hearing(&base, &tasks, other);
+        let news = latest(mirror.news(None).unwrap().0.items);
+        let mut haul = mirror.haul().unwrap();
+        mirror
+            .gather((news[&doc].head, &news[&doc].mints), &mut haul)
+            .unwrap();
+        let books = haul
+            .fetched
+            .iter()
+            .filter(|(hash, _)| *hash == Hash::of(&book));
+        assert_eq!(
+            books.count(),
+            1,
+            "copies fetched and held at once"
+        );
         passed(&mirror, &[Command::Pull]).unwrap();
-        drop(mirror);
-        forward.join().unwrap();
         let meta = first(&filed, |report| match report {
             Report::Filed(_, meta) => Some(meta),
             _ => None,
         })
         .expect("restored");
         assert_eq!((meta.mints.len(), meta.count), (4, Some(3)));
-        assert_eq!(
-            copies.load(Ordering::Relaxed),
-            1,
-            "copies of the book fetched and held at once"
-        );
     }
 
     /// Unloads `doc`, and has it swept from the device.
@@ -4615,9 +4631,7 @@ mod test {
         ask(store, |reply| Task::Unload { reply, cover, doc })
             .unwrap()
             .expect("the server holds it whole");
-        store
-            .send(Task::Part(doc))
-            .unwrap();
+        made(store, move |store| store.part(doc)).unwrap();
         ask(store, Task::Footprint).unwrap();
     }
 
@@ -4703,13 +4717,11 @@ mod test {
 
     /// The documents whose content the store has on the server alone.
     fn away(store: &Sender<Task>) -> BTreeSet<DocID> {
-        let known = ask(store, Task::Docs)
-            .unwrap()
-            .unwrap();
-        let docs = known.into_iter().collect();
-        ask(store, |reply| Task::Away { reply, docs })
-            .unwrap()
-            .unwrap()
+        made(store, |store| {
+            let docs = store.ids().into_iter().collect();
+            Ok(store.away(&docs))
+        })
+        .unwrap()
     }
 
     #[test]
@@ -4726,10 +4738,9 @@ mod test {
         let tree = load(&tasks, doc).doc.tree();
         unloaded(&tasks, doc);
         let lacks = || {
-            let named = vec![Named::File(png)];
-            ask(&tasks, |reply| Task::Lacks { reply, named })
-                .unwrap()
-                .unwrap()
+            let lacks =
+                move |store: &mut Store| Ok(store.lacks(&[Named::File(png)]));
+            made(&tasks, lacks).unwrap()
         };
         assert_eq!(lacks(), vec![png], "gone from the device");
         passed(&mirror, &[Command::Pull]).unwrap();
@@ -4774,8 +4785,7 @@ mod test {
             matches!(landed, Some(Err((_, false)))),
             "{landed:?}"
         );
-        let listed = ask(&tasks, Task::Wanted);
-        assert_eq!(listed.unwrap(), Some(Vec::new()));
+        assert_eq!(made(&tasks, Store::wanted), Some(Vec::new()));
         assert_eq!(
             away(&tasks),
             BTreeSet::from([doc]),
@@ -5094,12 +5104,9 @@ mod test {
         let latest: Head = open(&latest).unwrap();
         assert_eq!(meta.opened, latest.time, "as it was last left");
         assert_eq!(seal(&load(&tasks, doc).doc.tree()), seal(&tree));
-        let lacks = ask(&tasks, |reply| Task::Lacks {
-            named: vec![Named::File(png), Named::Head(mints[0].head)],
-            reply,
-        });
+        let named = [Named::File(png), Named::Head(mints[0].head)];
         assert_eq!(
-            lacks.unwrap(),
+            made(&tasks, move |store| Ok(store.lacks(&named))),
             Some(Vec::new()),
             "files and versions"
         );

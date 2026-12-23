@@ -175,7 +175,7 @@ impl Bond {
 
 impl Store {
     /// Records that the server's news was taken in up to item `last`.
-    pub(super) fn read(&self, last: NewsID) -> Result<()> {
+    pub(crate) fn read(&self, last: NewsID) -> Result<()> {
         self.trace(Trail {
             read: Some(last),
             ..self.trail()
@@ -184,7 +184,7 @@ impl Store {
 
     /// Records that the server told of item `last` of its news, before
     /// anything it said by then is believed.
-    pub(super) fn hear(&self, last: NewsID) -> Result<()> {
+    pub(crate) fn hear(&self, last: NewsID) -> Result<()> {
         let trail = self.trail();
         if trail.heard == Some(last) {
             return Ok(());
@@ -216,7 +216,7 @@ impl Store {
     }
 
     /// The versions the deletion of `doc` names, if it is listed.
-    pub(super) fn deletion(&self, doc: DocID) -> Result<Option<Vec<Hash>>> {
+    pub(crate) fn deletion(&self, doc: DocID) -> Result<Option<Vec<Hash>>> {
         Ok(self
             .listed(DELETING, Deletion::read)?
             .into_iter()
@@ -266,7 +266,7 @@ impl Store {
 
     /// Pins `key`, the fingerprint of the certificate the server showed
     /// first, as the one it is trusted by from now on.
-    pub(super) fn pin(&self, key: Hash) -> Result<()> {
+    pub(crate) fn pin(&self, key: Hash) -> Result<()> {
         match self.bond()? {
             Some(bond) => self.bind(&Bond {
                 pin: Some(key),
@@ -280,7 +280,7 @@ impl Store {
     /// whose refs do not read among them, as nothing says it has them, and
     /// those with something yet to be saved, or journaled as the tablet
     /// stopped.
-    pub(super) fn owed(&self) -> Vec<DocID> {
+    pub(crate) fn owed(&self) -> Vec<DocID> {
         let unsaved: HashSet<DocID> = self
             .unsaved
             .keys()
@@ -305,7 +305,7 @@ impl Store {
 
     /// Where backing up resumes: how far the server's news was followed,
     /// and the documents deleted that the server has yet to take as such.
-    pub(super) fn resume(&self) -> (Trail, Vec<DocID>) {
+    pub(crate) fn resume(&self) -> (Trail, Vec<DocID>) {
         (self.trail(), self.pending())
     }
 
@@ -327,7 +327,7 @@ impl Store {
     /// it, then restores the document if the device lacks it, whether those
     /// could be stored or not, or else takes what the server holds of its
     /// entry, as `merged` says. Returns the entry if it changed.
-    pub(super) fn pull(
+    pub(crate) fn pull(
         &mut self,
         doc: DocID,
         pulled: &Pulled,
@@ -378,7 +378,7 @@ impl Store {
 
     /// Stores `objects`, pulled, in their order, which has a checkpoint
     /// after all it names: one cut short leaves none that lacks something.
-    pub(super) fn adopt(&mut self, objects: &[(Hash, Kept)]) -> Result<()> {
+    pub(crate) fn adopt(&mut self, objects: &[(Hash, Kept)]) -> Result<()> {
         objects
             .iter()
             .try_for_each(|(hash, kept)| {
@@ -465,7 +465,7 @@ impl Store {
 
     /// Records that the server, whose news then ended with item `heard`,
     /// took the deletion of `doc`.
-    pub(super) fn forget(&self, doc: DocID, heard: NewsID) -> Result<()> {
+    pub(crate) fn forget(&self, doc: DocID, heard: NewsID) -> Result<()> {
         self.hear(heard)?;
         self.deleting(doc, None)
     }
@@ -473,7 +473,7 @@ impl Store {
     /// Has `doc`, deleted here, come back as the server holds it, which is
     /// not what was deleted: something was written elsewhere since. The news
     /// is read from the start for it.
-    pub(super) fn regret(&self, doc: DocID) -> Result<()> {
+    pub(crate) fn regret(&self, doc: DocID) -> Result<()> {
         self.reread()?;
         self.deleting(doc, None)
     }
@@ -522,7 +522,7 @@ impl Store {
     /// Starts over with the server, each document being settled already:
     /// what was parting stays on the tablet, no version of how that is set
     /// counts as acknowledged, and the news is to be read from the start.
-    pub(super) fn doubt(&mut self) -> Result<()> {
+    pub(crate) fn doubt(&mut self) -> Result<()> {
         self.stay();
         self.unshifted()?;
         self.trace(Trail::default())
@@ -532,7 +532,7 @@ impl Store {
     /// the version of its entry both last had, if that is `still` one the
     /// server has. A document whose refs hold nothing that reads is passed
     /// over, as nothing in them counts as acknowledged either.
-    pub(super) fn unsynced(&self, doc: DocID, still: bool) -> Result<()> {
+    pub(crate) fn unsynced(&self, doc: DocID, still: bool) -> Result<()> {
         let refs = match self.refs(doc) {
             Err(e) if !e.is::<io::Error>() => return Ok(()),
             refs => refs?,
@@ -554,7 +554,7 @@ impl Store {
 
     /// Forgets the version of `doc` that `number` names, unless the server
     /// took it.
-    pub(super) fn unname(&self, doc: DocID, number: Semver) -> Result<()> {
+    pub(crate) fn unname(&self, doc: DocID, number: Semver) -> Result<()> {
         let mut meta = self.entry(doc)?;
         let mut rest = meta
             .mints
@@ -575,7 +575,7 @@ impl Store {
     /// it is not known to hold that content, as after it changed; nor if
     /// there is no such document, as once it is deleted. Sweeps leave all of
     /// it alone until that is recorded, or another document seen to.
-    pub(super) fn outbox(&mut self, doc: DocID) -> Result<Option<Outbox>> {
+    pub(crate) fn outbox(&mut self, doc: DocID) -> Result<Option<Outbox>> {
         if !self.exists(doc) {
             return Ok(None);
         }
@@ -689,7 +689,7 @@ impl Store {
     /// the versions it now holds, once it has its entry; or nothing, for all
     /// of it to be pushed again, if it named no item of its news to know it
     /// by.
-    pub(super) fn pushed(&mut self, doc: DocID, acked: Acked) -> Result<()> {
+    pub(crate) fn pushed(&mut self, doc: DocID, acked: Acked) -> Result<()> {
         self.promised.clear();
         let Some(heard) = acked.heard else {
             return Ok(());

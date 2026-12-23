@@ -105,7 +105,7 @@ impl Store {
     /// is in reach, or at once if it is still parting, if `wanted`, or stay
     /// there. Leaves any other document as it is; a worn one is sought
     /// again, if the server turned out not to have it.
-    pub(super) fn want(&mut self, doc: DocID, wanted: bool) -> Result<()> {
+    pub(crate) fn want(&mut self, doc: DocID, wanted: bool) -> Result<()> {
         if let (true, Some(lost)) = (wanted, self.worn.get_mut(&doc)) {
             *lost = false;
         }
@@ -124,8 +124,9 @@ impl Store {
 
     /// Lets go of the content of `doc`, all of which the server was seen to
     /// hold.
-    pub(super) fn part(&mut self, doc: DocID) {
+    pub(crate) fn part(&mut self, doc: DocID) -> Result<()> {
         self.untidy |= self.parting.remove(&doc);
+        Ok(())
     }
 
     /// Takes back every document that is parting, as when the server is not
@@ -185,7 +186,7 @@ impl Store {
     }
 
     /// What the server should hold of each document on it alone.
-    pub(super) fn distant(&self) -> Vec<Distant> {
+    pub(crate) fn distant(&self) -> Vec<Distant> {
         self.catalog()
             .into_iter()
             .filter(|(_, meta)| meta.home != Home::Device)
@@ -218,7 +219,7 @@ impl Store {
     /// The documents to come back from the server, and those worn. The
     /// links that stamp them are told as far as the documents holding them
     /// can be read: one that cannot be keeps no other from coming back.
-    pub(super) fn wanted(&mut self) -> Result<Vec<Wanted>> {
+    pub(crate) fn wanted(&mut self) -> Result<Vec<Wanted>> {
         let worn: Vec<Wanted> = self
             .worn
             .iter()
@@ -276,8 +277,9 @@ impl Store {
     }
 
     /// Those of `docs` whose content is on the server alone.
-    pub(super) fn away(&self, docs: BTreeSet<DocID>) -> BTreeSet<DocID> {
-        docs.into_iter()
+    pub(crate) fn away(&self, docs: &BTreeSet<DocID>) -> BTreeSet<DocID> {
+        docs.iter()
+            .copied()
             .filter(|doc| self.here(*doc).is_err())
             .collect()
     }
@@ -285,7 +287,7 @@ impl Store {
     /// The versions the tablet lacks that links stamp, of documents it no
     /// longer has: as of one deleted once its content was on the server
     /// alone. What stamps them is told as far as it can be read.
-    pub(super) fn strays(&mut self) -> Result<BTreeSet<Hash>> {
+    pub(crate) fn strays(&mut self) -> Result<BTreeSet<Hash>> {
         let docs = self.catalog();
         let known: BTreeSet<DocID> = docs
             .iter()
@@ -315,7 +317,7 @@ impl Store {
     /// Stores `objects`, fetched for `doc`, whose content is then on the
     /// device again, or whose latest checkpoint reads again. Returns whether
     /// it is still wanted: if not, it stores nothing.
-    pub(super) fn land(
+    pub(crate) fn land(
         &mut self,
         doc: DocID,
         objects: &[(Hash, Kept)],
@@ -421,7 +423,7 @@ impl Store {
     /// let go of.
     pub(super) fn follow(&mut self, doc: DocID, head: Hash) -> Result<()> {
         if self.latest(doc) != Some(head) {
-            self.part(doc);
+            self.part(doc)?;
         }
         let refs = self.refs(doc)?;
         let refs = Refs { head, ..refs };

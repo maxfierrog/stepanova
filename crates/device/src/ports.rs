@@ -828,7 +828,12 @@ impl Ports {
 
     #[cfg(test)]
     pub(crate) fn fate(&self, doc: DocID) -> Option<Fate> {
-        self.ask(|reply| Task::Cede(reply, doc))
+        self.ask(|reply| {
+            Task::Sync(
+                0,
+                Box::new(move |store| reply.send(store.cede(doc))),
+            )
+        })
     }
 
     /// Tells the store `doc` is closed: from then on it may change, as it

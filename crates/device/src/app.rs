@@ -5138,7 +5138,9 @@ mod test {
             turn: GlyphID::ROOT,
             doc,
         };
-        app.ports.hand(Task::Ran(asked));
+        let act = move |store: &mut Store| store.ran(asked);
+        app.ports
+            .hand(Task::Sync(0, Box::new(act)));
         let answer = Answer {
             reply: session::Reply {
                 blocks: vec![Block::Para(vec![Inline::Text(

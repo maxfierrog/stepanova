@@ -408,24 +408,22 @@ impl Body {
         }
     }
 
-    /// `body`, out of its frame if this build knows the kind framed, and,
-    /// of an applet, every part of it.
+    /// `body`, out of its frame if this build knows the kind framed and all
+    /// that is said there; or else as it is, unless it is an EPUB, of which
+    /// nothing could be shown.
     fn known(body: Body) -> Result<Body> {
-        match body {
-            Body::Opaque(frame) if frame.kind == epub::KIND => {
-                Epub::read(&frame).map(Body::Epub)
-            },
-            Body::Opaque(frame) if frame.kind == backdrop::KIND => {
-                Backdrop::read(&frame).map(Body::Backdrop)
-            },
-            Body::Opaque(frame) if frame.kind == applet::KIND => {
-                Ok(match Applet::read(&frame) {
-                    Some(applet) => Body::Applet(Box::new(applet)),
-                    None => Body::Opaque(frame),
-                })
-            },
-            body => Ok(body),
-        }
+        let Body::Opaque(frame) = body else {
+            return Ok(body);
+        };
+        let known = match frame.kind {
+            backdrop::KIND => Backdrop::read(&frame).map(Body::Backdrop),
+            applet::KIND => Applet::read(&frame)
+                .map(Box::new)
+                .map(Body::Applet),
+            epub::KIND => Some(Body::Epub(Epub::read(&frame)?)),
+            _ => None,
+        };
+        Ok(known.unwrap_or(Body::Opaque(frame)))
     }
 }
 

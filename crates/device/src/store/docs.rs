@@ -1045,10 +1045,12 @@ impl Store {
             .into_iter()
             .for_each(|value| {
                 let done = match value {
-                    Value::Entry(doc, fact) => {
-                        self.change(doc, &[Change::Fact(fact)])
+                    Value::Entry(doc, fact) => self.roomy(|store| {
+                        store.change(doc, &[Change::Fact(fact.clone())])
+                    }),
+                    Value::Config(piece) => {
+                        self.roomy(|store| store.set(piece.clone()))
                     },
-                    Value::Config(piece) => self.set(piece),
                     Value::Own(..) => Ok(()),
                 };
                 if let Err(e) = done {

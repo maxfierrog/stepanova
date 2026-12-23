@@ -72,18 +72,20 @@ impl Backdrop {
         }
     }
 
-    /// The backdrop `frame`, of its kind, holds.
-    pub(crate) fn read(frame: &Opaque) -> Result<Self> {
+    /// The backdrop `frame`, of its kind, holds, if this build knows all of
+    /// it.
+    pub(crate) fn read(frame: &Opaque) -> Option<Self> {
         let [Named::File(drawing), Named::File(source)] = frame.named[..]
         else {
-            return Err(Error::Range);
+            return None;
         };
-        let Laid(again) = whole(&frame.bytes)?;
-        Ok(Self {
+        let Laid(again) = whole(&frame.bytes).ok()?;
+        let backdrop = Self {
             drawing,
             source,
             again,
-        })
+        };
+        (backdrop.framed() == *frame).then_some(backdrop)
     }
 }
 
@@ -111,6 +113,7 @@ impl Decode for Laid {
 mod test {
     use super::*;
 
+    use crate::codec::Ext;
     use crate::edit::Edit;
     use crate::glyph::Body;
     use crate::glyph::Doc;
@@ -148,15 +151,29 @@ mod test {
                 let frame: Opaque = r.get().unwrap();
                 assert_eq!(frame.named, body.named(), "both files are kept");
             });
-        let strange = Opaque {
+    }
+
+    #[test]
+    fn one_a_later_build_made_is_kept_as_it_came() {
+        let frame = backdrop(Again::Below).framed();
+        let without = Opaque {
             named: vec![Named::File(Hash::of(b"<svg/>"))],
-            ..backdrop(Again::Below).framed()
+            ..frame.clone()
         };
-        let strange = bytes(&Body::Opaque(Box::new(strange)));
-        assert!(
-            whole::<Body>(&strange).is_err(),
-            "not without its source"
-        );
+        let another = Opaque {
+            bytes: vec![9, 0],
+            ..frame.clone()
+        };
+        let more = Opaque {
+            bytes: bytes(&(1_u32, Ext::default().with(2, vec![7]))),
+            ..frame
+        };
+        [without, another, more]
+            .into_iter()
+            .for_each(|strange| {
+                let body = Body::Opaque(Box::new(strange));
+                assert_eq!(whole::<Body>(&bytes(&body)), Ok(body));
+            });
     }
 
     #[test]

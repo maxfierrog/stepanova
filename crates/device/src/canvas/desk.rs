@@ -483,6 +483,7 @@ impl Desk {
             entry,
             ..Sheet::default()
         };
+        self.sheet.entry.meta.root = self.root();
         self.sheet.look(view);
     }
 
@@ -1329,9 +1330,9 @@ impl Desk {
         }
     }
 
-    /// A note that cannot be saved, if there is one.
-    pub(crate) fn unkept(&self) -> Option<DocID> {
-        self.unsaved.keys().next().copied()
+    /// The notes that cannot be saved.
+    pub(crate) fn unkept(&self) -> impl Iterator<Item = DocID> {
+        self.unsaved.keys().copied()
     }
 
     /// Whether the open note cannot be saved.
@@ -2854,6 +2855,19 @@ pub(crate) mod test {
             .filter_map(|entry| Some(entry.portal()?.origin.path.doc))
             .collect();
         assert_eq!(taken, [origin.path.doc; 2]);
+    }
+
+    #[test]
+    fn a_version_of_a_book_that_is_gone_is_of_a_book() {
+        let (_dir, ports) = stocked();
+        let mut desk = filed(&ports);
+        let version = desk.sheet.note.doc().clone();
+        let paper = mem::take(&mut desk.sheet.paper);
+        let Body::Portal(portal) = taken(0, true).body else {
+            panic!("a link");
+        };
+        desk.ghost(&portal.origin, version, (paper, 1620));
+        assert_eq!(desk.sheet.entry.meta.root, Root::Pdf);
     }
 
     #[test]

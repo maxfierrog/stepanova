@@ -47,7 +47,7 @@ use crate::objects::Objects;
 
 const BASE: u16 = 2;
 /// How many of the checkpoints the server held before a document names.
-const LONG: usize = 64;
+const LONG: usize = 256;
 const PAST: u16 = 4;
 const PRINT: u16 = 2;
 
@@ -263,6 +263,22 @@ pub fn ancestry(
     })
 }
 
+/// Checkpoint `head` and those before it, newest first, as far as `objects`
+/// holds them and they read, up to `base`, which is not among them; and
+/// whether that is all of them: with no `base`, it always is.
+pub fn since(
+    objects: &Objects,
+    head: Hash,
+    base: Option<Hash>,
+) -> (Vec<(Hash, Head)>, bool) {
+    let mut steps = ancestry(objects, head)
+        .map_while(Read::ok)
+        .peekable();
+    let based = |(hash, _): &(Hash, Head)| Some(*hash) == base;
+    let after = iter::from_fn(|| steps.next_if(|step| !based(step))).collect();
+    (after, base.is_none() || steps.peek().is_some())
+}
+
 /// Whether a document whose content has digest `print` is what the
 /// latest of `mints` holds: nothing to mint.
 pub fn fresh(print: &Print, mints: &[Mint]) -> bool {
@@ -438,9 +454,14 @@ mod test {
         assert_eq!(again.past, [hash(2)], "in one place only");
         let lost = again.based(None);
         assert_eq!(lost.past, [hash(2), hash(1)], "not forgotten");
-        let long = (10..100).fold(lost, |refs, n| refs.based(Some(hash(n))));
+        let last = 10 + LONG;
+        let long = (10..=last).fold(lost, |refs, n| refs.based(Some(hash(n))));
         assert_eq!(long.past.len(), LONG);
-        assert_eq!(long.past.last(), Some(&hash(98)), "the oldest go");
+        assert_eq!(
+            long.past.last(),
+            Some(&hash(last - 1)),
+            "the oldest go"
+        );
         assert!(!long.follows(hash(1)));
     }
 

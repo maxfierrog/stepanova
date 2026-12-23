@@ -80,6 +80,8 @@ use crate::store::docs;
 use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
 use crate::store::docs::Task;
+#[cfg(test)]
+use crate::store::elsewhere::Fate;
 use crate::store::history::Past;
 use crate::store::passcode::Passcode;
 use crate::sync;
@@ -167,6 +169,9 @@ pub(crate) enum Report {
     /// With the fingerprint of the certificate it is trusted by, over TLS,
     /// and the version it said it is, if it said.
     Synced(Option<Hash>, String),
+    /// The device has done what it can to sync for now, but something waits:
+    /// for an open note to be closed, or for what was changed meanwhile.
+    Rested,
     /// A pass over the server left something behind, to be tried again:
     /// the first document it could not back up, if that is what it was, and
     /// why.
@@ -781,13 +786,31 @@ impl Ports {
         }
     }
 
-    /// Loads `doc` as of every task asked for before.
+    /// Opens `doc` as of every task asked for before: until it is shut, it
+    /// does not change by itself.
     pub(crate) fn load(&self, doc: DocID) -> Option<Loaded> {
-        let loaded = self.ask(|reply| Task::Load { reply, doc });
+        self.read(doc, true)
+    }
+
+    /// Loads `doc` only to look at it, as [`Ports::load`] does: it is open
+    /// after as it was before.
+    pub(crate) fn look(&self, doc: DocID) -> Option<Loaded> {
+        self.read(doc, false)
+    }
+
+    fn read(&self, doc: DocID, opens: bool) -> Option<Loaded> {
+        let loaded = self.ask(|reply| Task::Load { reply, opens, doc });
         if loaded.is_none() {
             self.back(Command::Fetch);
         }
         loaded
+    }
+
+    /// What comes of `doc` if it is taken as deleted elsewhere, which it
+    /// then is.
+    #[cfg(test)]
+    pub(crate) fn fate(&self, doc: DocID) -> Option<Fate> {
+        self.ask(|reply| Task::Cede(reply, doc))
     }
 
     /// Tells the store `doc` is closed: from then on it may change, as it

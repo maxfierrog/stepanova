@@ -167,6 +167,7 @@ Defined tags:
 | `Profile` | 30  | `PAGES`  | the library's pages, as below      |
 | `Profile` | 32  | `ANSWERS`| one raw byte                       |
 | `Profile` | 34  | `KNOWS`  | `u16`, little-endian               |
+| `Profile` | 36  | `SPENT`  | `u16`, little-endian               |
 
 `Body`, `Edit`, `Head`, `Card`, `Path`, `Portal`, `Buffer`, `Message` and
 `Hello` end with a map that has no defined tags.
@@ -258,7 +259,8 @@ keep. The store's `FORMAT` line carries it.
 | 30       | the versions of how the device is set: heads whose tree is  |
 |          | a `Profile`, named by the store's `config`; interactive     |
 |          | bubbles (`Body` 11, kind 13); a section of documents with a |
-|          | tag (`Profile` `PAGES`)                                     |
+|          | tag (`Profile` `PAGES`); the ids presets had (`Profile`     |
+|          | `SPENT`)                                                    |
 
 The device store opens revisions 1 to 29 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
@@ -921,7 +923,7 @@ Card fields are named by bits of a `uint16`, which are not extension tags:
 | ext   | `ext`    | tags `THUMBS`, `OPEN`, `TIER`, `EFFORT`, `HAND`,  |
 |       |          | `PRESETS`, `USES`, `LAYOUTS`, `ZONE`, `STAYS`,    |
 |       |          | `LAMP`, `LOCKED`, `SHELVES`, `SLEEPS`, `PAGES`,   |
-|       |          | `ANSWERS`, `KNOWS`                                |
+|       |          | `ANSWERS`, `KNOWS`, `SPENT`                       |
 
 `THUMBS` (what library thumbnails show) and `OPEN` (where documents open)
 each hold one raw byte: 0 for the first screen, 1 for the last. Both are
@@ -965,7 +967,9 @@ written only for those, and a missing tag or any other value reads as
 medium. `KNOWS` holds the highest item code the device had when it last
 brought `LAYOUTS` up to what documents of each kind have at first: it adds
 items newer than that to them, once, and writes its own highest. It is
-missing before revision 27, which reads as 0.
+missing before revision 27, which reads as 0. `SPENT` holds the highest id
+a preset ever had, so that none has it again; it is missing until one is
+made or taken away, which reads as 0.
 
 `PAGES` is the library's pages in order, written unless the person left the
 library as it was, one section, "All documents": a `uint` count, then for

@@ -156,7 +156,7 @@ const CONTEXT: usize = 32;
 
 /// A figure's outline, from its view box's corner, and the view box's
 /// width.
-type Drawing = (Arc<Path>, f32);
+type Drawing = (Arc<Path>, (f32, f32));
 
 /// A box on the ground, and the frame it is, if any.
 type Framed = (Option<GlyphID>, Bubble);
@@ -997,11 +997,14 @@ impl Turns {
                     scene.push((), drawn(*at, size), look);
                 },
                 Mark::Figure { area: rect, object } => {
-                    let Some(Some((path, wide))) = self.figures.get(object)
+                    let Some(Some((path, (wide, tall)))) =
+                        self.figures.get(object)
                     else {
                         return;
                     };
-                    let scale = scale * rect.width() / wide.max(1.0);
+                    let fits = (rect.width() / wide.max(1.0))
+                        .min(rect.height() / tall.max(1.0));
+                    let scale = scale * fits;
                     let path = Arc::clone(path);
                     let look = Look::Path {
                         path,
@@ -1479,11 +1482,11 @@ fn span(plain: &[char], (from, to): (u32, u32)) -> Span {
     }
 }
 
-/// The outline and view box width of a figure's SVG, as the server writes
+/// The outline and view box size of a figure's SVG, as the server writes
 /// one: a single path in a plain view box.
 fn drawing(bytes: &[u8]) -> Option<Drawing> {
-    let (d, (wide, _)) = outline(bytes)?;
-    Some((Arc::new(icon::path(d)?), wide))
+    let (d, size) = outline(bytes)?;
+    Some((Arc::new(icon::path(d)?), size))
 }
 
 /// The lowest point of the writing in turn `id` of `doc`, in the turn's
@@ -2171,8 +2174,8 @@ pub(crate) mod test {
     fn a_figure_is_read_from_the_svg_the_server_writes() {
         let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 \
                    1200 500\"><path d=\"M0 0L1200 0L1200 500Z\"/></svg>";
-        let (path, wide) = drawing(svg.as_bytes()).unwrap();
-        assert_eq!(wide, 1200.0);
+        let (path, size) = drawing(svg.as_bytes()).unwrap();
+        assert_eq!(size, (1200.0, 500.0));
         assert_eq!(path.bounds().height(), 500.0);
         assert!(drawing(b"<svg/>").is_none());
     }

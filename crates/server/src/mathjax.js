@@ -1,6 +1,7 @@
 // Draws TeX formulas as SVG with MathJax, one request per line on stdin
-// ({"tex": ..., "display": ...}) and one answer per line on stdout: the
-// SVG and its width, height and vertical alignment in ex, or an error.
+// ({"tex": ..., "display": ..., "first": ...}) and one answer per line on
+// stdout: the SVG and its height and vertical alignment in ex, or an error.
+// What a formula names or defines is forgotten at the first of a text.
 const { mathjax } = require("mathjax-full/js/mathjax.js");
 const { TeX } = require("mathjax-full/js/input/tex.js");
 const { SVG } = require("mathjax-full/js/output/svg.js");
@@ -11,27 +12,40 @@ const readline = require("readline");
 
 const adaptor = liteAdaptor();
 RegisterHTMLHandler(adaptor);
-const tex = new TeX({
-  packages: AllPackages,
-  formatError: (_, error) => {
-    throw error;
-  },
-});
-const svg = new SVG({ fontCache: "none" });
-const page = mathjax.document("", { InputJax: tex, OutputJax: svg });
+// Without these two, what MathJax does not know is an error, not letters.
+const lenient = ["noundefined", "noerrors"];
+const packages = AllPackages.filter((name) => !lenient.includes(name));
+// Commands of packages that papers use and MathJax does not have.
+const macros = {
+  argmax: "\\operatorname*{arg\\,max}",
+  argmin: "\\operatorname*{arg\\,min}",
+  norm: ["\\left\\lVert #1 \\right\\rVert", 1],
+  abs: ["\\left\\lvert #1 \\right\\rvert", 1],
+  mathds: ["\\mathbb{#1}", 1],
+  bm: ["\\boldsymbol{#1}", 1],
+};
+const formatError = (_, error) => {
+  throw error;
+};
+const page = () =>
+  mathjax.document("", {
+    InputJax: new TeX({ packages, macros, formatError }),
+    OutputJax: new SVG({ fontCache: "none" }),
+  });
 const ex = (value) => parseFloat(String(value || "0").replace("ex", ""));
 
+let text = page();
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   let answer;
   try {
     const request = JSON.parse(line);
-    const node = page.convert(request.tex, { display: request.display });
+    if (request.first) text = page();
+    const node = text.convert(request.tex, { display: request.display });
     const picture = adaptor.firstChild(node);
     const style = adaptor.getAttribute(picture, "style") || "";
     const align = /vertical-align:\s*(-?[\d.]+)ex/.exec(style);
     answer = {
       svg: adaptor.outerHTML(picture),
-      width: ex(adaptor.getAttribute(picture, "width")),
       height: ex(adaptor.getAttribute(picture, "height")),
       align: align ? parseFloat(align[1]) : 0,
     };

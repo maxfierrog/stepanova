@@ -49,6 +49,7 @@ use stepanova_server::harness::Limits;
 use stepanova_server::http;
 use stepanova_server::import::import;
 use stepanova_server::math::MathJax;
+use stepanova_server::opener::answer;
 use stepanova_server::pair::HOLDS;
 use stepanova_server::pair::code;
 use stepanova_server::revoke;
@@ -168,6 +169,13 @@ enum Command {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
+    /// Says what the file on the standard input holds, for the server
+    /// itself.
+    #[command(hide = true)]
+    Open {
+        /// The part to start from, from 1.
+        from: usize,
+    },
     /// Lists the devices paired with the server keeping its library in
     /// `dir`, by identity.
     Devices {
@@ -221,6 +229,7 @@ async fn main() -> Result<()> {
                 _ => bail!("{missed} of {} not imported.", files.len()),
             }
         },
+        Command::Open { from } => answer(from),
         Command::Devices { dir } => {
             let devices = devices(&dir)?;
             if devices.is_empty() {
@@ -308,9 +317,7 @@ async fn main() -> Result<()> {
             };
             let service = match mathjax.map(MathJax::new) {
                 Some(math) => {
-                    let draw =
-                        move |tex: &str, display| math.draw(tex, display);
-                    service.drawing(Arc::new(draw))
+                    service.drawing(Arc::new(move |texs| math.draw(texs)))
                 },
                 None => service,
             };

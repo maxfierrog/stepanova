@@ -136,8 +136,9 @@ const LOOSE: u32 = 128;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
 const SUSPECT: &str = "suspect";
-const META: &str = "meta";
-const REFS: &str = "refs";
+/// The files of a document's folder that hold its entry and where it stands.
+pub(super) const META: &str = "meta";
+pub(super) const REFS: &str = "refs";
 
 /* ENUMERATIONS */
 
@@ -178,9 +179,24 @@ pub(crate) enum Task {
     Spare(Reply<Vec<(DocID, u64)>>),
     /// Answers on the reply with the documents to come back.
     Wanted(Reply<Vec<Wanted>>),
-    /// Answers on the reply with the documents whose content is on the
-    /// server alone.
-    Away(Reply<BTreeSet<DocID>>),
+    /// Answers on `reply` with those of `docs` whose content is on the server
+    /// alone.
+    Away {
+        reply: Reply<BTreeSet<DocID>>,
+        docs: BTreeSet<DocID>,
+    },
+    /// Answers on the reply with the documents on the tablet.
+    Docs(Reply<Vec<DocID>>),
+    /// Answers on the reply with the versions the tablet lacks that links
+    /// stamp, of documents it no longer has.
+    Strays(Reply<BTreeSet<Hash>>),
+    /// Stores the objects fetched for links, answering on `reply` once done.
+    Adopt {
+        reply: Reply<()>,
+        objects: Vec<(Hash, Kept)>,
+    },
+    /// Makes what room there is to make on the disk, answering once done.
+    Clear(Reply<()>),
     /// Answers on the reply with what the server should hold of each of
     /// them.
     Distant(Reply<Vec<Distant>>),
@@ -206,8 +222,12 @@ pub(crate) enum Task {
     /// Appends edit number `seq` to a document's journal.
     Journal { edit: Edit, doc: DocID, seq: u64 },
     /// Loads a document as of every earlier task, answering on `reply`: it
-    /// is open from then on.
-    Load { reply: Reply<Loaded>, doc: DocID },
+    /// is open from then on if it `opens`, and may not change by itself.
+    Load {
+        reply: Reply<Loaded>,
+        opens: bool,
+        doc: DocID,
+    },
     /// Takes a document as closed.
     Shut(DocID),
     /// Changes a document's catalog entry as `changes` say, field by field;
@@ -251,10 +271,9 @@ pub(crate) enum Task {
     /// Has a document open at an older checkpoint: its latest does not
     /// read, and the server does not have it either.
     Lost(DocID),
-    /// Believes nothing of what the server holds any more, answering once
-    /// done: it is not the server the device last synced with, or it was
-    /// put back to an earlier state. Everything is pushed again, and the
-    /// news read from the start.
+    /// Starts over with the server, answering once done: it is not the one
+    /// the device last synced with, or it was put back to an earlier state,
+    /// or the device lost its place. The news is read from the start.
     Doubt(Reply<()>),
     /// Replaces the device's profile.
     Profile(Profile),
@@ -329,9 +348,21 @@ pub(crate) enum Task {
     /// Takes a document as deleted elsewhere, answering on the reply with
     /// what becomes of it.
     Cede(Reply<Fate>, DocID),
-    /// Counts nothing of a document as taken by the server any more, answering
-    /// once done.
-    Unsync(Reply<()>, DocID),
+    /// Counts nothing of `doc` as taken by the server any more, but for the
+    /// version of its entry both last had, if that is `still` one it has,
+    /// answering once done.
+    Unsync {
+        reply: Reply<()>,
+        still: bool,
+        doc: DocID,
+    },
+    /// Forgets the version of `doc` that `number` names, which nothing holds
+    /// any more, answering once done.
+    Unname {
+        reply: Reply<()>,
+        number: Semver,
+        doc: DocID,
+    },
     /// Makes the latest checkpoint of `doc` follow `latest`, which the server
     /// holds, answering once done.
     Join {
@@ -432,7 +463,7 @@ pub(crate) struct Minting {
 /// not to have it either; `past` is what each document named as it was
 /// loaded and in every edit since, any of which undo may bring back;
 /// `promised`, what the sync thread was told is here of the document it is
-/// fetching, and therefore does not fetch; `loose`, how many checkpoints
+/// fetching, and therefore does not fetch, or is to send; `loose`, how many checkpoints
 /// were replaced since the last sweep; `blocked`, the documents whose
 /// journal takes no more records, each with the last it refused; and
 /// `unkept`, the root files yet to be written, each with what it is to
@@ -440,8 +471,9 @@ pub(crate) struct Minting {
 /// `unsaved` are next tried, and after what wait; `settles`, when what the
 /// tablet is set to is next made a version of;
 /// `parting`, the documents unloaded whose content is still here, until
-/// the server is seen to hold all of it; and `shown`, the documents the app
-/// has open.
+/// the server is seen to hold all of it; `behind`, those whose journal had
+/// more than their latest checkpoint as the store opened; and `shown`, the
+/// documents the app has open.
 pub(crate) struct Store {
     pub(super) past: HashMap<DocID, HashSet<Sourced>>,
     pub(super) worn: HashMap<DocID, bool>,
@@ -450,13 +482,14 @@ pub(crate) struct Store {
     pub(super) unsaved: HashMap<DocID, Unsaved>,
     pub(super) parting: HashSet<DocID>,
     pub(super) shown: HashSet<DocID>,
+    pub(super) behind: HashSet<DocID>,
     blocked: HashMap<DocID, u64>,
     pub(super) objects: Objects,
     device: DeviceID,
     pub(super) known: Known,
     pub(super) holds: HashMap<Hash, Vec<Named>>,
     telling: Option<Sender<Report>>,
-    promised: Vec<Sourced>,
+    pub(super) promised: Vec<Sourced>,
     pub(super) retrying: Option<(Instant, Duration)>,
     pub(super) settles: Option<Instant>,
     held: Vec<Sourced>,
@@ -512,6 +545,7 @@ impl Store {
             blocked: HashMap::new(),
             parting: HashSet::new(),
             shown: HashSet::new(),
+            behind: HashSet::new(),
             root: root.to_path_buf(),
             telling: None,
             retrying: None,
@@ -533,6 +567,7 @@ impl Store {
         };
         store.held = named(&store.buffer()?);
         store.finish();
+        store.mend();
         store.fulfil();
         store.unsettled();
         store.parting = store.leaving();
@@ -794,14 +829,17 @@ impl Store {
                 self.save(doc, unsaved)
             },
             Task::Journal { edit, doc, seq } => self.journal(doc, seq, &edit),
-            Task::Load { reply, doc } => {
+            Task::Load { reply, opens, doc } => {
                 let loaded = self.load(doc);
-                self.shown
-                    .extend(loaded.is_ok().then_some(doc));
+                match opens && loaded.is_ok() {
+                    true => drop(self.shown.insert(doc)),
+                    false => self.unrecalled(doc),
+                }
                 reply.send(loaded.with_context(|| format!("load {doc}")))
             },
             Task::Shut(doc) => {
                 self.shown.remove(&doc);
+                self.unrecalled(doc);
                 Ok(())
             },
             Task::Create {
@@ -845,7 +883,21 @@ impl Store {
             Task::Cover { reply, doc } => reply.send(self.cover(doc)),
             Task::Spare(reply) => reply.send(self.spare()),
             Task::Wanted(reply) => reply.send(self.wanted()),
-            Task::Away(reply) => reply.send(Ok(self.away())),
+            Task::Away { reply, docs } => reply.send(Ok(self.away(docs))),
+            Task::Docs(reply) => {
+                let docs = self.catalog().into_iter();
+                reply.send(Ok(docs.map(|(doc, _)| doc).collect()))
+            },
+            Task::Strays(reply) => reply.send(self.strays()),
+            Task::Adopt { reply, objects } => {
+                let adopted = self.adopt(objects);
+                self.promised.clear();
+                reply.send(adopted)
+            },
+            Task::Clear(reply) => {
+                self.clear();
+                reply.send(Ok(()))
+            },
             Task::Distant(reply) => reply.send(Ok(self.distant())),
             Task::Part(doc) => {
                 self.part(doc);
@@ -870,7 +922,7 @@ impl Store {
                 objects,
                 reply,
                 ticket,
-            } => reply.send(self.hold(ticket, &objects)),
+            } => reply.send(self.roomy(|store| store.hold(ticket, &objects))),
             Task::Forget(doc, heard) => {
                 self.roomy(|store| store.forget(doc, heard))
             },
@@ -885,8 +937,11 @@ impl Store {
             },
             Task::Names(reply, doc) => reply.send(self.names(doc)),
             Task::Cede(reply, doc) => reply.send(self.cede(doc)),
-            Task::Unsync(reply, doc) => {
-                reply.send(self.roomy(|store| store.unsynced(doc)))
+            Task::Unsync { reply, still, doc } => {
+                reply.send(self.roomy(|store| store.unsynced(doc, still)))
+            },
+            Task::Unname { reply, number, doc } => {
+                reply.send(self.roomy(|store| store.unname(doc, number)))
             },
             Task::Join { reply, latest, doc } => {
                 reply.send(self.roomy(|store| store.join(doc, latest)))
@@ -961,7 +1016,9 @@ impl Store {
                 self.keep(PASSCODE, text)
             },
             Task::Outbox { reply, doc } => reply.send(self.outbox(doc)),
-            Task::Pushed { acked, doc } => self.pushed(doc, acked),
+            Task::Pushed { acked, doc } => {
+                self.roomy(|store| store.pushed(doc, acked))
+            },
             Task::Footprint(reply) => reply.send(self.footprint()),
             Task::Questions(reply) => reply.send(self.questions()),
             Task::Close => Ok(()),
@@ -974,7 +1031,7 @@ impl Store {
             Task::Hear { reply, last } => {
                 reply.send(self.roomy(|store| store.hear(last)))
             },
-            Task::Read(last) => self.read(last),
+            Task::Read(last) => self.roomy(|store| store.read(last)),
             Task::Buffer(buffer) => {
                 self.held = named(&buffer);
                 sealed(&buffer)
@@ -1004,7 +1061,8 @@ impl Store {
             Task::Sync(_, task) => {
                 match *task {
                     Task::Pull { pulled, .. } => discard(pulled.objects),
-                    Task::Land { objects, .. } => discard(objects),
+                    Task::Land { objects, .. }
+                    | Task::Adopt { objects, .. } => discard(objects),
                     _ => {},
                 }
                 Ok(())
@@ -1258,6 +1316,16 @@ impl Store {
         Ok(File::open(dir)?.sync_all()?)
     }
 
+    /// Lets go of what undo might bring back in `doc`, unless the app has
+    /// it open, or what was last written of it is yet to be saved.
+    fn unrecalled(&mut self, doc: DocID) {
+        let wanted =
+            self.shown.contains(&doc) || self.unsaved.contains_key(&doc);
+        if !wanted {
+            self.past.remove(&doc);
+        }
+    }
+
     /// Lets go of what is in memory of `doc`, which is no longer.
     pub(super) fn dismiss(&mut self, doc: DocID) {
         self.journals.remove(&doc);
@@ -1265,6 +1333,7 @@ impl Store {
         self.past.remove(&doc);
         self.worn.remove(&doc);
         self.parting.remove(&doc);
+        self.behind.remove(&doc);
         self.unblock(doc, u64::MAX);
     }
 
@@ -1331,6 +1400,7 @@ impl Store {
             .or_insert_with(|| Journal::new(&dir.join("journal")))
             .roll()?;
         self.point(doc, &Refs { head, seq, ..refs })?;
+        self.behind.remove(&doc);
         self.unblock(doc, seq);
         self.loose += 1;
         self.untidy |= self.loose >= LOOSE;
@@ -1354,7 +1424,7 @@ impl Store {
     }
 
     /// Document `doc` as its latest checkpoint and its journal hold it.
-    fn opened(&mut self, doc: DocID) -> Result<Loaded> {
+    pub(super) fn opened(&mut self, doc: DocID) -> Result<Loaded> {
         let refs = self.refs(doc)?;
         self.here(doc)?;
         let content = match self.version(refs.head) {
@@ -1780,7 +1850,7 @@ fn named(buffer: &Buffer) -> Vec<Sourced> {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     use tempfile::TempDir;
@@ -1944,7 +2014,8 @@ mod test {
     }
 
     fn load(tasks: &Sender<Task>, doc: DocID) -> Option<Loaded> {
-        ask(tasks, |reply| Task::Load { reply, doc }).unwrap()
+        let opens = true;
+        ask(tasks, |reply| Task::Load { reply, opens, doc }).unwrap()
     }
 
     #[test]
@@ -2962,7 +3033,7 @@ mod test {
 
     /// What was taken of version `head` of `doc`: a link, if `linked`, or a
     /// copy.
-    fn taken((doc, head): (DocID, Hash), linked: bool) -> Body {
+    pub(crate) fn taken((doc, head): (DocID, Hash), linked: bool) -> Body {
         let origin = Origin {
             version: Stamped {
                 number: Semver::next(None, Bump::Minor),
@@ -3128,6 +3199,26 @@ mod test {
             !store.objects.has(&png),
             "nothing can undo that far"
         );
+    }
+
+    #[test]
+    fn what_undo_might_bring_back_goes_once_the_note_is_shut() {
+        let (_dir, mut store, doc) = noted();
+        let png = store
+            .objects
+            .put(b"a picture")
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        live.apply(&pasted(png)).unwrap();
+        live.apply(&Edit::Remove { id: GlyphID(1) })
+            .unwrap();
+        store
+            .journal(doc, 1, &pasted(png))
+            .unwrap();
+        store.task(checkpoint(doc, &live, 1));
+        store.task(Task::Shut(doc));
+        swept(&mut store);
+        assert!(!store.objects.has(&png), "nothing can undo that");
     }
 
     #[test]

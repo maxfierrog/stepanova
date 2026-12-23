@@ -5,8 +5,9 @@
 //! stored as an object; a formula it cannot draw stays as its LaTeX, in
 //! code. A link to a document of the library, as the agent writes one,
 //! `[title](stepanova:<its id>)`, leads there if the server holds it; every
-//! other link keeps its text alone, and a picture its description; HTML
-//! and anything outside the subset is left out.
+//! other link keeps its text alone, a picture its description, and HTML
+//! what it holds. What nests deeper than a page shows, or may be stored, is
+//! set as what it nests in.
 
 use pulldown_cmark::CodeBlockKind;
 use pulldown_cmark::Event;
@@ -21,7 +22,16 @@ use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
 use stepanova_core::richtext::Inline;
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use crate::Draw;
+use crate::verbatim::Kind;
+use crate::verbatim::Piece;
+use crate::verbatim::parts;
+use crate::verbatim::restored;
+use crate::verbatim::taken;
 
 /* CONSTANTS */
 
@@ -30,6 +40,8 @@ use std::num::NonZeroU32;
 pub const SCHEME: &str = "stepanova:";
 /// What stands for a formula in plain text.
 const FIGURE: char = '\u{fffc}';
+/// How deep quotes, lists and emphasis nest: well within what is stored.
+const DEEP: usize = 12;
 
 /* ENUMERATIONS */
 
@@ -90,6 +102,15 @@ enum Frame {
 
 /* API STRUCTURES */
 
+/// A formula: its LaTeX, and whether it is set apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tex {
+    /// Whether it is set apart.
+    pub display: bool,
+    /// The LaTeX.
+    pub tex: String,
+}
+
 /// A formula drawn: its SVG, its size, and how far it reaches below the
 /// baseline.
 pub struct Formula {
@@ -111,34 +132,54 @@ pub struct Converted {
     pub blocks: Vec<Block>,
 }
 
-/// The conversion under way.
+/// The conversion under way: what was taken out of the Markdown, and those
+/// of it that are formulas, drawn, each used once.
 struct Builder<'a> {
-    math: &'a dyn Fn(&str, bool) -> Option<Formula>,
+    formulas: BTreeMap<usize, Formula>,
     held: &'a dyn Fn(&DocID) -> bool,
     objects: Vec<Vec<u8>>,
+    pieces: Vec<Piece>,
     stack: Vec<Frame>,
+    /// How many of the open frames nest.
+    deep: usize,
 }
 
 /* IMPLEMENTATIONS */
 
-/// `markdown` as rich text, its formulas drawn by `math`, which takes the
-/// LaTeX and whether the formula is set apart; its links lead to those
-/// documents that are `held`.
+/// `markdown` as rich text, its formulas drawn by `math`, all at once; its
+/// links lead to those documents that are `held`.
 pub fn convert(
     markdown: &str,
-    math: &dyn Fn(&str, bool) -> Option<Formula>,
+    math: &dyn Fn(&[Tex]) -> Vec<Option<Formula>>,
     held: &dyn Fn(&DocID) -> bool,
 ) -> Converted {
-    let options = Options::ENABLE_MATH
-        | Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH;
+    let (markdown, pieces) = taken(markdown);
+    let (places, texs): (Vec<usize>, Vec<Tex>) = pieces
+        .iter()
+        .enumerate()
+        .filter_map(|(n, piece)| match &piece.kind {
+            Kind::Math(tex) => Some((n, tex.clone())),
+            _ => None,
+        })
+        .unzip();
+    let drawn = match texs.is_empty() {
+        true => Vec::new(),
+        false => math(&texs),
+    };
     let mut builder = Builder {
+        formulas: places
+            .into_iter()
+            .zip(drawn)
+            .filter_map(|(n, drawn)| Some((n, drawn?)))
+            .collect(),
         stack: vec![flow(Role::Root)],
         objects: Vec::new(),
+        deep: 0,
+        pieces,
         held,
-        math,
     };
-    Parser::new_ext(markdown, options).for_each(|event| builder.take(event));
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    Parser::new_ext(&markdown, options).for_each(|event| builder.take(event));
     let blocks = match builder.stack.pop() {
         Some(Frame::Flow { blocks, loose, .. }) => flushed(blocks, loose),
         _ => Vec::new(),
@@ -149,24 +190,53 @@ pub fn convert(
     }
 }
 
+/// What draws each formula of a text by itself, as `draw` draws its LaTeX.
+pub fn each(
+    draw: impl Fn(&str) -> Option<Formula> + Send + Sync + 'static,
+) -> Draw {
+    Arc::new(move |texs: &[Tex]| {
+        texs.iter()
+            .map(|tex| draw(&tex.tex))
+            .collect()
+    })
+}
+
 /* Utilities for Builder */
 
 impl Builder<'_> {
     fn take(&mut self, event: Event<'_>) {
         match event {
-            Event::DisplayMath(tex) => self.formula(&tex, true),
-            Event::InlineMath(tex) => self.formula(&tex, false),
             Event::FootnoteReference(name) => {
                 self.inline(Inline::Text(format!("[{name}]")));
             },
             Event::SoftBreak => self.inline(Inline::Text(" ".into())),
             Event::HardBreak => self.inline(Inline::Text("\n".into())),
-            Event::Start(tag) => self.stack.push(opened(tag)),
-            Event::Code(code) => self.inline(Inline::Code(code.into())),
+            Event::Start(tag) => self.open(opened(tag)),
+            Event::Code(code) => {
+                let code = restored(&code, &self.pieces);
+                self.inline(Inline::Code(code));
+            },
             Event::Text(text) => self.text(&drawable(&text)),
             Event::End(_) => self.close(),
             _ => {},
         }
+    }
+
+    /// Opens `frame`: one that nests, only as deep as those go, and past
+    /// that as one that joins what it is in.
+    fn open(&mut self, frame: Frame) {
+        let frame = match frame {
+            Frame::Flow { role, .. } if role.nests() && self.deep >= DEEP => {
+                flow(Role::Splice)
+            },
+            Frame::Runs { mark, .. } if mark.nests() && self.deep >= DEEP => {
+                runs(Mark::Splice)
+            },
+            Frame::List { .. } if self.deep >= DEEP => flow(Role::Splice),
+            frame => frame,
+        };
+        self.deep += usize::from(frame.nests());
+        self.stack.push(frame);
     }
 
     /// Closes the innermost open tag, putting what it built where it
@@ -175,6 +245,7 @@ impl Builder<'_> {
         let Some(frame) = self.stack.pop() else {
             return;
         };
+        self.deep -= usize::from(frame.nests());
         match frame {
             Frame::Flow {
                 blocks,
@@ -249,21 +320,46 @@ impl Builder<'_> {
             .for_each(|run| self.inline(run));
     }
 
-    /// Adds `text` where text goes: to code being written, or as a run.
+    /// Adds `text` where text goes: to code being written, as it was, or as
+    /// runs, each piece taken out of it in its place.
     fn text(&mut self, text: &str) {
-        match self.stack.last_mut() {
-            Some(Frame::Code { text: code, .. }) => code.push_str(text),
-            _ => self.inline(Inline::Text(text.into())),
+        if let Some(Frame::Code { text: code, .. }) = self.stack.last_mut() {
+            return code.push_str(&restored(text, &self.pieces));
+        }
+        parts(text).for_each(|(plain, piece)| {
+            if !plain.is_empty() {
+                self.inline(Inline::Text(plain.into()));
+            }
+            if let Some(n) = piece {
+                self.piece(n);
+            }
+        });
+    }
+
+    /// Adds piece `n` as what it is.
+    fn piece(&mut self, n: usize) {
+        let kind = self
+            .pieces
+            .get(n)
+            .map(|piece| piece.kind.clone());
+        match kind {
+            Some(Kind::Text(text)) if !text.is_empty() => {
+                self.inline(Inline::Text(text));
+            },
+            Some(Kind::Code(code)) => self.inline(Inline::Code(code)),
+            Some(Kind::Math(tex)) => self.formula(n, &tex),
+            _ => {},
         }
     }
 
-    /// Adds the formula `tex`, set apart if `display` and the flow allows,
-    /// or else in the line; as its LaTeX in code if it cannot be drawn.
-    fn formula(&mut self, tex: &str, display: bool) {
-        let apart =
-            display && matches!(self.stack.last(), Some(Frame::Flow { .. }));
-        let Some(drawn) = (self.math)(tex, apart) else {
-            let code = format!("${tex}$");
+    /// Adds formula `tex`, piece `n`: set apart if it is and the flow
+    /// allows, or else in the line; as its LaTeX in code if it was not
+    /// drawn.
+    fn formula(&mut self, n: usize, tex: &Tex) {
+        let flows = matches!(self.stack.last(), Some(Frame::Flow { .. }));
+        let apart = tex.display && flows;
+        let Some(drawn) = self.formulas.remove(&n) else {
+            let code = format!("${}$", tex.tex);
             return self.inline(Inline::Code(code));
         };
         let figure = Figure {
@@ -308,6 +404,29 @@ impl Builder<'_> {
             blocks.push(Block::Para(loose.split_off(0)));
         }
         blocks.push(block);
+    }
+}
+
+impl Frame {
+    /// Whether what it becomes nests in what it is in.
+    fn nests(&self) -> bool {
+        match self {
+            Frame::Flow { role, .. } => role.nests(),
+            Frame::Runs { mark, .. } => mark.nests(),
+            _ => false,
+        }
+    }
+}
+
+impl Role {
+    fn nests(self) -> bool {
+        matches!(self, Role::Quote | Role::Item)
+    }
+}
+
+impl Mark {
+    fn nests(self) -> bool {
+        matches!(self, Mark::Strong | Mark::Emph)
     }
 }
 
@@ -413,14 +532,77 @@ fn drawable(text: &str) -> String {
 mod test {
     use super::*;
 
+    use stepanova_core::codec::Reader;
+    use stepanova_core::codec::Writer;
+
     /// Draws every formula but `\bad` as its own LaTeX, 10 by 5.
-    fn drawn(tex: &str, _: bool) -> Option<Formula> {
-        (!tex.contains("\\bad")).then(|| Formula {
-            svg: tex.as_bytes().to_vec(),
+    fn drawn(texs: &[Tex]) -> Vec<Option<Formula>> {
+        let draw = each(|tex| {
+            (!tex.contains("\\bad")).then(|| Formula {
+                svg: tex.as_bytes().to_vec(),
+                height: Sp(5),
+                width: Sp(10),
+                depth: Sp(1),
+            })
+        });
+        draw(texs)
+    }
+
+    #[test]
+    fn what_nests_too_deep_is_set_as_what_it_nests_in() {
+        let quotes = format!("{}deep", ">".repeat(20_000));
+        let lists: String = (0..60)
+            .map(|n| format!("{}- {n}\n", "  ".repeat(n)))
+            .collect();
+        [quotes, lists, format!("{0}x{0}", "*".repeat(300))]
+            .into_iter()
+            .for_each(|markdown| {
+                let blocks = convert(&markdown, &drawn, &|_| true).blocks;
+                let mut w = Writer::new();
+                w.put(&blocks);
+                let bytes = w.finish();
+                let read = Reader::new(&bytes).get::<Vec<Block>>();
+                assert_eq!(read.unwrap(), blocks);
+                assert!(!blocks.is_empty());
+            });
+    }
+
+    #[test]
+    fn a_table_shows_the_formulas_and_the_code_that_hold_a_bar() {
+        let markdown = "| a | b |\n|---|---|\n| $|x|$ and `a|b` | c<br>d |\n";
+        let blocks = convert(markdown, &drawn, &|_| true).blocks;
+        let [Block::Table(rows)] = &blocks[..] else {
+            panic!("a table: {blocks:?}");
+        };
+        let figure = Figure {
+            object: Hash::of(b"|x|"),
             height: Sp(5),
             width: Sp(10),
-            depth: Sp(1),
-        })
+        };
+        let depth = Sp(1);
+        let first = vec![
+            Inline::Math { figure, depth },
+            text(" and "),
+            Inline::Code("a|b".into()),
+        ];
+        assert_eq!(rows[1], [first, vec![text("c\nd")]]);
+    }
+
+    #[test]
+    fn a_block_of_code_and_html_lose_nothing() {
+        let markdown = "<div>\n**Not** $x$ in `Vec<u8>`\n</div>\n\n\
+                        ```\nlet a: Vec<u8> = `$b$`;\n```\n";
+        let blocks = convert(markdown, &drawn, &|_| true).blocks;
+        let code = Block::Code {
+            text: "let a: Vec<u8> = `$b$`;\n".into(),
+            lang: String::new(),
+        };
+        assert_eq!(blocks[1], code);
+        let Block::Para(runs) = &blocks[0] else {
+            panic!("a paragraph: {blocks:?}");
+        };
+        assert_eq!(runs[1], Inline::Strong(vec![text("Not")]));
+        assert_eq!(runs[5], Inline::Code("Vec<u8>".into()));
     }
 
     fn text(text: &str) -> Inline {

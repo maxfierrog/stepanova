@@ -50,7 +50,7 @@ use crate::locked;
 use crate::reply::SCHEME;
 use crate::tome::Tome;
 use crate::work::credit;
-use crate::work::holds;
+use crate::work::matches;
 use crate::work::missing;
 
 /* CONSTANTS */
@@ -89,6 +89,16 @@ enum Standing {
     Missing,
     /// It is as linked.
     Same,
+}
+
+/// Which version of a document to open.
+#[derive(Clone, Copy)]
+pub(crate) enum Edition<'a> {
+    /// The one with this number.
+    Numbered(&'a str),
+    /// The one stored so.
+    Stored(Hash),
+    Latest,
 }
 
 /* API STRUCTURES */
@@ -302,14 +312,9 @@ impl Volume {
 /* Utilities for Service */
 
 impl Service {
-    /// The document `id`, to be read: its version `number`, if that is asked
-    /// and held, or else its latest.
-    pub(crate) fn volume(
-        &self,
-        id: DocID,
-        number: Option<&str>,
-    ) -> Result<Volume> {
-        let volume = self.glanced(id, number)?;
+    /// The version `edition` of document `id`, to be read.
+    pub(crate) fn volume(&self, id: DocID, edition: Edition) -> Result<Volume> {
+        let volume = self.glanced(id, edition)?;
         let book = match volume.doc.body(GlyphID::ROOT) {
             Some(Body::Epub(epub)) => Some(self.book(epub.media)?),
             Some(Body::Pdf(pdf)) => Some(self.book(pdf.media)?),
@@ -323,7 +328,7 @@ impl Service {
     pub(crate) fn glanced(
         &self,
         id: DocID,
-        number: Option<&str>,
+        edition: Edition,
     ) -> Result<Volume> {
         let (head, card, mints) = {
             let db = self.tables();
@@ -338,8 +343,8 @@ impl Service {
                 None => bail!("The server has no document {id}."),
             }
         };
-        let head = match number {
-            Some(number) => mints
+        let head = match edition {
+            Edition::Numbered(number) => mints
                 .iter()
                 .map(|(mint, _)| mint)
                 .find(|mint| mint.number.to_string() == number)
@@ -348,7 +353,8 @@ impl Service {
                 .with_context(|| {
                     format!("The server does not hold its version {number}.")
                 })?,
-            None => latest,
+            Edition::Stored(head) => head,
+            Edition::Latest => latest,
         };
         let doc = version::doc(&self.objects, &head)
             .map_err(|e| anyhow!("It cannot be read: {e}"))?;
@@ -390,7 +396,12 @@ impl Service {
         volume: &Volume,
         range: &Range,
     ) -> Result<Vec<Part>> {
-        let (count, unit) = (volume.len(), volume.unit());
+        let sheets = match volume.unit() {
+            "part" => self.looking(None, |look| volume.pictures(0, look))?,
+            _ => Vec::new(),
+        };
+        let count = volume.len().max(sheets.len());
+        let unit = volume.unit();
         let first = range.from.max(1);
         if first > count {
             bail!("\"{}\" has {count} {unit}s.", volume.title);
@@ -413,7 +424,10 @@ impl Service {
         let (mut size, mut shown) = (0, 0);
         self.looking(None, |look| {
             for n in first..=last {
-                let (text, drawn) = self.part(volume, n, (range, look));
+                let (text, drawn) = match sheets.get(n - 1) {
+                    None => self.part(volume, n, (range, look)),
+                    Some(sheet) => (self.sheet(volume, n), vec![sheet.clone()]),
+                };
                 size += text.len();
                 shown += drawn.len();
                 if n > first && (size > TEXT || shown > PICTURES) {
@@ -423,11 +437,29 @@ impl Service {
                     return parts.push(Part::Text(more));
                 }
                 parts.push(Part::Text(text));
+                let more = drawn
+                    .len()
+                    .saturating_sub(PICTURES);
                 let images = drawn.into_iter().take(PICTURES);
                 parts.extend(images.map(Part::Image));
+                parts.extend((more > 0).then(|| {
+                    let left =
+                        format!("({more} more pictures of it left out.)");
+                    Part::Text(left)
+                }));
             }
         })?;
         Ok(parts)
+    }
+
+    /// What is told of picture `n`, from 1, of the note `volume`: before the
+    /// first, what the note links to.
+    fn sheet(&self, volume: &Volume, n: usize) -> String {
+        let links = match n {
+            1 => self.told(&volume.ties(GlyphID::ROOT)),
+            _ => String::new(),
+        };
+        format!("--- part {n} ---{links}")
     }
 
     /// Part `n` of `volume`, from 1, as text, with what it links to, and,
@@ -485,7 +517,9 @@ impl Service {
     /// quotes.
     fn tell(&self, tie: &Tie) -> String {
         let (origin, doc) = (&tie.portal.origin, tie.portal.origin.path.doc);
-        let source = self.glanced(doc, None).ok();
+        let source = self
+            .glanced(doc, Edition::Latest)
+            .ok();
         let place = source
             .as_ref()
             .and_then(|source| {
@@ -580,7 +614,7 @@ impl Service {
             if at + 1 >= depth || !seen.insert(next) {
                 continue;
             }
-            if let Ok(next) = self.glanced(next, None) {
+            if let Ok(next) = self.glanced(next, Edition::Latest) {
                 self.follow(&next, (at + 1, depth), seen, lines);
             }
         }
@@ -631,14 +665,18 @@ impl Service {
     }
 
     /// The text around what `tie` quotes, in its source as linked, or, if
-    /// the server lacks that version, as it is.
+    /// the server lacks that, in the version with its number, or as it is.
     fn around(&self, tie: &Tie) -> Option<String> {
         let origin = &tie.portal.origin;
-        let (doc, number) = (origin.path.doc, origin.version.number);
-        let source = self
-            .volume(doc, Some(&number.to_string()))
-            .or_else(|_| self.volume(doc, None))
-            .ok()?;
+        let (doc, version) = (origin.path.doc, &origin.version);
+        let number = version.number.to_string();
+        let source = [
+            Edition::Stored(version.head),
+            Edition::Numbered(&number),
+            Edition::Latest,
+        ]
+        .into_iter()
+        .find_map(|edition| self.volume(doc, edition).ok())?;
         let n = source.holds(&origin.path)?;
         let text = source
             .text(n)
@@ -668,7 +706,9 @@ impl Service {
         let docs = self.tables().docs().ok()?;
         docs.into_iter()
             .find_map(|(doc, _)| {
-                let volume = self.glanced(doc, None).ok()?;
+                let volume = self
+                    .glanced(doc, Edition::Latest)
+                    .ok()?;
                 match volume.doc.body(GlyphID::ROOT) {
                     Some(Body::Epub(epub)) if epub.media == media => {
                         Some((doc, volume.title))
@@ -681,11 +721,11 @@ impl Service {
             })
     }
 
-    /// The documents of the library whose titles, authors or subjects hold
-    /// `text`, latest changed first, from the one numbered `from`, counted
+    /// The documents of the library whose titles, authors and subjects have
+    /// the words of `text`, latest changed first, from the one numbered
+    /// `from`, counted
     /// from 1, each with who wrote it, and for a book what is not known.
     pub(crate) fn listed(&self, text: &str, from: usize) -> Result<String> {
-        let wanted = text.to_lowercase();
         let cards = {
             let db = self.tables();
             db.docs()?
@@ -697,12 +737,7 @@ impl Service {
         let found: Vec<(DocID, String)> = cards
             .into_iter()
             .filter(|(_, card)| !card.hidden)
-            .filter(|(_, card)| {
-                card.title
-                    .to_lowercase()
-                    .contains(&wanted)
-                    || holds(&card.work, &wanted)
-            })
+            .filter(|(_, card)| matches(card, text))
             .map(|(doc, card)| (doc, card.title))
             .collect();
         let (total, skip) = (found.len(), from.max(1) - 1);
@@ -711,7 +746,7 @@ impl Service {
             .skip(skip)
             .take(LISTED)
             .map(|(doc, title)| {
-                let told = match self.glanced(doc, None) {
+                let told = match self.glanced(doc, Edition::Latest) {
                     Err(_) => "cannot be read here".into(),
                     Ok(volume) => volume.known(),
                 };
@@ -860,7 +895,7 @@ pub(crate) fn clipped(text: &str, most: usize) -> String {
 
 /// The last place in `text` at or before byte `at` where a character
 /// starts.
-fn before(text: &str, at: usize) -> usize {
+pub(crate) fn before(text: &str, at: usize) -> usize {
     let at = at.min(text.len());
     (0..=at)
         .rev()
@@ -899,12 +934,15 @@ pub(crate) mod test {
     use stepanova_core::session::PLAIN;
     use stepanova_core::session::Reply;
     use stepanova_core::session::Session;
+    use stepanova_core::session::Turn;
     use stepanova_core::version::Bump;
+    use stepanova_core::version::Mint;
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
     use stepanova_epub::pack;
     use stepanova_epub::text::READER;
 
+    use crate::agent::test::ink;
     use crate::book::test::printed;
     use crate::jobs::test::asked;
     use crate::jobs::test::stored;
@@ -1094,7 +1132,7 @@ pub(crate) mod test {
         kept(&service, (first, "First"), &round);
         let missing = self::served();
         let volume = service
-            .glanced(first, None)
+            .glanced(first, Edition::Latest)
             .unwrap();
         let links = service.links(&volume, 5);
         let count = |text: &str| links.matches(text).count();
@@ -1107,7 +1145,7 @@ pub(crate) mod test {
         let (_other, elsewhere) = missing;
         kept(&elsewhere, (second, "Second"), &round);
         let volume = elsewhere
-            .glanced(second, None)
+            .glanced(second, Edition::Latest)
             .unwrap();
         let links = elsewhere.links(&volume, 5);
         assert!(
@@ -1115,7 +1153,7 @@ pub(crate) mod test {
             "{links}"
         );
         let why = elsewhere
-            .volume(first, None)
+            .volume(first, Edition::Latest)
             .err()
             .unwrap();
         assert!(
@@ -1132,7 +1170,9 @@ pub(crate) mod test {
         let book = service
             .file(&bytes, ("A Book", Work::default()))
             .unwrap();
-        let volume = service.volume(book, None).unwrap();
+        let volume = service
+            .volume(book, Edition::Latest)
+            .unwrap();
         let read = |from, to, pictures| {
             let range = Range { pictures, from, to };
             let parts = service
@@ -1173,7 +1213,7 @@ pub(crate) mod test {
             &self::session(&service),
         );
         let volume = service
-            .volume(session, None)
+            .volume(session, Edition::Latest)
             .unwrap();
         let all = Range {
             pictures: false,
@@ -1222,7 +1262,9 @@ pub(crate) mod test {
         })
         .unwrap();
         kept(&service, (id, "Rivers"), &book);
-        let volume = service.volume(id, None).unwrap();
+        let volume = service
+            .volume(id, Edition::Latest)
+            .unwrap();
         let read = |from| {
             let range = Range {
                 pictures: true,
@@ -1332,7 +1374,9 @@ pub(crate) mod test {
         })
         .unwrap();
         kept(&service, (id, "A Book"), &book);
-        let volume = service.volume(id, None).unwrap();
+        let volume = service
+            .volume(id, Edition::Latest)
+            .unwrap();
         let range = Range {
             pictures: false,
             to: None,
@@ -1388,7 +1432,9 @@ pub(crate) mod test {
             .unwrap();
         let id = DocID::new([9; 16]);
         kept(&service, (id, "AIS"), &session);
-        let volume = service.volume(id, None).unwrap();
+        let volume = service
+            .volume(id, Edition::Latest)
+            .unwrap();
         let range = Range {
             pictures: false,
             to: None,
@@ -1425,5 +1471,124 @@ pub(crate) mod test {
             .enter(&mut service.tables(), book, hidden)
             .unwrap();
         assert!(listed("").starts_with("0 document(s)"));
+    }
+
+    #[test]
+    fn a_long_note_is_shown_picture_by_picture_to_its_end() {
+        let (_dir, service) = served();
+        let mut note = Doc::new(Body::Canvas);
+        (0..40).for_each(|n: i64| {
+            let ink = ink((0, 300 * n), (100, 300 * n + 40));
+            note.apply(&Edit::Insert {
+                tree: Tree::leaf(GlyphID(n as u64 + 1), ink),
+                parent: GlyphID::ROOT,
+                at: 0,
+            })
+            .unwrap();
+        });
+        let id = DocID::new([9; 16]);
+        kept(&service, (id, "Long"), &note);
+        let volume = service
+            .volume(id, Edition::Latest)
+            .unwrap();
+        let read = |from| {
+            let range = Range {
+                pictures: false,
+                to: None,
+                from,
+            };
+            let parts = service
+                .read(&volume, &range)
+                .unwrap();
+            let shown = parts
+                .iter()
+                .filter(|part| matches!(part, Part::Image(_)))
+                .count();
+            (shown, parts)
+        };
+        let (shown, parts) = read(1);
+        assert_eq!(shown, PICTURES);
+        let more = "(There is more: read on from part 7 of 12.)";
+        assert_eq!(parts.last().unwrap(), &Part::Text(more.into()));
+        assert_eq!(read(7).0, 6, "to its end");
+    }
+
+    #[test]
+    fn a_passage_linked_after_the_last_named_version_comes_with_its_text() {
+        let (_dir, service) = served();
+        let mut session = Doc::new(Body::Session(Session {
+            width: Sp(500 << 16),
+        }));
+        let add = |session: &mut Doc, n: u64, text: &str| {
+            let reply = Body::Reply(Arc::new(Reply {
+                blocks: Vec::new(),
+                source: text.into(),
+            }));
+            let turn = Turn::Reply {
+                label: "Fast".into(),
+            };
+            let tree = Tree {
+                kids: vec![Tree::leaf(GlyphID(n + 1), reply)],
+                ..Tree::leaf(GlyphID(n), Body::Turn(Box::new(turn)))
+            };
+            let at = session.kids(GlyphID::ROOT).len() as u32;
+            session
+                .apply(&Edit::Insert {
+                    parent: GlyphID::ROOT,
+                    tree,
+                    at,
+                })
+                .unwrap();
+        };
+        add(&mut session, 1, "The first answer.");
+        let id = DocID::new([9; 16]);
+        let mint = Mint {
+            head: kept(&service, (id, "AIS"), &session),
+            number: Semver::next(None, Bump::Minor),
+            message: "Linked".into(),
+            time: Stamp(1),
+            print: None,
+        };
+        service
+            .tables()
+            .minted(id, mint)
+            .unwrap();
+        add(
+            &mut session,
+            3,
+            "Rivers begin small. Then they grow.",
+        );
+        kept(&service, (id, "AIS"), &session);
+        let (held, source) = latest(&service, id);
+        let span = Span {
+            quote: Quote {
+                exact: "Rivers begin small.".into(),
+                ..Quote::default()
+            },
+            extractor: PLAIN,
+            quads: Vec::new(),
+            from: 0,
+            to: 19,
+        };
+        let png = Pixmap::new(8, 8)
+            .unwrap()
+            .encode_png();
+        let picture = Raster {
+            png: service
+                .objects
+                .put(&png.unwrap())
+                .unwrap(),
+            height: Sp(8 << 16),
+            width: Sp(8 << 16),
+            px: (8, 8),
+        };
+        let of = (GlyphID(3), Some(&span));
+        let entry = quote(&held, of, picture, &source, false).unwrap();
+        let asking = pasted(self::session(&service), GlyphID(1), &entry);
+        let Some(Part::Text(given)) = service.linked(&asking, GlyphID(1))
+        else {
+            panic!("a text");
+        };
+        assert!(given.contains("Then they grow."), "{given}");
     }
 }

@@ -3,7 +3,7 @@
 //! The document the person asked for whose content is on the server alone:
 //! where to go once it is here, and a floater at the foot of the screen that
 //! says it is on its way, or that it comes once the server is in reach, or
-//! why it did not come, or that it is gone. It stops waiting for it at a tap,
+//! why it did not come, or that it is gone or does not read. It stops waiting for it at a tap,
 //! or once the person goes on to something else.
 
 use std::hash::Hash;
@@ -88,6 +88,18 @@ impl Awaited {
         let waits = Self::new(to, title);
         let title = &waits.title;
         let text = format!("That version is gone: this is “{title}” as it is");
+        Self {
+            text: Some(text),
+            ..waits
+        }
+    }
+
+    /// The document of `to`, titled `title`, which is here but does not
+    /// read.
+    pub(crate) fn unread(to: Location, title: &str) -> Self {
+        let waits = Self::new(to, title);
+        let title = &waits.title;
+        let text = format!("The tablet cannot read “{title}”");
         Self {
             text: Some(text),
             ..waits

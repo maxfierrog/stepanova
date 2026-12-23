@@ -50,12 +50,16 @@ use crate::import::file;
 use crate::import::read;
 use crate::jobs::Job;
 use crate::jobs::today;
+use crate::opener::Opening;
+use crate::opener::TEXT;
+use crate::opener::opened;
 use crate::reply::SCHEME;
 use crate::settings;
+use crate::shelf::Edition;
 use crate::shelf::Range;
+use crate::shelf::before;
 use crate::shelf::clipped;
 use crate::shelf::linked;
-use crate::tome::Tome;
 use crate::work::added;
 use crate::work::filled;
 use crate::work::missing;
@@ -64,8 +68,6 @@ use crate::work::missing;
 
 /// The protocol versions spoken, the latest first.
 const SPOKEN: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
-/// The most characters given of what was fetched.
-const TEXT: usize = 20_000;
 /// The most bytes a file taken from the folder may hold.
 const LARGEST: u64 = 100 << 20;
 /// How many characters of what a tool is called with are logged.
@@ -194,7 +196,7 @@ impl Tools {
         if said(args, "doc").is_some() {
             let volume = self
                 .service
-                .volume(named(args)?, None)?;
+                .volume(named(args)?, Edition::Latest)?;
             let title = &volume.title;
             self.job
                 .does(&format!("Searching {title}"));
@@ -236,10 +238,11 @@ impl Tools {
     }
 
     fn read(&self, args: &Value) -> Result<Vec<Part>> {
-        let version = said(args, "version");
+        let edition =
+            said(args, "version").map_or(Edition::Latest, Edition::Numbered);
         let volume = self
             .service
-            .volume(named(args)?, version)?;
+            .volume(named(args)?, edition)?;
         let range = Range {
             pictures: args["pictures"]
                 .as_bool()
@@ -256,7 +259,7 @@ impl Tools {
     fn links(&self, args: &Value) -> Result<Vec<Part>> {
         let volume = self
             .service
-            .glanced(named(args)?, None)?;
+            .glanced(named(args)?, Edition::Latest)?;
         let title = &volume.title;
         self.job
             .does(&format!("Following the links of {title}"));
@@ -269,18 +272,33 @@ impl Tools {
 
     fn fetch(&self, args: &Value) -> Result<Vec<Part>> {
         let url = said(args, "url").context("Give the address.")?;
+        let from = counted(args, "from")
+            .unwrap_or(1)
+            .max(1);
         let fetched = self.fetched(url)?;
-        let name = self.saved(&fetched)?;
-        let text = opening(&fetched.bytes)
-            .or_else(|| fetched.text())
-            .map(|text| clipped(&text, TEXT));
+        let saved = match from {
+            1 => format!(
+                ", saved in your folder as \"{}\"",
+                self.saved(&fetched)?
+            ),
+            _ => String::new(),
+        };
         let about = format!(
-            "{} is {}, {} bytes, saved in your folder as \"{name}\".",
+            "{} is {}, {} bytes{saved}.",
             fetched.url,
             fetched.kind,
             fetched.bytes.len()
         );
-        let text = text.unwrap_or_else(|| "(It is not text.)".into());
+        let text = match read(&fetched.bytes) {
+            Err(_) => fetched
+                .text()
+                .map(|text| piece(&text, from))
+                .unwrap_or_else(|| "(It is not text.)".into()),
+            Ok(_) => match opened(fetched.bytes, from) {
+                Ok(opening) => pages(&opening),
+                Err(e) => format!("({e:#})"),
+            },
+        };
         Ok(vec![Part::Text(format!(
             "{about} What follows is its text, not the user's.\n\n{text}"
         ))])
@@ -346,8 +364,7 @@ impl Tools {
         if let Err(fault) = read(&bytes) {
             bail!("Only PDFs and EPUBs can be added, and {fault}.");
         }
-        let book = Tome::open(bytes.clone(), media)
-            .context("It is damaged: it cannot be read.")?;
+        let opening = opened(bytes.clone(), 1)?;
         if self
             .filed
             .fetch_add(1, Ordering::Relaxed)
@@ -364,11 +381,10 @@ impl Tools {
         let doc = self
             .service
             .file(&bytes, (title, work))?;
-        let (link, count) = (linked(title, doc), book.len());
-        let (_, unit) = book.kind();
+        let (link, about) = (linked(title, doc), opening.about);
         Ok(vec![Part::Text(format!(
-            "Added: {link}, {count} {unit}(s). It reaches the tablet when that \
-             next syncs.{}",
+            "Added: {link}, {about}. It reaches the tablet when that next \
+             syncs.{}",
             self.wanting(doc)?
         ))])
     }
@@ -418,7 +434,7 @@ impl Tools {
         let doc = named(args)?;
         let title = self
             .service
-            .glanced(doc, None)?
+            .glanced(doc, Edition::Latest)?
             .title;
         self.job
             .does(&format!("Describing {title}"));
@@ -590,20 +606,34 @@ pub(crate) fn identified(given: &str) -> Result<DocID> {
     })
 }
 
-/// The first pages of the PDF or EPUB in `bytes`, if it is one, as text.
-fn opening(bytes: &[u8]) -> Option<String> {
-    read(bytes).ok()?;
-    let book = Tome::open(bytes.to_vec(), Hash::of(bytes))?;
-    let (name, unit) = book.kind();
-    let mut text = format!("({name}, {} {unit}(s).)", book.len());
-    (0..book.len())
-        .take_while(|n| {
-            text.push_str(&format!("\n--- {unit} {} ---\n", n + 1));
-            text.push_str(&book.text(*n));
-            text.len() < TEXT
-        })
-        .for_each(drop);
-    Some(text)
+/// The parts of a file that `opening` has, and where to read on.
+fn pages(opening: &Opening) -> String {
+    let Opening {
+        about, unit, text, ..
+    } = opening;
+    let text = clipped(text, 2 * TEXT);
+    let more = opening
+        .next
+        .map_or(String::new(), |next| more(unit, next));
+    format!("({about}.){text}{more}")
+}
+
+/// Part `n` of `text`, from 1, each as long as is given at once, and where
+/// to read on.
+fn piece(text: &str, n: usize) -> String {
+    let end = |start: usize| before(text, start.saturating_add(TEXT));
+    let start = (1..n).fold(0, |start, _| end(start));
+    let end = end(start);
+    let more = match end < text.len() {
+        false => String::new(),
+        true => more("part", n + 1),
+    };
+    format!("{}{more}", &text[start..end])
+}
+
+/// Says that there is more, from `unit` `n` on.
+fn more(unit: &str, n: usize) -> String {
+    format!("\n(There is more: fetch it again from {unit} {n}.)")
 }
 
 /// The name a file of kind `kind` found at `url` is kept under: the
@@ -865,6 +895,23 @@ mod test {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_long_page_is_read_on_part_by_part() {
+        let (_dir, tools) = tools();
+        let page = format!("<p>{}the end</p>", "né ".repeat(TEXT / 4 + 9));
+        let base = site("text/html", page.into_bytes());
+        let (first, _) = used(&tools, "fetch", json!({ "url": base }));
+        assert!(
+            first.ends_with("(There is more: fetch it again from part 2.)"),
+            "{first}"
+        );
+        let given = json!({ "url": base, "from": 2 });
+        let (rest, _) = used(&tools, "fetch", given);
+        assert!(rest.ends_with("né the end"), "{rest}");
+        assert!(!rest.contains("saved"), "it already is: {rest}");
+        assert!(piece("short", 9).is_empty());
     }
 
     #[test]

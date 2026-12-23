@@ -1,0 +1,115 @@
+//! # Mend Module
+//!
+//! What the store puts right as it opens, of what the tablet left as it
+//! stopped or its disk damaged: a folder a deletion left is removed, a
+//! document whose entry is damaged or was never written gets one made of
+//! what it holds, and one with edits its latest checkpoint lacks is noted,
+//! to be checkpointed before it is sent.
+
+use std::fs;
+use std::io;
+
+use anyhow::Result;
+use stepanova_core::codec::open;
+use stepanova_core::hash::DocID;
+use stepanova_core::meta::Meta;
+use stepanova_core::meta::Synced;
+use stepanova_core::version::Head;
+use stepanova_core::version::Refs;
+
+use crate::import::Facts;
+use crate::os::log::say;
+use crate::store::backup::UNTITLED;
+use crate::store::docs::META;
+use crate::store::docs::REFS;
+use crate::store::docs::Store;
+use crate::store::docs::stored;
+use crate::store::elsewhere::described;
+use crate::store::journal::Journal;
+
+/* IMPLEMENTATIONS */
+
+impl Store {
+    /// Puts right what it can of every document, saying what it cannot.
+    pub(super) fn mend(&mut self) {
+        let Ok(folders) = fs::read_dir(self.root.join("docs")) else {
+            return;
+        };
+        let docs: Vec<DocID> = folders
+            .filter_map(|folder| {
+                DocID::parse(folder.ok()?.file_name().to_str()?)
+            })
+            .collect();
+        docs.into_iter().for_each(|doc| {
+            if let Err(e) = self.whole_again(doc) {
+                say!("store: {doc} is left as it is: {e:#}");
+            }
+            if Journal::left(&self.dir(doc).join("journal")) {
+                self.behind.insert(doc);
+            }
+        });
+    }
+
+    /// Checkpoints `doc` if edits of it were journaled alone as the tablet
+    /// stopped, unless the app has it open, which does so itself.
+    pub(super) fn absorb(&mut self, doc: DocID) -> Result<()> {
+        if self.shown.contains(&doc) || !self.behind.contains(&doc) {
+            return Ok(());
+        }
+        let loaded = self.opened(doc)?;
+        if loaded.seq > loaded.kept {
+            let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
+            self.roomy(|store| store.checkpoint(doc, loaded.seq, &tree, next))?;
+        }
+        self.behind.remove(&doc);
+        Ok(())
+    }
+}
+
+/* Utilities for Store */
+
+impl Store {
+    /// Puts right the folder of `doc`. Without an entry, it is what a
+    /// deletion left, if the server had all it holds or it holds nothing,
+    /// and is removed. Otherwise it was cut off before that was written; or,
+    /// where the entry does not read, damaged: it is described anew.
+    fn whole_again(&mut self, doc: DocID) -> Result<()> {
+        let dir = self.dir(doc);
+        let entry = stored::<Meta>(&dir.join(META));
+        if matches!(entry, Ok(Some(_))) {
+            return Ok(());
+        }
+        let refs = stored::<Refs>(&dir.join(REFS))?;
+        match (entry, refs) {
+            (Err(e), _) if e.is::<io::Error>() => Err(e),
+            (Err(e), Some(refs)) => {
+                say!("store: the entry of {doc}: {e:#}");
+                let path = dir.join(META);
+                fs::rename(&path, path.with_extension("old"))?;
+                self.redescribe(doc, &refs)
+            },
+            (Ok(_), Some(refs)) if refs.base.is_none() => {
+                self.redescribe(doc, &refs)
+            },
+            (Err(e), None) => Err(e),
+            (Ok(_), _) => self.erase(doc),
+        }
+    }
+
+    /// Files an entry of `doc`, at `refs`, made of what it holds. What the
+    /// server has of it goes over that, for which its news is read from the
+    /// start.
+    fn redescribe(&mut self, doc: DocID, refs: &Refs) -> Result<()> {
+        let content = self.version(refs.head)?;
+        let head: Head = open(&self.objects.read(&refs.head)?)?;
+        let blank = Meta::new(UNTITLED.into(), head.time);
+        let synced = refs.base.map(|_| Synced {
+            card: blank.card(),
+            head: None,
+            mints: 0,
+        });
+        let meta = Meta { synced, ..blank };
+        self.file(doc, &described(meta, &content, Facts::default()))?;
+        self.reread()
+    }
+}

@@ -172,6 +172,7 @@ impl Profile {
             },
             Piece::Preset(id, Some(preset)) => self.seat(id, preset),
             Piece::Preset(id, None) => {
+                self.spent = self.spent.max(id);
                 self.presets
                     .retain(|preset| preset.id != id);
             },
@@ -221,21 +222,22 @@ impl Profile {
             .collect()
     }
 
-    /// An id for a new preset: the first none has and no document still
-    /// means one gone by, if there is one left.
+    /// An id for a new preset, if there is one left: one that none ever
+    /// had, as versions, bubbles and documents may still mean one gone by
+    /// its id.
     pub fn vacant(&self) -> Option<u16> {
-        (1..=u16::MAX).find(|id| {
-            self.presets
-                .iter()
-                .map(|preset| preset.id)
-                .chain(self.uses.values().copied())
-                .all(|taken| taken != *id)
-        })
+        self.presets
+            .iter()
+            .map(|preset| preset.id)
+            .chain(self.uses.values().copied())
+            .fold(self.spent, u16::max)
+            .checked_add(1)
     }
 
     /// Puts `preset` in place of the one with `id`, or else where that
     /// belongs among them, in the order of their ids.
     fn seat(&mut self, id: u16, preset: Preset) {
+        self.spent = self.spent.max(id);
         let preset = Preset { id, ..preset };
         let place = self
             .presets
@@ -264,6 +266,37 @@ impl Change<Piece> {
         match self.after.gone() {
             true => self.before.name(),
             false => self.after.name(),
+        }
+    }
+
+    /// From what it changes to what, in a few words: how a preset was
+    /// renamed; or, where both sound the same, what became of it.
+    pub fn told(&self) -> String {
+        let (from, to) = (self.before.told(), self.after.told());
+        match (&self.before, &self.after) {
+            (Piece::Preset(_, Some(was)), Piece::Preset(_, Some(is)))
+                if was.name != is.name =>
+            {
+                let (was, is) = (&was.name, &is.name);
+                format!("\u{201c}{was}\u{201d} → \u{201c}{is}\u{201d}")
+            },
+            _ if from != to => format!("{from} → {to}"),
+            (Piece::Uses(was), Piece::Uses(is)) => {
+                let moved = |(doc, id)| was.get(doc) != Some(id);
+                let gone = was
+                    .keys()
+                    .filter(|doc| !is.contains_key(doc));
+                let n = is
+                    .iter()
+                    .filter(|used| moved(*used))
+                    .count();
+                format!(
+                    "{} changed",
+                    some(n.max(gone.count()), "document")
+                )
+            },
+            (Piece::Locked(_), _) => "Turned around".into(),
+            _ => "Rearranged".into(),
         }
     }
 }
@@ -326,7 +359,10 @@ impl Piece {
             | Piece::Layout(_, Some(panels)) => arranged(panels),
             Piece::Layout(_, None) => "Standard".into(),
             Piece::Preset(_, None) => "None".into(),
-            Piece::Locked(Some(_)) => "Locked".into(),
+            Piece::Locked(Some(turns)) if turns % 2 == 0 => {
+                "Locked upright".into()
+            },
+            Piece::Locked(Some(_)) => "Locked sideways".into(),
             Piece::Locked(None) => "Automatic".into(),
             Piece::Zone(None) => "Automatic".into(),
             Piece::Zone(Some(zone)) => zone.replace('_', " "),
@@ -377,12 +413,16 @@ fn arranged(panels: &[Docked]) -> String {
         .iter()
         .map(|panel| panel.items.len())
         .sum();
-    let some = |n: usize, what: &str| match n {
-        1 => format!("1 {what}"),
-        n => format!("{n} {what}s"),
-    };
     let panels = some(panels.len(), "panel");
     format!("{panels}, {}", some(items, "item"))
+}
+
+/// `n` of `what`.
+fn some(n: usize, what: &str) -> String {
+    match n {
+        1 => format!("1 {what}"),
+        n => format!("{n} {what}s"),
+    }
 }
 
 /// `pages` by the titles of their sections, a middle dot between pages.
@@ -436,6 +476,7 @@ mod test {
             presets: vec![preset(1, "Reading"), preset(4, "Drawing")],
             uses: BTreeMap::from([(DocID::new([1; 16]), 4)]),
             zone: "America/New_York".into(),
+            spent: 4,
             ..Profile::default()
         };
         [
@@ -497,6 +538,18 @@ mod test {
     }
 
     #[test]
+    fn a_new_preset_never_has_the_id_of_one_gone() {
+        let mut profile = full();
+        assert_eq!(profile.vacant(), Some(5));
+        profile.put(Piece::Uses(BTreeMap::new()));
+        profile.put(Piece::Preset(4, None));
+        assert_eq!(profile.vacant(), Some(5), "4 may still be meant");
+        assert_eq!(Profile::default().vacant(), Some(1));
+        profile.spent = u16::MAX;
+        assert_eq!(profile.vacant(), None);
+    }
+
+    #[test]
     fn the_front_light_and_the_place_are_no_piece_of_it() {
         let before = Profile::default();
         let after = Profile {
@@ -515,14 +568,39 @@ mod test {
     }
 
     #[test]
+    fn a_change_between_what_sounds_the_same_says_what_became_of_it() {
+        let told = |before, after| Change { before, after }.told();
+        let slid = Preset {
+            panels: vec![Docked {
+                place: Some(250),
+                ..preset(1, "").panels.remove(0)
+            }],
+            ..preset(1, "Reading")
+        };
+        let had = |preset: &Preset| Piece::Preset(1, Some(preset.clone()));
+        let was = had(&preset(1, "Reading"));
+        assert_eq!(told(was.clone(), had(&slid)), "Rearranged");
+        let named = had(&preset(1, "Sketching"));
+        assert_eq!(told(was, named), "“Reading” → “Sketching”");
+        let uses = |n: u8, id| {
+            Piece::Uses(BTreeMap::from([(DocID::new([n; 16]), id)]))
+        };
+        assert_eq!(told(uses(1, 1), uses(1, 2)), "1 document changed");
+        assert_eq!(told(uses(1, 1), uses(2, 1)), "1 document changed");
+        let locked = |turns| Piece::Locked(Some(turns));
+        assert_eq!(told(locked(1), locked(3)), "Turned around");
+        assert_eq!(
+            told(locked(0), locked(1)),
+            "Locked upright → Locked sideways"
+        );
+    }
+
+    #[test]
     fn a_change_is_told_in_the_words_of_settings() {
         let told: Vec<String> = Profile::default()
             .changes(&full())
             .iter()
-            .map(|change| {
-                let (name, before) = (change.name(), change.before.told());
-                format!("{name}: {before} → {}", change.after.told())
-            })
+            .map(|change| format!("{}: {}", change.name(), change.told()))
             .collect();
         assert_eq!(
             told,
@@ -537,7 +615,7 @@ mod test {
                 "Clock: 24 h → 12 h",
                 "Time zone: Automatic → Europe/Rome",
                 "Writing hand: Right → Left",
-                "Rotation: Automatic → Locked",
+                "Rotation: Automatic → Locked sideways",
                 "Sleep: 20 min → Never",
                 "New questions: balanced · medium → fast · high",
                 "Text of answers: Medium → Large",

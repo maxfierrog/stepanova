@@ -26,7 +26,6 @@ use stepanova_core::objects::replace;
 use stepanova_core::profile::Profile;
 use stepanova_core::version;
 use stepanova_core::version::Head;
-use stepanova_core::version::Read;
 use stepanova_core::version::Refs;
 
 use crate::os::clock::stamp;
@@ -103,15 +102,14 @@ impl Store {
     }
 
     /// What a push of the versions carries, or nothing if the server has
-    /// them all.
-    pub(super) fn parcel(&self) -> Result<Option<Parcel>> {
-        let refs = self.config()?;
-        let Some(refs) = refs.filter(|refs| refs.base != Some(refs.head))
-        else {
+    /// them all. Where one of them does not read, those since follow the
+    /// last the server took instead.
+    pub(super) fn parcel(&mut self) -> Result<Option<Parcel>> {
+        let Some(refs) = self.owing()? else {
             return Ok(None);
         };
-        let hashes = self
-            .ahead(&refs)?
+        let (ahead, _) = version::since(&self.objects, refs.head, refs.base);
+        let hashes = ahead
             .into_iter()
             .flat_map(|(hash, head)| [hash, head.tree])
             .collect();
@@ -146,7 +144,7 @@ impl Store {
             .iter()
             .try_for_each(|bytes| self.objects.put(bytes).map(drop))?;
         let unsent = match self.config()? {
-            Some(refs) => self.ahead(&refs)?,
+            Some(refs) => version::since(&self.objects, refs.head, refs.base).0,
             None => Vec::new(),
         };
         let head = unsent.into_iter().rev().try_fold(
@@ -181,8 +179,7 @@ impl Store {
         let Some(refs) = self.config()? else {
             return Ok(Vec::new());
         };
-        let steps = version::ancestry(&self.objects, refs.head)
-            .collect::<Read<Vec<(Hash, Head)>>>()?;
+        let (steps, _) = version::since(&self.objects, refs.head, None);
         let taken = steps
             .iter()
             .position(|(hash, _)| Some(*hash) == refs.base)
@@ -264,16 +261,19 @@ impl Store {
         Ok(self.objects.put(&sealed(&head)?)?)
     }
 
-    /// The versions the server has yet to take, latest first, as far as they
-    /// are held.
-    fn ahead(&self, refs: &Refs) -> Result<Vec<(Hash, Head)>> {
-        let taken = |step: &Read<(Hash, Head)>| match step {
-            Ok((hash, _)) => Some(*hash) == refs.base,
-            Err(_) => false,
+    /// Where the versions stand, if the server has yet to take any, each of
+    /// those following the one before it from the last it took on.
+    fn owing(&mut self) -> Result<Option<Refs>> {
+        let owed = |refs: &Refs| refs.base != Some(refs.head);
+        let Some(refs) = self.config()?.filter(owed) else {
+            return Ok(None);
         };
-        Ok(version::ancestry(&self.objects, refs.head)
-            .take_while(|step| !taken(step))
-            .collect::<Read<_>>()?)
+        let (_, whole) = version::since(&self.objects, refs.head, refs.base);
+        match refs.base.filter(|_| !whole) {
+            Some(base) => self.rejoin(base, &[])?,
+            None => return Ok(Some(refs)),
+        }
+        self.config()
     }
 }
 

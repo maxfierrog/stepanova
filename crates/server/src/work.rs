@@ -4,11 +4,14 @@
 //! from what it gives a tool, told back to it on a line, and what is still
 //! missing named, so that it looks that up.
 
+use std::ops::RangeInclusive;
 use std::slice;
 
 use anyhow::Result;
 use anyhow::bail;
+use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde_json::Value;
+use stepanova_core::meta::Card;
 use stepanova_core::meta::Work;
 
 use crate::shelf::clipped;
@@ -23,6 +26,8 @@ const SHORT: usize = 300;
 const MANY: usize = 60;
 /// How many authors a line names.
 const NAMED: usize = 3;
+/// The accents that letters are written with.
+const ACCENTS: RangeInclusive<char> = '\u{300}'..='\u{36f}';
 
 /* IMPLEMENTATIONS */
 
@@ -149,13 +154,32 @@ pub(crate) fn credit(work: &Work) -> String {
         .collect()
 }
 
-/// Whether the authors or subjects of `work` hold `text`, which is in lower
-/// case.
-pub(crate) fn holds(work: &Work, text: &str) -> bool {
-    work.authors
-        .iter()
-        .chain(&work.tags)
-        .any(|part| part.to_lowercase().contains(text))
+/// Whether each word of `text` is in the title, the authors or the subjects
+/// of `card`, whatever its case and accents.
+pub(crate) fn matches(card: &Card, text: &str) -> bool {
+    let named: Vec<String> = [&card.title]
+        .into_iter()
+        .chain(&card.work.authors)
+        .chain(&card.work.tags)
+        .map(|part| folded(part))
+        .collect();
+    folded(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .all(|word| {
+            named
+                .iter()
+                .any(|part| part.contains(word))
+        })
+}
+
+/// `text` in lower case, without its accents.
+fn folded(text: &str) -> String {
+    DecomposingNormalizerBorrowed::new_nfd()
+        .normalize(text)
+        .chars()
+        .filter(|c| !ACCENTS.contains(c))
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// Each text that `given` lists, or itself, if it is one; none blank.
@@ -177,6 +201,8 @@ mod test {
     use super::*;
 
     use serde_json::json;
+    use stepanova_core::meta::Meta;
+    use stepanova_core::version::Stamp;
 
     #[test]
     fn what_is_given_takes_the_place_of_what_was_known_and_no_more() {
@@ -208,7 +234,28 @@ mod test {
             credit(&full),
             ", by Friedrich Nietzsche, 1895, C. G. Naumann"
         );
-        assert!(holds(&full, "nietz") && holds(&full, "philo"));
+    }
+
+    #[test]
+    fn a_work_is_found_by_any_words_of_it() {
+        let given = json!({ "authors": ["Karel Čapek"], "tags": "Drama" });
+        let card = Meta::new("R.U.R., été 1920".into(), Stamp(1)).card();
+        let card = Card {
+            work: filled(&given, Work::default()),
+            ..card
+        };
+        [
+            "",
+            "capek r.u.r.",
+            "Čapek, ETE",
+            "drama kar",
+            "1920",
+        ]
+        .into_iter()
+        .for_each(|text| assert!(matches(&card, text), "{text}"));
+        ["capek war", "xčapek", "comedy"]
+            .into_iter()
+            .for_each(|text| assert!(!matches(&card, text), "{text}"));
     }
 
     #[test]

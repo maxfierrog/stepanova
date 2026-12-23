@@ -69,6 +69,7 @@ use crate::claude::Unanswered;
 use crate::db::Db;
 use crate::locked;
 use crate::prices::name;
+use crate::reply::Tex;
 use crate::reply::convert;
 
 /* CONSTANTS */
@@ -226,6 +227,10 @@ impl Service {
         let mut db = self.tables();
         if let Some(state) = self.settled(&db, &ask.ticket)? {
             return Ok(Response::Job(state));
+        }
+        if self.ending.load(Ordering::Relaxed) {
+            let why = "The server is ending.";
+            return Ok(Response::refused(Again::Later, why));
         }
         let twice = db.start(ask.ticket, ask.doc)? > TRIES;
         let spent = spent(&db)?;
@@ -440,9 +445,10 @@ impl Service {
 
     /// `markdown` as rich text, its formulas stored.
     pub(crate) fn set(&self, markdown: &str) -> Result<Vec<Block>> {
-        let math = self.math.as_ref();
-        let draw =
-            |tex: &str, apart: bool| math.and_then(|draw| draw(tex, apart));
+        let draw = |texs: &[Tex]| match &self.math {
+            Some(math) => math(texs),
+            None => Vec::new(),
+        };
         let held = |doc: &DocID| {
             let head = self.tables().head(*doc);
             head.is_ok_and(|head| head.is_some())
@@ -612,12 +618,6 @@ fn kept(
 pub(crate) mod test {
     use super::*;
 
-    use tempfile::TempDir;
-
-    use stepanova_core::session::Effort;
-    use stepanova_core::session::Params;
-    use tempfile::tempdir;
-
     use std::fs;
     use std::path::Path;
     use std::sync::atomic::AtomicUsize;
@@ -640,20 +640,24 @@ pub(crate) mod test {
     use stepanova_core::richtext::Figure;
     use stepanova_core::richtext::Inline;
     use stepanova_core::session::Cut;
+    use stepanova_core::session::Effort;
+    use stepanova_core::session::Params;
     use stepanova_core::session::Session;
     use stepanova_core::session::Stage;
     use stepanova_core::session::Turn;
     use stepanova_core::version::Head;
     use stepanova_core::version::Stamp;
+    use stepanova_core::wire::Reach;
+    use stepanova_core::wire::Request;
+    use tempfile::TempDir;
+    use tempfile::tempdir;
 
     use crate::Agent;
     use crate::Answerer;
-    use crate::claude::Models;
-    use stepanova_core::wire::Reach;
-    use stepanova_core::wire::Request;
-
     use crate::claude::Completion;
+    use crate::claude::Models;
     use crate::reply::Formula;
+    use crate::reply::each;
 
     /// So many tokens, at no price.
     fn tokens(tokens: u64) -> Spent {
@@ -757,19 +761,19 @@ pub(crate) mod test {
     /// here it may still be answering.
     fn reopened(dir: &Path, answerer: Answerer) -> Arc<Service> {
         let _ = fs::remove_file(dir.join("LOCK"));
-        let draw = |tex: &str, _: bool| {
+        let draw = each(|tex| {
             Some(Formula {
                 svg: tex.as_bytes().to_vec(),
                 height: Sp(5),
                 width: Sp(9),
                 depth: Sp(1),
             })
-        };
+        });
         let models = Models::all("model");
         let service = Service::open(dir)
             .unwrap()
             .answering(Agent::new(answerer, models))
-            .drawing(Arc::new(draw));
+            .drawing(draw);
         Arc::new(service)
     }
 
@@ -976,6 +980,34 @@ pub(crate) mod test {
         };
         assert_eq!(answer.reply.source, "Yes.");
         release.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_question_asked_again_as_the_server_ends_is_not_started_there() {
+        let (waiting, release) = (Arc::default(), Arc::default());
+        let (_dir, service) = served(blocking(&waiting, &release));
+        let ask = ask(&service, b"ending");
+        service.handle(Request::Ask(ask));
+        waited(&waiting);
+        release.store(true, Ordering::Relaxed);
+        service.halt();
+        let other = Asked {
+            ticket: Hash::of(b"other"),
+            ..ask
+        };
+        let later = service.handle(Request::Ask(other));
+        assert!(
+            matches!(
+                later,
+                Response::Refused {
+                    again: Again::Later,
+                    ..
+                }
+            ),
+            "{later:?}"
+        );
+        let job = service.tables().job(&other.ticket);
+        assert_eq!(job.unwrap(), None, "no try of it is spent");
     }
 
     #[test]
@@ -1189,11 +1221,7 @@ pub(crate) mod test {
 
     #[test]
     fn an_answer_a_session_cannot_hold_fails_and_the_feed_goes_on() {
-        let answers = [
-            format!("{}deep", "> ".repeat(20)),
-            "   \n".into(),
-            "panic".into(),
-        ];
+        let answers = ["   \n".to_owned(), "panic".into()];
         answers
             .into_iter()
             .enumerate()

@@ -82,6 +82,8 @@ pub(crate) struct History {
     past: Vec<Past>,
     rows: Vec<Row>,
     skip: usize,
+    /// Whether the person still waits for the versions asked for.
+    waits: bool,
 }
 
 /* STRUCTURES */
@@ -141,11 +143,13 @@ impl History {
         match told {
             Err(why) => self.fault = Some(why),
             Ok(older) => {
-                self.skip = self.rows.len();
+                let next = self.rows.len();
                 self.past.extend(older);
                 self.rows = rows(&self.past);
-                let last = self.rows.len().saturating_sub(1);
-                self.skip = self.skip.min(last);
+                if self.waits {
+                    let last = self.rows.len().saturating_sub(1);
+                    self.skip = next.min(last);
+                }
             },
         }
     }
@@ -154,6 +158,7 @@ impl History {
     /// that asks for, if anything.
     pub(crate) fn tap(&mut self, id: Id, now: &Profile) -> Option<Deed> {
         self.fault = None;
+        self.waits = false;
         match id {
             Id::Version(n) => {
                 let past = self.past.get(n)?;
@@ -177,6 +182,7 @@ impl History {
             },
             Id::From(n) if self.chosen.is_none() && n >= self.rows.len() => {
                 self.asking = self.rest();
+                self.waits = true;
                 return self.asking.map(Deed::Older);
             },
             Id::From(n) => self.skip = n,
@@ -320,13 +326,11 @@ fn shown<I>(
     let wide = widget::breadth("Restore");
     let edge = right - wide;
     let text = Area::sized(x, y, edge - x - 32, ROW);
-    let (from, to) = (change.before.told(), change.after.told());
-    let told = format!("{from} \u{2192} {to}");
     lines(
         scene,
         Id::Page.into(),
         text,
-        (&change.name(), &told),
+        (&change.name(), &change.told()),
     );
     let line = Area::sized(edge - 32, y + ROW - 1, wide + 32, 2);
     widget::divider(scene, Id::Page.into(), line);
@@ -621,5 +625,18 @@ mod test {
                 .find(Id::Version(2))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn older_versions_that_come_do_not_move_what_is_read() {
+        let now = slept(0);
+        let mut history = History::default();
+        history.open(versions(5..40));
+        let asked = history.tap(Id::From(34), &now);
+        assert_eq!(asked, Some(Deed::Older(named(4))));
+        history.tap(Id::Version(30), &now);
+        let before = words(&history);
+        history.heard(named(4), Ok(versions(0..5)));
+        assert_eq!(words(&history), before);
     }
 }

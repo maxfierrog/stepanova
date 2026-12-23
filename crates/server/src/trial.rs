@@ -33,6 +33,10 @@ pub(crate) const MODEL: &str = "claude-sonnet-5-5";
 /// The use of a tool: its name, and what it is given.
 pub(crate) type Use = (&'static str, Value);
 
+/// A request, by its number from 1, that is not answered as the script has
+/// it: with a text cut off as too long, or, without one, not at all.
+pub(crate) type Odd = (usize, &'static str);
+
 /* API STRUCTURES */
 
 /// The stand-in, answering at `base` until the test ends.
@@ -46,6 +50,19 @@ pub(crate) struct Api {
 impl Api {
     /// One asking for each of `uses` in turn, and then answering `last`.
     pub(crate) fn playing(uses: Vec<Use>, last: &'static str) -> Api {
+        Self::scripted(uses, last, None)
+    }
+
+    /// As [`Api::playing`], but for the one request `odd`.
+    pub(crate) fn faltering(
+        uses: Vec<Use>,
+        last: &'static str,
+        odd: Odd,
+    ) -> Api {
+        Self::scripted(uses, last, Some(odd))
+    }
+
+    fn scripted(uses: Vec<Use>, last: &'static str, odd: Option<Odd>) -> Api {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let heard: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
@@ -56,7 +73,9 @@ impl Api {
                 .flatten()
                 .for_each(|stream| {
                     let (kept, uses) = (Arc::clone(&kept), Arc::clone(&uses));
-                    thread::spawn(move || reply(stream, &kept, (&uses, last)));
+                    thread::spawn(move || {
+                        reply(stream, &kept, (&uses, last, odd));
+                    });
                 });
         });
         Api { base, heard }
@@ -84,7 +103,7 @@ impl Api {
 fn reply(
     mut stream: TcpStream,
     kept: &Mutex<Vec<(String, Value)>>,
-    (uses, last): (&[Use], &str),
+    (uses, last, odd): (&[Use], &str, Option<Odd>),
 ) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let head: Vec<String> = reader
@@ -109,12 +128,22 @@ fn reply(
     let key = field("x-api-key").unwrap_or_default();
     let done = results(&body).len();
     locked(kept).push((key, body.clone()));
+    let asked = locked(kept).len();
+    let odd = odd.filter(|(at, _)| *at == asked);
+    if odd.is_some_and(|(_, text)| text.is_empty()) {
+        return;
+    }
     let bare = body["tool_choice"]["type"] == "none"
         || body["tools"][0]["type"]
             .as_str()
             .is_some_and(|kind| kind.starts_with("web_search"));
     let next = uses.get(done).filter(|_| !bare);
-    let events = events(&body["model"], done, (next, last));
+    let (next, last, ends) = match (odd, next) {
+        (Some((_, text)), _) => (None, text, "max_tokens"),
+        (None, Some(next)) => (Some(next), last, "tool_use"),
+        (None, None) => (None, last, "end_turn"),
+    };
+    let events = events(&body["model"], asked, (next, last, ends));
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
@@ -153,13 +182,13 @@ fn results(body: &Value) -> Vec<String> {
 }
 
 /// The stream of an answer from `model`, its `n`th: the use of a tool, or,
-/// without one, the text `last`.
+/// without one, the text `last`; and why it `ends`.
 fn events(
     model: &Value,
     n: usize,
-    (next, last): (Option<&Use>, &str),
+    (next, last, ends): (Option<&Use>, &str, &str),
 ) -> String {
-    let (block, delta, ends) = match next {
+    let (block, delta) = match next {
         Some((name, input)) => (
             json!({
                 "type": "tool_use",
@@ -171,12 +200,10 @@ fn events(
                 "partial_json": input.to_string(),
                 "type": "input_json_delta",
             }),
-            "tool_use",
         ),
         None => (
             json!({ "type": "text", "text": "" }),
             json!({ "type": "text_delta", "text": last }),
-            "end_turn",
         ),
     };
     let usage = json!({

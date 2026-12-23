@@ -7,6 +7,7 @@
 //! the server's latest is another's, that and what the device changed since
 //! the last version both had become one.
 
+use std::collections::HashSet;
 use std::iter;
 
 use anyhow::Result;
@@ -229,8 +230,9 @@ fn joined(meta: Meta, theirs: Theirs) -> Meta {
 }
 
 /// The versions of `meta` once the server holds `theirs`, and how many of
-/// them the server holds: theirs, then those of the device's it lacks, each
-/// numbered as raised as much as it was from the one before it.
+/// them the server holds: theirs, then those of the device's it lacks under
+/// any number, each numbered as raised as much as it was from the one before
+/// it.
 fn versions(meta: &Meta, theirs: Vec<Mint>) -> (Vec<Mint>, u32) {
     if meta.unread() {
         return (meta.mints.clone(), held(meta));
@@ -243,7 +245,13 @@ fn versions(meta: &Meta, theirs: Vec<Mint>) -> (Vec<Mint>, u32) {
             .iter()
             .map(|mint| Some(mint.number)),
     );
-    let ours = iter::zip(before, &meta.mints).skip(shared);
+    let there: HashSet<Hash> = theirs
+        .iter()
+        .map(|mint| mint.head)
+        .collect();
+    let ours = iter::zip(before, &meta.mints)
+        .skip(shared)
+        .filter(|(_, mint)| !there.contains(&mint.head));
     let count = theirs.len() as u32;
     let mints = ours.fold(theirs, |mut mints, (before, mint)| {
         let last = mints

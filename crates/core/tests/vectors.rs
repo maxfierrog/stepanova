@@ -795,6 +795,10 @@ fn samples() -> Vec<Sample> {
         },
         ..profile.clone()
     };
+    let numbered = Profile {
+        spent: 7,
+        ..profile.clone()
+    };
     let knowing = Profile {
         settings: Settings {
             answers: Size::Large,
@@ -909,6 +913,7 @@ fn samples() -> Vec<Sample> {
         sample("doubted refs", &doubted),
         sample("bubble tree", &bubble),
         sample("tagged profile", &tagging),
+        sample("numbered profile", &numbered),
     ]
 }
 

@@ -45,6 +45,7 @@ use stepanova_core::session::Turn;
 use stepanova_core::version::Head;
 use stepanova_core::version::Stamp;
 use stepanova_core::wire::JobState;
+use stepanova_core::wire::Reach;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 use tempfile::TempDir;
@@ -56,6 +57,7 @@ use crate::book::Book;
 use crate::book::test::printed;
 use crate::claude::Claude;
 use crate::claude::Models;
+use crate::confine::able;
 use crate::harness::Harness;
 use crate::harness::Limits;
 use crate::harness::test::ready;
@@ -115,12 +117,16 @@ impl Talk {
             micros: MOST,
             ..Limits::default()
         };
-        if !ready() {
+        let reach = match able() {
+            false => Reach::Nothing,
+            true => Reach::Confined,
+        };
+        if !ready(reach) {
             return None;
         }
         let harness =
-            Harness::find(dir.path(), Arc::clone(&claude), (limits, false))
-                .expect("it starts in its sandbox");
+            Harness::find(dir.path(), Arc::clone(&claude), (limits, reach))
+                .expect("it starts");
         let agent = Agent {
             harness: Some(harness),
             claude: Some(Arc::clone(&claude)),
@@ -354,6 +360,23 @@ fn a_session_held_with_a_stand_in_reads_as_one() {
         first.contains("[On Rivers](stepanova:"),
         "the note's link too"
     );
+}
+
+#[test]
+fn a_file_that_a_document_names_is_not_brought_in() {
+    let api = Api::playing(Vec::new(), "Done.");
+    let Some(mut talk) = Talk::with(Some(&api)) else {
+        return;
+    };
+    let pages = ["See @/etc/hosts for more."];
+    let book = talk
+        .service
+        .file(&printed(&pages), ("On Rivers", Work::default()));
+    let link = quoting(&talk.service, book.unwrap(), 0, "for more");
+    talk.ask("What does @/etc/hosts say?", &[link]);
+    let said = api.heard()[0].1.to_string();
+    assert!(said.contains("@/etc/hosts"), "as it was written");
+    assert!(!said.contains("localhost"), "{said:.900}");
 }
 
 #[test]

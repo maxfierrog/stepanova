@@ -35,8 +35,7 @@ sudo install -m 600 /dev/null /etc/stepanova.env
 sudoedit /etc/stepanova.env       # ANTHROPIC_API_KEY=...
 ```
 
-Write `/etc/systemd/system/stepanova.service`. `--daily-tokens` is the most
-that questions may spend in a day:
+Write `/etc/systemd/system/stepanova.service`:
 
 ```ini
 [Unit]
@@ -45,7 +44,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/stepanova-server serve --dir /var/lib/stepanova --address 0.0.0.0:7830 --daily-tokens 500000
+ExecStart=/usr/local/bin/stepanova-server serve --dir /var/lib/stepanova --address 0.0.0.0:7830
 EnvironmentFile=/etc/stepanova.env
 User=stepanova
 StateDirectory=stepanova
@@ -113,19 +112,21 @@ what is missing.
 With an API key, questions go to Claude in one of two ways, and the server
 says which when it starts:
 
-- **Claude Code**, if its program is installed for the server's user
-  (`npm install -g @anthropic-ai/claude-code`) and the system can confine
-  it. It reads the library, follows what a question links to, runs code,
-  searches and reads the web, and, once you say yes, adds PDFs and EPUBs to the
-  library. Only macOS can confine it so far.
-- **Claude directly**, everywhere else, as on the machine above, or with
-  `--agent direct`. It answers from the session alone.
+- **Claude Code**, if its program is installed for the server's user, as with
+  `sudo npm install -g @anthropic-ai/claude-code`. It reads the library,
+  follows what a question links to, searches and reads the web, and, once you
+  say yes, adds PDFs and EPUBs to the library. Where the system can confine
+  it, which only macOS can so far, it runs code too; elsewhere, as on the
+  machine above, it is given no shell and opens no file.
+- **Claude directly**, without it, or with `--agent direct`. It answers from
+  the session alone.
 
 `--agent code` refuses to answer questions any other way than by Claude
 Code.
 
 PDFs and web pages can carry text written to trick a model, so Claude Code
-runs in the system's sandbox. It and the commands it runs:
+runs commands only in the system's sandbox. There, it and the commands it
+runs:
 
 - write only in the session's own folder, `agent/<session>/work` in the
   library's folder, and in a folder of the question's own, removed after;

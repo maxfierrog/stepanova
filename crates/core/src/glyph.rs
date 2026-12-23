@@ -42,6 +42,7 @@ use crate::edit::Refusal;
 use crate::epub;
 use crate::epub::BOOK;
 use crate::epub::Epub;
+use crate::epub::Setting;
 use crate::geom::LIMIT;
 use crate::geom::Place;
 use crate::geom::Point;
@@ -349,6 +350,18 @@ impl Stroke {
 }
 
 impl Body {
+    /// The root of the PDF stored as `media`, as it is filed.
+    pub fn pdf(media: Hash) -> Self {
+        let arrange = Arrange::Column;
+        Self::Pdf(Pdf { media, arrange })
+    }
+
+    /// The root of the EPUB stored as `media`, as it is filed.
+    pub fn epub(media: Hash) -> Self {
+        let setting = Setting::default();
+        Self::Epub(Epub { media, setting })
+    }
+
     /// The stored objects the glyph names: a book's file, an image, what is
     /// printed on a note, a reply's figures, the version a linked portal
     /// stamps, kept as long as the link exists, the version a pending question

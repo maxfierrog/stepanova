@@ -15,12 +15,8 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use stepanova_core::codec::seal;
-use stepanova_core::epub;
-use stepanova_core::epub::Setting;
-use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
-use stepanova_core::glyph::Pdf;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -153,23 +149,15 @@ fn printed(bytes: &[u8]) -> bool {
 /// What the file holding `bytes` is, or why it is nothing to read.
 pub(crate) fn read(bytes: &[u8]) -> Result<Read, Fault> {
     if printed(bytes) {
-        return Ok((pdf, None, None));
+        return Ok((Body::pdf, None, None));
     }
     let book = Epub::open(bytes)?;
     let owned = |said: Option<&str>| said.map(str::to_owned);
-    Ok((epub, owned(book.title()), owned(book.author())))
-}
-
-/// The root of the PDF stored as `media`.
-fn pdf(media: Hash) -> Body {
-    let arrange = Arrange::Column;
-    Body::Pdf(Pdf { media, arrange })
-}
-
-/// The root of the EPUB stored as `media`.
-fn epub(media: Hash) -> Body {
-    let setting = Setting::default();
-    Body::Epub(epub::Epub { media, setting })
+    Ok((
+        Body::epub,
+        owned(book.title()),
+        owned(book.author()),
+    ))
 }
 
 /// The time now, as documents record it: milliseconds since the epoch.

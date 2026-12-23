@@ -10,11 +10,7 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
-use stepanova_core::epub;
-use stepanova_core::epub::Setting;
-use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
-use stepanova_core::glyph::Pdf;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
 use stepanova_epub::book::Epub;
@@ -71,9 +67,9 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
         let (body, title, facts) = match worded(&bytes) {
             Err(Fault::Foreign) => {
                 let facts = paged(Arc::clone(&bytes), media);
-                (pdf(media), None, facts)
+                (Body::pdf(media), None, facts)
             },
-            Ok((title, facts)) => (epub(media), title, Some(facts)),
+            Ok((title, facts)) => (Body::epub(media), title, Some(facts)),
             Err(fault) => {
                 bail!("{} cannot be read: {fault}.", path.display())
             },
@@ -122,18 +118,6 @@ fn worded(bytes: &[u8]) -> Result<(Option<String>, Facts), Fault> {
         count: u32::try_from(words).ok(),
     };
     Ok((book.title().map(str::to_owned), facts))
-}
-
-/// The root of the PDF stored as `media`.
-fn pdf(media: Hash) -> Body {
-    let arrange = Arrange::Column;
-    Body::Pdf(Pdf { media, arrange })
-}
-
-/// The root of the EPUB stored as `media`.
-fn epub(media: Hash) -> Body {
-    let setting = Setting::default();
-    Body::Epub(epub::Epub { media, setting })
 }
 
 #[cfg(test)]

@@ -355,20 +355,15 @@ impl Setter<'_> {
     }
 
     /// Sets a button for each of `faces`, on as many lines as they take.
-    fn buttons(&mut self, faces: &[(Face, u16)], (x, y, wide): Room) -> f32 {
+    fn buttons(&mut self, faces: &[(Face, u16)], room: Room) -> f32 {
         let em = self.em;
         let kind = Type::new(em, REGULAR);
-        let (tall, gap) = (BUTTON * em, BETWEEN * em);
-        let (_, top) = faces.iter().fold(
-            (x, y),
-            |(left, top), ((label, goes), number)| {
-                let own = (span(label, kind) + PAD * em).min(wide);
-                let fits = left == x || left + own <= x + wide;
-                let (left, top) = match fits {
-                    true => (left, top),
-                    false => (x, top + tall + gap),
-                };
-                let frame = (left, top, own, tall);
+        let wides = faces
+            .iter()
+            .map(|((label, _), _)| span(label, kind) + PAD * em);
+        let (frames, end) = beside(wides, (BUTTON * em, BETWEEN * em), room);
+        faces.iter().zip(frames).for_each(
+            |(((label, goes), number), frame)| {
                 let (line, tone) = match goes {
                     Some(_) => (LINE_STRONG, TEXT_PRIMARY),
                     None => (LINE_DEFAULT, TEXT_DISABLED),
@@ -379,10 +374,9 @@ impl Setter<'_> {
                     frame,
                 );
                 self.spot(frame, *number, *goes);
-                (left + own + gap, top)
             },
         );
-        top + tall
+        end
     }
 
     /// Sets `control`, a switch or a box to tick, with its words beside it.
@@ -478,33 +472,32 @@ impl Setter<'_> {
         let now = |value: &Value| self.now(value);
         let (chosen, open) = (control.chosen(&now), control.open(&now));
         let y = self.heading(control, open, (x, y, wide));
-        let (tall, gap) = (CHIP * em, BETWEEN * em);
-        let (_, top) = control
-            .states
-            .iter()
-            .enumerate()
-            .fold((x, y), |(left, top), (n, state)| {
+        let kind = |n| match chosen == Some(n) {
+            true => Type::new(em, STRONG),
+            false => Type::new(em, REGULAR),
+        };
+        let states = control.states.iter().enumerate();
+        let wides = states
+            .clone()
+            .map(|(n, state)| span(&state.label, kind(n)) + ROUND * em);
+        let gaps = (CHIP * em, BETWEEN * em);
+        let (frames, end) = beside(wides, gaps, (x, y, wide));
+        states
+            .zip(frames)
+            .for_each(|((n, state), frame)| {
                 let is = chosen == Some(n);
-                let kind = Type::new(em, if is { STRONG } else { REGULAR });
-                let own = (span(&state.label, kind) + ROUND * em).min(wide);
-                let fits = left == x || left + own <= x + wide;
-                let (left, top) = match fits {
-                    true => (left, top),
-                    false => (x, top + tall + gap),
-                };
-                let frame = (left, top, own, tall);
                 let (line, stroke) = match is {
                     true => (LINE_STRONG, STROKE_CHOSEN),
                     false => (LINE_DEFAULT, STROKE_DEFAULT),
                 };
                 let tone = if open { TEXT_PRIMARY } else { TEXT_DISABLED };
                 self.boxed(frame, line, stroke);
-                let look = Look::label(&state.label, kind, tone, Align::Center);
+                let look =
+                    Look::label(&state.label, kind(n), tone, Align::Center);
                 self.put(look, frame);
                 self.spot(frame, number, (open && !is).then_some(n));
-                (left + own + gap, top)
             });
-        top + tall
+        end
     }
 
     /// Sets `control` as the stops of a track, the chosen one's words over
@@ -700,6 +693,30 @@ fn echoed(control: &Control, told: &Told) -> bool {
         && told.docs.is_empty()
         && told.name == control.label
         && told.says.iter().eq(labels)
+}
+
+/// Where boxes as wide as `wides` say stand beside one another in the room
+/// there is, `tall` and `gap` apart, on as many lines as they take, and where
+/// the last line ends. None is wider than the room.
+fn beside(
+    wides: impl Iterator<Item = f32>,
+    (tall, gap): (f32, f32),
+    (x, y, wide): Room,
+) -> (Vec<Frame>, f32) {
+    let next = |at: &mut (f32, f32), own: f32| {
+        let own = own.min(wide);
+        if at.0 > x && at.0 + own > x + wide {
+            *at = (x, at.1 + tall + gap);
+        }
+        let frame = (at.0, at.1, own, tall);
+        at.0 += own + gap;
+        Some(frame)
+    };
+    let frames: Vec<Frame> = wides.scan((x, y), next).collect();
+    let top = frames
+        .last()
+        .map_or(y, |frame| frame.1);
+    (frames, top + tall)
 }
 
 /// How wide `text` is in `kind`.

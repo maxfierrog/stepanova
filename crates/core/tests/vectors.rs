@@ -606,6 +606,7 @@ fn samples() -> Vec<Sample> {
         opened: Stamp(2),
         hidden: true,
         locked: false,
+        news: false,
         count: Some(3),
         last: Some(Last {
             origin: point(-5, 1 << 40),
@@ -960,6 +961,10 @@ fn samples() -> Vec<Sample> {
         }),
         ..shared.clone()
     };
+    let news = Meta {
+        news: true,
+        ..Meta::new("AIS".into(), Stamp(7))
+    };
     vec![
         sample("note tree", &note),
         sample("pdf tree", &pdf),
@@ -1020,6 +1025,7 @@ fn samples() -> Vec<Sample> {
         sample("delivered tree", &delivered),
         sample("configuring tree", &everything),
         sample("rearranged profile", &rearranged),
+        sample("news meta", &news),
     ]
 }
 

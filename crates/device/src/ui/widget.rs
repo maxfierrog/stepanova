@@ -1060,17 +1060,23 @@ where
     }
 }
 
-/// A thumbnail badge: an icon on a small square of paper at `at`.
-pub(crate) fn badge<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), icon: Icon)
-where
+/// A thumbnail badge: an icon on a small square of paper at `at`, or white on
+/// black if it is `told`, news to the person.
+pub(crate) fn badge<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    (icon, told): (Icon, bool),
+) where
     I: Copy + Eq + Hash,
 {
-    let fill = Look::fill(PAPER, RADIUS_M);
-    scene.push(id, Area::sized(at.0, at.1, 48, 48), fill);
-    let look = Look::Icon {
-        color: ICON_DEFAULT,
-        icon,
+    let (paper, color) = match told {
+        true => (FILL_INVERSE, ICON_INVERSE),
+        false => (PAPER, ICON_DEFAULT),
     };
+    let fill = Look::fill(paper, RADIUS_M);
+    scene.push(id, Area::sized(at.0, at.1, 48, 48), fill);
+    let look = Look::Icon { color, icon };
     scene.push(id, Area::sized(at.0 + 8, at.1 + 8, 32, 32), look);
 }
 

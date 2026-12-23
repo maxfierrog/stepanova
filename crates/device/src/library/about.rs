@@ -310,8 +310,8 @@ pub(crate) fn credits(meta: &Meta, width: i32) -> Vec<String> {
         .collect()
 }
 
-/// A document in one line, for a list with `width` pixels for it: who wrote
-/// it, its kind and size, when it was written or appeared, and where its
+/// A document in one line, for a list with `width` pixels for it: that it
+/// holds an answer not seen yet, if it does, who wrote it, its kind and size, when it was written or appeared, and where its
 /// content is if that is elsewhere; or as [`credits`] has it if that is too
 /// long; or nothing.
 pub(crate) fn summary(meta: &Meta, width: i32) -> String {
@@ -319,11 +319,19 @@ pub(crate) fn summary(meta: &Meta, width: i32) -> String {
         Home::Server | Home::Wanted => home(meta).to_owned(),
         Home::Device => String::new(),
     };
-    let all = [by(meta, width), kind(meta), dated(meta), away];
-    [joined(all), credits(meta, width).join(" · ")]
-        .into_iter()
-        .find(|line| widget::measure(line, SMALL) <= width)
-        .unwrap_or_default()
+    let news = match meta.news {
+        true => "New answer".to_owned(),
+        false => String::new(),
+    };
+    let (by, dated) = (by(meta, width), dated(meta));
+    let few = [news.clone(), by.clone(), dated.clone()];
+    [
+        joined([news, by, kind(meta), dated, away]),
+        joined(few),
+    ]
+    .into_iter()
+    .find(|line| widget::measure(line, SMALL) <= width)
+    .unwrap_or_default()
 }
 
 /// Who wrote a document, if anything says: both of two if `width` pixels
@@ -523,6 +531,16 @@ mod test {
         assert_eq!(
             summary(&away, 900),
             "Friedrich Nietzsche · EPUB · 1895 · On server"
+        );
+        let answered = Meta {
+            news: true,
+            count: Some(4),
+            ..of(Root::Session, &[], "")
+        };
+        let when = day(added);
+        assert_eq!(
+            summary(&answered, 900),
+            format!("New answer · AIS · 4 turns · {when}")
         );
     }
 

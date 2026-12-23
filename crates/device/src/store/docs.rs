@@ -1728,13 +1728,24 @@ pub(crate) mod test {
         pub(crate) fn path(&self) -> PathBuf {
             self.dir.path().to_owned()
         }
+
+        /// The store as it is on the disk, once all that sent it tasks is
+        /// gone.
+        pub(crate) fn kept(&mut self) -> Store {
+            self.end();
+            Store::open(self.dir.path()).unwrap()
+        }
+
+        fn end(&mut self) {
+            self.keeper
+                .take()
+                .map(JoinHandle::join);
+        }
     }
 
     impl Drop for Stocked {
         fn drop(&mut self) {
-            self.keeper
-                .take()
-                .map(JoinHandle::join);
+            self.end();
         }
     }
 

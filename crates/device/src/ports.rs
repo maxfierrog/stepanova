@@ -513,7 +513,10 @@ impl Ports {
         let shared = changes.iter().any(|change| {
             !matches!(
                 change,
-                Change::Opened(_) | Change::Count(_) | Change::Links(_)
+                Change::Opened(_)
+                    | Change::Count(_)
+                    | Change::Links(_)
+                    | Change::News(_)
             )
         });
         self.keep(Task::Entry { doc, changes });

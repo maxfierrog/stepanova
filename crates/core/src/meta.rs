@@ -39,6 +39,7 @@ const SENT: u16 = 24;
 const HOME: u16 = 18;
 const AUTHOR: u16 = 20;
 const WORK: u16 = 22;
+const NEWS: u16 = 26;
 
 /* ENUMERATIONS */
 
@@ -55,6 +56,8 @@ pub enum Change {
     Links(Vec<Link>),
     /// When it was last opened.
     Opened(Stamp),
+    /// Whether it holds an answer not seen yet.
+    News(bool),
     /// Something of what every device says of it.
     Fact(Fact),
 }
@@ -106,6 +109,9 @@ pub struct Meta {
     pub hidden: bool,
     /// Its content cannot change.
     pub locked: bool,
+    /// It holds an answer that came while it was closed, and it has not been
+    /// opened since.
+    pub news: bool,
     /// How many pages a PDF has, turns a session, or words an EPUB, whose
     /// pages are as many as its type makes them; a note has none.
     pub count: Option<u32>,
@@ -341,6 +347,7 @@ impl Meta {
             author: None,
             hidden: false,
             locked: false,
+            news: false,
             count: None,
             last: None,
             sent: None,
@@ -403,6 +410,7 @@ impl Meta {
             Change::Author(author) => self.author = author.clone(),
             Change::Opened(opened) => self.opened = *opened,
             Change::Count(count) => self.count = *count,
+            Change::News(news) => self.news = *news,
             Change::Fact(fact) => {
                 let mut card = self.card();
                 card.put(fact.clone());
@@ -441,6 +449,7 @@ impl Encode for Meta {
             .clone()
             .some(HIDDEN, self.hidden.then_some(&()))
             .some(LOCKED, self.locked.then_some(&()))
+            .some(NEWS, self.news.then_some(&()))
             .some(ROOT, root.then_some(&self.root))
             .some(AUTHOR, self.author.as_ref())
             .some(SYNCED, self.synced.as_ref())
@@ -465,6 +474,7 @@ impl Decode for Meta {
             root: root.unwrap_or(Root::inferred(count)),
             hidden: ext.flag(HIDDEN),
             locked: ext.flag(LOCKED),
+            news: ext.flag(NEWS),
             author: ext.take(AUTHOR),
             synced: ext.start(SYNCED),
             last: ext.start(LAST),

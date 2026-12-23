@@ -149,6 +149,7 @@ Defined tags:
 | `Meta`    | 20  | `AUTHOR` | `str`                              |
 | `Meta`    | 22  | `WORK`   | `Work`                             |
 | `Meta`    | 24  | `SENT`   | `Card`, then `Stamp`               |
+| `Meta`    | 26  | `NEWS`   | flag, empty                        |
 | `Card`    | 2   | `KNOWN`  | `Work`                             |
 | `Profile` | 2   | `THUMBS` | one raw byte                       |
 | `Profile` | 4   | `OPEN`   | one raw byte                       |

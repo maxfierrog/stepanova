@@ -539,6 +539,7 @@ fn meta() -> impl Strategy<Value = Meta> {
                     sent,
                     hidden,
                     locked,
+                    news: b % 5 == 0,
                     author: count.map(|count| format!("Author {count}")),
                     count,
                     title,

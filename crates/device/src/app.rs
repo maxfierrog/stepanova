@@ -2242,7 +2242,10 @@ impl App {
             return None;
         };
         self.leave(true);
-        let meta = self.shelf.filed(doc)?;
+        let meta = Meta {
+            news: false,
+            ..self.shelf.filed(doc)?
+        };
         let (width, open) = (self.size.0, self.chosen().open);
         let meta = self
             .desk
@@ -2253,6 +2256,7 @@ impl App {
             Change::Opened(meta.opened),
             Change::Links(meta.links.clone()),
             Change::Count(meta.count),
+            Change::News(false),
         ];
         self.shelf.file(doc, meta, None);
         self.ports.change(doc, changes);
@@ -5358,8 +5362,13 @@ mod test {
         app.leave(false);
         app.go(View::Library);
         app.step([]);
-        let left = app.shelf.filed(doc).unwrap().last;
-        assert_eq!(left.unwrap().page, Some(0), "at the question");
+        let filed = app.shelf.filed(doc).unwrap();
+        assert_eq!(
+            filed.last.unwrap().page,
+            Some(0),
+            "at the question"
+        );
+        assert!(!filed.news, "nothing to see yet");
         let waiting = app
             .shelf
             .preview(doc)
@@ -5383,12 +5392,9 @@ mod test {
         let content = app.ports.load(doc).unwrap().doc;
         let turns = content.kids(GlyphID::ROOT);
         assert_eq!(turns.len(), 3, "the turn, its answer, a new turn");
-        let left = app
-            .shelf
-            .filed(doc)
-            .unwrap()
-            .last
-            .unwrap();
+        let filed = app.shelf.filed(doc).unwrap();
+        assert!(filed.news, "an answer to see");
+        let left = filed.last.unwrap();
         assert_eq!(left.page, Some(1), "it opens at the answer");
         assert_eq!(left.origin.y, Sp(0));
         assert!(matches!(
@@ -5405,6 +5411,34 @@ mod test {
             .preview(doc)
             .expect("the tile, answered");
         assert_ne!(answered, waiting, "drawn again");
+        app.load(doc);
+        app.go(View::Library);
+        let filed = app.shelf.filed(doc).unwrap();
+        assert!(!filed.news, "seen");
+    }
+
+    #[test]
+    fn an_answer_not_seen_is_kept_as_news_until_its_session_is_opened() {
+        let news = |seen: bool| {
+            let (mut dir, mut app, _, done) = asked();
+            let session = app.desk.doc().unwrap();
+            app.go(View::Library);
+            act(&mut app, done);
+            if seen {
+                app.load(session);
+            }
+            drop(app);
+            let listed = dir.kept().catalog();
+            let of = |(doc, _): &&(DocID, Meta)| *doc == session;
+            listed
+                .iter()
+                .find(of)
+                .unwrap()
+                .1
+                .news
+        };
+        assert!(news(false));
+        assert!(!news(true));
     }
 
     #[test]

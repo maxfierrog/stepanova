@@ -232,7 +232,7 @@ mod test {
     #[test]
     fn a_process_that_leaves_its_group_ends_with_its_family() {
         let script = "set -m; sleep 300 & sleep 301 & wait";
-        let mut child = Command::new("/bin/sh")
+        let mut child = Command::new("/bin/bash")
             .args(["-c", script])
             .stderr(Stdio::null())
             .process_group(0)

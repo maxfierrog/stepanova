@@ -47,6 +47,7 @@ use stepanova_core::meta::Home;
 use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
+use stepanova_core::meta::Sent;
 use stepanova_core::meta::Synced;
 use stepanova_core::meta::Work;
 use stepanova_core::path::Extractor;
@@ -491,6 +492,7 @@ fn samples() -> Vec<Sample> {
         author: None,
         root: Root::Pdf,
         synced: None,
+        sent: None,
     };
     let authored = Meta {
         author: Some("Friedrich Nietzsche".into()),
@@ -514,6 +516,7 @@ fn samples() -> Vec<Sample> {
     };
     let shared = Meta {
         synced: Some(Synced {
+            head: None,
             card: known.card(),
             mints: 0,
         }),
@@ -600,6 +603,7 @@ fn samples() -> Vec<Sample> {
     };
     let synced = Meta {
         synced: Some(Synced {
+            head: None,
             card: Card {
                 title: "Synced".into(),
                 ..linked.card()
@@ -777,6 +781,20 @@ fn samples() -> Vec<Sample> {
         base: Some(Hash::of(b"base")),
         ..refs
     };
+    let sent = Meta {
+        synced: shared
+            .synced
+            .clone()
+            .map(|synced| Synced {
+                head: Some(Hash::of(b"entry")),
+                ..synced
+            }),
+        sent: Some(Sent {
+            time: Stamp(1_760_000_000_300),
+            card: known.card(),
+        }),
+        ..shared.clone()
+    };
     vec![
         sample("note tree", &note),
         sample("pdf tree", &pdf),
@@ -831,6 +849,8 @@ fn samples() -> Vec<Sample> {
         sample("known meta", &known),
         sample("shared meta", &shared),
         sample("configuration head", &set),
+        sample("sent meta", &sent),
+        sample("entry card", &sent.card()),
     ]
 }
 

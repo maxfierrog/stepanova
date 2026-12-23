@@ -14,11 +14,15 @@ use crate::codec::Result;
 use crate::codec::Writer;
 use crate::codec::bytes;
 use crate::codec::record;
+use crate::codec::seal;
 use crate::codec::tagged;
 use crate::codec::whole;
 use crate::geom::Point;
 use crate::glyph::Body;
+use crate::hash::DeviceID;
+use crate::hash::Hash;
 use crate::link::Link;
+use crate::version::Head;
 use crate::version::Mint;
 use crate::version::Stamp;
 
@@ -32,6 +36,7 @@ const COUNT: u16 = 6;
 const SYNCED: u16 = 14;
 const ROOT: u16 = 16;
 const LAST: u16 = 8;
+const SENT: u16 = 24;
 const HOME: u16 = 18;
 const AUTHOR: u16 = 20;
 const WORK: u16 = 22;
@@ -119,6 +124,9 @@ pub struct Meta {
     pub mints: Vec<Mint>,
     /// What the server last acknowledged of it, if it ever did.
     pub synced: Option<Synced>,
+    /// The version of what it shares that was sent and not acknowledged
+    /// yet, if there is one: the server may have it or not.
+    pub sent: Option<Sent>,
     /// What kind of document it is.
     pub root: Root,
     /// Where its content is.
@@ -156,15 +164,28 @@ pub struct Work {
     pub id: String,
 }
 
-/// What the server last acknowledged of a document's entry: its card, and
-/// how many of its versions, oldest first. What differs from it has yet to
-/// be sent.
+/// What the server last acknowledged of a document's entry: its card, the
+/// version of it that has that card, if that is known, and how many of the
+/// document's versions, oldest first. What differs from it has yet to be
+/// sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Synced {
+    /// The version of the entry.
+    pub head: Option<Hash>,
     /// The card.
     pub card: Card,
     /// How many versions.
     pub mints: u32,
+}
+
+/// A version of what a document's entry shares, as it was made to be sent:
+/// it follows the last the server acknowledged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// The card.
+    pub card: Card,
+    /// When it was made.
+    pub time: Stamp,
 }
 
 /// A screen of a document: the point at its top left, and the zoom. In a
@@ -183,9 +204,9 @@ pub struct Last {
     pub zoom: u32,
 }
 
-/// What of a document's entry the device and the server share. Each field
-/// is last-writer-wins on its own: a writer names the fields it changed,
-/// and the server takes them in the order they arrive.
+/// What of a document's entry the device and the server share: what each
+/// version of the entry holds. Of two changed apart, each keeps what it
+/// changed (`entry`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
     /// The screen it was last left at.
@@ -258,6 +279,26 @@ impl Card {
     }
 }
 
+impl Sent {
+    /// The version, as `device` made it to follow `parent`, and the card it
+    /// names, both sealed.
+    pub fn objects(
+        &self,
+        device: DeviceID,
+        parent: Option<Hash>,
+    ) -> [Vec<u8>; 2] {
+        let card = seal(&self.card);
+        let head = Head {
+            tree: Hash::of(&card),
+            time: self.time,
+            next: 0,
+            parent,
+            device,
+        };
+        [card, seal(&head)]
+    }
+}
+
 impl Root {
     /// The kind of document whose root is `body`, if it can be a root.
     pub fn of(body: &Body) -> Option<Root> {
@@ -309,6 +350,7 @@ impl Meta {
             locked: false,
             count: None,
             last: None,
+            sent: None,
             title,
         }
     }
@@ -414,6 +456,7 @@ impl Encode for Meta {
             (AUTHOR, self.author.as_ref().map(bytes)),
             (HOME, away.then(|| bytes(&self.home))),
             (LAST, self.last.as_ref().map(bytes)),
+            (SENT, self.sent.as_ref().map(bytes)),
             (ROOT, root.then(|| bytes(&self.root))),
             (WORK, work.then(|| bytes(&self.work))),
             (SYNCED, self.synced.as_ref().map(bytes)),
@@ -438,6 +481,7 @@ impl Decode for Meta {
         let (synced, ext) = ext.take(SYNCED, start);
         let (root, ext) = ext.take(ROOT, start);
         let (home, ext) = ext.take(HOME, start);
+        let (sent, ext) = ext.take(SENT, start);
         let (work, ext) = ext.take(WORK, start);
         let (author, ext) = ext.take(AUTHOR, |bytes| whole(bytes).ok());
         let count = ext
@@ -446,6 +490,7 @@ impl Decode for Meta {
         Ok(Meta {
             author,
             count,
+            sent,
             synced,
             root: root.unwrap_or(Root::inferred(count)),
             last: ext.get(LAST).and_then(start),
@@ -471,7 +516,29 @@ tagged!(Root { 0 => Canvas, 2 => Pdf, 8 => Session, 12 => Epub });
 
 tagged!(Home { 0 => Device, 1 => Wanted, 2 => Server });
 
-record!(Synced { card, mints });
+record!(Sent { card, time });
+
+impl Encode for Synced {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.card);
+        w.put(&self.mints);
+        if let Some(head) = &self.head {
+            w.hash(head);
+        }
+    }
+}
+
+impl Decode for Synced {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let card = r.get()?;
+        let mints = r.get()?;
+        let head = match r.done() {
+            false => Some(r.hash()?),
+            true => None,
+        };
+        Ok(Synced { mints, card, head })
+    }
+}
 
 impl Encode for Last {
     fn encode(&self, w: &mut Writer) {
@@ -499,6 +566,11 @@ impl Decode for Last {
 record!(Work {
     authors, date, publisher, edition, language, id, source, about, tags
 } ext);
+
+impl Object for Card {
+    const KIND: Kind = Kind::Card;
+    const SCHEMA: u8 = 1;
+}
 
 impl Encode for Card {
     fn encode(&self, w: &mut Writer) {

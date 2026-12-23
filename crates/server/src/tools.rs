@@ -367,7 +367,9 @@ impl Tools {
             .context("The server has yet to hear of it from the tablet.")?;
         let work = filled(args, card.work.clone());
         if work != card.work {
-            db.carded(doc, Card { work, ..card })?;
+            let card = Card { work, ..card };
+            self.service
+                .enter(&mut db, doc, card)?;
         }
         drop(db);
         let link = linked(&title, doc);

@@ -8,10 +8,11 @@
 //! build labels; the first version is 0.1.0. The device and the moment of a
 //! mint's checkpoint are in its head.
 //!
-//! What has a latest version is a [`Line`]: what a document holds, and how a
-//! device is set. The versions of every line are heads, each naming the one
-//! it followed; only what their trees are differs. A line moves from one
-//! version to the next, by whoever says which it moves from.
+//! What has a latest version is a [`Line`]: what a document holds, what the
+//! library says of it, and how a device is set. The versions of every line
+//! are heads, each naming the one it followed; only what their trees are
+//! differs. A line moves from one version to the next, by whoever says which
+//! it moves from. Two versions differ by [`Change`]s.
 
 use std::fmt;
 use std::io;
@@ -75,6 +76,9 @@ pub enum Line {
     Config(DeviceID),
     /// What a document holds.
     Content(DocID),
+    /// What the library says of a document: the trees of its versions are
+    /// cards.
+    Entry(DocID),
 }
 
 /// The part of a version number a new version raises.
@@ -116,6 +120,16 @@ pub struct Mint {
     pub time: Stamp,
     /// The checkpoint it names.
     pub head: Hash,
+}
+
+/// Something a line's versions say, changed: what one says, and what the
+/// other does of the same thing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change<T> {
+    /// What the one before says.
+    pub before: T,
+    /// What the one after says.
+    pub after: T,
 }
 
 /// Milliseconds since the Unix epoch: provenance only, never ordering.
@@ -178,6 +192,16 @@ impl Semver {
                 patch: raise(last.patch),
                 ..last
             },
+        }
+    }
+}
+
+impl<T> Change<T> {
+    /// The change that takes this one back.
+    pub fn back(self) -> Self {
+        Change {
+            before: self.after,
+            after: self.before,
         }
     }
 }
@@ -323,6 +347,7 @@ record!(Head { parent, tree, next, device, time } ext);
 tagged!(Line {
     0 => Content(doc),
     1 => Config(device),
+    2 => Entry(doc),
 });
 
 #[cfg(test)]

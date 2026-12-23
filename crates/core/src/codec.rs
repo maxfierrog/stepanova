@@ -93,6 +93,8 @@ pub enum Kind {
     Buffer = 7,
     /// A message between the device and the server.
     Message = 8,
+    /// A document's library entry, as a version of it holds it.
+    Card = 9,
 }
 
 /* API STRUCTURES */

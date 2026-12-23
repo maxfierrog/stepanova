@@ -23,6 +23,7 @@ use crate::profile::Profile;
 use crate::profile::Size;
 use crate::session::Params;
 use crate::shelves::Page;
+use crate::version::Change;
 
 /* CONSTANTS */
 
@@ -111,17 +112,6 @@ pub enum Piece {
     Idle(u16),
 }
 
-/* API STRUCTURES */
-
-/// A piece changed to another of the same part.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Change {
-    /// The piece before.
-    pub before: Piece,
-    /// The piece after.
-    pub after: Piece,
-}
-
 /* IMPLEMENTATIONS */
 
 impl Profile {
@@ -199,7 +189,7 @@ impl Profile {
     }
 
     /// The changes that make it say what `then` does, every piece of it.
-    pub fn changes(&self, then: &Profile) -> Vec<Change> {
+    pub fn changes(&self, then: &Profile) -> Vec<Change<Piece>> {
         let theirs = then
             .presets
             .iter()
@@ -243,15 +233,7 @@ impl Profile {
     }
 }
 
-impl Change {
-    /// The change that takes this one back.
-    pub fn back(self) -> Change {
-        Change {
-            before: self.after,
-            after: self.before,
-        }
-    }
-
+impl Change<Piece> {
     /// What makes the change, `now` being how things are, or takes it back
     /// if it is made.
     pub fn turned(&self, now: &Profile) -> Piece {
@@ -446,7 +428,7 @@ mod test {
         let (bare, full) = (Profile::default(), full());
         let changes = bare.changes(&full);
         assert_eq!(changes.len(), 14, "{changes:#?}");
-        let made = |mut profile: Profile, changes: &[Change]| {
+        let made = |mut profile: Profile, changes: &[Change<Piece>]| {
             changes
                 .iter()
                 .for_each(|change| profile.put(change.after.clone()));
@@ -455,7 +437,7 @@ mod test {
         let there = made(bare.clone(), &changes);
         assert_eq!(there, full, "exactly");
         assert!(there.changes(&full).is_empty());
-        let back: Vec<Change> = changes
+        let back: Vec<Change<Piece>> = changes
             .into_iter()
             .map(Change::back)
             .collect();

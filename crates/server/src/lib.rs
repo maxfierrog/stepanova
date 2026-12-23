@@ -94,6 +94,7 @@ use crate::db::Db;
 use crate::db::TABLES;
 use crate::harness::Harness;
 use crate::harness::forget;
+use crate::import::drafted;
 use crate::jobs::Job;
 use crate::reply::Formula;
 use crate::tome::Tome;
@@ -220,6 +221,7 @@ impl Service {
             key,
             id,
         };
+        service.enroll()?;
         service.reindex()?;
         Ok(service)
     }
@@ -434,7 +436,8 @@ impl Service {
     /// Moves `line` from one version to another, as [`Request::Move`] says:
     /// the one way anything a device keeps versions of changes here. The
     /// server must hold the version it moves to, and that must descend from
-    /// the one it moves from. How a device is set is never deleted.
+    /// the one it moves from. Only a document is ever deleted, and its entry
+    /// stays: while it is, that takes nothing new.
     fn shift(
         &self,
         db: &mut Db,
@@ -454,8 +457,11 @@ impl Service {
             (Line::Content(doc), None) => Response::Ack {
                 seq: db.delete(doc)?,
             },
-            (Line::Config(_), None) => {
+            (Line::Config(_) | Line::Entry(_), None) => {
                 Response::refused(Again::Never, "That is not deleted.")
+            },
+            (Line::Entry(doc), _) if db.head(doc)?.is_none() => {
+                Response::refused(Again::Later, format!("{doc} has no head."))
             },
             (_, Some(to)) if !self.shows(to)? => {
                 Response::refused(Again::Later, "No such checkpoint.")
@@ -463,14 +469,51 @@ impl Service {
             (_, Some(to)) if !self.descends(to, from)? => {
                 Response::refused(Again::Never, FORKED)
             },
-            (_, Some(to)) => {
-                let seq = db.moved(line, to)?;
-                if let Line::Content(doc) = line {
-                    self.index(db, doc, to);
-                }
+            (Line::Config(device), Some(to)) => Response::Ack {
+                seq: db.turned(device, to)?,
+            },
+            (Line::Entry(doc), Some(to)) => match self.says(to) {
+                Ok(card) => Response::Ack {
+                    seq: db.entered(doc, (to, card))?,
+                },
+                Err(e) => Response::refused(Again::Never, format!("{e:#}")),
+            },
+            (Line::Content(doc), Some(to)) => {
+                let seq = db.set(doc, to)?;
+                self.index(db, doc, to);
                 Response::Ack { seq }
             },
         })
+    }
+
+    /// The card that version `to` of an entry has.
+    fn says(&self, to: Hash) -> Result<Card> {
+        let head: Head = open(&self.objects.read(&to)?)?;
+        Ok(open(&self.objects.read(&head.tree)?)?)
+    }
+
+    /// Has `doc`'s entry say `card`, by a version of the server's own that
+    /// follows its latest.
+    pub(crate) fn enter(
+        &self,
+        db: &mut Db,
+        doc: DocID,
+        card: Card,
+    ) -> Result<()> {
+        let latest = db.at(Line::Entry(doc))?;
+        let parent = latest.map(|(latest, _)| latest);
+        let entry = drafted((&self.objects, self.id), parent, card)?;
+        db.entered(doc, entry)?;
+        Ok(())
+    }
+
+    /// Makes the first version of every entry that has none, as before
+    /// entries had versions.
+    fn enroll(&self) -> Result<()> {
+        let mut db = self.tables();
+        db.unversioned()?
+            .into_iter()
+            .try_for_each(|(doc, card)| self.enter(&mut db, doc, card))
     }
 
     /// The versions of `line` from version `from` on, or from its latest, as
@@ -496,8 +539,9 @@ impl Service {
             .collect::<Read<_>>()?)
     }
 
-    /// Sets the `fields` of `doc`'s card to those of `card`. A document
-    /// needs a head first; a card that changes nothing is acknowledged as
+    /// Sets the `fields` of `doc`'s card to those of `card`, as devices from
+    /// before entries had versions ask, by a version of the server's own. A
+    /// document needs a head first; a card that changes nothing is acknowledged as
     /// it stands.
     fn card(
         &self,
@@ -509,16 +553,17 @@ impl Service {
             let why = format!("{doc} has no head.");
             return Ok(Response::refused(Again::Later, why));
         }
-        let Some((held, seq)) = db.card(doc)? else {
-            let seq = db.carded(doc, card)?;
-            return Ok(Response::Ack { seq });
+        let held = db.card(doc)?.map(|(held, _)| held);
+        let merged = match &held {
+            Some(held) => held.clone().with(&card, fields),
+            None => card,
         };
-        let merged = held.clone().with(&card, fields);
+        if held.as_ref() != Some(&merged) {
+            self.enter(db, doc, merged)?;
+        }
+        let seq = db.card(doc)?.map(|(_, seq)| seq);
         Ok(Response::Ack {
-            seq: match merged == held {
-                false => db.carded(doc, merged)?,
-                true => seq,
-            },
+            seq: seq.unwrap_or_default(),
         })
     }
 
@@ -661,6 +706,7 @@ mod test {
 
     use std::iter;
 
+    use rusqlite::Connection;
     use tempfile::TempDir;
     use tempfile::tempdir;
 
@@ -672,6 +718,8 @@ mod test {
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::meta::Meta;
+    use stepanova_core::meta::Sent;
+    use stepanova_core::meta::Work;
     use stepanova_core::richtext::Block;
     use stepanova_core::richtext::Inline;
     use stepanova_core::session;
@@ -943,6 +991,117 @@ mod test {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn an_entry_moves_by_versions_and_older_requests_make_them_too() {
+        let (_dir, service) = service();
+        let doc = DocID::new([1; 16]);
+        let line = Line::Entry(doc);
+        let title = |title: &str| Card {
+            title: title.into(),
+            ..Meta::new("Title".into(), Stamp(1)).card()
+        };
+        let made = |parent, name: &str| {
+            let (card, time) = (title(name), Stamp(2));
+            let device = DeviceID::new([1; 16]);
+            let objects = Sent { card, time }.objects(device, parent);
+            objects.map(|bytes| {
+                let hash = Hash::of(&bytes);
+                assert!(service.put(hash, &bytes).unwrap());
+                hash
+            })[1]
+        };
+        let shift = |from, to| service.handle(Request::Move { line, from, to });
+        let refused = |answer, when| {
+            let Response::Refused { again, .. } = answer else {
+                panic!("{answer:?}")
+            };
+            assert_eq!(again, when);
+        };
+        let first = made(None, "First");
+        refused(shift(None, Some(first)), Again::Later);
+        let head = checkpoint(&service, None, 1);
+        service.handle(Request::Commit {
+            base: None,
+            head,
+            doc,
+        });
+        assert!(matches!(
+            shift(None, Some(first)),
+            Response::Ack { .. }
+        ));
+        let says = |name: &str| {
+            let (card, _) = service
+                .tables()
+                .card(doc)
+                .unwrap()
+                .unwrap();
+            assert_eq!(card, title(name));
+        };
+        says("First");
+        refused(shift(Some(first), Some(head)), Again::Never);
+        refused(shift(Some(first), None), Again::Never);
+        let set = Request::Card {
+            card: title("Older"),
+            fields: Card::TITLE,
+            doc,
+        };
+        let taken = service.handle(set.clone());
+        assert_eq!(service.handle(set), taken, "a retry");
+        says("Older");
+        let second = made(Some(first), "Second");
+        let Response::Conflict { head: Some(theirs) } =
+            shift(Some(first), Some(second))
+        else {
+            panic!("the older device's is a version too");
+        };
+        let third = made(Some(theirs), "Third");
+        shift(Some(theirs), Some(third));
+        says("Third");
+        let Response::News { items, .. } = service.handle(Request::News(None))
+        else {
+            panic!("no news");
+        };
+        let all = vec![
+            Item::Head { doc, head },
+            Item::Card {
+                card: Box::new(title("Third")),
+                doc,
+            },
+            Item::Moved { line, to: third },
+        ];
+        assert_eq!(items, all.into(), "told both ways");
+    }
+
+    #[test]
+    fn an_entry_from_before_they_had_versions_is_given_its_first() {
+        let (dir, service) = service();
+        let named = ("A Diary", Work::default());
+        let doc = service
+            .file(b"%PDF-1.4 one", named)
+            .unwrap();
+        let of = |service: &Service| {
+            let db = service.tables();
+            let at = db.at(Line::Entry(doc)).unwrap();
+            (at.unwrap().0, db.card(doc).unwrap().unwrap().0)
+        };
+        let (first, card) = of(&service);
+        assert_eq!(service.says(first).unwrap(), card);
+        drop(service);
+        Connection::open(dir.path().join(TABLES))
+            .unwrap()
+            .execute("DELETE FROM lines", [])
+            .unwrap();
+        let again = Service::open(dir.path()).unwrap();
+        let (made, same) = of(&again);
+        assert_eq!(
+            (again.says(made).unwrap(), same),
+            (card.clone(), card)
+        );
+        drop(again);
+        let again = Service::open(dir.path()).unwrap();
+        assert_eq!(of(&again).0, made, "once");
     }
 
     #[test]

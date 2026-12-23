@@ -10,11 +10,11 @@
 
 use std::hash::Hash as Hashed;
 
-use stepanova_core::config::Change;
 use stepanova_core::config::Piece;
 use stepanova_core::hash::Hash;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Profile;
+use stepanova_core::version::Change;
 use stepanova_core::version::Stamp;
 
 use crate::os::clock;
@@ -89,7 +89,7 @@ pub(crate) struct History {
 /// A version chosen: when it was made, and what makes how the tablet was set
 /// as it was chosen into it.
 struct Chosen {
-    changes: Vec<Change>,
+    changes: Vec<Change<Piece>>,
     time: Stamp,
 }
 
@@ -312,7 +312,7 @@ fn shown<I>(
     scene: &mut Scene<I>,
     n: usize,
     area: Area,
-    (change, now): (&Change, &Profile),
+    (change, now): (&Change<Piece>, &Profile),
 ) where
     I: Copy + Eq + Hashed + From<Id>,
 {
@@ -387,7 +387,7 @@ where
 
 /// What has `changes` made, the tablet being set as `now` says; or, if they
 /// are, taken back, the last first.
-fn turned(changes: &[Change], now: &Profile) -> Vec<Piece> {
+fn turned(changes: &[Change<Piece>], now: &Profile) -> Vec<Piece> {
     let made = changes
         .iter()
         .all(|change| now.says(&change.after));

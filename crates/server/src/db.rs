@@ -1,11 +1,14 @@
 //! # DB Module
 //!
 //! The server's tables, in SQLite with a write-ahead log and full syncs, so a
-//! write is durable before it is acknowledged. Each document has one head, one
-//! card, and its versions in order; each question asked, its job. Every change
-//! to any of them is a row of the feed, the server's news, numbered in the
-//! order the server took it and named at random, which devices read from
-//! wherever they left off. A change and its feed row are written as one step.
+//! write is durable before it is acknowledged. Each document has one head, its
+//! entry's latest version and the card that has, and its versions in order;
+//! each device, the latest version of how it is set; each question asked, its
+//! job. Every change to any of them is a row of the feed, the server's news,
+//! numbered in the order the server took it and named at random, which devices
+//! read from wherever they left off. A change and its feed row are written as
+//! one step. An entry's change is told twice, as devices from before entries
+//! had versions are told of its card.
 //! Apart from them, what each tier cost, in tokens and in money, is counted by
 //! day, unfed.
 
@@ -198,20 +201,11 @@ impl Db {
         Ok(row.optional()?)
     }
 
-    /// Moves `line` to version `to`. Returns the feed sequence.
-    pub fn moved(&mut self, line: Line, to: Hash) -> Result<u64> {
-        let id = match line {
-            Line::Content(doc) => return self.set(doc, to),
-            Line::Config(device) => *device.bytes(),
-        };
+    /// Makes `to` the latest version of how `device` is set. Returns the feed
+    /// sequence.
+    pub fn turned(&mut self, device: DeviceID, to: Hash) -> Result<u64> {
         let step = self.sql.transaction()?;
-        let item = Item::Moved { line, to };
-        let seq = record(&step, DocID::new(id), &item)?;
-        step.execute(
-            "INSERT INTO lines (line, head, seq) VALUES (?1, ?2, ?3)
-             ON CONFLICT (line) DO UPDATE SET head = ?2, seq = ?3",
-            params![bytes(&line), to.bytes(), seq],
-        )?;
+        let seq = moved(&step, Line::Config(device), to)?;
         step.commit()?;
         Ok(seq)
     }
@@ -259,19 +253,47 @@ impl Db {
         Ok(seq)
     }
 
-    /// Adds `doc`, with its first head and its card, both or neither.
-    pub fn add(&mut self, doc: DocID, head: Hash, card: Card) -> Result<()> {
+    /// The documents that have a card and no version of it, as before
+    /// entries had versions, each with that card.
+    pub fn unversioned(&self) -> Result<Vec<(DocID, Card)>> {
+        let cards: Vec<(DocID, Card)> = self
+            .sql
+            .prepare("SELECT doc, card FROM cards ORDER BY seq")?
+            .query_and_then([], |row| {
+                let card = whole(&row.get::<_, Vec<u8>>(1)?)?;
+                anyhow::Ok((DocID::new(row.get(0)?), card))
+            })?
+            .collect::<Result<_>>()?;
+        cards
+            .into_iter()
+            .filter_map(|(doc, card)| match self.at(Line::Entry(doc)) {
+                Ok(None) => Some(Ok((doc, card))),
+                Ok(Some(_)) => None,
+                Err(e) => Some(Err(e)),
+            })
+            .collect()
+    }
+
+    /// Adds `doc`, with its first head and its entry's first version, which
+    /// has a card, both or neither.
+    pub fn add(
+        &mut self,
+        doc: DocID,
+        head: Hash,
+        entry: (Hash, Card),
+    ) -> Result<()> {
         let step = self.sql.transaction()?;
         headed(&step, doc, head)?;
-        entered(&step, doc, card)?;
+        entered(&step, doc, entry)?;
         step.commit()?;
         Ok(())
     }
 
-    /// Makes `card` the card of `doc`. Returns the feed sequence.
-    pub fn carded(&mut self, doc: DocID, card: Card) -> Result<u64> {
+    /// Makes `entry`, a version and the card it has, the latest of `doc`'s
+    /// entry. Returns the feed sequence.
+    pub fn entered(&mut self, doc: DocID, entry: (Hash, Card)) -> Result<u64> {
         let step = self.sql.transaction()?;
-        let seq = entered(&step, doc, card)?;
+        let seq = entered(&step, doc, entry)?;
         step.commit()?;
         Ok(seq)
     }
@@ -671,8 +693,13 @@ fn headed(step: &Transaction<'_>, doc: DocID, head: Hash) -> Result<u64> {
     Ok(seq)
 }
 
-/// Makes `card` the card of `doc` within `step`. Returns the feed sequence.
-fn entered(step: &Transaction<'_>, doc: DocID, card: Card) -> Result<u64> {
+/// Makes version `to`, which has `card`, the latest of `doc`'s entry within
+/// `step`. Returns the feed sequence.
+fn entered(
+    step: &Transaction<'_>,
+    doc: DocID,
+    (to, card): (Hash, Card),
+) -> Result<u64> {
     let bytes = bytes(&card);
     let card = Box::new(card);
     let seq = record(step, doc, &Item::Card { card, doc })?;
@@ -680,6 +707,22 @@ fn entered(step: &Transaction<'_>, doc: DocID, card: Card) -> Result<u64> {
         "INSERT INTO cards (doc, card, seq) VALUES (?1, ?2, ?3)
          ON CONFLICT (doc) DO UPDATE SET card = ?2, seq = ?3",
         params![doc.bytes(), bytes, seq],
+    )?;
+    moved(step, Line::Entry(doc), to)
+}
+
+/// Makes `to` the latest version of `line`, any but what a document holds,
+/// within `step`. Returns the feed sequence.
+fn moved(step: &Transaction<'_>, line: Line, to: Hash) -> Result<u64> {
+    let id = match line {
+        Line::Content(doc) | Line::Entry(doc) => doc,
+        Line::Config(device) => DocID::new(*device.bytes()),
+    };
+    let seq = record(step, id, &Item::Moved { line, to })?;
+    step.execute(
+        "INSERT INTO lines (line, head, seq) VALUES (?1, ?2, ?3)
+         ON CONFLICT (line) DO UPDATE SET head = ?2, seq = ?3",
+        params![bytes(&line), to.bytes(), seq],
     )?;
     Ok(seq)
 }

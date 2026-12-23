@@ -16,7 +16,6 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::hash::NewsID;
 use stepanova_core::link::Link;
-use stepanova_core::meta::Card;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
@@ -31,6 +30,7 @@ use stepanova_core::wire::Address;
 use stepanova_core::wire::PROTOCOL;
 
 use std::collections::HashSet;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::io::ErrorKind;
@@ -41,6 +41,10 @@ use crate::import::Facts;
 use crate::os::clock::stamp;
 use crate::os::log::say;
 use crate::store::docs::Store;
+use crate::store::entries::Theirs;
+use crate::store::entries::held;
+use crate::store::entries::merged;
+use crate::store::entries::unsent;
 
 /* CONSTANTS */
 
@@ -52,13 +56,12 @@ const BOND: &str = "bond";
 
 /* API STRUCTURES */
 
-/// What a push of a document carries: the base the server last
-/// acknowledged and the latest checkpoint to commit, the card's changed
-/// fields, the versions to add after the ones it was sent before, and the
-/// objects the server may need, by hash.
+/// What a push of a document carries besides its entry: the base the server
+/// last acknowledged and the latest checkpoint to commit, the versions to add
+/// after the ones it was sent before, and the objects the server may need, by
+/// hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Outbox {
-    pub(crate) card: Option<(Card, u16)>,
     pub(crate) base: Option<Hash>,
     pub(crate) hashes: Vec<Hash>,
     pub(crate) mints: Vec<Mint>,
@@ -77,26 +80,24 @@ pub(crate) struct Trail {
     pub(crate) read: Option<NewsID>,
 }
 
-/// What the server took of a push: its new head, the card it now holds,
-/// how many of the document's versions it now holds, in all, and the last
-/// item of its news once it did.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What the server took of a push: its new head, how many of the document's
+/// versions it now holds, in all, and the last item of its news once it did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Acked {
     pub(crate) heard: Option<NewsID>,
-    pub(crate) card: Option<Card>,
     pub(crate) head: Option<Hash>,
     pub(crate) mints: u32,
 }
 
 /// What the server holds of a document, as a pull brings it: its latest
-/// checkpoint, card and versions, each if it has one, the objects the
+/// checkpoint, entry and versions, each if it changed, the objects the
 /// device lacked for them, by name, and, for a book the device lacked, what
 /// its file says of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Pulled {
     pub(crate) objects: Vec<(Hash, Kept)>,
     pub(crate) mints: Option<Vec<Mint>>,
-    pub(crate) card: Option<Card>,
+    pub(crate) entry: Option<Theirs>,
     pub(crate) head: Option<Hash>,
     pub(crate) facts: Facts,
 }
@@ -119,7 +120,37 @@ pub(crate) struct Bond {
     pub(crate) address: Address,
 }
 
+/// A document deleted on the device that the server has yet to take as such,
+/// and the versions of what it held that were the device's to delete, if
+/// they are known: the last the server acknowledged first, then those since.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Deletion {
+    held: Vec<Hash>,
+    doc: DocID,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Deletion {
+    /// The deletion `line` holds, if it holds one.
+    fn read(line: &str) -> Option<Self> {
+        let mut words = line.split_whitespace();
+        let doc = DocID::parse(words.next()?)?;
+        let held = words
+            .filter_map(Hash::parse)
+            .collect();
+        Some(Self { held, doc })
+    }
+}
+
+impl fmt::Display for Deletion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.doc)?;
+        self.held
+            .iter()
+            .try_for_each(|version| write!(f, " {version}"))
+    }
+}
 
 impl Bond {
     /// The bond `text` holds, a line for each part, if it names a server.
@@ -175,7 +206,19 @@ impl Store {
     /// The documents deleted on the device that the server has yet to take
     /// as deleted.
     pub(crate) fn pending(&self) -> Vec<DocID> {
-        self.told(DELETING, DocID::parse)
+        self.told(DELETING, Deletion::read)
+            .into_iter()
+            .map(|deletion| deletion.doc)
+            .collect()
+    }
+
+    /// The versions the deletion of `doc` names, if it is listed.
+    pub(super) fn deletion(&self, doc: DocID) -> Result<Option<Vec<Hash>>> {
+        Ok(self
+            .listed(DELETING, Deletion::read)?
+            .into_iter()
+            .find(|deletion| deletion.doc == doc)
+            .map(|deletion| deletion.held))
     }
 
     /// How far the device follows the server's news: from the start again if
@@ -280,10 +323,7 @@ impl Store {
         doc: DocID,
         pulled: Pulled,
     ) -> Result<Option<Meta>> {
-        if self
-            .listed(DELETING, DocID::parse)?
-            .contains(&doc)
-        {
+        if self.deletion(doc)?.is_some() {
             discard(pulled.objects);
             return Ok(None);
         }
@@ -299,7 +339,7 @@ impl Store {
         if let (true, Some(head)) = (meta.home != Home::Device, pulled.head) {
             self.follow(doc, head)?;
         }
-        let merged = merged(meta.clone(), pulled.card, pulled.mints);
+        let merged = merged(meta.clone(), pulled.entry, pulled.mints);
         if merged == meta {
             return Ok(None);
         }
@@ -334,7 +374,7 @@ impl Store {
         let Pulled {
             mints,
             facts,
-            card,
+            entry,
             head,
             ..
         } = pulled;
@@ -346,11 +386,16 @@ impl Store {
             .inspect_err(|e| say!("store: {doc} left on the server: {e:#}"))
             .ok();
         let mints = mints.unwrap_or_default();
-        let card =
-            card.unwrap_or_else(|| Meta::new(UNTITLED.into(), stamp()).card());
+        let latest = entry
+            .as_ref()
+            .map(|entry| entry.latest);
+        let card = entry
+            .map(|entry| entry.card)
+            .unwrap_or_else(|| Meta::new(UNTITLED.into(), stamp()).card());
         let synced = Some(Synced {
             mints: mints.len() as u32,
             card: card.clone(),
+            head: latest,
         });
         let blank = Meta::new(String::new(), card.created);
         let entry = match &content {
@@ -390,17 +435,46 @@ impl Store {
     /// took the deletion of `doc`.
     pub(super) fn forget(&self, doc: DocID, heard: NewsID) -> Result<()> {
         self.hear(heard)?;
-        self.deleting(doc, false)
+        self.deleting(doc, None)
     }
 
-    /// Lists `doc` as deleting, or not, durably.
-    pub(super) fn deleting(&self, doc: DocID, listed: bool) -> Result<()> {
-        let mut docs = self.listed(DELETING, DocID::parse)?;
-        docs.retain(|kept| *kept != doc);
-        if listed {
-            docs.push(doc);
-        }
-        self.list(DELETING, &docs)
+    /// Has `doc`, deleted here, come back as the server holds it, which is
+    /// not what was deleted: something was written elsewhere since. The news
+    /// is read from the start for it.
+    pub(super) fn regret(&self, doc: DocID) -> Result<()> {
+        self.trace(Trail {
+            read: None,
+            ..self.trail()
+        })?;
+        self.deleting(doc, None)
+    }
+
+    /// Lists `doc` as deleting, naming what of it is deleted, durably.
+    pub(super) fn condemn(&self, doc: DocID) -> Result<()> {
+        let held = self
+            .refs(doc)
+            .map_or_else(|_| Vec::new(), |refs| self.since(&refs));
+        self.deleting(doc, Some(held))
+    }
+
+    /// The versions of what a document at `refs` holds from the last the
+    /// server acknowledged on, as far as they are kept, that one first.
+    fn since(&self, refs: &Refs) -> Vec<Hash> {
+        let chain = self
+            .chain(refs)
+            .unwrap_or_else(|_| vec![refs.head]);
+        refs.base
+            .into_iter()
+            .chain(chain)
+            .collect()
+    }
+
+    /// Lists `doc` as deleting with the versions `held`, or not, durably.
+    fn deleting(&self, doc: DocID, held: Option<Vec<Hash>>) -> Result<()> {
+        let mut deletions = self.listed(DELETING, Deletion::read)?;
+        deletions.retain(|kept| kept.doc != doc);
+        deletions.extend(held.map(|held| Deletion { held, doc }));
+        self.list(DELETING, &deletions)
     }
 
     /// Believes nothing of what the server holds any more: nothing counts as
@@ -425,21 +499,22 @@ impl Store {
     /// Makes nothing of `doc` count as acknowledged by the server.
     fn unsynced(&self, doc: DocID) -> Result<()> {
         let (refs, meta) = (self.refs(doc)?, self.entry(doc)?);
-        if refs.base.is_none() && meta.synced.is_none() {
+        let unnamed = meta.synced.is_none() && meta.sent.is_none();
+        if refs.base.is_none() && unnamed {
             return Ok(());
         }
         self.point(doc, &Refs { base: None, ..refs })?;
         let meta = Meta {
             synced: None,
+            sent: None,
             ..meta
         };
         self.file(doc, &meta)
     }
 
-    /// What a push of `doc` carries: the base the server last
-    /// acknowledged and the latest checkpoint, the card's fields that
-    /// changed since the server last took it, the versions it has yet to
-    /// take, and every object the server may need for them: the
+    /// What a push of `doc` carries besides its entry: the base the server
+    /// last acknowledged and the latest checkpoint, the versions it has yet
+    /// to take, and every object the server may need for them: the
     /// checkpoints back to the base, as far as they are kept, and the
     /// latest and every unsent version's checkpoint, tree, and the files
     /// that tree names. Of a document whose content is on the server
@@ -457,11 +532,7 @@ impl Store {
         if !owes(&refs, &meta) || lost {
             return Ok(None);
         }
-        let card = meta.card();
-        let synced = meta.synced.as_ref();
-        let fields =
-            synced.map_or(Card::ALL, |synced| synced.card.differs(&card));
-        let sent = synced.map_or(0, |synced| synced.mints as usize);
+        let sent = held(&meta) as usize;
         let mints = match meta.unread() {
             false => meta
                 .mints
@@ -484,7 +555,6 @@ impl Store {
         hashes.sort();
         hashes.dedup();
         Ok(Some(Outbox {
-            card: (fields != 0).then_some((card, fields)),
             base: refs.base,
             sent: sent as u32,
             head: refs.head,
@@ -546,8 +616,9 @@ impl Store {
     }
 
     /// Records what the server took of a push of `doc`: its new base, and
-    /// the card and versions it now holds; or nothing, for all of it to be
-    /// pushed again, if it named no item of its news to know it by.
+    /// the versions it now holds, once it has its entry; or nothing, for all
+    /// of it to be pushed again, if it named no item of its news to know it
+    /// by.
     pub(super) fn pushed(&self, doc: DocID, acked: Acked) -> Result<()> {
         let Some(heard) = acked.heard else {
             return Ok(());
@@ -561,21 +632,13 @@ impl Store {
             self.point(doc, &refs)?;
         }
         let mut meta = self.entry(doc)?;
-        let synced = meta.synced.take();
-        let mints = synced
-            .as_ref()
-            .map_or(0, |synced| synced.mints);
-        let card = acked
-            .card
-            .or(synced.map(|synced| synced.card));
-        let Some(card) = card else {
-            return Ok(());
-        };
-        meta.synced = Some(Synced {
-            mints: mints.max(acked.mints),
-            card,
-        });
-        self.file(doc, &meta)
+        match &mut meta.synced {
+            Some(synced) if synced.mints < acked.mints => {
+                synced.mints = acked.mints;
+                self.file(doc, &meta)
+            },
+            _ => Ok(()),
+        }
     }
 }
 
@@ -586,62 +649,12 @@ pub(super) fn rooted(content: &Doc) -> Option<Root> {
         .and_then(Root::of)
 }
 
-/// The versions of `meta` once the server holds `theirs`, and how many of
-/// them the server holds: theirs if they extend the device's, or else the
-/// device's own, of which the server holds as many as it shares.
-fn versions(meta: &Meta, theirs: Vec<Mint>, count: u32) -> (Vec<Mint>, u32) {
-    let ahead = !meta.unread() && theirs.starts_with(&meta.mints);
-    let behind = meta.mints.starts_with(&theirs);
-    let held = theirs.len() as u32;
-    match (ahead, behind) {
-        (false, true) => (meta.mints.clone(), held),
-        (false, false) => (meta.mints.clone(), count),
-        (true, _) => (theirs, held),
-    }
-}
-
-/// `meta` with what the server holds of it: each field of `card` the
-/// device has not changed since the server last had it, and `mints` if
-/// they extend the device's versions. What the server holds becomes what it
-/// last acknowledged.
-pub(super) fn merged(
-    meta: Meta,
-    card: Option<Card>,
-    mints: Option<Vec<Mint>>,
-) -> Meta {
-    let ours = meta.card();
-    let synced = meta.synced.clone();
-    let dirty = synced
-        .as_ref()
-        .map_or(Card::ALL, |synced| synced.card.differs(&ours));
-    let count = synced
-        .as_ref()
-        .map_or(0, |synced| synced.mints);
-    let shared = card.or(synced.map(|synced| synced.card));
-    let (mints, count) = match mints {
-        Some(theirs) => versions(&meta, theirs, count),
-        None => (meta.mints.clone(), count),
-    };
-    let meta = match &shared {
-        Some(theirs) => meta.carded(theirs.clone().with(&ours, dirty)),
-        None => meta,
-    };
-    Meta {
-        synced: shared.map(|card| Synced { mints: count, card }),
-        mints,
-        ..meta
-    }
-}
 /// Whether the document `meta` describes, at `refs`, has something the
-/// server has yet to take: a head it does not hold, card fields changed
-/// since it took the card, or versions it has not taken.
+/// server has yet to take: a head it does not hold, an entry changed since
+/// it took that, or versions it has not taken.
 pub(super) fn owes(refs: &Refs, meta: &Meta) -> bool {
-    let synced = meta.synced.as_ref();
-    let card = meta.card();
-    let fields = synced.map_or(Card::ALL, |synced| synced.card.differs(&card));
-    let sent = synced.map_or(0, |synced| synced.mints as usize);
-    let unsent = !meta.unread() && meta.mints.len() > sent;
-    refs.base != Some(refs.head) || fields != 0 || unsent
+    let more = !meta.unread() && meta.mints.len() > held(meta) as usize;
+    refs.base != Some(refs.head) || unsent(meta) || more
 }
 
 /// Removes the files staged among `objects`, which were not adopted.

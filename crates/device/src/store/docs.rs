@@ -101,6 +101,8 @@ use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
 use crate::store::backup::Trail;
 use crate::store::backup::discard;
+use crate::store::entries::Draft;
+use crate::store::entries::Names;
 use crate::store::gc;
 use crate::store::gc::Known;
 use crate::store::history::PROFILE;
@@ -225,6 +227,13 @@ pub(crate) enum Task {
     /// Lists a document as deleted on the server too, whose news then ended
     /// with this item: it is deleting no longer.
     Forget(DocID, NewsID),
+    /// Answers on the reply with the versions of a document its deletion
+    /// names, the last the server acknowledged first, or with nothing if it
+    /// is not deleting.
+    Deletion(Reply<Option<Vec<Hash>>>, DocID),
+    /// Has a document deleted here come back as the server holds it, which
+    /// has something of it that was not deleted, answering once it will.
+    Regret(Reply<()>, DocID),
     /// Lets go of the content of a document unloaded: the server was seen to
     /// hold all of it.
     Part(DocID),
@@ -297,6 +306,20 @@ pub(crate) enum Task {
     },
     /// Records what the server took of a push of `doc`.
     Pushed { acked: Acked, doc: DocID },
+    /// Answers on the reply with the next version of a document's entry the
+    /// server lacks, recorded as sent, or nothing if it has them all.
+    Draft(Reply<Option<Draft>>, DocID),
+    /// Answers on the reply with the versions of a document's entry known by
+    /// name, or nothing if there is no such document.
+    Names(Reply<Option<Names>>, DocID),
+    /// Records that the server, whose news then ended with an item, took the
+    /// version `to` of a document's entry, answering once done.
+    Entered {
+        reply: Reply<()>,
+        heard: NewsID,
+        doc: DocID,
+        to: Hash,
+    },
     /// Keeps `buffer` as the selection buffer, and what it names through
     /// sweeps, in place of what was kept before.
     Buffer(Buffer),
@@ -812,6 +835,25 @@ impl Store {
             } => reply.send(self.hold(ticket, &objects)),
             Task::Forget(doc, heard) => {
                 self.roomy(|store| store.forget(doc, heard))
+            },
+            Task::Deletion(reply, doc) => reply.send(self.deletion(doc)),
+            Task::Regret(reply, doc) => {
+                let regretted = self.roomy(|store| store.regret(doc));
+                reply.send(regretted)
+            },
+            Task::Draft(reply, doc) => {
+                let draft = self.roomy(|store| store.draft(doc));
+                reply.send(draft.with_context(|| format!("entry of {doc}")))
+            },
+            Task::Names(reply, doc) => reply.send(self.names(doc)),
+            Task::Entered {
+                reply,
+                heard,
+                doc,
+                to,
+            } => {
+                let taken = (to, heard);
+                reply.send(self.roomy(|store| store.entered(doc, taken)))
             },
             Task::Lost(doc) => {
                 self.worn.insert(doc, true);
@@ -1678,7 +1720,8 @@ mod test {
     use crate::store::backup::Acked;
     use crate::store::backup::Kept;
     use crate::store::backup::Pulled;
-    use crate::store::backup::merged;
+    use crate::store::entries::Theirs;
+    use crate::store::entries::merged;
 
     use stepanova_core::version::Stamp;
 
@@ -1996,12 +2039,12 @@ mod test {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let (one, two) = (fresh(), fresh());
-        store.deleting(one, true).unwrap();
+        store.condemn(one).unwrap();
         let path = dir.path().join("deleting");
         let locked = fs::Permissions::from_mode(0o000);
         fs::set_permissions(&path, locked).unwrap();
         assert!(
-            store.deleting(two, true).is_err(),
+            store.condemn(two).is_err(),
             "not read, not written"
         );
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
@@ -2547,12 +2590,17 @@ mod test {
             .unwrap()
             .expect("something to push");
         let mints = outbox.sent + outbox.mints.len() as u32;
+        let heard = NewsID::new([1; 16]);
         let acked = Acked {
-            heard: Some(NewsID::new([1; 16])),
-            card: outbox.card.map(|(card, _)| card),
+            heard: Some(heard),
             head: Some(outbox.head),
             mints,
         };
+        if let Some(draft) = store.draft(doc).unwrap() {
+            store
+                .entered(doc, (draft.to, heard))
+                .unwrap();
+        }
         store.pushed(doc, acked).unwrap();
         assert_eq!(store.outbox(doc).unwrap(), None);
     }
@@ -2737,7 +2785,9 @@ mod test {
         });
         assert_eq!(store.owed().len(), 1);
         let outbox = store.outbox(doc).unwrap().unwrap();
-        assert_eq!(outbox.card.unwrap().0.title, "Renamed");
+        let draft = store.draft(doc).unwrap().unwrap();
+        let card: Card = open(&draft.objects[0]).unwrap();
+        assert_eq!(card.title, "Renamed");
         assert_eq!(outbox.hashes, Vec::new());
         acked(&mut store, doc);
         assert_eq!(store.owed().len(), 0);
@@ -2758,8 +2808,13 @@ mod test {
             title: "Theirs".into(),
             ..meta().card()
         };
+        let entry = Theirs {
+            latest: Hash::of(b"as it named it"),
+            arrived: false,
+            card,
+        };
         let pulled = Pulled {
-            card: Some(card),
+            entry: Some(entry),
             head: Some(head),
             ..Pulled::default()
         };
@@ -3062,7 +3117,7 @@ mod test {
         let mut store = Store::open(dir.path()).unwrap();
         store.task(created(doc));
         store.task(created(other));
-        store.deleting(doc, true).unwrap();
+        store.condemn(doc).unwrap();
         drop(store);
         let store = Store::open(dir.path()).unwrap();
         let left: Vec<DocID> = store
@@ -3166,7 +3221,7 @@ mod test {
         let dir = tempdir().unwrap();
         let doc = fresh();
         let mut store = Store::open(dir.path()).unwrap();
-        store.deleting(doc, true).unwrap();
+        store.condemn(doc).unwrap();
         let bytes = b"a book";
         let hash = Hash::of(bytes);
         let staged = store
@@ -3576,6 +3631,7 @@ mod test {
             mints: vec![mint(1)],
             synced: Some(Synced {
                 card: synced.clone(),
+                head: None,
                 mints: 0,
             }),
             ..meta()
@@ -3585,7 +3641,12 @@ mod test {
             hidden: true,
             ..synced
         };
-        let pulled = merged(ours.clone(), Some(theirs.clone()), None);
+        let entry = Theirs {
+            latest: Hash::of(b"theirs"),
+            card: theirs.clone(),
+            arrived: false,
+        };
+        let pulled = merged(ours.clone(), Some(entry), None);
         assert_eq!(pulled.title, "Ours", "changed here, so kept");
         assert!(pulled.hidden, "unchanged here, so taken");
         assert_eq!(pulled.mints, ours.mints);

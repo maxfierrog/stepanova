@@ -831,12 +831,15 @@ impl Store {
             Task::Journal { edit, doc, seq } => self.journal(doc, seq, &edit),
             Task::Load { reply, opens, doc } => {
                 let loaded = self.load(doc);
-                self.shown
-                    .extend((opens && loaded.is_ok()).then_some(doc));
+                match opens && loaded.is_ok() {
+                    true => drop(self.shown.insert(doc)),
+                    false => self.unrecalled(doc),
+                }
                 reply.send(loaded.with_context(|| format!("load {doc}")))
             },
             Task::Shut(doc) => {
                 self.shown.remove(&doc);
+                self.unrecalled(doc);
                 Ok(())
             },
             Task::Create {
@@ -1311,6 +1314,16 @@ impl Store {
         let dir = self.dir(doc);
         fs::remove_file(dir.join(META))?;
         Ok(File::open(dir)?.sync_all()?)
+    }
+
+    /// Lets go of what undo might bring back in `doc`, unless the app has
+    /// it open, or what was last written of it is yet to be saved.
+    fn unrecalled(&mut self, doc: DocID) {
+        let wanted =
+            self.shown.contains(&doc) || self.unsaved.contains_key(&doc);
+        if !wanted {
+            self.past.remove(&doc);
+        }
     }
 
     /// Lets go of what is in memory of `doc`, which is no longer.
@@ -3186,6 +3199,26 @@ pub(crate) mod test {
             !store.objects.has(&png),
             "nothing can undo that far"
         );
+    }
+
+    #[test]
+    fn what_undo_might_bring_back_goes_once_the_note_is_shut() {
+        let (_dir, mut store, doc) = noted();
+        let png = store
+            .objects
+            .put(b"a picture")
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        live.apply(&pasted(png)).unwrap();
+        live.apply(&Edit::Remove { id: GlyphID(1) })
+            .unwrap();
+        store
+            .journal(doc, 1, &pasted(png))
+            .unwrap();
+        store.task(checkpoint(doc, &live, 1));
+        store.task(Task::Shut(doc));
+        swept(&mut store);
+        assert!(!store.objects.has(&png), "nothing can undo that");
     }
 
     #[test]

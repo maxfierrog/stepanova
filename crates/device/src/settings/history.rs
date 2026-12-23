@@ -326,13 +326,11 @@ fn shown<I>(
     let wide = widget::breadth("Restore");
     let edge = right - wide;
     let text = Area::sized(x, y, edge - x - 32, ROW);
-    let (from, to) = (change.before.told(), change.after.told());
-    let told = format!("{from} \u{2192} {to}");
     lines(
         scene,
         Id::Page.into(),
         text,
-        (&change.name(), &told),
+        (&change.name(), &change.told()),
     );
     let line = Area::sized(edge - 32, y + ROW - 1, wide + 32, 2);
     widget::divider(scene, Id::Page.into(), line);

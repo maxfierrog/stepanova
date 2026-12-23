@@ -233,7 +233,7 @@ mod test {
 
     #[test]
     fn a_file_that_takes_too_much_is_given_up() {
-        let bytes = printed(&["Rivers end."]);
+        let bytes = printed(&["Rivers end."; 1_000]);
         let why = |limits| {
             within(bytes.clone(), 1, limits)
                 .unwrap_err()

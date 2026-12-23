@@ -2027,7 +2027,7 @@ impl App {
 
     /// Goes to `to`: opens its document unless it is open, shows the
     /// version it names, if any, read-only, and brings its region into
-    /// view. If that version is no longer there to read, it is the working
+    /// view; or says that it does not read. If that version is no longer there to read, it is the working
     /// copy that shows; and if the document's content is on the server
     /// alone, the reader stays where they are until it has come back.
     fn open(&mut self, to: Location) -> Damage {
@@ -2040,7 +2040,10 @@ impl App {
         let damage = match (here, self.view) {
             (true, View::Note) => (self.area(), Class::Page),
             (true, _) => self.go(View::Note)?,
-            (false, _) => self.load(to.doc)?,
+            (false, _) => match self.load(to.doc) {
+                Some(damage) => damage,
+                None => return self.unread(to),
+            },
         };
         let head = to.version.filter(|head| {
             !self
@@ -2059,6 +2062,14 @@ impl App {
             self.awaited = Some(Awaited::late(to, &meta.title));
         }
         Some(damage)
+    }
+
+    /// Says that the document of `to` does not read, if there is one: the
+    /// reader stays where they are.
+    fn unread(&mut self, to: Location) -> Damage {
+        let meta = self.shelf.filed(to.doc)?;
+        self.awaited = Some(Awaited::unread(to, &meta.title));
+        None
     }
 
     /// Goes to `doc`, which an answer calls `title`: if the tablet has not
@@ -3791,6 +3802,21 @@ mod test {
             ..origin
         })));
         assert_eq!(app.view, View::Library, "nowhere to go");
+        app.scene = app.view();
+        tap(&mut app, awaited::Id::Stop);
+        assert!(app.awaited.is_none(), "it said so");
+    }
+
+    #[test]
+    fn a_note_that_does_not_read_says_so_and_stays_shut() {
+        let (dir, mut app) = written();
+        let doc = app.desk.doc().unwrap();
+        act(&mut app, swiped(Side::Left));
+        assert!(app.ports.load(doc).is_some(), "saved");
+        app.ports.shut(doc);
+        fs::remove_dir_all(dir.path().join("objects")).unwrap();
+        app.follow(Outcome::Open(doc.into(), None));
+        assert_eq!(app.view, View::Library);
         app.scene = app.view();
         tap(&mut app, awaited::Id::Stop);
         assert!(app.awaited.is_none(), "it said so");

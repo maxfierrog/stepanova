@@ -405,12 +405,13 @@ impl Store {
     /// Writes document `doc`, which the device lacks, as the server holds
     /// it: its latest checkpoint, stored already, as both its head and its
     /// base, and an entry made of its card and versions, all acknowledged;
-    /// a question it waits on is listed. If the server has no entry of it, as
-    /// where one was cut off before that was sent, it is given one to send.
-    /// If that checkpoint does not read,
-    /// not having come whole or being a newer build's, the document is
-    /// entered as one whose content is on the server alone: so it is seen,
-    /// and comes once wanted, when that can be had.
+    /// a question it waits on is listed. It counts as last opened when that
+    /// checkpoint was made. If the server has no entry of it, as where one
+    /// was cut off before that was sent, it is given one to send. If that
+    /// checkpoint does not read, not having come whole or being a newer
+    /// build's, the document is entered as one whose content is on the
+    /// server alone: so it is seen, and comes once wanted, when that can be
+    /// had.
     fn restore(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
         let Pulled {
             mints,
@@ -436,7 +437,15 @@ impl Store {
             Some(synced) => synced.card.clone(),
             None => Meta::new(UNTITLED.into(), stamp()).card(),
         };
-        let blank = Meta::new(String::new(), card.created);
+        let left: Option<Head> = self
+            .objects
+            .read(&head)
+            .ok()
+            .and_then(|bytes| open(&bytes).ok());
+        let blank = Meta {
+            opened: left.map_or(card.created, |left| left.time),
+            ..Meta::new(String::new(), card.created)
+        };
         let entry = match &content {
             Some(content) => described(blank, content, facts),
             None => Meta {

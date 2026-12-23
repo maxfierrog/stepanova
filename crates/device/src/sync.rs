@@ -4885,6 +4885,9 @@ mod test {
         assert!(meta.hidden);
         assert_eq!(meta.mints, mints);
         assert_eq!(meta.count, Some(2));
+        let latest = service.get(mints[0].head).unwrap();
+        let latest: Head = open(&latest).unwrap();
+        assert_eq!(meta.opened, latest.time, "as it was last left");
         assert_eq!(seal(&load(&tasks, doc).doc.tree()), seal(&tree));
         let lacks = ask(&tasks, |reply| Task::Lacks {
             named: vec![Named::File(png), Named::Head(mints[0].head)],

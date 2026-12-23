@@ -21,6 +21,8 @@ use stepanova_core::meta::Home;
 use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
 use stepanova_core::profile::Open;
+use stepanova_core::profile::Settings;
+use stepanova_core::profile::Size;
 use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Order;
 use stepanova_core::shelves::Page;
@@ -301,7 +303,7 @@ impl Shelf {
         &mut self,
         ports: &Ports,
         size: (i32, i32),
-        thumbs: Open,
+        chosen: &Settings,
     ) {
         let hidden = self.pages.unhides();
         let missing: Vec<DocID> = self
@@ -318,18 +320,18 @@ impl Shelf {
             .collect();
         missing
             .into_iter()
-            .for_each(|doc| self.develop(doc, ports, size.0, thumbs));
+            .for_each(|doc| self.develop(doc, ports, size.0, chosen));
     }
 
     /// Draws the preview of `doc`, unless there is one or it cannot be, on
-    /// a screen `width` wide, showing what `thumbs` says: from its content,
-    /// or as kept, if that is on the server alone.
+    /// a screen `width` wide, as `chosen` in Settings: from its content, or
+    /// as kept, if that is on the server alone.
     pub(crate) fn develop(
         &mut self,
         doc: DocID,
         ports: &Ports,
         width: i32,
-        thumbs: Open,
+        chosen: &Settings,
     ) {
         let skip = self.previews.contains_key(&doc)
             || self.failed.contains(&doc)
@@ -341,7 +343,7 @@ impl Shelf {
         else {
             return;
         };
-        let last = match thumbs {
+        let last = match chosen.thumbs {
             Open::Last => meta.last,
             Open::First => None,
         };
@@ -349,7 +351,7 @@ impl Shelf {
             Home::Server | Home::Wanted => ports.cover(doc),
             Home::Device => {
                 ports.covering(Some(doc));
-                let picture = sketch(doc, last, ports, width);
+                let picture = sketch(doc, last, ports, (width, chosen.answers));
                 ports.covering(None);
                 picture
             },
@@ -1292,16 +1294,17 @@ fn flags(meta: &Meta, batch: Batch) -> Vec<Change> {
         .collect()
 }
 
-/// The preview of `doc` drawn from its content, on a screen `width` wide:
-/// where it was left, if `last` says, or its first page or screen.
+/// The preview of `doc` drawn from its content, on a screen `width` wide,
+/// its answers' text of `size`: where it was left, if `last` says, or its
+/// first page or screen.
 fn sketch(
     doc: DocID,
     last: Option<Last>,
     ports: &Ports,
-    width: i32,
+    (width, size): (i32, Size),
 ) -> Option<Picture> {
     let loaded = ports.load(doc)?;
-    let mut paper = Paper::of(&loaded.doc, ports)?;
+    let mut paper = Paper::of(&loaded.doc, size, ports)?;
     let view = paper.start(last, width);
     let mut note = paper.note(loaded.doc, view);
     note.develop(ports);
@@ -1390,7 +1393,7 @@ mod test {
     fn a_tile_that_could_not_be_drawn_is_tried_again_once_it_changes() {
         let (mut shelf, ports, tasks) = shelf();
         drop(tasks);
-        shelf.fill(&ports, (1620, 2160), Open::First);
+        shelf.fill(&ports, (1620, 2160), &Settings::default());
         assert!(shelf.failed.contains(&DOC), "the store is gone");
         shelf.stale(DOC);
         assert!(!shelf.failed.contains(&DOC), "tried again");
@@ -1907,7 +1910,7 @@ mod test {
         let ports =
             Ports::new(channel().0, store, channel().0).marking(mark.clone());
         let mut shelf = Shelf::new(vec![(doc, meta)]);
-        shelf.fill(&ports, (1620, 2160), Open::First);
+        shelf.fill(&ports, (1620, 2160), &Settings::default());
         let drawn = shelf.previews.contains_key(&doc);
         let marked = marks.recv().unwrap();
         assert!(drawn, "the preview is drawn");

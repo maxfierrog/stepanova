@@ -221,6 +221,13 @@ const PASTE: &[&str] = &[
     "M13 9V6H21V9",
     "M12 17H22M12 22H19",
 ];
+/// A box as it is.
+const NATURAL: &[&str] = &["M9 10H27V26H9Z"];
+/// A box being drawn from one corner to the other.
+const FITTED: &[&str] = &[
+    "M7 13V7H13M19 7H23M29 15V11M7 19V23M29 23V29H23M17 29H13",
+    "M12 12L23 23M23 15V23H15",
+];
 /// A page with an arrow to the left through it.
 const BACK: &[&str] = &[
     "M13 11V8C13 6.89543 13.8954 6 15 6H23L29 12V26C29 27.1046 28.1046 28 \
@@ -461,6 +468,10 @@ pub(crate) enum Icon {
     Search,
     /// A clock turning back, for a recent search.
     Recent,
+    /// A box being drawn, for what is pasted to take its size.
+    Fitted,
+    /// A box, for what is pasted to keep its own size.
+    Natural,
     /// A page over others: the recent documents.
     Pile,
     /// A page with an arrow back: the previous document.
@@ -688,6 +699,8 @@ impl Icon {
             Icon::Lasso => LASSO,
             Icon::Rect => RECT,
             Icon::Paste => PASTE,
+            Icon::Natural => NATURAL,
+            Icon::Fitted => FITTED,
             Icon::Pile => PILE,
             Icon::Back => BACK,
             Icon::Backlink => BACKLINK,
@@ -788,6 +801,8 @@ mod test {
             Icon::Lasso,
             Icon::Rect,
             Icon::Paste,
+            Icon::Natural,
+            Icon::Fitted,
             Icon::Pile,
             Icon::Back,
             Icon::Backlink,

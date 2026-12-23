@@ -15,6 +15,7 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::meta::Last;
+use stepanova_core::profile::Size;
 use stepanova_core::session::Turn;
 
 use crate::canvas::focus::Focus;
@@ -53,10 +54,10 @@ pub(crate) enum Paper {
 
 impl Paper {
     /// `doc` as the kind of paper its root says it is: a book, opened
-    /// through `ports`, if it is a PDF; a session, its turns arranged; or a
-    /// note. Nothing if its book cannot be opened, or its root is not a
-    /// document's.
-    pub(crate) fn of(doc: &Doc, ports: &Ports) -> Option<Paper> {
+    /// through `ports`, if it is a PDF; a session, its turns arranged and
+    /// its answers' text of `size`; or a note. Nothing if its book cannot be
+    /// opened, or its root is not a document's.
+    pub(crate) fn of(doc: &Doc, size: Size, ports: &Ports) -> Option<Paper> {
         match doc.body(GlyphID::ROOT)? {
             Body::Pdf(pdf) => {
                 let book = ports.book(pdf.media)?;
@@ -64,7 +65,7 @@ impl Paper {
             },
             Body::Session(_) => Some(Paper::Session(Turns::new(
                 doc,
-                None,
+                (size, None),
                 &Heard::new(),
             )?)),
             Body::Canvas => Some(Paper::Note),
@@ -87,7 +88,8 @@ impl Paper {
     pub(crate) fn again(&self, doc: &Doc) -> Option<Paper> {
         match self {
             Paper::Session(turns) => {
-                let again = Turns::new(doc, Some(turns), &Heard::new())?;
+                let before = (turns.size(), Some(turns));
+                let again = Turns::new(doc, before, &Heard::new())?;
                 Some(Paper::Session(again))
             },
             Paper::Book(_) | Paper::Note => None,
@@ -338,7 +340,7 @@ mod test {
         let session = blank();
         let note = Doc::new(Body::Canvas);
         let stray = Doc::new(Body::Snap);
-        let of = |doc: &Doc| Paper::of(doc, &ports);
+        let of = |doc: &Doc| Paper::of(doc, Size::Medium, &ports);
         assert!(matches!(of(&session), Some(Paper::Session(_))));
         assert!(matches!(of(&note), Some(Paper::Note)));
         assert!(of(&stray).is_none(), "a root no document has");

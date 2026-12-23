@@ -21,6 +21,7 @@ use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings as Chosen;
+use stepanova_core::profile::Size;
 use stepanova_core::session::Asked;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
@@ -239,6 +240,7 @@ struct Grip {
 struct Readings {
     charge: Option<Charge>,
     battery: Option<u8>,
+    pen: Option<u8>,
     stale: Instant,
     seeks: bool,
     link: Link,
@@ -259,6 +261,7 @@ impl App {
     ) -> Self {
         let shelf = Shelf::new(catalog).paged(profile.pages.clone());
         let mut desk = Desk::new(profile.settings.asks);
+        desk.letter(profile.settings.answers);
         desk.hand(profile.settings.hand);
         Self {
             ports,
@@ -608,6 +611,12 @@ impl App {
                 self.swipe(side, from, to)
             },
             Report::Input(Event::Press(at)) => self.press(at),
+            Report::Placed => {
+                self.cover();
+                self.desk
+                    .put(&self.ports, self.size)
+            },
+            Report::Place(at) => self.placing(at),
             Report::Erase(at) => Some(self.desk.erase(at)),
             Report::Erased => {
                 self.desk.lift();
@@ -1104,6 +1113,14 @@ impl App {
         None
     }
 
+    /// Outlines what the pen, now at `at`, is putting on the page, where it
+    /// would land.
+    fn placing(&mut self, at: Point) -> Damage {
+        let area = self.desk.place(at, self.size)?;
+        self.outline(vec![area], Cue::Sheet);
+        None
+    }
+
     fn outline(&mut self, areas: Vec<Area>, cue: Cue) {
         self.outlined = true;
         self.ports
@@ -1167,14 +1184,19 @@ impl App {
                 self.set(|s| s.asks.effort = effort);
                 self.desk.ask(self.chosen().asks);
             },
+            panes::Id::Letter(size) => {
+                self.set(|s| s.answers = size);
+                self.desk.letter(size);
+                self.shelf.redraw();
+            },
             panes::Id::Period(period) => {
                 self.settings.period = period;
                 self.pane();
             },
             panes::Id::Unload(doc) => {
-                let thumbs = self.chosen().thumbs;
+                let chosen = *self.chosen();
                 self.shelf
-                    .develop(doc, &self.ports, self.size.0, thumbs);
+                    .develop(doc, &self.ports, self.size.0, &chosen);
                 let home = match self.shelf.away(doc) {
                     true => {
                         self.ports.want(doc, false);
@@ -1384,9 +1406,9 @@ impl App {
 
     /// Draws the library's missing previews.
     fn fill(&mut self) {
-        let thumbs = self.chosen().thumbs;
+        let chosen = *self.chosen();
         self.shelf
-            .fill(&self.ports, self.size, thumbs);
+            .fill(&self.ports, self.size, &chosen);
     }
 
     /// Locks the screen as it is turned, or lets it follow the way the
@@ -1451,6 +1473,7 @@ impl App {
                 return self.go(View::Settings);
             },
             quick::Id::Tile(quick::Tile::Sync) => {
+                self.settings.server.sync();
                 self.ports.sync(self.shelf.docs());
             },
             quick::Id::Tile(quick::Tile::Rotation) => return self.lock(),
@@ -1481,6 +1504,8 @@ impl App {
                 .is_some_and(|id| floater.contains(&id)),
             Report::Stroke(..)
             | Report::Snap { .. }
+            | Report::Place(_)
+            | Report::Placed
             | Report::Erase(_)
             | Report::Erased
             | Report::Input(Event::Swipe(..)) => true,
@@ -1504,6 +1529,7 @@ impl Readings {
             seeks,
             battery: battery::level(),
             charge: battery::charge(),
+            pen: battery::pen(),
             stale: Instant::now() + tick,
             now: clock::now(),
             link,
@@ -1714,7 +1740,7 @@ impl App {
         let version = self
             .ports
             .version(origin.version.head)?;
-        let paper = Paper::of(&version, &self.ports)?;
+        let paper = Paper::of(&version, self.chosen().answers, &self.ports)?;
         self.leave(true);
         let pages = (paper, self.size.0);
         self.desk
@@ -1732,7 +1758,7 @@ impl App {
     fn load(&mut self, doc: DocID) -> Damage {
         self.shelf.filed(doc)?;
         let loaded = self.ports.load(doc)?;
-        let paper = Paper::of(&loaded.doc, &self.ports)?;
+        let paper = Paper::of(&loaded.doc, self.chosen().answers, &self.ports)?;
         self.leave(true);
         let meta = self.shelf.filed(doc)?;
         let (width, open) = (self.size.0, self.chosen().open);
@@ -1896,7 +1922,9 @@ impl App {
             clock: self.chosen().clock,
             battery: self.readings.battery,
             charge: self.readings.charge,
+            server: self.settings.server.told(),
             link: self.readings.link,
+            pen: self.readings.pen,
             seeks: self.readings.seeks,
             now: self.readings.now,
             locked: self.settings.locked().is_some(),
@@ -2040,11 +2068,18 @@ mod test {
 
     /// An app on a real store, and the fresh directory it is in.
     fn stored() -> (TempDir, App) {
+        let (dir, app, _) = shown();
+        (dir, app)
+    }
+
+    /// As [`stored`], with what the screen is told.
+    fn shown() -> (TempDir, App, Receiver<Input>) {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let (tasks, inbox) = channel();
         thread::spawn(move || store.run(inbox));
-        let ports = Ports::new(channel().0, tasks, channel().0);
+        let (tx, rx) = channel();
+        let ports = Ports::new(tx, tasks, channel().0);
         let mut app = App::new(
             ports,
             (1620, 2160),
@@ -2052,7 +2087,7 @@ mod test {
             Profile::default(),
         );
         app.frame(vec![(app.area(), Class::Page)]);
-        (dir, app)
+        (dir, app, rx)
     }
 
     /// As [`stored`], a new note on view with one stroke in it.
@@ -2100,14 +2135,11 @@ mod test {
         );
     }
 
-    /// Takes up the paste tool, and touches row `y` with it, as stroke
-    /// `seq`.
-    fn paste(app: &mut App, seq: u32, y: i32) {
+    /// Takes up the paste tool, and touches row `y` with it.
+    fn paste(app: &mut App, y: i32) {
         tap(app, panels::Id::Tool(Tool::Paste));
-        act(
-            app,
-            Report::Stroke(seq, drawn(Width::Thin, &[(500, y)])),
-        );
+        act(app, Report::Place(Point::new(500, y)));
+        act(app, Report::Placed);
     }
 
     fn act(app: &mut App, report: Report) {
@@ -2843,7 +2875,7 @@ mod test {
             shows(&app, panels::Id::Entry(0)),
             "the paste tool lists the copy"
         );
-        paste(&mut app, 3, 1200);
+        paste(&mut app, 1200);
         assert_eq!(
             app.desk.len(),
             2,
@@ -2861,11 +2893,39 @@ mod test {
     }
 
     #[test]
+    fn what_is_pasted_is_outlined_until_the_pen_lifts() {
+        let (_dir, mut app, rx) = shown();
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        lasso(&mut app, 2);
+        tap(&mut app, Act::Copy);
+        tap(&mut app, panels::Id::Tool(Tool::Paste));
+        outlines(&rx);
+        act(&mut app, Report::Place(Point::new(500, 900)));
+        act(&mut app, Report::Place(Point::new(600, 1000)));
+        let shown = outlines(&rx);
+        assert!(
+            matches!(
+                shown[..],
+                [Outline::Round(_, Cue::Sheet), Outline::Round(..)]
+            ),
+            "{shown:?}"
+        );
+        act(&mut app, Report::Placed);
+        assert_eq!(
+            outlines(&rx),
+            [Outline::Drop],
+            "what follows covers it"
+        );
+    }
+
+    #[test]
     fn a_link_leads_back_to_its_version_and_the_source_on_to_it() {
         let (_dir, mut app) = written();
         lasso(&mut app, 2);
         tap(&mut app, Act::Link);
-        paste(&mut app, 3, 1200);
+        paste(&mut app, 1200);
         let back = app
             .scene
             .nodes()
@@ -2911,9 +2971,9 @@ mod test {
         let (_dir, mut app) = written();
         lasso(&mut app, 2);
         tap(&mut app, Act::Link);
-        [(3, 1200), (4, 1600)]
+        [1200, 1600]
             .into_iter()
-            .for_each(|(seq, y)| paste(&mut app, seq, y));
+            .for_each(|y| paste(&mut app, y));
         let on = forward(&app);
         tap(&mut app, on);
         let row = |n| Id::from(destinations::Id::Row(n));
@@ -3210,6 +3270,8 @@ mod test {
         choose(Group::Library, opens, |s| s.open = Open::First);
         let tier = panes::Id::Tier(Tier::Fast);
         choose(Group::Agent, tier, |s| s.asks.tier = Tier::Fast);
+        let letter = panes::Id::Letter(Size::Large);
+        choose(Group::Agent, letter, |s| s.answers = Size::Large);
         let effort = panes::Id::Effort(Effort::High);
         choose(Group::Agent, effort, |s| {
             s.asks.effort = Effort::High
@@ -3550,8 +3612,7 @@ mod test {
         act(&mut app, Report::Stroke(1, line(500)));
         lasso(&mut app, 2);
         tap(&mut app, Act::Copy);
-        tap(&mut app, panels::Id::Tool(Tool::Paste));
-        act(&mut app, Report::Stroke(3, line(1200)));
+        paste(&mut app, 1200);
         let doc = app.desk.doc().unwrap();
         let content = app.ports.load(doc).unwrap().doc;
         let held = content.kids(GlyphID(1));

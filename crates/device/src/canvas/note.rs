@@ -27,6 +27,7 @@ use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
+use stepanova_core::glyph::Paint;
 use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
@@ -54,9 +55,6 @@ use crate::ui::viewport::Viewport;
 /* CONSTANTS */
 const ROUND: i64 = 10;
 const ARC: usize = 4;
-/// How far a link's frame reaches to either side of its line, in pixels:
-/// what it holds is what shows.
-const HAIR: i32 = 0;
 /// How far apart strokes of one drawing may be, in panel pixels.
 const BESIDE: i64 = 40;
 /// How far past the panel an image's scaling reaches, and the grid its
@@ -66,7 +64,7 @@ const MARGIN: i32 = 256;
 /* ENUMERATIONS */
 
 /// What a glyph draws: ink, or an image.
-enum Layer {
+pub(crate) enum Layer {
     Image(Sunk),
     Ink(Shape),
 }
@@ -101,6 +99,18 @@ pub(crate) struct Sunk {
     pub(crate) area: Area,
 }
 
+/* STRUCTURES */
+
+/// A piece, or none, in the order a note is painted, and the loose ink laid
+/// over it: highlights, then the rest.
+#[derive(Debug, Default)]
+struct Tier {
+    under: Vec<GlyphID>,
+    piece: Vec<GlyphID>,
+    over: Vec<GlyphID>,
+    area: Area,
+}
+
 /* TYPE ALIASES */
 
 /// A scaling of a raster's image: the raster, the size of its area on the
@@ -108,6 +118,16 @@ pub(crate) struct Sunk {
 type Scaled = (GlyphID, (i32, i32), Area);
 
 /* IMPLEMENTATIONS */
+
+impl Layer {
+    /// Where it lands on the panel.
+    pub(crate) fn area(&self) -> Area {
+        match self {
+            Layer::Ink(shape) => shape.bounds,
+            Layer::Image(sunk) => sunk.area,
+        }
+    }
+}
 
 impl Sunk {
     /// The part of its area on the panel, whichever way that is turned.
@@ -711,29 +731,49 @@ impl Note {
         self.undone.clear();
     }
 
-    /// Paints the rasters and the strokes in the pixels' frame, highlights
-    /// under the rest.
+    /// Paints what is on the note in the pixels' frame, as
+    /// [`Note::stacked`] orders it.
     pub(crate) fn paint(&self, px: &mut Pixels) {
         let frame = px.frame();
-        self.sunk
+        let sunk: HashMap<GlyphID, &Sunk> = self
+            .sunk
             .iter()
-            .filter(|sunk| sunk.area.meets(frame))
-            .for_each(|sunk| {
-                if let Some(pixels) = self.scaled.get(&sunk.scaled()) {
+            .map(|sunk| (sunk.id, sunk))
+            .collect();
+        let area = |id: GlyphID| {
+            let shape = self
+                .shapes
+                .get(&id)
+                .map(|shape| shape.bounds);
+            shape.or_else(|| sunk.get(&id).map(|sunk| sunk.area))
+        };
+        self.stacked(&self.tops(), &area)
+            .into_iter()
+            .filter(|id| area(*id).is_some_and(|area| area.meets(frame)))
+            .for_each(|id| {
+                let sunk = sunk.get(&id);
+                let pixels =
+                    sunk.and_then(|sunk| self.scaled.get(&sunk.scaled()));
+                if let (Some(sunk), Some(pixels)) = (sunk, pixels) {
                     px.lay(sunk.window(), pixels);
                 }
+                if let Some(shape) = self.shapes.get(&id) {
+                    shape.paint(px);
+                }
             });
-        [true, false]
+    }
+
+    /// Whether `at`, a point on the panel, is on something pasted.
+    pub(crate) fn pasted(&self, at: Point) -> bool {
+        self.tops()
             .into_iter()
-            .flat_map(|under| {
-                self.shapes()
-                    .filter(move |shape| shape.paint.under() == under)
-            })
-            .filter(|shape| shape.bounds.meets(frame))
-            .for_each(|shape| shape.paint(px));
+            .filter(|id| matches!(self.doc.body(*id), Some(Body::Portal(_))))
+            .filter_map(|id| self.spot(id))
+            .any(|spot| self.area(spot).contains(at))
     }
 
     /// The strokes, decoded, in layer order.
+    #[cfg(test)]
     pub(crate) fn shapes(&self) -> impl Iterator<Item = &Shape> + Clone + '_ {
         let ids: Vec<GlyphID> = self
             .order()
@@ -744,17 +784,18 @@ impl Note {
             .filter_map(|id| self.shapes.get(&id))
     }
 
-    /// The strokes as seen from `view`, in layer order.
-    pub(crate) fn shapes_at(&self, view: Viewport) -> Vec<Shape> {
-        let drawn = self
+    /// What is on the note as seen from `view`, as [`Note::stacked`] orders
+    /// it.
+    pub(crate) fn seen(&self, view: &Viewport) -> Vec<Layer> {
+        let mut drawn: HashMap<GlyphID, Layer> = self
             .order()
             .into_iter()
-            .flat_map(|(id, frame)| self.drawn(id, frame, &view, None))
+            .flat_map(|(id, frame)| self.drawn(id, frame, view, None))
             .collect();
-        split(drawn)
-            .0
+        let area = |id: GlyphID| drawn.get(&id).map(Layer::area);
+        self.stacked(&self.tops(), &area)
             .into_iter()
-            .map(|(_, shape)| shape)
+            .filter_map(|id| drawn.remove(&id))
             .collect()
     }
 
@@ -943,6 +984,74 @@ impl Note {
             .collect()
     }
 
+    /// The glyphs of [`Note::order`].
+    fn tops(&self) -> Vec<GlyphID> {
+        self.order()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Glyphs `ids` and what they hold, in the order they are painted,
+    /// each covering `area` of the panel. What is pasted is whole: its
+    /// images, highlights and ink cover what was laid before it, and what
+    /// is laid on it covers them. A highlight lies under loose ink,
+    /// whichever was laid first, but over the pieces it was laid on.
+    fn stacked(
+        &self,
+        ids: &[GlyphID],
+        area: &dyn Fn(GlyphID) -> Option<Area>,
+    ) -> Vec<GlyphID> {
+        let cover = |piece: Vec<GlyphID>| Tier {
+            area: piece
+                .iter()
+                .filter_map(|id| area(*id))
+                .fold(Area::default(), Area::join),
+            piece,
+            ..Tier::default()
+        };
+        let ground = vec![Tier::default()];
+        let tiers = ids
+            .iter()
+            .fold(ground, |mut tiers, id| {
+                let paint = match self.doc.body(*id) {
+                    Some(Body::Highlight(highlight)) => Some(highlight.paint),
+                    Some(Body::Stroke(stroke)) => Some(stroke.paint),
+                    Some(Body::Portal(_)) => {
+                        let mut held = self.stacked(&self.held(*id), area);
+                        held.push(*id);
+                        tiers.push(cover(held));
+                        None
+                    },
+                    Some(Body::Raster(_)) => {
+                        tiers.push(cover(vec![*id]));
+                        None
+                    },
+                    _ => None,
+                };
+                let last = tiers.len() - 1;
+                match paint.map(Paint::under) {
+                    Some(true) => {
+                        let laid = area(*id).unwrap_or_default();
+                        let on = tiers
+                            .iter()
+                            .rposition(|tier| tier.area.meets(laid));
+                        tiers[on.unwrap_or(0)]
+                            .under
+                            .push(*id);
+                    },
+                    Some(false) => tiers[last].over.push(*id),
+                    None => {},
+                }
+                tiers
+            });
+        tiers
+            .into_iter()
+            .flat_map(|tier| [tier.piece, tier.under, tier.over])
+            .flatten()
+            .collect()
+    }
+
     /// Where frame `id`'s space starts in document space, if it is one of
     /// the layout's frames.
     fn frame(&self, id: GlyphID) -> Option<geom::Point> {
@@ -1029,20 +1138,8 @@ impl Note {
             .iter()
             .filter(|placed| !fresh.contains(&placed.id))
             .cloned();
-        let sunk = self.stacked(kept.chain(images).collect());
+        let sunk = kept.chain(images).collect();
         bounds.join(self.fit(sunk))
-    }
-
-    /// `sunk` in the order the note paints its glyphs.
-    fn stacked(&self, mut sunk: Vec<Sunk>) -> Vec<Sunk> {
-        let rank: HashMap<GlyphID, usize> = self
-            .order()
-            .into_iter()
-            .flat_map(|(id, _)| self.layers(id))
-            .zip(0..)
-            .collect();
-        sunk.sort_by_key(|placed| rank.get(&placed.id).copied());
-        sunk
     }
 
     /// What glyph `id` draws, its parent's frame at `frame` in document
@@ -1088,9 +1185,7 @@ impl Note {
                 let outline = portal
                     .frame()
                     .filter(|_| framed)
-                    .and_then(|bounds| {
-                        ink::outline(&rounded(bounds), HAIR, &scaled)
-                    });
+                    .and_then(|bounds| ink::outline(&rounded(bounds), &scaled));
                 let mask = portal.mask.first();
                 let origin = geom::Point::default();
                 let inner = self
@@ -1143,17 +1238,6 @@ impl Note {
             .unwrap_or(Place::IDENTITY);
         let corner = place.apply(geom::Point::default());
         frame + corner
-    }
-
-    /// The rasters on the note, under its ink, each with where it lands on
-    /// the panel at `view`.
-    pub(crate) fn rasters(&self, view: &Viewport) -> Vec<Sunk> {
-        let drawn = self
-            .order()
-            .into_iter()
-            .flat_map(|(id, frame)| self.drawn(id, frame, view, None))
-            .collect();
-        split(drawn).1
     }
 
     /// The decoded image `png`, if the note was given it.
@@ -1219,7 +1303,8 @@ impl Note {
             .collect()
     }
 
-    /// Glyph `id` and what it holds, in the order they are painted.
+    /// Glyph `id` and what it holds, in layer order.
+    #[cfg(test)]
     fn layers(&self, id: GlyphID) -> Vec<GlyphID> {
         let inner = match self.doc.body(id) {
             Some(Body::Portal(_)) => self.held(id),
@@ -1282,6 +1367,8 @@ fn rounded(rect: geom::Rect) -> Vec<geom::Point> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use tiny_skia::Transform;
 
     /// How near the eraser what it takes lies.
     const REACH: i32 = 22;
@@ -1417,6 +1504,83 @@ mod test {
         assert_eq!(at(&note, 190, 110), BLACK, "the whole box");
         assert_eq!(at(&cut, 110, 170), BLACK, "inside the lasso");
         assert_eq!(at(&cut, 190, 110), WHITE, "outside it");
+    }
+
+    #[test]
+    fn what_is_laid_on_a_piece_covers_it_and_what_is_under_it_does_not() {
+        let mut note = Note::default();
+        let blue = Mark::ink(Width::Thick, Color::Blue);
+        let yellow = Mark::highlight(Width::Medium, Color::Yellow);
+        let tint = Color::Yellow.tint();
+        note.add(line(blue, (50, 120), (350, 120)));
+        let png = Hash::of(b"png");
+        image(
+            &mut note,
+            ((100, 100), (200, 180)),
+            (png, 255),
+            (1, 1),
+        );
+        let at = |note: &Note, x: usize, y: usize| {
+            let whole = (Transform::identity(), 1.0);
+            let mut pixmap = Pixmap::new(400, 400).unwrap();
+            pixmap.fill(tiny_skia::Color::WHITE);
+            preview::show(&mut pixmap, note, &note.view(), whole);
+            let small = pixmap
+                .pixel(x as u32, y as u32)
+                .unwrap();
+            let color = small.demultiply();
+            let small = [color.blue(), color.green(), color.red()];
+            let small = [&small[..], &[(WHITE >> 24) as u8]].concat();
+            let small = u32::from_le_bytes(small.try_into().unwrap());
+            let whole = painted(note)[y * 400 + x];
+            assert_eq!(small, whole, "in both");
+            whole
+        };
+        assert_eq!(at(&note, 60, 120), Color::Blue.rgb());
+        assert_eq!(at(&note, 150, 120), WHITE, "the piece is over it");
+        note.add(line(yellow, (50, 120), (350, 120)));
+        assert_eq!(at(&note, 150, 120), tint, "highlighted");
+        note.add(line(blue, (150, 90), (150, 190)));
+        assert_eq!(at(&note, 150, 150), Color::Blue.rgb());
+        assert_eq!(
+            at(&note, 150, 120),
+            Color::Blue.rgb(),
+            "ink over it"
+        );
+        assert!(note.pasted(Point::new(150, 150)));
+        assert!(!note.pasted(Point::new(60, 120)));
+    }
+
+    #[test]
+    fn a_highlight_on_a_copy_of_ink_is_over_that_ink() {
+        let mut note = Note::default();
+        let red = Mark::ink(Width::Thick, Color::Red);
+        note.add(line(red, (50, 100), (350, 100)));
+        let view = note.view();
+        let shape = geom::Shape::Rect(geom::Rect {
+            min: view.sp(Point::new(40, 50)),
+            max: view.sp(Point::new(360, 150)),
+        });
+        let chosen = note.chosen(&shape).1;
+        let entry = capture::capture(
+            note.doc(),
+            (GlyphID::ROOT, None),
+            (&shape, &chosen),
+            &source("Note"),
+            false,
+        )
+        .unwrap();
+        let below = Place::new(1, 1, view.sp(Point::new(40, 250)));
+        note.paste(&entry, below.unwrap());
+        let mark = Mark::highlight(Width::Medium, Color::Green);
+        [100, 300]
+            .into_iter()
+            .for_each(|y| {
+                note.add(line(mark, (50, y), (350, y)));
+            });
+        let at = |y: usize| painted(&note)[y * 400 + 200];
+        assert_eq!(at(100), Color::Red.rgb(), "under loose ink");
+        assert_ne!(at(300), Color::Red.rgb(), "over what was pasted");
     }
 
     #[test]
@@ -1831,9 +1995,9 @@ mod test {
                 .collect()
         };
         let walked = |note: &Note| -> Vec<Area> {
-            note.shapes_at(note.view())
+            note.seen(&note.view())
                 .iter()
-                .map(|shape| shape.bounds)
+                .map(Layer::area)
                 .collect()
         };
         note.erase(Point::new(250, 700), REACH, &[]);

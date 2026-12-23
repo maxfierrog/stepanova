@@ -35,6 +35,9 @@ use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
+use stepanova_core::profile::Size;
+use stepanova_core::richtext::Block;
+use stepanova_core::richtext::Inline;
 use stepanova_core::richtext::outline;
 use stepanova_core::session;
 use stepanova_core::session::PLAIN;
@@ -100,8 +103,8 @@ const AFTER: i64 = 16;
 const INSET: i64 = 60;
 /// The progress mark's dots, darkest first.
 const DOTS: [u8; 3] = [ICON_DEFAULT, ICON_MUTED, TEXT_DISABLED];
-/// The size of an answer's text, in pixels to the em.
-const TEXT: f32 = 30.0;
+/// How long an answer's lines are at most, in ems: more is hard to read.
+const MEASURE: f32 = 60.0;
 /// The room above an answer's text.
 const ABOVE: i64 = 48;
 /// The gap between an answer's text and its grey line.
@@ -151,6 +154,7 @@ pub(crate) struct Turns {
     bubbles: Vec<Bubble>,
     layout: Arc<Layout>,
     focus: Focus,
+    size: Size,
     width: Sp,
 }
 
@@ -218,16 +222,18 @@ impl PartialEq for Turns {
     fn eq(&self, other: &Self) -> bool {
         self.bubbles == other.bubbles
             && self.layout == other.layout
+            && self.size == other.size
             && self.width == other.width
     }
 }
 
 impl Turns {
-    /// The turns of `doc`, arranged, if it is a session, reusing what
-    /// `before`, the turns as arranged before, laid out and read.
+    /// The turns of `doc`, arranged, if it is a session, its answers' text
+    /// of `size`, reusing what `before`, the turns as arranged before, laid
+    /// out and read.
     pub(crate) fn new(
         doc: &Doc,
-        before: Option<&Turns>,
+        (size, before): (Size, Option<&Turns>),
         heard: &Heard,
     ) -> Option<Self> {
         let Some(Body::Session(Session { width })) = doc.body(GlyphID::ROOT)
@@ -244,14 +250,14 @@ impl Turns {
                     .turn(*id)
                     .is_some_and(Turn::closed);
                 let kept = before
-                    .and_then(|before| before.frozen.get(id))
-                    .filter(|_| closed);
+                    .filter(|before| closed && before.size == size)
+                    .and_then(|before| before.frozen.get(id));
                 let told = heard
                     .get(id)
                     .filter(|told| told.holds(doc, *id));
                 let boxes = match kept {
                     Some(bubble) => vec![(Some(*id), bubble.remarked(doc))],
-                    None => boxes(doc, (*id, told), width, &px),
+                    None => boxes(doc, (*id, told), (width, size), &px),
                 };
                 (*id, boxes)
             })
@@ -301,7 +307,13 @@ impl Turns {
             layout: Arc::new(Layout::new(frames)),
             frozen,
             width,
+            size,
         })
+    }
+
+    /// How large its answers' text is.
+    pub(crate) fn size(&self) -> Size {
+        self.size
     }
 
     /// Reads the figures of the answers' formulas not read yet.
@@ -849,7 +861,7 @@ pub(crate) fn line(
 fn boxes(
     doc: &Doc,
     (id, told): (GlyphID, Option<&Told>),
-    width: Sp,
+    (width, size): (Sp, Size),
     px: &impl Fn(i64) -> i64,
 ) -> Vec<Framed> {
     let open = |least: i64, room: i64| {
@@ -904,7 +916,7 @@ fn boxes(
         },
         Some(Turn::Reply { label }) => {
             let flow = answer(doc, id)
-                .map(set)
+                .map(|reply| set(reply, size))
                 .unwrap_or_default();
             let text = flow.height.ceil() as i64;
             let height = px(ABOVE + text + SPACE + LINE + FOOT);
@@ -944,10 +956,30 @@ fn answer(doc: &Doc, id: GlyphID) -> Option<&Reply> {
         })
 }
 
-/// `reply` laid out as the session design sets an answer, in pixels at
-/// fit width.
-fn set(reply: &Reply) -> Flow {
-    flow(&reply.blocks, (DESIGN - 2 * INSET) as f32, TEXT)
+/// `reply` laid out as the session design sets an answer, its text of
+/// `size`, in pixels at fit width.
+fn set(reply: &Reply, size: Size) -> Flow {
+    let em = em(size);
+    let room = (DESIGN - 2 * INSET) as f32;
+    flow(&reply.blocks, room.min(MEASURE * em), em)
+}
+
+/// The size of an answer's text, in pixels to the em: at medium, on the
+/// tablet, about that of a printed page's.
+fn em(size: Size) -> f32 {
+    match size {
+        Size::Medium => 21.5,
+        Size::Small => 18.0,
+        Size::Large => 26.0,
+    }
+}
+
+/// `text` as an answer's of `size` shows it on the tablet held upright, set
+/// `width` pixels wide.
+pub(crate) fn sample(text: &str, size: Size, width: i32) -> Flow {
+    let shown = PANEL.0 as f32 / DESIGN as f32;
+    let blocks = [Block::Para(vec![Inline::Text(text.into())])];
+    flow(&blocks, width as f32, em(size) * shown)
 }
 
 /// The span of characters `from` up to `to` of `plain`, an answer's plain
@@ -1086,7 +1118,7 @@ pub(crate) mod test {
 
     /// The turns of `doc`, laid out afresh, nothing told of them.
     fn drawn(doc: &Doc) -> Turns {
-        Turns::new(doc, None, &Heard::new()).unwrap()
+        Turns::new(doc, (Size::Medium, None), &Heard::new()).unwrap()
     }
 
     /// Where `turns`' boxes sit on a Paper Pro's screen as they open: the
@@ -1197,7 +1229,8 @@ pub(crate) mod test {
     fn what_is_told_of_a_question_shows_under_it_while_it_holds() {
         let pending = pending();
         let label = |heard: &Heard| {
-            let turns = Turns::new(&pending, None, heard).unwrap();
+            let turns =
+                Turns::new(&pending, (Size::Medium, None), heard).unwrap();
             match &turns.bubbles[1].inside {
                 Inside::Waiting { label } => label.clone(),
                 inside => panic!("a waiting sheet: {inside:?}"),
@@ -1214,7 +1247,8 @@ pub(crate) mod test {
         let why = "No model is set up.";
         let failed = Told::failed(why.into(), &returned, GlyphID(1));
         let heard = Heard::from([(GlyphID(1), failed.unwrap())]);
-        let turns = Turns::new(&returned, None, &heard).unwrap();
+        let turns =
+            Turns::new(&returned, (Size::Medium, None), &heard).unwrap();
         let foot = 5 * LITTLE;
         assert_eq!(
             shown(&turns),
@@ -1237,7 +1271,8 @@ pub(crate) mod test {
         );
         let mut note = Note::open(returned, Some(turns.shared()));
         assert!(note.add(stroke(200)).is_some(), "written in");
-        let changed = Turns::new(note.doc(), None, &heard).unwrap();
+        let changed =
+            Turns::new(note.doc(), (Size::Medium, None), &heard).unwrap();
         assert_eq!(changed.bubbles.len(), 2, "still told");
     }
 
@@ -1247,7 +1282,7 @@ pub(crate) mod test {
         let sheet = |why: &str| {
             let failed = Told::failed(why.into(), &doc, GlyphID(1));
             let heard = Heard::from([(GlyphID(1), failed.unwrap())]);
-            let turns = Turns::new(&doc, None, &heard).unwrap();
+            let turns = Turns::new(&doc, (Size::Medium, None), &heard).unwrap();
             let bubble = turns.bubbles[1].clone();
             let Inside::Failed { why } = bubble.inside else {
                 panic!("why it failed");
@@ -1291,23 +1326,43 @@ pub(crate) mod test {
     fn an_answer_is_set_on_a_sheet_as_tall_as_its_text() {
         let pending = pending();
         let words = "Cover the set with countably many intervals and add up \
-                     their lengths, again and again and again and again.";
+                     their lengths, again and again and again and again, \
+                     until no cover of the set has a lesser sum than \
+                     the least of those found so far.";
         let doc = answered(&pending, words);
         let turns = drawn(&doc);
-        let back = Turns::new(&pending, Some(&turns), &Heard::new()).unwrap();
+        let back = Turns::new(
+            &pending,
+            (Size::Medium, Some(&turns)),
+            &Heard::new(),
+        )
+        .unwrap();
         let fresh = drawn(&pending);
         assert!(back == fresh, "kept only while still answered");
         let sheet = &turns.bubbles[1];
         let tall = held(sheet).1.height;
         assert!(
-            tall > 2.0 * 45.0 - 1.0,
+            tall > 2.0 * 1.5 * em(Size::Medium) - 1.0,
             "two lines at least: {tall}"
         );
         let height = sheet.rect.max.y.0 - sheet.rect.min.y.0;
         let margins = ABOVE + SPACE + LINE + FOOT + tall.ceil() as i64;
         assert_eq!(height, margins * px(1620).0 / DESIGN);
-        let again = Turns::new(&doc, Some(&turns), &Heard::new()).unwrap();
+        let again =
+            Turns::new(&doc, (Size::Medium, Some(&turns)), &Heard::new())
+                .unwrap();
         assert_eq!(&again.bubbles[1], sheet, "laid out once");
+        let sized = |size| {
+            let turns = Turns::new(&doc, (size, Some(&turns)), &Heard::new());
+            held(&turns.unwrap().bubbles[1])
+                .1
+                .height
+        };
+        let [small, large] = [Size::Small, Size::Large].map(sized);
+        assert!(
+            small < tall && tall < large,
+            "{small} {tall} {large}"
+        );
     }
 
     #[test]

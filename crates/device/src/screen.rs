@@ -55,6 +55,8 @@ use stepanova_core::color::Color;
 /* CONSTANTS */
 
 const FLUSH: Duration = Duration::from_millis(8);
+/// How often the pen says where it is, while something goes with it.
+const PLACE: Duration = Duration::from_millis(40);
 const IDLE: Duration = Duration::from_millis(50);
 const LATENCIES: usize = 100_000;
 const THRESHOLD: i32 = 40;
@@ -83,6 +85,8 @@ const DASH: (i32, i32) = (6, 18);
 enum Contact {
     /// Down, holding the shape its stroke was made, until it lifts.
     Held,
+    /// Down, taking something where it is to go.
+    Place,
     Erase,
     Mark,
     Tap,
@@ -98,6 +102,7 @@ pub(crate) struct Screen {
     pending: Vec<(u32, Ink)>,
     latencies: Vec<Duration>,
     oldest: Option<Sample>,
+    place: Option<Point>,
     held: Option<Held>,
     clean: Vec<u32>,
     stroke: Option<Ink>,
@@ -253,6 +258,7 @@ impl Screen {
             held: None,
             stroke: None,
             oldest: None,
+            place: None,
             stained: false,
             lost: false,
             seq: 0,
@@ -467,6 +473,7 @@ impl Screen {
         let here = Point::new(sample.x, sample.y);
         match (down, self.contact) {
             (true, Contact::Tap) | (false, Contact::Up) => {},
+            (true, Contact::Place) => self.place = Some(here),
             (true, Contact::Held) => self.haul(here),
             (true, Contact::Erase) => self.erase(here),
             (true, Contact::Mark) => self.ink(sample),
@@ -483,7 +490,9 @@ impl Screen {
             .any(|h| h.contains(here));
         let hole = hole || self.nib == Nib::Rest;
         let erase = sample.eraser || self.nib == Nib::Erase;
+        let place = self.nib == Nib::Place;
         self.contact = match (hole, erase) {
+            (false, false) if place => Contact::Place,
             (false, true) => Contact::Erase,
             (false, false) => Contact::Mark,
             (true, _) => Contact::Tap,
@@ -666,9 +675,20 @@ impl Screen {
         self.tell(Report::Erase(at));
     }
 
+    /// Says where the pen has taken what goes with it, if that is news.
+    fn point(&mut self) {
+        if let Some(at) = self.place.take() {
+            self.flushed = Instant::now();
+            self.tell(Report::Place(at));
+        }
+    }
+
     fn lift(&mut self) {
-        if self.contact == Contact::Erase {
-            self.tell(Report::Erased);
+        self.point();
+        match self.contact {
+            Contact::Place => self.tell(Report::Placed),
+            Contact::Erase => self.tell(Report::Erased),
+            _ => {},
         }
         self.contact = Contact::Up;
         self.rest = None;
@@ -690,15 +710,22 @@ impl Screen {
             .held
             .as_ref()
             .is_none_or(|held| held.to.is_none());
-        match self.dirty.empty() && still {
+        let every = match self.place {
+            Some(_) => PLACE,
+            None => FLUSH,
+        };
+        match self.dirty.empty() && still && self.place.is_none() {
             true => IDLE,
-            false => FLUSH.saturating_sub(self.flushed.elapsed()),
+            false => every.saturating_sub(self.flushed.elapsed()),
         }
     }
 
     fn flush(&mut self) {
         if self.flushed.elapsed() < FLUSH {
             return;
+        }
+        if self.flushed.elapsed() >= PLACE {
+            self.point();
         }
         self.follow();
         if self.dirty.empty() {

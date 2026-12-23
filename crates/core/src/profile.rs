@@ -523,6 +523,7 @@ mod test {
             .settings;
         let expected = Settings {
             asks: Params::default(),
+            answers: Size::Medium,
             thumbs: Open::First,
             open: Open::First,
             hand: Hand::Right,

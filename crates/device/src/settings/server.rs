@@ -167,6 +167,24 @@ impl Server {
         self.reach = reach;
     }
 
+    /// Takes that the device begins to sync with the server.
+    pub(crate) fn sync(&mut self) {
+        self.syncing = self.reach == Reach::Up;
+    }
+
+    /// How the device stands with the server, in a word or two.
+    pub(crate) fn told(&self) -> &'static str {
+        match (&self.reach, &self.stuck) {
+            _ if self.paired.is_none() => "Not paired",
+            (Reach::Unheard(_), _) => "Not usable",
+            (Reach::Refused(_), _) => "Refused",
+            (Reach::Down, _) => "Offline",
+            _ if self.syncing => "Syncing…",
+            (Reach::Up, Some(_)) => "Not all sent",
+            (Reach::Up, None) => "Connected",
+        }
+    }
+
     /// Takes that the device synced with the server at `time`, as the
     /// clock reads it: the server trusted by the certificate whose
     /// fingerprint is `print`, over TLS, at `version`, if it said.
@@ -229,7 +247,7 @@ impl Server {
                 Some(Pairing::Undo(bond))
             },
             Id::Sync => {
-                self.syncing = true;
+                self.sync();
                 Some(Pairing::Sync)
             },
             Id::Address(_) | Id::Waiting => None,
@@ -764,10 +782,15 @@ mod test {
         let paired = hits(&server);
         assert!(paired.find(Id::Unpair).is_some());
         assert!(paired.find(Id::Sync).is_some());
+        assert_eq!(server.told(), "Offline");
         assert_eq!(server.tap(Id::Sync), Some(Pairing::Sync));
-        assert!(server.syncing, "under way");
+        assert_eq!(server.told(), "Offline", "nothing to sync with");
+        server.link(Reach::Up);
+        assert_eq!(server.told(), "Connected");
+        assert_eq!(server.tap(Id::Sync), Some(Pairing::Sync));
+        assert_eq!(server.told(), "Syncing…", "under way");
         server.synced((None, "0.1.0".into()), "14:03".into());
-        assert!(!server.syncing, "done");
+        assert_eq!(server.told(), "Connected", "done");
         assert_eq!(usb().shown(), "10.11.99.2");
     }
 }

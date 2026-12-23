@@ -22,6 +22,7 @@ use stepanova_core::profile::Open;
 use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::STEPS;
+use stepanova_core::profile::Size;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Tier;
 use stepanova_core::wire::TierState;
@@ -32,6 +33,7 @@ use std::time::Duration;
 
 use crate::canvas::panels;
 use crate::canvas::panels::Panel;
+use crate::canvas::session::sample;
 use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::clock;
@@ -49,6 +51,7 @@ use crate::settings::wifi;
 use crate::settings::wifi::Wifi;
 use crate::settings::wifi::Wish;
 use crate::store::docs::Footprint;
+use crate::ui::flow::Mark;
 use crate::ui::geom::Area;
 use crate::ui::geom::Facing;
 use crate::ui::icon::Icon;
@@ -63,12 +66,15 @@ use crate::ui::token::FILL_EMPTY;
 use crate::ui::token::FILL_INVERSE;
 use crate::ui::token::FILL_LEVEL;
 use crate::ui::token::HEADING;
+use crate::ui::token::LINE_DEFAULT;
 use crate::ui::token::LINE_STRONG;
 use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_L;
+use crate::ui::token::RADIUS_M;
 use crate::ui::token::RADIUS_S;
 use crate::ui::token::SMALL;
 use crate::ui::token::STROKE_CHOSEN;
+use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
@@ -82,6 +88,13 @@ const MARGIN: i32 = 80;
 pub(super) const LEFT: i32 = 520;
 const TOP: i32 = 60;
 const GAP: i32 = 8;
+/// The words that show how large each size of answers is.
+const SAMPLE: &str = "Answers are set like this, line under line.";
+/// How high the cards that show the sizes of answers are, how far apart,
+/// and how far in what they hold is.
+const CARD: i32 = 240;
+const BESIDE: i32 = 16;
+const WITHIN: i32 = 24;
 /// The width of a usage bar at its fullest.
 const TRACK: i32 = 600;
 
@@ -143,6 +156,8 @@ pub(crate) enum Id {
     Tier(Tier),
     /// A choice of the effort new questions start with.
     Effort(Effort),
+    /// A choice of how large the text of answers is.
+    Letter(Size),
     /// A choice of how far back usage is counted.
     Period(Period),
     /// A choice of how many minutes left alone the tablet sleeps after.
@@ -662,10 +677,12 @@ where
     });
     label(scene, pane, y + 105, 97, "Effort");
     widget::choices(scene, (right, y + 121), &efforts);
+    let answers = settings.profile.settings.answers;
+    let y = letters(scene, (y + 210, right), answers);
     if settings.tiers.is_empty() {
         return;
     }
-    let top = rule(scene, Id::Pane.into(), (y + 202 + GAP, right)) + GAP;
+    let top = rule(scene, Id::Pane.into(), (y + GAP, right)) + GAP;
     let rows = (0..).map(|n| top + 68 * n);
     settings
         .tiers
@@ -704,6 +721,67 @@ where
     if settings.counted == settings.since {
         usage(scene, y + 97 + GAP + 12, &settings.tiers);
     }
+}
+
+/// How large the text of answers is, from `y` down: a card for each size,
+/// with words of that size as an answer shows them, the `chosen` one ringed.
+/// Returns where they end.
+fn letters<I>(scene: &mut Scene<I>, (y, right): (i32, i32), chosen: Size) -> i32
+where
+    I: Copy + Eq + Hash + From<Id>,
+{
+    let pane = Id::Pane.into();
+    label(scene, pane, y, 60, "Text of answers");
+    let sizes = [
+        (Size::Small, "Small"),
+        (Size::Medium, "Medium"),
+        (Size::Large, "Large"),
+    ];
+    let wide = (right - LEFT - 2 * BESIDE) / 3;
+    let top = y + 72;
+    sizes
+        .into_iter()
+        .zip(0..)
+        .for_each(|((size, name), n)| {
+            let id = Id::Letter(size).into();
+            let x = LEFT + n * (wide + BESIDE);
+            let card = Area::sized(x, top, wide, CARD);
+            let (color, stroke, kind) = match size == chosen {
+                true => (LINE_STRONG, STROKE_CHOSEN, BODY_STRONG),
+                false => (LINE_DEFAULT, STROKE_DEFAULT, BODY),
+            };
+            let ring = Look::Ring {
+                radius: RADIUS_M,
+                width: stroke,
+                color,
+            };
+            scene.push(id, card, ring);
+            let room = wide - 2 * WITHIN;
+            sample(SAMPLE, size, room)
+                .marks
+                .into_iter()
+                .for_each(|mark| {
+                    if let Mark::Text { path, at, .. } = mark {
+                        let at = Area::sized(
+                            x + WITHIN + at.0.round() as i32,
+                            top + WITHIN + at.1.round() as i32,
+                            path.bounds().width().ceil() as i32 + 1,
+                            path.bounds().height().ceil() as i32 + 1,
+                        );
+                        let look = Look::Path {
+                            color: TEXT_PRIMARY,
+                            scale: 1.0,
+                            path,
+                        };
+                        scene.push(id, at, look);
+                    }
+                });
+            let foot = Area::sized(x, top + CARD - 56, wide, 36);
+            let look = Look::label(name, kind, TEXT_PRIMARY, Align::Center);
+            scene.push(id, foot, look);
+            scene.target(id, card);
+        });
+    top + CARD
 }
 
 /// A bar for each of `tiers` from `y` down, as long as its usage is to
@@ -1173,6 +1251,8 @@ mod test {
 
     fn facts() -> Facts {
         Facts {
+            server: "Connected",
+            pen: None,
             charge: Some(Charge::Charging),
             lamp: Lamp::default(),
             guarded: false,

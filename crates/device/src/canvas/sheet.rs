@@ -24,6 +24,7 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Raster;
+use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
@@ -37,6 +38,7 @@ use stepanova_core::meta::Root;
 use stepanova_core::path::Selector;
 use stepanova_core::portal::Origin;
 use stepanova_core::portal::Stamped;
+use stepanova_core::profile::Size;
 use stepanova_core::session;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
@@ -202,18 +204,24 @@ impl Sheet {
     }
 
     /// Arranges a session's turns anew, with what is `heard` of its
-    /// questions, if its note or that changed since they were last
-    /// arranged: the area to repaint, if any box moved or grew.
-    pub(super) fn arrange(&mut self, heard: &Heard) -> Option<(Area, Class)> {
+    /// questions and its answers' text of `size`, if its note or either of
+    /// those changed since they were last arranged: the area to repaint, if
+    /// any box moved or grew.
+    pub(super) fn arrange(
+        &mut self,
+        heard: &Heard,
+        size: Size,
+    ) -> Option<(Area, Class)> {
         let edits = self.note.edits();
         let Paper::Session(turns) = &mut self.paper else {
             return None;
         };
-        if self.arranged == edits && self.heard == *heard {
+        let same = turns.size() == size && self.arranged == edits;
+        if same && self.heard == *heard {
             return None;
         }
         (self.arranged, self.heard) = (edits, heard.clone());
-        let fresh = Turns::new(self.note.doc(), Some(&*turns), heard)?;
+        let fresh = Turns::new(self.note.doc(), (size, Some(&*turns)), heard)?;
         if fresh == *turns {
             return None;
         }
@@ -1256,9 +1264,19 @@ impl Sheet {
     }
 
     /// The highlights `stroke` makes, if it is a highlighter's, of the text
-    /// it is drawn across, if that may be marked.
+    /// it is drawn across, if that may be marked: none if most of it is on
+    /// something pasted, which hides the text.
     fn marks(&mut self, stroke: &Stroke) -> Vec<(GlyphID, Highlight)> {
-        match stroke.paint.under() && self.access().writable() {
+        let view = self.note.view();
+        let on = |spot: Spot| self.note.pasted(view.px(spot.at));
+        let marks = stroke.paint.under()
+            && self.access().writable()
+            && 2 * stroke
+                .spots()
+                .filter(|spot| on(*spot))
+                .count()
+                <= stroke.spots().count();
+        match marks {
             true => self
                 .paper
                 .highlight(stroke, self.note.doc()),

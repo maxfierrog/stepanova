@@ -123,6 +123,10 @@ pub(crate) enum Report {
     Erase(Point),
     /// The eraser left the page.
     Erased,
+    /// The pen, down to put something on the page, is here.
+    Place(Point),
+    /// It lifted, where it last was.
+    Placed,
     /// The pen tapped chrome here.
     Tap(Point),
     /// The page worker rendered a page.

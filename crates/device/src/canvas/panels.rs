@@ -137,7 +137,8 @@ pub(crate) enum Id {
     Tint(Color),
     /// Whether the highlighter keeps to where it is drawn, rather than to
     /// the text it is drawn across, or the eraser to where it goes, rather
-    /// than taking all it touches.
+    /// than taking all it touches, or what is pasted takes the size drawn
+    /// for it, rather than its own.
     Free(bool),
     Panel(Edge),
     Tool(Tool),
@@ -333,6 +334,9 @@ pub(crate) struct Kit {
     pub(crate) cut: Params,
     pub(crate) hand: Hand,
     pub(crate) pen: Pen,
+    /// Whether what is pasted takes the size of a box drawn for it, rather
+    /// than its own.
+    pub(crate) sizes: bool,
 }
 
 /// What the panels show: which are shut to their tabs, and whether the
@@ -422,10 +426,10 @@ impl Kit {
     pub(crate) fn nib(&self) -> Nib {
         match self.held {
             Tool::Pen => Nib::Mark(Mark::ink(self.pen.width, self.pen.color)),
-            Tool::Lasso | Tool::Rect | Tool::Paste => {
-                Nib::Trace(Mark::ink(Width::Thin, Color::Black))
+            Tool::Lasso | Tool::Rect | Tool::Cutoff => {
+                Nib::Trace(Mark::trace())
             },
-            Tool::Cutoff => Nib::Trace(Mark::ink(Width::Medium, Color::Black)),
+            Tool::Paste => Nib::Place,
             Tool::Highlighter => {
                 let Marker { width, color, .. } = self.marker;
                 Nib::Mark(Mark::highlight(width, color))
@@ -442,7 +446,7 @@ impl Kit {
             Id::Tool(tool) if tool == self.held => {
                 let options = matches!(
                     tool,
-                    Tool::Highlighter | Tool::Eraser | Tool::Pen
+                    Tool::Highlighter | Tool::Eraser | Tool::Paste | Tool::Pen
                 );
                 self.panels.params ^= options;
                 self.panels.cut ^= tool == Tool::Cutoff;
@@ -464,6 +468,7 @@ impl Kit {
             Id::Free(free) => {
                 match self.held {
                     Tool::Eraser => self.rubber.free = free,
+                    Tool::Paste => self.sizes = free,
                     _ => self.marker.free = free,
                 }
                 None
@@ -912,11 +917,21 @@ fn extension<'a>(panel: &Panel, kit: &Kit, state: &State<'a>) -> Vec<Slot<'a>> {
             .chain([RULE])
             .chain(MODES.map(Slot::Free))
             .collect(),
-        Some(tool) if tool.places() => entries
-            .iter()
-            .enumerate()
-            .map(|(n, e)| Slot::Entry(n, e, chosen == Some(n)))
-            .collect(),
+        Some(tool) if tool.places() => {
+            let modes = MODES.map(Slot::Free);
+            let shown = kit.panels.params && !entries.is_empty();
+            modes
+                .into_iter()
+                .chain([RULE])
+                .filter(|_| shown)
+                .chain(
+                    entries
+                        .iter()
+                        .enumerate()
+                        .map(|(n, e)| Slot::Entry(n, e, chosen == Some(n))),
+                )
+                .collect()
+        },
         _ if holds(Tool::Cutoff) && kit.panels.cut => Tier::ALL
             .map(Slot::Tier)
             .into_iter()
@@ -1397,6 +1412,7 @@ fn place<I>(
         Slot::Free(free) => {
             let (now, icons) = match kit.held {
                 Tool::Eraser => (kit.rubber.free, [Icon::Whole, Icon::Part]),
+                Tool::Paste => (kit.sizes, [Icon::Natural, Icon::Fitted]),
                 _ => (kit.marker.free, [Icon::Text, Icon::Free]),
             };
             let icon = icons[usize::from(free)];

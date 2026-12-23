@@ -18,6 +18,7 @@ use anyhow::bail;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
+use stepanova_core::meta::Root;
 use stepanova_draw::sheet::Printed;
 use tiny_skia::Color;
 use tiny_skia::Paint;
@@ -179,9 +180,9 @@ impl<'a> Reel<'a> {
     /// The parts of `volume`, as `service` draws them.
     pub(crate) fn of(service: &'a Service, volume: &'a Volume) -> Result<Self> {
         let whole = || service.looking(None, |look| volume.scene(0, look));
-        let note = match volume.unit() {
-            "part" => Some(Rc::new(whole()?)),
-            _ => None,
+        let note = match volume.root() {
+            Root::Canvas => Some(Rc::new(whole()?)),
+            Root::Session | Root::Epub | Root::Pdf => None,
         };
         Ok(Reel {
             service,

@@ -58,10 +58,10 @@ use stepanova_core::wire::TierState;
 use tiny_skia::Pixmap;
 
 use crate::Service;
-use crate::agent::Fact;
 use crate::agent::Lookups;
 use crate::agent::Part;
 use crate::agent::Prompt;
+use crate::agent::Standing;
 use crate::agent::prompt;
 use crate::claude::Completion;
 use crate::claude::Unanswered;
@@ -595,7 +595,7 @@ impl Service {
         };
         let image = |png: &Hash| Pixmap::decode_png(&read(png)?).ok();
         let stored = |context: &Hash| kept(context, &read);
-        let facts = |origin: &Origin| self.fact(origin);
+        let facts = |origin: &Origin| self.standing(origin);
         let now = |value: &Applied| self.now(value, device);
         let look = Lookups {
             stored: &stored,
@@ -627,18 +627,18 @@ impl Service {
         Ok(self.objects.put(list.as_bytes())?)
     }
 
-    /// What the server knows now of the source `origin` quotes: changed
-    /// since the version quoted, deleted (its card kept, its head gone), or
-    /// as quoted, or unknown to it.
-    pub(crate) fn fact(&self, origin: &Origin) -> Fact {
+    /// What the server knows now of the source `origin` quotes: of one
+    /// deleted it keeps the card, and not the head.
+    pub(crate) fn standing(&self, origin: &Origin) -> Standing {
         let db = self.tables();
         let doc = origin.path.doc;
         match (db.head(doc), db.card(doc)) {
             (Ok(Some((head, _))), _) if head != origin.version.head => {
-                Fact::Newer
+                Standing::Changed
             },
-            (Ok(None), Ok(Some(_))) => Fact::Deleted,
-            _ => Fact::Same,
+            (Ok(Some(_)), _) => Standing::Same,
+            (_, Ok(Some(_))) => Standing::Deleted,
+            _ => Standing::Missing,
         }
     }
 

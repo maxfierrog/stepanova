@@ -446,6 +446,7 @@ impl Desk {
                 mints: vec![mint],
                 ..meta
             },
+            gone: Some(origin.path.doc),
             ..Entry::default()
         };
         let view = paper.start(None, width);
@@ -2648,6 +2649,39 @@ pub(crate) mod test {
             area.meets(Area::sized(700, 500, 200, 200)),
             "{area:?}"
         );
+    }
+
+    #[test]
+    fn a_version_of_a_note_that_is_gone_can_be_copied_and_linked() {
+        let (_dir, ports) = stocked();
+        let mut desk = blank();
+        let ink = drawn(&desk, (300, 400), (900, 420));
+        desk.retire(1, ink, &ports, SIZE);
+        tapped(&mut desk, (600, 410), &ports);
+        desk.act(Act::Link, &ports);
+        let origin = desk.buffer.entries()[0]
+            .portal()
+            .unwrap()
+            .origin
+            .clone();
+        let version = ports
+            .version(origin.version.head)
+            .unwrap();
+        let mut desk = Desk::new(Params::default());
+        desk.ghost(&origin, version, (Paper::Note, 1620));
+        [Act::Copy, Act::Link]
+            .into_iter()
+            .for_each(|act| {
+                tapped(&mut desk, (600, 410), &ports);
+                desk.act(act, &ports);
+            });
+        let taken: Vec<DocID> = desk
+            .buffer
+            .entries()
+            .iter()
+            .filter_map(|entry| Some(entry.portal()?.origin.path.doc))
+            .collect();
+        assert_eq!(taken, [origin.path.doc; 2]);
     }
 
     #[test]

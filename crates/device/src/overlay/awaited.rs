@@ -3,10 +3,12 @@
 //! The document the person asked for whose content is on the server alone:
 //! where to go once it is here, and a floater at the foot of the screen that
 //! says it is on its way, or that it comes once the server is in reach, or
-//! why it did not come. It stops waiting for it at a tap, or once the person
-//! goes on to something else.
+//! why it did not come, or that it is gone. It stops waiting for it at a tap,
+//! or once the person goes on to something else.
 
 use std::hash::Hash;
+
+use stepanova_core::hash::DocID;
 
 use crate::canvas::trail::Trace;
 use crate::ports::Location;
@@ -50,6 +52,7 @@ pub(crate) struct Awaited {
     pub(crate) why: Option<String>,
     /// Where to go once it is here.
     pub(crate) to: Location,
+    text: Option<String>,
     title: String,
 }
 
@@ -61,9 +64,39 @@ impl Awaited {
         Self {
             title: widget::cut(title, LONG),
             trace: None,
+            text: None,
             why: None,
             to,
         }
+    }
+
+    /// The document of `to`, titled `title`, with nothing left of it to go
+    /// to.
+    pub(crate) fn lost(to: Location, title: &str) -> Self {
+        let waits = Self::new(to, title);
+        let title = &waits.title;
+        let text = format!("“{title}” is gone, and so is this version of it");
+        Self {
+            text: Some(text),
+            ..waits
+        }
+    }
+
+    /// The document of `to`, titled `title`, gone to as it is, since the
+    /// version `to` names is gone.
+    pub(crate) fn late(to: Location, title: &str) -> Self {
+        let waits = Self::new(to, title);
+        let title = &waits.title;
+        let text = format!("That version is gone: this is “{title}” as it is");
+        Self {
+            text: Some(text),
+            ..waits
+        }
+    }
+
+    /// Whether it is `doc` that is waited for.
+    pub(crate) fn waits(&self, doc: DocID) -> bool {
+        self.text.is_none() && self.to.doc == doc
     }
 
     /// Adds the floater to a `size` screen, saying the document is on its
@@ -78,6 +111,12 @@ impl Awaited {
     {
         let title = &self.title;
         let (text, stop) = match (&self.why, online) {
+            _ if self.text.is_some() => (
+                self.text
+                    .clone()
+                    .unwrap_or_default(),
+                "Close",
+            ),
             (Some(why), _) => {
                 let why = widget::cut(why, REASON);
                 (format!("“{title}” did not come: {why}"), "Close")

@@ -654,7 +654,7 @@ impl App {
                     self.desk.arm(&self.ports);
                 }
                 self.shelf.file(doc, *meta, None);
-                let cited = |awaited: &Awaited| awaited.to.doc == doc;
+                let cited = |awaited: &Awaited| awaited.waits(doc);
                 let waits = self
                     .awaited
                     .as_ref()
@@ -1065,6 +1065,7 @@ impl App {
                 let to = Location::from(&*origin);
                 self.open(to)
                     .or_else(|| self.ghost(&origin))
+                    .or_else(|| self.lost(&origin))
             },
             Outcome::Return(trace) => {
                 let damage = self.open(trace.to)?;
@@ -1700,19 +1701,19 @@ impl App {
 
     /// Goes to `to`: opens its document unless it is open, shows the
     /// version it names, if any, read-only, and brings its region into
-    /// view. What it needs is gathered first: if the version cannot be
-    /// read, the reader stays where they are; and if its content is on the
-    /// server alone, they do until it has come back.
+    /// view. If that version is no longer there to read, it is the working
+    /// copy that shows; and if the document's content is on the server
+    /// alone, the reader stays where they are until it has come back.
     fn open(&mut self, to: Location) -> Damage {
         self.awaited = None;
         if self.shelf.away(to.doc) {
             self.fetch(to);
             return None;
         }
-        let version = match to.version {
-            Some(head) => Some((head, self.ports.version(head)?)),
-            None => None,
-        };
+        let version = to
+            .version
+            .and_then(|head| Some((head, self.ports.version(head)?)));
+        let late = to.version.is_some() && version.is_none();
         let here = self.view == View::Note && self.desk.doc() == Some(to.doc);
         let damage = match here {
             true => (self.area(), Class::Page),
@@ -1723,6 +1724,9 @@ impl App {
         if let Some(region) = to.region {
             self.desk
                 .bring(region, &self.ports, self.size);
+        }
+        if late && let Some(meta) = self.shelf.filed(to.doc) {
+            self.awaited = Some(Awaited::late(to, &meta.title));
         }
         Some(damage)
     }
@@ -1778,10 +1782,10 @@ impl App {
         if self.view == View::Settings {
             self.measure();
         }
-        let waits = |awaited: &mut Awaited| awaited.to.doc == doc;
+        let waits = |awaited: &mut Awaited| awaited.waits(doc);
         if let Err((why, _)) = landed {
             let awaited = self.awaited.as_mut();
-            if let Some(awaited) = awaited.filter(|a| a.to.doc == doc) {
+            if let Some(awaited) = awaited.filter(|a| a.waits(doc)) {
                 awaited.why = Some(why);
             }
             return None;
@@ -1789,13 +1793,7 @@ impl App {
         let Some(awaited) = self.awaited.take_if(waits) else {
             return self.refile(doc);
         };
-        let whole = Location {
-            version: None,
-            ..awaited.to
-        };
-        let damage = self
-            .open(awaited.to)
-            .or_else(|| self.open(whole))?;
+        let damage = self.open(awaited.to)?;
         if let Some(trace) = awaited.trace {
             self.desk.mark(trace);
         }
@@ -1827,6 +1825,16 @@ impl App {
                 .bring(region, &self.ports, self.size);
         }
         damage
+    }
+
+    /// Says that neither the document `origin` names nor the version of it
+    /// is there to go to, unless the document is on its way.
+    fn lost(&mut self, origin: &Origin) -> Damage {
+        if self.awaited.is_none() {
+            let to = Location::from(origin);
+            self.awaited = Some(Awaited::lost(to, &origin.cite));
+        }
+        None
     }
 
     /// Leaves the open note and opens `doc`, hidden or not, as links lead
@@ -3281,7 +3289,7 @@ mod test {
             cite: "Lecture notes".into(),
             when: Stamp(0),
         };
-        app.follow(Outcome::Back(Box::new(origin)));
+        app.follow(Outcome::Back(Box::new(origin.clone())));
         assert_eq!(app.view, View::Note);
         app.scene = app.view();
         assert!(!shows(&app, panels::Id::Undo), "read-only");
@@ -3292,6 +3300,39 @@ mod test {
             "no working copy to go back to"
         );
         assert_eq!(app.desk.len(), 0, "no ink of its own");
+        act(&mut app, swiped(Side::Left));
+        app.follow(Outcome::Back(Box::new(Origin {
+            version: Stamped {
+                head: Hash::of(b"gone"),
+                ..origin.version
+            },
+            ..origin
+        })));
+        assert_eq!(app.view, View::Library, "nowhere to go");
+        app.scene = app.view();
+        tap(&mut app, awaited::Id::Stop);
+        assert!(app.awaited.is_none(), "it said so");
+    }
+
+    #[test]
+    fn a_link_to_a_version_that_is_gone_opens_the_note_as_it_is() {
+        let (_dir, mut app) = written();
+        let doc = app.desk.doc().unwrap();
+        act(&mut app, swiped(Side::Left));
+        let to = Location {
+            version: Some(Hash::of(b"gone")),
+            region: None,
+            doc,
+        };
+        app.follow(Outcome::Open(to, None));
+        assert_eq!(
+            (app.view, app.desk.doc()),
+            (View::Note, Some(doc))
+        );
+        assert!(app.awaited.is_some(), "it says so");
+        act(&mut app, Report::Stroke(2, line(900)));
+        assert!(app.awaited.is_none(), "until one goes on");
+        assert_eq!(app.desk.len(), 2, "and it can be written on");
     }
 
     #[test]
@@ -3401,32 +3442,6 @@ mod test {
         app.follow(Outcome::Open(doc.into(), None));
         assert_eq!(app.view, View::Note);
         assert_eq!(app.desk.doc(), Some(doc));
-    }
-
-    #[test]
-    fn a_version_that_cannot_be_read_leaves_the_reader_where_they_are() {
-        let (_dir, mut app) = stored();
-        let write = |app: &mut App| {
-            act(app, swiped(Side::Right));
-            act(app, Event::Tap(BLANK).into());
-            act(app, Report::Stroke(1, stroke()));
-            app.desk.doc().unwrap()
-        };
-        let first = write(&mut app);
-        act(&mut app, swiped(Side::Left));
-        let second = write(&mut app);
-        let to = Location {
-            version: Some(Hash::of(b"missing")),
-            region: None,
-            doc: first,
-        };
-        app.follow(Outcome::Open(to, None));
-        assert_eq!(
-            app.desk.doc(),
-            Some(second),
-            "still on the second note"
-        );
-        assert_eq!(app.view, View::Note);
     }
 
     #[test]

@@ -29,6 +29,7 @@ use crate::ui::token::SMALL;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::Type;
+use crate::ui::widget::cut;
 use crate::ui::widget::measure;
 
 /* CONSTANTS */
@@ -52,13 +53,14 @@ const LONG: usize = 1_200;
 
 /* IMPLEMENTATIONS */
 
-/// A citation of `cite`, and of `words` of it, if any, as an image, and how
-/// large it is on a page.
+/// A citation of `place` in `title`, and of `words` there, if any, as an
+/// image, and how large it is on a page.
 pub(super) fn picture(
     words: Option<&str>,
-    cite: &str,
+    (title, place): (&str, &str),
 ) -> Option<(Pixmap, Point)> {
     let kind = if words.is_some() { SMALL } else { BODY };
+    let cite = &cited((title, place), kind);
     let text = words
         .map(whole)
         .unwrap_or_default();
@@ -110,6 +112,17 @@ pub(super) fn picture(
     let image = preview::screen(&strip.pixels, strip.area.size())?;
     let sp = |px: i32| Scale::PANEL.sp(i64::from(px));
     Some((image, Point::new(sp(size.0), sp(size.1))))
+}
+
+/// `title` and then `place` in it, on one line of `kind`: a title too long
+/// is cut short, never the place, which tells links to one book apart.
+fn cited((title, place): (&str, &str), kind: Type) -> String {
+    let whole = |most: usize| format!("{}{place}", cut(title, most));
+    (0..=title.chars().count())
+        .rev()
+        .map(whole)
+        .find(|line| measure(line, kind) + 2 <= WIDE)
+        .unwrap_or_else(|| whole(0))
 }
 
 /// Adds `mark`, a word of the text, beside the rule.
@@ -178,10 +191,20 @@ mod test {
     }
 
     #[test]
+    fn a_long_title_is_cut_before_the_page_it_is_on() {
+        let title = "Probability and measure theory ".repeat(4);
+        let line = |page: &str| cited((&title, page), BODY);
+        let (one, other) = (line(", page 3"), line(", page 204"));
+        assert!(one.ends_with("…, page 3") && other.ends_with("…, page 204"));
+        assert!(measure(&other, BODY) <= WIDE);
+        assert_eq!(cited(("Book", ", page 3"), BODY), "Book, page 3");
+    }
+
+    #[test]
     fn a_quotation_is_as_large_as_its_words() {
-        let (short, small) = picture(Some("Few words"), "Book").unwrap();
+        let (short, small) = picture(Some("Few words"), ("Book", "")).unwrap();
         let words = "Many more words than that. ".repeat(12);
-        let (_, large) = picture(Some(&words), "Book").unwrap();
+        let (_, large) = picture(Some(&words), ("Book", "")).unwrap();
         assert!(small.x < large.x && small.y < large.y);
         let most = Scale::PANEL.sp(i64::from(WIDE + RULE + ROOM + EDGE));
         assert!(large.x <= most, "no wider than it may run");
@@ -190,7 +213,7 @@ mod test {
             .0;
         let off = (wide - 2 * small.x.0).abs();
         assert!(off <= 1, "drawn twice as fine");
-        let (_, line) = picture(None, "Book, page 3").unwrap();
+        let (_, line) = picture(None, ("Book", ", page 3")).unwrap();
         assert!(line.y < small.y, "a page is one line");
         assert!(
             short

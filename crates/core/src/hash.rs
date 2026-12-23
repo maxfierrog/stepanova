@@ -1,7 +1,7 @@
 //! # Hash Module
 //!
 //! Names and identities: BLAKE3 hashes, which name every stored object by its
-//! bytes, and the random identifiers of documents and devices.
+//! bytes, and the random identifiers of documents, devices and news.
 
 use std::fmt;
 
@@ -62,6 +62,10 @@ named! {
     DocID(16);
     /// A device's identity: random bytes assigned once per installation.
     DeviceID(16);
+    /// An item of a server's news: random bytes given as it is written, so
+    /// that no other server has it, nor the same one put back to a time
+    /// before it.
+    NewsID(16);
 }
 
 /* IMPLEMENTATIONS */

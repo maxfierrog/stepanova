@@ -7,16 +7,24 @@
 //! Objects travel apart, on a raw route of their own. A device offers the
 //! hashes of what it would send and is told which are missing; it commits a
 //! document's head by compare-and-swap against the head it last saw, which
-//! a retry gets the same answer to; and it reads a feed of what changed on
-//! the server since a sequence number. A document's card travels apart from
-//! its heads, field by field, and its versions one at a time. Every write
-//! is idempotent. A server is reached at an [`Address`].
+//! a retry gets the same answer to; and it reads the server's news, what
+//! changed there, from after the item it read last. A document's card travels
+//! apart from its heads, field by field, and its versions one at a time.
+//! Every write is idempotent. A server is reached at an [`Address`].
+//!
+//! Every answer to a paired device names the last item of the news as it is
+//! given. What a device believes of a server rests on the last such name it
+//! was told: in its hello it says that name, and a server whose news holds
+//! it holds all the device believes, for news is only ever added to. One
+//! whose news does not is another server, or one put back to an earlier
+//! state, and then the device believes nothing of it.
 
 use std::fmt;
 use std::net::SocketAddr;
 
 use crate::codec::Decode;
 use crate::codec::Encode;
+use crate::codec::Error;
 use crate::codec::Ext;
 use crate::codec::Kind;
 use crate::codec::Object;
@@ -30,6 +38,7 @@ use crate::codec::whole;
 use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
+use crate::hash::NewsID;
 use crate::meta::Card;
 use crate::path::Path;
 use crate::session::Answer;
@@ -42,7 +51,7 @@ use crate::version::Mint;
 /// The protocols this build speaks, oldest to newest. The newest is bumped
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
-pub const PROTOCOL: (u16, u16) = (3, 6);
+pub const PROTOCOL: (u16, u16) = (3, 7);
 /// Where this build's source is, as both sides tell in their hellos.
 pub const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 /// Why a server refuses a device it has not paired with, as both sides
@@ -62,6 +71,10 @@ pub const PORT: u16 = 7830;
 const VERSION: u16 = 2;
 /// The hello's tag for the last sequence of the server's feed.
 const TAIL: u16 = 4;
+/// The hello's tag for the last item of the news the device was told of.
+const HEARD: u16 = 6;
+/// An answer's tag for the last item of the server's news.
+const LAST: u16 = 2;
 
 /// How an address names a server reached over TLS, as every server is.
 const SECURE: &str = "https://";
@@ -88,8 +101,9 @@ pub enum Again {
 pub enum Message {
     /// A device asking.
     Request(Request),
-    /// The server answering.
-    Response(Response),
+    /// The server answering; and the last item of its news as it does, if
+    /// there is any, and the device is paired with it.
+    Response(Response, Option<NewsID>),
 }
 
 /// What a device asks of the server.
@@ -109,7 +123,8 @@ pub enum Request {
         /// The document.
         doc: DocID,
     },
-    /// What changed since a sequence; and a flag never used.
+    /// What changed since a sequence, as before protocol 7; and a flag
+    /// never used.
     Feed(u64, bool),
     /// Deletes `doc`.
     Delete(DocID),
@@ -155,6 +170,8 @@ pub enum Request {
     Doing(Hash),
     /// What answers questions here, and what it has cost. Protocol 5.
     Agent,
+    /// What changed since an item of the news, or all of it. Protocol 7.
+    News(Option<NewsID>),
 }
 
 /// What the server answers.
@@ -212,6 +229,14 @@ pub enum Response {
     },
     /// What answers questions, if anything does. Protocol 5.
     Agent(Option<AgentState>),
+    /// What changed, and the last item of the news, to ask from next.
+    /// Protocol 7.
+    News {
+        /// The last item, if there is any.
+        last: Option<NewsID>,
+        /// The changes, oldest first.
+        items: Items,
+    },
 }
 
 /// How far what answers questions reaches on the server's computer.
@@ -226,7 +251,7 @@ pub enum Reach {
     Nothing,
 }
 
-/// One change in the feed. A feed frames each item with its length, and
+/// One change in the news. The news frames each item with its length, and
 /// skips one whose tag this build does not know (see [`Item::read`]). Tag
 /// 4 is reserved: earlier servers fed a job's state under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -256,7 +281,7 @@ pub enum Item {
     },
 }
 
-/// The changes a feed carries.
+/// The changes the news carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Items {
     /// Those this build reads.
@@ -367,9 +392,11 @@ pub struct Hello {
     pub version: String,
     /// Where its source is.
     pub source: String,
-    /// The last sequence of a server's feed, if it says: one below what a
-    /// device read up to tells that the server was put back to an earlier
-    /// state.
+    /// The last item of the server's news the device was told of, if any;
+    /// and as the server answers, the same, if its news holds it.
+    pub heard: Option<NewsID>,
+    /// The last sequence of a server's feed, for devices that speak no
+    /// protocol newer than 6.
     pub tail: Option<u64>,
     /// Who it is.
     pub device: DeviceID,
@@ -473,6 +500,7 @@ impl Hello {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             source: SOURCE.to_owned(),
             protocol: PROTOCOL,
+            heard: None,
             tail: None,
             device,
         }
@@ -497,7 +525,48 @@ impl Object for Message {
     const SCHEMA: u8 = 1;
 }
 
-tagged!(Message { 0 => Request(request), 1 => Response(response) } ext);
+impl Encode for Message {
+    fn encode(&self, w: &mut Writer) {
+        let last = match self {
+            Message::Request(request) => {
+                w.uint(0);
+                w.put(request);
+                None
+            },
+            Message::Response(response, last) => {
+                w.uint(1);
+                w.put(response);
+                last.map(|last| last.bytes().to_vec())
+            },
+        };
+        w.put(&last.map_or_else(Ext::default, |last| {
+            Ext::default().with(LAST, last)
+        }));
+    }
+}
+
+impl Decode for Message {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(match r.uint()? {
+            0 => {
+                let request = r.get()?;
+                r.ext()?;
+                Message::Request(request)
+            },
+            1 => {
+                let response = r.get()?;
+                Message::Response(response, news(&r.get()?, LAST))
+            },
+            _ => return Err(Error::Range),
+        })
+    }
+}
+
+/// The item of the news `ext` names under `tag`, if it does.
+fn news(ext: &Ext, tag: u16) -> Option<NewsID> {
+    let bytes = ext.get(tag)?;
+    Some(NewsID::new(bytes.try_into().ok()?))
+}
 
 tagged!(Request {
     0 => Hello(hello),
@@ -514,6 +583,7 @@ tagged!(Request {
     14 => Pair { device, proof },
     15 => Doing(ticket),
     16 => Agent,
+    17 => News(after),
 });
 
 tagged!(Response {
@@ -529,6 +599,7 @@ tagged!(Response {
     11 => Grant { token, proof },
     12 => Doing { secs, what },
     13 => Agent(state),
+    14 => News { items, last },
 });
 
 tagged!(Reach {
@@ -634,6 +705,7 @@ impl Request {
             | Request::Ask(_) => PROTOCOL.0,
             Request::Doing(_) | Request::Agent => 5,
             Request::Pair { .. } => 4,
+            Request::News(_) => 7,
         }
     }
 }
@@ -717,6 +789,10 @@ impl Encode for Hello {
             Some(tail) => ext.with(TAIL, tail.to_le_bytes().to_vec()),
             None => ext,
         };
+        let ext = match self.heard {
+            Some(heard) => ext.with(HEARD, heard.bytes().to_vec()),
+            None => ext,
+        };
         w.put(&ext);
     }
 }
@@ -738,6 +814,7 @@ impl Decode for Hello {
             .and_then(|bytes| bytes.try_into().ok())
             .map(u64::from_le_bytes);
         Ok(Hello {
+            heard: news(&ext, HEARD),
             device,
             protocol,
             version,
@@ -838,6 +915,7 @@ mod test {
             device: DeviceID::new([7; 16]),
             source: "https://example.org/source".into(),
             version: String::new(),
+            heard: None,
             tail: Some(300),
             protocol,
         }
@@ -914,6 +992,7 @@ mod test {
     fn every_message_round_trips() {
         let doc = DocID::new([3; 16]);
         let (a, b) = (Hash::of(b"a"), Hash::of(b"b"));
+        let news = NewsID::new([6; 16]);
         let card = Card {
             last: Some(Last {
                 origin: Point::new(Sp(3), Sp(4)),
@@ -968,96 +1047,134 @@ mod test {
                 turn: GlyphID(4),
             })),
             Message::Request(Request::Cancel(b)),
-            Message::Response(Response::Job(JobState::Running)),
-            Message::Response(Response::Job(JobState::Cancelled)),
-            Message::Response(Response::Job(JobState::Done(Answer {
-                reply: Reply {
-                    blocks: Vec::new(),
-                    source: "Yes.".into(),
-                },
-                label: "Fast".into(),
-                context: b,
-            }))),
-            Message::Response(Response::Job(JobState::Failed("no".into()))),
+            Message::Response(Response::Job(JobState::Running), None),
+            Message::Response(Response::Job(JobState::Cancelled), None),
+            Message::Response(
+                Response::Job(JobState::Done(Answer {
+                    reply: Reply {
+                        blocks: Vec::new(),
+                        source: "Yes.".into(),
+                    },
+                    label: "Fast".into(),
+                    context: b,
+                })),
+                None,
+            ),
+            Message::Response(
+                Response::Job(JobState::Failed("no".into())),
+                None,
+            ),
             Message::Request(Request::Tiers { since: 20_000 }),
             Message::Request(Request::Search("outer measure".into())),
-            Message::Response(Response::Hits(vec![Hit {
-                marks: vec![(0, 5), (6, 13)],
-                snippet: "outer measure, informally".into(),
-                path: Path {
-                    chain: vec![GlyphID(4), GlyphID(5)],
-                    sel: Selector::Whole,
-                    doc,
+            Message::Response(
+                Response::Hits(vec![Hit {
+                    marks: vec![(0, 5), (6, 13)],
+                    snippet: "outer measure, informally".into(),
+                    path: Path {
+                        chain: vec![GlyphID(4), GlyphID(5)],
+                        sel: Selector::Whole,
+                        doc,
+                    },
+                }]),
+                None,
+            ),
+            Message::Response(
+                Response::Tiers(vec![TierState {
+                    model: "claude-haiku-5-5".into(),
+                    tokens: 1_200_000,
+                    tier: Tier::Fast,
+                    up: false,
+                }]),
+                None,
+            ),
+            Message::Response(Response::Missing(vec![b]), None),
+            Message::Response(Response::Ack { seq: 42 }, None),
+            Message::Response(Response::Conflict { head: None }, None),
+            Message::Response(
+                Response::Feed {
+                    items: Items::from(vec![
+                        Item::Head { doc, head: a },
+                        Item::Deleted(doc),
+                        Item::Card {
+                            card: Box::new(card),
+                            doc,
+                        },
+                        Item::Mints {
+                            mints: vec![mint.clone(), mint],
+                            doc,
+                        },
+                    ]),
+                    next: 43,
                 },
-            }])),
-            Message::Response(Response::Tiers(vec![TierState {
-                model: "claude-haiku-5-5".into(),
-                tokens: 1_200_000,
-                tier: Tier::Fast,
-                up: false,
-            }])),
-            Message::Response(Response::Missing(vec![b])),
-            Message::Response(Response::Ack { seq: 42 }),
-            Message::Response(Response::Conflict { head: None }),
-            Message::Response(Response::Feed {
-                items: Items::from(vec![
-                    Item::Head { doc, head: a },
-                    Item::Deleted(doc),
-                    Item::Card {
-                        card: Box::new(card),
-                        doc,
-                    },
-                    Item::Mints {
-                        mints: vec![mint.clone(), mint],
-                        doc,
-                    },
-                ]),
-                next: 43,
-            }),
+                None,
+            ),
             Message::Request(Request::Pair {
                 device: DeviceID::new([8; 16]),
                 proof: a,
             }),
-            Message::Response(Response::Grant {
-                token: "token".into(),
-                proof: b,
-            }),
+            Message::Response(
+                Response::Grant {
+                    token: "token".into(),
+                    proof: b,
+                },
+                None,
+            ),
             Message::Request(Request::Doing(b)),
             Message::Request(Request::Agent),
-            Message::Response(Response::Doing {
-                what: "Reading On Rivers".into(),
-                secs: 370,
-            }),
-            Message::Response(Response::Agent(None)),
-            Message::Response(Response::Agent(Some(AgentState {
-                tiers: vec![TierCost {
-                    price: Some((2_000_000, 10_000_000)),
-                    model: "claude-sonnet-5-5".into(),
-                    name: "Sonnet 5.5".into(),
-                    today: Spent {
-                        micros: 12_500,
-                        tokens: 4_000,
-                    },
-                    month: Spent::default(),
-                    tier: Tier::Balanced,
-                    allowed: Some(true),
-                    up: true,
-                }],
-                powers: vec!["searches the web".into()],
-                program: "Claude Code 2.1.354".into(),
-                priced: "2026-12-22".into(),
-                reach: Reach::Confined,
-                daily: Some(400_000),
-            }))),
-            Message::Response(Response::refused(Again::Later, "no")),
-            Message::Response(Response::refused(Again::Never, "no")),
-            Message::Response(Response::refused(Again::Allowed, "no")),
-            Message::Response(Response::Hello(hello((2, 4)))),
+            Message::Response(
+                Response::Doing {
+                    what: "Reading On Rivers".into(),
+                    secs: 370,
+                },
+                None,
+            ),
+            Message::Response(Response::Agent(None), None),
+            Message::Response(
+                Response::Agent(Some(AgentState {
+                    tiers: vec![TierCost {
+                        price: Some((2_000_000, 10_000_000)),
+                        model: "claude-sonnet-5-5".into(),
+                        name: "Sonnet 5.5".into(),
+                        today: Spent {
+                            micros: 12_500,
+                            tokens: 4_000,
+                        },
+                        month: Spent::default(),
+                        tier: Tier::Balanced,
+                        allowed: Some(true),
+                        up: true,
+                    }],
+                    powers: vec!["searches the web".into()],
+                    program: "Claude Code 2.1.354".into(),
+                    priced: "2026-12-22".into(),
+                    reach: Reach::Confined,
+                    daily: Some(400_000),
+                })),
+                None,
+            ),
+            Message::Response(Response::refused(Again::Later, "no"), None),
+            Message::Response(Response::refused(Again::Never, "no"), None),
+            Message::Response(Response::refused(Again::Allowed, "no"), None),
+            Message::Response(Response::Hello(hello((2, 4))), None),
             Message::Request(Request::Card {
                 card: known,
                 fields: Card::WORK,
                 doc,
             }),
+            Message::Request(Request::Hello(Hello {
+                heard: Some(news),
+                ..hello((3, 7))
+            })),
+            Message::Request(Request::News(None)),
+            Message::Request(Request::News(Some(news))),
+            Message::Response(
+                Response::News {
+                    items: vec![Item::Deleted(doc)].into(),
+                    last: Some(news),
+                },
+                Some(news),
+            ),
+            Message::Response(Response::Ack { seq: 42 }, Some(news)),
         ];
         messages
             .iter()
@@ -1090,7 +1207,7 @@ mod test {
     const PINNED: &str = include_str!("../tests/messages.txt");
 
     /// How many kinds of message there are.
-    const KINDS: u8 = 26;
+    const KINDS: u8 = 28;
 
     /// The kind of `message`, numbered over requests and then responses.
     /// Every kind is named, so a new one fails to compile here until it
@@ -1110,10 +1227,11 @@ mod test {
                 Request::Hello(_) => 0,
                 Request::Have(_) => 1,
                 Request::Doing(_) => 22,
+                Request::News(_) => 26,
                 Request::Agent => 23,
                 Request::Ask(_) => 7,
             },
-            Message::Response(response) => match response {
+            Message::Response(response, _) => match response {
                 Response::Conflict { .. } => 16,
                 Response::Refused { .. } => 18,
                 Response::Feed { .. } => 17,
@@ -1123,6 +1241,7 @@ mod test {
                 Response::Hello(_) => 13,
                 Response::Grant { .. } => 8,
                 Response::Doing { .. } => 24,
+                Response::News { .. } => 27,
                 Response::Agent(_) => 25,
                 Response::Hits(_) => 21,
                 Response::Job(_) => 19,

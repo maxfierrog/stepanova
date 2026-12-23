@@ -964,10 +964,9 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `buffer.old`                   | a buffer that did not open, moved aside  |
 | `profile`                      | sealed `Profile`                         |
 | `profile.old`                  | a profile that did not open, moved aside |
-| `cursor`                       | the feed sequence pulled up to           |
+| `cursor`                       | how far the server's news was followed   |
 | `bond`                         | the server backed up to, and its token   |
 | `passcode`                     | the passcode asked for on waking         |
-| `served`                       | the identity of the server synced with   |
 | `deleting`                     | documents the server has yet to delete   |
 | `asking`                       | questions awaiting their answers         |
 | `cancelling`                   | questions to take back from the server   |
@@ -984,11 +983,15 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 - `reserve` holds nothing: it is removed when a checkpoint, an entry, a new
   document or a deletion finds the disk full, to be written in its room, and
   made again after a sweep. A store without one is whole.
-- `cursor` is two lines: the decimal `u64` sequence pulled up to, and the
-  decimal newest protocol the build that wrote it speaks. The sequence
-  is 0, and the feed read from the start, if either line is missing or does
-  not read, or a build of older protocols wrote it, which passed over the
-  items newer ones brought.
+- `cursor` is three lines: the hex `NewsID` of the last item of the server's
+  news taken in, that of the last item the server told of, each empty if
+  there is none, and the decimal newest protocol the build that wrote it
+  speaks. All the store believes the server holds rests on the second, which
+  is written before any of it (Hello, below). The first counts as empty, and
+  the news is read from the start, if a build of older protocols wrote it,
+  which passed over the items newer ones brought. A build before protocol 7
+  wrote a sequence instead, which reads as no item, and kept the server's
+  identity in a file `served`, which is ignored.
 - `bond` is three lines: the server's address, as a URL such as
   `https://10.11.99.2:7830` (`http://` only for a server typed so); the
   token it gave when the device was paired (Settings, Server), sent with
@@ -1000,37 +1003,33 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   `core::pairing::Secret` makes of the four digits with the salt in the
   place of a certificate's fingerprint. There is none until one is set. A
   file that is not that stops the app before it takes over the screen.
-- `served` holds the 16 bytes of the identity the server said in its last
-  hello. When a hello says another, the device counts nothing as
-  acknowledged (every `Refs.base` and `Meta.synced` cleared), sets
-  `cursor` to 0, writes the new identity, and pushes every document.
 - `deleting` holds one `DocID` per line, each line ending in a newline: a
   document is listed before its folder is removed, and dropped from the
   list once the server acknowledges its deletion. A pull never restores a
   document on the list.
-- `asking` holds one question per line, each line ending in a newline:
-  the session's `DocID`, the turn's `GlyphID` in decimal, the ticket's
-  hash, and the hash of the version it was sent from, separated by single
-  spaces (`session::Asked`); a line that does not parse is skipped. `cancelling` holds one ticket hash per
-  line. Both follow the journal: a record setting a session's turn
-  `Pending` lists it in `asking`; one setting it to anything else drops
-  it, and lists its ticket in `cancelling` unless the turn is now
-  `Answered`. Loading or restoring a session lists its pending turns
-  again, in case a list was not written; deleting it moves its questions
-  to `cancelling`. The lists are all the sync thread knows of questions:
-  each pass reads them, after its pushes, takes back every ticket in
-  `cancelling`, dropping it once the server took it back or had finished
-  with it, then asks every other question in `asking` from the version it
-  names, once the server holds that version (a `Have` naming it finds it
-  not missing), until its job ends. A question's figures fetched with its answer
-  are kept from sweeps, in memory, until it leaves `asking`.
+- `asking` holds one question per line, each line ending in a newline: the
+  session's `DocID`, the turn's `GlyphID` in decimal, the ticket's hash, and
+  the hash of the version it was sent from, separated by single spaces
+  (`session::Asked`); a line that does not parse is skipped. `cancelling` holds
+  one ticket hash per line. Both follow the journal: a record setting a
+  session's turn `Pending` lists it in `asking`; one setting it to anything
+  else drops it, and lists its ticket in `cancelling` unless the turn is now
+  `Answered`. Loading or restoring a session lists its pending turns again, in
+  case a list was not written; deleting it moves its questions to `cancelling`.
+  The lists are all the sync thread knows of questions: each pass reads them,
+  after its pushes, takes back every ticket in `cancelling`, dropping it once
+  the server took it back or had finished with it, then asks every other
+  question in `asking` from the version it names, once the server holds that
+  version (a `Have` naming it finds it not missing), until its job ends. A
+  question's figures fetched with its answer are kept from sweeps, in memory,
+  until it leaves `asking`.
 - `coverless` holds one `DocID` per line, each line ending in a newline.
   `covering` and `suspect` each hold one `DocID`, with no newline.
 
 ### Writes
 
 `FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `cursor`,
-`bond`, `passcode`, `served`, `deleting`, `asking`, `cancelling`,
+`bond`, `passcode`, `deleting`, `asking`, `cancelling`,
 `coverless`, `suspect` and `cover` are replaced whole: written to
 `<name>.tmp`, synced, renamed over the file, and the directory synced. The
 app writes `covering` in place and deletes it when done.
@@ -1218,6 +1217,7 @@ so is one with tables but no layout, from before there was one.
 | `feed`  | `seq`  | INTEGER, key    | autoincrement                      |
 |         | `doc`  | BLOB            | `DocID`                            |
 |         | `item` | BLOB            | `Item`, unsealed                   |
+|         | `name` | BLOB, unique    | `NewsID`, `raw 16`, random         |
 | `devices` | `device` | BLOB, key   | `DeviceID`, `raw 16`               |
 |         | `token` | BLOB           | `Hash` of the token it was granted |
 | `codes`   | `secret` | BLOB        | the pairing code's secret, `hash`  |
@@ -1230,16 +1230,21 @@ the token with every request;
 
 A stored `Card`, `Mint` or `Item` must decode with no bytes left over.
 
-Every write to a document's head, card or versions adds one `feed` row
-and changes one table in one transaction; the row's `seq` is the write's
-sequence. `jobs`, `usage` and `costs` are not fed: a device asks for a job's state
-under its ticket, and each attempt at an answer, whether it comes or not,
-adds its tokens to its day's and tier's row, as the API counted them
-(input, cache writes and reads, and output), and what they cost, by the
-prices in `crates/server/src/prices.rs`, to its row of `costs`. Claude
-Code's are added at each of its requests to the model. A job recorded as running
-when the server starts is started again when it is next asked for, up to
-two starts in all (`TRIES` in `crates/server/src/jobs.rs`); then it fails.
+Every write to a document's head, card or versions adds one `feed` row and
+changes one table in one transaction, and a document the server adds itself
+gets its head and its card in one; the row's `seq` is the write's sequence. The
+feed is the server's news: rows are only ever added to it. A row's `name` tells
+it from any other server's, and from those the same server writes after it is
+put back to a time before it; rows written before protocol 7, which have none,
+are given one when the server opens its tables. `jobs`, `usage` and `costs` are
+not fed: a device asks for a job's state under its ticket, and each attempt at
+an answer, whether it comes or not, adds its tokens to its day's and tier's
+row, as the API counted them (input, cache writes and reads, and output), and
+what they cost, by the prices in `crates/server/src/prices.rs`, to its row of
+`costs`. Claude Code's are added at each of its requests to the model. A job
+recorded as running when the server starts is started again when it is next
+asked for, up to two starts in all (`TRIES` in `crates/server/src/jobs.rs`);
+then it fails.
 
 `words` is an FTS5 table (tokenizer `unicode61 remove_diacritics 2`) of
 what documents say, never their ink: a row for each reply, its plain
@@ -1328,7 +1333,9 @@ The routes are `wire::MESSAGES` and `wire::OBJECTS`.
 | --------- | ----------------------- | --------------------------- |
 | direction | `uint`                  | 0 request, 1 response       |
 | payload   | `Request` or `Response` |                             |
-| ext       | `ext`                   | no defined tags; dropped    |
+| ext       | `ext`                   | tag 2, in a response to a   |
+|           |                         | paired device: the last     |
+|           |                         | item of the news, `raw 16`  |
 
 Any other direction is `Range`. Requests, responses and items have no map
 of their own. Every tag below is a `uint`; any other is `Range`.
@@ -1352,6 +1359,7 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 14  | `Pair`   | device `raw 16`, proof `hash`                      |
 | 15  | `Doing`  | ticket `hash`                                      |
 | 16  | `Agent`  |                                                    |
+| 17  | `News`   | has after `bool`, after `raw 16` if has            |
 
 In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
@@ -1409,6 +1417,8 @@ token. It is protocol 4.
 | 11  | `Grant`    | token `str`, proof `hash`                   |
 | 12  | `Doing`    | seconds `uint`, step `str`                  |
 | 13  | `Agent`    | has `bool`, `AgentState` if has             |
+| 14  | `News`     | `[bytes]`, each an `Item`; has last `bool`, |
+|     |            | last `raw 16` if has                        |
 
 `Doing` is how long ago the server took the question, and the step it is on
 in a few words, such as "Comparing the two papers": 0 and empty if no such
@@ -1428,10 +1438,10 @@ Any other value reads as `Later`.
 
 ### Item
 
-A feed frames each item with its length. An item whose tag this build
+The news frames each item with its length. An item whose tag this build
 does not know is skipped. One it knows must fill its frame exactly: one
 that does not, as a newer build's may not, is passed over and counted, and
-the device leaves its cursor before it, to read it again once updated.
+the device does not count it as taken in, to read it again once updated.
 
 | Tag | Item      | Fields after the tag           |
 | --- | --------- | ------------------------------ |
@@ -1526,30 +1536,40 @@ names the question as the model read it (Server store, Contexts).
 | ext     | `ext`                | tag 2: the build's version;    |
 |         |                      | tag 4: a server's feed's last  |
 |         |                      | sequence, `u64`, little-endian |
+|         |                      | tag 6: an item of the server's |
+|         |                      | news, `raw 16`                 |
 
 The version (tag 2, UTF-8, such as `0.1.0`) is the saying build's; it is
 not critical, so a build that does not know it drops it, and a hello
 without it reads as saying none. The device shows the server's under
-Settings, Server. A server says its feed's last sequence (tag 4, not
-critical either). One below the device's cursor means that the server was
-put back to an earlier state, as from a backup: the device then counts
-nothing as acknowledged, reads the feed from the start and pushes every
-document, as it does for a server with a new identity.
+Settings, Server.
 
-`wire::PROTOCOL` is (3, 6). Its newest protocol is bumped with each new
-request, response, item or refusal, and a side sends one only if the protocol
-both speak has it. Protocol 6 added no message but the `Work` in a `Card`,
-which older builds drop: a device that comes to speak it reads the feed again
-from the start, and so has what it dropped. Protocol 3 paired by a code sent,
-and protocol 4 replaced it with one proved (`Pair`, `Grant`; response tags 9
-and 10 are not used again). The server's device id is its identity: 16 random
-bytes it makes the first time it opens its directory and keeps there in a
-file `id`. Two hellos agree on the highest protocol in both ranges, if any;
-the device stops when there is none. The device keeps the protocol agreed for
-the requests that follow, and refuses itself, before sending, any request
-newer than it (`Request::since`), telling the person the server is too old
-for it. Every exchange starts with a hello, a pass's and each query's
-(pairing, a search, the tiers) alike.
+A device says the last item of the server's news it was told of (tag 6): by
+an answer, each of which names the last item as it is given (Message, tag 2),
+or by the news it read. The server says the same item back if its news holds
+it. News is only ever added to, so a server that does holds all it ever told
+the device it had taken. If it does not, it is another server, or the same put
+back to an earlier state, as from a backup, however far it went on since: the
+device then counts nothing as acknowledged, reads the news from the start and
+pushes every document. It does so too if it was told of none. A server says
+its feed's last sequence (tag 4) for devices that speak no protocol newer than
+6, which compare it with their own.
+
+`wire::PROTOCOL` is (3, 7), and the device speaks none older than 7 (`LEAST` in
+`crates/device/src/sync.rs`), the first whose news has names. Its newest
+protocol is bumped with each new request, response, item or refusal, and a side
+sends one only if the protocol both speak has it. Protocol 6 added no message
+but the `Work` in a `Card`, which older builds drop: a device that comes to
+speak it reads the feed again from the start, and so has what it dropped.
+Protocol 3 paired by a code sent, and protocol 4 replaced it with one proved
+(`Pair`, `Grant`; response tags 9 and 10 are not used again). The server's
+device id is its identity: 16 random bytes it makes the first time it opens its
+directory and keeps there in a file `id`. Two hellos agree on the highest
+protocol in both ranges, if any; the device stops when there is none. The
+device keeps the protocol agreed for the requests that follow, and refuses
+itself, before sending, any request newer than it (`Request::since`), telling
+the person the server is too old for it. Every exchange starts with a hello, a
+pass's and each query's (pairing, a search, the tiers) alike.
 
 ### Exchanges
 
@@ -1559,13 +1579,12 @@ Each device pass starts with `Hello`. Then, per command:
   object; `Commit` if the base is not the head; `Card` with the changed
   fields, if any; then `Mint` for each version not yet sent, in order;
 - delete: `Delete`;
-- pull: `Feed`; then `GET` of each object the device lacks: a checkpoint
+- pull: `News`; then `GET` of each object the device lacks: a checkpoint
   counts as held only with its tree and the files that names. They are
   stored with each checkpoint after all it names. A new document whose
   latest checkpoint cannot be had whole, or read, is entered with `HOME` 2:
   its content on the server alone, to come once wanted. A pass that pushed
-  or deleted anything ends with a pull, so that the cursor stands at the
-  feed's end;
+  or deleted anything ends with a pull;
 - documents on the server alone, in every pass: `Have` with the latest
   checkpoint and the versions of each, or, if its content is still on the
   device, with all they name; `PUT` of what the server lacks of that; and
@@ -1573,17 +1592,19 @@ Each device pass starts with `Hello`. Then, per command:
 
 A command refused `Later`, or answered with a status from 500 on, is kept
 and tried again, the gap doubling up to 15 minutes, while the pass goes on
-with the others; a pull that could not take a document for now leaves the
-cursor where it was. A lost connection, `Allowed` and 507 end the pass.
+with the others; a pull that could not take a document for now is not
+counted as taken in. A lost connection, `Allowed` and 507 end the pass.
 
 The server answers:
 
 | Request  | Response                                                  |
 | -------- | --------------------------------------------------------- |
-| `Hello`  | `Hello`, its own                                          |
+| `Hello`  | `Hello`, its own, naming the item heard if it holds it    |
 | `Have`   | `Missing`, the hashes it does not hold                    |
 | `Commit` | `Ack`, `Conflict` or `Refused`, below                     |
 | `Feed`   | `Feed`: items after `since`, oldest first                 |
+| `News`   | `News`: items after the one named, or all, oldest first;  |
+|          | `Refused`, `Later`, if the news does not hold that one    |
 | `Delete` | `Ack`                                                     |
 | `Card`   | `Ack`, or `Refused`, `Later`, if the document has no head |
 | `Mint`   | `Ack` or `Refused`, below                                 |
@@ -1604,9 +1625,10 @@ Any error is `Refused`, `Later`, with its message.
   checkpoint, and what the other device wrote would be replaced. The device
   answers `Conflict` by committing once more over the head it names, or
   over none.
-- `Feed`: of the rows after `since`, the latest of each document and item
-  tag, which says all that those before did. `next` is the sequence of the
-  last item, or `since` if there are none.
+- `Feed`, `News`: of the rows after `since`, the latest of each document and
+  item tag, which says all that those before did. `next` is the sequence of the
+  last item, or `since` if there are none; `last` is the name of the last row,
+  if there is any.
 - `Card`: the server's card takes the fields the bits name, or the whole
   card if it has none. `Ack` carries the new sequence, or the card's
   sequence if nothing changed.

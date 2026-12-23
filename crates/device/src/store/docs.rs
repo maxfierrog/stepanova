@@ -14,7 +14,7 @@
 //! - `docs/<doc>/journal/`: the edits since that checkpoint
 //! - `docs/<doc>/cover`: the preview of one whose content is on the server
 //! - `buffer` and `profile`: the selection buffer and the device's settings
-//! - `bond` and `cursor`: the server to back up to, and how far its feed
+//! - `bond` and `cursor`: the server to back up to, and how far its news
 //!   was pulled
 //! - `coverless`, `covering`, `suspect`: previews that stopped the app
 //!
@@ -42,6 +42,7 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::hash::NewsID;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
@@ -96,6 +97,7 @@ use crate::store::backup::Bond;
 use crate::store::backup::Kept;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
+use crate::store::backup::Trail;
 use crate::store::backup::discard;
 use crate::store::gc;
 use crate::store::gc::Known;
@@ -215,23 +217,20 @@ pub(crate) enum Task {
     /// server takes the deletion too, the document is listed as deleting,
     /// so no pull brings it back.
     Delete { doc: DocID },
-    /// Lists `doc` as deleted on the server too: it is deleting no longer.
-    Forget(DocID),
+    /// Lists a document as deleted on the server too, whose news then ended
+    /// with this item: it is deleting no longer.
+    Forget(DocID, NewsID),
     /// Lets go of the content of a document unloaded: the server was seen to
     /// hold all of it.
     Part(DocID),
     /// Has a document open at an older checkpoint: its latest does not
     /// read, and the server does not have it either.
     Lost(DocID),
-    /// Records that the server says it is `server`, answering on `reply`
-    /// whether it is not the server the device last synced with, or went
-    /// `back` to an earlier state: then nothing counts as acknowledged, and
-    /// the feed is read from the start.
-    Serve {
-        reply: Reply<bool>,
-        server: DeviceID,
-        back: bool,
-    },
+    /// Believes nothing of what the server holds any more, answering once
+    /// done: it is not the server the device last synced with, or it was
+    /// put back to an earlier state. Everything is pushed again, and the
+    /// news read from the start.
+    Doubt(Reply<()>),
     /// Replaces the device's profile.
     Profile(Profile),
     /// Keeps the passcode the tablet asks for, or that it asks for none.
@@ -248,10 +247,10 @@ pub(crate) enum Task {
     Waiting(Reply<usize>),
     /// Answers on the reply with those documents.
     Owed(Reply<Vec<DocID>>),
-    /// Answers on the reply with where backing up resumes: the sequence of
-    /// the feed pulled up to, and the documents deleted that the server has
-    /// yet to take as such.
-    Resume(Reply<(u64, Vec<DocID>)>),
+    /// Answers on the reply with where backing up resumes: how far the
+    /// server's news was followed, and the documents deleted that the server
+    /// has yet to take as such.
+    Resume(Reply<(Trail, Vec<DocID>)>),
     /// Reads a file stored for a document, such as a PDF, answering on
     /// `reply`.
     Media { reply: Reply<Mmap>, media: Hash },
@@ -294,9 +293,11 @@ pub(crate) enum Task {
         pulled: Pulled,
         doc: DocID,
     },
-    /// Records that the device has pulled the server's feed up to a
-    /// sequence.
-    Pulled(u64),
+    /// Records the last item the server told of, answering once done, before
+    /// anything of its news is taken in.
+    Hear { reply: Reply<()>, last: NewsID },
+    /// Records that the server's news was taken in up to an item.
+    Read(NewsID),
     /// Drops a question's ticket from those to take back: the server took
     /// it back, or had finished with it.
     Taken(Hash),
@@ -360,13 +361,16 @@ pub(crate) struct Minting {
 /// fetching, and therefore does not fetch; `loose`, how many checkpoints
 /// were replaced since the last sweep; `blocked`, the documents whose
 /// journal takes no more records, each with the last it refused; and
-/// `retrying`, when what is `unsaved` is next tried, and after what wait;
+/// `unkept`, the root files yet to be written, each with what it is to
+/// hold, or nothing if it is to go; `retrying`, when those and what is
+/// `unsaved` are next tried, and after what wait;
 /// and `parting`, the documents unloaded whose content is still here, until
 /// the server is seen to hold all of it.
 pub(crate) struct Store {
     pub(super) past: HashMap<DocID, HashSet<Sourced>>,
     pub(super) worn: HashMap<DocID, bool>,
     pub(super) journals: HashMap<DocID, Journal>,
+    pub(super) unkept: HashMap<&'static str, Option<Vec<u8>>>,
     pub(super) unsaved: HashMap<DocID, Unsaved>,
     pub(super) parting: HashSet<DocID>,
     blocked: HashMap<DocID, u64>,
@@ -439,6 +443,7 @@ impl Store {
             worn: HashMap::new(),
             holds: HashMap::new(),
             unsaved: HashMap::new(),
+            unkept: HashMap::new(),
             promised: Vec::new(),
             held: Vec::new(),
             known: Known::default(),
@@ -766,16 +771,14 @@ impl Store {
                 reply,
                 ticket,
             } => reply.send(self.hold(ticket, &objects)),
-            Task::Forget(doc) => self.roomy(|store| store.deleting(doc, false)),
+            Task::Forget(doc, heard) => {
+                self.roomy(|store| store.forget(doc, heard))
+            },
             Task::Lost(doc) => {
                 self.worn.insert(doc, true);
                 Ok(())
             },
-            Task::Serve {
-                reply,
-                server,
-                back,
-            } => reply.send(self.serve(server, back)),
+            Task::Doubt(reply) => reply.send(self.doubt()),
             Task::Entry { doc, changes } => {
                 self.roomy(|store| store.change(doc, &changes))
             },
@@ -807,11 +810,12 @@ impl Store {
                 let read = file.and_then(|f| map(&f));
                 reply.send(read.with_context(|| format!("media {media}")))
             },
-            Task::Profile(profile) => {
-                let path = self.root.join("profile");
-                sealed(&profile).and_then(|bytes| Ok(replace(&path, &bytes)?))
+            Task::Profile(profile) => sealed(&profile)
+                .and_then(|bytes| self.keep("profile", Some(bytes))),
+            Task::Passcode(code) => {
+                let text = code.map(|code| code.text().into());
+                self.keep(PASSCODE, text)
             },
-            Task::Passcode(code) => self.roomy(|store| store.lock(code)),
             Task::Outbox { reply, doc } => reply.send(self.outbox(doc)),
             Task::Pushed { acked, doc } => self.pushed(doc, acked),
             Task::Footprint(reply) => reply.send(self.footprint()),
@@ -823,11 +827,14 @@ impl Store {
                 self.promised.clear();
                 reply.send(taken)
             },
-            Task::Pulled(next) => self.advance(next),
+            Task::Hear { reply, last } => {
+                reply.send(self.roomy(|store| store.hear(last)))
+            },
+            Task::Read(last) => self.read(last),
             Task::Buffer(buffer) => {
                 self.held = named(&buffer);
-                let path = self.root.join("buffer");
-                sealed(&buffer).and_then(|bytes| Ok(replace(&path, &bytes)?))
+                sealed(&buffer)
+                    .and_then(|bytes| self.keep("buffer", Some(bytes)))
             },
             Task::Put { reply, bytes } => {
                 let put = self.objects.put(&bytes);
@@ -1295,16 +1302,6 @@ impl Store {
             &self.dir(doc).join(META),
             &sealed(meta)?,
         )?)
-    }
-
-    /// Keeps `code` as the passcode the tablet asks for, or none.
-    fn lock(&self, code: Option<Passcode>) -> Result<()> {
-        let path = self.root.join(PASSCODE);
-        let Some(code) = code else {
-            fs::remove_file(&path)?;
-            return Ok(File::open(&self.root)?.sync_all()?);
-        };
-        Ok(replace(&path, code.text().as_bytes())?)
     }
 
     /// The root file `name`, sealed, as kept, or the default if there is
@@ -1908,12 +1905,33 @@ mod test {
     fn a_feed_read_by_a_build_of_older_protocols_is_read_again() {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        assert_eq!(store.cursor(), 0);
-        store.advance(5).unwrap();
-        assert_eq!(store.cursor(), 5);
-        let older = format!("5\n{}\n", PROTOCOL.1 - 1);
-        fs::write(dir.path().join("cursor"), older).unwrap();
-        assert_eq!(store.cursor(), 0);
+        assert_eq!(store.trail(), Trail::default());
+        let [one, two] = [1, 2].map(|n| NewsID::new([n; 16]));
+        store.hear(two).unwrap();
+        store.read(one).unwrap();
+        let trail = Trail {
+            heard: Some(two),
+            read: Some(one),
+        };
+        assert_eq!(store.trail(), trail);
+        let path = dir.path().join("cursor");
+        let older = format!("{one}\n{two}\n{}\n", PROTOCOL.1 - 1);
+        fs::write(&path, older).unwrap();
+        let again = Trail {
+            read: None,
+            ..trail
+        };
+        assert_eq!(
+            store.trail(),
+            again,
+            "but what was heard still holds"
+        );
+        fs::write(&path, "5\n6\n").unwrap();
+        assert_eq!(
+            store.trail(),
+            Trail::default(),
+            "nor has it names"
+        );
     }
 
     #[test]
@@ -2473,6 +2491,7 @@ mod test {
             .expect("something to push");
         let mints = outbox.sent + outbox.mints.len() as u32;
         let acked = Acked {
+            heard: Some(NewsID::new([1; 16])),
             card: outbox.card.map(|(card, _)| card),
             head: Some(outbox.head),
             mints,
@@ -3620,6 +3639,46 @@ mod test {
         ]
         .iter()
         .for_each(|said| assert!(format.contains(said), "{said}"));
+    }
+
+    #[test]
+    fn settings_that_cannot_be_saved_are_saved_once_they_can_be() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let set = |clock| {
+            let mut profile = Profile::default();
+            profile.settings.clock = clock;
+            Task::Profile(profile)
+        };
+        let clock = |store: &Store| {
+            store
+                .profile()
+                .unwrap()
+                .settings
+                .clock
+        };
+        let mode = |m| {
+            fs::set_permissions(dir.path(), Permissions::from_mode(m)).unwrap()
+        };
+        store.task(set(Clock::Full));
+        mode(0o500);
+        store.task(set(Clock::Half));
+        let code = Some(Passcode::new("0417"));
+        store.task(Task::Passcode(code));
+        assert_eq!(clock(&store), Clock::Full, "there is no room");
+        store.retry();
+        assert!(store.retrying.is_some(), "it is tried again");
+        mode(0o700);
+        store.retry();
+        assert_eq!(clock(&store), Clock::Half);
+        assert_eq!(store.passcode().unwrap(), code);
+        assert!(store.retrying.is_none(), "and then no more");
+        mode(0o500);
+        store.task(set(Clock::Full));
+        mode(0o700);
+        store.task(set(Clock::Half));
+        store.retry();
+        assert_eq!(clock(&store), Clock::Half, "the latest alone");
     }
 
     #[test]

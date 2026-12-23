@@ -106,9 +106,8 @@ pub(crate) fn file(
     };
     let head = objects.put(&seal(&head))?;
     let doc = DocID::new(random()?);
-    db.set(doc, head)?;
     let card = Meta::new(title.to_owned(), stamp()).card();
-    db.carded(doc, Card { work, ..card })?;
+    db.add(doc, head, Card { work, ..card })?;
     Ok((doc, head))
 }
 

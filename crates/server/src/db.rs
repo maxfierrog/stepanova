@@ -1,12 +1,13 @@
 //! # DB Module
 //!
-//! The server's tables, in SQLite with a write-ahead log and full syncs, so
-//! a write is durable before it is acknowledged. Each document has one head,
-//! one card, and its versions in order; each question asked, its job. Every
-//! change to any of them is a row of the feed, numbered in the order the
-//! server took it, which devices read from wherever they left off. A change
-//! and its feed row are written as one step. Apart from them, what each
-//! tier cost, in tokens and in money, is counted by day, unfed.
+//! The server's tables, in SQLite with a write-ahead log and full syncs, so a
+//! write is durable before it is acknowledged. Each document has one head, one
+//! card, and its versions in order; each question asked, its job. Every change
+//! to any of them is a row of the feed, the server's news, numbered in the
+//! order the server took it and named at random, which devices read from
+//! wherever they left off. A change and its feed row are written as one step.
+//! Apart from them, what each tier cost, in tokens and in money, is counted by
+//! day, unfed.
 
 use std::path::Path;
 
@@ -22,6 +23,7 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::hash::NewsID;
 use stepanova_core::meta::Card;
 use stepanova_core::session::Tier;
 use stepanova_core::version::Mint;
@@ -93,7 +95,8 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS feed (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         doc BLOB NOT NULL,
-        item BLOB NOT NULL
+        item BLOB NOT NULL,
+        name BLOB
     );
     CREATE TABLE IF NOT EXISTS devices (
         device BLOB PRIMARY KEY,
@@ -103,6 +106,16 @@ const SCHEMA: &str = "
         secret BLOB NOT NULL,
         until INTEGER NOT NULL
     );
+";
+
+/// Whether the rows of the feed have names: servers before protocol 7 gave
+/// them none.
+const NAMED: &str =
+    "SELECT count(*) FROM pragma_table_info('feed') WHERE name = 'name'";
+/// Names the rows of the feed that have no name, each at random.
+const NAMING: &str = "
+    CREATE UNIQUE INDEX IF NOT EXISTS named ON feed (name);
+    UPDATE feed SET name = randomblob(16) WHERE name IS NULL;
 ";
 
 /* API STRUCTURES */
@@ -132,6 +145,11 @@ impl Db {
             bail!("The tables are from before servers told their layout.");
         }
         sql.execute_batch(SCHEMA)?;
+        let named: i64 = sql.query_row(NAMED, [], |row| row.get(0))?;
+        if named == 0 {
+            sql.execute_batch("ALTER TABLE feed ADD COLUMN name BLOB")?;
+        }
+        sql.execute_batch(NAMING)?;
         sql.pragma_update(None, "user_version", LAYOUT)?;
         Ok(Db { sql })
     }
@@ -184,27 +202,24 @@ impl Db {
     /// Makes `head` the head of `doc`. Returns the feed sequence.
     pub fn set(&mut self, doc: DocID, head: Hash) -> Result<u64> {
         let step = self.sql.transaction()?;
-        let seq = record(&step, doc, &Item::Head { doc, head })?;
-        step.execute(
-            "INSERT INTO docs (doc, head, seq) VALUES (?1, ?2, ?3)
-             ON CONFLICT (doc) DO UPDATE SET head = ?2, seq = ?3",
-            params![doc.bytes(), head.bytes(), seq],
-        )?;
+        let seq = headed(&step, doc, head)?;
         step.commit()?;
         Ok(seq)
+    }
+
+    /// Adds `doc`, with its first head and its card, both or neither.
+    pub fn add(&mut self, doc: DocID, head: Hash, card: Card) -> Result<()> {
+        let step = self.sql.transaction()?;
+        headed(&step, doc, head)?;
+        entered(&step, doc, card)?;
+        step.commit()?;
+        Ok(())
     }
 
     /// Makes `card` the card of `doc`. Returns the feed sequence.
     pub fn carded(&mut self, doc: DocID, card: Card) -> Result<u64> {
         let step = self.sql.transaction()?;
-        let bytes = bytes(&card);
-        let card = Box::new(card);
-        let seq = record(&step, doc, &Item::Card { card, doc })?;
-        step.execute(
-            "INSERT INTO cards (doc, card, seq) VALUES (?1, ?2, ?3)
-             ON CONFLICT (doc) DO UPDATE SET card = ?2, seq = ?3",
-            params![doc.bytes(), bytes, seq],
-        )?;
+        let seq = entered(&step, doc, card)?;
         step.commit()?;
         Ok(seq)
     }
@@ -568,13 +583,61 @@ impl Db {
             .optional()?
             .unwrap_or_default())
     }
+
+    /// The name of the last row of the feed, if it has any.
+    pub fn last(&self) -> Result<Option<NewsID>> {
+        let last = self.sql.query_row(
+            "SELECT name FROM feed ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        );
+        Ok(last
+            .optional()?
+            .flatten()
+            .map(NewsID::new))
+    }
+
+    /// The sequence of the feed's row named `name`, if it has one.
+    pub fn named(&self, name: NewsID) -> Result<Option<u64>> {
+        let seq = self.sql.query_row(
+            "SELECT seq FROM feed WHERE name = ?1",
+            [name.bytes()],
+            |row| row.get(0),
+        );
+        Ok(seq.optional()?)
+    }
+}
+
+/// Makes `head` the head of `doc` within `step`. Returns the feed sequence.
+fn headed(step: &Transaction<'_>, doc: DocID, head: Hash) -> Result<u64> {
+    let seq = record(step, doc, &Item::Head { doc, head })?;
+    step.execute(
+        "INSERT INTO docs (doc, head, seq) VALUES (?1, ?2, ?3)
+         ON CONFLICT (doc) DO UPDATE SET head = ?2, seq = ?3",
+        params![doc.bytes(), head.bytes(), seq],
+    )?;
+    Ok(seq)
+}
+
+/// Makes `card` the card of `doc` within `step`. Returns the feed sequence.
+fn entered(step: &Transaction<'_>, doc: DocID, card: Card) -> Result<u64> {
+    let bytes = bytes(&card);
+    let card = Box::new(card);
+    let seq = record(step, doc, &Item::Card { card, doc })?;
+    step.execute(
+        "INSERT INTO cards (doc, card, seq) VALUES (?1, ?2, ?3)
+         ON CONFLICT (doc) DO UPDATE SET card = ?2, seq = ?3",
+        params![doc.bytes(), bytes, seq],
+    )?;
+    Ok(seq)
 }
 
 /// Adds `item`, about `doc`, to the feed within `step`. Returns its
 /// sequence.
 fn record(step: &Transaction<'_>, doc: DocID, item: &Item) -> Result<u64> {
     step.execute(
-        "INSERT INTO feed (doc, item) VALUES (?1, ?2)",
+        "INSERT INTO feed (doc, item, name)
+         VALUES (?1, ?2, randomblob(16))",
         params![doc.bytes(), bytes(item)],
     )?;
     Ok(step.last_insert_rowid() as u64)
@@ -607,6 +670,34 @@ mod test {
             .pragma_update(None, "user_version", LAYOUT + 1)
             .unwrap();
         assert!(Db::open(&path).is_err());
+    }
+
+    #[test]
+    fn rows_from_before_names_are_named_once() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(TABLES);
+        let (doc, head) = (DocID::new([1; 16]), Hash::of(b"head"));
+        let mut db = Db::open(&path).unwrap();
+        db.set(doc, head).unwrap();
+        db.sql
+            .execute_batch(
+                "DROP INDEX named; ALTER TABLE feed DROP COLUMN name;",
+            )
+            .unwrap();
+        drop(db);
+        let mut db = Db::open(&path).unwrap();
+        let first = db.last().unwrap().expect("named");
+        db.set(doc, head).unwrap();
+        let second = db.last().unwrap().unwrap();
+        assert_ne!(first, second);
+        let db = Db::open(&path).unwrap();
+        let seqs = [first, second].map(|name| db.named(name).unwrap());
+        assert_eq!(seqs, [Some(1), Some(2)], "and keep their names");
+        assert_eq!(
+            db.named(NewsID::new([0; 16]))
+                .unwrap(),
+            None
+        );
     }
 
     #[test]

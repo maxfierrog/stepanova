@@ -202,9 +202,8 @@ async fn answer(
             let Ok(Message::Request(request)) = open::<Message>(&body) else {
                 return Err(StatusCode::BAD_REQUEST);
             };
-            let response =
-                working(move || service.serve(request, known)).await?;
-            Ok((StatusCode::OK, seal(&Message::Response(response))))
+            let answer = working(move || service.reply(request, known)).await?;
+            Ok((StatusCode::OK, seal(&answer)))
         },
         (_, Some(_)) if !known => Err(StatusCode::UNAUTHORIZED),
         (Method::GET, Some(hash)) => {

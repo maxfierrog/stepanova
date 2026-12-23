@@ -12,9 +12,9 @@ use stepanova_core::codec::open;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Tree;
-use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::hash::NewsID;
 use stepanova_core::link::Link;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Home;
@@ -47,7 +47,6 @@ use crate::store::docs::Store;
 const UNTITLED: &str = "Untitled";
 const DELETING: &str = "deleting";
 const CURSOR: &str = "cursor";
-const SERVED: &str = "served";
 /// The file naming the server backed up to, and the token it gave.
 const BOND: &str = "bond";
 
@@ -67,10 +66,23 @@ pub(crate) struct Outbox {
     pub(crate) sent: u32,
 }
 
+/// How far the device follows the server's news: the last item it took in,
+/// and the last it was told of. All it believes the server holds rests on
+/// that one: a server whose news holds it holds all of that, and one whose
+/// news does not, being another, or put back to an earlier state, is
+/// believed to hold nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Trail {
+    pub(crate) heard: Option<NewsID>,
+    pub(crate) read: Option<NewsID>,
+}
+
 /// What the server took of a push: its new head, the card it now holds,
-/// and how many of the document's versions it now holds, in all.
+/// how many of the document's versions it now holds, in all, and the last
+/// item of its news once it did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Acked {
+    pub(crate) heard: Option<NewsID>,
     pub(crate) card: Option<Card>,
     pub(crate) head: Option<Hash>,
     pub(crate) mints: u32,
@@ -128,10 +140,35 @@ impl Bond {
 }
 
 impl Store {
-    /// Records that the server's feed was pulled up to sequence `next`, by
-    /// a build that speaks up to the newest protocol of this one.
-    pub(super) fn advance(&self, next: u64) -> Result<()> {
-        let text = format!("{next}\n{}\n", PROTOCOL.1);
+    /// Records that the server's news was taken in up to item `last`.
+    pub(super) fn read(&self, last: NewsID) -> Result<()> {
+        self.trace(Trail {
+            read: Some(last),
+            ..self.trail()
+        })
+    }
+
+    /// Records that the server told of item `last` of its news, before
+    /// anything it said by then is believed.
+    pub(super) fn hear(&self, last: NewsID) -> Result<()> {
+        let trail = self.trail();
+        if trail.heard == Some(last) {
+            return Ok(());
+        }
+        self.trace(Trail {
+            heard: Some(last),
+            ..trail
+        })
+    }
+
+    /// Records `trail`, as a build that speaks up to the newest protocol of
+    /// this one.
+    fn trace(&self, trail: Trail) -> Result<()> {
+        let [read, heard] = [trail.read, trail.heard].map(|item| {
+            item.map(|item| item.to_string())
+                .unwrap_or_default()
+        });
+        let text = format!("{read}\n{heard}\n{}\n", PROTOCOL.1);
         Ok(replace(&self.root.join(CURSOR), text.as_bytes())?)
     }
 
@@ -141,19 +178,22 @@ impl Store {
         self.told(DELETING, DocID::parse)
     }
 
-    /// The sequence of the server's feed the device has pulled up to: none,
-    /// so that it is read again, if a build that spoke only older protocols
-    /// did, which passed over the items newer ones brought.
-    pub(crate) fn cursor(&self) -> u64 {
+    /// How far the device follows the server's news: from the start again if
+    /// a build that spoke only older protocols read it, which passed over
+    /// the items newer ones brought.
+    pub(crate) fn trail(&self) -> Trail {
         let text =
             fs::read_to_string(self.root.join(CURSOR)).unwrap_or_default();
-        let mut lines = text
-            .lines()
-            .map(|line| line.trim().parse::<u64>().ok());
-        let next = lines.next().flatten();
-        let read = lines.next().flatten();
-        next.filter(|_| read >= Some(PROTOCOL.1.into()))
-            .unwrap_or_default()
+        let mut lines = text.lines().map(str::trim);
+        let [read, heard] =
+            [lines.next(), lines.next()].map(|line| NewsID::parse(line?));
+        let spoken = lines
+            .next()
+            .and_then(|line| line.parse().ok());
+        Trail {
+            read: read.filter(|_| spoken >= Some(PROTOCOL.1)),
+            heard,
+        }
     }
 
     /// The server the library backs up to, if one is set.
@@ -211,10 +251,10 @@ impl Store {
             .collect()
     }
 
-    /// Where backing up resumes: the sequence of the feed pulled up to,
+    /// Where backing up resumes: how far the server's news was followed,
     /// and the documents deleted that the server has yet to take as such.
-    pub(super) fn resume(&self) -> (u64, Vec<DocID>) {
-        (self.cursor(), self.pending())
+    pub(super) fn resume(&self) -> (Trail, Vec<DocID>) {
+        (self.trail(), self.pending())
     }
 
     /// Keeps `bond` as the server backed up to, in place of any before.
@@ -346,6 +386,13 @@ impl Store {
         Ok(Some(meta))
     }
 
+    /// Records that the server, whose news then ended with item `heard`,
+    /// took the deletion of `doc`.
+    pub(super) fn forget(&self, doc: DocID, heard: NewsID) -> Result<()> {
+        self.hear(heard)?;
+        self.deleting(doc, false)
+    }
+
     /// Lists `doc` as deleting, or not, durably.
     pub(super) fn deleting(&self, doc: DocID, listed: bool) -> Result<()> {
         let mut docs = self.listed(DELETING, DocID::parse)?;
@@ -356,25 +403,12 @@ impl Store {
         self.list(DELETING, &docs)
     }
 
-    /// Records `server` as the server the device syncs with. If it is a
-    /// new one, or went `back` to an earlier state, nothing counts as
-    /// acknowledged any more, what was parting stays on the tablet, and the
-    /// feed is read from the start. Returns
-    /// whether that is so. A document whose refs hold nothing that reads is
-    /// passed over, as nothing in them counts as acknowledged either.
-    pub(super) fn serve(
-        &mut self,
-        server: DeviceID,
-        back: bool,
-    ) -> Result<bool> {
-        let path = self.root.join(SERVED);
-        let known = match fs::read(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => false,
-            read => read? == server.bytes(),
-        };
-        if known && !back {
-            return Ok(false);
-        }
+    /// Believes nothing of what the server holds any more: nothing counts as
+    /// acknowledged, what was parting stays on the tablet, and the news is
+    /// to be read from the start. A document whose refs hold nothing that
+    /// reads is passed over, as nothing in them counts as acknowledged
+    /// either.
+    pub(super) fn doubt(&mut self) -> Result<()> {
         self.stay();
         self.catalog()
             .into_iter()
@@ -384,9 +418,7 @@ impl Store {
                     .map_or_else(|e| e.is::<io::Error>(), |_| true)
             })
             .try_for_each(|doc| self.unsynced(doc))?;
-        replace(&self.root.join(CURSOR), b"0")?;
-        replace(&path, server.bytes())?;
-        Ok(true)
+        self.trace(Trail::default())
     }
 
     /// Makes nothing of `doc` count as acknowledged by the server.
@@ -513,8 +545,13 @@ impl Store {
     }
 
     /// Records what the server took of a push of `doc`: its new base, and
-    /// the card and versions it now holds.
+    /// the card and versions it now holds; or nothing, for all of it to be
+    /// pushed again, if it named no item of its news to know it by.
     pub(super) fn pushed(&self, doc: DocID, acked: Acked) -> Result<()> {
+        let Some(heard) = acked.heard else {
+            return Ok(());
+        };
+        self.hear(heard)?;
         if let Some(head) = acked.head {
             let refs = Refs {
                 base: Some(head),

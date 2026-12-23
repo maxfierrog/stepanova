@@ -79,6 +79,7 @@ use stepanova_core::version::Mint;
 use stepanova_core::version::Semver;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Hello;
+use stepanova_core::wire::Message;
 use stepanova_core::wire::NOT_PAIRED;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
@@ -107,6 +108,9 @@ pub const DAILY: u64 = 5_000_000;
 /// Why a checkpoint does not take the place of the one held: that may hold
 /// what this one lacks.
 const FORKED: &str = "Another device changed it since; this copy lacks that.";
+/// Why the news is not told from an item: the server was put back to a time
+/// before it since the device said hello.
+const FORGOTTEN: &str = "The server's news does not hold that.";
 /// How long the server waits, as it ends, for what answers questions to.
 const ENDING: Duration = Duration::from_secs(10);
 const STEP: Duration = Duration::from_millis(50);
@@ -247,6 +251,20 @@ impl Service {
         }
     }
 
+    /// The answer to `request`, as [`Service::serve`] makes it, as it is
+    /// sent: a device paired is told the last item of the news too, read once
+    /// the answer is made, so that a server whose news holds it did all the
+    /// answer says.
+    pub(crate) fn reply(
+        self: &Arc<Self>,
+        request: Request,
+        known: bool,
+    ) -> Message {
+        let response = self.serve(request, known);
+        let last = known.then(|| self.tables().last().ok());
+        Message::Response(response, last.flatten().flatten())
+    }
+
     /// Answers `request` from a device, paired with the server if `known`:
     /// a stranger's only if it is a hello or a pairing.
     pub(crate) fn serve(
@@ -340,7 +358,11 @@ impl Service {
         }
         let mut db = self.tables();
         Ok(match request {
-            Request::Hello(_) => Response::Hello(Hello {
+            Request::Hello(theirs) => Response::Hello(Hello {
+                heard: match theirs.heard {
+                    Some(heard) => db.named(heard)?.map(|_| heard),
+                    None => None,
+                },
                 tail: Some(db.tail()?),
                 ..self.hello()
             }),
@@ -377,6 +399,20 @@ impl Service {
                 Response::Feed {
                     items: items.into(),
                     next,
+                }
+            },
+            Request::News(after) => {
+                let since = match after {
+                    Some(name) => db.named(name)?,
+                    None => Some(0),
+                };
+                let Some(since) = since else {
+                    return Ok(Response::refused(Again::Later, FORGOTTEN));
+                };
+                let (items, _) = db.feed(since)?;
+                Response::News {
+                    items: items.into(),
+                    last: db.last()?,
                 }
             },
             Request::Delete(doc) => Response::Ack {

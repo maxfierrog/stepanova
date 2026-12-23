@@ -549,7 +549,8 @@ impl Drop for Run {
 /* Utilities for Said */
 
 impl Said {
-    /// Takes in `line` of what the program says, `job` told what it does.
+    /// Takes in `line` of what the program says, `job` told what it does:
+    /// what it did last, while it thinks what to do next.
     fn hear(&mut self, line: &str, job: &Job) {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             return;
@@ -578,7 +579,7 @@ impl Said {
                 });
             },
             Some("result") => self.result = Some(event),
-            Some("user" | "system") => job.does("thinking"),
+            Some("system") => job.does("thinking"),
             _ => {},
         }
     }

@@ -1997,6 +1997,8 @@ mod test {
     use stepanova_core::profile::Hand;
     use stepanova_core::profile::Open;
     use stepanova_core::profile::Size;
+    use stepanova_core::richtext::Block;
+    use stepanova_core::richtext::Inline;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Tier;
     use stepanova_core::shelves::Filter;
@@ -3664,6 +3666,57 @@ mod test {
             1,
             "no stray turn"
         );
+    }
+
+    /// An app on a real store, a session on view whose answer leads to a
+    /// note, and that note.
+    fn answered() -> (TempDir, App, DocID) {
+        let (dir, mut app) = written();
+        let note = app.desk.doc().unwrap();
+        app.session();
+        act(&mut app, Report::Link(Reach::Up));
+        act(&mut app, Report::Stroke(1, line(500)));
+        tap(&mut app, panels::Id::Prompt);
+        let listed = fs::read_to_string(dir.path().join("asking")).unwrap();
+        let asked = Asked::parse(listed.trim()).unwrap();
+        let link = Inline::link(note, "On Rivers".into());
+        let said = [Inline::Text("See ".into()), link];
+        let answer = Answer {
+            reply: session::Reply {
+                blocks: vec![Block::Para(said.into())],
+                source: "See On Rivers.".into(),
+            },
+            label: "Sonnet 5.6 · balanced · medium".into(),
+            context: Hash::of(b"context"),
+        };
+        let done = Report::Answered(asked, JobState::Done(answer));
+        act(&mut app, done);
+        (dir, app, note)
+    }
+
+    #[test]
+    fn words_of_an_answer_lead_to_a_document_and_back() {
+        let (_dir, mut app, note) = answered();
+        let session = app.desk.doc();
+        tap(&mut app, desk::Id::Lead(note));
+        assert_eq!(app.desk.doc(), Some(note));
+        tap(&mut app, desk::Id::Return);
+        assert_eq!(app.desk.doc(), session);
+    }
+
+    #[test]
+    fn a_document_an_answer_names_opens_once_the_tablet_has_it() {
+        let (_dir, mut app, note) = answered();
+        let session = app.desk.doc();
+        let meta = app.shelf.filed(note).unwrap();
+        app.shelf = Shelf::new(Vec::new());
+        tap(&mut app, desk::Id::Lead(note));
+        assert_eq!(app.desk.doc(), session, "it is not here yet");
+        assert!(shows(&app, awaited::Id::Stop));
+        act(&mut app, Report::Filed(note, Box::new(meta)));
+        assert_eq!(app.desk.doc(), Some(note));
+        assert!(!shows(&app, awaited::Id::Stop));
+        assert!(shows(&app, desk::Id::Return), "the way back");
     }
 
     #[test]

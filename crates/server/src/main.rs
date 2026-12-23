@@ -87,10 +87,10 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:7830")]
         address: SocketAddr,
         /// The model behind the strongest tier.
-        #[arg(long, default_value = "claude-opus-5-5")]
+        #[arg(long, default_value = "claude-opus-5-6")]
         strongest: String,
         /// The model behind the balanced tier.
-        #[arg(long, default_value = "claude-sonnet-5-5")]
+        #[arg(long, default_value = "claude-sonnet-5-6")]
         balanced: String,
         /// About how many tokens of a session a question reads at most: the
         /// earliest turns are left out past it.
@@ -101,6 +101,10 @@ enum Command {
         /// questions in a session come minutes apart.
         #[arg(long)]
         long_cache: bool,
+        /// Where the models answer, if not at Anthropic's own address: such
+        /// as a proxy. The key is sent there.
+        #[arg(long)]
+        api: Option<String>,
         /// The model behind the fast tier.
         #[arg(long, default_value = "claude-haiku-5-5")]
         fast: String,
@@ -236,6 +240,7 @@ async fn main() -> Result<()> {
             agent,
             fast,
             open,
+            api,
             dir,
         } => {
             let daily = (daily_tokens > 0).then_some(daily_tokens);
@@ -271,6 +276,10 @@ async fn main() -> Result<()> {
                         turns: question_turns.max(turns),
                     };
                     let claude = Claude::new(key, models, long_cache)?;
+                    let claude = match api {
+                        Some(base) => claude.at(&base),
+                        None => claude,
+                    };
                     let how = (agent, limits, unconfined);
                     service.answering(Agent {
                         budget,

@@ -880,8 +880,6 @@ where
         .for_each(|((name, micros), y)| {
             let at = Area::sized(LEFT, y, 200, 36);
             widget::text(scene, pane, at, name, BODY, TEXT_PRIMARY);
-            let track = Area::sized(LEFT + 224, y + 7, TRACK, 22);
-            scene.push(pane, track, Look::fill(FILL_EMPTY, 11.0));
             let width = (TRACK as u64 * micros / most) as i32;
             if micros > 0 {
                 let bar = Area::sized(LEFT + 224, y + 7, width.max(22), 22);

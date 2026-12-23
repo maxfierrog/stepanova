@@ -160,48 +160,6 @@
           "file": {
             "type": "string",
             "description": "The file's name, in your folder."
-          },
-          "authors": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Who wrote it, each by full name, in the work's order."
-          },
-          "date": {
-            "type": "string",
-            "description": "When the work first appeared, as 2017-06-12, 2017-06 or 1895: not when this file was made."
-          },
-          "publisher": {
-            "type": "string",
-            "description": "Who published it, or the journal, conference or archive it is in."
-          },
-          "edition": {
-            "type": "string",
-            "description": "Which edition or translation this file is, with its translator or editor and year, if there are others."
-          },
-          "language": {
-            "type": "string",
-            "description": "The language of this file, in English."
-          },
-          "id": {
-            "type": "string",
-            "description": "Its DOI, arXiv number, ISBN or the like, named: \"DOI 10.1000/182\"."
-          },
-          "source": {
-            "type": "string",
-            "description": "The address it was had from."
-          },
-          "about": {
-            "type": "string",
-            "description": "What it says, in two or three sentences of your own."
-          },
-          "tags": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "What it is about: three to six subjects, each a word or a few."
           }
         },
         "required": [
@@ -213,7 +171,8 @@
           "id",
           "about",
           "tags"
-        ]
+        ],
+        "also": "work"
       }
     },
     {
@@ -229,53 +188,12 @@
           "title": {
             "type": "string",
             "description": "What to call a session or a note that nobody named yet, which the library calls by the day it was made: what it is about, in two to six words. Any other title is the user's to change."
-          },
-          "authors": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Who wrote it, each by full name, in the work's order."
-          },
-          "date": {
-            "type": "string",
-            "description": "When the work first appeared, as 2017-06-12, 2017-06 or 1895: not when this file was made."
-          },
-          "publisher": {
-            "type": "string",
-            "description": "Who published it, or the journal, conference or archive it is in."
-          },
-          "edition": {
-            "type": "string",
-            "description": "Which edition or translation this file is, with its translator or editor and year, if there are others."
-          },
-          "language": {
-            "type": "string",
-            "description": "The language of this file, in English."
-          },
-          "id": {
-            "type": "string",
-            "description": "Its DOI, arXiv number, ISBN or the like, named: \"DOI 10.1000/182\"."
-          },
-          "source": {
-            "type": "string",
-            "description": "The address it was had from."
-          },
-          "about": {
-            "type": "string",
-            "description": "What it says, in two or three sentences of your own."
-          },
-          "tags": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "What it is about: three to six subjects, each a word or a few."
           }
         },
         "required": [
           "doc"
-        ]
+        ],
+        "also": "work"
       }
     },
     {
@@ -378,5 +296,87 @@
         "required": []
       }
     }
-  ]
+  ],
+  "work": {
+    "authors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Who wrote it, each by full name, in the work's order."
+    },
+    "date": {
+      "type": "string",
+      "description": "When the work first appeared, as 2017-06-12, 2017-06 or 1895: not when this file was made."
+    },
+    "publisher": {
+      "type": "string",
+      "description": "Who published it, or the journal, conference or archive it is in."
+    },
+    "edition": {
+      "type": "string",
+      "description": "Which edition or translation this file is, with its translator or editor and year, if there are others."
+    },
+    "language": {
+      "type": "string",
+      "description": "The language of this file, in English."
+    },
+    "id": {
+      "type": "string",
+      "description": "Its DOI, arXiv number, ISBN or the like, named: \"DOI 10.1000/182\"."
+    },
+    "source": {
+      "type": "string",
+      "description": "The address it was had from."
+    },
+    "about": {
+      "type": "string",
+      "description": "What it says, in two or three sentences of your own."
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What it is about: three to six subjects, each a word or a few."
+    }
+  },
+  "words": {
+    "text": {"type": "string"},
+    "button": {"type": "string"},
+    "switch": {"type": "string"},
+    "check": {"type": "string"},
+    "choice": {"type": "string"},
+    "slider": {"type": "string"},
+    "name": {"type": "string"},
+    "label": {"type": "string"},
+    "setting": {"type": "string"},
+    "doc": {"type": "string"},
+    "title": {"type": "string"},
+    "tag": {"type": "string"},
+    "show": {"type": "string"},
+    "sort": {"type": "string"},
+    "panels_of": {"type": "string"},
+    "preset": {"type": "string"},
+    "edge": {"type": "string"},
+    "job": {"type": "string"},
+    "words": {"type": "string"},
+    "model": {"type": "string"},
+    "effort": {"type": "string"},
+    "hidden": {"type": "boolean"},
+    "locked": {"type": "boolean"},
+    "list": {"type": "boolean"},
+    "on": {"type": "boolean"},
+    "remove": {"type": "boolean"},
+    "parts": {"type": "array"},
+    "row": {"type": "array"},
+    "options": {"type": "array"},
+    "pages": {"type": "array"},
+    "columns": {"type": "array"},
+    "rows": {"type": "array"},
+    "docs": {"type": "array", "items": {"type": "string"}},
+    "items": {"type": "array", "items": {"type": "string"}},
+    "times": {"type": "array", "items": {"type": "string"}},
+    "share": {"type": "number"}
+  }
 }

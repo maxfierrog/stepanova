@@ -65,7 +65,7 @@ pub(crate) fn set(
     let Some(name) = args["setting"].as_str() else {
         return layout::set(profile, args);
     };
-    fits(args, &[("setting", &["to"])])?;
+    let args = &fits(args, &[("setting", &["to"])])?;
     let (part, _) = ALL
         .into_iter()
         .find(|(part, _)| {

@@ -25,7 +25,6 @@ use stepanova_core::session::Tier;
 
 use crate::tools::Kind;
 use crate::tools::fits;
-use crate::tools::flag;
 use crate::tools::said;
 
 /* CONSTANTS */
@@ -53,14 +52,14 @@ pub(crate) fn set(
     (title, args): (&str, &Value),
     asker: (DeviceID, DocID),
 ) -> Result<Piece> {
-    fits(args, &SAYS)?;
+    let args = &fits(args, &SAYS)?;
     let known = profile
         .routines
         .iter()
         .find(|routine| {
             routine.title.to_lowercase() == title.trim().to_lowercase()
         });
-    if flag(args, "remove") == Some(true) {
+    if args["remove"] == true {
         let id = known
             .map(|routine| routine.id)
             .with_context(|| format!("There is no job {title:?}."))?;
@@ -167,7 +166,7 @@ fn altered(
             Some(given) => times(given)?,
             None => routine.times,
         },
-        on: match flag(args, "on") {
+        on: match args["on"].as_bool() {
             Some(on) => on.then_some(device),
             None => routine.on,
         },

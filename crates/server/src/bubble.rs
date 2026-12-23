@@ -112,9 +112,8 @@ impl Service {
     ) -> Result<Applet> {
         let mut profile = self.profile(asker.0)?;
         if let Some(profile) = &mut profile {
-            profile.spent = profile
-                .spent
-                .max(given(&job.left()));
+            let spent = self.tables().spent(asker.0)?;
+            profile.spent = profile.spent.max(spent);
         }
         let now = World {
             cards: BTreeMap::new(),
@@ -139,6 +138,8 @@ impl Service {
         if held != applet {
             bail!("It holds something a bubble cannot.");
         }
+        self.tables()
+            .spend(asker.0, given(&applet))?;
         Ok(applet)
     }
 
@@ -206,7 +207,7 @@ impl Composer<'_> {
         if self.parts > PARTS {
             bail!("A bubble has at most {PARTS} parts.");
         }
-        fits(given, &SAYS)?;
+        let given = &fits(given, &SAYS)?;
         if let Some(text) = said(given, "text") {
             let text = self.job.placed(text);
             return Ok(Part::Text(self.service.set(&text, true)?));
@@ -274,7 +275,6 @@ impl Composer<'_> {
         given: &Json,
         (look, label): (Look, String),
     ) -> Result<Control> {
-        let nothing = Json::Null;
         let offered = given["options"]
             .as_array()
             .filter(|_| !matches!(look, Look::Switch | Look::Check))
@@ -282,13 +282,13 @@ impl Composer<'_> {
                 options
                     .iter()
                     .map(|option| {
-                        fits(option, &OPTION)?;
-                        let name = said(option, "label")
+                        let option = fits(option, &OPTION)?;
+                        let name = said(&option, "label")
                             .or(option.as_str())
                             .context("Each option needs a label.")?;
-                        Ok((clipped(name, LABEL), &option["set"]))
+                        Ok((clipped(name, LABEL), option["set"].clone()))
                     })
-                    .collect::<Result<Vec<(String, &Json)>>>()
+                    .collect::<Result<Vec<(String, Json)>>>()
             })
             .transpose()?;
         let picks = offered.is_some();
@@ -304,14 +304,14 @@ impl Composer<'_> {
                     None => "Hide",
                 };
                 vec![
-                    (back.to_owned(), &nothing),
-                    (label.clone(), &given["set"]),
+                    (back.to_owned(), Json::Null),
+                    (label.clone(), given["set"].clone()),
                 ]
             },
             (None, Look::Switch | Look::Check) => {
                 vec![
-                    ("Off".into(), &nothing),
-                    ("On".into(), &given["set"]),
+                    ("Off".into(), Json::Null),
+                    ("On".into(), given["set"].clone()),
                 ]
             },
         };
@@ -340,7 +340,7 @@ impl Composer<'_> {
     /// a value of its own, at first as `start` says.
     fn showing(
         &mut self,
-        states: Vec<(String, &Json)>,
+        states: Vec<(String, Json)>,
         start: &Json,
     ) -> Result<Vec<State>> {
         let at = u16::try_from(self.own.len())?;
@@ -368,7 +368,7 @@ impl Composer<'_> {
     /// can be, the way they are is the first.
     fn changing(
         &mut self,
-        states: &[(String, &Json)],
+        states: &[(String, Json)],
         picks: bool,
     ) -> Result<Vec<State>> {
         states
@@ -515,8 +515,8 @@ impl World {
         item: &Json,
         asker: (DeviceID, DocID),
     ) -> Result<Vec<Value>> {
+        let item = &fits(item, &[("doc", &TAKES), ("docs", &TAKES)])?;
         let docs = documents(item)?;
-        fits(item, &[("doc", &TAKES), ("docs", &TAKES)])?;
         if docs.is_empty()
             && let Some(value) = self.arrange(item, asker)?
         {
@@ -568,11 +568,12 @@ impl World {
     }
 }
 
-/// The highest id that anything the bubbles in `left` would make has, so
-/// that no other is given it: 0 if they make none.
-fn given(left: &[Applet]) -> u16 {
-    left.iter()
-        .flat_map(Applet::controls)
+/// The highest id that anything `applet` would make has, so that no other
+/// is given it: 0 if it makes nothing.
+fn given(applet: &Applet) -> u16 {
+    applet
+        .controls()
+        .into_iter()
         .flat_map(|control| &control.states)
         .flat_map(|state| &state.says)
         .filter_map(|value| match value {
@@ -1076,6 +1077,70 @@ pub(crate) mod test {
         assert_eq!(daily.words, routine.words, "as it was");
         assert_eq!(after(1).told(), "Off");
         assert_eq!(after(2), Piece::Routine(1, None));
+    }
+
+    #[test]
+    fn a_word_in_another_shape_is_read_in_its_own_or_refused() {
+        let (_dir, service, [rivers, _]) = served();
+        let set = |set: Json| {
+            let parts = json!([{ "switch": "Do", "set": [set] }]);
+            made(&service, parts)
+        };
+        let known = |date: Json| {
+            let doc = rivers.to_string();
+            json!({ "doc": doc, "date": date, "hidden": "true" })
+        };
+        let year = set(known(json!(1895))).unwrap();
+        let says = &year.controls()[0].states[1].says;
+        let date = Fact::Date("1895".into());
+        assert!(
+            says.contains(&Value::Entry(rivers, date)),
+            "{says:?}"
+        );
+        let hidden = Value::Entry(rivers, Fact::Hidden(true));
+        assert!(says.contains(&hidden), "{says:?}");
+        let mut doubtful = known(json!("1895"));
+        doubtful["hidden"] = json!("perhaps");
+        let why = set(doubtful).unwrap_err();
+        assert!(
+            why.contains("hidden is to be of type boolean"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn two_jobs_offered_one_after_the_other_can_both_be_had() {
+        let (_dir, service, _) = served();
+        let offered = |title: &str| {
+            let parts = json!([{ "switch": title, "set": { "job": title,
+                "times": ["07:00"], "words": "What is new?" } }]);
+            made(&service, parts).unwrap()
+        };
+        let (rivers, lakes) = (offered("Rivers"), offered("Lakes"));
+        let mut profile = Profile::default();
+        let tap = |applet: &Applet, profile: &mut Profile| {
+            let control = applet.controls()[0].clone();
+            let was = profile.clone();
+            let now = |value: &Value| {
+                value.now(|_| None, |part| Some(was.piece(part)))
+            };
+            control
+                .moves(1, &now)
+                .into_iter()
+                .for_each(|value| {
+                    if let Value::Config(piece) = value {
+                        profile.put(piece);
+                    }
+                });
+        };
+        tap(&rivers, &mut profile);
+        tap(&lakes, &mut profile);
+        let titles: Vec<&str> = profile
+            .routines
+            .iter()
+            .map(|r| &*r.title)
+            .collect();
+        assert_eq!(titles, ["Rivers", "Lakes"]);
     }
 
     #[test]

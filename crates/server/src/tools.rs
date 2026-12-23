@@ -16,12 +16,12 @@
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
-use std::io::Read;
 use std::io::Write;
 use std::iter;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
@@ -55,6 +55,7 @@ use crate::bubble::told;
 use crate::claude::content;
 use crate::fetch::Fetched;
 use crate::fetch::Web;
+use crate::fetch::all;
 use crate::import::file;
 use crate::import::read;
 use crate::jobs::Job;
@@ -83,8 +84,6 @@ use crate::work::missing;
 
 /// The protocol versions spoken, the latest first.
 const SPOKEN: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
-/// The most bytes a file taken from the folder may hold.
-const LARGEST: u64 = 100 << 20;
 /// How many characters of what a tool is called with are logged.
 const LOGGED: usize = 200;
 /// The most documents one question files.
@@ -95,8 +94,31 @@ const NAME: usize = 80;
 const ALIKE: usize = 1_000;
 /// What it is said to do as it lists or searches the library.
 const LOOKS: &str = "Looking through the library";
-/// The tools, as the protocol lists them.
-const LISTED: &str = include_str!("tools.json");
+/// The tools, as the protocol lists them, and the shape of each word a
+/// bubble is described in. What is said of a work, some of the tools take
+/// too, and a bubble.
+static LISTED: LazyLock<Value> = LazyLock::new(|| {
+    let read = serde_json::from_str(include_str!("tools.json"));
+    let mut listed: Value = read.unwrap_or_default();
+    let work = listed["work"].as_object().cloned();
+    let work = work.unwrap_or_default();
+    listed["tools"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["inputSchema"].as_object_mut())
+        .filter_map(|schema| {
+            schema
+                .remove("also")
+                .and(Some(schema))
+        })
+        .filter_map(|schema| schema["properties"].as_object_mut())
+        .for_each(|takes| takes.extend(work.clone()));
+    if let Some(words) = listed["words"].as_object_mut() {
+        words.extend(work);
+    }
+    listed
+});
 /// Why an area cannot be looked at.
 const AREA: &str = "Give the area as [left, top, right, bottom], in points, \
                     as pictures and links tell theirs.";
@@ -157,32 +179,34 @@ impl Tools {
     /// The tools, as the protocol lists them: those for interactive bubbles
     /// only if the tablet that waits shows them.
     fn offered(&self) -> Value {
-        let mut listed: Value =
-            serde_json::from_str(LISTED).unwrap_or_default();
-        if let Some(tools) = listed["tools"].as_array_mut() {
-            tools.retain(|tool| {
+        let shown = self.job.device().is_some();
+        let tools: Vec<&Value> = listed()
+            .filter(|tool| {
                 let name = tool["name"].as_str();
-                let shown = self.job.device().is_some();
                 shown || !name.is_some_and(|name| BUBBLES.contains(&name))
-            });
-        }
-        listed
+            })
+            .collect();
+        json!({ "tools": tools })
     }
 
     /// What the call `params` describe gives, or why it failed.
     fn called(&self, params: &Value) -> Value {
-        let args = &params["arguments"];
         let name = params["name"]
             .as_str()
             .unwrap_or_default();
+        let args = &params["arguments"];
         println!(
             "stepanova-server: job {}: {name} {}",
             self.ask.ticket,
             clipped(&args.to_string(), LOGGED)
         );
+        let taken = heard(name, args);
+        let args = taken.as_ref().unwrap_or(args);
         let done = match name {
             _ if self.job.stopped() => Err(anyhow!("Taken back.")),
-            _ if let Some(why) = extra(name, args) => Err(anyhow!(why)),
+            _ if let Err(why) = &taken => {
+                Err(anyhow!("Nothing was done: {why}"))
+            },
             "describe" => self.describe(args),
             "template" => self.template(args),
             "settings" => self.settings(),
@@ -645,10 +669,7 @@ impl Tools {
         if !file.metadata()?.is_file() {
             bail!("{name} is not a file.");
         }
-        let mut bytes = Vec::new();
-        file.take(LARGEST)
-            .read_to_end(&mut bytes)?;
-        Ok(bytes)
+        all(file)
     }
 
     fn step(&self, args: &Value) -> Result<Vec<Part>> {
@@ -736,50 +757,109 @@ fn shown(part: &Part) -> Value {
     }
 }
 
-/// Why `args` are not what tool `name` takes, if they hold something it does
-/// not list: passed over, that would seem to have been heeded.
-fn extra(name: &str, args: &Value) -> Option<String> {
-    let listed: Value = serde_json::from_str(LISTED).ok()?;
-    let tool = listed["tools"]
-        .as_array()?
-        .iter()
-        .find(|tool| tool["name"] == name)?;
-    let takes = tool["inputSchema"]["properties"].as_object()?;
-    let other = args
-        .as_object()?
-        .keys()
-        .find(|arg| !takes.contains_key(*arg))?;
-    let takes: Vec<&str> = takes
-        .keys()
-        .map(String::as_str)
-        .collect();
-    let takes = only(&takes);
-    Some(format!(
-        "Nothing was done: {name} takes no {other}, {takes}."
-    ))
+/// Each tool, as the protocol lists it.
+fn listed() -> impl Iterator<Item = &'static Value> {
+    LISTED["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
 }
 
-/// Fails if `given`, a thing of the first of `kinds` whose word it says,
-/// says something else than what goes with that: passed over, that would
-/// seem to have been heeded.
-pub(crate) fn fits(given: &Value, kinds: &[Kind]) -> Result<()> {
-    let said = kinds
-        .iter()
-        .find(|(kind, _)| given.get(kind).is_some());
-    let Some((kind, takes)) = said else {
-        return Ok(());
-    };
-    let other = given
+/// `args` as tool `name` takes them, or why it does not: passed over, what
+/// it cannot take would seem to have been heeded.
+fn heard(name: &str, args: &Value) -> Result<Value> {
+    let tool = listed()
+        .find(|tool| tool["name"] == name)
+        .context("There is no such tool.")?;
+    let takes = &tool["inputSchema"]["properties"];
+    let known: Vec<&str> = words(takes).collect();
+    if let Some(other) = words(args).find(|arg| !known.contains(arg)) {
+        bail!("{name} takes no {other}, {}.", only(&known));
+    }
+    shaped(takes, args)
+}
+
+/// The words `given` says something under.
+fn words(given: &Value) -> impl Iterator<Item = &str> {
+    given
         .as_object()
         .into_iter()
         .flat_map(Map::keys)
-        .find(|word| word != kind && !takes.contains(&word.as_str()));
-    match other {
-        Some(other) => bail!(
-            "{other:?} does not go with {kind:?}, {}.",
-            only(takes)
-        ),
-        None => Ok(()),
+        .map(String::as_str)
+}
+
+/// What `given` says under each word, in the shape `shapes` has for it, and
+/// nothing under those said to be nothing.
+fn shaped(shapes: &Value, given: &Value) -> Result<Value> {
+    given
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, said)| !said.is_null())
+        .map(|(word, said)| {
+            let shape = shapes
+                .get(word)
+                .unwrap_or(&Value::Null);
+            let said = cast(shape, said).with_context(|| {
+                let kind = shape["type"]
+                    .as_str()
+                    .unwrap_or_default();
+                format!("{word} is to be of type {kind}, and is {said}.")
+            })?;
+            Ok((word.clone(), said))
+        })
+        .collect()
+}
+
+/// `said` in `shape`, if it can be: a number, a truth or a list written as
+/// text is what it says, a number where text goes its digits, and one thing
+/// where a list goes a list of it.
+fn cast(shape: &Value, said: &Value) -> Option<Value> {
+    let read = said
+        .as_str()
+        .and_then(|said| serde_json::from_str(said.trim()).ok());
+    let read = read.as_ref().unwrap_or(said);
+    match shape["type"].as_str() {
+        Some("string") if said.is_number() => Some(said.to_string().into()),
+        Some("string") => said.as_str().map(Value::from),
+        Some("boolean") => read.as_bool().map(Value::from),
+        Some("number") => read.as_f64().map(Value::from),
+        Some("integer") => {
+            let whole = read
+                .as_f64()
+                .filter(|n| n.fract() == 0.0 && *n >= 0.0);
+            whole.map(|n| Value::from(n as u64))
+        },
+        Some("array") => {
+            let one = vec![said.clone()];
+            read.as_array()
+                .unwrap_or(&one)
+                .iter()
+                .map(|item| cast(&shape["items"], item))
+                .collect()
+        },
+        _ => Some(said.clone()),
+    }
+}
+
+/// `given`, a thing of the first of `kinds` whose word it says, with each
+/// word in its shape. Fails if it says something else than what goes with
+/// that: passed over, that would seem to have been heeded.
+pub(crate) fn fits(given: &Value, kinds: &[Kind]) -> Result<Value> {
+    let said = kinds
+        .iter()
+        .find(|(kind, _)| given.get(kind).is_some());
+    let other = |(kind, takes): &Kind| {
+        let mut words = words(given);
+        let other = words.find(|word| word != kind && !takes.contains(word))?;
+        Some((other, *kind, only(takes)))
+    };
+    if let Some((other, kind, only)) = said.and_then(other) {
+        bail!("{other:?} does not go with {kind:?}, {only}.");
+    }
+    match given.is_object() {
+        true => shaped(&LISTED["words"], given),
+        false => Ok(given.clone()),
     }
 }
 
@@ -789,14 +869,6 @@ fn only(words: &[&str]) -> String {
         [] => "nor does anything".into(),
         words => format!("only {}", words.join(", ")),
     }
-}
-
-/// Whether `args` say that `name` is so, or is not, if they say either.
-pub(crate) fn flag(args: &Value, name: &str) -> Option<bool> {
-    let given = &args[name];
-    given
-        .as_bool()
-        .or_else(|| given.as_str()?.trim().parse().ok())
 }
 
 /// The text `args` give as `name`, unless it is blank.
@@ -833,13 +905,9 @@ pub(crate) fn word<T: PartialEq>(
         .map_or("", |(word, _)| word)
 }
 
-/// The number `args` give as `name`, written as one or in words.
+/// The number `args` give as `name`.
 fn counted(args: &Value, name: &str) -> Option<usize> {
-    let given = &args[name];
-    let number = given
-        .as_u64()
-        .or_else(|| given.as_str()?.trim().parse().ok())?;
-    usize::try_from(number).ok()
+    usize::try_from(args[name].as_u64()?).ok()
 }
 
 /// The document `args` name, by its id or by a link to it.
@@ -929,6 +997,7 @@ pub(crate) mod test {
     use super::*;
 
     use std::io::ErrorKind;
+    use std::io::Read;
     use std::net::TcpListener;
     use std::os::unix::fs::symlink;
     use std::thread;
@@ -1225,11 +1294,7 @@ pub(crate) mod test {
     /// Whether what the agent is told of tool `name` has every one of
     /// `words` that stands for something, in one table of them.
     pub(crate) fn tells<T>(name: &str, words: &[(&str, T)]) -> bool {
-        let listed: Value = serde_json::from_str(LISTED).unwrap();
-        let tools = listed["tools"].as_array().unwrap();
-        let tool = tools
-            .iter()
-            .find(|tool| tool["name"] == name);
+        let tool = listed().find(|tool| tool["name"] == name);
         let told = tool.unwrap().to_string();
         let told: Vec<&str> = told
             .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -1239,14 +1304,23 @@ pub(crate) mod test {
             .all(|(word, _)| told.contains(word))
     }
 
-    /// As [`tells`], with all that goes with each of `kinds`.
+    /// The words of a bubble that may be said in more than one shape.
+    const ANY: [&str; 7] = [
+        "days", "panels", "set", "sideways", "start", "to", "upright",
+    ];
+
+    /// As [`tells`], with all that goes with each of `kinds`, each in a shape
+    /// of its own.
     pub(crate) fn spells(name: &str, kinds: &[Kind]) -> bool {
         let with: Vec<(&str, ())> = kinds
             .iter()
             .flat_map(|(_, takes)| takes.iter())
             .map(|word| (*word, ()))
             .collect();
-        tells(name, kinds) && tells(name, &with)
+        let shaped = |(word, _): &(&str, ())| {
+            LISTED["words"].get(word).is_some() || ANY.contains(word)
+        };
+        with.iter().all(shaped) && tells(name, kinds) && tells(name, &with)
     }
 
     #[test]
@@ -1270,6 +1344,62 @@ pub(crate) mod test {
         });
         let (told, failed) = used(&tools, "list", json!({ "from": 1 }));
         assert!(!failed, "{told}");
+    }
+
+    #[test]
+    fn what_is_said_in_another_shape_is_read_in_its_own_or_refused() {
+        let kind = |kind: &str| json!({ "type": kind });
+        let numbers = json!({ "type": "array", "items": kind("number") });
+        let texts = json!({ "type": "array", "items": kind("string") });
+        [
+            (kind("integer"), json!("3"), Some(json!(3))),
+            (kind("integer"), json!(3.0), Some(json!(3))),
+            (kind("integer"), json!(-1), None),
+            (kind("integer"), json!("three"), None),
+            (
+                kind("boolean"),
+                json!("false"),
+                Some(json!(false)),
+            ),
+            (kind("boolean"), json!("no"), None),
+            (kind("string"), json!(1895), Some(json!("1895"))),
+            (kind("string"), json!("1895"), Some(json!("1895"))),
+            (kind("string"), json!(["x"]), None),
+            (
+                numbers.clone(),
+                json!("[1, 2.5]"),
+                Some(json!([1.0, 2.5])),
+            ),
+            (numbers, json!("all"), None),
+            (texts, json!("Ann"), Some(json!(["Ann"]))),
+        ]
+        .into_iter()
+        .for_each(|(shape, given, read)| {
+            assert_eq!(cast(&shape, &given), read, "{given} as {shape}");
+        });
+        let args = json!({ "from": null, "text": "rivers" });
+        let heard = heard("list", &args).unwrap();
+        assert_eq!(heard, json!({ "text": "rivers" }));
+        let why = |args: Value| super::heard("look", &args).unwrap_err();
+        let said = why(json!({ "at": "the first" })).to_string();
+        assert!(
+            said.contains("at is to be of type integer"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_file_too_large_is_refused_and_not_cut() {
+        let (_dir, tools) = tools();
+        let file = File::create(tools.work.join("a.pdf")).unwrap();
+        file.set_len((100 << 20) + 1)
+            .unwrap();
+        let given = json!({ "file": "a.pdf", "title": "Rivers" });
+        let (why, failed) = used(&tools, "import", given);
+        assert!(
+            failed && why.contains("larger than 100 MB"),
+            "{why}"
+        );
     }
 
     #[test]

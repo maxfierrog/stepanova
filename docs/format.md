@@ -1351,6 +1351,9 @@ so is one with tables but no layout, from before there was one.
 |         | `token` | BLOB           | `Hash` of the token it was granted |
 | `codes`   | `secret` | BLOB        | the pairing code's secret, `hash`  |
 |           | `until`  | INTEGER     | when it stops holding, Unix time   |
+| `offers`  | `device` | BLOB, key   | `DeviceID`                         |
+|           | `spent`  | INTEGER     | the highest id a preset or job     |
+|           |          |             | offered it in a bubble was given   |
 
 A device is answered once paired: pairing grants it a token, kept in
 `devices` as its hash under the device's identity, and the device sends

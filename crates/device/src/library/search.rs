@@ -392,8 +392,12 @@ impl Search {
         }
     }
 
-    /// The recent searches, under their heading, in `list`.
+    /// The recent searches, if there are any, under their heading, in
+    /// `list`.
     fn recents(&self, scene: &mut Scene<Id>, list: Area) {
+        if self.recent.is_empty() {
+            return;
+        }
         let (x, y, _, bottom) = list.bounds().unwrap_or_default();
         let id = Id::Heading;
         let heading = Area::sized(x, y, 400, 42);
@@ -724,6 +728,26 @@ mod test {
             search.content.is_none(),
             "offline it can be let go of"
         );
+    }
+
+    #[test]
+    fn recent_searches_have_a_heading_once_there_are_any() {
+        let catalog = catalog();
+        let mut search = Search::default();
+        let headed = |search: &mut Search| {
+            drawn(search, &catalog)
+                .nodes()
+                .iter()
+                .any(|node| {
+                    matches!(&node.look, Look::Label { text, .. }
+                        if text == "Recent")
+                })
+        };
+        assert!(!headed(&mut search));
+        typed(&mut search, "outer");
+        search.tap(Id::Key(Key::Action));
+        search.tap(Id::Clear);
+        assert!(headed(&mut search));
     }
 
     #[test]

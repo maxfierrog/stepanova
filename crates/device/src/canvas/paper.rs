@@ -303,6 +303,13 @@ impl Paper {
         focus.turn(layout, view, turn)
     }
 
+    /// The view from `view` of page or turn `n`, from 0, as a paging item
+    /// has it, unless it is a note.
+    pub(crate) fn reach(&self, view: &Viewport, n: usize) -> Option<Viewport> {
+        let (focus, layout) = self.focus()?;
+        Some(focus.reach(layout, view, n))
+    }
+
     /// The screen `view` shows, to come back to: kept relative to the page
     /// or the turn in focus, or to a note's origin.
     pub(crate) fn last(&self, view: &Viewport) -> Last {

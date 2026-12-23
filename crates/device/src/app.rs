@@ -141,6 +141,11 @@ const SOON: Duration = Duration::from_secs(5 * 60);
 const FINGERS: usize = 5;
 /// How many documents opened lately the panels lead to.
 const RECENT: usize = 6;
+/// How long the pen is off the screen before it is taken to have stopped
+/// writing, as long as touches are ignored for after it.
+const REST: Duration = Duration::from_millis(800);
+/// The longest the pen is taken to be down with no word of its lift.
+const HOLD: Duration = Duration::from_secs(30);
 
 /* TYPE ALIASES */
 
@@ -207,6 +212,10 @@ pub(crate) struct App {
     after: Option<After>,
     asleep: Option<Arc<AtomicBool>>,
     awaited: Option<Awaited>,
+    /// Answers to the open session, until the pen rests.
+    late: Vec<Report>,
+    /// When the pen is at rest from.
+    rests: Instant,
     lock: Option<Lock>,
     guard: Guard,
     readings: Readings,
@@ -285,6 +294,8 @@ impl App {
             look: None,
             seek: Instant::now(),
             used: Instant::now(),
+            rests: Instant::now(),
+            late: Vec::new(),
             asleep: None,
             awaited: None,
             guard: Guard::default(),
@@ -369,6 +380,12 @@ impl App {
             }
         }
         self.shelf.name(&self.ports);
+        self.rests = Instant::now();
+        let late = mem::take(&mut self.late);
+        late.into_iter()
+            .for_each(|report| {
+                self.report(report);
+            });
         self.forget();
         if let Some(Wish::Ask(Errand::Forget(name))) = self.settings.leave() {
             self.ports.forget(&name);
@@ -405,8 +422,10 @@ impl App {
             .quick
             .then(|| Instant::now() + clock::turn());
         let owed = self.owed().map(|_| Instant::now());
+        let late = (!self.late.is_empty()).then_some(self.rests);
         let deadline = [
             Some(poll),
+            late,
             minute,
             self.look,
             self.desk.due(),
@@ -433,10 +452,14 @@ impl App {
             .flatten()
     }
 
-    /// Does what is due: fresh readings once they are stale, or once the
-    /// shown clock has turned, how long a question has waited, and a
-    /// checkpoint after a quiet minute.
+    /// Does what is due: answers once the pen rests, fresh readings once
+    /// they are stale, or once the shown clock has turned, how long a
+    /// question has waited, and a checkpoint after a quiet minute.
     fn due(&mut self) {
+        if !self.late.is_empty() && Instant::now() >= self.rests {
+            let late = mem::take(&mut self.late);
+            self.step(late);
+        }
         if self
             .ticks()
             .is_some_and(|tick| tick <= Instant::now())
@@ -603,6 +626,7 @@ impl App {
         if person || self.moves(&report) {
             self.used = Instant::now();
         }
+        self.pen(&report);
         if self.asleep.is_some() && person {
             return self.stir(&report);
         }
@@ -702,6 +726,13 @@ impl App {
                 }
             },
             Report::Landed(doc, landed) => self.landed(doc, landed),
+            Report::Answered(asked, _)
+                if self.desk.holds(asked.doc)
+                    && Instant::now() < self.rests =>
+            {
+                self.late.push(report);
+                None
+            },
             Report::Answered(asked, state) => self.answered(&asked, state),
             Report::Backing(Asked { doc, turn, .. }, false) => {
                 self.desk.backed((doc, turn));
@@ -774,6 +805,22 @@ impl App {
             },
             Report::Input(_) | Report::Quit => None,
         }
+    }
+
+    /// Takes from `report` whether the pen is writing, erasing or placing, or
+    /// did a moment ago: an answer moves the page, which it must not under
+    /// the pen. A tap says it is done.
+    fn pen(&mut self, report: &Report) {
+        let more = match report {
+            Report::Stroke(..)
+            | Report::Snap { .. }
+            | Report::Placed
+            | Report::Erased => REST,
+            Report::Input(Event::Tap(_)) | Report::Tap(_) => Duration::ZERO,
+            Report::Down(_) => HOLD,
+            _ => return,
+        };
+        self.rests = Instant::now() + more;
     }
 
     /// Ends question `asked` as `state` says its job ended: on the desk if
@@ -2142,6 +2189,7 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
+    use stepanova_core::geom::Sp;
     use stepanova_core::meta::Root;
     use stepanova_core::profile::Clock;
     use stepanova_core::profile::Hand;
@@ -4249,6 +4297,13 @@ mod test {
     /// An app on a real store, a session on view whose answer leads to a
     /// note, and that note.
     fn answered() -> (TempDir, App, DocID) {
+        let (dir, mut app, note, done) = asked();
+        act(&mut app, done);
+        (dir, app, note)
+    }
+
+    /// The same, before its answer, which is to come.
+    fn asked() -> (TempDir, App, DocID, Report) {
         let (dir, mut app) = written();
         let note = app.desk.doc().unwrap();
         app.session();
@@ -4269,8 +4324,29 @@ mod test {
             context: Hash::of(b"context"),
         };
         let done = Report::Answered(asked, JobState::Done(answer));
+        (dir, app, note, done)
+    }
+
+    #[test]
+    fn an_answer_moves_the_page_once_the_pen_rests() {
+        let (_dir, mut app, _, done) = asked();
+        let before = app.told.0.view;
+        let leaf = app.leaf;
+        act(&mut app, Report::Down(leaf));
         act(&mut app, done);
-        (dir, app, note)
+        app.due();
+        assert_eq!(app.told.0.view, before, "not under the pen");
+        act(&mut app, Report::Erased);
+        app.due();
+        assert_eq!(app.told.0.view, before, "nor just after it");
+        app.rests = Instant::now();
+        app.due();
+        let corner = |view: Viewport| view.sp(Point::new(0, 0)).y;
+        assert!(
+            corner(app.told.0.view) > corner(before),
+            "at the answer"
+        );
+        assert!(app.late.is_empty());
     }
 
     #[test]
@@ -4318,6 +4394,8 @@ mod test {
         app.leave(false);
         app.go(View::Library);
         app.step([]);
+        let left = app.shelf.filed(doc).unwrap().last;
+        assert_eq!(left.unwrap().page, Some(0), "at the question");
         let waiting = app
             .shelf
             .preview(doc)
@@ -4340,6 +4418,14 @@ mod test {
         let content = app.ports.load(doc).unwrap().doc;
         let turns = content.kids(GlyphID::ROOT);
         assert_eq!(turns.len(), 3, "the turn, its answer, a new turn");
+        let left = app
+            .shelf
+            .filed(doc)
+            .unwrap()
+            .last
+            .unwrap();
+        assert_eq!(left.page, Some(1), "it opens at the answer");
+        assert_eq!(left.origin.y, Sp(0));
         assert!(matches!(
             content.turn(asked.turn),
             Some(Turn::Ask(Stage::Answered { .. }))

@@ -618,11 +618,12 @@ pub(crate) fn row<I>(
     let ring = Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_S);
     scene.push(id, frame, face);
     scene.push(id, frame, ring);
-    let summary = about::summary(meta);
-    let side = widget::measure(&summary, SMALL);
     let title_x = x + MINI.0 + 32;
     let room = width - MINI.0 - 32;
-    let both = widget::measure(&meta.title, BODY_STRONG) + 32 + side <= room;
+    let left = room - 32 - widget::measure(&meta.title, BODY_STRONG);
+    let summary = about::summary(meta, left);
+    let side = widget::measure(&summary, SMALL);
+    let both = !summary.is_empty();
     let title_w = if both { room - side - 32 } else { room };
     let middle = y + 20 + MINI.1 / 2;
     let title = Area::sized(title_x, middle - 18, title_w, 36);

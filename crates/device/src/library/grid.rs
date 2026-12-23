@@ -16,7 +16,6 @@ use crate::library::about;
 use crate::library::plots::Plot;
 use crate::library::search::RESULT;
 use crate::library::search::row;
-use crate::os::clock::day;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::scene::Picture;
@@ -24,6 +23,7 @@ use crate::ui::scene::Scene;
 use crate::ui::token::HEADING;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::widget;
+use crate::ui::widget::PREVIEW;
 use crate::ui::widget::THUMB;
 
 /* CONSTANTS */
@@ -169,10 +169,10 @@ where
 {
     let Card { doc, meta, .. } = *card;
     let (x, y, _, _) = area.bounds().unwrap_or_default();
-    let date = format!("{} {}", about::made(meta), day(meta.created));
-    let lines = (meta.title.as_str(), date.as_str());
+    let under = about::credits(meta, PREVIEW.0);
+    let words = (meta.title.as_str(), &under[..]);
     let id = Id::Doc(doc).into();
-    widget::thumbnail(scene, id, (x, y), card.preview.clone(), lines);
+    widget::thumbnail(scene, id, (x, y), card.preview.clone(), words);
     let away = match meta.home {
         Home::Wanted => Some(Icon::Sync),
         Home::Server => Some(Icon::Server),

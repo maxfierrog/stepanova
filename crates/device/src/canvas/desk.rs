@@ -25,8 +25,6 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash as Digest;
 use stepanova_core::link::Key;
 use stepanova_core::link::Link;
-#[cfg(test)]
-use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::portal;
@@ -46,7 +44,6 @@ use stepanova_core::wire::JobState;
 use std::collections::BTreeMap;
 use std::hash::Hash;
 use std::mem;
-use std::sync::Arc;
 use std::time::Instant;
 
 use crate::canvas::applet::Choice;
@@ -94,7 +91,6 @@ use crate::overlay::versions;
 use crate::overlay::versions::Ask;
 use crate::ports::Arrival;
 use crate::ports::Cmd;
-use crate::ports::Cue;
 use crate::ports::Goal;
 use crate::ports::Loaded;
 use crate::ports::Location;
@@ -102,15 +98,12 @@ use crate::ports::Outcome;
 use crate::ports::Part;
 use crate::ports::Ports;
 use crate::ports::Visit;
-use crate::reader::edition::Edition;
-use crate::reader::worker::Done;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
 use crate::ui::ink::Nib;
 use crate::ui::ink::Shape;
 use crate::ui::paint::Class;
-use crate::ui::paint::Strip;
 use crate::ui::scene::Look;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
@@ -161,7 +154,7 @@ pub(crate) struct Desk {
     asks: Params,
     size: Size,
     online: bool,
-    sheet: Sheet,
+    pub(crate) sheet: Sheet,
     kit: Kit,
 }
 
@@ -715,11 +708,6 @@ impl Desk {
         self.sheet.note.view()
     }
 
-    /// As [`Sheet::widen`].
-    pub(crate) fn widen(&mut self, wide: i32) {
-        self.sheet.widen(wide);
-    }
-
     /// What the pen does on the note: nothing unless it can be written on.
     /// The cutoff is put down while it cannot cut.
     pub(crate) fn nib(&mut self) -> Nib {
@@ -1165,12 +1153,6 @@ impl Desk {
         ours.last = last;
     }
 
-    /// As [`Sheet::paging`].
-    #[cfg(test)]
-    pub(crate) fn paged(&self) -> Option<(usize, usize)> {
-        self.sheet.paging()
-    }
-
     /// What the next paste places.
     #[cfg(test)]
     pub(crate) fn taken(&self) -> Option<&Tree> {
@@ -1187,17 +1169,6 @@ impl Desk {
     /// How many strokes the note holds.
     pub(crate) fn len(&self) -> usize {
         self.sheet.note.len()
-    }
-
-    /// As [`Sheet::holds`].
-    pub(crate) fn holds(&self, doc: DocID) -> bool {
-        self.sheet.holds(doc)
-    }
-
-    /// The screen on view, to come back to.
-    #[cfg(test)]
-    pub(crate) fn last(&self) -> Last {
-        self.sheet.last()
     }
 
     /// Where on the screen the session's last turn starts.
@@ -1278,35 +1249,6 @@ impl Desk {
         )
     }
 
-    /// As [`Sheet::prepare`].
-    pub(crate) fn prepare(&mut self, frame: Area, ports: &Ports) {
-        self.sheet.prepare(frame, ports)
-    }
-
-    /// As [`Sheet::arrive`].
-    pub(crate) fn arrive(&mut self, arrivals: Vec<Arrival>) {
-        self.sheet.arrive(arrivals)
-    }
-
-    /// As [`Sheet::bring`].
-    pub(crate) fn bring(&mut self, part: &Part, size: (i32, i32)) {
-        self.sheet.bring(part, size)
-    }
-
-    /// As [`Sheet::accept`].
-    pub(crate) fn accept(&mut self, done: Done) -> Option<(Area, Class)> {
-        self.sheet.accept(done)
-    }
-
-    /// As [`Sheet::bind`].
-    pub(crate) fn bind(
-        &mut self,
-        edition: Arc<Edition>,
-        size: (i32, i32),
-    ) -> Option<(Area, Class)> {
-        self.sheet.bind(edition, size)
-    }
-
     /// As [`Sheet::arrange`], with what is heard of the session's
     /// questions, and known of what its interactive bubbles are of.
     pub(crate) fn arrange(&mut self) -> Option<(Area, Class)> {
@@ -1338,11 +1280,6 @@ impl Desk {
     /// Takes `things` as how what those are of is.
     pub(crate) fn learn(&mut self, things: Things) {
         self.things = things;
-    }
-
-    /// As [`Sheet::beat`].
-    pub(crate) fn beat(&mut self, screen: Area) -> Option<(Area, Class)> {
-        self.sheet.beat(screen)
     }
 
     /// When what shows on `screen` of the questions the open session waits
@@ -1403,7 +1340,7 @@ impl Desk {
         };
         self.unsaved.insert(doc, why);
         if self.sheet.holds(doc) {
-            self.checkpoint(ports);
+            self.sheet.checkpoint(ports);
         }
     }
 
@@ -1436,44 +1373,9 @@ impl Desk {
         self.sheet.lift();
     }
 
-    /// As [`Sheet::drag`].
-    pub(crate) fn drag(&mut self, dy: i32, size: (i32, i32)) {
-        self.sheet.drag(dy, size)
-    }
-
-    /// As [`Sheet::landing`].
-    pub(crate) fn landing(
-        &self,
-        from: [Point; 2],
-        to: [Point; 2],
-        size: (i32, i32),
-    ) -> Option<(Area, Cue)> {
-        self.sheet.landing(from, to, size)
-    }
-
-    /// As [`Sheet::pinch`].
-    pub(crate) fn pinch(
-        &mut self,
-        from: [Point; 2],
-        to: [Point; 2],
-        size: (i32, i32),
-    ) -> bool {
-        self.sheet.pinch(from, to, size)
-    }
-
-    /// As [`Sheet::save`].
-    pub(crate) fn save(&mut self, ports: &Ports) {
-        self.sheet.save(ports)
-    }
-
     /// As [`Sheet::due`].
     pub(crate) fn due(&self) -> Option<Instant> {
         self.sheet.due(self.unsaved())
-    }
-
-    /// As [`Sheet::checkpoint`].
-    pub(crate) fn checkpoint(&mut self, ports: &Ports) {
-        self.sheet.checkpoint(ports);
     }
 
     /// As [`Sheet::idle`].
@@ -1702,11 +1604,6 @@ impl Desk {
     /// Ends the editing of the panels: what changed is kept already.
     pub(crate) fn settle(&mut self) {
         self.editor = None;
-    }
-
-    /// As [`Sheet::paint`].
-    pub(crate) fn paint(&self, strip: &mut Strip) {
-        self.sheet.paint(strip)
     }
 }
 
@@ -2003,6 +1900,7 @@ pub(crate) mod test {
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
     use crate::ui::list::Scroll;
+    use crate::ui::paint::Strip;
     use crate::ui::pixels::BLACK;
     use crate::ui::snap;
     use crate::ui::token::GROUND;
@@ -2091,7 +1989,7 @@ pub(crate) mod test {
             true,
         );
         let mut strip = Strip::new(Area::sized(600, 400, 1, 1), Class::Page);
-        desk.paint(&mut strip);
+        desk.sheet.paint(&mut strip);
         assert_eq!(strip.pixels, [Color::Blue.rgb()]);
     }
 
@@ -2211,10 +2109,10 @@ pub(crate) mod test {
         let mut desk = opened(letter(4));
         let frame = Area::sized(0, 0, SIZE.0, SIZE.1);
         let serve = |desk: &mut Desk| -> Vec<usize> {
-            desk.prepare(frame, &ports);
+            desk.sheet.prepare(frame, &ports);
             let asked: Vec<Job> = queue.try_iter().collect();
             asked.iter().for_each(|job| {
-                desk.accept(done(job));
+                desk.sheet.accept(done(job));
             });
             asked
                 .iter()
@@ -2244,10 +2142,11 @@ pub(crate) mod test {
         let ports = Ports::new(channel().0, channel().0, jobs);
         let mut desk = opened(letter(2));
         let frame = Area::sized(0, 0, 1620, 2160);
-        desk.prepare(frame, &ports);
+        desk.sheet.prepare(frame, &ports);
         let jobs: Vec<Job> = queue.try_iter().collect();
         let class = |desk: &mut Desk, job| {
-            desk.accept(done(job))
+            desk.sheet
+                .accept(done(job))
                 .map(|(_, c)| c)
         };
         assert_eq!(class(&mut desk, &jobs[0]), Some(Class::Page));
@@ -2269,7 +2168,7 @@ pub(crate) mod test {
             &ports,
             SIZE,
         );
-        desk.save(&ports);
+        desk.sheet.save(&ports);
         let doc = desk
             .sheet
             .entry
@@ -2291,7 +2190,7 @@ pub(crate) mod test {
             frame: rect,
             when: Stamp(0),
         };
-        desk.arrive(vec![Arrival {
+        desk.sheet.arrive(vec![Arrival {
             title: "Elsewhere".into(),
             from: DocID::new([4; 16]),
             root: Root::Canvas,
@@ -2326,7 +2225,7 @@ pub(crate) mod test {
             frame: rect,
             when: Stamp(0),
         };
-        desk.arrive(vec![Arrival {
+        desk.sheet.arrive(vec![Arrival {
             title: "Notes".into(),
             from: DocID::new([4; 16]),
             root: Root::Canvas,
@@ -2483,7 +2382,7 @@ pub(crate) mod test {
         let doc = desk.sheet.note.doc();
         let left = matches!(doc.body(next), Some(Body::Portal(_)));
         assert!(left, "something is pasted");
-        desk.save(ports);
+        desk.sheet.save(ports);
         next
     }
 
@@ -2776,12 +2675,12 @@ pub(crate) mod test {
         };
         assert_eq!(turn(&desk), Some(Act::Unlink));
         desk.act(Act::Unlink, &ports);
-        desk.save(&ports);
+        desk.sheet.save(&ports);
         assert!(!portal(&desk, link).linked);
         assert_eq!(desk.tabs(SIZE).len(), 0, "it leads nowhere");
         assert_eq!(turn(&desk), Some(Act::Relink), "still chosen");
         desk.act(Act::Relink, &ports);
-        desk.save(&ports);
+        desk.sheet.save(&ports);
         assert!(portal(&desk, link).linked);
         assert_eq!(desk.tabs(SIZE).len(), 2, "there and back");
     }
@@ -2933,7 +2832,7 @@ pub(crate) mod test {
         let links = |desk: &Desk| desk.sheet.entry.meta.links.len();
         assert_eq!(links(&desk), 1);
         prompt(&mut desk, &ports);
-        desk.save(&ports);
+        desk.sheet.save(&ports);
         let last = session::last(desk.sheet.note.doc());
         let sent = matches!(last, Some((_, Turn::Ask(Stage::Pending { .. }))));
         assert!(sent);
@@ -3208,7 +3107,8 @@ pub(crate) mod test {
             min: view.sp(Point::new(3000, 900)),
             max: view.sp(Point::new(3200, 1000)),
         };
-        desk.bring(&Part::Region(GlyphID::ROOT, region), SIZE);
+        desk.sheet
+            .bring(&Part::Region(GlyphID::ROOT, region), SIZE);
         let view = desk.sheet.note.view();
         let (from, to) = (view.px(region.min), view.px(region.max));
         assert!(
@@ -3224,7 +3124,8 @@ pub(crate) mod test {
             min: near,
             max: view.sp(Point::new(600, 400)),
         };
-        desk.bring(&Part::Region(GlyphID::ROOT, region), SIZE);
+        desk.sheet
+            .bring(&Part::Region(GlyphID::ROOT, region), SIZE);
         let at = desk.sheet.note.view().px(near);
         assert_eq!(
             at.x, 400,
@@ -3236,10 +3137,10 @@ pub(crate) mod test {
     fn a_note_reaches_the_store_with_its_first_edit() {
         let (ports, _cmds, tasks) = ports();
         let mut desk = blank();
-        desk.save(&ports);
+        desk.sheet.save(&ports);
         assert!(tasks.try_recv().is_err());
         desk.retire(1, stroke(&desk), &ports, SIZE);
-        desk.save(&ports);
+        desk.sheet.save(&ports);
         assert!(matches!(
             tasks.try_recv(),
             Ok(Task::Create { .. })
@@ -3276,7 +3177,7 @@ pub(crate) mod test {
             "it grew"
         );
         assert_eq!(desk.arrange(), None, "once");
-        desk.save(&ports);
+        desk.sheet.save(&ports);
         let Ok(Task::Create {
             tree, meta, next, ..
         }) = tasks.try_recv()
@@ -3552,7 +3453,7 @@ pub(crate) mod test {
         let black = |desk: &Desk| {
             let area = Area::sized(0, 690, 1620, 20);
             let mut strip = Strip::new(area, Class::Page);
-            desk.paint(&mut strip);
+            desk.sheet.paint(&mut strip);
             strip
                 .pixels
                 .iter()
@@ -4187,7 +4088,7 @@ pub(crate) mod test {
             waiting(&desk);
             let area = Area::sized(120, 440, 1300, 400);
             let mut strip = Strip::new(area, Class::Page);
-            desk.paint(&mut strip);
+            desk.sheet.paint(&mut strip);
             strip
                 .pixels
                 .chunks(1300)

@@ -191,10 +191,13 @@ impl Store {
     }
 
     /// The documents that have something the server has yet to take, those
-    /// whose refs do not read among them, as nothing says it has them.
+    /// whose refs do not read among them, as nothing says it has them, and
+    /// those that are yet to be saved.
     pub(super) fn owed(&self) -> Vec<DocID> {
+        let unsaved = self.unsaved.keys().copied();
         self.catalog()
             .into_iter()
+            .filter(|(doc, _)| !self.unsaved.contains_key(doc))
             .filter(|(doc, meta)| {
                 let here = meta.home == Home::Device;
                 self.refs(*doc)
@@ -204,6 +207,7 @@ impl Store {
                     })
             })
             .map(|(doc, _)| doc)
+            .chain(unsaved)
             .collect()
     }
 

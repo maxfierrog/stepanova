@@ -940,12 +940,16 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `coverless`                    | documents whose previews are not drawn   |
 | `covering`                     | the document whose preview is drawing    |
 | `suspect`                      | the document a `covering` mark named     |
+| `reserve`                      | 4 MiB of zeros, below                    |
 
 - `<hash>` is 64 lowercase hex digits, and `<xx>` its first two. Only
   two-character directories under `objects/` are shards.
 - `<doc>` is a `DocID` in 32 lowercase hex digits. Entries under `docs/`
   whose names do not parse as one are skipped.
 - `objects/` holds trees, heads, and files (PDFs and PNGs).
+- `reserve` holds nothing: it is removed when a checkpoint, an entry, a new
+  document or a deletion finds the disk full, to be written in its room, and
+  made again after a sweep. A store without one is whole.
 - `cursor` is two lines: the decimal `u64` sequence pulled up to, and the
   decimal newest protocol the build that wrote it speaks. The sequence
   is 0, and the feed read from the start, if either line is missing or does

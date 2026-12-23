@@ -62,7 +62,7 @@ impl Store {
     pub(super) fn unload(
         &mut self,
         doc: DocID,
-        cover: Option<Vec<u8>>,
+        cover: Option<&[u8]>,
     ) -> Result<()> {
         let entry = self.entry(doc)?;
         let meta = self.counted(doc, entry);
@@ -71,16 +71,14 @@ impl Store {
         }
         let dir = self.dir(doc);
         if let Some(cover) = cover {
-            replace(&dir.join(COVER), &cover)?;
+            replace(&dir.join(COVER), cover)?;
         }
         let meta = Meta {
             home: Home::Server,
             ..meta
         };
         self.file(doc, &meta)?;
-        self.journals.remove(&doc);
-        self.past.remove(&doc);
-        self.worn.remove(&doc);
+        self.dismiss(doc);
         self.untidy = true;
         match fs::remove_dir_all(dir.join("journal")) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
@@ -273,7 +271,8 @@ impl Store {
             .asking
             .iter()
             .any(|asked| asked.doc == doc);
-        if owes(&refs, meta) || meta.unread() || asks {
+        let unsaved = self.unsaved.contains_key(&doc);
+        if owes(&refs, meta) || meta.unread() || unsaved || asks {
             return Ok(false);
         }
         let journal = self.dir(doc).join("journal");

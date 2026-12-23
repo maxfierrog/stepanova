@@ -79,6 +79,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::time::Duration;
+use std::time::Instant;
 
 use crate::os::clock::stamp;
 use crate::os::device;
@@ -99,6 +100,8 @@ use crate::store::gc;
 use crate::store::gc::Known;
 use crate::store::journal::Journal;
 use crate::store::passcode::Passcode;
+use crate::store::room::Unsaved;
+use crate::store::room::full;
 
 /* CONSTANTS */
 
@@ -346,19 +349,23 @@ pub(crate) struct Minting {
 /// not to have it either; `past` is what each document named as it was
 /// loaded and in every edit since, any of which undo may bring back;
 /// `promised`, what the sync thread was told is here of the document it is
-/// fetching, and therefore does not fetch; and `loose`, how many checkpoints
-/// were replaced since the last sweep.
+/// fetching, and therefore does not fetch; `loose`, how many checkpoints
+/// were replaced since the last sweep; `blocked`, the documents whose
+/// journal takes no more records, each with the last it refused; and
+/// `retrying`, when what is `unsaved` is next tried, and after what wait.
 pub(crate) struct Store {
     pub(super) past: HashMap<DocID, HashSet<Sourced>>,
     pub(super) worn: HashMap<DocID, bool>,
     pub(super) journals: HashMap<DocID, Journal>,
-    blocked: HashSet<DocID>,
+    pub(super) unsaved: HashMap<DocID, Unsaved>,
+    blocked: HashMap<DocID, u64>,
     pub(super) objects: Objects,
     device: DeviceID,
     pub(super) known: Known,
     pub(super) holds: HashMap<Hash, Vec<Named>>,
     telling: Option<Sender<Report>>,
     promised: Vec<Sourced>,
+    pub(super) retrying: Option<(Instant, Duration)>,
     held: Vec<Sourced>,
     pub(super) untidy: bool,
     epoch: u64,
@@ -409,15 +416,17 @@ impl Store {
         let objects = Objects::open(&root.join("objects"))?;
         let mut store = Self {
             journals: HashMap::new(),
-            blocked: HashSet::new(),
+            blocked: HashMap::new(),
             root: root.to_path_buf(),
             telling: None,
+            retrying: None,
             untidy: true,
             epoch: 0,
             loose: 0,
             past: HashMap::new(),
             worn: HashMap::new(),
             holds: HashMap::new(),
+            unsaved: HashMap::new(),
             promised: Vec::new(),
             held: Vec::new(),
             known: Known::default(),
@@ -573,19 +582,20 @@ impl Store {
     /// its journals closed, and the store carries on, so one bad task never
     /// costs every write after it. Once anything may have come loose, it
     /// sweeps when no task has come for a moment, or as it stops, so a
-    /// sweep never holds up the tasks queued behind it.
+    /// sweep never holds up the tasks queued behind it; and what could not
+    /// be saved it tries again in time, and last as it stops.
     pub(crate) fn run(mut self, tasks: Receiver<Task>) {
         loop {
-            let next = match self.untidy {
-                true => tasks.recv_timeout(PAUSE),
-                false => tasks
+            let next = match self.pause() {
+                Some(pause) => tasks.recv_timeout(pause),
+                None => tasks
                     .recv()
                     .map_err(|_| RecvTimeoutError::Disconnected),
             };
             let first = match next {
                 Ok(first) => first,
                 Err(RecvTimeoutError::Timeout) => {
-                    let swept = catch_unwind(AssertUnwindSafe(|| self.tidy()));
+                    let swept = catch_unwind(AssertUnwindSafe(|| self.idle()));
                     if swept.is_err() {
                         say!("store: a sweep panicked");
                         self.known = Known::default();
@@ -613,6 +623,7 @@ impl Store {
                 break;
             }
         }
+        self.retry();
         self.tidy();
     }
 }
@@ -632,6 +643,28 @@ impl Store {
         Ok(Footprint { documents, disk })
     }
 
+    /// How long to wait for a task before there is anything else to do.
+    fn pause(&self) -> Option<Duration> {
+        let now = Instant::now();
+        let retry = self
+            .retrying
+            .map(|(due, _)| due.saturating_duration_since(now));
+        self.untidy
+            .then_some(PAUSE)
+            .into_iter()
+            .chain(retry)
+            .min()
+    }
+
+    /// Does what waited for no task to come: saves what could not be saved,
+    /// if that is due, or else sweeps.
+    fn idle(&mut self) {
+        match self.retrying {
+            Some((due, _)) if due <= Instant::now() => self.retry(),
+            _ => self.tidy(),
+        }
+    }
+
     fn task(&mut self, task: Task) {
         let outcome = match task {
             Task::Checkpoint {
@@ -639,7 +672,16 @@ impl Store {
                 doc,
                 next,
                 seq,
-            } => self.checkpoint(doc, seq, tree, next),
+            } => {
+                let entry = None;
+                let unsaved = Unsaved {
+                    entry,
+                    tree,
+                    next,
+                    seq,
+                };
+                self.save(doc, unsaved)
+            },
             Task::Journal { edit, doc, seq } => self.journal(doc, seq, &edit),
             Task::Load { reply, doc } => {
                 let loaded = self.load(doc);
@@ -650,9 +692,15 @@ impl Store {
                 meta,
                 next,
                 doc,
-            } => Doc::from(tree, next)
-                .map_err(anyhow::Error::from)
-                .and_then(|content| self.found(doc, &meta, &content)),
+            } => {
+                let unsaved = Unsaved {
+                    entry: Some(meta),
+                    seq: 0,
+                    tree,
+                    next,
+                };
+                self.save(doc, unsaved)
+            },
             Task::Fork {
                 reply,
                 meta,
@@ -661,7 +709,8 @@ impl Store {
                 doc,
             } => reply.send(self.fork(doc, &meta, tree, next)),
             Task::Unload { reply, cover, doc } => {
-                reply.send(self.unload(doc, cover))
+                let cover = cover.as_deref();
+                reply.send(self.roomy(|store| store.unload(doc, cover)))
             },
             Task::Land {
                 reply,
@@ -697,7 +746,7 @@ impl Store {
                 reply,
                 ticket,
             } => reply.send(self.hold(ticket, &objects)),
-            Task::Forget(doc) => self.deleting(doc, false),
+            Task::Forget(doc) => self.roomy(|store| store.deleting(doc, false)),
             Task::Lost(doc) => {
                 self.worn.insert(doc, true);
                 Ok(())
@@ -707,7 +756,9 @@ impl Store {
                 server,
                 back,
             } => reply.send(self.serve(server, back)),
-            Task::Entry { doc, changes } => self.change(doc, &changes),
+            Task::Entry { doc, changes } => {
+                self.roomy(|store| store.change(doc, &changes))
+            },
             Task::Stamp {
                 reply,
                 tree,
@@ -715,8 +766,14 @@ impl Store {
                 seq,
                 doc,
             } => {
+                let unsaved = Unsaved {
+                    entry: None,
+                    tree,
+                    next,
+                    seq,
+                };
                 let stamped = self
-                    .checkpoint(doc, seq, tree, next)
+                    .save(doc, unsaved)
                     .and_then(|()| Ok(self.refs(doc)?.head));
                 reply.send(stamped)
             },
@@ -813,16 +870,28 @@ impl Store {
     }
 
     /// Notes what `doc` names, `names`, for undo to find still there.
-    fn recall(&mut self, doc: DocID, names: Vec<Sourced>) {
+    pub(super) fn recall(&mut self, doc: DocID, names: Vec<Sourced>) {
         self.past
             .entry(doc)
             .or_default()
             .extend(names);
     }
 
-    /// Applies `changes` to `doc`'s stored entry. An entry missing or
-    /// unreadable is left alone, never written over.
-    fn change(&self, doc: DocID, changes: &[Change]) -> Result<()> {
+    /// Applies `changes` to `doc`'s stored entry, or to the one it is to be
+    /// made with. An entry missing or unreadable is left alone, never
+    /// written over.
+    fn change(&mut self, doc: DocID, changes: &[Change]) -> Result<()> {
+        let unmade = !self.exists(doc);
+        let held = self
+            .unsaved
+            .get_mut(&doc)
+            .and_then(|unsaved| unsaved.entry.as_mut());
+        if let (true, Some(meta)) = (unmade, held) {
+            changes
+                .iter()
+                .for_each(|change| meta.apply(change));
+            return Ok(());
+        }
         let mut meta = self.entry(doc)?;
         changes
             .iter()
@@ -847,7 +916,13 @@ impl Store {
             next,
             seq,
         } = minting;
-        self.checkpoint(doc, seq, tree, next)?;
+        let unsaved = Unsaved {
+            entry: None,
+            tree,
+            next,
+            seq,
+        };
+        self.save(doc, unsaved)?;
         let head = self.refs(doc)?.head;
         let last = meta
             .mints
@@ -869,7 +944,7 @@ impl Store {
     }
 
     fn create(&mut self, doc: DocID, meta: &Meta, root: Body) -> Result<()> {
-        self.found(doc, meta, &Doc::new(root))
+        self.found((doc, 0), meta, &Doc::new(root))
     }
 
     fn fork(
@@ -880,7 +955,7 @@ impl Store {
         next: u64,
     ) -> Result<()> {
         let content = Doc::from(tree, next)?;
-        self.found(doc, meta, &content)
+        self.found((doc, 0), meta, &content)
     }
 
     /// The document checkpoint `head` names.
@@ -888,9 +963,14 @@ impl Store {
         Ok(version::doc(&self.objects, &head)?)
     }
 
-    /// Writes document `doc` holding `content`, with no history, and its
-    /// catalog entry `meta`.
-    fn found(&mut self, doc: DocID, meta: &Meta, content: &Doc) -> Result<()> {
+    /// Writes document `doc` holding `content`, as of journal record `seq`,
+    /// with no history, and its catalog entry `meta`.
+    pub(super) fn found(
+        &mut self,
+        (doc, seq): (DocID, u64),
+        meta: &Meta,
+        content: &Doc,
+    ) -> Result<()> {
         let (tree, next) = (content.tree(), content.next());
         let root = Root::of(&tree.body).unwrap_or(meta.root);
         let meta = &Meta {
@@ -901,7 +981,7 @@ impl Store {
             Ok(Refs {
                 head: store.head(None, &tree, next)?,
                 base: None,
-                seq: 0,
+                seq,
             })
         })
     }
@@ -955,60 +1035,76 @@ impl Store {
             });
     }
 
-    /// Deletes `doc`, the deletion recorded first, so that one made offline
-    /// outlives a restart.
-    fn discard(&mut self, doc: DocID) -> Result<()> {
-        self.deleting(doc, true)?;
-        self.erase(doc)
-    }
-
     /// Removes `doc`, whose deletion is recorded. Its questions are taken
     /// back; a failure to is logged, and never keeps the note.
-    fn erase(&mut self, doc: DocID) -> Result<()> {
+    pub(super) fn erase(&mut self, doc: DocID) -> Result<()> {
         if let Err(e) = self.abandon(doc) {
             say!("store: questions of {doc}: {e:#}");
         }
         self.delete(doc)
     }
 
-    fn delete(&mut self, doc: DocID) -> Result<()> {
+    /// Lets go of what is in memory of `doc`, which is no longer.
+    pub(super) fn dismiss(&mut self, doc: DocID) {
         self.journals.remove(&doc);
+        self.unsaved.remove(&doc);
         self.past.remove(&doc);
         self.worn.remove(&doc);
-        self.unblock(doc);
+        self.unblock(doc, u64::MAX);
+    }
+
+    fn delete(&mut self, doc: DocID) -> Result<()> {
+        self.dismiss(doc);
         fs::remove_dir_all(self.dir(doc))?;
         File::open(self.root.join("docs"))?.sync_all()?;
         Ok(())
     }
 
     fn journal(&mut self, doc: DocID, seq: u64, edit: &Edit) -> Result<()> {
-        if self.blocked.contains(&doc) {
+        if let Some(refused) = self.blocked.get_mut(&doc) {
+            *refused = seq;
+            self.recall(doc, gc::named(edit));
             bail!("Document {doc} needs a checkpoint before more records.");
         }
         if !self.journals.contains_key(&doc) {
             self.here(doc)?;
         }
         self.recall(doc, gc::named(edit));
-        let dir = self.dir(doc).join("journal");
         let record = sealed(edit)?;
         let appended = self
-            .journals
-            .entry(doc)
-            .or_insert_with(|| Journal::new(&dir))
-            .append(seq, &record)
-            .map_err(anyhow::Error::from);
+            .append(doc, seq, &record)
+            .or_else(|e| match full(&e) {
+                true => {
+                    self.sweep();
+                    self.append(doc, seq, &record)
+                },
+                false => Err(e),
+            });
         if let Err(e) = &appended {
             self.block(doc, e);
+            self.blocked.insert(doc, seq);
         }
         appended?;
+        self.unsaved.remove(&doc);
         self.track(doc, edit)
     }
 
-    fn checkpoint(
+    /// Appends `record` to the journal of `doc`, numbered `seq`.
+    fn append(&mut self, doc: DocID, seq: u64, record: &[u8]) -> Result<()> {
+        let dir = self.dir(doc).join("journal");
+        let journal = self
+            .journals
+            .entry(doc)
+            .or_insert_with(|| Journal::new(&dir));
+        Ok(journal.append(seq, record)?)
+    }
+
+    /// Checkpoints `doc` as holding `tree`, as of journal record `seq`.
+    pub(super) fn checkpoint(
         &mut self,
         doc: DocID,
         seq: u64,
-        tree: Tree,
+        tree: &Tree,
         next: u64,
     ) -> Result<()> {
         let dir = self.dir(doc);
@@ -1016,13 +1112,13 @@ impl Store {
             head: parent, base, ..
         } = self.refs(doc)?;
         self.here(doc)?;
-        let head = self.head(Some(parent), &tree, next)?;
+        let head = self.head(Some(parent), tree, next)?;
         self.journals
             .entry(doc)
             .or_insert_with(|| Journal::new(&dir.join("journal")))
             .roll()?;
         self.point(doc, &Refs { base, head, seq })?;
-        self.unblock(doc);
+        self.unblock(doc, seq);
         self.loose += 1;
         self.untidy |= self.loose >= LOOSE;
         let pruned = self
@@ -1036,7 +1132,10 @@ impl Store {
     }
 
     fn load(&mut self, doc: DocID) -> Result<Loaded> {
-        let loaded = self.opened(doc)?;
+        let loaded = match self.unsaved(doc)? {
+            Some(loaded) => return Ok(loaded),
+            None => self.opened(doc)?,
+        };
         self.recall(doc, loaded.doc.tree().sourced());
         Ok(loaded)
     }
@@ -1273,11 +1372,16 @@ impl Store {
     /// Sweeps if anything may have come loose since the last sweep, saying
     /// what it swept or why it could not: then the next checkpoint has it
     /// tried again. What undo may bring back stays, and what the sync
-    /// thread was told is here.
-    fn tidy(&mut self) {
-        if !mem::take(&mut self.untidy) {
-            return;
+    /// thread was told is here. Sets the reserve aside after.
+    pub(super) fn tidy(&mut self) {
+        if mem::take(&mut self.untidy) {
+            self.sweep();
+            self.reserve();
         }
+    }
+
+    /// Sweeps, as [`Store::tidy`] does, whether anything came loose or not.
+    pub(super) fn sweep(&mut self) {
         let past = self.past.values().flatten();
         let held: Vec<Sourced> = self
             .reserved()
@@ -1317,25 +1421,24 @@ impl Store {
 
     /// Takes no more records for `doc` until a checkpoint, as `e`, a write
     /// that failed, says; tells the app if it took them until now.
-    fn block(&mut self, doc: DocID, e: &anyhow::Error) {
-        if !self.blocked.insert(doc) {
+    pub(super) fn block(&mut self, doc: DocID, e: &anyhow::Error) {
+        if self.blocked.contains_key(&doc) {
             return;
         }
-        let full = e
-            .chain()
-            .filter_map(|cause| cause.downcast_ref::<io::Error>())
-            .any(|e| e.kind() == ErrorKind::StorageFull);
-        let why = match full {
+        self.blocked.insert(doc, 0);
+        let why = match full(e) {
             true => "the device is full",
             false => "the device could not write it",
         };
         self.tell(Report::Saving(doc, Some(why.to_owned())));
     }
 
-    /// Takes records for `doc` again; tells the app if it did not until
-    /// now.
-    fn unblock(&mut self, doc: DocID) {
-        if self.blocked.remove(&doc) {
+    /// Takes records for `doc` again, all being saved up to record `seq`,
+    /// unless it refused a later one; tells the app if it did not until now.
+    pub(super) fn unblock(&mut self, doc: DocID, seq: u64) {
+        let refused = self.blocked.get(&doc);
+        if refused.is_some_and(|refused| *refused <= seq) {
+            self.blocked.remove(&doc);
             self.tell(Report::Saving(doc, None));
         }
     }
@@ -2061,7 +2164,7 @@ mod test {
                     store.mint(doc, minting).unwrap();
                 },
                 _ => store
-                    .checkpoint(doc, seq, tree, next)
+                    .checkpoint(doc, seq, &tree, next)
                     .unwrap(),
             }
             heads.push(store.refs(doc).unwrap().head);
@@ -2399,7 +2502,7 @@ mod test {
         let content = store.load(doc).unwrap().doc.tree();
         let server = stored(&store);
         store
-            .unload(doc, Some(b"a preview".to_vec()))
+            .unload(doc, Some(b"a preview"))
             .unwrap();
         store.tidy();
         assert_eq!(store.objects.list().unwrap(), Vec::new());
@@ -2938,7 +3041,7 @@ mod test {
             "nothing written"
         );
         store
-            .checkpoint(doc, 1, live.tree(), live.next())
+            .checkpoint(doc, 2, &live.tree(), live.next())
             .unwrap();
         let why = "the device could not write it".to_owned();
         let heard: Vec<_> = heard
@@ -2953,6 +3056,187 @@ mod test {
             [(doc, Some(why)), (doc, None)],
             "once each"
         );
+    }
+
+    /// Has every object the store in `dir` writes fail, if `broken`, or
+    /// succeed again.
+    fn jam(dir: &TempDir, broken: bool) {
+        let [objects, aside] =
+            ["objects", "jammed"].map(|name| dir.path().join(name));
+        match broken {
+            true => {
+                fs::rename(&objects, &aside).unwrap();
+                fs::write(&objects, b"no folder").unwrap();
+            },
+            false => {
+                fs::remove_file(&objects).unwrap();
+                fs::rename(&aside, &objects).unwrap();
+            },
+        }
+    }
+
+    /// Has the journal of `doc` take no record.
+    fn stop(store: &mut Store, doc: DocID) {
+        store.journals.remove(&doc);
+        let journal = store.dir(doc).join("journal");
+        let _ = fs::remove_dir_all(&journal);
+        fs::write(journal, b"no folder").unwrap();
+    }
+
+    #[test]
+    fn what_could_not_be_saved_opens_as_written_and_is_saved_later() {
+        let (dir, mut store, doc) = noted();
+        let mut live = Doc::new(Body::Canvas);
+        stop(&mut store, doc);
+        let edit = wrote(&mut live, 40);
+        store.task(Task::Journal { edit, doc, seq: 1 });
+        jam(&dir, true);
+        store.task(checkpoint(doc, &live, 1));
+        let loaded = store.load(doc).unwrap();
+        assert_eq!(loaded.doc.tree(), live.tree(), "held meanwhile");
+        assert_eq!(
+            (loaded.kept, loaded.seq),
+            (0, 1),
+            "and not as kept"
+        );
+        assert_eq!(store.owed(), [doc], "nor as backed up");
+        jam(&dir, false);
+        fs::remove_file(store.dir(doc).join("journal")).unwrap();
+        store.retry();
+        drop(store);
+        let mut store = Store::open(dir.path()).unwrap();
+        let loaded = store.load(doc).unwrap();
+        assert_eq!(loaded.doc.tree(), live.tree(), "saved by itself");
+    }
+
+    #[test]
+    fn a_note_begun_while_nothing_can_be_written_is_saved_later() {
+        let dir = tempdir().unwrap();
+        let (telling, heard) = channel();
+        let mut store = Store::open(dir.path())
+            .unwrap()
+            .telling(telling);
+        let doc = fresh();
+        let mut live = Doc::new(Body::Canvas);
+        jam(&dir, true);
+        store.task(Task::Create {
+            tree: live.tree(),
+            next: live.next(),
+            meta: meta(),
+            doc,
+        });
+        let told = |heard: &Receiver<Report>| match heard.try_recv() {
+            Ok(Report::Saving(of, why)) => Some((of, why.is_some())),
+            _ => None,
+        };
+        assert_eq!(told(&heard), Some((doc, true)), "said");
+        store.task(Task::Entry {
+            changes: vec![Change::Title("Begun".into())],
+            doc,
+        });
+        let edit = wrote(&mut live, 40);
+        store.task(Task::Journal { edit, doc, seq: 1 });
+        jam(&dir, false);
+        store.retry();
+        assert_eq!(store.entry(doc).unwrap().title, "Begun");
+        assert_eq!(
+            told(&heard),
+            None,
+            "the stroke since is not saved"
+        );
+        store.task(checkpoint(doc, &live, 1));
+        assert_eq!(told(&heard), Some((doc, false)), "now all is");
+        let edit = wrote(&mut live, 80);
+        store.task(Task::Journal { edit, doc, seq: 2 });
+        drop(store);
+        let mut store = Store::open(dir.path()).unwrap();
+        let loaded = store.load(doc).unwrap();
+        assert_eq!(loaded.doc.tree(), live.tree());
+    }
+
+    #[test]
+    fn what_could_not_be_saved_is_tried_again_unasked() {
+        let (dir, store, doc) = noted();
+        let (tasks, inbox) = channel();
+        let keeper = thread::spawn(move || store.run(inbox));
+        let mut live = Doc::new(Body::Canvas);
+        wrote(&mut live, 40);
+        jam(&dir, true);
+        tasks
+            .send(checkpoint(doc, &live, 1))
+            .unwrap();
+        ask(&tasks, Task::Owed).unwrap();
+        jam(&dir, false);
+        drop(tasks);
+        keeper.join().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let loaded = store.load(doc).unwrap();
+        assert_eq!(
+            loaded.doc.tree(),
+            live.tree(),
+            "at the latest on closing"
+        );
+    }
+
+    #[test]
+    fn a_sweep_leaves_what_a_note_that_could_not_be_saved_holds() {
+        let (dir, mut store, doc) = noted();
+        let png = store
+            .objects
+            .put(b"a picture")
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        live.apply(&pasted(png)).unwrap();
+        jam(&dir, true);
+        store.task(checkpoint(doc, &live, 1));
+        jam(&dir, false);
+        swept(&mut store);
+        assert!(store.objects.has(&png));
+    }
+
+    #[test]
+    fn a_full_disk_gives_up_the_reserve_and_what_is_loose() {
+        let (dir, mut store, _doc) = noted();
+        swept(&mut store);
+        let reserve = dir.path().join("reserve");
+        let size = || fs::metadata(&reserve).map_or(0, |file| file.len());
+        assert!(size() > 1 << 20, "room is set aside");
+        let loose = store
+            .objects
+            .put(b"nothing names it")
+            .unwrap();
+        let act = |store: &mut Store| {
+            let full = io::Error::from(ErrorKind::StorageFull);
+            let room = !reserve.exists() && !store.objects.has(&loose);
+            room.then_some(1)
+                .ok_or_else(|| full.into())
+        };
+        assert_eq!(store.roomy(act).unwrap(), 1);
+        store.tidy();
+        assert!(size() > 1 << 20, "and set aside again");
+        let failed = |_: &mut Store| -> Result<()> { bail!("not for room") };
+        assert!(store.roomy(failed).is_err());
+        assert!(reserve.exists(), "kept for when it is");
+    }
+
+    #[test]
+    fn a_note_that_could_not_be_deleted_shows_again() {
+        let dir = tempdir().unwrap();
+        let (telling, heard) = channel();
+        let mut store = Store::open(dir.path())
+            .unwrap()
+            .telling(telling);
+        let doc = fresh();
+        store
+            .create(doc, &meta(), Body::Canvas)
+            .unwrap();
+        fs::create_dir(dir.path().join("deleting")).unwrap();
+        store.task(Task::Delete { doc });
+        assert!(store.exists(doc));
+        assert!(matches!(
+            heard.try_recv(),
+            Ok(Report::Filed(of, _)) if of == doc
+        ));
     }
 
     #[test]
@@ -2972,13 +3256,15 @@ mod test {
                 .is_err(),
             "nothing behind it"
         );
-        let (tree, after) = (loaded.doc.tree(), loaded.doc.next());
+        let mut live = loaded.doc;
+        live.apply(&next).unwrap();
         store
-            .checkpoint(doc, 1, tree, after)
+            .checkpoint(doc, 2, &live.tree(), live.next())
             .unwrap();
+        let after = wrote(&mut live, 250);
         assert!(
             store
-                .journal(doc, 2, &next)
+                .journal(doc, 3, &after)
                 .is_ok()
         );
     }
@@ -3000,7 +3286,7 @@ mod test {
         };
         assert!(
             store
-                .checkpoint(doc, 1, tree.clone(), 82)
+                .checkpoint(doc, 1, &tree, 82)
                 .is_err()
         );
         let after = store.load(doc).unwrap();
@@ -3070,7 +3356,7 @@ mod test {
             ..meta()
         };
         store
-            .found(doc, &meta, &content)
+            .found((doc, 0), &meta, &content)
             .unwrap();
         let listed = store
             .catalog()

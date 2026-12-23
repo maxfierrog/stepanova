@@ -960,8 +960,16 @@ impl Mirror {
         )
     }
 
-    /// Deletes `doc` on the server.
+    /// Deletes `doc` on the server, if the store has it deleted here: one
+    /// it could not delete is still there.
     fn remove(&self, doc: DocID) -> Result<()> {
+        let listed = self
+            .ask(Task::Resume)?
+            .is_some_and(|(_, deletes)| deletes.contains(&doc));
+        if !listed {
+            say!("sync: {doc} is not deleted here");
+            return Ok(());
+        }
         taken(
             self.remote
                 .ask(Request::Delete(doc))?,
@@ -2231,6 +2239,26 @@ mod test {
             !told,
             "nothing reported of a session that is gone"
         );
+    }
+
+    #[test]
+    fn a_note_the_device_could_not_delete_stays_on_the_server() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let device = dir.path().join("device");
+        let (_keeper, tasks, id) = kept(&device);
+        let (doc, _) = written(&tasks, "Kept", letter(1));
+        let (mirror, _heard) = hearing(&base, &tasks, id);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        let head = held(&service, doc);
+        assert!(head.is_some());
+        fs::create_dir(device.join("deleting")).unwrap();
+        tasks
+            .send(Task::Delete { doc })
+            .unwrap();
+        passed(&mirror, &[Command::Delete(doc)], &mut 0).unwrap();
+        assert_eq!(held(&service, doc), head);
+        load(&tasks, doc);
     }
 
     #[test]

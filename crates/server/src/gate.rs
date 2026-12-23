@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
 
-use anyhow::Context;
+use anyhow::Error;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
@@ -99,6 +99,10 @@ const SPARE: u32 = 3;
 const PASSED: [&str; 2] = ["anthropic-version", "anthropic-beta"];
 /// The headers of the API's reply that go on to the program.
 const RETURNED: [&str; 2] = ["content-type", "retry-after"];
+/// The status of a reply of the API that is overloaded, for a while.
+const OVERLOADED: u16 = 529;
+/// Why a question fails that the API never answered.
+const UNREACHED: &str = "The model's API cannot be reached.";
 /// What a model near a limit is told.
 const CLOSE: &str = "(From the server, not the user: this question has used \
     nearly all it may of time, turns or money. Use no more tools. Answer \
@@ -313,16 +317,20 @@ async fn asked(
     (path, headers): (String, HeaderMap),
     body: Value,
 ) -> Reply {
-    let (told, heard) = oneshot::channel::<Result<Head, String>>();
+    let (told, heard) = oneshot::channel::<Result<Head, Reply>>();
     let (sender, channel) = Channel::new(16);
     let door = Handle::current();
     spawn_blocking(move || {
-        let body = keeper.let_through(&path, body);
-        let reply = body.and_then(|body| {
-            keeper.carried(&path, &headers, &body.to_string())
-        });
+        let reply = keeper
+            .let_through(&path, body)
+            .map_err(|e| refusal(&format!("{e:#}")))
+            .and_then(|body| {
+                keeper
+                    .carried(&path, &headers, &body.to_string())
+                    .map_err(|e| delay(&keeper.lost(&e)))
+            });
         match reply {
-            Err(e) => drop(told.send(Err(format!("{e:#}")))),
+            Err(refused) => drop(told.send(Err(refused))),
             Ok(reply) => {
                 let passed = RETURNED
                     .into_iter()
@@ -348,7 +356,7 @@ async fn asked(
             reply.headers_mut().extend(headers);
             reply
         },
-        Ok(Err(why)) => refusal(&why),
+        Ok(Err(refused)) => refused,
         Err(_) => refusal("The server failed."),
     }
 }
@@ -381,11 +389,20 @@ impl Keeper {
     /// `body`, to be asked at `path`, if the question may still ask it;
     /// near a limit, with word to answer.
     fn let_through(&self, path: &str, body: Value) -> Result<Value> {
-        let passed = self.passed(path, body);
-        if let Err(e) = &passed {
-            locked(&self.toll).refused = Some(format!("{e:#}"));
-        }
-        passed
+        self.passed(path, body)
+            .inspect_err(|e| self.refuses(format!("{e:#}")))
+    }
+
+    /// Notes `why` a request got no answer, until one does.
+    fn refuses(&self, why: String) {
+        locked(&self.toll).refused = Some(why);
+    }
+
+    /// Notes that the API did not answer, for `e`; and why, in words.
+    fn lost(&self, e: &Error) -> String {
+        eprintln!("stepanova-server: the API: {e:#}");
+        self.refuses(UNREACHED.into());
+        UNREACHED.into()
     }
 
     fn passed(&self, path: &str, mut body: Value) -> Result<Value> {
@@ -464,7 +481,6 @@ impl Keeper {
         self.pass
             .claude
             .carry(path, &said, body)
-            .context("The model's API cannot be reached")
     }
 
     /// Passes the reply `from` on to `sender` as it comes, counting what it
@@ -477,7 +493,10 @@ impl Keeper {
         let mut meter = Meter::default();
         for line in from.split(b'\n') {
             let mut line = match line {
-                Err(e) => return sender.abort(e),
+                Err(e) => {
+                    self.lost(&Error::msg(e.to_string()));
+                    return sender.abort(e);
+                },
                 Ok(line) => line,
             };
             self.hear(&mut meter, &line);
@@ -499,7 +518,7 @@ impl Keeper {
             return;
         };
         if let Some(why) = event["error"]["message"].as_str() {
-            locked(&self.toll).refused = Some(why.to_owned());
+            self.refuses(why.to_owned());
         }
         let message = match event["message"].is_object() {
             true => &event["message"],
@@ -591,6 +610,18 @@ fn refusal(why: &str) -> Reply {
     let error = json!({ "type": "invalid_request_error", "message": why });
     let body = json!({ "type": "error", "error": error });
     whole(StatusCode::BAD_REQUEST, &body)
+}
+
+/// A reply putting off, as the API writes one, so that the program asks
+/// again after a while.
+fn delay(why: &str) -> Reply {
+    let error = json!({ "type": "overloaded_error", "message": why });
+    let body = json!({ "type": "error", "error": error });
+    let status = StatusCode::from_u16(OVERLOADED);
+    whole(
+        status.unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+        &body,
+    )
 }
 
 /// A reply with `status` and `body`.

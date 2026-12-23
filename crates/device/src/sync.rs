@@ -2342,6 +2342,7 @@ mod test {
     use stepanova_server::http;
     use stepanova_server::pair::code;
     use stepanova_server::reply::Formula;
+    use stepanova_server::reply::each;
     use tempfile::tempdir;
     use tokio::runtime::Runtime;
 
@@ -2535,19 +2536,19 @@ mod test {
     /// A server in `dir` whose agent answers with `answerer`, drawing each
     /// formula as its LaTeX: the server, and its base URL.
     fn agent(dir: &Path, answerer: Answerer) -> (Arc<Service>, Address) {
-        let draw = |tex: &str, _: bool| {
+        let draw = each(|tex| {
             Some(Formula {
                 svg: tex.as_bytes().to_vec(),
                 height: Sp(5),
                 width: Sp(9),
                 depth: Sp(1),
             })
-        };
+        });
         let agent = Agent::new(answerer, Models::all("model"));
         let service = Service::open(&dir.join("server"))
             .unwrap()
             .answering(agent)
-            .drawing(Arc::new(draw));
+            .drawing(draw);
         serving(service)
     }
 

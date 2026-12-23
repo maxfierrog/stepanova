@@ -40,7 +40,7 @@ const UNREAD: [&str; 6] = [
     "script", "style", "noscript", "template", "svg", "head",
 ];
 /// The tags that part lines.
-const LINES: [&str; 22] = [
+pub(crate) const LINES: [&str; 22] = [
     "blockquote",
     "article",
     "section",

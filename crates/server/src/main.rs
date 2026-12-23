@@ -308,9 +308,7 @@ async fn main() -> Result<()> {
             };
             let service = match mathjax.map(MathJax::new) {
                 Some(math) => {
-                    let draw =
-                        move |tex: &str, display| math.draw(tex, display);
-                    service.drawing(Arc::new(draw))
+                    service.drawing(Arc::new(move |texs| math.draw(texs)))
                 },
                 None => service,
             };

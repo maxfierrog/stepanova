@@ -42,6 +42,7 @@ mod tome;
 mod tools;
 #[cfg(test)]
 mod trial;
+mod verbatim;
 mod work;
 
 use std::collections::HashMap;
@@ -101,6 +102,7 @@ use crate::harness::forget;
 use crate::import::drafted;
 use crate::jobs::Job;
 use crate::reply::Formula;
+use crate::reply::Tex;
 use crate::tome::Tome;
 
 /* CONSTANTS */
@@ -132,9 +134,9 @@ const STEP: Duration = Duration::from_millis(50);
 pub type Answerer =
     Arc<dyn Fn(&Prompt, &AtomicBool) -> Result<Completion> + Send + Sync>;
 
-/// What draws a formula: given its LaTeX and whether it is set apart, its
-/// picture, if it can.
-pub type Draw = Arc<dyn Fn(&str, bool) -> Option<Formula> + Send + Sync>;
+/// What draws the formulas of one text, in turn, as one may define what the
+/// next uses: the picture of each that it can.
+pub type Draw = Arc<dyn Fn(&[Tex]) -> Vec<Option<Formula>> + Send + Sync>;
 
 /* API STRUCTURES */
 

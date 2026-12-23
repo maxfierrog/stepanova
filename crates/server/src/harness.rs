@@ -127,6 +127,8 @@ const MARK: usize = 8;
 /// The most of what the program says of its failure that is kept.
 const COMPLAINT: usize = 2_000;
 
+/// The model the program names as having said what it says itself.
+const ITSELF: &str = "<synthetic>";
 /// What the program is told of where it is, and what it is to do.
 const SYSTEM: &str = include_str!("harness.md");
 
@@ -179,8 +181,13 @@ struct Run {
 struct Said {
     /// Its last word: whether it failed, why it ended, and the answer.
     result: Option<Value>,
-    /// The last text it wrote.
+    /// The text it wrote since it last used a tool: what comes before that is
+    /// said of the work, not to the user.
     text: String,
+    /// The message that text ends with, by its id.
+    message: String,
+    /// What it says in the model's place, as of an error, if that was last.
+    fault: Option<String>,
     model: String,
 }
 
@@ -377,11 +384,21 @@ impl Harness {
         Ok(command)
     }
 
+    /// The program: where it was found, or, as when it has put a newer
+    /// version of itself elsewhere since, where it now is.
+    fn program(&self) -> PathBuf {
+        match self.program.is_file() {
+            false => found().unwrap_or_else(|| self.program.clone()),
+            true => self.program.clone(),
+        }
+    }
+
     /// The program, to be given its arguments, at `desk`: in the sandbox,
     /// if confined, reaching `port` alone, with an environment of its own.
     fn shell(&self, desk: &Desk, port: u16) -> Command {
+        let program = self.program();
         let bounds = Bounds {
-            program: &self.program,
+            program: &program,
             work: &desk.work,
             run: &desk.run,
             port,
@@ -404,7 +421,7 @@ impl Harness {
         };
         command
             .args(["-c", BOUNDS, "sh"])
-            .arg(&self.program)
+            .arg(&program)
             .env_clear()
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
@@ -647,19 +664,30 @@ impl Said {
             .into_iter()
             .flatten();
         match event["type"].as_str() {
+            Some("assistant") if message["model"] == ITSELF => {
+                self.fault = blocks
+                    .filter_map(|block| block["text"].as_str())
+                    .map(str::to_owned)
+                    .reduce(|said, more| said + &more);
+            },
             Some("assistant") => {
+                self.fault = None;
                 if let Some(model) = message["model"].as_str() {
                     self.model = model.to_owned();
                 }
+                let id = message["id"]
+                    .as_str()
+                    .unwrap_or_default();
                 blocks.for_each(|block| match block["type"].as_str() {
                     Some("tool_use") => {
+                        self.text.clear();
                         if let Some(doing) = doing(block) {
                             job.does(doing);
                         }
                     },
                     Some("text") => {
                         let text = block["text"].as_str();
-                        self.text = text.unwrap_or_default().into();
+                        self.write(text.unwrap_or_default(), id);
                     },
                     _ => {},
                 });
@@ -671,6 +699,17 @@ impl Said {
             _ => {},
         }
         Ok(())
+    }
+
+    /// Adds `text`, of message `id`, to what it wrote: a new paragraph of the
+    /// same message, or else the rest of one that grew too long, from where
+    /// that was cut off.
+    fn write(&mut self, text: &str, id: &str) {
+        if !self.text.is_empty() && self.message == id {
+            self.text.push_str("\n\n");
+        }
+        self.text.push_str(text);
+        self.message = id.to_owned();
     }
 
     /// The answer, if it came: whole, or cut short if a limit ended it.
@@ -691,8 +730,14 @@ impl Said {
             stops != "refusal",
             "The model declined the question."
         );
+        if let Some(fault) = self.fault {
+            bail!("{}", refused.unwrap_or(fault));
+        }
         let (markdown, cut) = match (failed, refused) {
-            (false, _) => (word.to_owned(), stops == "max_tokens"),
+            (false, _) if self.text.trim().is_empty() => {
+                (word.to_owned(), stops == "max_tokens")
+            },
+            (false, _) => (self.text, stops == "max_tokens"),
             (true, Some(why)) => bail!("{why}"),
             (true, None) if !self.text.trim().is_empty() => (self.text, true),
             (true, None) if result.is_null() && complaint.is_empty() => {
@@ -933,6 +978,25 @@ pub(crate) mod test {
             daily: Option<u64>,
         ) -> Option<Trial> {
             let api = Api::playing(uses, "Done.");
+            Self::asking(api, (limits, reach), daily)
+        }
+
+        /// One where the model uses three tools, and its answer is first `odd`,
+        /// cut off, or, if that is empty, a connection lost.
+        fn faltering(odd: &'static str) -> Option<Trial> {
+            let uses = (0..3)
+                .map(|n| bash(format!("echo {n}")))
+                .collect();
+            let api = Api::faltering(uses, "Done.", (4, odd));
+            let how = (Limits::default(), Reach::Confined);
+            Self::asking(api, how, None)
+        }
+
+        fn asking(
+            api: Api,
+            (limits, reach): (Limits, Reach),
+            daily: Option<u64>,
+        ) -> Option<Trial> {
             let dir = tempdir().unwrap();
             let models = Models::all(MODEL);
             let claude = Claude::new(KEY.into(), models.clone(), false);
@@ -1661,6 +1725,89 @@ pub(crate) mod test {
         };
         let failed = "The code it ran started too many processes.".into();
         assert_eq!(trial.asked(), JobState::Failed(failed));
+    }
+
+    #[test]
+    fn a_question_outlasts_a_connection_lost_for_a_moment() {
+        let Some(trial) = Trial::faltering("") else {
+            return;
+        };
+        let answer = trial.answered();
+        assert_eq!(answer.reply.source, "Done.");
+        assert!(!answer.label.contains(ITSELF), "{}", answer.label);
+    }
+
+    #[test]
+    fn an_answer_too_long_for_one_message_is_whole() {
+        let half = "The first half of a long answer, ";
+        let Some(trial) = Trial::faltering(half) else {
+            return;
+        };
+        let answer = trial.answered();
+        assert_eq!(answer.reply.source, format!("{half}Done."));
+    }
+
+    /// What `lines` of the program, and an end for lack of time, come to.
+    fn heard(lines: &[Value]) -> Result<(String, bool)> {
+        let (mut said, job) = (Said::default(), Job::begun(None));
+        lines
+            .iter()
+            .try_for_each(|line| said.hear(&line.to_string(), (&job, GIVEN)))?;
+        let answer = said.answer(None, "")?;
+        Ok((answer.markdown, answer.cut))
+    }
+
+    #[test]
+    fn what_is_said_of_the_work_is_no_answer() {
+        let says = |id: &str, model: &str, block: Value| {
+            let message =
+                json!({ "id": id, "model": model, "content": [block] });
+            json!({ "type": "assistant", "message": message })
+        };
+        let text = |text: &str| json!({ "type": "text", "text": text });
+        let work = [
+            says(
+                "a",
+                MODEL,
+                text("Let me look at chapter 3 first."),
+            ),
+            says(
+                "a",
+                MODEL,
+                json!({ "type": "tool_use", "name": "Bash" }),
+            ),
+        ];
+        let late = heard(&work)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(late, "The question took too long.");
+        let answers = [
+            says("b", MODEL, text("It is")),
+            says("b", MODEL, text("so")),
+            says("c", MODEL, text(", all told.")),
+        ];
+        let all = [&work[..], &answers].concat();
+        let due = "It is\n\nso, all told.".to_owned();
+        assert_eq!(heard(&all).unwrap(), (due, true));
+        let fault = [says("d", ITSELF, text("API Error: 400"))];
+        let failed = heard(&[&all[..], &fault].concat()).unwrap_err();
+        assert_eq!(failed.to_string(), "API Error: 400");
+    }
+
+    #[test]
+    fn the_program_is_found_again_where_it_moved_to() {
+        let Some(there) = found() else {
+            return;
+        };
+        let claude = Claude::new(KEY.into(), Models::all(MODEL), false);
+        let harness = Harness {
+            program: "/nowhere/claude".into(),
+            claude: Arc::new(claude.unwrap()),
+            limits: Limits::default(),
+            version: String::new(),
+            reach: Reach::Nothing,
+        };
+        assert_eq!(harness.program(), there);
     }
 
     #[test]

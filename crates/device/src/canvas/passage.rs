@@ -32,7 +32,6 @@ use crate::canvas::selection::Whole;
 use crate::canvas::sheet::Region;
 use crate::canvas::sheet::Sheet;
 use crate::overlay::typography;
-use crate::ports::Cmd;
 use crate::ports::Part;
 use crate::ports::Ports;
 use crate::reader::edition::Edition;
@@ -88,7 +87,6 @@ impl Sheet {
     pub(super) fn bind(
         &mut self,
         edition: Arc<Edition>,
-        ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
         let now = self.note.view();
@@ -104,7 +102,6 @@ impl Sheet {
         self.note.arrange(layout);
         self.chosen = None;
         self.look(view);
-        ports.show(Cmd::Viewport(view));
         let class = match self.card {
             Some(_) => Class::Ui,
             None => Class::Page,
@@ -133,12 +130,7 @@ impl Sheet {
     /// Goes to `part`, if it is a passage of the EPUB on view, or a
     /// highlight in it: to the page it starts on, once the book is set.
     /// Returns whether it is.
-    pub(super) fn seek(
-        &mut self,
-        part: &Part,
-        ports: &Ports,
-        size: (i32, i32),
-    ) -> bool {
+    pub(super) fn seek(&mut self, part: &Part, size: (i32, i32)) -> bool {
         let span = match part {
             Part::Passage(span) => Some(span.clone()),
             Part::Region(..) => None,
@@ -156,7 +148,7 @@ impl Sheet {
             .book_mut()
             .and_then(|reading| reading.seek(&span, &view));
         if let Some(view) = sought {
-            self.go(view, ports, size);
+            self.go(view, size);
         }
         true
     }
@@ -409,7 +401,7 @@ mod test {
             .set(Spec { setting, size })
             .unwrap();
         sheet
-            .bind(Arc::new(edition), &ports, size)
+            .bind(Arc::new(edition), size)
             .unwrap();
     }
 
@@ -489,7 +481,7 @@ mod test {
         let (mut sheet, tome) = open(&[&long()]);
         let span =
             edition(&sheet).span(sought(edition(&sheet), "word2000 word2001"));
-        assert!(sheet.seek(&Part::Passage(span.clone()), &ports(), SIZE));
+        assert!(sheet.seek(&Part::Passage(span.clone()), SIZE));
         let shows = |sheet: &Sheet| {
             let (at, _) = page(sheet);
             let chars = edition(sheet).find(&span);
@@ -550,7 +542,7 @@ mod test {
         sheet.dial(typography::Id::Turn(Dial::Size, 7));
         bind(&mut sheet, &tome, SIZE);
         on(&sheet);
-        assert!(sheet.seek(&Part::Glyph(id), &ports(), SIZE));
+        assert!(sheet.seek(&Part::Glyph(id), SIZE));
         let (from, _) = spots(&sheet, said);
         let rubber = Default::default();
         sheet.erase((from, from), rubber);
@@ -613,7 +605,7 @@ mod test {
     fn a_paragraph_begun_on_an_earlier_page_is_outlined_on_this_one() {
         let (mut sheet, _) = open(&[&long()]);
         let span = edition(&sheet).span(sought(edition(&sheet), "word900"));
-        assert!(sheet.seek(&Part::Passage(span), &ports(), SIZE));
+        assert!(sheet.seek(&Part::Passage(span), SIZE));
         let (from, _) = spots(&sheet, "word900");
         let at = Point::new(from.x + 20, from.y);
         let chosen = tapped(&sheet, at).unwrap();

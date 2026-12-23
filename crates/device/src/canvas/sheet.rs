@@ -76,7 +76,6 @@ use crate::overlay::outline;
 use crate::overlay::versions::Timeline;
 use crate::overlay::versions::Versions;
 use crate::ports::Arrival;
-use crate::ports::Cmd;
 use crate::ports::Cue;
 use crate::ports::Loaded;
 use crate::ports::Location;
@@ -359,7 +358,6 @@ impl Sheet {
         &mut self,
         from: [Point; 2],
         to: [Point; 2],
-        ports: &Ports,
         size: (i32, i32),
     ) -> bool {
         if self.card.is_some() {
@@ -371,7 +369,6 @@ impl Sheet {
         }
         let view = self.begin(view);
         self.look(view);
-        ports.show(Cmd::Viewport(view));
         true
     }
 
@@ -444,24 +441,21 @@ impl Sheet {
     pub(super) fn turn(
         &mut self,
         turn: Paging,
-        ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
         let view = self
             .beneath()
             .turn(&self.note.view(), turn)?;
-        Some(self.go(view, ports, size))
+        Some(self.go(view, size))
     }
 
     /// Moves to `view` at once, repainting the whole `size` screen.
     pub(super) fn go(
         &mut self,
         view: Viewport,
-        ports: &Ports,
         size: (i32, i32),
     ) -> (Area, Class) {
         self.look(view);
-        ports.show(Cmd::Viewport(view));
         (Area::sized(0, 0, size.0, size.1), Class::Page)
     }
 
@@ -561,7 +555,6 @@ impl Sheet {
     /// is left there. Returns the area to repaint, if the view moved.
     pub(super) fn attend(
         &mut self,
-        ports: &Ports,
         (size, most): ((i32, i32), i32),
     ) -> Option<(Area, Class)> {
         let Paper::Session(turns) = &self.paper else {
@@ -573,7 +566,7 @@ impl Sheet {
         let down = foot - size.1 / 2;
         (1..most)
             .contains(&hidden)
-            .then(|| self.go(view.shift(0, down), ports, size))
+            .then(|| self.go(view.shift(0, down), size))
     }
 
     /// The latest version of the working copy, minted first as a patch if
@@ -998,13 +991,8 @@ impl Sheet {
     /// of its own, what holds it, sits in the middle of a `size` screen, or
     /// at its top if it is taller; sideways too, if it is not already across
     /// the screen.
-    pub(super) fn bring(
-        &mut self,
-        part: &Part,
-        ports: &Ports,
-        size: (i32, i32),
-    ) {
-        if self.seek(part, ports, size) {
+    pub(super) fn bring(&mut self, part: &Part, size: (i32, i32)) {
+        if self.seek(part, size) {
             return;
         }
         let region = match part {
@@ -1039,7 +1027,7 @@ impl Sheet {
             false => view.left(region.min.x, ((size.0 - wide) / 2).max(0)),
         };
         let view = self.begin(view);
-        self.go(view, ports, size);
+        self.go(view, size);
     }
 }
 
@@ -1306,7 +1294,6 @@ impl Sheet {
     pub(super) fn choose(
         &mut self,
         id: outline::Id,
-        ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
         if id == outline::Id::Card {
@@ -1319,7 +1306,7 @@ impl Sheet {
         };
         let page = reading.contents().get(n)?.page?;
         let view = reading.reach(&self.note.view(), page);
-        Some(self.go(view, ports, size))
+        Some(self.go(view, size))
     }
 
     /// Takes a rendered page; returns where it shows, to repaint, as

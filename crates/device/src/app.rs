@@ -12,6 +12,7 @@
 //! store only through its ports.
 
 use derive_more::From;
+use stepanova_core::geom;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Change;
@@ -86,6 +87,7 @@ use crate::overlay::versions;
 use crate::ports::Cmd;
 use crate::ports::Cue;
 use crate::ports::Landed;
+use crate::ports::Leaf;
 use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Outline;
@@ -220,6 +222,7 @@ pub(crate) struct App {
     quick: bool,
     online: bool,
     strays: bool,
+    told: (Leaf, Nib),
     under: View,
     warned: bool,
     leaf: u32,
@@ -271,6 +274,7 @@ impl App {
             felt: Facing::Up,
             strays: false,
             warned: false,
+            told: (Leaf::default(), Nib::Rest),
             leaf: 0,
             turn: Facing::Up,
             panel: size,
@@ -329,7 +333,6 @@ impl App {
     /// open note held.
     pub(crate) fn run(mut self, reports: Receiver<Report>) -> (After, usize) {
         light::set(self.chosen().lamp.level());
-        self.desk.arm(&self.ports);
         self.turned(self.felt);
         self.seek();
         self.frame(vec![(self.area(), Class::Page)]);
@@ -474,8 +477,6 @@ impl App {
         self.desk.checkpoint(&self.ports);
         self.ports.flush();
         light::set(0.0);
-        self.ports
-            .show(Cmd::Nib(Nib::Rest));
         let asleep = Arc::new(AtomicBool::new(true));
         self.ports
             .sleep(Arc::clone(&asleep));
@@ -525,7 +526,6 @@ impl App {
         }
         self.lock = None;
         takeover::seal(false);
-        self.desk.arm(&self.ports);
         Some((self.area(), Class::Page))
     }
 
@@ -556,9 +556,6 @@ impl App {
         let asleep = self.asleep.take_if(|_| wakes)?;
         asleep.store(false, Ordering::SeqCst);
         light::set(self.chosen().lamp.level());
-        if self.lock.is_none() {
-            self.desk.arm(&self.ports);
-        }
         self.tuned = Some(Instant::now());
         self.read();
         self.seek = Instant::now();
@@ -673,8 +670,7 @@ impl App {
             Report::Input(Event::Press(at)) => self.press(at),
             Report::Placed => {
                 self.cover();
-                self.desk
-                    .put(&self.ports, self.size)
+                self.desk.put(self.size)
             },
             Report::Place(at) => self.placing(at),
             Report::Erase(at) => Some(self.desk.erase(at)),
@@ -689,16 +685,11 @@ impl App {
                 shown.filter(|_| self.view == View::Note)
             },
             Report::Set(edition) => {
-                let shown = self
-                    .desk
-                    .bind(edition, &self.ports, self.size);
+                let shown = self.desk.bind(edition, self.size);
                 shown.filter(|_| self.view == View::Note)
             },
             Report::Filed(doc, meta) => {
                 self.desk.filed(doc, &meta);
-                if self.view == View::Note {
-                    self.desk.arm(&self.ports);
-                }
                 self.shelf.file(doc, *meta, None);
                 let cited = |awaited: &Awaited| awaited.waits(doc);
                 let waits = self
@@ -1112,7 +1103,7 @@ impl App {
             Outcome::Return(trace) => {
                 let damage = self.open(trace.to.clone())?;
                 self.desk
-                    .retrace(&trace, self.size.0, &self.ports);
+                    .retrace(&trace, self.size.0);
                 Some(damage)
             },
             Outcome::Arrange(change) => self.arrange(change),
@@ -1185,7 +1176,7 @@ impl App {
         let moved = self.pages()
             && self
                 .desk
-                .pinch(from, to, &self.ports, self.size);
+                .pinch(from, to, self.size);
         if !moved {
             self.clear();
             return None;
@@ -1207,7 +1198,7 @@ impl App {
 
     /// Outlines what the pen, now at `at`, is putting on the page, where it
     /// would land.
-    fn placing(&mut self, at: Point) -> Damage {
+    fn placing(&mut self, at: geom::Point) -> Damage {
         let area = self.desk.place(at, self.size)?;
         self.outline(vec![area], Cue::Sheet);
         None
@@ -1382,7 +1373,7 @@ impl App {
     fn reach(&mut self, reach: Reach) {
         let up = reach == Reach::Up;
         self.online = up;
-        self.desk.link(up, &self.ports);
+        self.desk.link(up);
         self.settings.server.link(reach);
         self.shelf.link(up);
     }
@@ -1586,7 +1577,7 @@ impl App {
         self.outlined = false;
         self.loosen();
         self.ports.show(Cmd::Turn(turn));
-        self.desk.widen(wide, &self.ports);
+        self.desk.widen(wide);
         Some((self.area(), Class::Page))
     }
 
@@ -1755,9 +1746,6 @@ impl App {
                     .met(self.shelf.recent(doc, RECENT));
                 self.dress();
                 self.leaf += 1;
-                self.ports
-                    .show(Cmd::Leaf(self.leaf));
-                self.desk.show(&self.ports);
             },
             View::Library | View::Picker => {},
         }
@@ -1803,10 +1791,9 @@ impl App {
             head.and_then(|head| Some((head, self.ports.version(head)?)));
         let late = head.is_some() && version.is_none();
         self.desk
-            .recall(version, &self.ports, self.size);
+            .recall(version, self.size);
         if let Some(part) = &to.part {
-            self.desk
-                .bring(part, &self.ports, self.size);
+            self.desk.bring(part, self.size);
         }
         if late && let Some(meta) = self.shelf.filed(to.doc) {
             self.awaited = Some(Awaited::late(to, &meta.title));
@@ -1905,8 +1892,7 @@ impl App {
             .ghost(origin, version, pages);
         let damage = self.go(View::Note);
         if let Some(part) = &Location::from(origin).part {
-            self.desk
-                .bring(part, &self.ports, self.size);
+            self.desk.bring(part, self.size);
         }
         damage
     }
@@ -2023,6 +2009,11 @@ impl App {
             self.desk
                 .prepare(self.area(), &self.ports);
         }
+        self.arm();
+        let leaf = Leaf {
+            view: self.desk.seen(),
+            number: self.leaf,
+        };
         let scene = self.view();
         let chrome = scene
             .diff(&self.scene)
@@ -2040,12 +2031,30 @@ impl App {
             .into_iter()
             .map(|(area, class)| self.strip(area, class))
             .collect();
-        if strips.is_empty() {
+        if strips.is_empty() && leaf == self.told.0 {
             return;
         }
+        self.told.0 = leaf;
         let holes = self.scene.holes().to_vec();
-        self.ports
-            .show(Cmd::Frame { strips, holes });
+        self.ports.show(Cmd::Frame {
+            strips,
+            holes,
+            leaf,
+        });
+    }
+
+    /// Tells the screen what the pen does, if that is news: nothing on a
+    /// covered screen. It is told ahead of the frame that shows it, which
+    /// may take a while to paint.
+    fn arm(&mut self) {
+        let nib = match self.covered() {
+            false => self.desk.nib(),
+            true => Nib::Rest,
+        };
+        if nib != self.told.1 {
+            self.told.1 = nib;
+            self.ports.show(Cmd::Nib(nib));
+        }
     }
 
     fn view(&self) -> Scene<Id> {
@@ -2324,12 +2333,20 @@ mod test {
     /// Takes up the paste tool, and touches row `y` with it.
     fn paste(app: &mut App, y: i32) {
         tap(app, panels::Id::Tool(Tool::Paste));
-        act(app, Report::Place(Point::new(500, y)));
+        let at = spot(app, (500, y));
+        act(app, Report::Place(at));
         act(app, Report::Placed);
     }
 
     fn act(app: &mut App, report: Report) {
         app.step([report]);
+    }
+
+    /// Where on the page `at`, a pixel, is.
+    fn spot(app: &App, at: (i32, i32)) -> geom::Point {
+        app.desk
+            .seen()
+            .sp(Point::new(at.0, at.1))
     }
 
     /// A swipe in from the edge on `side`, across the screen's middle.
@@ -2391,7 +2408,7 @@ mod test {
     fn seen(rx: &Receiver<Input>) -> Viewport {
         rx.try_iter()
             .filter_map(|input| match input {
-                Input::Cmd(Cmd::Viewport(view)) => Some(view),
+                Input::Cmd(Cmd::Frame { leaf, .. }) => Some(leaf.view),
                 _ => None,
             })
             .last()
@@ -2926,7 +2943,8 @@ mod test {
             ((), tasks)
         };
         act(&mut app, Report::Stroke(2, stroke()));
-        act(&mut app, Report::Erase(Point::new(600, 510)));
+        let at = spot(&app, (600, 510));
+        act(&mut app, Report::Erase(at));
         act(&mut app, swiped(Side::Right));
         assert!(
             tasks
@@ -3026,7 +3044,8 @@ mod test {
         let strokes = app.desk.len();
         let _ = rx.try_iter().count();
         act(&mut app, Report::Down(here));
-        act(&mut app, Report::Erase(Point::new(550, 500)));
+        let at = spot(&app, (550, 500));
+        act(&mut app, Report::Erase(at));
         act(&mut app, Report::Erased);
         act(&mut app, Report::Stroke(3, line(1200)));
         assert_eq!(app.desk.len(), strokes, "nothing came or went");
@@ -3333,8 +3352,10 @@ mod test {
         tap(&mut app, Act::Copy);
         tap(&mut app, panels::Id::Tool(Tool::Paste));
         outlines(&rx);
-        act(&mut app, Report::Place(Point::new(500, 900)));
-        act(&mut app, Report::Place(Point::new(600, 1000)));
+        [(500, 900), (600, 1000)]
+            .map(|at| spot(&app, at))
+            .into_iter()
+            .for_each(|at| act(&mut app, Report::Place(at)));
         let shown = outlines(&rx);
         assert!(
             matches!(
@@ -3905,6 +3926,37 @@ mod test {
     }
 
     #[test]
+    fn the_eraser_takes_what_it_was_seen_on_as_the_page_moves() {
+        let (_dir, mut app) = written();
+        act(&mut app, Report::Stroke(2, line(900)));
+        let before = app.told.0;
+        let (from, to) = (Point::new(800, 1200), Point::new(800, 800));
+        app.step([
+            Event::Drag { from, to }.into(),
+            Report::Down(before.number),
+            Report::Erase(
+                before
+                    .view
+                    .sp(Point::new(600, 510)),
+            ),
+            Report::Erased,
+        ]);
+        assert_ne!(app.told.0.view, before.view, "the page has moved");
+        let doc = app.desk.doc().unwrap();
+        let note = app.ports.load(doc).unwrap().doc;
+        let left: Vec<i32> = note
+            .kids(GlyphID::ROOT)
+            .iter()
+            .filter_map(|id| match note.body(*id) {
+                Some(Body::Stroke(stroke)) => stroke.spots().next(),
+                _ => None,
+            })
+            .map(|spot| before.view.px(spot.at).y)
+            .collect();
+        assert_eq!(left, [900], "the other stroke is still there");
+    }
+
+    #[test]
     fn scrolling_or_pinching_the_library_keeps_undo() {
         let (mut app, tasks) = deleted();
         let (from, to) = (Point::new(800, 1500), Point::new(800, 700));
@@ -3987,7 +4039,7 @@ mod test {
             commands(rx)
                 .into_iter()
                 .filter_map(|cmd| match cmd {
-                    Cmd::Viewport(view) => Some(view),
+                    Cmd::Frame { leaf, .. } => Some(leaf.view),
                     _ => None,
                 })
                 .collect()

@@ -15,11 +15,11 @@
 use std::hash::Hash;
 
 use stepanova_core::meta::Root;
+use stepanova_core::panels::LONGEST;
 
 use crate::canvas::panels;
 use crate::canvas::panels::Editing;
 use crate::canvas::panels::Item;
-use crate::canvas::panels::LONGEST;
 use crate::canvas::panels::Paging;
 use crate::canvas::panels::Panel;
 use crate::canvas::panels::Tool;

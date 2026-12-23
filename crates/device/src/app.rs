@@ -2286,6 +2286,7 @@ mod test {
 
     use stepanova_core::geom::Sp;
     use stepanova_core::meta::Root;
+    use stepanova_core::panels::LONGEST;
     use stepanova_core::profile::Clock;
     use stepanova_core::profile::Hand;
     use stepanova_core::profile::Open;
@@ -2343,7 +2344,6 @@ mod test {
     use stepanova_core::version::Bump;
 
     use crate::canvas::panels::Item;
-    use crate::canvas::panels::LONGEST;
     use crate::canvas::panels::Tool;
     use crate::sync::Command;
     use crate::ui::ink::Ink;

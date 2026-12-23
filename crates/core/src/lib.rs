@@ -24,6 +24,7 @@ pub mod link;
 pub mod meta;
 pub mod objects;
 pub mod pairing;
+pub mod panels;
 pub mod path;
 pub mod portal;
 pub mod profile;

@@ -16,6 +16,11 @@ use crate::meta::Work;
 use crate::version::Change;
 use crate::version::Stamp;
 
+/* CONSTANTS */
+
+/// The tag of a template.
+pub const TEMPLATE: &str = "template";
+
 /* ENUMERATIONS */
 
 /// What a library entry says of one thing. Of what is not known, or what such
@@ -125,6 +130,19 @@ impl Fact {
 }
 
 impl Work {
+    /// Whether it is a template: tagged as one, it is offered for a new
+    /// document to be a copy of.
+    pub fn template(&self) -> bool {
+        self.tagged(TEMPLATE).is_some()
+    }
+
+    /// It as a copy of a template has it, which is none itself.
+    pub fn copied(mut self) -> Work {
+        self.tags
+            .retain(|tag| !same(tag, TEMPLATE));
+        self
+    }
+
     /// Tag `tag`, whatever its capitals, as it spells it, if it has it.
     pub fn tagged(&self, tag: &str) -> Option<&String> {
         self.tags
@@ -134,6 +152,12 @@ impl Work {
 }
 
 impl Card {
+    /// Whether the agent is told of it: it is in the library, or a template,
+    /// which has its place even if it is kept out of that.
+    pub fn told(&self) -> bool {
+        !self.hidden || self.work.template()
+    }
+
     /// What it says of what `fact` is of.
     pub fn fact(&self, fact: &Fact) -> Fact {
         let work = &self.work;

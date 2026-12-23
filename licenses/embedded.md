@@ -14,7 +14,7 @@ crates' own code licences.
   (Compact-ICC-Profiles) and `LAB.icc` (generated with LCMS2), both
   CC0-1.0; the CGATS characterization data under `CGATS_LICENSE.txt`.
 
-## Type (the device's own `fonts/`)
+## Type (`crates/draw/fonts/`, in the device's binary and the server's)
 
 - **Inter** (`InterVariable.ttf`): the interface's type. Copyright 2016 The
   Inter Project Authors; SIL Open Font License 1.1 (`Inter-LICENSE.txt`).

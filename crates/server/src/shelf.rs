@@ -19,6 +19,7 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
+use stepanova_core::backdrop::Backdrop;
 use stepanova_core::geom::Rect;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -34,6 +35,7 @@ use stepanova_core::path::Span;
 use stepanova_core::portal::Portal;
 use stepanova_core::session::Turn;
 use stepanova_core::version;
+use stepanova_draw::sheet::Printed;
 
 use crate::Service;
 use crate::agent::Lookups;
@@ -49,6 +51,7 @@ use crate::reply::SCHEME;
 use crate::sight::Reel;
 use crate::sight::Scene;
 use crate::sight::omitted;
+use crate::sight::paper;
 use crate::sight::told;
 use crate::tome::Tome;
 use crate::work::credit;
@@ -110,6 +113,8 @@ pub(crate) struct Volume {
     pub(crate) title: String,
     pub(crate) work: Work,
     pub(crate) id: DocID,
+    /// What is printed on its paper, if it is a note.
+    printed: Arc<Printed>,
     book: Option<Arc<Tome>>,
     doc: Doc,
 }
@@ -231,7 +236,7 @@ impl Volume {
     }
 
     /// What part `n`, from 0, shows, with what is written on it: a page, the
-    /// images of a section, a question, or all a note holds.
+    /// images of a section, a question, or all a note holds, on its paper.
     pub(crate) fn scene(&self, n: usize, look: &Lookups) -> Scene {
         let part = self.part(n);
         let mut under = self
@@ -246,7 +251,20 @@ impl Volume {
                 under.extend(marks(&self.doc, part, (&[], None), look.image));
             },
         }
+        under.extend(paper(&self.printed, &under));
         Scene::of(under)
+    }
+
+    /// What is printed on its paper, last of all, if it is a note.
+    pub(crate) fn backdrop(&self) -> Option<Backdrop> {
+        self.doc
+            .kids(GlyphID::ROOT)
+            .iter()
+            .rev()
+            .find_map(|kid| match self.doc.body(*kid)? {
+                Body::Backdrop(backdrop) => Some(*backdrop),
+                _ => None,
+            })
     }
 
     /// Where in the part holding it what `path` leads to lies, if it is
@@ -349,11 +367,17 @@ impl Service {
             Some(Body::Pdf(pdf)) => Some(self.book(pdf.media)?),
             _ => None,
         };
-        Ok(Volume { book, ..volume })
+        let mut printed = Printed::of(&volume.doc);
+        printed.develop(|file| self.objects.read(&file).ok());
+        Ok(Volume {
+            printed: Arc::new(printed),
+            book,
+            ..volume
+        })
     }
 
-    /// As [`volume`](Self::volume), but for its text, if it is a book: its
-    /// file is not opened.
+    /// As [`volume`](Self::volume), but for its text, if it is a book, and
+    /// what is printed on its paper: no file is opened.
     pub(crate) fn glanced(
         &self,
         id: DocID,
@@ -390,6 +414,7 @@ impl Service {
         let title = title.unwrap_or_else(|| "Untitled".into());
         Ok(Volume {
             work: work.unwrap_or_default(),
+            printed: Arc::default(),
             book: None,
             title,
             doc,
@@ -780,7 +805,7 @@ impl Service {
         let tags = tally(cards.iter().map(|(_, card)| card));
         let found: Vec<(DocID, String)> = cards
             .into_iter()
-            .filter(|(_, card)| !card.hidden)
+            .filter(|(_, card)| card.told())
             .filter(|(_, card)| matches(card, text))
             .map(|(doc, card)| (doc, card.title))
             .collect();
@@ -876,7 +901,7 @@ impl Volume {
 /// most have first: a line, after an empty one, if there are any.
 fn tally<'a>(cards: impl Iterator<Item = &'a Card>) -> String {
     let tags = cards
-        .filter(|card| !card.hidden)
+        .filter(|card| card.told())
         .flat_map(|card| &card.work.tags)
         .fold(BTreeMap::new(), |mut all, tag| {
             let (count, _) = all
@@ -951,10 +976,6 @@ pub(crate) fn before(text: &str, at: usize) -> usize {
 pub(crate) mod test {
     use super::*;
 
-    use tempfile::TempDir;
-    use tempfile::tempdir;
-    use tiny_skia::Pixmap;
-
     use stepanova_core::capture::Source;
     use stepanova_core::capture::capture;
     use stepanova_core::capture::paste;
@@ -985,6 +1006,9 @@ pub(crate) mod test {
     use stepanova_core::version::Stamp;
     use stepanova_epub::pack;
     use stepanova_epub::text::READER;
+    use tempfile::TempDir;
+    use tempfile::tempdir;
+    use tiny_skia::Pixmap;
 
     use crate::agent::test::ink;
     use crate::book::test::printed;

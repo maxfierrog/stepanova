@@ -54,6 +54,8 @@ use crate::library::about;
 use crate::library::arrange;
 use crate::library::grid;
 use crate::library::picker;
+use crate::library::picker::Band;
+use crate::library::picker::Picker;
 use crate::library::search;
 use crate::library::select;
 use crate::library::shelf;
@@ -224,6 +226,7 @@ pub(crate) struct App {
     awaited: Option<Awaited>,
     /// Answers to the open session, until the pen rests.
     late: Vec<Report>,
+    picker: Picker,
     /// Whether a finger is on the screen.
     touched: bool,
     /// When the pen is at rest from.
@@ -307,6 +310,7 @@ impl App {
             seek: Instant::now(),
             used: Instant::now(),
             rests: Instant::now(),
+            picker: Picker::default(),
             late: Vec::new(),
             touched: false,
             asleep: None,
@@ -933,8 +937,13 @@ impl App {
             Id::Server(id) => self.serve(id),
             Id::Wifi(id) => self.tune(id),
             Id::History(id) => self.recall(id),
-            Id::Picker(picker::Id::Session) => self.session(),
-            Id::Picker(picker::Id::Blank) => self.blank(),
+            Id::Picker(picker::Id::Blank(Band::Session)) => self.session(),
+            Id::Picker(picker::Id::Blank(Band::Note)) => self.blank(),
+            Id::Picker(picker::Id::Template(doc)) => self.copied(doc),
+            Id::Picker(picker::Id::Turn(band, way)) => {
+                self.picker.turn(band, way);
+                None
+            },
             Id::Canvas(id) => {
                 let trace = self.desk.trace(self.size.0);
                 let outcome = self
@@ -977,7 +986,7 @@ impl App {
 
     /// A finger held at `at`: anywhere on a panel it takes hold of it, to
     /// drag it or, let go there, to edit the panels; in the library it
-    /// chooses; and elsewhere it is a tap.
+    /// chooses, a template it opens, and elsewhere it is a tap.
     fn press(&mut self, at: Point) -> Damage {
         if let Some(edge) = self.paneled(at) {
             return self.hold(edge, (at, at), false);
@@ -989,6 +998,9 @@ impl App {
                     .shelf
                     .hold(id, &self.ports, self.size);
                 self.follow(outcome)
+            },
+            Some(Id::Picker(picker::Id::Template(doc))) => {
+                self.open(doc.into())
             },
             _ => self.tap(at),
         }
@@ -1769,12 +1781,14 @@ impl App {
     }
 
     /// The document whose preview is to be drawn while nothing else is to
-    /// be done, if the library shows.
+    /// be done, if the library shows, or the picker.
     fn owed(&self) -> Option<DocID> {
-        let shows = self.view == View::Library && !self.covered();
-        shows
-            .then(|| self.shelf.owed())
-            .flatten()
+        match self.view {
+            _ if self.covered() => None,
+            View::Library => self.shelf.owed(),
+            View::Picker => self.shelf.wanting(),
+            View::Settings | View::Note => None,
+        }
     }
 
     /// Draws one preview the library will want: no more at a time, so that
@@ -2025,6 +2039,35 @@ impl App {
         self.go(View::Note)
     }
 
+    /// Begins a new document as a copy of template `doc`, once its content
+    /// is here; or says that it does not read.
+    fn copied(&mut self, doc: DocID) -> Damage {
+        self.awaited = None;
+        if self.shelf.away(doc) {
+            self.fetch(doc.into());
+            if let Some(awaited) = &mut self.awaited {
+                awaited.copied = true;
+            }
+            return None;
+        }
+        self.leave(true);
+        self.under = View::Library;
+        let source = self.shelf.filed(doc)?;
+        let look = (self.chosen().answers, self.size.0);
+        let begun = self
+            .ports
+            .look(doc)
+            .and_then(|template| {
+                self.desk
+                    .copy((&source, &template.doc), look, &self.ports)
+            });
+        if begun.is_none() {
+            return self.unread(doc.into());
+        }
+        self.worn = None;
+        self.go(View::Note)
+    }
+
     /// Goes to `to`: opens its document unless it is open, shows the
     /// version it names, if any, read-only, and brings its region into
     /// view; or says that it does not read. If that version is no longer there to read, it is the working
@@ -2135,6 +2178,9 @@ impl App {
         let Some(awaited) = self.awaited.take_if(waits) else {
             return self.refile(doc);
         };
+        if awaited.copied {
+            return self.copied(doc);
+        }
         let damage = self.open(awaited.to)?;
         if let Some(trace) = awaited.trace {
             self.desk.mark(trace);
@@ -2374,7 +2420,11 @@ impl App {
                     .view(&mut scene, size, &facts);
             },
             View::Library => self.shelf.view(&mut scene, size),
-            View::Picker => picker::view(&mut scene, size),
+            View::Picker => {
+                let templates = self.shelf.templates();
+                self.picker
+                    .view(&mut scene, size, &templates);
+            },
             View::Note => self.desk.view(&mut scene, size),
         }
         if let Some(awaited) = &self.awaited {
@@ -2452,8 +2502,11 @@ mod test {
     use stepanova_core::applet::Control;
     use stepanova_core::applet::Part;
     use stepanova_core::applet::State;
+    use stepanova_core::backdrop::Again;
+    use stepanova_core::backdrop::Backdrop;
     use stepanova_core::color::Color;
     use stepanova_core::digest::digest;
+    use stepanova_core::edit::Edit;
     use stepanova_core::epub::Epub;
     use stepanova_core::epub::Setting;
     use stepanova_core::geom::Sp;
@@ -2463,6 +2516,7 @@ mod test {
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::glyph::Pdf;
     use stepanova_core::glyph::Stroke;
+    use stepanova_core::glyph::Tree;
     use stepanova_core::hash::DeviceID;
     use stepanova_core::meta::Root;
     use stepanova_core::panels::LONGEST;
@@ -3935,6 +3989,124 @@ mod test {
         assert_eq!(app.view, View::Library);
         tap(&mut app, awaited::Id::Stop);
         assert!(app.awaited.is_none() && app.shelf.away(doc));
+    }
+
+    /// The picker of a real store, which has a template, kept out of the
+    /// library: "Weekly", a note with a stroke on lines printed in grey.
+    fn offering() -> (TempDir, App, DocID) {
+        let (dir, mut app) = stored();
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+                   viewBox=\"0 0 600 100\"><path d=\"M0 40H600V60H0Z\" \
+                   fill=\"#808080\"/></svg>";
+        let drawing = app.ports.put(svg.into()).unwrap();
+        let backdrop = Backdrop {
+            again: Again::Below,
+            source: drawing,
+            drawing,
+        };
+        let mut content = Doc::new(Body::Canvas);
+        [Body::Backdrop(backdrop), Body::Stroke(line(1000))]
+            .into_iter()
+            .zip(0..)
+            .for_each(|(body, at)| {
+                let tree = Tree::leaf(GlyphID(content.next()), body);
+                let parent = GlyphID::ROOT;
+                let edit = Edit::Insert { tree, parent, at };
+                content.apply(&edit).unwrap();
+            });
+        let doc = DocID::new([7; 16]);
+        let mut meta = Meta::new("Weekly".into(), Stamp(0));
+        meta.work.tags = vec!["Plans".into(), "Template".into()];
+        meta.hidden = true;
+        app.ports
+            .fork(doc, meta.clone(), content.tree(), content.next())
+            .unwrap();
+        app.shelf.file(doc, meta, None);
+        act(&mut app, swiped(Side::Right));
+        assert_eq!(app.view, View::Picker);
+        (dir, app, doc)
+    }
+
+    /// The colour of the pixel the open document shows at `(x, y)`.
+    fn pixel(app: &App, x: i32, y: i32) -> u32 {
+        let area = Area::sized(x, y, 1, 1);
+        app.strip(area, Class::Page).pixels[0] & 0xff_ffff
+    }
+
+    #[test]
+    fn a_template_begins_a_copy_kept_only_once_it_is_written_in() {
+        let (_dir, mut app, template) = offering();
+        tap(&mut app, picker::Id::Template(template));
+        assert_eq!(app.view, View::Note);
+        assert!(app.desk.doc().is_none(), "not in the store yet");
+        assert_eq!(app.desk.len(), 1, "with its stroke");
+        assert_eq!(pixel(&app, 800, 160), 0x80_8080, "on its paper");
+        assert_eq!(
+            pixel(&app, 800, 478),
+            0x80_8080,
+            "and again below"
+        );
+        assert_ne!(pixel(&app, 800, 300), 0x80_8080);
+        act(&mut app, swiped(Side::Left));
+        assert_eq!(app.shelf.docs(), [template], "left as it was");
+        act(&mut app, swiped(Side::Right));
+        tap(&mut app, picker::Id::Template(template));
+        act(&mut app, Report::Stroke(1, stroke()));
+        let doc = app
+            .desk
+            .doc()
+            .expect("in the store now");
+        act(&mut app, swiped(Side::Left));
+        let meta = app.shelf.filed(doc).unwrap();
+        assert!(
+            meta.title.starts_with("Weekly, "),
+            "{}",
+            meta.title
+        );
+        assert_eq!(meta.work.tags, ["Plans"], "no template itself");
+        assert!(!meta.hidden && doc != template);
+        let kept = app.ports.look(doc).unwrap().doc;
+        assert_eq!(kept.kids(GlyphID::ROOT).len(), 3);
+        let still = app
+            .ports
+            .look(template)
+            .unwrap()
+            .doc;
+        assert_eq!(still.kids(GlyphID::ROOT).len(), 2);
+    }
+
+    #[test]
+    fn a_held_template_opens_itself_and_its_preview_is_drawn() {
+        let (_dir, mut app, template) = offering();
+        assert_eq!(app.owed(), Some(template));
+        app.develop();
+        let preview = app
+            .shelf
+            .preview(template)
+            .unwrap();
+        let grey = preview
+            .pixmap()
+            .pixel(155, 31)
+            .unwrap();
+        assert_eq!(grey.red(), 0x80, "with its paper");
+        assert!(app.owed().is_none());
+        let at = find(&app, picker::Id::Template(template)).unwrap();
+        held(&mut app, at);
+        assert_eq!(app.view, View::Note);
+        assert_eq!(app.desk.doc(), Some(template));
+    }
+
+    #[test]
+    fn a_template_on_the_server_is_fetched_and_then_copied() {
+        let (_dir, mut app, template) = offering();
+        app.shelf
+            .house(&[template], Home::Server);
+        tap(&mut app, picker::Id::Template(template));
+        assert_eq!(app.view, View::Picker, "until it has come");
+        assert!(shows(&app, awaited::Id::Stop));
+        act(&mut app, Report::Landed(template, Ok(())));
+        assert_eq!(app.view, View::Note);
+        assert!(app.desk.doc().is_none() && app.desk.len() == 1);
     }
 
     #[test]

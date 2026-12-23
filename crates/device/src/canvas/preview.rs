@@ -16,6 +16,7 @@ use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::Hash;
 use stepanova_core::portal::Form;
+use stepanova_draw::sheet::Printed;
 use tiny_skia::BlendMode;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
@@ -70,22 +71,19 @@ pub(crate) type Images = HashMap<Hash, Pixmap>;
 
 /* IMPLEMENTATIONS */
 
-/// The preview of `note`: its screen at `view`, `screen` pixels wide, its
-/// rasters under its ink.
+/// The preview of `note`: its screen at `view`, `screen` pixels wide, what
+/// is `printed` on its paper under its rasters, and those under its ink.
 pub(crate) fn preview(
     note: &Note,
-    view: Viewport,
+    (view, printed): (Viewport, &Printed),
     screen: i32,
 ) -> Option<Picture> {
     let (w, h) = PREVIEW;
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
     let scale = w as f32 / screen as f32;
-    show(
-        &mut pixmap,
-        note,
-        &view,
-        (Transform::from_scale(scale, scale), scale),
-    );
+    let at = Transform::from_scale(scale, scale);
+    printed.paint(&mut pixmap.as_mut(), view.points(at));
+    show(&mut pixmap, note, &view, (at, scale));
     Some(Picture::new(pixmap))
 }
 
@@ -510,16 +508,16 @@ fn draw(pixmap: &mut Pixmap, shape: &Shape, scale: f32, at: Transform) {
 mod test {
     use super::*;
 
+    use stepanova_core::color::Color as Shade;
+    use stepanova_core::hash::Hash;
+    use stepanova_epub::pack;
+
+    use crate::reader::pdf::Bytes;
     use crate::ui::geom::Point;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
     use crate::ui::viewport::Viewport;
-    use stepanova_core::color::Color as Shade;
-
-    use crate::reader::pdf::Bytes;
-    use stepanova_core::hash::Hash;
-    use stepanova_epub::pack;
 
     #[test]
     fn previews_show_ink_small_and_nothing_else() {
@@ -531,7 +529,8 @@ mod test {
         ink.push(Point::new(0, 1000), 4096);
         ink.push(Point::new(1600, 1000), 4096);
         note.add(ink.glyph().unwrap());
-        let picture = preview(&note, note.view(), 1620).unwrap();
+        let blank = Printed::default();
+        let picture = preview(&note, (note.view(), &blank), 1620).unwrap();
         let pixmap = picture.pixmap();
         let at = |x: u32, y: u32| pixmap.pixel(x, y).unwrap().alpha();
         assert!(at(155, 194) > 0);

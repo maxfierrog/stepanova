@@ -463,7 +463,7 @@ impl Composer<'_> {
                     None => None,
                 };
                 let (card, _) = card
-                    .filter(|(card, _)| !card.hidden)
+                    .filter(|(card, _)| card.told())
                     .with_context(|| {
                         format!("names {doc}, which the library lacks.")
                     })?;

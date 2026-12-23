@@ -1,0 +1,17 @@
+[package]
+name = "stepanova-draw"
+description = "Drawings of plain shapes, painted alike by Stepanova's device and server."
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+stepanova-core.workspace = true
+svgtypes.workspace = true
+tiny-skia.workspace = true
+
+[lints]
+workspace = true

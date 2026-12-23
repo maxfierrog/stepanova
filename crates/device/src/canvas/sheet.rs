@@ -760,17 +760,8 @@ impl Sheet {
     /// it is open to writing in the copy, which asks nothing of its own.
     /// Returns it and its entry, or nothing if the store could not write it.
     pub(super) fn fork(&self, ports: &Ports) -> Option<(DocID, Meta)> {
-        let mut copy = self.shown().doc().clone();
-        if let Some((_, waiting)) = session::withdraw(&copy) {
-            copy.apply(&waiting).ok()?;
-        }
-        let content = &copy;
-        let (source, now) = (&self.entry.meta, stamp());
-        let meta = Meta {
-            links: Link::all(content),
-            count: session::count(content).or(source.count),
-            ..source.copy(format!("{}, {}", source.title, day(now)), now)
-        };
+        let source = (&self.entry.meta, self.shown().doc());
+        let (meta, content) = copied(source)?;
         let doc = fresh();
         ports.fork(doc, meta.clone(), content.tree(), content.next())?;
         Some((doc, meta))
@@ -1501,7 +1492,7 @@ impl Sheet {
         let reach = rubber.reach();
         let marked = match &self.paper {
             Paper::Session(turns) => turns.marked(at, reach, &view),
-            Paper::Book(_) | Paper::Note => Vec::new(),
+            Paper::Book(_) | Paper::Note(_) => Vec::new(),
         };
         let erased = match rubber.free {
             true => self
@@ -1628,6 +1619,23 @@ impl Entry {
             meta,
         }
     }
+}
+
+/// A copy of `content`, which the catalog calls `source`, with its entry,
+/// titled so and by the day: a question waiting in it is open to writing.
+pub(super) fn copied((source, content): (&Meta, &Doc)) -> Option<(Meta, Doc)> {
+    let mut copy = content.clone();
+    if let Some((_, waiting)) = session::withdraw(&copy) {
+        copy.apply(&waiting).ok()?;
+    }
+    let now = stamp();
+    let title = format!("{}, {}", source.title, day(now));
+    let meta = Meta {
+        count: session::count(&copy).or(source.count),
+        links: Link::all(&copy),
+        ..source.copy(title, now)
+    };
+    Some((meta, copy))
 }
 
 impl Region {

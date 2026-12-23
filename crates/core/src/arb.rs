@@ -19,6 +19,8 @@ use crate::applet::Look;
 use crate::applet::Part;
 use crate::applet::State;
 use crate::applet::Value;
+use crate::backdrop::Again;
+use crate::backdrop::Backdrop;
 use crate::codec::Ext;
 use crate::codec::Object;
 use crate::codec::open;
@@ -194,6 +196,15 @@ fn body() -> impl Strategy<Value = Body> {
                     parts: vec![Part::Row(parts)],
                     own: vec![own],
                 }))
+            }
+        ),
+        1 => (any::<[u8; 32]>(), any::<[u8; 32]>()).prop_map(
+            |(drawing, source)| {
+                Body::Backdrop(Backdrop {
+                    drawing: Hash::new(drawing),
+                    source: Hash::new(source),
+                    again: Again::Below,
+                })
             }
         ),
         1 => (any::<u64>(), vec(any::<u8>(), 0..8), any::<[u8; 32]>())

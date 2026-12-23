@@ -317,6 +317,7 @@ pub fn covered(doc: &Doc, id: GlyphID, shape: &Shape) -> bool {
             | Body::Session(_)
             | Body::Raster(_)
             | Body::Applet(_)
+            | Body::Backdrop(_)
             | Body::Reply(_)
             | Body::Turn(_)
             | Body::Epub(_)
@@ -356,6 +357,7 @@ fn moved(tree: &Tree, by: Point) -> Option<Tree> {
         | Body::Session(_)
         | Body::Raster(_)
         | Body::Applet(_)
+        | Body::Backdrop(_)
         | Body::Reply(_)
         | Body::Turn(_)
         | Body::Epub(_)
@@ -400,7 +402,6 @@ mod test {
     use crate::codec::seal;
     use crate::glyph::test::marked;
     use crate::glyph::test::stroke;
-
     use crate::hash::Hash;
     use crate::session;
     use crate::session::Params;

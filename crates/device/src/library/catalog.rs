@@ -59,6 +59,18 @@ impl Catalog {
             .unwrap_or_default()
     }
 
+    /// The templates, hidden ones too, by title.
+    pub(crate) fn templates(&self) -> Vec<(DocID, &Meta)> {
+        let mut all: Vec<(DocID, &Meta)> = self
+            .entries
+            .iter()
+            .filter(|(_, meta)| meta.work.template())
+            .map(|(doc, meta)| (*doc, meta))
+            .collect();
+        all.sort_by_cached_key(|(_, meta)| meta.title.to_lowercase());
+        all
+    }
+
     /// The hidden entries, newest opened first.
     pub(crate) fn hidden(&self) -> &[(DocID, Meta)] {
         &self.hidden

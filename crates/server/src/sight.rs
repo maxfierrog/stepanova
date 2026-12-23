@@ -10,6 +10,7 @@
 //! kept.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -17,6 +18,7 @@ use anyhow::bail;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
+use stepanova_draw::sheet::Printed;
 use tiny_skia::Color;
 use tiny_skia::Paint;
 use tiny_skia::Path;
@@ -33,6 +35,7 @@ use crate::ink::DENSITY;
 use crate::ink::LONGEST;
 use crate::ink::Mark;
 use crate::ink::POINT;
+use crate::ink::Painter;
 use crate::ink::bounds;
 use crate::ink::drawn;
 use crate::ink::fitting;
@@ -131,6 +134,16 @@ impl Scene {
                 .collect(),
             marks,
         }
+    }
+
+    /// A picture of each frame it is read in, as many as are given at once,
+    /// each after a line saying what it shows.
+    pub(crate) fn shots(&self) -> Vec<Part> {
+        self.frames
+            .iter()
+            .take(PICTURES)
+            .flat_map(|frame| self.shot(*frame))
+            .collect()
     }
 
     /// The picture of `frame`, one it is read in, after a line saying what
@@ -432,6 +445,30 @@ fn line(out: &mut Pixmap, path: &Path, width: f32) {
     };
     let ink = Paint::default();
     out.stroke_path(path, &ink, &stroke, Transform::identity(), None);
+}
+
+/// What is `printed` on the paper `marks` lie on: as much of it as shows on
+/// a screen, and as far as they go.
+pub(crate) fn paper(printed: &Arc<Printed>, marks: &[Mark]) -> Option<Mark> {
+    let ink = marks
+        .iter()
+        .filter_map(bounds)
+        .reduce(Rect::join);
+    let area = printed.area(ink)?;
+    let printed = Arc::clone(printed);
+    let paint: Painter = Box::new(move |area, scale| {
+        let pixels = |sp: Sp| (sp.0 as f64 / POINT * scale) as f32;
+        let mut out = Pixmap::new(
+            pixels(area.max.x - area.min.x).ceil() as u32,
+            pixels(area.max.y - area.min.y).ceil() as u32,
+        )?;
+        let (x, y) = (pixels(area.min.x), pixels(area.min.y));
+        let at = Transform::from_translate(-x, -y)
+            .pre_scale(scale as f32, scale as f32);
+        printed.paint(&mut out.as_mut(), at);
+        Some((out, area))
+    });
+    Some(Mark::Page(paint, area))
 }
 
 #[cfg(test)]

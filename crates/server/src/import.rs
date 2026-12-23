@@ -103,8 +103,20 @@ pub(crate) fn file(
     if work.authors.is_empty() {
         work.authors.extend(author);
     }
-    let media = objects.put(bytes)?;
-    let content = Doc::new(root(media));
+    let content = Doc::new(root(objects.put(bytes)?));
+    let card = Meta::new(title.to_owned(), stamp()).card();
+    let card = Card { work, ..card };
+    filed(db, (objects, device), &content, card)
+}
+
+/// Files `content` as a new document of which the library says `card`, in
+/// `db` and `objects`, as written by `device`: the document, and its head.
+pub(crate) fn filed(
+    db: &mut Db,
+    (objects, device): (&Objects, DeviceID),
+    content: &Doc,
+    card: Card,
+) -> Result<(DocID, Hash)> {
     let head = Head {
         tree: objects.put(&seal(&content.tree()))?,
         next: content.next(),
@@ -114,8 +126,6 @@ pub(crate) fn file(
     };
     let head = objects.put(&seal(&head))?;
     let doc = DocID::new(random()?);
-    let card = Meta::new(title.to_owned(), stamp()).card();
-    let card = Card { work, ..card };
     db.add(doc, head, drafted((objects, device), None, card)?)?;
     Ok((doc, head))
 }
@@ -166,7 +176,7 @@ fn epub(media: Hash) -> Body {
 }
 
 /// The time now, as documents record it: milliseconds since the epoch.
-fn stamp() -> Stamp {
+pub(crate) fn stamp() -> Stamp {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();

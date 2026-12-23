@@ -51,6 +51,7 @@ use stepanova_core::session::Reply;
 use stepanova_core::session::Session;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
+use stepanova_draw::drawing::path;
 use tiny_skia::Path;
 use tiny_skia::Pixmap;
 
@@ -69,7 +70,6 @@ use crate::ui::flow::flow;
 use crate::ui::geom::Area;
 use crate::ui::geom::PANEL;
 use crate::ui::geom::Point;
-use crate::ui::icon;
 use crate::ui::ink::Shape;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
@@ -1486,7 +1486,7 @@ fn span(plain: &[char], (from, to): (u32, u32)) -> Span {
 /// one: a single path in a plain view box.
 fn drawing(bytes: &[u8]) -> Option<Drawing> {
     let (d, size) = outline(bytes)?;
-    Some((Arc::new(icon::path(d)?), size))
+    Some((Arc::new(path(d)?), size))
 }
 
 /// The lowest point of the writing in turn `id` of `doc`, in the turn's

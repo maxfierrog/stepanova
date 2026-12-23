@@ -13,6 +13,7 @@ use tiny_skia::Paint;
 use tiny_skia::Path;
 use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
+use tiny_skia::PixmapMut;
 use tiny_skia::PixmapPaint;
 use tiny_skia::Rect;
 use tiny_skia::Stroke;
@@ -110,6 +111,15 @@ impl Strip {
             .filter_map(|n| rect(n.area).map(|at| (&n.look, at)))
             .for_each(|(look, at)| layer.draw(look, at));
         over(&mut self.pixels, layer.pixmap.data());
+    }
+
+    /// Lays what `draw` draws over the strip's pixels: it is given what to
+    /// draw on, and where that takes the panel's pixels to.
+    pub(crate) fn lay(&mut self, draw: impl Fn(&mut PixmapMut, Transform)) {
+        if let Some(mut layer) = Layer::new(self.area) {
+            draw(&mut layer.pixmap.as_mut(), layer.base);
+            over(&mut self.pixels, layer.pixmap.data());
+        }
     }
 }
 

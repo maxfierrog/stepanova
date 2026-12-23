@@ -22,7 +22,7 @@ use crate::tools::said;
 
 /// The most bytes kept of what a work is about, and of any other part.
 const LONG: usize = 1_500;
-const SHORT: usize = 300;
+pub(crate) const SHORT: usize = 300;
 /// The most authors or subjects kept.
 const MANY: usize = 60;
 /// How many authors a line names.

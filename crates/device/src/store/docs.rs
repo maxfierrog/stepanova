@@ -3118,6 +3118,47 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn what_is_yet_to_be_placed_outlives_sweeps_until_it_is() {
+        let (_dir, mut store, doc) = noted();
+        let there = |store: &mut Store, bytes: &[u8]| {
+            store.untidy = true;
+            store.tidy();
+            store.objects.has(&Hash::of(bytes))
+        };
+        let (reply, _heard) = channel();
+        store.task(Task::Put {
+            bytes: b"a cutting".to_vec(),
+            reply: Reply(reply),
+        });
+        assert!(there(&mut store, b"a cutting"), "just stored");
+        store.task(Task::Buffer(Buffer::default()));
+        assert!(
+            !there(&mut store, b"a cutting"),
+            "another is held"
+        );
+        let asked = Asked {
+            version: Hash::of(b"version"),
+            ticket: Hash::of(b"monday"),
+            turn: GlyphID::ROOT,
+            doc,
+        };
+        store.ran(asked).unwrap();
+        store
+            .hold(asked.ticket, &[b"a figure".to_vec()])
+            .unwrap();
+        store.task(Task::Buffer(Buffer::default()));
+        assert!(
+            there(&mut store, b"a figure"),
+            "its answer is to come"
+        );
+        store.taken(asked.ticket).unwrap();
+        assert!(
+            !there(&mut store, b"a figure"),
+            "nothing shows it"
+        );
+    }
+
+    #[test]
     fn what_undo_might_bring_back_goes_once_the_note_is_shut() {
         let (_dir, mut store, doc) = noted();
         let png = store

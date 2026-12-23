@@ -72,6 +72,8 @@ use crate::locked;
 
 /// The largest an envelope may be, in bytes: objects travel apart.
 const ENVELOPE: usize = 16 << 20;
+/// The largest an object may be: it is held whole, to see that it is itself.
+const OBJECT: usize = 1 << 30;
 /// The largest a stranger's envelope may be: a hello, or a pairing.
 const STRANGE: usize = 16 << 10;
 /// The header a browser sends with every request a page makes.
@@ -336,7 +338,7 @@ async fn answer(
         },
         (Method::PUT, Some(hash)) => {
             let hash = hash?;
-            let body = taken(body, usize::MAX, pulse).await?;
+            let body = taken(body, OBJECT, pulse).await?;
             let stored = move || match allowed()? {
                 true => service
                     .put(hash, &body)

@@ -105,6 +105,17 @@ echo kernel.apparmor_restrict_unprivileged_userns=0 \
   | sudo tee /etc/sysctl.d/60-stepanova.conf && sudo sysctl --system
 ```
 
+On any system, so that a command cannot look into the memory of the program
+it was started by:
+
+```sh
+echo kernel.yama.ptrace_scope=1 \
+  | sudo tee /etc/sysctl.d/61-stepanova.conf && sudo sysctl --system
+```
+
+Set a spending limit for the API key where you made it, too: the server's own
+limits hold what it asks, not what a key that got out does.
+
 The server says as it starts whether questions run `in a sandbox`. Where it
 cannot make one, it still answers them, with no shell.
 

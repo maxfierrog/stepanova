@@ -26,6 +26,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Sent;
 use stepanova_core::meta::Work;
 use stepanova_core::objects::Objects;
 use stepanova_core::objects::identity;
@@ -107,8 +108,23 @@ pub(crate) fn file(
     let head = objects.put(&seal(&head))?;
     let doc = DocID::new(random()?);
     let card = Meta::new(title.to_owned(), stamp()).card();
-    db.add(doc, head, Card { work, ..card })?;
+    let card = Card { work, ..card };
+    db.add(doc, head, drafted((objects, device), None, card)?)?;
     Ok((doc, head))
+}
+
+/// Stores a version of an entry that says `card`, as written by `device` to
+/// follow `parent`. Returns it, with the card.
+pub(crate) fn drafted(
+    (objects, device): (&Objects, DeviceID),
+    parent: Option<Hash>,
+    card: Card,
+) -> Result<(Hash, Card)> {
+    let time = stamp();
+    let sent = Sent { card, time };
+    let [card, head] = sent.objects(device, parent);
+    objects.put(&card)?;
+    Ok((objects.put(&head)?, sent.card))
 }
 
 /// Whether `bytes` start as a PDF does.
@@ -180,8 +196,11 @@ mod test {
         let Response::Feed { items, .. } = feed else {
             panic!("{feed:?}");
         };
-        let [Item::Head { head, .. }, Item::Card { card, .. }] =
-            &items.items[..]
+        let [
+            Item::Head { head, .. },
+            Item::Card { card, .. },
+            ..,
+        ] = &items.items[..]
         else {
             panic!("{items:?}");
         };
@@ -217,8 +236,11 @@ mod test {
         let Response::Feed { items, .. } = feed else {
             panic!("{feed:?}");
         };
-        let [Item::Head { head, .. }, Item::Card { card, .. }] =
-            &items.items[..]
+        let [
+            Item::Head { head, .. },
+            Item::Card { card, .. },
+            ..,
+        ] = &items.items[..]
         else {
             panic!("{items:?}");
         };

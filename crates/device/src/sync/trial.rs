@@ -1,0 +1,1191 @@
+//! # Trial Module
+//!
+//! Two tablets and a server put through what may go wrong between them: a
+//! link that loses a request or its answer at any point, a tablet or the
+//! server put back to an earlier state, the same document written,
+//! retitled or deleted on both. Whatever happens, nothing written is lost,
+//! a tablet says all is synced only if it is, and once the link holds they
+//! all come to agree.
+
+use std::cmp::Ordering as Order;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::env;
+use std::fs;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Write;
+use std::iter;
+use std::net::TcpListener;
+use std::net::TcpStream;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::Sender;
+use std::thread;
+
+use stepanova_core::codec::open;
+use stepanova_core::codec::seal;
+use stepanova_core::digest::Print;
+use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
+use stepanova_core::meta::Card;
+use stepanova_core::meta::Change;
+use stepanova_core::meta::Meta;
+use stepanova_core::version::Bump;
+use stepanova_core::version::Head;
+use stepanova_core::version::Line;
+use stepanova_core::version::Mint;
+use stepanova_core::wire::Address;
+use stepanova_core::wire::MESSAGES;
+use stepanova_core::wire::Message;
+use stepanova_core::wire::OBJECTS;
+use stepanova_core::wire::Request;
+use stepanova_core::wire::Response;
+use stepanova_server::Service;
+use tempfile::TempDir;
+use tempfile::tempdir;
+
+use crate::ports::Loaded;
+use crate::ports::Report;
+use crate::store::docs::Minting;
+use crate::store::docs::Task;
+use crate::store::entries::Names;
+use crate::sync::Latest;
+use crate::sync::Mirror;
+use crate::sync::Pace;
+use crate::sync::latest;
+use crate::sync::test::Keeper;
+use crate::sync::test::ask;
+use crate::sync::test::copied;
+use crate::sync::test::hearing;
+use crate::sync::test::kept;
+use crate::sync::test::load;
+use crate::sync::test::media;
+use crate::sync::test::redrawn;
+use crate::sync::test::written;
+
+/* TYPE ALIASES */
+
+/// What goes wrong with each exchange, if anything, as they come.
+type Plan = Box<dyn FnMut() -> Option<Cut> + Send>;
+
+/// The server at the end of a link, while it runs.
+type Running = Arc<Mutex<Option<Arc<Service>>>>;
+
+/* ENUMERATIONS */
+
+/// Where the link goes down in the middle of an exchange.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cut {
+    /// Before the request arrives.
+    Asking,
+    /// After the server did what it asks, before the answer arrives.
+    Answering,
+}
+
+/* STRUCTURES */
+
+/// A server with its files in `root`, at the end of a link that fails as
+/// planned: the address stays, whatever becomes of the server.
+struct Far {
+    plan: Arc<Mutex<Plan>>,
+    address: Address,
+    running: Running,
+    root: PathBuf,
+}
+
+/// A tablet with its files in `root`: its store, the sync thread's lines,
+/// and what that told the app; and the store's end, waited for once nothing
+/// asks it anything.
+struct Tablet {
+    heard: Receiver<Report>,
+    tasks: Sender<Task>,
+    address: Address,
+    mirror: Mirror,
+    root: PathBuf,
+    _end: Keeper,
+}
+
+/// Two tablets backing up to one server, both of which hold note `doc`,
+/// "Shared", as it does.
+struct Pair {
+    tablets: [Tablet; 2],
+    _dir: TempDir,
+    doc: DocID,
+    far: Far,
+}
+
+/// Two tablets and a server that live through whatever `dice` bring, and
+/// what is known of them: what each file written took the place of, on the
+/// tablet it was written; the files that need not be kept, deleted by
+/// someone who had seen them or lost with an earlier state put back; and
+/// what was done, to tell by if anything fails.
+struct World {
+    over: HashMap<Hash, Hash>,
+    written: HashSet<Hash>,
+    spent: HashSet<Hash>,
+    tablets: Vec<Tablet>,
+    done: Vec<String>,
+    _dir: TempDir,
+    far: Far,
+    dice: Dice,
+}
+
+/// Numbers that look random, the same ones for the same seed.
+struct Dice(u64);
+
+/* IMPLEMENTATIONS */
+
+impl Far {
+    /// A server in `root`, with a link that holds.
+    fn new(root: &Path) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Address {
+            secure: false,
+            ..Address::from(listener.local_addr().unwrap())
+        };
+        let service = Service::open(root)
+            .unwrap()
+            .opened();
+        let running = Arc::new(Mutex::new(Some(Arc::new(service))));
+        let plan: Plan = Box::new(|| None);
+        let plan = Arc::new(Mutex::new(plan));
+        let (cuts, served) = (Arc::clone(&plan), Arc::clone(&running));
+        thread::spawn(move || {
+            listener
+                .incoming()
+                .map_while(Result::ok)
+                .for_each(|stream| {
+                    let cut = cuts.lock().unwrap()();
+                    exchange(&stream, &served, cut);
+                });
+        });
+        Self {
+            root: root.to_path_buf(),
+            running,
+            address,
+            plan,
+        }
+    }
+
+    /// Has the link fail as `plan` says from now on.
+    fn cut(&self, plan: impl FnMut() -> Option<Cut> + Send + 'static) {
+        *self.plan.lock().unwrap() = Box::new(plan);
+    }
+
+    /// The server that runs.
+    fn service(&self) -> Arc<Service> {
+        let running = self.running.lock().unwrap();
+        Arc::clone(
+            running
+                .as_ref()
+                .expect("a server that runs"),
+        )
+    }
+
+    /// Stops the server while `work` is done on its files.
+    fn stopped(&self, work: impl FnOnce(&Path)) {
+        *self.running.lock().unwrap() = None;
+        work(&self.root);
+        let service = Service::open(&self.root)
+            .unwrap()
+            .opened();
+        *self.running.lock().unwrap() = Some(Arc::new(service));
+    }
+
+    /// The latest version of `line`, if there is any.
+    fn latest(&self, line: Line) -> Option<(Hash, Head)> {
+        let asked = Request::Versions { line, from: None };
+        match self.service().handle(asked) {
+            Response::Versions(versions) => versions.into_iter().next(),
+            other => panic!("versions: {other:?}"),
+        }
+    }
+
+    /// The named versions of `doc` the server has.
+    fn mints(&self, doc: DocID) -> Vec<Mint> {
+        self.news()
+            .remove(&doc)
+            .and_then(|latest| latest.mints)
+            .unwrap_or_default()
+    }
+
+    /// What all of the server's news says of each document, last.
+    fn news(&self) -> BTreeMap<DocID, Latest> {
+        match self
+            .service()
+            .handle(Request::News(None))
+        {
+            Response::News { items, .. } => latest(items.items),
+            other => panic!("news: {other:?}"),
+        }
+    }
+
+    /// The latest content of `doc`, if the server has it.
+    fn head(&self, doc: DocID) -> Option<Hash> {
+        self.latest(Line::Content(doc))
+            .map(|(head, _)| head)
+    }
+
+    /// The card of `doc`, if the server has it.
+    fn card(&self, doc: DocID) -> Option<Card> {
+        let (_, head) = self.latest(Line::Entry(doc))?;
+        let bytes = self
+            .service()
+            .get(head.tree)
+            .unwrap();
+        Some(open(&bytes).unwrap())
+    }
+}
+
+impl Tablet {
+    /// The tablet with its files in `root`, backing up to the server at
+    /// `address`.
+    fn new(root: &Path, address: &Address) -> Self {
+        let (keeper, tasks, device) = kept(root);
+        let (mirror, heard) = hearing(address, &tasks, device);
+        Self {
+            address: address.clone(),
+            root: root.to_path_buf(),
+            _end: keeper,
+            mirror,
+            heard,
+            tasks,
+        }
+    }
+
+    /// The tablet started again, after `work` is done on its files.
+    fn stopped(self, work: impl FnOnce(&Path)) -> Self {
+        let Self { address, root, .. } = self.settled();
+        work(&root);
+        Self::new(&root, &address)
+    }
+
+    /// The tablet, once its store has done all it was asked.
+    fn settled(self) -> Self {
+        ask(&self.tasks, Task::Footprint).unwrap();
+        self
+    }
+
+    /// One pass over the server, for all there is to do; what it said last:
+    /// that all is synced, that something is stuck, or nothing.
+    fn sync(&self) -> Option<Report> {
+        let mut first = self.mirror.resumed().unwrap();
+        let _ = self
+            .mirror
+            .pass(&mut first, &mut Pace::default());
+        self.heard
+            .try_iter()
+            .filter(|told| {
+                matches!(told, Report::Synced(..) | Report::Stuck(..))
+            })
+            .last()
+    }
+
+    /// Whether a pass says that all is synced.
+    fn synced(&self) -> bool {
+        matches!(self.sync(), Some(Report::Synced(..)))
+    }
+
+    /// A new note titled `title` holding `bytes`, closed.
+    fn note(&self, title: &str, bytes: &[u8]) -> DocID {
+        let (doc, _) = written(&self.tasks, title, bytes.to_vec());
+        self.shut(doc);
+        doc
+    }
+
+    /// Opens `doc`, has it hold `bytes`, and closes it: the file it then
+    /// holds.
+    fn write(&self, doc: DocID, bytes: &[u8]) -> Hash {
+        let seq = load(&self.tasks, doc).seq;
+        let file = redrawn(&self.tasks, (doc, seq + 1), bytes);
+        self.shut(doc);
+        file
+    }
+
+    /// The file `doc` holds, as the tablet shows it.
+    fn shows(&self, doc: DocID) -> Option<Hash> {
+        let shown = media(
+            &load(&self.tasks, doc)
+                .doc
+                .tree()
+                .body,
+        );
+        self.shut(doc);
+        shown
+    }
+
+    /// Closes `doc`.
+    fn shut(&self, doc: DocID) {
+        self.tasks
+            .send(Task::Shut(doc))
+            .unwrap();
+    }
+
+    /// Makes `change` to the entry of `doc`.
+    fn change(&self, doc: DocID, change: Change) {
+        let changes = vec![change];
+        self.tasks
+            .send(Task::Entry { changes, doc })
+            .unwrap();
+    }
+
+    /// Names what `doc` holds a version, if it is not one yet, saying
+    /// `message` of it.
+    fn mint(&self, doc: DocID, message: &str) {
+        let Loaded { doc: held, seq, .. } = load(&self.tasks, doc);
+        let tree = held.tree();
+        let held = media(&tree.body).expect("a file");
+        let minting = Minting {
+            print: Print::new(*held.bytes()),
+            message: message.into(),
+            bump: Bump::Minor,
+            next: 2,
+            tree,
+            seq,
+        };
+        let reply = |reply| Task::Mint {
+            reply,
+            minting,
+            doc,
+        };
+        ask(&self.tasks, reply).unwrap();
+        self.shut(doc);
+    }
+
+    /// Titles `doc` `title`.
+    fn title(&self, doc: DocID, title: &str) {
+        self.change(doc, Change::Title(title.into()));
+    }
+
+    /// Deletes `doc`.
+    fn delete(&self, doc: DocID) {
+        self.tasks
+            .send(Task::Delete { doc })
+            .unwrap();
+    }
+
+    /// The documents on the tablet, and their entries.
+    fn docs(&self) -> BTreeMap<DocID, Meta> {
+        ask(&self.tasks, Task::Footprint).unwrap();
+        fs::read_dir(self.root.join("docs"))
+            .unwrap()
+            .map(Result::unwrap)
+            .map(|folder| {
+                let name = folder.file_name();
+                let meta = fs::read(folder.path().join("meta")).unwrap();
+                let doc = DocID::parse(name.to_str().unwrap()).unwrap();
+                (doc, open(&meta).unwrap())
+            })
+            .collect()
+    }
+
+    /// The versions of `doc` the tablet knows by name.
+    fn names(&self, doc: DocID) -> Names {
+        ask(&self.tasks, |reply| Task::Names(reply, doc))
+            .unwrap()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// The documents that have something the server has yet to take.
+    fn owes(&self) -> Vec<DocID> {
+        ask(&self.tasks, Task::Owed)
+            .unwrap()
+            .unwrap()
+    }
+}
+
+impl Dice {
+    /// A number below `sides`.
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % sides
+    }
+
+    /// One of `from`, if there is any.
+    fn pick<T: Copy>(&mut self, from: &[T]) -> Option<T> {
+        (!from.is_empty()).then(|| from[self.roll(from.len())])
+    }
+}
+
+/// Reads one request off `stream` and has the server `running` answer it,
+/// unless the link goes down where `cut` says.
+fn exchange(mut stream: &TcpStream, running: &Running, cut: Option<Cut>) {
+    let Some((path, put, body)) = request(stream) else {
+        return;
+    };
+    let service = running.lock().unwrap().clone();
+    let (Some(service), true) = (service, cut != Some(Cut::Asking)) else {
+        return;
+    };
+    let (code, answer) = match path.strip_prefix(OBJECTS) {
+        Some(name) => object(&service, Hash::parse(name).unwrap(), put, &body),
+        None => {
+            assert_eq!(path, MESSAGES);
+            let Ok(Message::Request(request)) = open(&body) else {
+                panic!("not a request");
+            };
+            (200, seal(&service.reply(request, true)))
+        },
+    };
+    drop(service);
+    if cut.is_none() {
+        let length = answer.len();
+        let head = format!(
+            "HTTP/1.1 {code} Done\r\nContent-Length: {length}\r\n\
+             Connection: close\r\n\r\n"
+        );
+        let _ = stream
+            .write_all(head.as_bytes())
+            .and_then(|()| stream.write_all(&answer));
+    }
+}
+
+/// The answer to a request to `put` object `hash`, which is `body`, or to
+/// get it.
+fn object(
+    service: &Service,
+    hash: Hash,
+    put: bool,
+    body: &[u8],
+) -> (u16, Vec<u8>) {
+    match put {
+        true => {
+            assert!(service.put(hash, body).unwrap());
+            (200, Vec::new())
+        },
+        false => match service.get(hash) {
+            Ok(bytes) => (200, bytes),
+            Err(_) => (404, Vec::new()),
+        },
+    }
+}
+
+/// The request that came over `stream`: its path, whether it is a put, and
+/// its body.
+fn request(stream: &TcpStream) -> Option<(String, bool, Vec<u8>)> {
+    let mut reader = BufReader::new(stream);
+    let head: Vec<String> = iter::from_fn(|| {
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        (!line.trim().is_empty()).then_some(line)
+    })
+    .collect();
+    let mut first = head.first()?.split(' ');
+    let (method, path) = (first.next()?, first.next()?.to_owned());
+    let length = head
+        .iter()
+        .filter_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length:")?
+                .trim()
+                .parse()
+                .ok()
+        })
+        .next()
+        .unwrap_or(0);
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    Some((path, method == "PUT", body))
+}
+
+impl Pair {
+    fn new() -> Self {
+        let dir = tempdir().unwrap();
+        let far = Far::new(&dir.path().join("server"));
+        let tablets = ["one", "two"]
+            .map(|name| Tablet::new(&dir.path().join(name), &far.address));
+        let doc = tablets[0].note("Shared", b"at first");
+        assert!(tablets.iter().all(Tablet::synced));
+        Self {
+            _dir: dir,
+            tablets,
+            doc,
+            far,
+        }
+    }
+
+    /// Has both tablets sync over a link that holds until neither has
+    /// anything new to tell the other; then they and the server agree.
+    fn agree(&self) {
+        let [one, two] = &self.tablets;
+        [one, two, one]
+            .into_iter()
+            .for_each(|tablet| drop(tablet.sync()));
+        self.tablets
+            .iter()
+            .for_each(|tablet| {
+                assert!(tablet.synced(), "nothing is stuck");
+                assert_eq!(tablet.owes(), []);
+                same(tablet, &self.far);
+            });
+        let docs = self
+            .tablets
+            .each_ref()
+            .map(|tablet| {
+                tablet
+                    .docs()
+                    .into_keys()
+                    .collect::<Vec<_>>()
+            });
+        assert_eq!(docs[0], docs[1]);
+    }
+
+    /// What the note holds and is titled, as both tablets show it; nothing
+    /// if it is no more.
+    fn shown(&self) -> Option<(Hash, String)> {
+        let [one, two] = self
+            .tablets
+            .each_ref()
+            .map(|tablet| {
+                let title = tablet
+                    .docs()
+                    .remove(&self.doc)?
+                    .title;
+                Some((tablet.shows(self.doc)?, title))
+            });
+        assert_eq!(one, two);
+        one
+    }
+
+    /// How the server has the note titled, if it has it.
+    fn titled(&self) -> Option<String> {
+        self.far
+            .card(self.doc)
+            .map(|card| card.title)
+    }
+}
+
+/// Checks that what `tablet` holds is what the server `far` does.
+fn same(tablet: &Tablet, far: &Far) {
+    tablet
+        .docs()
+        .into_iter()
+        .for_each(|(doc, meta)| {
+            let Names { base, head, .. } = tablet.names(doc);
+            assert_eq!((base, head), (far.head(doc), far.head(doc)));
+            let mints = far.mints(doc);
+            assert_eq!(meta.mints, mints, "{doc} has the versions there");
+            let card = far.card(doc).expect("an entry");
+            assert_eq!(meta.card(), card, "{doc} is entered as there");
+        });
+}
+
+/// Runs `work` on a new pair, then has the first tablet sync over a link
+/// that goes down for good in exchange `n`, for every `n` that takes, both
+/// before and after the server acts on it; then runs `check` on the pair
+/// once the link is back and all agree.
+fn wherever_it_stops(work: impl Fn(&Pair), check: impl Fn(&Pair)) {
+    let reached = |(n, cut): &(usize, Cut)| {
+        let (n, cut) = (*n, *cut);
+        let pair = Pair::new();
+        work(&pair);
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&count);
+        pair.far.cut(move || {
+            match counted
+                .fetch_add(1, Ordering::Relaxed)
+                .cmp(&n)
+            {
+                Order::Greater => Some(Cut::Asking),
+                Order::Equal => Some(cut),
+                Order::Less => None,
+            }
+        });
+        pair.tablets[0].sync();
+        pair.far.cut(|| None);
+        pair.agree();
+        check(&pair);
+        count.load(Ordering::Relaxed) > n
+    };
+    let cuts = [Cut::Asking, Cut::Answering];
+    let every = (0..).flat_map(|n| cuts.map(|cut| (n, cut)));
+    let stops = every.take_while(reached).count();
+    assert!(stops > 4, "a few exchanges: {stops}");
+}
+
+/// What a note holds once it holds `bytes`, and its title `title`.
+fn holds(bytes: &[u8], title: &str) -> Option<(Hash, String)> {
+    Some((Hash::of(bytes), title.into()))
+}
+
+#[test]
+fn a_change_is_sent_whole_wherever_the_link_goes_down() {
+    let work = |pair: &Pair| {
+        let one = &pair.tablets[0];
+        one.write(pair.doc, b"since");
+        one.title(pair.doc, "Retitled");
+        one.change(pair.doc, Change::Hidden(true));
+    };
+    wherever_it_stops(work, |pair| {
+        assert_eq!(pair.shown(), holds(b"since", "Retitled"));
+    });
+}
+
+#[test]
+fn a_new_note_is_sent_once_wherever_the_link_goes_down() {
+    let work = |pair: &Pair| {
+        pair.tablets[0].note("New", b"new");
+    };
+    wherever_it_stops(work, |pair| {
+        assert_eq!(pair.tablets[1].docs().len(), 2);
+    });
+}
+
+#[test]
+fn a_deletion_holds_wherever_the_link_goes_down() {
+    let work = |pair: &Pair| pair.tablets[0].delete(pair.doc);
+    wherever_it_stops(work, |pair| assert_eq!(pair.shown(), None));
+}
+
+#[test]
+fn what_was_done_elsewhere_comes_wherever_the_link_goes_down() {
+    let work = |pair: &Pair| {
+        let two = &pair.tablets[1];
+        two.write(pair.doc, b"elsewhere");
+        two.title(pair.doc, "Theirs");
+        pair.tablets[0].title(pair.doc, "Ours");
+        assert!(two.synced());
+    };
+    wherever_it_stops(work, |pair| {
+        assert_eq!(pair.shown(), holds(b"elsewhere", "Ours"));
+    });
+}
+
+#[test]
+fn a_deletion_elsewhere_comes_wherever_the_link_goes_down() {
+    let work = |pair: &Pair| {
+        pair.tablets[1].delete(pair.doc);
+        assert!(pair.tablets[1].synced());
+    };
+    wherever_it_stops(work, |pair| assert_eq!(pair.shown(), None));
+}
+
+#[test]
+fn a_title_put_back_after_a_lost_answer_is_put_back_everywhere() {
+    (0..12).for_each(|n| {
+        let pair = Pair::new();
+        let one = &pair.tablets[0];
+        one.title(pair.doc, "Changed");
+        let mut left = n;
+        pair.far.cut(move || {
+            left -= 1;
+            (left < 0).then_some(Cut::Answering)
+        });
+        one.sync();
+        pair.far.cut(|| None);
+        one.title(pair.doc, "Shared");
+        pair.agree();
+        assert_eq!(pair.titled().as_deref(), Some("Shared"));
+    });
+}
+
+impl World {
+    fn new(seed: u64) -> Self {
+        let dir = tempdir().unwrap();
+        let far = Far::new(&dir.path().join("server"));
+        let tablets = (0..2)
+            .map(|n| {
+                let root = dir
+                    .path()
+                    .join(format!("tablet {n}"));
+                Tablet::new(&root, &far.address)
+            })
+            .collect();
+        Self {
+            dice: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
+            written: HashSet::new(),
+            over: HashMap::new(),
+            spent: HashSet::new(),
+            done: vec![format!("world {seed}")],
+            _dir: dir,
+            tablets,
+            far,
+        }
+    }
+
+    /// Has something happen, and checks that nothing written is lost.
+    fn turn(&mut self) {
+        let n = self.dice.roll(2);
+        let docs: Vec<DocID> = self.tablets[n]
+            .docs()
+            .into_keys()
+            .collect();
+        let doc = self.dice.pick(&docs);
+        match (self.dice.roll(24), doc) {
+            (0..=5, Some(doc)) => self.write(n, doc),
+            (6..=8, Some(doc)) => self.retitle(n, doc),
+            (9, Some(doc)) => self.delete(n, doc),
+            (22..=23, Some(doc)) => self.mint(n, doc),
+            (10, _) => self.keep(n),
+            (11, _) => self.restore(n),
+            (12, _) => self.preserve(),
+            (13, _) => self.revive(),
+            (14..=15, _) | (_, None) => self.create(n),
+            _ => self.sync(n),
+        }
+        self.check();
+    }
+
+    /// Notes what is done, `what`, on tablet `n`.
+    fn note(&mut self, n: usize, what: String) {
+        self.done
+            .push(format!("tablet {n} {what}"));
+    }
+
+    /// Bytes nothing held before.
+    fn fresh(&self) -> Vec<u8> {
+        format!("writing {}", self.done.len()).into_bytes()
+    }
+
+    fn create(&mut self, n: usize) {
+        let bytes = self.fresh();
+        let title = format!("Note {}", self.done.len());
+        let doc = self.tablets[n].note(&title, &bytes);
+        self.written
+            .insert(Hash::of(&bytes));
+        self.note(n, format!("makes {doc}: {}", Hash::of(&bytes)));
+    }
+
+    fn write(&mut self, n: usize, doc: DocID) {
+        let bytes = self.fresh();
+        let before = self.tablets[n].shows(doc);
+        let file = self.tablets[n].write(doc, &bytes);
+        self.written.insert(file);
+        self.over
+            .extend(before.map(|before| (file, before)));
+        self.note(n, format!("writes in {doc}: {file}"));
+    }
+
+    fn retitle(&mut self, n: usize, doc: DocID) {
+        let title = format!("Title {}", self.done.len());
+        self.tablets[n].title(doc, &title);
+        self.note(n, format!("titles {doc} {title}"));
+    }
+
+    fn mint(&mut self, n: usize, doc: DocID) {
+        let message = format!("Version {}", self.done.len());
+        self.tablets[n].mint(doc, &message);
+        self.note(n, format!("names a version of {doc}: {message}"));
+    }
+
+    fn delete(&mut self, n: usize, doc: DocID) {
+        let seen = self.tablets[n].shows(doc);
+        let seen = self.line(seen);
+        self.spent.extend(seen);
+        self.tablets[n].delete(doc);
+        self.note(n, format!("deletes {doc}"));
+    }
+
+    /// Syncs tablet `n` over a link that may lose anything.
+    fn sync(&mut self, n: usize) {
+        let mut dice = Dice(self.dice.roll(1 << 30) as u64 | 1);
+        let odds = [2, 6, 30, 1 << 40][self.dice.roll(4)];
+        self.far
+            .cut(move || match dice.roll(odds * 2) {
+                0 => Some(Cut::Answering),
+                1 => Some(Cut::Asking),
+                _ => None,
+            });
+        let told = self.tablets[n].sync();
+        self.far.cut(|| None);
+        let said = match &told {
+            Some(Report::Stuck(_, why)) => why,
+            Some(_) => "synced",
+            None => "nothing",
+        };
+        self.note(n, format!("syncs, losing 1 in {odds}: {said}"));
+        if let Some(Report::Synced(..)) = told {
+            self.agrees(n);
+        }
+    }
+
+    /// Checks that tablet `n` holds just what the server does.
+    fn agrees(&self, n: usize) {
+        let tablet = &self.tablets[n];
+        same(tablet, &self.far);
+        let theirs: BTreeSet<DocID> = self.docs();
+        let ours = tablet.docs().into_keys().collect();
+        assert_eq!(theirs, ours);
+    }
+
+    /// The documents the server has.
+    fn docs(&self) -> BTreeSet<DocID> {
+        self.far
+            .news()
+            .into_iter()
+            .filter(|(_, latest)| !latest.deleted && latest.head.is_some())
+            .map(|(doc, _)| doc)
+            .collect()
+    }
+
+    /// Keeps a copy of tablet `n` as it is.
+    fn keep(&mut self, n: usize) {
+        self.reopen(n, |root| {
+            let kept = root.with_extension("kept");
+            let _ = fs::remove_dir_all(&kept);
+            copied(root, &kept);
+        });
+        self.note(n, "is backed up".into());
+    }
+
+    /// Puts tablet `n` back to the last copy kept of it, if there is one.
+    fn restore(&mut self, n: usize) {
+        self.reopen(n, returned);
+        self.note(n, "is put back".into());
+        self.forgive();
+    }
+
+    fn reopen(&mut self, n: usize, work: impl FnOnce(&Path)) {
+        let tablet = self
+            .tablets
+            .remove(n)
+            .stopped(work);
+        self.tablets.insert(n, tablet);
+    }
+
+    /// Keeps a copy of the server as it is.
+    fn preserve(&mut self) {
+        self.far.stopped(|root| {
+            let kept = root.with_extension("kept");
+            let _ = fs::remove_dir_all(&kept);
+            copied(root, &kept);
+        });
+        self.done
+            .push("the server is backed up".into());
+    }
+
+    /// Puts the server back to the last copy kept of it, if there is one. A
+    /// document only it had, as one just made of what another tablet wrote,
+    /// goes with it, and what that holds need not be kept.
+    fn revive(&mut self) {
+        let had = self.docs().into_iter().map(|doc| {
+            let file = self.theirs(doc);
+            (doc, self.line(file))
+        });
+        let had: Vec<(DocID, Vec<Hash>)> = had.collect();
+        self.far.stopped(returned);
+        let left: HashSet<DocID> = self
+            .tablets
+            .iter()
+            .flat_map(|tablet| tablet.docs().into_keys())
+            .chain(self.docs())
+            .collect();
+        let gone = had
+            .into_iter()
+            .filter(|(doc, _)| !left.contains(doc))
+            .flat_map(|(_, files)| files);
+        self.spent.extend(gone);
+        self.done
+            .push("the server is put back".into());
+        self.forgive();
+    }
+
+    /// Takes what is nowhere, an earlier state having been put back, as lost
+    /// with what was there.
+    fn forgive(&mut self) {
+        let held = self.held();
+        let lost = self
+            .written
+            .iter()
+            .filter(|file| !held.contains(file));
+        self.spent.extend(lost);
+    }
+
+    /// `file` and all it took the place of, one after the other.
+    fn line(&self, file: Option<Hash>) -> Vec<Hash> {
+        iter::successors(file, |file| self.over.get(file).copied()).collect()
+    }
+
+    /// The file the server has in `doc`.
+    fn theirs(&self, doc: DocID) -> Option<Hash> {
+        let (_, head) = self
+            .far
+            .latest(Line::Content(doc))
+            .unwrap();
+        let bytes = self
+            .far
+            .service()
+            .get(head.tree)
+            .unwrap();
+        media(&open::<Tree>(&bytes).unwrap().body)
+    }
+
+    /// Everything written that somebody still holds, or that something they
+    /// hold took the place of.
+    fn held(&self) -> HashSet<Hash> {
+        let there = self
+            .docs()
+            .into_iter()
+            .map(|doc| self.theirs(doc));
+        let here = self
+            .tablets
+            .iter()
+            .flat_map(|tablet| {
+                tablet
+                    .docs()
+                    .into_keys()
+                    .map(|doc| tablet.shows(doc))
+            });
+        here.chain(there)
+            .flat_map(|file| self.line(file))
+            .collect()
+    }
+
+    /// Checks that nothing written is lost.
+    fn check(&self) {
+        let held = self.held();
+        let lost: Vec<&Hash> = self
+            .written
+            .iter()
+            .filter(|file| !held.contains(file) && !self.spent.contains(file))
+            .collect();
+        assert!(lost.is_empty(), "lost: {lost:?}");
+    }
+}
+
+impl Drop for World {
+    /// Says what was done, if it is what failed.
+    fn drop(&mut self) {
+        if thread::panicking() {
+            println!("\n{}", self.done.join("\n"));
+        }
+    }
+}
+
+/// Puts what is kept of `root` in its place, if anything is.
+fn returned(root: &Path) {
+    let kept = root.with_extension("kept");
+    if kept.exists() {
+        fs::remove_dir_all(root).unwrap();
+        copied(&kept, root);
+    }
+}
+
+/// Has a world made of `seed` live through some turns, then come to agree.
+fn lived(seed: u64) {
+    let mut world = World::new(seed);
+    (0..60).for_each(|_| world.turn());
+    [0, 1, 0, 1]
+        .into_iter()
+        .for_each(|n| {
+            world.tablets[n].sync();
+            world.check();
+        });
+    [0, 1].into_iter().for_each(|n| {
+        assert!(world.tablets[n].synced(), "tablet {n} is stuck");
+        world.agrees(n);
+    });
+}
+
+#[test]
+fn a_note_written_on_both_tablets_is_kept_twice() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    let theirs = two.write(pair.doc, b"an hour of work");
+    let ours = one.write(pair.doc, b"a stray dot");
+    assert!(two.synced() && one.synced());
+    pair.agree();
+    assert_eq!(pair.shown(), holds(b"a stray dot", "Shared"));
+    let (copy, meta) = one
+        .docs()
+        .into_iter()
+        .find(|(doc, _)| *doc != pair.doc)
+        .expect("a second document");
+    assert_eq!(meta.title, "Shared (other copy)");
+    let both = [one, two].map(|tablet| tablet.shows(copy));
+    assert_eq!(both, [Some(theirs), Some(theirs)]);
+    let theirs = two.write(pair.doc, b"after both");
+    assert!(two.synced() && one.synced());
+    assert_eq!(one.shows(pair.doc), Some(theirs), "in step again");
+    assert_ne!(ours, theirs);
+    assert_eq!(one.docs().len(), 2, "with no more copies");
+}
+
+#[test]
+fn a_server_put_back_makes_no_copy_of_what_the_tablet_wrote_over() {
+    let pair = Pair::new();
+    let one = &pair.tablets[0];
+    let kept = pair
+        .far
+        .root
+        .with_extension("kept");
+    pair.far
+        .stopped(|root| copied(root, &kept));
+    [&b"second"[..], b"third"]
+        .into_iter()
+        .for_each(|bytes| {
+            one.write(pair.doc, bytes);
+            assert!(one.synced());
+        });
+    pair.far.stopped(returned);
+    pair.agree();
+    assert_eq!(pair.shown(), holds(b"third", "Shared"));
+    assert_eq!(one.docs().len(), 1);
+}
+
+#[test]
+fn an_entry_changed_on_both_tablets_keeps_what_each_changed() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    one.title(pair.doc, "Ours");
+    two.change(pair.doc, Change::Hidden(true));
+    two.title(pair.doc, "Theirs");
+    assert!(one.synced());
+    pair.agree();
+    let card = pair
+        .far
+        .card(pair.doc)
+        .expect("an entry");
+    assert_eq!(
+        (card.title.as_str(), card.hidden),
+        ("Theirs", true)
+    );
+    let asked = Request::Versions {
+        line: Line::Entry(pair.doc),
+        from: None,
+    };
+    let answer = pair.far.service().handle(asked);
+    let Response::Versions(versions) = answer else {
+        panic!("no versions");
+    };
+    assert_eq!(versions.len(), 3, "each kept");
+}
+
+#[test]
+fn versions_named_on_both_tablets_both_stay() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    one.mint(pair.doc, "ours");
+    two.write(pair.doc, b"elsewhere");
+    two.mint(pair.doc, "theirs");
+    assert!(two.synced());
+    pair.agree();
+    let named: Vec<(String, String)> = pair
+        .far
+        .mints(pair.doc)
+        .into_iter()
+        .map(|mint| (mint.number.to_string(), mint.message))
+        .collect();
+    let [first, second] = &named[..] else {
+        panic!("{named:?}");
+    };
+    assert_eq!(first, &("0.1.0".into(), "theirs".into()));
+    assert_eq!(second, &("0.2.0".into(), "ours".into()));
+}
+
+#[test]
+fn what_was_written_elsewhere_comes_once_a_note_is_closed() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    let shown = || {
+        media(
+            &load(&one.tasks, pair.doc)
+                .doc
+                .tree()
+                .body,
+        )
+    };
+    let before = shown();
+    let newer = two.write(pair.doc, b"an hour of work");
+    assert!(two.synced());
+    assert!(
+        !one.synced(),
+        "something waits for it to be closed"
+    );
+    assert_eq!(shown(), before, "open, and so as it was");
+    one.shut(pair.doc);
+    assert!(one.synced());
+    assert_eq!(one.shows(pair.doc), Some(newer));
+}
+
+#[test]
+fn a_note_deleted_elsewhere_goes_once_it_is_closed() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    load(&one.tasks, pair.doc);
+    two.delete(pair.doc);
+    assert!(two.synced());
+    assert!(!one.synced(), "it waits to be closed");
+    assert_eq!(one.docs().len(), 1);
+    one.title(pair.doc, "Renamed");
+    one.shut(pair.doc);
+    let mut first = one.mirror.resumed().unwrap();
+    one.mirror
+        .pass(&mut first, &mut Pace::default())
+        .unwrap();
+    let gone = one
+        .heard
+        .try_iter()
+        .filter(|told| matches!(told, Report::Gone(doc) if *doc == pair.doc));
+    assert_eq!(gone.count(), 1, "the app is told, once");
+    pair.agree();
+    assert_eq!(pair.shown(), None, "a new title keeps no note");
+}
+
+#[test]
+fn a_note_deleted_elsewhere_and_written_in_here_comes_back_whole() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    one.title(pair.doc, "Mine");
+    one.mint(pair.doc, "first");
+    pair.agree();
+    two.delete(pair.doc);
+    assert!(two.synced());
+    one.write(pair.doc, b"written since");
+    pair.agree();
+    assert_eq!(pair.shown(), holds(b"written since", "Mine"));
+    assert_eq!(
+        pair.far.mints(pair.doc).len(),
+        1,
+        "its versions too"
+    );
+}
+
+#[test]
+fn a_note_written_elsewhere_is_not_deleted_and_comes_back() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    one.delete(pair.doc);
+    two.write(pair.doc, b"written meanwhile");
+    assert!(two.synced());
+    pair.agree();
+    assert_eq!(
+        pair.shown(),
+        holds(b"written meanwhile", "Shared")
+    );
+    one.delete(pair.doc);
+    pair.agree();
+    assert_eq!(pair.shown(), None, "deleted as it is now");
+}
+
+#[test]
+fn whatever_happens_nothing_is_lost_and_all_come_to_agree() {
+    (1..=6).for_each(lived);
+}
+
+#[test]
+#[ignore = "takes minutes: run it after changing how things are synced"]
+fn whatever_happens_in_many_worlds_nothing_is_lost() {
+    let given = |name| {
+        env::var(name)
+            .ok()?
+            .parse::<u64>()
+            .ok()
+    };
+    let from = given("SEED").unwrap_or(100);
+    let count = given("WORLDS").unwrap_or(100);
+    (from..from + count).for_each(lived);
+}

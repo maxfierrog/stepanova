@@ -149,6 +149,8 @@ pub(crate) enum Report {
     /// The server restored a document, or changed its entry, which is now
     /// this.
     Filed(DocID, Box<Meta>),
+    /// A document deleted elsewhere is gone from the tablet too.
+    Gone(DocID),
     /// A document came back from the server, or it did not.
     Landed(DocID, Landed),
     /// The agent is done with a question: where its job ended.
@@ -776,6 +778,12 @@ impl Ports {
             self.back(Command::Fetch);
         }
         loaded
+    }
+
+    /// Tells the store `doc` is closed: from then on it may change, as it
+    /// did elsewhere.
+    pub(crate) fn shut(&self, doc: DocID) {
+        self.keep(Task::Shut(doc));
     }
 
     /// What the store takes of its disk, if it can tell.

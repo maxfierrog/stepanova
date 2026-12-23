@@ -233,7 +233,7 @@ impl Store {
             self.dismiss(doc);
             return Ok(());
         }
-        let listed = self.roomy(|store| store.deleting(doc, true));
+        let listed = self.roomy(|store| store.condemn(doc));
         if let (Err(_), Ok(meta)) = (&listed, self.entry(doc)) {
             self.tell(Report::Filed(doc, Box::new(meta)));
         }

@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
+use std::iter;
 use std::panic;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -54,6 +55,7 @@ use stepanova_core::hash::NewsID;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Sent;
 use stepanova_core::objects::Objects;
 use stepanova_core::pairing::Secret;
 use stepanova_core::pairing::proves;
@@ -74,6 +76,7 @@ use stepanova_core::wire::Response;
 use thiserror::Error;
 
 use crate::import::Facts;
+use crate::os::clock::stamp;
 use crate::os::log::say;
 use crate::os::map::map;
 use crate::os::net::Failing;
@@ -100,6 +103,10 @@ use crate::store::docs;
 use crate::store::docs::Gone;
 use crate::store::docs::Reply;
 use crate::store::docs::Task;
+use crate::store::elsewhere::Fate;
+use crate::store::entries::Draft;
+use crate::store::entries::Names;
+use crate::store::entries::Theirs;
 use crate::store::history::Parcel;
 use crate::store::history::Past;
 
@@ -116,6 +123,15 @@ const LEAST: u16 = 7;
 const UNKEPT: &str = "The tablet could not store it.";
 /// Why a document the store cannot read whole is not backed up.
 const UNREAD: &str = "The tablet cannot read all of it.";
+/// Why a document is not backed up that others keep changing meanwhile.
+const UNSETTLED: &str = "It is being changed elsewhere.";
+/// How many versions of a document or its entry are sent in a row at most:
+/// the one sent before, what changed since, that again if the server was at
+/// another's, and some more if it still is.
+const OFFERS: usize = 8;
+/// What follows the title of a document written on two tablets, where what
+/// was written on the other is kept as one of its own.
+const OTHER: &str = "(other copy)";
 /// The status a server out of room answers with.
 const FULL: u16 = 507;
 const LONGEST: Duration = Duration::from_secs(15 * 60);
@@ -158,6 +174,18 @@ pub(crate) enum Command {
     Asks,
 }
 
+/// What became of a line on the server that was to move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shift {
+    /// It stays at this version, which the one it was to move to does not
+    /// follow.
+    Stays(Hash),
+    /// It moved.
+    Done,
+    /// The server has nothing of it.
+    Gone,
+}
+
 /* API STRUCTURES */
 
 /// Backing up: the one owner of the sync thread, while one runs, so that
@@ -175,12 +203,14 @@ pub(crate) struct Backup {
     key: Key,
 }
 
-/// What a pass leaves behind: the commands to try again, and, of all that
-/// failed, the first document and why, as a person reads it.
+/// What a pass leaves behind: the commands to try again; of all that
+/// failed, the first document and why, as a person reads it; and whether
+/// what changed elsewhere of a document waits for that to be closed.
 #[derive(Debug, Default)]
 struct Left {
     why: Option<(Option<DocID>, String)>,
     commands: BTreeSet<Command>,
+    waits: bool,
 }
 
 /// What a pull has yet to take in, by document, and the first failure of
@@ -237,7 +267,7 @@ struct Haul {
 #[derive(Default)]
 struct Latest {
     mints: Option<Vec<Mint>>,
-    card: Option<Card>,
+    entry: Option<Hash>,
     head: Option<Hash>,
     deleted: bool,
 }
@@ -552,7 +582,7 @@ impl Mirror {
             .try_for_each(|command| self.perform(command, pace, &mut left))?;
         match left.why.clone() {
             Some((doc, why)) => self.tell(Report::Stuck(doc, why)),
-            None if !self.owed()?.is_empty() => {},
+            None if left.waits || !self.owed()?.is_empty() => {},
             None => {
                 let key = self.remote.key();
                 self.tell(Report::Synced(key, theirs.version));
@@ -926,14 +956,21 @@ impl Mirror {
         Ok(())
     }
 
-    /// Pushes what the server lacks of `doc`, recording what it took even
-    /// if it refuses something. Fails if the store cannot read what to send.
+    /// Pushes what the server lacks of `doc`.
     fn push(&self, doc: DocID) -> Result<()> {
+        settled(|| self.give(doc))
+    }
+
+    /// Sends the server what it lacks of `doc`, recording what it took even
+    /// if it refuses something. Fails if the store cannot read what to send.
+    /// Returns whether there is more, once what it holds from elsewhere is
+    /// followed.
+    fn give(&self, doc: DocID) -> Result<bool> {
         let outbox = self
             .ask(|reply| Task::Outbox { reply, doc })?
             .ok_or_else(|| anyhow!(UNREAD))?;
         let Some(outbox) = outbox else {
-            return Ok(());
+            return Ok(false);
         };
         let mut acked = Acked {
             mints: outbox.sent,
@@ -946,31 +983,34 @@ impl Mirror {
     }
 
     /// Sends the objects the server lacks, then commits the latest
-    /// checkpoint, sets the card's changed fields and adds each version, in
+    /// checkpoint, sends what changed in the entry and adds each version, in
     /// that order, noting in `acked` what the server took and stopping at
-    /// what it does not.
+    /// what it does not. If the server holds something of the document that
+    /// was written elsewhere, that is followed first; and if it was deleted
+    /// from another device, it comes back with what was written since, its
+    /// entry and its versions with it: returns whether it is to be sent
+    /// again, for either.
     fn send(
         &self,
         (doc, outbox): (DocID, &Outbox),
         acked: &mut Acked,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.missing(outbox.hashes.clone())?
             .into_iter()
             .try_for_each(|hash| self.put(hash))?;
         let (base, head) = (outbox.base, outbox.head);
         if base != Some(head) {
-            self.shift(Line::Content(doc), (base, head))?;
-            acked.head = Some(head);
+            let line = Line::Content(doc);
+            match self.shift(line, (base, head))? {
+                Shift::Stays(at) if !self.passed(line, (at, base), head)? => {
+                    return self.join(doc, at).map(|()| true);
+                },
+                Shift::Gone => return self.unsync(doc).map(|()| true),
+                Shift::Done => acked.head = Some(head),
+                Shift::Stays(_) => {},
+            }
         }
-        if let Some((card, fields)) = outbox.card.clone() {
-            let request = Request::Card {
-                card: card.clone(),
-                fields,
-                doc,
-            };
-            taken(self.remote.ask(request)?)?;
-            acked.card = Some(card);
-        }
+        settled(|| self.offer(doc))?;
         outbox
             .mints
             .iter()
@@ -981,8 +1021,122 @@ impl Mirror {
                         .ask(Request::Mint { mint, doc })?,
                 )?;
                 acked.mints += 1;
-                Ok(())
-            })
+                anyhow::Ok(())
+            })?;
+        Ok(false)
+    }
+
+    /// Has the store take the server as having nothing of `doc`.
+    fn unsync(&self, doc: DocID) -> Result<()> {
+        self.ask(|reply| Task::Unsync(reply, doc))?
+            .ok_or_else(|| anyhow!(UNKEPT))
+    }
+
+    /// Has what the device has of `doc` follow `latest`, which the server
+    /// holds, and which was written elsewhere: that is kept as a document of
+    /// its own first, unless the device's is known to have all of it, as
+    /// where the server was put back to an earlier state.
+    fn join(&self, doc: DocID, latest: Hash) -> Result<()> {
+        let known = self
+            .names(doc)?
+            .is_some_and(|names| names.past.contains(&latest));
+        if !known {
+            say!("sync: {doc} was written elsewhere too, and both are kept");
+            self.spare(doc, latest)?;
+        }
+        self.ask(|reply| Task::Join { reply, latest, doc })?
+            .ok_or_else(|| anyhow!(UNKEPT))
+    }
+
+    /// Has the server keep `latest`, which it holds of `doc`, as a document
+    /// of its own too, entered as that is but for its title. Done before, it
+    /// is the same document.
+    fn spare(&self, doc: DocID, latest: Hash) -> Result<()> {
+        let mut name = [0; 16];
+        name.copy_from_slice(&latest.bytes()[..16]);
+        let copy = DocID::new(name);
+        let set = |line, to| {
+            let (from, to) = (None, Some(to));
+            match self
+                .remote
+                .ask(Request::Move { line, from, to })?
+            {
+                Response::Conflict { head: Some(_) } => Ok(()),
+                answer => taken(answer),
+            }
+        };
+        set(Line::Content(copy), latest)?;
+        let entered = versions(&self.remote, Line::Entry(doc), None)?;
+        let Some((_, head)) = entered.into_iter().next() else {
+            return Ok(());
+        };
+        let card: Card = open(&self.remote.get(head.tree)?).map_err(newer)?;
+        let sent = Sent {
+            card: Card {
+                title: format!("{} {OTHER}", card.title),
+                ..card
+            },
+            time: stamp(),
+        };
+        let objects = sent.objects(self.device, None);
+        objects
+            .iter()
+            .try_for_each(|bytes| {
+                self.remote
+                    .put(Hash::of(bytes), bytes)
+            })?;
+        set(Line::Entry(copy), Hash::of(&objects[1]))
+    }
+
+    /// Sends the next version of the entry of `doc` the server lacks, which
+    /// follows the last that the server acknowledged. If it is at another by
+    /// then, what that says is taken in, for the next to follow it. Returns
+    /// whether there was one.
+    fn offer(&self, doc: DocID) -> Result<bool> {
+        let line = Line::Entry(doc);
+        let draft = self
+            .ask(|reply| Task::Draft(reply, doc))?
+            .ok_or_else(|| anyhow!(UNREAD))?;
+        let Some(Draft { objects, from, to }) = draft else {
+            return Ok(false);
+        };
+        objects
+            .iter()
+            .try_for_each(|bytes| {
+                self.remote
+                    .put(Hash::of(bytes), bytes)
+            })?;
+        let shift = |from| {
+            let to = Some(to);
+            self.remote
+                .ask(Request::Move { line, from, to })
+        };
+        let answer = match shift(from)? {
+            Response::Conflict { head: None } => shift(None)?,
+            answer => answer,
+        };
+        if let Response::Conflict { head } = answer {
+            let pulled = Pulled {
+                entry: self.theirs(doc, head)?,
+                ..Pulled::default()
+            };
+            let filed = self.merge(doc, pulled)?;
+            self.filed(doc, filed);
+            return Ok(true);
+        }
+        taken(answer)?;
+        let heard = self
+            .remote
+            .heard()
+            .ok_or_else(|| anyhow!("The server did not say when."))?;
+        self.ask(|reply| Task::Entered {
+            reply,
+            heard,
+            doc,
+            to,
+        })?
+        .ok_or_else(|| anyhow!(UNKEPT))?;
+        Ok(true)
     }
 
     /// Those of `hashes` the server does not hold.
@@ -1053,26 +1207,30 @@ impl Mirror {
     }
 
     /// Moves `line` on the server from version `from` to `to`, or else from
-    /// where the server says it is: at a version, which it leaves only if
-    /// `to` descends from that, as from one of the device's own whose
-    /// acknowledgement was lost; or at none, a document having been deleted
-    /// from another device, where it comes back with what was written since.
+    /// where the server says it is, which it leaves only if `to` descends
+    /// from that, as from one of the device's own whose acknowledgement was
+    /// lost.
     fn shift(
         &self,
         line: Line,
         (from, to): (Option<Hash>, Hash),
-    ) -> Result<()> {
+    ) -> Result<Shift> {
         let to = Some(to);
-        let answer = self
-            .remote
-            .ask(Request::Move { line, from, to })?;
-        let Response::Conflict { head: from } = answer else {
-            return taken(answer);
-        };
-        taken(
+        let shift = |from| {
             self.remote
-                .ask(Request::Move { line, from, to })?,
-        )
+                .ask(Request::Move { line, from, to })
+        };
+        let at = match shift(from)? {
+            Response::Conflict { head: Some(at) } => at,
+            Response::Conflict { head: None } => return Ok(Shift::Gone),
+            answer => return taken(answer).map(|()| Shift::Done),
+        };
+        match shift(Some(at)) {
+            Err(e) if again(&e) == Some(Again::Never) => Ok(Shift::Stays(at)),
+            Ok(Response::Conflict { head: Some(at) }) => Ok(Shift::Stays(at)),
+            Ok(Response::Conflict { head: None }) => Ok(Shift::Gone),
+            answer => taken(answer?).map(|()| Shift::Done),
+        }
     }
 
     /// Pushes the versions of how the tablet is set that the server lacks.
@@ -1111,7 +1269,13 @@ impl Mirror {
         self.missing(parcel.hashes)?
             .into_iter()
             .try_for_each(|hash| self.put(hash))?;
-        self.shift(line, (parcel.base, parcel.head))?;
+        let done = match self.shift(line, (parcel.base, parcel.head))? {
+            Shift::Gone => self.shift(line, (None, parcel.head))?,
+            done => done,
+        };
+        if done != Shift::Done {
+            bail!("The server holds others: {done:?}.");
+        }
         if let Some(heard) = self.remote.heard() {
             self.keep(Task::Shifted(parcel.head, heard));
         }
@@ -1125,19 +1289,36 @@ impl Mirror {
     }
 
     /// Deletes `doc` on the server, if the store has it deleted here: one
-    /// it could not delete is still there.
+    /// it could not delete is still there. What is deleted is named: if the
+    /// server holds something of it from elsewhere, that comes back.
     fn remove(&self, doc: DocID) -> Result<()> {
-        let listed = self
-            .ask(Task::Resume)?
-            .is_some_and(|(_, deletes)| deletes.contains(&doc));
-        if !listed {
+        let held = self
+            .ask(|reply| Task::Deletion(reply, doc))?
+            .ok_or_else(|| anyhow!(UNREAD))?;
+        let Some(held) = held else {
             say!("sync: {doc} is not deleted here");
             return Ok(());
-        }
-        taken(
+        };
+        let line = Line::Content(doc);
+        let delete = |from| {
+            let to = None;
             self.remote
-                .ask(Request::Delete(doc))?,
-        )?;
+                .ask(Request::Move { line, from, to })
+        };
+        let ours = |head: &Hash| held.is_empty() || held.contains(head);
+        let answer = match delete(held.first().copied())? {
+            Response::Conflict { head: Some(head) } if ours(&head) => {
+                delete(Some(head))?
+            },
+            answer => answer,
+        };
+        if let Response::Conflict { .. } = answer {
+            say!("sync: {doc} was written elsewhere, and comes back");
+            return self
+                .ask(|reply| Task::Regret(reply, doc))?
+                .ok_or_else(|| anyhow!(UNKEPT));
+        }
+        taken(answer)?;
         if let Some(heard) = self.remote.heard() {
             self.keep(Task::Forget(doc, heard));
         }
@@ -1146,7 +1327,8 @@ impl Mirror {
 
     /// Pulls what changed on the server since the last item of its news the
     /// device took in, as [`Mirror::changed`] does, then records the last
-    /// item as taken in; or fails, for all of it to be pulled again.
+    /// item as taken in; or fails, for all of it to be pulled again, as it
+    /// is by the next pull if some of it waits.
     fn pull(&self, pace: &mut Pace, left: &mut Left) -> Result<()> {
         let read = self.trail()?.read;
         let answer = self
@@ -1161,7 +1343,9 @@ impl Mirror {
         self.ask(|reply| Task::Hear { reply, last })?
             .ok_or_else(|| anyhow!(UNKEPT))?;
         self.changed(items, pace, left)?;
-        self.keep(Task::Read(last));
+        if !left.waits {
+            self.keep(Task::Read(last));
+        }
         Ok(())
     }
 
@@ -1179,8 +1363,7 @@ impl Mirror {
         left: &mut Left,
     ) -> Result<()> {
         let Items { items, unread } = items;
-        let mut docs = latest(items);
-        docs.retain(|_, latest| !latest.deleted);
+        let docs = latest(items);
         let mut rest = Rest { late: None, docs };
         while let Some(next) = rest.docs.pop_first() {
             self.admit(next, &mut rest, left)?;
@@ -1193,7 +1376,8 @@ impl Mirror {
         }
     }
 
-    /// Takes in what changed of a document, as [`Mirror::changed`] says,
+    /// Takes in what changed of a document, as [`Mirror::changed`] says, and
+    /// sends what the device has besides, as it may follow that only now;
     /// noting in `rest` a failure that has it pulled again. Fails itself
     /// only if the server or the store is lost.
     fn admit(
@@ -1202,14 +1386,25 @@ impl Mirror {
         rest: &mut Rest,
         left: &mut Left,
     ) -> Result<()> {
-        match self.take(doc, latest, left) {
+        let before = left
+            .why
+            .take_if(|(of, _)| *of == Some(doc));
+        let taken = match latest.deleted {
+            true => self.cede(doc, left).map(|()| None),
+            false => self.take(doc, latest, left),
+        };
+        match taken {
             Err(e) if fatal(&e) => return Err(e),
             Err(e) => {
                 say!("sync: pull {doc}: {e:#}");
                 left.missed(doc, Some(told(&e)));
                 rest.late.get_or_insert(e);
             },
-            Ok(meta) => self.filed(doc, meta),
+            Ok(None) => left.why = before.or(left.why.take()),
+            Ok(meta) => {
+                self.filed(doc, meta);
+                return self.settle(Command::Push(doc), left);
+            },
         }
         Ok(())
     }
@@ -1254,11 +1449,32 @@ impl Mirror {
         pushes.collect()
     }
 
+    /// Takes `doc` as deleted elsewhere, if the server still lacks it: it
+    /// goes from the device too, and the app is told; or, with something
+    /// written here that the server never had, it is sent again; or it
+    /// waits, noted in `left`, to be closed.
+    fn cede(&self, doc: DocID, left: &mut Left) -> Result<()> {
+        let line = Line::Content(doc);
+        let here = self.names(doc)?.is_some();
+        if !here || !versions(&self.remote, line, None)?.is_empty() {
+            return Ok(());
+        }
+        let fate = self
+            .ask(|reply| Task::Cede(reply, doc))?
+            .ok_or_else(|| anyhow!(UNKEPT))?;
+        match fate {
+            Fate::Gone => self.tell(Report::Gone(doc)),
+            Fate::Kept => return self.settle(Command::Push(doc), left),
+            Fate::Open => left.waits = true,
+        }
+        Ok(())
+    }
+
     /// Hands the store what the server holds of `doc`, with the objects the
     /// device lacks for it, each fetched once, as far as they can be had;
     /// or without them, if its content is to stay on the server. Returns
     /// its entry if that changed, and notes in `left` why something is
-    /// missing.
+    /// missing, or that it waits for the document to be closed.
     fn take(
         &self,
         doc: DocID,
@@ -1266,10 +1482,18 @@ impl Mirror {
         left: &mut Left,
     ) -> Result<Option<Meta>> {
         let Latest {
-            mints, card, head, ..
+            mints, entry, head, ..
         } = latest;
+        let entry = self.theirs(doc, entry)?;
         let mut haul = self.haul(doc)?;
-        let gathered = match haul.away.contains(&doc) {
+        let away = haul.away.contains(&doc);
+        let names = self.names(doc)?.filter(|_| !away);
+        let head = match &names {
+            Some(names) => self.newer(doc, names, head)?,
+            None => head,
+        };
+        let over = names.and_then(|names| names.head);
+        let gathered = match away {
             false => self.gather((head, &mints), &mut haul),
             true => Ok(Facts::default()),
         };
@@ -1285,19 +1509,125 @@ impl Mirror {
             objects,
             mints,
             facts,
-            card,
+            entry,
+            over,
             head,
         };
-        let filed = self
-            .ask(|reply| Task::Pull { reply, pulled, doc })?
-            .ok_or_else(|| anyhow!(UNKEPT))?;
-        let away = filed
+        let filed = self.merge(doc, pulled)?;
+        let left_there = filed
             .as_ref()
             .is_some_and(|meta| meta.home != Home::Device);
-        let unkept =
-            (away && !haul.away.contains(&doc)).then(|| UNKEPT.to_owned());
+        let unkept = (left_there && !away).then(|| UNKEPT.to_owned());
         left.missed(doc, haul.missed.or(unkept));
+        if over.is_some() && head.is_some() {
+            let now = self.names(doc)?;
+            left.waits |= now.is_some_and(|now| now.head != head);
+        }
         Ok(filed)
+    }
+
+    /// The checkpoint that is to replace the latest the device, which knows
+    /// `names` of `doc`, has of it: the latest the server holds, once the
+    /// news said that is `told`, if it was made of the device's; or none.
+    /// One made of what the device had before is dealt with as the device
+    /// pushes its own.
+    fn newer(
+        &self,
+        doc: DocID,
+        names: &Names,
+        told: Option<Hash>,
+    ) -> Result<Option<Hash>> {
+        let line = Line::Content(doc);
+        let (base, head) = (names.base, names.head);
+        let known = |latest: &Hash| [base, head].contains(&Some(*latest));
+        let (Some(ours), Some(_)) = (head, told.filter(|told| !known(told)))
+        else {
+            return Ok(None);
+        };
+        let latest = versions(&self.remote, line, None)?
+            .first()
+            .map(|(latest, _)| *latest)
+            .filter(|latest| !known(latest));
+        let Some(latest) = latest else {
+            return Ok(None);
+        };
+        let follows =
+            base == head || self.passed(line, (latest, base), ours)?;
+        Ok(follows.then_some(latest))
+    }
+
+    /// The versions of `doc` the device knows by name, if it has that
+    /// document.
+    fn names(&self, doc: DocID) -> Result<Option<Names>> {
+        self.ask(|reply| Task::Names(reply, doc))?
+            .ok_or_else(|| anyhow!(UNREAD))
+    }
+
+    /// Hands the store `pulled`, what the server holds of `doc`. Returns its
+    /// entry, if that changed.
+    fn merge(&self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
+        self.ask(|reply| Task::Pull { reply, pulled, doc })?
+            .ok_or_else(|| anyhow!(UNKEPT))
+    }
+
+    /// What the server holds of the entry of `doc`, unless the device has
+    /// that already: version `latest`, or, if the news did not say, none for
+    /// a document the device has, and wherever it is for one it lacks.
+    fn theirs(
+        &self,
+        doc: DocID,
+        latest: Option<Hash>,
+    ) -> Result<Option<Theirs>> {
+        let line = Line::Entry(doc);
+        let names = self.names(doc)?;
+        let latest = match (latest, &names) {
+            (None, None) => versions(&self.remote, line, None)?
+                .first()
+                .map(|(latest, _)| *latest),
+            _ => latest,
+        };
+        let Names { held, sent, .. } = names.unwrap_or_default();
+        let Some(latest) = latest.filter(|latest| held != Some(*latest)) else {
+            return Ok(None);
+        };
+        let arrived = match sent {
+            Some(sent) => self.passed(line, (latest, held), sent)?,
+            None => false,
+        };
+        let head: Head = open(&self.remote.get(latest)?).map_err(newer)?;
+        let card = open(&self.remote.get(head.tree)?).map_err(newer)?;
+        Ok(Some(Theirs {
+            arrived,
+            latest,
+            card,
+        }))
+    }
+
+    /// Whether version `sent` of `line` is version `latest` on the server, or
+    /// came before it, since version `held`.
+    fn passed(
+        &self,
+        line: Line,
+        (latest, held): (Hash, Option<Hash>),
+        sent: Hash,
+    ) -> Result<bool> {
+        let mut next = Some(latest);
+        while let Some(from) = next {
+            let page = versions(&self.remote, line, Some(from))?;
+            let named = |name| {
+                page.iter()
+                    .any(|(at, _)| Some(*at) == name)
+            };
+            if named(Some(sent)) {
+                return Ok(true);
+            }
+            let ended = named(held);
+            next = page
+                .last()
+                .and_then(|(_, head)| head.parent)
+                .filter(|_| !ended);
+        }
+        Ok(false)
     }
 
     /// Nothing fetched yet for `doc`.
@@ -1671,15 +2001,18 @@ fn latest(items: Vec<Item>) -> BTreeMap<DocID, Latest> {
             Item::Mints { mints, doc } => {
                 docs.entry(doc).or_default().mints = Some(mints)
             },
-            Item::Card { card, doc } => {
-                docs.entry(doc).or_default().card = Some(*card)
-            },
+            Item::Moved {
+                line: Line::Entry(doc),
+                to,
+            } => docs.entry(doc).or_default().entry = Some(to),
             Item::Deleted(doc) => {
-                docs.entry(doc)
-                    .or_default()
-                    .deleted = true
+                let latest = Latest {
+                    deleted: true,
+                    ..Latest::default()
+                };
+                docs.insert(doc, latest);
             },
-            Item::Moved { .. } => {},
+            Item::Card { .. } | Item::Moved { .. } => {},
         });
     docs
 }
@@ -1717,6 +2050,15 @@ pub(crate) fn older(
                 .collect()
         })
         .map_err(|e| told(&e))
+}
+
+/// Runs `offer` until it says there is no more, a few times at most.
+fn settled(offer: impl Fn() -> Result<bool>) -> Result<()> {
+    iter::repeat_with(offer)
+        .take(OFFERS)
+        .find(|offered| !matches!(offered, Ok(true)))
+        .unwrap_or_else(|| Err(anyhow!(UNSETTLED)))
+        .map(drop)
 }
 
 /// Fails unless `response` says the server took what it was sent.
@@ -1798,6 +2140,9 @@ pub(crate) fn pair(
 }
 
 #[cfg(test)]
+mod trial;
+
+#[cfg(test)]
 mod test {
     use super::*;
 
@@ -1844,6 +2189,7 @@ mod test {
     use stepanova_core::glyph::Pdf;
     use stepanova_core::glyph::Tree;
     use stepanova_core::hash::Hash;
+    use stepanova_core::meta::Card;
     use stepanova_core::meta::Change;
     use stepanova_core::meta::Meta;
     use stepanova_core::portal::Buffer;
@@ -1922,7 +2268,7 @@ mod test {
     /// Asks the store for `task`, and waits for its answer however long it
     /// takes: the sync thread keeps nothing alive meanwhile, and a late
     /// answer read as none would drop a push or fail a question.
-    fn ask<T>(
+    pub(super) fn ask<T>(
         store: &Sender<Task>,
         task: impl FnOnce(Reply<T>) -> Task,
     ) -> Result<Option<T>> {
@@ -1930,7 +2276,7 @@ mod test {
     }
 
     /// The document `doc` as the store loads it.
-    fn load(store: &Sender<Task>, doc: DocID) -> Loaded {
+    pub(super) fn load(store: &Sender<Task>, doc: DocID) -> Loaded {
         ask(store, |reply| Task::Load { reply, doc })
             .unwrap()
             .unwrap()
@@ -1958,7 +2304,7 @@ mod test {
     }
 
     /// A thread, waited for once this is dropped.
-    struct Keeper(Option<JoinHandle<()>>);
+    pub(super) struct Keeper(Option<JoinHandle<()>>);
 
     impl Drop for Keeper {
         fn drop(&mut self) {
@@ -1968,7 +2314,7 @@ mod test {
 
     /// A store in `dir` on a thread of its own: its thread, ending once
     /// nothing holds its line, its line and its device.
-    fn kept(dir: &Path) -> (Keeper, Sender<Task>, DeviceID) {
+    pub(super) fn kept(dir: &Path) -> (Keeper, Sender<Task>, DeviceID) {
         let store = Store::open(dir).unwrap();
         let device = store.device();
         let (tasks, inbox) = channel();
@@ -1978,7 +2324,7 @@ mod test {
 
     /// A new note titled `title` holding file `bytes`, checkpointed once:
     /// the note and the file.
-    fn written(
+    pub(super) fn written(
         store: &Sender<Task>,
         title: &str,
         bytes: Vec<u8>,
@@ -2011,7 +2357,7 @@ mod test {
     }
 
     /// As [`mirrored`], and what the sync thread reports.
-    fn hearing(
+    pub(super) fn hearing(
         base: &Address,
         store: &Sender<Task>,
         device: DeviceID,
@@ -2200,6 +2546,33 @@ mod test {
         ask(store, |reply| Task::Outbox { reply, doc })
             .unwrap()
             .flatten()
+    }
+
+    /// Has `store` take the latest version of the entry of `doc` as taken by
+    /// the server.
+    fn entered(store: &Sender<Task>, doc: DocID) {
+        let draft = ask(store, |reply| Task::Draft(reply, doc))
+            .unwrap()
+            .flatten()
+            .expect("something to send");
+        ask(store, |reply| Task::Entered {
+            heard: TOLD,
+            to: draft.to,
+            reply,
+            doc,
+        })
+        .unwrap()
+        .expect("room for it");
+    }
+
+    /// What the server `service` says of `doc`, if anything.
+    fn carded(service: &Arc<Service>, doc: DocID) -> Option<Card> {
+        fed(service)
+            .into_iter()
+            .find_map(|item| match item {
+                Item::Card { card, doc: named } if named == doc => Some(*card),
+                _ => None,
+            })
     }
 
     /// All the server `service` tells the devices paired with it.
@@ -2800,7 +3173,7 @@ mod test {
     }
 
     /// Copies directory `from`, and all in it, to `to`.
-    fn copied(from: &Path, to: &Path) {
+    pub(super) fn copied(from: &Path, to: &Path) {
         fs::create_dir_all(to).unwrap();
         fs::read_dir(from)
             .unwrap()
@@ -3355,11 +3728,10 @@ mod test {
         let (doc, png) = written(&tasks, "Epoch", letter(1));
         minted(&tasks, (doc, png), 1);
         tasks.send(Task::Epoch(1)).unwrap();
-        let card = outbox(&tasks, doc).and_then(|o| o.card);
+        entered(&tasks, doc);
         let acked = |epoch| {
             let acked = Acked {
                 heard: Some(TOLD),
-                card: card.clone().map(|(card, _)| card),
                 mints: 1,
                 ..Acked::default()
             };
@@ -3777,12 +4149,7 @@ mod test {
         mirror
             .changed(items.into(), &mut Pace::default(), &mut left)
             .unwrap();
-        let card = |doc| {
-            latest(fed(&service))
-                .remove(&doc)
-                .and_then(|latest| latest.card)
-                .map(|card| card.title)
-        };
+        let card = |doc| carded(&service, doc).map(|card| card.title);
         assert_eq!(card(first).as_deref(), Some("Old"));
         assert_eq!(card(last).as_deref(), Some("New"), "sent");
         let told = heard
@@ -4137,7 +4504,7 @@ mod test {
 
     /// Has `store` hold `bytes` as a file, and checkpoints `doc` as record
     /// `seq` naming it: the file.
-    fn redrawn(
+    pub(super) fn redrawn(
         store: &Sender<Task>,
         (doc, seq): (DocID, u64),
         bytes: &[u8],
@@ -4161,7 +4528,7 @@ mod test {
     }
 
     /// The file of the book `body` is, if it is one.
-    fn media(body: &Body) -> Option<Hash> {
+    pub(super) fn media(body: &Body) -> Option<Hash> {
         match body {
             Body::Pdf(pdf) => Some(pdf.media),
             _ => None,
@@ -4190,28 +4557,6 @@ mod test {
             .unwrap();
         store.send(gone).unwrap();
         ask(store, Task::Footprint).unwrap();
-    }
-
-    #[test]
-    fn an_older_copy_never_replaces_what_another_device_wrote() {
-        let dir = tempdir().unwrap();
-        let (service, base) = served(&dir.path().join("server"));
-        let (_one, ours, first) = kept(&dir.path().join("one"));
-        let (doc, _) = written(&ours, "Shared", letter(1));
-        swept(&ours);
-        let (mirror, heard) = hearing(&base, &ours, first);
-        let push = [Command::Push(doc)];
-        passed(&mirror, &push).unwrap();
-        let (_two, theirs, second) = kept(&dir.path().join("two"));
-        let other = mirrored(&base, &theirs, second);
-        passed(&other, &[Command::Pull]).unwrap();
-        let newer = redrawn(&theirs, (doc, 2), b"an hour of work");
-        passed(&other, &push).unwrap();
-        redrawn(&ours, (doc, 2), b"a stray dot");
-        passed(&mirror, &push).unwrap();
-        assert_eq!(shows(&service, doc), Some(newer), "still there");
-        let (stuck, _) = stuck(&heard).expect("said to wait");
-        assert_eq!(stuck, Some(doc));
     }
 
     #[test]
@@ -4314,33 +4659,6 @@ mod test {
     }
 
     #[test]
-    fn nothing_is_called_synced_while_a_note_was_refused() {
-        let dir = tempdir().unwrap();
-        let (service, base) = served(&dir.path().join("server"));
-        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
-        let (doc, _) = written(&tasks, "Shared", letter(1));
-        let (mirror, heard) = hearing(&base, &tasks, device);
-        passed(&mirror, &[Command::Push(doc)]).unwrap();
-        assert_eq!(stuck(&heard), None);
-        let (_other, theirs, second) = kept(&dir.path().join("other"));
-        let other = mirrored(&base, &theirs, second);
-        passed(&other, &[Command::Pull]).unwrap();
-        redrawn(&theirs, (doc, 2), b"theirs");
-        passed(&other, &[Command::Push(doc)]).unwrap();
-        redrawn(&tasks, (doc, 2), b"ours");
-        passed(&mirror, &[Command::Push(doc)]).unwrap();
-        assert!(stuck(&heard).is_some(), "refused");
-        let (new, _) = written(&tasks, "New", letter(2));
-        passed(&mirror, &[Command::Push(new)]).unwrap();
-        assert!(held(&service, new).is_some());
-        let synced = |report| matches!(report, Report::Synced(..));
-        assert!(!heard.try_iter().any(synced), "one still waits");
-        passed(&mirror, &[Command::Pull]).unwrap();
-        let (again, _) = stuck(&heard).expect("said again");
-        assert_eq!(again, Some(doc));
-    }
-
-    #[test]
     fn a_library_backs_up_and_restores_with_its_cards_and_versions() {
         let dir = tempdir().unwrap();
         let (service, base) = served(&dir.path().join("server"));
@@ -4376,10 +4694,10 @@ mod test {
             "the version's, the latest"
         );
         let feed = service.handle(Request::Feed(0, false));
-        let writes = 5;
+        let writes = 7;
         assert!(
             matches!(feed, Response::Feed { next, .. } if next == writes),
-            "a head and a card, then one of each and a version"
+            "a head and an entry, told twice, then the same and a version"
         );
         let versions = Item::Mints {
             mints: mints.clone(),

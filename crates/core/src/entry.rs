@@ -1,0 +1,322 @@
+//! # Entry Module
+//!
+//! A document's library entry, in facts: each is what its [`Card`] says of
+//! one thing, such as its title, who wrote it, or whether it has a tag. What
+//! two cards differ by is the changes of the facts that do. So of two copies
+//! changed apart, each keeps what it changed: only where both changed the
+//! same fact does one have to give way. A tag is the same one whatever its
+//! capitals, and their order is no fact.
+
+use crate::meta::Card;
+use crate::meta::Last;
+use crate::meta::Work;
+use crate::version::Change;
+use crate::version::Stamp;
+
+/* ENUMERATIONS */
+
+/// What a library entry says of one thing. Of what is not known, or what such
+/// a document does not have, it says nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fact {
+    /// Who wrote the work, in the order it names them.
+    Authors(Vec<String>),
+    /// The screen it was last left at.
+    Last(Option<Last>),
+    /// Who published the work, or what it is in.
+    Publisher(String),
+    /// A tag as it spells it, and whether it has it.
+    Tag(String, bool),
+    /// The language it is in.
+    Language(String),
+    /// Which edition or translation it is.
+    Edition(String),
+    /// When it was created.
+    Created(Stamp),
+    /// The address it was had from.
+    Source(String),
+    /// Its title.
+    Title(String),
+    /// What the work says, in a few sentences.
+    About(String),
+    /// When the work first appeared.
+    Date(String),
+    /// Kept out of the library.
+    Hidden(bool),
+    /// Its content cannot change.
+    Locked(bool),
+    /// The number the work is known by.
+    Id(String),
+}
+
+/* IMPLEMENTATIONS */
+
+impl Work {
+    /// Tag `tag`, whatever its capitals, as it spells it, if it has it.
+    pub fn tagged(&self, tag: &str) -> Option<&String> {
+        self.tags
+            .iter()
+            .find(|has| same(has, tag))
+    }
+}
+
+impl Card {
+    /// What it says of what `fact` is of.
+    pub fn fact(&self, fact: &Fact) -> Fact {
+        let work = &self.work;
+        match fact {
+            Fact::Tag(tag, _) => {
+                let has = work.tagged(tag);
+                Fact::Tag(has.unwrap_or(tag).clone(), has.is_some())
+            },
+            Fact::Publisher(_) => Fact::Publisher(work.publisher.clone()),
+            Fact::Language(_) => Fact::Language(work.language.clone()),
+            Fact::Edition(_) => Fact::Edition(work.edition.clone()),
+            Fact::Authors(_) => Fact::Authors(work.authors.clone()),
+            Fact::Source(_) => Fact::Source(work.source.clone()),
+            Fact::About(_) => Fact::About(work.about.clone()),
+            Fact::Title(_) => Fact::Title(self.title.clone()),
+            Fact::Date(_) => Fact::Date(work.date.clone()),
+            Fact::Created(_) => Fact::Created(self.created),
+            Fact::Hidden(_) => Fact::Hidden(self.hidden),
+            Fact::Locked(_) => Fact::Locked(self.locked),
+            Fact::Id(_) => Fact::Id(work.id.clone()),
+            Fact::Last(_) => Fact::Last(self.last),
+        }
+    }
+
+    /// Whether it says `fact`.
+    pub fn says(&self, fact: &Fact) -> bool {
+        self.fact(fact) == *fact
+    }
+
+    /// Has it say `fact`, and of everything else what it did.
+    pub fn put(&mut self, fact: Fact) {
+        let work = &mut self.work;
+        match fact {
+            Fact::Tag(tag, has) => {
+                work.tags
+                    .retain(|other| !same(other, &tag));
+                work.tags
+                    .extend(has.then_some(tag));
+                work.tags
+                    .sort_by_key(|tag| tag.to_lowercase());
+            },
+            Fact::Publisher(publisher) => work.publisher = publisher,
+            Fact::Language(language) => work.language = language,
+            Fact::Edition(edition) => work.edition = edition,
+            Fact::Authors(authors) => work.authors = authors,
+            Fact::Created(created) => self.created = created,
+            Fact::Source(source) => work.source = source,
+            Fact::Hidden(hidden) => self.hidden = hidden,
+            Fact::Locked(locked) => self.locked = locked,
+            Fact::About(about) => work.about = about,
+            Fact::Title(title) => self.title = title,
+            Fact::Date(date) => work.date = date,
+            Fact::Last(last) => self.last = last,
+            Fact::Id(id) => work.id = id,
+        }
+    }
+
+    /// The changes that make it say what `then` does.
+    pub fn changes(&self, then: &Card) -> Vec<Change<Fact>> {
+        let tag = |tag: &String| Fact::Tag(tag.clone(), true);
+        let added = then
+            .work
+            .tags
+            .iter()
+            .filter(|tag| self.work.tagged(tag).is_none());
+        [
+            Fact::Title(String::new()),
+            Fact::Authors(Vec::new()),
+            Fact::Date(String::new()),
+            Fact::Publisher(String::new()),
+            Fact::Edition(String::new()),
+            Fact::Language(String::new()),
+            Fact::Id(String::new()),
+            Fact::Source(String::new()),
+            Fact::About(String::new()),
+            Fact::Created(self.created),
+            Fact::Hidden(true),
+            Fact::Locked(true),
+            Fact::Last(None),
+        ]
+        .into_iter()
+        .chain(
+            self.work
+                .tags
+                .iter()
+                .chain(added)
+                .map(tag),
+        )
+        .map(|fact| Change {
+            before: self.fact(&fact),
+            after: then.fact(&fact),
+        })
+        .filter(|change| change.before != change.after)
+        .collect()
+    }
+
+    /// It and `theirs`, both made of `base`, as one: what it changed since,
+    /// over what they say. If what both were made of is not known, all it
+    /// says stands, and they add only what it does not know of the work.
+    pub fn merged(&self, base: Option<&Card>, theirs: &Card) -> Card {
+        let blank = Card {
+            work: Work::default(),
+            ..self.clone()
+        };
+        let (base, theirs) = match base {
+            Some(base) => (base, theirs.clone()),
+            None => (
+                &blank,
+                Card {
+                    work: theirs.work.clone(),
+                    ..self.clone()
+                },
+            ),
+        };
+        base.changes(self)
+            .into_iter()
+            .fold(theirs, |mut card, change| {
+                card.put(change.after);
+                card
+            })
+    }
+}
+
+/// Whether tags `one` and `other` are the same, whatever their capitals.
+fn same(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use crate::geom::Point;
+    use crate::geom::Sp;
+
+    /// The entry of a book tagged `tags`.
+    fn book(tags: &[&str]) -> Card {
+        Card {
+            title: "The Antichrist".into(),
+            created: Stamp(1),
+            hidden: false,
+            locked: false,
+            last: None,
+            work: Work {
+                authors: vec!["Friedrich Nietzsche".into()],
+                tags: tags
+                    .iter()
+                    .map(|tag| (*tag).into())
+                    .collect(),
+                date: "1895".into(),
+                ..Work::default()
+            },
+        }
+    }
+
+    /// One that differs from [`book`] in everything.
+    fn other() -> Card {
+        let some = |text: &str| text.to_owned();
+        Card {
+            title: some("Der Antichrist"),
+            created: Stamp(2),
+            hidden: true,
+            locked: true,
+            last: Some(Last {
+                origin: Point::new(Sp(1), Sp(2)),
+                page: Some(3),
+                zoom: 100,
+            }),
+            work: Work {
+                authors: vec![some("F. Nietzsche"), some("H. L. Mencken")],
+                publisher: some("Knopf"),
+                tags: vec![some("Religion"), some("Ethics")],
+                language: some("English"),
+                edition: some("First"),
+                source: some("https://example.org/1"),
+                about: some("Against Christianity."),
+                date: some("1920"),
+                id: some("ISBN 1"),
+            },
+        }
+    }
+
+    #[test]
+    fn what_two_entries_differ_by_makes_one_the_other_and_back() {
+        let (before, after) = (book(&["Philosophy", "religion"]), other());
+        let changes = before.changes(&after);
+        assert_eq!(changes.len(), 16, "13 and each tag");
+        let made = |mut card: Card, changes: Vec<Change<Fact>>| {
+            changes
+                .into_iter()
+                .for_each(|change| {
+                    assert!(card.says(&change.before), "{change:?}");
+                    card.put(change.after);
+                });
+            card
+        };
+        let there = made(before.clone(), changes.clone());
+        assert!(there.changes(&after).is_empty());
+        let back = changes
+            .into_iter()
+            .map(Change::back)
+            .collect();
+        assert_eq!(made(there, back), before, "and nothing else");
+    }
+
+    #[test]
+    fn a_tag_is_one_whatever_its_capitals_and_its_place_does_not_matter() {
+        let mut card = book(&["religion", "Philosophy"]);
+        assert!(
+            card.changes(&book(&["Philosophy", "religion"]))
+                .is_empty()
+        );
+        let spelled = card.changes(&book(&["Philosophy", "Religion"]));
+        let [Change { before, after }] = &spelled[..] else {
+            panic!("{spelled:?}")
+        };
+        assert_eq!(*before, Fact::Tag("religion".into(), true));
+        assert_eq!(*after, Fact::Tag("Religion".into(), true));
+        card.put(Fact::Tag("Religion".into(), true));
+        assert_eq!(card.work.tags, ["Philosophy", "Religion"], "once");
+        card.put(Fact::Tag("PHILOSOPHY".into(), false));
+        assert_eq!(card.work.tags, ["Religion"]);
+    }
+
+    #[test]
+    fn copies_changed_apart_keep_what_each_changed() {
+        let base = book(&["Philosophy", "Religion"]);
+        let mut ours = base.clone();
+        ours.put(Fact::Title("Antichrist".into()));
+        ours.put(Fact::Tag("Read".into(), true));
+        ours.put(Fact::Tag("Religion".into(), false));
+        let mut theirs = base.clone();
+        theirs.put(Fact::Title("The Anti-Christ".into()));
+        theirs.put(Fact::Tag("Ethics".into(), true));
+        theirs.put(Fact::Publisher("Knopf".into()));
+        let one = ours.merged(Some(&base), &theirs);
+        assert_eq!(one.title, "Antichrist", "both changed it: ours");
+        assert_eq!(one.work.tags, ["Ethics", "Philosophy", "Read"]);
+        assert_eq!(one.work.publisher, "Knopf");
+        assert_eq!(one.work.date, "1895");
+    }
+
+    #[test]
+    fn of_copies_that_share_no_past_one_adds_only_what_is_not_known() {
+        let ours = book(&["Philosophy"]);
+        let theirs = other();
+        let one = ours.merged(None, &theirs);
+        assert_eq!(
+            (one.title.as_str(), one.hidden),
+            ("The Antichrist", false)
+        );
+        assert_eq!(one.work.authors, ours.work.authors);
+        assert_eq!(one.work.publisher, "Knopf");
+        assert_eq!(
+            one.work.tags,
+            ["Ethics", "Philosophy", "Religion"]
+        );
+    }
+}

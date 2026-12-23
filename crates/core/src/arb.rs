@@ -47,6 +47,7 @@ use crate::meta::Home;
 use crate::meta::Last;
 use crate::meta::Meta;
 use crate::meta::Root;
+use crate::meta::Sent;
 use crate::meta::Synced;
 use crate::meta::Work;
 use crate::path::Extractor;
@@ -383,8 +384,16 @@ fn meta() -> impl Strategy<Value = Meta> {
                         last,
                         work: known(b),
                     },
+                    head: (mints % 2 == 0).then(|| Hash::of(b"entry")),
                     mints,
                 });
+                let sent = synced
+                    .as_ref()
+                    .filter(|synced| synced.mints % 3 == 0)
+                    .map(|synced| Sent {
+                        card: synced.card.clone(),
+                        time: Stamp(a),
+                    });
                 let roots =
                     [Root::Canvas, Root::Pdf, Root::Epub, Root::Session];
                 let homes = [Home::Device, Home::Wanted, Home::Server];
@@ -395,6 +404,7 @@ fn meta() -> impl Strategy<Value = Meta> {
                     created: Stamp(a),
                     opened: Stamp(b),
                     synced,
+                    sent,
                     hidden,
                     locked,
                     author: count.map(|count| format!("Author {count}")),

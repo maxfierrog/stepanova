@@ -895,7 +895,9 @@ pub(crate) mod test {
         let mut db = service.tables();
         db.set(id, head).unwrap();
         let card = Meta::new(title.into(), Stamp(1)).card();
-        db.carded(id, card).unwrap();
+        service
+            .enter(&mut db, id, card)
+            .unwrap();
         head
     }
 
@@ -1386,8 +1388,7 @@ pub(crate) mod test {
             ..card
         };
         service
-            .tables()
-            .carded(book, hidden)
+            .enter(&mut service.tables(), book, hidden)
             .unwrap();
         assert!(listed("").starts_with("0 document(s)"));
     }

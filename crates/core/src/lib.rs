@@ -15,6 +15,7 @@ pub mod color;
 pub mod config;
 pub mod digest;
 pub mod edit;
+pub mod entry;
 pub mod epub;
 pub mod geom;
 pub mod glyph;

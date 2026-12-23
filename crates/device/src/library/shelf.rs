@@ -785,6 +785,26 @@ impl Shelf {
         (undo.deleted, unloaded)
     }
 
+    /// Takes `doc`, deleted elsewhere, out of the library: out of what is
+    /// chosen and of what Undo would bring back, too.
+    pub(crate) fn lose(&mut self, doc: DocID) {
+        self.catalog.remove(doc);
+        self.stale(doc);
+        if let Some(select) = &mut self.select {
+            select.lose(doc, &self.catalog);
+        }
+        if let Some(undo) = &mut self.undo {
+            undo.selection
+                .lose(doc, &self.catalog);
+            undo.before
+                .retain(|(of, _)| *of != doc);
+            undo.unloaded
+                .retain(|of| *of != doc);
+            undo.deleted
+                .retain(|of| *of != doc);
+        }
+    }
+
     /// Adds the current screen, then the multiselect bar, Undo, or the
     /// screen indicator, on a `size` screen.
     pub(crate) fn view<I>(&self, scene: &mut Scene<I>, size: (i32, i32))

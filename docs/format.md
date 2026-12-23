@@ -134,6 +134,7 @@ Defined tags:
 | --------- | --- | -------- | ---------------------------------- |
 | `Tree`    | 2   | `PLACE`  | `Place`                            |
 | `Refs`    | 2   | `BASE`   | `raw 32`, a hash                   |
+| `Refs`    | 4   | `PAST`   | `[hash]`                           |
 | `Mint`    | 2   | `PRINT`  | `raw 32`, a `Print`                |
 | `Link`    | 2   | `OWNER`  | `GlyphID`                          |
 | `Meta`    | 2   | `HIDDEN` | empty                              |
@@ -142,11 +143,12 @@ Defined tags:
 | `Meta`    | 8   | `LAST`   | `Last`                             |
 | `Meta`    | 10  | `MINTS`  | `[Mint]`                           |
 | `Meta`    | 12  | `LINKS`  | `[Link]`                           |
-| `Meta`    | 14  | `SYNCED` | `Card`, then `uint32`              |
+| `Meta`    | 14  | `SYNCED` | `Card`, `uint32`, then a `hash`    |
 | `Meta`    | 16  | `ROOT`   | `uint`: the root body's tag        |
 | `Meta`    | 18  | `HOME`   | `uint`: where its content is       |
 | `Meta`    | 20  | `AUTHOR` | `str`                              |
 | `Meta`    | 22  | `WORK`   | `Work`                             |
+| `Meta`    | 24  | `SENT`   | `Card`, then `Stamp`               |
 | `Card`    | 2   | `KNOWN`  | `Work`                             |
 | `Profile` | 2   | `THUMBS` | one raw byte                       |
 | `Profile` | 4   | `OPEN`   | one raw byte                       |
@@ -193,6 +195,7 @@ and refuses bytes left after it (`Trailing`).
 | `Profile` | 6    | 1      | `profile::Profile` | `profile`          |
 | `Buffer`  | 7    | 1      | `portal::Buffer`   | `buffer`           |
 | `Message` | 8    | 1      | `wire::Message`    | HTTP bodies        |
+| `Card`    | 9    | 1      | `meta::Card`       | `objects/`         |
 
 An object's name is the BLAKE3 hash of its stored bytes: the sealed bytes
 of a sealed object, or the bytes of a file. Files (PDFs, PNGs) are stored
@@ -662,7 +665,7 @@ batch is a whole `Edit` with its own map. A batch inside a batch is
 | ---------- | -------- | ------------------------------------- |
 | has parent | `bool`   |                                       |
 | parent     | `hash`   | present only if has parent            |
-| tree       | `hash`   | the `Tree`, or `Profile`, object      |
+| tree       | `hash`   | the `Tree`, `Profile` or `Card`       |
 | next       | `uint`   | the next counted glyph id             |
 | device     | `raw 16` | the `DeviceID` that wrote it          |
 | time       | `Stamp`  |                                       |
@@ -674,10 +677,15 @@ batch is a whole `Edit` with its own map. A batch inside a batch is
 | ----- | -------- | --------------------------------------------- |
 | head  | `hash`   | the latest checkpoint                         |
 | seq   | `uint`   | the last journal record it includes           |
-| ext   | `ext`    | tag `BASE`                                    |
+| ext   | `ext`    | tags `BASE` and `PAST`                        |
 
 `BASE` holds the 32 bytes of the checkpoint the server last acknowledged.
-A value of any other length reads as absent. Other tags are dropped.
+A value of any other length reads as absent. `PAST` holds those the server
+held before that, oldest first, at most the last 64: the latest checkpoint
+is known to have all that is in each, so if the server is ever found at one
+of them again, as after it was put back to an earlier state, the device
+writes over it. It is written unless empty, and reads as empty if it does
+not read. Other tags are dropped.
 
 ## Versions
 
@@ -731,14 +739,21 @@ Other tags are dropped.
 | 8   | `LAST`   | left at a screen              | `Last`                     |
 | 10  | `MINTS`  | it has versions               | `[Mint]`, oldest first     |
 | 12  | `LINKS`  | it holds links                | `[Link]`                   |
-| 14  | `SYNCED` | the server acknowledged it    | `Card`, version count      |
+| 14  | `SYNCED` | the server acknowledged it    | as below                   |
 | 16  | `ROOT`   | its kind is not the inferred  | root body tag, `uint`      |
 | 18  | `HOME`   | its content is not here       | `uint`, as below           |
 | 20  | `AUTHOR` | its file says who wrote it    | `str`                      |
 | 22  | `WORK`   | something is known of it      | `Work`                     |
+| 24  | `SENT`   | a version of it is being sent | `Card`, then `Stamp`       |
 
-The `SYNCED` version count is a `uint32`: how many of the versions, oldest
-first, the server holds.
+`SYNCED` is the `Card` the server last acknowledged; how many of the
+versions, oldest first, it holds, a `uint32`; and the `hash` of the version
+of the entry that has that card, absent in what a build before revision 30
+wrote. What differs from it has yet to be sent.
+
+`SENT` is a version of the entry as it was made to be sent: its card, and
+when it was made. It follows the one `SYNCED` names, and is written before it
+is sent, so that the same is sent again if the server's answer was lost.
 
 `ROOT` holds the tag of the document's root body, or its kind if it is
 framed: 0 for a note (`Canvas`), 2 for a PDF, 8 for a session, 12 for an
@@ -758,7 +773,7 @@ Reading:
 
 - `HIDDEN` and `LOCKED` are set when present, whatever their value.
 - `COUNT`, `MINTS` and `LINKS` must read with no bytes left over. `LAST`,
-  `SYNCED` and `WORK` ignore bytes after their value.
+  `SYNCED`, `SENT` and `WORK` ignore bytes after their value.
 - A `COUNT` or `LAST` value that does not read counts as absent, and the
   tag is dropped on rewrite.
 - A `MINTS`, `LINKS`, `SYNCED`, `HOME`, `AUTHOR` or `WORK` value that does
@@ -1012,10 +1027,14 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   `core::pairing::Secret` makes of the four digits with the salt in the
   place of a certificate's fingerprint. There is none until one is set. A
   file that is not that stops the app before it takes over the screen.
-- `deleting` holds one `DocID` per line, each line ending in a newline: a
-  document is listed before its folder is removed, and dropped from the
-  list once the server acknowledges its deletion. A pull never restores a
-  document on the list.
+- `deleting` holds one document per line, each line ending in a newline: its
+  `DocID`, then the hashes of the checkpoints it held that the server may be
+  at, separated by single spaces. A document is listed before its folder is
+  removed, and dropped from the list once the server says it is deleted, or
+  is at a checkpoint not listed: that was written elsewhere, was not seen
+  here, and so comes back. A pull restores no document on the list. A line of
+  a build before revision 30 names no checkpoints: whatever the server is at
+  is deleted.
 - `asking` holds one question per line, each line ending in a newline: the
   session's `DocID`, the turn's `GlyphID` in decimal, the ticket's hash, and
   the hash of the version it was sent from, separated by single spaces
@@ -1244,8 +1263,11 @@ the token with every request;
 `revoke` deletes its row.
 
 `lines` holds the lines that are not a document's content, which is in
-`heads`: how each device is set. The server never drops a version of either,
-nor the objects it names.
+`docs`: how each device is set, and each document's entry. The server never
+drops a version of any, nor the objects it names. `cards` holds the card of
+each entry's latest version, to be read without opening it. An entry with a
+card and no version, as a server before protocol 7 left them, is given its
+first when the server opens its tables.
 
 A stored `Card`, `Mint` or `Item` must decode with no bytes left over.
 
@@ -1280,9 +1302,14 @@ again.
 | Write         | Feed item                   | Table change                  |
 | ------------- | --------------------------- | ----------------------------- |
 | set a head    | `Head`                      | upsert into `docs`            |
-| set a card    | `Card`, every field         | upsert into `cards`           |
+| set a card    | `Card`, every field, and    | upsert into `cards` and       |
+|               | `Moved`                     | `lines`                       |
+| set a device  | `Moved`                     | upsert into `lines`           |
 | add a version | `Mints`, every version      | insert into `mints`           |
 | delete        | `Deleted`                   | delete from `docs` only       |
+
+A document given a head after it was deleted, or its first, is told of whole:
+its entry and versions, if it has any, are told again after its `Head`.
 
 ### Contexts
 
@@ -1387,8 +1414,10 @@ In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
 
 A `Line` is what has versions, each following the one before: `uint` 0 and a
-`DocID`, what that document holds, whose versions' trees are `Tree`s; or 1 and
-a `DeviceID`, how that device is set, whose versions' trees are `Profile`s.
+`DocID`, what that document holds, whose versions' trees are `Tree`s; 1 and a
+`DeviceID`, how that device is set, whose versions' trees are `Profile`s; or
+2 and a `DocID`, what the library says of that document, whose versions'
+trees are `Card`s.
 `Move` points a line at a version, saying which one it was at, or at none,
 which deletes it. `Commit` and `Delete` are the same of a document's content,
 as devices before protocol 7 say it; `Delete` does not say what it deletes.
@@ -1611,16 +1640,33 @@ pass's and each query's (pairing, a search, the tiers) alike.
 Each device pass starts with `Hello`. Then, per command:
 
 - push: `Have` with the hashes the server may need; `PUT` of each missing
-  object; `Move` if the base is not the head; `Card` with the changed
-  fields, if any; then `Mint` for each version not yet sent, in order;
+  object; `Move` of the content if the base is not the head; `Move` of the
+  entry if its card is not the one acknowledged; then `Mint` for each version
+  not yet sent, in order. If the server's content is not one the device's is
+  known to follow, both are kept: `GET` of the server's checkpoint, which is
+  filed on the server as a new document, named by that checkpoint's first 16
+  bytes, its title followed by "(other copy)"; then the device's content is
+  made to follow it, and pushed again. If the server's entry moved, `GET` of
+  its card: each field the device changed is the device's, the others are
+  the server's, and that is pushed, following it. If the document is deleted
+  there and written in here, all of it is pushed as if new;
 - how the device is set, in every pass that pulls, and once there is a new
   version of it: `Versions` of its line if the server lacks any. If the latest
   the server holds is not one the device knows, as after either was put back
   to an earlier state, or for a new device, `GET` of that and its profile, and
   the versions the server lacks are made to follow it; then as a push, without
   a card or versions;
-- delete: `Delete`;
-- pull: `News`; then `GET` of each object the device lacks: a checkpoint
+- delete: `Move` of the content to none, from a checkpoint listed in
+  `deleting`;
+- pull: `News`; then, for each document of the device's whose content is not
+  what the news says, `Versions` of its content, for news may be older than
+  what the device has: a deletion takes the document from the device unless
+  something was written in it here since; a checkpoint is taken if nothing
+  was, and else is what a push finds. A document that is open keeps what it
+  holds, and is not counted as taken in, until it is closed. Of versions named
+  on both sides, the server's stay as they are, and the device's follow,
+  numbered on from them;
+- for what a pull takes, `GET` of each object the device lacks: a checkpoint
   counts as held only with its tree and the files that names. They are
   stored with each checkpoint after all it names. A new document whose
   latest checkpoint cannot be had whole, or read, is entered with `HOME` 2:
@@ -1663,13 +1709,11 @@ Any error is `Refused`, `Later`, with its message.
   `Never`, unless the head descends from the base; else `Ack` with the new
   sequence. Without a base there is nothing to descend from. With one,
   following `Head.parent` through heads the server holds must reach it, or end
-  at a head the server does not hold while the same device wrote both the head
-  and the base: a device sends every checkpoint since the last the server took,
-  so a gap before one of its own means that the server lost some, and the
-  device's word is taken. Over another device's base it is not: the head may
-  follow an older checkpoint, and what the other device wrote would be
-  replaced. The device answers `Conflict` by moving once more from the head it
-  names, or from none.
+  at one that names it, itself not held. A gap is never taken on the device's
+  word: the head may follow an older checkpoint, and what was written since
+  would be replaced. A device whose content is known to follow the base
+  (`Refs`, `PAST`) makes a checkpoint that names it. The device answers
+  `Conflict` by moving once more from the head it names, or from none.
 - `Versions`: of how a device is set, asked from its latest by one that has
   none here yet, the versions of the device whose settings moved last, which
   its own are to follow.

@@ -130,10 +130,7 @@ impl Store {
             return Ok(());
         };
         self.untidy = true;
-        self.place(&Refs {
-            base: Some(head),
-            ..refs
-        })
+        self.place(&refs.based(Some(head)))
     }
 
     /// Has the versions the server has yet to take follow `latest`, a
@@ -163,6 +160,7 @@ impl Store {
         )?;
         self.place(&Refs {
             base: Some(latest),
+            past: Vec::new(),
             seq: 0,
             head,
         })?;
@@ -172,7 +170,7 @@ impl Store {
     /// Believes nothing of which versions the server holds any more.
     pub(super) fn unshifted(&self) -> Result<()> {
         match self.config()? {
-            Some(refs) => self.place(&Refs { base: None, ..refs }),
+            Some(refs) => self.place(&refs.based(None)),
             None => Ok(()),
         }
     }
@@ -229,7 +227,9 @@ impl Store {
     /// same. Returns whether it did. After one that does not read, it does.
     fn versioned(&self) -> Result<bool> {
         let (profile, refs) = (self.profile()?, self.config()?);
-        let latest = refs.and_then(|refs| self.steps(refs.head).next());
+        let latest = refs
+            .as_ref()
+            .and_then(|refs| self.steps(refs.head).next());
         let same = |past: Past| {
             past.profile
                 .changes(&profile)
@@ -242,15 +242,19 @@ impl Store {
             tree: self
                 .objects
                 .put(&sealed(&profile)?)?,
-            parent: refs.map(|refs| refs.head),
+            parent: refs.as_ref().map(|refs| refs.head),
             device: self.device(),
             time: stamp(),
             next: 0,
         })?;
-        self.place(&Refs {
-            base: refs.and_then(|refs| refs.base),
-            seq: 0,
-            head,
+        self.place(&match refs {
+            Some(refs) => Refs { head, ..refs },
+            None => Refs {
+                past: Vec::new(),
+                base: None,
+                seq: 0,
+                head,
+            },
         })?;
         Ok(true)
     }

@@ -110,6 +110,8 @@ mod store {
     pub(crate) mod away;
     pub(crate) mod backup;
     pub(crate) mod docs;
+    pub(crate) mod elsewhere;
+    pub(crate) mod entries;
     pub(crate) mod passcode;
     mod gc;
     pub(crate) mod history;

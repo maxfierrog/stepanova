@@ -1829,7 +1829,10 @@ Any error is `Refused`, `Later`, with its message.
 - Vectors are appended, never re-blessed in place.
 - `PINNED`, the revision the vectors are written at, must equal
   `REVISION`. A revision bump adds vectors for it and an entry in the
-  device store's `READS`.
+  device store's `READS`. Before it, what the last build of the revision
+  that tablets have leaves behind is put away in
+  `crates/device/src/sync/older`, for every later build to be tried on:
+  two tablets and a server, as `sync::trial::upgrade` fills them.
 - A change to any encoder changes a vector and bumps `REVISION`, with a
   converter or a `READS` entry. So does a new reference to stored objects
   that an older build would not keep, even with unchanged bytes.

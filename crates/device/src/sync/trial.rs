@@ -7,6 +7,8 @@
 //! a tablet says all is synced only if it is, and once the link holds they
 //! all come to agree.
 
+mod upgrade;
+
 use std::cmp::Ordering as Order;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;

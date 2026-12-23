@@ -2462,7 +2462,7 @@ mod test {
     }
 
     /// What `made` makes, asked until it does, or a while passes.
-    fn until<T>(mut made: impl FnMut() -> Option<T>) -> T {
+    pub(super) fn until<T>(mut made: impl FnMut() -> Option<T>) -> T {
         let deadline = Instant::now() + Duration::from_secs(20);
         iter::repeat_with(|| {
             assert!(Instant::now() < deadline, "it never came");
@@ -2582,7 +2582,10 @@ mod test {
 
     /// A server in `dir` whose agent answers with `answerer`, drawing each
     /// formula as its LaTeX: the server, and its base URL.
-    fn agent(dir: &Path, answerer: Answerer) -> (Arc<Service>, Address) {
+    pub(super) fn agent(
+        dir: &Path,
+        answerer: Answerer,
+    ) -> (Arc<Service>, Address) {
         let draw = each(|tex| {
             Some(Formula {
                 svg: tex.as_bytes().to_vec(),
@@ -2600,7 +2603,7 @@ mod test {
     }
 
     /// An agent answering `markdown` at once, labelled as asked.
-    fn answering(markdown: &'static str) -> Answerer {
+    pub(super) fn answering(markdown: &'static str) -> Answerer {
         Arc::new(move |_: &Prompt, _: &AtomicBool| {
             Ok(Completion {
                 cut: false,
@@ -2679,7 +2682,7 @@ mod test {
 
     /// A new session in `store`, and the question it sent, from its first
     /// cut.
-    fn asking(store: &Sender<Task>) -> (Asked, Doc) {
+    pub(super) fn asking(store: &Sender<Task>) -> (Asked, Doc) {
         let (doc, mut live) = opened(store);
         let head = recut(store, doc, &mut live, Params::default(), 1);
         (sent(store, doc, &mut live, head, 2), live)

@@ -26,8 +26,6 @@ use stepanova_core::profile::Size;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Tier;
 use stepanova_core::wire::AgentState;
-use stepanova_core::wire::Spent;
-use stepanova_core::wire::TierCost;
 
 use std::hash::Hash;
 use std::net::Ipv4Addr;
@@ -35,7 +33,6 @@ use std::time::Duration;
 
 use crate::canvas::panels;
 use crate::canvas::panels::Panel;
-use crate::canvas::session::sample;
 use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::device;
@@ -44,6 +41,8 @@ use crate::overlay::editor::Rearrangement;
 use crate::overlay::editor::Wardrobe;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
+use crate::settings::agent;
+use crate::settings::agent::Period;
 use crate::settings::server;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
@@ -52,7 +51,6 @@ use crate::settings::wifi;
 use crate::settings::wifi::Wifi;
 use crate::settings::wifi::Wish;
 use crate::store::docs::Footprint;
-use crate::ui::flow::Mark;
 use crate::ui::geom::Area;
 use crate::ui::geom::Facing;
 use crate::ui::icon::Icon;
@@ -61,25 +59,20 @@ use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
 use crate::ui::token::BODY_STRONG;
-use crate::ui::token::CAPTION;
 use crate::ui::token::DISPLAY;
 use crate::ui::token::FILL_EMPTY;
 use crate::ui::token::FILL_INVERSE;
 use crate::ui::token::FILL_LEVEL;
 use crate::ui::token::HEADING;
-use crate::ui::token::LINE_DEFAULT;
 use crate::ui::token::LINE_STRONG;
 use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_L;
-use crate::ui::token::RADIUS_M;
 use crate::ui::token::RADIUS_S;
 use crate::ui::token::SMALL;
 use crate::ui::token::STROKE_CHOSEN;
-use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
-use crate::ui::token::Type;
 use crate::ui::widget;
 
 /* CONSTANTS */
@@ -90,17 +83,6 @@ const MARGIN: i32 = 80;
 pub(super) const LEFT: i32 = 520;
 const TOP: i32 = 60;
 const GAP: i32 = 8;
-/// The words that show how large each size of answers is.
-const SAMPLE: &str = "Answers are set like this, line under line.";
-/// How high the cards that show the sizes of answers are, and those that
-/// show the models; how far apart they are, and how far in what they hold.
-const CARD: i32 = 232;
-const MODEL: i32 = 160;
-const BESIDE: i32 = 16;
-const WITHIN: i32 = 24;
-/// The width of a usage bar at its fullest.
-const TRACK: i32 = 600;
-
 /// How long the tablet may be left alone, in minutes, before it sleeps.
 const IDLE: [(u16, &str); 4] = [
     (5, "5 min"),
@@ -110,30 +92,7 @@ const IDLE: [(u16, &str); 4] = [
 ];
 /// The height of a row of a document to unload.
 const ROW: i32 = 108;
-/// What unloading does and does not do.
-const UNLOADING: [&str; 2] = [
-    "Big documents left unopened, which the server holds. They stay in the",
-    "library, and come back when you open them with the server in reach.",
-];
-/// What the passcode does and does not do.
-const SECURITY: [&str; 3] = [
-    "It guards the screen. Whoever can sign in to the tablet over SSH can",
-    "read the notes, and remove a passcode forgotten: delete the file",
-    "/home/root/.local/share/stepanova/passcode.",
-];
-
 /* ENUMERATIONS */
-
-/// How far back the Agent pane counts what was spent, in days of the
-/// server's (UTC).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum Period {
-    /// Today.
-    Today,
-    /// This month.
-    #[default]
-    Month,
-}
 
 /// The widgets of the panes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -484,7 +443,11 @@ impl Settings {
                 power(scene, (y, right), facts, (&self.system, idle));
             },
             Group::Input => input(scene, y, right, self.profile.settings.hand),
-            Group::Agent => agent(scene, y, right, self),
+            Group::Agent => {
+                let told = (self.agent.as_ref(), self.period);
+                let chosen = &self.profile.settings;
+                agent::view(scene, (y, right), chosen, told);
+            },
             Group::Security => security(scene, (y, right), facts.guarded),
             Group::Storage => {
                 storage(scene, y, right, self.footprint);
@@ -503,16 +466,6 @@ impl Settings {
             Group::Server => self
                 .server
                 .view(scene, (y, right), size),
-        }
-    }
-}
-
-impl Period {
-    /// What `tier` cost in it.
-    fn of(self, tier: &TierCost) -> Spent {
-        match self {
-            Period::Month => tier.month,
-            Period::Today => tier.today,
         }
     }
 }
@@ -578,8 +531,8 @@ fn display<I>(
     widget::choices(scene, (right, y + 16), &options);
 }
 
-/// Security: whether the tablet asks for a passcode on waking, the way to
-/// another, and what it does not do.
+/// Security: whether the tablet asks for a passcode on waking, and the way
+/// to another.
 fn security<I>(scene: &mut Scene<I>, (y, right): (i32, i32), guarded: bool)
 where
     I: Copy + Eq + Hash + From<Id>,
@@ -591,24 +544,11 @@ where
         (Id::Guard(false).into(), "Off", !guarded),
     ];
     widget::choices(scene, (right, y + 16), &options);
-    let y = y + 97;
     if guarded {
-        let x = right - widget::breadth("Change");
+        let (x, y) = (right - widget::breadth("Change"), y + 97);
         label(scene, pane, y, 97, "Passcode");
         widget::button(scene, Id::Recode.into(), (x, y + 16), "Change");
     }
-    let y = rule(
-        scene,
-        pane,
-        (y + if guarded { 97 } else { 0 }, right),
-    );
-    SECURITY
-        .iter()
-        .zip(0..)
-        .for_each(|(line, n)| {
-            let at = Area::sized(LEFT, y + 24 + 38 * n, right - LEFT, 31);
-            widget::text(scene, pane, at, line, CAPTION, TEXT_SECONDARY);
-        });
 }
 
 /// Library: what thumbnails show, and where documents open.
@@ -630,284 +570,6 @@ where
         Id::Open,
         choices.1,
     );
-}
-
-/// Agent: the model and the effort new questions start with, and how large
-/// the text of answers is; then, once the server has told, what was spent,
-/// and what answers there.
-fn agent<I>(scene: &mut Scene<I>, y: i32, right: i32, settings: &Settings)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
-    let asks = settings.profile.settings.asks;
-    let costs = settings
-        .agent
-        .as_ref()
-        .map_or(&[][..], |agent| &agent.tiers[..]);
-    let y = models(scene, (y, right), asks.tier, costs);
-    let efforts = Effort::ALL.map(|effort| {
-        let chosen = effort == asks.effort;
-        (Id::Effort(effort).into(), effort.name(), chosen)
-    });
-    label(scene, pane, y, 97, "Effort");
-    widget::choices(scene, (right, y + 16), &efforts);
-    let answers = settings.profile.settings.answers;
-    let y = letters(scene, (y + 97, right), answers);
-    let Some(agent) = &settings.agent else {
-        return;
-    };
-    let y = rule(scene, pane, (y + GAP, right));
-    let y = spent(scene, (y, right), agent, settings.period);
-    let y = rule(scene, pane, (y + GAP, right));
-    label(scene, pane, y, 97, "Answered by");
-    let look = Look::label(&agent.program, BODY, TEXT_SECONDARY, Align::End);
-    scene.push(
-        pane,
-        Area::sized(right - 700, y + 30, 700, 36),
-        look,
-    );
-    let priced = format!(
-        "Prices are for a million tokens, as of {}. The bill may differ.",
-        agent.priced
-    );
-    let wide = right - LEFT;
-    let powers = format!("It {}.", agent.powers.join("; it "));
-    widget::wrap(&powers, CAPTION, wide, 3)
-        .into_iter()
-        .chain([priced])
-        .zip(0..)
-        .for_each(|(line, n)| {
-            let at = Area::sized(LEFT, y + 90 + 34 * n, wide, 27);
-            widget::text(scene, pane, at, &line, CAPTION, TEXT_SECONDARY);
-        });
-}
-
-/// The models a question may be put to, from `y` down: a card for each
-/// tier, the `chosen` one ringed, with the model it is, and what that costs
-/// or why it does not answer, as `costs` has it. Returns where they end.
-fn models<I>(
-    scene: &mut Scene<I>,
-    (y, right): (i32, i32),
-    chosen: Tier,
-    costs: &[TierCost],
-) -> i32
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    label(scene, Id::Pane.into(), y, 60, "Model");
-    let known = !costs.is_empty();
-    let tall = if known { MODEL } else { 84 };
-    let ids = Tier::ALL.map(|tier| (Id::Tier(tier), tier == chosen));
-    let cards = cards(scene, (y + 72, right), tall, ids);
-    Tier::ALL
-        .into_iter()
-        .zip(cards)
-        .for_each(|(tier, (id, area, kind))| {
-            let cost = costs
-                .iter()
-                .find(|cost| cost.tier == tier);
-            let (name, says) = cost.map_or(("", String::new()), told);
-            let lines = [
-                (24, 36, tier.name(), kind, TEXT_PRIMARY),
-                (66, 36, name, BODY, TEXT_PRIMARY),
-                (112, 27, &says, CAPTION, TEXT_SECONDARY),
-            ];
-            let (x, top, _, _) = area.bounds().unwrap_or_default();
-            let wide = area.size().0 - 2 * WITHIN;
-            lines
-                .into_iter()
-                .filter(|(_, _, text, ..)| !text.is_empty())
-                .for_each(|(dy, tall, text, kind, color)| {
-                    let at = Area::sized(x + WITHIN, top + dy, wide, tall);
-                    widget::text(scene, id, at, text, kind, color);
-                });
-        });
-    y + 72 + tall
-}
-
-/// The model of a tier that is as `cost` has it, and what a million tokens
-/// of it cost, read and written, or why it does not answer.
-fn told(cost: &TierCost) -> (&str, String) {
-    let says = match (cost.allowed, cost.up, cost.price) {
-        (Some(false), ..) => "Not on this key".to_owned(),
-        (_, false, _) => "Failed last time".to_owned(),
-        (_, _, Some((read, written))) => {
-            format!("{} in, {} out", price(read), price(written))
-        },
-        (_, _, None) => String::new(),
-    };
-    (&cost.name, says)
-}
-
-/// Three cards across from `y` down to `right`, `tall`, each a widget, the
-/// chosen one ringed strongly: each widget, where its card is, and how to
-/// set its name.
-fn cards<I>(
-    scene: &mut Scene<I>,
-    (y, right): (i32, i32),
-    tall: i32,
-    ids: [(Id, bool); 3],
-) -> Vec<(I, Area, Type)>
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let wide = (right - LEFT - 2 * BESIDE) / 3;
-    ids.into_iter()
-        .zip(0..)
-        .map(|((id, chosen), n)| {
-            let x = LEFT + n * (wide + BESIDE);
-            let (id, area) = (id.into(), Area::sized(x, y, wide, tall));
-            let (color, width, kind) = match chosen {
-                true => (LINE_STRONG, STROKE_CHOSEN, BODY_STRONG),
-                false => (LINE_DEFAULT, STROKE_DEFAULT, BODY),
-            };
-            scene.push(id, area, Look::ring(color, width, RADIUS_M));
-            scene.target(id, area);
-            (id, area, kind)
-        })
-        .collect()
-}
-
-/// How large the text of answers is, from `y` down: a card for each size,
-/// with words of that size as an answer shows them, the `chosen` one ringed.
-/// Returns where they end.
-fn letters<I>(scene: &mut Scene<I>, (y, right): (i32, i32), chosen: Size) -> i32
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
-    label(scene, pane, y, 60, "Text of answers");
-    let sizes = [
-        (Size::Small, "Small"),
-        (Size::Medium, "Medium"),
-        (Size::Large, "Large"),
-    ];
-    let top = y + 72;
-    let ids = sizes.map(|(size, _)| (Id::Letter(size), size == chosen));
-    let cards = cards(scene, (top, right), CARD, ids);
-    sizes
-        .into_iter()
-        .zip(cards)
-        .for_each(|((size, name), (id, area, kind))| {
-            let (x, _, _, _) = area.bounds().unwrap_or_default();
-            let wide = area.size().0;
-            let marks = sample(SAMPLE, size, wide - 2 * WITHIN).marks;
-            marks.into_iter().for_each(|mark| {
-                words(scene, id, (x + WITHIN, top + WITHIN), mark)
-            });
-            let foot = Area::sized(x, top + CARD - 56, wide, 36);
-            let look = Look::label(name, kind, TEXT_PRIMARY, Align::Center);
-            scene.push(id, foot, look);
-        });
-    top + CARD
-}
-
-/// Draws `mark`, if it is of text, from the corner `x`, `y` of its text.
-fn words<I>(scene: &mut Scene<I>, id: I, (x, y): (i32, i32), mark: Mark)
-where
-    I: Copy + Eq + Hash,
-{
-    let Mark::Text { path, at, .. } = mark else {
-        return;
-    };
-    let bounds = path.bounds();
-    let at = Area::sized(
-        x + at.0.round() as i32,
-        y + at.1.round() as i32,
-        bounds.width().ceil() as i32 + 1,
-        bounds.height().ceil() as i32 + 1,
-    );
-    let look = Look::Path {
-        color: TEXT_PRIMARY,
-        scale: 1.0,
-        path,
-    };
-    scene.push(id, at, look);
-}
-
-/// What `agent` has cost in `period`, from `y` down: all of it, then a bar
-/// for each tier, as long as what it cost is to the most any did; and, if
-/// the server has a limit for each day, how much of it is used. Returns
-/// where it ends.
-fn spent<I>(
-    scene: &mut Scene<I>,
-    (y, right): (i32, i32),
-    agent: &AgentState,
-    period: Period,
-) -> i32
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let pane = Id::Pane.into();
-    let periods = [
-        (Period::Today, "Today"),
-        (Period::Month, "This month"),
-    ]
-    .map(|(each, name)| (Id::Period(each).into(), name, each == period));
-    let tokens = |of: Period| -> u64 {
-        agent
-            .tiers
-            .iter()
-            .map(|tier| of.of(tier).tokens)
-            .sum()
-    };
-    let costs = agent
-        .tiers
-        .iter()
-        .map(|tier| (tier.tier.name(), period.of(tier).micros));
-    let whole: u64 = costs
-        .clone()
-        .map(|(_, micros)| micros)
-        .sum();
-    let all = dollars(whole);
-    let width = widget::measure(&all, DISPLAY);
-    let at = Area::sized(LEFT, y + 16, width, 68);
-    widget::text(scene, pane, at, &all, DISPLAY, TEXT_PRIMARY);
-    let of = format!("{} tokens", amount(tokens(period)));
-    let at = Area::sized(LEFT + width + 16, y + 41, 300, 36);
-    widget::text(scene, pane, at, &of, BODY, TEXT_SECONDARY);
-    widget::choices(scene, (right, y + 16), &periods);
-    let most = costs
-        .clone()
-        .map(|(_, micros)| micros)
-        .max()
-        .unwrap_or_default()
-        .max(1);
-    let rows = (0..).map(|n| y + 112 + 52 * n);
-    costs
-        .zip(rows)
-        .for_each(|((name, micros), y)| {
-            let at = Area::sized(LEFT, y, 200, 36);
-            widget::text(scene, pane, at, name, BODY, TEXT_PRIMARY);
-            let width = (TRACK as u64 * micros / most) as i32;
-            if micros > 0 {
-                let bar = Area::sized(LEFT + 224, y + 7, width.max(22), 22);
-                scene.push(pane, bar, Look::fill(FILL_LEVEL, 11.0));
-            }
-            let at = Area::sized(right - 172, y, 172, 36);
-            let look =
-                Look::label(&dollars(micros), BODY, TEXT_SECONDARY, Align::End);
-            scene.push(pane, at, look);
-        });
-    let y = y + 112 + 52 * agent.tiers.len() as i32;
-    let Some(daily) = agent.daily else {
-        return y;
-    };
-    let today = tokens(Period::Today);
-    label(scene, pane, y, 76, "Daily limit");
-    let says = format!(
-        "{} of {} tokens today",
-        amount(today),
-        amount(daily)
-    );
-    let look = Look::label(&says, BODY, TEXT_SECONDARY, Align::End);
-    scene.push(
-        pane,
-        Area::sized(right - 700, y + 20, 700, 36),
-        look,
-    );
-    y + 76
 }
 
 /// Storage, as in the design (6i): the disk's used space of its size, then
@@ -952,23 +614,15 @@ fn idle<I>(scene: &mut Scene<I>, y: (i32, i32), right: i32, idle: &[Idle])
 where
     I: Copy + Eq + Hash + From<Id>,
 {
+    if idle.is_empty() {
+        return;
+    }
     let pane = Id::Pane.into();
     let mut top = rule(scene, pane, (y.0, right));
     let heading = Area::sized(LEFT, top + 8, right - LEFT, 41);
     let name = "Unload to make room";
     widget::text(scene, pane, heading, name, HEADING, TEXT_PRIMARY);
-    top += 58;
-    UNLOADING.iter().for_each(|line| {
-        let at = Area::sized(LEFT, top, right - LEFT, 32);
-        widget::text(scene, pane, at, line, SMALL, TEXT_SECONDARY);
-        top += 36;
-    });
-    top += 12;
-    if idle.is_empty() {
-        let at = Area::sized(LEFT, top + 12, right - LEFT, 36);
-        let none = "Nothing here is both big and on the server.";
-        widget::text(scene, pane, at, none, BODY, TEXT_PRIMARY);
-    }
+    top += 64;
     let fits = (y.1 - MARGIN - top) / ROW;
     idle.iter()
         .take(fits.max(0) as usize)
@@ -1026,33 +680,6 @@ where
     );
     let line = Area::sized(LEFT, y + ROW - 1, right - LEFT, 2);
     widget::divider(scene, pane, line);
-}
-
-/// `tokens` as the usage bars label them: "1.2 M", "40 k", or "900".
-fn amount(tokens: u64) -> String {
-    match tokens {
-        100_000.. => format!("{:.1} M", tokens as f64 / 1e6),
-        1_000.. => format!("{} k", tokens / 1_000),
-        _ => tokens.to_string(),
-    }
-}
-
-/// `micros`, in millionths of a dollar, as what was spent: to the cent, but
-/// never as nothing if it is something.
-fn dollars(micros: u64) -> String {
-    match micros {
-        1..10_000 => "< $0.01".to_owned(),
-        _ => format!("${:.2}", micros as f64 / 1e6),
-    }
-}
-
-/// `micros`, in millionths of a dollar, as a price: whole dollars without
-/// cents.
-fn price(micros: u64) -> String {
-    match micros % 1_000_000 {
-        0 => format!("${}", micros / 1_000_000),
-        _ => dollars(micros),
-    }
 }
 
 /// A row choosing the first page or the last screen, at row `at.0` with
@@ -1155,7 +782,7 @@ fn power<I>(
         TEXT_SECONDARY,
     );
     let y = rule(scene, pane, (y + 140 + GAP, right)) + GAP;
-    label(scene, pane, y, 97, "Sleep when left alone");
+    label(scene, pane, y, 97, "Sleep after");
     let options = IDLE.map(|(minutes, name)| {
         (Id::Idle(minutes).into(), name, minutes == idle)
     });
@@ -1306,8 +933,13 @@ where
 }
 
 /// A row's label, centred in a row `height` pixels tall at `y`.
-fn label<I>(scene: &mut Scene<I>, id: I, y: i32, height: i32, name: &str)
-where
+pub(super) fn label<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    y: i32,
+    height: i32,
+    name: &str,
+) where
     I: Copy + Eq + Hash,
 {
     let at = Area::sized(LEFT, y + (height - 36) / 2, 500, 36);
@@ -1353,6 +985,8 @@ mod test {
     use super::*;
 
     use stepanova_core::wire::Reach;
+    use stepanova_core::wire::Spent;
+    use stepanova_core::wire::TierCost;
 
     use crate::app::Id as Both;
 
@@ -1486,19 +1120,6 @@ mod test {
     }
 
     #[test]
-    fn tokens_and_dollars_are_told_in_short() {
-        assert_eq!(dollars(0), "$0.00");
-        assert_eq!(dollars(4_000), "< $0.01");
-        assert_eq!(dollars(1_236_000), "$1.24");
-        assert_eq!(price(4_000_000), "$4");
-        assert_eq!(price(100_000), "$0.10");
-        assert_eq!(amount(1_234_567), "1.2 M");
-        assert_eq!(amount(400_000), "0.4 M");
-        assert_eq!(amount(40_500), "40 k");
-        assert_eq!(amount(900), "900");
-    }
-
-    #[test]
     fn the_agent_pane_shows_models_and_spending_once_the_server_tells() {
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Agent);
@@ -1528,7 +1149,7 @@ mod test {
         };
         let (bare, _) = drawn(&settings, (1620, 2160));
         assert!(
-            has(&bare, "balanced") && !has(&bare, "$"),
+            has(&bare, "Balanced") && !has(&bare, "$"),
             "{bare:?}"
         );
         let cost = |tier| TierCost {
@@ -1555,20 +1176,22 @@ mod test {
         let (told, _) = drawn(&settings, (1620, 2160));
         let shown = [
             "Sonnet 5.5",
-            "$2 in, $10 out",
+            "$2 in",
+            "$10 out",
             "Not on this key",
             "$1.86",
-            "0 of 0.4 M tokens today",
+            "0 of 0.4 M tokens",
             "Claude Code 2.1.354",
-            "It reads your library; it runs code.",
         ];
         shown
             .iter()
             .for_each(|what| assert!(has(&told, what), "{what}: {told:?}"));
+        let (_, foot) = drawn(&settings, (2160, 1620));
+        assert!(foot < 1600, "all of it shows sideways: {foot}");
         settings.period = Period::Today;
-        let (told, foot) = drawn(&settings, (2160, 1620));
+        let (told, _) = drawn(&settings, (1620, 2160));
         assert!(has(&told, "$0.00") && !has(&told, "$1.86"));
-        assert!(foot < 1620, "all of it shows sideways: {foot}");
+        assert!(!has(&told, "$0.62"), "none that cost nothing");
     }
 
     #[test]

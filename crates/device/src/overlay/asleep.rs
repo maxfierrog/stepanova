@@ -1,7 +1,7 @@
 //! # Asleep Module
 //!
 //! What the panel holds while the tablet sleeps, which it keeps showing
-//! without power: nothing of what was open, and how to wake it.
+//! without power: nothing of what was open.
 
 use std::hash::Hash;
 
@@ -17,7 +17,7 @@ use crate::ui::token::TEXT_SECONDARY;
 /* CONSTANTS */
 
 const NAME: &str = "Stepanova";
-const HOW: &str = "Asleep. Press the power button to wake.";
+const HOW: &str = "Asleep";
 
 /* IMPLEMENTATIONS */
 

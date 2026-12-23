@@ -86,7 +86,6 @@ use crate::ui::token::RADIUS_S;
 use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_INVERSE;
 use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::widget;
 use crate::ui::widget::COVER;
 
@@ -1270,8 +1269,8 @@ fn page(size: (i32, i32)) -> (Area, Class) {
     (Area::sized(0, 0, size.0, size.1), Class::Page)
 }
 
-/// The empty screen after the last page of a `size` screen: what adding a
-/// section to it does, and the button that adds one.
+/// The empty screen after the last page of a `size` screen: its name, and
+/// the button that adds a section.
 fn blank<I>(scene: &mut Scene<I>, size: (i32, i32))
 where
     I: Copy + Eq + Hash + From<Id>,
@@ -1281,14 +1280,9 @@ where
     scene.target(id, screen);
     scene.hole(screen);
     let middle = size.1 / 2;
-    let mut line = |y, words, kind, color| {
-        let at = Area::sized(0, y, size.0, 48);
-        let look = Look::label(words, kind, color, Align::Center);
-        scene.push(id, at, look);
-    };
-    line(middle - 150, "A new page", HEADING, TEXT_PRIMARY);
-    let says = "It shows what you choose, and is kept once you add a section";
-    line(middle - 84, says, BODY, TEXT_SECONDARY);
+    let at = Area::sized(0, middle - 84, size.0, 48);
+    let look = Look::label("A new page", HEADING, TEXT_PRIMARY, Align::Center);
+    scene.push(id, at, look);
     let name = "Add a section";
     let x = (size.0 - widget::breadth(name)) / 2;
     widget::button(scene, Id::Add.into(), (x, middle), name);

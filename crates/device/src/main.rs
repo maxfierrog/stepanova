@@ -97,6 +97,7 @@ mod reader {
     pub(crate) mod worker;
 }
 mod settings {
+    pub(crate) mod agent;
     pub(crate) mod panes;
     pub(crate) mod server;
     pub(crate) mod sidebar;

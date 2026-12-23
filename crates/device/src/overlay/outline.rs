@@ -12,6 +12,8 @@ use std::hash::Hash;
 
 use crate::reader::outline::Heading;
 use crate::ui::geom::Area;
+use crate::ui::list;
+use crate::ui::list::Scroll;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
@@ -49,20 +51,17 @@ pub(crate) enum Id {
 /* IMPLEMENTATIONS */
 
 /// Adds the overlay for `entries` of the document `title`, read at page
-/// `page`, on a `size` screen. As many entries as fit are shown, from
-/// `first`, if the card was scrolled, or else from the first, or from the
-/// section being read if it would not fit otherwise.
+/// `page`, on a `size` screen: as many entries as fit, from where `scroll`
+/// has it.
 pub(crate) fn view(
     scene: &mut Scene<Id>,
     size: (i32, i32),
     title: &str,
-    (entries, page, first): (&[Heading], usize, Option<usize>),
+    (entries, page, scroll): (&[Heading], usize, Scroll),
 ) {
     let room = room(size);
     let current = section(entries, page);
-    let from = first
-        .unwrap_or_else(|| start(entries, current, room))
-        .min(full(entries, room));
+    let from = scroll.first(full(entries, room));
     let shown: Vec<(usize, &Heading, i32)> = entries
         .iter()
         .enumerate()
@@ -100,22 +99,25 @@ pub(crate) fn view(
         });
 }
 
-/// The first entry shown after a drag of `dy` pixels down, from `first`,
-/// or from where the card opens if it was not scrolled, for `entries` read
-/// at page `page` on a `size` screen: in whole rows, at least one, never
-/// before the first entry, nor past where the card is full to the end.
-pub(crate) fn scrolled(
+/// Where the card opens, for `entries` read at page `page` on a `size`
+/// screen: at the first, or at the section being read if it would not fit
+/// otherwise.
+pub(crate) fn opened(
     (entries, page): (&[Heading], usize),
     size: (i32, i32),
-    (first, dy): (Option<usize>, i32),
-) -> usize {
-    let room = room(size);
-    let from = first.unwrap_or_else(|| {
-        let current = section(entries, page);
-        start(entries, current, room)
-    });
-    let to = from as i64 + i64::from(widget::rows(dy, ROW));
-    to.clamp(0, full(entries, room) as i64) as usize
+) -> Scroll {
+    let current = section(entries, page);
+    Scroll::past(start(entries, current, room(size)))
+}
+
+/// Scrolls the card, at `scroll`, of `entries` on a `size` screen after a
+/// drag of `dy` pixels down.
+pub(crate) fn drag(
+    scroll: &mut Scroll,
+    entries: &[Heading],
+    (dy, size): (i32, (i32, i32)),
+) {
+    scroll.drag((dy, ROW), full(entries, room(size)));
 }
 
 /* Utilities for view */
@@ -127,15 +129,11 @@ fn room(size: (i32, i32)) -> i32 {
 
 /// The latest first entry that keeps a card of `room` full to the end.
 fn full(entries: &[Heading], room: i32) -> usize {
-    (0..entries.len())
-        .find(|s| {
-            entries[*s..]
-                .iter()
-                .map(height)
-                .sum::<i32>()
-                <= room
-        })
-        .unwrap_or(0)
+    let heights: Vec<i32> = entries
+        .iter()
+        .map(height)
+        .collect();
+    list::last(&heights, room)
 }
 
 /// The top-level entry of the section that page `page` is in.
@@ -223,6 +221,8 @@ mod test {
 
     use crate::ui::geom::Point;
 
+    const SIZE: (i32, i32) = (1620, 2160);
+
     /// Sixty chapters of ten pages, `depth` deep.
     fn chapters(depth: u8) -> Vec<Heading> {
         (0..60)
@@ -237,12 +237,8 @@ mod test {
     /// The card of `entries` on a Paper Pro, page `page` being read.
     fn drawn(entries: &[Heading], page: usize) -> Scene<Id> {
         let mut scene = Scene::new();
-        view(
-            &mut scene,
-            (1620, 2160),
-            "Book",
-            (entries, page, None),
-        );
+        let scroll = opened((entries, page), SIZE);
+        view(&mut scene, SIZE, "Book", (entries, page, scroll));
         scene
     }
 
@@ -252,32 +248,52 @@ mod test {
             .is_some()
     }
 
+    /// The first entry shown once `first` was, after a drag of `dy` down.
+    fn dragged(first: usize, dy: i32) -> usize {
+        let entries = chapters(0);
+        let mut scroll = Scroll::past(first);
+        drag(&mut scroll, &entries, (dy, SIZE));
+        scroll.first(full(&entries, room(SIZE)))
+    }
+
     #[test]
     fn a_drag_scrolls_the_outline_by_rows_within_its_ends() {
-        let size = (1620, 2160);
-        let shown = room(size) / ROW;
-        let at = |first, dy| scrolled((&chapters(0), 0), size, (first, dy));
+        let shown = room(SIZE) / ROW;
         assert_eq!(
-            at(None, -10 * ROW),
+            dragged(0, -10 * ROW),
             10,
             "up the list from the top"
         );
-        assert_eq!(at(Some(10), 5 * ROW), 5);
-        assert_eq!(at(Some(2), 5 * ROW), 0, "never before the first");
+        assert_eq!(dragged(10, 5 * ROW), 5);
+        assert_eq!(dragged(2, 5 * ROW), 0, "never before the first");
         let last = (60 - shown) as usize;
-        assert_eq!(at(Some(30), -100 * ROW), last, "never past full");
+        assert_eq!(dragged(30, -100 * ROW), last, "never past full");
     }
 
     #[test]
     fn a_drag_shorter_than_a_row_scrolls_one_as_other_lists_do() {
-        let at = |dy| scrolled((&chapters(0), 0), (1620, 2160), (Some(10), dy));
         assert_eq!(
-            at(-ROW * 3 / 4),
+            dragged(10, -ROW * 3 / 4),
             11,
             "less than a row up the list"
         );
-        assert_eq!(at(ROW * 3 / 4), 9, "less than a row down it");
-        assert_eq!(at(-ROW * 2), 12, "the rows it covers");
+        assert_eq!(
+            dragged(10, ROW * 3 / 4),
+            9,
+            "less than a row down it"
+        );
+        assert_eq!(dragged(10, -ROW * 2), 12, "the rows it covers");
+    }
+
+    #[test]
+    fn a_list_scrolled_sideways_scrolls_back_at_once_upright() {
+        let (entries, wide) = (chapters(0), (SIZE.1, SIZE.0));
+        let mut scroll = Scroll::default();
+        drag(&mut scroll, &entries, (-100 * ROW, wide));
+        let shown = |scroll: Scroll| scroll.first(full(&entries, room(SIZE)));
+        let end = shown(scroll);
+        drag(&mut scroll, &entries, (ROW, SIZE));
+        assert_eq!(shown(scroll) + 1, end, "one row back");
     }
 
     fn entries() -> Vec<Heading> {

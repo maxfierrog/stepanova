@@ -16,6 +16,7 @@ use crate::library::grid::Card;
 use crate::library::grid::Grid;
 use crate::library::grid::thumbnail;
 use crate::ui::geom::Area;
+use crate::ui::list;
 use crate::ui::scene::Scene;
 use crate::ui::token::HEADING;
 use crate::ui::token::TEXT_PRIMARY;
@@ -137,27 +138,18 @@ fn shelve(
     }
     let (across, down) = grid.fits;
     let some = (across * down).max(2) - 1;
-    let pages = templates
-        .len()
-        .div_ceil(some)
-        .max(1);
-    let page = page.min(pages - 1);
-    templates
+    let (shown, turned) = list::leaf(templates, some, page);
+    shown
         .iter()
-        .skip(page * some)
-        .zip(1..=some)
+        .zip(1..)
         .filter_map(|(card, n)| Some((card, grid.place(n)?)))
         .for_each(|(card, area)| {
             let id = Id::Template(card.doc);
             thumbnail(scene, id, (card, &[]), area);
         });
-    if pages > 1 {
-        let ways = [page.saturating_sub(1), page + 1];
-        let ways = ways.map(|page| Id::Turn(band, page));
-        let at = (x + room.size().0 - PAGER, y + HEAD - 14);
-        let ids = (id, ways.map(Id::from));
-        widget::pager(scene, ids, at, (page, pages));
-    }
+    let at = (x + room.size().0 - PAGER, y + HEAD - 14);
+    let turn = |page| Id::Turn(band, page);
+    widget::pager(scene, (id, turn), at, turned);
 }
 
 #[cfg(test)]

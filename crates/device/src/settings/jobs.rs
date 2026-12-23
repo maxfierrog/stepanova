@@ -14,6 +14,7 @@ use crate::settings::panes::Id;
 use crate::settings::panes::LEFT;
 use crate::settings::panes::label;
 use crate::ui::geom::Area;
+use crate::ui::list;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY_STRONG;
 use crate::ui::token::SMALL;
@@ -90,16 +91,10 @@ pub(super) fn view(
     let pane = Id::Pane;
     label(scene, pane, y, HEAD, "Scheduled jobs");
     let fits = fits(jobs.len(), floor - y);
-    let pages = jobs.len().div_ceil(fits);
-    let page = page.min(pages - 1);
-    if pages > 1 {
-        let ways = [page.saturating_sub(1), page + 1].map(Id::Jobs);
-        let ids = (pane, ways.map(Id::from));
-        widget::pager(scene, ids, (right - PAGER, y), (page, pages));
-    }
-    jobs.iter()
-        .skip(page * fits)
-        .take(fits)
+    let (shown, at) = list::leaf(jobs, fits, page);
+    widget::pager(scene, (pane, Id::Jobs), (right - PAGER, y), at);
+    shown
+        .iter()
         .zip(0..)
         .for_each(|(job, n)| {
             row(scene, (y + HEAD + n * ROW, right), job);

@@ -25,6 +25,7 @@ use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::keyboard::Key;
 use crate::ui::keyboard::Typing;
+use crate::ui::list::Scroll;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
@@ -115,8 +116,8 @@ pub(crate) enum Ask {
 pub(crate) struct Versions {
     held: Option<Area>,
     message: String,
+    scroll: Scroll,
     typing: Typing,
-    skip: usize,
 }
 
 /// A document's history as the overlay shows it.
@@ -235,15 +236,8 @@ impl Versions {
         size: (i32, i32),
         timeline: &Timeline,
     ) -> bool {
-        let before = self.skip;
-        let rows = widget::rows(dy, ROW);
-        self.skip = self
-            .skip
-            .saturating_add_signed(rows as isize);
-        self.skip = self
-            .skip
-            .min(self.most(size, timeline));
-        self.skip != before
+        let last = self.last(size, timeline);
+        self.scroll.drag((dy, ROW), last)
     }
 }
 
@@ -255,8 +249,8 @@ impl Versions {
     fn shown(&self, size: (i32, i32), timeline: &Timeline) -> Vec<Row> {
         let (fit, pinned) = self.fit(size, timeline);
         let skip = self
-            .skip
-            .min(self.most(size, timeline));
+            .scroll
+            .first(self.last(size, timeline));
         let all = rows(timeline);
         let rest = all.iter().skip(pinned + skip);
         all.iter()
@@ -301,7 +295,7 @@ impl Versions {
     }
 
     /// The most rows the timeline can be scrolled past.
-    fn most(&self, size: (i32, i32), timeline: &Timeline) -> usize {
+    fn last(&self, size: (i32, i32), timeline: &Timeline) -> usize {
         let (fit, pinned) = self.fit(size, timeline);
         let count = rows(timeline).len();
         count.saturating_sub(fit.max(pinned))
@@ -672,5 +666,22 @@ mod test {
                 .map(|p| p.y)
         };
         assert!(y(2) < y(1) && y(1) < y(0));
+    }
+
+    #[test]
+    fn scrolled_while_typing_it_scrolls_back_at_once() {
+        let mints = mints(40);
+        let timeline = timeline(&mints, true);
+        let mut versions = Versions::default();
+        versions.tap(Id::Message, SIZE, &timeline);
+        while versions.drag(-ROW * 3, SIZE, &timeline) {}
+        versions.tap(Id::Card, SIZE, &timeline);
+        let first = |versions: &Versions| {
+            let shown = versions.shown(SIZE, &timeline);
+            shown.get(1).map(|row| row.id)
+        };
+        let before = first(&versions);
+        assert!(versions.drag(ROW, SIZE, &timeline));
+        assert_ne!(first(&versions), before);
     }
 }

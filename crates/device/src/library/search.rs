@@ -31,6 +31,7 @@ use crate::ui::icon::Icon;
 use crate::ui::keyboard::Key;
 use crate::ui::keyboard::Typed;
 use crate::ui::keyboard::Typing;
+use crate::ui::list::Scroll;
 use crate::ui::scene::Look;
 use crate::ui::scene::Picture;
 use crate::ui::scene::Scene;
@@ -116,8 +117,8 @@ pub(crate) struct Search {
     recent: Vec<Query>,
     query: Query,
     typing: Typing,
+    scroll: Scroll,
     online: bool,
-    skip: usize,
 }
 
 /* IMPLEMENTATIONS */
@@ -154,7 +155,8 @@ impl Search {
         else {
             return false;
         };
-        (content.hits, content.skip) = (Some(hits), 0);
+        content.scroll = Scroll::default();
+        content.hits = Some(hits);
         true
     }
 
@@ -165,7 +167,7 @@ impl Search {
             Id::Result(_) | Id::Query | Id::Content | Id::Heading | Id::Hit(_)
         );
         if !still {
-            self.skip = 0;
+            self.scroll = Scroll::default();
         }
         match id {
             Id::Key(key) => return self.press(key),
@@ -203,12 +205,12 @@ impl Search {
         None
     }
 
-    /// Scrolls the results by `rows`, down if positive, as far as the last
-    /// document of `catalog` the query finds on a `size` screen. Returns
-    /// whether they moved.
+    /// Scrolls the results after a drag of `dy` pixels down, as far as the
+    /// last document of `catalog` the query finds on a `size` screen.
+    /// Returns whether they moved.
     pub(crate) fn scroll(
         &mut self,
-        rows: i32,
+        dy: i32,
         catalog: &[(DocID, Meta)],
         size: (i32, i32),
     ) -> bool {
@@ -219,13 +221,11 @@ impl Search {
             .as_mut()
             .filter(|content| !query.is_empty() && content.query == query);
         if let Some(content) = asked {
-            return content.scroll(rows, catalog, list);
+            return content.drag((dy, RESULT), catalog, list);
         }
-        let count = self.titled(catalog).len();
-        let before = self.first(count, list);
-        self.skip = before.saturating_add_signed(rows as isize);
-        self.skip = self.first(count, list);
-        self.skip != before
+        let last = last(self.titled(catalog).len(), list);
+        self.scroll
+            .drag((dy, RESULT), last)
     }
 
     /// The documents of `catalog` the query finds, closest first and
@@ -294,15 +294,6 @@ impl Search {
         Area::new(SIDE, FACETS + HEADER, right, bottom)
     }
 
-    /// The first of `count` results shown in `list`, as far as the last
-    /// screenful.
-    fn first(&self, count: usize, list: Area) -> usize {
-        let (_, height) = list.size();
-        let fit = ((height - BELOW) / RESULT).max(0) as usize;
-        self.skip
-            .min(count.saturating_sub(fit))
-    }
-
     /// Applies `key` to the query: the Search key keeps it, and asks the
     /// server for its words in every document's content, if content is
     /// chosen and the server is in reach.
@@ -336,8 +327,7 @@ impl Search {
             .filter(|_| self.online && !words.is_empty())?;
         *content = Content {
             query: words.clone(),
-            hits: None,
-            skip: 0,
+            ..Content::default()
         };
         Some(Chosen::Content(words))
     }
@@ -495,7 +485,10 @@ impl Search {
         let first = y + BELOW;
         found
             .iter()
-            .skip(self.first(found.len(), list))
+            .skip(
+                self.scroll
+                    .first(last(found.len(), list)),
+            )
             .enumerate()
             .take_while(|(n, _)| first + (*n as i32 + 1) * RESULT <= bottom)
             .for_each(|(n, (doc, meta, hit))| {
@@ -505,6 +498,13 @@ impl Search {
                 row(scene, id, area, meta, &hit.marks, minis(*doc));
             });
     }
+}
+
+/// The first of the last screenful of `count` results in `list`.
+fn last(count: usize, list: Area) -> usize {
+    let (_, height) = list.size();
+    let fit = ((height - BELOW) / RESULT).max(0) as usize;
+    count.saturating_sub(fit)
 }
 
 /// The facet chips, and the box choosing content, `on` or not and live
@@ -818,11 +818,14 @@ mod test {
         let mut search = Search::default();
         typed(&mut search, "measure");
         assert!(
-            !search.scroll(-1, &catalog, size),
+            !search.scroll(RESULT, &catalog, size),
             "already at the top"
         );
-        assert!(search.scroll(100, &catalog, size));
-        assert!(!search.scroll(1, &catalog, size), "no further");
+        assert!(search.scroll(-100 * RESULT, &catalog, size));
+        assert!(
+            !search.scroll(-RESULT, &catalog, size),
+            "no further"
+        );
         let scene = drawn(&mut search, &catalog);
         let last = Id::Result(DocID::new([29; 16]));
         let shown = (0..2160)
@@ -831,7 +834,7 @@ mod test {
         assert!(shown, "the last result is on screen");
         search.tap(Id::Key(Key::Back));
         assert!(
-            search.scroll(1, &catalog, size),
+            search.scroll(-RESULT, &catalog, size),
             "typing starts at the top"
         );
     }

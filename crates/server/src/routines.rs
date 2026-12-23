@@ -309,7 +309,7 @@ impl Service {
             label: due.routine.params.label(),
             applets: Vec::new(),
             reply: Reply {
-                blocks: self.set(&source)?,
+                blocks: self.set(&source, false)?,
                 source,
             },
         })

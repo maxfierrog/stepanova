@@ -14,6 +14,7 @@
 
 mod agenda;
 pub mod agent;
+mod apart;
 mod book;
 mod bubble;
 pub mod claude;
@@ -41,6 +42,7 @@ mod search;
 mod settings;
 mod shelf;
 mod sight;
+pub mod sketch;
 mod spending;
 mod template;
 pub mod tls;

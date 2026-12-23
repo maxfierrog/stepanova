@@ -71,6 +71,9 @@ use crate::prices::name;
 use crate::reply::Tex;
 use crate::reply::convert;
 use crate::routines::Due;
+use crate::sketch::Script;
+use crate::sketch::Sketch;
+use crate::sketch::placed;
 
 /* CONSTANTS */
 
@@ -81,6 +84,8 @@ const TRIES: u64 = 2;
 const STEP: usize = 80;
 /// The most interactive bubbles an answer leaves.
 const BUBBLES: usize = 5;
+/// The most drawings made for one.
+const SKETCHES: usize = 20;
 /// About how many tokens of a session what is asked at set times reads.
 const RECALL: u64 = 20_000;
 /// Why a question goes unanswered that the server began too often.
@@ -102,10 +107,11 @@ pub struct Asker {
 
 /// A job running: what takes it back, when it began, the step it is on,
 /// with whether the agent named one itself, the tablet that waits for it, if
-/// that shows interactive bubbles, and those left so far.
+/// that shows interactive bubbles, those left so far, and the drawings made.
 pub struct Job {
     step: Mutex<(String, bool)>,
     asker: Option<Asker>,
+    sketches: Mutex<Vec<Sketch>>,
     left: Mutex<Vec<Applet>>,
     stop: AtomicBool,
     since: Instant,
@@ -126,6 +132,7 @@ impl Job {
         Job {
             step: Mutex::new(("Thinking".into(), false)),
             stop: AtomicBool::default(),
+            sketches: Mutex::default(),
             left: Mutex::default(),
             since: Instant::now(),
             asker,
@@ -152,6 +159,20 @@ impl Job {
         let room = left.len() < BUBBLES;
         left.extend(room.then_some(applet));
         room
+    }
+
+    /// Keeps `sketch` for its answer, unless it has as many as it may: its
+    /// number, from 1.
+    pub(crate) fn sketched(&self, sketch: Sketch) -> Option<usize> {
+        let mut sketches = locked(&self.sketches);
+        let room = sketches.len() < SKETCHES;
+        sketches.extend(room.then_some(sketch));
+        room.then_some(sketches.len())
+    }
+
+    /// `markdown` with the drawings made where it says so.
+    pub(crate) fn placed(&self, markdown: &str) -> String {
+        placed(markdown, &locked(&self.sketches))
     }
 
     /// The interactive bubbles left under its answer.
@@ -486,9 +507,11 @@ impl Service {
         {
             bail!("The model answered nothing.");
         }
-        let source = format!("{}{}", prompt.above, completion.markdown);
+        let answer = job.placed(&completion.markdown);
+        let source = format!("{}{answer}", prompt.above);
+        let shows = job.device().is_some();
         let reply = Reply {
-            blocks: self.set(&source)?,
+            blocks: self.set(&source, shows)?,
             source,
         };
         let mut w = Writer::new();
@@ -521,8 +544,13 @@ impl Service {
         })
     }
 
-    /// `markdown` as rich text, its formulas stored.
-    pub(crate) fn set(&self, markdown: &str) -> Result<Vec<Block>> {
+    /// `markdown` as rich text, its formulas stored, and its drawings, if
+    /// the tablet it is for `shows` them.
+    pub(crate) fn set(
+        &self,
+        markdown: &str,
+        shows: bool,
+    ) -> Result<Vec<Block>> {
         let draw = |texs: &[Tex]| match &self.math {
             Some(math) => math(texs),
             None => Vec::new(),
@@ -531,7 +559,15 @@ impl Service {
             let head = self.tables().head(*doc);
             head.is_ok_and(|head| head.is_some())
         };
-        let converted = convert(markdown, &draw, &held);
+        let sketch = |lang: &str, source: &str| {
+            let script = Script::named(lang).filter(|_| shows)?;
+            Some(
+                Sketch::of(script, source)
+                    .ok()?
+                    .drawing,
+            )
+        };
+        let converted = convert(markdown, &draw, &held, &sketch);
         converted
             .objects
             .iter()
@@ -716,6 +752,7 @@ pub(crate) mod test {
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Reach;
     use stepanova_core::wire::Request;
+    use stepanova_draw::drawing::Drawing;
     use tempfile::TempDir;
     use tempfile::tempdir;
 
@@ -1169,6 +1206,44 @@ pub(crate) mod test {
             "model · strongest · high · cut short"
         );
         assert_eq!(answer.reply.source, "It is");
+    }
+
+    #[test]
+    fn a_drawing_in_an_answer_is_shown_by_a_tablet_that_can() {
+        let markdown = "Rivers:\n\n```svg\n<svg \
+                        xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 60 \
+                        30\"><path d=\"M0 0H60V30Z\" fill=\"#c00\"/></svg>\n```";
+        let (_dir, service) = served(answering(markdown));
+        let earlier = ask(&service, b"an earlier tablet");
+        let JobState::Done(answer) = answered(&service, &earlier) else {
+            panic!("an answer");
+        };
+        let code = &answer.reply.blocks[1];
+        assert!(matches!(code, Block::Code { .. }), "{code:?}");
+        let ask = ask(&service, b"a tablet");
+        service.handle(Request::Pose {
+            device: DeviceID::new([4; 16]),
+            behind: Vec::new(),
+            ask,
+        });
+        let answer = settled(&service, ask.ticket);
+        let Response::Job(JobState::Done(answer)) = answer else {
+            panic!("an answer: {answer:?}");
+        };
+        assert_eq!(answer.reply.source, markdown, "to be read again");
+        let Block::Image(figure) = &answer.reply.blocks[1] else {
+            panic!("a drawing: {:?}", answer.reply.blocks);
+        };
+        assert_eq!(
+            (figure.width, figure.height),
+            (Sp(60 << 16), Sp(30 << 16))
+        );
+        let stored = service
+            .objects
+            .read(&figure.object)
+            .unwrap();
+        let drawing = Drawing::read(&stored).unwrap();
+        assert_eq!(drawing.shapes[0].rgb, 0xcc_0000);
     }
 
     #[test]

@@ -1,0 +1,442 @@
+//! # Sketch Module
+//!
+//! Drawings as the agent writes them, in SVG or in Mermaid, made into plain
+//! shapes by a program of their own, as either can be written to be drawn
+//! for ever. Those of an answer stand in its Markdown, each in a block of
+//! code that says which it is written in, so that whoever reads the answer
+//! again reads what was drawn; a device shows the shapes.
+
+use std::time::Duration;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
+use mermaid_rs_renderer::LayoutConfig;
+use mermaid_rs_renderer::RenderOptions;
+use mermaid_rs_renderer::Theme;
+use mermaid_rs_renderer::render_strict;
+use serde_json::json;
+use stepanova_core::backdrop::Again;
+use stepanova_draw::drawing::Drawing;
+use tiny_skia::Color;
+use tiny_skia::Pixmap;
+use tiny_skia::Transform;
+
+use crate::apart::Chore;
+use crate::apart::given;
+use crate::apart::say;
+use crate::plain::plain;
+
+/* CONSTANTS */
+
+/// The most characters one is written in, and its shapes are kept in.
+const SOURCE: usize = 200_000;
+const DRAWN: usize = 2_000_000;
+/// The same of one in an answer, which is read again with every question
+/// after it, and painted whenever the page moves.
+const WRITTEN: usize = 40_000;
+const SHOWN: usize = 500_000;
+/// The longest and the shortest side of one, in points: one that is there
+/// again and again would else be drawn too often.
+const LONGEST: f32 = 3_000.0;
+const SHORTEST: f32 = 8.0;
+/// The most memory one may take to draw, in bytes, and how long.
+const MEMORY: u64 = 1 << 30;
+const TIME: Duration = Duration::from_secs(10);
+/// How wide an answer is, in points, its text set at 12.
+const ANSWER: f32 = 600.0;
+/// The size of a diagram's text, in points.
+const TEXT: f32 = 12.0;
+/// The longest side of a picture of one, in pixels, and the most of them to
+/// a point.
+const PICTURE: f32 = 1_500.0;
+const SHARP: f32 = 2.0;
+/// What a block of code is fenced with.
+const FENCE: &str = "```";
+/// The greys of a diagram: its lines, the edges of what holds others, the
+/// ground of that, and what is set off from its ground.
+const INK: &str = "#000000";
+const EDGE: &str = "#999999";
+const GROUND: &str = "#f4f4f4";
+const TINT: &str = "#e8e8e8";
+const PAPER: &str = "#ffffff";
+
+/* ENUMERATIONS */
+
+/// What a drawing is written in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Script {
+    /// What a diagram shows, for it to be laid out.
+    Mermaid,
+    /// Its shapes.
+    Svg,
+}
+
+/* API STRUCTURES */
+
+/// A drawing for an answer.
+pub(crate) struct Sketch {
+    pub(crate) drawing: Drawing,
+    source: String,
+    script: Script,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Script {
+    /// What code in `lang` is, if it is a drawing.
+    pub fn named(lang: &str) -> Option<Self> {
+        match lang.trim() {
+            "mermaid" => Some(Script::Mermaid),
+            "svg" => Some(Script::Svg),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Script::Mermaid => "mermaid",
+            Script::Svg => "svg",
+        }
+    }
+
+    /// What `source` draws, or why it cannot be.
+    fn plain(self, source: &str) -> Result<Drawing> {
+        match self {
+            Script::Mermaid => diagram(source),
+            Script::Svg => plain(source),
+        }
+    }
+
+    /// What `source` draws, made out by a program of its own, or why it
+    /// cannot be.
+    pub(crate) fn drawn(self, source: &str) -> Result<Drawing> {
+        if source.len() > SOURCE {
+            bail!("It is too long: at most {SOURCE} characters.");
+        }
+        let chore = Chore {
+            test: "sketch::test::draws_what_it_is_given",
+            args: ["draw", self.name()],
+            memory: MEMORY,
+            time: TIME,
+        };
+        let said = chore
+            .done(source.as_bytes().to_vec())?
+            .context("It cannot be drawn.")?;
+        if let Some(why) = said["fault"].as_str() {
+            bail!("{why}");
+        }
+        let drawing = said["svg"]
+            .as_str()
+            .and_then(|svg| Drawing::read(svg.as_bytes()))
+            .context("It cannot be drawn.")?;
+        let (wide, tall) = drawing.size;
+        if drawing.shapes.is_empty() {
+            bail!("It draws nothing.");
+        }
+        if wide.max(tall) > LONGEST || wide.min(tall) < SHORTEST {
+            bail!(
+                "It is {wide} by {tall} points: each side is to be from \
+                 {SHORTEST} to {LONGEST}."
+            );
+        }
+        Ok(drawing)
+    }
+}
+
+impl Sketch {
+    /// What `source`, written in `script`, draws for an answer, or why it
+    /// cannot be.
+    pub(crate) fn of(script: Script, source: &str) -> Result<Self> {
+        if source.len() > WRITTEN {
+            bail!("It is too long: at most {WRITTEN} characters.");
+        }
+        if source.contains(FENCE) {
+            bail!("It may not hold {FENCE}.");
+        }
+        let drawing = script.drawn(source)?;
+        if drawing.svg().len() > SHOWN {
+            bail!("It holds too much to draw.");
+        }
+        let source = source.trim().to_owned();
+        Ok(Self {
+            drawing,
+            source,
+            script,
+        })
+    }
+
+    /// How large it is, and how much smaller an answer shows it.
+    pub(crate) fn told(&self) -> String {
+        let (wide, tall) = self.drawing.size;
+        let small = match wide > ANSWER {
+            true => format!(
+                " An answer is some {ANSWER} wide, so it is shown at {:.0} \
+                 % of that, its text with it.",
+                100.0 * ANSWER / wide
+            ),
+            false => String::new(),
+        };
+        format!("{wide:.0} by {tall:.0} points.{small}")
+    }
+
+    /// A picture of it on white, as PNG.
+    pub(crate) fn picture(&self) -> Option<Vec<u8>> {
+        let (wide, tall) = self.drawing.size;
+        let scale = (PICTURE / wide.max(tall)).min(SHARP);
+        let side = |points: f32| (points * scale).ceil().max(1.0) as u32;
+        let mut sheet = Pixmap::new(side(wide), side(tall))?;
+        sheet.fill(Color::WHITE);
+        let at = Transform::from_scale(scale, scale);
+        self.drawing
+            .paint(&mut sheet.as_mut(), at, Again::Never);
+        sheet.encode_png().ok()
+    }
+
+    /// It as it stands in Markdown, each line after `before`.
+    fn fenced(&self, before: &str) -> String {
+        let name = self.script.name();
+        format!("{FENCE}{name}\n{}\n{FENCE}", self.source)
+            .lines()
+            .map(|line| format!("{before}{line}\n"))
+            .collect()
+    }
+}
+
+/// Says what the drawing on the standard input, written in `script`, shows:
+/// what [`Script::drawn`] runs this program for.
+pub fn draw(script: Script) -> Result<()> {
+    let source = String::from_utf8(given()?)?;
+    say(&match script.plain(&source) {
+        Err(why) => json!({ "fault": format!("{why:#}") }),
+        Ok(drawing) => {
+            let svg = drawing.svg();
+            match svg.len() > DRAWN {
+                true => json!({ "fault": "It holds too much to draw." }),
+                false => json!({ "svg": svg }),
+            }
+        },
+    });
+    Ok(())
+}
+
+/// What a line of an answer that stands for drawing `n`, from 1, says.
+pub(crate) fn mark(n: usize) -> String {
+    format!("[drawing {n}]")
+}
+
+/// `markdown` with each line that stands for one of `sketches` made into
+/// that.
+pub(crate) fn placed(markdown: &str, sketches: &[Sketch]) -> String {
+    let place = |line: &str| {
+        let mut all = sketches.iter().enumerate();
+        all.find_map(|(n, sketch)| {
+            let before = line
+                .trim_end()
+                .strip_suffix(&mark(n + 1))?;
+            let bare = before
+                .chars()
+                .all(|c| c == ' ' || c == '>');
+            bare.then(|| sketch.fenced(before))
+        })
+    };
+    markdown
+        .split_inclusive('\n')
+        .map(|line| place(line).unwrap_or_else(|| line.to_owned()))
+        .collect()
+}
+
+/* Utilities for Script */
+
+/// The diagram `source` describes in Mermaid, in ink: each colour as the
+/// grey that is as dark, so that what is written on it is read as well.
+fn diagram(source: &str) -> Result<Drawing> {
+    let options = RenderOptions {
+        layout: LayoutConfig {
+            fast_text_metrics: true,
+            ..LayoutConfig::default()
+        },
+        theme: theme(),
+    };
+    let svg = render_strict(source, options)
+        .map_err(|why| anyhow!("It is no Mermaid that can be read: {why}"))?;
+    let mut drawing = plain(&svg)?;
+    if drawing.shapes.len() < 2 {
+        bail!("It draws nothing.");
+    }
+    drawing
+        .shapes
+        .iter_mut()
+        .for_each(|shape| shape.rgb = grey(shape.rgb));
+    Ok(drawing)
+}
+
+/// What a diagram is drawn in: black lines on white, in the type of the
+/// device.
+fn theme() -> Theme {
+    let [ink, edge, ground, tint, paper] =
+        [INK, EDGE, GROUND, TINT, PAPER].map(str::to_owned);
+    Theme {
+        sequence_activation_border: ink.clone(),
+        sequence_activation_fill: tint.clone(),
+        sequence_actor_border: ink.clone(),
+        sequence_note_border: edge.clone(),
+        primary_border_color: ink.clone(),
+        sequence_actor_line: edge.clone(),
+        sequence_actor_fill: paper.clone(),
+        edge_label_background: paper.clone(),
+        sequence_note_fill: tint.clone(),
+        primary_text_color: ink.clone(),
+        cluster_background: ground.clone(),
+        primary_color: paper.clone(),
+        secondary_color: tint,
+        tertiary_color: ground,
+        cluster_border: edge,
+        line_color: ink.clone(),
+        font_family: "Inter".into(),
+        background: paper,
+        font_size: TEXT,
+        text_color: ink,
+        ..Theme::mermaid_default()
+    }
+}
+
+/// The grey as dark as `rgb`.
+fn grey(rgb: u32) -> u32 {
+    let [b, g, r, _] = rgb.to_le_bytes().map(u32::from);
+    let light = (299 * r + 587 * g + 114 * b + 500) / 1000;
+    light << 16 | light << 8 | light
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::env;
+
+    const RED: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+                       viewBox=\"0 0 90 40\"><rect width=\"9\" height=\"9\" \
+                       fill=\"#c00\"/><text y=\"30\">Rivers</text></svg>";
+    const FLOW: &str = "flowchart LR\n  A[Rain] --> B[River]\n  \
+                        style A fill:#f00\n";
+
+    fn why(script: Script, source: &str) -> String {
+        let sketch = Sketch::of(script, source);
+        sketch
+            .err()
+            .map(|why| format!("{why:#}"))
+            .unwrap_or_default()
+    }
+
+    #[test]
+    #[ignore = "it is run by the others, as a program of its own"]
+    fn draws_what_it_is_given() {
+        let script = env::var("GIVEN").unwrap();
+        draw(Script::named(&script).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn svg_is_drawn_as_written_and_a_diagram_in_greys() {
+        let svg = Sketch::of(Script::Svg, RED).unwrap();
+        assert_eq!(svg.drawing.size, (90.0, 40.0));
+        assert_eq!(svg.drawing.shapes[0].rgb, 0xcc_0000);
+        assert!(svg.drawing.shapes.len() > 1, "and its text");
+        let flow = Sketch::of(Script::Mermaid, FLOW).unwrap();
+        let greys = |rgb: u32| {
+            let [b, g, r, _] = rgb.to_le_bytes();
+            b == g && g == r
+        };
+        let shapes = &flow.drawing.shapes;
+        assert!(
+            shapes
+                .iter()
+                .all(|shape| greys(shape.rgb))
+        );
+        let red = shapes
+            .iter()
+            .any(|shape| shape.rgb == 0x4c_4c4c);
+        assert!(red, "as dark as the red was");
+        let (wide, tall) = flow.drawing.size;
+        assert!(
+            wide > 2.0 * tall,
+            "from left to right: {wide}, {tall}"
+        );
+        let pixels = Pixmap::decode_png(&flow.picture().unwrap()).unwrap();
+        assert_eq!(pixels.width(), (2.0 * wide).ceil() as u32);
+    }
+
+    #[test]
+    fn what_cannot_be_drawn_says_why() {
+        [
+            (Script::Mermaid, "Rivers", "no Mermaid"),
+            (Script::Mermaid, "flowchart TD\n", "draws nothing"),
+            (Script::Svg, "<svg", "no SVG"),
+            (Script::Svg, "a ``` b", "may not hold"),
+        ]
+        .into_iter()
+        .for_each(|(script, source, says)| {
+            let why = why(script, source);
+            assert!(why.contains(says), "{source}: {why}");
+        });
+        let empty = RED
+            .replace("<rect width", "<a wide")
+            .replace("Rivers", "");
+        assert!(why(Script::Svg, &empty).contains("draws nothing"));
+        let vast = RED.replace("0 0 90 40", "0 0 90 4000");
+        assert!(why(Script::Svg, &vast).contains("90 by 4000 points"));
+        let long = RED.replace("Rivers", &"r".repeat(WRITTEN));
+        assert!(why(Script::Svg, &long).contains("too long"));
+        let twice = |n: usize| {
+            format!("<g id=\"a{}\">{}</g>", n + 1, use_of(n).repeat(2))
+        };
+        let use_all: String = (0..40).map(twice).collect();
+        let bomb = RED.replace(
+            "<text y=\"30\">Rivers</text>",
+            &format!("<rect id=\"a0\" width=\"9\" height=\"9\"/>{use_all}"),
+        );
+        assert!(!why(Script::Svg, &bomb).is_empty(), "it ends");
+    }
+
+    /// What shows shape `n` again.
+    fn use_of(n: usize) -> String {
+        format!("<use href=\"#a{n}\"/>")
+    }
+
+    #[test]
+    fn one_wider_than_an_answer_says_how_small_it_is_shown() {
+        let svg = Sketch::of(Script::Svg, RED).unwrap();
+        assert_eq!(svg.told(), "90 by 40 points.");
+        let wide = RED.replace("0 0 90 40", "0 0 1200 40");
+        let wide = Sketch::of(Script::Svg, &wide).unwrap();
+        assert!(wide.told().contains("at 50 %"), "{}", wide.told());
+    }
+
+    #[test]
+    fn a_line_that_stands_for_a_drawing_becomes_what_it_is_written_in() {
+        let sketches = [
+            Sketch::of(Script::Mermaid, FLOW).unwrap(),
+            Sketch::of(Script::Svg, RED).unwrap(),
+        ];
+        let set = |markdown: &str| placed(markdown, &sketches);
+        let red = format!("```svg\n{RED}\n```\n");
+        assert_eq!(
+            set("So:\n\n[drawing 2]\n"),
+            format!("So:\n\n{red}")
+        );
+        assert_eq!(set("[drawing 2]"), red, "at the end");
+        let quoted = set("> [drawing 1]\n> \n> - as\n>   [drawing 2]");
+        assert!(quoted.starts_with("> ```mermaid\n> flowchart LR\n>   A["));
+        assert!(
+            quoted.contains("\n>   ```svg\n>   <svg"),
+            "{quoted}"
+        );
+        [
+            "see [drawing 1]",
+            "[drawing 3]",
+            "[drawing 1] shows",
+        ]
+        .into_iter()
+        .for_each(|kept| assert_eq!(set(kept), kept));
+    }
+}

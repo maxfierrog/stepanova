@@ -75,7 +75,7 @@ pub(crate) fn plain(svg: &str) -> Result<Drawing> {
         font: &Type,
     };
     let tree = Tree::from_str(svg, &options, &resolvers)
-        .context("It is no SVG that can be read.")?;
+        .context("It is no SVG that can be read")?;
     let mut shapes = Vec::new();
     group(tree.root(), 1.0, &mut shapes)?;
     let size = (tree.size().width(), tree.size().height());

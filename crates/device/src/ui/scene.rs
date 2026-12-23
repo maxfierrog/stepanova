@@ -5,6 +5,7 @@
 //! scene on the panel yields exactly the areas that changed. A scene also
 //! holds tap targets, and the holes where the pen taps instead of inking.
 
+use stepanova_draw::drawing::Drawing;
 use tiny_skia::Color;
 use tiny_skia::FilterQuality;
 use tiny_skia::Path;
@@ -47,6 +48,8 @@ pub(crate) enum Look {
     Swatch { rgb: u32 },
     /// Pixels drawn beforehand, placed at the area's corner.
     Image(Picture),
+    /// A drawing from the area's corner, `scale` times its size.
+    Plate { plate: Plate, scale: f32 },
     /// A path from the area's corner, `scale` times its size, filled.
     Path {
         path: Arc<Path>,
@@ -69,6 +72,11 @@ pub(crate) enum Align {
 /// identity, so a scene showing the same picture again costs nothing.
 #[derive(Clone, Debug)]
 pub(crate) struct Picture(Arc<Pixmap>);
+
+/// A drawing, painted as large as it is asked for; compared by identity, as
+/// pictures are.
+#[derive(Clone, Debug)]
+pub(crate) struct Plate(pub(crate) Arc<Drawing>);
 
 /// One drawn part of a widget, keyed by the widget's id and its part number.
 #[derive(Clone, Debug, PartialEq)]
@@ -133,7 +141,8 @@ impl Look {
                 *radius *= scale;
                 *width *= scale;
             },
-            Look::Path { scale: size, .. } => *size *= scale,
+            Look::Plate { scale: size, .. }
+            | Look::Path { scale: size, .. } => *size *= scale,
             Look::Fill { radius, .. } => *radius *= scale,
             Look::Label { kind, .. } => kind.size *= scale,
             Look::Icon { .. }
@@ -276,6 +285,12 @@ impl Picture {
 }
 
 impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl PartialEq for Plate {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

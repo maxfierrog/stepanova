@@ -35,8 +35,11 @@ use anyhow::bail;
 use serde_json::Value;
 use serde_json::json;
 use stepanova_core::geom::Sp;
-use stepanova_core::richtext::svg;
+use stepanova_draw::drawing::Drawing;
+use stepanova_draw::drawing::Shape;
 use stepanova_draw::drawing::data;
+use stepanova_draw::drawing::path;
+use tiny_skia::FillRule;
 
 use crate::locked;
 use crate::plain::plain;
@@ -205,7 +208,15 @@ fn flat(drawn: &str) -> Option<(String, (f32, f32))> {
         .iter()
         .map(|shape| data(&shape.path))
         .collect();
-    Some((svg(&d, drawing.size), drawing.size))
+    let whole = Drawing {
+        shapes: vec![Shape {
+            rule: FillRule::Winding,
+            path: path(&d)?,
+            rgb: 0,
+        }],
+        ..drawing
+    };
+    Some((whole.svg(), whole.size))
 }
 
 #[cfg(test)]

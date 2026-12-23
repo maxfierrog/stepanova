@@ -3,7 +3,8 @@
 //! The agent's Markdown, with LaTeX math, as rich text in the supported
 //! subset. Each formula is drawn to SVG by the renderer the server has and
 //! stored as an object; a formula it cannot draw stays as its LaTeX, in
-//! code. A link to a document of the library, as the agent writes one,
+//! code, and a block of code that is a drawing becomes what it draws. A link
+//! to a document of the library, as the agent writes one,
 //! `[title](stepanova:<its id>)`, leads there if the server holds it; every
 //! other link keeps its text alone, a picture its description, and HTML
 //! what it holds. What nests deeper than a page shows, or may be stored, is
@@ -21,6 +22,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
 use stepanova_core::richtext::Inline;
+use stepanova_draw::drawing::Drawing;
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -126,7 +128,7 @@ pub struct Formula {
 
 /// A reply converted: its blocks, and the objects they name, to store.
 pub struct Converted {
-    /// The pictures of its formulas.
+    /// The pictures of its formulas, and its drawings.
     pub objects: Vec<Vec<u8>>,
     /// The blocks.
     pub blocks: Vec<Block>,
@@ -136,6 +138,7 @@ pub struct Converted {
 /// of it that are formulas, drawn, each used once.
 struct Builder<'a> {
     formulas: BTreeMap<usize, Formula>,
+    sketch: &'a dyn Fn(&str, &str) -> Option<Drawing>,
     held: &'a dyn Fn(&DocID) -> bool,
     objects: Vec<Vec<u8>>,
     pieces: Vec<Piece>,
@@ -147,11 +150,14 @@ struct Builder<'a> {
 /* IMPLEMENTATIONS */
 
 /// `markdown` as rich text, its formulas drawn by `math`, all at once; its
-/// links lead to those documents that are `held`.
+/// links lead to those documents that are `held`, and a block of code, of
+/// which `sketch` is given what it is written in and what it says, is shown
+/// as the drawing that makes of it, if any.
 pub fn convert(
     markdown: &str,
     math: &dyn Fn(&[Tex]) -> Vec<Option<Formula>>,
     held: &dyn Fn(&DocID) -> bool,
+    sketch: &dyn Fn(&str, &str) -> Option<Drawing>,
 ) -> Converted {
     let (markdown, pieces) = taken(markdown);
     let (places, texs): (Vec<usize>, Vec<Tex>) = pieces
@@ -176,6 +182,7 @@ pub fn convert(
         objects: Vec::new(),
         deep: 0,
         pieces,
+        sketch,
         held,
     };
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
@@ -259,9 +266,7 @@ impl Builder<'_> {
             Frame::Heading { runs, level } => {
                 self.block(Block::Heading { text: runs, level })
             },
-            Frame::Code { lang, text } => {
-                self.block(Block::Code { lang, text });
-            },
+            Frame::Code { lang, text } => self.code(lang, text),
             Frame::Table(rows) => self.block(Block::Table(rows)),
             Frame::Row(cells) => {
                 if let Some(Frame::Table(rows)) = self.stack.last_mut() {
@@ -270,6 +275,21 @@ impl Builder<'_> {
             },
             Frame::Skip => {},
         }
+    }
+
+    /// Adds `text`, code in `lang`: as what it draws, if it is a drawing.
+    fn code(&mut self, lang: String, text: String) {
+        let Some(drawing) = (self.sketch)(&lang, &text) else {
+            return self.block(Block::Code { lang, text });
+        };
+        let svg = drawing.svg().into_bytes();
+        let (wide, tall) = drawing.size;
+        self.block(Block::Image(Figure {
+            object: Hash::of(&svg),
+            height: point(tall),
+            width: point(wide),
+        }));
+        self.objects.push(svg);
     }
 
     /// Puts `blocks`, a closed flow, where its `role` says.
@@ -439,6 +459,11 @@ fn counted(start: u64) -> NonZeroU32 {
         .unwrap_or(NonZeroU32::MIN)
 }
 
+/// `points` in scaled points.
+fn point(points: f32) -> Sp {
+    Sp((points * 65_536.0).round() as i64)
+}
+
 /// The frame tag `tag` opens.
 fn opened(tag: Tag<'_>) -> Frame {
     match tag {
@@ -557,7 +582,8 @@ mod test {
         [quotes, lists, format!("{0}x{0}", "*".repeat(300))]
             .into_iter()
             .for_each(|markdown| {
-                let blocks = convert(&markdown, &drawn, &|_| true).blocks;
+                let blocks =
+                    convert(&markdown, &drawn, &|_| true, &|_, _| None).blocks;
                 let mut w = Writer::new();
                 w.put(&blocks);
                 let bytes = w.finish();
@@ -570,7 +596,7 @@ mod test {
     #[test]
     fn a_table_shows_the_formulas_and_the_code_that_hold_a_bar() {
         let markdown = "| a | b |\n|---|---|\n| $|x|$ and `a|b` | c<br>d |\n";
-        let blocks = convert(markdown, &drawn, &|_| true).blocks;
+        let blocks = convert(markdown, &drawn, &|_| true, &|_, _| None).blocks;
         let [Block::Table(rows)] = &blocks[..] else {
             panic!("a table: {blocks:?}");
         };
@@ -592,7 +618,7 @@ mod test {
     fn a_block_of_code_and_html_lose_nothing() {
         let markdown = "<div>\n**Not** $x$ in `Vec<u8>`\n</div>\n\n\
                         ```\nlet a: Vec<u8> = `$b$`;\n```\n";
-        let blocks = convert(markdown, &drawn, &|_| true).blocks;
+        let blocks = convert(markdown, &drawn, &|_| true, &|_, _| None).blocks;
         let code = Block::Code {
             text: "let a: Vec<u8> = `$b$`;\n".into(),
             lang: String::new(),
@@ -619,7 +645,7 @@ mod test {
     #[test]
     fn a_list_goes_on_from_the_number_it_starts_at() {
         let firsts = |markdown: &str| -> Vec<Option<u32>> {
-            convert(markdown, &drawn, &|_| true)
+            convert(markdown, &drawn, &|_| true, &|_, _| None)
                 .blocks
                 .iter()
                 .filter_map(|block| match block {
@@ -641,7 +667,10 @@ mod test {
             "See [On *Rivers*]({SCHEME}{held}), [gone]({SCHEME}{gone}) or \
              [bad]({SCHEME}7), [`f` $x$]({SCHEME}{held}), [$x$]({SCHEME}{held})"
         );
-        let converted = convert(&markdown, &drawn, &|doc| *doc == held);
+        let converted =
+            convert(&markdown, &drawn, &|doc| *doc == held, &|_, _| {
+                None
+            });
         let link = Inline::link(held, "On Rivers".into());
         let code = Inline::link(held, "f ".into());
         let Block::Para(runs) = &converted.blocks[0] else {
@@ -665,7 +694,7 @@ mod test {
                         1. first\n\n   > quoted\n\n\
                         ```rust\nfn f() {}\n```\n\n\
                         | a | b |\n|---|---|\n| c | $\\bad$ |\n";
-        let converted = convert(markdown, &drawn, &|_| true);
+        let converted = convert(markdown, &drawn, &|_| true, &|_, _| None);
         let figure = |tex: &str| Figure {
             object: Hash::of(tex.as_bytes()),
             height: Sp(5),

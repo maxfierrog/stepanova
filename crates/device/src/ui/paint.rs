@@ -5,6 +5,7 @@
 //! The caller stamps content into a strip first, then the scene's nodes are
 //! drawn over it with tiny-skia.
 
+use stepanova_core::backdrop::Again;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
 use tiny_skia::LineCap;
@@ -174,11 +175,15 @@ impl Layer {
             Look::Disc { color } => self.disc(at, grey(*color)),
             Look::Swatch { rgb } => self.disc(at, *rgb),
             Look::Image(picture) => self.image(picture, at),
+            Look::Plate { plate, scale } => {
+                let at = self.placed(at, *scale);
+                let mut out = self.pixmap.as_mut();
+                plate
+                    .0
+                    .paint(&mut out, at, Again::Never);
+            },
             Look::Path { path, scale, color } => {
-                let at = self
-                    .base
-                    .pre_translate(at.x(), at.y())
-                    .pre_scale(*scale, *scale);
+                let at = self.placed(at, *scale);
                 let paint = paint(*color);
                 self.pixmap.fill_path(
                     path,
@@ -189,6 +194,14 @@ impl Layer {
                 );
             },
         }
+    }
+
+    /// Where what is `scale` times its size is painted, from the corner of
+    /// `at`.
+    fn placed(&self, at: Rect, scale: f32) -> Transform {
+        self.base
+            .pre_translate(at.x(), at.y())
+            .pre_scale(scale, scale)
     }
 
     fn ring(

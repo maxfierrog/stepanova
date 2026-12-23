@@ -294,6 +294,23 @@
       }
     },
     {
+      "name": "draw",
+      "description": "Makes a drawing for your answer, and shows it to you: a diagram, described in Mermaid, or anything else, drawn in SVG. Look at it, and draw it again until it is right and easy to read. A line of your answer that says nothing but [drawing 1], or whichever number it is given, shows it there; one that no line names is left out.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mermaid": {
+            "type": "string",
+            "description": "The diagram, in Mermaid: a flowchart, or a sequence, state, class, entity, mindmap, timeline, gantt, pie, quadrant or xychart diagram. It is laid out for you, in black, white and greys. Some 10 boxes and short labels read well; prefer TD to LR when there are more than 4 in a row."
+          },
+          "svg": {
+            "type": "string",
+            "description": "The whole <svg>, with a viewBox from 0 0, one unit a point. An answer is some 600 points wide and a screen of it some 800 tall, its text at 12: what is wider is shown smaller, text and all. Plain shapes in one colour each, lines, dashes, groups, transforms, <use>, and <text> with text-anchor, are drawn; gradients, patterns, masks, filters, markers and images are not: draw an arrowhead as a small filled path. Text is set in Inter, Literata (serif) or JetBrains Mono (monospace), and wraps nowhere: 11 to 13, and leave room for it. The panel shows few colours, and muted: black lines 1 to 1.5 wide, greys for what is behind, and a colour such as #b3261e, #1f5fa8 or #2e7d32 only to tell things apart."
+          }
+        }
+      }
+    },
+    {
       "name": "template",
       "description": "Makes a template: paper with lines, boxes, headings or a grid printed on it, for the user to write on. It is offered beside Blank when they begin a new note, and each such note is a copy of it. Draw it in SVG. Without a title it is only shown to you: look at it, and draw it again until everything is where it should be; then give the same with a title, once. With a doc and nothing else, it tells you what a template was drawn in, for you to draw another from.",
       "inputSchema": {

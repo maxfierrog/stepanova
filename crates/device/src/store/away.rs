@@ -38,7 +38,6 @@ use crate::store::backup::owes;
 use crate::store::backup::rooted;
 use crate::store::docs::Store;
 use crate::store::gc;
-use crate::store::journal::Journal;
 
 /* CONSTANTS */
 
@@ -382,18 +381,8 @@ impl Store {
     /// versions; and none of its questions waits.
     fn settled(&self, doc: DocID, meta: &Meta) -> Result<bool> {
         let refs = self.refs(doc)?;
-        let asks = self
-            .questions()?
-            .asking
-            .iter()
-            .any(|asked| asked.doc == doc);
-        let unsaved = self.unsaved.contains_key(&doc);
-        if owes(&refs, meta) || meta.unread() || unsaved || asks {
-            return Ok(false);
-        }
-        let journal = self.dir(doc).join("journal");
-        let (records, rest) = Journal::replay(&journal, refs.seq)?;
-        Ok(records.is_empty() && !rest)
+        let has = !owes(&refs, meta) && !meta.unread();
+        Ok(has && self.quiet(doc, &refs)?)
     }
 
     /// Points `doc`, whose content is on the server alone, at `head`, the
@@ -403,11 +392,8 @@ impl Store {
         if self.latest(doc) != Some(head) {
             self.part(doc);
         }
-        let refs = Refs {
-            base: Some(head),
-            head,
-            ..self.refs(doc)?
-        };
-        self.point(doc, &refs)
+        let refs = self.refs(doc)?;
+        let refs = Refs { head, ..refs };
+        self.point(doc, &refs.based(Some(head)))
     }
 }

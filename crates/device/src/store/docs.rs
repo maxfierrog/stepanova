@@ -101,6 +101,7 @@ use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
 use crate::store::backup::Trail;
 use crate::store::backup::discard;
+use crate::store::elsewhere::Fate;
 use crate::store::entries::Draft;
 use crate::store::entries::Names;
 use crate::store::gc;
@@ -197,8 +198,11 @@ pub(crate) enum Task {
     },
     /// Appends edit number `seq` to a document's journal.
     Journal { edit: Edit, doc: DocID, seq: u64 },
-    /// Loads a document as of every earlier task, answering on `reply`.
+    /// Loads a document as of every earlier task, answering on `reply`: it
+    /// is open from then on.
     Load { reply: Reply<Loaded>, doc: DocID },
+    /// Takes a document as closed.
+    Shut(DocID),
     /// Changes a document's catalog entry as `changes` say, field by field;
     /// its versions only [`Task::Mint`] adds to.
     Entry { doc: DocID, changes: Vec<Change> },
@@ -309,9 +313,22 @@ pub(crate) enum Task {
     /// Answers on the reply with the next version of a document's entry the
     /// server lacks, recorded as sent, or nothing if it has them all.
     Draft(Reply<Option<Draft>>, DocID),
-    /// Answers on the reply with the versions of a document's entry known by
-    /// name, or nothing if there is no such document.
+    /// Answers on the reply with the versions of a document known by name,
+    /// or nothing if there is no such document.
     Names(Reply<Option<Names>>, DocID),
+    /// Takes a document as deleted elsewhere, answering on the reply with
+    /// what becomes of it.
+    Cede(Reply<Fate>, DocID),
+    /// Counts nothing of a document as taken by the server any more, answering
+    /// once done.
+    Unsync(Reply<()>, DocID),
+    /// Makes the latest checkpoint of `doc` follow `latest`, which the server
+    /// holds, answering once done.
+    Join {
+        reply: Reply<()>,
+        latest: Hash,
+        doc: DocID,
+    },
     /// Records that the server, whose news then ended with an item, took the
     /// version `to` of a document's entry, answering once done.
     Entered {
@@ -412,8 +429,9 @@ pub(crate) struct Minting {
 /// hold, or nothing if it is to go; `retrying`, when those and what is
 /// `unsaved` are next tried, and after what wait; `settles`, when what the
 /// tablet is set to is next made a version of;
-/// and `parting`, the documents unloaded whose content is still here, until
-/// the server is seen to hold all of it.
+/// `parting`, the documents unloaded whose content is still here, until
+/// the server is seen to hold all of it; and `shown`, the documents the app
+/// has open.
 pub(crate) struct Store {
     pub(super) past: HashMap<DocID, HashSet<Sourced>>,
     pub(super) worn: HashMap<DocID, bool>,
@@ -421,6 +439,7 @@ pub(crate) struct Store {
     pub(super) unkept: HashMap<&'static str, Option<Vec<u8>>>,
     pub(super) unsaved: HashMap<DocID, Unsaved>,
     pub(super) parting: HashSet<DocID>,
+    pub(super) shown: HashSet<DocID>,
     blocked: HashMap<DocID, u64>,
     pub(super) objects: Objects,
     device: DeviceID,
@@ -482,6 +501,7 @@ impl Store {
             journals: HashMap::new(),
             blocked: HashMap::new(),
             parting: HashSet::new(),
+            shown: HashSet::new(),
             root: root.to_path_buf(),
             telling: None,
             retrying: None,
@@ -765,7 +785,13 @@ impl Store {
             Task::Journal { edit, doc, seq } => self.journal(doc, seq, &edit),
             Task::Load { reply, doc } => {
                 let loaded = self.load(doc);
+                self.shown
+                    .extend(loaded.is_ok().then_some(doc));
                 reply.send(loaded.with_context(|| format!("load {doc}")))
+            },
+            Task::Shut(doc) => {
+                self.shown.remove(&doc);
+                Ok(())
             },
             Task::Create {
                 tree,
@@ -779,6 +805,7 @@ impl Store {
                     tree,
                     next,
                 };
+                self.shown.insert(doc);
                 self.save(doc, unsaved)
             },
             Task::Fork {
@@ -846,6 +873,13 @@ impl Store {
                 reply.send(draft.with_context(|| format!("entry of {doc}")))
             },
             Task::Names(reply, doc) => reply.send(self.names(doc)),
+            Task::Cede(reply, doc) => reply.send(self.cede(doc)),
+            Task::Unsync(reply, doc) => {
+                reply.send(self.roomy(|store| store.unsynced(doc)))
+            },
+            Task::Join { reply, latest, doc } => {
+                reply.send(self.roomy(|store| store.join(doc, latest)))
+            },
             Task::Entered {
                 reply,
                 heard,
@@ -1102,6 +1136,7 @@ impl Store {
         self.settle(doc, meta, |store| {
             Ok(Refs {
                 head: store.head(None, &tree, next)?,
+                past: Vec::new(),
                 base: None,
                 seq,
             })
@@ -1164,6 +1199,13 @@ impl Store {
             say!("store: questions of {doc}: {e:#}");
         }
         self.delete(doc)
+    }
+
+    /// Removes the entry of `doc`, durably, after which it is no document.
+    pub(super) fn unlist(&self, doc: DocID) -> Result<()> {
+        let dir = self.dir(doc);
+        fs::remove_file(dir.join(META))?;
+        Ok(File::open(dir)?.sync_all()?)
     }
 
     /// Lets go of what is in memory of `doc`, which is no longer.
@@ -1231,16 +1273,14 @@ impl Store {
         next: u64,
     ) -> Result<()> {
         let dir = self.dir(doc);
-        let Refs {
-            head: parent, base, ..
-        } = self.refs(doc)?;
+        let refs = self.refs(doc)?;
         self.here(doc)?;
-        let head = self.head(Some(parent), tree, next)?;
+        let head = self.head(Some(refs.head), tree, next)?;
         self.journals
             .entry(doc)
             .or_insert_with(|| Journal::new(&dir.join("journal")))
             .roll()?;
-        self.point(doc, &Refs { base, head, seq })?;
+        self.point(doc, &Refs { head, seq, ..refs })?;
         self.unblock(doc, seq);
         self.loose += 1;
         self.untidy |= self.loose >= LOOSE;
@@ -1331,11 +1371,11 @@ impl Store {
         aside: &str,
         loaded: &Loaded,
     ) -> Result<()> {
-        let base = self.refs(doc)?.base;
+        let refs = self.refs(doc)?;
         let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
         let head = self.head(parent, &tree, next)?;
         let seq = loaded.seq;
-        self.point(doc, &Refs { base, head, seq })?;
+        self.point(doc, &Refs { head, seq, ..refs })?;
         self.shelve(doc, aside)
     }
 
@@ -3618,8 +3658,10 @@ mod test {
 
     #[test]
     fn a_pull_takes_only_what_the_device_did_not_change() {
+        let first = Semver::next(None, Bump::Minor);
+        let second = Semver::next(Some(first), Bump::Minor);
         let mint = |n: u8| Mint {
-            number: Semver::next(None, Bump::Minor),
+            number: first,
             head: Hash::of(&[n]),
             message: String::new(),
             time: Stamp(1),
@@ -3657,8 +3699,12 @@ mod test {
         assert_eq!(both.mints, vec![mint(1), mint(2)]);
         assert_eq!(both.synced.unwrap().mints, 2);
         let apart = merged(ours.clone(), None, Some(vec![mint(3)]));
-        assert_eq!(apart.mints, ours.mints, "diverged: kept");
-        assert_eq!(apart.synced.unwrap().mints, 0);
+        let after = Mint {
+            number: second,
+            ..mint(1)
+        };
+        assert_eq!(apart.mints, [mint(3), after], "both kept");
+        assert_eq!(apart.synced.unwrap().mints, 1);
     }
 
     #[test]

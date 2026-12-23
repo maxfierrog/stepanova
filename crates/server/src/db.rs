@@ -245,12 +245,38 @@ impl Db {
             .collect()
     }
 
-    /// Makes `head` the head of `doc`. Returns the feed sequence.
+    /// Makes `head` the head of `doc`. If it had none, as when it comes back
+    /// after it was deleted, what stayed of it is news again too. Returns
+    /// the feed sequence.
     pub fn set(&mut self, doc: DocID, head: Hash) -> Result<u64> {
+        let (entry, mints) = match self.head(doc)? {
+            None => (self.entry(doc)?, self.mints(doc)?),
+            Some(_) => (None, Vec::new()),
+        };
+        let mints: Vec<Mint> = mints
+            .into_iter()
+            .map(|(mint, _)| mint)
+            .collect();
         let step = self.sql.transaction()?;
         let seq = headed(&step, doc, head)?;
+        if let Some(entry) = entry {
+            entered(&step, doc, entry)?;
+        }
+        if !mints.is_empty() {
+            record(&step, doc, &Item::Mints { mints, doc })?;
+        }
         step.commit()?;
         Ok(seq)
+    }
+
+    /// The latest version of `doc`'s entry and the card it has, if it has
+    /// one.
+    fn entry(&self, doc: DocID) -> Result<Option<(Hash, Card)>> {
+        let version = self.at(Line::Entry(doc))?;
+        let card = self.card(doc)?;
+        Ok(version
+            .zip(card)
+            .map(|((version, _), (card, _))| (version, card)))
     }
 
     /// The documents that have a card and no version of it, as before
@@ -742,7 +768,59 @@ fn record(step: &Transaction<'_>, doc: DocID, item: &Item) -> Result<u64> {
 mod test {
     use super::*;
 
+    use stepanova_core::meta::Meta;
+    use stepanova_core::version::Bump;
+    use stepanova_core::version::Semver;
+    use stepanova_core::version::Stamp;
     use tempfile::tempdir;
+
+    #[test]
+    fn a_document_that_comes_back_is_news_with_its_entry_and_versions() {
+        let dir = tempdir().unwrap();
+        let mut db = Db::open(&dir.path().join(TABLES)).unwrap();
+        let doc = DocID::new([1; 16]);
+        let head = Hash::of(b"head");
+        let card = Meta::new("Note".into(), Stamp(1)).card();
+        let entry = (Hash::of(b"entry"), card);
+        let mint = Mint {
+            number: Semver::next(None, Bump::Minor),
+            message: "First".into(),
+            time: Stamp(1),
+            print: None,
+            head,
+        };
+        db.add(doc, head, entry.clone())
+            .unwrap();
+        db.minted(doc, mint.clone())
+            .unwrap();
+        let gone = db.delete(doc).unwrap();
+        db.set(doc, head).unwrap();
+        let (items, _) = db.feed(gone).unwrap();
+        let (to, card) = entry;
+        let line = Line::Entry(doc);
+        let told = [
+            Item::Head { doc, head },
+            Item::Card {
+                card: Box::new(card),
+                doc,
+            },
+            Item::Moved { line, to },
+            Item::Mints {
+                mints: vec![mint],
+                doc,
+            },
+        ];
+        assert_eq!(items, told);
+        let last = db
+            .set(doc, Hash::of(b"next"))
+            .unwrap();
+        let (items, next) = db.feed(last - 1).unwrap();
+        assert_eq!(
+            (items.len(), next),
+            (1, last),
+            "only the head after"
+        );
+    }
 
     #[test]
     fn tables_from_before_layouts_are_refused() {

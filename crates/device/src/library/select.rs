@@ -127,6 +127,13 @@ impl Selection {
         self.refresh(catalog);
     }
 
+    /// Lets go of `doc`, which is gone.
+    pub(crate) fn lose(&mut self, doc: DocID, catalog: &Catalog) {
+        if self.docs.remove(&doc) {
+            self.refresh(catalog);
+        }
+    }
+
     /// Turns a toggle over, unless Delete greys it out.
     pub(crate) fn tap(&mut self, action: Action) {
         if !self.live(action) {

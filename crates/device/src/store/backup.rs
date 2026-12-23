@@ -15,13 +15,11 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::hash::NewsID;
-use stepanova_core::link::Link;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
 use stepanova_core::objects::replace;
-use stepanova_core::session;
 use stepanova_core::version;
 use stepanova_core::version::Head;
 use stepanova_core::version::Mint;
@@ -41,6 +39,7 @@ use crate::import::Facts;
 use crate::os::clock::stamp;
 use crate::os::log::say;
 use crate::store::docs::Store;
+use crate::store::elsewhere::described;
 use crate::store::entries::Theirs;
 use crate::store::entries::held;
 use crate::store::entries::merged;
@@ -90,14 +89,16 @@ pub(crate) struct Acked {
 }
 
 /// What the server holds of a document, as a pull brings it: its latest
-/// checkpoint, entry and versions, each if it changed, the objects the
-/// device lacked for them, by name, and, for a book the device lacked, what
-/// its file says of it.
+/// checkpoint, entry and versions, each if it changed; the checkpoint of the
+/// device's that one is to replace, if it is; the objects the device lacked
+/// for them, by name; and, for a book the device lacked, what its file says
+/// of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Pulled {
     pub(crate) objects: Vec<(Hash, Kept)>,
     pub(crate) mints: Option<Vec<Mint>>,
     pub(crate) entry: Option<Theirs>,
+    pub(crate) over: Option<Hash>,
     pub(crate) head: Option<Hash>,
     pub(crate) facts: Facts,
 }
@@ -336,11 +337,20 @@ impl Store {
         }
         adopted?;
         let meta = self.entry(doc)?;
-        if let (true, Some(head)) = (meta.home != Home::Device, pulled.head) {
-            self.follow(doc, head)?;
-        }
-        let merged = merged(meta.clone(), pulled.entry, pulled.mints);
-        if merged == meta {
+        let newer = match pulled.head {
+            Some(head) if meta.home == Home::Device => {
+                self.advance(doc, (pulled.over, head), pulled.facts)?
+            },
+            Some(head) => {
+                self.follow(doc, head)?;
+                None
+            },
+            None => None,
+        };
+        let advanced = newer.is_some();
+        let now = newer.unwrap_or_else(|| meta.clone());
+        let merged = merged(now, pulled.entry, pulled.mints);
+        if merged == meta && !advanced {
             return Ok(None);
         }
         self.file(doc, &merged)?;
@@ -366,7 +376,9 @@ impl Store {
     /// Writes document `doc`, which the device lacks, as the server holds
     /// it: its latest checkpoint, stored already, as both its head and its
     /// base, and an entry made of its card and versions, all acknowledged;
-    /// a question it waits on is listed. If that checkpoint does not read,
+    /// a question it waits on is listed. If the server has no entry of it, as
+    /// where one was cut off before that was sent, it is given one to send.
+    /// If that checkpoint does not read,
     /// not having come whole or being a newer build's, the document is
     /// entered as one whose content is on the server alone: so it is seen,
     /// and comes once wanted, when that can be had.
@@ -386,28 +398,18 @@ impl Store {
             .inspect_err(|e| say!("store: {doc} left on the server: {e:#}"))
             .ok();
         let mints = mints.unwrap_or_default();
-        let latest = entry
-            .as_ref()
-            .map(|entry| entry.latest);
-        let card = entry
-            .map(|entry| entry.card)
-            .unwrap_or_else(|| Meta::new(UNTITLED.into(), stamp()).card());
-        let synced = Some(Synced {
+        let synced = entry.map(|entry| Synced {
             mints: mints.len() as u32,
-            card: card.clone(),
-            head: latest,
+            head: Some(entry.latest),
+            card: entry.card,
         });
+        let card = match &synced {
+            Some(synced) => synced.card.clone(),
+            None => Meta::new(UNTITLED.into(), stamp()).card(),
+        };
         let blank = Meta::new(String::new(), card.created);
         let entry = match &content {
-            Some(content) => Meta {
-                count: facts
-                    .count
-                    .or_else(|| session::count(content)),
-                author: facts.author,
-                root: rooted(content).unwrap_or(Root::Canvas),
-                links: Link::all(content),
-                ..blank
-            },
+            Some(content) => described(blank, content, facts),
             None => Meta {
                 home: Home::Server,
                 ..blank
@@ -421,6 +423,7 @@ impl Store {
         self.settle(doc, &meta, |_| {
             Ok(Refs {
                 base: Some(head),
+                past: Vec::new(),
                 seq: 0,
                 head,
             })
@@ -497,13 +500,13 @@ impl Store {
     }
 
     /// Makes nothing of `doc` count as acknowledged by the server.
-    fn unsynced(&self, doc: DocID) -> Result<()> {
+    pub(super) fn unsynced(&self, doc: DocID) -> Result<()> {
         let (refs, meta) = (self.refs(doc)?, self.entry(doc)?);
         let unnamed = meta.synced.is_none() && meta.sent.is_none();
         if refs.base.is_none() && unnamed {
             return Ok(());
         }
-        self.point(doc, &Refs { base: None, ..refs })?;
+        self.point(doc, &refs.based(None))?;
         let meta = Meta {
             synced: None,
             sent: None,
@@ -625,11 +628,8 @@ impl Store {
         };
         self.hear(heard)?;
         if let Some(head) = acked.head {
-            let refs = Refs {
-                base: Some(head),
-                ..self.refs(doc)?
-            };
-            self.point(doc, &refs)?;
+            let refs = self.refs(doc)?;
+            self.point(doc, &refs.based(Some(head)))?;
         }
         let mut meta = self.entry(doc)?;
         match &mut meta.synced {

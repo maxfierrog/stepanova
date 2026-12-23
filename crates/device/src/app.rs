@@ -732,6 +732,7 @@ impl App {
                 }
             },
             Report::Landed(doc, landed) => self.landed(doc, landed),
+            Report::Gone(doc) => self.gone(doc),
             Report::Answered(asked, _)
                 if self.desk.holds(asked.doc)
                     && Instant::now() < self.rests =>
@@ -2034,7 +2035,11 @@ impl App {
     fn load(&mut self, doc: DocID) -> Damage {
         self.shelf.filed(doc)?;
         let loaded = self.ports.load(doc)?;
-        let paper = Paper::of(&loaded.doc, self.chosen().answers, &self.ports)?;
+        let paper = Paper::of(&loaded.doc, self.chosen().answers, &self.ports);
+        let Some(paper) = paper else {
+            self.ports.shut(doc);
+            return None;
+        };
         self.leave(true);
         let meta = self.shelf.filed(doc)?;
         let (width, open) = (self.size.0, self.chosen().open);
@@ -2058,12 +2063,26 @@ impl App {
     fn forget(&mut self) {
         let (gone, unloaded) = self.shelf.forget(&self.ports);
         self.desk
-            .forget(&gone, &self.ports);
-        self.desk
             .forget(&unloaded, &self.ports);
-        if self.settings.undress(&gone) {
+        self.lose(&gone);
+    }
+
+    /// Lets go of what the buffer and the settings have of `gone`, which
+    /// are deleted.
+    fn lose(&mut self, gone: &[DocID]) {
+        self.desk.forget(gone, &self.ports);
+        if self.settings.undress(gone) {
             self.keep();
         }
+    }
+
+    /// Takes `doc`, deleted elsewhere, out of the library.
+    fn gone(&mut self, doc: DocID) -> Damage {
+        self.awaited
+            .take_if(|awaited| awaited.waits(doc));
+        self.shelf.lose(doc);
+        self.lose(&[doc]);
+        None
     }
 
     /// Leaves the open note, if any, filing it, with a preview if `drawn`.
@@ -2088,6 +2107,7 @@ impl App {
                 ])
                 .collect();
             self.shelf.file(doc, meta, picture);
+            self.ports.shut(doc);
             self.ports.change(doc, changes);
         }
     }
@@ -4317,6 +4337,35 @@ mod test {
     }
 
     #[test]
+    fn a_note_deleted_elsewhere_leaves_the_library_and_what_is_chosen() {
+        let (mut app, tasks) = deleted();
+        let doc = app.shelf.docs();
+        assert_eq!(doc, [], "taken out, until undone");
+        act(&mut app, swiped(Side::Right));
+        let Ok(Task::Delete { doc, .. }) = tasks.try_recv() else {
+            panic!("nothing deleted");
+        };
+        act(&mut app, Report::Gone(doc));
+        let (mut app, tasks) = library();
+        let doc = app.shelf.docs()[0];
+        act(&mut app, Event::Press(THUMB).into());
+        act(&mut app, Report::Gone(doc));
+        assert_eq!(app.shelf.shown(), 0);
+        assert!(app.shelf.filed(doc).is_none());
+        let delete = select::Id::Toggle(select::Action::Delete);
+        app.shelf
+            .choose(delete, &app.ports);
+        app.shelf
+            .choose(select::Id::Done, &app.ports);
+        act(&mut app, swiped(Side::Right));
+        let deletes = |task: Task| matches!(task, Task::Delete { .. });
+        assert!(
+            !tasks.try_iter().any(deletes),
+            "not deleted twice"
+        );
+    }
+
+    #[test]
     fn deleting_happens_once_the_next_gesture_lets_go_of_undo() {
         let (mut app, tasks) = deleted();
         assert!(tasks.try_recv().is_err());
@@ -4355,6 +4404,7 @@ mod test {
                     Task::Journal { .. } => "journal",
                     Task::Checkpoint { .. } => "checkpoint",
                     Task::Entry { .. } => "entry",
+                    Task::Shut(_) => "shut",
                     Task::Flush(done) => {
                         let _ = done.send(());
                         "flush"
@@ -4383,6 +4433,7 @@ mod test {
             "create",
             "journal",
             "checkpoint",
+            "shut",
             "entry",
             "flush",
         ];

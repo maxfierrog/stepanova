@@ -46,6 +46,9 @@ use crate::objects::Objects;
 /* CONSTANTS */
 
 const BASE: u16 = 2;
+/// How many of the checkpoints the server held before a document names.
+const LONG: usize = 64;
+const PAST: u16 = 4;
 const PRINT: u16 = 2;
 
 /* TYPE ALIASES */
@@ -153,11 +156,14 @@ pub struct Head {
 
 /// Where a document stands on the device: its latest checkpoint, and the
 /// sequence number of the last journal record that checkpoint includes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refs {
     /// The checkpoint the server last acknowledged, if any: the base the
     /// next push commits against, and where the chain still to push starts.
     pub base: Option<Hash>,
+    /// Checkpoints the server held before that one, oldest first, as many as
+    /// are kept: the latest checkpoint has all that was in them.
+    pub past: Vec<Hash>,
     /// The latest checkpoint.
     pub head: Hash,
     /// The last journal record it includes.
@@ -167,6 +173,16 @@ pub struct Refs {
 /* IMPLEMENTATIONS */
 
 impl Semver {
+    /// What raised `last`, or nothing, to this.
+    pub fn raised(self, last: Option<Semver>) -> Bump {
+        match last {
+            Some(last) if self.major > last.major => Bump::Major,
+            Some(last) if self.minor > last.minor => Bump::Minor,
+            Some(_) => Bump::Patch,
+            None => Bump::Minor,
+        }
+    }
+
     /// The number after `last` raised by `bump`, or 0.1.0 for the first.
     pub fn next(last: Option<Semver>, bump: Bump) -> Semver {
         let Some(last) = last else {
@@ -296,6 +312,33 @@ impl Decode for Mint {
     }
 }
 
+impl Refs {
+    /// The same with `base` as what the server holds, or none if that is not
+    /// known any more: what it held before is among the past ones.
+    pub fn based(self, base: Option<Hash>) -> Self {
+        let past: Vec<Hash> = self
+            .past
+            .into_iter()
+            .chain(self.base)
+            .filter(|held| Some(*held) != base)
+            .collect();
+        let old = past.len().saturating_sub(LONG);
+        Self {
+            past: past[old..].to_vec(),
+            base,
+            ..self
+        }
+    }
+
+    /// Whether the latest checkpoint is known to have all that is in
+    /// `other`, which the server holds.
+    pub fn follows(&self, other: Hash) -> bool {
+        self.head == other
+            || self.base == Some(other)
+            || self.past.contains(&other)
+    }
+}
+
 impl Object for Refs {
     const KIND: Kind = Kind::Refs;
     const SCHEMA: u8 = 1;
@@ -309,6 +352,10 @@ impl Encode for Refs {
             Some(base) => Ext::default().with(BASE, base.bytes().to_vec()),
             None => Ext::default(),
         };
+        let ext = match self.past.is_empty() {
+            false => ext.with(PAST, bytes(&self.past)),
+            true => ext,
+        };
         w.put(&ext);
     }
 }
@@ -321,7 +368,16 @@ impl Decode for Refs {
         let base = ext
             .get(BASE)
             .and_then(|bytes| whole(bytes).ok());
-        Ok(Refs { base, head, seq })
+        let past = ext
+            .get(PAST)
+            .and_then(|bytes| whole(bytes).ok())
+            .unwrap_or_default();
+        Ok(Refs {
+            base,
+            past,
+            head,
+            seq,
+        })
     }
 }
 
@@ -363,6 +419,30 @@ mod test {
     use crate::digest::digest;
     use crate::glyph::Body;
     use crate::glyph::GlyphID;
+
+    #[test]
+    fn what_the_server_held_before_is_known_to_be_followed() {
+        let hash = |n: usize| Hash::of(&n.to_le_bytes());
+        let refs = Refs {
+            past: Vec::new(),
+            head: hash(0),
+            base: None,
+            seq: 0,
+        };
+        let refs = refs
+            .based(Some(hash(1)))
+            .based(Some(hash(2)));
+        let known = [0, 1, 2, 3].map(|n| refs.follows(hash(n)));
+        assert_eq!(known, [true, true, true, false]);
+        let again = refs.based(Some(hash(1)));
+        assert_eq!(again.past, [hash(2)], "in one place only");
+        let lost = again.based(None);
+        assert_eq!(lost.past, [hash(2), hash(1)], "not forgotten");
+        let long = (10..100).fold(lost, |refs, n| refs.based(Some(hash(n))));
+        assert_eq!(long.past.len(), LONG);
+        assert_eq!(long.past.last(), Some(&hash(98)), "the oldest go");
+        assert!(!long.follows(hash(1)));
+    }
 
     #[test]
     fn a_walk_goes_back_as_far_as_the_checkpoints_are_held() {

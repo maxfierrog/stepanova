@@ -74,8 +74,8 @@ impl Store {
             self.shelve(doc, &aside(refs))?;
             let refs = Refs {
                 base: Some(base),
-                seq: refs.seq,
                 head: base,
+                ..refs.clone()
             };
             self.point(doc, &refs)?;
         }

@@ -7,6 +7,8 @@
 //! the server's latest is another's, that and what the device changed since
 //! the last version both had become one.
 
+use std::iter;
+
 use anyhow::Result;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -16,6 +18,7 @@ use stepanova_core::meta::Meta;
 use stepanova_core::meta::Sent;
 use stepanova_core::meta::Synced;
 use stepanova_core::version::Mint;
+use stepanova_core::version::Semver;
 
 use crate::os::clock::stamp;
 use crate::store::docs::Store;
@@ -31,12 +34,17 @@ pub(crate) struct Draft {
     pub(crate) to: Hash,
 }
 
-/// The versions of an entry the device knows by name: the last the server
-/// acknowledged, and the one sent since, which it may have or not.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The versions of a document the device knows by name. Of its entry: the
+/// last the server acknowledged, `held`, and the one sent since, which it
+/// may have or not. Of its content: the last the server acknowledged,
+/// `base`, those it held before that, and the latest, if that can be told.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Names {
+    pub(crate) past: Vec<Hash>,
     pub(crate) held: Option<Hash>,
     pub(crate) sent: Option<Hash>,
+    pub(crate) base: Option<Hash>,
+    pub(crate) head: Option<Hash>,
 }
 
 /// What the server holds of an entry: its latest version, the card that has,
@@ -83,8 +91,8 @@ impl Store {
         Ok(Some(Draft { objects, from, to }))
     }
 
-    /// The versions of the entry of `doc` the device knows by name, if it
-    /// has that document.
+    /// The versions of `doc` the device knows by name, if it has that
+    /// document.
     pub(super) fn names(&self, doc: DocID) -> Result<Option<Names>> {
         if !self.exists(doc) {
             return Ok(None);
@@ -97,7 +105,19 @@ impl Store {
             let [_, head] = sent.objects(self.device(), held);
             Hash::of(&head)
         });
-        Ok(Some(Names { held, sent }))
+        let refs = self.refs(doc).ok();
+        let base = refs
+            .as_ref()
+            .and_then(|refs| refs.base);
+        let head = refs.as_ref().map(|refs| refs.head);
+        let past = refs.map(|refs| refs.past);
+        Ok(Some(Names {
+            past: past.unwrap_or_default(),
+            held,
+            sent,
+            base,
+            head,
+        }))
     }
 
     /// Records that the server, whose news then ended with item `heard`,
@@ -209,15 +229,32 @@ fn joined(meta: Meta, theirs: Theirs) -> Meta {
 }
 
 /// The versions of `meta` once the server holds `theirs`, and how many of
-/// them the server holds: theirs if they extend the device's, or else the
-/// device's own, of which the server holds as many as it shares.
+/// them the server holds: theirs, then those of the device's it lacks, each
+/// numbered as raised as much as it was from the one before it.
 fn versions(meta: &Meta, theirs: Vec<Mint>) -> (Vec<Mint>, u32) {
-    let ahead = !meta.unread() && theirs.starts_with(&meta.mints);
-    let behind = meta.mints.starts_with(&theirs);
-    let count = theirs.len() as u32;
-    match (ahead, behind) {
-        (false, false) => (meta.mints.clone(), held(meta)),
-        (false, true) => (meta.mints.clone(), count),
-        (true, _) => (theirs, count),
+    if meta.unread() {
+        return (meta.mints.clone(), held(meta));
     }
+    let shared = iter::zip(&meta.mints, &theirs)
+        .take_while(|(ours, theirs)| ours == theirs)
+        .count();
+    let before = [None].into_iter().chain(
+        meta.mints
+            .iter()
+            .map(|mint| Some(mint.number)),
+    );
+    let ours = iter::zip(before, &meta.mints).skip(shared);
+    let count = theirs.len() as u32;
+    let mints = ours.fold(theirs, |mut mints, (before, mint)| {
+        let last = mints
+            .last()
+            .map(|mint| mint.number);
+        let number = Semver::next(last, mint.number.raised(before));
+        mints.push(Mint {
+            number,
+            ..mint.clone()
+        });
+        mints
+    });
+    (mints, count)
 }

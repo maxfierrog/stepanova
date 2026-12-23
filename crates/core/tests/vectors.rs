@@ -774,13 +774,14 @@ fn samples() -> Vec<Sample> {
     };
     let refs = Refs {
         head: Hash::of(b"head"),
+        past: Vec::new(),
         base: None,
         seq: 42,
     };
-    let based = Refs {
-        base: Some(Hash::of(b"base")),
-        ..refs
-    };
+    let based = refs
+        .clone()
+        .based(Some(Hash::of(b"base")));
+    let doubted = based.clone().based(None);
     let sent = Meta {
         synced: shared
             .synced
@@ -851,6 +852,7 @@ fn samples() -> Vec<Sample> {
         sample("configuration head", &set),
         sample("sent meta", &sent),
         sample("entry card", &sent.card()),
+        sample("doubted refs", &doubted),
     ]
 }
 

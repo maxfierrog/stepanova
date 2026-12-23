@@ -196,8 +196,11 @@ mod test {
         let Response::Feed { items, .. } = feed else {
             panic!("{feed:?}");
         };
-        let [Item::Head { head, .. }, Item::Card { card, .. }] =
-            &items.items[..]
+        let [
+            Item::Head { head, .. },
+            Item::Card { card, .. },
+            ..,
+        ] = &items.items[..]
         else {
             panic!("{items:?}");
         };
@@ -233,8 +236,11 @@ mod test {
         let Response::Feed { items, .. } = feed else {
             panic!("{feed:?}");
         };
-        let [Item::Head { head, .. }, Item::Card { card, .. }] =
-            &items.items[..]
+        let [
+            Item::Head { head, .. },
+            Item::Card { card, .. },
+            ..,
+        ] = &items.items[..]
         else {
             panic!("{items:?}");
         };

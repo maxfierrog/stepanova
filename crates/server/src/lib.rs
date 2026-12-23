@@ -262,11 +262,7 @@ impl Service {
     /// sent: a device paired is told the last item of the news too, read once
     /// the answer is made, so that a server whose news holds it did all the
     /// answer says.
-    pub(crate) fn reply(
-        self: &Arc<Self>,
-        request: Request,
-        known: bool,
-    ) -> Message {
+    pub fn reply(self: &Arc<Self>, request: Request, known: bool) -> Message {
         let response = self.serve(request, known);
         let last = known.then(|| self.tables().last().ok());
         Message::Response(response, last.flatten().flatten())
@@ -611,11 +607,10 @@ impl Service {
     /// Whether checkpoint `head` descends from `base` through the parents
     /// of checkpoints, as far as the server holds them; a new document,
     /// with no base, has nothing to descend from. A device sends every
-    /// checkpoint since the one the server last took, so a gap before a
-    /// `base` it wrote itself means that this server lost what it took, as
-    /// one restored from an older backup did, and the device's word is
-    /// taken. Before one another device wrote, it is not: `head` may well
-    /// follow from an older checkpoint than that.
+    /// checkpoint since the one the server last took, so none is missing
+    /// before that; one whose `head` follows from `base` by checkpoints the
+    /// server lost, as one restored from an older backup did, makes another
+    /// that names `base` itself.
     fn descends(&self, head: Hash, base: Option<Hash>) -> Result<bool> {
         let Some(base) = base else {
             return Ok(true);
@@ -631,18 +626,7 @@ impl Service {
             .find(|step| !matches!(step, Ok((hash, _)) if *hash != base))
             .transpose()?;
         let gap = last.flatten();
-        let own = || {
-            let author = self.author(head);
-            author.is_some() && author == self.author(base)
-        };
-        let named = found.is_some() || gap == Some(base);
-        Ok(named || gap.is_some() && own())
-    }
-
-    /// The device that wrote checkpoint `head`, if that can be read.
-    fn author(&self, head: Hash) -> Option<DeviceID> {
-        let bytes = self.objects.read(&head).ok()?;
-        Some(open::<Head>(&bytes).ok()?.device)
+        Ok(found.is_some() || gap == Some(base))
     }
 
     /// Whether the server holds checkpoint `head` and its tree; one that
@@ -1105,7 +1089,7 @@ mod test {
     }
 
     #[test]
-    fn a_gap_is_taken_on_a_devices_word_only_over_its_own_checkpoint() {
+    fn a_gap_is_taken_only_by_what_names_the_servers_checkpoint() {
         let (_dir, service) = service();
         let commit = |doc, base, head| {
             service.handle(Request::Commit { base, head, doc })
@@ -1124,8 +1108,10 @@ mod test {
         let backed = wrote(&service, 1, lost, 4);
         assert!(taken(commit(own, None, backed)));
         let later = wrote(&service, 1, lost, 5);
-        let restored = commit(own, Some(backed), later);
-        assert!(taken(restored), "a server restored from a backup");
+        let refused = commit(own, Some(backed), later);
+        assert!(!taken(refused), "even the same device's");
+        let named = wrote(&service, 1, Some(backed), 6);
+        assert!(taken(commit(own, Some(backed), named)));
     }
 
     #[test]

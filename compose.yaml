@@ -1,0 +1,25 @@
+# The server on a machine of your own: see docs/hosting.md. What it is told
+# is in stepanova.env, beside this file.
+services:
+  stepanova:
+    build: .
+    image: stepanova
+    init: true
+    restart: unless-stopped
+    env_file: stepanova.env
+    stop_grace_period: 5m
+    ports:
+      - "443:7830"
+    volumes:
+      - library:/library
+    cap_drop:
+      - ALL
+    # Claude Code's sandbox makes namespaces of its own, which these forbid.
+    security_opt:
+      - no-new-privileges
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - systempaths=unconfined
+
+volumes:
+  library:

@@ -58,6 +58,7 @@ use stepanova_server::pair::code;
 use stepanova_server::revoke;
 use stepanova_server::vault;
 use stepanova_server::vault::Keeping;
+use stepanova_server::vault::PLACE;
 use stepanova_server::vault::Vault;
 use stepanova_server::vault::recovery;
 use tokio::select;
@@ -119,7 +120,8 @@ enum Command {
         task: String,
     },
     /// Prints what a server on another machine starts from this one's vault
-    /// with: keep it where neither this machine nor the vault is.
+    /// with, as its environment has it: keep it where neither this machine
+    /// nor the vault is.
     Recovery {
         /// Where the library is kept.
         #[arg(long)]
@@ -165,7 +167,7 @@ struct Serve {
     /// any machine starts from: any place restic knows, such as
     /// `s3:https://host/bucket`, `rclone:drive:Stepanova` or a folder. If
     /// `dir` holds no library, the one there is brought to it.
-    #[arg(long)]
+    #[arg(long, env = PLACE)]
     vault: Option<String>,
     /// Where to answer, such as the USB link's address.
     #[arg(long, default_value = "127.0.0.1:7830")]
@@ -415,7 +417,7 @@ async fn main() -> Result<()> {
         },
         Command::Recovery { dir } => {
             let (place, key) = recovery(&dir)?;
-            println!("--vault {place}");
+            println!("{PLACE}={place}");
             println!("{}={key}", vault::KEY);
             Ok(())
         },

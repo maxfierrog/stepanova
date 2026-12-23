@@ -1696,7 +1696,7 @@ impl App {
                 self.ports
                     .query(Query::Pair(address, code));
             },
-            Pairing::Undo(bond) => self.bond(&bond),
+            Pairing::Keep(bond) => self.bond(&bond),
             Pairing::Unpair => {
                 self.ports.unpair();
                 self.reach(Reach::Down);

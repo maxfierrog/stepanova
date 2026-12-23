@@ -4,14 +4,20 @@
 //! objects on another, over TLS. No authority signs a server's certificate:
 //! the device pins the first it is shown, and refuses any other after, as
 //! a server it is not paired with. A connection in the clear is made only
-//! to an address typed so. One agent keeps one connection alive across a
-//! sync pass.
+//! to an address typed so, and to one nothing is at, to tell a network that
+//! answers in the server's place. One agent keeps one connection alive
+//! across a sync pass.
 
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::io;
 use std::io::ErrorKind;
 use std::io::Read;
+use std::io::Write;
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
+use std::net::SocketAddr;
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -77,6 +83,12 @@ const WRITE: Duration = Duration::from_secs(30);
 /// How long a message and its answer may take in all: one that drips in
 /// would keep every read in time, and never end.
 const ANSWER: Duration = Duration::from_secs(120);
+/// An address no machine is ever at (RFC 5737): what answers there is the
+/// network itself, as one does that wants a sign-in first.
+const NOWHERE: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 80);
+/// How long each step of asking there may take.
+const GLANCE: Duration = Duration::from_secs(3);
 /// How long a connection may lie unused and still be used again: less
 /// than a server keeps one open.
 const IDLE: Duration = Duration::from_secs(30);
@@ -102,6 +114,7 @@ pub(crate) struct Remote {
     tls: Option<Arc<ClientConfig>>,
     token: Option<String>,
     base: String,
+    near: bool,
     key: Key,
 }
 
@@ -169,6 +182,7 @@ impl Remote {
             agreed: Cell::new(None),
             line: RefCell::new((agent(tls.clone()), Instant::now())),
             base: address.to_string(),
+            near: near(&address.host),
             token: None,
             untrusted,
             tls,
@@ -282,6 +296,13 @@ impl Remote {
             .send_bytes(bytes)
             .map_err(|e| self.failed(denied(e)))?;
         Ok(())
+    }
+
+    /// Whether the network stands in the server's way until someone signs in
+    /// to it, as hotels' and airports' do. One that is on the tablet's own
+    /// network has none in its way.
+    pub(crate) fn gated(&self) -> bool {
+        !self.near && caught(NOWHERE)
     }
 
     /// What sends requests, over connections kept from the last ones only
@@ -425,6 +446,34 @@ fn denied(e: Error) -> anyhow::Error {
     }
 }
 
+/// Whether `host` is an address on the tablet's own network, or the tablet.
+fn near(host: &str) -> bool {
+    match host.parse() {
+        Ok(IpAddr::V4(ip)) => {
+            ip.is_loopback() || ip.is_private() || ip.is_link_local()
+        },
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+        },
+        Err(_) => false,
+    }
+}
+
+/// Whether something answers as a web server at `nowhere`.
+fn caught(nowhere: SocketAddr) -> bool {
+    let asked = || {
+        let mut stream = TcpStream::connect_timeout(&nowhere, GLANCE)?;
+        stream.set_read_timeout(Some(GLANCE))?;
+        stream.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
+        let mut head = [0; 5];
+        stream.read_exact(&mut head)?;
+        io::Result::Ok(head)
+    };
+    asked().is_ok_and(|head| head == *b"HTTP/")
+}
+
 /// Why a request failed with `e`, as a person reads it: the server's
 /// reason, if it refused.
 pub(crate) fn told(e: &anyhow::Error) -> String {
@@ -478,6 +527,34 @@ fn agent(tls: Option<Arc<ClientConfig>>) -> Agent {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn a_network_that_answers_for_nowhere_wants_a_sign_in() {
+        let answering = |answer: &'static [u8]| {
+            let nowhere = TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = nowhere.local_addr().unwrap();
+            thread::spawn(move || {
+                let mut stream = nowhere.accept().unwrap().0;
+                let _ = stream.read(&mut [0; 99]);
+                stream.write_all(answer).unwrap();
+            });
+            at
+        };
+        assert!(caught(answering(b"HTTP/1.1 302 Found\r\n\r\n")));
+        assert!(
+            !caught(answering(b"")),
+            "a connection, and no more"
+        );
+        let near = |text| near(&Address::parse(text).unwrap().host);
+        assert!(
+            ["10.11.99.2", "192.168.1.9:443", "[fd00::1]"].map(near)
+                == [true; 3]
+        );
+        assert!(["203.0.113.7", "home.example"].map(near) == [false; 2]);
+    }
 
     #[test]
     fn a_server_failing_itself_is_no_refusal_but_a_failure() {

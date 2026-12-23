@@ -232,6 +232,9 @@ pub(crate) enum Reach {
     Unheard(String),
     /// It answers, but takes nothing from this device: why, as it said.
     Refused(String),
+    /// The network the tablet is on wants a sign-in before it lets anything
+    /// through.
+    Gated,
     /// It does not answer.
     Down,
     /// It said hello as one this build can talk to, and has not refused

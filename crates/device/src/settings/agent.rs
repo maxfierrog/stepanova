@@ -5,9 +5,10 @@
 
 use std::hash::Hash;
 
-use stepanova_core::profile;
+use stepanova_core::config::Part;
+use stepanova_core::config::Piece;
+use stepanova_core::profile::Profile;
 use stepanova_core::profile::Size;
-use stepanova_core::session::Effort;
 use stepanova_core::session::Tier;
 use stepanova_core::wire::AgentState;
 use stepanova_core::wire::Spent;
@@ -16,10 +17,12 @@ use stepanova_core::wire::TierCost;
 use crate::canvas::session::sample;
 use crate::settings::jobs;
 use crate::settings::jobs::Job;
+use crate::settings::panes::CHOICES;
 use crate::settings::panes::Id;
 use crate::settings::panes::LEFT;
 use crate::settings::panes::label;
 use crate::settings::panes::rule;
+use crate::settings::panes::setting;
 use crate::ui::flow::Mark;
 use crate::ui::geom::Area;
 use crate::ui::scene::Align;
@@ -62,9 +65,8 @@ const UNDER: i32 = 96;
 /// The height of a model's row, and how far its ring goes past the pane.
 const ROW: i32 = 84;
 const REACH: i32 = 24;
-/// The height of a row of choices, of a row of what was spent, of all that
-/// was, and of the limit for each day.
-const CHOICES: i32 = 97;
+/// The height of a row of what was spent, of all that was, and of the limit
+/// for each day.
 const SPENT: i32 = 52;
 const TOTAL: i32 = 104;
 const LIMIT: i32 = 126;
@@ -110,7 +112,7 @@ impl Period {
 pub(super) fn view<I>(
     scene: &mut Scene<I>,
     ((y, floor), right): ((i32, i32), i32),
-    chosen: &profile::Settings,
+    profile: &Profile,
     (agent, period): (Option<&AgentState>, Period),
     (jobs, page): (&[Job], usize),
 ) where
@@ -118,29 +120,12 @@ pub(super) fn view<I>(
 {
     let pane = Id::Pane.into();
     let costs = agent.map_or(&[][..], |agent| &agent.tiers[..]);
+    let chosen = &profile.settings;
     let y = models(scene, (y, right), chosen.asks.tier, costs);
-    let efforts = Effort::ALL.map(|effort| {
-        let on = effort == chosen.asks.effort;
-        (
-            Id::Effort(effort).into(),
-            titled(effort.name()),
-            on,
-        )
-    });
-    choices(scene, (y, right), "Effort", &efforts);
-    let y = rule(scene, pane, (y + CHOICES, right));
-    let sizes = [
-        (Size::Small, "Small"),
-        (Size::Medium, "Medium"),
-        (Size::Large, "Large"),
-    ]
-    .map(|(size, name)| {
-        let on = size == chosen.answers;
-        (Id::Letter(size).into(), name.to_owned(), on)
-    });
-    choices(scene, (y, right), "Text size", &sizes);
+    let y = setting(scene, (y, right), profile, Part::Effort);
+    let y = rule(scene, pane, (y, right));
+    let y = setting(scene, (y, right), profile, Part::Answers);
     let foot = floor - agent.map_or(0, |agent| bill(agent, period));
-    let y = y + CHOICES;
     let y = match jobs {
         [] => sheet(scene, (y + 16, right), chosen.answers) + 32,
         jobs => {
@@ -197,28 +182,28 @@ where
     let top = y + 72;
     Tier::ALL
         .into_iter()
-        .zip(0..)
+        .zip(0u8..)
         .for_each(|(tier, n)| {
             let cost = costs
                 .iter()
                 .find(|cost| cost.tier == tier);
-            let row = (top + ROW * n, right);
-            model(scene, row, (tier, tier == chosen), cost);
+            let row = (top + ROW * i32::from(n), right);
+            model(scene, row, (tier, n, tier == chosen), cost);
         });
     top + ROW * Tier::ALL.len() as i32 + 8
 }
 
-/// The row of the model of `tier`, `on` if it is the one chosen, at `y`: its
+/// The row of the model of `tier`, choice `n`, `on` if chosen, at `y`: its
 /// name, and what it costs or why it does not answer, if `cost` is known.
 fn model<I>(
     scene: &mut Scene<I>,
     (y, right): (i32, i32),
-    (tier, on): (Tier, bool),
+    (tier, n, on): (Tier, u8, bool),
     cost: Option<&TierCost>,
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
-    let id = Id::Tier(tier).into();
+    let id = Id::Set(Part::Tier, n).into();
     let wide = right - LEFT + 2 * REACH;
     if on {
         let ringed = Area::sized(LEFT - REACH, y + 4, wide, ROW - 8);
@@ -229,7 +214,7 @@ fn model<I>(
     let y = y + (ROW - 36) / 2;
     let kind = if on { BODY_STRONG } else { BODY };
     let at = Area::sized(LEFT, y, NAME, 36);
-    let name = titled(tier.name());
+    let name = Piece::Tier(tier).told();
     widget::text(scene, id, at, &name, kind, TEXT_PRIMARY);
     let Some(cost) = cost else {
         return;
@@ -371,23 +356,6 @@ where
     y + LIMIT
 }
 
-/// A row of `options` called `name`, at `y`, ending at `right`.
-fn choices<I>(
-    scene: &mut Scene<I>,
-    (y, right): (i32, i32),
-    name: &str,
-    options: &[(I, String, bool)],
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    label(scene, Id::Pane.into(), y, CHOICES, name);
-    let options: Vec<(I, &str, bool)> = options
-        .iter()
-        .map(|(id, name, on)| (*id, name.as_str(), *on))
-        .collect();
-    widget::choices(scene, (right, y + 16), &options);
-}
-
 /// A row at `y` saying that what is called `name` is `value`, which ends at
 /// `right`.
 fn fact<I>(
@@ -415,18 +383,6 @@ fn end<I>(
 {
     let look = Look::label(text, kind, TEXT_SECONDARY, Align::End);
     scene.push(id, Area::sized(right - 500, y, 500, 36), look);
-}
-
-/// `name` as a choice is written, its first letter large.
-fn titled(name: &str) -> String {
-    let mut letters = name.chars();
-    let first = letters
-        .next()
-        .map(|c| c.to_ascii_uppercase());
-    first
-        .into_iter()
-        .chain(letters)
-        .collect()
 }
 
 /// `tokens` in short: "1.2 M", "40 k", or "900".

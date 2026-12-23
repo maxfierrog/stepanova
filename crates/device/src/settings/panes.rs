@@ -10,22 +10,17 @@
 //! store has measured it.
 
 use stepanova_core::VERSION;
+use stepanova_core::config::Part;
 use stepanova_core::config::Piece;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Root;
-use stepanova_core::profile::Clock;
 use stepanova_core::profile::Docked;
-use stepanova_core::profile::Hand;
 use stepanova_core::profile::Lamp;
-use stepanova_core::profile::Open;
 use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::STEPS;
-use stepanova_core::profile::Size;
-use stepanova_core::session::Effort;
-use stepanova_core::session::Tier;
 use stepanova_core::wire::AgentState;
 
 use std::hash::Hash;
@@ -88,13 +83,8 @@ const MARGIN: i32 = 80;
 pub(super) const LEFT: i32 = 520;
 const TOP: i32 = 60;
 const GAP: i32 = 8;
-/// How long the tablet may be left alone, in minutes, before it sleeps.
-const IDLE: [(u16, &str); 4] = [
-    (5, "5 min"),
-    (20, "20 min"),
-    (60, "1 h"),
-    (0, "Never"),
-];
+/// The height of a row of choices.
+pub(super) const CHOICES: i32 = 97;
 /// The height of a row of a document to unload.
 const ROW: i32 = 108;
 /* ENUMERATIONS */
@@ -104,26 +94,14 @@ const ROW: i32 = 108;
 pub(crate) enum Id {
     /// A part of the light row, as in quick settings.
     Light(quick::Id),
-    /// A choice of how the clock counts hours.
-    Clock(Clock),
+    /// What a setting may be, by its place among the choices of its part.
+    Set(Part, u8),
     /// A choice of whether the time zone follows where the tablet is.
     Roams(bool),
     /// A choice of whether the tablet asks for a passcode on waking.
     Guard(bool),
     /// Another passcode in place of the one there is.
     Recode,
-    /// A choice of what library thumbnails show.
-    Thumbs(Open),
-    /// A choice of where documents open.
-    Open(Open),
-    /// A choice of the hand the person writes with.
-    Hand(Hand),
-    /// A choice of the model tier new questions start with.
-    Tier(Tier),
-    /// A choice of the effort new questions start with.
-    Effort(Effort),
-    /// A choice of how large the text of answers is.
-    Letter(Size),
     /// A choice of how far back what was spent is counted.
     Period(Period),
     /// A page of the scheduled jobs.
@@ -132,8 +110,6 @@ pub(crate) enum Id {
     Job(u16),
     /// A choice of whether a scheduled job runs, for this tablet.
     Runs(u16, bool),
-    /// A choice of how many minutes left alone the tablet sleeps after.
-    Idle(u16),
     /// Unloads a document.
     Unload(DocID),
     /// Has a document unloaded come back.
@@ -482,20 +458,21 @@ impl Settings {
                 display(scene, (y, right), facts, &self.profile);
             },
             Group::Library => {
-                let chosen = &self.profile.settings;
-                let choices = (chosen.thumbs, chosen.open);
-                library(scene, y, right, choices);
+                let y = setting(scene, (y, right), &self.profile, Part::Thumbs);
+                setting(scene, (y, right), &self.profile, Part::Open);
             },
             Group::Power => {
-                let idle = self.profile.settings.idle;
-                power(scene, (y, right), facts, (&self.system, idle));
+                let of = (&self.system, &self.profile);
+                power(scene, (y, right), facts, of);
             },
-            Group::Input => input(scene, y, right, self.profile.settings.hand),
+            Group::Input => {
+                setting(scene, (y, right), &self.profile, Part::Hand);
+            },
             Group::Agent => {
                 let told = (self.agent.as_ref(), self.period);
-                let chosen = &self.profile.settings;
                 let room = ((y, size.1 - MARGIN / 2), right);
-                agent::view(scene, room, chosen, told, (jobs, self.page));
+                let jobs = (jobs, self.page);
+                agent::view(scene, room, &self.profile, told, jobs);
             },
             Group::Security => security(scene, (y, right), facts.guarded),
             Group::Storage => {
@@ -559,30 +536,15 @@ fn display<I>(
     label(scene, pane, y, 92, "Light");
     light(scene, (right - 532, y + 16), facts.lamp);
     let y = rule(scene, Id::Pane.into(), (y + 92 + GAP, right)) + GAP;
-    label(scene, pane, y, 97, "Clock");
-    let clock = facts.clock;
-    let options = [
-        (
-            Id::Clock(Clock::Full).into(),
-            "24 h",
-            clock == Clock::Full,
-        ),
-        (
-            Id::Clock(Clock::Half).into(),
-            "12 h",
-            clock == Clock::Half,
-        ),
-    ];
-    widget::choices(scene, (right, y + 16), &options);
-    let y = y + 97;
-    label(scene, pane, y, 97, "Time zone");
+    let y = setting(scene, (y, right), profile, Part::Clock);
+    label(scene, pane, y, CHOICES, "Time zone");
     let city = profile
         .zone
         .rsplit('/')
         .next()
         .unwrap_or_default()
         .replace('_', " ");
-    let at = Area::sized(LEFT + 200, y + (97 - 36) / 2, 420, 36);
+    let at = Area::sized(LEFT + 200, y + (CHOICES - 36) / 2, 420, 36);
     widget::text(scene, pane, at, &city, BODY, TEXT_SECONDARY);
     let roams = profile.settings.roams;
     let options = [
@@ -599,38 +561,44 @@ where
     I: Copy + Eq + Hash + From<Id>,
 {
     let pane = Id::Pane.into();
-    label(scene, pane, y, 97, "Passcode on waking");
+    label(scene, pane, y, CHOICES, "Passcode on waking");
     let options = [
         (Id::Guard(true).into(), "On", guarded),
         (Id::Guard(false).into(), "Off", !guarded),
     ];
     widget::choices(scene, (right, y + 16), &options);
     if guarded {
-        let (x, y) = (right - widget::breadth("Change"), y + 97);
-        label(scene, pane, y, 97, "Passcode");
+        let (x, y) = (right - widget::breadth("Change"), y + CHOICES);
+        label(scene, pane, y, CHOICES, "Passcode");
         widget::button(scene, Id::Recode.into(), (x, y + 16), "Change");
     }
 }
 
-/// Library: what thumbnails show, and where documents open.
-fn library<I>(scene: &mut Scene<I>, y: i32, right: i32, choices: (Open, Open))
+/// The row of the setting `part` at `y`: its name, and what it may be up to
+/// `right`, with what `profile` says chosen. Returns where the row ends.
+pub(super) fn setting<I>(
+    scene: &mut Scene<I>,
+    (y, right): (i32, i32),
+    profile: &Profile,
+    part: Part,
+) -> i32
 where
     I: Copy + Eq + Hash + From<Id>,
 {
-    pick(
-        scene,
-        (y, right),
-        "Thumbnails",
-        Id::Thumbs,
-        choices.0,
-    );
-    pick(
-        scene,
-        (y + 97, right),
-        "Open at",
-        Id::Open,
-        choices.1,
-    );
+    label(scene, Id::Pane.into(), y, CHOICES, part.name());
+    let is = profile.piece(part);
+    let choices: Vec<(I, String, bool)> = part
+        .choices()
+        .iter()
+        .zip(0..)
+        .map(|(may, n)| (Id::Set(part, n).into(), may.told(), *may == is))
+        .collect();
+    let choices: Vec<(I, &str, bool)> = choices
+        .iter()
+        .map(|(id, name, on)| (*id, name.as_str(), *on))
+        .collect();
+    widget::choices(scene, (right, y + 16), &choices);
+    y + CHOICES
 }
 
 /// Storage, as in the design (6i): the disk's used space of its size, then
@@ -743,63 +711,13 @@ where
     widget::divider(scene, pane, line);
 }
 
-/// A row choosing the first page or the last screen, at row `at.0` with
-/// its chips ending at `at.1`.
-/// The Input pane: the hand the person writes with, from `y` down to
-/// `right`; panels and menus keep to the other side.
-fn input<I>(scene: &mut Scene<I>, y: i32, right: i32, hand: Hand)
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    label(scene, Id::Pane.into(), y, 97, "Writing hand");
-    let options = [
-        (
-            Id::Hand(Hand::Right).into(),
-            "Right",
-            hand == Hand::Right,
-        ),
-        (
-            Id::Hand(Hand::Left).into(),
-            "Left",
-            hand == Hand::Left,
-        ),
-    ];
-    widget::choices(scene, (right, y + 16), &options);
-}
-
-fn pick<I>(
-    scene: &mut Scene<I>,
-    at: (i32, i32),
-    name: &str,
-    id: impl Fn(Open) -> Id,
-    chosen: Open,
-) where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let (y, right) = at;
-    label(scene, Id::Pane.into(), y, 97, name);
-    let options = [
-        (
-            id(Open::First).into(),
-            "First page",
-            chosen == Open::First,
-        ),
-        (
-            id(Open::Last).into(),
-            "Last screen",
-            chosen == Open::Last,
-        ),
-    ];
-    widget::choices(scene, (right, y + 16), &options);
-}
-
 /// Power: the battery as a filled glyph with its charge and health, then
 /// Restart and Power off.
 fn power<I>(
     scene: &mut Scene<I>,
     (y, right): (i32, i32),
     facts: &Facts,
-    (system, idle): (&System, u16),
+    (system, profile): (&System, &Profile),
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
@@ -843,12 +761,8 @@ fn power<I>(
         TEXT_SECONDARY,
     );
     let y = rule(scene, pane, (y + 140 + GAP, right)) + GAP;
-    label(scene, pane, y, 97, "Sleep after");
-    let options = IDLE.map(|(minutes, name)| {
-        (Id::Idle(minutes).into(), name, minutes == idle)
-    });
-    widget::choices(scene, (right, y + 16), &options);
-    let y = rule(scene, pane, (y + 97 + GAP, right)) + GAP + 16;
+    let y = setting(scene, (y, right), profile, Part::Idle);
+    let y = rule(scene, pane, (y + GAP, right)) + GAP + 16;
     let restart = Id::Restart.into();
     let width = widget::pill(
         scene,
@@ -1041,6 +955,8 @@ fn made(profile: &mut Profile, panels: Vec<Docked>) -> Option<u16> {
 mod test {
     use super::*;
 
+    use stepanova_core::profile::Clock;
+    use stepanova_core::session::Tier;
     use stepanova_core::wire::Reach;
     use stepanova_core::wire::Spent;
     use stepanova_core::wire::TierCost;
@@ -1122,7 +1038,7 @@ mod test {
         assert_eq!(hit(1510, 199), part(quick::Id::Boost));
         let stays = Some(Both::Pane(Id::Roams(false)));
         assert_eq!(hit(1500, 432), stays);
-        let half = Some(Both::Pane(Id::Clock(Clock::Half)));
+        let half = Some(Both::Pane(Id::Set(Part::Clock, 1)));
         assert_eq!(hit(1500, 335), half);
     }
 
@@ -1163,7 +1079,7 @@ mod test {
                 .is_some()
         };
         assert!(find(Id::Restart) && find(Id::Shutdown));
-        assert!(find(Id::Idle(20)) && find(Id::Idle(0)));
+        assert!(find(Id::Set(Part::Idle, 1)) && find(Id::Set(Part::Idle, 3)));
         assert_eq!(settings.idles(), Some(Duration::from_secs(1200)));
         settings.profile.settings.idle = 0;
         assert_eq!(settings.idles(), None, "never");
@@ -1356,7 +1272,7 @@ mod test {
                 .iter()
                 .any(|node| node.id == Both::Pane(id))
         };
-        assert!(shows(&settings, Id::Tier(Tier::Strongest)));
-        assert!(shows(&settings, Id::Effort(Effort::High)));
+        assert!(shows(&settings, Id::Set(Part::Tier, 2)));
+        assert!(shows(&settings, Id::Set(Part::Effort, 2)));
     }
 }

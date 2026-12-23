@@ -837,8 +837,8 @@ pub(crate) mod test {
         let parts = json!([
             { "text": "Set in $x$ **bold**." },
             { "button": "Large text, tagged", "set": [
-                { "setting": "answers", "to": "large" },
-                { "setting": "clock", "to": "24" },
+                { "setting": "text of answers", "to": "large" },
+                { "setting": "clock", "to": "24 h" },
                 { "docs": [rivers.to_string(), lakes.to_string()],
                   "tag": "rivers" },
                 { "doc": format!("stepanova:{lakes}"),
@@ -889,7 +889,7 @@ pub(crate) mod test {
     fn a_choice_has_the_way_it_is_now_among_its_options() {
         let (_dir, service, _) = served();
         let sized = |label: &str, to: &str| {
-            let set = json!({ "setting": "answers", "to": to });
+            let set = json!({ "setting": "text of answers", "to": to });
             json!({ "label": label, "set": [set] })
         };
         let choice = |options: &[Json]| {
@@ -1012,7 +1012,7 @@ pub(crate) mod test {
         });
         let other = DeviceID::new([5; 16]);
         let clock = json!({
-            "parts": set(json!([{ "setting": "clock", "to": "12" }])),
+            "parts": set(json!([{ "setting": "clock", "to": "12 h" }])),
         });
         let told = service
             .composed(&clock, (other, SESSION), &Job::begun(None))
@@ -1152,7 +1152,7 @@ pub(crate) mod test {
     #[test]
     fn how_a_control_stands_is_told_as_things_change() {
         let (_dir, service, _) = served();
-        let set = json!([{ "setting": "clock", "to": "12" }]);
+        let set = json!([{ "setting": "clock", "to": "12 h" }]);
         let parts = json!([{ "button": "12 hours", "set": set }]);
         let applet = made(&service, parts).unwrap();
         let stood = |profile: Profile| {

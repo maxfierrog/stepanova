@@ -205,7 +205,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 30. It is bumped by every change to any encoder, and
+`codec::REVISION` is 31. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -264,8 +264,10 @@ keep. The store's `FORMAT` line carries it.
 |          | `SPENT`); what is printed on a note's paper (`Body` 11,     |
 |          | kind 14); the scheduled jobs (`Profile` `ROUTINES`), whose  |
 |          | answers have a context (`Turn`)                             |
+| 31       | the model and the effort of new questions, each a setting   |
+|          | of its own in a bubble (`Piece` 14, 15, in place of 6)      |
 
-The device store opens revisions 1 to 29 unchanged (`READS` in
+The device store opens revisions 1 to 30 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -523,8 +525,10 @@ in the same order.
 A `Piece` is what a `Profile` says of one part, each as the profile has it: 0
 `Layout`, a root and its panels, if it has its own; 1 `Preset`, an id and the
 preset, if there is one; 2 `Uses`; 3 `Locked`; 4 `Zone`, none if it follows the
-tablet; 5 `Pages`; 6 `Asks`; 7 `Answers`; 8 `Thumbs`; 9 `Clock`; 10 `Open`; 11
-`Hand`; 12 `Idle`; 13 `Routine`, an id and the job, if there is one. No piece is of a passcode, a pairing or a network. A `Fact`
+tablet; 5 `Pages`; 7 `Answers`; 8 `Thumbs`; 9 `Clock`; 10 `Open`; 11 `Hand`;
+12 `Idle`; 13 `Routine`, an id and the job, if there is one; 14 `Effort`; 15
+`Tier`. 6 was the last two in one, and is not used again. No piece is of a
+passcode, a pairing or a network. A `Fact`
 is what a `Card` says of one thing: 0 `Title`; 1 `Authors`; 2 `Date`; 3
 `Publisher`; 4 `Edition`; 5 `Language`; 6 `Id`; 7 `Source`; 8 `About`; 9 `Tag`,
 a tag and whether it has it; 10 `Created`; 11 `Hidden`; 12 `Locked`; 13 `Last`.
@@ -1162,16 +1166,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 30:
+revision, `blake3`, and a newline. At revision 31:
 
 ```
-stepanova-store 1 30 blake3
+stepanova-store 1 31 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-29 | rewritten for 30, then opens |
+| the line for a revision in `READS`, 1-30 | rewritten for 31, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 

@@ -1451,7 +1451,6 @@ impl App {
             },
             panes::Id::Shutdown => self.after = Some(After::Shutdown),
             panes::Id::Restart => self.after = Some(After::Restart),
-            panes::Id::Clock(clock) => self.set(|s| s.clock = clock),
             panes::Id::Guard(guards) => {
                 return match (guards, self.guard.code) {
                     (false, Some(_)) => self.ask(Aim::Remove),
@@ -1460,32 +1459,17 @@ impl App {
                 };
             },
             panes::Id::Recode => return self.ask(Aim::Change),
-            panes::Id::Idle(minutes) => self.set(|s| s.idle = minutes),
+            panes::Id::Set(part, n) => {
+                let piece = part
+                    .choices()
+                    .into_iter()
+                    .nth(n.into())?;
+                return self.reset(vec![piece]);
+            },
             panes::Id::Roams(roams) => {
-                self.set(|s| s.roams = roams);
-                self.seek = Instant::now();
-            },
-            panes::Id::Thumbs(thumbs) => {
-                self.set(|s| s.thumbs = thumbs);
-                self.shelf.redraw();
-            },
-            panes::Id::Open(open) => self.set(|s| s.open = open),
-            panes::Id::Hand(hand) => {
-                self.set(|s| s.hand = hand);
-                self.desk.hand(hand);
-            },
-            panes::Id::Tier(tier) => {
-                self.set(|s| s.asks.tier = tier);
-                self.desk.ask(self.chosen().asks);
-            },
-            panes::Id::Effort(effort) => {
-                self.set(|s| s.asks.effort = effort);
-                self.desk.ask(self.chosen().asks);
-            },
-            panes::Id::Letter(size) => {
-                self.set(|s| s.answers = size);
-                self.desk.letter(size);
-                self.shelf.redraw();
+                let zone = &self.settings.profile.zone;
+                let zone = (!roams).then(|| zone.clone());
+                return self.reset(vec![Piece::Zone(zone)]);
             },
             panes::Id::Period(period) => self.settings.period = period,
             panes::Id::Jobs(page) => self.settings.page = page,
@@ -1556,32 +1540,34 @@ impl App {
 
     /// Has the tablet be set as `pieces` say from now on.
     fn reset(&mut self, pieces: Vec<Piece>) -> Damage {
-        let was = *self.chosen();
+        let was = self.settings.profile.clone();
         pieces
             .into_iter()
             .for_each(|piece| self.settings.profile.put(piece));
         self.keep();
-        self.obey(was)
+        self.obey(&was)
     }
 
     /// Has all that follows the settings follow them as they now are, `was`
-    /// being what the person had chosen: what a control of each does as it is
-    /// tapped. The note on view, if there is one, is dressed as it shows.
-    fn obey(&mut self, was: Chosen) -> Damage {
-        let (now, zone) = (*self.chosen(), self.settings.profile.zone.clone());
+    /// being how it was set: all a control of one does as it is tapped. The
+    /// note on view, if there is one, is dressed as it shows.
+    fn obey(&mut self, was: &Profile) -> Damage {
+        let is = &self.settings.profile;
+        let (then, now) = (was.settings, is.settings);
+        if is.pages != was.pages {
+            self.shelf.divide(is.pages.clone());
+        }
+        if (now.roams, &is.zone) != (then.roams, &was.zone) {
+            clock::settle(&is.zone);
+            self.seek = Instant::now();
+        }
+        self.readings.now = clock::now();
         self.desk.hand(now.hand);
         self.desk.letter(now.answers);
         self.desk.ask(now.asks);
-        self.shelf
-            .divide(self.settings.profile.pages.clone());
-        if (now.thumbs, now.answers) != (was.thumbs, was.answers) {
+        if (now.thumbs, now.answers) != (then.thumbs, then.answers) {
             self.shelf.redraw();
         }
-        match now.roams {
-            false => drop(clock::settle(&zone)),
-            true => self.seek = Instant::now(),
-        }
-        self.readings.now = clock::now();
         self.turned(self.felt)
     }
 
@@ -2536,6 +2522,7 @@ mod test {
     use stepanova_core::backdrop::Again;
     use stepanova_core::backdrop::Backdrop;
     use stepanova_core::color::Color;
+    use stepanova_core::config;
     use stepanova_core::digest::digest;
     use stepanova_core::edit::Edit;
     use stepanova_core::epub::Epub;
@@ -4264,25 +4251,42 @@ mod test {
             };
         let on = panes::Id::Light(quick::Id::Lamp);
         choose(Group::Display, on, |s| s.lamp.on = true);
-        let half = panes::Id::Clock(Clock::Half);
+        let half = panes::Id::Set(config::Part::Clock, 1);
         choose(Group::Display, half, |s| s.clock = Clock::Half);
         let fixed = panes::Id::Roams(false);
         choose(Group::Display, fixed, |s| s.roams = false);
-        let left = panes::Id::Hand(Hand::Left);
+        let left = panes::Id::Set(config::Part::Hand, 1);
         choose(Group::Input, left, |s| s.hand = Hand::Left);
-        let thumbs = panes::Id::Thumbs(Open::Last);
+        let thumbs = panes::Id::Set(config::Part::Thumbs, 1);
         choose(Group::Library, thumbs, |s| s.thumbs = Open::Last);
-        let opens = panes::Id::Open(Open::First);
+        let opens = panes::Id::Set(config::Part::Open, 0);
         choose(Group::Library, opens, |s| s.open = Open::First);
-        let tier = panes::Id::Tier(Tier::Fast);
+        let tier = panes::Id::Set(config::Part::Tier, 0);
         choose(Group::Agent, tier, |s| s.asks.tier = Tier::Fast);
-        let letter = panes::Id::Letter(Size::Large);
+        let letter = panes::Id::Set(config::Part::Answers, 2);
         choose(Group::Agent, letter, |s| s.answers = Size::Large);
-        let effort = panes::Id::Effort(Effort::High);
+        let effort = panes::Id::Set(config::Part::Effort, 2);
         choose(Group::Agent, effort, |s| {
             s.asks.effort = Effort::High
         });
-        choose(Group::Power, panes::Id::Idle(0), |s| s.idle = 0);
+        choose(
+            Group::Power,
+            panes::Id::Set(config::Part::Idle, 3),
+            |s| s.idle = 0,
+        );
+    }
+
+    #[test]
+    fn a_setting_tapped_does_not_ask_where_the_tablet_is() {
+        let (mut app, _tasks) = library();
+        app.go(View::Settings);
+        app.frame(Vec::new());
+        let later = Instant::now() + SEEK;
+        app.seek = later;
+        tap(&mut app, sidebar::Id::Group(Group::Input));
+        tap(&mut app, panes::Id::Set(config::Part::Hand, 1));
+        assert_eq!(app.chosen().hand, Hand::Left);
+        assert_eq!(app.seek, later);
     }
 
     /// The words History shows, in Settings.
@@ -4306,9 +4310,9 @@ mod test {
         app.ports.snapshot();
         let history = sidebar::Id::Group(Group::History);
         tap(&mut app, sidebar::Id::Group(Group::Input));
-        tap(&mut app, panes::Id::Hand(Hand::Left));
+        tap(&mut app, panes::Id::Set(config::Part::Hand, 1));
         tap(&mut app, sidebar::Id::Group(Group::Library));
-        tap(&mut app, panes::Id::Thumbs(Open::Last));
+        tap(&mut app, panes::Id::Set(config::Part::Thumbs, 1));
         tap(&mut app, history);
         let shown = recounted(&app);
         assert!(

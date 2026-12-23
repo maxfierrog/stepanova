@@ -217,6 +217,11 @@ pub struct Lamp {
 
 /* IMPLEMENTATIONS */
 
+impl Size {
+    /// Every size, smallest first.
+    pub const ALL: [Size; 3] = [Size::Small, Size::Medium, Size::Large];
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -290,8 +295,8 @@ impl Encode for Profile {
                 .some(SLEEPS, idle.as_ref())
                 .own(KNOWS, &self.knows.to_le_bytes())
                 .own(SPENT, &self.spent.to_le_bytes())
-                .own(ROUTINES, &self.routines)
                 .own(PRESETS, &self.presets)
+                .own(ROUTINES, &self.routines)
                 .own(LAYOUTS, &self.layouts)
                 .own(ANSWERS, &set.answers)
                 .own(PAGES, &self.pages)
@@ -346,8 +351,8 @@ impl Decode for Profile {
             knows: u16::from_le_bytes(ext.pull(KNOWS)),
             spent: u16::from_le_bytes(ext.pull(SPENT)),
             zone: ext.text(ZONE),
-            routines: ext.pull(ROUTINES),
             presets: ext.pull(PRESETS),
+            routines: ext.pull(ROUTINES),
             layouts: ext.pull(LAYOUTS),
             uses: ext.pull(USES),
             settings,

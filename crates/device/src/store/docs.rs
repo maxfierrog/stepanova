@@ -111,7 +111,7 @@ const PROMISE: &str = "promise";
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
-pub(crate) const READS: RangeInclusive<u32> = 1..=29;
+pub(crate) const READS: RangeInclusive<u32> = 1..=30;
 /// The file holding the passcode.
 const PASSCODE: &str = "passcode";
 const ANSWER: Duration = Duration::from_secs(30);

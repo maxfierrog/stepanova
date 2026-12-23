@@ -393,6 +393,57 @@ fn samples() -> Vec<Sample> {
             own: vec![1],
         })),
     );
+    let docked = Docked {
+        items: vec![1, 14],
+        place: None,
+        edge: 1,
+    };
+    let named = Preset {
+        panels: vec![docked.clone()],
+        name: "Reading".into(),
+        id: 1,
+    };
+    let daily = Routine {
+        session: DocID::new([7; 16]),
+        words: "What is new?".into(),
+        title: "Rivers".into(),
+        params: Params::default(),
+        times: vec![420],
+        days: 1,
+        on: None,
+        id: 2,
+    };
+    let pieces = [
+        Piece::Layout(Root::Pdf, Some(vec![docked])),
+        Piece::Preset(1, Some(named)),
+        Piece::Uses(BTreeMap::from([(DocID::new([7; 16]), 1)])),
+        Piece::Locked(Some(3)),
+        Piece::Zone(Some("Europe/Rome".into())),
+        Piece::Pages(vec![Page::Upright(Shelves::default())]),
+        Piece::Answers(Size::Large),
+        Piece::Thumbs(Open::Last),
+        Piece::Clock(Clock::Half),
+        Piece::Open(Open::First),
+        Piece::Hand(Hand::Left),
+        Piece::Idle(60),
+        Piece::Routine(2, Some(daily)),
+        Piece::Effort(Effort::High),
+        Piece::Tier(Tier::Fast),
+    ];
+    let everything = Tree::leaf(
+        GlyphID(9),
+        Body::Applet(Box::new(Applet {
+            parts: vec![Part::Control(Control {
+                states: vec![State {
+                    says: pieces.map(Value::Config).into(),
+                    label: "All".into(),
+                }],
+                look: Look::Button,
+                label: "All".into(),
+            })],
+            own: Vec::new(),
+        })),
+    );
     let paper = Tree {
         kids: vec![Tree::leaf(
             GlyphID(1),
@@ -750,6 +801,15 @@ fn samples() -> Vec<Sample> {
         ],
         ..profile.clone()
     };
+    let rearranged = Profile {
+        layouts: [Root::Pdf, Root::Canvas]
+            .map(|root| Layout {
+                panels: Vec::new(),
+                root,
+            })
+            .into(),
+        ..profile.clone()
+    };
     let slid = Profile {
         layouts: vec![Layout {
             panels: vec![Docked {
@@ -958,6 +1018,8 @@ fn samples() -> Vec<Sample> {
         sample("printed tree", &paper),
         sample("routine profile", &routine),
         sample("delivered tree", &delivered),
+        sample("configuring tree", &everything),
+        sample("rearranged profile", &rearranged),
     ]
 }
 
@@ -969,7 +1031,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 30;
+const PINNED: u32 = 31;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");

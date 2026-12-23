@@ -474,7 +474,7 @@ impl App {
 
     /// Does what is due: what moves the page once nothing touches it, fresh
     /// readings once they are stale, or once the shown clock has turned, how
-    /// long a question has waited, and a checkpoint after a quiet minute.
+    /// long a question has waited, and a checkpoint of the note.
     fn due(&mut self) {
         if self.waits() && self.still() {
             let late = mem::take(&mut self.late);

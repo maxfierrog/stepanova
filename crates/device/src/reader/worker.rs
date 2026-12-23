@@ -120,11 +120,10 @@ fn next(queue: &Receiver<Job>) -> Option<Vec<Job>> {
     ))
 }
 
-/// Renders `jobs`, of `book`, whose key is `key`, and those that follow for
-/// it, with one press,
-/// one at a time, taking in newer requests after each so stale ones are
-/// dropped, until jobs for another volume arrive, which it returns, none
-/// arrive for a while, when it lets the file and its press go, or the app
+/// Renders `jobs`, of `book`, whose key is `key`, and those that follow for it,
+/// with one press, one at a time, taking in newer requests after each so stale
+/// ones are dropped, until jobs for another volume arrive, which it returns,
+/// none arrive for a while, when it lets the file and its press go, or the app
 /// is gone.
 fn serve(
     (book, key): (&Volume, Hash),

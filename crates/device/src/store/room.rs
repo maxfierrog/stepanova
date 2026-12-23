@@ -31,6 +31,7 @@ use crate::os::log::say;
 use crate::ports::Report;
 use crate::store::docs::Loaded;
 use crate::store::docs::Store;
+use crate::store::docs::Why;
 
 /* CONSTANTS */
 
@@ -103,7 +104,7 @@ impl Store {
         if unsaved.entry.is_none() && !self.exists(doc) {
             bail!("There is no document {doc} to save.");
         }
-        self.recall(doc, unsaved.tree.sourced());
+        self.guard(Why::Undo(doc), unsaved.tree.sourced());
         let saved = self.roomy(|store| store.write(doc, &unsaved));
         if let Err(e) = &saved {
             self.hoard(doc, unsaved, e);

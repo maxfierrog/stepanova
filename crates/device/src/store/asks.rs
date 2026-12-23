@@ -22,6 +22,7 @@ use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Named;
+use stepanova_core::glyph::Sourced;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Home;
@@ -37,6 +38,7 @@ use stepanova_core::version::Head;
 use crate::os::clock;
 use crate::os::log::say;
 use crate::store::docs::Store;
+use crate::store::docs::Why;
 
 /* CONSTANTS */
 
@@ -189,12 +191,9 @@ impl Store {
     ) -> Result<()> {
         let names = objects
             .iter()
-            .map(|bytes| Ok(Named::File(self.objects.put(bytes)?)))
-            .collect::<Result<Vec<Named>>>()?;
-        self.holds
-            .entry(ticket)
-            .or_default()
-            .extend(names);
+            .map(|bytes| Ok((None, Named::File(self.objects.put(bytes)?))))
+            .collect::<Result<Vec<Sourced>>>()?;
+        self.guard(Why::Asked(ticket), names);
         Ok(())
     }
 
@@ -217,7 +216,8 @@ impl Store {
         let was = asking.len();
         asking.retain(|kept| !kept.routine() || kept.ticket != ticket);
         if asking.len() != was {
-            self.holds.remove(&ticket);
+            self.guards
+                .remove(&Why::Asked(ticket));
             return self.list(ASKING, &asking);
         }
         let mut cancelling = self.listed(CANCELLING, Hash::parse)?;
@@ -292,11 +292,13 @@ impl Store {
         if back != cancelling {
             self.list(CANCELLING, &back)?;
         }
-        self.holds.retain(|ticket, _| {
-            awaiting
-                .iter()
-                .any(|a| a.ticket == *ticket)
-        });
+        self.guards
+            .retain(|why, _| match why {
+                Why::Asked(ticket) => awaiting
+                    .iter()
+                    .any(|asked| asked.ticket == *ticket),
+                Why::Undo(_) | Why::Buffer | Why::Synced => true,
+            });
         Ok(())
     }
 }

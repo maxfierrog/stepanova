@@ -3,12 +3,12 @@
 //! The device's own state, kept apart from every document: for now, its
 //! settings, among them the model parameters new questions start with. A
 //! profile is replaced whole and never merged. Fields added after the first
-//! schema travel as non-critical extension tags, read with their defaults
-//! when absent, and tags written by a newer build are kept when an older
-//! one rewrites the profile. A setting whose value this build
-//! does not know, which a newer build may write, reads as its default, so
-//! one such value never costs the rest. Arrangements of panels this build
-//! cannot read are kept as they were too, until the person makes others.
+//! schema travel as non-critical extension tags, read with their defaults when
+//! absent, and tags written by a newer build are kept when an older one
+//! rewrites the profile. A setting whose value this build does not know, which
+//! a newer build may write, reads as its default, so one such value never costs
+//! the rest. Arrangements of panels this build cannot read are kept as they
+//! were too, until the person makes others.
 
 use std::collections::BTreeMap;
 

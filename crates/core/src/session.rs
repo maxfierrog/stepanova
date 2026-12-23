@@ -1,16 +1,15 @@
 //! # Session Module
 //!
-//! A conversation with the agent, as a document: a column of turns. A turn
-//! is the user's, written like a page, or the agent's reply. The user's
-//! turn is open while it is being written. Asking it cuts it a little under
-//! its writing, with the model parameters to ask with; a cutoff drawn
-//! across it first takes away what is below. Sending it makes it pending,
-//! under a ticket and naming the version it was sent from; the answer seals
-//! it, with the context the agent saw, and is added below as a reply turn
-//! holding the reply's rich text; without one it is open to writing again.
-//! What each stage of a turn may hold, which moves
-//! between stages there are, and the edits that make them, are decided
-//! here; a document enforces them.
+//! A conversation with the agent, as a document: a column of turns. A turn is
+//! the user's, written like a page, or the agent's reply. The user's turn is
+//! open while it is being written. Asking it cuts it a little under its
+//! writing, with the model parameters to ask with; a cutoff drawn across it
+//! first takes away what is below. Sending it makes it pending, under a ticket
+//! and naming the version it was sent from; the answer seals it, with the
+//! context the agent saw, and is added below as a reply turn holding the
+//! reply's rich text; without one it is open to writing again. What each stage
+//! of a turn may hold, which moves between stages there are, and the edits that
+//! make them, are decided here; a document enforces them.
 
 use std::fmt;
 use std::iter;
@@ -146,10 +145,10 @@ pub struct Params {
     pub tier: Tier,
 }
 
-/// A question awaiting its answer: the turn of session `doc` that asks it,
-/// sent from version `version`, under `ticket`; or, where that is the root,
-/// what a routine asked in it. As a line, it is the four
-/// in that order (session, turn, ticket, version), apart by spaces.
+/// A question awaiting its answer: the turn of session `doc` that asks it, sent
+/// from version `version`, under `ticket`; or, where that is the root, what a
+/// routine asked in it. As a line, it is the four in that order (session, turn,
+/// ticket, version), apart by spaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Asked {
     /// What the answer comes under.

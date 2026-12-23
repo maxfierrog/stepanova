@@ -1,14 +1,13 @@
 //! # Math Module
 //!
-//! Formulas drawn by MathJax, run by Node with the MathJax installed in a
-//! given directory. One Node process draws every formula, one line each
-//! way. What a formula names or defines is
-//! known to those after it in the same text, and forgotten with that.
-//! MathJax measures in ex; a figure is
-//! sized as it would sit in text set at 12 points, where an ex is half an
-//! em. Its SVG is flattened into one path in a plain view box, all a device
-//! needs to draw it. A formula MathJax cannot read is not drawn, nor one
-//! that takes more than [`LIMITS`].
+//! Formulas drawn by MathJax, run by Node with the MathJax installed in a given
+//! directory. One Node process draws every formula, one line each way. What a
+//! formula names or defines is known to those after it in the same text, and
+//! forgotten with that. MathJax measures in ex; a figure is sized as it would
+//! sit in text set at 12 points, where an ex is half an em. Its SVG is
+//! flattened into one path in a plain view box, all a device needs to draw it.
+//! A formula MathJax cannot read is not drawn, nor one that takes more than
+//! [`LIMITS`].
 
 use std::env;
 use std::path::PathBuf;

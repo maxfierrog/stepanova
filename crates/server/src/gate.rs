@@ -753,7 +753,7 @@ mod test {
     #[test]
     fn only_who_holds_the_secret_comes_through() {
         let api = Api::playing(Vec::new(), "Done.");
-        let (_dir, _, gate) = gate(&api, Limits::default());
+        let (_dir, _, gate) = gate(&api, Limits::USUAL);
         let none = ("accept", "*/*");
         let secret = gate.secret().to_owned();
         let body = asking(MODEL);
@@ -778,7 +778,7 @@ mod test {
     #[test]
     fn each_secret_opens_its_own_and_the_file_with_one_is_soon_gone() {
         let api = Api::playing(Vec::new(), "Done.");
-        let (dir, _, gate) = gate(&api, Limits::default());
+        let (dir, _, gate) = gate(&api, Limits::USUAL);
         let none = ("accept", "*/*");
         let body = asking(MODEL);
         let asks = (MESSAGES, gate.key());
@@ -795,7 +795,7 @@ mod test {
     #[test]
     fn a_request_for_what_the_program_was_not_given_goes_no_further() {
         let api = Api::playing(Vec::new(), "Done.");
-        let (_dir, _, gate) = gate(&api, Limits::default());
+        let (_dir, _, gate) = gate(&api, Limits::USUAL);
         let at = (MESSAGES, gate.secret());
         let asked = |name: &str, with: Value| {
             let mut body = asking(MODEL);
@@ -820,7 +820,7 @@ mod test {
     #[test]
     fn the_model_is_asked_with_the_servers_key_and_its_cost_counted() {
         let api = Api::playing(Vec::new(), "Done.");
-        let (_dir, service, gate) = gate(&api, Limits::default());
+        let (_dir, service, gate) = gate(&api, Limits::USUAL);
         let secret = gate.secret().to_owned();
         let at = (MESSAGES, secret.as_str());
         let beta = ("anthropic-beta", "some-beta");
@@ -846,7 +846,7 @@ mod test {
         let api = Api::playing(Vec::new(), "Done.");
         let limits = Limits {
             micros: 1_600,
-            ..Limits::default()
+            ..Limits::USUAL
         };
         let (_dir, _, gate) = gate(&api, limits);
         let secret = gate.secret().to_owned();
@@ -870,7 +870,7 @@ mod test {
     #[test]
     fn the_librarys_tools_speak_the_protocol() {
         let api = Api::playing(Vec::new(), "Done.");
-        let (_dir, _, gate) = gate(&api, Limits::default());
+        let (_dir, _, gate) = gate(&api, Limits::USUAL);
         let call = |body: Value| {
             let at = (TOOLS, gate.key());
             let (status, reply) = sent(&gate, at, ("accept", "*/*"), &body);

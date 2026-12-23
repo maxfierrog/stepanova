@@ -1,23 +1,22 @@
 //! # Session Module
 //!
-//! An AI session on the desk, as in the session design: its turns in a
-//! column of boxes on the ground, all outlined alike, as wide as the screen
-//! where it opens. While a question's box takes writing it reaches well
-//! below the writing, growing a screen at a time, and once sent it closes
-//! just under its writing. The sheet a sent question waits on shows the
-//! grey line naming the model tier and effort asked, and how long ago, over
-//! a progress mark and the step the agent is on. An answer is set on its
-//! sheet as rich text, in the reply typography, its grey line under it; its
-//! formulas and drawings are painted once they are read. What
-//! makes a stroke a cutoff, rather than writing, is decided here too; none
-//! is ever drawn. Everything scales with the view. Each turn is a frame
-//! whose writing is in its own space. Sizes follow the session's width, so
-//! a session looks the same whatever width it was made at. The boxes of
-//! closed turns, a question answered and its answer, never change but for
-//! the answer's highlights, so they are arranged once and kept while their
-//! turns stay closed. The interactive bubbles an answer leaves are boxes of
-//! their own under it, of its turn, laid out anew only when what they are of
-//! changed.
+//! An AI session on the desk, as in the session design: its turns in a column
+//! of boxes on the ground, all outlined alike, as wide as the screen where it
+//! opens. While a question's box takes writing it reaches well below the
+//! writing, growing a screen at a time, and once sent it closes just under its
+//! writing. The sheet a sent question waits on shows the grey line naming the
+//! model tier and effort asked, and how long ago, over a progress mark and the
+//! step the agent is on. An answer is set on its sheet as rich text, in the
+//! reply typography, its grey line under it; its formulas and drawings are
+//! painted once they are read. What makes a stroke a cutoff, rather than
+//! writing, is decided here too; none is ever drawn. Everything scales with the
+//! view. Each turn is a frame whose writing is in its own space. Sizes follow
+//! the session's width, so a session looks the same whatever width it was made
+//! at. The boxes of closed turns, a question answered and its answer, never
+//! change but for the answer's highlights, so they are arranged once and kept
+//! while their turns stay closed. The interactive bubbles an answer leaves are
+//! boxes of their own under it, of its turn, laid out anew only when what they
+//! are of changed.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;

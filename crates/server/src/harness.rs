@@ -195,17 +195,15 @@ struct Said {
 
 /* IMPLEMENTATIONS */
 
-impl Default for Limits {
+impl Limits {
     /// What a question may take unless the server is told otherwise.
-    fn default() -> Self {
-        Self {
-            time: Duration::from_secs(600),
-            micros: 1_000_000,
-            disk: 4 << 30,
-            family: 256,
-            turns: 40,
-        }
-    }
+    pub const USUAL: Limits = Limits {
+        time: Duration::from_secs(600),
+        micros: 1_000_000,
+        disk: 4 << 30,
+        family: 256,
+        turns: 40,
+    };
 }
 
 impl Harness {
@@ -1018,7 +1016,7 @@ pub(crate) mod test {
 
         /// One where nothing confines it, as on a system with no sandbox.
         fn bare(uses: Vec<Use>) -> Option<Trial> {
-            Self::daily(uses, (Limits::default(), Reach::Nothing), None)
+            Self::daily(uses, (Limits::USUAL, Reach::Nothing), None)
         }
 
         fn daily(
@@ -1037,7 +1035,7 @@ pub(crate) mod test {
                 .map(|n| bash(format!("echo {n}")))
                 .collect();
             let api = Api::faltering(uses, "Done.", (4, odd));
-            let how = (Limits::default(), Reach::Confined);
+            let how = (Limits::USUAL, Reach::Confined);
             Self::asking(api, how, None)
         }
 
@@ -1067,7 +1065,7 @@ pub(crate) mod test {
 
         /// One where the model runs `script`, with no limit that matters.
         fn running(script: String) -> Option<Trial> {
-            Self::of(vec![bash(script)], Limits::default())
+            Self::of(vec![bash(script)], Limits::USUAL)
         }
 
         /// What its question ends as.
@@ -1166,7 +1164,7 @@ pub(crate) mod test {
             let parts = json!({ "parts": parts });
             vec![("mcp__library__bubble", parts)]
         };
-        let Some(trial) = Trial::of(uses(), Limits::default()) else {
+        let Some(trial) = Trial::of(uses(), Limits::USUAL) else {
             return;
         };
         set_so(&trial.service, &Profile::default());
@@ -1194,7 +1192,7 @@ pub(crate) mod test {
             0,
             "none for a tablet that would not know what it is"
         );
-        let older = Trial::of(uses(), Limits::default()).unwrap();
+        let older = Trial::of(uses(), Limits::USUAL).unwrap();
         set_so(&older.service, &Profile::default());
         assert!(older.answered().applets.is_empty());
         let results = older.api.results();
@@ -1209,7 +1207,7 @@ pub(crate) mod test {
             ("mcp__library__read", read),
             bash("echo $((6 * 7)) > sum && cat sum".into()),
         ];
-        let Some(trial) = Trial::of(uses, Limits::default()) else {
+        let Some(trial) = Trial::of(uses, Limits::USUAL) else {
             return;
         };
         let book = printed(&["Every river ends."]);
@@ -1331,7 +1329,7 @@ pub(crate) mod test {
         );
         let given = json!({ "file_path": outside[0], "content": "out" });
         let uses = vec![bash(script), ("Write", given)];
-        let Some(trial) = Trial::of(uses, Limits::default()) else {
+        let Some(trial) = Trial::of(uses, Limits::USUAL) else {
             return;
         };
         trial.answered();
@@ -1397,7 +1395,7 @@ pub(crate) mod test {
                     .into(),
             ),
         ];
-        let Some(trial) = Trial::of(uses, Limits::default()) else {
+        let Some(trial) = Trial::of(uses, Limits::USUAL) else {
             return;
         };
         trial.answered();
@@ -1567,7 +1565,7 @@ pub(crate) mod test {
         let uses = vec![bash(
             "ls -A $CLAUDE_CONFIG_DIR/hooked; echo ran".into(),
         )];
-        let Some(trial) = Trial::of(uses, Limits::default()) else {
+        let Some(trial) = Trial::of(uses, Limits::USUAL) else {
             return;
         };
         let work = trial.session().join("work");
@@ -1733,7 +1731,7 @@ pub(crate) mod test {
             .collect();
         let limits = Limits {
             turns: 3,
-            ..Limits::default()
+            ..Limits::USUAL
         };
         let Some(trial) = Trial::of(uses, limits) else {
             return;
@@ -1780,7 +1778,7 @@ pub(crate) mod test {
     fn a_question_that_writes_too_much_fails_and_the_next_does_not() {
         let limits = Limits {
             disk: 40 << 20,
-            ..Limits::default()
+            ..Limits::USUAL
         };
         let script = "dd if=/dev/zero of=big bs=1m count=60; sleep 60";
         let Some(trial) = Trial::of(vec![bash(script.into())], limits) else {
@@ -1799,7 +1797,7 @@ pub(crate) mod test {
     fn a_question_that_starts_too_many_processes_fails() {
         let limits = Limits {
             family: 24,
-            ..Limits::default()
+            ..Limits::USUAL
         };
         let script = "for i in $(seq 30); do sleep 60 & done; wait";
         let Some(trial) = Trial::of(vec![bash(script.into())], limits) else {
@@ -1885,7 +1883,7 @@ pub(crate) mod test {
         let harness = Harness {
             program: "/nowhere/claude".into(),
             claude: Arc::new(claude.unwrap()),
-            limits: Limits::default(),
+            limits: Limits::USUAL,
             version: String::new(),
             reach: Reach::Nothing,
         };
@@ -1896,7 +1894,7 @@ pub(crate) mod test {
     fn a_question_out_of_time_fails_and_says_so() {
         let limits = Limits {
             time: Duration::from_secs(6),
-            ..Limits::default()
+            ..Limits::USUAL
         };
         let uses = vec![bash("sleep 60".into())];
         let Some(trial) = Trial::of(uses, limits) else {
@@ -1914,7 +1912,7 @@ pub(crate) mod test {
             .map(|n| bash(format!("echo {n}")))
             .collect();
         let daily = Some(5_000);
-        let limits = Limits::default();
+        let limits = Limits::USUAL;
         let Some(trial) = Trial::daily(uses, (limits, Reach::Confined), daily)
         else {
             return;

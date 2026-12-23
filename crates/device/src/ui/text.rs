@@ -2,13 +2,12 @@
 //!
 //! Type: Inter for the interface, and Literata, upright and italic, for
 //! reading, at any weight of their variable axes; Literata's optical size
-//! follows the type's size on the panel. A character Literata lacks and
-//! Inter has, such as an arrow or a check mark, is set in Inter in its
-//! place, and one neither has, such as ∈ or ℝ, in Noto Sans Math. Code is
-//! in JetBrains Mono, without its ligatures: `!=` is two characters. All
-//! four are bundled in `stepanova-draw`. Text is
-//! shaped with harfrust and drawn as glyph outlines from skrifa, unhinted,
-//! as paths for tiny-skia to fill.
+//! follows the type's size on the panel. A character Literata lacks and Inter
+//! has, such as an arrow or a check mark, is set in Inter in its place, and one
+//! neither has, such as ∈ or ℝ, in Noto Sans Math. Code is in JetBrains Mono,
+//! without its ligatures: `!=` is two characters. All four are bundled in
+//! `stepanova-draw`. Text is shaped with harfrust and drawn as glyph outlines
+//! from skrifa, unhinted, as paths for tiny-skia to fill.
 
 use harfrust::Buffer;
 use harfrust::Feature;

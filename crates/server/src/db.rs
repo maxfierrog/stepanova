@@ -8,9 +8,8 @@
 //! numbered in the order the server took it and named at random, which devices
 //! read from wherever they left off. A change and its feed row are written as
 //! one step. An entry's change is told twice, as devices from before entries
-//! had versions are told of its card.
-//! Apart from them, what each tier cost, in tokens and in money, is counted by
-//! day, unfed.
+//! had versions are told of its card. Apart from them, what each tier cost, in
+//! tokens and in money, is counted by day, unfed.
 
 use std::path::Path;
 

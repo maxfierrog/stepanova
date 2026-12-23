@@ -1,15 +1,15 @@
 //! # Select Module
 //!
 //! Multiselect in the library: the selection, and the bar of staged toggles
-//! floating at the bottom ("N selected | Hide Lock Tag Unload Delete | Done"). A toggle
-//! shows the desired end state: it starts on only if every selected document
-//! already has that state, selecting more resets the starting state of the
-//! toggles left untouched, and an untouched toggle changes nothing. Tag
-//! opens the card of tags, where each is such a toggle, too. Unload
-//! frees the room a document takes on the tablet, and leaves it in the
-//! library and on the server; turned off, it has the document come back.
-//! Delete removes it from both, and greys out the other toggles while on. Done applies them all at once, and
-//! the floater that follows offers Undo.
+//! floating at the bottom ("N selected | Hide Lock Tag Unload Delete | Done").
+//! A toggle shows the desired end state: it starts on only if every selected
+//! document already has that state, selecting more resets the starting state of
+//! the toggles left untouched, and an untouched toggle changes nothing. Tag
+//! opens the card of tags, where each is such a toggle, too. Unload frees the
+//! room a document takes on the tablet, and leaves it in the library and on the
+//! server; turned off, it has the document come back. Delete removes it from
+//! both, and greys out the other toggles while on. Done applies them all at
+//! once, and the floater that follows offers Undo.
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;

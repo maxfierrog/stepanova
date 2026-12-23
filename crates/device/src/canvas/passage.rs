@@ -84,7 +84,7 @@ impl Sheet {
     /// wanted otherwise by now, and shows the page the person is at. Returns
     /// the area to repaint, all of a `size` screen: as interface while a card
     /// is over the book, so that the card does not flash.
-    pub(super) fn bind(
+    pub(crate) fn bind(
         &mut self,
         edition: Arc<Edition>,
         size: (i32, i32),

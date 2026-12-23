@@ -652,12 +652,11 @@ fn set(
         })
 }
 
-/// Adds `unit`, pieces with no break between them, to the last of `rows`,
-/// which reaches `x`, or to a new row if it is a break or would pass
-/// `room`; a unit wider than the room on its own is added a piece at a
-/// time. A gap that would start a row, or pass the room, is dropped, and
-/// so is an indent left alone on its row.
-/// Returns how far the last row reaches.
+/// Adds `unit`, pieces with no break between them, to the last of `rows`, which
+/// reaches `x`, or to a new row if it is a break or would pass `room`; a unit
+/// wider than the room on its own is added a piece at a time. A gap that would
+/// start a row, or pass the room, is dropped, and so is an indent left alone on
+/// its row. Returns how far the last row reaches.
 fn add<'a>(
     rows: &mut Vec<Vec<&'a Piece>>,
     unit: &'a [Piece],

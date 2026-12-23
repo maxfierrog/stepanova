@@ -749,14 +749,13 @@ impl Mirror {
         self.linked(wanted.stamps, haul)
     }
 
-    /// Takes back every question the store lists to take back, then asks
-    /// every other question it lists, as [`Mirror::asked`] does: those
-    /// `pace` says are due. Before one is asked the first time, all the
-    /// store owes the server is sent, for the agent to read what was last
-    /// written, and it is not asked if it was taken back by then. What fails
-    /// is logged and tried again when due;
-    /// a question the server refuses for good is reported failed, saying
-    /// why.
+    /// Takes back every question the store lists to take back, then asks every
+    /// other question it lists, as [`Mirror::asked`] does: those `pace` says
+    /// are due. Before one is asked the first time, all the store owes the
+    /// server is sent, for the agent to read what was last written, and it is
+    /// not asked if it was taken back by then. What fails is logged and tried
+    /// again when due; a question the server refuses for good is reported
+    /// failed, saying why.
     fn questions(&self, pace: &mut Pace, left: &mut Left) -> Result<()> {
         let list = || {
             let why = "The store cannot list its questions.";
@@ -819,18 +818,17 @@ impl Mirror {
         }
     }
 
-    /// Puts question `asked` to the server, from the version it was sent
-    /// from, once the server holds that version (asked as the server
-    /// alone knows it, whatever history the device keeps), reporting
-    /// whether it does yet and pushing its session again while it does
-    /// not, and reports its answer, its figures stored
-    /// first, once the job is no longer running. Until then the question
-    /// waits, asked again when due; so does an answer whose figures could
-    /// not be held, which is paid for and fetched again rather than given
-    /// up. The server is told what changed here that it could not be sent.
-    /// Once it is answered, what the agent added meanwhile is pulled next.
-    /// Returns whether it is working on the question. What a routine asked
-    /// was never sent from here.
+    /// Puts question `asked` to the server, from the version it was sent from,
+    /// once the server holds that version (asked as the server alone knows it,
+    /// whatever history the device keeps), reporting whether it does yet and
+    /// pushing its session again while it does not, and reports its answer, its
+    /// figures stored first, once the job is no longer running. Until then the
+    /// question waits, asked again when due; so does an answer whose figures
+    /// could not be held, which is paid for and fetched again rather than given
+    /// up. The server is told what changed here that it could not be sent. Once
+    /// it is answered, what the agent added meanwhile is pulled next. Returns
+    /// whether it is working on the question. What a routine asked was never
+    /// sent from here.
     fn asked(&self, asked: Asked) -> Result<bool> {
         if !asked.routine() && !self.backed(asked)? {
             return Ok(false);
@@ -939,9 +937,8 @@ impl Mirror {
             ..Acked::default()
         };
         let sent = self.send((doc, &outbox), &mut acked);
-        acked.heard = self.remote.heard();
-        self.keep(move |store| store.pushed(doc, acked));
-        sent
+        let kept = self.believe(move |store| store.pushed(doc, acked));
+        sent.and_then(|more| kept.map(|()| more))
     }
 
     /// Sends the objects the server lacks, then commits the latest
@@ -1092,13 +1089,7 @@ impl Mirror {
             self.filed(doc, filed);
             return Ok(true);
         }
-        let heard = self
-            .remote
-            .heard()
-            .ok_or_else(|| anyhow!("The server did not say when."))?;
-        self.need(UNKEPT, move |store| {
-            store.entered(doc, (to, heard))
-        })?;
+        self.believe(move |store| store.entered(doc, to))?;
         Ok(true)
     }
 
@@ -1261,10 +1252,7 @@ impl Mirror {
         if done != Shift::Done {
             bail!("The server holds others: {done:?}.");
         }
-        if let Some(heard) = self.remote.heard() {
-            self.keep(move |store| store.shifted(parcel.head, heard));
-        }
-        Ok(())
+        self.believe(move |store| store.shifted(parcel.head))
     }
 
     /// What a push of how the tablet is set carries, if anything.
@@ -1294,9 +1282,7 @@ impl Mirror {
             say!("sync: {doc} was written elsewhere, and comes back");
             return self.need(UNKEPT, move |store| store.regret(doc));
         }
-        let heard = self.remote.heard();
-        self.keep(move |store| store.forget(doc, heard));
-        Ok(())
+        self.believe(move |store| store.forget(doc))
     }
 
     /// The server's news after item `read`, or all of it, and its last item.
@@ -1400,19 +1386,22 @@ impl Mirror {
     }
 
     /// Does, in the middle of a pull, what a person waits for: sends what
-    /// changed, if the app asked for that since the pass began, fetches the
-    /// documents the store wants back, and asks the questions due. What `rest`
-    /// has of a document goes in before it is pushed: after, it would be older
-    /// than what the server then holds, and undo a change just sent.
+    /// changed and fetches the documents the store wants back, if the app asked
+    /// for that since it was last looked, and asks the questions due. What
+    /// `rest` has of a document goes in before it is pushed: after, it would be
+    /// older than what the server then holds, and undo a change just sent.
     fn aside(
         &self,
         rest: &mut Rest,
         pace: &mut Pace,
         left: &mut Left,
     ) -> Result<()> {
-        let docs = match self.called() {
-            true => self.need(UNREAD, |store| Ok(store.pushes()))?,
-            false => Vec::new(),
+        let called = self.called();
+        let docs = match called {
+            Some(Command::Sync) => {
+                self.need(UNREAD, |store| Ok(store.pushes()))?
+            },
+            Some(Command::Look) | None => Vec::new(),
         };
         docs.into_iter()
             .try_for_each(|doc| {
@@ -1420,23 +1409,24 @@ impl Mirror {
                 known.map_or(Ok(()), |known| self.admit(known, rest, left))?;
                 self.settle(Owed::Doc(doc), left)
             })?;
-        self.fetches(left)?;
+        if called.is_some() {
+            self.fetches(left)?;
+        }
         tolerate(self.questions(pace, left), "questions").map(drop)
     }
 
-    /// Whether the app asked for all to be synced since it was last looked
-    /// whether it did: the next pass does so too.
-    fn called(&self) -> bool {
+    /// What the app asked for since it was last looked what it did. If that
+    /// is for all to be synced, the next pass does so too.
+    fn called(&self) -> Option<Command> {
         let asked = self
             .inbox
             .iter()
             .flat_map(Receiver::try_iter)
             .max();
-        let called = asked == Some(Command::Sync);
-        if called {
+        if asked == Some(Command::Sync) {
             self.late.set(Command::Sync);
         }
-        called
+        asked
     }
 
     /// Takes `doc` as deleted elsewhere, if the server still lacks it: it
@@ -1876,6 +1866,24 @@ impl Mirror {
     ) -> Result<T> {
         self.ask(act)?
             .ok_or_else(|| anyhow!(why))
+    }
+
+    /// Has the store do `act`, which records what the server just took, once
+    /// it knows the last item of the server's news by then. By that item a
+    /// server put back to an earlier state is noticed: it may not hold what
+    /// it took. While none is known, as of a server that never had any,
+    /// each pass compares everything.
+    fn believe(
+        &self,
+        act: impl Fn(&mut Store) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let heard = self.remote.heard();
+        self.need(UNKEPT, move |store| {
+            heard
+                .into_iter()
+                .try_for_each(|heard| store.hear(heard))?;
+            act(store)
+        })
     }
 
     /// Has the store do `act`, unless a sync thread has started since this
@@ -2666,7 +2674,7 @@ mod test {
             let draft = store
                 .draft(doc)?
                 .expect("something to send");
-            store.entered(doc, (draft.to, TOLD))
+            store.entered(doc, draft.to)
         })
         .expect("room for it");
     }
@@ -4123,7 +4131,6 @@ mod test {
         tasks.send(Task::Epoch(1)).unwrap();
         let acked = |epoch| {
             let acked = Acked {
-                heard: Some(TOLD),
                 mints: 1,
                 ..Acked::default()
             };
@@ -4236,7 +4243,6 @@ mod test {
         let mirror = mirrored(&base, &tasks, device);
         passed(&mirror, Command::Sync).unwrap();
         let acked = Acked {
-            heard: Some(NewsID::new([1; 16])),
             mints: 1,
             ..Acked::default()
         };
@@ -4541,6 +4547,39 @@ mod test {
         );
         let late = mirror.late.take();
         assert_eq!(late, Command::Sync, "the rest, for the next");
+    }
+
+    #[test]
+    fn a_document_opened_during_a_pull_comes_before_its_end() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (mut mirror, heard) = hearing(&base, &tasks, device);
+        let (doc, _) = written(&tasks, "Away", letter(1));
+        passed(&mirror, Command::Sync).unwrap();
+        unloaded(&tasks, doc);
+        tasks
+            .send(Task::Want { wanted: true, doc })
+            .unwrap();
+        let (commands, inbox) = channel();
+        mirror.inbox = Some(inbox);
+        let came = || {
+            heard.try_iter().for_each(drop);
+            let news = Items::from(fed(&service));
+            let mut left = Left::default();
+            mirror
+                .changed(news, &mut Pace::default(), &mut left)
+                .unwrap();
+            heard.try_iter().any(
+                |told| matches!(told, Report::Landed(at, Ok(())) if at == doc),
+            )
+        };
+        assert!(!came(), "nobody asked");
+        commands
+            .send(Command::Look)
+            .unwrap();
+        assert!(came(), "the app did");
+        load(&tasks, doc);
     }
 
     #[test]

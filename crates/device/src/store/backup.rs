@@ -41,6 +41,7 @@ use crate::import::Facts;
 use crate::os::clock::stamp;
 use crate::os::log::say;
 use crate::store::docs::Store;
+use crate::store::docs::Why;
 use crate::store::elsewhere::described;
 use crate::store::entries::Theirs;
 use crate::store::entries::held;
@@ -94,11 +95,10 @@ pub(crate) struct Trail {
     pub(crate) read: Option<NewsID>,
 }
 
-/// What the server took of a push: its new head, how many of the document's
-/// versions it now holds, in all, and the last item of its news once it did.
+/// What the server took of a push: its new head, and how many of the
+/// document's versions it now holds, in all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Acked {
-    pub(crate) heard: Option<NewsID>,
     pub(crate) head: Option<Hash>,
     pub(crate) mints: u32,
 }
@@ -265,8 +265,8 @@ impl Store {
         }
     }
 
-    /// The server the library backs up to, if one is set.
-    /// A bond that cannot be read fails, rather than read as never paired.
+    /// The server the library backs up to, if one is set. A bond that cannot be
+    /// read fails, rather than read as never paired.
     pub(crate) fn bond(&self) -> Result<Option<Bond>> {
         let path = self.root.join(BOND);
         match fs::read_to_string(&path) {
@@ -418,8 +418,7 @@ impl Store {
         objects
             .iter()
             .try_for_each(|(hash, kept)| {
-                self.promised
-                    .push((None, Named::File(*hash)));
+                self.guard(Why::Synced, [(None, Named::File(*hash))]);
                 self.roomy(|store| match kept {
                     Kept::Staged(staged) => {
                         Ok(store.objects.adopt(hash, staged)?)
@@ -501,16 +500,8 @@ impl Store {
         Ok(Some(meta))
     }
 
-    /// Records that the server, whose news then ended with item `heard`, if
-    /// it has any, took the deletion of `doc`.
-    pub(crate) fn forget(
-        &self,
-        doc: DocID,
-        heard: Option<NewsID>,
-    ) -> Result<()> {
-        heard
-            .into_iter()
-            .try_for_each(|heard| self.hear(heard))?;
+    /// Records that the server took the deletion of `doc`.
+    pub(crate) fn forget(&self, doc: DocID) -> Result<()> {
         self.deleting(doc, None)
     }
 
@@ -608,18 +599,17 @@ impl Store {
         self.file(doc, &meta)
     }
 
-    /// What a push of `doc` carries besides its entry: the base the server
-    /// last acknowledged and the latest checkpoint, the versions it has yet
-    /// to take, and every object the server may need for them: the
-    /// checkpoints back to the base, as far as they are kept, and the
-    /// latest and every unsent version's checkpoint, tree, and the files
-    /// that tree names, but for a version whose checkpoint is not here. Of a
-    /// document whose content is on the server
-    /// alone, only the entry, and the checkpoint it took, in case it no
-    /// longer lists it. Nothing if the server has everything, or if
-    /// it is not known to hold that content, as after it changed; nor if
-    /// there is no such document, as once it is deleted. Sweeps leave all of
-    /// it alone until that is recorded, or another document seen to.
+    /// What a push of `doc` carries besides its entry: the base the server last
+    /// acknowledged and the latest checkpoint, the versions it has yet to take,
+    /// and every object the server may need for them: the checkpoints back to
+    /// the base, as far as they are kept, and the latest and every unsent
+    /// version's checkpoint, tree, and the files that tree names, but for a
+    /// version whose checkpoint is not here. Of a document whose content is on
+    /// the server alone, only the entry, and the checkpoint it took, in case it
+    /// no longer lists it. Nothing if the server has everything, or if it is
+    /// not known to hold that content, as after it changed; nor if there is no
+    /// such document, as once it is deleted. Sweeps leave all of it alone until
+    /// that is recorded, or another document seen to.
     pub(crate) fn outbox(&mut self, doc: DocID) -> Result<Option<Outbox>> {
         if !self.exists(doc) {
             return Ok(None);
@@ -660,10 +650,13 @@ impl Store {
         }
         hashes.sort();
         hashes.dedup();
-        self.promised = hashes
-            .iter()
-            .map(|hash| (None, Named::File(*hash)))
-            .collect();
+        self.guards.remove(&Why::Synced);
+        self.guard(
+            Why::Synced,
+            hashes
+                .iter()
+                .map(|hash| (None, Named::File(*hash))),
+        );
         Ok(Some(Outbox {
             base: refs.base,
             sent: sent as u32,
@@ -737,15 +730,9 @@ impl Store {
     }
 
     /// Records what the server took of a push of `doc`: its new base, and
-    /// the versions it now holds, once it has its entry; or nothing, for all
-    /// of it to be pushed again, if it named no item of its news to know it
-    /// by.
+    /// the versions it now holds, once it has its entry.
     pub(crate) fn pushed(&mut self, doc: DocID, acked: Acked) -> Result<()> {
-        self.promised.clear();
-        let Some(heard) = acked.heard else {
-            return Ok(());
-        };
-        self.hear(heard)?;
+        self.guards.remove(&Why::Synced);
         if let Some(head) = acked.head {
             let refs = self.refs(doc)?;
             self.point(doc, &refs.based(Some(head)))?;

@@ -159,14 +159,14 @@ struct Pair {
     far: Far,
 }
 
-/// Two tablets and a server that live through whatever `dice` bring, and
-/// what is known of them: what each file written took the place of, on the
-/// tablet it was written, and each title a document was given another
-/// over, but for those given while a tablet was adrift, not having synced
-/// since it or the server was put back, as then nothing says which is
-/// newer, and for those of a document then deleted; the files that need not be kept,
-/// deleted by someone who had seen them or lost with an earlier state put
-/// back; and what was done, to tell by if anything fails.
+/// Two tablets and a server that live through whatever `dice` bring, and what
+/// is known of them: what each file written took the place of, on the tablet it
+/// was written, and each title a document was given another over, but for those
+/// given while a tablet was adrift, not having synced since it or the server
+/// was put back, as then nothing says which is newer, and for those of a
+/// document then deleted; the files that need not be kept, deleted by someone
+/// who had seen them or lost with an earlier state put back; and what was done,
+/// to tell by if anything fails.
 struct World {
     titles: HashSet<(DocID, String)>,
     adrift: BTreeSet<usize>,

@@ -898,7 +898,7 @@ fn listed<'a>(panel: &Panel, state: &State<'_>) -> Vec<Slot<'a>> {
     let items = panel.items.iter().copied();
     let Some(editing) = state.editing else {
         return items
-            .filter(|item| item.fits(state))
+            .filter(|item| item.suits(state.root))
             .map(Slot::Item)
             .collect();
     };
@@ -1261,11 +1261,6 @@ impl Item {
     /// Whether a document of kind `root` can use the item.
     fn suits(self, root: Root) -> bool {
         self.listed().kinds.contains(&root)
-    }
-
-    /// Whether the note on view can use the item.
-    fn fits(self, state: &State<'_>) -> bool {
-        self.suits(state.root)
     }
 
     /// What a tap on the item is, on a panel on `edge`.

@@ -577,8 +577,8 @@ impl Service {
 
     /// Sets the `fields` of `doc`'s card to those of `card`, as devices from
     /// before entries had versions ask, by a version of the server's own. A
-    /// document needs a head first; a card that changes nothing is acknowledged as
-    /// it stands.
+    /// document needs a head first; a card that changes nothing is acknowledged
+    /// as it stands.
     fn card(
         &self,
         db: &mut Db,

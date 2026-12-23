@@ -293,8 +293,7 @@ impl App {
     ) -> Self {
         let shelf = Shelf::new(catalog).paged(profile.pages.clone());
         let mut desk = Desk::new(profile.settings.asks);
-        desk.letter(profile.settings.answers);
-        desk.hand(profile.settings.hand);
+        desk.suit(&profile.settings);
         Self {
             ports,
             felt: Facing::Up,
@@ -518,7 +517,9 @@ impl App {
         self.clear();
         self.quick = false;
         self.loosen();
-        self.desk.checkpoint(&self.ports);
+        self.desk
+            .sheet
+            .checkpoint(&self.ports);
         self.ports.snapshot();
         self.ports.flush();
         light::set(0.0);
@@ -729,13 +730,16 @@ impl App {
                 None
             },
             Report::Rendered(done) => {
-                let shown = self.desk.accept(done);
+                let shown = self.desk.sheet.accept(done);
                 let quiet = |(area, _)| (area, Class::Ui);
                 let shown = if self.quick { shown.map(quiet) } else { shown };
                 shown.filter(|_| self.view == View::Note)
             },
             Report::Set(edition) => {
-                let shown = self.desk.bind(edition, self.size);
+                let shown = self
+                    .desk
+                    .sheet
+                    .bind(edition, self.size);
                 shown.filter(|_| self.view == View::Note)
             },
             Report::Filed(doc, meta) => {
@@ -853,9 +857,36 @@ impl App {
                 .awaited
                 .as_ref()
                 .is_some_and(|awaited| awaited.waits(*doc)),
-            Report::Answered(asked, _) => self.desk.holds(asked.doc),
+            Report::Answered(asked, _) => self.desk.sheet.holds(asked.doc),
             Report::Set(_) => self.view == View::Note,
-            _ => false,
+            // What the person does is done at once.
+            Report::Snap { .. }
+            | Report::Stroke(..)
+            | Report::Input(_)
+            | Report::Erase(_)
+            | Report::Place(_)
+            | Report::Down(_)
+            | Report::Tap(_)
+            | Report::Erased
+            | Report::Placed => false,
+            // What only fills in what is on view, or says how things stand.
+            Report::Landed(_, Err(_))
+            | Report::Rendered(_)
+            | Report::Backing(..)
+            | Report::Queried(..)
+            | Report::Synced(..)
+            | Report::Saving(..)
+            | Report::Doing(..)
+            | Report::Stuck(..)
+            | Report::Filed(..)
+            | Report::Older(..)
+            | Report::Zoned(_)
+            | Report::Wifi(..)
+            | Report::Link(_)
+            | Report::Gone(_)
+            | Report::Versioned
+            | Report::Rested
+            | Report::Quit => false,
         }
     }
 
@@ -914,7 +945,7 @@ impl App {
     /// changed, journaled and checkpointed, and the desk told why it
     /// failed, if it did.
     fn answered(&mut self, asked: &Asked, state: JobState) -> Damage {
-        if self.desk.holds(asked.doc) {
+        if self.desk.sheet.holds(asked.doc) {
             let damage =
                 self.desk
                     .answered(asked, state, &self.ports, self.size);
@@ -1242,6 +1273,7 @@ impl App {
             },
             (View::Note, _) => {
                 self.desk
+                    .sheet
                     .drag(to.y - from.y, self.size);
                 None
             },
@@ -1422,6 +1454,7 @@ impl App {
         let moved = self.pages()
             && self
                 .desk
+                .sheet
                 .pinch(from, to, self.size);
         if !moved {
             self.clear();
@@ -1436,6 +1469,7 @@ impl App {
     fn landing(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
         let (area, cue) = self
             .desk
+            .sheet
             .landing(from, to, self.size)
             .filter(|_| self.pages())?;
         self.outline(vec![area], cue);
@@ -1610,9 +1644,7 @@ impl App {
             self.seek = Instant::now();
         }
         self.readings.now = clock::now();
-        self.desk.hand(now.hand);
-        self.desk.letter(now.answers);
-        self.desk.ask(now.asks);
+        self.desk.suit(&now);
         if (now.thumbs, now.answers) != (then.thumbs, then.answers) {
             self.shelf.redraw();
         }
@@ -1908,7 +1940,7 @@ impl App {
         self.outlined = false;
         self.loosen();
         self.ports.show(Cmd::Turn(turn));
-        self.desk.widen(wide);
+        self.desk.sheet.widen(wide);
         Some((self.area(), Class::Page))
     }
 
@@ -2136,10 +2168,10 @@ impl App {
         self.go(View::Note)
     }
 
-    /// Goes to `to`: opens its document unless it is open, shows the
-    /// version it names, if any, read-only, and brings its region into
-    /// view; or says that it does not read. If that version is no longer there to read, it is the working
-    /// copy that shows; and if the document's content is on the server
+    /// Goes to `to`: opens its document unless it is open, shows the version it
+    /// names, if any, read-only, and brings its region into view; or says that
+    /// it does not read. If that version is no longer there to read, it is the
+    /// working copy that shows; and if the document's content is on the server
     /// alone, the reader stays where they are until it has come back.
     fn open(&mut self, to: Location) -> Damage {
         self.awaited = None;
@@ -2167,7 +2199,9 @@ impl App {
         self.desk
             .recall(version, self.size);
         if let Some(part) = &to.part {
-            self.desk.bring(part, self.size);
+            self.desk
+                .sheet
+                .bring(part, self.size);
         }
         if late && let Some(meta) = self.shelf.filed(to.doc) {
             self.awaited = Some(Awaited::late(to, &meta.title));
@@ -2277,7 +2311,9 @@ impl App {
             .ghost(origin, version, pages);
         let damage = self.go(View::Note);
         if let Some(part) = &Location::from(origin).part {
-            self.desk.bring(part, self.size);
+            self.desk
+                .sheet
+                .bring(part, self.size);
         }
         damage
     }
@@ -2312,6 +2348,7 @@ impl App {
             .desk
             .open(doc, meta, loaded, paper, width, open);
         self.desk
+            .sheet
             .arrive(self.shelf.arrivals(doc));
         let changes = vec![
             Change::Opened(meta.opened),
@@ -2404,9 +2441,9 @@ impl App {
         }
         damage.extend(self.desk.arrange());
         if self.shown() {
-            damage.extend(self.desk.beat(self.area()));
+            damage.extend(self.desk.sheet.beat(self.area()));
         }
-        self.desk.save(&self.ports);
+        self.desk.sheet.save(&self.ports);
         if self.view == View::Note {
             self.wear();
         }
@@ -2427,6 +2464,7 @@ impl App {
     fn frame(&mut self, content: Vec<(Area, Class)>) {
         if self.view == View::Note {
             self.desk
+                .sheet
                 .prepare(self.area(), &self.ports);
         }
         self.arm();
@@ -2552,7 +2590,7 @@ impl App {
     fn strip(&self, area: Area, class: Class) -> Strip {
         let mut strip = Strip::new(area, class);
         if self.view == View::Note && !self.covered() {
-            self.desk.paint(&mut strip);
+            self.desk.sheet.paint(&mut strip);
         }
         strip.draw(&self.scene);
         strip
@@ -4552,6 +4590,7 @@ mod test {
         app.desk
             .open(id, meta, loaded, paper, 1620, Open::First);
         app.desk
+            .sheet
             .prepare(app.area(), &app.ports);
         let job: Job = queue.recv().unwrap();
         let rendered = || {
@@ -4598,7 +4637,7 @@ mod test {
         app.follow(Outcome::Open(book.into(), Some(Box::new(meta))));
         app.frame(Vec::new());
         set(&mut app);
-        let pages = app.desk.paged().unwrap();
+        let pages = app.desk.sheet.paging().unwrap();
         assert!(pages.0 == 1 && pages.1 > 5, "{pages:?}");
         tap(&mut app, panels::Id::Paging(Paging::Next));
         tap(&mut app, panels::Id::Paging(Paging::Next));
@@ -4606,7 +4645,7 @@ mod test {
         let last = typography::Id::Turn(Dial::Size, 7);
         tap(&mut app, last);
         set(&mut app);
-        let (at, of) = app.desk.paged().unwrap();
+        let (at, of) = app.desk.sheet.paging().unwrap();
         assert!(
             at > 3 && of > 2 * pages.1,
             "further on: {at} of {of}"
@@ -4632,12 +4671,18 @@ mod test {
         tap(&mut app, back);
         set(&mut app);
         assert_eq!(app.desk.doc(), Some(book));
-        assert_eq!(app.desk.paged().map(|(_, of)| of), Some(of));
+        assert_eq!(
+            app.desk
+                .sheet
+                .paging()
+                .map(|(_, of)| of),
+            Some(of)
+        );
         forward(&app);
         tap(&mut app, panels::Id::Type);
         tap(&mut app, typography::Id::Turn(Dial::Size, 0));
         set(&mut app);
-        let (_, fewer) = app.desk.paged().unwrap();
+        let (_, fewer) = app.desk.sheet.paging().unwrap();
         assert!(
             fewer < pages.1,
             "though the link's version is older"
@@ -5632,7 +5677,7 @@ mod test {
                 .kids(GlyphID::ROOT)
                 .to_vec()
         };
-        let page = |app: &App| app.desk.last().page.unwrap();
+        let page = |app: &App| app.desk.sheet.last().page.unwrap();
         let report = ran(&app, doc, b"sunday");
         assert!(awaits(&app, &dir).contains(&doc.to_string()));
         let Report::Answered(asked, state) = report else {
@@ -5665,7 +5710,7 @@ mod test {
             .sp(Point::new(0, 0));
         let ink = line(200).moved(corner);
         act(&mut app, Report::Stroke(9, ink));
-        let before = app.desk.last();
+        let before = app.desk.sheet.last();
         let report = ran(&app, doc, b"tuesday");
         act(&mut app, report);
         assert_eq!(turns(&app).len(), 5, "not under the pen");
@@ -5675,7 +5720,7 @@ mod test {
             panic!("one answer more, above it");
         };
         assert_eq!((was, is), (monday, open));
-        let after = app.desk.last();
+        let after = app.desk.sheet.last();
         assert_eq!(
             after.origin, before.origin,
             "the ink did not move"
@@ -5732,7 +5777,7 @@ mod test {
         assert_eq!(awaits(&app, &dir), "", "there is none to come");
         app.open(doc.into());
         assert_eq!(
-            app.desk.last().page,
+            app.desk.sheet.last().page,
             Some(0),
             "it opens at the answer"
         );
@@ -6166,7 +6211,9 @@ mod test {
                     fs::set_permissions(f, Permissions::from_mode(m)).unwrap();
                 })
         };
-        app.desk.checkpoint(&app.ports);
+        app.desk
+            .sheet
+            .checkpoint(&app.ports);
         app.ports.flush();
         mode(0o555);
         act(&mut app, Report::Stroke(2, line(700)));
@@ -6185,7 +6232,9 @@ mod test {
         app.after = Some(After::Shutdown);
         assert!(!app.stays(), "the second");
         mode(0o755);
-        app.desk.checkpoint(&app.ports);
+        app.desk
+            .sheet
+            .checkpoint(&app.ports);
         app.ports.flush();
         heard
             .try_iter()

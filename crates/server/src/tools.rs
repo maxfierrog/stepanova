@@ -2,16 +2,14 @@
 //!
 //! What the agent can do with the library, as tools of the Model Context
 //! Protocol, which the program that answers speaks: JSON-RPC, a request
-//! answered by a reply. It lists and searches the library, reads documents
-//! and follows their links, reads the web, files books, fills in what the
-//! library says of the works it holds, draws templates, and tells how the
-//! server stands. With
-//! one, the agent names the step it is on, for the device to show; until it
-//! does, each tool says in a few words what it is doing. None deletes or
-//! unpairs anything, nor changes what a document says. A file it
-//! takes from the session's folder is one lying in the folder itself, never
-//! a link to elsewhere: what runs there is not trusted to say where a name
-//! leads.
+//! answered by a reply. It lists and searches the library, reads documents and
+//! follows their links, reads the web, files books, fills in what the library
+//! says of the works it holds, draws templates, and tells how the server
+//! stands. With one, the agent names the step it is on, for the device to show;
+//! until it does, each tool says in a few words what it is doing. None deletes
+//! or unpairs anything, nor changes what a document says. A file it takes from
+//! the session's folder is one lying in the folder itself, never a link to
+//! elsewhere: what runs there is not trusted to say where a name leads.
 
 use std::fs;
 use std::fs::File;

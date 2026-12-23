@@ -348,13 +348,12 @@ fn along(
 
 impl Pages {
     /// Asks for page `page`'s part within the second of `frames`, unless a
-    /// raster covers its part within the first, or a request does and the
-    /// page is not `shown` on screen or was when asked: a page asked ahead
-    /// and on screen now is asked again, once, which puts it before any
-    /// newer request. Coverage is at
-    /// the sub-pixel shift the view puts the page at: a page kept from
-    /// before a turn or a pan is rendered again where the shift changed, so
-    /// its pixels stay where the ink on it lands.
+    /// raster covers its part within the first, or a request does and the page
+    /// is not `shown` on screen or was when asked: a page asked ahead and on
+    /// screen now is asked again, once, which puts it before any newer request.
+    /// Coverage is at the sub-pixel shift the view puts the page at: a page
+    /// kept from before a turn or a pan is rendered again where the shift
+    /// changed, so its pixels stay where the ink on it lands.
     fn ask(
         &mut self,
         view: &Viewport,

@@ -1,16 +1,15 @@
 //! # Wire Module
 //!
-//! What the device and the server say to each other, each message one
-//! sealed envelope. Every exchange starts with a hello in each direction:
-//! the range of protocols each speaks, so neither ever sends what the other
-//! cannot read.
+//! What the device and the server say to each other, each message one sealed
+//! envelope. Every exchange starts with a hello in each direction: the range of
+//! protocols each speaks, so neither ever sends what the other cannot read.
 //! Objects travel apart, on a raw route of their own. A device offers the
 //! hashes of what it would send and is told which are missing; it commits a
-//! document's head by compare-and-swap against the head it last saw, which
-//! a retry gets the same answer to; and it reads the server's news, what
-//! changed there, from after the item it read last. A document's card travels
-//! apart from its heads, field by field, and its versions one at a time.
-//! Every write is idempotent. A server is reached at an [`Address`].
+//! document's head by compare-and-swap against the head it last saw, which a
+//! retry gets the same answer to; and it reads the server's news, what changed
+//! there, from after the item it read last. A document's card travels apart
+//! from its heads, field by field, and its versions one at a time. Every write
+//! is idempotent. A server is reached at an [`Address`].
 //!
 //! Every write of a [`Line`] says what it replaces, and is one of three: the
 //! line is where it says, and moves; or it moved already, and that is all
@@ -744,11 +743,10 @@ impl Decode for Again {
 }
 
 impl Request {
-    /// The oldest protocol that has this request: one newer than the
-    /// protocol both sides agreed on is never sent.
-    /// Every request is listed: one added later must say which protocol
-    /// brought it, or a device would send it to a server that answers it
-    /// as a malformed message.
+    /// The oldest protocol that has this request: one newer than the protocol
+    /// both sides agreed on is never sent. Every request is listed: one added
+    /// later must say which protocol brought it, or a device would send it to a
+    /// server that answers it as a malformed message.
     pub fn since(&self) -> u16 {
         match self {
             Request::Commit { .. }

@@ -90,13 +90,12 @@ pub enum Home {
 
 /* API STRUCTURES */
 
-/// A document's catalog entry. The flags, the count, the last screen,
-/// the versions and the links travel as non-critical extension tags:
-/// entries written before them read as an unflagged, unversioned note
-/// without links, a tag this build
-/// cannot read counts as absent, and tags from newer builds are kept as
-/// they were. Versions this build cannot read are kept too, never lost to
-/// a rewrite.
+/// A document's catalog entry. The flags, the count, the last screen, the
+/// versions and the links travel as non-critical extension tags: entries
+/// written before them read as an unflagged, unversioned note without links, a
+/// tag this build cannot read counts as absent, and tags from newer builds are
+/// kept as they were. Versions this build cannot read are kept too, never lost
+/// to a rewrite.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meta {
     /// When it was created.

@@ -21,7 +21,6 @@ use stepanova_core::codec::open;
 use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Sourced;
 use stepanova_core::hash::Hash;
-use stepanova_core::hash::NewsID;
 use stepanova_core::objects::replace;
 use stepanova_core::profile::Profile;
 use stepanova_core::version;
@@ -125,10 +124,8 @@ impl Store {
         }))
     }
 
-    /// Records that the server, whose news then ended with item `heard`,
-    /// took the versions up to `head`.
-    pub(crate) fn shifted(&mut self, head: Hash, heard: NewsID) -> Result<()> {
-        self.hear(heard)?;
+    /// Records that the server took the versions up to `head`.
+    pub(crate) fn shifted(&mut self, head: Hash) -> Result<()> {
         let Some(refs) = self.config()? else {
             return Ok(());
         };
@@ -453,17 +450,13 @@ mod test {
         assert_eq!((parcel.base, parcel.head), (None, second));
         assert!(parcel.hashes.contains(&first));
         assert_eq!(parcel.hashes.len(), 4, "each and what it says");
-        store
-            .shifted(first, NewsID::new([1; 16]))
-            .unwrap();
+        store.shifted(first).unwrap();
         let parcel = store.parcel().unwrap().unwrap();
         assert_eq!(
             (parcel.base, parcel.hashes.len()),
             (Some(first), 2)
         );
-        store
-            .shifted(second, NewsID::new([2; 16]))
-            .unwrap();
+        store.shifted(second).unwrap();
         assert_eq!(store.parcel().unwrap(), None);
         store.unshifted().unwrap();
         let all = store.parcel().unwrap().unwrap();
@@ -484,9 +477,7 @@ mod test {
             "the server has none"
         );
         let last = *heads.last().unwrap();
-        store
-            .shifted(last, NewsID::new([1; 16]))
-            .unwrap();
+        store.shifted(last).unwrap();
         swept(&mut store);
         let latest: Vec<u16> = (6..=many).rev().collect();
         assert_eq!(told(&store), latest);

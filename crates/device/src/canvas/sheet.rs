@@ -139,7 +139,7 @@ pub(super) enum Card {
 /// what known of what its interactive bubbles are of, a session's turns were
 /// last arranged with, and what of it is on view.
 #[derive(Default)]
-pub(super) struct Sheet {
+pub(crate) struct Sheet {
     pub(super) arrivals: Vec<Arrival>,
     pub(super) chosen: Option<Selection>,
     pub(super) regions: Vec<Region>,
@@ -208,7 +208,7 @@ struct Ground {
 impl Sheet {
     /// Fetches the images the note on view's rasters show and it lacks, and
     /// asks for the pages the open PDF shows in `frame` and is missing.
-    pub(super) fn prepare(&mut self, frame: Area, ports: &Ports) {
+    pub(crate) fn prepare(&mut self, frame: Area, ports: &Ports) {
         match self.viewing.past_mut() {
             Some(past) => past.note.develop(ports),
             None => self.note.develop(ports),
@@ -278,7 +278,7 @@ impl Sheet {
 
     /// Moves the progress mark of a session on, if it is time to: the area
     /// to repaint.
-    pub(super) fn beat(&mut self, screen: Area) -> Option<(Area, Class)> {
+    pub(crate) fn beat(&mut self, screen: Area) -> Option<(Area, Class)> {
         let view = self.note.view();
         match &mut self.paper {
             Paper::Session(turns) => {
@@ -295,7 +295,7 @@ impl Sheet {
 
     /// Scrolls the card over the note, if it scrolls, after a drag of `dy`
     /// pixels down on a `size` screen.
-    pub(super) fn drag(&mut self, dy: i32, size: (i32, i32)) {
+    pub(crate) fn drag(&mut self, dy: i32, size: (i32, i32)) {
         let card = match self.card.take() {
             Some(Card::Versions(mut versions)) => {
                 versions.drag(dy, size, &self.timeline());
@@ -318,7 +318,7 @@ impl Sheet {
     /// land, a book's page or a session's turn, or a note's screenful; and
     /// moving, where the edges of the screen would go. None while a card is
     /// over the note.
-    pub(super) fn landing(
+    pub(crate) fn landing(
         &self,
         from: [Point; 2],
         to: [Point; 2],
@@ -363,7 +363,7 @@ impl Sheet {
 
     /// Moves the view as fingers went from `from` to `to`, on a `size`
     /// screen, unless a card is over the note. Returns whether it changed.
-    pub(super) fn pinch(
+    pub(crate) fn pinch(
         &mut self,
         from: [Point; 2],
         to: [Point; 2],
@@ -412,7 +412,7 @@ impl Sheet {
 
     /// Sees the note, or the past version on view, on a screen now `wide`
     /// across, as [`Paper::widen`] has it.
-    pub(super) fn widen(&mut self, wide: i32) {
+    pub(crate) fn widen(&mut self, wide: i32) {
         let view = self.note.view();
         let working = self.paper.widen(view, wide);
         let past = self.viewing.past_mut();
@@ -424,7 +424,7 @@ impl Sheet {
 
     /// Paints over the strip a book's pages, or a session's ground and
     /// boxes, then stamps the strokes.
-    pub(super) fn paint(&self, strip: &mut Strip) {
+    pub(crate) fn paint(&self, strip: &mut Strip) {
         let view = self.note.view();
         self.beneath().paint(&view, strip);
         let px = &mut strip.pixels();
@@ -440,7 +440,7 @@ impl Sheet {
 
     /// The page or the turn being read, from 1, and how many there are;
     /// nothing on a note.
-    pub(super) fn paging(&self) -> Option<(usize, usize)> {
+    pub(crate) fn paging(&self) -> Option<(usize, usize)> {
         self.beneath()
             .paging(&self.note.view())
     }
@@ -538,7 +538,7 @@ impl Viewing {
 
 impl Sheet {
     /// Whether `doc` is the note on the desk.
-    pub(super) fn holds(&self, doc: DocID) -> bool {
+    pub(crate) fn holds(&self, doc: DocID) -> bool {
         self.viewing.open() && self.entry.doc == Some(doc)
     }
 
@@ -621,7 +621,7 @@ impl Sheet {
     }
 
     /// The screen on view, to come back to, as [`Paper::last`] has it.
-    pub(super) fn last(&self) -> Last {
+    pub(crate) fn last(&self) -> Last {
         self.paper.last(&self.note.view())
     }
 
@@ -695,7 +695,7 @@ impl Sheet {
 
     /// Sends the edits made since the last call to the journal, creating the
     /// note in the store with its first edit.
-    pub(super) fn save(&mut self, ports: &Ports) {
+    pub(crate) fn save(&mut self, ports: &Ports) {
         let edits = self.note.drain();
         if edits.is_empty() {
             return;
@@ -814,7 +814,7 @@ impl Sheet {
         Some((doc, meta))
     }
 
-    pub(super) fn checkpoint(&mut self, ports: &Ports) {
+    pub(crate) fn checkpoint(&mut self, ports: &Ports) {
         self.note.lift();
         self.save(ports);
         self.entry
@@ -827,7 +827,7 @@ impl Sheet {
 impl Sheet {
     /// Takes `arrivals` as the links other documents hold to this one,
     /// each with the document holding it.
-    pub(super) fn arrive(&mut self, arrivals: Vec<Arrival>) {
+    pub(crate) fn arrive(&mut self, arrivals: Vec<Arrival>) {
         self.arrivals = arrivals;
         self.regroup();
     }
@@ -1148,7 +1148,7 @@ impl Sheet {
     /// of its own, what holds it, sits in the middle of a `size` screen, or
     /// at its top if it is taller; sideways too, if it is not already across
     /// the screen.
-    pub(super) fn bring(&mut self, part: &Part, size: (i32, i32)) {
+    pub(crate) fn bring(&mut self, part: &Part, size: (i32, i32)) {
         if self.seek(part, size) {
             return;
         }
@@ -1461,7 +1461,7 @@ impl Sheet {
 
     /// Takes a rendered page; returns where it shows, to repaint, as
     /// interface while a card is over the note so the card does not flash.
-    pub(super) fn accept(&mut self, done: Done) -> Option<(Area, Class)> {
+    pub(crate) fn accept(&mut self, done: Done) -> Option<(Area, Class)> {
         let (page, view) = (done.page, self.note.view());
         let class = match self.card {
             Some(_) => Class::Ui,
@@ -1761,11 +1761,10 @@ pub(super) fn reach(arrival: &Arrival) -> Outcome {
 }
 
 /// Ends question `asked` of a session not on the desk, `loaded` and filed as
-/// `meta`, as its job ended, with `answer` or without one: the session
-/// changed, journaled and checkpointed through `ports`, as an entry of its
-/// own. It opens at the answer from then on, and is news until it is opened.
-/// Returns the session as it now
-/// stands, and its entry.
+/// `meta`, as its job ended, with `answer` or without one: the session changed,
+/// journaled and checkpointed through `ports`, as an entry of its own. It opens
+/// at the answer from then on, and is news until it is opened. Returns the
+/// session as it now stands, and its entry.
 pub(crate) fn closed(
     asked: &Asked,
     answer: Option<Answer>,

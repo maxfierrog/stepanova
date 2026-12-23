@@ -350,10 +350,10 @@ impl Stroke {
 
 impl Body {
     /// The stored objects the glyph names: a book's file, an image, what is
-    /// printed on a note, a reply's figures, the version a linked portal stamps, kept as long as
-    /// the link exists, the version a pending question was sent from,
-    /// kept, and backed up, while it waits, or what an opaque glyph says it
-    /// names.
+    /// printed on a note, a reply's figures, the version a linked portal
+    /// stamps, kept as long as the link exists, the version a pending question
+    /// was sent from, kept, and backed up, while it waits, or what an opaque
+    /// glyph says it names.
     pub fn named(&self) -> Vec<Named> {
         match self {
             Body::Portal(portal) if portal.linked => {

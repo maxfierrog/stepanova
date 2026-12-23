@@ -33,7 +33,6 @@ use crate::os::log::say;
 use crate::ports::Report;
 use crate::store::docs::Store;
 use crate::store::docs::sealed;
-use crate::store::docs::stored;
 
 /* CONSTANTS */
 
@@ -143,25 +142,7 @@ impl Store {
         objects
             .iter()
             .try_for_each(|bytes| self.objects.put(bytes).map(drop))?;
-        let unsent = match self.config()? {
-            Some(refs) => version::since(&self.objects, refs.head, refs.base).0,
-            None => Vec::new(),
-        };
-        let head = unsent.into_iter().rev().try_fold(
-            latest,
-            |parent, (_, head)| {
-                self.checkpointing(Head {
-                    parent: Some(parent),
-                    ..head
-                })
-            },
-        )?;
-        self.place(&Refs {
-            base: Some(latest),
-            past: Vec::new(),
-            seq: 0,
-            head,
-        })?;
+        self.chained(Some(latest))?;
         self.snapshot()
     }
 
@@ -198,7 +179,37 @@ impl Store {
 impl Store {
     /// Where the versions stand, if there are any.
     fn config(&self) -> Result<Option<Refs>> {
-        stored(&self.root.join(CONFIG))
+        self.sound(CONFIG)
+    }
+
+    /// Has the versions the server has yet to take that read follow `base`,
+    /// the first of them first.
+    fn chained(&self, base: Option<Hash>) -> Result<()> {
+        let unsent = match self.config()? {
+            Some(refs) => version::since(&self.objects, refs.head, refs.base).0,
+            None => Vec::new(),
+        };
+        let head = unsent
+            .into_iter()
+            .rev()
+            .filter(|(_, head)| self.says(head).is_ok())
+            .try_fold(base, |parent, (_, head)| {
+                self.checkpointing(Head { parent, ..head })
+                    .map(Some)
+            })?;
+        head.map_or(Ok(()), |head| {
+            self.place(&Refs {
+                past: Vec::new(),
+                seq: 0,
+                base,
+                head,
+            })
+        })
+    }
+
+    /// What version `head` says.
+    fn says(&self, head: &Head) -> Result<Profile> {
+        Ok(open(&self.objects.read(&head.tree)?)?)
     }
 
     /// Has the versions stand at `refs`, durably.
@@ -209,7 +220,7 @@ impl Store {
     /// The versions from `from` on, as [`Store::past`] says.
     fn steps(&self, from: Hash) -> impl Iterator<Item = Past> + '_ {
         let read = |(_, head): (Hash, Head)| {
-            let profile = open(&self.objects.read(&head.tree)?)?;
+            let profile = self.says(&head)?;
             anyhow::Ok(Past { profile, head })
         };
         version::ancestry(&self.objects, from)
@@ -269,11 +280,14 @@ impl Store {
         let Some(refs) = self.config()?.filter(owed) else {
             return Ok(None);
         };
-        let (_, whole) = version::since(&self.objects, refs.head, refs.base);
-        match refs.base.filter(|_| !whole) {
-            Some(base) => self.rejoin(base, &[])?,
-            None => return Ok(Some(refs)),
+        let (ahead, whole) =
+            version::since(&self.objects, refs.head, refs.base);
+        let read = |(_, head): &(Hash, Head)| self.says(head).is_ok();
+        if whole && ahead.iter().all(read) {
+            return Ok(Some(refs));
         }
+        self.chained(refs.base)?;
+        self.snapshot()?;
         self.config()
     }
 }

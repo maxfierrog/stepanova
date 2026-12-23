@@ -1334,11 +1334,18 @@ impl Store {
         )?)
     }
 
-    /// The root file `name`, sealed, as kept, or the default if there is
-    /// none. One that does not decode is moved aside to `<name>.old`, not
-    /// lost; one that cannot be read at all fails, rather than be written
-    /// over later as if it had been empty.
+    /// The root file `name`, as [`Store::sound`] reads it, or the default if
+    /// there is none.
     fn kept<T: Object + Default>(&self, name: &str) -> Result<T> {
+        Ok(self
+            .sound(name)?
+            .unwrap_or_default())
+    }
+
+    /// The root file `name`, sealed, if there is one. One that does not decode
+    /// is moved aside to `<name>.old`, not lost; one that cannot be read at
+    /// all fails, rather than be written over later as if it had been empty.
+    pub(super) fn sound<T: Object>(&self, name: &str) -> Result<Option<T>> {
         let path = self.root.join(name);
         match stored(&path) {
             Err(e) if e.is::<io::Error>() => {
@@ -1347,9 +1354,9 @@ impl Store {
             Err(e) => {
                 say!("store: unreadable {name} ({e}); kept aside");
                 fs::rename(&path, path.with_extension("old"))?;
-                Ok(T::default())
+                Ok(None)
             },
-            Ok(kept) => Ok(kept.unwrap_or_default()),
+            kept => kept,
         }
     }
 

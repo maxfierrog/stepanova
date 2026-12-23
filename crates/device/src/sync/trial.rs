@@ -282,6 +282,16 @@ impl Far {
             .map(|(head, _)| head)
     }
 
+    /// After how many minutes `tablet` locks itself, as the server has it.
+    fn idle(&self, tablet: &Tablet) -> Option<u16> {
+        let line = Line::Config(tablet.mirror.device);
+        let bytes = self
+            .service()
+            .get(self.latest(line)?.1.tree);
+        let profile: Profile = open(&bytes.unwrap()).unwrap();
+        Some(profile.settings.idle)
+    }
+
     /// The card of `doc`, if the server has it.
     fn card(&self, doc: DocID) -> Option<Card> {
         let (_, head) = self.latest(Line::Entry(doc))?;
@@ -1736,6 +1746,53 @@ fn damage_to_what_was_does_not_stop_backing_up_what_is() {
     one.write(pair.doc, b"fourth");
     assert!(one.synced() && two.synced());
     assert_eq!(pair.shown(), holds(b"fourth", "Shared"));
+}
+
+#[test]
+fn damage_to_where_the_settings_stand_stops_nothing() {
+    let Pair {
+        tablets,
+        doc,
+        _dir,
+        far,
+    } = Pair::new();
+    let [one, _two] = tablets;
+    one.set(5);
+    assert!(one.synced());
+    let one = one.stopped(|root| fs::write(root.join("config"), b"?").unwrap());
+    let file = one.shows(doc).unwrap();
+    one.delete(doc);
+    one.swept();
+    assert!(!object(&one.root, file).exists(), "nor a sweep");
+    one.set(6);
+    assert!(one.synced());
+    assert_eq!(far.idle(&one), Some(6));
+    let one = one.stopped(|root| fs::write(root.join("config"), b"?").unwrap());
+    far.stopped(|root| {
+        fs::remove_dir_all(root).unwrap();
+        fs::create_dir_all(root).unwrap();
+    });
+    let note = one.note("New", b"new");
+    assert!(one.synced(), "nor starting over");
+    assert!(far.head(note).is_some());
+}
+
+#[test]
+fn a_version_of_the_settings_that_is_damaged_holds_back_no_other() {
+    let Pair {
+        tablets, _dir, far, ..
+    } = Pair::new();
+    let [one, _two] = tablets;
+    one.set(5);
+    assert!(one.synced());
+    one.set(6);
+    let before = one.set(7).unwrap();
+    let before = fs::read(object(&one.root, before)).unwrap();
+    let before: Head = open(&before).unwrap();
+    fs::remove_file(object(&one.root, before.tree)).unwrap();
+    one.set(8);
+    assert!(one.synced());
+    assert_eq!(far.idle(&one), Some(8));
 }
 
 #[test]

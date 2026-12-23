@@ -1079,7 +1079,14 @@ It keeps:
   heads alone (none when there is no base);
 - what the selection buffer's entries name, and the files the app stored
   outside any document since the buffer was last replaced or the store
-  opened.
+  opened;
+- until the store closes, what each document named as it was loaded and in
+  every edit since, for undo, unless it was deleted or unloaded; and what
+  the sync thread was told the store holds of a document it is fetching.
+
+It runs when nothing was asked of the store for 2 seconds: after the store
+opens, after a document is deleted or unloaded, after every 128
+checkpoints, and at the first checkpoint after one that failed.
 
 From what it keeps it follows: a head keeps its tree; a tree keeps what its
 glyphs name: a `Pdf`'s or an `Epub`'s media, a `Raster`'s PNG, a reply's

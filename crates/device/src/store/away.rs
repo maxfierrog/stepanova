@@ -77,6 +77,7 @@ impl Store {
         };
         self.file(doc, &meta)?;
         self.journals.remove(&doc);
+        self.past.remove(&doc);
         self.untidy = true;
         match fs::remove_dir_all(dir.join("journal")) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),

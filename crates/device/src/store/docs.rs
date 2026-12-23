@@ -110,6 +110,8 @@ const READS: RangeInclusive<u32> = 1..=27;
 const ANSWER: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
+/// How many checkpoints are replaced before a sweep takes the old ones.
+const LOOSE: u32 = 128;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
 const SUSPECT: &str = "suspect";
@@ -336,8 +338,13 @@ pub(crate) struct Minting {
     pub(crate) seq: u64,
 }
 
-/// The store.
+/// The store. `past` is what each document named as it was loaded and in
+/// every edit since, any of which undo may bring back; `promised`, what the
+/// sync thread was told is here of the document it is fetching, and
+/// therefore does not fetch; and `loose`, how many checkpoints were replaced
+/// since the last sweep.
 pub(crate) struct Store {
+    pub(super) past: HashMap<DocID, HashSet<Sourced>>,
     pub(super) journals: HashMap<DocID, Journal>,
     blocked: HashSet<DocID>,
     pub(super) objects: Objects,
@@ -345,9 +352,11 @@ pub(crate) struct Store {
     pub(super) known: Known,
     pub(super) holds: HashMap<Hash, Vec<Named>>,
     telling: Option<Sender<Report>>,
+    promised: Vec<Sourced>,
     held: Vec<Sourced>,
     pub(super) untidy: bool,
     epoch: u64,
+    loose: u32,
     pub(super) root: PathBuf,
     _lock: File,
 }
@@ -399,7 +408,10 @@ impl Store {
             telling: None,
             untidy: true,
             epoch: 0,
+            loose: 0,
+            past: HashMap::new(),
             holds: HashMap::new(),
+            promised: Vec::new(),
             held: Vec::new(),
             known: Known::default(),
             _lock: lock,
@@ -647,7 +659,11 @@ impl Store {
                 reply,
                 objects,
                 doc,
-            } => reply.send(self.land(doc, objects)),
+            } => {
+                let landed = self.land(doc, objects);
+                self.promised.clear();
+                reply.send(landed)
+            },
             Task::Want { doc, wanted } => self.want(doc, wanted),
             Task::Cover { reply, doc } => reply.send(self.cover(doc)),
             Task::Spare(reply) => reply.send(self.spare()),
@@ -712,20 +728,11 @@ impl Store {
             Task::Footprint(reply) => reply.send(self.footprint()),
             Task::Questions(reply) => reply.send(self.questions()),
             Task::Close => Ok(()),
-            Task::Lacks { reply, named } => {
-                let lacks = named
-                    .into_iter()
-                    .filter(|named| {
-                        !self
-                            .known
-                            .holds(&self.objects, *named)
-                    })
-                    .map(|(Named::Head(hash) | Named::File(hash))| hash)
-                    .collect();
-                reply.send(Ok(lacks))
-            },
+            Task::Lacks { reply, named } => reply.send(Ok(self.lacks(named))),
             Task::Pull { reply, pulled, doc } => {
-                reply.send(self.pull(doc, pulled))
+                let taken = self.pull(doc, pulled);
+                self.promised.clear();
+                reply.send(taken)
             },
             Task::Pulled(next) => self.advance(next),
             Task::Buffer(buffer) => {
@@ -741,7 +748,10 @@ impl Store {
                 }
                 reply.send(put.map_err(Into::into))
             },
-            Task::Objects(reply) => reply.send(Ok(self.objects.clone())),
+            Task::Objects(reply) => {
+                self.promised.clear();
+                reply.send(Ok(self.objects.clone()))
+            },
             Task::Flush(done) => {
                 self.sync();
                 let _ = done.send(());
@@ -767,6 +777,35 @@ impl Store {
         if let Err(e) = outcome {
             say!("store: {e:#}");
         }
+    }
+
+    /// Those of `named` the store lacks. Sweeps leave the others alone
+    /// until the rest of what the sync thread fetches is stored, or it
+    /// begins to fetch another document.
+    fn lacks(&mut self, named: Vec<Named>) -> Vec<Hash> {
+        let (here, lacks): (Vec<_>, Vec<_>) =
+            named
+                .into_iter()
+                .partition(|named| {
+                    self.known
+                        .holds(&self.objects, *named)
+                });
+        self.promised.extend(
+            here.into_iter()
+                .map(|named| (None, named)),
+        );
+        lacks
+            .into_iter()
+            .map(|(Named::Head(hash) | Named::File(hash))| hash)
+            .collect()
+    }
+
+    /// Notes what `doc` names, `names`, for undo to find still there.
+    fn recall(&mut self, doc: DocID, names: Vec<Sourced>) {
+        self.past
+            .entry(doc)
+            .or_default()
+            .extend(names);
     }
 
     /// Applies `changes` to `doc`'s stored entry. An entry missing or
@@ -944,6 +983,7 @@ impl Store {
 
     fn delete(&mut self, doc: DocID) -> Result<()> {
         self.journals.remove(&doc);
+        self.past.remove(&doc);
         self.unblock(doc);
         fs::remove_dir_all(self.dir(doc))?;
         File::open(self.root.join("docs"))?.sync_all()?;
@@ -957,6 +997,7 @@ impl Store {
         if !self.journals.contains_key(&doc) {
             self.here(doc)?;
         }
+        self.recall(doc, gc::named(edit));
         let dir = self.dir(doc).join("journal");
         let record = sealed(edit)?;
         let appended = self
@@ -991,6 +1032,8 @@ impl Store {
             .roll()?;
         self.point(doc, &Refs { base, head, seq })?;
         self.unblock(doc);
+        self.loose += 1;
+        self.untidy |= self.loose >= LOOSE;
         let pruned = self
             .journals
             .get(&doc)
@@ -1002,6 +1045,13 @@ impl Store {
     }
 
     fn load(&mut self, doc: DocID) -> Result<Loaded> {
+        let loaded = self.opened(doc)?;
+        self.recall(doc, loaded.doc.tree().sourced());
+        Ok(loaded)
+    }
+
+    /// Document `doc` as its latest checkpoint and its journal hold it.
+    fn opened(&mut self, doc: DocID) -> Result<Loaded> {
         let refs = self.refs(doc)?;
         self.here(doc)?;
         let (content, fell) = self.newest(doc, refs.head)?;
@@ -1214,8 +1264,8 @@ impl Store {
         Ok(replace(&self.root.join(name), lines.as_bytes())?)
     }
 
-    /// What sweeps keep apart from any document: the figures of answers yet
-    /// to be placed, and what the buffer's entries name.
+    /// What is kept apart from any document: the figures of answers yet to
+    /// be placed, and what the buffer's entries name.
     pub(super) fn reserved(&self) -> Vec<Sourced> {
         self.holds
             .values()
@@ -1226,17 +1276,29 @@ impl Store {
     }
 
     /// Sweeps if anything may have come loose since the last sweep, saying
-    /// what it swept or why it could not.
+    /// what it swept or why it could not: then the next checkpoint has it
+    /// tried again. What undo may bring back stays, and what the sync
+    /// thread was told is here.
     fn tidy(&mut self) {
         if !mem::take(&mut self.untidy) {
             return;
         }
-        let held = self.reserved();
+        let past = self.past.values().flatten();
+        let held: Vec<Sourced> = self
+            .reserved()
+            .into_iter()
+            .chain(past.copied())
+            .chain(self.promised.iter().copied())
+            .collect();
         let known = &mut self.known;
+        self.loose = 0;
         match gc::sweep(&self.root, &self.objects, (&held, known)) {
             Ok(0) => {},
             Ok(n) => say!("store: swept {n} old objects"),
-            Err(e) => say!("store: no sweep: {e:#}"),
+            Err(e) => {
+                self.loose = LOOSE;
+                say!("store: no sweep: {e:#}");
+            },
         }
     }
 
@@ -2365,15 +2427,9 @@ mod test {
         assert_eq!(store.outbox(doc).unwrap(), None);
     }
 
-    #[test]
-    fn a_link_to_a_document_does_not_keep_its_file_once_it_is_unloaded() {
-        let (_dir, mut store, note) = noted();
-        let file = b"%PDF-1.4 a big book";
-        let book = store
-            .import(file, &meta(), pdf(file))
-            .unwrap();
-        acked(&mut store, book);
-        let head = store.refs(book).unwrap().head;
+    /// What was taken of version `head` of `doc`: a link, if `linked`, or a
+    /// copy.
+    fn taken((doc, head): (DocID, Hash), linked: bool) -> Body {
         let origin = Origin {
             version: Stamped {
                 number: Semver::next(None, Bump::Minor),
@@ -2383,7 +2439,7 @@ mod test {
             path: Path {
                 chain: Vec::new(),
                 sel: Selector::Whole,
-                doc: book,
+                doc,
             },
             when: Stamp(1),
         };
@@ -2392,14 +2448,25 @@ mod test {
             geom::Point::new(Sp(900), Sp(0)),
             geom::Point::new(Sp(900), Sp(900)),
         ])];
-        let portal = Portal {
+        Body::Portal(Box::new(Portal {
             taken: Print::new([0; 32]),
             form: Form::Region,
-            linked: true,
+            linked,
             mask,
             origin,
-        };
-        let body = Body::Portal(Box::new(portal));
+        }))
+    }
+
+    #[test]
+    fn a_link_to_a_document_does_not_keep_its_file_once_it_is_unloaded() {
+        let (_dir, mut store, note) = noted();
+        let file = b"%PDF-1.4 a big book";
+        let book = store
+            .import(file, &meta(), pdf(file))
+            .unwrap();
+        acked(&mut store, book);
+        let head = store.refs(book).unwrap().head;
+        let body = taken((book, head), true);
         let mut live = Doc::new(Body::Canvas);
         let edit = Edit::Insert {
             tree: Tree {
@@ -2465,6 +2532,149 @@ mod test {
         assert!(store.land(book, server).unwrap());
         store.tidy();
         assert!(store.objects.has(&Hash::of(file)));
+    }
+
+    /// An edit that pastes the picture `png`, as glyph 1 of a note.
+    fn pasted(png: Hash) -> Edit {
+        let raster = Raster {
+            height: Sp(9),
+            width: Sp(9),
+            px: (1, 1),
+            png,
+        };
+        let copy = taken((fresh(), Hash::of(b"a version")), false);
+        let shown = Tree {
+            kids: vec![Tree::leaf(GlyphID(3), Body::Raster(raster))],
+            ..Tree::leaf(GlyphID(2), Body::Snap)
+        };
+        Edit::Insert {
+            tree: Tree {
+                kids: vec![shown],
+                ..Tree::leaf(GlyphID(1), copy)
+            },
+            parent: GlyphID::ROOT,
+            at: 0,
+        }
+    }
+
+    /// Has `store` sweep, with an empty buffer, as after a deletion.
+    fn swept(store: &mut Store) {
+        store.task(Task::Buffer(Buffer::default()));
+        store.untidy = true;
+        store.tidy();
+    }
+
+    #[test]
+    fn what_undo_may_bring_back_outlives_a_sweep() {
+        let (dir, mut store, doc) = noted();
+        let png = store
+            .objects
+            .put(b"a picture")
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        let edits = [pasted(png), Edit::Remove { id: GlyphID(1) }];
+        edits
+            .iter()
+            .zip(1..)
+            .for_each(|(edit, seq)| {
+                live.apply(edit).unwrap();
+                store
+                    .journal(doc, seq, edit)
+                    .unwrap();
+            });
+        store.task(checkpoint(doc, &live, 2));
+        swept(&mut store);
+        assert!(
+            store.objects.has(&png),
+            "the note may be open still"
+        );
+        drop(store);
+        let mut store = Store::open(dir.path()).unwrap();
+        swept(&mut store);
+        assert!(
+            !store.objects.has(&png),
+            "nothing can undo that far"
+        );
+    }
+
+    #[test]
+    fn what_a_note_held_as_it_opened_outlives_a_sweep() {
+        let (dir, mut store, doc) = noted();
+        let png = store
+            .objects
+            .put(b"a picture")
+            .unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        live.apply(&pasted(png)).unwrap();
+        store.task(checkpoint(doc, &live, 1));
+        drop(store);
+        let mut store = Store::open(dir.path()).unwrap();
+        store.load(doc).unwrap();
+        let gone = Edit::Remove { id: GlyphID(1) };
+        live.apply(&gone).unwrap();
+        store
+            .journal(doc, 2, &gone)
+            .unwrap();
+        store.task(checkpoint(doc, &live, 2));
+        swept(&mut store);
+        assert!(store.objects.has(&png), "undo names it");
+        acked(&mut store, doc);
+        store.unload(doc, None).unwrap();
+        swept(&mut store);
+        assert!(
+            !store.objects.has(&png),
+            "the note is not here any more"
+        );
+    }
+
+    #[test]
+    fn what_the_store_said_it_holds_stays_until_the_next_haul() {
+        let (_dir, mut store, _) = noted();
+        let png = store
+            .objects
+            .put(b"a picture")
+            .unwrap();
+        let (reply, answer) = asked();
+        let named = vec![Named::File(png)];
+        store.task(Task::Lacks { reply, named });
+        assert_eq!(answer.recv().unwrap(), Some(Vec::new()));
+        swept(&mut store);
+        assert!(
+            store.objects.has(&png),
+            "what names it is on its way"
+        );
+        let (reply, _answer) = asked();
+        store.task(Task::Objects(reply));
+        swept(&mut store);
+        assert!(!store.objects.has(&png), "nothing came");
+    }
+
+    #[test]
+    fn checkpoints_replaced_are_swept_in_time() {
+        let (_dir, mut store, doc) = noted();
+        store.tidy();
+        let mut live = Doc::new(Body::Canvas);
+        let mut kept = |store: &mut Store, seq| {
+            wrote(&mut live, seq as i32);
+            store.task(checkpoint(doc, &live, seq));
+        };
+        kept(&mut store, 1);
+        assert!(!store.untidy, "one is not worth a sweep");
+        store.loose += LOOSE - 2;
+        kept(&mut store, 2);
+        assert!(store.untidy, "many are");
+        store.tidy();
+        let left = store.objects.list().unwrap();
+        assert_eq!(left.len(), 2, "the latest and its tree");
+        let head = store.refs(doc).unwrap().head;
+        damage(&store, head);
+        store.known = Known::default();
+        store.untidy = true;
+        store.tidy();
+        let other = fresh();
+        store.task(created(other));
+        store.task(checkpoint(other, &Doc::new(Body::Canvas), 1));
+        assert!(store.untidy, "one that failed is tried again");
     }
 
     #[test]

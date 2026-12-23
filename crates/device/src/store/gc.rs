@@ -422,7 +422,7 @@ fn size(path: &Path) -> io::Result<u64> {
 }
 
 /// What the trees an edit inserts, and the bodies it sets, name.
-fn named(edit: &Edit) -> Vec<Sourced> {
+pub(crate) fn named(edit: &Edit) -> Vec<Sourced> {
     match edit {
         Edit::Insert { tree, .. } => tree.sourced(),
         Edit::Set { id, body } => Tree::leaf(*id, body.clone()).sourced(),

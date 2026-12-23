@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use stepanova_core::epub::Setting;
 use stepanova_core::geom;
+use stepanova_core::glyph::GlyphID;
 use stepanova_core::meta::Last;
 use stepanova_core::meta::Root;
 use stepanova_core::path::Span;
@@ -17,6 +18,7 @@ use stepanova_core::path::Span;
 use crate::canvas::layout::Layout;
 use crate::canvas::pages::Pages;
 use crate::canvas::reading::Reading;
+use crate::ports::Part;
 use crate::ports::Ports;
 use crate::reader::edition::Edition;
 use crate::reader::edition::Spec;
@@ -112,15 +114,15 @@ impl Reading {
         if !same || edition.spec() != self.place.asked {
             return None;
         }
-        let at = match (self.place.sought.take(), self.edition()) {
+        let at = match (self.place.sought.take(), self.unset()) {
             (Some(span), _) => edition.find(&span).start,
-            (None, Some(ours)) => self.at(ours, view),
-            (None, None) => self.place.at,
+            (None, false) => self.at(view),
+            (None, true) => self.place.at,
         };
         let (page, wide) = (edition.leaf(at), self.focus.wide());
-        self.place.at = at;
-        self.contents = edition.outline();
-        self.pages = Pages::of(edition.into());
+        let book = Volume::from(edition);
+        self.contents = book.outline();
+        self.pages = Pages::of(book);
         if let Some(last) = self.place.left.take() {
             let last = Last {
                 page: Some(page as u32),
@@ -129,15 +131,23 @@ impl Reading {
             return Some(self.resume(last, wide));
         }
         let view = self.fit(wide);
-        Some(self.reach(&view, page))
+        Some(self.visit(at, &view))
     }
 
     /// A word or so of the EPUB at the person's place, at `view`, to come
     /// back to, if it is one, and is set.
     pub(crate) fn read(&self, view: &Viewport) -> Option<Span> {
-        let edition = self.edition()?;
-        let at = self.at(edition, view);
-        Some(edition.span(at..at + 1))
+        let at = self.at(view);
+        Some(self.edition()?.span(at..at + 1))
+    }
+
+    /// Place `at` as it stays, however the book is set: in an EPUB, a word or
+    /// so of it, and in a PDF, the page.
+    pub(crate) fn part(&self, at: u32) -> Part {
+        match self.edition() {
+            Some(edition) => Part::Passage(edition.span(at..at + 1)),
+            None => Part::Glyph(GlyphID::page(at)),
+        }
     }
 
     /// Takes the start of `span`, which the person marked, as their place in
@@ -162,9 +172,29 @@ impl Reading {
             return None;
         };
         let at = edition.find(span).start;
-        let page = edition.leaf(at);
+        Some(self.visit(at, view))
+    }
+
+    /// The view from `view` of the page place `at` is on, which is then the
+    /// person's place.
+    pub(crate) fn visit(&mut self, at: u32, view: &Viewport) -> Viewport {
         self.place.at = at;
-        Some(self.reach(view, page))
+        self.reach(view, self.pages.book().leaf(at))
+    }
+
+    /// The person's place at `view`: in an EPUB, the character they were at,
+    /// while it is on the page in focus, or else that page's first; in a PDF,
+    /// that page.
+    pub(crate) fn at(&self, view: &Viewport) -> u32 {
+        let page = self.current(view);
+        let Some(edition) = self.edition() else {
+            return page as u32;
+        };
+        let chars = edition.range(page);
+        match chars.contains(&self.place.at) {
+            true => self.place.at,
+            false => chars.start,
+        }
     }
 }
 
@@ -191,8 +221,8 @@ impl Reading {
     /// is an EPUB: that they left before, while it is not set.
     pub(super) fn placed(&self, last: Last, view: &Viewport) -> Last {
         match self.edition() {
-            Some(edition) => Last {
-                page: Some(self.at(edition, view)),
+            Some(_) => Last {
+                page: Some(self.at(view)),
                 ..last
             },
             None if self.unset() => self.place.left.unwrap_or(Last {
@@ -213,16 +243,6 @@ impl Reading {
         {
             let blank = Edition::blank(Arc::clone(edition.tome()), size);
             self.pages = Pages::of(Arc::new(blank).into());
-        }
-    }
-
-    /// The person's place in `edition` at `view`: the character they were
-    /// at, while it is on the page in focus, or else that page's first.
-    fn at(&self, edition: &Edition, view: &Viewport) -> u32 {
-        let page = edition.range(self.current(view));
-        match page.contains(&self.place.at) {
-            true => self.place.at,
-            false => page.start,
         }
     }
 }

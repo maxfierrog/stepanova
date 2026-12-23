@@ -10,7 +10,8 @@
 
 use std::hash::Hash;
 
-use stepanova_pdf::outline::Heading;
+use stepanova_core::path::Heading;
+use stepanova_core::path::under;
 
 use crate::ui::geom::Area;
 use crate::ui::list;
@@ -51,17 +52,18 @@ pub(crate) enum Id {
 
 /* IMPLEMENTATIONS */
 
-/// Adds the overlay for `entries` of the document `title`, read at page
-/// `page`, on a `size` screen: as many entries as fit, from where `scroll`
-/// has it.
+/// Adds the overlay for `entries` of the document `title`, read at place
+/// `at`, on a `size` screen, `leaf` saying which page a place is on: as many
+/// entries as fit, from where `scroll` has it.
 pub(crate) fn view(
     scene: &mut Scene<Id>,
     size: (i32, i32),
     title: &str,
-    (entries, page, scroll): (&[Heading], usize, Scroll),
+    (entries, at, scroll): (&[Heading], u32, Scroll),
+    leaf: impl Fn(u32) -> usize,
 ) {
     let room = room(size);
-    let current = section(entries, page);
+    let current = under(entries, at);
     let from = scroll.first(full(entries, room));
     let shown: Vec<(usize, &Heading, i32)> = entries
         .iter()
@@ -95,20 +97,20 @@ pub(crate) fn view(
     shown
         .into_iter()
         .for_each(|(n, entry, top)| {
+            let page = entry.at.map(&leaf);
             let at = (x, y + HEADER + top);
-            row(scene, n, entry, at, current == Some(n));
+            row(scene, n, (entry, page), at, current == Some(n));
         });
 }
 
-/// Where the card opens, for `entries` read at page `page` on a `size`
+/// Where the card opens, for `entries` read at place `at` on a `size`
 /// screen: at the first, or at the section being read if it would not fit
 /// otherwise.
 pub(crate) fn opened(
-    (entries, page): (&[Heading], usize),
+    (entries, at): (&[Heading], u32),
     size: (i32, i32),
 ) -> Scroll {
-    let current = section(entries, page);
-    Scroll::past(start(entries, current, room(size)))
+    Scroll::past(start(entries, under(entries, at), room(size)))
 }
 
 /// Scrolls the card, at `scroll`, of `entries` on a `size` screen after a
@@ -135,16 +137,6 @@ fn full(entries: &[Heading], room: i32) -> usize {
         .map(height)
         .collect();
     list::last(&heights, room)
-}
-
-/// The top-level entry of the section that page `page` is in.
-fn section(entries: &[Heading], page: usize) -> Option<usize> {
-    entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.page.is_some_and(|p| p <= page))
-        .map(|(n, _)| n)
-        .next_back()
 }
 
 /// The first entry to show: as early as keeps the entry being read in the
@@ -175,7 +167,7 @@ fn height(entry: &Heading) -> i32 {
 fn row(
     scene: &mut Scene<Id>,
     n: usize,
-    entry: &Heading,
+    (entry, page): (&Heading, Option<usize>),
     at: (i32, i32),
     on: bool,
 ) {
@@ -200,7 +192,7 @@ fn row(
     let right = x + WIDTH - 58;
     let title = Area::sized(x + left, middle - 18, right - x - left - 100, 36);
     widget::text(scene, id, title, &entry.title, kind, color);
-    if let Some(page) = entry.page {
+    if let Some(page) = page {
         let look = Look::label(
             &(page + 1).to_string(),
             number,
@@ -229,17 +221,18 @@ mod test {
         (0..60)
             .map(|n| Heading {
                 title: format!("Chapter {n}"),
-                page: Some(n * 10),
+                at: Some(n * 10),
                 depth,
             })
             .collect()
     }
 
     /// The card of `entries` on a Paper Pro, page `page` being read.
-    fn drawn(entries: &[Heading], page: usize) -> Scene<Id> {
+    fn drawn(entries: &[Heading], page: u32) -> Scene<Id> {
         let mut scene = Scene::new();
         let scroll = opened((entries, page), SIZE);
-        view(&mut scene, SIZE, "Book", (entries, page, scroll));
+        let shown = (entries, page, scroll);
+        view(&mut scene, SIZE, "Book", shown, |at| at as usize);
         scene
     }
 
@@ -300,7 +293,7 @@ mod test {
     fn entries() -> Vec<Heading> {
         let entry = |title: &str, page, depth| Heading {
             title: title.to_owned(),
-            page: Some(page),
+            at: Some(page),
             depth,
         };
         vec![
@@ -313,8 +306,8 @@ mod test {
 
     #[test]
     fn the_section_being_read_is_the_last_one_begun() {
-        assert_eq!(section(&entries(), 3), Some(0));
-        assert_eq!(section(&entries(), 160), Some(2));
+        assert_eq!(under(&entries(), 3), Some(0));
+        assert_eq!(under(&entries(), 160), Some(2));
     }
 
     #[test]
@@ -329,7 +322,7 @@ mod test {
     fn a_chapter_under_a_single_root_is_shown() {
         let root = Heading {
             title: "A Book".to_owned(),
-            page: Some(0),
+            at: Some(0),
             depth: 0,
         };
         let entries: Vec<Heading> = std::iter::once(root)

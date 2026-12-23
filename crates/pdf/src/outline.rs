@@ -13,6 +13,7 @@ use hayro::hayro_syntax::object::Array;
 use hayro::hayro_syntax::object::Dict;
 use hayro::hayro_syntax::object::Object;
 use hayro::hayro_syntax::object::ObjectIdentifier;
+use stepanova_core::path::Heading;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -28,19 +29,6 @@ const PUNCTUATION: [char; 33] = [
 const ACCENTS: [char; 8] = ['˘', 'ˇ', 'ˆ', '˙', '˝', '˛', '˚', '˜'];
 const ENTRIES: usize = 2000;
 const DEPTH: u8 = 8;
-
-/* API STRUCTURES */
-
-/// One entry of an outline.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Heading {
-    /// The page it goes to, from 0, if it could be found.
-    pub page: Option<usize>,
-    /// What it is called.
-    pub title: String,
-    /// How deeply it nests, from 0.
-    pub depth: u8,
-}
 
 /* STRUCTURES */
 
@@ -99,9 +87,11 @@ impl Reading<'_> {
                 let title = item
                     .get::<object::String>(b"Title")
                     .map_or(String::new(), |t| text(t.as_bytes()));
-                let page = self.target(&item);
+                let at = self
+                    .target(&item)
+                    .map(|n| n as u32);
                 self.out
-                    .push(Heading { title, page, depth });
+                    .push(Heading { title, at, depth });
                 if depth + 1 < DEPTH {
                     self.walk(item.get::<Dict>(b"First"), depth + 1);
                 }
@@ -289,7 +279,7 @@ mod test {
         let book = Book::open(bytes, Hash::of(b"outline")).unwrap();
         let entry = |title: &str, page, depth| Heading {
             title: title.to_owned(),
-            page: Some(page),
+            at: Some(page),
             depth,
         };
         let expected = [
@@ -329,7 +319,7 @@ mod test {
         let book = Book::open(bytes, Hash::of(b"loop")).unwrap();
         let heading = Heading {
             title: "Lost".into(),
-            page: None,
+            at: None,
             depth: 0,
         };
         assert_eq!(book.outline(), [heading]);

@@ -311,6 +311,15 @@ pub(crate) enum Part {
     Glyph(GlyphID),
 }
 
+/// Where words on view lead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Goal {
+    /// To a place in the book they are in.
+    Place(u32),
+    /// To a document.
+    Doc(DocID),
+}
+
 /* API STRUCTURES */
 
 /// Where the reader can be: a document, the version of it on view, if not

@@ -316,6 +316,40 @@ mod test {
     }
 
     #[test]
+    fn words_in_a_line_do_not_say_how_it_is_set() {
+        let css = "p { text-align: left } \
+                   .label { text-align: right; text-indent: 2em }";
+        let page = "<p><span class='label'>[1]</span> See Pindar.</p>";
+        let text = text(&[page], css);
+        let [para] = &text.paras[..] else {
+            panic!("one paragraph");
+        };
+        assert_eq!(para.align, Align::Left);
+        assert_eq!(para.indent.ems, 0.0);
+    }
+
+    #[test]
+    fn words_lead_where_the_book_says_and_nowhere_out_of_it() {
+        let pages = [
+            "<p>Rain<a href='p1.xhtml#n'><sup>1</sup></a> falls, as \
+             <a href='http://x.org'>they</a> say.</p>",
+            "<p>Notes</p><p id='n'>1. It <a href='#n'>does</a>.</p>",
+        ];
+        let text = text(&pages, "");
+        let says = |chars| -> String { text.slice(chars).iter().collect() };
+        let leads: Vec<(String, String)> = text
+            .leads
+            .iter()
+            .map(|lead| {
+                let to = lead.to..lead.to + 5;
+                (says(lead.chars.clone()), says(to))
+            })
+            .collect();
+        let lead = |said: &str| (said.to_owned(), "1. It".to_owned());
+        assert_eq!(leads, [lead("1"), lead("does")]);
+    }
+
+    #[test]
     fn what_cannot_be_read_says_so_and_what_is_too_deep_is_plain() {
         let deep = format!(
             "{}deep <b>down</b>{}",

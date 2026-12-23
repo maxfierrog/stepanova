@@ -95,6 +95,7 @@ use crate::overlay::versions::Ask;
 use crate::ports::Arrival;
 use crate::ports::Cmd;
 use crate::ports::Cue;
+use crate::ports::Goal;
 use crate::ports::Loaded;
 use crate::ports::Location;
 use crate::ports::Outcome;
@@ -182,8 +183,8 @@ pub(crate) enum Id {
     Back(GlyphID),
     /// The tab leading a region on to the links that lead to it.
     Forward(Key),
-    /// Words of an answer that lead to a document.
-    Lead(DocID),
+    /// Words that lead somewhere.
+    Lead(Goal),
     /// The card listing a region's destinations.
     Destinations(destinations::Id),
     /// The card an EPUB is set with.
@@ -434,10 +435,7 @@ impl Desk {
                 Outcome::Drawn(self.panel(again, ports, size))
             },
             Id::Destinations(id) => self.sheet.lead(id),
-            Id::Lead(to) => match self.sheet.cited(to) {
-                Some(title) => Outcome::Cited(to, title),
-                None => Outcome::Drawn(None),
-            },
+            Id::Lead(goal) => self.sheet.follow(goal),
             Id::Type(id) => {
                 self.sheet.dial(id);
                 Outcome::Drawn(None)
@@ -904,8 +902,8 @@ impl Desk {
             },
             panels::Id::Contents => {
                 let reading = self.sheet.paper.book()?;
-                let page = reading.current(&self.sheet.note.view());
-                let read = (reading.contents(), page);
+                let at = reading.at(&self.sheet.note.view());
+                let read = (reading.contents(), at);
                 if !read.0.is_empty() {
                     let scroll = outline::opened(read, size);
                     self.sheet.card = Some(Card::Outline(scroll));
@@ -1048,8 +1046,8 @@ impl Desk {
         self.sheet
             .leads()
             .into_iter()
-            .for_each(|(area, doc)| {
-                scene.target(Id::Lead(doc), area.grow(NEAR));
+            .for_each(|(area, goal)| {
+                scene.target(Id::Lead(goal), area.grow(NEAR));
             });
         self.sheet
             .choices()
@@ -1094,10 +1092,12 @@ impl Desk {
                 scene.nest(|scene| overlay.view(scene, size, &timeline));
             },
             (Some(Card::Outline(scroll)), Some(reading)) => {
-                let page = reading.current(&self.sheet.note.view());
-                let entries = reading.contents();
-                let shown = (entries, page, *scroll);
-                scene.nest(|scene| outline::view(scene, size, title, shown));
+                let at = reading.at(&self.sheet.note.view());
+                let leaf = |at| reading.pages().book().leaf(at);
+                let shown = (reading.contents(), at, *scroll);
+                scene.nest(|scene| {
+                    outline::view(scene, size, title, shown, leaf);
+                });
             },
             (Some(Card::Destinations(card)), _) => {
                 if let Some((region, _)) = self.sheet.region(card.key) {

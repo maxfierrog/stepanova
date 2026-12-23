@@ -19,6 +19,7 @@ use stepanova_core::shelves::WHOLE;
 
 use crate::library::plots::Bar;
 use crate::library::plots::Plot;
+use crate::library::plots::fit;
 use crate::library::plots::plots;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -224,7 +225,9 @@ impl Arranging {
         else {
             return false;
         };
-        shelves.share(bar.spot, bar.share(to))
+        let moved = shelves.share(bar.spot, bar.share(to));
+        fit(shelves, size);
+        moved
     }
 
     /// Where the sections of `shelves` that a finger going from `from`,
@@ -245,6 +248,7 @@ impl Arranging {
         };
         let mut moved = shelves.clone();
         moved.share(bar.spot, bar.share(to));
+        fit(&mut moved, size);
         let (plots, _) = plots(&moved, size);
         plots
             .iter()
@@ -562,6 +566,30 @@ mod test {
             arranging.tap(Id::Done, &mut shelves),
             Upshot::Done
         );
+    }
+
+    #[test]
+    fn a_separator_dragged_far_leaves_room_for_all_beside_it() {
+        let size = (2160, 1620);
+        let mut shelves = Shelves::default();
+        assert!(shelves.divide(1, false) && shelves.divide(3, false));
+        let mut arranging = Arranging::default();
+        let least = |shelves: &Shelves| {
+            let (plots, _) = plots(shelves, size);
+            let across = plots
+                .iter()
+                .map(|plot| plot.area.size().0);
+            across.min().unwrap()
+        };
+        let (_, bars) = plots(&shelves, size);
+        let bar = bars
+            .iter()
+            .find(|bar| bar.spot == 1)
+            .unwrap();
+        let at = bar.area.bounds().unwrap().0;
+        let (from, to) = (Point::new(at, 800), Point::new(2100, 800));
+        arranging.drag((from, to), &mut shelves, size);
+        assert!(least(&shelves) >= 695, "{}", least(&shelves));
     }
 
     #[test]

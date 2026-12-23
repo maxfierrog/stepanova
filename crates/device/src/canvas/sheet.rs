@@ -156,10 +156,12 @@ pub(super) struct Past {
     pub(super) note: Note,
 }
 
-/// Where the open note stands in the store.
+/// Where the open note stands in the store; or, of one that is gone, what
+/// it was.
 pub(super) struct Entry {
     pub(super) print: Option<(u64, Print)>,
     pub(super) edited: Option<Instant>,
+    pub(super) gone: Option<DocID>,
     pub(super) doc: Option<DocID>,
     pub(super) blank: Doc,
     pub(super) meta: Meta,
@@ -786,9 +788,9 @@ impl Sheet {
     }
 
     /// The room there is to paste in at `at`, in document space: the page of
-    /// a book that is there; elsewhere as wide as the turn there, or as a
-    /// screen `width` pixels wide shows of a note at its own size, and
-    /// without end down.
+    /// a book that is there; elsewhere without end down, and as wide as the
+    /// turn there, or as what a screen `width` pixels wide shows of a note,
+    /// from its left edge: no less than it shows at the note's own size.
     pub(super) fn sheet(&self, at: geom::Point, width: i32) -> geom::Rect {
         let page = self
             .note
@@ -801,12 +803,16 @@ impl Sheet {
                 max: geom::Point::new(turn.max.x, endless),
                 min: turn.min,
             },
-            (None, _) => geom::Rect {
-                max: geom::Point::new(
-                    Scale::PANEL.sp(i64::from(width)),
-                    endless,
-                ),
-                min: geom::Point::default(),
+            (None, _) => {
+                let view = self.note.view();
+                let min = view.sp(Point::new(0, 0));
+                let shown = view.sp(Point::new(width, 0)).x.0 - min.x.0;
+                let own = Scale::PANEL.sp(i64::from(width)).0;
+                let right = Sp(min.x.0 + shown.max(own));
+                geom::Rect {
+                    max: geom::Point::new(right, endless),
+                    min,
+                }
             },
         }
     }
@@ -981,7 +987,10 @@ impl Sheet {
         ports: &Ports,
     ) -> Option<Tree> {
         self.save(ports);
-        let doc = self.entry.doc?;
+        let doc = self
+            .entry
+            .doc
+            .or(self.entry.gone)?;
         let whole = chosen.whole;
         if let (Some(whole), false) = (whole, linked)
             && whole.kind == Kind::Pasted
@@ -1014,21 +1023,24 @@ impl Sheet {
         })
     }
 
-    /// The version what is taken now comes from: the past version on view;
-    /// for a link, the latest version, minted first if the note changed
+    /// The version what is taken now comes from: the past version on view,
+    /// under the latest version's number if it has none of its own; for a
+    /// link, the latest version, minted first if the note changed
     /// since; for a copy, a checkpoint taken now under the latest version's
     /// number.
     fn stamped(&mut self, linked: bool, ports: &Ports) -> Option<Stamped> {
         let mints = &self.entry.meta.mints;
         match self.viewing.past() {
             Some(past) => {
-                let mint = mints
+                let own = mints
                     .iter()
-                    .find(|mint| mint.head == past.head)?;
-                Some(Stamped {
-                    number: mint.number,
-                    head: past.head,
-                })
+                    .find(|mint| mint.head == past.head);
+                let number = own
+                    .or(mints.last())
+                    .map(|mint| mint.number)
+                    .unwrap_or_default();
+                let head = past.head;
+                Some(Stamped { number, head })
             },
             None if linked => self.latest(ports),
             None => {
@@ -1045,8 +1057,8 @@ impl Sheet {
     }
 
     /// A portal citing glyph `id`, taken from `source`, linked if `linked`:
-    /// a highlight's words, or a page or the document by name, set as an
-    /// image, which is put in the store.
+    /// a highlight's words, or a page, a turn or the document by name, set
+    /// as an image, which is put in the store.
     fn quote(
         &self,
         id: GlyphID,
@@ -1065,11 +1077,11 @@ impl Sheet {
             Some(_) => doc.up(id)?,
             None => id,
         };
-        let cite = match page.number() {
-            Some(n) => format!("{}, page {}", source.cite, n + 1),
-            None => source.cite.clone(),
+        let place = match page.number() {
+            Some(n) => format!(", page {}", n + 1),
+            None => turned(doc, page).unwrap_or_default(),
         };
-        let (image, size) = quote::picture(words, &cite)?;
+        let (image, size) = quote::picture(words, (&source.cite, &place))?;
         let raster = Raster {
             px: (image.width(), image.height()),
             png: ports.put(image.encode_png().ok()?)?,
@@ -1471,6 +1483,7 @@ impl Entry {
             blank: Doc::new(Body::Canvas),
             edited: None,
             print: None,
+            gone: None,
             doc: None,
             saved: 0,
             seq: 0,
@@ -1538,6 +1551,23 @@ pub(crate) fn closed(
     }
     entry.checkpoint(&content, ports);
     Some((content, entry.meta))
+}
+
+/// Which question or answer of session `doc` turn `id` is, as follows the
+/// session's title: ", answer 2".
+fn turned(doc: &Doc, id: GlyphID) -> Option<String> {
+    let replies =
+        |id: GlyphID| matches!(doc.turn(id), Some(Turn::Reply { .. }));
+    let kind = match (doc.turn(id)?, replies(id)) {
+        (_, false) => "question",
+        (_, true) => "answer",
+    };
+    let before = doc
+        .kids(GlyphID::ROOT)
+        .iter()
+        .filter(|kid| replies(**kid) == replies(id))
+        .position(|kid| *kid == id)?;
+    Some(format!(", {kind} {}", before + 1))
 }
 
 /// Whether `edit` may change the links a note holds, `held` saying

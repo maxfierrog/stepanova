@@ -23,6 +23,7 @@ use std::io::Read;
 use std::io::Write;
 use std::iter;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -110,10 +111,14 @@ const SYSTEM: &str = include_str!("harness.md");
 pub struct Limits {
     /// How long it may take.
     pub time: Duration,
+    /// How many processes may run at once.
+    pub family: usize,
     /// How much it may cost, in millionths of a dollar.
     pub micros: u64,
     /// How often the model may be asked.
     pub turns: u32,
+    /// How much its folders, the session's and its own, may hold, in bytes.
+    pub disk: u64,
 }
 
 /// Claude Code, found on this computer.
@@ -138,8 +143,8 @@ struct Desk {
 struct Run {
     lines: Receiver<String>,
     errors: Receiver<String>,
+    folders: [PathBuf; 2],
     family: Family,
-    folder: PathBuf,
     child: Child,
 }
 
@@ -161,6 +166,8 @@ impl Default for Limits {
         Self {
             time: Duration::from_secs(600),
             micros: 1_000_000,
+            disk: 4 << 30,
+            family: 256,
             turns: 40,
         }
     }
@@ -236,7 +243,7 @@ impl Harness {
         job: &Arc<Job>,
     ) -> Result<Completion> {
         job.does("reading the question");
-        let desk = Desk::set(&service.dir, ask)?;
+        let desk = Desk::set(&service.dir, ask, self.limits.disk)?;
         let model = self
             .claude
             .models()
@@ -390,7 +397,7 @@ impl Harness {
 
     /// What the program says until it has answered, or its time is up,
     /// `job` told what it does; an error if it was taken back, or what it
-    /// runs takes too much memory.
+    /// runs takes more than it may.
     fn heard(&self, run: &mut Run, job: &Job) -> Result<Said> {
         let since = Instant::now();
         let mut looked = Instant::now();
@@ -409,12 +416,8 @@ impl Harness {
                 return Ok(said);
             }
             if looked.elapsed() > LOOK {
+                run.within(&self.limits)?;
                 looked = Instant::now();
-                let memory = run.family.note();
-                ensure!(
-                    memory < MEMORY,
-                    "The code it ran used too much memory."
-                );
             }
         }
     }
@@ -422,8 +425,10 @@ impl Harness {
 
 impl Desk {
     /// The folders for the question `ask` puts, in the library's folder
-    /// `dir`.
-    fn set(dir: &Path, ask: &Asked) -> Result<Desk> {
+    /// `dir`. What the session kept there is gone if it is more than
+    /// `most` bytes, so that one question that wrote too much does not stop
+    /// those after it.
+    fn set(dir: &Path, ask: &Asked, most: u64) -> Result<Desk> {
         let session = dir
             .join(FOLDER)
             .join(ask.doc.to_string());
@@ -431,6 +436,9 @@ impl Desk {
         let run = session.join(format!("{RUN}{}", ask.ticket));
         if run.exists() {
             fs::remove_dir_all(&run)?;
+        }
+        if size(&work) > most {
+            fs::remove_dir_all(&work)?;
         }
         Self::made(work, run)
     }
@@ -509,12 +517,36 @@ impl Run {
                 .try_for_each(|line| sender.send(line))
         });
         Ok(Run {
-            folder: desk.work.clone(),
+            folders: [desk.work.clone(), desk.run.clone()],
             family,
             errors,
             lines,
             child,
         })
+    }
+
+    /// Whether what it runs keeps to its memory, and to the processes and
+    /// the room on disk that `limits` allow; an error that says which not.
+    fn within(&mut self, limits: &Limits) -> Result<()> {
+        let memory = self.family.note();
+        ensure!(
+            memory < MEMORY,
+            "The code it ran used too much memory."
+        );
+        ensure!(
+            self.family.count() < limits.family,
+            "The code it ran started too many processes."
+        );
+        let held: u64 = self
+            .folders
+            .iter()
+            .map(|folder| size(folder))
+            .sum();
+        ensure!(
+            held <= limits.disk,
+            "The code it ran wrote too much."
+        );
+        Ok(())
     }
 
     /// Ends the program and all it started: told to end first, so that it
@@ -527,7 +559,8 @@ impl Run {
         {
             thread::sleep(STEP);
         }
-        self.family.gather(&self.folder);
+        self.family
+            .gather(&self.folders[0]);
         self.family.tell(Signal::KILL);
         let _ = self.child.wait();
     }
@@ -673,6 +706,21 @@ fn question(prompt: &Prompt, links: Option<&Part>) -> String {
     let message = json!({ "role": "user", "content": parts });
     let line = json!({ "type": "user", "message": message });
     format!("{line}\n")
+}
+
+/// How much of the disk what `folder` holds takes, in bytes; links are not
+/// followed.
+fn size(folder: &Path) -> u64 {
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| match entry.metadata() {
+            Ok(found) if found.is_dir() => size(&entry.path()),
+            Ok(found) => found.blocks() * 512,
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 /// Ends what a server that kept this library before left running in
@@ -1269,6 +1317,61 @@ mod test {
                 .to_string()
                 .contains("Answer now")
         );
+    }
+
+    #[test]
+    fn what_it_runs_opens_no_terminal() {
+        let mine: Vec<String> = fs::read_dir("/dev")
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path().display().to_string())
+            .filter(|path| path.starts_with("/dev/ttys"))
+            .chain(["/dev/tty".into(), "/dev/ptmx".into()])
+            .collect();
+        let script = format!(
+            "for f in {}; do (exec 3<>$f) 2>/dev/null && echo \"opened $f\"\n\
+             (exec 3<$f) 2>/dev/null && echo \"read $f\"\n\
+             (exec 3>$f) 2>/dev/null && echo \"wrote $f\"; done; echo ran",
+            mine.join(" ")
+        );
+        let Some(trial) = Trial::running(script) else {
+            return;
+        };
+        trial.answered();
+        assert_eq!(trial.api.results(), ["ran"]);
+    }
+
+    #[test]
+    fn a_question_that_writes_too_much_fails_and_the_next_does_not() {
+        let limits = Limits {
+            disk: 40 << 20,
+            ..Limits::default()
+        };
+        let script = "dd if=/dev/zero of=big bs=1m count=60; sleep 60";
+        let Some(trial) = Trial::of(vec![bash(script.into())], limits) else {
+            return;
+        };
+        let failed = "The code it ran wrote too much.".into();
+        assert_eq!(trial.asked(), JobState::Failed(failed));
+        let work = trial.session().join("work");
+        assert!(size(&work) > 40 << 20, "as it was left");
+        let ask = ask(&trial.service, b"next");
+        Desk::set(trial.dir.path(), &ask, 40 << 20).unwrap();
+        assert_eq!(size(&work), 0, "cleared for the next");
+    }
+
+    #[test]
+    fn a_question_that_starts_too_many_processes_fails() {
+        let limits = Limits {
+            family: 24,
+            ..Limits::default()
+        };
+        let script = "for i in $(seq 30); do sleep 60 & done; wait";
+        let Some(trial) = Trial::of(vec![bash(script.into())], limits) else {
+            return;
+        };
+        let failed = "The code it ran started too many processes.".into();
+        assert_eq!(trial.asked(), JobState::Failed(failed));
     }
 
     #[test]

@@ -311,7 +311,7 @@ fn cut(
     path.close();
     let path = path.finish()?;
     let mut mask = Mask::new(size.0, size.1)?;
-    mask.fill_path(&path, FillRule::EvenOdd, true, at);
+    mask.fill_path(&path, FillRule::Winding, true, at);
     Some(mask)
 }
 

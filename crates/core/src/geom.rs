@@ -343,7 +343,8 @@ impl Shape {
     }
 
     /// Whether `p` lies inside: in the rectangle, or within the lasso's
-    /// outline by the even-odd rule.
+    /// outline by the nonzero rule: one drawn round twice holds as much as
+    /// one drawn round once.
     pub fn holds(&self, p: Point) -> bool {
         let Shape::Lasso(points) = self else {
             return self.bounds().holds(p);
@@ -361,8 +362,9 @@ impl Shape {
                 let cross = (bx - ax) * (py - ay) - (px - ax) * (by - ay);
                 (cross > 0) == (by > ay)
             })
-            .count();
-        crossings % 2 == 1
+            .map(|(a, b)| if b.y > a.y { 1 } else { -1 })
+            .sum::<i32>();
+        crossings != 0
     }
 }
 
@@ -508,7 +510,7 @@ mod test {
     }
 
     #[test]
-    fn lassos_hold_what_they_enclose_by_the_even_odd_rule() {
+    fn lassos_hold_what_they_enclose_however_often_they_go_round() {
         let p = |x, y| Point::new(Sp(x), Sp(y));
         let ell = Shape::Lasso(vec![
             p(0, 0),
@@ -522,6 +524,9 @@ mod test {
         assert!(!ell.holds(p(8, 8)), "outside the notch");
         assert!(!ell.holds(p(-1, 5)) && !ell.holds(p(11, 2)));
         assert_eq!(ell.bounds().max, p(11, 11));
+        let round = [p(0, 0), p(10, 0), p(10, 10), p(0, 10)];
+        let twice = Shape::Lasso([round, round].concat());
+        assert!(twice.holds(p(5, 5)) && !twice.holds(p(11, 5)));
         let rect = Shape::Rect(Rect {
             min: p(0, 0),
             max: p(5, 5),

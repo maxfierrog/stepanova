@@ -698,10 +698,12 @@ pub(crate) fn docked(
     };
     let place = track.place(at);
     let still = edge == from && place == was.place;
-    merge(&mut rest, Panel { place, ..moved });
+    let long = moved.items.len();
     let fits = rest
         .iter()
-        .all(|panel| panel.items.len() <= LONGEST);
+        .filter(|panel| panel.edge == edge)
+        .all(|panel| panel.items.len() + long <= LONGEST);
+    merge(&mut rest, Panel { place, ..moved });
     (!still && fits).then_some(rest)
 }
 
@@ -1773,6 +1775,18 @@ mod test {
         let book = dock(&arranged(Root::Pdf), Edge::Left, Edge::Top);
         let full = dock(&book.unwrap(), Edge::Right, Edge::Top);
         assert_eq!(full, None, "it would run off the screen");
+    }
+
+    #[test]
+    fn one_panel_too_long_leaves_the_others_free_to_move() {
+        let short = |edge| Panel::new(vec![Item::Undo, Item::Redo], edge);
+        let long = Panel::new(vec![Item::Undo; LONGEST + 1], Edge::Right);
+        let panels = vec![short(Edge::Left), long];
+        let (from, top) = (Point::new(20, 1000), Point::new(800, 20));
+        let moved = dragged(&panels, Edge::Left, (from, top));
+        assert_eq!(moved.map(|panels| panels.len()), Some(2));
+        let beside = Point::new(1600, 1000);
+        assert_eq!(dragged(&panels, Edge::Left, (from, beside)), None);
     }
 
     #[test]

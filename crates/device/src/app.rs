@@ -58,7 +58,9 @@ use crate::os::clock::Now;
 use crate::os::clock::stamp;
 use crate::os::input::EDGE;
 use crate::os::input::Event;
+use crate::os::input::SLIP;
 use crate::os::input::Side;
+use crate::os::input::across;
 use crate::os::light;
 use crate::os::log::say;
 use crate::os::network;
@@ -135,9 +137,6 @@ const SOON: Duration = Duration::from_secs(5 * 60);
 const FINGERS: usize = 5;
 /// How many documents opened lately the panels lead to.
 const RECENT: usize = 6;
-/// The least one finger drags the page, in pixels: less is a tap that
-/// slipped.
-const SLIP: f64 = 48.0;
 
 /* TYPE ALIASES */
 
@@ -218,7 +217,9 @@ pub(crate) struct App {
     shelf: Shelf,
     quick: bool,
     online: bool,
+    strays: bool,
     under: View,
+    leaf: u32,
     panel: (i32, i32),
     felt: Facing,
     turn: Facing,
@@ -265,6 +266,8 @@ impl App {
         Self {
             ports,
             felt: Facing::Up,
+            strays: false,
+            leaf: 0,
             turn: Facing::Up,
             panel: size,
             settings: Settings::new(profile),
@@ -371,6 +374,7 @@ impl App {
     fn wait(&mut self, reports: &Receiver<Report>) -> Option<Report> {
         let mut next = self.receive(reports);
         while let Err(RecvTimeoutError::Timeout) = next {
+            self.develop();
             self.due();
             next = self.receive(reports);
         }
@@ -386,11 +390,18 @@ impl App {
         let minute = self
             .quick
             .then(|| Instant::now() + clock::turn());
-        let deadline = [Some(poll), minute, self.look, self.desk.due()]
-            .into_iter()
-            .flatten()
-            .min()
-            .unwrap_or(poll);
+        let owed = self.owed().map(|_| Instant::now());
+        let deadline = [
+            Some(poll),
+            minute,
+            self.look,
+            self.desk.due(),
+            owed,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(poll);
         reports.recv_timeout(deadline.saturating_duration_since(Instant::now()))
     }
 
@@ -400,13 +411,7 @@ impl App {
         let stale = Instant::now() >= self.readings.stale;
         let turned = self.quick && clock::now() != self.readings.now;
         if stale || turned {
-            let before = self.readings.link;
             self.read();
-            let online = self.readings.link == Link::Online;
-            if online && before != Link::Online {
-                self.seek = Instant::now();
-                self.ports.sync(self.shelf.docs());
-            }
             self.frame(Vec::new());
         }
         self.seek();
@@ -507,7 +512,11 @@ impl App {
 
     /// Takes `report`, of the person's, while asleep: the button, the cover
     /// opened, or the tablet itself waking wakes it, and nothing else does.
+    /// Turned meanwhile, it wakes the way it is held.
     fn stir(&mut self, report: &Report) -> Damage {
+        if let Report::Input(Event::Turn(turn)) = report {
+            self.felt = *turn;
+        }
         let wakes = matches!(
             report,
             Report::Input(Event::Power | Event::Wake | Event::Cover(false))
@@ -521,6 +530,7 @@ impl App {
         self.tuned = Some(Instant::now());
         self.read();
         self.seek = Instant::now();
+        self.turned(self.felt);
         Some((self.area(), Class::Page))
     }
 
@@ -574,6 +584,25 @@ impl App {
             self.forget();
         }
         match report {
+            Report::Down(leaf) => {
+                self.strays = leaf != self.leaf;
+                self.awaited = None;
+                None
+            },
+            Report::Stroke(seq, _) | Report::Snap { seq, .. }
+                if self.strays =>
+            {
+                self.ports.show(Cmd::Retire(seq));
+                Some((self.area(), Class::Page))
+            },
+            Report::Erase(_)
+            | Report::Erased
+            | Report::Place(_)
+            | Report::Placed
+                if self.strays =>
+            {
+                None
+            },
             Report::Stroke(seq, stroke) => {
                 self.awaited = None;
                 Some(
@@ -633,7 +662,7 @@ impl App {
                     self.desk.arm(&self.ports);
                 }
                 self.shelf.file(doc, *meta, None);
-                let cited = |awaited: &Awaited| awaited.to.doc == doc;
+                let cited = |awaited: &Awaited| awaited.waits(doc);
                 let waits = self
                     .awaited
                     .as_ref()
@@ -745,14 +774,11 @@ impl App {
         self.refile(asked.doc)
     }
 
-    /// Draws `doc`'s preview again, its content changed away from the
-    /// desk: at once if the library shows, else when it next does. The
-    /// frame repaints only its tile, which the scene's diff finds.
+    /// Draws `doc`'s preview again when it next shows, its content changed
+    /// away from the desk. The frame repaints only its tile, which the
+    /// scene's diff finds.
     fn refile(&mut self, doc: DocID) -> Damage {
         self.shelf.stale(doc);
-        if self.view == View::Library {
-            self.fill();
-        }
         None
     }
 
@@ -884,7 +910,7 @@ impl App {
     /// the screen, to go to another one.
     fn enters(&self, from: Point, to: Point) -> bool {
         let beside = from.x < EDGE || from.x >= self.size.0 - EDGE;
-        beside && (to.x - from.x).abs() > (to.y - from.y).abs()
+        beside && across(from, to)
     }
 
     /// Holds the panel on `edge`, which the finger, now at `at`, took hold
@@ -996,9 +1022,13 @@ impl App {
     /// the finger's direction. Quick settings take none.
     fn drag(&mut self, from: Point, to: Point) -> Damage {
         if self.view == View::Library && !self.quick {
+            let screen = self.shelf.screen();
             let outcome = self
                 .shelf
-                .drag((from, to), &self.ports, self.size);
+                .drag((from, to), self.size);
+            if screen != self.shelf.screen() {
+                self.forget();
+            }
             match &outcome {
                 Outcome::Shelve(Some(_)) => self.cover(),
                 _ => self.clear(),
@@ -1040,18 +1070,18 @@ impl App {
                 let to = Location::from(&*origin);
                 self.open(to)
                     .or_else(|| self.ghost(&origin))
+                    .or_else(|| self.lost(&origin))
             },
             Outcome::Return(trace) => {
                 let damage = self.open(trace.to)?;
                 self.desk
-                    .retrace(&trace, self.size.0);
+                    .retrace(&trace, self.size.0, &self.ports);
                 Some(damage)
             },
             Outcome::Arrange(change) => self.arrange(change),
             Outcome::Shelve(damage) => {
                 self.settings.profile.pages = self.shelf.pages();
                 self.keep();
-                self.fill();
                 damage
             },
             Outcome::Drawn(damage) => damage,
@@ -1325,7 +1355,24 @@ impl App {
         let joins = self
             .tuned
             .is_some_and(|at| at.elapsed() < JOINS);
-        self.readings = Readings::take(joins);
+        self.hear(Readings::take(joins));
+    }
+
+    /// Takes the tablet's facts as they are now, whoever asked for them: on
+    /// coming online it syncs, and on going offline it no longer knows
+    /// which network it is on.
+    fn hear(&mut self, readings: Readings) {
+        let before = self.readings.link;
+        self.readings = readings;
+        match (before, self.readings.link) {
+            (Link::Online, Link::Online) => {},
+            (_, Link::Online) => {
+                self.seek = Instant::now();
+                self.ports.sync(self.shelf.docs());
+            },
+            (Link::Online, _) => self.settings.wifi.doubt(),
+            _ => {},
+        }
     }
 
     /// Whether the pane that lists the networks shows.
@@ -1426,7 +1473,28 @@ impl App {
             .profile(self.settings.profile.clone());
     }
 
-    /// Draws the library's missing previews.
+    /// The document whose preview is to be drawn while nothing else is to
+    /// be done, if the library shows.
+    fn owed(&self) -> Option<DocID> {
+        let shows = self.view == View::Library && !self.covered();
+        shows
+            .then(|| self.shelf.owed())
+            .flatten()
+    }
+
+    /// Draws one preview the library will want: no more at a time, so that
+    /// a tap meanwhile is answered at once.
+    fn develop(&mut self) {
+        let Some(doc) = self.owed() else {
+            return;
+        };
+        let chosen = *self.chosen();
+        self.shelf
+            .develop(doc, &self.ports, self.size.0, &chosen);
+        self.frame(Vec::new());
+    }
+
+    /// Draws the previews missing of what the library shows.
     fn fill(&mut self) {
         let chosen = *self.chosen();
         self.shelf
@@ -1463,7 +1531,6 @@ impl App {
         self.loosen();
         self.ports.show(Cmd::Turn(turn));
         self.desk.widen(wide, &self.ports);
-        self.fill();
         Some((self.area(), Class::Page))
     }
 
@@ -1518,9 +1585,7 @@ impl App {
     fn moves(&self, report: &Report) -> bool {
         let floater = [select::Id::Undo, select::Id::Bar].map(Id::from);
         match report {
-            Report::Input(
-                Event::Tap(at) | Event::Press(at) | Event::Dab(at),
-            )
+            Report::Input(Event::Tap(at) | Event::Press(at))
             | Report::Tap(at) => !self
                 .hit(*at)
                 .is_some_and(|id| floater.contains(&id)),
@@ -1622,7 +1687,6 @@ impl App {
         self.shelf.settle();
         self.quick = false;
         match view {
-            View::Library => self.fill(),
             View::Settings => {
                 self.read();
                 self.settings.open();
@@ -1634,9 +1698,12 @@ impl App {
                 self.desk
                     .met(self.shelf.recent(doc, RECENT));
                 self.dress();
+                self.leaf += 1;
+                self.ports
+                    .show(Cmd::Leaf(self.leaf));
                 self.desk.show(&self.ports);
             },
-            View::Picker => {},
+            View::Library | View::Picker => {},
         }
         self.view = view;
         Some((self.area(), Class::Page))
@@ -1657,19 +1724,19 @@ impl App {
 
     /// Goes to `to`: opens its document unless it is open, shows the
     /// version it names, if any, read-only, and brings its region into
-    /// view. What it needs is gathered first: if the version cannot be
-    /// read, the reader stays where they are; and if its content is on the
-    /// server alone, they do until it has come back.
+    /// view. If that version is no longer there to read, it is the working
+    /// copy that shows; and if the document's content is on the server
+    /// alone, the reader stays where they are until it has come back.
     fn open(&mut self, to: Location) -> Damage {
         self.awaited = None;
         if self.shelf.away(to.doc) {
             self.fetch(to);
             return None;
         }
-        let version = match to.version {
-            Some(head) => Some((head, self.ports.version(head)?)),
-            None => None,
-        };
+        let version = to
+            .version
+            .and_then(|head| Some((head, self.ports.version(head)?)));
+        let late = to.version.is_some() && version.is_none();
         let here = self.view == View::Note && self.desk.doc() == Some(to.doc);
         let damage = match here {
             true => (self.area(), Class::Page),
@@ -1680,6 +1747,9 @@ impl App {
         if let Some(region) = to.region {
             self.desk
                 .bring(region, &self.ports, self.size);
+        }
+        if late && let Some(meta) = self.shelf.filed(to.doc) {
+            self.awaited = Some(Awaited::late(to, &meta.title));
         }
         Some(damage)
     }
@@ -1735,10 +1805,10 @@ impl App {
         if self.view == View::Settings {
             self.measure();
         }
-        let waits = |awaited: &mut Awaited| awaited.to.doc == doc;
+        let waits = |awaited: &mut Awaited| awaited.waits(doc);
         if let Err((why, _)) = landed {
             let awaited = self.awaited.as_mut();
-            if let Some(awaited) = awaited.filter(|a| a.to.doc == doc) {
+            if let Some(awaited) = awaited.filter(|a| a.waits(doc)) {
                 awaited.why = Some(why);
             }
             return None;
@@ -1746,13 +1816,7 @@ impl App {
         let Some(awaited) = self.awaited.take_if(waits) else {
             return self.refile(doc);
         };
-        let whole = Location {
-            version: None,
-            ..awaited.to
-        };
-        let damage = self
-            .open(awaited.to)
-            .or_else(|| self.open(whole))?;
+        let damage = self.open(awaited.to)?;
         if let Some(trace) = awaited.trace {
             self.desk.mark(trace);
         }
@@ -1784,6 +1848,16 @@ impl App {
                 .bring(region, &self.ports, self.size);
         }
         damage
+    }
+
+    /// Says that neither the document `origin` names nor the version of it
+    /// is there to go to, unless the document is on its way.
+    fn lost(&mut self, origin: &Origin) -> Damage {
+        if self.awaited.is_none() {
+            let to = Location::from(origin);
+            self.awaited = Some(Awaited::lost(to, &origin.cite));
+        }
+        None
     }
 
     /// Leaves the open note and opens `doc`, hidden or not, as links lead
@@ -1867,6 +1941,9 @@ impl App {
             self.wear();
         }
         self.shelf.awaits = self.awaited.is_some();
+        if self.view == View::Library {
+            self.fill();
+        }
         self.frame(damage);
         if mem::take(&mut self.flash) {
             self.ports.show(Cmd::Clean);
@@ -2235,6 +2312,17 @@ mod test {
 
     fn shows(app: &App, id: impl Into<Id>) -> bool {
         find(app, id).is_some()
+    }
+
+    /// Where the screen, told what is in `rx`, shows the note from.
+    fn seen(rx: &Receiver<Input>) -> Viewport {
+        rx.try_iter()
+            .filter_map(|input| match input {
+                Input::Cmd(Cmd::Viewport(view)) => Some(view),
+                _ => None,
+            })
+            .last()
+            .expect("the screen was told")
     }
 
     /// Mints the next minor version of the note on view.
@@ -2784,6 +2872,218 @@ mod test {
         assert_eq!(app.shelf.shown(), 1);
     }
 
+    #[test]
+    fn back_from_a_link_the_pen_writes_where_the_note_shows() {
+        let (_dir, mut app, rx) = shown();
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        lasso(&mut app, 2);
+        tap(&mut app, Act::Link);
+        paste(&mut app, 1200);
+        let look = app
+            .desk
+            .trace(1620)
+            .unwrap()
+            .view
+            .shift(0, 300);
+        act(
+            &mut app,
+            Event::Drag {
+                from: Point::new(800, 1300),
+                to: Point::new(800, 1000),
+            }
+            .into(),
+        );
+        assert_eq!(seen(&rx), look, "scrolled");
+        let back = app
+            .scene
+            .nodes()
+            .iter()
+            .find(|node| matches!(node.id, Id::Canvas(desk::Id::Back(_))))
+            .map(|node| node.id)
+            .expect("a tab at the source");
+        tap(&mut app, back);
+        assert_ne!(seen(&rx), look, "at the other end");
+        tap(&mut app, desk::Id::Return);
+        assert_eq!(app.desk.trace(1620).unwrap().view, look);
+        assert_eq!(seen(&rx), look, "and the screen knows");
+    }
+
+    #[test]
+    fn ink_begun_on_one_note_never_lands_on_another() {
+        let (_dir, mut app, rx) = shown();
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let first = app.desk.doc().unwrap();
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(2, line(800)));
+        let here = app.leaf;
+        app.shelf
+            .house(&[first], Home::Server);
+        app.follow(Outcome::Open(first.into(), None));
+        assert!(app.awaited.is_some());
+        act(&mut app, Report::Landed(first, Ok(())));
+        assert_eq!(app.desk.doc(), Some(first));
+        let strokes = app.desk.len();
+        let _ = rx.try_iter().count();
+        act(&mut app, Report::Down(here));
+        act(&mut app, Report::Erase(Point::new(550, 500)));
+        act(&mut app, Report::Erased);
+        act(&mut app, Report::Stroke(3, line(1200)));
+        assert_eq!(app.desk.len(), strokes, "nothing came or went");
+        let retired = rx
+            .try_iter()
+            .any(|input| matches!(input, Input::Cmd(Cmd::Retire(3))));
+        assert!(retired, "the screen lets go of it");
+        let leaf = app.leaf;
+        act(&mut app, Report::Down(leaf));
+        act(&mut app, Report::Stroke(4, line(1200)));
+        assert_eq!(app.desk.len(), strokes + 1);
+    }
+
+    #[test]
+    fn writing_on_ends_the_wait_for_another_document() {
+        let (_dir, mut app) = written();
+        let first = app.desk.doc().unwrap();
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(2, line(800)));
+        let here = app.desk.doc();
+        app.shelf
+            .house(&[first], Home::Server);
+        app.follow(Outcome::Open(first.into(), None));
+        let leaf = app.leaf;
+        act(&mut app, Report::Down(leaf));
+        act(&mut app, Report::Landed(first, Ok(())));
+        assert_eq!(app.desk.doc(), here, "before the pen has lifted");
+    }
+
+    #[test]
+    fn turned_while_asleep_it_wakes_the_way_it_is_held() {
+        let (mut app, _rx, tasks) = note();
+        durable(tasks);
+        act(&mut app, Event::Power.into());
+        act(&mut app, Event::Turn(Facing::Right).into());
+        assert_eq!(app.size, (1620, 2160), "not while it sleeps");
+        act(&mut app, Event::Power.into());
+        assert_eq!(app.size, (2160, 1620));
+    }
+
+    #[test]
+    fn previews_out_of_sight_are_drawn_one_at_a_time_when_nothing_else_is() {
+        let mut app = shelved(40);
+        app.fill();
+        let left = |app: &App| {
+            let owed = (0..40)
+                .map(|n| DocID::new([n; 16]))
+                .filter(|doc| app.shelf.lacks(*doc));
+            owed.count()
+        };
+        let before = left(&app);
+        assert!(
+            (1..40).contains(&before),
+            "those on view: {before}"
+        );
+        app.develop();
+        assert_eq!(left(&app), before - 1);
+        act(&mut app, swiped(Side::Right));
+        assert_eq!(app.view, View::Picker);
+        assert_eq!(app.owed(), None, "not while something else shows");
+    }
+
+    #[test]
+    fn it_syncs_on_coming_online_whoever_saw_it_first() {
+        let (tx, _rx) = channel();
+        let (commands, heard) = channel();
+        let ports = Ports::new(tx, channel().0, channel().0).syncing(commands);
+        let mut app = App::new(
+            ports,
+            (1620, 2160),
+            Vec::new(),
+            Profile::default(),
+        );
+        let linked = |link| Readings {
+            link,
+            ..Readings::take(false)
+        };
+        app.hear(linked(Link::Offline));
+        let _ = heard.try_iter().count();
+        app.hear(linked(Link::Online));
+        assert_eq!(heard.try_iter().count(), 1);
+        app.hear(linked(Link::Online));
+        assert_eq!(heard.try_iter().count(), 0, "once");
+    }
+
+    #[test]
+    fn a_page_dragged_out_and_back_leaves_no_outline() {
+        let (mut app, _rx, _tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        let (from, to) = (Point::new(800, 1000), Point::new(800, 1300));
+        act(&mut app, Event::Fingers(1).into());
+        act(&mut app, Event::Dragging { from, to }.into());
+        assert!(app.outlined);
+        act(
+            &mut app,
+            Event::Dragging { from, to: from }.into(),
+        );
+        act(&mut app, Event::Fingers(0).into());
+        assert!(!app.outlined);
+    }
+
+    #[test]
+    fn a_panel_brought_back_to_its_place_is_let_go_of() {
+        let (mut app, _rx, _tasks) = note();
+        let from = find(&app, panels::Id::Grip(Edge::Left)).unwrap();
+        let to = Point::new(700, 1000);
+        act(&mut app, Event::Fingers(1).into());
+        act(&mut app, Event::Dragging { from, to }.into());
+        assert!(
+            !shows(&app, panels::Id::Tool(Tool::Pen)),
+            "in hand"
+        );
+        act(
+            &mut app,
+            Event::Dragging { from, to: from }.into(),
+        );
+        act(&mut app, Event::Fingers(0).into());
+        assert!(app.grip.is_none());
+        assert!(shows(&app, panels::Id::Tool(Tool::Pen)));
+    }
+
+    #[test]
+    fn a_slip_of_a_tap_does_not_turn_the_library() {
+        let mut app = shelved(3);
+        let from = Point::new(800, 1000);
+        let drag = |x| {
+            Event::Drag {
+                from,
+                to: Point::new(x, 1003),
+            }
+            .into()
+        };
+        let shown = app.shelf.screen();
+        act(&mut app, drag(775));
+        assert_eq!(app.shelf.screen(), shown);
+        act(&mut app, drag(500));
+        assert_ne!(app.shelf.screen(), shown);
+    }
+
+    #[test]
+    fn a_dab_leaves_undo_and_a_turned_screen_lets_go_of_it() {
+        let (mut app, _tasks) = deleted();
+        act(&mut app, Event::Dab(Point::new(800, 1500)).into());
+        assert!(app.shelf.undoable(), "a palm changes nothing");
+        let from = Point::new(1200, 1000);
+        let to = Point::new(400, 1080);
+        act(&mut app, Event::Drag { from, to }.into());
+        assert!(!app.shelf.undoable());
+    }
+
     /// The library of `count` notes, "Note 0" opened last, framed once.
     fn shelved(count: u8) -> App {
         let now = stamp();
@@ -3037,7 +3337,7 @@ mod test {
             cite: "Lecture notes".into(),
             when: Stamp(0),
         };
-        app.follow(Outcome::Back(Box::new(origin)));
+        app.follow(Outcome::Back(Box::new(origin.clone())));
         assert_eq!(app.view, View::Note);
         app.scene = app.view();
         assert!(!shows(&app, panels::Id::Undo), "read-only");
@@ -3048,6 +3348,39 @@ mod test {
             "no working copy to go back to"
         );
         assert_eq!(app.desk.len(), 0, "no ink of its own");
+        act(&mut app, swiped(Side::Left));
+        app.follow(Outcome::Back(Box::new(Origin {
+            version: Stamped {
+                head: Hash::of(b"gone"),
+                ..origin.version
+            },
+            ..origin
+        })));
+        assert_eq!(app.view, View::Library, "nowhere to go");
+        app.scene = app.view();
+        tap(&mut app, awaited::Id::Stop);
+        assert!(app.awaited.is_none(), "it said so");
+    }
+
+    #[test]
+    fn a_link_to_a_version_that_is_gone_opens_the_note_as_it_is() {
+        let (_dir, mut app) = written();
+        let doc = app.desk.doc().unwrap();
+        act(&mut app, swiped(Side::Left));
+        let to = Location {
+            version: Some(Hash::of(b"gone")),
+            region: None,
+            doc,
+        };
+        app.follow(Outcome::Open(to, None));
+        assert_eq!(
+            (app.view, app.desk.doc()),
+            (View::Note, Some(doc))
+        );
+        assert!(app.awaited.is_some(), "it says so");
+        act(&mut app, Report::Stroke(2, line(900)));
+        assert!(app.awaited.is_none(), "until one goes on");
+        assert_eq!(app.desk.len(), 2, "and it can be written on");
     }
 
     #[test]
@@ -3157,32 +3490,6 @@ mod test {
         app.follow(Outcome::Open(doc.into(), None));
         assert_eq!(app.view, View::Note);
         assert_eq!(app.desk.doc(), Some(doc));
-    }
-
-    #[test]
-    fn a_version_that_cannot_be_read_leaves_the_reader_where_they_are() {
-        let (_dir, mut app) = stored();
-        let write = |app: &mut App| {
-            act(app, swiped(Side::Right));
-            act(app, Event::Tap(BLANK).into());
-            act(app, Report::Stroke(1, stroke()));
-            app.desk.doc().unwrap()
-        };
-        let first = write(&mut app);
-        act(&mut app, swiped(Side::Left));
-        let second = write(&mut app);
-        let to = Location {
-            version: Some(Hash::of(b"missing")),
-            region: None,
-            doc: first,
-        };
-        app.follow(Outcome::Open(to, None));
-        assert_eq!(
-            app.desk.doc(),
-            Some(second),
-            "still on the second note"
-        );
-        assert_eq!(app.view, View::Note);
     }
 
     #[test]
@@ -3738,6 +4045,7 @@ mod test {
         assert_eq!(words[0], doc.to_string());
         app.leave(false);
         app.go(View::Library);
+        app.step([]);
         let waiting = app
             .shelf
             .preview(doc)
@@ -3756,6 +4064,7 @@ mod test {
             damage.is_none(),
             "only its tile, which the diff finds"
         );
+        app.step([]);
         let content = app.ports.load(doc).unwrap().doc;
         let turns = content.kids(GlyphID::ROOT);
         assert_eq!(turns.len(), 3, "the turn, its answer, a new turn");

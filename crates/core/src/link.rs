@@ -142,19 +142,17 @@ impl Decode for Link {
 
 /// The links glyph `id` of `doc` and what it holds are.
 fn held(doc: &Doc, id: GlyphID) -> Vec<Link> {
-    let own = match doc.body(id) {
-        Some(Body::Portal(portal)) if portal.linked => framed(doc, id, portal),
-        _ => None,
-    };
-    let frozen = |kid: &&GlyphID| doc.frozen(**kid);
-    own.into_iter()
-        .chain(
-            doc.kids(id)
-                .iter()
-                .filter(|kid| !frozen(kid))
-                .flat_map(|kid| held(doc, *kid)),
-        )
-        .collect()
+    match doc.body(id) {
+        Some(Body::Portal(portal)) if portal.linked => framed(doc, id, portal)
+            .into_iter()
+            .collect(),
+        Some(Body::Opaque(_)) => Vec::new(),
+        _ => doc
+            .kids(id)
+            .iter()
+            .flat_map(|kid| held(doc, *kid))
+            .collect(),
+    }
 }
 
 /// Portal `id` of `doc` as a link.

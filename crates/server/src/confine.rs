@@ -7,7 +7,9 @@
 //! the session's folder and the job's own alone, and can move neither; it
 //! reads those and the system's programs, and nothing of the user's or the
 //! library's; it reaches one port of this computer, the job's gate, and no
-//! network; and it sees and signals no process but its own.
+//! network; it sees and signals no process but its own; and it opens no
+//! terminal, as what is typed in one could be read there, or typed for its
+//! user.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -34,11 +36,6 @@ const PROFILE: &str = r#"
 (allow signal (target same-sandbox))
 (allow process-fork process-exec)
 (allow ipc-posix-sem)
-(allow pseudo-tty)
-(allow file-ioctl file-read* file-write-data
-    (literal "/dev/ptmx")
-    (literal "/dev/tty")
-    (regex #"^/dev/ttys[0-9]+$"))
 (allow file-read-metadata file-test-existence
     (path-ancestors (param "PROGRAM"))
     (path-ancestors (param "WORK"))

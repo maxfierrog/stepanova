@@ -119,6 +119,9 @@ pub(crate) enum Report {
     /// Something from the touchscreen or the buttons.
     #[from]
     Input(Event),
+    /// The pen came down on the page that was numbered so when it did: what
+    /// it writes, erases or puts there until it lifts is told next.
+    Down(u32),
     /// The eraser touched the page here.
     Erase(Point),
     /// The eraser left the page.
@@ -214,6 +217,8 @@ pub(crate) enum Cmd {
     Nib(Nib),
     /// Where the page is seen from, for strokes written from now on.
     Viewport(Viewport),
+    /// Another document is on view, and its page is numbered so.
+    Leaf(u32),
     /// How the screen is turned on the panel from now on: the whole of it is
     /// drawn next.
     Turn(Facing),

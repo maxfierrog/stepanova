@@ -68,7 +68,6 @@ impl Family {
     }
 
     /// How many processes of it were noted.
-    #[cfg(test)]
     pub(crate) fn count(&self) -> usize {
         self.members.len()
     }

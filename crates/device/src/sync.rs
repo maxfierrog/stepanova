@@ -2239,7 +2239,7 @@ pub(crate) fn pair(
 }
 
 #[cfg(test)]
-mod trial;
+pub(crate) mod trial;
 
 #[cfg(test)]
 mod test {

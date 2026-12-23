@@ -988,7 +988,6 @@ impl Shelf {
         scene.push(id, card, Look::fill(PAPER, RADIUS_L));
         scene.push(id, card, ring);
         scene.target(id, card);
-        scene.hole(card);
         widths
             .iter()
             .enumerate()
@@ -1048,7 +1047,6 @@ impl Shelf {
     fn grid(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
         let screen = Area::sized(0, 0, size.0, size.1);
         scene.target(grid::Id::Blank.into(), screen);
-        scene.hole(screen);
         let shelves = self
             .pages
             .layout(self.screen, size);
@@ -1409,7 +1407,6 @@ fn blank(scene: &mut Scene<Id>, size: (i32, i32)) {
     let id = Id::Indicator;
     let screen = Area::sized(0, 0, size.0, size.1);
     scene.target(id, screen);
-    scene.hole(screen);
     let middle = size.1 / 2;
     let at = Area::sized(0, middle - 84, size.0, 48);
     let look = Look::label("A new page", HEADING, TEXT_PRIMARY, Align::Center);

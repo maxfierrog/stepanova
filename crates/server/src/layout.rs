@@ -39,10 +39,11 @@ use crate::tools::fits;
 use crate::tools::meant;
 use crate::tools::said;
 use crate::tools::word;
+use crate::work::SHORT;
 
 /* CONSTANTS */
 
-/// The most characters of a title or a name.
+/// The most bytes of the name of a preset.
 const NAME: usize = 60;
 /// What a panel item is called without which a session cannot be asked
 /// anything.
@@ -254,7 +255,7 @@ fn split(
 
 fn section(given: &Value) -> Result<Section> {
     let filter = match (said(given, "tag"), said(given, "show")) {
-        (Some(tag), None) => Filter::Tag(clipped(tag, NAME)),
+        (Some(tag), None) => Filter::Tag(clipped(tag, SHORT)),
         (None, Some("all")) => Filter::All,
         (None, Some("hidden")) => Filter::Hidden,
         (None, Some(kind)) => Filter::Kind(
@@ -268,9 +269,11 @@ fn section(given: &Value) -> Result<Section> {
     };
     let sort = said(given, "sort").unwrap_or("opened");
     let order = meant(&ORDERS, sort).context("sort")?;
-    let title = said(given, "title").unwrap_or(filter.title());
+    let title = given["title"]
+        .as_str()
+        .unwrap_or(filter.title());
     Ok(Section {
-        title: clipped(title, NAME),
+        title: clipped(title, SHORT),
         rows: given["list"] == true,
         filter,
         order,
@@ -433,8 +436,11 @@ fn suited(item: &Listed) -> String {
 mod test {
     use super::*;
 
+    use stepanova_core::entry::Fact;
+
     use crate::tools::test::spells;
     use crate::tools::test::tells;
+    use crate::work::facts;
 
     #[test]
     fn the_agent_is_told_every_word_a_library_is_arranged_in() {
@@ -489,6 +495,28 @@ mod test {
         };
         assert_eq!(section.title, "Rivers", "by its tag");
         assert_eq!(section.order, Order::Opened);
+    }
+
+    #[test]
+    fn a_long_tag_or_title_is_given_back_as_it_was() {
+        let tag = "Гидрология рек и озёр Северной Европы";
+        let given = json!({
+            "tag": tag, "title": format!("{tag}, по годам"),
+            "sort": "title", "list": true,
+        });
+        let bare = json!({
+            "show": "all", "title": "", "sort": "opened", "list": false,
+        });
+        let args = json!({ "pages": [given, bare] });
+        let profile = so(&Profile::default(), &args).unwrap();
+        let told: Vec<Value> = profile
+            .pages
+            .iter()
+            .map(paged)
+            .collect();
+        assert_eq!(told, [given, bare]);
+        let tagged = facts(&json!({ "tag": tag }));
+        assert_eq!(tagged, [Fact::Tag(tag.into(), true)]);
     }
 
     #[test]

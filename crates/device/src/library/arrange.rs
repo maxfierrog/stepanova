@@ -343,7 +343,6 @@ impl Arranging {
             },
             None => foot(scene, stand, size),
         }
-        scene.hole(Area::sized(0, 0, size.0, size.1));
         if let Some((_, card)) = &self.card {
             scene.nest(|scene| card.view(scene, size));
         }

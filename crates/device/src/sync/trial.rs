@@ -181,7 +181,7 @@ struct World {
 }
 
 /// Numbers that look random, the same ones for the same seed.
-struct Dice(u64);
+pub(crate) struct Dice(u64);
 
 /* IMPLEMENTATIONS */
 
@@ -523,8 +523,13 @@ impl Tablet {
 }
 
 impl Dice {
+    /// Those of `seed`.
+    pub(crate) fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+
     /// A number below `sides`.
-    fn roll(&mut self, sides: usize) -> usize {
+    pub(crate) fn roll(&mut self, sides: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -532,7 +537,7 @@ impl Dice {
     }
 
     /// One of `from`, if there is any.
-    fn pick<T: Copy>(&mut self, from: &[T]) -> Option<T> {
+    pub(crate) fn pick<T: Copy>(&mut self, from: &[T]) -> Option<T> {
         (!from.is_empty()).then(|| from[self.roll(from.len())])
     }
 }
@@ -863,7 +868,7 @@ impl World {
             })
             .collect();
         Self {
-            dice: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
+            dice: Dice::new(seed),
             written: HashSet::new(),
             titles: HashSet::new(),
             adrift: BTreeSet::new(),
@@ -1185,7 +1190,7 @@ fn opened(root: &Path) -> Service {
 }
 
 /// The seeds to try many worlds of: as many as `WORLDS` says, from `SEED`.
-fn seeds() -> Range<u64> {
+pub(crate) fn seeds() -> Range<u64> {
     let given = |name| {
         env::var(name)
             .ok()?

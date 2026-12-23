@@ -1141,6 +1141,13 @@ impl Desk {
         ours.last = last;
     }
 
+    /// What the document on view holds, unless it is a past version.
+    #[cfg(test)]
+    pub(crate) fn content(&self) -> Option<&Doc> {
+        let works = matches!(self.sheet.viewing, Viewing::Working);
+        works.then(|| self.sheet.note.doc())
+    }
+
     /// What the next paste places.
     #[cfg(test)]
     pub(crate) fn taken(&self) -> Option<&Tree> {

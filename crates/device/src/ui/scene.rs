@@ -14,6 +14,8 @@ use tiny_skia::PixmapPaint;
 use tiny_skia::Transform;
 
 use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::HashSet;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -237,6 +239,17 @@ impl<I: Copy + Eq + Hash> Scene<I> {
             .filter(|(target, _)| *target == id)
             .flat_map(|(_, area)| points(area))
             .find(|p| self.hit(*p) == Some(id))
+    }
+
+    /// The widgets that answer taps.
+    #[cfg(test)]
+    pub(crate) fn ids(&self) -> Vec<I> {
+        let mut seen = HashSet::new();
+        self.targets
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| seen.insert(*id))
+            .collect()
     }
 
     /// The nodes, in paint order.

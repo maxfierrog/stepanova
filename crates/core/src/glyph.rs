@@ -1121,7 +1121,7 @@ fn unplaced(tree: &Tree) -> bool {
 }
 
 /// Whether every glyph below the top of `tree` is a kind its parent holds
-/// where it stands, and every portal holds its snap.
+/// where it stands, and belongs there, and every portal holds its snap.
 fn nests(tree: &Tree) -> bool {
     let portal = matches!(tree.body, Body::Portal(_));
     let snapped = tree
@@ -1133,7 +1133,11 @@ fn nests(tree: &Tree) -> bool {
             .kids
             .iter()
             .enumerate()
-            .all(|(at, kid)| holds(&tree.body, at, &kid.body) && nests(kid))
+            .all(|(at, kid)| {
+                holds(&tree.body, at, &kid.body)
+                    && placed(&kid.body, (tree.id, &tree.body))
+                    && nests(kid)
+            })
 }
 
 fn ids(tree: &Tree) -> Vec<GlyphID> {
@@ -1610,6 +1614,19 @@ pub(crate) mod test {
         let mut note = Doc::new(Body::Canvas);
         let refused = note.apply(&insert(GlyphID::ROOT));
         assert_eq!(refused, Err(Refusal::Rejects(GlyphID::ROOT)));
+    }
+
+    /// Taken in, it could be removed, and that not undone.
+    #[test]
+    fn a_page_comes_with_no_highlight_of_another() {
+        let mark = Tree::leaf(GlyphID(2), Body::Highlight(highlight()));
+        let page = |n| Tree {
+            kids: vec![mark.clone()],
+            ..Tree::leaf(GlyphID::page(n), Body::Page)
+        };
+        let put = |n| pdf().apply(&Edit::insert(GlyphID::ROOT, 0, page(n)));
+        assert!(put(4).is_ok());
+        assert_eq!(put(3), Err(Refusal::Rejects(GlyphID::ROOT)));
     }
 
     fn highlight() -> Highlight {

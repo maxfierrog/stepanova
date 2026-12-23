@@ -1752,6 +1752,18 @@ pub(crate) mod test {
             Store::open(self.dir.path()).unwrap()
         }
 
+        /// The bytes of file `name` in the store.
+        pub(crate) fn file(&self, name: &str) -> Vec<u8> {
+            fs::read(self.dir.path().join(name)).unwrap_or_default()
+        }
+
+        /// Has `store` run again, and what sends it tasks.
+        pub(crate) fn run(&mut self, store: Store) -> Sender<Task> {
+            let (tasks, inbox) = channel();
+            self.keeper = Some(thread::spawn(move || store.run(inbox)));
+            tasks
+        }
+
         fn end(&mut self) {
             self.keeper
                 .take()

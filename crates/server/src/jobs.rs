@@ -89,7 +89,7 @@ const SKETCHES: usize = 20;
 /// About how many tokens of a session what is asked at set times reads.
 const RECALL: u64 = 20_000;
 /// Why a question goes unanswered that the server began too often.
-const STOPPED: &str = "The server stopped while answering it, twice.";
+const STOPPED: &str = "The server stopped while answering it.";
 /// Why a question goes unanswered once the day's tokens are spent.
 pub(crate) const SPENT: &str =
     "The day's tokens are spent; send it again after midnight (UTC).";
@@ -309,12 +309,7 @@ impl Service {
         most: u64,
     ) -> Result<Begun> {
         let tries = db.start(ask.ticket, ask.doc)?;
-        let spent = spent(db)?;
-        let daily = self
-            .agent
-            .as_ref()
-            .and_then(|agent| agent.daily);
-        let over = daily.is_some_and(|daily| spent >= daily);
+        let over = self.over(db)?;
         let job = match (tries > most, over) {
             (true, _) => Err(STOPPED),
             (_, true) => Err(SPENT),
@@ -325,6 +320,16 @@ impl Service {
             },
         };
         Ok(Begun { tries, job })
+    }
+
+    /// Whether the day's tokens are spent.
+    pub(crate) fn over(&self, db: &Db) -> Result<bool> {
+        let daily = self
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.daily);
+        let spent = spent(db)?;
+        Ok(daily.is_some_and(|daily| spent >= daily))
     }
 
     /// The state of the job under `ticket`, as `db` records it, unless
@@ -1161,7 +1166,7 @@ pub(crate) mod test {
         let Response::Job(JobState::Failed(why)) = third.handle(asking) else {
             panic!("given up");
         };
-        assert!(why.contains("twice"), "{why}");
+        assert!(why.contains("stopped"), "{why}");
         release.store(true, Ordering::Relaxed);
     }
 

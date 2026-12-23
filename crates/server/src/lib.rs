@@ -110,6 +110,7 @@ use crate::jobs::Asker;
 use crate::jobs::Job;
 use crate::reply::Formula;
 use crate::reply::Tex;
+use crate::routines::now;
 use crate::tome::Tome;
 
 /* CONSTANTS */
@@ -168,6 +169,8 @@ pub struct Agent {
 /// The server.
 pub struct Service {
     running: Mutex<HashMap<Hash, Arc<Job>>>,
+    /// When each device was last here, in seconds since 1970.
+    seen: Mutex<HashMap<DeviceID, i64>>,
     failing: Mutex<HashSet<Tier>>,
     /// Whether it is ending, and so starts no more jobs.
     ending: AtomicBool,
@@ -223,7 +226,8 @@ impl Service {
         let (tls, key) = tls::kept(dir)?;
         let service = Service {
             objects: Objects::open(&dir.join("objects"))?,
-            running: Mutex::new(HashMap::new()),
+            running: Mutex::default(),
+            seen: Mutex::default(),
             ending: AtomicBool::default(),
             db: Mutex::new(db),
             failing: Mutex::default(),
@@ -291,6 +295,9 @@ impl Service {
         request: Request,
         known: bool,
     ) -> Response {
+        if let (Request::Hello(theirs), true) = (&request, known) {
+            locked(&self.seen).insert(theirs.device, now());
+        }
         match (&request, known) {
             (Request::Hello(_) | Request::Pair { .. }, _) | (_, true) => {
                 self.handle(request)
@@ -428,7 +435,8 @@ impl Service {
                 let Some(since) = since else {
                     return Ok(Response::refused(Again::Later, FORGOTTEN));
                 };
-                let (items, _) = db.feed(since)?;
+                let (mut items, _) = db.feed(since)?;
+                items.retain(|item| self.waits(&db, item));
                 Response::News {
                     items: items.into(),
                     last: db.last()?,

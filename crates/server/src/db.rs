@@ -5,8 +5,8 @@
 //! one card, and its versions in order; each question asked, its job. Every
 //! change to any of them is a row of the feed, numbered in the order the
 //! server took it, which devices read from wherever they left off. A change
-//! and its feed row are written as one step. Apart from them, the tokens
-//! each tier cost are counted by day, unfed.
+//! and its feed row are written as one step. Apart from them, what each
+//! tier cost, in tokens and in money, is counted by day, unfed.
 
 use std::path::Path;
 
@@ -27,6 +27,7 @@ use stepanova_core::session::Tier;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::Item;
 use stepanova_core::wire::JobState;
+use stepanova_core::wire::Spent;
 
 use crate::search::CLOSE;
 use crate::search::OPEN;
@@ -68,6 +69,12 @@ const SCHEMA: &str = "
         day INTEGER NOT NULL,
         tier INTEGER NOT NULL,
         tokens INTEGER NOT NULL,
+        PRIMARY KEY (day, tier)
+    );
+    CREATE TABLE IF NOT EXISTS costs (
+        day INTEGER NOT NULL,
+        tier INTEGER NOT NULL,
+        micros INTEGER NOT NULL,
         PRIMARY KEY (day, tier)
     );
     CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(
@@ -233,32 +240,71 @@ impl Db {
             .transpose()
     }
 
-    /// Adds `tokens` to what tier `tier` cost on `day`, counted in days
+    /// Every document with a head, with that head.
+    pub fn docs(&self) -> Result<Vec<(DocID, Hash)>> {
+        self.sql
+            .prepare("SELECT doc, head FROM docs ORDER BY seq DESC")?
+            .query_and_then([], |row| {
+                Ok((DocID::new(row.get(0)?), Hash::new(row.get(1)?)))
+            })?
+            .collect()
+    }
+
+    /// Adds `spent` to what tier `tier` cost on `day`, counted in days
     /// since 1970 (UTC).
-    pub fn used(&mut self, day: u64, tier: Tier, tokens: u64) -> Result<()> {
-        self.sql.execute(
+    pub fn used(&mut self, day: u64, tier: Tier, spent: Spent) -> Result<()> {
+        let step = self.sql.transaction()?;
+        step.execute(
             "INSERT INTO usage (day, tier, tokens) VALUES (?1, ?2, ?3)
              ON CONFLICT (day, tier) DO UPDATE SET tokens = tokens + ?3",
-            params![day, tier.byte(), tokens],
+            params![day, tier.byte(), spent.tokens],
         )?;
+        step.execute(
+            "INSERT INTO costs (day, tier, micros) VALUES (?1, ?2, ?3)
+             ON CONFLICT (day, tier) DO UPDATE SET micros = micros + ?3",
+            params![day, tier.byte(), spent.micros],
+        )?;
+        step.commit()?;
         Ok(())
     }
 
-    /// What each tier cost from day `since` on, in tokens, every tier
-    /// listed.
-    pub fn usage(&self, since: u64) -> Result<Vec<(Tier, u64)>> {
+    /// What each tier cost from day `since` on, every tier listed. Money
+    /// is counted only since the server first knew the prices.
+    pub fn usage(&self, since: u64) -> Result<Vec<(Tier, Spent)>> {
+        let sum = |sql: &str, tier: Tier| {
+            self.sql
+                .query_row(sql, [since, tier.byte()], |row| row.get(0))
+        };
         Tier::ALL
             .into_iter()
             .map(|tier| {
-                let tokens = self.sql.query_row(
-                    "SELECT COALESCE(SUM(tokens), 0) FROM usage
-                     WHERE day >= ?1 AND tier = ?2",
-                    [since, tier.byte()],
-                    |row| row.get(0),
-                )?;
-                Ok((tier, tokens))
+                let spent = Spent {
+                    tokens: sum(
+                        "SELECT COALESCE(SUM(tokens), 0) FROM usage
+                         WHERE day >= ?1 AND tier = ?2",
+                        tier,
+                    )?,
+                    micros: sum(
+                        "SELECT COALESCE(SUM(micros), 0) FROM costs
+                         WHERE day >= ?1 AND tier = ?2",
+                        tier,
+                    )?,
+                };
+                Ok((tier, spent))
             })
             .collect()
+    }
+
+    /// The first day of the month `day` is in, both counted in days since
+    /// 1970 (UTC).
+    pub fn month(&self, day: u64) -> Result<u64> {
+        let first = self.sql.query_row(
+            "SELECT unixepoch(?1 * 86400, 'unixepoch', 'start of month')
+             / 86400",
+            [day],
+            |row| row.get(0),
+        )?;
+        Ok(first)
     }
 
     /// Records the job under `ticket`, asked from session `session`, as
@@ -571,29 +617,41 @@ mod test {
     }
 
     #[test]
-    fn usage_adds_up_by_tier_from_a_day_on() {
+    fn what_tiers_cost_adds_up_from_a_day_on() {
         let dir = tempdir().unwrap();
-        let mut db = Db::open(&dir.path().join("server.db")).unwrap();
-        db.used(10, Tier::Fast, 100)
-            .unwrap();
-        db.used(12, Tier::Fast, 20)
-            .unwrap();
-        db.used(12, Tier::Fast, 3).unwrap();
-        db.used(12, Tier::Strongest, 7)
-            .unwrap();
+        let mut db = Db::open(&dir.path().join(TABLES)).unwrap();
+        let spent = |tokens, micros| Spent { micros, tokens };
+        [
+            (10, Tier::Fast, spent(100, 5)),
+            (12, Tier::Fast, spent(20, 1)),
+            (12, Tier::Fast, spent(3, 1)),
+            (12, Tier::Strongest, spent(7, 90)),
+        ]
+        .into_iter()
+        .for_each(|(day, tier, cost)| db.used(day, tier, cost).unwrap());
         let since = |day| db.usage(day).unwrap();
         assert_eq!(
             since(11),
             [
-                (Tier::Fast, 23),
-                (Tier::Balanced, 0),
-                (Tier::Strongest, 7)
+                (Tier::Fast, spent(23, 2)),
+                (Tier::Balanced, Spent::default()),
+                (Tier::Strongest, spent(7, 90)),
             ]
         );
         assert_eq!(
             since(0)[0],
-            (Tier::Fast, 123),
-            "the earlier day too"
+            (Tier::Fast, spent(123, 7)),
+            "earlier too"
         );
+    }
+
+    #[test]
+    fn a_month_starts_on_its_first_day() {
+        let dir = tempdir().unwrap();
+        let db = Db::open(&dir.path().join(TABLES)).unwrap();
+        let day = 20_809;
+        assert_eq!(db.month(day).unwrap(), 20_788, "2026-12-22");
+        assert_eq!(db.month(20_788).unwrap(), 20_788);
+        assert_eq!(db.month(20_787).unwrap(), 20_758, "in November");
     }
 }

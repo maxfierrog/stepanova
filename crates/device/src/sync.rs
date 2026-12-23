@@ -1404,9 +1404,9 @@ mod test {
     use stepanova_core::wire::Items;
     use stepanova_core::wire::Message;
     use stepanova_core::wire::PROTOCOL;
+    use stepanova_core::wire::Spent;
     use stepanova_server::Agent;
     use stepanova_server::Answerer;
-    use stepanova_server::BUDGET;
     use stepanova_server::Service;
     use stepanova_server::agent::Prompt;
     use stepanova_server::claude::Completion;
@@ -1617,12 +1617,7 @@ mod test {
                 depth: Sp(1),
             })
         };
-        let agent = Agent {
-            budget: BUDGET,
-            models: Models::all("model"),
-            daily: None,
-            answerer,
-        };
+        let agent = Agent::new(answerer, Models::all("model"));
         let service = Service::open(&dir.join("server"))
             .unwrap()
             .answering(agent)
@@ -1637,7 +1632,7 @@ mod test {
                 cut: false,
                 markdown: markdown.into(),
                 model: "model".into(),
-                tokens: 0,
+                spent: Spent::default(),
             })
         })
     }
@@ -2029,7 +2024,7 @@ mod test {
                 cut: false,
                 markdown: "Paid for, unread.".into(),
                 model: "model".into(),
-                tokens: 0,
+                spent: Spent::default(),
             })
         });
         let (service, base) = agent(dir.path(), answerer);

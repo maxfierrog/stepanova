@@ -28,6 +28,8 @@ ureq = { workspace = true, features = ["native-tls"] }
 rustls.workspace = true
 tokio-rustls.workspace = true
 rcgen.workspace = true
+hayro = "=0.10.0"
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 tempfile = "3"

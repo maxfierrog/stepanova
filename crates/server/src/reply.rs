@@ -3,8 +3,10 @@
 //! The agent's Markdown, with LaTeX math, as rich text in the supported
 //! subset. Each formula is drawn to SVG by the renderer the server has and
 //! stored as an object; a formula it cannot draw stays as its LaTeX, in
-//! code. Links keep their text, pictures their description; HTML and
-//! anything outside the subset is left out.
+//! code. A link to a document of the library, as the agent writes one,
+//! `[title](stepanova:<its id>)`, leads there if the server holds it; every
+//! other link keeps its text alone, and a picture its description; HTML
+//! and anything outside the subset is left out.
 
 use pulldown_cmark::CodeBlockKind;
 use pulldown_cmark::Event;
@@ -13,12 +15,19 @@ use pulldown_cmark::Options;
 use pulldown_cmark::Parser;
 use pulldown_cmark::Tag;
 use stepanova_core::geom::Sp;
+use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
 use stepanova_core::richtext::Inline;
 
 use std::num::NonZeroU32;
+
+/* CONSTANTS */
+
+/// What the address of a link to a document of the library starts with,
+/// before the document's id.
+pub const SCHEME: &str = "stepanova:";
 
 /* ENUMERATIONS */
 
@@ -42,6 +51,8 @@ enum Mark {
     Splice,
     /// Strong runs.
     Strong,
+    /// Runs leading to a document, if the server holds it.
+    Link(DocID),
     /// Emphasized runs.
     Emph,
     /// A table cell.
@@ -101,6 +112,7 @@ pub struct Converted {
 /// The conversion under way.
 struct Builder<'a> {
     math: &'a dyn Fn(&str, bool) -> Option<Formula>,
+    held: &'a dyn Fn(&DocID) -> bool,
     objects: Vec<Vec<u8>>,
     stack: Vec<Frame>,
 }
@@ -108,10 +120,12 @@ struct Builder<'a> {
 /* IMPLEMENTATIONS */
 
 /// `markdown` as rich text, its formulas drawn by `math`, which takes the
-/// LaTeX and whether the formula is set apart.
+/// LaTeX and whether the formula is set apart; its links lead to those
+/// documents that are `held`.
 pub fn convert(
     markdown: &str,
     math: &dyn Fn(&str, bool) -> Option<Formula>,
+    held: &dyn Fn(&DocID) -> bool,
 ) -> Converted {
     let options = Options::ENABLE_MATH
         | Options::ENABLE_TABLES
@@ -119,6 +133,7 @@ pub fn convert(
     let mut builder = Builder {
         stack: vec![flow(Role::Root)],
         objects: Vec::new(),
+        held,
         math,
     };
     Parser::new_ext(markdown, options).for_each(|event| builder.take(event));
@@ -211,7 +226,14 @@ impl Builder<'_> {
             },
             Mark::Strong => self.inline(Inline::Strong(runs)),
             Mark::Emph => self.inline(Inline::Emph(runs)),
-            Mark::Splice => runs
+            Mark::Link(doc) if (self.held)(&doc) => {
+                let title: String = runs
+                    .iter()
+                    .map(Inline::plain)
+                    .collect();
+                self.inline(Inline::link(doc, title));
+            },
+            Mark::Splice | Mark::Link(_) => runs
                 .into_iter()
                 .for_each(|run| self.inline(run)),
         }
@@ -314,6 +336,12 @@ fn opened(tag: Tag<'_>) -> Frame {
         Tag::Emphasis => runs(Mark::Emph),
         Tag::Strong => runs(Mark::Strong),
         Tag::Item => flow(Role::Item),
+        Tag::Link { dest_url, .. } => {
+            let doc = dest_url
+                .strip_prefix(SCHEME)
+                .and_then(DocID::parse);
+            runs(doc.map_or(Mark::Splice, Mark::Link))
+        },
         Tag::HtmlBlock | Tag::MetadataBlock(_) => Frame::Skip,
         _ => runs(Mark::Splice),
     }
@@ -375,7 +403,7 @@ mod test {
     #[test]
     fn a_list_goes_on_from_the_number_it_starts_at() {
         let firsts = |markdown: &str| -> Vec<Option<u32>> {
-            convert(markdown, &drawn)
+            convert(markdown, &drawn, &|_| true)
                 .blocks
                 .iter()
                 .filter_map(|block| match block {
@@ -391,6 +419,20 @@ mod test {
     }
 
     #[test]
+    fn a_link_to_a_document_leads_there_if_the_server_holds_it() {
+        let (held, gone) = (DocID::new([7; 16]), DocID::new([8; 16]));
+        let markdown = format!(
+            "See [On *Rivers*]({SCHEME}{held}), [gone]({SCHEME}{gone}) or \
+             [bad]({SCHEME}7)."
+        );
+        let converted = convert(&markdown, &drawn, &|doc| *doc == held);
+        let link = Inline::link(held, "On Rivers".into());
+        let rest = text(", gone or bad.");
+        let para = Block::Para(vec![text("See "), link, rest]);
+        assert_eq!(converted.blocks, [para]);
+    }
+
+    #[test]
     fn markdown_becomes_the_supported_rich_text() {
         let markdown = "# Title\n\nSome *very **strong** words* and `code`, \
                         with $x^2$ and a [link](http://example.org).\n\n\
@@ -399,7 +441,7 @@ mod test {
                         1. first\n\n   > quoted\n\n\
                         ```rust\nfn f() {}\n```\n\n\
                         | a | b |\n|---|---|\n| c | $\\bad$ |\n";
-        let converted = convert(markdown, &drawn);
+        let converted = convert(markdown, &drawn, &|_| true);
         let figure = |tex: &str| Figure {
             object: Hash::of(tex.as_bytes()),
             height: Sp(5),

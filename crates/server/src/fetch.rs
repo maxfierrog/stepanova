@@ -1,0 +1,453 @@
+//! # Fetch Module
+//!
+//! What the agent reads of the web: a page or a file, by its address. The
+//! agent asks for addresses it found in text nobody vouches for, so only
+//! the open internet is reached: a name that leads to this computer, or to
+//! the network it is on, is refused, however it is written and wherever a
+//! page sends on to. How much is read, and for how long, are bounded, and
+//! nothing says who asks. A web page is given as its text, each link with
+//! its address.
+
+use std::io;
+use std::io::ErrorKind;
+use std::io::Read;
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
+use std::net::Ipv6Addr;
+use std::net::SocketAddr;
+use std::net::ToSocketAddrs;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use anyhow::bail;
+use native_tls::TlsConnector;
+use ureq::Agent;
+use ureq::AgentBuilder;
+
+/* CONSTANTS */
+
+/// The most a file may hold, in bytes.
+const LARGEST: u64 = 100 << 20;
+const CONNECT: Duration = Duration::from_secs(15);
+/// How long a file may take, all told.
+const WHOLE: Duration = Duration::from_secs(120);
+const REDIRECTS: u32 = 5;
+/// What the sites asked are told of who asks.
+const NAME: &str = "Mozilla/5.0 (compatible; library-reader)";
+/// The tags of a page whose content is not its text.
+const UNREAD: [&str; 6] = [
+    "script", "style", "noscript", "template", "svg", "head",
+];
+/// The tags that part lines.
+const LINES: [&str; 22] = [
+    "blockquote",
+    "article",
+    "section",
+    "header",
+    "footer",
+    "table",
+    "div",
+    "pre",
+    "nav",
+    "br",
+    "dd",
+    "dl",
+    "dt",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "li",
+    "ol",
+    "tr",
+    "ul",
+    "p",
+];
+/// The characters a page names most.
+const ENTITIES: [(&str, &str); 13] = [
+    ("nbsp", " "),
+    ("lt", "<"),
+    ("gt", ">"),
+    ("quot", "\""),
+    ("apos", "'"),
+    ("ndash", "–"),
+    ("mdash", "—"),
+    ("lsquo", "‘"),
+    ("rsquo", "’"),
+    ("ldquo", "“"),
+    ("rdquo", "”"),
+    ("hellip", "…"),
+    ("amp", "&"),
+];
+
+/* API STRUCTURES */
+
+/// What an address holds.
+pub(crate) struct Fetched {
+    /// What it says it is, such as `text/html`.
+    pub(crate) kind: String,
+    pub(crate) bytes: Vec<u8>,
+    /// Where it was found, past any redirects.
+    pub(crate) url: String,
+}
+
+/// What reads the web.
+pub(crate) struct Web {
+    agent: Agent,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Web {
+    /// What reads the open internet alone.
+    pub(crate) fn new() -> Result<Self> {
+        Self::reaching(open)
+    }
+
+    /// What reads the addresses that `may` be reached.
+    pub(crate) fn reaching(may: fn(IpAddr) -> bool) -> Result<Self> {
+        let agent = AgentBuilder::new()
+            .tls_connector(Arc::new(TlsConnector::new()?))
+            .resolver(move |name: &str| resolved(name, may))
+            .timeout_connect(CONNECT)
+            .redirects(REDIRECTS)
+            .user_agent(NAME)
+            .timeout(WHOLE)
+            .build();
+        Ok(Self { agent })
+    }
+
+    /// What `url` holds.
+    pub(crate) fn get(&self, url: &str) -> Result<Fetched> {
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            bail!("Only http and https addresses can be read.");
+        }
+        let reply = match self.agent.get(url).call() {
+            Err(ureq::Error::Status(code, _)) => {
+                bail!("The site answered {code}.")
+            },
+            Err(e) => bail!("The site cannot be reached: {e}"),
+            Ok(reply) => reply,
+        };
+        let kind = reply.content_type().to_owned();
+        let url = reply.get_url().to_owned();
+        let mut bytes = Vec::new();
+        reply
+            .into_reader()
+            .take(LARGEST + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LARGEST {
+            bail!("It is larger than {} MB.", LARGEST >> 20);
+        }
+        Ok(Fetched { kind, bytes, url })
+    }
+}
+
+impl Fetched {
+    /// Its text, if it is a web page or plain text.
+    pub(crate) fn text(&self) -> Option<String> {
+        let text = || String::from_utf8_lossy(&self.bytes);
+        let kind = self.kind.as_str();
+        match kind {
+            "text/html" | "application/xhtml+xml" => Some(plain(&text())),
+            "application/json" | "application/xml" => Some(text().into()),
+            _ if kind.starts_with("text/") => Some(text().into()),
+            _ => None,
+        }
+    }
+}
+
+/* Utilities for Web */
+
+/// The addresses of `name`, a host and a port, that `may` be reached; an
+/// error if there is none.
+fn resolved(
+    name: &str,
+    may: fn(IpAddr) -> bool,
+) -> io::Result<Vec<SocketAddr>> {
+    let found: Vec<SocketAddr> = name
+        .to_socket_addrs()?
+        .filter(|at| may(at.ip()))
+        .collect();
+    match found.is_empty() {
+        true => Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "it is not on the open internet",
+        )),
+        false => Ok(found),
+    }
+}
+
+/// Whether `ip` is on the open internet: not this computer, not the
+/// network it is on, and nothing kept for special use.
+fn open(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => public(ip),
+        IpAddr::V6(ip) => match embedded(ip) {
+            Some(within) => public(within),
+            None => ip.segments()[0] & 0xe000 == 0x2000,
+        },
+    }
+}
+
+/// The IPv4 address `ip` stands for, if it is one written as IPv6: mapped,
+/// translated, or tunnelled.
+fn embedded(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    let from = |high: u16, low: u16| {
+        let ([a, b], [c, d]) = (high.to_be_bytes(), low.to_be_bytes());
+        Ipv4Addr::new(a, b, c, d)
+    };
+    match ip.segments() {
+        [0, 0, 0, 0, 0, 0xffff | 0, high, low] => Some(from(high, low)),
+        [0x64, 0xff9b, .., high, low] => Some(from(high, low)),
+        [0x2002, high, low, ..] => Some(from(high, low)),
+        _ => None,
+    }
+}
+
+/// Whether `ip` is on the open internet.
+fn public(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    let special = matches!(
+        (a, b, c),
+        (0 | 10 | 127 | 224.., ..)
+            | (100, 64..=127, _)
+            | (169, 254, _)
+            | (172, 16..=31, _)
+            | (192, 168, _)
+            | (192, 0, 0 | 2)
+            | (198, 18 | 19, _)
+            | (198, 51, 100)
+            | (203, 0, 113)
+    );
+    !special
+}
+
+/// The text of the web page `html`: what its tags hold, but for what is no
+/// text, each link followed by its address.
+fn plain(html: &str) -> String {
+    let (mut out, mut link) = (String::new(), None);
+    let mut rest = html;
+    while let Some((before, after)) = rest.split_once('<') {
+        said(&mut out, before);
+        if let Some(comment) = after.strip_prefix("!--") {
+            rest = comment
+                .split_once("-->")
+                .map_or("", |(_, rest)| rest);
+            continue;
+        }
+        let (tag, after) = after
+            .split_once('>')
+            .unwrap_or((after, ""));
+        let name = tag
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .find(|part| !part.is_empty())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let closes = tag.starts_with('/');
+        rest = match UNREAD.contains(&name.as_str()) && !closes {
+            true => past(after, &name),
+            false => after,
+        };
+        mark(&mut out, &mut link, (&name, closes, tag));
+    }
+    said(&mut out, rest);
+    let words = |line: &str| {
+        line.split_whitespace()
+            .collect::<Vec<&str>>()
+            .join(" ")
+    };
+    out.lines()
+        .map(words)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<String>>()
+        .join("\n")
+}
+
+/// Adds to `out` what `tag`, named `name`, stands for in text: a new line,
+/// a gap, or, where a link `closes`, the address it opened with, `link`.
+fn mark(
+    out: &mut String,
+    link: &mut Option<String>,
+    (name, closes, tag): (&str, bool, &str),
+) {
+    match (name, closes) {
+        ("a", false) => *link = attribute(tag, "href"),
+        ("a", true) => {
+            let to = link
+                .take()
+                .filter(|to| to.contains('/'));
+            out.extend(to.map(|to| format!(" ({to})")));
+        },
+        (name, _) if LINES.contains(&name) => out.push('\n'),
+        ("td" | "th", _) => out.push(' '),
+        _ => {},
+    }
+}
+
+/// What of `html` follows the end of tag `name`.
+fn past<'a>(html: &'a str, name: &str) -> &'a str {
+    html.match_indices("</")
+        .find(|(at, _)| {
+            html.get(at + 2..at + 2 + name.len())
+                .is_some_and(|end| end.eq_ignore_ascii_case(name))
+        })
+        .map_or("", |(at, _)| &html[at..])
+}
+
+/// What `tag` gives as its attribute `name`.
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let at = tag
+        .to_ascii_lowercase()
+        .find(&format!("{name}="))?;
+    let given = tag.get(at + name.len() + 1..)?;
+    let value = match given.chars().next()? {
+        quote @ ('"' | '\'') => given[1..].split(quote).next()?,
+        _ => given.split_whitespace().next()?,
+    };
+    let mut out = String::new();
+    said(&mut out, value);
+    Some(out)
+}
+
+/// Adds `text` to `out`, the characters it names written out, its lines
+/// run together.
+fn said(out: &mut String, text: &str) {
+    let mut parts = text.split('&');
+    let flat = |text: &str| text.replace(['\n', '\r', '\t'], " ");
+    out.extend(parts.next().map(flat));
+    parts.for_each(|part| {
+        let named = part
+            .split_once(';')
+            .and_then(|(name, rest)| Some((character(name)?, rest)));
+        match named {
+            Some((character, rest)) => {
+                out.push_str(&character);
+                out.push_str(&flat(rest));
+            },
+            None => {
+                out.push('&');
+                out.push_str(&flat(part));
+            },
+        }
+    });
+}
+
+/// The character `name` names, by a word or a number.
+fn character(name: &str) -> Option<String> {
+    if let Some(number) = name.strip_prefix('#') {
+        let code = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => number.parse().ok()?,
+        };
+        return char::from_u32(code).map(String::from);
+    }
+    ENTITIES
+        .iter()
+        .find(|(entity, _)| *entity == name)
+        .map(|(_, character)| (*character).to_owned())
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn only_the_open_internet_is_reached() {
+        let refused = [
+            "127.0.0.1",
+            "0.0.0.0",
+            "10.11.99.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.100.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fe80::1",
+            "fd00::1",
+            "ff02::1",
+            "::ffff:10.0.0.1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::7f00:1",
+            "2002:7f00:1::",
+        ];
+        refused.into_iter().for_each(|ip| {
+            assert!(!open(ip.parse().unwrap()), "{ip}");
+        });
+        [
+            "1.1.1.1",
+            "172.32.0.1",
+            "2606:4700::1111",
+            "::ffff:8.8.8.8",
+        ]
+        .into_iter()
+        .for_each(|ip| assert!(open(ip.parse().unwrap()), "{ip}"));
+        let web = Web::new().unwrap();
+        [
+            "http://127.0.0.1:9/",
+            "http://localhost:9/",
+            "http://[::1]:9/",
+        ]
+        .into_iter()
+        .for_each(|url| {
+            let why = web
+                .get(url)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(why.contains("open internet"), "{url}: {why}");
+        });
+        assert!(
+            web.get("file:///etc/passwd")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_page_that_sends_on_to_this_computer_is_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener
+            .local_addr()
+            .unwrap()
+            .port();
+        let sends = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut asked = [0; 1024];
+            let _ = stream.read(&mut asked).unwrap();
+            let reply = "HTTP/1.1 302 Found\r\n\
+                         Location: http://127.0.0.2:9/\r\n\
+                         Content-Length: 0\r\n\r\n";
+            stream
+                .write_all(reply.as_bytes())
+                .unwrap();
+        });
+        let first = |ip: IpAddr| ip == IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let web = Web::reaching(first).unwrap();
+        let sent = web.get(&format!("http://127.0.0.1:{port}/"));
+        let why = sent.err().unwrap().to_string();
+        assert!(why.contains("open internet"), "{why}");
+        sends.join().unwrap();
+    }
+
+    #[test]
+    fn a_web_page_reads_as_its_text() {
+        let html = "<html><head><title>T</title></head><body>\n\
+            <h1>On&nbsp;Rivers</h1><script>let a = '<p>';</script>\
+            <!-- <p>unsaid</p> --><p>A <b>short</b>\nnote &amp; more, \
+            in <a class=x href=\"https://a.org/r.pdf?a=1&amp;b=2\">full</a>\
+            .</p><ul><li>one<li>two &#8212; &#x41; &bogus;</ul></body>";
+        assert_eq!(
+            plain(html),
+            "On Rivers\nA short note & more, in full \
+             (https://a.org/r.pdf?a=1&b=2).\none\ntwo — A &bogus;"
+        );
+    }
+}

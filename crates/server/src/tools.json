@@ -1,0 +1,143 @@
+{
+  "tools": [
+    {
+      "name": "list",
+      "description": "Lists the documents of the user's library, latest changed first.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Only titles that hold this."
+          },
+          "from": {
+            "type": "integer",
+            "description": "Where in the list to start, from 1."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "search",
+      "description": "Searches the library's titles, replies and highlights; or, given doc, the pages of that one document.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The words to find."
+          },
+          "doc": {
+            "type": "string",
+            "description": "The document's id, as another tool gave it."
+          }
+        },
+        "required": [
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "read",
+      "description": "Reads a document of the library, by page (a PDF) or turn (a session): its text, pictures of what is handwritten, and what it links to. Reads as much as fits, and says where to read on.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "doc": {
+            "type": "string",
+            "description": "The document's id, as another tool gave it."
+          },
+          "from": {
+            "type": "integer",
+            "description": "The first page or turn, from 1."
+          },
+          "to": {
+            "type": "integer",
+            "description": "The last."
+          },
+          "pictures": {
+            "type": "boolean",
+            "description": "Also give pictures of pages that have text: for figures, formulas, and what is written on them. A few pages at a time."
+          },
+          "version": {
+            "type": "string",
+            "description": "An earlier version, such as 0.1.0, as a link names it."
+          }
+        },
+        "required": [
+          "doc"
+        ]
+      }
+    },
+    {
+      "name": "links",
+      "description": "Lists what a document of the library links to, and what those documents link to in turn.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "doc": {
+            "type": "string",
+            "description": "The document's id, as another tool gave it."
+          },
+          "depth": {
+            "type": "integer",
+            "description": "How many documents deep, 1 to 5."
+          }
+        },
+        "required": [
+          "doc"
+        ]
+      }
+    },
+    {
+      "name": "fetch",
+      "description": "Downloads a web page or file into your folder, and gives its text.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Its address."
+          }
+        },
+        "required": [
+          "url"
+        ]
+      }
+    },
+    {
+      "name": "import",
+      "description": "Adds a PDF to the user's library, from an address or from a file in your folder. Only once the user has said yes to that document in this session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The title the library shows: the work's own."
+          },
+          "url": {
+            "type": "string",
+            "description": "Its address."
+          },
+          "file": {
+            "type": "string",
+            "description": "The file's name, in your folder."
+          }
+        },
+        "required": [
+          "title"
+        ]
+      }
+    },
+    {
+      "name": "server",
+      "description": "Tells how the server stands: its version, the devices paired, and what has been spent.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  ]
+}

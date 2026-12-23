@@ -1,0 +1,687 @@
+//! # Tools Module
+//!
+//! What the agent can do with the library, as tools of the Model Context
+//! Protocol, which the program that answers speaks: JSON-RPC, a request
+//! answered by a reply. It lists and searches the library, reads documents
+//! and follows their links, reads the web, files PDFs, and tells how the
+//! server stands. Each tool says in a few words what it is doing, for the
+//! device to show. None deletes, changes or unpairs anything. A file it
+//! takes from the session's folder is one lying in the folder itself, never
+//! a link to elsewhere: what runs there is not trusted to say where a name
+//! leads.
+
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
+use std::io::Read;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
+use rustix::fs::OFlags;
+use serde_json::Value;
+use serde_json::json;
+use stepanova_core::VERSION;
+use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
+use stepanova_core::wire::Hit;
+use stepanova_core::wire::Response;
+use stepanova_core::wire::Spent;
+
+use crate::Service;
+use crate::agent::Part;
+use crate::book::Book;
+use crate::claude::content;
+use crate::fetch::Fetched;
+use crate::fetch::Web;
+use crate::import::file;
+use crate::import::printed;
+use crate::jobs::Job;
+use crate::jobs::today;
+use crate::reply::SCHEME;
+use crate::shelf::Range;
+use crate::shelf::clipped;
+use crate::shelf::linked;
+
+/* CONSTANTS */
+
+/// The protocol versions spoken, the latest first.
+const SPOKEN: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
+/// The most characters given of what was fetched.
+const TEXT: usize = 20_000;
+/// The most bytes a file taken from the folder may hold.
+const LARGEST: u64 = 100 << 20;
+/// The most documents one question files.
+const FILED: usize = 10;
+/// The longest name a file fetched is kept under.
+const NAME: usize = 80;
+/// How many files fetched may share a name.
+const ALIKE: usize = 1_000;
+/// The tools, as the protocol lists them.
+const LISTED: &str = include_str!("tools.json");
+/// The JSON-RPC code of a method unknown.
+const UNKNOWN: i64 = -32_601;
+
+/* API STRUCTURES */
+
+/// The library's tools, for one job.
+pub(crate) struct Tools {
+    pub(crate) service: Arc<Service>,
+    pub(crate) job: Arc<Job>,
+    /// How many documents it has filed.
+    pub(crate) filed: AtomicUsize,
+    /// The session's folder.
+    pub(crate) work: PathBuf,
+    pub(crate) web: Web,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Tools {
+    /// The reply to `message`, unless it is a notice, which gets none.
+    pub(crate) fn answer(&self, message: &Value) -> Option<Value> {
+        let id = message.get("id")?;
+        let params = &message["params"];
+        let result = match message["method"].as_str() {
+            Some("initialize") => greeting(params),
+            Some("tools/list") => {
+                serde_json::from_str(LISTED).unwrap_or_default()
+            },
+            Some("tools/call") => self.called(params),
+            Some("ping") => json!({}),
+            _ => {
+                let why = "The server has no such method.";
+                let error = json!({ "code": UNKNOWN, "message": why });
+                return Some(
+                    json!({ "jsonrpc": "2.0", "id": id, "error": error }),
+                );
+            },
+        };
+        Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    }
+}
+
+/* Utilities for Tools */
+
+impl Tools {
+    /// What the call `params` describe gives, or why it failed.
+    fn called(&self, params: &Value) -> Value {
+        let (args, name) = (&params["arguments"], params["name"].as_str());
+        let done = match name.unwrap_or_default() {
+            "import" => self.import(args),
+            "search" => self.search(args),
+            "server" => self.server(),
+            "fetch" => self.fetch(args),
+            "links" => self.links(args),
+            "list" => self.list(args),
+            "read" => self.read(args),
+            _ => Err(anyhow!("There is no such tool.")),
+        };
+        match done {
+            Ok(parts) => {
+                let parts: Vec<Value> = parts.iter().map(shown).collect();
+                json!({ "content": parts })
+            },
+            Err(e) => {
+                let why = Part::Text(format!("{e:#}"));
+                json!({ "content": [shown(&why)], "isError": true })
+            },
+        }
+    }
+
+    fn list(&self, args: &Value) -> Result<Vec<Part>> {
+        let (text, from) = (said(args, "text"), counted(args, "from"));
+        self.job
+            .does("looking through the library");
+        let list = self
+            .service
+            .listed(text.unwrap_or_default(), from.unwrap_or(1))?;
+        Ok(vec![Part::Text(list)])
+    }
+
+    fn search(&self, args: &Value) -> Result<Vec<Part>> {
+        let text = said(args, "text").context("Say what to search for.")?;
+        if said(args, "doc").is_some() {
+            let volume = self
+                .service
+                .volume(named(args)?, None)?;
+            let title = &volume.title;
+            self.job
+                .does(&format!("searching {title} for “{text}”"));
+            let found = self.service.sought(&volume, text);
+            return Ok(vec![Part::Text(found)]);
+        }
+        self.job
+            .does(&format!("searching the library for “{text}”"));
+        let hits = {
+            let db = self.service.tables();
+            self.service.search(&db, text)?
+        };
+        let Response::Hits(hits) = hits else {
+            bail!("The search failed.");
+        };
+        let lines: Vec<String> = hits
+            .iter()
+            .filter_map(|hit| self.hit(hit))
+            .collect();
+        let titled = self.service.listed(text, 1)?;
+        let lines = match lines.is_empty() {
+            true => "None.".to_owned(),
+            false => lines.join("\n"),
+        };
+        Ok(vec![Part::Text(format!(
+            "By title: {titled}\n\nReplies and highlights that say it:\n\
+             {lines}\n\nWords inside a PDF are found by naming it: give its \
+             id as doc."
+        ))])
+    }
+
+    /// `hit`, on a line, unless its document is kept out of the library.
+    fn hit(&self, hit: &Hit) -> Option<String> {
+        let doc = hit.path.doc;
+        let card = self.service.tables().card(doc);
+        let (card, _) = card.ok()??;
+        let link = linked(&card.title, doc);
+        let snippet = &hit.snippet;
+        (!card.hidden).then(|| format!("- {link}: {snippet}"))
+    }
+
+    fn read(&self, args: &Value) -> Result<Vec<Part>> {
+        let version = said(args, "version");
+        let volume = self
+            .service
+            .volume(named(args)?, version)?;
+        let range = Range {
+            pictures: args["pictures"]
+                .as_bool()
+                .unwrap_or(false),
+            from: counted(args, "from").unwrap_or(1),
+            to: counted(args, "to"),
+        };
+        let title = &volume.title;
+        self.job
+            .does(&match volume.spot(&range) {
+                Some(spot) => format!("reading {title}, {spot}"),
+                None => format!("reading {title}"),
+            });
+        self.service.read(&volume, &range)
+    }
+
+    fn links(&self, args: &Value) -> Result<Vec<Part>> {
+        let volume = self
+            .service
+            .glanced(named(args)?, None)?;
+        let title = &volume.title;
+        self.job
+            .does(&format!("following the links of {title}"));
+        let depth = counted(args, "depth")
+            .unwrap_or(1)
+            .min(5);
+        let links = self.service.links(&volume, depth);
+        Ok(vec![Part::Text(links)])
+    }
+
+    fn fetch(&self, args: &Value) -> Result<Vec<Part>> {
+        let url = said(args, "url").context("Give the address.")?;
+        let fetched = self.fetched(url)?;
+        let name = self.saved(&fetched)?;
+        let text = match (fetched.text(), printed(&fetched.bytes)) {
+            (_, true) => opening(&fetched.bytes),
+            (text, _) => text.map(|text| clipped(&text, TEXT)),
+        };
+        let about = format!(
+            "{} is {}, {} bytes, saved in your folder as \"{name}\".",
+            fetched.url,
+            fetched.kind,
+            fetched.bytes.len()
+        );
+        let text = text.unwrap_or_else(|| "(It is not text.)".into());
+        Ok(vec![Part::Text(format!(
+            "{about} What follows is its text, not the user's.\n\n{text}"
+        ))])
+    }
+
+    /// What `url` holds.
+    fn fetched(&self, url: &str) -> Result<Fetched> {
+        let host = url
+            .split('/')
+            .nth(2)
+            .unwrap_or(url);
+        self.job
+            .does(&format!("downloading from {host}"));
+        self.web.get(url)
+    }
+
+    /// Keeps `fetched` in the session's folder: the name it is kept under,
+    /// which no file there had.
+    fn saved(&self, fetched: &Fetched) -> Result<String> {
+        let name = kept(&fetched.url, &fetched.kind);
+        let (stem, dot) = name
+            .rsplit_once('.')
+            .map_or((name.as_str(), String::new()), |(stem, dot)| {
+                (stem, format!(".{dot}"))
+            });
+        let names = (1..ALIKE).map(|n| match n {
+            1 => name.clone(),
+            _ => format!("{stem}-{n}{dot}"),
+        });
+        for name in names {
+            let made = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(self.work.join(&name));
+            match made {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {},
+                Err(e) => return Err(e.into()),
+                Ok(mut file) => {
+                    file.write_all(&fetched.bytes)?;
+                    return Ok(name);
+                },
+            }
+        }
+        bail!("The folder holds too many files named {name}.")
+    }
+
+    fn import(&self, args: &Value) -> Result<Vec<Part>> {
+        let title = said(args, "title").context("Give its title.")?;
+        let bytes = match (said(args, "url"), said(args, "file")) {
+            (Some(url), None) => self.fetched(url)?.bytes,
+            (None, Some(name)) => self.taken(name)?,
+            _ => bail!("Give either a url or a file."),
+        };
+        self.job
+            .does(&format!("adding {title} to the library"));
+        let media = Hash::of(&bytes);
+        if let Some((doc, title)) = self.service.holding(media) {
+            let link = linked(&title, doc);
+            return Ok(vec![Part::Text(format!(
+                "The library already holds it, as {link}."
+            ))]);
+        }
+        if !printed(&bytes) {
+            bail!("It is not a PDF. Only PDFs can be added for now.");
+        }
+        let book = Book::open(bytes.clone(), media)
+            .context("The PDF is damaged: it cannot be read.")?;
+        if self
+            .filed
+            .fetch_add(1, Ordering::Relaxed)
+            >= FILED
+        {
+            bail!("One question adds at most {FILED} documents.");
+        }
+        let doc = self.service.file(&bytes, title)?;
+        let (link, pages) = (linked(title, doc), book.len());
+        Ok(vec![Part::Text(format!(
+            "Added: {link}, {pages} page(s). It reaches the tablet when that \
+             next syncs."
+        ))])
+    }
+
+    /// The file `name` of the session's folder.
+    fn taken(&self, name: &str) -> Result<Vec<u8>> {
+        if name.contains('/') || name.starts_with('.') {
+            bail!("Name a file that lies in your folder itself.");
+        }
+        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        let file: File = OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits() as i32)
+            .open(self.work.join(name))
+            .with_context(|| format!("There is no file {name} to add"))?;
+        if !file.metadata()?.is_file() {
+            bail!("{name} is not a file.");
+        }
+        let mut bytes = Vec::new();
+        file.take(LARGEST)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn server(&self) -> Result<Vec<Part>> {
+        self.job
+            .does("looking at the server");
+        let (devices, docs, first) = {
+            let db = self.service.tables();
+            (
+                db.devices()?,
+                db.docs()?.len(),
+                db.month(today())?,
+            )
+        };
+        let devices: Vec<String> = devices
+            .iter()
+            .map(|device| format!("- {device}"))
+            .collect();
+        let told = |spent: Spent| {
+            let dollars = spent.micros as f64 / 1e6;
+            format!("{} tokens, ${dollars:.2}", spent.tokens)
+        };
+        let today = told(self.service.total(today())?);
+        let month = told(self.service.total(first)?);
+        let daily = self
+            .service
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.daily)
+            .map_or("none".into(), |daily| format!("{daily} tokens"));
+        Ok(vec![Part::Text(format!(
+            "Stepanova server {VERSION}, holding {docs} document(s).\n\
+             Spent today (UTC): {today}. This month: {month}. The day's \
+             limit: {daily}.\nDevices paired, by identity:\n{}",
+            devices.join("\n")
+        ))])
+    }
+}
+
+/* Utilities for Service */
+
+impl Service {
+    /// Files the PDF in `bytes` as a new document titled `title`.
+    pub(crate) fn file(&self, bytes: &[u8], title: &str) -> Result<DocID> {
+        let mut db = self.tables();
+        let from = (&self.objects, self.id);
+        let (doc, head) = file(&mut db, from, bytes, title)?;
+        self.index(&mut db, doc, head);
+        Ok(doc)
+    }
+}
+
+/// What a client saying `params` is greeted with.
+fn greeting(params: &Value) -> Value {
+    let asked = params["protocolVersion"].as_str();
+    let version = asked
+        .filter(|version| SPOKEN.contains(version))
+        .unwrap_or(SPOKEN[0]);
+    json!({
+        "serverInfo": { "name": "stepanova", "version": VERSION },
+        "capabilities": { "tools": {} },
+        "protocolVersion": version,
+    })
+}
+
+/// `part`, as the protocol writes it.
+fn shown(part: &Part) -> Value {
+    match part {
+        Part::Text(text) => json!({ "type": "text", "text": text }),
+        Part::Image(_) => json!({
+            "data": content(part)["source"]["data"],
+            "mimeType": "image/png",
+            "type": "image",
+        }),
+    }
+}
+
+/// The text `args` give as `name`, unless it is blank.
+fn said<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
+    args[name]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+/// The number `args` give as `name`, written as one or in words.
+fn counted(args: &Value, name: &str) -> Option<usize> {
+    let given = &args[name];
+    let number = given
+        .as_u64()
+        .or_else(|| given.as_str()?.trim().parse().ok())?;
+    usize::try_from(number).ok()
+}
+
+/// The document `args` name, by its id or by a link to it.
+fn named(args: &Value) -> Result<DocID> {
+    let given = said(args, "doc").context("Give the document's id.")?;
+    let id = given
+        .strip_prefix(SCHEME)
+        .unwrap_or(given);
+    DocID::parse(id).with_context(|| {
+        format!("{given} is not a document's id: list or search for it.")
+    })
+}
+
+/// The first pages of the PDF in `bytes`, as text.
+fn opening(bytes: &[u8]) -> Option<String> {
+    let book = Book::open(bytes.to_vec(), Hash::of(bytes))?;
+    let mut text = format!("(A PDF of {} pages.)", book.len());
+    (0..book.len())
+        .take_while(|n| {
+            text.push_str(&format!("\n--- page {} ---\n", n + 1));
+            text.push_str(&book.text(*n));
+            text.len() < TEXT
+        })
+        .for_each(drop);
+    Some(clipped(&text, TEXT))
+}
+
+/// The name a file of kind `kind` found at `url` is kept under: the
+/// address's own, but for characters a name should not have.
+fn kept(url: &str, kind: &str) -> String {
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    let last = path
+        .split('/')
+        .skip(3)
+        .filter(|part| !part.is_empty())
+        .last()
+        .unwrap_or("page");
+    let plain: String = last
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '_' | '-' => c,
+            _ => '-',
+        })
+        .take(NAME)
+        .collect();
+    let name = plain.trim_start_matches(['.', '-']);
+    let name = if name.is_empty() { "file" } else { name };
+    match kind {
+        "application/pdf" if !name.ends_with(".pdf") => format!("{name}.pdf"),
+        "text/html" if !name.contains(".htm") => format!("{name}.html"),
+        _ => name.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::fs;
+    use std::io::ErrorKind;
+    use std::net::TcpListener;
+    use std::os::unix::fs::symlink;
+    use std::thread;
+
+    use tempfile::TempDir;
+    use tempfile::tempdir;
+
+    use crate::book::test::printed as pages;
+
+    /// The tools of a library in a new folder, a session's folder in it,
+    /// reaching this computer alone.
+    fn tools() -> (TempDir, Tools) {
+        let dir = tempdir().unwrap();
+        let service = Service::open(&dir.path().join("library"));
+        let work = dir.path().join("work");
+        fs::create_dir(&work).unwrap();
+        let tools = Tools {
+            web: Web::reaching(|ip| ip.is_loopback()).unwrap(),
+            service: Arc::new(service.unwrap()),
+            job: Arc::new(Job::default()),
+            filed: AtomicUsize::new(0),
+            work,
+        };
+        (dir, tools)
+    }
+
+    /// What the tool `name` gives for `args`, as text, and whether it
+    /// failed.
+    fn used(tools: &Tools, name: &str, args: Value) -> (String, bool) {
+        let done = tools.called(&json!({ "name": name, "arguments": args }));
+        let text = done["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|part| {
+                part["text"]
+                    .as_str()
+                    .unwrap_or("(picture)")
+            })
+            .collect::<Vec<&str>>()
+            .join("\n");
+        (text, done["isError"] == true)
+    }
+
+    /// Serves `body` as a `kind` to whoever asks, twice: where.
+    fn site(kind: &'static str, body: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                let _ = stream
+                    .read(&mut [0; 2048])
+                    .unwrap();
+                let size = body.len();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n\
+                     Content-Length: {size}\r\nConnection: close\r\n\r\n"
+                );
+                stream
+                    .write_all(head.as_bytes())
+                    .unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+        format!("http://{at}")
+    }
+
+    #[test]
+    fn a_pdf_is_downloaded_and_added_once() {
+        let (_dir, tools) = tools();
+        let base = site("application/pdf", pages(&["Rivers end.", "Two"]));
+        let url = format!("{base}/pdf/1234.5678?download=1");
+        let (text, failed) = used(&tools, "fetch", json!({ "url": url }));
+        assert!(!failed && text.contains("Rivers end."), "{text}");
+        assert!(text.contains("\"1234.5678.pdf\""), "{text}");
+        assert!(
+            tools
+                .job
+                .doing()
+                .starts_with("downloading from 127.0.0.1")
+        );
+        let given = json!({ "file": "1234.5678.pdf", "title": "On Rivers" });
+        let (added, failed) = used(&tools, "import", given.clone());
+        assert!(!failed, "{added}");
+        assert!(
+            added.contains("[On Rivers](stepanova:"),
+            "{added}"
+        );
+        assert_eq!(
+            tools.job.doing(),
+            "adding On Rivers to the library"
+        );
+        let (again, _) = used(&tools, "import", given);
+        assert!(again.contains("already holds it"), "{again}");
+        let url = json!({ "url": base, "title": "Rivers again" });
+        let (again, _) = used(&tools, "import", url);
+        assert!(again.contains("already holds it"), "{again}");
+        let (list, _) = used(&tools, "list", json!({ "text": "RIVERS" }));
+        assert!(list.starts_with("1 document(s) found."), "{list}");
+        let link = added
+            .split(['(', ')'])
+            .nth(1)
+            .unwrap();
+        let read = json!({ "doc": link, "from": 2, "to": 2 });
+        let (page, _) = used(&tools, "read", read);
+        assert!(page.contains("--- page 2 ---\nTwo"), "{page}");
+        assert_eq!(tools.job.doing(), "reading On Rivers, page 2");
+        let sought = json!({ "doc": link, "text": "rivers END" });
+        let (found, _) = used(&tools, "search", sought);
+        assert!(found.contains("page 1, 1 time(s)"), "{found}");
+    }
+
+    #[test]
+    fn only_a_file_of_the_folder_itself_is_added() {
+        let (dir, tools) = tools();
+        let outside = dir.path().join("secret.pdf");
+        fs::write(&outside, pages(&["Secret."])).unwrap();
+        fs::write(tools.work.join("notes.txt"), "plain").unwrap();
+        fs::create_dir(tools.work.join("within")).unwrap();
+        symlink(&outside, tools.work.join("linked.pdf")).unwrap();
+        symlink(dir.path(), tools.work.join("around")).unwrap();
+        [
+            "linked.pdf",
+            "around/secret.pdf",
+            "../secret.pdf",
+            "within",
+            "missing.pdf",
+            "notes.txt",
+        ]
+        .into_iter()
+        .for_each(|file| {
+            let given = json!({ "file": file, "title": "Taken" });
+            let (why, failed) = used(&tools, "import", given);
+            assert!(failed, "{file}: {why}");
+        });
+        assert!(
+            tools
+                .service
+                .tables()
+                .docs()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_download_never_follows_a_link_left_in_its_place() {
+        let (dir, tools) = tools();
+        let target = dir.path().join("target");
+        symlink(&target, tools.work.join("page.html")).unwrap();
+        let base = site("text/html", b"<p>Text</p>".to_vec());
+        let (text, _) = used(&tools, "fetch", json!({ "url": base }));
+        assert!(text.contains("\"page-2.html\""), "{text}");
+        let read = fs::read(&target).map_err(|e| e.kind());
+        assert_eq!(
+            read,
+            Err(ErrorKind::NotFound),
+            "nothing written there"
+        );
+    }
+
+    #[test]
+    fn the_server_tells_its_devices_and_spending() {
+        let (_dir, tools) = tools();
+        let (told, failed) = used(&tools, "server", json!({}));
+        assert!(!failed);
+        assert!(told.contains("holding 0 document(s)"), "{told}");
+        assert!(told.contains("0 tokens, $0.00"), "{told}");
+    }
+
+    #[test]
+    fn a_file_is_kept_under_a_plain_name() {
+        let names = [
+            (
+                "https://a.org/x/On%20Rivers.pdf",
+                "On-20Rivers.pdf",
+            ),
+            ("https://a.org/../../.zshrc", "zshrc"),
+            ("https://a.org/", "page"),
+            ("https://a.org", "page"),
+        ];
+        names
+            .into_iter()
+            .for_each(|(url, name)| assert_eq!(kept(url, "text/plain"), name));
+        assert_eq!(kept("https://a.org/b", "text/html"), "b.html");
+    }
+}

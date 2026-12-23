@@ -42,7 +42,7 @@ use crate::version::Mint;
 /// The protocols this build speaks, oldest to newest. The newest is bumped
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
-pub const PROTOCOL: (u16, u16) = (3, 4);
+pub const PROTOCOL: (u16, u16) = (3, 5);
 /// Where this build's source is, as both sides tell in their hellos.
 pub const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 /// Why a server refuses a device it has not paired with, as both sides
@@ -151,6 +151,10 @@ pub enum Request {
         /// Its proof (`pairing::Secret::asks`).
         proof: Hash,
     },
+    /// What the job under a ticket is doing now. Protocol 5.
+    Doing(Hash),
+    /// What answers questions here, and what it has cost. Protocol 5.
+    Agent,
 }
 
 /// What the server answers.
@@ -198,6 +202,24 @@ pub enum Response {
         /// (`pairing::Secret::grants`).
         proof: Hash,
     },
+    /// What a job is doing now, in a few words to show while it is waited
+    /// for, such as "reading On Rivers, page 4": empty if there is nothing
+    /// to say, or no such job runs. Protocol 5.
+    Doing(String),
+    /// What answers questions, if anything does. Protocol 5.
+    Agent(Option<AgentState>),
+}
+
+/// How far what answers questions reaches on the server's computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// It runs commands as the server's own user, confined by nothing.
+    Unconfined,
+    /// It runs commands in a sandbox: it writes in the session's own folder
+    /// alone, and reads neither the library's files nor the user's.
+    Confined,
+    /// It only answers: it runs nothing.
+    Nothing,
 }
 
 /// One change in the feed. A feed frames each item with its length, and
@@ -273,6 +295,56 @@ pub struct TierState {
     pub tier: Tier,
     /// Whether its last answer came.
     pub up: bool,
+}
+
+/// What answers questions: the program, what it may do and what it costs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentState {
+    /// What it may do, each in a few words, such as "searches the web".
+    pub powers: Vec<String>,
+    /// The tiers, fastest first.
+    pub tiers: Vec<TierCost>,
+    /// The program, as a person names it, such as "Claude Code 2.1.354".
+    pub program: String,
+    /// The day the prices were read, such as "2026-12-22".
+    pub priced: String,
+    /// The most tokens the tiers may cost in a day (UTC), all told, if
+    /// there is a limit.
+    pub daily: Option<u64>,
+    /// How far it reaches on the server's computer.
+    pub reach: Reach,
+}
+
+/// What a tier is, and what it has cost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TierCost {
+    /// What a million tokens cost, read and written, in millionths of a
+    /// dollar, if the server knows.
+    pub price: Option<(u64, u64)>,
+    /// Whether the server's key may use its model, if the server could ask.
+    pub allowed: Option<bool>,
+    /// Its model, as the API names it, such as "claude-sonnet-5-5".
+    pub model: String,
+    /// Its model, as a person names it, such as "Sonnet 5.5".
+    pub name: String,
+    /// What it cost this month (UTC).
+    pub month: Spent,
+    /// What it cost today (UTC).
+    pub today: Spent,
+    /// Which tier.
+    pub tier: Tier,
+    /// Whether its last answer came (or none was asked of it).
+    pub up: bool,
+}
+
+/// What something cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spent {
+    /// The tokens read and written.
+    pub tokens: u64,
+    /// What they cost, in millionths of a dollar, as far as the server
+    /// knows the prices.
+    pub micros: u64,
 }
 
 /// One side's introduction: who it is, the protocols it speaks, and where
@@ -430,6 +502,8 @@ tagged!(Request {
     10 => Tiers { since },
     11 => Search(text),
     14 => Pair { device, proof },
+    15 => Doing(ticket),
+    16 => Agent,
 });
 
 tagged!(Response {
@@ -443,6 +517,14 @@ tagged!(Response {
     7 => Tiers(tiers),
     8 => Hits(hits),
     11 => Grant { token, proof },
+    12 => Doing(what),
+    13 => Agent(state),
+});
+
+tagged!(Reach {
+    0 => Nothing,
+    1 => Confined,
+    2 => Unconfined,
 });
 
 tagged!(Item {
@@ -524,6 +606,7 @@ impl Request {
             | Request::Have(_)
             | Request::Feed(..)
             | Request::Ask(_) => PROTOCOL.0,
+            Request::Doing(_) | Request::Agent => 5,
             Request::Pair { .. } => 4,
         }
     }
@@ -570,6 +653,28 @@ record!(TierState {
     tokens,
     up
 });
+
+record!(AgentState {
+    program,
+    reach,
+    powers,
+    tiers,
+    daily,
+    priced
+} ext);
+
+record!(TierCost {
+    tier,
+    model,
+    name,
+    allowed,
+    price,
+    today,
+    month,
+    up
+} ext);
+
+record!(Spent { tokens, micros });
 
 impl Encode for Hello {
     fn encode(&self, w: &mut Writer) {
@@ -864,6 +969,30 @@ mod test {
                 token: "token".into(),
                 proof: b,
             }),
+            Message::Request(Request::Doing(b)),
+            Message::Request(Request::Agent),
+            Message::Response(Response::Doing("reading On Rivers".into())),
+            Message::Response(Response::Agent(None)),
+            Message::Response(Response::Agent(Some(AgentState {
+                tiers: vec![TierCost {
+                    price: Some((2_000_000, 10_000_000)),
+                    model: "claude-sonnet-5-5".into(),
+                    name: "Sonnet 5.5".into(),
+                    today: Spent {
+                        micros: 12_500,
+                        tokens: 4_000,
+                    },
+                    month: Spent::default(),
+                    tier: Tier::Balanced,
+                    allowed: Some(true),
+                    up: true,
+                }],
+                powers: vec!["searches the web".into()],
+                program: "Claude Code 2.1.354".into(),
+                priced: "2026-12-22".into(),
+                reach: Reach::Confined,
+                daily: Some(400_000),
+            }))),
             Message::Response(Response::refused(Again::Later, "no")),
             Message::Response(Response::refused(Again::Never, "no")),
             Message::Response(Response::refused(Again::Allowed, "no")),
@@ -900,7 +1029,7 @@ mod test {
     const PINNED: &str = include_str!("../tests/messages.txt");
 
     /// How many kinds of message there are.
-    const KINDS: u8 = 22;
+    const KINDS: u8 = 26;
 
     /// The kind of `message`, numbered over requests and then responses.
     /// Every kind is named, so a new one fails to compile here until it
@@ -919,6 +1048,8 @@ mod test {
                 Request::Cancel(_) => 9,
                 Request::Hello(_) => 0,
                 Request::Have(_) => 1,
+                Request::Doing(_) => 22,
+                Request::Agent => 23,
                 Request::Ask(_) => 7,
             },
             Message::Response(response) => match response {
@@ -930,6 +1061,8 @@ mod test {
                 Response::Tiers(_) => 20,
                 Response::Hello(_) => 13,
                 Response::Grant { .. } => 8,
+                Response::Doing(_) => 24,
+                Response::Agent(_) => 25,
                 Response::Hits(_) => 21,
                 Response::Job(_) => 19,
             },

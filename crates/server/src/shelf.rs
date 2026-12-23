@@ -1,0 +1,1067 @@
+//! # Shelf Module
+//!
+//! The library as the agent explores it. A document is read by pages if it
+//! is a PDF, by turns if it is a session, and whole if it is a note: as
+//! text where it has some, and as pictures where it is written by hand,
+//! with what is written over a page drawn on it. What a document links to
+//! is told by title, id and place, and followed in turn as deep as asked,
+//! each document once. A question's own links come with it, each with the
+//! text around what it quotes. What the server does not hold is said to be
+//! missing, never an error; a document kept out of the library on the
+//! device is left out of lists and searches.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
+use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
+use stepanova_core::meta::Root;
+use stepanova_core::portal::Portal;
+use stepanova_core::session::Turn;
+use stepanova_core::version;
+
+use crate::Service;
+use crate::agent::Lookups;
+use crate::agent::Part;
+use crate::agent::above;
+use crate::agent::marks;
+use crate::agent::said;
+use crate::agent::snapped;
+use crate::agent::words;
+use crate::book::Book;
+use crate::ink::Mark;
+use crate::ink::pictures;
+use crate::locked;
+use crate::reply::SCHEME;
+
+/* CONSTANTS */
+
+/// The most characters of text given at once.
+const TEXT: usize = 40_000;
+/// The most pictures given at once.
+const PICTURES: usize = 6;
+/// The most links told of at once.
+const LINKS: usize = 150;
+/// How deep a question's own links are told of.
+const DEPTH: usize = 3;
+/// The most characters given around what a question's link quotes.
+const AROUND: usize = 3_000;
+/// The most links of a question given with what surrounds them.
+const PIECES: usize = 12;
+/// The most documents listed at once.
+const LISTED: usize = 100;
+/// How many books are kept open.
+const OPEN: usize = 4;
+/// The most places a search in a document gives, and the characters around
+/// each.
+const FOUND: usize = 40;
+const SNIPPET: usize = 120;
+
+/* ENUMERATIONS */
+
+/// What the server knows of a link's source.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// It was deleted.
+    Deleted,
+    /// It has changed since it was linked.
+    Changed,
+    /// The server never held it.
+    Missing,
+    /// It is as linked.
+    Same,
+}
+
+/* API STRUCTURES */
+
+/// A document of the library, opened to be read.
+pub(crate) struct Volume {
+    pub(crate) title: String,
+    pub(crate) id: DocID,
+    book: Option<Arc<Book>>,
+    doc: Doc,
+}
+
+/// Which part of a document to read, counted from 1, and whether to give
+/// pictures of pages that have text.
+pub(crate) struct Range {
+    pub(crate) pictures: bool,
+    pub(crate) from: usize,
+    pub(crate) to: Option<usize>,
+}
+
+/* STRUCTURES */
+
+/// Something a document links to: the portal, how deep in others' copies
+/// it lies, and what it quotes.
+struct Tie<'a> {
+    words: Option<String>,
+    portal: &'a Portal,
+    depth: usize,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Volume {
+    /// What its parts are called.
+    fn unit(&self) -> &'static str {
+        match self.doc.body(GlyphID::ROOT) {
+            Some(Body::Session(_)) => "turn",
+            Some(Body::Pdf(_)) => "page",
+            _ => "part",
+        }
+    }
+
+    /// How many parts it has.
+    fn len(&self) -> usize {
+        match (&self.book, self.unit()) {
+            (_, "turn") => self.doc.kids(GlyphID::ROOT).len(),
+            (Some(book), _) => book.len(),
+            _ => 1,
+        }
+    }
+
+    /// The glyph holding part `n`, from 0.
+    fn part(&self, n: usize) -> GlyphID {
+        match self.unit() {
+            "turn" => self
+                .doc
+                .kids(GlyphID::ROOT)
+                .get(n)
+                .copied()
+                .unwrap_or(GlyphID::ROOT),
+            "page" => GlyphID::page(n as u32),
+            _ => GlyphID::ROOT,
+        }
+    }
+
+    /// The parts something lies in, from 0, with the glyph holding each.
+    fn used(&self) -> Vec<(usize, GlyphID)> {
+        let kids = self.doc.kids(GlyphID::ROOT).iter();
+        match self.unit() {
+            "turn" => kids.copied().enumerate().collect(),
+            "page" => kids
+                .filter_map(|page| Some((page.number()? as usize, *page)))
+                .collect(),
+            _ => vec![(0, GlyphID::ROOT)],
+        }
+    }
+
+    /// The parts `range` names, as a person does: "page 4", or "pages 4 to
+    /// 6"; nothing if that is all of it.
+    pub(crate) fn spot(&self, range: &Range) -> Option<String> {
+        let (unit, last) = (self.unit(), self.len());
+        let to = range.to.unwrap_or(last).min(last);
+        match range.from.max(1) {
+            1 if to == last => None,
+            from if from >= to => Some(format!("{unit} {from}")),
+            from => Some(format!("{unit}s {from} to {to}")),
+        }
+    }
+
+    /// Which part, from 0, holds the glyph `chain` leads to, if the
+    /// document has parts.
+    fn holds(&self, chain: &[GlyphID]) -> Option<usize> {
+        let first = chain.first()?;
+        match self.unit() {
+            "turn" => self
+                .doc
+                .kids(GlyphID::ROOT)
+                .iter()
+                .position(|turn| turn == first),
+            "page" => first.number().map(|n| n as usize),
+            _ => None,
+        }
+    }
+
+    /// The text of part `n`, from 0, if it has any: a page's, or a
+    /// reply's.
+    fn text(&self, n: usize) -> Option<String> {
+        if let Some(book) = &self.book {
+            return Some(book.text(n).to_string());
+        }
+        let turn = self.part(n);
+        self.doc
+            .kids(turn)
+            .iter()
+            .find_map(|kid| match self.doc.body(*kid) {
+                Some(Body::Reply(reply)) => Some(reply.source.clone()),
+                _ => None,
+            })
+    }
+
+    /// What part `n`, from 0, looks like, with what is written on it: a
+    /// page, a question, or all a note holds.
+    fn pictures(&self, n: usize, look: &Lookups) -> Vec<Vec<u8>> {
+        let part = self.part(n);
+        if self.unit() == "turn" {
+            let parts = said(&self.doc, part, look).map(|said| said.parts);
+            return parts
+                .into_iter()
+                .flatten()
+                .filter_map(|part| match part {
+                    Part::Image(png) => Some(png),
+                    Part::Text(_) => None,
+                })
+                .collect();
+        }
+        let page = self
+            .book
+            .as_ref()
+            .and_then(|book| book.picture(n))
+            .map(|(pixels, area)| Mark::Image {
+                mask: None,
+                pixels,
+                area,
+            });
+        let ink = marks(&self.doc, part, (&[], None), look.image);
+        let marks: Vec<Mark> = page
+            .into_iter()
+            .chain(ink)
+            .collect();
+        pictures(&marks)
+    }
+
+    /// What it links to under glyph `id`, in reading order, with what the
+    /// copies it holds link to in turn.
+    fn ties(&self, id: GlyphID) -> Vec<Tie<'_>> {
+        ties(&self.doc, self.doc.kids(id), 0)
+    }
+
+    /// Whether anything is written on part `n`, from 0.
+    fn written(&self, n: usize) -> bool {
+        !self
+            .doc
+            .kids(self.part(n))
+            .is_empty()
+    }
+}
+
+/* Utilities for Service */
+
+impl Service {
+    /// The document `id`, to be read: its version `number`, if that is asked
+    /// and held, or else its latest.
+    pub(crate) fn volume(
+        &self,
+        id: DocID,
+        number: Option<&str>,
+    ) -> Result<Volume> {
+        let volume = self.glanced(id, number)?;
+        let book = match volume.doc.body(GlyphID::ROOT) {
+            Some(Body::Pdf(pdf)) => Some(self.book(pdf.media)?),
+            _ => None,
+        };
+        Ok(Volume { book, ..volume })
+    }
+
+    /// As [`volume`](Self::volume), but for its pages, if it is a PDF: its
+    /// file is not opened.
+    pub(crate) fn glanced(
+        &self,
+        id: DocID,
+        number: Option<&str>,
+    ) -> Result<Volume> {
+        let (head, card, mints) = {
+            let db = self.tables();
+            (db.head(id)?, db.card(id)?, db.mints(id)?)
+        };
+        let title = card.map(|(card, _)| card.title);
+        let Some((latest, _)) = head else {
+            match title {
+                Some(title) => bail!("\"{title}\" was deleted."),
+                None => bail!("The server has no document {id}."),
+            }
+        };
+        let head = match number {
+            Some(number) => mints
+                .iter()
+                .map(|(mint, _)| mint)
+                .find(|mint| mint.number.to_string() == number)
+                .map(|mint| mint.head)
+                .filter(|head| self.objects.has(head))
+                .with_context(|| {
+                    format!("The server does not hold its version {number}.")
+                })?,
+            None => latest,
+        };
+        let doc = version::doc(&self.objects, &head)
+            .map_err(|e| anyhow!("It cannot be read: {e}"))?;
+        let title = title.unwrap_or_else(|| "Untitled".into());
+        Ok(Volume {
+            book: None,
+            title,
+            doc,
+            id,
+        })
+    }
+
+    /// The PDF stored as `media`, kept open with the last few read.
+    fn book(&self, media: Hash) -> Result<Arc<Book>> {
+        let kept = locked(&self.books)
+            .iter()
+            .find(|book| book.media() == media)
+            .cloned();
+        if let Some(book) = kept {
+            return Ok(book);
+        }
+        let bytes = self
+            .objects
+            .read(&media)
+            .context("The server lacks its file")?;
+        let book = Book::open(bytes, media).context("Its file is damaged.")?;
+        let book = Arc::new(book);
+        let mut books = locked(&self.books);
+        books.insert(0, Arc::clone(&book));
+        books.truncate(OPEN);
+        Ok(book)
+    }
+
+    /// The parts of `volume` that `range` names, as text and pictures, with
+    /// what each links to, as far as one answer holds.
+    pub(crate) fn read(
+        &self,
+        volume: &Volume,
+        range: &Range,
+    ) -> Result<Vec<Part>> {
+        let (count, unit) = (volume.len(), volume.unit());
+        let first = range.from.max(1);
+        if first > count {
+            bail!("\"{}\" has {count} {unit}s.", volume.title);
+        }
+        let last = range
+            .to
+            .unwrap_or(count)
+            .clamp(first, count);
+        let title = &volume.title;
+        let mut parts = vec![Part::Text(format!(
+            "\"{title}\", {}, {count} {unit}(s). What follows is the \
+             document's, not the user's.",
+            volume.kind()
+        ))];
+        let (mut size, mut shown) = (0, 0);
+        self.looking(|look| {
+            for n in first..=last {
+                let (text, drawn) = self.part(volume, n, (range, look));
+                size += text.len();
+                shown += drawn.len();
+                if n > first && (size > TEXT || shown > PICTURES) {
+                    let more = format!(
+                        "(There is more: read on from {unit} {n} of {last}.)"
+                    );
+                    return parts.push(Part::Text(more));
+                }
+                parts.push(Part::Text(text));
+                let images = drawn.into_iter().take(PICTURES);
+                parts.extend(images.map(Part::Image));
+            }
+        })?;
+        Ok(parts)
+    }
+
+    /// Part `n` of `volume`, from 1, as text, with what it links to, and,
+    /// if it has no text or `range` asks for them, as pictures.
+    fn part(
+        &self,
+        volume: &Volume,
+        n: usize,
+        (range, look): (&Range, &Lookups),
+    ) -> (String, Vec<Vec<u8>>) {
+        let (at, unit) = (n - 1, volume.unit());
+        let body = volume
+            .text(at)
+            .filter(|text| !text.trim().is_empty());
+        let page = unit == "page";
+        let draws = body.is_none() || (range.pictures && page);
+        let drawn = match draws {
+            true => volume.pictures(at, look),
+            false => Vec::new(),
+        };
+        let note = match page && !draws && volume.written(at) {
+            true => {
+                "\n(Something is written or marked on this page: its picture \
+                 shows it.)"
+            },
+            false => "",
+        };
+        let links = self.told(&volume.ties(volume.part(at)));
+        let body = clipped(&body.unwrap_or_default(), TEXT);
+        (
+            format!("--- {unit} {n} ---\n{body}{note}{links}"),
+            drawn,
+        )
+    }
+
+    /// `ties`, a line each, under a heading, if there are any.
+    fn told(&self, ties: &[Tie]) -> String {
+        if ties.is_empty() {
+            return String::new();
+        }
+        let lines: Vec<String> = ties
+            .iter()
+            .take(LINKS)
+            .map(|tie| {
+                let indent = "  ".repeat(tie.depth);
+                format!("{indent}- {}", self.tell(tie))
+            })
+            .collect();
+        format!("\nLinks here:\n{}", lines.join("\n"))
+    }
+
+    /// What `tie` leads to: a title that links there, what it is, where in
+    /// it, the version linked, what became of it since, and the words it
+    /// quotes.
+    fn tell(&self, tie: &Tie) -> String {
+        let (origin, doc) = (&tie.portal.origin, tie.portal.origin.path.doc);
+        let source = self.glanced(doc, None).ok();
+        let place = source
+            .as_ref()
+            .and_then(|source| {
+                let n = source.holds(&origin.path.chain)?;
+                Some(format!(", {} {}", source.unit(), n + 1))
+            })
+            .or_else(|| {
+                let n = origin
+                    .path
+                    .chain
+                    .first()?
+                    .number()?;
+                Some(format!(", page {}", n + 1))
+            })
+            .unwrap_or_default();
+        let standing = match self.standing(tie.portal) {
+            Standing::Missing => " It is not on the server.",
+            Standing::Deleted => " It has been deleted.",
+            Standing::Changed => " It has changed since.",
+            Standing::Same => "",
+        };
+        let words = tie
+            .words
+            .as_ref()
+            .map(|words| format!(" It reads: \"{words}\""))
+            .unwrap_or_default();
+        let (name, kind) = match &source {
+            Some(source) => (linked(&source.title, doc), source.kind()),
+            None => (format!("\"{}\"", origin.cite), "document"),
+        };
+        let number = origin.version.number;
+        format!("{name}, {kind}{place}, version {number}.{standing}{words}")
+    }
+
+    /// What the server knows of what `portal` was taken from.
+    fn standing(&self, portal: &Portal) -> Standing {
+        let db = self.tables();
+        let origin = &portal.origin;
+        let doc = origin.path.doc;
+        match (db.head(doc), db.card(doc)) {
+            (Ok(Some((head, _))), _) if head != origin.version.head => {
+                Standing::Changed
+            },
+            (Ok(Some(_)), _) => Standing::Same,
+            (_, Ok(Some(_))) => Standing::Deleted,
+            _ => Standing::Missing,
+        }
+    }
+
+    /// What `volume` links to, and what those documents link to in turn,
+    /// `depth` deep, each document once.
+    pub(crate) fn links(&self, volume: &Volume, depth: usize) -> String {
+        let mut lines = Vec::new();
+        let mut seen = HashSet::from([volume.id]);
+        self.follow(volume, (0, depth.max(1)), &mut seen, &mut lines);
+        if lines.is_empty() {
+            return format!("\"{}\" links to nothing.", volume.title);
+        }
+        if lines.len() > LINKS {
+            lines.truncate(LINKS);
+            lines.push("(There are more.)".into());
+        }
+        lines.join("\n")
+    }
+
+    /// Adds to `lines` what `volume` links to, indented `at` deep, and,
+    /// down to `depth`, what each document not `seen` yet links to.
+    fn follow(
+        &self,
+        volume: &Volume,
+        (at, depth): (usize, usize),
+        seen: &mut HashSet<DocID>,
+        lines: &mut Vec<String>,
+    ) {
+        let unit = volume.unit();
+        let ties = volume
+            .used()
+            .into_iter()
+            .flat_map(|(n, part)| {
+                let ties = volume.ties(part);
+                ties.into_iter()
+                    .map(move |tie| (n, tie))
+            });
+        for (n, tie) in ties {
+            if lines.len() > LINKS {
+                return;
+            }
+            let indent = "  ".repeat(at + tie.depth);
+            let told = self.tell(&tie);
+            lines.push(format!("{indent}- on {unit} {}: {told}", n + 1));
+            let next = tie.portal.origin.path.doc;
+            if at + 1 >= depth || !seen.insert(next) {
+                continue;
+            }
+            if let Ok(next) = self.glanced(next, None) {
+                self.follow(&next, (at + 1, depth), seen, lines);
+            }
+        }
+    }
+
+    /// What turn `turn` of session `session` links to, for the model to
+    /// start from: each piece with the text around it in its source, and,
+    /// in a line each, what the turns before linked to.
+    pub(crate) fn linked(&self, session: &Doc, turn: GlyphID) -> Option<Part> {
+        let kept = match session.turn(turn)? {
+            Turn::Ask(stage) => above(session, turn, stage),
+            Turn::Reply { .. } => return None,
+        };
+        let tied = ties(session, &kept, 0);
+        let pieces: Vec<String> = tied
+            .iter()
+            .filter(|tie| tie.depth < DEPTH)
+            .take(PIECES)
+            .enumerate()
+            .map(|(n, tie)| {
+                let around = self
+                    .around(tie)
+                    .unwrap_or_default();
+                format!("{}. {}{around}", n + 1, self.tell(tie))
+            })
+            .collect();
+        let mut earlier: Vec<String> = session
+            .kids(GlyphID::ROOT)
+            .iter()
+            .take_while(|id| **id != turn)
+            .flat_map(|id| ties(session, session.kids(*id), 0))
+            .map(|tie| format!("- {}", self.tell(&tie)))
+            .collect();
+        let mut told = HashSet::new();
+        earlier.retain(|line| told.insert(line.clone()));
+        let earlier = earlier.join("\n");
+        let text = match (pieces.is_empty(), earlier.is_empty()) {
+            (true, true) => return None,
+            (true, _) => format!("Linked earlier in the session:\n{earlier}"),
+            (_, true) => format!("The question links to:\n{}", lines(&pieces)),
+            _ => format!(
+                "The question links to:\n{}\n\nLinked earlier in the \
+                 session:\n{earlier}",
+                lines(&pieces)
+            ),
+        };
+        Some(Part::Text(text))
+    }
+
+    /// The text around what `tie` quotes, in its source as linked, or, if
+    /// the server lacks that version, as it is.
+    fn around(&self, tie: &Tie) -> Option<String> {
+        let origin = &tie.portal.origin;
+        let (doc, number) = (origin.path.doc, origin.version.number);
+        let source = self
+            .volume(doc, Some(&number.to_string()))
+            .or_else(|_| self.volume(doc, None))
+            .ok()?;
+        let n = source.holds(&origin.path.chain)?;
+        let text = source
+            .text(n)
+            .filter(|text| !text.trim().is_empty())?;
+        let at = tie
+            .words
+            .as_ref()
+            .and_then(|words| text.find(words.as_str()))
+            .unwrap_or(0);
+        let from = before(&text, at.saturating_sub(AROUND / 3));
+        let piece = clipped(&text[from..], AROUND);
+        let (unit, n) = (source.unit(), n + 1);
+        Some(format!(
+            "\n<{unit} {n} of it>\n{piece}\n</{unit}>"
+        ))
+    }
+
+    /// The document of the library whose file is stored as `media`, if one
+    /// is, with its title.
+    pub(crate) fn holding(&self, media: Hash) -> Option<(DocID, String)> {
+        if !self.objects.has(&media) {
+            return None;
+        }
+        let docs = self.tables().docs().ok()?;
+        docs.into_iter()
+            .find_map(|(doc, _)| {
+                let volume = self.glanced(doc, None).ok()?;
+                match volume.doc.body(GlyphID::ROOT) {
+                    Some(Body::Pdf(pdf)) if pdf.media == media => {
+                        Some((doc, volume.title))
+                    },
+                    _ => None,
+                }
+            })
+    }
+
+    /// The documents of the library whose titles hold `text`, latest
+    /// changed first, from the one numbered `from`, counted from 1.
+    pub(crate) fn listed(&self, text: &str, from: usize) -> Result<String> {
+        let wanted = text.to_lowercase();
+        let cards = {
+            let db = self.tables();
+            db.docs()?
+                .into_iter()
+                .filter_map(|(doc, _)| Some((doc, db.card(doc).ok()??.0)))
+                .collect::<Vec<_>>()
+        };
+        let found: Vec<(DocID, String)> = cards
+            .into_iter()
+            .filter(|(_, card)| !card.hidden)
+            .filter(|(_, card)| {
+                card.title
+                    .to_lowercase()
+                    .contains(&wanted)
+            })
+            .map(|(doc, card)| (doc, card.title))
+            .collect();
+        let (total, skip) = (found.len(), from.max(1) - 1);
+        let lines: Vec<String> = found
+            .into_iter()
+            .skip(skip)
+            .take(LISTED)
+            .map(|(doc, title)| {
+                let told = match self.glanced(doc, None) {
+                    Err(_) => "cannot be read here",
+                    Ok(volume) => volume.kind(),
+                };
+                format!("- {}, {told}", linked(&title, doc))
+            })
+            .collect();
+        let shown = skip + lines.len();
+        let more = match shown < total {
+            true => format!("\n(List on from {}.)", shown + 1),
+            false => String::new(),
+        };
+        let lines = lines.join("\n");
+        Ok(format!(
+            "{total} document(s) found.\n{lines}{more}"
+        ))
+    }
+
+    /// Where `volume` says `text`, whatever its case, by part.
+    pub(crate) fn sought(&self, volume: &Volume, text: &str) -> String {
+        let wanted = text.to_lowercase();
+        let unit = volume.unit();
+        let flat = |text: String| {
+            text.split_whitespace()
+                .collect::<Vec<&str>>()
+                .join(" ")
+        };
+        let lines: Vec<String> = (0..volume.len())
+            .filter_map(|n| Some((n + 1, flat(volume.text(n)?))))
+            .filter_map(|(n, text)| {
+                let lower = text.to_lowercase();
+                let at = lower.find(&wanted)?;
+                let count = lower.matches(&wanted).count();
+                let from = before(&text, at.saturating_sub(SNIPPET));
+                let size = 2 * SNIPPET + wanted.len();
+                let piece = clipped(&text[from..], size);
+                Some(format!("- {unit} {n}, {count} time(s): …{piece}"))
+            })
+            .take(FOUND)
+            .collect();
+        match lines.is_empty() {
+            true => format!("\"{}\" does not say \"{text}\".", volume.title),
+            false => lines.join("\n"),
+        }
+    }
+}
+
+impl Volume {
+    /// What kind of document it is, as the library calls it.
+    fn kind(&self) -> &'static str {
+        self.doc
+            .body(GlyphID::ROOT)
+            .and_then(Root::of)
+            .map_or("document", |root| match root {
+                Root::Session => "session",
+                Root::Canvas => "handwritten note",
+                Root::Pdf => "PDF",
+            })
+    }
+}
+
+/// What `kids` of `doc` link to, in reading order, with what the copies
+/// they hold link to in turn, `depth` deep.
+fn ties<'a>(doc: &'a Doc, kids: &[GlyphID], depth: usize) -> Vec<Tie<'a>> {
+    kids.iter()
+        .flat_map(|kid| match doc.body(*kid) {
+            Some(Body::Portal(portal)) => {
+                let snap = snapped(doc, *kid);
+                let tie = Tie {
+                    words: words(doc, &snap),
+                    portal,
+                    depth,
+                };
+                [tie]
+                    .into_iter()
+                    .chain(ties(doc, &snap, depth + 1))
+                    .collect()
+            },
+            _ => ties(doc, doc.kids(*kid), depth),
+        })
+        .collect()
+}
+
+/// `title`, linking to `doc` as an answer names it.
+pub(crate) fn linked(title: &str, doc: DocID) -> String {
+    format!("[{title}]({SCHEME}{doc})")
+}
+
+/// `pieces`, parted by blank lines.
+fn lines(pieces: &[String]) -> String {
+    pieces.join("\n\n")
+}
+
+/// The start of `text`, up to `most` bytes, saying so if there is more.
+pub(crate) fn clipped(text: &str, most: usize) -> String {
+    match text.len() > most {
+        true => format!("{} (…)", &text[..before(text, most)]),
+        false => text.to_owned(),
+    }
+}
+
+/// The last place in `text` at or before byte `at` where a character
+/// starts.
+fn before(text: &str, at: usize) -> usize {
+    let at = at.min(text.len());
+    (0..=at)
+        .rev()
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use tempfile::TempDir;
+    use tempfile::tempdir;
+
+    use stepanova_core::capture::Source;
+    use stepanova_core::capture::capture;
+    use stepanova_core::capture::paste;
+    use stepanova_core::capture::quote;
+    use stepanova_core::edit::Edit;
+    use stepanova_core::geom::Place;
+    use stepanova_core::geom::Point;
+    use stepanova_core::geom::Rect;
+    use stepanova_core::geom::Shape;
+    use stepanova_core::geom::Sp;
+    use stepanova_core::glyph::Highlight;
+    use stepanova_core::glyph::Paint;
+    use stepanova_core::glyph::Raster;
+    use stepanova_core::glyph::Tree;
+    use stepanova_core::meta::Card;
+    use stepanova_core::meta::Meta;
+    use stepanova_core::path::Extractor;
+    use stepanova_core::path::Quote;
+    use stepanova_core::path::Span;
+    use stepanova_core::portal::Stamped;
+    use stepanova_core::version::Bump;
+    use stepanova_core::version::Semver;
+    use stepanova_core::version::Stamp;
+
+    use crate::book::test::printed;
+    use crate::jobs::test::asked;
+    use crate::jobs::test::stored;
+
+    fn served() -> (TempDir, Service) {
+        let dir = tempdir().unwrap();
+        let service = Service::open(dir.path()).unwrap();
+        (dir, service)
+    }
+
+    fn at(x: i64, y: i64) -> Point {
+        Point::new(Sp(x << 16), Sp(y << 16))
+    }
+
+    /// Makes `doc` what document `id`, titled `title`, holds in `service`.
+    fn kept(service: &Service, (id, title): (DocID, &str), doc: &Doc) -> Hash {
+        let head = stored(service, &doc.tree());
+        let mut db = service.tables();
+        db.set(id, head).unwrap();
+        let card = Meta::new(title.into(), Stamp(1)).card();
+        db.carded(id, card).unwrap();
+        head
+    }
+
+    /// Document `id` of `service`, as its latest version has it.
+    fn latest(service: &Service, id: DocID) -> (Doc, Source) {
+        let (head, _) = service
+            .tables()
+            .head(id)
+            .unwrap()
+            .unwrap();
+        let doc = version::doc(&service.objects, &head).unwrap();
+        let source = Source {
+            version: Stamped {
+                number: Semver::next(None, Bump::Minor),
+                head,
+            },
+            cite: format!("As cited, {id}"),
+            when: Stamp(1),
+            doc: id,
+        };
+        (doc, source)
+    }
+
+    /// A link to the words `exact` on page `page`, from 0, of PDF `id`.
+    fn quoting(service: &Service, id: DocID, page: u32, exact: &str) -> Tree {
+        let (mut book, source) = latest(service, id);
+        let area = Rect {
+            min: at(72, 80),
+            max: at(200, 95),
+        };
+        let highlight = Highlight {
+            paint: Paint { tone: 1, color: 0 },
+            span: Span {
+                extractor: Extractor {
+                    version: 2,
+                    engine: 1,
+                },
+                quote: Quote {
+                    exact: exact.into(),
+                    ..Quote::default()
+                },
+                quads: vec![(page, area)],
+                to: exact.len() as u32,
+                from: 0,
+            },
+        };
+        book.apply(&Edit::Insert {
+            tree: Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
+            parent: GlyphID::page(page),
+            at: 0,
+        })
+        .unwrap();
+        let picture = Raster {
+            png: Hash::of(b"picture"),
+            height: Sp(15 << 16),
+            width: Sp(128 << 16),
+            px: (128, 15),
+        };
+        quote(&book, GlyphID(1), picture, &source, true).unwrap()
+    }
+
+    /// A link to all that note `id` holds.
+    fn whole(service: &Service, id: DocID) -> Tree {
+        let (note, source) = latest(service, id);
+        let around = Shape::Rect(Rect {
+            min: at(-1000, -1000),
+            max: at(1000, 1000),
+        });
+        let held = note.kids(GlyphID::ROOT);
+        capture(
+            &note,
+            (GlyphID::ROOT, None),
+            (&around, held),
+            &source,
+            true,
+        )
+        .unwrap()
+    }
+
+    /// `doc` with `entry` pasted in `parent`.
+    fn pasted(mut doc: Doc, parent: GlyphID, entry: &Tree) -> Doc {
+        let place = Place::new(1, 1, at(0, 0)).unwrap();
+        let count = doc.kids(parent).len() as u32;
+        let edit = paste(&doc, parent, count, entry, place);
+        doc.apply(&edit).unwrap();
+        doc
+    }
+
+    /// The session [`asked`] makes in `service`, asking in turn 1.
+    fn session(service: &Service) -> Doc {
+        version::doc(&service.objects, &asked(service)).unwrap()
+    }
+
+    #[test]
+    fn a_questions_link_comes_with_what_surrounds_it() {
+        let (_dir, service) = served();
+        let text = "Before it.\nEvery river ends.\nAfter it.";
+        let bytes = printed(&["First page.", text, "Last page."]);
+        let book = service
+            .file(&bytes, "On Rivers")
+            .unwrap();
+        let entry = quoting(&service, book, 1, "Every river ends.");
+        let session = pasted(session(&service), GlyphID(1), &entry);
+        let told = |session: &Doc| match service.linked(session, GlyphID(1)) {
+            Some(Part::Text(text)) => text,
+            other => panic!("a text: {other:?}"),
+        };
+        let given = told(&session);
+        let link = format!("[On Rivers](stepanova:{book})");
+        assert!(
+            given.starts_with(&format!(
+                "The question links to:\n1. {link}, PDF, page 2, version \
+                 0.1.0. It reads: \"Every river ends.\""
+            )),
+            "{given}"
+        );
+        let around = "<page 2 of it>\nBefore it.\nEvery river ends.\n\
+                      After it.\n</page>";
+        assert!(given.ends_with(around), "{given}");
+        service
+            .tables()
+            .delete(book)
+            .unwrap();
+        let given = told(&session);
+        assert!(given.contains("page 2, version 0.1.0. It has been deleted."));
+        assert!(!given.contains("After it."), "{given}");
+        let bare = self::session(&service);
+        assert_eq!(service.linked(&bare, GlyphID(1)), None);
+    }
+
+    #[test]
+    fn links_are_followed_in_turn_and_never_round() {
+        let (_dir, service) = served();
+        let [first, second, gone] = [1, 2, 3].map(|n| DocID::new([n; 16]));
+        let blank = || Doc::new(Body::Canvas);
+        let book = service
+            .file(&printed(&["A page."]), "A Book")
+            .unwrap();
+        let quoted = quoting(&service, book, 0, "A page.");
+        let with = |entry: &Tree| pasted(blank(), GlyphID::ROOT, entry);
+        kept(&service, (gone, "Gone"), &with(&quoted));
+        let lost = whole(&service, gone);
+        kept(&service, (first, "First"), &with(&quoted));
+        let one = whole(&service, first);
+        kept(&service, (second, "Second"), &with(&one));
+        let two = whole(&service, second);
+        let round = pasted(with(&two), GlyphID::ROOT, &lost);
+        kept(&service, (first, "First"), &round);
+        let missing = self::served();
+        let volume = service
+            .glanced(first, None)
+            .unwrap();
+        let links = service.links(&volume, 5);
+        let count = |text: &str| links.matches(text).count();
+        assert!(count("[Second](stepanova:") >= 1, "{links}");
+        assert!(count("[A Book](stepanova:") >= 1, "{links}");
+        assert!(links.contains("It has changed since."), "{links}");
+        assert!(links.lines().count() < 20, "{links}");
+        let shallow = service.links(&volume, 1);
+        assert!(shallow.lines().count() < links.lines().count());
+        let (_other, elsewhere) = missing;
+        kept(&elsewhere, (second, "Second"), &round);
+        let volume = elsewhere
+            .glanced(second, None)
+            .unwrap();
+        let links = elsewhere.links(&volume, 5);
+        assert!(
+            links.contains("It is not on the server."),
+            "{links}"
+        );
+        let why = elsewhere
+            .volume(first, None)
+            .err()
+            .unwrap();
+        assert!(
+            why.to_string()
+                .contains("has no document"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_document_is_read_in_part_with_pictures_of_what_has_no_text() {
+        let (_dir, service) = served();
+        let bytes = printed(&["One.", "", "Three."]);
+        let book = service
+            .file(&bytes, "A Book")
+            .unwrap();
+        let volume = service.volume(book, None).unwrap();
+        let read = |from, to, pictures| {
+            let range = Range { pictures, from, to };
+            let parts = service
+                .read(&volume, &range)
+                .unwrap();
+            let kinds: String = parts
+                .iter()
+                .map(|part| match part {
+                    Part::Image(_) => 'i',
+                    Part::Text(_) => 't',
+                })
+                .collect();
+            (kinds, parts)
+        };
+        assert_eq!(read(1, None, false).0, "tttit", "page 2 is blank");
+        assert_eq!(read(3, Some(9), true).0, "tti");
+        let (_, parts) = read(3, None, false);
+        let page = Part::Text("--- page 3 ---\nThree.".into());
+        assert_eq!(parts[1], page);
+        let past = Range {
+            pictures: false,
+            to: None,
+            from: 4,
+        };
+        let why = service
+            .read(&volume, &past)
+            .err()
+            .unwrap();
+        assert!(
+            why.to_string()
+                .contains("has 3 pages"),
+            "{why}"
+        );
+        let session = DocID::new([5; 16]);
+        kept(
+            &service,
+            (session, "Asked"),
+            &self::session(&service),
+        );
+        let volume = service
+            .volume(session, None)
+            .unwrap();
+        let all = Range {
+            pictures: false,
+            to: None,
+            from: 1,
+        };
+        let parts = service
+            .read(&volume, &all)
+            .unwrap();
+        assert!(matches!(parts[2], Part::Image(_)), "handwritten");
+    }
+
+    #[test]
+    fn a_hidden_document_is_not_listed() {
+        let (_dir, service) = served();
+        let book = service.file(&printed(&["One."]), "A Diary");
+        let book = book.unwrap();
+        let listed = |text| service.listed(text, 1).unwrap();
+        assert!(listed("diary").starts_with("1 document(s)"));
+        let (card, _) = service
+            .tables()
+            .card(book)
+            .unwrap()
+            .unwrap();
+        let hidden = Card {
+            hidden: true,
+            ..card
+        };
+        service
+            .tables()
+            .carded(book, hidden)
+            .unwrap();
+        assert!(listed("").starts_with("0 document(s)"));
+    }
+}

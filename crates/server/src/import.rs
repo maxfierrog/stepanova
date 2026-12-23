@@ -1,8 +1,9 @@
 //! # Import Module
 //!
 //! PDFs filed into the library on the server's own computer, each as a new
-//! document titled by its file name. Devices pull them as they pull what
-//! another device wrote, so a server running meanwhile need not be told.
+//! document: by its owner, titled by its file name, or by the agent.
+//! Devices pull them as they pull what another device wrote, so a server
+//! running meanwhile need not be told.
 
 use std::fs;
 use std::path::Path;
@@ -17,7 +18,9 @@ use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::Pdf;
+use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
 use stepanova_core::objects::identity;
@@ -41,11 +44,7 @@ pub fn import(dir: &Path, path: &Path) -> Result<(DocID, String)> {
     let mut db = Db::held(dir)?;
     let bytes = fs::read(path)
         .with_context(|| format!("Cannot read {}", path.display()))?;
-    let lead = &bytes[..bytes.len().min(LEAD)];
-    if !lead
-        .windows(MAGIC.len())
-        .any(|window| window == MAGIC)
-    {
+    if !printed(&bytes) {
         bail!("{} is not a PDF.", path.display());
     }
     let title = path
@@ -54,21 +53,41 @@ pub fn import(dir: &Path, path: &Path) -> Result<(DocID, String)> {
             stem.to_string_lossy().into_owned()
         });
     let objects = Objects::beside(&dir.join("objects"));
-    let media = objects.put(&bytes)?;
+    let device = identity(&dir.join("id"))?;
+    let (doc, _) = file(&mut db, (&objects, device), &bytes, &title)?;
+    Ok((doc, title))
+}
+
+/// Files the PDF in `bytes` as a new document titled `title`, in `db` and
+/// `objects`, as written by `device`: the document, and its head.
+pub(crate) fn file(
+    db: &mut Db,
+    (objects, device): (&Objects, DeviceID),
+    bytes: &[u8],
+    title: &str,
+) -> Result<(DocID, Hash)> {
+    let media = objects.put(bytes)?;
     let arrange = Arrange::Column;
     let content = Doc::new(Body::Pdf(Pdf { media, arrange }));
     let head = Head {
         tree: objects.put(&seal(&content.tree()))?,
-        device: identity(&dir.join("id"))?,
         next: content.next(),
         time: stamp(),
         parent: None,
+        device,
     };
     let head = objects.put(&seal(&head))?;
     let doc = DocID::new(random()?);
     db.set(doc, head)?;
-    db.carded(doc, Meta::new(title.clone(), stamp()).card())?;
-    Ok((doc, title))
+    db.carded(doc, Meta::new(title.to_owned(), stamp()).card())?;
+    Ok((doc, head))
+}
+
+/// Whether `bytes` start as a PDF does.
+pub(crate) fn printed(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(LEAD)]
+        .windows(MAGIC.len())
+        .any(|window| window == MAGIC)
 }
 
 /* Utilities for import */

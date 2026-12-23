@@ -231,7 +231,7 @@ fn tokens(part: &Part) -> u64 {
 }
 
 /// Turn `id` of `doc`, as the model reads it.
-fn said(doc: &Doc, id: GlyphID, look: &Lookups) -> Option<Said> {
+pub(crate) fn said(doc: &Doc, id: GlyphID, look: &Lookups) -> Option<Said> {
     let reply = |kid: &GlyphID| match doc.body(*kid) {
         Some(Body::Reply(reply)) => Some(reply.source.clone()),
         _ => None,
@@ -272,7 +272,7 @@ fn said(doc: &Doc, id: GlyphID, look: &Lookups) -> Option<Said> {
 
 /// What question `id` of `doc`, at `stage`, holds above its cut: what lies
 /// wholly below the line is not part of the question.
-fn above(doc: &Doc, id: GlyphID, stage: &Stage) -> Vec<GlyphID> {
+pub(crate) fn above(doc: &Doc, id: GlyphID, stage: &Stage) -> Vec<GlyphID> {
     let line = stage.cut().map(|cut| &cut.line);
     doc.kids(id)
         .iter()
@@ -310,21 +310,9 @@ fn quotes(
                 Fact::Deleted => " It has been deleted.",
                 Fact::Same => "",
             };
-            let snap: Vec<GlyphID> = doc
-                .kids(id)
-                .iter()
-                .filter(|kid| doc.body(**kid) == Some(&Body::Snap))
-                .flat_map(|snap| doc.kids(*snap).to_vec())
-                .collect();
-            let words = snap
-                .iter()
-                .find_map(|kid| match doc.body(*kid) {
-                    Some(Body::Highlight(highlight)) => {
-                        let words = &highlight.span.quote.exact;
-                        Some(format!(" It reads: \"{words}\""))
-                    },
-                    _ => None,
-                })
+            let snap = snapped(doc, id);
+            let words = words(doc, &snap)
+                .map(|words| format!(" It reads: \"{words}\""))
                 .unwrap_or_default();
             let indent = "  ".repeat(depth);
             let line = format!(
@@ -336,10 +324,30 @@ fn quotes(
         .collect()
 }
 
+/// What portal `id` of `doc` holds a copy of: its snap's kids.
+pub(crate) fn snapped(doc: &Doc, id: GlyphID) -> Vec<GlyphID> {
+    doc.kids(id)
+        .iter()
+        .filter(|kid| doc.body(**kid) == Some(&Body::Snap))
+        .flat_map(|snap| doc.kids(*snap).to_vec())
+        .collect()
+}
+
+/// The words the first highlight among `snap`, glyphs of `doc`, quotes.
+pub(crate) fn words(doc: &Doc, snap: &[GlyphID]) -> Option<String> {
+    snap.iter()
+        .find_map(|kid| match doc.body(*kid) {
+            Some(Body::Highlight(highlight)) => {
+                Some(highlight.span.quote.exact.clone())
+            },
+            _ => None,
+        })
+}
+
 /// What the kids of glyph `id` of `doc` show, in the space `chain` takes
 /// them to (the places of the portals they are in, innermost first), their
 /// images cut to `mask`, the mask of the portal holding them, if any.
-fn marks(
+pub(crate) fn marks(
     doc: &Doc,
     id: GlyphID,
     (chain, mask): (&[Place], Option<&Shape>),

@@ -9,7 +9,8 @@
 //! cancelled; an answer that comes after is dropped. Asking again under a
 //! ticket gets the job's state, and starts again a job the server stopped
 //! while answering, once. What each attempt cost is counted, whether the
-//! answer came or not.
+//! answer came or not. While a job runs, it says in a few words what it is
+//! doing, for the device to show.
 
 use std::cell::Cell;
 use std::io;
@@ -17,6 +18,7 @@ use std::io::ErrorKind;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -34,6 +36,7 @@ use stepanova_core::codec::open;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::portal::Origin;
 use stepanova_core::session::Answer;
@@ -46,20 +49,21 @@ use stepanova_core::version::Head;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
+use stepanova_core::wire::Spent;
 use stepanova_core::wire::TierState;
 use tiny_skia::Pixmap;
 
-use crate::Answerer;
-use crate::BUDGET;
 use crate::Service;
 use crate::agent::Fact;
 use crate::agent::Lookups;
 use crate::agent::Part;
 use crate::agent::Prompt;
 use crate::agent::prompt;
+use crate::claude::Completion;
 use crate::claude::Unanswered;
 use crate::db::Db;
 use crate::locked;
+use crate::prices::name;
 use crate::reply::convert;
 
 /* CONSTANTS */
@@ -67,9 +71,52 @@ use crate::reply::convert;
 /// How many times a job is started before the server gives it up: once,
 /// and once more if the server stopped while answering it.
 const TRIES: u64 = 2;
+/// The most characters a job says of what it is doing.
+const DOING: usize = 80;
 /// Why a question goes unanswered once the day's tokens are spent.
-const SPENT: &str =
+pub(crate) const SPENT: &str =
     "The day's tokens are spent; send it again after midnight (UTC).";
+
+/* API STRUCTURES */
+
+/// A job running: what takes it back, and what it is doing.
+#[derive(Default)]
+pub struct Job {
+    doing: Mutex<String>,
+    stop: AtomicBool,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Job {
+    /// What is set once it is taken back.
+    pub fn stop(&self) -> &AtomicBool {
+        &self.stop
+    }
+
+    /// Whether it was taken back.
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Says what it does from now on, on one line, cut to what a device
+    /// shows.
+    pub fn does(&self, what: &str) {
+        let words = what
+            .split_whitespace()
+            .collect::<Vec<&str>>()
+            .join(" ");
+        *locked(&self.doing) = match words.char_indices().nth(DOING) {
+            Some((at, _)) => format!("{}…", words[..at].trim_end()),
+            None => words,
+        };
+    }
+
+    /// What it is doing; empty if it has not said.
+    pub fn doing(&self) -> String {
+        locked(&self.doing).clone()
+    }
+}
 
 /* Utilities for Service */
 
@@ -116,11 +163,7 @@ impl Service {
             return Ok(Response::Job(state));
         }
         let twice = db.start(ask.ticket, ask.doc)? > TRIES;
-        let spent: u64 = db
-            .usage(today())?
-            .iter()
-            .map(|(_, tokens)| tokens)
-            .sum();
+        let spent = spent(&db)?;
         let over = agent
             .daily
             .is_some_and(|daily| spent >= daily);
@@ -134,12 +177,11 @@ impl Service {
             db.work(ask.ticket, ask.doc, failed.clone())?;
             return Ok(Response::Job(failed));
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        locked(&self.running).insert(ask.ticket, Arc::clone(&stop));
+        let job = Arc::new(Job::default());
+        locked(&self.running).insert(ask.ticket, Arc::clone(&job));
         drop(db);
         let service = Arc::clone(self);
-        let answerer = Arc::clone(&agent.answerer);
-        thread::spawn(move || service.run(&ask, &version, &answerer, &stop));
+        thread::spawn(move || service.run(&ask, &version, &job));
         Ok(Response::Job(JobState::Running))
     }
 
@@ -165,14 +207,33 @@ impl Service {
         let tiers = db
             .usage(since)?
             .into_iter()
-            .map(|(tier, tokens)| TierState {
+            .map(|(tier, spent)| TierState {
                 model: agent.models.of(tier).to_owned(),
                 up: !failing.contains(&tier),
-                tokens,
+                tokens: spent.tokens,
                 tier,
             })
             .collect();
         Ok(Response::Tiers(tiers))
+    }
+
+    /// What the job under `ticket` is doing, if it runs and says.
+    pub(crate) fn doing(&self, ticket: &Hash) -> Response {
+        let running = locked(&self.running);
+        let doing = running
+            .get(ticket)
+            .map(|job| job.doing());
+        Response::Doing(doing.unwrap_or_default())
+    }
+
+    /// Counts `spent` as what tier `tier` cost today.
+    pub(crate) fn count(&self, tier: Tier, spent: Spent) {
+        let counted = self
+            .tables()
+            .used(today(), tier, spent);
+        if let Err(e) = counted {
+            eprintln!("stepanova-server: usage of {tier:?}: {e:#}");
+        }
     }
 
     /// Notes whether tier `tier`'s last answer came.
@@ -194,31 +255,32 @@ impl Service {
             return Ok(Response::Job(state));
         }
         let running = locked(&self.running).remove(&ticket);
-        if let Some(stop) = running {
-            stop.store(true, Ordering::Relaxed);
+        if let Some(job) = running {
+            job.stop
+                .store(true, Ordering::Relaxed);
         }
         db.work(ticket, session, JobState::Cancelled)?;
         Ok(Response::Job(JobState::Cancelled))
     }
 
-    /// Answers `ask` from `version` with `answerer`, then records the
-    /// answer, or why there is none, unless the job was stopped meanwhile.
-    fn run(
-        &self,
-        ask: &Asked,
-        version: &Doc,
-        answerer: &Answerer,
-        stop: &AtomicBool,
-    ) {
-        let budget = self
-            .agent
-            .as_ref()
-            .map_or(BUDGET, |agent| agent.budget);
+    /// Answers `ask` from `version`, then records the answer, or why there
+    /// is none, unless the job was taken back meanwhile.
+    fn run(self: &Arc<Self>, ask: &Asked, version: &Doc, job: &Arc<Job>) {
         let answered = catch_unwind(AssertUnwindSafe(|| {
+            let agent = self
+                .agent
+                .as_ref()
+                .ok_or_else(|| anyhow!("The server has no agent."))?;
             let prompt = self
                 .drawn(version, ask.turn)?
-                .ok_or_else(|| anyhow!("That turn asks nothing."))?;
-            self.answered(&prompt.within(budget), answerer, stop)
+                .ok_or_else(|| anyhow!("That turn asks nothing."))?
+                .within(agent.budget);
+            self.answered(&prompt, job, || match &agent.harness {
+                Some(harness) => {
+                    harness.answer(self, (ask, version), &prompt, job)
+                },
+                None => (agent.answerer)(&prompt, &job.stop),
+            })
         }));
         let state = match answered {
             Err(_) => JobState::Failed("The server failed.".into()),
@@ -234,7 +296,7 @@ impl Service {
             db.job(&ask.ticket),
             Ok(Some((JobState::Running, _)))
         );
-        if running && !stop.load(Ordering::Relaxed) {
+        if running && !job.stopped() {
             let recorded = db.work(ask.ticket, ask.doc, state);
             if let Err(e) = recorded {
                 eprintln!("stepanova-server: job {}: {e:#}", ask.ticket);
@@ -242,13 +304,14 @@ impl Service {
         }
     }
 
-    /// The model's answer to `prompt`, as rich text, its formulas stored,
-    /// with the question as the model read it stored first, as its context.
+    /// The answer `complete` gives to `prompt`, for `job`, as rich text, its
+    /// formulas stored, with the question as the model read it stored
+    /// first, as its context.
     fn answered(
         &self,
         prompt: &Prompt,
-        answerer: &Answerer,
-        stop: &AtomicBool,
+        job: &Job,
+        complete: impl FnOnce() -> Result<Completion>,
     ) -> Result<Answer> {
         let asked = prompt
             .turns
@@ -256,20 +319,15 @@ impl Service {
             .map_or(&[][..], |said| &said.parts);
         let context = self.keep(asked)?;
         let tier = prompt.params.tier;
-        let completion = answerer(prompt, stop);
-        let tokens = match &completion {
+        let completion = complete();
+        let spent = match &completion {
             Err(e) => e
                 .downcast_ref::<Unanswered>()
-                .map_or(0, |unanswered| unanswered.tokens),
-            Ok(completion) => completion.tokens,
+                .map_or(Spent::default(), |unanswered| unanswered.spent),
+            Ok(completion) => completion.spent,
         };
-        let counted = self
-            .tables()
-            .used(today(), tier, tokens);
-        if let Err(e) = counted {
-            eprintln!("stepanova-server: usage of {tier:?}: {e:#}");
-        }
-        if !stop.load(Ordering::Relaxed) {
+        self.count(tier, spent);
+        if !job.stopped() {
             self.note(tier, completion.is_ok());
         }
         let completion = completion?;
@@ -283,7 +341,11 @@ impl Service {
         let math = self.math.as_ref();
         let draw =
             |tex: &str, apart: bool| math.and_then(|draw| draw(tex, apart));
-        let converted = convert(&completion.markdown, &draw);
+        let held = |doc: &DocID| {
+            let head = self.tables().head(*doc);
+            head.is_ok_and(|head| head.is_some())
+        };
+        let converted = convert(&completion.markdown, &draw, &held);
         converted
             .objects
             .iter()
@@ -308,7 +370,8 @@ impl Service {
         let cut = completion
             .cut
             .then(|| "cut short".to_owned());
-        let label = [Some(prompt.params.label()), left, cut]
+        let model = Some(name(&completion.model));
+        let label = [model, Some(prompt.params.label()), left, cut]
             .into_iter()
             .flatten()
             .collect::<Vec<String>>()
@@ -322,9 +385,18 @@ impl Service {
 
     /// Turn `turn` of `version` as the model reads it, drawn with the
     /// images, stored questions and facts of quoted sources the server
-    /// holds; nothing if it asks nothing. Fails if one of them cannot be
-    /// read, rather than ask without it.
+    /// holds; nothing if it asks nothing.
     fn drawn(&self, version: &Doc, turn: GlyphID) -> Result<Option<Prompt>> {
+        self.looking(|look| prompt(version, turn, look))
+    }
+
+    /// What `draw` makes with what the server holds: images, stored
+    /// questions, and facts of quoted sources. Fails if one of them cannot
+    /// be read, rather than draw without it.
+    pub(crate) fn looking<T>(
+        &self,
+        draw: impl FnOnce(&Lookups) -> T,
+    ) -> Result<T> {
         let failed = Cell::new(None);
         let read = |name: &Hash| match self.objects.read(name) {
             Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -342,7 +414,7 @@ impl Service {
             stored: &stored,
             facts: &facts,
         };
-        let drawn = prompt(version, turn, &look);
+        let drawn = draw(&look);
         match failed.take() {
             Some(e) => Err(e),
             None => Ok(drawn),
@@ -369,7 +441,7 @@ impl Service {
     /// What the server knows now of the source `origin` quotes: changed
     /// since the version quoted, deleted (its card kept, its head gone), or
     /// as quoted, or unknown to it.
-    fn fact(&self, origin: &Origin) -> Fact {
+    pub(crate) fn fact(&self, origin: &Origin) -> Fact {
         let db = self.tables();
         let doc = origin.path.doc;
         match (db.head(doc), db.card(doc)) {
@@ -407,8 +479,17 @@ impl Service {
     }
 }
 
+/// The tokens the tiers have cost today, all told, as `db` counts them.
+pub(crate) fn spent(db: &Db) -> Result<u64> {
+    let usage = db.usage(today())?;
+    Ok(usage
+        .iter()
+        .map(|(_, spent)| spent.tokens)
+        .sum())
+}
+
 /// Today, in days since 1970 (UTC).
-fn today() -> u64 {
+pub(crate) fn today() -> u64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -436,7 +517,7 @@ fn kept(
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     use tempfile::TempDir;
@@ -474,14 +555,21 @@ mod test {
     use stepanova_core::version::Stamp;
 
     use crate::Agent;
+    use crate::Answerer;
     use crate::claude::Models;
+    use stepanova_core::wire::Reach;
     use stepanova_core::wire::Request;
 
     use crate::claude::Completion;
     use crate::reply::Formula;
 
+    /// So many tokens, at no price.
+    fn tokens(tokens: u64) -> Spent {
+        Spent { micros: 0, tokens }
+    }
+
     /// A session version, stored, asking a question in turn 1.
-    fn asked(service: &Service) -> Hash {
+    pub(crate) fn asked(service: &Service) -> Hash {
         let spots = [(0, 0), (40, 30)].map(|(x, y)| Spot {
             at: Point::new(Sp(x << 16), Sp(y << 16)),
             pressure: 30_000,
@@ -520,7 +608,7 @@ mod test {
     }
 
     /// `tree`, stored as a version, with no files it names: its checkpoint.
-    fn stored(service: &Service, tree: &Tree) -> Hash {
+    pub(crate) fn stored(service: &Service, tree: &Tree) -> Hash {
         let tree = service
             .objects
             .put(&seal(tree))
@@ -546,7 +634,7 @@ mod test {
 
     /// A question of the version [`asked`] stores in `service`, called
     /// `ticket`.
-    fn ask(service: &Service, ticket: &[u8]) -> Asked {
+    pub(crate) fn ask(service: &Service, ticket: &[u8]) -> Asked {
         Asked {
             doc: DocID::new([3; 16]),
             ticket: Hash::of(ticket),
@@ -588,12 +676,7 @@ mod test {
         let models = Models::all("model");
         let service = Service::open(dir)
             .unwrap()
-            .answering(Agent {
-                budget: BUDGET,
-                daily: None,
-                answerer,
-                models,
-            })
+            .answering(Agent::new(answerer, models))
             .drawing(Arc::new(draw));
         Arc::new(service)
     }
@@ -630,7 +713,7 @@ mod test {
                 cut: false,
                 markdown: markdown.into(),
                 model: "model".into(),
-                tokens: 1,
+                spent: tokens(1),
             })
         })
     }
@@ -664,7 +747,7 @@ mod test {
                     cut: false,
                     markdown: "Yes.".into(),
                     model: "model".into(),
-                    tokens: 42,
+                    spent: tokens(42),
                 }),
                 _ => Err(anyhow::anyhow!("Overloaded.")),
             }
@@ -698,6 +781,87 @@ mod test {
     }
 
     #[test]
+    fn a_job_says_what_it_is_doing_while_it_runs() {
+        let (waiting, release) = (Arc::default(), Arc::default());
+        let (_dir, service) = served(blocking(&waiting, &release));
+        let ask = ask(&service, b"doing");
+        let doing = || service.handle(Request::Doing(ask.ticket));
+        assert_eq!(
+            doing(),
+            Response::Doing(String::new()),
+            "no such job"
+        );
+        service.handle(Request::Ask(ask));
+        let job = locked(&service.running)[&ask.ticket].clone();
+        job.does("reading  On Rivers,\n page 4");
+        let said = "reading On Rivers, page 4".to_owned();
+        assert_eq!(doing(), Response::Doing(said));
+        job.does(&"word ".repeat(100));
+        assert!(
+            job.doing().chars().count() <= DOING + 1,
+            "on one line"
+        );
+        service.handle(Request::Cancel(ask.ticket));
+        assert_eq!(
+            doing(),
+            Response::Doing(String::new()),
+            "taken back"
+        );
+    }
+
+    #[test]
+    fn the_agent_tells_its_models_and_what_they_cost() {
+        let bare = tempdir().unwrap();
+        let bare = Arc::new(Service::open(bare.path()).unwrap());
+        assert_eq!(bare.handle(Request::Agent), Response::Agent(None));
+        let answerer: Answerer = Arc::new(|_: &Prompt, _: &AtomicBool| {
+            Ok(Completion {
+                spent: Spent {
+                    micros: 1_500,
+                    tokens: 42,
+                },
+                model: "claude-opus-5-5".into(),
+                markdown: "Yes.".into(),
+                cut: false,
+            })
+        });
+        let dir = tempdir().unwrap();
+        let service = Service::open(dir.path())
+            .unwrap()
+            .answering(Agent {
+                daily: Some(1_000),
+                ..Agent::new(answerer, Models::all("claude-opus-5-5"))
+            });
+        let service = Arc::new(service);
+        let earlier = Spent {
+            micros: 7,
+            tokens: 1,
+        };
+        let day = today() - 40;
+        let counted = service
+            .tables()
+            .used(day, Tier::Strongest, earlier);
+        counted.unwrap();
+        answered(&service, &ask(&service, b"cost"));
+        let Response::Agent(Some(agent)) = service.handle(Request::Agent)
+        else {
+            panic!("an agent");
+        };
+        assert_eq!(agent.reach, Reach::Nothing, "it only answers");
+        assert_eq!(agent.daily, Some(1_000));
+        let strongest = &agent.tiers[2];
+        assert_eq!(strongest.name, "Opus 5.5");
+        assert_eq!(strongest.price, Some((4_000_000, 20_000_000)));
+        assert_eq!(strongest.today.micros, 1_500);
+        assert_eq!(
+            strongest.month.tokens, 42,
+            "not what is long past"
+        );
+        assert_eq!(strongest.allowed, None, "it cannot be asked");
+        assert_eq!(agent.tiers[0].today, Spent::default());
+    }
+
+    #[test]
     fn a_question_the_server_stopped_answering_is_answered_after_a_restart() {
         let (waiting, release) = (Arc::default(), Arc::default());
         let (dir, first) = served(blocking(&waiting, &release));
@@ -726,16 +890,14 @@ mod test {
         let service = Service::open(dir.path())
             .unwrap()
             .answering(Agent {
-                answerer: answering("Yes."),
-                models: Models::all("model"),
                 daily: Some(100),
-                budget: BUDGET,
+                ..Agent::new(answering("Yes."), Models::all("model"))
             });
         let service = Arc::new(service);
-        let spend = |tokens| {
+        let spend = |count| {
             service
                 .tables()
-                .used(today(), Tier::Fast, tokens)
+                .used(today(), Tier::Fast, tokens(count))
                 .unwrap()
         };
         spend(99);
@@ -777,7 +939,11 @@ mod test {
     fn what_an_answer_that_never_came_cost_is_counted() {
         let failing: Answerer = Arc::new(|_: &Prompt, _: &AtomicBool| {
             let why = "The answer broke off.".into();
-            Err(Unanswered { tokens: 9, why }.into())
+            Err(Unanswered {
+                spent: tokens(9),
+                why,
+            }
+            .into())
         });
         let (_dir, service) = served(failing);
         let ask = ask(&service, b"unanswered");
@@ -796,7 +962,7 @@ mod test {
             Ok(Completion {
                 markdown: "It is".into(),
                 model: "model".into(),
-                tokens: 1,
+                spent: tokens(1),
                 cut: true,
             })
         });
@@ -805,7 +971,10 @@ mod test {
         let JobState::Done(answer) = answered(&service, &ask) else {
             panic!("an answer");
         };
-        assert_eq!(answer.label, "strongest · high · cut short");
+        assert_eq!(
+            answer.label,
+            "model · strongest · high · cut short"
+        );
         assert_eq!(answer.reply.source, "It is");
     }
 
@@ -875,7 +1044,7 @@ mod test {
             assert_eq!(prompt.turns.len(), 1);
             Ok(Completion {
                 cut: false,
-                tokens: 0,
+                spent: tokens(0),
                 markdown: "It is $x$.".into(),
                 model: "claude-opus-5-5".into(),
             })
@@ -897,7 +1066,7 @@ mod test {
         else {
             panic!("an answer");
         };
-        assert_eq!(answer.label, "strongest · high");
+        assert_eq!(answer.label, "Opus 5.5 · strongest · high");
         let object = |name: &Hash| service.objects.read(name).ok();
         let read = kept(&answer.context, &object).unwrap();
         assert!(
@@ -942,7 +1111,7 @@ mod test {
                         }
                         Ok(Completion {
                             cut: false,
-                            tokens: 0,
+                            spent: tokens(0),
                             markdown: markdown.clone(),
                             model: "claude-opus-5-5".into(),
                         })
@@ -969,7 +1138,7 @@ mod test {
             }
             Ok(Completion {
                 cut: false,
-                tokens: 0,
+                spent: tokens(0),
                 markdown: "Too late.".into(),
                 model: "claude-opus-5-5".into(),
             })

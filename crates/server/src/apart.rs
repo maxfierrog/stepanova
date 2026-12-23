@@ -14,6 +14,7 @@ use std::io::Read;
 use std::io::Write;
 use std::io::stdin;
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::Child;
 use std::process::ChildStdin;
 use std::process::Command;
@@ -51,6 +52,9 @@ const APART: &str = "STEPANOVA_APART";
 const TEST: &str = "apart::test::does_what_it_is_given";
 const GIVEN: &str = "GIVEN";
 const BOOK: &str = "book";
+/// Where Linux keeps the program running, even once another was installed in
+/// its place, or none.
+const ITSELF: &str = "/proc/self/exe";
 
 /* TYPE ALIASES */
 
@@ -135,7 +139,11 @@ impl Aide {
         if env::var_os(APART).is_some() {
             bail!("It is apart already.");
         }
-        let mut command = Command::new(env::current_exe()?);
+        let program = match cfg!(target_os = "linux") {
+            true => PathBuf::from(ITSELF),
+            false => env::current_exe()?,
+        };
+        let mut command = Command::new(program);
         command.env_clear().env(APART, "1");
         match cfg!(test) {
             true => command

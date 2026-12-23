@@ -519,14 +519,15 @@ impl Ports {
             .collect()
     }
 
-    /// Lets go of the content of `doc`, keeping `cover` as its preview;
-    /// nothing if the server does not hold all of it.
+    /// Has the content of `doc` go once the server is seen to hold all of
+    /// it, keeping `cover` as its preview; nothing if it has yet to take any.
     pub(crate) fn unload(
         &self,
         doc: DocID,
         cover: Option<Vec<u8>>,
     ) -> Option<()> {
         self.ask(|reply| Task::Unload { reply, cover, doc })
+            .inspect(|()| self.back(Command::Fetch))
     }
 
     /// Has `doc`, whose content is on the server alone, come back once that

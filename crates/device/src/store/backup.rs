@@ -358,10 +358,15 @@ impl Store {
 
     /// Records `server` as the server the device syncs with. If it is a
     /// new one, or went `back` to an earlier state, nothing counts as
-    /// acknowledged any more and the feed is read from the start. Returns
+    /// acknowledged any more, what was parting stays on the tablet, and the
+    /// feed is read from the start. Returns
     /// whether that is so. A document whose refs hold nothing that reads is
     /// passed over, as nothing in them counts as acknowledged either.
-    pub(super) fn serve(&self, server: DeviceID, back: bool) -> Result<bool> {
+    pub(super) fn serve(
+        &mut self,
+        server: DeviceID,
+        back: bool,
+    ) -> Result<bool> {
         let path = self.root.join(SERVED);
         let known = match fs::read(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => false,
@@ -370,6 +375,7 @@ impl Store {
         if known && !back {
             return Ok(false);
         }
+        self.stay();
         self.catalog()
             .into_iter()
             .map(|(doc, _)| doc)
@@ -468,7 +474,7 @@ impl Store {
     /// Checkpoint `head`, its tree, the files the tree names, and the same
     /// of every version its links stamp, and theirs in turn, as far as the
     /// store holds them.
-    fn shown(&self, head: Hash) -> Result<Vec<Hash>> {
+    pub(super) fn shown(&self, head: Hash) -> Result<Vec<Hash>> {
         let mut seen = HashSet::new();
         let mut work = vec![head];
         let mut shown = Vec::new();

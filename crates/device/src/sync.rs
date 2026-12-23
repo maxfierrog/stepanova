@@ -19,6 +19,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
 use std::panic;
@@ -73,6 +74,7 @@ use crate::os::log::say;
 use crate::os::map::map;
 use crate::os::net::Failing;
 use crate::os::net::Key;
+use crate::os::net::PARTED;
 use crate::os::net::Refused;
 use crate::os::net::Remote;
 use crate::os::net::again;
@@ -81,6 +83,7 @@ use crate::os::net::told;
 use crate::ports::Reach;
 use crate::ports::Report;
 use crate::reader::pdf::Bytes;
+use crate::store::away::Distant;
 use crate::store::away::Wanted;
 use crate::store::backup::Acked;
 use crate::store::backup::Bond;
@@ -504,6 +507,7 @@ impl Mirror {
             .into_iter()
             .try_for_each(|command| self.perform(command, cursor, &mut left))?;
         self.fetches(&mut left)?;
+        tolerate(self.audit(&mut left), "documents unloaded")?;
         tolerate(self.questions(pace), "questions")?;
         deletes
             .into_iter()
@@ -893,23 +897,9 @@ impl Mirror {
         (doc, outbox): (DocID, &Outbox),
         acked: &mut Acked,
     ) -> Result<()> {
-        let hashes = outbox.hashes.clone();
-        let Response::Missing(missing) = self
-            .remote
-            .ask(Request::Have(hashes))?
-        else {
-            bail!("The server did not say what it lacks.");
-        };
-        missing
+        self.missing(outbox.hashes.clone())?
             .into_iter()
-            .try_for_each(|hash| {
-                let read =
-                    self.ask(|reply| Task::Media { reply, media: hash })?;
-                let bytes =
-                    read.ok_or_else(|| anyhow!("{hash} cannot be read."))?;
-                self.remote
-                    .put(hash, bytes.as_ref())
-            })?;
+            .try_for_each(|hash| self.put(hash))?;
         let (base, head) = (outbox.base, outbox.head);
         if base != Some(head) {
             self.commit(doc, (base, head))?;
@@ -936,6 +926,73 @@ impl Mirror {
                 acked.mints += 1;
                 Ok(())
             })
+    }
+
+    /// Those of `hashes` the server does not hold.
+    fn missing(&self, hashes: Vec<Hash>) -> Result<Vec<Hash>> {
+        let answer = self
+            .remote
+            .ask(Request::Have(hashes))?;
+        let Response::Missing(missing) = answer else {
+            bail!("The server did not say what it lacks.");
+        };
+        Ok(missing)
+    }
+
+    /// Sends the server object `hash`, which the store holds.
+    fn put(&self, hash: Hash) -> Result<()> {
+        let bytes = self
+            .ask(|reply| Task::Media { reply, media: hash })?
+            .ok_or_else(|| anyhow!("{hash} cannot be read."))?;
+        self.remote
+            .put(hash, bytes.as_ref())
+    }
+
+    /// Asks the server whether it still holds the documents on it alone,
+    /// noting in `left` each of which it lacks any. What it lacks of one
+    /// just unloaded, whose content is still here, it is sent; only once it
+    /// holds all of it is the store to let go of that.
+    fn audit(&self, left: &mut Left) -> Result<()> {
+        let distant = self
+            .ask(Task::Distant)?
+            .unwrap_or_default();
+        let hashes: BTreeSet<Hash> = distant
+            .iter()
+            .flat_map(|distant| distant.hashes.iter().copied())
+            .collect();
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        let missing = self.missing(hashes.into_iter().collect())?;
+        let lacked: HashSet<Hash> = missing.into_iter().collect();
+        distant
+            .into_iter()
+            .try_for_each(|distant| self.mend(distant, &lacked, left))
+    }
+
+    /// Sends the server what of `distant` is among those it `lacked`, if it
+    /// is here, and has the store let go of it, or notes in `left` why not.
+    fn mend(
+        &self,
+        distant: Distant,
+        lacked: &HashSet<Hash>,
+        left: &mut Left,
+    ) -> Result<()> {
+        let Distant { hashes, here, doc } = distant;
+        let mut wants = hashes
+            .into_iter()
+            .filter(|hash| lacked.contains(hash));
+        let sent = match here {
+            true => wants.try_for_each(|hash| self.put(hash)),
+            false if wants.next().is_some() => Err(anyhow!(PARTED)),
+            false => return Ok(()),
+        };
+        match sent {
+            Ok(()) => self.keep(Task::Part(doc)),
+            Err(e) if fatal(&e) => return Err(e),
+            Err(e) => left.missed(doc, Some(told(&e))),
+        }
+        Ok(())
     }
 
     /// Commits checkpoint `head` of `doc` over `base`, or else over what the
@@ -3367,7 +3424,90 @@ mod test {
         ask(store, |reply| Task::Unload { reply, cover, doc })
             .unwrap()
             .expect("the server holds it whole");
+        store
+            .send(Task::Part(doc))
+            .unwrap();
         ask(store, Task::Footprint).unwrap();
+    }
+
+    /// Has `store` unload `doc`, and says nothing of the server holding it.
+    fn leaves(store: &Sender<Task>, doc: DocID) {
+        let cover = None;
+        ask(store, |reply| Task::Unload { reply, cover, doc })
+            .unwrap()
+            .expect("the server took it whole");
+    }
+
+    /// Has a pass of `mirror` do nothing but what every pass does, and then
+    /// the store of `tasks` let go of what it may.
+    fn checked(mirror: &Mirror, tasks: &Sender<Task>) {
+        passed(mirror, &[Command::Fetch], &mut 0).unwrap();
+        swept(tasks);
+        ask(tasks, Task::Footprint).unwrap();
+    }
+
+    #[test]
+    fn what_the_server_lost_of_a_document_unloaded_is_sent_again() {
+        let dir = tempdir().unwrap();
+        let at = dir.path().join("server");
+        let (service, base) = served(&at);
+        let device = dir.path().join("device");
+        let (_keeper, tasks, id) = kept(&device);
+        let (doc, png) = written(&tasks, "Book", letter(3));
+        let (mirror, heard) = hearing(&base, &tasks, id);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        fs::remove_file(object(&at, png)).unwrap();
+        leaves(&tasks, doc);
+        checked(&mirror, &tasks);
+        assert_eq!(service.get(png).unwrap(), letter(3), "sent again");
+        assert!(
+            !object(&device, png).exists(),
+            "and only then let go of"
+        );
+        let landed = fetched(&mirror, (&tasks, doc), &heard);
+        assert_eq!(landed, Ok(()));
+        assert_eq!(
+            media(&load(&tasks, doc).doc.tree().body),
+            Some(png)
+        );
+    }
+
+    #[test]
+    fn a_document_unloaded_that_the_server_no_longer_has_is_said() {
+        let dir = tempdir().unwrap();
+        let (_first, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, _) = written(&tasks, "Book", letter(3));
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        leaves(&tasks, doc);
+        checked(&mirror, &tasks);
+        assert_eq!(stuck(&heard), None);
+        let (_second, base) = served(&dir.path().join("another"));
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        (0..2).for_each(|_| {
+            passed(&mirror, &[Command::Pull], &mut 0).unwrap();
+            let (of, _) = stuck(&heard).expect("not synced");
+            assert_eq!(of, Some(doc));
+        });
+    }
+
+    #[test]
+    fn a_document_unloaded_as_the_server_changed_is_kept_and_backed_up() {
+        let dir = tempdir().unwrap();
+        let (_first, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, png) = written(&tasks, "Book", letter(3));
+        let (mirror, _heard) = hearing(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        leaves(&tasks, doc);
+        let (service, base) = served(&dir.path().join("another"));
+        let (mirror, _heard) = hearing(&base, &tasks, device);
+        checked(&mirror, &tasks);
+        assert_eq!(away(&tasks), BTreeSet::new());
+        assert_eq!(service.get(png).unwrap(), letter(3));
+        assert!(held(&service, doc).is_some());
+        load(&tasks, doc);
     }
 
     /// What the store lists as away.

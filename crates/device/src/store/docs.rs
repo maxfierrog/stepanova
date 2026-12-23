@@ -89,6 +89,7 @@ use crate::os::map::map;
 use crate::os::random::fresh;
 use crate::ports::Report;
 use crate::store::asks::Questions;
+use crate::store::away::Distant;
 use crate::store::away::Wanted;
 use crate::store::backup::Acked;
 use crate::store::backup::Bond;
@@ -136,9 +137,10 @@ pub(crate) enum Task {
     /// Has a document whose content is on the server alone come back once
     /// that is in reach, if wanted, or stay there.
     Want { doc: DocID, wanted: bool },
-    /// Lets go of the content of a document the server holds whole, keeping
-    /// `cover`, a PNG, as its preview, and answers on `reply` once it has,
-    /// or with nothing if the server has yet to take any of it.
+    /// Has the content of a document the server took whole part from the
+    /// tablet, keeping `cover`, a PNG, as its preview, and answers on
+    /// `reply` once it does, or with nothing if the server has yet to take
+    /// any of it.
     Unload {
         reply: Reply<()>,
         cover: Option<Vec<u8>>,
@@ -162,6 +164,9 @@ pub(crate) enum Task {
     /// Answers on the reply with the documents whose content is on the
     /// server alone.
     Away(Reply<BTreeSet<DocID>>),
+    /// Answers on the reply with what the server should hold of each of
+    /// them.
+    Distant(Reply<Vec<Distant>>),
     /// Writes a new document holding `tree`, handing out ids from `next`,
     /// and its catalog entry, answering on `reply` once it is written, or
     /// with nothing if it could not be.
@@ -212,6 +217,9 @@ pub(crate) enum Task {
     Delete { doc: DocID },
     /// Lists `doc` as deleted on the server too: it is deleting no longer.
     Forget(DocID),
+    /// Lets go of the content of a document unloaded: the server was seen to
+    /// hold all of it.
+    Part(DocID),
     /// Has a document open at an older checkpoint: its latest does not
     /// read, and the server does not have it either.
     Lost(DocID),
@@ -352,12 +360,15 @@ pub(crate) struct Minting {
 /// fetching, and therefore does not fetch; `loose`, how many checkpoints
 /// were replaced since the last sweep; `blocked`, the documents whose
 /// journal takes no more records, each with the last it refused; and
-/// `retrying`, when what is `unsaved` is next tried, and after what wait.
+/// `retrying`, when what is `unsaved` is next tried, and after what wait;
+/// and `parting`, the documents unloaded whose content is still here, until
+/// the server is seen to hold all of it.
 pub(crate) struct Store {
     pub(super) past: HashMap<DocID, HashSet<Sourced>>,
     pub(super) worn: HashMap<DocID, bool>,
     pub(super) journals: HashMap<DocID, Journal>,
     pub(super) unsaved: HashMap<DocID, Unsaved>,
+    pub(super) parting: HashSet<DocID>,
     blocked: HashMap<DocID, u64>,
     pub(super) objects: Objects,
     device: DeviceID,
@@ -417,6 +428,7 @@ impl Store {
         let mut store = Self {
             journals: HashMap::new(),
             blocked: HashMap::new(),
+            parting: HashSet::new(),
             root: root.to_path_buf(),
             telling: None,
             retrying: None,
@@ -436,6 +448,7 @@ impl Store {
         };
         store.held = named(&store.buffer()?);
         store.finish();
+        store.parting = store.leaving();
         Ok(store)
     }
 
@@ -726,6 +739,11 @@ impl Store {
             Task::Spare(reply) => reply.send(self.spare()),
             Task::Wanted(reply) => reply.send(self.wanted()),
             Task::Away(reply) => reply.send(Ok(self.away())),
+            Task::Distant(reply) => reply.send(Ok(self.distant())),
+            Task::Part(doc) => {
+                self.part(doc);
+                Ok(())
+            },
             Task::Version { reply, head } => {
                 let version = self.version(head);
                 reply.send(version.with_context(|| format!("version {head}")))
@@ -1050,6 +1068,7 @@ impl Store {
         self.unsaved.remove(&doc);
         self.past.remove(&doc);
         self.worn.remove(&doc);
+        self.parting.remove(&doc);
         self.unblock(doc, u64::MAX);
     }
 
@@ -1388,6 +1407,7 @@ impl Store {
             .into_iter()
             .chain(past.copied())
             .chain(self.promised.iter().copied())
+            .chain(self.parted())
             .collect();
         let known = &mut self.known;
         self.loose = 0;
@@ -2471,6 +2491,12 @@ mod test {
             .collect()
     }
 
+    /// Unloads `doc`, the server seen to hold all of it.
+    fn parted(store: &mut Store, doc: DocID) {
+        store.unload(doc, None).unwrap();
+        store.part(doc);
+    }
+
     /// The entry of `doc`, as the library lists it.
     fn listed(store: &Store, doc: DocID) -> Meta {
         store
@@ -2504,6 +2530,7 @@ mod test {
         store
             .unload(doc, Some(b"a preview"))
             .unwrap();
+        store.part(doc);
         store.tidy();
         assert_eq!(store.objects.list().unwrap(), Vec::new());
         drop(store);
@@ -2529,6 +2556,52 @@ mod test {
     }
 
     #[test]
+    fn a_document_unloaded_stays_until_the_server_is_seen_to_hold_it() {
+        let dir = tempdir().unwrap();
+        let (telling, heard) = channel();
+        let mut store = Store::open(dir.path()).unwrap();
+        let doc = store
+            .import(b"%PDF-1.4", &meta())
+            .unwrap();
+        acked(&mut store, doc);
+        let content = store.load(doc).unwrap().doc.tree();
+        store.unload(doc, None).unwrap();
+        swept(&mut store);
+        drop(store);
+        let mut store = Store::open(dir.path())
+            .unwrap()
+            .telling(telling);
+        swept(&mut store);
+        let [distant] = &store.distant()[..] else {
+            panic!("one is on the server");
+        };
+        assert!(distant.here);
+        let file = Hash::of(b"%PDF-1.4");
+        assert!(distant.hashes.contains(&file), "{distant:?}");
+        let echo = Pulled {
+            head: Some(store.refs(doc).unwrap().head),
+            ..Pulled::default()
+        };
+        store.pull(doc, echo).unwrap();
+        store.want(doc, true).unwrap();
+        assert!(matches!(
+            heard.try_recv(),
+            Ok(Report::Landed(of, Ok(()))) if of == doc
+        ));
+        assert_eq!(store.load(doc).unwrap().doc.tree(), content);
+        parted(&mut store, doc);
+        swept(&mut store);
+        assert_eq!(store.objects.list().unwrap(), Vec::new());
+        let checkpoint = store.refs(doc).unwrap().head;
+        let distant = Distant {
+            hashes: vec![checkpoint],
+            here: false,
+            doc,
+        };
+        assert_eq!(store.distant(), [distant]);
+    }
+
+    #[test]
     fn a_document_wanted_no_longer_is_not_stored_as_it_comes() {
         let dir = tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
@@ -2537,7 +2610,7 @@ mod test {
             .unwrap();
         acked(&mut store, doc);
         let server = stored(&store);
-        store.unload(doc, None).unwrap();
+        parted(&mut store, doc);
         store.tidy();
         store.want(doc, true).unwrap();
         store.want(doc, false).unwrap();
@@ -2561,7 +2634,7 @@ mod test {
         store.task(checkpoint(doc, &live, 1));
         assert!(store.unload(doc, None).is_err());
         acked(&mut store, doc);
-        store.unload(doc, None).unwrap();
+        parted(&mut store, doc);
         let more = insert(&live, 90);
         assert!(
             store
@@ -2578,7 +2651,7 @@ mod test {
             .import(b"%PDF-1.4", &meta(), pdf(b"%PDF-1.4"))
             .unwrap();
         acked(&mut store, doc);
-        store.unload(doc, None).unwrap();
+        parted(&mut store, doc);
         store.tidy();
         store.task(Task::Entry {
             changes: vec![Change::Title("Renamed".into())],
@@ -2600,7 +2673,7 @@ mod test {
             .import(b"%PDF-1.4", &meta(), pdf(b"%PDF-1.4"))
             .unwrap();
         acked(&mut store, doc);
-        store.unload(doc, None).unwrap();
+        parted(&mut store, doc);
         store.tidy();
         let head = Hash::of(b"as another tablet left it");
         let card = Card {
@@ -2695,7 +2768,7 @@ mod test {
             .find(|(doc, _)| *doc == book);
         assert!(freed.unwrap().1 >= file.len() as u64, "{freed:?}");
         let server = stored(&store);
-        store.unload(book, None).unwrap();
+        parted(&mut store, book);
         store.tidy();
         assert!(!store.objects.has(&Hash::of(file)));
         assert!(!store.objects.has(&head));
@@ -2818,7 +2891,7 @@ mod test {
         swept(&mut store);
         assert!(store.objects.has(&png), "undo names it");
         acked(&mut store, doc);
-        store.unload(doc, None).unwrap();
+        parted(&mut store, doc);
         swept(&mut store);
         assert!(
             !store.objects.has(&png),

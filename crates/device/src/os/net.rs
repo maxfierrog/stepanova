@@ -56,7 +56,7 @@ use ureq::Response as Reply;
 /* CONSTANTS */
 
 /// Why an object the server does not hold is not had.
-const PARTED: &str = "The server does not hold all of it.";
+pub(crate) const PARTED: &str = "The server does not hold all of it.";
 /// Why an object cannot be had whose bytes on the server are not its own.
 const DAMAGED: &str = "The server's copy of it is damaged.";
 /// Why the server answered nothing, when it could not be reached.

@@ -742,7 +742,8 @@ as absent and is kept as it was.
 `HOME` says that the document's content is on the server alone, all of it
 acknowledged: 2, or 1 if it is to be fetched once the server is in reach.
 The store then holds neither its latest checkpoint nor its versions, those
-that links in other documents stamp included, nor a journal; its preview is
+that links in other documents stamp included, once the server was seen to
+hold them, nor a journal; its preview is
 kept beside its entry, in `docs/<doc>/cover`, a PNG. `HOME` is the device's
 own, and never sent. 0, the content being on the device, is not written.
 
@@ -1092,13 +1093,17 @@ It keeps:
 - what the selection buffer's entries name, and the files the app stored
   outside any document since the buffer was last replaced or the store
   opened;
+- the latest checkpoint of a document unloaded, and those of its versions,
+  while that latest one is still there, until the sync thread has seen that
+  the server holds all they name;
 - until the store closes, what each document named as it was loaded and in
   every edit since, for undo, unless it was deleted or unloaded; and what
   the sync thread was told the store holds of a document it is fetching.
 
 It runs when nothing was asked of the store for 2 seconds: after the store
-opens, after a document is deleted or unloaded, after every 128
-checkpoints, and at the first checkpoint after one that failed.
+opens, after a document is deleted, or unloaded and seen to be on the
+server, after every 128 checkpoints, and at the first checkpoint after one
+that failed.
 
 From what it keeps it follows: a head keeps its tree; a tree keeps what its
 glyphs name: a `Pdf`'s or an `Epub`'s media, a `Raster`'s PNG, a reply's
@@ -1526,7 +1531,11 @@ Each device pass starts with `Hello`. Then, per command:
   latest checkpoint cannot be had whole, or read, is entered with `HOME` 2:
   its content on the server alone, to come once wanted. A pass that pushed
   or deleted anything ends with a pull, so that the cursor stands at the
-  feed's end.
+  feed's end;
+- documents on the server alone, in every pass: `Have` with the latest
+  checkpoint and the versions of each, or, if its content is still on the
+  device, with all they name; `PUT` of what the server lacks of that; and
+  the person is told of a document it does not hold.
 
 A command refused `Later`, or answered with a status from 500 on, is kept
 and tried again, the gap doubling up to 15 minutes, while the pass goes on

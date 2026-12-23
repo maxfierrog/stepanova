@@ -816,7 +816,7 @@ impl App {
             },
             Report::Zoned(zone) => self.zoned(zone),
             Report::Versioned => {
-                self.ports.configure();
+                self.ports.sync();
                 if self.settings.group == Group::History {
                     let past = self.ports.past();
                     self.settings.history.renew(past);
@@ -1641,7 +1641,7 @@ impl App {
                 self.ports.unpair();
                 self.reach(Reach::Down);
             },
-            Pairing::Sync => self.ports.sync(self.shelf.docs()),
+            Pairing::Sync => self.ports.sync(),
         }
         None
     }
@@ -1718,7 +1718,7 @@ impl App {
             (Link::Online, Link::Online) => {},
             (_, Link::Online) => {
                 self.seek = Instant::now();
-                self.ports.sync(self.shelf.docs());
+                self.ports.sync();
             },
             (Link::Online, _) => self.settings.wifi.doubt(),
             _ => {},
@@ -1786,11 +1786,10 @@ impl App {
         }
     }
 
-    /// Backs up to the server `bond` names from now on: keeps that it does,
-    /// and starts with every document.
+    /// Backs up to the server `bond` names from now on, and keeps that it
+    /// does.
     fn bond(&mut self, bond: &Bond) {
-        let docs = self.shelf.docs();
-        self.ports.pair(bond, docs);
+        self.ports.pair(bond);
     }
 
     /// Whether the app stays, though the person ends it: once for each note
@@ -1942,7 +1941,7 @@ impl App {
             },
             quick::Id::Tile(quick::Tile::Sync) => {
                 self.settings.server.sync();
-                self.ports.sync(self.shelf.docs());
+                self.ports.sync();
             },
             quick::Id::Tile(quick::Tile::Rotation) => return self.lock(),
             quick::Id::Card => {},
@@ -2191,7 +2190,7 @@ impl App {
             return self.open(doc.into());
         }
         self.awaited = Some(Awaited::new(doc.into(), title));
-        self.ports.sync(Vec::new());
+        self.ports.sync();
         None
     }
 
@@ -3292,7 +3291,7 @@ mod test {
         let doc = app.desk.doc().unwrap();
         act(&mut app, Event::Power.into());
         let sent: Vec<Command> = commands.try_iter().collect();
-        let both = [Command::Push(doc), Command::Config];
+        let both = [Command::Sync; 2];
         assert_eq!(sent, both, "and how the tablet is set");
         let loaded = app.ports.load(doc).unwrap();
         assert_eq!((loaded.kept, loaded.seq), (1, 1), "checkpointed");
@@ -4829,7 +4828,7 @@ mod test {
         act(&mut app, Report::Synced(None, String::new()));
         let asked = tasks
             .try_iter()
-            .any(|task| matches!(task, Task::Waiting(_)));
+            .any(|task| matches!(task, Task::Tell(_)));
         assert!(!asked, "a note shows: the store is not asked");
     }
 

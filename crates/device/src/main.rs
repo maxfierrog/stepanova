@@ -224,16 +224,12 @@ fn main() -> Result<()> {
     let keeper = thread::spawn(move || store.run(queue));
     let jobs = worker::spawn(reports.clone());
     let farewell = Farewell(inputs.clone());
-    let docs = catalog
-        .iter()
-        .map(|(doc, _)| *doc)
-        .collect();
     let closing = tasks.clone();
     let mut ports = Ports::new(inputs, tasks, jobs)
         .reporting(reports.clone(), device)
         .marking(mark);
     if let Some(bond) = &bond {
-        ports.connect(bond, docs);
+        ports.connect(bond);
     }
     let app = thread::spawn(move || {
         let _farewell = farewell;

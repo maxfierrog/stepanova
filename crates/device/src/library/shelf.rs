@@ -1463,8 +1463,6 @@ fn sketch(
 mod test {
     use super::*;
 
-    use std::fs;
-    use std::fs::File;
     use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
     use std::thread;
@@ -1480,8 +1478,8 @@ mod test {
     use tempfile::tempdir;
 
     use crate::library::select::Action;
-    use crate::os::map::map;
     use crate::store::docs::Loaded;
+    use crate::store::docs::Store;
     use crate::store::docs::Task;
     use crate::ui::keyboard::Key;
 
@@ -2097,12 +2095,8 @@ mod test {
     #[test]
     fn the_mark_is_up_while_a_file_is_read_and_parsed() {
         let dir = tempdir().unwrap();
-        let (file, mark) = (
-            dir.path().join("object"),
-            dir.path().join("covering"),
-        );
-        fs::write(&file, letter(1)).unwrap();
-        let media = Digest::of(b"object");
+        let mark = dir.path().join("covering");
+        let media = Digest::of(&letter(1));
         let doc = DocID::new([9; 16]);
         let meta = Meta {
             count: Some(1),
@@ -2110,7 +2104,10 @@ mod test {
         };
         let (store, tasks) = channel();
         let (seen, marks) = channel();
-        let (path, watch) = (file.clone(), mark.clone());
+        let watch = mark.clone();
+        let mut held = Store::open(&dir.path().join("store")).unwrap();
+        held.import(&letter(1), &meta, Body::Canvas)
+            .unwrap();
         thread::spawn(move || {
             tasks
                 .iter()
@@ -2125,10 +2122,9 @@ mod test {
                             seq: 0,
                         }));
                     },
-                    Task::Media { reply, .. } => {
+                    Task::Tell(act) => {
                         let _ = seen.send(watch.exists());
-                        let map = map(&File::open(&path).unwrap()).unwrap();
-                        let _ = reply.send(Ok(map));
+                        act(&mut held).unwrap();
                     },
                     _ => {},
                 })

@@ -79,7 +79,9 @@ use crate::store::backup::Bond;
 use crate::store::docs;
 use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
+use crate::store::docs::Store;
 use crate::store::docs::Task;
+use crate::store::docs::tell;
 #[cfg(test)]
 use crate::store::elsewhere::Fate;
 use crate::store::history::Past;
@@ -492,7 +494,7 @@ impl Ports {
             seq,
             doc,
         });
-        self.back(Command::Push(doc));
+        self.back(Command::Sync);
     }
 
     /// Writes down that things are to be as `values` say, for the store to
@@ -521,35 +523,24 @@ impl Ports {
         });
         self.keep(Task::Entry { doc, changes });
         if shared {
-            self.back(Command::Push(doc));
+            self.back(Command::Sync);
         }
     }
 
-    /// Puts the question just sent from session `doc` to the agent: pushes
-    /// the session, then asks what the store lists, until the agent is
-    /// done with it.
-    pub(crate) fn pose(&self, doc: DocID) {
-        self.snapshot();
-        self.back(Command::Push(doc));
-        self.back(Command::Asks);
-    }
-
-    /// Backs up `docs` and takes in what changed on the server, now.
-    pub(crate) fn sync(&self, docs: Vec<DocID>) {
-        docs.into_iter()
-            .for_each(|doc| self.back(Command::Push(doc)));
-        self.back(Command::Pull);
+    /// Backs up what changed, and takes in what changed on the server, now.
+    pub(crate) fn sync(&self) {
+        self.back(Command::Sync);
     }
 
     /// Takes back what the store lists to take back.
     pub(crate) fn retract(&self) {
-        self.back(Command::Asks);
+        self.back(Command::Look);
     }
 
     /// How many documents have something the server has yet to take, if
     /// the store could tell.
     pub(crate) fn waiting(&self) -> Option<usize> {
-        self.ask(Task::Waiting)
+        self.ask(tell(|store| Ok(store.pushes().len())))
     }
 
     /// The documents that may be unloaded, and the bytes each would free.
@@ -568,19 +559,19 @@ impl Ports {
         cover: Option<Vec<u8>>,
     ) -> Option<()> {
         self.ask(|reply| Task::Unload { reply, cover, doc })
-            .inspect(|()| self.back(Command::Fetch))
+            .inspect(|()| self.back(Command::Look))
     }
 
     /// Has `doc`, whose content is on the server alone, come back once that
     /// is in reach, if `wanted`, or stay there.
     pub(crate) fn want(&self, doc: DocID, wanted: bool) {
         self.keep(Task::Want { doc, wanted });
-        self.back(Command::Fetch);
+        self.back(Command::Look);
     }
 
     /// The preview kept of `doc`, whose content is on the server alone.
     pub(crate) fn cover(&self, doc: DocID) -> Option<Picture> {
-        let png = self.ask(|reply| Task::Cover { reply, doc })?;
+        let png = self.ask(tell(move |store| store.cover(doc)))?;
         Pixmap::decode_png(&png)
             .ok()
             .map(Picture::new)
@@ -589,7 +580,7 @@ impl Ports {
     /// Deletes `doc` for good.
     pub(crate) fn delete(&self, doc: DocID) {
         self.keep(Task::Delete { doc });
-        self.back(Command::Delete(doc));
+        self.back(Command::Sync);
     }
 
     /// Keeps `profile` as the device's.
@@ -598,20 +589,15 @@ impl Ports {
     }
 
     /// Makes a version of how the tablet is set, if it changed since the
-    /// latest, and backs it up, now.
+    /// latest, and backs it up with all else, now.
     pub(crate) fn snapshot(&self) {
         self.keep(Task::Snapshot);
-        self.back(Command::Config);
-    }
-
-    /// Backs up the versions of how the tablet is set.
-    pub(crate) fn configure(&self) {
-        self.back(Command::Config);
+        self.back(Command::Sync);
     }
 
     /// The versions of how the tablet was set that it holds, latest first.
     pub(crate) fn past(&self) -> Vec<Past> {
-        self.ask(Task::Past)
+        self.ask(tell(|store| store.past()))
             .unwrap_or_default()
     }
 
@@ -765,12 +751,11 @@ impl Ports {
         });
     }
 
-    /// Backs up to the server `bond` names, if the device is paired with
-    /// it, through a sync thread in place of any before: `docs` are
-    /// pushed, and the feed read on from where it was.
-    pub(crate) fn connect(&mut self, bond: &Bond, docs: Vec<DocID>) {
+    /// Backs up to the server `bond` names, if the device is paired with it,
+    /// through a sync thread in place of any before.
+    pub(crate) fn connect(&mut self, bond: &Bond) {
         if let Some(backup) = &mut self.backup {
-            backup.start(bond, docs);
+            backup.start(bond);
         }
     }
 
@@ -782,9 +767,9 @@ impl Ports {
 
     /// Backs up to the server `bond` names from now on, as
     /// [`Ports::connect`] does, the store keeping that it does.
-    pub(crate) fn pair(&mut self, bond: &Bond, docs: Vec<DocID>) {
+    pub(crate) fn pair(&mut self, bond: &Bond) {
         self.keep(Task::Pair(bond.clone()));
-        self.connect(bond, docs);
+        self.connect(bond);
     }
 
     /// Stops backing up, the store forgetting the token the server gave.
@@ -817,7 +802,7 @@ impl Ports {
     fn read(&self, doc: DocID, opens: bool) -> Option<Loaded> {
         let loaded = self.ask(|reply| Task::Load { reply, opens, doc });
         if loaded.is_none() {
-            self.back(Command::Fetch);
+            self.back(Command::Look);
         }
         loaded
     }
@@ -831,12 +816,7 @@ impl Ports {
 
     #[cfg(test)]
     pub(crate) fn fate(&self, doc: DocID) -> Option<Fate> {
-        self.ask(|reply| {
-            Task::Sync(
-                0,
-                Box::new(move |store| reply.send(store.cede(doc))),
-            )
-        })
+        self.ask(tell(move |store| store.cede(doc)))
     }
 
     /// Tells the store `doc` is closed: from then on it may change, as it
@@ -847,7 +827,7 @@ impl Ports {
 
     /// What the store takes of its disk, if it can tell.
     pub(crate) fn footprint(&self) -> Option<Footprint> {
-        self.ask(Task::Footprint)
+        self.ask(tell(Store::footprint))
     }
 
     /// Stores `bytes` as a file, kept until the next hold; its hash, or
@@ -858,7 +838,7 @@ impl Ports {
 
     /// The stored file `media`, such as a PDF.
     pub(crate) fn media(&self, media: Hash) -> Option<Mmap> {
-        self.ask(|reply| Task::Media { reply, media })
+        self.ask(tell(move |store| store.media(media)))
     }
 
     /// Checkpoints `doc` as `content` stands at journal record `seq`, and
@@ -878,7 +858,7 @@ impl Ports {
             seq,
             doc,
         })?;
-        self.back(Command::Push(doc));
+        self.back(Command::Sync);
         Some(head)
     }
 
@@ -894,7 +874,7 @@ impl Ports {
             reply,
             doc,
         })?;
-        self.back(Command::Push(doc));
+        self.back(Command::Sync);
         Some(mints)
     }
 
@@ -914,13 +894,13 @@ impl Ports {
             next,
             doc,
         })?;
-        self.back(Command::Push(doc));
+        self.back(Command::Sync);
         Some(())
     }
 
     /// The document checkpoint `head` names.
     pub(crate) fn version(&self, head: Hash) -> Option<Doc> {
-        self.ask(|reply| Task::Version { reply, head })
+        self.ask(tell(move |store| store.version(head)))
     }
 
     /// The stored PDF `media`, opened, unless it is missing or unreadable.

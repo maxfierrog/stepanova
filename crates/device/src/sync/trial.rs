@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::env;
 use std::fs;
+use std::fs::Permissions;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Read;
@@ -25,6 +26,7 @@ use std::iter;
 use std::net::TcpListener;
 use std::net::TcpStream;
 use std::ops::Range;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -76,11 +78,15 @@ use crate::library::shelf::Shelf;
 use crate::os::random::fresh;
 use crate::ports::Loaded;
 use crate::ports::Ports;
+use crate::ports::Reach;
 use crate::ports::Report;
 use crate::store::docs::Minting;
+use crate::store::docs::Store;
 use crate::store::docs::Task;
+use crate::store::docs::tell;
 use crate::store::docs::test::taken;
 use crate::store::entries::Names;
+use crate::sync::Command;
 use crate::sync::Latest;
 use crate::sync::Mirror;
 use crate::sync::Pace;
@@ -282,6 +288,16 @@ impl Far {
             .map(|(head, _)| head)
     }
 
+    /// After how many minutes `tablet` locks itself, as the server has it.
+    fn idle(&self, tablet: &Tablet) -> Option<u16> {
+        let line = Line::Config(tablet.mirror.device);
+        let bytes = self
+            .service()
+            .get(self.latest(line)?.1.tree);
+        let profile: Profile = open(&bytes.unwrap()).unwrap();
+        Some(profile.settings.idle)
+    }
+
     /// The card of `doc`, if the server has it.
     fn card(&self, doc: DocID) -> Option<Card> {
         let (_, head) = self.latest(Line::Entry(doc))?;
@@ -318,7 +334,7 @@ impl Tablet {
 
     /// The tablet, once its store has done all it was asked.
     fn settled(self) -> Self {
-        ask(&self.tasks, Task::Footprint).unwrap();
+        ask(&self.tasks, tell(Store::footprint)).unwrap();
         self
     }
 
@@ -334,10 +350,9 @@ impl Tablet {
 
     /// The same: all it said.
     fn pass(&self) -> Vec<Report> {
-        let mut first = self.mirror.resumed().unwrap();
         let _ = self
             .mirror
-            .pass(&mut first, &mut Pace::default());
+            .pass(Command::Sync, &mut Pace::default());
         self.heard.try_iter().collect()
     }
 
@@ -370,7 +385,7 @@ impl Tablet {
         self.tasks
             .send(Task::Snapshot)
             .unwrap();
-        let past = ask(&self.tasks, Task::Past).unwrap();
+        let past = ask(&self.tasks, tell(|store| store.past())).unwrap();
         past.unwrap()[0].head.parent
     }
 
@@ -378,7 +393,7 @@ impl Tablet {
     fn swept(&self) {
         let emptied = Task::Buffer(Buffer::default());
         self.tasks.send(emptied).unwrap();
-        ask(&self.tasks, Task::Footprint).unwrap();
+        ask(&self.tasks, tell(Store::footprint)).unwrap();
     }
 
     /// Damages object `hash`.
@@ -481,7 +496,7 @@ impl Tablet {
 
     /// The documents on the tablet, and their entries.
     fn docs(&self) -> BTreeMap<DocID, Meta> {
-        ask(&self.tasks, Task::Footprint).unwrap();
+        ask(&self.tasks, tell(Store::footprint)).unwrap();
         fs::read_dir(self.root.join("docs"))
             .unwrap()
             .map(Result::unwrap)
@@ -503,7 +518,7 @@ impl Tablet {
 
     /// The documents that have something the server has yet to take.
     fn owes(&self) -> Vec<DocID> {
-        made(&self.tasks, |store| Ok(store.owed())).unwrap()
+        made(&self.tasks, |store| Ok(store.pushes())).unwrap()
     }
 }
 
@@ -1339,9 +1354,8 @@ fn a_note_deleted_elsewhere_goes_once_it_is_closed() {
     assert_eq!(one.docs().len(), 1);
     one.title(pair.doc, "Renamed");
     one.shut(pair.doc);
-    let mut first = one.mirror.resumed().unwrap();
     one.mirror
-        .pass(&mut first, &mut Pace::default())
+        .pass(Command::Sync, &mut Pace::default())
         .unwrap();
     let gone = one
         .heard
@@ -1668,7 +1682,7 @@ fn a_link_opens_though_its_source_was_unloaded_and_then_deleted() {
     one.unload(pair.doc);
     one.delete(pair.doc);
     assert!(one.synced());
-    let there = ask(&one.tasks, |reply| Task::Version { reply, head });
+    let there = ask(&one.tasks, tell(move |store| store.version(head)));
     assert!(there.unwrap().is_some());
 }
 
@@ -1715,7 +1729,7 @@ fn a_deletion_taken_as_the_power_goes_leaves_nothing() {
     assert!(two.synced());
     let one = one.stopped(|_| fs::remove_file(dir.join("meta")).unwrap());
     assert!(one.synced());
-    ask(&one.tasks, Task::Footprint).unwrap();
+    ask(&one.tasks, tell(Store::footprint)).unwrap();
     assert!(!dir.exists() && !object(&one.root, file).exists());
 }
 
@@ -1739,6 +1753,74 @@ fn damage_to_what_was_does_not_stop_backing_up_what_is() {
 }
 
 #[test]
+fn damage_to_where_the_settings_stand_stops_nothing() {
+    let Pair {
+        tablets,
+        doc,
+        _dir,
+        far,
+    } = Pair::new();
+    let [one, _two] = tablets;
+    one.set(5);
+    assert!(one.synced());
+    let one = one.stopped(|root| fs::write(root.join("config"), b"?").unwrap());
+    let file = one.shows(doc).unwrap();
+    one.delete(doc);
+    one.swept();
+    assert!(!object(&one.root, file).exists(), "nor a sweep");
+    one.set(6);
+    assert!(one.synced());
+    assert_eq!(far.idle(&one), Some(6));
+    let one = one.stopped(|root| fs::write(root.join("config"), b"?").unwrap());
+    far.stopped(|root| {
+        fs::remove_dir_all(root).unwrap();
+        fs::create_dir_all(root).unwrap();
+    });
+    let note = one.note("New", b"new");
+    assert!(one.synced(), "nor starting over");
+    assert!(far.head(note).is_some());
+}
+
+#[test]
+fn a_version_of_the_settings_that_is_damaged_holds_back_no_other() {
+    let Pair {
+        tablets, _dir, far, ..
+    } = Pair::new();
+    let [one, _two] = tablets;
+    one.set(5);
+    assert!(one.synced());
+    one.set(6);
+    let before = one.set(7).unwrap();
+    let before = fs::read(object(&one.root, before)).unwrap();
+    let before: Head = open(&before).unwrap();
+    fs::remove_file(object(&one.root, before.tree)).unwrap();
+    one.set(8);
+    assert!(one.synced());
+    assert_eq!(far.idle(&one), Some(8));
+}
+
+#[test]
+fn settings_that_cannot_be_sent_are_never_told_as_synced() {
+    let pair = Pair::new();
+    let one = &pair.tablets[0];
+    one.set(5);
+    assert!(one.synced());
+    one.set(6);
+    let place = one.root.join("config");
+    fs::set_permissions(&place, Permissions::from_mode(0o000)).unwrap();
+    assert!(matches!(one.sync(), Some(Report::Stuck(None, _))));
+    one.write(pair.doc, b"second");
+    let _ = one
+        .mirror
+        .pass(Command::Look, &mut Pace::default());
+    let told: Vec<Report> = one.heard.try_iter().collect();
+    assert!(
+        matches!(told[..], [.., Report::Rested]),
+        "nor by a look"
+    );
+}
+
+#[test]
 fn a_sweep_during_a_push_takes_nothing_it_sends() {
     (0..16).for_each(|at| {
         let pair = Pair::new();
@@ -1759,7 +1841,7 @@ fn a_sweep_during_a_push_takes_nothing_it_sends() {
                 tasks
                     .send(Task::Delete { doc: other })
                     .unwrap();
-                ask(&tasks, Task::Footprint).unwrap();
+                ask(&tasks, tell(Store::footprint)).unwrap();
             }
             None
         });
@@ -1783,6 +1865,54 @@ fn a_book_that_changes_elsewhere_while_open_has_its_new_count() {
     two.shut(doc);
     assert!(two.synced());
     assert_eq!(two.docs()[&doc].count, Some(4));
+}
+
+#[test]
+fn a_pass_that_failed_is_done_whole_whatever_is_asked_next() {
+    let Pair {
+        tablets,
+        doc,
+        _dir,
+        far,
+    } = Pair::new();
+    let [one, _two] = tablets;
+    one.sync();
+    let file = one.write(doc, b"unsent");
+    far.cut(|| Some(Cut::Asking));
+    let Tablet {
+        heard,
+        mirror,
+        tasks,
+        _end,
+        ..
+    } = one;
+    let sync = mirror.spawn();
+    let down = |told: &Report| matches!(told, Report::Link(Reach::Down));
+    assert!(
+        heard
+            .iter()
+            .any(|told| down(&told))
+    );
+    far.cut(|| None);
+    sync.send(Command::Look).unwrap();
+    let synced = |told: &Report| matches!(told, Report::Synced(..));
+    assert!(
+        heard
+            .iter()
+            .any(|told| synced(&told))
+    );
+    drop((sync, tasks));
+    let head = far
+        .latest(Line::Content(doc))
+        .unwrap()
+        .1;
+    let tree: Tree = open(
+        &far.service()
+            .get(head.tree)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(media(&tree.body), Some(file));
 }
 
 #[test]

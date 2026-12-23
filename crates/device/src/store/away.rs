@@ -378,7 +378,7 @@ impl Store {
     }
 
     /// The preview kept of `doc`.
-    pub(super) fn cover(&self, doc: DocID) -> Result<Vec<u8>> {
+    pub(crate) fn cover(&self, doc: DocID) -> Result<Vec<u8>> {
         Ok(fs::read(self.dir(doc).join(COVER))?)
     }
 

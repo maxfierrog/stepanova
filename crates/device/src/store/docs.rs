@@ -377,9 +377,10 @@ impl<T> Reply<T> {
 
 impl Store {
     /// Opens the store in `root`, creating it if needed. A store written by
-    /// another layout or codec revision is refused, never overwritten. It
-    /// sweeps once its first batch of tasks is done, off the way to the
-    /// first screen.
+    /// another layout or codec revision is refused, never overwritten. A
+    /// deletion that was recorded, but cut short, is finished. It sweeps
+    /// once its first batch of tasks is done, off the way to the first
+    /// screen.
     pub(crate) fn open(root: &Path) -> Result<Self> {
         fs::create_dir_all(root.join("docs"))?;
         let lock = File::create(root.join("LOCK"))?;
@@ -406,6 +407,7 @@ impl Store {
             device,
         };
         store.held = named(&store.buffer()?);
+        store.finish();
         Ok(store)
     }
 
@@ -908,11 +910,32 @@ impl Store {
         made
     }
 
+    /// Finishes the deletions recorded whose documents are still there, in
+    /// whole or in part, as after power was lost midway.
+    fn finish(&mut self) {
+        self.pending()
+            .into_iter()
+            .filter(|doc| self.dir(*doc).exists())
+            .collect::<Vec<DocID>>()
+            .into_iter()
+            .for_each(|doc| {
+                let done = self.erase(doc);
+                if let Err(e) = done {
+                    say!("store: {doc} is still there: {e:#}");
+                }
+            });
+    }
+
     /// Deletes `doc`, the deletion recorded first, so that one made offline
-    /// outlives a restart. Its questions are taken back; a failure to is
-    /// logged, and never keeps the note.
+    /// outlives a restart.
     fn discard(&mut self, doc: DocID) -> Result<()> {
         self.deleting(doc, true)?;
+        self.erase(doc)
+    }
+
+    /// Removes `doc`, whose deletion is recorded. Its questions are taken
+    /// back; a failure to is logged, and never keeps the note.
+    fn erase(&mut self, doc: DocID) -> Result<()> {
         if let Err(e) = self.abandon(doc) {
             say!("store: questions of {doc}: {e:#}");
         }
@@ -2470,6 +2493,25 @@ mod test {
             !store.objects.has(&pdf.media),
             "freed by the next sweep"
         );
+    }
+
+    #[test]
+    fn a_deletion_cut_short_is_finished_on_opening() {
+        let dir = tempdir().unwrap();
+        let (doc, other) = (fresh(), fresh());
+        let mut store = Store::open(dir.path()).unwrap();
+        store.task(created(doc));
+        store.task(created(other));
+        store.deleting(doc, true).unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        let left: Vec<DocID> = store
+            .catalog()
+            .into_iter()
+            .map(|(doc, _)| doc)
+            .collect();
+        assert_eq!(left, [other], "neither back nor half there");
+        assert_eq!(store.pending(), [doc], "still to tell the server");
     }
 
     #[test]

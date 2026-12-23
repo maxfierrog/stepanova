@@ -374,6 +374,14 @@ impl Turns {
             .fold(Area::default(), Area::join)
     }
 
+    /// The view of `other`, the same turns arranged anew, that shows the
+    /// turn in focus where `view` shows it now.
+    pub(crate) fn kept(&self, other: &Turns, view: &Viewport) -> Viewport {
+        let last = self.focus.last(&self.layout, view);
+        let page = last.page.unwrap_or_default();
+        Viewport::from(last, other.layout.corner(page as usize))
+    }
+
     /// Paints the ground, and the boxes on it, over the strip as `view`
     /// shows them: only the boxes the strip meets.
     pub(crate) fn paint(&self, view: &Viewport, strip: &mut Strip) {
@@ -1363,6 +1371,24 @@ pub(crate) mod test {
             small < tall && tall < large,
             "{small} {tall} {large}"
         );
+    }
+
+    #[test]
+    fn the_turn_read_stays_put_as_the_text_above_it_grows() {
+        let doc = answered(&pending(), &"Cover the set. ".repeat(80));
+        let turns = drawn(&doc);
+        let sized = (Size::Large, Some(&turns));
+        let grown = Turns::new(&doc, sized, &Heard::new()).unwrap();
+        let last = turns.layout.len() - 1;
+        let view = Viewport::fit(turns.width, 1620, Point::new(0, 0))
+            .top(turns.layout.corner(last).y, 300);
+        let row = |turns: &Turns, view: &Viewport| {
+            view.px(turns.layout.corner(last))
+                .y
+        };
+        let kept = turns.kept(&grown, &view);
+        assert_ne!(kept, view, "the answer above it is longer");
+        assert_eq!(row(&grown, &kept), row(&turns, &view));
     }
 
     #[test]

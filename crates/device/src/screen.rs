@@ -310,9 +310,7 @@ impl Screen {
     fn apply(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Frame { strips, holes } => self.present(strips, holes),
-            Cmd::Retire(seq) => self
-                .pending
-                .retain(|(s, _)| *s != seq),
+            Cmd::Retire(seq) => self.retire(seq),
             Cmd::Viewport(view) => self.view = view,
             Cmd::Turn(turn) => self.turned(turn),
             Cmd::Outline(outline) => self.outline(outline),
@@ -624,13 +622,20 @@ impl Screen {
             .iter()
             .map(|(_, ink)| ink)
             .chain([&held.ink])
-            .for_each(|ink| {
-                ink.steps().for_each(|(a, b)| {
-                    let [a, b] = [a, b].map(|dot| self.turn.dot(dot, PANEL));
-                    pixels.segment(a, b, ink.op(), &self.walls);
-                });
-            });
+            .for_each(|ink| lay(&mut pixels, ink, self.turn, &self.walls));
         self.dirty = self.dirty.join(on);
+    }
+
+    /// Takes stroke `seq` as dry: part of the page, which the app lays
+    /// again only where the stroke is to look otherwise than it did wet.
+    fn retire(&mut self, seq: u32) {
+        let (dry, wet): (Vec<_>, Vec<_>) = mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|(s, _)| *s == seq);
+        self.pending = wet;
+        let mut page = clean(&mut self.clean);
+        dry.iter()
+            .for_each(|(_, ink)| lay(&mut page, ink, self.turn, &self.walls));
     }
 
     /// Lets go of the shape the pen held: hands it over, with the stroke it
@@ -809,6 +814,15 @@ fn sides(area: Area, thick: i32, screen: Area) -> Vec<Area> {
 fn clean(page: &mut [u32]) -> Pixels<'_> {
     let panel = Area::sized(0, 0, PANEL.0, PANEL.1);
     Pixels::new(page, PANEL.0 as usize, panel)
+}
+
+/// Lays `ink` on `pixels`, the panel's or as many, which the screen shows
+/// turned by `turn`, but not on `walls`.
+fn lay(pixels: &mut Pixels, ink: &Ink, turn: Facing, walls: &[Area]) {
+    ink.steps().for_each(|(a, b)| {
+        let [a, b] = [a, b].map(|dot| turn.dot(dot, PANEL));
+        pixels.segment(a, b, ink.op(), walls);
+    });
 }
 
 /// The dashes of `side`, along it.

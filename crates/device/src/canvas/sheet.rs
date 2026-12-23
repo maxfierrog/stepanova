@@ -206,7 +206,8 @@ impl Sheet {
     /// Arranges a session's turns anew, with what is `heard` of its
     /// questions and its answers' text of `size`, if its note or either of
     /// those changed since they were last arranged: the area to repaint, if
-    /// any box moved or grew.
+    /// any box moved or grew. In another size of text, the turn in focus
+    /// stays where it is on the screen.
     pub(super) fn arrange(
         &mut self,
         heard: &Heard,
@@ -225,8 +226,12 @@ impl Sheet {
         if fresh == *turns {
             return None;
         }
-        let area = turns.change(&fresh, &self.note.view());
+        let view = self.note.view();
+        let area = turns.change(&fresh, &view);
+        let kept = (turns.size() != size).then(|| turns.kept(&fresh, &view));
         self.note.arrange(fresh.shared());
+        kept.into_iter()
+            .for_each(|view| self.note.look(view));
         *turns = fresh;
         Some((area, Class::Ui))
     }

@@ -372,7 +372,7 @@ where
 }
 
 /// A tile filling `area`: filled if it is `on`, its name on the last lines,
-/// or above what it `says`, if it says anything.
+/// or, if it `says` anything, above that, as Wi-Fi's is.
 fn tile<I>(
     scene: &mut Scene<I>,
     tile: Tile,
@@ -403,12 +403,21 @@ fn tile<I>(
         Area::sized(x + inset, y + inset, 40, 40),
         icon,
     );
-    let named = widget::wrap(tile.label(), kind, NAME, 2);
-    let said = (!says.is_empty()).then(|| says.to_owned());
-    let lines: Vec<String> = named
-        .into_iter()
-        .chain(said)
-        .collect();
+    if !says.is_empty() {
+        let at = Area::sized(x + inset, y + 84, NAME, 31);
+        widget::text(
+            scene,
+            id,
+            at,
+            tile.label(),
+            SMALL_STRONG,
+            TEXT_PRIMARY,
+        );
+        let at = Area::sized(x + inset, y + 114, NAME, 27);
+        widget::text(scene, id, at, says, CAPTION, TEXT_SECONDARY);
+        return scene.target(id, area);
+    }
+    let lines = widget::wrap(tile.label(), kind, NAME, 2);
     lines
         .iter()
         .rev()
@@ -516,7 +525,7 @@ mod test {
         ]
         .iter()
         .for_each(|says| {
-            let wide = widget::measure(says, SMALL);
+            let wide = widget::measure(says, CAPTION);
             assert!(wide <= NAME, "{says}: {wide}");
         });
     }

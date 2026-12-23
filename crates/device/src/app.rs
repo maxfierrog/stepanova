@@ -21,7 +21,6 @@ use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings as Chosen;
-use stepanova_core::profile::Size;
 use stepanova_core::session::Asked;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
@@ -1963,6 +1962,7 @@ mod test {
     use stepanova_core::profile::Clock;
     use stepanova_core::profile::Hand;
     use stepanova_core::profile::Open;
+    use stepanova_core::profile::Size;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Tier;
     use stepanova_core::shelves::Filter;

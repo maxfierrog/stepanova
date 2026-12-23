@@ -486,6 +486,31 @@ impl Tablet {
         self.shut(doc);
     }
 
+    /// Has `doc` hold a link to version `head` of `to`, and nothing else.
+    fn link(&self, doc: DocID, (to, head): (DocID, Hash)) {
+        let mut held = Doc::new(Body::Canvas);
+        held.apply(&Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree {
+                kids: vec![Tree::leaf(GlyphID(2), Body::Snap)],
+                ..Tree::leaf(GlyphID(1), taken((to, head), true))
+            },
+        ))
+        .unwrap();
+        let seq = load(&self.tasks, doc).seq + 1;
+        self.tasks
+            .send(Task::Checkpoint {
+                tree: held.tree(),
+                next: held.next(),
+                doc,
+                seq,
+            })
+            .unwrap();
+        self.shut(doc);
+        self.change(doc, Change::Links(Link::all(&held)));
+    }
+
     /// Titles `doc` `title`.
     fn title(&self, doc: DocID, title: &str) {
         self.change(doc, Change::Fact(Fact::Title(title.into())));
@@ -1665,34 +1690,29 @@ fn a_link_opens_though_its_source_was_unloaded_and_then_deleted() {
     one.mint(pair.doc, "Read");
     let head = one.docs()[&pair.doc].mints[0].head;
     let holder = one.note("Holder", b"holder");
-    let body = taken((pair.doc, head), true);
-    let mut held = Doc::new(Body::Canvas);
-    held.apply(&Edit::insert(
-        GlyphID::ROOT,
-        0,
-        Tree {
-            kids: vec![Tree::leaf(GlyphID(2), Body::Snap)],
-            ..Tree::leaf(GlyphID(1), body)
-        },
-    ))
-    .unwrap();
-    let seq = load(&one.tasks, holder).seq + 1;
-    one.tasks
-        .send(Task::Checkpoint {
-            tree: held.tree(),
-            next: held.next(),
-            doc: holder,
-            seq,
-        })
-        .unwrap();
-    one.shut(holder);
-    one.change(holder, Change::Links(Link::all(&held)));
+    one.link(holder, (pair.doc, head));
     assert!(one.synced());
     one.unload(pair.doc);
     one.delete(pair.doc);
     assert!(one.synced());
     let there = ask(&one.tasks, tell(move |store| store.version(head)));
     assert!(there.unwrap().is_some());
+}
+
+#[test]
+fn an_unloaded_document_is_known_to_link_to_what_it_came_to_elsewhere() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    one.mint(pair.doc, "Read");
+    let holder = one.note("Holder", b"holder");
+    assert!(one.synced() && two.synced());
+    one.unload(holder);
+    assert!(one.synced());
+    let head = two.docs()[&pair.doc].mints[0].head;
+    two.link(holder, (pair.doc, head));
+    assert!(two.synced() && one.synced());
+    let links = [one, two].map(|tablet| tablet.docs()[&holder].links.len());
+    assert_eq!(links, [1, 1]);
 }
 
 #[test]

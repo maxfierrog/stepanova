@@ -49,6 +49,7 @@ use anyhow::bail;
 use stepanova_core::codec;
 use stepanova_core::codec::open;
 use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
@@ -1450,9 +1451,10 @@ impl Mirror {
 
     /// Hands the store what the server holds of `doc`, with the objects the
     /// device lacks for it, each fetched once, as far as they can be had;
-    /// or without them, if its content is to stay on the server. Returns
-    /// its entry if that changed, and notes in `left` why something is
-    /// missing, or that it waits for the document to be closed.
+    /// or without them, if its content is to stay on the server, but told
+    /// what that now is, as the library says what it links to. Returns its
+    /// entry if that changed, and notes in `left` why something is missing,
+    /// or that it waits for the document to be closed.
     fn take(
         &self,
         doc: DocID,
@@ -1465,7 +1467,16 @@ impl Mirror {
         let entry = self.theirs(doc, entry)?;
         let mut haul = self.haul()?;
         let away = !self.away([doc].into())?.is_empty();
-        let names = self.names(doc)?.filter(|_| !away);
+        let names = self.names(doc)?;
+        let known = names
+            .as_ref()
+            .and_then(|names| names.head);
+        let content = head
+            .filter(|_| away && head != known)
+            .map(|head| haul.had(self.content(head)))
+            .transpose()?
+            .flatten();
+        let names = names.filter(|_| !away);
         let head = match &names {
             Some(names) => self.newer(doc, names, head)?,
             None => head,
@@ -1477,6 +1488,7 @@ impl Mirror {
         };
         let pulled = Pulled {
             objects: haul.fetched,
+            content,
             mints,
             facts,
             entry,
@@ -1683,6 +1695,13 @@ impl Mirror {
         Ok(tree
             .and_then(|tree: Tree| self.facts(&tree.body, &haul.fetched))
             .unwrap_or_default())
+    }
+
+    /// What checkpoint `head` holds, none of its files fetched.
+    fn content(&self, head: Hash) -> Result<Doc> {
+        let head: Head = open(&self.remote.get(head)?).map_err(newer)?;
+        let tree = open(&self.remote.get(head.tree)?).map_err(newer)?;
+        Ok(Doc::from(tree, head.next)?)
     }
 
     /// Fetches into `haul` checkpoint `head` as [`Mirror::whole`] does, or
@@ -2288,7 +2307,6 @@ mod test {
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Body;
-    use stepanova_core::glyph::Doc;
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::glyph::Pdf;
     use stepanova_core::glyph::Tree;

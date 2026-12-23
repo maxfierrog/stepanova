@@ -16,7 +16,6 @@ use stepanova_core::meta::Card;
 use stepanova_core::meta::Work;
 
 use crate::shelf::clipped;
-use crate::tools::flag;
 use crate::tools::said;
 
 /* CONSTANTS */
@@ -71,7 +70,7 @@ type Said = fn(String) -> Fact;
 
 /// What `args` say of a document, each in a fact.
 pub(crate) fn facts(args: &Value) -> Vec<Fact> {
-    let has = flag(args, "to").unwrap_or(true);
+    let has = args["to"] != false && args["to"] != "false";
     let texts = SAYS
         .iter()
         .filter_map(|(name, fact)| {
@@ -91,8 +90,16 @@ pub(crate) fn facts(args: &Value) -> Vec<Fact> {
                 .chain(tag)
                 .map(|tag| Fact::Tag(tag, has)),
         )
-        .chain(flag(args, "hidden").map(Fact::Hidden))
-        .chain(flag(args, "locked").map(Fact::Locked))
+        .chain(
+            args["hidden"]
+                .as_bool()
+                .map(Fact::Hidden),
+        )
+        .chain(
+            args["locked"]
+                .as_bool()
+                .map(Fact::Locked),
+        )
         .collect()
 }
 

@@ -949,10 +949,10 @@ mod test {
     use stepanova_core::epub::Setting;
     use stepanova_core::hash::Hash;
     use stepanova_epub::pack;
+    use stepanova_pdf::book::Bytes;
     use tiny_skia::Color;
 
     use crate::reader::edition::Edition;
-    use crate::reader::pdf::Bytes;
     use crate::reader::tome::Tome;
 
     const UPRIGHT: (i32, i32) = (1620, 2160);

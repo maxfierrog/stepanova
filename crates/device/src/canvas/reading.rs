@@ -7,13 +7,13 @@
 use std::sync::Arc;
 
 use stepanova_core::meta::Last;
+use stepanova_pdf::outline::Heading;
 
 use crate::canvas::focus::Focus;
 use crate::canvas::layout::Layout;
 use crate::canvas::pages::Pages;
 use crate::canvas::place::Place;
 use crate::ports::Ports;
-use crate::reader::outline::Heading;
 use crate::reader::volume::Volume;
 use crate::ui::geom::Area;
 use crate::ui::viewport::Viewport;
@@ -142,12 +142,12 @@ mod test {
 
     use stepanova_core::geom::Sp;
     use stepanova_core::hash::Hash;
+    use stepanova_pdf::book::Book;
+    use stepanova_pdf::book::Bytes;
+    use stepanova_pdf::pack::document;
 
     use std::sync::mpsc::channel;
 
-    use crate::reader::pdf::Book;
-    use crate::reader::pdf::Bytes;
-    use crate::reader::pdf::test::document;
     use crate::reader::worker::Job;
     use crate::ui::geom::Point;
 

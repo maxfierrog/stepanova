@@ -1,37 +1,21 @@
 //! # Math Module
 //!
 //! Formulas drawn by MathJax, run by Node with the MathJax installed in a
-//! given directory. One Node process draws every formula, started at the
-//! first and again if it ever stops. What a formula names or defines is
+//! given directory. One Node process draws every formula, one line each
+//! way. What a formula names or defines is
 //! known to those after it in the same text, and forgotten with that.
 //! MathJax measures in ex; a figure is
 //! sized as it would sit in text set at 12 points, where an ex is half an
 //! em. Its SVG is flattened into one path in a plain view box, all a device
-//! needs to draw it. A formula MathJax cannot read is not drawn, nor one it
-//! takes longer than [`DEADLINE`] to draw: Node is stopped, and started
-//! again for the next.
+//! needs to draw it. A formula MathJax cannot read is not drawn, nor one
+//! that takes more than [`LIMITS`].
 
 use std::env;
-use std::io::BufRead;
-use std::io::BufReader;
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::Child;
-use std::process::ChildStdin;
-use std::process::ChildStdout;
 use std::process::Command;
-use std::process::Stdio;
 use std::sync::Mutex;
-use std::sync::mpsc::Receiver;
-use std::sync::mpsc::RecvTimeoutError;
-use std::sync::mpsc::Sender;
-use std::sync::mpsc::channel;
-use std::thread;
 use std::time::Duration;
 
-use anyhow::Result;
-use anyhow::anyhow;
-use anyhow::bail;
 use serde_json::Value;
 use serde_json::json;
 use stepanova_core::geom::Sp;
@@ -41,6 +25,8 @@ use stepanova_draw::drawing::data;
 use stepanova_draw::drawing::path;
 use tiny_skia::FillRule;
 
+use crate::apart::Aide;
+use crate::apart::Limits;
 use crate::locked;
 use crate::plain::plain;
 use crate::reply::Formula;
@@ -51,23 +37,14 @@ use crate::reply::Tex;
 const SCRIPT: &str = include_str!("mathjax.js");
 /// Scaled points per ex, in text set at 12 points.
 const EX: f64 = 6.0 * 65_536.0;
-/// The longest a formula may take to draw.
-const DEADLINE: Duration = Duration::from_secs(10);
+/// The most memory Node may take, and how long a formula may to draw.
+const LIMITS: Limits = (1 << 30, Duration::from_secs(10));
 
 /* API STRUCTURES */
 
-/// MathJax, installed under `modules`.
+/// MathJax, as Node runs it.
 pub struct MathJax {
-    running: Mutex<Option<Running>>,
-    modules: PathBuf,
-}
-
-/// The Node process drawing formulas, its line in, and its lines out as a
-/// thread reads them.
-struct Running {
-    output: Receiver<String>,
-    input: ChildStdin,
-    child: Child,
+    node: Mutex<Aide>,
 }
 
 /* IMPLEMENTATIONS */
@@ -75,112 +52,31 @@ struct Running {
 impl MathJax {
     /// MathJax installed in the `node_modules` under `dir`.
     pub fn new(dir: PathBuf) -> Self {
+        let mut node = Command::new("node");
+        let path = env::var_os("PATH").unwrap_or_default();
+        node.args(["-e", SCRIPT])
+            .env_clear()
+            .env("PATH", path)
+            .env("NODE_PATH", dir.join("node_modules"));
         Self {
-            modules: dir.join("node_modules"),
-            running: Mutex::new(None),
+            node: Mutex::new(Aide::new(node, Vec::new(), LIMITS)),
         }
     }
 
     /// Each of `texs`, the formulas of one text, drawn; nothing for one that
     /// cannot be.
     pub fn draw(&self, texs: &[Tex]) -> Vec<Option<Formula>> {
-        let mut running = locked(&self.running);
+        let mut node = locked(&self.node);
         texs.iter()
             .enumerate()
-            .map(|(n, tex)| self.drawn(&mut running, (tex, n == 0)))
+            .map(|(n, Tex { tex, display })| {
+                let first = n == 0;
+                let question =
+                    json!({ "tex": tex, "display": display, "first": first });
+                described(&node.ask(&question).ok()?)
+            })
             .collect()
     }
-
-    /// Formula `tex`, the `first` of its text or not, drawn by the process
-    /// `running`, or by another if that stopped.
-    fn drawn(
-        &self,
-        running: &mut Option<Running>,
-        (tex, first): (&Tex, bool),
-    ) -> Option<Formula> {
-        if running.is_none() {
-            *running = self.start().ok();
-        }
-        let answer = running
-            .as_mut()
-            .map(|node| ask(node, (tex, first), DEADLINE))?;
-        match answer {
-            Ok(answer) => described(&answer),
-            Err(_) => {
-                *running = None;
-                None
-            },
-        }
-    }
-
-    fn start(&self) -> Result<Running> {
-        let mut node = Command::new("node");
-        let path = env::var_os("PATH").unwrap_or_default();
-        node.args(["-e", SCRIPT])
-            .env_clear()
-            .env("PATH", path)
-            .env("NODE_PATH", &self.modules);
-        run(node)
-    }
-}
-
-/// `command` started, talking through its lines in and out.
-fn run(mut command: Command) -> Result<Running> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let input = child
-        .stdin
-        .take()
-        .ok_or_else(|| anyhow!("No input."))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow!("No output."))?;
-    let (lines, output) = channel();
-    thread::spawn(move || forward(BufReader::new(stdout), &lines));
-    Ok(Running {
-        output,
-        input,
-        child,
-    })
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// What Node answers when asked to draw `tex`, the `first` of its text or
-/// not, within `deadline`.
-fn ask(
-    node: &mut Running,
-    (tex, first): (&Tex, bool),
-    deadline: Duration,
-) -> Result<Value> {
-    let (tex, display) = (&tex.tex, tex.display);
-    let request = json!({ "tex": tex, "display": display, "first": first });
-    writeln!(node.input, "{request}")?;
-    node.input.flush()?;
-    let line = match node.output.recv_timeout(deadline) {
-        Err(RecvTimeoutError::Disconnected) => bail!("MathJax stopped."),
-        Err(RecvTimeoutError::Timeout) => bail!("MathJax took too long."),
-        Ok(line) => line,
-    };
-    Ok(serde_json::from_str(&line)?)
-}
-
-/// Sends each line of `output` to `lines` until either ends.
-fn forward(output: BufReader<ChildStdout>, lines: &Sender<String>) {
-    output
-        .lines()
-        .map_while(Result::ok)
-        .try_for_each(|line| lines.send(line))
-        .unwrap_or_default();
 }
 
 /// The formula `answer` describes, unless it is an error: as high as it
@@ -289,24 +185,13 @@ mod test {
     }
 
     #[test]
-    fn a_drawing_that_takes_too_long_is_given_up() {
-        let mut sleeper = Command::new("sleep");
-        sleeper.arg("30");
-        let mut node = run(sleeper).unwrap();
-        let wait = Duration::from_millis(100);
-        let asked = ask(&mut node, (&tex_of("x", false), true), wait);
-        let error = asked.unwrap_err().to_string();
-        assert_eq!(error, "MathJax took too long.");
-    }
-
-    #[test]
     fn an_answer_is_read_in_scaled_points() {
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' width='10' height='10'><g transform='translate(2,3)'><rect width='4' height='1'/></g></svg>";
         let answer = json!({ "svg": svg, "height": 2.0, "align": -0.5 });
         let formula = described(&answer).unwrap();
         assert_eq!(formula.width, Sp((2.0 * EX) as i64));
         assert_eq!(formula.depth, Sp((0.5 * EX) as i64));
-        assert!(described(&json!({ "error": "no" })).is_none());
+        assert!(described(&json!({})).is_none());
         let flat = String::from_utf8(formula.svg).unwrap();
         assert!(flat.contains("viewBox=\"0 0 10 10\""), "{flat}");
         assert!(

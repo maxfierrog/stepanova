@@ -89,10 +89,7 @@ mod reader {
     mod breaks;
     mod compose;
     pub(crate) mod edition;
-    pub(crate) mod outline;
-    pub(crate) mod pdf;
     pub(crate) mod setting;
-    pub(crate) mod text;
     pub(crate) mod tome;
     pub(crate) mod volume;
     pub(crate) mod worker;

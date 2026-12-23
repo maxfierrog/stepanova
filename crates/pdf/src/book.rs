@@ -1,4 +1,4 @@
-//! # PDF Module
+//! # Book Module
 //!
 //! PDF files, read with hayro: each page's size in page space (the crop box
 //! after rotation, origin at the top left, y down), and a window of a page
@@ -13,6 +13,7 @@ use hayro::RenderSettings;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::Pdf;
+use hayro::hayro_syntax::page::Page;
 use hayro::kurbo::Affine;
 use hayro::render_into;
 use hayro::vello_cpu::Pixmap;
@@ -21,10 +22,13 @@ use hayro::vello_cpu::RenderContext;
 use hayro::vello_cpu::Resources;
 use hayro::vello_cpu::TargetInit;
 use hayro::vello_cpu::color::palette::css::WHITE;
+use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
 use std::panic::RefUnwindSafe;
@@ -32,10 +36,10 @@ use std::panic::catch_unwind;
 use std::sync::Arc;
 use tiny_skia::Pixmap as Sheet;
 
-use crate::reader::outline;
-use crate::reader::outline::Heading;
-use crate::reader::text;
-use crate::reader::text::Layer;
+use crate::outline;
+use crate::outline::Heading;
+use crate::text;
+use crate::text::Layer;
 
 /* CONSTANTS */
 
@@ -47,10 +51,10 @@ const EDGE: f32 = 4096.0;
 /// A file's bytes, from wherever they are kept: mapped from the store, or
 /// held in memory. They are shared between threads, and stay whole if a
 /// reader panics.
-pub(crate) struct Bytes(Box<dyn AsRef<[u8]> + Send + Sync + RefUnwindSafe>);
+pub struct Bytes(Box<dyn AsRef<[u8]> + Send + Sync + RefUnwindSafe>);
 
 /// A PDF file, parsed.
-pub(crate) struct Book {
+pub struct Book {
     bytes: Arc<Bytes>,
     media: Hash,
     pdf: Pdf,
@@ -58,25 +62,30 @@ pub(crate) struct Book {
 
 /// A book's pages being rendered one after another, sharing the fonts and
 /// glyphs they decode, so each is decoded once per book, not once per page.
-pub(crate) struct Press<'a> {
+pub struct Press<'a> {
     cache: RenderCache<'a>,
     book: &'a Book,
+    /// Whether each page asked for so far can be drawn at all.
+    ends: RefCell<HashMap<usize, bool>>,
 }
 
-/// A window of a page's pixels, row by row: `size` pixels whose top left is
-/// `at` from the page's top left.
-pub(crate) struct Bitmap {
-    pub(crate) shift: (f32, f32),
-    pub(crate) pixels: Vec<u32>,
-    pub(crate) size: (i32, i32),
-    pub(crate) at: (i32, i32),
+/// A window of a page's pixels.
+pub struct Bitmap {
+    /// The fraction of a pixel the page was moved by.
+    pub shift: (f32, f32),
+    /// They, row by row.
+    pub pixels: Vec<u32>,
+    /// How many across and down.
+    pub size: (i32, i32),
+    /// Its top left, from the page's.
+    pub at: (i32, i32),
 }
 
 /* IMPLEMENTATIONS */
 
 impl Bitmap {
     /// The pixels as an opaque sheet to draw or encode.
-    pub(crate) fn sheet(&self) -> Option<Sheet> {
+    pub fn sheet(&self) -> Option<Sheet> {
         let (w, h) = (
             self.size.0.max(0) as u32,
             self.size.1.max(0) as u32,
@@ -98,7 +107,7 @@ impl Bitmap {
 
 impl Bytes {
     /// The bytes of `source`, to share between threads.
-    pub(crate) fn new<S>(source: S) -> Arc<Self>
+    pub fn new<S>(source: S) -> Arc<Self>
     where
         S: AsRef<[u8]> + Send + Sync + RefUnwindSafe + 'static,
     {
@@ -123,7 +132,7 @@ impl AsRef<[u8]> for Bytes {
 impl Book {
     /// The PDF in `bytes`, stored as `media`, unless it cannot be read or
     /// has no pages.
-    pub(crate) fn open(bytes: Arc<Bytes>, media: Hash) -> Option<Self> {
+    pub fn open(bytes: Arc<Bytes>, media: Hash) -> Option<Self> {
         let data = Arc::clone(&bytes);
         let pdf = catch_unwind(move || Pdf::new(data).ok()).ok()??;
         let pages = catch_unwind(AssertUnwindSafe(|| pdf.pages().len()));
@@ -131,52 +140,54 @@ impl Book {
     }
 
     /// The outline, in reading order, or nothing if it cannot be read.
-    pub(crate) fn outline(&self) -> Vec<Heading> {
+    pub fn outline(&self) -> Vec<Heading> {
         catch_unwind(AssertUnwindSafe(|| outline::read(&self.pdf)))
             .unwrap_or_default()
     }
 
     /// The hash the store keeps the file under.
-    pub(crate) fn media(&self) -> Hash {
+    pub fn media(&self) -> Hash {
         self.media
     }
 
     /// The file's bytes.
-    pub(crate) fn bytes(&self) -> Arc<Bytes> {
+    pub fn bytes(&self) -> Arc<Bytes> {
         Arc::clone(&self.bytes)
     }
 
-    /// Page `n`'s text, or none if it cannot be read.
-    pub(crate) fn text(&self, n: usize) -> Layer {
-        let read = || Some(text::read(self.pdf.pages().get(n)?));
-        catch_unwind(AssertUnwindSafe(read))
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+    /// Page `n`'s text, unless it cannot be read.
+    pub fn text(&self, n: usize) -> Option<Layer> {
+        let read = || text::read(self.pdf.pages().get(n)?);
+        catch_unwind(AssertUnwindSafe(read)).ok()?
     }
 
     /// How many pages it has.
-    pub(crate) fn len(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.pdf.pages().len()
     }
 
     /// Each page's width and height in page space.
-    pub(crate) fn sizes(&self) -> Vec<(Sp, Sp)> {
+    pub fn sizes(&self) -> Vec<(Sp, Sp)> {
         self.pdf
             .pages()
             .iter()
-            .map(|page| {
-                let (w, h) = page.render_dimensions();
-                (sp(w), sp(h))
-            })
+            .map(size)
             .collect()
+    }
+
+    /// All of page `n`, in its space, if it can be read.
+    pub fn area(&self, n: usize) -> Option<Rect> {
+        let page = self.pdf.pages().get(n)?;
+        let (x, y) = catch_unwind(AssertUnwindSafe(|| size(page))).ok()?;
+        let (min, max) = (Point::default(), Point::new(x, y));
+        Some(Rect { min, max })
     }
 
     /// The window `(x, y, w, h)` of page `n` rendered at `scale` pixels per
     /// point, `(x, y)` from the page's top left pixel, with the page moved
     /// by `shift`, a fraction of a pixel, so its pixels fall where strokes
     /// on it do.
-    pub(crate) fn render(
+    pub fn render(
         &self,
         n: usize,
         scale: f32,
@@ -190,12 +201,7 @@ impl Book {
     /// What page `n` shows within `region`, in the page's space, at `scale`
     /// pixels per point, or less so that no edge is longer than 4,096
     /// pixels.
-    pub(crate) fn picture(
-        &self,
-        n: usize,
-        region: Rect,
-        scale: f32,
-    ) -> Option<Sheet> {
+    pub fn picture(&self, n: usize, region: Rect, scale: f32) -> Option<Sheet> {
         let points = |sp: Sp| sp.0 as f32 / BP as f32;
         let wide = points(region.max.x - region.min.x);
         let tall = points(region.max.y - region.min.y);
@@ -208,9 +214,10 @@ impl Book {
     }
 
     /// A press for rendering its pages one after another.
-    pub(crate) fn press(&self) -> Press<'_> {
+    pub fn press(&self) -> Press<'_> {
         Press {
             cache: RenderCache::new(),
+            ends: RefCell::default(),
             book: self,
         }
     }
@@ -219,7 +226,7 @@ impl Book {
 impl Press<'_> {
     /// As [`Book::render`], with the fonts and glyphs decoded for earlier
     /// pages at hand.
-    pub(crate) fn render(
+    pub fn render(
         &self,
         n: usize,
         scale: f32,
@@ -242,6 +249,13 @@ impl Press<'_> {
         shift: (f32, f32),
     ) -> Option<Bitmap> {
         let page = self.book.pdf.pages().get(n)?;
+        let mut ends = self.ends.borrow_mut();
+        if !*ends
+            .entry(n)
+            .or_insert_with(|| text::ends(page))
+        {
+            return None;
+        }
         let (x, y, w, h) = window;
         let side = |v: i32| {
             u16::try_from(v)
@@ -295,155 +309,30 @@ impl Press<'_> {
     }
 }
 
+/// How wide and high `page` is.
+fn size(page: &Page<'_>) -> (Sp, Sp) {
+    let (w, h) = page.render_dimensions();
+    (sp(w), sp(h))
+}
+
 /// A length in points, in sp, rounded half away from zero.
 fn sp(points: f32) -> Sp {
     Sp((f64::from(points) * BP).round() as i64)
 }
 
 #[cfg(test)]
-pub(crate) mod test {
+mod test {
     use super::*;
 
-    use stepanova_core::geom::Point;
-
-    /// A PDF of `pages` Letter pages, each with a filled square.
-    pub(crate) fn letter(pages: usize) -> Vec<u8> {
-        sheets(pages, (612, 792))
-    }
-
-    /// A PDF of `pages` pages of `size` points, each with a filled square.
-    fn sheets(pages: usize, size: (u32, u32)) -> Vec<u8> {
-        document(pages, size, "", &[])
-    }
-
-    /// A PDF of `pages` pages of `size` points, each with a filled square,
-    /// with `catalog` added to its catalog and `extra` objects numbered
-    /// from just after the pages.
-    pub(crate) fn document(
-        pages: usize,
-        size: (u32, u32),
-        catalog: &str,
-        extra: &[&str],
-    ) -> Vec<u8> {
-        let (w, h) = size;
-        let content = "0 g 100 100 200 200 re f";
-        let mut objects = vec![
-            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
-            String::new(),
-            format!(
-                "<< /Length {} >>\nstream\n{content}\nendstream",
-                content.len()
-            ),
-        ];
-        let kids: Vec<String> = (0..pages)
-            .map(|n| {
-                objects.push(format!(
-                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] \
-                     /Contents 3 0 R >>"
-                ));
-                format!("{} 0 R", 4 + n)
-            })
-            .collect();
-        objects[1] = format!(
-            "<< /Type /Pages /Kids [{}] /Count {pages} >>",
-            kids.join(" ")
-        );
-        objects.extend(
-            extra
-                .iter()
-                .map(|o| (*o).to_owned()),
-        );
-        file(&objects)
-    }
-
-    /// A one-page Letter PDF drawing `content`, with Helvetica as `/F1`.
-    pub(crate) fn page(content: &str) -> Vec<u8> {
-        sheet(content, "")
-    }
-
-    /// As [`page`], with `extra` added to the page's dictionary.
-    pub(crate) fn sheet(content: &str, extra: &str) -> Vec<u8> {
-        let objects = [
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
-                 /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R \
-                 {extra} >>"
-            ),
-            format!(
-                "<< /Length {} >>\nstream\n{content}\nendstream",
-                content.len()
-            ),
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
-        ];
-        file(&objects)
-    }
-
-    /// A Letter PDF with one page per item of `contents`, each drawn with
-    /// Helvetica as `/F1`.
-    pub(crate) fn pages(contents: &[&str]) -> Vec<u8> {
-        let kids: Vec<String> = (0..contents.len())
-            .map(|n| format!("{} 0 R", 4 + 2 * n))
-            .collect();
-        let mut objects = vec![
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            format!(
-                "<< /Type /Pages /Kids [{}] /Count {} >>",
-                kids.join(" "),
-                contents.len()
-            ),
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
-        ];
-        contents
-            .iter()
-            .enumerate()
-            .for_each(|(n, content)| {
-                objects.push(format!(
-                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
-                 /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
-                    5 + 2 * n
-                ));
-                objects.push(format!(
-                    "<< /Length {} >>\nstream\n{content}\nendstream",
-                    content.len()
-                ));
-            });
-        file(&objects)
-    }
-
-    /// A PDF file of `objects`, numbered from 1, the first its catalog.
-    fn file(objects: &[String]) -> Vec<u8> {
-        let mut body = b"%PDF-1.4\n".to_vec();
-        let offsets: Vec<usize> = objects
-            .iter()
-            .enumerate()
-            .map(|(n, object)| {
-                let at = body.len();
-                let text = format!("{} 0 obj\n{object}\nendobj\n", n + 1);
-                body.extend(text.as_bytes());
-                at
-            })
-            .collect();
-        let xref = body.len();
-        let count = objects.len() + 1;
-        let mut table = format!("xref\n0 {count}\n0000000000 65535 f \n");
-        offsets
-            .iter()
-            .for_each(|at| table.push_str(&format!("{at:010} 00000 n \n")));
-        let trailer = format!("<< /Size {count} /Root 1 0 R >>");
-        table.push_str(&format!(
-            "trailer\n{trailer}\nstartxref\n{xref}\n%%EOF\n"
-        ));
-        body.extend(table.as_bytes());
-        body
-    }
+    use crate::pack::letter;
+    use crate::pack::sheets;
+    use crate::pack::swelling;
 
     #[test]
     fn a_window_renders_exactly_its_part_of_the_page() {
         let bytes = Bytes::new(letter(2));
         let book = Book::open(bytes, Hash::of(b"letter")).unwrap();
-        assert_eq!(book.len(), 2);
+        assert_eq!(book.count(), 2);
         assert_eq!(
             book.sizes()[1],
             (Sp(612 * 65_536), Sp(792 * 65_536))
@@ -499,5 +388,29 @@ pub(crate) mod test {
         let deep = book.render(0, 8.6, (0, 120_000, 345, 460), (0.0, 0.0));
         let top = book.render(0, 8.6, (0, 0, 345, 460), (0.0, 0.0));
         assert!(top.is_some() || deep.is_none());
+    }
+
+    #[test]
+    fn a_page_made_to_be_drawn_for_ever_is_not_drawn_and_the_others_are() {
+        let bytes = Bytes::new(swelling("Rivers end."));
+        let book = Book::open(bytes, Hash::of(b"swelling")).unwrap();
+        let window = (0, 0, 60, 80);
+        let press = book.press();
+        [false, true]
+            .iter()
+            .for_each(|again| {
+                let drawn = press.render(1, 0.1, window, (0.0, 0.0));
+                assert!(drawn.is_none(), "asked again: {again}");
+            });
+        let drawn = press.render(0, 0.1, window, (0.0, 0.0));
+        assert!(drawn.is_some());
+        assert_eq!(book.text(1), None);
+        let said: String = book
+            .text(0)
+            .unwrap()
+            .text
+            .into_iter()
+            .collect();
+        assert_eq!(said, "Rivers end.");
     }
 }

@@ -22,6 +22,7 @@ on a tablet: treat a first run there as a trial.
 | `crates/core`    | `stepanova-core`   | Platform-independent model shared by device and server. |
 | `crates/draw`    | `stepanova-draw`   | Drawings and type that device and server set alike.     |
 | `crates/epub`    | `stepanova-epub`   | Reads EPUBs, for the device and the server.             |
+| `crates/pdf`     | `stepanova-pdf`    | Reads PDFs, for the device and the server.              |
 | `crates/device`  | `stepanova-device` | Client running on the Paper Pro (binary `stepanova`).   |
 | `crates/server`  | `stepanova-server` | Self-hosted server: agent harness, rendering, storage.  |
 

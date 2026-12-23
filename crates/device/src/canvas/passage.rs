@@ -346,6 +346,7 @@ mod test {
     use stepanova_core::glyph::Doc;
     use stepanova_core::glyph::Stroke;
     use stepanova_core::hash::Hash;
+    use stepanova_pdf::book::Bytes;
 
     use crate::canvas::paper::Paper;
     use crate::canvas::pick::tapped;
@@ -355,7 +356,6 @@ mod test {
     use crate::reader::edition::Spec;
     use crate::reader::edition::test::counted;
     use crate::reader::edition::test::sought;
-    use crate::reader::pdf::Bytes;
     use crate::reader::setting::Dial;
     use crate::reader::tome::Tome;
     use crate::ui::geom::Point;

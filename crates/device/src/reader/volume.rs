@@ -12,16 +12,16 @@ use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Span;
+use stepanova_pdf::book::Bitmap;
+use stepanova_pdf::book::Book;
+use stepanova_pdf::book::Bytes;
+use stepanova_pdf::book::Press as Sheets;
+use stepanova_pdf::outline::Heading;
+use stepanova_pdf::text::Layer;
 use tiny_skia::Pixmap;
 
 use crate::reader::edition::Edition;
 use crate::reader::edition::Galley;
-use crate::reader::outline::Heading;
-use crate::reader::pdf;
-use crate::reader::pdf::Bitmap;
-use crate::reader::pdf::Book;
-use crate::reader::pdf::Bytes;
-use crate::reader::text::Layer;
 
 /* ENUMERATIONS */
 
@@ -49,7 +49,7 @@ pub(crate) enum Press<'a> {
     /// An EPUB's.
     Epub(Galley<'a>),
     /// A PDF's.
-    Pdf(pdf::Press<'a>),
+    Pdf(Sheets<'a>),
 }
 
 /* IMPLEMENTATIONS */
@@ -102,11 +102,11 @@ impl Volume {
         }
     }
 
-    /// Page `n`'s text.
+    /// Page `n`'s text, none if it cannot be read.
     pub(crate) fn text(&self, n: usize) -> Layer {
         match self {
             Volume::Epub(edition) => edition.layer(n).0,
-            Volume::Pdf(book) => book.text(n),
+            Volume::Pdf(book) => book.text(n).unwrap_or_default(),
         }
     }
 

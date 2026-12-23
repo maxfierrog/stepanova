@@ -119,16 +119,20 @@ impl Web {
         };
         let kind = reply.content_type().to_owned();
         let url = reply.get_url().to_owned();
-        let mut bytes = Vec::new();
-        reply
-            .into_reader()
-            .take(LARGEST + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > LARGEST {
-            bail!("It is larger than {} MB.", LARGEST >> 20);
-        }
+        let bytes = all(reply.into_reader())?;
         Ok(Fetched { kind, bytes, url })
     }
+}
+
+/// All that `from` holds, unless that is more than a file may.
+pub(crate) fn all(from: impl Read) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    from.take(LARGEST + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LARGEST {
+        bail!("It is larger than {} MB.", LARGEST >> 20);
+    }
+    Ok(bytes)
 }
 
 impl Fetched {

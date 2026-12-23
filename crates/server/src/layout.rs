@@ -36,7 +36,6 @@ use stepanova_core::shelves::Split;
 use crate::shelf::clipped;
 use crate::tools::Kind;
 use crate::tools::fits;
-use crate::tools::flag;
 use crate::tools::meant;
 use crate::tools::said;
 use crate::tools::word;
@@ -86,7 +85,7 @@ const PANEL: [Kind; 1] = [("edge", &["items"])];
 /// of a kind of document, or of a preset: the part that is of, or none if
 /// they ask nothing of these.
 pub(crate) fn set(profile: &mut Profile, args: &Value) -> Result<Option<Part>> {
-    fits(args, &SAYS)?;
+    let args = &fits(args, &SAYS)?;
     let piece = if let Some(pages) = args.get("pages") {
         Piece::Pages(divided(pages)?)
     } else if let Some(name) = said(args, "preset") {
@@ -175,7 +174,7 @@ fn divided(given: &Value) -> Result<Vec<Page>> {
 /// The page `given` describes: divided one way for both ways the screen can
 /// be held, or for each its own.
 fn page_of(given: &Value) -> Result<Page> {
-    fits(given, &SAYS)?;
+    let given = &fits(given, &SAYS)?;
     let wide = (SCREEN.1, SCREEN.0);
     let way = |name: &str, size| {
         given
@@ -207,7 +206,7 @@ fn roomy(given: &Value, size: (i32, i32)) -> Result<Shelves> {
 }
 
 fn part(given: &Value) -> Result<Shelves> {
-    fits(given, &SAYS)?;
+    let given = &fits(given, &SAYS)?;
     let way = WAYS
         .into_iter()
         .find_map(|(name, below)| Some((given.get(name)?, below)));
@@ -272,7 +271,7 @@ fn section(given: &Value) -> Result<Section> {
     let title = said(given, "title").unwrap_or(filter.title());
     Ok(Section {
         title: clipped(title, NAME),
-        rows: flag(given, "list") == Some(true),
+        rows: given["list"] == true,
         filter,
         order,
     })
@@ -374,7 +373,7 @@ fn arranged(
 
 /// The panel `given`, as far along its edge as the one `before` there.
 fn panel(given: &Value, before: &[Docked]) -> Result<Docked> {
-    fits(given, &PANEL)?;
+    let given = &fits(given, &PANEL)?;
     let edge = EDGES
         .iter()
         .position(|edge| given["edge"] == *edge)

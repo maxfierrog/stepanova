@@ -7,6 +7,7 @@
 //! rest as stale. Each page goes back to the app as it is done.
 
 use stepanova_core::hash::Hash;
+use stepanova_pdf::book::Bitmap;
 
 use std::collections::HashSet;
 use std::iter;
@@ -18,7 +19,6 @@ use std::thread;
 use std::time::Duration;
 
 use crate::ports::Report;
-use crate::reader::pdf::Bitmap;
 use crate::reader::volume::Press;
 use crate::reader::volume::Source;
 use crate::reader::volume::Volume;
@@ -187,7 +187,9 @@ impl Job {
 mod test {
     use super::*;
 
-    use crate::reader::pdf::Bytes;
+    use stepanova_pdf::book::Bytes;
+    use stepanova_pdf::pack::letter;
+    use stepanova_pdf::pack::swelling;
 
     fn job(page: usize, zoom: u32, y: i32) -> Job {
         Job {
@@ -224,5 +226,22 @@ mod test {
             .map(|job| job.page)
             .collect();
         assert_eq!(order, [9, 4, 8, 3, 5], "in the order asked");
+    }
+
+    #[test]
+    fn a_page_made_to_be_drawn_for_ever_leaves_other_books_theirs() {
+        let (reply, heard) = channel();
+        let jobs = spawn(reply);
+        let ask = |bytes: Vec<u8>, name: &[u8], page: usize| Job {
+            source: Source::Pdf(Bytes::new(bytes), Hash::of(name)),
+            ..job(page, 70, 0)
+        };
+        jobs.send(ask(swelling("Rivers end."), b"bad", 1))
+            .unwrap();
+        thread::sleep(Duration::from_millis(200));
+        jobs.send(ask(letter(1), b"good", 0))
+            .unwrap();
+        let drawn = heard.recv_timeout(Duration::from_secs(60));
+        assert!(drawn.is_ok(), "nor does it stop the thread");
     }
 }

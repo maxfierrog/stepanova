@@ -1,17 +1,24 @@
 //! # Apart Module
 //!
-//! Work on what nobody vouches for, such as a file from the web or a drawing
-//! an agent wrote, done by a program of its own, which is this one run
-//! again: what is made to take all the memory there is, or to go on for
-//! ever, ends that program and nothing else.
+//! Work on what nobody vouches for, such as a book, a file from the web or a
+//! drawing an agent wrote, done by a program of its own: what is made to
+//! take all the memory there is, or to go on for ever, ends that program and
+//! nothing else. It is given what to work on, then asked one thing after
+//! another, and answers each, in a line of JSON. Most are this program, run
+//! again for one [`Task`].
 
 use std::env;
+use std::io::BufRead;
+use std::io::BufReader;
 use std::io::Read;
 use std::io::Write;
 use std::io::stdin;
 use std::os::unix::process::CommandExt;
+use std::process::Child;
+use std::process::ChildStdin;
 use std::process::Command;
 use std::process::Stdio;
+use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -22,87 +29,109 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use serde_json::Value;
+use serde_json::json;
 
 use crate::family::Family;
+use crate::opener;
+use crate::sketch;
+use crate::sketch::Script;
 
 /* CONSTANTS */
 
 /// How often it is looked at what the program takes.
 const STEP: Duration = Duration::from_millis(100);
-/// What the line starts with that says what became of the work.
+/// What a line starts with that is an answer, and what an answer that says
+/// why there is none has that under.
 const MARK: &str = "done: ";
+const FAULT: &str = "fault";
 /// What a program run so finds in its environment: it runs no other.
 const APART: &str = "STEPANOVA_APART";
+/// The test that does what this program does, as the tests have no program
+/// to run but themselves: it finds its task under the name after it.
+const TEST: &str = "apart::test::does_what_it_is_given";
+const GIVEN: &str = "GIVEN";
+const BOOK: &str = "book";
+
+/* TYPE ALIASES */
+
+/// The most memory a program may take, in bytes, and how long an answer.
+pub(crate) type Limits = (u64, Duration);
+
+/* ENUMERATIONS */
+
+/// What this program does apart.
+#[derive(Clone, Copy)]
+pub enum Task {
+    /// Draws what is written so.
+    Draw(Script),
+    /// Reads a PDF or an EPUB.
+    Book,
+}
 
 /* API STRUCTURES */
 
-/// Work of one kind.
-#[derive(Clone, Copy)]
-pub(crate) struct Chore<'a> {
-    /// What the program is to be run with.
-    pub(crate) args: [&'a str; 2],
-    /// The test that does the same, as the tests have no program to run but
-    /// themselves: it finds the second of those in `GIVEN`.
-    pub(crate) test: &'static str,
-    /// The most memory it may take, in bytes.
-    pub(crate) memory: u64,
-    /// How long it may take.
-    pub(crate) time: Duration,
+/// A program that works apart: started when it is first asked something, and
+/// again after it was ended for taking too much.
+pub(crate) struct Aide {
+    running: Option<Running>,
+    command: Command,
+    given: Vec<u8>,
+    limits: Limits,
+}
+
+/* STRUCTURES */
+
+/// The program as it runs, with the lines it answers as they come.
+struct Running {
+    answers: Receiver<String>,
+    input: ChildStdin,
+    family: Family,
+    child: Child,
 }
 
 /* IMPLEMENTATIONS */
 
-impl Chore<'_> {
-    /// What the program says of `bytes`, given on its standard input;
-    /// nothing if it ends without a word.
-    pub(crate) fn done(&self, bytes: Vec<u8>) -> Result<Option<Value>> {
-        let mut child = self
-            .command()?
+impl Task {
+    /// What it is called.
+    fn name(self) -> &'static str {
+        match self {
+            Task::Draw(script) => script.name(),
+            Task::Book => BOOK,
+        }
+    }
+
+    /// Does the task called `name`, for the server that asks.
+    pub fn attend(name: &str) -> Result<()> {
+        match Script::named(name) {
+            Some(script) => sketch::attend(script),
+            None if name == BOOK => opener::attend(),
+            None => bail!("There is no such task: {name}."),
+        }
+    }
+}
+
+impl Aide {
+    /// The program `command` runs, given `given` before it is asked.
+    pub(crate) fn new(
+        mut command: Command,
+        given: Vec<u8>,
+        limits: Limits,
+    ) -> Self {
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()?;
-        let pipes = child
-            .stdin
-            .take()
-            .zip(child.stdout.take());
-        let (mut input, mut output) = pipes.context("It has no pipes.")?;
-        let (told, heard) = channel();
-        thread::spawn(move || input.write_all(&bytes));
-        thread::spawn(move || {
-            let mut said = String::new();
-            let _ = output.read_to_string(&mut said);
-            told.send(said)
-        });
-        let (mut family, since) = (Family::of(child.id()), Instant::now());
-        let said = loop {
-            if since.elapsed() > self.time {
-                break Err("time");
-            }
-            if family.note() > self.memory {
-                break Err("memory");
-            }
-            match heard.recv_timeout(STEP) {
-                Err(RecvTimeoutError::Disconnected) => break Ok(String::new()),
-                Err(RecvTimeoutError::Timeout) => {},
-                Ok(said) => break Ok(said),
-            }
-        };
-        let _ = child.kill();
-        let _ = child.wait();
-        let said = match said {
-            Err(what) => bail!("It takes too much {what}."),
-            Ok(said) => said,
-        };
-        Ok(said
-            .lines()
-            .find_map(|line| line.split_once(MARK))
-            .and_then(|(_, said)| serde_json::from_str(said).ok()))
+            .process_group(0);
+        Self {
+            running: None,
+            command,
+            limits,
+            given,
+        }
     }
 
-    /// The program.
-    fn command(&self) -> Result<Command> {
+    /// This program, at `task` on `bytes`.
+    pub(crate) fn at(task: Task, bytes: &[u8], limits: Limits) -> Result<Self> {
         if env::var_os(APART).is_some() {
             bail!("It is apart already.");
         }
@@ -110,22 +139,160 @@ impl Chore<'_> {
         command.env_clear().env(APART, "1");
         match cfg!(test) {
             true => command
-                .args([self.test, "--exact", "--ignored", "--nocapture"])
-                .env("GIVEN", self.args[1]),
-            false => command.args(self.args),
+                .args([TEST, "--exact", "--ignored", "--nocapture"])
+                .env(GIVEN, task.name()),
+            false => command.args(["apart", task.name()]),
         };
-        Ok(command)
+        let size = (bytes.len() as u64).to_le_bytes();
+        Ok(Self::new(
+            command,
+            [&size, bytes].concat(),
+            limits,
+        ))
+    }
+
+    /// What it answers to `question`; an error if it says why it cannot, or
+    /// ends, or takes more than it may and is ended.
+    pub(crate) fn ask(&mut self, question: &Value) -> Result<Value> {
+        let mut running = match self.running.take() {
+            None => Running::of(&mut self.command, &self.given)?,
+            Some(running) => running,
+        };
+        let answer = running.ask(question, self.limits)?;
+        self.running = Some(running);
+        match answer[FAULT].as_str() {
+            Some(why) => bail!("{why}"),
+            None => Ok(answer),
+        }
+    }
+
+    /// Whether it was ended, or never started.
+    pub(crate) fn ended(&self) -> bool {
+        self.running.is_none()
     }
 }
 
-/// What the program was given on its standard input.
+impl Running {
+    fn of(command: &mut Command, given: &[u8]) -> Result<Self> {
+        let mut child = command.spawn()?;
+        let pipes = child
+            .stdin
+            .take()
+            .zip(child.stdout.take());
+        let (mut input, output) = pipes.context("It has no pipes.")?;
+        let family = Family::of(child.id());
+        let (told, answers) = channel();
+        thread::spawn(move || {
+            BufReader::new(output)
+                .lines()
+                .map_while(Result::ok)
+                .filter_map(|line| Some(line.split_once(MARK)?.1.to_owned()))
+                .try_for_each(|answer| told.send(answer))
+        });
+        input.write_all(given)?;
+        Ok(Self {
+            answers,
+            family,
+            input,
+            child,
+        })
+    }
+
+    fn ask(
+        &mut self,
+        question: &Value,
+        (memory, time): Limits,
+    ) -> Result<Value> {
+        writeln!(self.input, "{question}")?;
+        let since = Instant::now();
+        let answer = loop {
+            match self.answers.recv_timeout(STEP) {
+                Err(RecvTimeoutError::Disconnected) => {
+                    bail!("It ended without a word.")
+                },
+                Ok(answer) => break answer,
+                Err(_) if since.elapsed() > time => {
+                    bail!("It takes too much time.")
+                },
+                Err(_) if self.family.note() > memory => {
+                    bail!("It takes too much memory.")
+                },
+                Err(_) => {},
+            }
+        };
+        Ok(serde_json::from_str(&answer)?)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/* Utilities for Task */
+
+/// What the program was given to work on.
 pub(crate) fn given() -> Result<Vec<u8>> {
+    let mut size = [0; 8];
+    stdin().read_exact(&mut size)?;
     let mut bytes = Vec::new();
-    stdin().read_to_end(&mut bytes)?;
+    stdin()
+        .take(u64::from_le_bytes(size))
+        .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
-/// Says `said` where [`Chore::done`] hears it.
-pub(crate) fn say(said: &Value) {
-    println!("{MARK}{said}");
+/// Answers whatever the program is asked as `answer` does, until it is asked
+/// no more.
+pub(crate) fn answer(answer: impl Fn(&Value) -> Result<Value>) -> Result<()> {
+    stdin()
+        .lines()
+        .try_for_each(|line| {
+            let question = serde_json::from_str(&line?)?;
+            let said = answer(&question)
+                .unwrap_or_else(|why| json!({ FAULT: format!("{why:#}") }));
+            println!("{MARK}{said}");
+            Ok(())
+        })
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    #[ignore = "it is run by the others, as a program of its own"]
+    fn does_what_it_is_given() {
+        Task::attend(&env::var(GIVEN).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_program_that_takes_too_much_is_ended_and_started_again() {
+        let ask = |script: &str, limits| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let mut aide = Aide::new(command, Vec::new(), limits);
+            let first = aide.ask(&Value::Null);
+            let why = first.map_err(|why| why.to_string());
+            (why, aide.ended(), aide.ask(&Value::Null).is_ok())
+        };
+        let (much, wait) = (u64::MAX, Duration::from_secs(5));
+        let (why, ended, _) = ask("sleep 30", (much, Duration::ZERO));
+        assert_eq!(
+            (why.unwrap_err().as_str(), ended),
+            ("It takes too much time.", true)
+        );
+        let (why, ended, _) = ask("sleep 30", (0, wait));
+        assert_eq!(
+            (why.unwrap_err().as_str(), ended),
+            ("It takes too much memory.", true)
+        );
+        let (why, ..) = ask("true", (much, wait));
+        assert!(why.is_err(), "it said nothing");
+        let once = "read x; echo noise; echo 'done: 1'; read x; echo 'done: 2'";
+        let (said, ended, again) = ask(once, (much, wait));
+        assert_eq!((said, ended, again), (Ok(json!(1)), false, true));
+    }
 }

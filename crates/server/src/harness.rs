@@ -965,13 +965,13 @@ pub(crate) mod test {
     use stepanova_core::wire::JobState;
     use stepanova_core::wire::Request;
     use stepanova_core::wire::Response;
+    use stepanova_pdf::pack::printed;
     use tempfile::TempDir;
     use tempfile::tempdir;
 
     use crate::Agent;
     use crate::Answerer;
     use crate::agent;
-    use crate::book::test::printed;
     use crate::bubble::test::DEVICE;
     use crate::bubble::test::set_so;
     use crate::claude::Models;

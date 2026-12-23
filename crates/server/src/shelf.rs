@@ -48,13 +48,13 @@ use crate::agent::marks;
 use crate::agent::snapped;
 use crate::agent::words;
 use crate::locked;
+use crate::opener::Reader;
 use crate::reply::SCHEME;
 use crate::sight::Reel;
 use crate::sight::Scene;
 use crate::sight::omitted;
 use crate::sight::paper;
 use crate::sight::told;
-use crate::tome::Tome;
 use crate::work::credit;
 use crate::work::matches;
 use crate::work::missing;
@@ -103,7 +103,7 @@ pub(crate) struct Volume {
     pub(crate) id: DocID,
     /// What is printed on its paper, if it is a note.
     printed: Arc<Printed>,
-    book: Option<Arc<Tome>>,
+    book: Option<Arc<Reader>>,
     doc: Doc,
 }
 
@@ -217,7 +217,7 @@ impl Volume {
     /// reply's.
     fn text(&self, n: usize) -> Option<String> {
         if let Some(book) = &self.book {
-            return Some(book.text(n).to_string());
+            return Some(book.text(n));
         }
         let turn = self.part(n);
         self.doc
@@ -417,7 +417,7 @@ impl Service {
     }
 
     /// The book stored as `media`, kept open with the last few read.
-    fn book(&self, media: Hash) -> Result<Arc<Tome>> {
+    fn book(&self, media: Hash) -> Result<Arc<Reader>> {
         let kept = locked(&self.books)
             .iter()
             .find(|book| book.media() == media)
@@ -429,8 +429,7 @@ impl Service {
             .objects
             .read(&media)
             .context("The server lacks its file")?;
-        let book = Tome::open(bytes, media).context("Its file is damaged.")?;
-        let book = Arc::new(book);
+        let book = Arc::new(Reader::open(&bytes, media)?);
         let mut books = locked(&self.books);
         books.insert(0, Arc::clone(&book));
         books.truncate(OPEN);
@@ -987,12 +986,12 @@ pub(crate) mod test {
     use stepanova_core::version::Stamp;
     use stepanova_epub::pack;
     use stepanova_epub::text::READER;
+    use stepanova_pdf::pack::printed;
     use tempfile::TempDir;
     use tempfile::tempdir;
     use tiny_skia::Pixmap;
 
     use crate::agent::test::ink;
-    use crate::book::test::printed;
     use crate::jobs::test::asked;
     use crate::jobs::test::stored;
 

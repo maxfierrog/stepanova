@@ -2641,6 +2641,9 @@ mod test {
     use stepanova_core::version::Bump;
     use stepanova_core::version::Stamp;
     use stepanova_epub::pack;
+    use stepanova_pdf::book::Book;
+    use stepanova_pdf::book::Bytes;
+    use stepanova_pdf::pack::letter;
     use tempfile::tempdir;
     use tiny_skia::Pixmap;
 
@@ -2656,9 +2659,6 @@ mod test {
     use crate::os::wifi::Network;
     use crate::ports::Input;
     use crate::reader::edition::test::counted;
-    use crate::reader::pdf::Book;
-    use crate::reader::pdf::Bytes;
-    use crate::reader::pdf::test::letter;
     use crate::reader::setting::Dial;
     use crate::reader::worker::Job;
     use crate::settings::sidebar::Group;

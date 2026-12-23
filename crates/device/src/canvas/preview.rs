@@ -17,6 +17,7 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::Hash;
 use stepanova_core::portal::Form;
 use stepanova_draw::sheet::Printed;
+use stepanova_pdf::book::Book;
 use tiny_skia::BlendMode;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
@@ -39,7 +40,6 @@ use crate::canvas::note::Layer;
 use crate::canvas::note::Note;
 use crate::canvas::session::Turns;
 use crate::ports::Ports;
-use crate::reader::pdf::Book;
 use crate::reader::tome::Tome;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -538,8 +538,8 @@ mod test {
     use stepanova_core::color::Color as Shade;
     use stepanova_core::hash::Hash;
     use stepanova_epub::pack;
+    use stepanova_pdf::book::Bytes;
 
-    use crate::reader::pdf::Bytes;
     use crate::ui::geom::Point;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;

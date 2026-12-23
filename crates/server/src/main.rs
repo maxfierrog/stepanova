@@ -39,6 +39,7 @@ use stepanova_server::BUDGET;
 use stepanova_server::DAILY;
 use stepanova_server::Service;
 use stepanova_server::agent::Prompt;
+use stepanova_server::apart::Task;
 use stepanova_server::claude::Claude;
 use stepanova_server::claude::Completion;
 use stepanova_server::claude::Models;
@@ -49,12 +50,9 @@ use stepanova_server::harness::Limits;
 use stepanova_server::http;
 use stepanova_server::import::import;
 use stepanova_server::math::MathJax;
-use stepanova_server::opener::answer;
 use stepanova_server::pair::HOLDS;
 use stepanova_server::pair::code;
 use stepanova_server::revoke;
-use stepanova_server::sketch::Script;
-use stepanova_server::sketch::draw;
 use tokio::select;
 use tokio::signal::ctrl_c;
 use tokio::signal::unix::SignalKind;
@@ -171,19 +169,11 @@ enum Command {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// Says what the file on the standard input holds, for the server
-    /// itself.
+    /// Does what the server itself runs this program for.
     #[command(hide = true)]
-    Open {
-        /// The part to start from, from 1.
-        from: usize,
-    },
-    /// Says what the drawing on the standard input shows, for the server
-    /// itself.
-    #[command(hide = true)]
-    Draw {
-        /// What it is written in: `svg` or `mermaid`.
-        script: String,
+    Apart {
+        /// What it does.
+        task: String,
     },
     /// Lists the devices paired with the server keeping its library in
     /// `dir`, by identity.
@@ -238,11 +228,7 @@ async fn main() -> Result<()> {
                 _ => bail!("{missed} of {} not imported.", files.len()),
             }
         },
-        Command::Open { from } => answer(from),
-        Command::Draw { script } => match Script::named(&script) {
-            None => bail!("It draws SVG or Mermaid, not {script}."),
-            Some(script) => draw(script),
-        },
+        Command::Apart { task } => Task::attend(&task),
         Command::Devices { dir } => {
             let devices = devices(&dir)?;
             if devices.is_empty() {

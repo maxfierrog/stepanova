@@ -14,8 +14,7 @@
 
 mod agenda;
 pub mod agent;
-mod apart;
-mod book;
+pub mod apart;
 mod bubble;
 pub mod claude;
 pub mod confine;
@@ -30,7 +29,7 @@ mod ink;
 pub mod jobs;
 mod layout;
 pub mod math;
-pub mod opener;
+mod opener;
 pub mod pair;
 mod plain;
 pub mod prices;
@@ -108,10 +107,10 @@ use crate::harness::forget;
 use crate::import::drafted;
 use crate::jobs::Asker;
 use crate::jobs::Job;
+use crate::opener::Reader;
 use crate::reply::Formula;
 use crate::reply::Tex;
 use crate::routines::now;
-use crate::tome::Tome;
 
 /* CONSTANTS */
 
@@ -177,7 +176,7 @@ pub struct Service {
     failing: Mutex<HashSet<Tier>>,
     /// Whether it is ending, and so starts no more jobs.
     ending: AtomicBool,
-    books: Mutex<Vec<Arc<Tome>>>,
+    books: Mutex<Vec<Arc<Reader>>>,
     tls: Arc<ServerConfig>,
     agent: Option<Agent>,
     math: Option<Draw>,

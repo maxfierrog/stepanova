@@ -75,6 +75,7 @@ use stepanova_core::wire::JobState;
 use stepanova_core::wire::PROTOCOL;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
+use stepanova_pdf::book::Bytes;
 use thiserror::Error;
 
 use crate::import::Facts;
@@ -91,7 +92,6 @@ use crate::os::net::lost;
 use crate::os::net::told;
 use crate::ports::Reach;
 use crate::ports::Report;
-use crate::reader::pdf::Bytes;
 use crate::store::away::Distant;
 use crate::store::away::Wanted;
 use crate::store::backup::Acked;
@@ -2418,6 +2418,7 @@ mod test {
     use stepanova_core::wire::Item;
     use stepanova_core::wire::Message;
     use stepanova_core::wire::Spent;
+    use stepanova_pdf::pack::letter;
     use stepanova_server::Agent;
     use stepanova_server::Answerer;
     use stepanova_server::Service;
@@ -2425,7 +2426,6 @@ mod test {
     use stepanova_server::claude::Completion;
     use stepanova_server::claude::Models;
     use stepanova_server::http;
-    use stepanova_server::import::import;
     use stepanova_server::pair::code;
     use stepanova_server::reply::Formula;
     use stepanova_server::reply::each;
@@ -2435,8 +2435,6 @@ mod test {
     use crate::canvas::session::test::stroke;
     use crate::os::random::fresh;
     use crate::ports::Loaded;
-    use crate::reader::pdf::test::letter;
-    use crate::reader::pdf::test::pages;
     use crate::store::docs::Minting;
     use crate::store::docs::Reply;
 
@@ -4094,14 +4092,17 @@ mod test {
     #[test]
     fn what_the_agent_added_comes_right_after_its_answer() {
         let dir = tempdir().unwrap();
-        let (book, server) = (
-            dir.path().join("Rivers.pdf"),
-            dir.path().join("server"),
+        let (other, at) = (
+            dir.path().join("other"),
+            Arc::new(OnceLock::<Address>::new()),
         );
-        fs::write(&book, pages(&["Rivers end."])).unwrap();
+        let server = at.clone();
         let adding = Arc::new(move |_: &Prompt, _: &AtomicBool| {
             thread::sleep(Duration::from_millis(300));
-            import(&server, &book).unwrap();
+            let (_keeper, tasks, device) = kept(&other);
+            let (doc, _) = written(&tasks, "Rivers", b"png".to_vec());
+            let mirror = mirrored(server.wait(), &tasks, device);
+            passed(&mirror, &[Command::Push(doc)]).unwrap();
             Ok(Completion {
                 markdown: "Added.".into(),
                 model: "model".into(),
@@ -4110,6 +4111,7 @@ mod test {
             })
         });
         let (_service, base) = agent(dir.path(), adding);
+        at.set(base.clone()).unwrap();
         let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (asked, _) = asking(&tasks);
         let (mirror, reports) = hearing(&base, &tasks, device);

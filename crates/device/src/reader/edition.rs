@@ -33,6 +33,9 @@ use stepanova_epub::plate;
 use stepanova_epub::text;
 use stepanova_epub::text::Case;
 use stepanova_epub::text::READER;
+use stepanova_pdf::book::Bitmap;
+use stepanova_pdf::outline::Heading;
+use stepanova_pdf::text::Layer;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
 use tiny_skia::FilterQuality;
@@ -42,9 +45,6 @@ use tiny_skia::PixmapPaint;
 use tiny_skia::Rect as Frame;
 use tiny_skia::Transform;
 
-use crate::reader::outline::Heading;
-use crate::reader::pdf::Bitmap;
-use crate::reader::text::Layer;
 use crate::reader::tome::Tome;
 use crate::ui::text::Face;
 use crate::ui::text::Sort;
@@ -491,7 +491,7 @@ impl Edition {
 
 impl Galley<'_> {
     /// The window `(x, y, w, h)` of page `n` at `scale` pixels per point,
-    /// as [`crate::reader::pdf::Press::render`] has it.
+    /// as [`stepanova_pdf::book::Press::render`] has it.
     pub(crate) fn render(
         &self,
         n: usize,
@@ -803,8 +803,8 @@ pub(crate) mod test {
     use super::*;
 
     use stepanova_epub::pack;
+    use stepanova_pdf::book::Bytes;
 
-    use crate::reader::pdf::Bytes;
     use crate::ui::geom::PANEL;
 
     /// The book of `pages`, by Ann, set at step `size` for an upright

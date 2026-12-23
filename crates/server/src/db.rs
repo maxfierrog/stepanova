@@ -116,6 +116,10 @@ const SCHEMA: &str = "
         secret BLOB NOT NULL,
         until INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS offers (
+        device BLOB PRIMARY KEY,
+        spent INTEGER NOT NULL
+    );
 ";
 
 /// Whether the rows of the feed have names: servers before protocol 7 gave
@@ -200,6 +204,28 @@ impl Db {
             |row| row.get(0).map(Hash::new),
         );
         Ok(row.optional()?)
+    }
+
+    /// The highest id a preset or job offered to `device` was given: 0 if
+    /// none was.
+    pub fn spent(&self, device: DeviceID) -> Result<u16> {
+        let row = self.sql.query_row(
+            "SELECT spent FROM offers WHERE device = ?1",
+            [device.bytes()],
+            |row| row.get(0),
+        );
+        Ok(row.optional()?.unwrap_or(0))
+    }
+
+    /// Says that all ids up to `spent` were given to what was offered to
+    /// `device`.
+    pub fn spend(&self, device: DeviceID, spent: u16) -> Result<()> {
+        self.sql.execute(
+            "INSERT INTO offers VALUES (?1, ?2) ON CONFLICT (device)
+             DO UPDATE SET spent = max(spent, excluded.spent)",
+            params![device.bytes(), spent],
+        )?;
+        Ok(())
     }
 
     /// The version each device's configuration is at.

@@ -1,6 +1,7 @@
 // Draws TeX formulas as SVG with MathJax, one request per line on stdin
 // ({"tex": ..., "display": ..., "first": ...}) and one answer per line on
-// stdout: the SVG and its height and vertical alignment in ex, or an error.
+// stdout, after "done: ": the SVG and its height and vertical alignment in
+// ex, or why there is none.
 // What a formula names or defines is forgotten at the first of a text.
 const { mathjax } = require("mathjax-full/js/mathjax.js");
 const { TeX } = require("mathjax-full/js/input/tex.js");
@@ -50,7 +51,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       align: align ? parseFloat(align[1]) : 0,
     };
   } catch (error) {
-    answer = { error: String(error && error.message ? error.message : error) };
+    answer = { fault: String(error && error.message ? error.message : error) };
   }
-  process.stdout.write(JSON.stringify(answer) + "\n");
+  process.stdout.write("done: " + JSON.stringify(answer) + "\n");
 });

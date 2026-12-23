@@ -202,11 +202,11 @@ fn left() -> Vec<u8> {
 fn inked(tablet: &Tablet, (doc, seq): (DocID, u64), note: &mut Doc) {
     let at = note.kids(GlyphID::ROOT).len() as u32;
     let ink = Body::Stroke(stroke(100 * seq as i32));
-    let edit = Edit::Insert {
-        tree: Tree::leaf(GlyphID(note.next()), ink),
-        parent: GlyphID::ROOT,
+    let edit = Edit::insert(
+        GlyphID::ROOT,
         at,
-    };
+        Tree::leaf(GlyphID(note.next()), ink),
+    );
     note.apply(&edit).unwrap();
     tablet
         .tasks

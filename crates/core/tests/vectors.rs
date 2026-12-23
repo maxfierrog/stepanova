@@ -501,11 +501,11 @@ fn samples() -> Vec<Sample> {
         ],
         ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
     };
-    let insert = Edit::Insert {
-        tree: Tree::leaf(GlyphID(1), Body::Stroke(stroke())),
-        parent: GlyphID::ROOT,
-        at: 0,
-    };
+    let insert = Edit::insert(
+        GlyphID::ROOT,
+        0,
+        Tree::leaf(GlyphID(1), Body::Stroke(stroke())),
+    );
     let remove = Edit::Remove { id: GlyphID(1) };
     let batch = Edit::Batch(vec![remove.clone(), insert.clone()]);
     let cut = Cut {

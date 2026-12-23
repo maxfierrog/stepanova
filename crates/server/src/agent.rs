@@ -670,11 +670,11 @@ pub(crate) mod test {
         let mut doc = Doc::new(Body::Session(Session {
             width: Sp(500 << 16),
         }));
-        doc.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), turn(Turn::open())),
-            parent: GlyphID::ROOT,
-            at: 0,
-        })
+        doc.apply(&Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree::leaf(GlyphID(1), turn(Turn::open())),
+        ))
         .unwrap();
         let place = Place::new(1, 1, Point::new(Sp(0), Sp(0))).unwrap();
         doc.apply(&capture::paste(&doc, GlyphID(1), 0, entry, place))
@@ -735,11 +735,11 @@ pub(crate) mod test {
             span,
         };
         source
-            .apply(&Edit::Insert {
-                tree: Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
-                parent: GlyphID::page(2),
-                at: 0,
-            })
+            .apply(&Edit::insert(
+                GlyphID::page(2),
+                0,
+                Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
+            ))
             .unwrap();
         let picture = Raster {
             width: Sp(400 << 16),
@@ -761,11 +761,11 @@ pub(crate) mod test {
     fn a_quoted_portal_is_named_with_its_source_and_what_became_of_it() {
         let mut source = Doc::new(Body::Canvas);
         source
-            .apply(&Edit::Insert {
-                tree: Tree::leaf(GlyphID(1), ink((0, 0), (40, 30))),
-                parent: GlyphID::ROOT,
-                at: 0,
-            })
+            .apply(&Edit::insert(
+                GlyphID::ROOT,
+                0,
+                Tree::leaf(GlyphID(1), ink((0, 0), (40, 30))),
+            ))
             .unwrap();
         let around = Shape::Rect(Rect {
             min: Point::new(Sp(-10), Sp(-10)),
@@ -888,7 +888,7 @@ pub(crate) mod test {
             .for_each(|(at, tree)| {
                 let parent = GlyphID::ROOT;
                 let at = at as u32;
-                doc.apply(&Edit::Insert { parent, tree, at })
+                doc.apply(&Edit::insert(parent, at, tree))
                     .unwrap();
             });
         let none = |_: &Hash| None;
@@ -950,12 +950,8 @@ pub(crate) mod test {
         };
         let paint = Paint { tone: 1, color: 0 };
         let mark = Body::Highlight(Highlight { paint, span });
-        doc.apply(&Edit::Insert {
-            parent: GlyphID(3),
-            tree: leaf(7, mark),
-            at: 1,
-        })
-        .unwrap();
+        doc.apply(&Edit::insert(GlyphID(3), 1, leaf(7, mark)))
+            .unwrap();
         let lit = prompt(&doc, GlyphID(5), &look).unwrap();
         assert_eq!(
             lit.turns[1], asked.turns[1],
@@ -979,12 +975,8 @@ pub(crate) mod test {
             parts: vec![hint],
             own: vec![1],
         }));
-        doc.apply(&Edit::Insert {
-            parent: GlyphID(3),
-            tree: leaf(8, applet),
-            at: 2,
-        })
-        .unwrap();
+        doc.apply(&Edit::insert(GlyphID(3), 2, leaf(8, applet)))
+            .unwrap();
         let left = prompt(&doc, GlyphID(5), &look).unwrap();
         assert_eq!(left.turns[1], asked.turns[1], "still as it was");
         let Some(Part::Text(told)) = left.turns[2].parts.last() else {

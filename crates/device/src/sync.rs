@@ -2659,11 +2659,11 @@ mod test {
         let doc = fresh();
         let width = Sp(1 << 24);
         let mut live = session::new(width);
-        let ink = Edit::Insert {
-            tree: Tree::leaf(GlyphID(2), Body::Stroke(stroke(100))),
-            parent: GlyphID(1),
-            at: 0,
-        };
+        let ink = Edit::insert(
+            GlyphID(1),
+            0,
+            Tree::leaf(GlyphID(2), Body::Stroke(stroke(100))),
+        );
         live.apply(&ink).unwrap();
         store
             .send(Task::Create {

@@ -777,11 +777,11 @@ mod test {
     fn what_a_session_answered_is_found_by_its_words() {
         let (_dir, service) = service();
         let mut session = session::new(Sp(1 << 20));
-        let written = Edit::Insert {
-            tree: Tree::leaf(GlyphID(2), ink((0, 0), (4, 4))),
-            parent: GlyphID(1),
-            at: 0,
-        };
+        let written = Edit::insert(
+            GlyphID(1),
+            0,
+            Tree::leaf(GlyphID(2), ink((0, 0), (4, 4))),
+        );
         session.apply(&written).unwrap();
         let cut = session::close(&session, Params::default());
         session

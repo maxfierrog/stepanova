@@ -629,11 +629,11 @@ mod test {
     fn what_is_written_on_a_page_is_seen_with_it() {
         let (dir, service, volume) = shelved(&printed(&["", "Two."]));
         let (mut book, _) = latest(&service, volume.id);
-        book.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), ink((100, 700), (300, 700))),
-            parent: GlyphID::page(0),
-            at: 0,
-        })
+        book.apply(&Edit::insert(
+            GlyphID::page(0),
+            0,
+            Tree::leaf(GlyphID(1), ink((100, 700), (300, 700))),
+        ))
         .unwrap();
         kept(&service, (volume.id, "A Book"), &book);
         let volume = service
@@ -662,12 +662,8 @@ mod test {
             Tree::leaf(GlyphID(id), ink)
         });
         lines.into_iter().for_each(|tree| {
-            note.apply(&Edit::Insert {
-                parent: GlyphID::ROOT,
-                at: 0,
-                tree,
-            })
-            .unwrap();
+            note.apply(&Edit::insert(GlyphID::ROOT, 0, tree))
+                .unwrap();
         });
         let id = DocID::new([9; 16]);
         kept(&service, (id, "Tall"), &note);

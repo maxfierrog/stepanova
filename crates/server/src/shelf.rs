@@ -1055,11 +1055,11 @@ pub(crate) mod test {
                 from: 0,
             },
         };
-        book.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
-            parent: GlyphID::page(page),
-            at: 0,
-        })
+        book.apply(&Edit::insert(
+            GlyphID::page(page),
+            0,
+            Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
+        ))
         .unwrap();
         let png = Pixmap::new(128, 15)
             .unwrap()
@@ -1281,11 +1281,11 @@ pub(crate) mod test {
             paint: Paint { tone: 1, color: 0 },
             span: span(43, "The sea."),
         };
-        book.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
-            parent: GlyphID::ROOT,
-            at: 0,
-        })
+        book.apply(&Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
+        ))
         .unwrap();
         kept(&service, (id, "Rivers"), &book);
         let volume = service
@@ -1389,11 +1389,11 @@ pub(crate) mod test {
             version: 2,
             engine: 1,
         };
-        book.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), mark(span(page, vec![(0, area)]))),
-            parent: GlyphID::page(0),
-            at: 0,
-        })
+        book.apply(&Edit::insert(
+            GlyphID::page(0),
+            0,
+            Tree::leaf(GlyphID(1), mark(span(page, vec![(0, area)]))),
+        ))
         .unwrap();
         kept(&service, (id, "A Book"), &book);
         let volume = service
@@ -1443,11 +1443,7 @@ pub(crate) mod test {
         };
         let parent = GlyphID::ROOT;
         session
-            .apply(&Edit::Insert {
-                parent,
-                tree,
-                at: 0,
-            })
+            .apply(&Edit::insert(parent, 0, tree))
             .unwrap();
         let id = DocID::new([9; 16]);
         kept(&service, (id, "AIS"), &session);
@@ -1494,11 +1490,11 @@ pub(crate) mod test {
         let mut note = Doc::new(Body::Canvas);
         (0..40).for_each(|n: i64| {
             let ink = ink((0, 300 * n), (100, 300 * n + 40));
-            note.apply(&Edit::Insert {
-                tree: Tree::leaf(GlyphID(n as u64 + 1), ink),
-                parent: GlyphID::ROOT,
-                at: 0,
-            })
+            note.apply(&Edit::insert(
+                GlyphID::ROOT,
+                0,
+                Tree::leaf(GlyphID(n as u64 + 1), ink),
+            ))
             .unwrap();
         });
         let id = DocID::new([9; 16]);
@@ -1545,11 +1541,7 @@ pub(crate) mod test {
             };
             let at = session.kids(GlyphID::ROOT).len() as u32;
             session
-                .apply(&Edit::Insert {
-                    parent: GlyphID::ROOT,
-                    tree,
-                    at,
-                })
+                .apply(&Edit::insert(GlyphID::ROOT, at, tree))
                 .unwrap();
         };
         add(&mut session, 1, "The first answer.");

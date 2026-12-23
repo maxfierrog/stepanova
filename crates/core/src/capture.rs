@@ -228,11 +228,11 @@ pub fn relink(doc: &Doc, id: GlyphID, linked: bool) -> Option<Edit> {
         linked,
         ..portal.clone()
     }));
-    let insert = Edit::Insert {
-        tree: Tree { body, ..tree },
-        at: u32::try_from(at).ok()?,
+    let insert = Edit::insert(
         parent,
-    };
+        u32::try_from(at).ok()?,
+        Tree { body, ..tree },
+    );
     Some(Edit::Batch(vec![Edit::Remove { id }, insert]))
 }
 
@@ -249,7 +249,7 @@ pub fn paste(
         place,
         ..numbered(entry.clone(), &mut doc.next())
     };
-    Edit::Insert { parent, tree, at }
+    Edit::insert(parent, at, tree)
 }
 
 /// A portal of `form`, a link or not, whose snap holds `kids` cut to `mask`,
@@ -417,11 +417,11 @@ mod test {
         bodies
             .into_iter()
             .for_each(|body| {
-                let edit = Edit::Insert {
-                    tree: Tree::leaf(GlyphID(doc.next()), body),
-                    at: doc.kids(GlyphID::ROOT).len() as u32,
-                    parent: GlyphID::ROOT,
-                };
+                let edit = Edit::insert(
+                    GlyphID::ROOT,
+                    doc.kids(GlyphID::ROOT).len() as u32,
+                    Tree::leaf(GlyphID(doc.next()), body),
+                );
                 doc.apply(&edit).unwrap();
             });
         doc
@@ -525,11 +525,7 @@ mod test {
             "a link is not unlinked"
         );
         let snap = Tree::leaf(GlyphID(into.next()), Body::Snap);
-        let first = Edit::Insert {
-            parent: portal,
-            tree: snap,
-            at: 0,
-        };
+        let first = Edit::insert(portal, 0, snap);
         assert!(
             into.apply(&first).is_err(),
             "nor its snap pushed down"
@@ -572,11 +568,8 @@ mod test {
         let source = note(vec![line(100, 200)]);
         let entry = take(&source, &rect(90, 190, 300, 300), false).unwrap();
         let mut doc = session::new(Sp(10_000));
-        let ink = Edit::Insert {
-            tree: Tree::leaf(GlyphID(2), line(0, 0)),
-            parent: GlyphID(1),
-            at: 0,
-        };
+        let ink =
+            Edit::insert(GlyphID(1), 0, Tree::leaf(GlyphID(2), line(0, 0)));
         doc.apply(&ink).unwrap();
         let level = [
             Point::new(Sp(0), Sp(100)),
@@ -709,11 +702,7 @@ mod test {
                 ..deep.clone()
             };
         });
-        let edit = Edit::Insert {
-            parent: GlyphID::ROOT,
-            tree: deep,
-            at: 0,
-        };
+        let edit = Edit::insert(GlyphID::ROOT, 0, deep);
         assert!(
             note(Vec::new())
                 .apply(&edit)

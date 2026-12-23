@@ -1696,11 +1696,11 @@ pub(crate) mod test {
         ink.push(Point::new(x, 10), 100);
         ink.push(Point::new(x + 20, 30), 100);
         let body = Body::Stroke(ink.glyph().unwrap());
-        Edit::Insert {
-            tree: Tree::leaf(GlyphID(doc.next()), body),
-            at: doc.kids(GlyphID::ROOT).len() as u32,
-            parent: GlyphID::ROOT,
-        }
+        Edit::insert(
+            GlyphID::ROOT,
+            doc.kids(GlyphID::ROOT).len() as u32,
+            Tree::leaf(GlyphID(doc.next()), body),
+        )
     }
 
     fn meta() -> Meta {
@@ -1839,17 +1839,14 @@ pub(crate) mod test {
         let mut store = Store::open(dir.path()).unwrap();
         let mut live = Doc::new(Body::Session(Session { width: Sp(1 << 20) }));
         let open = Body::Turn(Box::new(Turn::open()));
-        let first = Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), open),
-            parent: GlyphID::ROOT,
-            at: 0,
-        };
+        let first =
+            Edit::insert(GlyphID::ROOT, 0, Tree::leaf(GlyphID(1), open));
         live.apply(&first).unwrap();
-        let ink = Edit::Insert {
-            tree: Tree::leaf(GlyphID(2), Body::Stroke(stroke(100))),
-            parent: GlyphID(1),
-            at: 0,
-        };
+        let ink = Edit::insert(
+            GlyphID(1),
+            0,
+            Tree::leaf(GlyphID(2), Body::Stroke(stroke(100))),
+        );
         live.apply(&ink).unwrap();
         store.task(Task::Create {
             tree: live.tree(),
@@ -2555,14 +2552,14 @@ pub(crate) mod test {
             mask: Vec::new(),
             linked: true,
         };
-        let link = Edit::Insert {
-            tree: Tree {
+        let link = Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree {
                 kids: vec![snap],
                 ..Tree::leaf(GlyphID(1), Body::Portal(Box::new(portal)))
             },
-            parent: GlyphID::ROOT,
-            at: 0,
-        };
+        );
         tasks
             .send(Task::Journal {
                 edit: link,
@@ -2929,14 +2926,14 @@ pub(crate) mod test {
         let head = store.refs(book).unwrap().head;
         let body = taken((book, head), true);
         let mut live = Doc::new(Body::Canvas);
-        let edit = Edit::Insert {
-            tree: Tree {
+        let edit = Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree {
                 kids: vec![Tree::leaf(GlyphID(2), Body::Snap)],
                 ..Tree::leaf(GlyphID(1), body)
             },
-            parent: GlyphID::ROOT,
-            at: 0,
-        };
+        );
         live.apply(&edit).unwrap();
         store.task(checkpoint(note, &live, 1));
         let links = Link::all(&live);
@@ -3008,14 +3005,14 @@ pub(crate) mod test {
             kids: vec![Tree::leaf(GlyphID(3), Body::Raster(raster))],
             ..Tree::leaf(GlyphID(2), Body::Snap)
         };
-        Edit::Insert {
-            tree: Tree {
+        Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree {
                 kids: vec![shown],
                 ..Tree::leaf(GlyphID(1), copy)
             },
-            parent: GlyphID::ROOT,
-            at: 0,
-        }
+        )
     }
 
     /// Has `store` sweep, with an empty buffer, as after a deletion.

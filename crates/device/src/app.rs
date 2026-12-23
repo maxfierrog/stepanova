@@ -4027,7 +4027,7 @@ mod test {
             .for_each(|(body, at)| {
                 let tree = Tree::leaf(GlyphID(content.next()), body);
                 let parent = GlyphID::ROOT;
-                let edit = Edit::Insert { tree, parent, at };
+                let edit = Edit::insert(parent, at, tree);
                 content.apply(&edit).unwrap();
             });
         let doc = DocID::new([7; 16]);

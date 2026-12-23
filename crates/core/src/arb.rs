@@ -399,14 +399,10 @@ fn portal() -> impl Strategy<Value = Portal> {
 fn edit() -> impl Strategy<Value = Edit> {
     let one = prop_oneof![
         3 => (1..40u64, body(), place(), 0..4u32, 0..4u64).prop_map(
-            |(id, body, place, at, parent)| Edit::Insert {
-                tree: Tree {
+            |(id, body, place, at, parent)| Edit::insert(GlyphID(parent), at, Tree {
                     place,
                     ..Tree::leaf(GlyphID(id), body)
-                },
-                parent: GlyphID(parent),
-                at,
-            }
+                })
         ),
         1 => (0..40u64).prop_map(|id| Edit::Remove { id: GlyphID(id) }),
         1 => (0..40u64, body()).prop_map(|(id, body)| Edit::Set {
@@ -439,11 +435,7 @@ fn page_edit() -> impl Strategy<Value = Edit> {
     ];
     let one = prop_oneof![
         3 => (1..40u64, mark, 0..3u32, 0..3u32).prop_map(
-            |(id, body, at, page)| Edit::Insert {
-                tree: Tree::leaf(GlyphID(id), body),
-                parent: GlyphID::page(page),
-                at,
-            }
+            |(id, body, at, page)| Edit::insert(GlyphID::page(page), at, Tree::leaf(GlyphID(id), body))
         ),
         1 => (1..40u64).prop_map(|id| Edit::Remove { id: GlyphID(id) }),
         1 => (0..3u32).prop_map(|n| Edit::Remove { id: GlyphID::page(n) }),
@@ -731,18 +723,18 @@ fn session_edit() -> impl Strategy<Value = Edit> {
             .prop_map(|turn| Body::Turn(Box::new(turn)))
     };
     let one = prop_oneof![
-        (1..60u64, turn(), 0..5u32).prop_map(|(id, body, at)| Edit::Insert {
-            tree: Tree::leaf(GlyphID(id), body),
-            parent: GlyphID::ROOT,
+        (1..60u64, turn(), 0..5u32).prop_map(|(id, body, at)| Edit::insert(
+            GlyphID::ROOT,
             at,
-        }),
+            Tree::leaf(GlyphID(id), body)
+        )),
         (1..60u64, stroke(), 0..60u64, 0..4u32).prop_map(
             |(id, ink, parent, at)| {
-                Edit::Insert {
-                    tree: Tree::leaf(GlyphID(id), Body::Stroke(ink)),
-                    parent: GlyphID(parent),
+                Edit::insert(
+                    GlyphID(parent),
                     at,
-                }
+                    Tree::leaf(GlyphID(id), Body::Stroke(ink)),
+                )
             }
         ),
         (0..60u64, turn()).prop_map(|(id, body)| Edit::Set {
@@ -751,21 +743,21 @@ fn session_edit() -> impl Strategy<Value = Edit> {
         }),
         (0..60u64).prop_map(|id| Edit::Remove { id: GlyphID(id) }),
         (1..60u64, 0..60u64, 0..3u32).prop_map(|(id, parent, at)| {
-            Edit::Insert {
-                tree: Tree::leaf(GlyphID(id), Body::Reply(Arc::new(reply()))),
-                parent: GlyphID(parent),
+            Edit::insert(
+                GlyphID(parent),
                 at,
-            }
+                Tree::leaf(GlyphID(id), Body::Reply(Arc::new(reply()))),
+            )
         }),
         (1..60u64, span(), paint(), 0..60u64, 0..3u32).prop_map(
-            |(id, span, paint, parent, at)| Edit::Insert {
-                tree: Tree::leaf(
+            |(id, span, paint, parent, at)| Edit::insert(
+                GlyphID(parent),
+                at,
+                Tree::leaf(
                     GlyphID(id),
                     Body::Highlight(Highlight { span, paint }),
-                ),
-                parent: GlyphID(parent),
-                at,
-            }
+                )
+            )
         ),
     ];
     prop_oneof![
@@ -812,11 +804,7 @@ fn epub_edit() -> impl Strategy<Value = Edit> {
                 ..span
             };
             let body = Body::Highlight(Highlight { span, paint });
-            Edit::Insert {
-                tree: Tree::leaf(GlyphID(id), body),
-                parent: GlyphID::ROOT,
-                at,
-            }
+            Edit::insert(GlyphID::ROOT, at, Tree::leaf(GlyphID(id), body))
         },
     );
     let set = any::<[u8; 4]>().prop_map(|[size, margin, leading, face]| {

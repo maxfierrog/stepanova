@@ -1501,11 +1501,11 @@ fn what_was_only_journaled_as_the_tablet_stopped_is_sent() {
     };
     one.tasks.send(make).unwrap();
     assert!(one.synced() && two.synced());
-    let edit = Edit::Insert {
-        tree: Tree::leaf(GlyphID(1), Body::Stroke(stroke(100))),
-        parent: GlyphID::ROOT,
-        at: 0,
-    };
+    let edit = Edit::insert(
+        GlyphID::ROOT,
+        0,
+        Tree::leaf(GlyphID(1), Body::Stroke(stroke(100))),
+    );
     let seq = 1;
     one.tasks
         .send(Task::Journal { edit, doc, seq })
@@ -1529,14 +1529,14 @@ fn a_link_opens_though_its_source_was_unloaded_and_then_deleted() {
     let holder = one.note("Holder", b"holder");
     let body = taken((pair.doc, head), true);
     let mut held = Doc::new(Body::Canvas);
-    held.apply(&Edit::Insert {
-        tree: Tree {
+    held.apply(&Edit::insert(
+        GlyphID::ROOT,
+        0,
+        Tree {
             kids: vec![Tree::leaf(GlyphID(2), Body::Snap)],
             ..Tree::leaf(GlyphID(1), body)
         },
-        parent: GlyphID::ROOT,
-        at: 0,
-    })
+    ))
     .unwrap();
     let seq = load(&one.tasks, holder).seq + 1;
     one.tasks

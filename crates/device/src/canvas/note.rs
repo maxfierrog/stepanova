@@ -296,11 +296,11 @@ impl Note {
             Some((frame, offset)) => (frame, stroke.moved(-offset)),
             None => (GlyphID::ROOT, stroke),
         };
-        let edit = Edit::Insert {
-            at: self.doc.kids(parent).len() as u32,
-            tree: Tree::leaf(id, Body::Stroke(stroke)),
+        let edit = Edit::insert(
             parent,
-        };
+            self.doc.kids(parent).len() as u32,
+            Tree::leaf(id, Body::Stroke(stroke)),
+        );
         let area = self.record(edit)?;
         Some(if settles { area } else { Area::default() })
     }
@@ -367,7 +367,7 @@ impl Note {
                 *before += 1;
                 let tree =
                     Tree::leaf(GlyphID(first + n), Body::Highlight(mark));
-                Edit::Insert { tree, parent, at }
+                Edit::insert(parent, at, tree)
             })
             .collect();
         self.record(Edit::Batch(inserts))
@@ -610,11 +610,7 @@ impl Note {
         }
         let edits = vec![
             Edit::Remove { id },
-            Edit::Insert {
-                at: to as u32,
-                parent,
-                tree,
-            },
+            Edit::insert(parent, to as u32, tree),
         ];
         self.record(Edit::Batch(edits))
             .unwrap_or_default()
@@ -989,14 +985,14 @@ impl Note {
                     true => Edit::Set { body, id },
                     false => {
                         let fresh = GlyphID(self.doc.next() + n as u64);
-                        Edit::Insert {
-                            tree: Tree {
+                        Edit::insert(
+                            parent,
+                            (at + n) as u32,
+                            Tree {
                                 place,
                                 ..Tree::leaf(fresh, body)
                             },
-                            at: (at + n) as u32,
-                            parent,
-                        }
+                        )
                     },
                 })
                 .collect(),
@@ -1466,11 +1462,11 @@ mod test {
         let doc = session::new(Sp(1 << 24));
         let mut note = Note::open(doc, None);
         let ink = Body::Stroke(line(black(), (10, 10), (90, 40)));
-        note.record(Edit::Insert {
-            tree: Tree::leaf(GlyphID(2), ink),
-            parent: GlyphID(1),
-            at: 0,
-        });
+        note.record(Edit::insert(
+            GlyphID(1),
+            0,
+            Tree::leaf(GlyphID(2), ink),
+        ));
         assert_eq!(note.done.len(), 1);
         let cut = Cut {
             line: vec![

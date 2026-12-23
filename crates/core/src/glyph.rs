@@ -541,12 +541,8 @@ impl Doc {
             .try_for_each(|(at, kid)| {
                 let parent = GlyphID::ROOT;
                 let at = at as u32;
-                doc.apply(&Edit::Insert {
-                    tree: kid,
-                    parent,
-                    at,
-                })
-                .map(drop)
+                doc.apply(&Edit::insert(parent, at, kid))
+                    .map(drop)
             })?;
         doc.lax = false;
         Ok(doc)
@@ -867,7 +863,7 @@ impl Doc {
             self.close(parent);
         }
         let at = at as u32;
-        Ok(Edit::Insert { parent, tree, at })
+        Ok(Edit::insert(parent, at, tree))
     }
 
     /// Gives the root `body`, if it is an EPUB's, and that is the same book
@@ -1352,11 +1348,11 @@ pub(crate) mod test {
         let paint = Paint { tone: 1, color: 0 };
         let body = Body::Highlight(Highlight { span, paint });
         let mut doc = pdf();
-        doc.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), body),
-            parent: GlyphID::page(0),
-            at: 0,
-        })
+        doc.apply(&Edit::insert(
+            GlyphID::page(0),
+            0,
+            Tree::leaf(GlyphID(1), body),
+        ))
         .unwrap();
         doc
     }
@@ -1364,12 +1360,8 @@ pub(crate) mod test {
     fn ink(doc: &mut Doc, page: u32, id: u64) -> Edit {
         let tree = Tree::leaf(GlyphID(id), Body::Stroke(stroke(&[(1, 2, 3)])));
         let parent = GlyphID::page(page);
-        doc.apply(&Edit::Insert {
-            tree,
-            parent,
-            at: 0,
-        })
-        .unwrap()
+        doc.apply(&Edit::insert(parent, 0, tree))
+            .unwrap()
     }
 
     #[test]
@@ -1418,21 +1410,13 @@ pub(crate) mod test {
             GlyphID::page(0),
             Body::Stroke(stroke(&[(0, 0, 0)])),
         );
-        let at = Edit::Insert {
-            parent: GlyphID::page(0),
-            tree: wrong,
-            at: 0,
-        };
+        let at = Edit::insert(GlyphID::page(0), 0, wrong);
         assert_eq!(
             doc.apply(&at),
             Err(Refusal::Taken(GlyphID::page(0)))
         );
         let empty = Tree::leaf(GlyphID::page(2), Body::Page);
-        let insert = |tree, at| Edit::Insert {
-            parent: GlyphID::ROOT,
-            tree,
-            at,
-        };
+        let insert = |tree, at| Edit::insert(GlyphID::ROOT, at, tree);
         assert!(
             doc.apply(&insert(empty, 0))
                 .is_err()
@@ -1453,10 +1437,12 @@ pub(crate) mod test {
     #[test]
     fn undoing_a_batch_that_made_a_page_is_one_flat_batch() {
         let mut doc = pdf();
-        let make = |id| Edit::Insert {
-            tree: Tree::leaf(GlyphID(id), Body::Stroke(stroke(&[(0, 0, 0)]))),
-            parent: GlyphID::page(2),
-            at: 0,
+        let make = |id| {
+            Edit::insert(
+                GlyphID::page(2),
+                0,
+                Tree::leaf(GlyphID(id), Body::Stroke(stroke(&[(0, 0, 0)]))),
+            )
         };
         let undo = doc
             .apply(&Edit::Batch(vec![make(1), make(2)]))
@@ -1494,11 +1480,7 @@ pub(crate) mod test {
             body: Body::Snap,
         };
         assert!(doc.apply(&set).is_err());
-        let insert = |parent, tree| Edit::Insert {
-            parent,
-            tree,
-            at: 0,
-        };
+        let insert = |parent, tree| Edit::insert(parent, 0, tree);
         let another = Tree::leaf(GlyphID(2), foreign());
         let put = insert(GlyphID::ROOT, another);
         assert!(doc.apply(&put).is_err(), "put in no edit");
@@ -1538,11 +1520,7 @@ pub(crate) mod test {
         stroke
             .kids
             .push(Tree::leaf(GlyphID(2), Body::Canvas));
-        let insert = Edit::Insert {
-            parent: GlyphID::ROOT,
-            tree: stroke,
-            at: 0,
-        };
+        let insert = Edit::insert(GlyphID::ROOT, 0, stroke);
         assert_eq!(
             doc.apply(&insert),
             Err(Refusal::Rejects(GlyphID::ROOT))
@@ -1554,11 +1532,7 @@ pub(crate) mod test {
             GlyphID(3),
             Body::Stroke(stroke_body()),
         ));
-        let insert = Edit::Insert {
-            parent: GlyphID::ROOT,
-            tree: page,
-            at: 0,
-        };
+        let insert = Edit::insert(GlyphID::ROOT, 0, page);
         assert!(pdf.apply(&insert).is_err());
     }
 
@@ -1575,11 +1549,11 @@ pub(crate) mod test {
                 .into_iter()
                 .map(|n| (n, mark.span.quads[0].1))
                 .collect();
-            Edit::Insert {
-                tree: Tree::leaf(GlyphID(9), Body::Highlight(mark)),
-                parent: GlyphID::page(page),
-                at: 0,
-            }
+            Edit::insert(
+                GlyphID::page(page),
+                0,
+                Tree::leaf(GlyphID(9), Body::Highlight(mark)),
+            )
         };
         assert!(
             doc.apply(&insert(2, vec![]))
@@ -1602,11 +1576,7 @@ pub(crate) mod test {
         let mut doc = Doc::new(Body::Canvas);
         let stroke =
             |id| Tree::leaf(GlyphID(id), Body::Stroke(stroke(&[(0, 0, 0)])));
-        let insert = |id| Edit::Insert {
-            parent: GlyphID::ROOT,
-            tree: stroke(id),
-            at: 0,
-        };
+        let insert = |id| Edit::insert(GlyphID::ROOT, 0, stroke(id));
         let refused = Edit::Batch(vec![
             insert(1000),
             Edit::Remove { id: GlyphID(5) },
@@ -1620,11 +1590,8 @@ pub(crate) mod test {
         let mut doc = pdf();
         ink(&mut doc, 4, 1);
         let mark = || Body::Highlight(highlight());
-        let insert = |parent| Edit::Insert {
-            tree: Tree::leaf(GlyphID(2), mark()),
-            at: 0,
-            parent,
-        };
+        let insert =
+            |parent| Edit::insert(parent, 0, Tree::leaf(GlyphID(2), mark()));
         doc.apply(&insert(GlyphID::page(4)))
             .unwrap();
         let tree = doc.tree();
@@ -1671,11 +1638,11 @@ pub(crate) mod test {
     }
 
     fn insert(doc: &Doc, id: u64, s: Stroke) -> Edit {
-        Edit::Insert {
-            tree: Tree::leaf(GlyphID(id), Body::Stroke(s)),
-            parent: GlyphID::ROOT,
-            at: doc.kids(GlyphID::ROOT).len() as u32,
-        }
+        Edit::insert(
+            GlyphID::ROOT,
+            doc.kids(GlyphID::ROOT).len() as u32,
+            Tree::leaf(GlyphID(id), Body::Stroke(s)),
+        )
     }
 
     #[test]
@@ -1712,11 +1679,11 @@ pub(crate) mod test {
             doc.apply(&reused),
             Err(Refusal::Taken(GlyphID(1)))
         );
-        let canvas = Edit::Insert {
-            tree: Tree::leaf(GlyphID(5), Body::Canvas),
-            parent: GlyphID::ROOT,
-            at: 0,
-        };
+        let canvas = Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree::leaf(GlyphID(5), Body::Canvas),
+        );
         assert_eq!(
             doc.apply(&canvas),
             Err(Refusal::Rejects(GlyphID::ROOT))

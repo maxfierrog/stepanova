@@ -928,7 +928,8 @@ impl Note {
     }
 
     /// Puts what is `left` of stroke `id` in its place, in its layer, as
-    /// part of this eraser contact's undo step.
+    /// part of this eraser contact's undo step. The longest piece stays the
+    /// stroke it was, for what links to it.
     fn part(&mut self, id: GlyphID, left: Vec<Vec<Spot>>) {
         let Some(Body::Stroke(stroke)) = self.doc.body(id) else {
             return;
@@ -946,24 +947,37 @@ impl Note {
             .doc
             .place(id)
             .unwrap_or(Place::IDENTITY);
-        let pieces = left
+        let pieces: Vec<Stroke> = left
             .iter()
             .filter_map(|p| Stroke::new(stroke.brush, stroke.paint, p))
-            .zip(0..)
-            .map(|(piece, n)| Edit::Insert {
-                tree: Tree {
-                    place,
-                    ..Tree::leaf(
-                        GlyphID(self.doc.next() + n),
-                        Body::Stroke(piece),
-                    )
-                },
-                at: at as u32 + n as u32,
-                parent,
-            });
-        let edits = iter::once(Edit::Remove { id })
-            .chain(pieces)
             .collect();
+        let longest = pieces
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, piece)| piece.spots().count())
+            .map(|(n, _)| n);
+        let edits = match longest {
+            Some(longest) => pieces
+                .into_iter()
+                .map(Body::Stroke)
+                .enumerate()
+                .map(|(n, body)| match n == longest {
+                    true => Edit::Set { body, id },
+                    false => {
+                        let fresh = GlyphID(self.doc.next() + n as u64);
+                        Edit::Insert {
+                            tree: Tree {
+                                place,
+                                ..Tree::leaf(fresh, body)
+                            },
+                            at: (at + n) as u32,
+                            parent,
+                        }
+                    },
+                })
+                .collect(),
+            None => vec![Edit::Remove { id }],
+        };
         self.rubbed(&Edit::Batch(edits));
     }
 
@@ -1073,8 +1087,12 @@ impl Note {
                 self.show(top, frame)
             },
             Edit::Set { id, .. } => {
+                let before = self
+                    .shapes
+                    .remove(id)
+                    .map_or(Area::default(), |shape| shape.bounds);
                 let (top, frame) = self.top(*id);
-                self.show(top, frame)
+                before.join(self.show(top, frame))
             },
             Edit::Remove { id } => {
                 let gone = self
@@ -1750,6 +1768,31 @@ mod test {
             4,
             "whole again"
         );
+    }
+
+    #[test]
+    fn the_longest_piece_of_a_cut_stroke_stays_that_stroke() {
+        let mut note = Note::default();
+        note.add(line(black(), (0, 0), (600, 0)));
+        let id = note.doc().kids(GlyphID::ROOT)[0];
+        note.rub(
+            (Point::new(150, -100), Point::new(150, 100)),
+            REACH,
+            &[],
+        );
+        note.lift();
+        let kids = note.doc().kids(GlyphID::ROOT);
+        assert_eq!(kids.len(), 2);
+        assert_eq!(kids[1], id, "in its order along the stroke");
+        assert_ne!(kids[0], id);
+        let whole = note.undo();
+        assert!(
+            whole.contains(Point::new(150, 0)),
+            "drawn again whole"
+        );
+        assert_eq!(note.doc().kids(GlyphID::ROOT), [id]);
+        let cut = note.redo();
+        assert!(cut.contains(Point::new(150, 0)), "and cut again");
     }
 
     #[test]

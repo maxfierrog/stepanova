@@ -1388,8 +1388,8 @@ impl Mirror {
     }
 
     /// Does, in the middle of a pull, what a person waits for: sends what
-    /// changed, if the app asked for that since the pass began, fetches the
-    /// documents the store wants back, and asks the questions due. What `rest`
+    /// changed and fetches the documents the store wants back, if the app
+    /// asked for that since it was last looked, and asks the questions due. What `rest`
     /// has of a document goes in before it is pushed: after, it would be older
     /// than what the server then holds, and undo a change just sent.
     fn aside(
@@ -1398,9 +1398,12 @@ impl Mirror {
         pace: &mut Pace,
         left: &mut Left,
     ) -> Result<()> {
-        let docs = match self.called() {
-            true => self.need(UNREAD, |store| Ok(store.pushes()))?,
-            false => Vec::new(),
+        let called = self.called();
+        let docs = match called {
+            Some(Command::Sync) => {
+                self.need(UNREAD, |store| Ok(store.pushes()))?
+            },
+            Some(Command::Look) | None => Vec::new(),
         };
         docs.into_iter()
             .try_for_each(|doc| {
@@ -1408,23 +1411,24 @@ impl Mirror {
                 known.map_or(Ok(()), |known| self.admit(known, rest, left))?;
                 self.settle(Owed::Doc(doc), left)
             })?;
-        self.fetches(left)?;
+        if called.is_some() {
+            self.fetches(left)?;
+        }
         tolerate(self.questions(pace, left), "questions").map(drop)
     }
 
-    /// Whether the app asked for all to be synced since it was last looked
-    /// whether it did: the next pass does so too.
-    fn called(&self) -> bool {
+    /// What the app asked for since it was last looked what it did. If that
+    /// is for all to be synced, the next pass does so too.
+    fn called(&self) -> Option<Command> {
         let asked = self
             .inbox
             .iter()
             .flat_map(Receiver::try_iter)
             .max();
-        let called = asked == Some(Command::Sync);
-        if called {
+        if asked == Some(Command::Sync) {
             self.late.set(Command::Sync);
         }
-        called
+        asked
     }
 
     /// Takes `doc` as deleted elsewhere, if the server still lacks it: it
@@ -4545,6 +4549,39 @@ mod test {
         );
         let late = mirror.late.take();
         assert_eq!(late, Command::Sync, "the rest, for the next");
+    }
+
+    #[test]
+    fn a_document_opened_during_a_pull_comes_before_its_end() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (mut mirror, heard) = hearing(&base, &tasks, device);
+        let (doc, _) = written(&tasks, "Away", letter(1));
+        passed(&mirror, Command::Sync).unwrap();
+        unloaded(&tasks, doc);
+        tasks
+            .send(Task::Want { wanted: true, doc })
+            .unwrap();
+        let (commands, inbox) = channel();
+        mirror.inbox = Some(inbox);
+        let came = || {
+            heard.try_iter().for_each(drop);
+            let news = Items::from(fed(&service));
+            let mut left = Left::default();
+            mirror
+                .changed(news, &mut Pace::default(), &mut left)
+                .unwrap();
+            heard.try_iter().any(
+                |told| matches!(told, Report::Landed(at, Ok(())) if at == doc),
+            )
+        };
+        assert!(!came(), "nobody asked");
+        commands
+            .send(Command::Look)
+            .unwrap();
+        assert!(came(), "the app did");
+        load(&tasks, doc);
     }
 
     #[test]

@@ -60,6 +60,7 @@ use crate::canvas::focus::Focus;
 use crate::canvas::layout::Layout;
 use crate::canvas::preview;
 use crate::canvas::preview::screen;
+use crate::os::clock::instant;
 use crate::ports::Goal;
 use crate::ports::Ports;
 use crate::ui::flow::Flow;
@@ -377,7 +378,7 @@ impl Turns {
             figures: before
                 .map(|before| before.figures.clone())
                 .unwrap_or_default(),
-            beat: before.map_or((0, Instant::now()), |before| before.beat),
+            beat: before.map_or((0, instant()), |before| before.beat),
             focus: before
                 .map(|before| before.focus)
                 .unwrap_or_default(),
@@ -539,7 +540,7 @@ impl Turns {
         view: &Viewport,
         screen: Area,
     ) -> Option<Area> {
-        let now = Instant::now();
+        let now = instant();
         self.beats(view, screen)
             .filter(|due| *due <= now)?;
         self.beat = (self.beat.0 + 1, now);
@@ -1130,7 +1131,7 @@ impl Told {
     /// Shows how far it is by now, if it is time to.
     pub(crate) fn tick(&mut self) {
         if let Told::Doing(progress) = self {
-            progress.tick(Instant::now());
+            progress.tick(instant());
         }
     }
 
@@ -1147,7 +1148,7 @@ impl Progress {
     /// That the server took the question under `ticket` `secs` seconds ago,
     /// and is on `step` of it.
     pub(crate) fn new(ticket: Hash, (secs, step): (u64, String)) -> Self {
-        let now = Instant::now();
+        let now = instant();
         Progress {
             since: now
                 .checked_sub(Duration::from_secs(secs))

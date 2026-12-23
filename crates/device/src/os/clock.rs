@@ -11,10 +11,13 @@ use stepanova_core::version::Stamp;
 use tz::DateTime;
 use tz::TimeZone;
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 use std::time::Duration;
+use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -31,6 +34,12 @@ const MONTHS: [&str; 12] = [
 static ZONE: LazyLock<RwLock<TimeZone>> = LazyLock::new(|| {
     RwLock::new(TimeZone::local().unwrap_or_else(|_| TimeZone::utc()))
 });
+
+#[cfg(test)]
+thread_local! {
+    /// How much time a test has had pass at once.
+    static PASSED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
 
 /* API STRUCTURES */
 
@@ -83,6 +92,20 @@ pub(crate) fn stamp() -> Stamp {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     Stamp(since.as_millis() as i64)
+}
+
+/// This moment, as whatever waits on the app's thread has it.
+pub(crate) fn instant() -> Instant {
+    #[cfg(test)]
+    return Instant::now() + PASSED.get();
+    #[cfg(not(test))]
+    Instant::now()
+}
+
+/// Has `time` pass at once, for whatever waits on this thread.
+#[cfg(test)]
+pub(crate) fn pass(time: Duration) {
+    PASSED.set(PASSED.get() + time);
 }
 
 /// The local time now.

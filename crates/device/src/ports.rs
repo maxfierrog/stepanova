@@ -123,6 +123,10 @@ pub(crate) enum Report {
     Erase(Point),
     /// The eraser left the page.
     Erased,
+    /// The pen, down to put something on the page, is here.
+    Place(Point),
+    /// It lifted, where it last was.
+    Placed,
     /// The pen tapped chrome here.
     Tap(Point),
     /// The page worker rendered a page.
@@ -281,6 +285,13 @@ pub(crate) struct Arrival {
     pub(crate) link: Link,
     pub(crate) from: DocID,
     pub(crate) root: Root,
+}
+
+/// A document opened lately: how it looks, small, if it was drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Visit {
+    pub(crate) mini: Option<Picture>,
+    pub(crate) doc: DocID,
 }
 
 /// The app's channels to the screen and the store.

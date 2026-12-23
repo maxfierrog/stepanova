@@ -221,6 +221,27 @@ const PASTE: &[&str] = &[
     "M13 9V6H21V9",
     "M12 17H22M12 22H19",
 ];
+/// A box as it is.
+const NATURAL: &[&str] = &["M9 10H27V26H9Z"];
+/// A box being drawn from one corner to the other.
+const FITTED: &[&str] = &[
+    "M7 13V7H13M19 7H23M29 15V11M7 19V23M29 23V29H23M17 29H13",
+    "M12 12L23 23M23 15V23H15",
+];
+/// A page with an arrow to the left through it.
+const BACK: &[&str] = &[
+    "M13 11V8C13 6.89543 13.8954 6 15 6H23L29 12V26C29 27.1046 28.1046 28 \
+     27 28H15C13.8954 28 13 27.1046 13 26V23",
+    "M23 6V12H29",
+    "M22 17H5M10 12L5 17L10 22",
+];
+/// A page over the edges of others.
+const PILE: &[&str] = &[
+    "M14 5H22L28 11V23C28 24.1046 27.1046 25 26 25H14C12.8954 25 12 24.1046 \
+     12 23V7C12 5.89543 12.8954 5 14 5Z",
+    "M22 5V11H28",
+    "M7 10V26C7 28.2091 8.79086 30 11 30H22",
+];
 const VERSION: &[&str] = &[
     "M3 17H11M23 17H31",
     "M23 17C23 20.3137 20.3137 23 17 23C13.6863 23 11 20.3137 11 17C11 \
@@ -447,6 +468,14 @@ pub(crate) enum Icon {
     Search,
     /// A clock turning back, for a recent search.
     Recent,
+    /// A box being drawn, for what is pasted to take its size.
+    Fitted,
+    /// A box, for what is pasted to keep its own size.
+    Natural,
+    /// A page over others: the recent documents.
+    Pile,
+    /// A page with an arrow back: the previous document.
+    Back,
     /// A frame with a plus, for saving as a section.
     Section,
     /// A node on a line: the document's versions.
@@ -670,6 +699,10 @@ impl Icon {
             Icon::Lasso => LASSO,
             Icon::Rect => RECT,
             Icon::Paste => PASTE,
+            Icon::Natural => NATURAL,
+            Icon::Fitted => FITTED,
+            Icon::Pile => PILE,
+            Icon::Back => BACK,
             Icon::Backlink => BACKLINK,
             Icon::Forward => FORWARD,
             Icon::Linked => LINKED,
@@ -768,6 +801,10 @@ mod test {
             Icon::Lasso,
             Icon::Rect,
             Icon::Paste,
+            Icon::Natural,
+            Icon::Fitted,
+            Icon::Pile,
+            Icon::Back,
             Icon::Backlink,
             Icon::Forward,
             Icon::Linked,

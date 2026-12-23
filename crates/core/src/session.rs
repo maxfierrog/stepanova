@@ -2,12 +2,13 @@
 //!
 //! A conversation with the agent, as a document: a column of turns. A turn
 //! is the user's, written like a page, or the agent's reply. The user's
-//! turn is open while it is being written; a cutoff drawn across it cuts
-//! it, keeping what is above the line as the question, with the model
-//! parameters to ask with; sending it makes it pending, under a ticket and
-//! naming the version it was sent from; the answer seals it, with the
-//! context the agent saw, and is added below as a reply turn holding the
-//! reply's rich text. What each stage of a turn may hold, which moves
+//! turn is open while it is being written. Asking it cuts it a little under
+//! its writing, with the model parameters to ask with; a cutoff drawn
+//! across it first takes away what is below. Sending it makes it pending,
+//! under a ticket and naming the version it was sent from; the answer seals
+//! it, with the context the agent saw, and is added below as a reply turn
+//! holding the reply's rich text; without one it is open to writing again.
+//! What each stage of a turn may hold, which moves
 //! between stages there are, and the edits that make them, are decided
 //! here; a document enforces them.
 
@@ -79,7 +80,8 @@ pub enum Stage {
         /// Its cutoff.
         cut: Cut,
     },
-    /// Cut, ready to send.
+    /// Cut, ready to send; it may still be written in, and is cut anew when
+    /// it is sent.
     Cut(Cut),
     /// Being written.
     Open,
@@ -119,8 +121,8 @@ pub struct Session {
     pub width: Sp,
 }
 
-/// A cutoff: the line drawn across a turn, in its space, and the model
-/// parameters it asks with.
+/// A cutoff: the line across a turn, in its space, under what it asks, and
+/// the model parameters it asks with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cut {
     /// The line, left to right.
@@ -236,20 +238,10 @@ impl Turn {
     }
 
     /// Whether it may take `kid` at index `at`: what it holds, while it
-    /// may still change, placed at `place`. A reply takes highlights at any
-    /// time; a question takes ink and portals only while it is written or
-    /// cut, and once cut none lying wholly below its cut, which its question
-    /// would not ask.
-    pub fn accepts(&self, at: usize, kid: &Body, place: Place) -> bool {
-        let under = match self {
-            Turn::Ask(Stage::Cut(cut)) => {
-                let corners = corners(kid, place);
-                let below = |point: &Point| below(&cut.line, *point);
-                !corners.is_empty() && corners.iter().all(below)
-            },
-            Turn::Ask(_) | Turn::Reply { .. } => false,
-        };
-        !self.frozen() && !under && self.holds(at, kid)
+    /// may still change. A reply takes highlights at any time; a question
+    /// takes ink and portals only until it is sent.
+    pub fn accepts(&self, at: usize, kid: &Body) -> bool {
+        !self.frozen() && self.holds(at, kid)
     }
 
     /// Whether it may hold `kid` at index `at`, at any stage: a reply holds
@@ -347,35 +339,29 @@ impl Params {
     }
 }
 
-/// The edit that cuts turn `turn` of `doc` along `line`, in the turn's
-/// space, to ask with `params`: it removes every glyph lying wholly below
-/// the line and sets the turn cut, replacing any cut it had. Nothing unless
-/// the turn is a question still being written or cut, and the line has two
-/// points.
+/// The edit that has turn `turn` of `doc` ask what it holds above `line`,
+/// in the turn's space, with `params`: it removes every glyph lying wholly
+/// below the line, and cuts the turn under the rest as [`close`] does.
+/// Nothing unless the turn is a question not sent yet, the line has two
+/// points, and something is left.
 pub fn cutoff(
     doc: &Doc,
     turn: GlyphID,
     line: &[Point],
     params: Params,
 ) -> Option<Edit> {
-    let open = matches!(
-        doc.turn(turn),
-        Some(Turn::Ask(Stage::Open | Stage::Cut(_)))
-    );
-    if !open || line.len() < 2 {
+    if line.len() < 2 {
         return None;
     }
-    let cut = Cut {
-        line: line.to_vec(),
-        params,
-    };
-    let removed = doc
+    let (below, kept): (Vec<GlyphID>, Vec<GlyphID>) = doc
         .kids(turn)
         .iter()
-        .filter(|kid| beneath(doc, **kid, line))
-        .map(|id| Edit::Remove { id: *id });
-    let set = set(turn, Turn::Ask(Stage::Cut(cut)));
-    Some(Edit::Batch(removed.chain([set]).collect()))
+        .partition(|kid| beneath(doc, **kid, line));
+    let removed = below
+        .into_iter()
+        .map(|id| Edit::Remove { id });
+    let cut = under(doc, turn, &kept, params)?;
+    Some(Edit::Batch(removed.chain([cut]).collect()))
 }
 
 /// The ticket an answer to turn `turn` of session `session` comes under,
@@ -422,63 +408,41 @@ pub fn asking(doc: &Doc) -> Option<Params> {
     }
 }
 
-/// The edit that cuts the last turn of `doc`, being written, a little under
-/// its lowest writing (a fiftieth of its width), to ask with `params`, as
-/// sending a question no cutoff was drawn across does: it asks all of it.
-/// Nothing unless the last turn is open and holds writing.
+/// The edit that has the last turn of `doc` ask all it holds, with
+/// `params`: cut a little under its lowest writing, whatever cut it had.
+/// Nothing unless the last turn is a question not sent yet that holds
+/// writing.
 pub fn close(doc: &Doc, params: Params) -> Option<Edit> {
-    let (turn, Turn::Ask(Stage::Open)) = last(doc)? else {
-        return None;
-    };
-    let line = closing(doc, turn)?;
-    cutoff(doc, turn, &line, params)
+    let (turn, _) = last(doc)?;
+    under(doc, turn, doc.kids(turn), params)
 }
 
-/// The edit that opens the last turn of `doc` to writing again if it is
-/// cut as [`close`] cut it, as when a question so cut could not be sent;
-/// nothing otherwise.
-pub fn reopen(doc: &Doc) -> Option<Edit> {
-    let (turn, Turn::Ask(Stage::Cut(cut))) = last(doc)? else {
+/// The edit that cuts turn `turn` of `doc`, a question not sent yet, across
+/// the session, a fiftieth of its width under the lowest writing of `kept`,
+/// to ask with `params`; nothing if none of them is writing.
+fn under(
+    doc: &Doc,
+    turn: GlyphID,
+    kept: &[GlyphID],
+    params: Params,
+) -> Option<Edit> {
+    let Turn::Ask(Stage::Open | Stage::Cut(_)) = doc.turn(turn)? else {
         return None;
     };
-    let closed = closing(doc, turn)? == cut.line[..];
-    closed.then(|| set(turn, Turn::Ask(Stage::Open)))
-}
-
-/// The line [`close`] cuts turn `turn` of `doc` with: across the session,
-/// a fiftieth of its width under the turn's lowest writing; nothing if the
-/// turn holds no writing.
-fn closing(doc: &Doc, turn: GlyphID) -> Option<[Point; 2]> {
-    let Some(Body::Session(Session { width })) = doc.body(GlyphID::ROOT) else {
+    let Body::Session(Session { width }) = *doc.body(GlyphID::ROOT)? else {
         return None;
     };
-    let lowest = doc
-        .kids(turn)
+    let lowest = kept
         .iter()
         .flat_map(|kid| points(doc, *kid))
         .map(|point| point.y)
         .max()?;
-    let under = lowest + Sp(width.0 / 50);
-    Some([
-        Point::new(Sp(0), under),
-        Point::new(*width, under),
-    ])
-}
-
-/// The edit that has the last turn of `doc`, cut, ask with `params`
-/// instead, as chosen since its cut was drawn; nothing unless it is cut
-/// with other parameters. A question is sent with its cut's parameters,
-/// which the version it is sent from must hold: retune it first.
-pub fn retune(doc: &Doc, params: Params) -> Option<Edit> {
-    let (turn, Turn::Ask(Stage::Cut(cut))) = last(doc)? else {
-        return None;
-    };
+    let y = lowest + Sp(width.0 / 50);
     let cut = Cut {
-        line: cut.line.clone(),
+        line: vec![Point::new(Sp(0), y), Point::new(width, y)],
         params,
     };
-    let changed = Turn::Ask(Stage::Cut(cut));
-    (doc.turn(turn) != Some(&changed)).then(|| set(turn, changed))
+    Some(set(turn, Turn::Ask(Stage::Cut(cut))))
 }
 
 /// The question the last turn of session `doc`, whose id is `session`,
@@ -510,8 +474,7 @@ pub fn send(
 }
 
 /// The question the last turn of `doc` waits on, taken back: its ticket,
-/// and the edit returning the turn to its cutoff, or, if it was sent with
-/// none, to being written.
+/// and the edit returning the turn to being written.
 pub fn withdraw(doc: &Doc) -> Option<(Hash, Edit)> {
     let (turn, Turn::Ask(Stage::Pending { ticket, .. })) = last(doc)? else {
         return None;
@@ -538,8 +501,8 @@ pub fn count(doc: &Doc) -> Option<u32> {
 
 /// What ends question `asked` of `doc` once its job ended with `answer`,
 /// or with none, as when it failed or was taken back: the answer placed
-/// under it; or the turn returned to its cutoff, or to being written if it
-/// was sent with none, unless it waits on another ticket by then.
+/// under it; or the turn returned to being written, unless it waits on
+/// another ticket by then.
 pub fn settle(
     doc: &Doc,
     asked: &Asked,
@@ -573,19 +536,17 @@ pub fn asked(session: DocID, id: GlyphID, turn: &Turn) -> Option<Asked> {
     })
 }
 
-/// The edit that takes turn `turn` of `doc` back from the agent: cut as it
-/// was, if a cutoff was drawn across it, or else, as [`close`] cut it to
-/// send it, open to writing again; nothing unless it is pending.
+/// The edit that takes turn `turn` of `doc` back from the agent: by way of
+/// its cut, open to writing again; nothing unless it is pending.
 fn cancel(doc: &Doc, turn: GlyphID) -> Option<Edit> {
     let Some(Turn::Ask(Stage::Pending { cut, .. })) = doc.turn(turn) else {
         return None;
     };
-    let back = set(turn, Turn::Ask(Stage::Cut(cut.clone())));
-    let closed = closing(doc, turn).is_some_and(|line| cut.line == line);
-    Some(match closed {
-        true => Edit::Batch(vec![back, set(turn, Turn::Ask(Stage::Open))]),
-        false => back,
-    })
+    let back = Turn::Ask(Stage::Cut(cut.clone()));
+    Some(Edit::Batch(vec![
+        set(turn, back),
+        set(turn, Turn::open()),
+    ]))
 }
 
 /// The edit that puts `answer`, which came under `ticket`, into `doc`: it
@@ -794,20 +755,12 @@ pub fn points(doc: &Doc, id: GlyphID) -> Vec<Point> {
     let place = doc
         .place(id)
         .unwrap_or(Place::IDENTITY);
-    doc.body(id)
-        .map(|body| corners(body, place))
-        .unwrap_or_default()
-}
-
-/// The points that bound `body` placed at `place`: a stroke's spots, or a
-/// portal's frame's corners; none for anything else.
-pub fn corners(body: &Body, place: Place) -> Vec<Point> {
-    match body {
-        Body::Stroke(stroke) => stroke
+    match doc.body(id) {
+        Some(Body::Stroke(stroke)) => stroke
             .spots()
             .map(|spot| spot.at)
             .collect(),
-        Body::Portal(portal) => portal
+        Some(Body::Portal(portal)) => portal
             .frame()
             .map(|frame| {
                 let (min, max) = (frame.min, frame.max);
@@ -849,12 +802,12 @@ fn below(line: &[Point], point: Point) -> bool {
         return point.y.0 > y;
     }
     line.windows(2)
-        .all(|pair| under(pair[0], pair[1], point))
+        .all(|pair| clears(pair[0], pair[1], point))
 }
 
 /// Whether `point` is strictly below the segment from `a` to `b`, or the
 /// segment is not over its x.
-fn under(a: Point, b: Point, point: Point) -> bool {
+fn clears(a: Point, b: Point, point: Point) -> bool {
     let (x, y) = (i128::from(point.x.0), i128::from(point.y.0));
     let (x0, y0, x1, y1) = (
         i128::from(a.x.0),
@@ -1048,7 +1001,7 @@ mod test {
     }
 
     #[test]
-    fn a_cut_question_takes_no_ink_below_its_cut_and_an_uncut_one_closes() {
+    fn a_question_closes_under_its_writing_and_is_written_in_again() {
         let width = Sp(1_000);
         let mut doc = new(width);
         let insert = |id, body, at| Edit::Insert {
@@ -1074,15 +1027,6 @@ mod test {
                 .all(|point| point.y > Sp(80))
         );
         let written = Some(&Turn::open());
-        let mut unsent = doc.clone();
-        unsent
-            .apply(&reopen(&doc).unwrap())
-            .unwrap();
-        assert_eq!(
-            unsent.turn(GlyphID(1)),
-            written,
-            "not sent, written"
-        );
         let mut sent = doc.clone();
         let session = DocID::new([1; 16]);
         let (asked, sending) = send(&sent, session, Hash::of(b"v"), 3).unwrap();
@@ -1104,19 +1048,17 @@ mod test {
             "failed, likewise"
         );
         let below = insert(4, ink_from((0, 200), (90, 210)), 2);
-        assert!(doc.apply(&below).is_err(), "wholly below the cut");
-        let across = insert(5, ink_from((0, 40), (90, 200)), 2);
-        assert!(doc.apply(&across).is_ok(), "reaching above it");
+        assert!(doc.apply(&below).is_ok(), "the cut is no barrier");
     }
 
     #[test]
-    fn a_refused_batch_puts_back_ink_lying_below_an_older_cut() {
+    fn an_older_sessions_cut_above_other_writing_moves_under_all_of_it() {
         let line = vec![point(0, 100), point(1000, 100)];
-        let cut = Cut {
+        let older = Cut {
             params: cut().params,
             line,
         };
-        let turn = Body::Turn(Box::new(Turn::Ask(Stage::Cut(cut))));
+        let turn = Body::Turn(Box::new(Turn::Ask(Stage::Cut(older))));
         let old = Tree {
             kids: vec![Tree {
                 kids: vec![
@@ -1128,26 +1070,19 @@ mod test {
             ..new(Sp(1_000)).tree()
         };
         let mut doc = Doc::from(old, 4).expect("loads as written");
-        let before = doc.tree();
-        let restack = Edit::Batch(vec![
-            Edit::Remove { id: GlyphID(3) },
-            Edit::Insert {
-                tree: Tree::leaf(GlyphID(3), ink_from((0, 200), (90, 230))),
-                parent: GlyphID(1),
-                at: 0,
-            },
-        ]);
-        assert!(doc.apply(&restack).is_err());
-        assert_eq!(doc.tree(), before, "put back as it was");
-        let lifted = Edit::Batch(vec![
-            Edit::Set {
-                body: ink_from((0, 20), (90, 50)),
-                id: GlyphID(3),
-            },
-            Edit::Remove { id: GlyphID(9) },
-        ]);
-        assert!(doc.apply(&lifted).is_err());
-        assert_eq!(doc.tree(), before, "set back as it was");
+        let edit = close(&doc, Params::default()).expect("asks");
+        doc.apply(&edit).unwrap();
+        let Some(Turn::Ask(Stage::Cut(cut))) = doc.turn(GlyphID(1)) else {
+            panic!("cut");
+        };
+        assert_eq!(cut.params, Params::default(), "as it is sent now");
+        assert!(
+            !beneath(&doc, GlyphID(3), &cut.line),
+            "all it holds"
+        );
+        let line = [point(0, -1), point(1000, -1)];
+        let nothing = cutoff(&doc, GlyphID(1), &line, cut.params);
+        assert_eq!(nothing, None, "nothing left to ask");
     }
 
     #[test]
@@ -1187,22 +1122,17 @@ mod test {
         let session = DocID::new([1; 16]);
         let version = Hash::of(b"v");
         let params = cut().params;
-        assert_eq!(
-            retune(&doc, params),
-            None,
-            "cut with these already"
-        );
         let strongest = Params {
             tier: Tier::Strongest,
             ..params
         };
-        let retuning = retune(&doc, strongest).unwrap();
-        doc.apply(&retuning).unwrap();
+        let closing = close(&doc, strongest).unwrap();
+        doc.apply(&closing).unwrap();
         let (first, sending) = send(&doc, session, version, 7).unwrap();
         let Some(Turn::Ask(Stage::Cut(cut))) = doc.turn(GlyphID(1)) else {
             panic!("cut");
         };
-        assert_eq!(cut.params, strongest, "sent as retuned");
+        assert_eq!(cut.params, strongest, "cut anew to ask harder");
         assert_eq!(
             first.ticket,
             ticket(session, &version, GlyphID(1), 7)
@@ -1217,6 +1147,12 @@ mod test {
         let (taken, withdrawing) = withdraw(&doc).unwrap();
         assert_eq!(taken, first.ticket);
         doc.apply(&withdrawing).unwrap();
+        assert!(
+            send(&doc, session, version, 9).is_none(),
+            "cut before it is sent"
+        );
+        let closing = close(&doc, params).unwrap();
+        doc.apply(&closing).unwrap();
         let (again, sending) = send(&doc, session, version, 9).unwrap();
         assert_ne!(
             again.ticket, first.ticket,

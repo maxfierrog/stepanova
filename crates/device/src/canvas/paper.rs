@@ -15,10 +15,14 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::meta::Last;
+use stepanova_core::profile::Size;
 use stepanova_core::session::Turn;
 
+use crate::canvas::focus::Focus;
+use crate::canvas::focus::roam;
 use crate::canvas::layout::Layout;
 use crate::canvas::note::Note;
+use crate::canvas::panels::Paging;
 use crate::canvas::preview;
 use crate::canvas::preview::cover;
 use crate::canvas::preview::preview;
@@ -30,7 +34,6 @@ use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::paint::Strip;
 use crate::ui::scene::Picture;
-use crate::ui::viewport::FULL;
 use crate::ui::viewport::Viewport;
 
 /* ENUMERATIONS */
@@ -51,10 +54,10 @@ pub(crate) enum Paper {
 
 impl Paper {
     /// `doc` as the kind of paper its root says it is: a book, opened
-    /// through `ports`, if it is a PDF; a session, its turns arranged; or a
-    /// note. Nothing if its book cannot be opened, or its root is not a
-    /// document's.
-    pub(crate) fn of(doc: &Doc, ports: &Ports) -> Option<Paper> {
+    /// through `ports`, if it is a PDF; a session, its turns arranged and
+    /// its answers' text of `size`; or a note. Nothing if its book cannot be
+    /// opened, or its root is not a document's.
+    pub(crate) fn of(doc: &Doc, size: Size, ports: &Ports) -> Option<Paper> {
         match doc.body(GlyphID::ROOT)? {
             Body::Pdf(pdf) => {
                 let book = ports.book(pdf.media)?;
@@ -62,7 +65,7 @@ impl Paper {
             },
             Body::Session(_) => Some(Paper::Session(Turns::new(
                 doc,
-                None,
+                (size, None),
                 &Heard::new(),
             )?)),
             Body::Canvas => Some(Paper::Note),
@@ -85,7 +88,8 @@ impl Paper {
     pub(crate) fn again(&self, doc: &Doc) -> Option<Paper> {
         match self {
             Paper::Session(turns) => {
-                let again = Turns::new(doc, Some(turns), &Heard::new())?;
+                let before = (turns.size(), Some(turns));
+                let again = Turns::new(doc, before, &Heard::new())?;
                 Some(Paper::Session(again))
             },
             Paper::Book(_) | Paper::Note => None,
@@ -187,10 +191,7 @@ impl Paper {
         let view = note.view();
         match self {
             Paper::Book(reading) => {
-                let page = reading
-                    .last(&view)
-                    .page
-                    .unwrap_or(0) as usize;
+                let page = reading.current(&view);
                 cover(reading.pages().book(), note.doc(), page)
             },
             Paper::Session(turns) => preview::session(turns, note, wide),
@@ -223,45 +224,104 @@ impl Paper {
         }
     }
 
-    /// The zoom that one of what is `at` a point of the document stops at,
-    /// on a screen `width` across: where the page there fills it in a book,
-    /// where a session opens, and a note's own scale.
-    pub(crate) fn stop(&self, at: geom::Point, width: i32) -> u32 {
-        match self {
-            Paper::Session(turns) => turns.fit(width).zoom(),
-            Paper::Book(reading) => reading.stop(reading.layout().page(at)),
-            Paper::Note => FULL,
+    /// The view of `note`, on this paper, after fingers moved from `from`
+    /// to `to` over its view on a screen `wide` across, and whether a zoom
+    /// stopped there.
+    pub(crate) fn pinch(
+        &self,
+        note: &Note,
+        (from, to): ([Point; 2], [Point; 2]),
+        wide: i32,
+    ) -> (Viewport, bool) {
+        let view = note.view();
+        match self.focus() {
+            Some((focus, layout)) => focus.pinch(layout, &view, (from, to)),
+            None => roam(&view, (from, to), wide, note.room()),
         }
     }
 
-    /// The view after a pinch over `view` from `from` to `to`, a zoom
-    /// stopping at `stop`.
-    pub(crate) fn pinch(
+    /// Takes that the person moved the view to `view`. Returns it as the
+    /// document is seen from there.
+    pub(crate) fn begin(&mut self, view: Viewport) -> Viewport {
+        match self.focus_mut() {
+            Some((focus, layout)) => focus.begin(layout, view),
+            None => view,
+        }
+    }
+
+    /// The view on a screen now `wide` across of what `view` showed: a book
+    /// or a session, whose frames have a width, as [`Focus::widen`] has it,
+    /// and a note at the scale it is written at.
+    pub(crate) fn widen(&mut self, view: Viewport, wide: i32) -> Viewport {
+        match self {
+            Paper::Book(reading) => reading.widen(view, wide),
+            Paper::Session(turns) => {
+                let (focus, layout) = turns.focus_mut();
+                focus.widen(layout, view, wide)
+            },
+            Paper::Note => view,
+        }
+    }
+
+    /// The page or the turn in focus at `view`, from 1, and how many there
+    /// are, unless it is a note.
+    pub(crate) fn paging(&self, view: &Viewport) -> Option<(usize, usize)> {
+        let (focus, layout) = self.focus()?;
+        Some((focus.current(layout, view) + 1, layout.len()))
+    }
+
+    /// The view a paging item goes to from `view`, if that is its way.
+    pub(crate) fn turn(
         &self,
         view: &Viewport,
-        (from, to): ([Point; 2], [Point; 2]),
-        stop: u32,
-    ) -> Viewport {
-        match self {
-            Paper::Session(_) | Paper::Note => view.pinch(from, to, stop),
-            Paper::Book(reading) => reading.pinch(view, (from, to), stop),
+        turn: Paging,
+    ) -> Option<Viewport> {
+        let (focus, layout) = self.focus()?;
+        focus.turn(layout, view, turn)
+    }
+
+    /// The screen `view` shows, to come back to: kept relative to the page
+    /// or the turn in focus, or to a note's origin.
+    pub(crate) fn last(&self, view: &Viewport) -> Last {
+        match self.focus() {
+            Some((focus, layout)) => focus.last(layout, view),
+            None => view.last(None, geom::Point::default()),
         }
     }
 
     /// Where it opens on a `width` pixel screen: at `last`, a screen left
-    /// before, if given; otherwise a book with its first page as wide as
-    /// the screen, a session with its turns fitted beside its panels, and a
-    /// note at its origin.
+    /// before, if given; otherwise at the top, a book's first page or a
+    /// session's first turn as wide as the screen, as a note is.
     pub(crate) fn start(&mut self, last: Option<Last>, width: i32) -> Viewport {
         let origin = geom::Point::default();
         match (self, last) {
-            (Paper::Session(_) | Paper::Note, Some(last)) => {
-                Viewport::from(last, origin)
+            (Paper::Session(turns), Some(last)) => {
+                let (focus, layout) = turns.focus_mut();
+                focus.resume(layout, last, width)
             },
-            (Paper::Book(reading), Some(last)) => reading.resume(last, width),
             (Paper::Session(turns), None) => turns.fit(width),
+            (Paper::Book(reading), Some(last)) => reading.resume(last, width),
             (Paper::Book(reading), None) => reading.fit(width),
+            (Paper::Note, Some(last)) => Viewport::from(last, origin),
             (Paper::Note, None) => Viewport::default(),
+        }
+    }
+
+    /// Where the person is in it, and where its frames sit, if it has any.
+    fn focus(&self) -> Option<(&Focus, &Layout)> {
+        match self {
+            Paper::Book(reading) => Some(reading.focus()),
+            Paper::Session(turns) => Some(turns.focus()),
+            Paper::Note => None,
+        }
+    }
+
+    /// The same, to change where they are.
+    fn focus_mut(&mut self) -> Option<(&mut Focus, &Layout)> {
+        match self {
+            Paper::Book(reading) => Some(reading.focus_mut()),
+            Paper::Session(turns) => Some(turns.focus_mut()),
+            Paper::Note => None,
         }
     }
 }
@@ -280,7 +340,7 @@ mod test {
         let session = blank();
         let note = Doc::new(Body::Canvas);
         let stray = Doc::new(Body::Snap);
-        let of = |doc: &Doc| Paper::of(doc, &ports);
+        let of = |doc: &Doc| Paper::of(doc, Size::Medium, &ports);
         assert!(matches!(of(&session), Some(Paper::Session(_))));
         assert!(matches!(of(&note), Some(Paper::Note)));
         assert!(of(&stray).is_none(), "a root no document has");

@@ -53,6 +53,8 @@ pub(crate) const INSET: (i32, i32) = (12, 10);
 
 /// The size of a buffer entry's miniature.
 pub(crate) const MINI: (i32, i32) = (42, 36);
+/// The picture of a recent document, a page of the screen's shape.
+pub(crate) const COVER: (i32, i32) = (41, 54);
 
 /// The size of a link's tab without a count.
 pub(crate) const LINK: (i32, i32) = (54, 46);
@@ -1079,6 +1081,25 @@ pub(crate) fn entry<I>(
         };
         scene.push(id, Area::sized(x + 39, y + 5, 15, 15), look);
     }
+    scene.target(id, area);
+}
+
+/// A recent document in a tool panel: its page `mini`, or a blank one.
+pub(crate) fn cover<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    mini: Option<&Picture>,
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let left = (ITEM as i32 - COVER.0) / 2;
+    let page = Area::sized(x + left, y + 2, COVER.0, COVER.1);
+    if let Some(mini) = mini {
+        scene.push(id, page, Look::Image(mini.clone()));
+    }
+    scene.push(id, page, ring(LINE_STRONG, 1.0, 0.0));
     scene.target(id, area);
 }
 

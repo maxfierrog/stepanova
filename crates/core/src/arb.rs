@@ -65,6 +65,7 @@ use crate::profile::Preset;
 use crate::profile::Profile;
 use crate::profile::STEPS;
 use crate::profile::Settings;
+use crate::profile::Size;
 use crate::richtext::Block;
 use crate::richtext::Inline;
 use crate::session::Cut;
@@ -421,6 +422,8 @@ fn profile() -> impl Strategy<Value = Profile> {
     let lamp = (any::<bool>(), 1..=STEPS, any::<bool>())
         .prop_map(|(boost, step, on)| Lamp { boost, step, on });
     let cut = (1..40u32, any::<bool>(), 0..1000u16);
+    let sizes = [Size::Medium, Size::Small, Size::Large];
+    let read = (0..3usize, any::<u16>()).prop_map(move |(n, k)| (sizes[n], k));
     let zone = (
         ".{0,12}",
         any::<bool>(),
@@ -428,6 +431,7 @@ fn profile() -> impl Strategy<Value = Profile> {
         lamp,
         vec(cut, 0..6),
         any::<u16>(),
+        read,
     );
     (
         open(),
@@ -445,6 +449,7 @@ fn profile() -> impl Strategy<Value = Profile> {
                     thumbs,
                     open,
                     locked: zone.2,
+                    answers: zone.6.0,
                     idle: zone.5,
                     roams: zone.1,
                     lamp: zone.3,
@@ -453,6 +458,7 @@ fn profile() -> impl Strategy<Value = Profile> {
                     hand,
                 },
                 pages: pages(&zone.4),
+                knows: zone.6.1,
                 zone: zone.0,
                 presets: made.0,
                 layouts: made.1,

@@ -21,8 +21,12 @@ const STEADY: f64 = 0.15;
 /// And as a share of how far they go together, which a hand that moves the
 /// page a long way spreads them by too.
 const DRIFT: f64 = 0.5;
-/// How near a zoom comes to the one to stop at, as a share of it, and
-/// stops there.
+/// How far past that they go, as a natural logarithm, before the page is
+/// drawn as much closer as they spread: until then it is less, from nothing
+/// at all, so that no zoom is out of reach.
+const EASE: f64 = 0.28;
+/// How near a zoom comes to the one to stop at, as a natural logarithm, and
+/// stops there: as near from either side.
 const CATCH: f64 = 0.08;
 /// How many times further one way than the other the page goes to go
 /// straight.
@@ -214,25 +218,23 @@ impl Viewport {
 
     /// The view after two fingers moved from `from` to `to`, or one, from
     /// and to where both are. It zooms only if they plainly spread or
-    /// closed, and settles on the zoom `stop` near it; otherwise the page
-    /// goes along with them. Drawing no closer, it goes where they do.
-    /// Drawing closer, what will fill the screen does, as the marks round
-    /// it show: the document point they end at goes where they began.
+    /// closed, and settles on the nearest of the zooms `stops`, if one is
+    /// near; otherwise the page goes along with them. Drawing no closer, it
+    /// goes where they do. Drawing closer, what will fill the screen does,
+    /// as the marks round it show: the document point they end at goes where
+    /// they began.
     pub(crate) fn pinch(
         self,
         from: [Point; 2],
         to: [Point; 2],
-        stop: u32,
+        stops: &[u32],
     ) -> Self {
         let (a, b) = (middle(from), middle(to));
-        let (was, is) = (spread(from), spread(to));
-        let change = (is - was).abs();
-        let zooms = change > STEADY * was && change > DRIFT * a.gap(b);
-        if !zooms {
+        let Some(ratio) = drawn(from, to) else {
             let (dx, dy) = straight(a.x - b.x, a.y - b.y);
             return self.shift(dx, dy);
-        }
-        let zoom = self.scaled(is / was.max(1.0), stop);
+        };
+        let zoom = self.scaled(ratio, stops);
         match zoom > self.zoom {
             true => self.held(b, a, zoom),
             false => self.held(a, b, zoom),
@@ -244,7 +246,7 @@ impl Viewport {
     pub(crate) fn across(self, from: i32, to: i32) -> Self {
         let ratio = f64::from(to) / f64::from(from.max(1));
         let middle = |wide| Point::new(wide / 2, 0);
-        self.held(middle(from), middle(to), self.scaled(ratio, 0))
+        self.held(middle(from), middle(to), self.scaled(ratio, &[]))
     }
 
     /// The view at `zoom` with the same point at the middle of the top of a
@@ -258,12 +260,22 @@ impl Viewport {
 /* Utilities for Viewport */
 
 impl Viewport {
-    /// The zoom `ratio` times this one, or `stop` if that is near.
-    fn scaled(&self, ratio: f64, stop: u32) -> u32 {
+    /// The zoom `ratio` times this one, or the nearest of `stops` if it is
+    /// near.
+    fn scaled(&self, ratio: f64, stops: &[u32]) -> u32 {
         let zoom = f64::from(self.zoom) * ratio;
-        let near = (zoom - f64::from(stop)).abs() < CATCH * f64::from(stop);
-        let zoom = if near { stop } else { zoom.round() as u32 };
-        zoom.clamp(ZOOM.0, ZOOM.1)
+        let off = |stop: u32| {
+            (zoom / f64::from(stop.max(1)))
+                .ln()
+                .abs()
+        };
+        stops
+            .iter()
+            .copied()
+            .filter(|stop| off(*stop) < CATCH)
+            .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+            .unwrap_or(zoom.round() as u32)
+            .clamp(ZOOM.0, ZOOM.1)
     }
 
     /// The view at `zoom` that has at `at` the document point this one has
@@ -291,6 +303,23 @@ fn straight(dx: i32, dy: i32) -> (i32, i32) {
         (x, y) if x > STRAIGHT * y => (dx, 0),
         _ => (dx, dy),
     }
+}
+
+/// How many times closer fingers that went from `from` to `to` draw the
+/// page: nothing if they spread or closed no more than a hand that only
+/// moves it does, and past that little by little, up to as much as they
+/// spread.
+fn drawn(from: [Point; 2], to: [Point; 2]) -> Option<f64> {
+    let (was, is) = (spread(from).max(1.0), spread(to).max(1.0));
+    let along = middle(from).gap(middle(to));
+    let still = (1.0 + STEADY.max(DRIFT * along / was)).ln();
+    let ratio = (is / was).ln();
+    let past = ratio.abs() - still;
+    let eased = match past < EASE {
+        true => past * (still + EASE) / EASE,
+        false => ratio.abs(),
+    };
+    (past > 0.0).then(|| (eased * ratio.signum()).exp())
 }
 
 fn spread(pair: [Point; 2]) -> f64 {
@@ -322,7 +351,7 @@ mod test {
         let view = Viewport::default().pinch(
             [Point::new(0, 0), Point::new(100, 0)],
             [Point::new(37, 41), Point::new(183, 41)],
-            FULL,
+            &[FULL],
         );
         (-20..20).for_each(|n| {
             let at = geom::Point::new(Sp(n * 123_457), Sp(n * -98_765));
@@ -349,7 +378,7 @@ mod test {
             Viewport::default().pinch(
                 [Point::new(0, 0), Point::new(100, 0)],
                 [Point::new(50, 300), Point::new(350, 300)],
-                FULL,
+                &[FULL],
             ),
         ];
         views.iter().for_each(|view| {
@@ -365,12 +394,12 @@ mod test {
         let view = Viewport::default();
         let from = [Point::new(100, 100), Point::new(300, 100)];
         let to = [Point::new(150, 400), Point::new(352, 400)];
-        let moved = view.pinch(from, to, FULL);
+        let moved = view.pinch(from, to, &[FULL]);
         assert_eq!(moved.zoom, FULL);
         let anchor = view.sp(Point::new(200, 100));
         assert_eq!(moved.px(anchor), Point::new(200, 400), "straight");
         let aslant = to.map(|p| Point::new(p.x + 200, p.y));
-        let moved = view.pinch(from, aslant, FULL);
+        let moved = view.pinch(from, aslant, &[FULL]);
         assert_eq!(moved.px(anchor), Point::new(451, 400));
     }
 
@@ -383,7 +412,7 @@ mod test {
                 Point::new(500 - by, 400 + down),
                 Point::new(700 + by, 400 + down),
             ];
-            view.pinch(from, to, FULL).zoom
+            view.pinch(from, to, &[FULL]).zoom
         };
         assert_eq!(
             spread(40, 900),
@@ -391,7 +420,11 @@ mod test {
             "a hand that opens as it goes"
         );
         assert_eq!(spread(10, 0), FULL, "hardly at all");
-        assert_eq!(spread(40, 60), 140);
+        assert_eq!(
+            spread(40, 60),
+            134,
+            "a little less than they spread"
+        );
         assert_eq!(spread(200, 300), 300, "and may go along");
     }
 
@@ -400,15 +433,17 @@ mod test {
         let from = [Point::new(400, 0), Point::new(600, 0)];
         let to = |apart| [Point::new(400, 0), Point::new(400 + apart, 0)];
         let view = Viewport::default();
-        let near = view.pinch(from, to(320), 150);
+        let near = view.pinch(from, to(320), &[150]);
         assert_eq!(near.zoom, 150);
         assert_eq!(
-            view.pinch(from, to(360), 150).zoom,
+            view.pinch(from, to(360), &[150])
+                .zoom,
             180,
             "past it"
         );
         assert_eq!(
-            near.pinch(from, to(240), 150).zoom,
+            near.pinch(from, to(260), &[150])
+                .zoom,
             180,
             "from it"
         );
@@ -426,24 +461,24 @@ mod test {
         let view = Viewport::default();
         let from = [Point::new(400, 1000), Point::new(600, 1000)];
         let to = [Point::new(300, 1000), Point::new(700, 1000)];
-        let zoomed = view.pinch(from, to, FULL);
+        let zoomed = view.pinch(from, to, &[FULL]);
         assert_eq!(zoomed.zoom, 200);
         let anchor = view.sp(Point::new(500, 1000));
         assert_eq!(zoomed.px(anchor), Point::new(500, 1000));
-        let lower = to.map(|p| Point::new(p.x + 80, p.y + 300));
-        let below = view.pinch(from, lower, FULL);
+        let lower = to.map(|p| Point::new(p.x + 60, p.y + 100));
+        let below = view.pinch(from, lower, &[FULL]);
         assert_eq!(below.zoom, 200);
         let corner = |then: Viewport| view.px(then.sp(Point::new(0, 0)));
         let (was, is) = (corner(zoomed), corner(below));
         let went = Point::new(is.x - was.x, is.y - was.y);
-        let same = went.gap(Point::new(80, 300)) < 2.0;
+        let same = went.gap(Point::new(60, 100)) < 2.0;
         assert!(
             same,
             "what fills the screen goes with them: {went:?}"
         );
         let far = [Point::new(0, 0), Point::new(1600, 0)];
         let near = [Point::new(799, 0), Point::new(801, 0)];
-        assert_eq!(view.pinch(far, near, FULL).zoom, ZOOM.0);
+        assert_eq!(view.pinch(far, near, &[FULL]).zoom, ZOOM.0);
     }
 
     #[test]

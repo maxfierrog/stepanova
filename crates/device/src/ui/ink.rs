@@ -56,6 +56,8 @@ pub(crate) enum Nib {
     /// Draws lines for an instrument that takes them for its own ends and
     /// clears them away, such as a lasso.
     Trace(Mark),
+    /// Says where it is while it is down, for something to be put there.
+    Place,
     /// Erases whole strokes.
     Erase,
     /// Does nothing to the page, which cannot change.
@@ -114,6 +116,15 @@ impl Mark {
         Self {
             brush: brush(min, max),
             paint,
+        }
+    }
+
+    /// The line of an instrument that marks nothing: a hair, however hard
+    /// the pen presses and near the page is seen.
+    pub(crate) fn trace() -> Self {
+        Self {
+            brush: brush(0, 0),
+            ..Self::ink(Width::Thin, Color::Black)
         }
     }
 
@@ -232,25 +243,24 @@ impl Ink {
     }
 }
 
-/// A black line along the closed outline through `corners`, in document
-/// space, as the panel shows it at `view`, `reach` pixels to either side of
-/// it however near the page is seen; none without corners.
+/// A black hair along the closed outline through `corners`, in document
+/// space, as the panel shows it at `view`, however near the page is seen;
+/// none without corners.
 pub(crate) fn outline(
     corners: &[geom::Point],
-    reach: i32,
     view: &Viewport,
 ) -> Option<Shape> {
     let dots: Vec<Dot> = corners
         .iter()
         .chain(corners.first())
-        .map(|at| (view.px(*at), reach))
+        .map(|at| (view.px(*at), 0))
         .collect();
     let bounds = dots
         .iter()
         .map(|(p, r)| Area::around(p.x, p.y, *r))
         .reduce(Area::join)?;
     Some(Shape {
-        paint: Mark::ink(Width::Thin, Color::Black).paint,
+        paint: Mark::trace().paint,
         apart: false,
         bounds,
         dots,

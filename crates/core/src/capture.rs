@@ -547,7 +547,7 @@ mod test {
     }
 
     #[test]
-    fn a_portal_pasted_wholly_below_a_fresh_cut_is_refused() {
+    fn a_cutoff_takes_the_portals_wholly_below_it_and_bars_none_after() {
         let source = note(vec![line(100, 200)]);
         let entry = take(&source, &rect(90, 190, 300, 300), false).unwrap();
         let mut doc = session::new(Sp(10_000));
@@ -562,17 +562,23 @@ mod test {
             Point::new(Sp(10_000), Sp(100)),
         ];
         let params = Params::default();
+        let at = |y| Place::new(1, 1, Point::new(Sp(0), Sp(y))).unwrap();
+        let pasted = |doc: &mut Doc, y| {
+            let end = doc.kids(GlyphID(1)).len();
+            doc.apply(&paste(doc, GlyphID(1), end as u32, &entry, at(y)))
+                .expect("taken");
+            end + 1
+        };
+        pasted(&mut doc, 500);
+        assert_eq!(pasted(&mut doc, 0), 3);
         let cut = session::cutoff(&doc, GlyphID(1), &level, params).unwrap();
         doc.apply(&cut).unwrap();
-        let at = |y| Place::new(1, 1, Point::new(Sp(0), Sp(y))).unwrap();
-        let end = doc.kids(GlyphID(1)).len() as u32;
-        let below = paste(&doc, GlyphID(1), end, &entry, at(500));
-        assert!(doc.apply(&below).is_err(), "as ink there is");
-        let across = paste(&doc, GlyphID(1), end, &entry, at(0));
-        assert!(
-            doc.apply(&across).is_ok(),
-            "reaching above the cut"
+        assert_eq!(
+            doc.kids(GlyphID(1)).len(),
+            2,
+            "the ink, and the portal reaching above it"
         );
+        assert_eq!(pasted(&mut doc, 500), 3, "cut, it takes more");
     }
 
     #[test]

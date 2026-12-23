@@ -108,7 +108,7 @@ use crate::store::passcode::Passcode;
 /// tags, so their bytes decode unchanged (a converter that does nothing).
 /// The file holding the passcode.
 const PASSCODE: &str = "passcode";
-const READS: RangeInclusive<u32> = 1..=25;
+const READS: RangeInclusive<u32> = 1..=26;
 const ANSWER: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
@@ -1403,6 +1403,7 @@ mod test {
     use stepanova_core::session::Session;
     use stepanova_core::session::Turn;
 
+    use crate::canvas::session::test::stroke;
     use crate::store::asks::ASKING;
     use crate::store::backup::Acked;
     use crate::store::backup::Kept;
@@ -1541,16 +1542,18 @@ mod test {
             at: 0,
         };
         live.apply(&first).unwrap();
+        let ink = Edit::Insert {
+            tree: Tree::leaf(GlyphID(2), Body::Stroke(stroke(100))),
+            parent: GlyphID(1),
+            at: 0,
+        };
+        live.apply(&ink).unwrap();
         store.task(Task::Create {
             tree: live.tree(),
             next: live.next(),
             meta: meta(),
             doc,
         });
-        let line = vec![
-            geom::Point::new(Sp(0), Sp(100)),
-            geom::Point::new(Sp(1 << 20), Sp(100)),
-        ];
         let params = Params::default();
         let mut seq = 0;
         let mut journal = |store: &mut Store, live: &mut Doc, edit: Edit| {
@@ -1573,8 +1576,7 @@ mod test {
             .objects
             .put(&seal(&written(DeviceID::new([7; 16]))))
             .unwrap();
-        let turn = GlyphID(1);
-        let edit = session::cutoff(&live, turn, &line, params).unwrap();
+        let edit = session::close(&live, params).unwrap();
         journal(&mut store, &mut live, edit);
         assert!(
             store.asking().is_empty(),
@@ -1603,6 +1605,8 @@ mod test {
         assert_eq!(cancelling(&store), [one.ticket], "taken back");
         store.task(Task::Taken(one.ticket));
         assert!(cancelling(&store).is_empty());
+        let edit = session::close(&live, params).unwrap();
+        journal(&mut store, &mut live, edit);
         let (two, edit) = session::send(&live, doc, version, 4).unwrap();
         journal(&mut store, &mut live, edit);
         fs::remove_file(dir.path().join(ASKING)).unwrap();

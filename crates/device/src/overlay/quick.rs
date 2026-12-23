@@ -1,12 +1,13 @@
 //! # Quick Module
 //!
 //! Quick settings: the card that opens over any screen from the status
-//! indicator, centred, like every overlay. It shows the battery and the time,
-//! the light row (the lamp switch, ten equal steps, and boost), and six tiles:
-//! Wi-Fi, Airplane, Rotation lock, Refresh, Sync, and Settings. Filled means
-//! on: for the rotation lock, that the screen keeps its orientation. Wi-Fi's
-//! is wide, as it says which network the tablet is on and how it stands, and
-//! it leads to the others.
+//! indicator, centred, like every overlay. It shows the battery, with the
+//! pen's small beside what the tablet's is doing, and the time, the light row
+//! (the lamp switch, ten equal steps, and boost), and six tiles: Wi-Fi,
+//! Airplane, Rotation lock, Refresh, Sync, and Settings. Filled means on: for
+//! the rotation lock, that the screen keeps its orientation. Wi-Fi's is wide,
+//! as it says which network the tablet is on and how it stands, and it leads
+//! to the others; Sync's says how the tablet stands with the server.
 //! While it is open the whole screen is chrome; a tap outside closes it.
 
 use std::hash::Hash;
@@ -99,6 +100,10 @@ pub(crate) enum Tile {
 pub(crate) struct Facts {
     pub(crate) battery: Option<u8>,
     pub(crate) charge: Option<Charge>,
+    /// How the tablet stands with the server.
+    pub(crate) server: &'static str,
+    /// The pen's charge, if it has told it.
+    pub(crate) pen: Option<u8>,
     pub(crate) clock: Clock,
     pub(crate) link: Link,
     pub(crate) guarded: bool,
@@ -164,7 +169,12 @@ pub(crate) fn view<I>(
                 Tile::Rotation => facts.locked,
                 _ => false,
             };
-            self::tile(scene, *tile, at(x, y, TILE.0, TILE.1), on);
+            let says = match tile {
+                Tile::Sync => facts.server,
+                _ => "",
+            };
+            let area = at(x, y, TILE.0, TILE.1);
+            self::tile(scene, *tile, area, (on, says));
         });
 }
 
@@ -242,6 +252,27 @@ where
         id,
         at(170, 106, 300, 27),
         state,
+        CAPTION,
+        text,
+        Align::Start,
+    );
+    let Some(pen) = facts.pen else {
+        return;
+    };
+    let after = match state {
+        "" => 0,
+        state => widget::measure(state, CAPTION) + 20,
+    };
+    let icon = Look::Icon {
+        color: TEXT_SECONDARY,
+        icon: Icon::Pen,
+    };
+    scene.push(id, at(168 + after, 104, 30, 30), icon);
+    label(
+        scene,
+        id,
+        at(202 + after, 106, 100, 27),
+        &format!("{pen}%"),
         CAPTION,
         text,
         Align::Start,
@@ -340,8 +371,14 @@ where
     scene.target(id, area);
 }
 
-fn tile<I>(scene: &mut Scene<I>, tile: Tile, area: Area, on: bool)
-where
+/// A tile filling `area`: filled if it is `on`, its name on the last lines,
+/// or, if it `says` anything, above that, as Wi-Fi's is.
+fn tile<I>(
+    scene: &mut Scene<I>,
+    tile: Tile,
+    area: Area,
+    (on, says): (bool, &str),
+) where
     I: Copy + Eq + Hash + From<Id>,
 {
     let id = Id::Tile(tile).into();
@@ -366,6 +403,20 @@ where
         Area::sized(x + inset, y + inset, 40, 40),
         icon,
     );
+    if !says.is_empty() {
+        let at = Area::sized(x + inset, y + 84, NAME, 31);
+        widget::text(
+            scene,
+            id,
+            at,
+            tile.label(),
+            SMALL_STRONG,
+            TEXT_PRIMARY,
+        );
+        let at = Area::sized(x + inset, y + 114, NAME, 27);
+        widget::text(scene, id, at, says, CAPTION, TEXT_SECONDARY);
+        return scene.target(id, area);
+    }
     let lines = widget::wrap(tile.label(), kind, NAME, 2);
     lines
         .iter()
@@ -423,6 +474,8 @@ mod test {
             guarded: false,
             locked: false,
             charge: Some(Charge::Charging),
+            server: "Connected",
+            pen: Some(95),
             clock: Clock::Full,
             now: Now::default(),
             battery: Some(82),
@@ -464,6 +517,17 @@ mod test {
                     "whole, in two lines"
                 );
             });
+        [
+            "Not all sent",
+            "Not paired",
+            "Not usable",
+            "Connected",
+        ]
+        .iter()
+        .for_each(|says| {
+            let wide = widget::measure(says, CAPTION);
+            assert!(wide <= NAME, "{says}: {wide}");
+        });
     }
 
     #[test]

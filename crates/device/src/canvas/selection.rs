@@ -45,8 +45,6 @@ const RULE: i32 = 2;
 const GAP: i32 = 24;
 /// How far around a tap its menu keeps clear, to be tapped again.
 const TAP: i32 = 48;
-/// How far the outline reaches to either side of its line, in pixels.
-const LINE: i32 = 1;
 
 /* ENUMERATIONS */
 
@@ -171,7 +169,7 @@ impl Selection {
     /// shape, closed.
     pub(crate) fn outline(&self, view: &Viewport) -> Option<ink::Shape> {
         let corners = self.shape.corners();
-        ink::outline(&corners, LINE, view)
+        ink::outline(&corners, view)
     }
 
     /// The one glyph chosen, if it is one that lies over others.

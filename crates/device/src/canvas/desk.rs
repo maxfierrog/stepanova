@@ -19,6 +19,7 @@ use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
+use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash as Digest;
 use stepanova_core::link::Key;
@@ -30,6 +31,7 @@ use stepanova_core::portal::Form;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Hand;
 use stepanova_core::profile::Open;
+use stepanova_core::profile::Size;
 use stepanova_core::session;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Params;
@@ -88,6 +90,7 @@ use crate::ports::Loaded;
 use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
+use crate::ports::Visit;
 use crate::reader::worker::Done;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -135,9 +138,12 @@ pub(crate) struct Desk {
     rubbed: Option<Point>,
     panels: Vec<Panel>,
     heard: BTreeMap<DocID, Heard>,
+    placing: Option<Placing>,
+    recent: Vec<Visit>,
     buffer: Buffer,
     trail: Trail,
     asks: Params,
+    size: Size,
     online: bool,
     sheet: Sheet,
     kit: Kit,
@@ -175,6 +181,15 @@ pub(crate) enum Id {
 
 /* STRUCTURES */
 
+/// What the pen is putting on the page: where it came down and is now, and
+/// all the outline of it has passed over.
+#[derive(Clone, Copy, Debug)]
+struct Placing {
+    passed: Area,
+    from: Point,
+    at: Point,
+}
+
 /// The tab of a link, or of what links lead to: where it shows, and around
 /// what brackets go, if anything.
 struct Tab {
@@ -197,6 +212,9 @@ impl Desk {
             carried: None,
             rubbed: None,
             buffer: Buffer::default(),
+            recent: Vec::new(),
+            placing: None,
+            size: Size::Medium,
             trail: Trail::default(),
             sheet: Sheet::default(),
             kit: Kit::default(),
@@ -214,6 +232,11 @@ impl Desk {
     /// Starts new questions with `asks`, as Settings now say.
     pub(crate) fn ask(&mut self, asks: Params) {
         self.asks = asks;
+    }
+
+    /// Sets the text of answers in `size` from now on.
+    pub(crate) fn letter(&mut self, size: Size) {
+        self.size = size;
     }
 
     /// Takes the server as reachable, or not: the agent needs it, so the
@@ -235,7 +258,7 @@ impl Desk {
     /// and fitted to a `width` pixel screen. Leave the old note first.
     pub(crate) fn session(&mut self, width: i32, ports: &Ports) {
         let blank = blank();
-        let Some(mut paper) = Paper::of(&blank, ports) else {
+        let Some(mut paper) = Paper::of(&blank, self.size, ports) else {
             return;
         };
         let view = paper.start(None, width);
@@ -328,6 +351,11 @@ impl Desk {
                 self.sheet.versions(ports);
                 Outcome::Drawn(None)
             },
+            Id::Panel(panels::Id::Back) if self.trail.is_empty() => {
+                self.go(0, size)
+            },
+            Id::Panel(panels::Id::Visit(n)) => self.go(n, size),
+            Id::Panel(panels::Id::Back) => self.back(),
             Id::Panel(id) => Outcome::Drawn(self.panel(id, ports, size)),
             Id::Outline(id) => {
                 Outcome::Drawn(self.sheet.choose(id, ports, size))
@@ -355,11 +383,35 @@ impl Desk {
             },
             Id::Destinations(id) => self.sheet.lead(id),
             Id::Unsaved => Outcome::Drawn(None),
-            Id::Return => match self.trail.pop() {
-                Some(trace) => Outcome::Return(Box::new(trace)),
-                None => Outcome::Drawn(None),
-            },
+            Id::Return => self.back(),
         }
+    }
+
+    /// Goes back to where the last link was followed from.
+    fn back(&mut self) -> Outcome {
+        match self.trail.pop() {
+            Some(trace) => Outcome::Return(Box::new(trace)),
+            None => Outcome::Drawn(None),
+        }
+    }
+
+    /// Goes to the recent document `n`, off the trail of links, on a `size`
+    /// screen.
+    fn go(&mut self, n: usize, size: (i32, i32)) -> Outcome {
+        self.kit.panels.recent = false;
+        match self.recent.get(n) {
+            Some(visit) => {
+                self.trail.clear(size);
+                Outcome::Open(visit.doc.into(), None)
+            },
+            None => Outcome::Drawn(None),
+        }
+    }
+
+    /// Takes `recent` as the documents opened last before the one on view.
+    pub(crate) fn met(&mut self, recent: Vec<Visit>) {
+        self.kit.panels.recent = false;
+        self.recent = recent;
     }
 
     /// Puts on the desk `version`, the version of a document that is gone
@@ -451,33 +503,78 @@ impl Desk {
         })
     }
 
-    /// Pastes the buffer entry chosen where `stroke` touched the page: at
-    /// its natural size where it was tapped, moved as little as keeps it
-    /// on the page and on the `size` screen, a quotation with room for its
-    /// tab beside it, or fitted into the box it was
-    /// drawn as, keeping its proportions. Returns the area to repaint.
-    fn paste(&mut self, stroke: &Stroke, size: (i32, i32)) -> Option<Area> {
-        let spots: Vec<geom::Point> = stroke
-            .spots()
-            .map(|spot| spot.at)
-            .collect();
-        let writable = self.sheet.access().writable();
-        let entry = self
-            .buffer
-            .chosen()
-            .map(|(_, entry)| entry.tree.clone());
-        let (Some(entry), Some(first), Some(last), true) =
-            (entry, spots.first(), spots.last(), writable)
-        else {
+    /// Notes that the pen, down to put the buffer entry chosen on the page,
+    /// is at `at` on the `size` screen. Returns where the entry would land
+    /// now, if it may.
+    pub(crate) fn place(
+        &mut self,
+        at: Point,
+        size: (i32, i32),
+    ) -> Option<Area> {
+        let from = self
+            .placing
+            .as_ref()
+            .map_or(at, |placing| placing.from);
+        let (entry, place) = self.laid((from, at), size)?;
+        let frame = entry.body.portal()?.frame()?;
+        let area = self.sheet.note.area(geom::Rect {
+            min: place.apply(frame.min),
+            max: place.apply(frame.max),
+        });
+        let passed = self
+            .placing
+            .take()
+            .map_or(area, |placing| placing.passed.join(area));
+        self.placing = Some(Placing { passed, from, at });
+        Some(area)
+    }
+
+    /// Pastes the entry the pen carried where it lifted; the tool held
+    /// before is in hand again. Returns the area to repaint: where the entry
+    /// is and all it passed over.
+    pub(crate) fn put(
+        &mut self,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        let Placing { passed, from, at } = self.placing.take()?;
+        let laid = self.laid((from, at), size);
+        let pasted = laid.and_then(|(entry, place)| {
+            self.sheet
+                .note
+                .paste(&entry, place)
+        });
+        if pasted.is_some() {
+            self.kit.held = self.kit.before;
+            self.arm(ports);
+        }
+        let area = passed
+            .grow(1)
+            .join(pasted.unwrap_or_default());
+        Some((area, Class::Page))
+    }
+
+    /// The buffer entry chosen, and its place were the pen, down at `from`,
+    /// to lift at `at`: at its natural size there, moved as little as keeps
+    /// it on the page and on the `size` screen, a quotation with room for
+    /// its tab beside it; or, if it is to take the size drawn for it, fitted
+    /// into the box between the two, keeping its proportions.
+    fn laid(
+        &self,
+        (from, at): (Point, Point),
+        size: (i32, i32),
+    ) -> Option<(Tree, Place)> {
+        let (_, entry) = self.buffer.chosen()?;
+        let entry = entry.tree.clone();
+        if !self.sheet.access().writable() {
             return None;
-        };
+        }
         let view = self.sheet.note.view();
-        let (a, b) = (view.px(*first), view.px(*last));
-        let drawn = (a.x - b.x).abs() > BOX && (a.y - b.y).abs() > BOX;
+        let drawn = (from.x - at.x).abs() > BOX && (from.y - at.y).abs() > BOX;
+        let (first, last) = (view.sp(from), view.sp(at));
         let portal = entry.body.portal()?;
-        let frame = portal.frame();
-        let place = match (drawn, frame) {
-            (true, Some(frame)) => fitted(frame, (*first, *last)),
+        let place = match (drawn && self.kit.sizes, portal.frame()) {
+            (true, Some(frame)) => fitted(frame, (first, last)),
             (false, Some(mut frame)) => {
                 if portal.form == Form::Passage {
                     let beside = i64::from(TAB.0 + LINK.0 + TAB.0);
@@ -488,14 +585,12 @@ impl Desk {
                     max: view.sp(Point::new(size.0, size.1)),
                     min: view.sp(Point::new(0, 0)),
                 };
-                let page = self.sheet.sheet(*first, size.0);
-                rested(frame, *first, (page, screen))
+                let page = self.sheet.sheet(last, size.0);
+                rested(frame, last, (page, screen))
             },
-            (_, None) => Place::new(1, 1, *first),
+            (_, None) => Place::new(1, 1, last),
         };
-        self.sheet
-            .note
-            .paste(&entry, place?)
+        Some((entry, place?))
     }
 
     /// Does `act` to what is chosen. Returns the area to repaint.
@@ -559,8 +654,8 @@ impl Desk {
     }
 
     /// As [`Sheet::widen`], telling the screen where the note is seen from.
-    pub(crate) fn widen(&mut self, (from, to): (i32, i32), ports: &Ports) {
-        self.sheet.widen(from, to);
+    pub(crate) fn widen(&mut self, wide: i32, ports: &Ports) {
+        self.sheet.widen(wide);
         self.show(ports);
     }
 
@@ -603,19 +698,14 @@ impl Desk {
                 self.select(&stroke)
             },
             Tool::Cutoff => {
-                let damage = self.cut(&stroke);
+                let damage = self.cut(&stroke, ports, size);
                 retired(ports);
                 damage
             },
             Tool::Paste => {
                 retired(ports);
                 let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
-                let Some(placed) = self.paste(&stroke, size) else {
-                    return (wet, Class::Mark);
-                };
-                self.kit.held = self.kit.before;
-                self.arm(ports);
-                (wet.join(placed), Class::Mark)
+                (wet, Class::Mark)
             },
         }
     }
@@ -642,32 +732,35 @@ impl Desk {
     }
 
     /// Takes `stroke` as the cutoff of the session turn it is drawn
-    /// across, asking with the parameters in hand, unless that turn takes
-    /// none: the stroke's wet look gives way to the cut, or is cleared.
-    fn cut(&mut self, stroke: &Stroke) -> (Area, Class) {
+    /// across, unless that turn takes none: what is below it goes, and the
+    /// rest is sent as the prompt sends it; the tool held before is in hand
+    /// again. The stroke itself is never kept.
+    fn cut(
+        &mut self,
+        stroke: &Stroke,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> (Area, Class) {
         let wet = Shape::of(stroke, &self.sheet.note.view()).bounds;
         let cuts = self
             .agent()
             .is_some_and(|agent| agent.cuts);
-        let cut = match cuts {
-            true => self
-                .sheet
-                .note
-                .cut(stroke, self.kit.cut),
-            false => None,
+        let sent = cuts
+            .then(|| self.send(Some(stroke), ports))
+            .flatten();
+        let Some((area, class)) = sent else {
+            return (wet, Class::Mark);
         };
-        match cut {
-            Some(area) => (area.join(wet), Class::Ui),
-            None => (wet, Class::Mark),
-        }
+        self.kit.held = self.kit.before;
+        self.arm(ports);
+        self.attend((area.join(wet), class), ports, (size, i32::MAX))
     }
 
     /// What the agent panel offers, if the paper on the desk is one the
     /// agent works on: while the session may change and the server is in
     /// reach, the cutoff cuts, and the prompt sends the last turn's
-    /// question, if it asks anything (above its cutoff, or all of it if no
-    /// cutoff was drawn); while the session may change, in reach or not,
-    /// the prompt takes back the question waiting for its answer.
+    /// question, if it asks anything; while the session may change, in reach
+    /// or not, the prompt takes back the question waiting for its answer.
     fn agent(&self) -> Option<Agent> {
         if !self.sheet.paper.agent() {
             return None;
@@ -689,26 +782,30 @@ impl Desk {
         Some(Agent { prompt, cuts })
     }
 
-    /// The model parameters in hand: those the session's last turn was cut
-    /// or sent with, if it is waiting to be sent or answered, or else those
-    /// Settings start new questions with.
+    /// The model parameters in hand: those the session's last turn was sent
+    /// with, if it is waiting to be answered, or else those Settings start
+    /// new questions with.
     fn params(&self) -> Params {
         session::asking(self.sheet.note.doc()).unwrap_or(self.asks)
     }
 
-    /// Sends the last turn's question: above its cutoff, or all of it if no
-    /// cutoff was drawn, cut under its writing first, and open to writing
-    /// again if the version cannot be stamped. Checkpoints the session,
+    /// Sends the last turn's question: what it holds above the cutoff
+    /// `drawn`, the rest of it gone, or all of it if none was; put back as
+    /// it was if the version cannot be stamped. Checkpoints the session,
     /// marks the turn waiting under a ticket of that version and the record
     /// marking it, forgets what was told of it, and poses the question. The
-    /// next question starts at Settings' tier and effort again.
-    fn send(&mut self, ports: &Ports) -> Option<(Area, Class)> {
-        let doc = self.sheet.note.doc();
-        let closed = session::close(doc, self.kit.cut);
-        let retuned = session::retune(doc, self.kit.cut);
-        if let Some(edit) = closed.or(retuned) {
-            self.sheet.note.apply(&edit)?;
-        }
+    /// next question starts at Settings' tier and effort again. Nothing if
+    /// there is no question to send.
+    fn send(
+        &mut self,
+        drawn: Option<&Stroke>,
+        ports: &Ports,
+    ) -> Option<(Area, Class)> {
+        let (note, params) = (&mut self.sheet.note, self.kit.cut);
+        let cut = match drawn {
+            Some(stroke) => note.cut(stroke, params),
+            None => note.close(params),
+        }?;
         self.sheet.save(ports);
         let id = self.sheet.entry.doc?;
         let stamped = self
@@ -716,13 +813,8 @@ impl Desk {
             .entry
             .stamp(self.sheet.note.doc(), ports);
         let Some(head) = stamped else {
-            let reopened = session::reopen(self.sheet.note.doc());
-            return reopened.and_then(|edit| {
-                self.sheet
-                    .note
-                    .apply(&edit)
-                    .map(|area| (area, Class::Ui))
-            });
+            let back = self.sheet.note.undo();
+            return Some((cut.join(back), Class::Ui));
         };
         let seq = self.sheet.entry.seq;
         let doc = self.sheet.note.doc();
@@ -732,7 +824,7 @@ impl Desk {
         ports.pose(asked.doc);
         self.hear((asked.doc, asked.turn), None);
         self.kit.cut = self.asks;
-        Some((area, Class::Ui))
+        Some((cut.join(area), Class::Ui))
     }
 
     /// Applies a tap on the note's panels on a `size` screen.
@@ -766,7 +858,7 @@ impl Desk {
                     self.sheet.retract(ports)
                 },
                 Prompt::Send => {
-                    let sent = self.send(ports)?;
+                    let sent = self.send(None, ports)?;
                     Some(self.attend(sent, ports, (size, i32::MAX)))
                 },
                 Prompt::Idle => None,
@@ -803,10 +895,7 @@ impl Desk {
         self.arm(ports);
         let doc = sheet.entry.doc?;
         let view = sheet.note.view();
-        let last = match sheet.paper.book() {
-            Some(reading) => reading.last(&view),
-            None => view.last(None, geom::Point::default()),
-        };
+        let last = sheet.paper.last(&view);
         let shown = thumbs.map(|thumbs| match thumbs {
             Open::First => sheet.paper.start(None, size.0),
             Open::Last => view,
@@ -1083,7 +1172,7 @@ impl Desk {
         let doc = self.sheet.entry.doc;
         let heard = doc.and_then(|doc| self.heard.get(&doc));
         self.sheet
-            .arrange(heard.unwrap_or(&Heard::new()))
+            .arrange(heard.unwrap_or(&Heard::new()), self.size)
     }
 
     /// Hears `told` of question turn `turn` of session `doc`, or that
@@ -1369,7 +1458,9 @@ impl Desk {
                 .as_ref()
                 .map(Editor::editing),
             pages: self.sheet.paging(),
+            back: self.returns() || !self.recent.is_empty(),
             agent: self.agent(),
+            recent: &self.recent,
             buffer: &self.buffer,
         }
     }
@@ -1731,19 +1822,11 @@ pub(crate) mod test {
         desk
     }
 
-    /// Writes a line in the session on `desk`, and cuts it under that.
-    fn cut(desk: &mut Desk, ports: &Ports) {
+    /// Writes a line in the session on `desk`.
+    fn written(desk: &mut Desk, ports: &Ports) {
         desk.retire(
             1,
             drawn(desk, (300, 400), (900, 420)),
-            ports,
-            SIZE,
-        );
-        desk.kit
-            .tap(panels::Id::Tool(Tool::Cutoff));
-        desk.retire(
-            2,
-            drawn(desk, (150, 700), (1400, 710)),
             ports,
             SIZE,
         );
@@ -2061,18 +2144,48 @@ pub(crate) mod test {
                 .view()
                 .top(place.y, 40),
         );
-        desk.retire(
-            3,
-            drawn(&desk, (400, 600), (401, 601)),
-            &ports,
-            SIZE,
-        );
+        desk.place(Point::new(400, 600), SIZE);
+        desk.put(&ports, SIZE);
         let doc = desk.sheet.note.doc();
         let kids = doc.kids(GlyphID::page(1));
         assert_eq!(kids.len(), 1, "on the second page");
         assert!(
             matches!(doc.body(kids[0]), Some(Body::Portal(_))),
             "a copy"
+        );
+    }
+
+    #[test]
+    fn a_highlight_over_a_pasted_piece_marks_it_not_the_text_under_it() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = reading();
+        let row = row(&desk, 92.0);
+        let (from, to) = (Point::new(206, row), Point::new(325, row));
+        let laid = |desk: &mut Desk| {
+            desk.retire(1, highlighter(desk, from, to), &ports, SIZE);
+            inserted(desk.sheet.note.drain())
+        };
+        let text = laid(&mut desk);
+        assert!(
+            matches!(text[..], [Body::Highlight(_)]),
+            "{text:?}"
+        );
+        let corner = desk
+            .sheet
+            .note
+            .view()
+            .sp(Point::new(190, row - 60));
+        let entry = taken(0, false);
+        let place = Place::new(2_000, 1, corner).unwrap();
+        desk.sheet
+            .note
+            .paste(&entry, place);
+        desk.sheet.note.drain();
+        assert!(desk.sheet.note.pasted(from) && desk.sheet.note.pasted(to));
+        let piece = laid(&mut desk);
+        assert!(
+            matches!(piece[..], [Body::Stroke(_)]),
+            "{piece:?}"
         );
     }
 
@@ -2128,14 +2241,15 @@ pub(crate) mod test {
             desk.act(Act::Link, ports)
                 .is_some()
         );
-        put(desk, at, ports)
+        pasted(desk, at, ports)
     }
 
     /// Touches `at` with the paste tool. The portal it left.
-    fn put(desk: &mut Desk, at: (i32, i32), ports: &Ports) -> GlyphID {
+    fn pasted(desk: &mut Desk, at: (i32, i32), ports: &Ports) -> GlyphID {
         desk.kit.held = Tool::Paste;
         let next = GlyphID(desk.sheet.note.doc().next());
-        desk.retire(9, drawn(desk, at, at), ports, SIZE);
+        desk.place(Point::new(at.0, at.1), SIZE);
+        desk.put(ports, SIZE);
         let doc = desk.sheet.note.doc();
         let left = matches!(doc.body(next), Some(Body::Portal(_)));
         assert!(left, "something is pasted");
@@ -2288,7 +2402,7 @@ pub(crate) mod test {
         let (x, y, ..) = area.bounds().unwrap();
         tapped(&mut desk, (x + 60, y + 14), &ports);
         desk.act(Act::Copy, &ports);
-        let copy = put(&mut desk, (300, 1700), &ports);
+        let copy = pasted(&mut desk, (300, 1700), &ports);
         let doc = desk.sheet.note.doc();
         assert_eq!(doc.height(copy), doc.height(last), "no deeper");
         let origin = |id| {
@@ -2313,7 +2427,7 @@ pub(crate) mod test {
         ports.create(id, meta.clone(), (doc.tree(), doc.next()));
         let loaded = ports.load(id).unwrap();
         let mut desk = Desk::new(Params::default());
-        let paper = Paper::of(&loaded.doc, &ports).unwrap();
+        let paper = Paper::of(&loaded.doc, Size::Medium, &ports).unwrap();
         desk.open(id, meta, loaded, paper, 1620, Open::First);
         desk.arrange();
         let turn = desk
@@ -2425,6 +2539,62 @@ pub(crate) mod test {
         assert_eq!(area.clip(screen), area);
         let (x0, _, x1, _) = area.bounds().unwrap();
         assert!(x1 - x0 > 600, "at its own size");
+    }
+
+    #[test]
+    fn a_paste_lands_where_its_outline_was_when_the_pen_lifted() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = blank();
+        desk.kit.held = Tool::Paste;
+        let count = |desk: &Desk| {
+            desk.sheet
+                .note
+                .doc()
+                .kids(GlyphID::ROOT)
+                .len()
+        };
+        let entry = taken(0, false);
+        desk.buffer
+            .take(entry.clone(), &HashMap::new());
+        let shown = [(300, 400), (500, 700), (600, 900)].map(|(x, y)| {
+            let area = desk
+                .place(Point::new(x, y), SIZE)
+                .unwrap();
+            let (left, top, _, _) = area.bounds().unwrap();
+            assert_eq!((left, top), (x, y), "with the pen");
+            area
+        });
+        assert_eq!(count(&desk), 0, "not before it lifts");
+        let (swept, _) = desk.put(&ports, SIZE).unwrap();
+        assert!(
+            shown
+                .iter()
+                .all(|area| area.clip(swept) == *area),
+            "no trace is left of the outline"
+        );
+        assert_eq!(count(&desk), 1);
+        let id = desk
+            .sheet
+            .note
+            .doc()
+            .kids(GlyphID::ROOT)[0];
+        let spot = desk.sheet.note.spot(id).unwrap();
+        assert_eq!(desk.sheet.note.area(spot), shown[2]);
+        assert_eq!(desk.kit.held, desk.kit.before, "once");
+        assert!(desk.put(&ports, SIZE).is_none(), "and no more");
+        desk.kit.held = Tool::Paste;
+        desk.kit.sizes = true;
+        desk.place(Point::new(300, 1200), SIZE);
+        let sized = desk
+            .place(Point::new(900, 1300), SIZE)
+            .unwrap();
+        let drawn = Area::new(300, 1200, 900, 1300);
+        let (w, h) = (sized.size(), drawn.size());
+        assert!(
+            (w.0 - h.0).abs() < 3 || (w.1 - h.1).abs() < 3,
+            "{w:?}"
+        );
+        assert_eq!(sized.clip(drawn.grow(2)), sized, "in the box");
     }
 
     #[test]
@@ -2796,21 +2966,24 @@ pub(crate) mod test {
 
     #[test]
     fn a_session_is_previewed_as_it_is_seen_ground_and_all() {
-        let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.retire(1, stroke(&desk), &ports, SIZE);
+        let (ports, _cmds, tasks) = ports();
+        let _trees = stamping(tasks);
+        let mut desk = session(&ports);
+        written(&mut desk, &ports);
+        prompt(&mut desk, &ports);
         let left = desk.leave(&ports, SIZE, Some(Open::First));
         let (_, _, picture) = left.unwrap();
         let picture = picture.expect("a preview");
         let pixmap = picture.pixmap();
-        let corner = pixmap.pixel(1, 1).unwrap();
-        assert_eq!(corner.red(), GROUND, "the grey ground");
-        let x = pixmap.width() / 2;
-        let middle = pixmap
-            .pixel(x, pixmap.height() / 2)
-            .unwrap();
-        assert_eq!(middle.red(), 255, "inside the white turn");
+        let red = |part: u32| {
+            let y = pixmap.height() * part / 20;
+            pixmap
+                .pixel(pixmap.width() / 2, y)
+                .unwrap()
+                .red()
+        };
+        assert_eq!(red(1), 255, "the white turn across all of it");
+        assert_eq!(red(16), GROUND, "the grey ground under it");
     }
 
     /// A stroke from `(x0, y0)` to `(x1, y1)`, as `desk` shows its note.
@@ -3031,17 +3204,9 @@ pub(crate) mod test {
     fn a_past_version_of_a_session_is_drawn_as_it_was() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = session(&ports);
+        let before = desk.sheet.note.doc().clone();
         desk.retire(
             1,
-            drawn(&desk, (300, 400), (900, 420)),
-            &ports,
-            SIZE,
-        );
-        let before = desk.sheet.note.doc().clone();
-        desk.kit
-            .tap(panels::Id::Tool(Tool::Cutoff));
-        desk.retire(
-            2,
             drawn(&desk, (150, 700), (1400, 700)),
             &ports,
             SIZE,
@@ -3057,8 +3222,8 @@ pub(crate) mod test {
                 .count()
         };
         desk.arrange();
-        assert!(black(&desk) > 1000, "the working copy's cut");
-        let head = Hash::of(b"before the cut");
+        assert!(black(&desk) > 1000, "the working copy's line");
+        let head = Hash::of(b"before the line");
         desk.recall(Some((head, before)), &ports, SIZE);
         assert_eq!(black(&desk), 0, "the version before it has none");
     }
@@ -3083,10 +3248,17 @@ pub(crate) mod test {
         assert_eq!(
             offered(&desk),
             Some((true, Prompt::Idle)),
-            "uncut"
+            "nothing written"
         );
-        cut(&mut desk, &ports);
-        assert_eq!(offered(&desk), Some((true, Prompt::Send)), "cut");
+        written(&mut desk, &ports);
+        assert_eq!(
+            offered(&desk),
+            Some((true, Prompt::Send)),
+            "written"
+        );
+        desk.sheet
+            .note
+            .close(Params::default());
         let doc = desk.sheet.note.doc();
         let (id, version) = (DocID::new([1; 16]), Hash::of(b"v"));
         let sent = session::send(doc, id, version, 3).unwrap();
@@ -3383,7 +3555,7 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let _trees = stamping(tasks);
         let mut desk = session(&ports);
-        cut(&mut desk, &ports);
+        written(&mut desk, &ports);
         prompt(&mut desk, &ports);
         let away = desk
             .sheet
@@ -3402,7 +3574,7 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let _trees = stamping(tasks);
         let mut desk = session(&ports);
-        cut(&mut desk, &ports);
+        written(&mut desk, &ports);
         desk.panel(panels::Id::Prompt, &ports, SIZE);
         let first = waiting(&desk);
         let why = JobState::Failed("Overloaded.".into());
@@ -3423,7 +3595,7 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let _trees = stamping(tasks);
         let mut desk = session(&ports);
-        cut(&mut desk, &ports);
+        written(&mut desk, &ports);
         desk.panel(panels::Id::Prompt, &ports, SIZE);
         let first = waiting(&desk);
         let why = JobState::Failed("No model is set up.".into());
@@ -3500,7 +3672,10 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let trees = stamping(tasks);
         let mut desk = session(&ports);
-        cut(&mut desk, &ports);
+        written(&mut desk, &ports);
+        desk.sheet
+            .note
+            .close(Params::default());
         let doc = desk.sheet.note.doc();
         let (id, version) = (DocID::new([1; 16]), Digest::of(b"v"));
         let (_, sending) = session::send(doc, id, version, 3).unwrap();
@@ -3513,7 +3688,10 @@ pub(crate) mod test {
             .expect("forked");
         let tree = trees.recv().unwrap();
         assert!(
-            matches!(turn(&tree), Turn::Ask(Stage::Cut(_))),
+            matches!(
+                turn(&tree),
+                Turn::Ask(Stage::Cut(_) | Stage::Open)
+            ),
             "the copy asks nothing: {tree:?}"
         );
     }
@@ -3523,7 +3701,7 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let trees = stamping(tasks);
         let mut desk = session(&ports);
-        cut(&mut desk, &ports);
+        written(&mut desk, &ports);
         desk.kit
             .tap(panels::Id::Tier(Tier::Strongest));
         desk.panel(panels::Id::Prompt, &ports, SIZE);
@@ -3545,42 +3723,77 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_cutoff_takes_the_writing_below_it_and_readies_the_prompt() {
-        let (ports, _cmds, _tasks) = ports();
+    fn a_cutoff_takes_the_writing_below_it_and_sends_the_rest() {
+        let (ports, _cmds, tasks) = ports();
+        let trees = stamping(tasks);
         let mut desk = session(&ports);
         let line = |desk: &Desk, y| drawn(desk, (300, y), (1300, y + 10));
         desk.retire(1, line(&desk, 900), &ports, SIZE);
         desk.retire(2, line(&desk, 1500), &ports, SIZE);
-        assert_eq!(
-            desk.agent()
-                .map(|agent| agent.prompt),
-            Some(Prompt::Send),
-            "uncut, it asks all of it"
-        );
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
         desk.kit
             .tap(panels::Id::Tier(Tier::Strongest));
         desk.retire(3, line(&desk, 1200), &ports, SIZE);
+        desk.arrange();
+        assert_eq!(
+            trees.recv().unwrap().kids[0]
+                .kids
+                .len(),
+            1
+        );
         let doc = desk.sheet.note.doc();
-        let Some(Turn::Ask(Stage::Cut(cut))) = doc.turn(GlyphID(1)) else {
-            panic!("a fresh cutoff");
-        };
-        assert_eq!(cut.params.tier, Tier::Strongest);
         assert_eq!(
             doc.kids(GlyphID(1)).len(),
             1,
             "the lower line went"
         );
-        assert_eq!(
-            desk.agent()
-                .map(|agent| agent.prompt),
-            Some(Prompt::Send)
+        let Some(Turn::Ask(Stage::Pending { cut, .. })) = doc.turn(GlyphID(1))
+        else {
+            panic!("sent as it is cut");
+        };
+        assert_eq!(cut.params.tier, Tier::Strongest);
+        let high = cut
+            .line
+            .iter()
+            .all(|at| desk.sheet.note.view().px(*at).y < 1000);
+        assert!(
+            high,
+            "under the writing left, not where it was drawn"
         );
-        desk.sheet.note.undo();
-        let doc = desk.sheet.note.doc();
-        assert_eq!(doc.kids(GlyphID(1)).len(), 2, "one step back");
-        assert_eq!(doc.turn(GlyphID(1)), Some(&Turn::open()));
+        assert_eq!(desk.kit.held, Tool::Pen, "to write on with");
+        let (top, foot) = rows(&desk);
+        assert!(top > 0 && foot < SIZE.1, "the wait is in sight");
+    }
+
+    #[test]
+    fn sending_or_cutting_a_question_draws_no_line() {
+        let ruled = |tool: Option<Tool>| {
+            let (ports, _cmds, tasks) = ports();
+            let _trees = stamping(tasks);
+            let mut desk = session(&ports);
+            written(&mut desk, &ports);
+            match tool {
+                Some(tool) => {
+                    desk.kit
+                        .tap(panels::Id::Tool(tool));
+                    let line = drawn(&desk, (150, 700), (1400, 710));
+                    desk.retire(2, line, &ports, SIZE);
+                    desk.arrange();
+                },
+                None => prompt(&mut desk, &ports),
+            }
+            waiting(&desk);
+            let area = Area::sized(120, 440, 1300, 400);
+            let mut strip = Strip::new(area, Class::Page);
+            desk.paint(&mut strip);
+            strip
+                .pixels
+                .chunks(1300)
+                .any(|row| row.iter().all(|px| *px == BLACK))
+        };
+        assert!(!ruled(None), "the play button");
+        assert!(!ruled(Some(Tool::Cutoff)), "the cutoff");
     }
 
     #[test]

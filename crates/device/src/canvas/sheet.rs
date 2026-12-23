@@ -24,6 +24,7 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Raster;
+use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
@@ -37,6 +38,7 @@ use stepanova_core::meta::Root;
 use stepanova_core::path::Selector;
 use stepanova_core::portal::Origin;
 use stepanova_core::portal::Stamped;
+use stepanova_core::profile::Size;
 use stepanova_core::session;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
@@ -202,23 +204,34 @@ impl Sheet {
     }
 
     /// Arranges a session's turns anew, with what is `heard` of its
-    /// questions, if its note or that changed since they were last
-    /// arranged: the area to repaint, if any box moved or grew.
-    pub(super) fn arrange(&mut self, heard: &Heard) -> Option<(Area, Class)> {
+    /// questions and its answers' text of `size`, if its note or either of
+    /// those changed since they were last arranged: the area to repaint, if
+    /// any box moved or grew. In another size of text, the turn in focus
+    /// stays where it is on the screen.
+    pub(super) fn arrange(
+        &mut self,
+        heard: &Heard,
+        size: Size,
+    ) -> Option<(Area, Class)> {
         let edits = self.note.edits();
         let Paper::Session(turns) = &mut self.paper else {
             return None;
         };
-        if self.arranged == edits && self.heard == *heard {
+        let same = turns.size() == size && self.arranged == edits;
+        if same && self.heard == *heard {
             return None;
         }
         (self.arranged, self.heard) = (edits, heard.clone());
-        let fresh = Turns::new(self.note.doc(), Some(&*turns), heard)?;
+        let fresh = Turns::new(self.note.doc(), (size, Some(&*turns)), heard)?;
         if fresh == *turns {
             return None;
         }
-        let area = turns.change(&fresh, &self.note.view());
+        let view = self.note.view();
+        let area = turns.change(&fresh, &view);
+        let kept = (turns.size() != size).then(|| turns.kept(&fresh, &view));
         self.note.arrange(fresh.shared());
+        kept.into_iter()
+            .for_each(|view| self.note.look(view));
         *turns = fresh;
         Some((area, Class::Ui))
     }
@@ -277,6 +290,7 @@ impl Sheet {
         }
         let now = self.note.view();
         let (then, stops) = self.pinched(from, to, size.0);
+        let screen = Area::sized(0, 0, size.0, size.1);
         let last = Point::new(size.0 - 1, size.1 - 1);
         let span = |view: &Viewport, min, max| {
             let (a, b) = (view.px(min), view.px(max));
@@ -293,20 +307,19 @@ impl Sheet {
         if then.zoom() == now.zoom() {
             return Some((span(&then, min, max).grow(BESIDE), Cue::Sheet));
         }
-        if stops {
-            let screen = Area::sized(0, 0, size.0, size.1);
-            return Some((screen, Cue::Whole));
-        }
-        let (min, max) = match self.beneath().layout() {
-            Some(layout) => {
-                let id = layout.at(now.sp(middle(from)))?;
-                let min = layout.offset(id)?;
-                let (w, h) = layout.size(id)?;
-                (min, geom::Point::new(min.x + w, min.y + h))
-            },
-            None => (min, max),
-        };
-        Some((span(&then, min, max), Cue::Sheet))
+        let frame = self
+            .beneath()
+            .layout()
+            .and_then(|layout| layout.rect(layout.at(now.sp(middle(from)))?));
+        Some(match (frame, stops) {
+            (Some(rect), true) => (
+                span(&then, rect.min, rect.max).clip(screen),
+                Cue::Whole,
+            ),
+            (Some(rect), _) => (span(&then, rect.min, rect.max), Cue::Sheet),
+            (None, true) => (screen, Cue::Whole),
+            (None, _) => (span(&then, min, max), Cue::Sheet),
+        })
     }
 
     /// Moves the view as fingers went from `from` to `to`, on a `size`
@@ -339,21 +352,17 @@ impl Sheet {
         to: [Point; 2],
         wide: i32,
     ) -> (Viewport, bool) {
-        let now = self.note.view();
-        let paper = self.beneath();
-        let stop = paper.stop(now.sp(middle(from)), wide);
-        let then = paper.pinch(&now, (from, to), stop);
-        let stops = then.zoom() == stop && now.zoom() != stop;
-        (then, stops)
+        self.beneath()
+            .pinch(self.shown(), (from, to), wide)
     }
 
     /// Takes that the person moved the view to `view`. Returns it as the
     /// note is seen from there.
     fn begin(&mut self, view: Viewport) -> Viewport {
-        match self.paper.book_mut() {
-            Some(reading) => reading.begin(view),
-            None => view,
-        }
+        let past = self.viewing.past_mut();
+        past.and_then(|past| past.paper.as_mut())
+            .unwrap_or(&mut self.paper)
+            .begin(view)
     }
 
     /// The paper of what is on view: a past version's own, if it has one.
@@ -364,17 +373,16 @@ impl Sheet {
             .unwrap_or(&self.paper)
     }
 
-    /// Sees the note on a screen now `to` wide where it was `from`: a book
-    /// or a session, whose pages have a width, as much of it across as
-    /// before, and a note at the scale it is written at.
-    pub(super) fn widen(&mut self, from: i32, to: i32) {
+    /// Sees the note, or the past version on view, on a screen now `wide`
+    /// across, as [`Paper::widen`] has it.
+    pub(super) fn widen(&mut self, wide: i32) {
         let view = self.note.view();
-        let view = match &mut self.paper {
-            Paper::Session(_) => view.across(from, to),
-            Paper::Book(reading) => reading.widen(view, to),
-            Paper::Note => return,
-        };
-        self.look(view);
+        let working = self.paper.widen(view, wide);
+        let past = self.viewing.past_mut();
+        let past = past
+            .and_then(|past| past.paper.as_mut())
+            .map(|paper| paper.widen(view, wide));
+        self.look(past.unwrap_or(working));
     }
 
     /// Paints over the strip a book's pages, or a session's ground and
@@ -393,11 +401,11 @@ impl Sheet {
         }
     }
 
-    /// For a PDF, the page being read, from 1, and how many there are.
+    /// The page or the turn being read, from 1, and how many there are;
+    /// nothing on a note.
     pub(super) fn paging(&self) -> Option<(usize, usize)> {
-        let reading = self.paper.book()?;
-        let current = reading.current(&self.note.view());
-        Some((current + 1, reading.layout().len()))
+        self.beneath()
+            .paging(&self.note.view())
     }
 
     /// Shows the page a paging item goes to, if that moves the view the
@@ -408,8 +416,9 @@ impl Sheet {
         ports: &Ports,
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
-        let reading = self.paper.book()?;
-        let view = reading.turn(&self.note.view(), turn)?;
+        let view = self
+            .beneath()
+            .turn(&self.note.view(), turn)?;
         Some(self.go(view, ports, size))
     }
 
@@ -500,8 +509,8 @@ impl Sheet {
     }
 
     /// Ends question `asked` of the session on the desk as `state` says
-    /// its job ended, journaled: its answer placed, or its turn returned
-    /// to its cutoff. Returns the area to repaint, if anything changed.
+    /// its job ended, journaled: its answer placed, or its turn open to
+    /// writing again. Returns the area to repaint, if anything changed.
     pub(super) fn answered(
         &mut self,
         asked: &Asked,
@@ -553,7 +562,7 @@ impl Sheet {
     }
 
     /// Takes back the session's question waiting for its answer, its turn
-    /// returned to its cutoff.
+    /// open to writing again.
     pub(super) fn retract(&mut self, ports: &Ports) -> Option<(Area, Class)> {
         let (_, edit) = session::withdraw(self.note.doc())?;
         let area = self.note.apply(&edit)?;
@@ -668,7 +677,7 @@ impl Sheet {
 
     /// Forks the note on view, the version or the working copy as it
     /// stands, into a new document with no history; a question waiting in
-    /// it returns to its cut in the copy, which asks nothing of its own.
+    /// it is open to writing in the copy, which asks nothing of its own.
     /// Returns it and its entry, or nothing if the store could not write it.
     pub(super) fn fork(&self, ports: &Ports) -> Option<(DocID, Meta)> {
         let mut copy = self.shown().doc().clone();
@@ -1260,9 +1269,19 @@ impl Sheet {
     }
 
     /// The highlights `stroke` makes, if it is a highlighter's, of the text
-    /// it is drawn across, if that may be marked.
+    /// it is drawn across, if that may be marked: none if most of it is on
+    /// something pasted, which hides the text.
     fn marks(&mut self, stroke: &Stroke) -> Vec<(GlyphID, Highlight)> {
-        match stroke.paint.under() && self.access().writable() {
+        let view = self.note.view();
+        let on = |spot: Spot| self.note.pasted(view.px(spot.at));
+        let marks = stroke.paint.under()
+            && self.access().writable()
+            && 2 * stroke
+                .spots()
+                .filter(|spot| on(*spot))
+                .count()
+                <= stroke.spots().count();
+        match marks {
             true => self
                 .paper
                 .highlight(stroke, self.note.doc()),

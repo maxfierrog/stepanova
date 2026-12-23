@@ -33,6 +33,7 @@ use tiny_skia::Transform;
 
 use std::collections::HashMap;
 
+use crate::canvas::note::Layer;
 use crate::canvas::note::Note;
 use crate::canvas::session::Turns;
 use crate::ports::Ports;
@@ -176,14 +177,9 @@ pub(crate) fn miniature(
         .for_each(|(png, image)| note.adopt(*png, Some(image.clone())));
     let view = Viewport::default();
     let bounds = note
-        .shapes_at(view)
+        .seen(&view)
         .iter()
-        .map(|shape| shape.bounds)
-        .chain(
-            note.rasters(&view)
-                .iter()
-                .map(|sunk| sunk.area),
-        )
+        .map(Layer::area)
         .fold(Area::default(), Area::join);
     let (x0, y0, x1, y1) = bounds.bounds()?;
     let (w, h) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
@@ -206,35 +202,37 @@ pub(crate) fn miniature(
 }
 
 /// Draws `note` as seen from `view` onto `pixmap` through `at`, which
-/// takes panel pixels to the pixmap's at `scale`: its rasters' images that
-/// it has, cut to their masks, then its ink, highlights under the rest.
-fn show(
+/// takes panel pixels to the pixmap's at `scale`: its ink, and its rasters'
+/// images that it has, cut to their masks.
+pub(super) fn show(
     pixmap: &mut Pixmap,
     note: &Note,
     view: &Viewport,
     (at, scale): (Transform, f32),
 ) {
-    note.rasters(view)
+    note.seen(view)
         .iter()
-        .filter_map(|sunk| Some((note.image(&sunk.raster.png)?, sunk)))
-        .for_each(|(image, sunk)| {
-            let (x, y, _, _) = sunk
-                .area
-                .bounds()
-                .unwrap_or_default();
-            let (w, h) = sunk.area.size();
-            let fit = at
-                .pre_translate(x as f32, y as f32)
-                .pre_scale(
-                    w as f32 / image.width() as f32,
-                    h as f32 / image.height() as f32,
-                );
-            let cut = (&sunk.raster, sunk.mask.as_ref());
-            spread(pixmap, image, cut, fit);
+        .for_each(|layer| match layer {
+            Layer::Ink(shape) => draw(pixmap, shape, scale, at),
+            Layer::Image(sunk) => {
+                let Some(image) = note.image(&sunk.raster.png) else {
+                    return;
+                };
+                let (x, y, _, _) = sunk
+                    .area
+                    .bounds()
+                    .unwrap_or_default();
+                let (w, h) = sunk.area.size();
+                let fit = at
+                    .pre_translate(x as f32, y as f32)
+                    .pre_scale(
+                        w as f32 / image.width() as f32,
+                        h as f32 / image.height() as f32,
+                    );
+                let cut = (&sunk.raster, sunk.mask.as_ref());
+                spread(pixmap, image, cut, fit);
+            },
         });
-    let shapes = note.shapes_at(*view);
-    let shapes: Vec<&Shape> = shapes.iter().collect();
-    layers(pixmap, &shapes, scale, at);
 }
 
 /// The pixels of `window` of `sheet`, the image of `raster`, scaled to a

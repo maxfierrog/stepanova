@@ -78,7 +78,7 @@ const ACROSS: usize = 4;
 /// The space between groups.
 const GROUP: i32 = 24;
 /// The items, by purpose.
-const GROUPS: [(&str, &[Item]); 4] = [
+const GROUPS: [(&str, &[Item]); 5] = [
     (
         "Markup",
         &[
@@ -111,6 +111,7 @@ const GROUPS: [(&str, &[Item]); 4] = [
             Item::Paging(Paging::Last),
         ],
     ),
+    ("Documents", &[Item::Back, Item::Recent]),
 ];
 
 /* ENUMERATIONS */

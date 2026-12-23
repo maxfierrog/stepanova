@@ -2,8 +2,10 @@
 //!
 //! The tablet's battery, read from the kernel's power supply class: its
 //! charge, whether it is charging, and its health where the gauge reports
-//! it. The pen's own batteries are listed there too, without a type.
+//! it. The pen's battery is listed there twice, as it last told the panel
+//! while it wrote, and as the tablet's side reads it while it charges there.
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -14,6 +16,8 @@ use crate::os::sysfs::read;
 /* CONSTANTS */
 
 const SUPPLIES: &str = "/sys/class/power_supply";
+/// What the names of the pen's batteries hold.
+const PEN: &str = "marker";
 /// The kinds of supply that power the tablet; the pen has its own.
 const CHARGERS: [&str; 2] = ["Mains", "USB"];
 
@@ -32,6 +36,11 @@ pub(crate) enum Charge {
 /// The battery's charge in percent, if a battery reports one.
 pub(crate) fn level() -> Option<u8> {
     Some(number(&supply()?, "capacity")?.min(100) as u8)
+}
+
+/// The pen's charge in percent, if it has told it.
+pub(crate) fn pen() -> Option<u8> {
+    marker(Path::new(SUPPLIES))
 }
 
 /// What the battery is doing, if a battery reports it.
@@ -68,6 +77,25 @@ fn powered(supplies: &Path) -> bool {
     })
 }
 
+/// The charge of the pen among `supplies`: of the one that is there now, or
+/// else as last told. One that never told says 0.
+fn marker(supplies: &Path) -> Option<u8> {
+    listed(supplies)
+        .into_iter()
+        .filter(|dir| {
+            let name = dir
+                .file_name()
+                .and_then(OsStr::to_str);
+            name.is_some_and(|name| name.contains(PEN))
+        })
+        .filter_map(|dir| {
+            let level = number(&dir, "capacity").filter(|n| *n > 0)?;
+            Some((number(&dir, "present") == Some(1), level))
+        })
+        .max_by_key(|(here, _)| *here)
+        .map(|(_, level)| level.min(100) as u8)
+}
+
 fn supply() -> Option<PathBuf> {
     listed(SUPPLIES)
         .into_iter()
@@ -81,6 +109,26 @@ mod test {
     use std::fs;
 
     use tempfile::tempdir;
+
+    #[test]
+    fn the_pens_charge_is_the_one_it_told_last_or_tells_now() {
+        let root = tempdir().unwrap();
+        let tell = |name: &str, capacity: &str, present: &str| {
+            let dir = root.path().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("capacity"), capacity).unwrap();
+            fs::write(dir.join("present"), present).unwrap();
+        };
+        tell("battery", "82\n", "1\n");
+        assert_eq!(marker(root.path()), None, "the tablet's own");
+        tell("nfc-marker-battery", "0\n", "0\n");
+        tell("elants-marker-battery", "0\n", "0\n");
+        assert_eq!(marker(root.path()), None, "never told");
+        tell("elants-marker-battery", "95\n", "0\n");
+        assert_eq!(marker(root.path()), Some(95), "as last told");
+        tell("nfc-marker-battery", "97\n", "1\n");
+        assert_eq!(marker(root.path()), Some(97), "as it charges");
+    }
 
     #[test]
     fn a_full_battery_on_its_charger_is_still_plugged_in() {

@@ -1237,14 +1237,23 @@ impl Desk {
             .arrange(heard.unwrap_or(&mut Heard::new()), self.size)
     }
 
-    /// When what shows of the questions the open session waits on is next
-    /// to change, if it waits on any.
-    pub(crate) fn ticks(&self) -> Option<Instant> {
-        self.heard
-            .get(&self.doc()?)?
-            .iter()
+    /// As [`Sheet::beat`].
+    pub(crate) fn beat(&mut self, screen: Area) -> Option<(Area, Class)> {
+        self.sheet.beat(screen)
+    }
+
+    /// When what shows on `screen` of the questions the open session waits
+    /// on is next to change, if it waits on any.
+    pub(crate) fn ticks(&self, screen: Area) -> Option<Instant> {
+        let heard = self
+            .doc()
+            .and_then(|doc| self.heard.get(&doc));
+        heard
+            .into_iter()
+            .flatten()
             .filter(|(turn, told)| told.holds(self.sheet.note.doc(), **turn))
             .filter_map(|(_, told)| told.ticks())
+            .chain(self.sheet.beats(screen))
             .min()
     }
 

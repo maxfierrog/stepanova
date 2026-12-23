@@ -130,13 +130,23 @@ fn changed<T: Object>(of: &str, change: impl FnOnce(&mut T)) -> Vec<u8> {
 
 /// The samples made of older ones, by name.
 fn added() -> Vec<(&'static str, Vec<u8>)> {
-    vec![(
-        "news meta",
-        changed("meta", |meta| {
-            *meta = Meta::new("AIS".into(), Stamp(7));
-            meta.news = true;
-        }),
-    )]
+    vec![
+        (
+            "news meta",
+            changed("meta", |meta| {
+                *meta = Meta::new("AIS".into(), Stamp(7));
+                meta.news = true;
+            }),
+        ),
+        (
+            "response hello 2",
+            changed("response hello", |message| {
+                if let Message::Response(Response::Hello(hello), _) = message {
+                    hello.vaulted = Some(9);
+                }
+            }),
+        ),
+    ]
 }
 
 /// Which kinds of `T` there are, and which of them `samples` hold, by tag.

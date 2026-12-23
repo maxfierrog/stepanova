@@ -49,6 +49,7 @@ mod tome;
 mod tools;
 #[cfg(test)]
 mod trial;
+pub mod vault;
 mod verbatim;
 mod work;
 
@@ -66,6 +67,7 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
@@ -176,6 +178,9 @@ pub struct Service {
     failing: Mutex<HashSet<Tier>>,
     /// Whether it is ending, and so starts no more jobs.
     ending: AtomicBool,
+    /// When its vault last had all it holds, in seconds since 1970: 0 if it
+    /// has none.
+    vaulted: AtomicI64,
     books: Mutex<Vec<Arc<Reader>>>,
     tls: Arc<ServerConfig>,
     agent: Option<Agent>,
@@ -238,6 +243,7 @@ impl Service {
             seen: Mutex::default(),
             composing: Mutex::default(),
             ending: AtomicBool::default(),
+            vaulted: AtomicI64::default(),
             db: Mutex::new(db),
             failing: Mutex::default(),
             books: Mutex::default(),
@@ -379,7 +385,19 @@ impl Service {
 
     /// The server's own hello.
     pub fn hello(&self) -> Hello {
-        Hello::ours(self.id)
+        let vaulted = self
+            .vaulted
+            .load(Ordering::Relaxed);
+        Hello {
+            vaulted: (vaulted > 0).then_some(vaulted),
+            ..Hello::ours(self.id)
+        }
+    }
+
+    /// Takes that the vault has all the server held at `time`.
+    pub(crate) fn vaulted(&self, time: i64) {
+        self.vaulted
+            .store(time, Ordering::Relaxed);
     }
 }
 

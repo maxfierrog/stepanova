@@ -6,10 +6,10 @@
 //! or an address typed; run the pair command shown on that computer; and type
 //! the code it prints, in two halves. Its last letter typed pairs the device,
 //! and a line under the code says how that goes. Once paired: the server's
-//! address, whether it is in reach (or why not), its version, the fingerprint
-//! of the certificate the device pinned, how many documents wait to be sent,
-//! Sync now, and Unpair, which acts at once and offers Undo while the pane
-//! shows.
+//! address, whether it is in reach (or why not), its version, when its vault
+//! last had all it holds, if it has one, the fingerprint of the certificate
+//! the device pinned, how many documents wait to be sent, Sync now, and
+//! Unpair, which acts at once and offers Undo while the pane shows.
 
 use std::hash::Hash;
 
@@ -96,12 +96,11 @@ pub(crate) enum Pairing {
 /// down, the address typed for another server and whether the keyboard
 /// types it rather than the code, the code typed, a line saying how
 /// pairing goes, whether the server is in reach, or why not, whether a
-/// sync asked for is under way, how many documents wait to be sent, and
-/// the server's version and when the device last synced with it, if it
-/// has, what the last sync left behind, if anything, and how many
-/// documents have their content on the server alone.
+/// sync asked for is under way, how many documents wait to be sent, the
+/// last sync, if there was one, and what it left behind, if anything, and
+/// how many documents have their content on the server alone.
 pub(crate) struct Server {
-    synced: Option<(Option<String>, String, String)>,
+    synced: Option<Last>,
     pub(crate) away: usize,
     paired: Option<Bond>,
     undo: Option<Bond>,
@@ -118,6 +117,19 @@ pub(crate) struct Server {
     code: String,
     /// The code last sent to pair by.
     sent: String,
+}
+
+/// The last sync with the server.
+pub(crate) struct Last {
+    /// The fingerprint of the certificate the server is trusted by, over
+    /// TLS.
+    pub(crate) print: Option<String>,
+    /// When the server's vault last had all it holds, if it has one.
+    pub(crate) vaulted: Option<String>,
+    /// The server's version, if it said.
+    pub(crate) version: String,
+    /// When it was, as the clock reads it.
+    pub(crate) time: String,
 }
 
 /* IMPLEMENTATIONS */
@@ -188,15 +200,9 @@ impl Server {
         }
     }
 
-    /// Takes that the device synced with the server at `time`, as the
-    /// clock reads it: the server trusted by the certificate whose
-    /// fingerprint is `print`, over TLS, at `version`, if it said.
-    pub(crate) fn synced(
-        &mut self,
-        (print, version): (Option<String>, String),
-        time: String,
-    ) {
-        self.synced = Some((print, version, time));
+    /// Takes that the device synced with the server, as `last` says.
+    pub(crate) fn synced(&mut self, last: Last) {
+        self.synced = Some(last);
         self.syncing = false;
         self.stuck = None;
     }
@@ -454,7 +460,7 @@ impl Server {
         let line = match (&self.reach, &self.stuck, &self.synced) {
             (Reach::Up, ..) if self.syncing => "Syncing…".to_owned(),
             (Reach::Up, Some(why), _) => why.clone(),
-            (Reach::Up, None, Some((_, _, time))) => format!("Synced {time}"),
+            (Reach::Up, None, Some(last)) => format!("Synced {}", last.time),
             (reach, ..) => said(reach).to_owned(),
         };
         let up = self.reach == Reach::Up;
@@ -475,20 +481,23 @@ impl Server {
         widget::button(scene, Id::Sync, (x, y + 8), "Sync now");
         let top = rule(scene, pane, (y + 103, right));
         let address = address.authority();
-        let (shown, version) = match &self.synced {
-            Some((print, version, _)) => (print.clone(), version.as_str()),
-            None => (None, ""),
-        };
+        let last = self.synced.as_ref();
         let pinned = bond
             .pin
             .map(|pin| pin.fingerprint());
+        let shown = last.and_then(|last| last.print.clone());
         let print = pinned.or(shown);
-        let print = print.as_deref();
-        let version = (!version.is_empty()).then_some(version);
+        let version = last
+            .map(|last| last.version.as_str())
+            .filter(|version| !version.is_empty());
         let rows = [
             ("Address", Some(address.as_str())),
             ("Version", version),
-            ("Fingerprint", print),
+            (
+                "Backup",
+                last.and_then(|last| last.vaulted.as_deref()),
+            ),
+            ("Fingerprint", print.as_deref()),
         ];
         let rows = rows
             .into_iter()
@@ -595,6 +604,30 @@ mod test {
         }
     }
 
+    /// A sync at `time` with a server whose vault had it all when `vaulted`
+    /// says.
+    fn last(time: &str, vaulted: Option<&str>) -> Last {
+        Last {
+            print: Some("ab12 cd34 ef56 0789".to_owned()),
+            vaulted: vaulted.map(str::to_owned),
+            version: "0.1.0".to_owned(),
+            time: time.to_owned(),
+        }
+    }
+
+    /// Whether the pane says `text`.
+    fn told(server: &Server, text: &str) -> bool {
+        let mut scene: Scene<Id> = Scene::new();
+        server.view(&mut scene, (153, 1540), (1620, 2160));
+        scene
+            .nodes()
+            .iter()
+            .any(|node| match &node.look {
+                Look::Label { text: said, .. } => said == text,
+                _ => false,
+            })
+    }
+
     #[test]
     fn the_letters_typed_pair_with_the_server_chosen() {
         let set = Address::parse("studio.local").unwrap();
@@ -654,24 +687,17 @@ mod test {
     fn pairing_anew_forgets_the_last_server_and_shows_the_pin() {
         let old = bond(usb(), Some("old"), None);
         let mut server = Server::new(Some(old));
-        let synced = (Some("ab12 cd34 ef56 0789".into()), "0.1.0".into());
-        server.synced(synced, "14:02".into());
+        server.synced(last("14:02", Some("14:01 today")));
+        assert!(told(&server, "14:01 today"), "the backup");
         server.tap(Id::Unpair);
         let other = Address::parse("192.168.1.20").unwrap();
         let pin = Pin::of(b"the other server's certificate");
         server.paired(Ok(bond(other, Some("new"), Some(pin))));
         assert!(server.synced.is_none(), "another server's sync");
-        let mut scene: Scene<Id> = Scene::new();
-        server.view(&mut scene, (153, 1540), (1620, 2160));
-        let print = pin.fingerprint();
-        let shown = scene
-            .nodes()
-            .iter()
-            .any(|node| match &node.look {
-                Look::Label { text, .. } => *text == print,
-                _ => false,
-            });
-        assert!(shown, "the pin's fingerprint, before any sync");
+        assert!(
+            told(&server, &pin.fingerprint()),
+            "before any sync"
+        );
     }
 
     #[test]
@@ -759,7 +785,8 @@ mod test {
         assert_eq!(server.told(), "Connected");
         assert_eq!(server.tap(Id::Sync), Some(Pairing::Sync));
         assert_eq!(server.told(), "Syncing…", "under way");
-        server.synced((None, "0.1.0".into()), "14:03".into());
+        server.synced(last("14:03", None));
+        assert!(!told(&server, "Backup"), "it has no vault");
         assert_eq!(server.told(), "Connected", "done");
         assert_eq!(usb().shown(), "10.11.99.2");
     }

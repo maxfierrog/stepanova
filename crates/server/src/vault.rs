@@ -1,0 +1,888 @@
+//! # Vault Module
+//!
+//! A second copy of all the server keeps, in a place apart from it, which a
+//! new server on any machine starts from: the tables, the objects, who the
+//! server is, the devices paired with it, and what the agent worked on.
+//!
+//! The program restic makes it. It sends only what is new, though each copy
+//! is whole, and encrypts all of it before it leaves, so that whoever keeps
+//! the place reads nothing. A place is any that restic knows: a folder, a
+//! bucket, another machine, or, through rclone, a drive with a company.
+//!
+//! One server keeps a library at a time. Each that starts from the vault
+//! takes the turn after the last one's, and a copy says in whose turn it was
+//! made: a server that finds a copy of a later turn than its own ends, and
+//! copies nothing over what the later one does.
+
+use std::fs;
+use std::fs::DirBuilder;
+use std::future::pending;
+use std::io::ErrorKind;
+use std::io::Read;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::channel;
+use std::thread;
+use std::thread::JoinHandle;
+use std::time::Duration;
+use std::time::Instant;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
+use anyhow::ensure;
+use rustix::process::Pid;
+use rustix::process::Signal;
+use rustix::process::kill_process;
+use serde_json::Value;
+use serde_json::json;
+use stepanova_core::hash::DeviceID;
+use stepanova_core::objects::identity;
+use stepanova_core::objects::random;
+use stepanova_core::objects::replace;
+use tokio::sync::oneshot;
+
+use crate::Service;
+use crate::db::TABLES;
+use crate::db::Watch;
+use crate::routines::now;
+
+/* CONSTANTS */
+
+/// What the server finds the vault's key under in its environment, if it is
+/// given one.
+pub const KEY: &str = "STEPANOVA_VAULT_KEY";
+/// What it finds the key to the model under, which the vault has no use for.
+const MODEL: &str = "ANTHROPIC_API_KEY";
+const PROGRAM: &str = "restic";
+/// The oldest restic that says apart what went wrong, and leaves out what
+/// one system says of a file that another does not know.
+const LEAST: (u64, u64) = (0, 18);
+
+/// The folder in the library's that holds what the vault is known by, and
+/// what restic keeps of it.
+const FOLDER: &str = "vault";
+/// The tables as they are copied: at one moment, unlike those in use.
+const COPY: &str = "vault/server.db";
+/// What is copied besides, if it is there; of what the agent's sessions
+/// left, a file that cannot be read is passed over.
+const KEPT: [&str; 4] = ["objects", "tls.key", "tls.der", "id"];
+const AGENT: &str = "agent";
+/// The folders of the agent's jobs under way, which end with them.
+const RUNS: &str = "agent/*/run-*";
+
+/// How restic ends: well, having passed over a file, finding no vault in the
+/// place, finding it locked by another program, and by another key.
+const WELL: i32 = 0;
+const PARTLY: i32 = 3;
+const NOWHERE: i32 = 10;
+const BUSY: i32 = 11;
+const REFUSED: i32 = 12;
+
+/// How often it is looked whether anything changed, whether another server
+/// took over, though nothing did, and how often old copies are thinned out.
+const OFTEN: Duration = Duration::from_secs(5 * 60);
+const HOURLY: Duration = Duration::from_secs(60 * 60);
+const DAILY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a look may take, and anything else.
+const SOON: Duration = Duration::from_secs(30);
+const LONG: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long restic has to end once told to.
+const GRACE: Duration = Duration::from_secs(10);
+
+/// Why the server does not start, or ends.
+const TAKEN: &str = "Another server started from the vault and keeps this \
+                     library now. To keep it here again, end that one, and \
+                     start this one with --dir a new folder.";
+
+/* API STRUCTURES */
+
+/// The vault of a library.
+pub struct Vault {
+    watch: Option<Watch>,
+    /// The tables' state that was last copied.
+    seen: Option<i64>,
+    looked: Instant,
+    tidied: Instant,
+    library: DeviceID,
+    place: String,
+    dir: PathBuf,
+    key: String,
+    held: Held,
+}
+
+/// The keeping of a vault up to date, beside the server.
+pub struct Keeping {
+    taken: oneshot::Receiver<()>,
+    thread: JoinHandle<()>,
+    stop: Sender<()>,
+}
+
+/* STRUCTURES */
+
+/// What a server knows the vault by: where it is, and whose turn it is
+/// there, the server's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Held {
+    place: String,
+    turn: Turn,
+}
+
+/// A server's turn at keeping the library: the later one keeps it, and of
+/// two that began at once, the one so named.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Turn {
+    number: u64,
+    keeper: String,
+}
+
+/// A copy in the vault, the one made last ordered last.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Copy {
+    turn: Turn,
+    time: String,
+    library: String,
+    id: String,
+}
+
+/// How a run of restic went.
+struct Ran {
+    code: i32,
+    said: String,
+    complaint: String,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Vault {
+    /// The vault at `place` of the library in `dir`, locked by `key`, if one
+    /// is given, or by the one it was last. Where `dir` holds no library, the
+    /// one in the vault is brought there, and this server takes its turn; if
+    /// there is none in the vault either, one begins in both. An error if
+    /// another server took the library over since.
+    pub fn open(dir: &Path, place: &str, key: Option<String>) -> Result<Self> {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir.join(FOLDER))?;
+        let dir = dir.canonicalize()?;
+        let held = Held::read(&dir).filter(|held| held.place == place);
+        let kept = fs::read_to_string(dir.join(FOLDER).join("key")).ok();
+        let fresh = !dir.join(TABLES).is_file();
+        let given = key.is_some();
+        let mut vault = Self {
+            key: match key.or(kept) {
+                Some(key) => key.trim().to_owned(),
+                None => made()?,
+            },
+            held: match held.clone() {
+                None => Held::new(place)?,
+                Some(held) => held,
+            },
+            library: DeviceID::new([0; 16]),
+            place: place.to_owned(),
+            looked: Instant::now(),
+            tidied: Instant::now(),
+            watch: None,
+            seen: None,
+            dir,
+        };
+        vault.usable()?;
+        let last = match vault.copies() {
+            Err(e) if held.is_some() && !fresh => {
+                eprintln!("stepanova-server: the vault: {e:#}");
+                vault.library = identity(&vault.dir.join("id"))?;
+                return Ok(vault);
+            },
+            Ok(None) if given && fresh => {
+                bail!("There is no vault at {place}.")
+            },
+            copies => copies?.map(|mut copies| copies.pop()),
+        };
+        match &last {
+            Some(Some(last)) if fresh => vault.bring(last)?,
+            None => vault
+                .run(&["init"], SOON)?
+                .well()?,
+            Some(_) => {},
+        }
+        vault.library = identity(&vault.dir.join("id"))?;
+        ensure!(vault.leads(last.flatten().as_ref())?, TAKEN);
+        vault.kept()?;
+        Ok(vault)
+    }
+
+    /// Copies what the server keeping the library changes, soon after it
+    /// does, until that ends, or another took the library over.
+    pub fn attend(mut self, service: &Arc<Service>) -> Keeping {
+        let service = Arc::clone(service);
+        let (stop, stopped) = channel();
+        let (told, taken) = oneshot::channel();
+        let thread = thread::spawn(move || {
+            if !self.keep(&service, &stopped) {
+                let _ = told.send(());
+            }
+        });
+        Keeping {
+            thread,
+            taken,
+            stop,
+        }
+    }
+}
+
+impl Keeping {
+    /// Waits until another server takes the library over: for ever, if none
+    /// does.
+    pub async fn taken(&mut self) {
+        if (&mut self.taken).await.is_err() {
+            pending::<()>().await;
+        }
+    }
+
+    /// Copies what has changed since the last copy, and ends.
+    pub fn end(self) {
+        let _ = self.stop.send(());
+        let _ = self.thread.join();
+    }
+}
+
+/// What a server elsewhere starts from the vault of the library in `dir`
+/// with: the place, and the key.
+pub fn recovery(dir: &Path) -> Result<(String, String)> {
+    let held = Held::read(dir);
+    let key = fs::read_to_string(dir.join(FOLDER).join("key"));
+    held.zip(key.ok())
+        .map(|(held, key)| (held.place, key))
+        .with_context(|| format!("{} has no vault.", dir.display()))
+}
+
+/* Utilities for Vault */
+
+impl Vault {
+    /// Copies what changes until told to end, by `stopped`; whether the
+    /// library is still this server's then. What goes wrong is said once.
+    fn keep(&mut self, service: &Service, stopped: &Receiver<()>) -> bool {
+        let mut wrong = String::new();
+        let mut wait = Duration::ZERO;
+        while stopped.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+            wait = OFTEN;
+            let said = match self.look(service) {
+                Err(e) => format!("{e:#}"),
+                Ok(true) => String::new(),
+                Ok(false) => {
+                    println!("stepanova-server: {TAKEN}");
+                    return false;
+                },
+            };
+            if said != wrong && !said.is_empty() {
+                eprintln!("stepanova-server: the vault: {said}");
+            }
+            wrong = said;
+        }
+        if let Err(e) = self.look(service) {
+            eprintln!("stepanova-server: the vault, at the end: {e:#}");
+        }
+        true
+    }
+
+    /// Copies what changed since the last copy, if anything did, and tells
+    /// `service` that the vault has all it holds; whether the library is
+    /// still this server's.
+    fn look(&mut self, service: &Service) -> Result<bool> {
+        let watch = match self.watch.take() {
+            None => Watch::over(&self.dir.join(TABLES))?,
+            Some(watch) => watch,
+        };
+        let watch = self.watch.insert(watch);
+        let state = watch.state()?;
+        let changed = self.seen != Some(state);
+        if changed {
+            watch.copy(&self.dir.join(COPY))?;
+        }
+        if changed || self.looked.elapsed() > HOURLY {
+            let copies = self.copies()?.with_context(|| {
+                format!("There is no vault at {} any more.", self.place)
+            })?;
+            if !self.leads(copies.last())? {
+                return Ok(false);
+            }
+            self.looked = Instant::now();
+        }
+        if changed {
+            self.save()?;
+            self.seen = Some(state);
+        }
+        service.vaulted(now());
+        if self.tidied.elapsed() > DAILY {
+            self.tidied = Instant::now();
+            self.tidy()?;
+        }
+        Ok(true)
+    }
+
+    /// Whether the library is this server's to keep, the last copy in the
+    /// vault being `last`: an error if that is of another library.
+    fn leads(&self, last: Option<&Copy>) -> Result<bool> {
+        let Some(last) = last else {
+            return Ok(true);
+        };
+        ensure!(
+            last.library == self.library.to_string(),
+            "The vault at {} is another library's.",
+            self.place
+        );
+        Ok(last.turn <= self.held.turn)
+    }
+
+    /// Makes a copy, the tables' own being in place.
+    fn save(&self) -> Result<()> {
+        let tags = format!(
+            "library={},turn={}",
+            self.library, self.held.turn.number
+        );
+        let head = [
+            "backup",
+            "--json",
+            "--skip-if-unchanged",
+            "--group-by=host",
+            "--exclude",
+            RUNS,
+            "--host",
+            &self.held.turn.keeper,
+            "--tag",
+            &tags,
+            COPY,
+        ];
+        let there = |name: &&str| self.dir.join(name).exists();
+        let names = KEPT.into_iter().chain([AGENT]);
+        let line: Vec<&str> = head
+            .into_iter()
+            .chain(names.filter(there))
+            .collect();
+        let ran = self.run(&line, LONG)?;
+        match ran.code == PARTLY && self.spared(&ran.complaint) {
+            true => Ok(()),
+            false => ran.well(),
+        }
+    }
+
+    /// Whether all that restic passed over, by its `complaint`, is the
+    /// agent's.
+    fn spared(&self, complaint: &str) -> bool {
+        let agent = self.dir.join(AGENT);
+        complaint
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|said: &Value| said["message_type"] == "error")
+            .all(|said| {
+                said["item"]
+                    .as_str()
+                    .is_some_and(|item| Path::new(item).starts_with(&agent))
+            })
+    }
+
+    /// Brings the library in `copy` here, for this server to keep: the
+    /// tables come to their place last, once the vault has the copy that
+    /// says so, so that a server that gets no further starts over.
+    fn bring(&mut self, copy: &Copy) -> Result<()> {
+        println!(
+            "stepanova-server: starting from the vault, as of {}",
+            copy.time
+        );
+        let dir = self.dir.to_string_lossy();
+        let line = [
+            "restore",
+            &copy.id,
+            "--exclude-xattr=*",
+            "--target",
+            &dir,
+        ];
+        self.run(&line, LONG)?.well()?;
+        self.held.turn.number = copy.turn.number + 1;
+        self.library = identity(&self.dir.join("id"))?;
+        self.save()?;
+        self.kept()?;
+        fs::rename(self.dir.join(COPY), self.dir.join(TABLES))?;
+        Ok(())
+    }
+
+    /// Removes what no copy worth keeping needs, and looks whether some of
+    /// the rest still reads.
+    fn tidy(&self) -> Result<()> {
+        let thin = [
+            "forget",
+            "--prune",
+            "--group-by=host",
+            "--keep-last=3",
+            "--keep-within-hourly=2d",
+            "--keep-within-daily=2m",
+            "--keep-within-monthly=2y",
+        ];
+        self.run(&thin, LONG)?.well()?;
+        self.run(&["check", "--read-data-subset=3%"], LONG)?
+            .well()
+    }
+
+    /// The copies in the vault, the last one last; nothing if there is no
+    /// vault. A lock left by a restic that was cut short is lifted.
+    fn copies(&self) -> Result<Option<Vec<Copy>>> {
+        let line = ["snapshots", "--json"];
+        let mut ran = self.run(&line, SOON)?;
+        if ran.code == BUSY {
+            self.run(&["unlock"], SOON)?
+                .well()?;
+            ran = self.run(&line, SOON)?;
+        }
+        if ran.code == NOWHERE {
+            return Ok(None);
+        }
+        ran.well()?;
+        let listed: Value = serde_json::from_str(&ran.said)?;
+        let mut copies: Vec<Copy> = listed
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Copy::read)
+            .collect();
+        copies.sort();
+        Ok(Some(copies))
+    }
+
+    /// Remembers the vault, for the next start.
+    fn kept(&self) -> Result<()> {
+        let dir = self.dir.join(FOLDER);
+        replace(&dir.join("key"), self.key.as_bytes())?;
+        replace(&dir.join("held"), self.held.line().as_bytes())?;
+        Ok(())
+    }
+
+    /// An error unless restic is here, and new enough.
+    fn usable(&self) -> Result<()> {
+        let ran = self.run(&["version"], SOON)?;
+        let mut parts = ran
+            .said
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .split('.')
+            .map_while(|part| part.parse().ok());
+        let found = parts.next().zip(parts.next());
+        ensure!(
+            found.is_some_and(|found| found >= LEAST),
+            "restic {}.{} or newer is needed for a vault, not {}",
+            LEAST.0,
+            LEAST.1,
+            ran.said.trim()
+        );
+        Ok(())
+    }
+
+    /// How restic went, given `line`, in the library's folder, ended if it
+    /// takes longer than `limit`. What it needs to reach the place it finds
+    /// in the server's own environment.
+    fn run(&self, line: &[&str], limit: Duration) -> Result<Ran> {
+        let mut child = Command::new(PROGRAM)
+            .args(line)
+            .env(
+                "RESTIC_CACHE_DIR",
+                self.dir.join(FOLDER).join("cache"),
+            )
+            .env("RESTIC_REPOSITORY", &self.place)
+            .env("RESTIC_PASSWORD", &self.key)
+            .env_remove("RESTIC_PASSWORD_COMMAND")
+            .env_remove("RESTIC_REPOSITORY_FILE")
+            .env_remove("RESTIC_PASSWORD_FILE")
+            .env_remove(MODEL)
+            .env_remove(KEY)
+            .env("TZ", "UTC")
+            .current_dir(&self.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|e| match e.kind() {
+                ErrorKind::NotFound => {
+                    anyhow!("a vault needs restic, which is not here")
+                },
+                _ => e.into(),
+            })?;
+        let pid = Pid::from_child(&child);
+        let (said, complaint) = child
+            .stdout
+            .take()
+            .zip(child.stderr.take())
+            .map(|(out, err)| (heard(out), heard(err)))
+            .context("restic has no pipes")?;
+        let over = |limit| match said.recv_timeout(limit) {
+            Err(RecvTimeoutError::Timeout) => None,
+            said => Some(said.unwrap_or_default()),
+        };
+        let done = over(limit);
+        if done.is_none() {
+            let _ = kill_process(pid, Signal::TERM);
+            if over(GRACE).is_none() {
+                let _ = kill_process(pid, Signal::KILL);
+            }
+        }
+        let code = child.wait()?.code();
+        let what = line.first().unwrap_or(&"");
+        Ok(Ran {
+            said: done.with_context(|| {
+                format!("{} did not answer in time ({what})", self.place)
+            })?,
+            complaint: complaint
+                .recv_timeout(GRACE)
+                .unwrap_or_default(),
+            code: code.unwrap_or(-1),
+        })
+    }
+}
+
+impl Held {
+    /// What a server that never had a vault at `place` begins with: the
+    /// first turn.
+    fn new(place: &str) -> Result<Self> {
+        let keeper = DeviceID::new(random()?).to_string();
+        Ok(Self {
+            place: place.to_owned(),
+            turn: Turn { number: 1, keeper },
+        })
+    }
+
+    /// What the server of the library in `dir` knows its vault by, if it has
+    /// one.
+    fn read(dir: &Path) -> Option<Self> {
+        let raw = fs::read(dir.join(FOLDER).join("held")).ok()?;
+        let held: Value = serde_json::from_slice(&raw).ok()?;
+        Some(Self {
+            place: held["place"].as_str()?.to_owned(),
+            turn: Turn {
+                keeper: held["keeper"].as_str()?.to_owned(),
+                number: held["turn"].as_u64()?,
+            },
+        })
+    }
+
+    /// As it is kept.
+    fn line(&self) -> String {
+        json!({
+            "keeper": self.turn.keeper,
+            "turn": self.turn.number,
+            "place": self.place,
+        })
+        .to_string()
+    }
+}
+
+impl Copy {
+    /// The copy restic lists as `told`, if a server made it.
+    fn read(told: &Value) -> Option<Self> {
+        let tag = |name: &str| {
+            told["tags"]
+                .as_array()?
+                .iter()
+                .filter_map(|tag| tag.as_str()?.split_once('='))
+                .find_map(|(tag, value)| (tag == name).then_some(value))
+        };
+        Some(Self {
+            time: told["time"].as_str()?.to_owned(),
+            library: tag("library")?.to_owned(),
+            id: told["id"].as_str()?.to_owned(),
+            turn: Turn {
+                keeper: told["hostname"]
+                    .as_str()?
+                    .to_owned(),
+                number: tag("turn")?.parse().ok()?,
+            },
+        })
+    }
+}
+
+impl Ran {
+    /// An error, saying why, unless it went well.
+    fn well(&self) -> Result<()> {
+        let told = |line: &str| {
+            let said: Value = serde_json::from_str(line).ok()?;
+            let why = said["message"]
+                .as_str()
+                .or(said["error"]["message"].as_str())?;
+            Some(
+                why.trim_start_matches("Fatal: ")
+                    .to_owned(),
+            )
+        };
+        let lines = || self.complaint.lines().rev();
+        match self.code {
+            WELL => Ok(()),
+            REFUSED => bail!(
+                "Another key locks the vault: start with its own in {KEY}."
+            ),
+            code => {
+                let why = lines()
+                    .find_map(told)
+                    .or(lines().next().map(str::to_owned));
+                bail!(
+                    "{}",
+                    why.unwrap_or(format!("restic ended ({code})"))
+                )
+            },
+        }
+    }
+}
+
+/// All that comes through `pipe`, once it is closed.
+fn heard(mut pipe: impl Read + Send + 'static) -> Receiver<String> {
+    let (told, said) = channel();
+    thread::spawn(move || {
+        let mut raw = Vec::new();
+        let _ = pipe.read_to_end(&mut raw);
+        told.send(String::from_utf8_lossy(&raw).into_owned())
+    });
+    said
+}
+
+/// A key made at random, in letters and digits that read apart.
+fn made() -> Result<String> {
+    let raw: [u8; 16] = random()?;
+    let parts: Vec<String> = raw
+        .chunks(2)
+        .map(|two| {
+            two.iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        })
+        .collect();
+    Ok(parts.join("-"))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::env;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
+    use stepanova_core::hash::Hash;
+    use tempfile::TempDir;
+    use tempfile::tempdir;
+
+    use crate::db::Db;
+
+    const DEVICE: DeviceID = DeviceID::new([7; 16]);
+
+    /// Whether restic is here to be tried, as it must be where the tests are
+    /// to leave nothing out.
+    fn ready() -> bool {
+        let ready = Command::new(PROGRAM)
+            .arg("version")
+            .stdout(Stdio::null())
+            .status()
+            .is_ok();
+        let due = env::var_os("STEPANOVA_TRIED").is_some();
+        assert!(ready || !due, "restic is not installed");
+        if !ready {
+            eprintln!("Not tried: no restic");
+        }
+        ready
+    }
+
+    /// Folders for servers, and the place of a vault, all under one.
+    struct Trial(TempDir);
+
+    impl Trial {
+        fn new() -> Self {
+            Trial(tempdir().unwrap())
+        }
+
+        fn at(&self, name: &str) -> PathBuf {
+            self.0.path().join(name)
+        }
+
+        /// The vault, opened by the server keeping its library in the folder
+        /// `name`, given `key`.
+        fn open(&self, name: &str, key: Option<&str>) -> Result<Vault> {
+            let place = self.at("place");
+            let key = key.map(str::to_owned);
+            Vault::open(&self.at(name), place.to_str().unwrap(), key)
+        }
+
+        /// That server, with its vault.
+        fn server(
+            &self,
+            name: &str,
+            key: Option<&str>,
+        ) -> (Arc<Service>, Vault) {
+            let vault = self.open(name, key).unwrap();
+            let service = Service::open(&self.at(name)).unwrap();
+            (Arc::new(service), vault)
+        }
+
+        fn key(&self, name: &str) -> String {
+            recovery(&self.at(name)).unwrap().1
+        }
+    }
+
+    #[test]
+    fn a_server_elsewhere_goes_on_from_the_vault_and_the_first_ends() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (first, mut vault) = trial.server("first", None);
+        let bytes = b"what a page holds";
+        let hash = Hash::of(bytes);
+        first.put(hash, bytes).unwrap();
+        first
+            .tables()
+            .pair(DEVICE, Hash::of(b"token"))
+            .unwrap();
+        let work = trial.at("first/agent/session/work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("plan"), "a plan").unwrap();
+        assert!(vault.look(&first).unwrap(), "its own to keep");
+        assert!(first.hello().vaulted.is_some());
+
+        let key = trial.key("first");
+        let (second, mut next) = trial.server("second", Some(&key));
+        assert_eq!(second.get(hash).unwrap(), bytes);
+        assert_eq!(second.hello().device, first.hello().device);
+        assert_eq!(
+            second.key(),
+            first.key(),
+            "devices trust it as before"
+        );
+        let token = Hash::of(b"token");
+        assert!(
+            second
+                .tables()
+                .paired(token)
+                .unwrap(),
+            "and are known"
+        );
+        let plan = trial.at("second/agent/session/work/plan");
+        assert_eq!(fs::read_to_string(plan).unwrap(), "a plan");
+
+        first
+            .tables()
+            .pair(DEVICE, Hash::of(b"another"))
+            .unwrap();
+        assert!(!vault.look(&first).unwrap(), "no longer its own");
+        assert!(next.look(&second).unwrap());
+        drop((first, vault));
+        let taken = trial.open("first", None);
+        assert!(taken.is_err_and(|e| e.to_string() == TAKEN));
+    }
+
+    #[test]
+    fn a_vault_is_copied_to_only_when_something_changed() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (service, mut vault) = trial.server("server", None);
+        vault.look(&service).unwrap();
+        vault.look(&service).unwrap();
+        let count = |vault: &Vault| {
+            vault
+                .copies()
+                .unwrap()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(&vault), 1);
+        let mut db = Db::held(&trial.at("server")).unwrap();
+        db.pair(DEVICE, Hash::of(b"token"))
+            .unwrap();
+        vault.look(&service).unwrap();
+        assert_eq!(count(&vault), 2, "as another program changed it");
+        vault.tidy().unwrap();
+        assert!(count(&vault) > 0);
+    }
+
+    #[test]
+    fn a_vault_that_is_not_there_or_not_opened_is_never_begun_anew() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let none = trial.open("server", Some("a key"));
+        assert!(none.is_err(), "no vault to start from");
+        assert!(!trial.at("place").exists());
+
+        let (service, mut vault) = trial.server("server", None);
+        vault.look(&service).unwrap();
+        let wrong = trial.open("other", Some("a wrong key"));
+        assert!(wrong.is_err_and(|e| e.to_string().contains(KEY)));
+        assert!(
+            !trial
+                .at("other")
+                .join(TABLES)
+                .exists()
+        );
+
+        fs::rename(trial.at("place"), trial.at("away")).unwrap();
+        service
+            .tables()
+            .pair(DEVICE, Hash::of(b"token"))
+            .unwrap();
+        assert!(vault.look(&service).is_err());
+        assert!(
+            !trial.at("place").exists(),
+            "as when a disk is unplugged"
+        );
+        fs::rename(trial.at("away"), trial.at("place")).unwrap();
+        assert!(
+            vault.look(&service).unwrap(),
+            "it goes on from there"
+        );
+    }
+
+    #[test]
+    fn a_library_has_a_vault_of_its_own() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (service, mut vault) = trial.server("server", None);
+        vault.look(&service).unwrap();
+        let key = trial.key("server");
+        drop(Service::open(&trial.at("other")).unwrap());
+        let other = trial.open("other", Some(&key));
+        assert!(
+            other.is_err(),
+            "or one would take the other's place"
+        );
+    }
+
+    #[test]
+    fn only_what_the_agent_left_may_be_passed_over() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (service, mut vault) = trial.server("server", None);
+        let work = trial.at("server/agent/session/work");
+        fs::create_dir_all(&work).unwrap();
+        let shut = |path: &Path| {
+            fs::write(path, "shut").unwrap();
+            fs::set_permissions(path, Permissions::from_mode(0o000)).unwrap();
+        };
+        shut(&work.join("shut"));
+        assert!(vault.look(&service).unwrap());
+        shut(&trial.at("server/objects/shut"));
+        vault.seen = None;
+        assert!(vault.look(&service).is_err());
+    }
+}

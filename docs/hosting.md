@@ -97,14 +97,16 @@ once the server is back:
 
 ```sh
 sudo systemctl stop stepanova
-sudo tar -czf stepanova-$(date +%F).tar.gz -C /var/lib stepanova
+sudo tar -czf stepanova-$(date +%F).tar.gz --exclude=stepanova/agent \
+  -C /var/lib stepanova
 sudo systemctl start stepanova
 ```
 
-Keep the copy elsewhere, and as private as the notes: it holds the server's
-key. If you go back to a copy, import nothing into it until each tablet has
-synced: a tablet sees that the server went back by its having less than
-before, and then sends what is missing.
+`agent` holds only what Claude Code worked on in each session. Keep the copy
+elsewhere, and as private as the notes: it holds the server's key. If you go
+back to a copy, import nothing into it until each tablet has synced: a tablet
+sees that the server went back by its having less than before, and then sends
+what is missing.
 
 ## What answers questions
 
@@ -132,14 +134,17 @@ runs in the system's sandbox. It and the commands it runs:
 - reach no network but the server, which passes on its requests to Claude,
   so the API key never leaves the server, and fetches pages for it, from
   public addresses alone;
+- can ask Claude only for the tools the server gave it, and the commands it
+  runs cannot use the library's tools themselves;
 - load none of your own Claude Code settings, memory, hooks or plugins.
 
 Its tools add to the library and fill in what it says of a work (who wrote
 it, when, what it is about); they never delete or unpair, or change what a
-document says. It is told to ask you before it adds anything; the server
-itself only holds it to ten documents a question. What the sandbox does not
-stop is a tricked model putting words it has read into a web search or a
-page's address.
+document says. The server's log has a line for each use of one, with the
+question it was for. It is told to ask you before it adds anything; the
+server itself only holds it to ten documents a question. What the sandbox
+does not stop is a tricked model putting words it has read into a web search
+or a page's address.
 
 Each question is held to `--question-dollars` (1), `--question-minutes`
 (10) and `--question-turns` (40 requests to the model): near them, it is

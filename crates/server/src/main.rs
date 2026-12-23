@@ -14,6 +14,7 @@
 
 use std::env;
 use std::fs;
+use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::path::PathBuf;
@@ -26,6 +27,7 @@ use std::time::Duration;
 use anyhow::Error;
 use anyhow::Result;
 use anyhow::bail;
+use anyhow::ensure;
 use clap::Parser;
 use clap::Subcommand;
 use clap::ValueEnum;
@@ -57,6 +59,9 @@ use tokio::signal::unix::signal;
 /* CONSTANTS */
 
 const KEY: &str = "ANTHROPIC_API_KEY";
+/// Why a server that answers every device does not start.
+const OPEN: &str = "--open answers every device, so give an --address that \
+                    only this computer or its own network reaches";
 /// How long a canned answer takes.
 const CANNED: Duration = Duration::from_secs(4);
 const STEP: Duration = Duration::from_millis(100);
@@ -117,7 +122,7 @@ enum Command {
         #[arg(long)]
         canned: Option<PathBuf>,
         /// Answers every device, paired or not: for trying a device on a
-        /// link no one else is on.
+        /// link no one else is on, so only at an address of such a link.
         #[arg(long)]
         open: bool,
         /// The most tokens the tiers may spend in a day (UTC), all told;
@@ -255,6 +260,7 @@ async fn main() -> Result<()> {
                 balanced,
                 fast,
             };
+            ensure!(!open || near(address.ip()), OPEN);
             let service = Service::open(&dir)?;
             let service = match open {
                 true => service.opened(),
@@ -311,6 +317,9 @@ async fn main() -> Result<()> {
             let listener = http::bind(address).await?;
             let print = service.key().fingerprint();
             println!("stepanova-server {VERSION} on {address}, key {print}");
+            if open {
+                println!("stepanova-server: answers every device, unpaired");
+            }
             let serving = http::serve(Arc::clone(&service), listener);
             select! {
                 () = serving => {},
@@ -318,6 +327,21 @@ async fn main() -> Result<()> {
             }
             service.halt();
             Ok(())
+        },
+    }
+}
+
+/// Whether only what is on a link with this computer reaches `ip`, or this
+/// computer itself.
+fn near(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_loopback() || ip.is_private() || ip.is_link_local()
+        },
+        IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
         },
     }
 }
@@ -410,4 +434,30 @@ fn can(markdown: &str, stop: &AtomicBool) -> Result<Completion> {
         markdown: markdown.to_owned(),
         model: "canned".into(),
     })
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn only_an_address_nearby_may_answer_every_device() {
+        let near = |ip: &str| near(ip.parse().unwrap());
+        assert!(
+            [
+                "127.0.0.1",
+                "10.11.99.2",
+                "192.168.1.7",
+                "::1",
+                "fe80::1"
+            ]
+            .into_iter()
+            .all(near)
+        );
+        assert!(
+            !["0.0.0.0", "::", "203.0.113.9", "2001:db8::1"]
+                .into_iter()
+                .any(near)
+        );
+    }
 }

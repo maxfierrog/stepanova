@@ -165,7 +165,8 @@ Deleting `tls.der` and `tls.key` makes a new certificate, which paired
 devices then refuse until paired again.
 
 `serve --open` answers every device, paired or not: for the emulator, or a
-link no one else is on.
+link no one else is on. It starts only at an address of this computer or of a
+private network.
 
 `devices --dir ~/stepanova-library` lists the devices paired with the
 server by identity, and `revoke --dir ~/stepanova-library <start of one>`

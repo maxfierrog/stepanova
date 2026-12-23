@@ -64,6 +64,8 @@ const SPOKEN: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const TEXT: usize = 20_000;
 /// The most bytes a file taken from the folder may hold.
 const LARGEST: u64 = 100 << 20;
+/// How many characters of what a tool is called with are logged.
+const LOGGED: usize = 200;
 /// The most documents one question files.
 const FILED: usize = 10;
 /// The longest name a file fetched is kept under.
@@ -83,6 +85,8 @@ const UNKNOWN: i64 = -32_601;
 pub(crate) struct Tools {
     pub(crate) service: Arc<Service>,
     pub(crate) job: Arc<Job>,
+    /// The question it is for.
+    pub(crate) ticket: Hash,
     /// How many documents it has filed.
     pub(crate) filed: AtomicUsize,
     /// The session's folder.
@@ -121,8 +125,17 @@ impl Tools {
 impl Tools {
     /// What the call `params` describe gives, or why it failed.
     fn called(&self, params: &Value) -> Value {
-        let (args, name) = (&params["arguments"], params["name"].as_str());
-        let done = match name.unwrap_or_default() {
+        let args = &params["arguments"];
+        let name = params["name"]
+            .as_str()
+            .unwrap_or_default();
+        println!(
+            "stepanova-server: job {}: {name} {}",
+            self.ticket,
+            clipped(&args.to_string(), LOGGED)
+        );
+        let done = match name {
+            _ if self.job.stopped() => Err(anyhow!("Taken back.")),
             "describe" => self.describe(args),
             "import" => self.import(args),
             "search" => self.search(args),
@@ -587,6 +600,7 @@ mod test {
             service: Arc::new(service.unwrap()),
             job: Arc::new(Job::begun()),
             filed: AtomicUsize::new(0),
+            ticket: Hash::of(b"asked"),
             work,
         };
         (dir, tools)

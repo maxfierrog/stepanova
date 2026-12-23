@@ -9,6 +9,7 @@
 //! takes longer than [`DEADLINE`] to draw: Node is stopped, and started
 //! again for the next.
 
+use std::env;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Write;
@@ -99,7 +100,10 @@ impl MathJax {
 
     fn start(&self) -> Result<Running> {
         let mut node = Command::new("node");
+        let path = env::var_os("PATH").unwrap_or_default();
         node.args(["-e", SCRIPT])
+            .env_clear()
+            .env("PATH", path)
             .env("NODE_PATH", &self.modules);
         run(node)
     }

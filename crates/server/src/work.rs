@@ -4,16 +4,15 @@
 //! from what it gives a tool, told back to it on a line, and what is still
 //! missing named, so that it looks that up.
 
-use std::ops::RangeInclusive;
 use std::slice;
 
 use anyhow::Result;
 use anyhow::bail;
-use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde_json::Value;
 use stepanova_core::entry::Fact;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Work;
+use stepanova_core::words::folded;
 
 use crate::shelf::clipped;
 use crate::tools::said;
@@ -27,8 +26,6 @@ pub(crate) const SHORT: usize = 300;
 const MANY: usize = 60;
 /// How many authors a line names.
 const NAMED: usize = 3;
-/// The accents that letters are written with.
-const ACCENTS: RangeInclusive<char> = '\u{300}'..='\u{36f}';
 
 /// What may be said of a document in a few words, by what the agent calls
 /// each.
@@ -190,16 +187,6 @@ pub(crate) fn matches(card: &Card, text: &str) -> bool {
                 .iter()
                 .any(|part| part.contains(word))
         })
-}
-
-/// `text` in lower case, without its accents.
-fn folded(text: &str) -> String {
-    DecomposingNormalizerBorrowed::new_nfd()
-        .normalize(text)
-        .chars()
-        .filter(|c| !ACCENTS.contains(c))
-        .flat_map(char::to_lowercase)
-        .collect()
 }
 
 /// Each text that `given` lists, or itself, if it is one; none blank.

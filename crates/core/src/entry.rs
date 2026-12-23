@@ -7,6 +7,8 @@
 //! same fact does one have to give way. A tag is the same one whatever its
 //! capitals, and their order is no fact.
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::mem;
 
 use crate::codec::tagged;
@@ -16,6 +18,7 @@ use crate::meta::Work;
 use crate::meta::unnamed;
 use crate::version::Change;
 use crate::version::Stamp;
+use crate::words::alike;
 
 /* CONSTANTS */
 
@@ -64,7 +67,7 @@ impl Fact {
     /// Whether it and `other` are of the same thing.
     pub fn of(&self, other: &Fact) -> bool {
         match (self, other) {
-            (Fact::Tag(one, _), Fact::Tag(two, _)) => same(one, two),
+            (Fact::Tag(one, _), Fact::Tag(two, _)) => alike(one, two),
             _ => mem::discriminant(self) == mem::discriminant(other),
         }
     }
@@ -159,7 +162,7 @@ impl Work {
     /// It as a copy of a template has it, which is none itself.
     pub fn copied(mut self) -> Work {
         self.tags
-            .retain(|tag| !same(tag, TEMPLATE));
+            .retain(|tag| !alike(tag, TEMPLATE));
         self
     }
 
@@ -167,7 +170,7 @@ impl Work {
     pub fn tagged(&self, tag: &str) -> Option<&String> {
         self.tags
             .iter()
-            .find(|has| same(has, tag))
+            .find(|has| alike(has, tag))
     }
 }
 
@@ -213,7 +216,7 @@ impl Card {
         match fact {
             Fact::Tag(tag, has) => {
                 work.tags
-                    .retain(|other| !same(other, &tag));
+                    .retain(|other| !alike(other, &tag));
                 work.tags
                     .extend(has.then_some(tag));
                 work.tags
@@ -318,9 +321,23 @@ tagged!(Fact {
     13 => Last(last),
 });
 
-/// Whether tags `one` and `other` are the same, whatever their capitals.
-fn same(one: &str, other: &str) -> bool {
-    one.to_lowercase() == other.to_lowercase()
+/// Each of `tags` once, whatever its capitals, spelled as the first is, with
+/// how many there are of it: those there are most of first, then in order.
+pub fn tally<'a>(
+    tags: impl IntoIterator<Item = &'a String>,
+) -> Vec<(usize, &'a String)> {
+    let all = tags
+        .into_iter()
+        .fold(BTreeMap::new(), |mut all, tag| {
+            let (count, _) = all
+                .entry(tag.to_lowercase())
+                .or_insert((0, tag));
+            *count += 1;
+            all
+        });
+    let mut tags: Vec<(usize, &String)> = all.into_values().collect();
+    tags.sort_by_key(|(count, _)| Reverse(*count));
+    tags
 }
 
 #[cfg(test)]

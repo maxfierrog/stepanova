@@ -8,6 +8,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
+use stepanova_core::entry::tally;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
 
@@ -85,19 +86,9 @@ impl Catalog {
     /// The tags documents have, hidden ones too, each spelled as one of
     /// them does: those most have first, and then in order.
     pub(crate) fn tags(&self) -> Vec<String> {
-        let mut all: BTreeMap<String, (usize, &String)> = BTreeMap::new();
-        self.entries
-            .values()
-            .flat_map(|meta| &meta.work.tags)
-            .for_each(|tag| {
-                let (count, _) = all
-                    .entry(tag.to_lowercase())
-                    .or_insert((0, tag));
-                *count += 1;
-            });
-        let mut tags: Vec<(usize, &String)> = all.into_values().collect();
-        tags.sort_by_key(|(count, _)| Reverse(*count));
-        tags.into_iter()
+        let entries = self.entries.values();
+        tally(entries.flat_map(|meta| &meta.work.tags))
+            .into_iter()
             .map(|(_, tag)| tag.clone())
             .collect()
     }

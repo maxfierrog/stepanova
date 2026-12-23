@@ -33,7 +33,6 @@ ureq = { workspace = true, features = ["native-tls"] }
 rustls.workspace = true
 tokio-rustls.workspace = true
 rcgen.workspace = true
-icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 tz-rs.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }
 

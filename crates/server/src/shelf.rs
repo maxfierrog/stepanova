@@ -10,8 +10,6 @@
 //! missing, never an error; a document kept out of the library on the
 //! device is left out of lists and searches.
 
-use std::cmp::Reverse;
-use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -20,6 +18,7 @@ use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
 use stepanova_core::backdrop::Backdrop;
+use stepanova_core::entry::tally;
 use stepanova_core::geom::Rect;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -36,6 +35,7 @@ use stepanova_core::path::Span;
 use stepanova_core::portal::Portal;
 use stepanova_core::session::Turn;
 use stepanova_core::version;
+use stepanova_core::words::found;
 use stepanova_draw::sheet::Printed;
 
 use crate::Service;
@@ -789,7 +789,7 @@ impl Service {
                 .filter_map(|(doc, _)| Some((doc, db.card(doc).ok()??.0)))
                 .collect::<Vec<_>>()
         };
-        let tags = tally(cards.iter().map(|(_, card)| card));
+        let tags = tagged(cards.iter().map(|(_, card)| card));
         let found: Vec<(DocID, String)> = cards
             .into_iter()
             .filter(|(_, card)| card.told())
@@ -820,25 +820,24 @@ impl Service {
         ))
     }
 
-    /// Where `volume` says `text`, whatever its case, by part.
+    /// Where `volume` says `text`, whatever its capitals and accents, by part.
     pub(crate) fn sought(&self, volume: &Volume, text: &str) -> String {
-        let wanted = text.to_lowercase();
         let unit = volume.unit();
-        let flat = |text: String| {
-            text.split_whitespace()
-                .collect::<Vec<&str>>()
-                .join(" ")
-        };
         let lines: Vec<String> = (0..volume.len())
-            .filter_map(|n| Some((n + 1, flat(volume.text(n)?))))
-            .filter_map(|(n, text)| {
-                let lower = text.to_lowercase();
-                let at = lower.find(&wanted)?;
-                let count = lower.matches(&wanted).count();
-                let from = before(&text, at.saturating_sub(SNIPPET));
-                let size = 2 * SNIPPET + wanted.len();
-                let piece = clipped(&text[from..], size);
-                Some(format!("- {unit} {n}, {count} time(s): …{piece}"))
+            .filter_map(|n| {
+                let held: Vec<char> = volume.text(n)?.chars().collect();
+                let places = found(&held, text);
+                let first = places.first()?;
+                let from = first.start.saturating_sub(SNIPPET);
+                let to = held.len().min(first.end + SNIPPET);
+                let around: String = held[from..to].iter().collect();
+                let words: Vec<&str> = around.split_whitespace().collect();
+                Some(format!(
+                    "- {unit} {}, {} time(s): …{}…",
+                    n + 1,
+                    places.len(),
+                    words.join(" ")
+                ))
             })
             .take(FOUND)
             .collect();
@@ -879,20 +878,9 @@ impl Volume {
 
 /// Every tag of `cards`, whatever its capitals, with how many have it, those
 /// most have first: a line, after an empty one, if there are any.
-fn tally<'a>(cards: impl Iterator<Item = &'a Card>) -> String {
-    let tags = cards
-        .filter(|card| card.told())
-        .flat_map(|card| &card.work.tags)
-        .fold(BTreeMap::new(), |mut all, tag| {
-            let (count, _) = all
-                .entry(tag.to_lowercase())
-                .or_insert((0, tag));
-            *count += 1;
-            all
-        });
-    let mut tags: Vec<(usize, &String)> = tags.into_values().collect();
-    tags.sort_by_key(|(count, _)| Reverse(*count));
-    let told: Vec<String> = tags
+fn tagged<'a>(cards: impl Iterator<Item = &'a Card>) -> String {
+    let cards = cards.filter(|card| card.told());
+    let told: Vec<String> = tally(cards.flat_map(|card| &card.work.tags))
         .iter()
         .map(|(count, tag)| format!("{tag} ({count})"))
         .collect();
@@ -1155,6 +1143,25 @@ pub(crate) mod test {
         assert!(!given.contains("After it."), "{given}");
         let bare = self::session(&service);
         assert_eq!(service.linked(&bare, GlyphID(1)), None);
+    }
+
+    #[test]
+    fn a_book_is_searched_as_the_library_is() {
+        let (_dir, service) = served();
+        let said = "<p>Une th\u{e9}orie de la mesure.</p>";
+        let bytes = pack::book(("La th\u{e9}orie", "Ann"), &[said], &[]);
+        let book = service
+            .file(&bytes, ("La th\u{e9}orie", Work::default()))
+            .unwrap();
+        let listed = service
+            .listed("theorie", 1)
+            .unwrap();
+        assert!(listed.contains("La th\u{e9}orie"), "{listed}");
+        let volume = service
+            .volume(book, Edition::Latest)
+            .unwrap();
+        let found = service.sought(&volume, "theorie");
+        assert!(found.contains("section 1"), "{found}");
     }
 
     #[test]

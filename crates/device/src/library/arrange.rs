@@ -19,6 +19,7 @@ use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Order;
 use stepanova_core::shelves::Shelves;
 use stepanova_core::shelves::WHOLE;
+use stepanova_core::words::alike;
 
 use crate::library::plots::Bar;
 use crate::library::plots::Plot;
@@ -365,10 +366,7 @@ impl Arranging {
             Some(Filter::Tag(tag)) => Some(tag),
             _ => None,
         };
-        let on = |tag: &String| {
-            shown
-                .is_some_and(|shown| shown.to_lowercase() == tag.to_lowercase())
-        };
+        let on = |tag: &String| shown.is_some_and(|shown| alike(shown, tag));
         let gone = shown.filter(|_| !self.tags.iter().any(on));
         let tags = gone
             .into_iter()

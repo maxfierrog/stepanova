@@ -32,6 +32,7 @@ use stepanova_core::shelves::SHARES;
 use stepanova_core::shelves::Section;
 use stepanova_core::shelves::Shelves;
 use stepanova_core::shelves::Split;
+use stepanova_core::words::alike;
 
 use crate::shelf::clipped;
 use crate::tools::Kind;
@@ -326,7 +327,7 @@ fn preset(profile: &Profile, name: &str, given: &Value) -> Result<Piece> {
     let known = profile
         .presets
         .iter()
-        .find(|preset| preset.name.to_lowercase() == name.to_lowercase());
+        .find(|preset| alike(&preset.name, name));
     if *given == "none" {
         let id = known.map(|preset| preset.id);
         let id = id.with_context(|| format!("There is no preset {name:?}."))?;

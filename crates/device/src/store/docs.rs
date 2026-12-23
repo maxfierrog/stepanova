@@ -249,6 +249,21 @@ pub(crate) enum Task {
     Put { reply: Reply<Hash>, bytes: Vec<u8> },
 }
 
+/// Why the store guards something from its sweeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Why {
+    /// The document named it as it was loaded or in an edit since, and undo
+    /// may bring it back.
+    Undo(DocID),
+    /// The question under this ticket awaits its answer, which shows it.
+    Asked(Hash),
+    /// The buffer holds it, or the app just stored it to be put somewhere.
+    Buffer,
+    /// The sync thread fetched it, or was told it is here, and what names
+    /// it is yet to come; or it is to send it.
+    Synced,
+}
+
 /* API STRUCTURES */
 
 /// What the store takes of its disk: the bytes its documents take (their
@@ -286,25 +301,23 @@ pub(crate) struct Minting {
     pub(crate) seq: u64,
 }
 
-/// The store. `worn` lists the documents whose latest checkpoint does not
-/// read, though the server took it, each with whether the server turned out
-/// not to have it either; `past` is what each document named as it was
-/// loaded and in every edit since, any of which undo may bring back;
-/// `promised`, what the sync thread was told is here of the document it is
-/// fetching, and therefore does not fetch, or is to send; `loose`, how many checkpoints
-/// were replaced since the last sweep; `blocked`, the documents whose
-/// journal takes no more records, each with the last it refused;
-/// `answered`, what routines asked, each with the session its answer was put
-/// in, until that is saved; and `unkept`, the root files yet to be written, each with what it is to
-/// hold, or nothing if it is to go; `retrying`, when those and what is
-/// `unsaved` are next tried, and after what wait; `settles`, when what the
-/// tablet is set to is next made a version of;
-/// `parting`, the documents unloaded whose content is still here, until
-/// the server is seen to hold all of it; `behind`, those whose journal had
-/// more than their latest checkpoint as the store opened; and `shown`, the
-/// documents the app has open.
+/// The store. `guards` is what sweeps leave alone though nothing on the
+/// disk names it, or may not for long, by [`Why`]; `worn` lists the
+/// documents whose latest checkpoint does not read, though the server took
+/// it, each with whether the server turned out not to have it either;
+/// `loose` is how many checkpoints were replaced since the last sweep;
+/// `blocked`, the documents whose journal takes no more records, each with
+/// the last it refused; `answered`, what routines asked, each with the
+/// session its answer was put in, until that is saved; `unkept`, the root
+/// files yet to be written, each with what it is to hold, or nothing if it
+/// is to go; `retrying`, when those and what is `unsaved` are next tried,
+/// and after what wait; `settles`, when what the tablet is set to is next
+/// made a version of; `parting`, the documents unloaded whose content is
+/// still here, until the server is seen to hold all of it; `behind`, those
+/// whose journal had more than their latest checkpoint as the store opened;
+/// and `shown`, the documents the app has open.
 pub(crate) struct Store {
-    pub(super) past: HashMap<DocID, HashSet<Sourced>>,
+    pub(super) guards: HashMap<Why, HashSet<Sourced>>,
     pub(super) worn: HashMap<DocID, bool>,
     pub(super) journals: HashMap<DocID, Journal>,
     pub(super) unkept: HashMap<&'static str, Option<Vec<u8>>>,
@@ -317,12 +330,9 @@ pub(crate) struct Store {
     pub(super) objects: Objects,
     device: DeviceID,
     pub(super) known: Known,
-    pub(super) holds: HashMap<Hash, Vec<Named>>,
     telling: Option<Sender<Report>>,
-    pub(super) promised: Vec<Sourced>,
     pub(super) retrying: Option<(Instant, Duration)>,
     pub(super) settles: Option<Instant>,
-    held: Vec<Sourced>,
     pub(super) untidy: bool,
     epoch: u64,
     loose: u32,
@@ -383,20 +393,17 @@ impl Store {
             untidy: true,
             epoch: 0,
             loose: 0,
-            past: HashMap::new(),
+            guards: HashMap::new(),
             worn: HashMap::new(),
-            holds: HashMap::new(),
             unsaved: HashMap::new(),
             unkept: HashMap::new(),
             answered: Vec::new(),
-            promised: Vec::new(),
-            held: Vec::new(),
             known: Known::default(),
             _lock: lock,
             objects,
             device,
         };
-        store.held = named(&store.buffer()?);
+        store.guard(Why::Buffer, named(&store.buffer()?));
         store.finish();
         store.mend();
         store.fulfil();
@@ -752,15 +759,15 @@ impl Store {
             },
             Task::Close => Ok(()),
             Task::Buffer(buffer) => {
-                self.held = named(&buffer);
+                self.guards.remove(&Why::Buffer);
+                self.guard(Why::Buffer, named(&buffer));
                 sealed(&buffer)
                     .and_then(|bytes| self.keep("buffer", Some(bytes)))
             },
             Task::Put { reply, bytes } => {
                 let put = self.objects.put(&bytes);
                 if let Ok(hash) = put {
-                    self.held
-                        .push((None, Named::File(hash)));
+                    self.guard(Why::Buffer, [(None, Named::File(hash))]);
                 }
                 reply.send(put.map_err(Into::into))
             },
@@ -803,14 +810,14 @@ impl Store {
     /// The store's objects, for the sync thread to stage the files it
     /// fetches in.
     pub(crate) fn staging(&mut self) -> Objects {
-        self.promised.clear();
+        self.guards.remove(&Why::Synced);
         self.objects.clone()
     }
 
     /// Does `act`, which stores the last of what the sync thread fetched.
     pub(crate) fn fetched<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> T {
         let done = act(self);
-        self.promised.clear();
+        self.guards.remove(&Why::Synced);
         done
     }
 
@@ -833,20 +840,25 @@ impl Store {
                     self.known
                         .holds(&self.objects, *named)
                 });
-        self.promised.extend(
-            here.into_iter()
-                .map(|named| (None, named)),
-        );
+        let here = here
+            .into_iter()
+            .map(|named| (None, named));
+        self.guard(Why::Synced, here);
         lacks
             .into_iter()
             .map(|(Named::Head(hash) | Named::File(hash))| hash)
             .collect()
     }
 
-    /// Notes what `doc` names, `names`, for undo to find still there.
-    pub(super) fn recall(&mut self, doc: DocID, names: Vec<Sourced>) {
-        self.past
-            .entry(doc)
+    /// Keeps `names` from every sweep until `why` no longer holds: until
+    /// it is taken out of the guards.
+    pub(super) fn guard(
+        &mut self,
+        why: Why,
+        names: impl IntoIterator<Item = Sourced>,
+    ) {
+        self.guards
+            .entry(why)
             .or_default()
             .extend(names);
     }
@@ -1069,7 +1081,7 @@ impl Store {
         let wanted =
             self.shown.contains(&doc) || self.unsaved.contains_key(&doc);
         if !wanted {
-            self.past.remove(&doc);
+            self.guards.remove(&Why::Undo(doc));
         }
     }
 
@@ -1077,7 +1089,7 @@ impl Store {
     pub(super) fn dismiss(&mut self, doc: DocID) {
         self.journals.remove(&doc);
         self.unsaved.remove(&doc);
-        self.past.remove(&doc);
+        self.guards.remove(&Why::Undo(doc));
         self.worn.remove(&doc);
         self.parting.remove(&doc);
         self.behind.remove(&doc);
@@ -1094,13 +1106,13 @@ impl Store {
     fn journal(&mut self, doc: DocID, seq: u64, edit: &Edit) -> Result<()> {
         if let Some(refused) = self.blocked.get_mut(&doc) {
             *refused = seq;
-            self.recall(doc, gc::named(edit));
+            self.guard(Why::Undo(doc), gc::named(edit));
             bail!("Document {doc} needs a checkpoint before more records.");
         }
         if !self.journals.contains_key(&doc) {
             self.here(doc)?;
         }
-        self.recall(doc, gc::named(edit));
+        self.guard(Why::Undo(doc), gc::named(edit));
         let record = sealed(edit)?;
         let appended = self
             .append(doc, seq, &record)
@@ -1166,7 +1178,7 @@ impl Store {
             Some(loaded) => return Ok(loaded),
             None => self.opened(doc)?,
         };
-        self.recall(doc, loaded.doc.tree().sourced());
+        self.guard(Why::Undo(doc), loaded.doc.tree().sourced());
         Ok(loaded)
     }
 
@@ -1385,21 +1397,24 @@ impl Store {
         Ok(replace(&self.root.join(name), lines.as_bytes())?)
     }
 
-    /// What is kept apart from any document: the figures of answers yet to
-    /// be placed, and what the buffer's entries name.
+    /// What is kept for longer than what the app and the sync thread are
+    /// doing: the figures of answers yet to be placed, and what the
+    /// buffer's entries name.
     pub(super) fn reserved(&self) -> Vec<Sourced> {
-        self.holds
-            .values()
-            .flatten()
-            .map(|named| (None, *named))
-            .chain(self.held.iter().copied())
+        self.guards
+            .iter()
+            .filter(|(why, _)| match why {
+                Why::Asked(_) | Why::Buffer => true,
+                Why::Undo(_) | Why::Synced => false,
+            })
+            .flat_map(|(_, names)| names)
+            .copied()
             .collect()
     }
 
     /// Sweeps if anything may have come loose since the last sweep, saying
     /// what it swept or why it could not: then the next checkpoint has it
-    /// tried again. What undo may bring back stays, and what the sync
-    /// thread was told is here. Sets the reserve aside after.
+    /// tried again. What is guarded stays. Sets the reserve aside after.
     pub(super) fn tidy(&mut self) {
         if mem::take(&mut self.untidy) {
             self.sweep();
@@ -1409,12 +1424,11 @@ impl Store {
 
     /// Sweeps, as [`Store::tidy`] does, whether anything came loose or not.
     pub(super) fn sweep(&mut self) {
-        let past = self.past.values().flatten();
         let held: Vec<Sourced> = self
-            .reserved()
-            .into_iter()
-            .chain(past.copied())
-            .chain(self.promised.iter().copied())
+            .guards
+            .values()
+            .flatten()
+            .copied()
             .chain(self.parted())
             .collect();
         self.loose = 0;
@@ -2205,7 +2219,9 @@ pub(crate) mod test {
             buffer,
             "kept across a restart"
         );
-        assert_eq!(store.held, vec![(None, Named::File(held))]);
+        let kept =
+            store.guards[&Why::Buffer].contains(&(None, Named::File(held)));
+        assert!(kept, "and from the next sweep");
     }
 
     /// A tree naming file `png`: a raster showing it.

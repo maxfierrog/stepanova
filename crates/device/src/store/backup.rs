@@ -41,6 +41,7 @@ use crate::import::Facts;
 use crate::os::clock::stamp;
 use crate::os::log::say;
 use crate::store::docs::Store;
+use crate::store::docs::Why;
 use crate::store::elsewhere::described;
 use crate::store::entries::Theirs;
 use crate::store::entries::held;
@@ -418,8 +419,7 @@ impl Store {
         objects
             .iter()
             .try_for_each(|(hash, kept)| {
-                self.promised
-                    .push((None, Named::File(*hash)));
+                self.guard(Why::Synced, [(None, Named::File(*hash))]);
                 self.roomy(|store| match kept {
                     Kept::Staged(staged) => {
                         Ok(store.objects.adopt(hash, staged)?)
@@ -660,10 +660,13 @@ impl Store {
         }
         hashes.sort();
         hashes.dedup();
-        self.promised = hashes
-            .iter()
-            .map(|hash| (None, Named::File(*hash)))
-            .collect();
+        self.guards.remove(&Why::Synced);
+        self.guard(
+            Why::Synced,
+            hashes
+                .iter()
+                .map(|hash| (None, Named::File(*hash))),
+        );
         Ok(Some(Outbox {
             base: refs.base,
             sent: sent as u32,
@@ -741,7 +744,7 @@ impl Store {
     /// of it to be pushed again, if it named no item of its news to know it
     /// by.
     pub(crate) fn pushed(&mut self, doc: DocID, acked: Acked) -> Result<()> {
-        self.promised.clear();
+        self.guards.remove(&Why::Synced);
         let Some(heard) = acked.heard else {
             return Ok(());
         };

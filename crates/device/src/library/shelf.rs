@@ -57,6 +57,7 @@ use crate::library::select;
 use crate::library::select::Batch;
 use crate::library::select::Selection;
 use crate::os::device::volume;
+use crate::os::input::SLIP;
 use crate::ports::Arrival;
 use crate::ports::Location;
 use crate::ports::Outcome;
@@ -407,7 +408,7 @@ impl Shelf {
             },
             Id::Screen(n) => {
                 let moved = self.show(n);
-                self.turned(moved, ports, size)
+                Outcome::Drawn(moved.then_some(page(size)))
             },
             Id::Arrange(id) => self.arrange(id, size),
             Id::Add => {
@@ -474,7 +475,6 @@ impl Shelf {
     pub(crate) fn drag(
         &mut self,
         (from, to): (Point, Point),
-        ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
         if self.about.is_some() {
@@ -493,10 +493,13 @@ impl Shelf {
             return Outcome::Shelve(Some(page(size)));
         }
         self.moving = None;
+        if from.gap(to) < SLIP {
+            return Outcome::Drawn(None);
+        }
         let (dx, dy) = (to.x - from.x, to.y - from.y);
         if dy.abs() <= dx.abs() {
             let moved = self.turn(dx < 0);
-            return self.turned(moved, ports, size);
+            return Outcome::Drawn(moved.then_some(page(size)));
         }
         if self.screen == 0 {
             let rows = widget::rows(dy, search::RESULT);
@@ -925,18 +928,9 @@ impl Shelf {
         scene.push(id, at, look);
     }
 
-    /// The whole `size` screen, redrawn as a page, if the library `moved`
-    /// to another screen; Undo goes with the screen it was on.
-    fn turned(
-        &mut self,
-        moved: bool,
-        ports: &Ports,
-        size: (i32, i32),
-    ) -> Outcome {
-        if moved {
-            self.forget(ports);
-        }
-        Outcome::Drawn(moved.then_some(page(size)))
+    /// Which screen of the library shows.
+    pub(crate) fn screen(&self) -> usize {
+        self.screen
     }
 
     fn grid<I>(&self, scene: &mut Scene<I>, size: (i32, i32))
@@ -973,8 +967,8 @@ impl Shelf {
     }
 
     /// Applies a tap on the About card, on a `size` screen: typing goes on
-    /// until a tap that is neither a key nor the title. A document that
-    /// moves out of sight for its new title takes its card with it.
+    /// until a tap that is neither a key nor the title. A document that is
+    /// gone takes its card with it.
     fn retitle(&mut self, id: about::Id, ports: &Ports, size: (i32, i32)) {
         let Some(open) = &mut self.about else {
             return;
@@ -1129,25 +1123,28 @@ impl Shelf {
     }
 
     /// Where `doc` shows on a `size` screen, in the first section showing
-    /// it, and what its About card says.
+    /// it, or the middle if it is out of sight, and what its About card
+    /// says.
     fn card_of(&self, doc: DocID, size: (i32, i32)) -> Option<(Area, About)> {
         let shelves = self
             .pages
             .layout(self.screen, size);
         let (plots, _) = plots(&shelves, size);
-        plots.iter().find_map(|plot| {
+        let thumb = plots.iter().find_map(|plot| {
             let stock = self.stock(plot.section);
             let n = stock
                 .iter()
                 .position(|(d, _)| *d == doc)?;
             let place = n.checked_sub(self.first(plot, stock.len()))?;
-            let (_, meta) = stock[n];
-            let about = About {
-                facts: about::facts(meta).to_vec(),
-                title: meta.title.clone(),
-            };
-            Some((Grid::of(plot).place(place)?, about))
-        })
+            Grid::of(plot).place(place)
+        });
+        let meta = self.catalog.get(doc)?;
+        let about = About {
+            facts: about::facts(meta).to_vec(),
+            title: meta.title.clone(),
+        };
+        let middle = Area::sized(size.0 / 2, size.1 / 3, 1, 1);
+        Some((thumb.unwrap_or(middle), about))
     }
 
     /// The first of `count` documents the section of `plot` shows: its
@@ -1490,7 +1487,7 @@ mod test {
     fn past_the_last_page_is_an_empty_one_kept_once_it_has_a_section() {
         let (mut shelf, ports, _tasks) = shelf();
         let next = (Point::new(1200, 900), Point::new(500, 900));
-        shelf.drag(next, &ports, UPRIGHT);
+        shelf.drag(next, UPRIGHT);
         assert_eq!(shelf.screen, 2);
         let scene = drawn(&shelf, UPRIGHT);
         assert!(scene.find(Id::Add).is_some());
@@ -1498,7 +1495,7 @@ mod test {
             scene.find(Id::Screen(3)).is_none(),
             "one empty at most"
         );
-        shelf.drag(next, &ports, UPRIGHT);
+        shelf.drag(next, UPRIGHT);
         assert_eq!(shelf.screen, 2, "nor is it swiped past");
         assert_eq!(shelf.pages().len(), 1, "it is not kept yet");
         let added = shelf.tap(Id::Add, &ports, UPRIGHT);
@@ -1831,6 +1828,30 @@ mod test {
                 .title,
             "Noth"
         );
+    }
+
+    #[test]
+    fn about_shows_its_card_though_the_document_is_scrolled_away() {
+        let (_, ports, _tasks) = shelf();
+        let doc = |n| DocID::new([n; 16]);
+        let catalog = (0..40u8)
+            .map(|n| {
+                let at = Stamp(100 - i64::from(n));
+                (doc(n), Meta::new(format!("Note {n}"), at))
+            })
+            .collect();
+        let mut shelf = Shelf::new(catalog);
+        shelf.press(doc(0));
+        let up = (Point::new(800, 1500), Point::new(800, 500));
+        shelf.drag(up, UPRIGHT);
+        let shows = |shelf: &Shelf, id: Id| {
+            let mut scene = Scene::new();
+            shelf.view(&mut scene, UPRIGHT);
+            scene.find(id).is_some()
+        };
+        assert!(!shows(&shelf, grid::Id::Doc(doc(0)).into()));
+        shelf.tap(select::Id::About.into(), &ports, UPRIGHT);
+        assert!(shows(&shelf, about::Id::Close.into()));
     }
 
     #[test]

@@ -177,6 +177,7 @@ impl Search {
                 self.query = self.recent.get(n)?.clone();
                 self.keep();
                 self.typing.rest();
+                return self.ask();
             },
             Id::Result(doc) => {
                 self.keep();
@@ -187,11 +188,10 @@ impl Search {
                 let hit = self.content.as_ref()?.hit(n)?;
                 return Some(Chosen::Place(hit.path.clone()));
             },
+            Id::Content if self.content.is_some() => self.content = None,
             Id::Content if self.online => {
-                self.content = match self.content {
-                    Some(_) => None,
-                    None => Some(Content::default()),
-                };
+                self.content = Some(Content::default());
+                return self.ask();
             },
             Id::Clear => {
                 self.query = Query::default();
@@ -217,7 +217,7 @@ impl Search {
         let asked = self
             .content
             .as_mut()
-            .filter(|content| content.query == query);
+            .filter(|content| !query.is_empty() && content.query == query);
         if let Some(content) = asked {
             return content.scroll(rows, catalog, list);
         }
@@ -268,7 +268,10 @@ impl Search {
         let asked = self
             .content
             .as_ref()
-            .filter(|content| content.query == self.query.text.trim());
+            .filter(|content| {
+                let query = self.query.text.trim();
+                !query.is_empty() && content.query == query
+            });
         match (self.query.is_empty(), asked) {
             (true, _) => self.recents(scene, list),
             (false, Some(content)) => content.view(scene, list, catalog),
@@ -715,6 +718,41 @@ mod test {
         assert_eq!(
             search.tap(Id::Hit(0)),
             Some(Chosen::Place(hit.path))
+        );
+    }
+
+    #[test]
+    fn content_is_asked_for_by_its_box_and_by_a_recent_search_too() {
+        let mut search = Search::default();
+        search.link(true);
+        typed(&mut search, "outer");
+        search.tap(Id::Key(Key::Action));
+        let asked = Some(Chosen::Content("outer".into()));
+        assert_eq!(search.tap(Id::Content), asked);
+        search.tap(Id::Clear);
+        assert_eq!(search.tap(Id::Recent(0)), asked);
+        search.link(false);
+        search.tap(Id::Content);
+        assert!(
+            search.content.is_none(),
+            "offline it can be let go of"
+        );
+    }
+
+    #[test]
+    fn a_type_alone_finds_documents_whether_content_is_ticked_or_not() {
+        let catalog = catalog();
+        let mut search = Search::default();
+        search.link(true);
+        search.tap(Id::Content);
+        search.tap(Id::Facet(Field::Type));
+        typed(&mut search, "note");
+        assert_eq!(search.tap(Id::Key(Key::Action)), None);
+        let scene = drawn(&mut search, &catalog);
+        assert!(
+            scene
+                .find(Id::Result(catalog[1].0))
+                .is_some()
         );
     }
 

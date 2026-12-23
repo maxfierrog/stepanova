@@ -58,7 +58,9 @@ use crate::os::clock::Now;
 use crate::os::clock::stamp;
 use crate::os::input::EDGE;
 use crate::os::input::Event;
+use crate::os::input::SLIP;
 use crate::os::input::Side;
+use crate::os::input::across;
 use crate::os::light;
 use crate::os::log::say;
 use crate::os::network;
@@ -135,9 +137,6 @@ const SOON: Duration = Duration::from_secs(5 * 60);
 const FINGERS: usize = 5;
 /// How many documents opened lately the panels lead to.
 const RECENT: usize = 6;
-/// The least one finger drags the page, in pixels: less is a tap that
-/// slipped.
-const SLIP: f64 = 48.0;
 
 /* TYPE ALIASES */
 
@@ -400,13 +399,7 @@ impl App {
         let stale = Instant::now() >= self.readings.stale;
         let turned = self.quick && clock::now() != self.readings.now;
         if stale || turned {
-            let before = self.readings.link;
             self.read();
-            let online = self.readings.link == Link::Online;
-            if online && before != Link::Online {
-                self.seek = Instant::now();
-                self.ports.sync(self.shelf.docs());
-            }
             self.frame(Vec::new());
         }
         self.seek();
@@ -884,7 +877,7 @@ impl App {
     /// the screen, to go to another one.
     fn enters(&self, from: Point, to: Point) -> bool {
         let beside = from.x < EDGE || from.x >= self.size.0 - EDGE;
-        beside && (to.x - from.x).abs() > (to.y - from.y).abs()
+        beside && across(from, to)
     }
 
     /// Holds the panel on `edge`, which the finger, now at `at`, took hold
@@ -996,9 +989,13 @@ impl App {
     /// the finger's direction. Quick settings take none.
     fn drag(&mut self, from: Point, to: Point) -> Damage {
         if self.view == View::Library && !self.quick {
+            let screen = self.shelf.screen();
             let outcome = self
                 .shelf
-                .drag((from, to), &self.ports, self.size);
+                .drag((from, to), self.size);
+            if screen != self.shelf.screen() {
+                self.forget();
+            }
             match &outcome {
                 Outcome::Shelve(Some(_)) => self.cover(),
                 _ => self.clear(),
@@ -1044,7 +1041,7 @@ impl App {
             Outcome::Return(trace) => {
                 let damage = self.open(trace.to)?;
                 self.desk
-                    .retrace(&trace, self.size.0);
+                    .retrace(&trace, self.size.0, &self.ports);
                 Some(damage)
             },
             Outcome::Arrange(change) => self.arrange(change),
@@ -1325,7 +1322,24 @@ impl App {
         let joins = self
             .tuned
             .is_some_and(|at| at.elapsed() < JOINS);
-        self.readings = Readings::take(joins);
+        self.hear(Readings::take(joins));
+    }
+
+    /// Takes the tablet's facts as they are now, whoever asked for them: on
+    /// coming online it syncs, and on going offline it no longer knows
+    /// which network it is on.
+    fn hear(&mut self, readings: Readings) {
+        let before = self.readings.link;
+        self.readings = readings;
+        match (before, self.readings.link) {
+            (Link::Online, Link::Online) => {},
+            (_, Link::Online) => {
+                self.seek = Instant::now();
+                self.ports.sync(self.shelf.docs());
+            },
+            (Link::Online, _) => self.settings.wifi.doubt(),
+            _ => {},
+        }
     }
 
     /// Whether the pane that lists the networks shows.
@@ -1518,9 +1532,7 @@ impl App {
     fn moves(&self, report: &Report) -> bool {
         let floater = [select::Id::Undo, select::Id::Bar].map(Id::from);
         match report {
-            Report::Input(
-                Event::Tap(at) | Event::Press(at) | Event::Dab(at),
-            )
+            Report::Input(Event::Tap(at) | Event::Press(at))
             | Report::Tap(at) => !self
                 .hit(*at)
                 .is_some_and(|id| floater.contains(&id)),
@@ -2237,6 +2249,17 @@ mod test {
         find(app, id).is_some()
     }
 
+    /// Where the screen, told what is in `rx`, shows the note from.
+    fn seen(rx: &Receiver<Input>) -> Viewport {
+        rx.try_iter()
+            .filter_map(|input| match input {
+                Input::Cmd(Cmd::Viewport(view)) => Some(view),
+                _ => None,
+            })
+            .last()
+            .expect("the screen was told")
+    }
+
     /// Mints the next minor version of the note on view.
     fn mint(app: &mut App) {
         tap(app, panels::Id::Version);
@@ -2782,6 +2805,132 @@ mod test {
         assert_eq!(app.view, View::Note);
         act(&mut app, swiped(Side::Left));
         assert_eq!(app.shelf.shown(), 1);
+    }
+
+    #[test]
+    fn back_from_a_link_the_pen_writes_where_the_note_shows() {
+        let (_dir, mut app, rx) = shown();
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        lasso(&mut app, 2);
+        tap(&mut app, Act::Link);
+        paste(&mut app, 1200);
+        let look = app
+            .desk
+            .trace(1620)
+            .unwrap()
+            .view
+            .shift(0, 300);
+        act(
+            &mut app,
+            Event::Drag {
+                from: Point::new(800, 1300),
+                to: Point::new(800, 1000),
+            }
+            .into(),
+        );
+        assert_eq!(seen(&rx), look, "scrolled");
+        let back = app
+            .scene
+            .nodes()
+            .iter()
+            .find(|node| matches!(node.id, Id::Canvas(desk::Id::Back(_))))
+            .map(|node| node.id)
+            .expect("a tab at the source");
+        tap(&mut app, back);
+        assert_ne!(seen(&rx), look, "at the other end");
+        tap(&mut app, desk::Id::Return);
+        assert_eq!(app.desk.trace(1620).unwrap().view, look);
+        assert_eq!(seen(&rx), look, "and the screen knows");
+    }
+
+    #[test]
+    fn it_syncs_on_coming_online_whoever_saw_it_first() {
+        let (tx, _rx) = channel();
+        let (commands, heard) = channel();
+        let ports = Ports::new(tx, channel().0, channel().0).syncing(commands);
+        let mut app = App::new(
+            ports,
+            (1620, 2160),
+            Vec::new(),
+            Profile::default(),
+        );
+        let linked = |link| Readings {
+            link,
+            ..Readings::take(false)
+        };
+        app.hear(linked(Link::Offline));
+        let _ = heard.try_iter().count();
+        app.hear(linked(Link::Online));
+        assert_eq!(heard.try_iter().count(), 1);
+        app.hear(linked(Link::Online));
+        assert_eq!(heard.try_iter().count(), 0, "once");
+    }
+
+    #[test]
+    fn a_page_dragged_out_and_back_leaves_no_outline() {
+        let (mut app, _rx, _tasks) = note();
+        act(&mut app, Report::Stroke(1, stroke()));
+        let (from, to) = (Point::new(800, 1000), Point::new(800, 1300));
+        act(&mut app, Event::Fingers(1).into());
+        act(&mut app, Event::Dragging { from, to }.into());
+        assert!(app.outlined);
+        act(
+            &mut app,
+            Event::Dragging { from, to: from }.into(),
+        );
+        act(&mut app, Event::Fingers(0).into());
+        assert!(!app.outlined);
+    }
+
+    #[test]
+    fn a_panel_brought_back_to_its_place_is_let_go_of() {
+        let (mut app, _rx, _tasks) = note();
+        let from = find(&app, panels::Id::Grip(Edge::Left)).unwrap();
+        let to = Point::new(700, 1000);
+        act(&mut app, Event::Fingers(1).into());
+        act(&mut app, Event::Dragging { from, to }.into());
+        assert!(
+            !shows(&app, panels::Id::Tool(Tool::Pen)),
+            "in hand"
+        );
+        act(
+            &mut app,
+            Event::Dragging { from, to: from }.into(),
+        );
+        act(&mut app, Event::Fingers(0).into());
+        assert!(app.grip.is_none());
+        assert!(shows(&app, panels::Id::Tool(Tool::Pen)));
+    }
+
+    #[test]
+    fn a_slip_of_a_tap_does_not_turn_the_library() {
+        let mut app = shelved(3);
+        let from = Point::new(800, 1000);
+        let drag = |x| {
+            Event::Drag {
+                from,
+                to: Point::new(x, 1003),
+            }
+            .into()
+        };
+        let shown = app.shelf.screen();
+        act(&mut app, drag(775));
+        assert_eq!(app.shelf.screen(), shown);
+        act(&mut app, drag(500));
+        assert_ne!(app.shelf.screen(), shown);
+    }
+
+    #[test]
+    fn a_dab_leaves_undo_and_a_turned_screen_lets_go_of_it() {
+        let (mut app, _tasks) = deleted();
+        act(&mut app, Event::Dab(Point::new(800, 1500)).into());
+        assert!(app.shelf.undoable(), "a palm changes nothing");
+        let from = Point::new(1200, 1000);
+        let to = Point::new(400, 1080);
+        act(&mut app, Event::Drag { from, to }.into());
+        assert!(!app.shelf.undoable());
     }
 
     /// The library of `count` notes, "Note 0" opened last, framed once.

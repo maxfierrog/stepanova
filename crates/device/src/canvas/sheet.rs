@@ -786,9 +786,9 @@ impl Sheet {
     }
 
     /// The room there is to paste in at `at`, in document space: the page of
-    /// a book that is there; elsewhere as wide as the turn there, or as a
-    /// screen `width` pixels wide shows of a note at its own size, and
-    /// without end down.
+    /// a book that is there; elsewhere without end down, and as wide as the
+    /// turn there, or as what a screen `width` pixels wide shows of a note,
+    /// from its left edge: no less than it shows at the note's own size.
     pub(super) fn sheet(&self, at: geom::Point, width: i32) -> geom::Rect {
         let page = self
             .note
@@ -801,12 +801,16 @@ impl Sheet {
                 max: geom::Point::new(turn.max.x, endless),
                 min: turn.min,
             },
-            (None, _) => geom::Rect {
-                max: geom::Point::new(
-                    Scale::PANEL.sp(i64::from(width)),
-                    endless,
-                ),
-                min: geom::Point::default(),
+            (None, _) => {
+                let view = self.note.view();
+                let min = view.sp(Point::new(0, 0));
+                let shown = view.sp(Point::new(width, 0)).x.0 - min.x.0;
+                let own = Scale::PANEL.sp(i64::from(width)).0;
+                let right = Sp(min.x.0 + shown.max(own));
+                geom::Rect {
+                    max: geom::Point::new(right, endless),
+                    min,
+                }
             },
         }
     }

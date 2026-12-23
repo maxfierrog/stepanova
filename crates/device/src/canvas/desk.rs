@@ -1575,10 +1575,18 @@ impl Desk {
         self.trail.clear(size);
     }
 
-    /// Sees the note as `trace` saw it, on a screen now `wide` across.
-    pub(crate) fn retrace(&mut self, trace: &Trace, wide: i32) {
-        self.sheet
-            .look(trace.view.across(trace.wide, wide));
+    /// Sees the note as `trace` saw it, on a screen now `wide` across: a
+    /// note at the scale it is written at, and a book or a session as much
+    /// of it across. The screen is told, as the pen writes by it.
+    pub(crate) fn retrace(&mut self, trace: &Trace, wide: i32, ports: &Ports) {
+        let view = match self.sheet.beneath() {
+            Paper::Book(_) | Paper::Session(_) => {
+                trace.view.across(trace.wide, wide)
+            },
+            Paper::Note => trace.view,
+        };
+        self.sheet.look(view);
+        self.show(ports);
     }
 
     /// Puts `version`, a version of the note and its checkpoint, on view,
@@ -2619,6 +2627,45 @@ pub(crate) mod test {
             "{w:?}"
         );
         assert_eq!(sized.clip(drawn.grow(2)), sized, "in the box");
+    }
+
+    #[test]
+    fn a_paste_far_right_on_a_note_lands_where_it_was_tapped() {
+        let (_dir, ports) = stocked();
+        let mut desk = blank();
+        let view = desk
+            .sheet
+            .note
+            .view()
+            .shift(2000, 0);
+        desk.sheet.look(view);
+        desk.buffer
+            .take(taken(0, false), &HashMap::new());
+        let id = pasted(&mut desk, (800, 600), &ports);
+        let note = &desk.sheet.note;
+        let area = note.area(note.spot(id).unwrap());
+        assert!(
+            area.meets(Area::sized(700, 500, 200, 200)),
+            "{area:?}"
+        );
+    }
+
+    #[test]
+    fn a_question_keeps_its_links_once_it_is_sent() {
+        let (_dir, ports) = stocked();
+        let mut desk = session(&ports);
+        written(&mut desk, &ports);
+        desk.buffer
+            .take(taken(0, true), &HashMap::new());
+        pasted(&mut desk, (300, 600), &ports);
+        let links = |desk: &Desk| desk.sheet.entry.meta.links.len();
+        assert_eq!(links(&desk), 1);
+        prompt(&mut desk, &ports);
+        desk.save(&ports);
+        let last = session::last(desk.sheet.note.doc());
+        let sent = matches!(last, Some((_, Turn::Ask(Stage::Pending { .. }))));
+        assert!(sent);
+        assert_eq!(links(&desk), 1);
     }
 
     #[test]

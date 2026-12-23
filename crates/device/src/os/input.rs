@@ -93,6 +93,9 @@ const FOREVER: Duration = Duration::MAX;
 /// How often a gesture is told while the fingers still move.
 const STEP: Duration = Duration::from_millis(120);
 const TRAVEL: i32 = 160;
+/// The least one finger drags what it is on, in pixels: less is a tap that
+/// slipped.
+pub(crate) const SLIP: f64 = 48.0;
 const SLOP: f64 = 24.0;
 /// How near a side of the screen a finger that comes in from it starts.
 pub(crate) const EDGE: i32 = 48;
@@ -305,6 +308,7 @@ impl Event {
             Event::Drag { from, to } => {
                 let (from, to) = (on(from), on(to));
                 match (from.x, to.x - from.x) {
+                    _ if !across(from, to) => Event::Drag { from, to },
                     (x, travel) if x > far && -travel >= TRAVEL => {
                         Event::Swipe(Side::Right, [from, to])
                     },
@@ -659,7 +663,7 @@ impl Touch {
             return dabs.then_some(Event::Dab(here));
         }
         match (self.peak, from.x) {
-            (1, _) if near && self.pressed => None,
+            (1, _) if near && (self.pressed || self.shown.is_some()) => None,
             (1, _) if near && held < PRESS => Some(Event::Tap(here)),
             (1, _) if near && held >= PRESS => Some(Event::Press(here)),
             (1, _) if !near => Some(Event::Drag { from, to: here }),
@@ -677,6 +681,11 @@ impl Touch {
     fn point(&self, slot: usize) -> Point {
         Point::new(self.at[slot].0, self.at[slot].1)
     }
+}
+
+/// Whether a finger going from `from` to `to` goes across more than along.
+pub(crate) fn across(from: Point, to: Point) -> bool {
+    (to.x - from.x).abs() > (to.y - from.y).abs()
 }
 
 /* Utilities for listen */
@@ -1453,6 +1462,30 @@ mod test {
         ];
         let lifted = fed(&mut touch, &lifted);
         assert_eq!(lifted, Some(Event::Fingers(0)), "no tap");
+    }
+
+    #[test]
+    fn a_finger_moved_and_brought_back_makes_no_tap() {
+        let (mut touch, _) = landed(&Arc::default());
+        let to = |x| [abs(ABS_MT_POSITION_X, x), SYN];
+        let moved = fed(&mut touch, &to(500));
+        assert!(
+            matches!(moved, Some(Event::Dragging { .. })),
+            "{moved:?}"
+        );
+        fed(&mut touch, &to(300));
+        let up = touch.apply(decode(&abs(ABS_MT_TRACKING_ID, -1)));
+        assert_eq!(up, Some(Event::Fingers(0)));
+    }
+
+    #[test]
+    fn a_steep_drag_from_the_edge_is_no_swipe() {
+        let steep = Event::Drag {
+            from: Point::new(1610, 400),
+            to: Point::new(1440, 1400),
+        };
+        let seen = steep.seen(Facing::Up, (1620, 2160));
+        assert!(matches!(seen, Event::Drag { .. }), "{seen:?}");
     }
 
     #[test]

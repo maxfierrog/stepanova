@@ -14,10 +14,14 @@
 
 use std::convert::Infallible;
 use std::fs;
+use std::fs::File;
 use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
+use std::net;
 use std::net::Ipv4Addr;
+use std::os::fd::AsRawFd;
+use std::path::Path;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
@@ -56,8 +60,10 @@ use stepanova_core::hash::Hash;
 use stepanova_core::objects::random;
 use stepanova_core::session::Tier;
 use stepanova_core::wire::Spent;
+use tokio::io::AsyncRead;
+use tokio::io::AsyncWrite;
 use tokio::net::TcpListener;
-use tokio::net::TcpStream;
+use tokio::net::UnixListener;
 use tokio::runtime;
 use tokio::runtime::Handle;
 use tokio::runtime::Runtime;
@@ -65,6 +71,7 @@ use tokio::sync::oneshot;
 use tokio::task::spawn_blocking;
 
 use crate::claude::Claude;
+use crate::confine::DOOR;
 use crate::harness::Limits;
 use crate::jobs::SPENT;
 use crate::jobs::spent;
@@ -116,6 +123,14 @@ type Reply = Response<Either<Full<Bytes>, Channel<Bytes, io::Error>>>;
 
 /// The status of the API's reply, and its headers that are passed on.
 type Head = (u16, Vec<(&'static str, HeaderValue)>);
+
+/* ENUMERATIONS */
+
+/// Where a gate is come to.
+enum Door {
+    Socket(UnixListener),
+    Port(TcpListener),
+}
 
 /* API STRUCTURES */
 
@@ -179,15 +194,26 @@ struct Meter {
 /* IMPLEMENTATIONS */
 
 impl Gate {
-    /// A gate letting `pass` through, under a secret of its own.
-    pub(crate) fn open(pass: Pass) -> Result<Gate> {
+    /// A gate letting `pass` through, under a secret of its own: at a port
+    /// of this computer, or, for a program with a network to itself, at
+    /// `socket`, which that finds behind the port [`DOOR`].
+    pub(crate) fn open(pass: Pass, socket: Option<&Path>) -> Result<Gate> {
         let runtime = runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()?;
-        let address = (Ipv4Addr::LOCALHOST, 0);
-        let listener = runtime.block_on(TcpListener::bind(address))?;
-        let port = listener.local_addr()?.port();
+        let entered = runtime.enter();
+        let (door, port) = match socket {
+            Some(socket) => (Door::Socket(bound(socket)?), DOOR),
+            None => {
+                let address = (Ipv4Addr::LOCALHOST, 0);
+                let listener = net::TcpListener::bind(address)?;
+                listener.set_nonblocking(true)?;
+                let port = listener.local_addr()?.port();
+                (Door::Port(TcpListener::from_std(listener)?), port)
+            },
+        };
+        drop(entered);
         let keeper = Arc::new(Keeper {
             secret: Hash::new(random()?).to_string(),
             key: Hash::new(random()?).to_string(),
@@ -195,7 +221,7 @@ impl Gate {
             since: Instant::now(),
             pass,
         });
-        runtime.spawn(answering(Arc::clone(&keeper), listener));
+        runtime.spawn(answering(Arc::clone(&keeper), door));
         Ok(Gate {
             runtime: Some(runtime),
             keeper,
@@ -253,17 +279,28 @@ impl Drop for Gate {
 
 /* Utilities for Gate */
 
-/// Answers whoever comes to `listener`, for as long as the gate is open.
-async fn answering(keeper: Arc<Keeper>, listener: TcpListener) {
-    while let Ok((stream, _)) = listener.accept().await {
-        let keeper = Arc::clone(&keeper);
-        tokio::spawn(converse(keeper, stream));
+/// Answers whoever comes to `door`, for as long as the gate is open.
+async fn answering(keeper: Arc<Keeper>, door: Door) {
+    match door {
+        Door::Socket(listener) => {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(converse(Arc::clone(&keeper), stream));
+            }
+        },
+        Door::Port(listener) => {
+            while let Ok((stream, _)) = listener.accept().await {
+                let _ = stream.set_nodelay(true);
+                tokio::spawn(converse(Arc::clone(&keeper), stream));
+            }
+        },
     }
 }
 
 /// Answers the requests that come over `stream`.
-async fn converse(keeper: Arc<Keeper>, stream: TcpStream) {
-    let _ = stream.set_nodelay(true);
+async fn converse(
+    keeper: Arc<Keeper>,
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+) {
     let service = service_fn(|request| {
         let keeper = Arc::clone(&keeper);
         async move { Ok::<_, Infallible>(answer(keeper, request).await) }
@@ -271,6 +308,19 @@ async fn converse(keeper: Arc<Keeper>, stream: TcpStream) {
     let _ = Builder::new()
         .serve_connection(TokioIo::new(stream), service)
         .await;
+}
+
+/// A socket made at `path`, however long that is: the system takes only a
+/// short one, so the folder is opened and named by that.
+fn bound(path: &Path) -> Result<UnixListener> {
+    let folder = File::open(path.parent().unwrap_or(path))?;
+    let name = path
+        .file_name()
+        .unwrap_or_default();
+    let short = Path::new("/proc/self/fd")
+        .join(folder.as_raw_fd().to_string())
+        .join(name);
+    Ok(UnixListener::bind(short)?)
 }
 
 /// The reply to `request`: refused without the secret, or from a page in a
@@ -712,7 +762,7 @@ mod test {
             service: Arc::clone(&service),
             web: Web::new().unwrap(),
         };
-        let gate = Gate::open(Pass {
+        let pass = Pass {
             claude: Arc::new(claude.unwrap().at(&api.base)),
             tier: Tier::Balanced,
             model: MODEL.into(),
@@ -720,8 +770,9 @@ mod test {
             limits,
             tools,
             told,
-        });
-        (dir, service, gate.unwrap())
+        };
+        let gate = Gate::open(pass, None).unwrap();
+        (dir, service, gate)
     }
 
     /// The status and body `gate` answers `body` with at `path`, asked with

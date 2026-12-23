@@ -7,6 +7,9 @@
 //! in, which only the program's commands are started in. Nothing else is
 //! ever signalled: each is known by its id and by when it started, since
 //! ids are used again.
+//!
+//! On Linux the last is not looked for: there, all that a sandbox holds ends
+//! with the program it was made for, and that with the server.
 
 use std::collections::HashMap;
 use std::path::Path;

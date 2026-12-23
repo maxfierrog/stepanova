@@ -1623,6 +1623,7 @@ pub(crate) mod test {
     use tempfile::TempDir;
     use tempfile::tempdir;
 
+    use std::cell::Cell;
     use std::collections::BTreeSet;
     use std::thread::JoinHandle;
 
@@ -3081,6 +3082,27 @@ pub(crate) mod test {
         store.staging();
         swept(&mut store);
         assert!(!store.objects.has(&png), "nothing came");
+    }
+
+    #[test]
+    fn room_made_for_a_fetch_leaves_what_came_of_it_already() {
+        let (_dir, mut store, _) = noted();
+        let bytes = b"a book".to_vec();
+        let book = Hash::of(&bytes);
+        let full = Cell::new(true);
+        let come = [(book, Kept::Held(bytes))];
+        store.adopt(&come).unwrap();
+        let next = store.roomy(|store| match full.replace(false) {
+            true => Err(io::Error::from(ErrorKind::StorageFull).into()),
+            false => Ok(store
+                .objects
+                .put(b"its checkpoint")?),
+        });
+        assert!(next.is_ok(), "in the room made");
+        assert!(
+            store.objects.has(&book),
+            "swept with what was loose"
+        );
     }
 
     #[test]

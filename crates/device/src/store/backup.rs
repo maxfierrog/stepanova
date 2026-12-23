@@ -378,10 +378,13 @@ impl Store {
 
     /// Stores `objects`, pulled, in their order, which has a checkpoint
     /// after all it names: one cut short leaves none that lacks something.
+    /// Making room for one sweeps none of those before it.
     pub(crate) fn adopt(&mut self, objects: &[(Hash, Kept)]) -> Result<()> {
         objects
             .iter()
             .try_for_each(|(hash, kept)| {
+                self.promised
+                    .push((None, Named::File(*hash)));
                 self.roomy(|store| match kept {
                     Kept::Staged(staged) => {
                         Ok(store.objects.adopt(hash, staged)?)

@@ -3709,26 +3709,36 @@ mod test {
         let dir = tempdir().unwrap();
         let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let well = written(&tasks, "Well", letter(2)).0;
-        let needs = outbox(&tasks, well)
+        let entry = made(&tasks, move |store| store.draft(well)).flatten();
+        let entry = entry.expect("something to send");
+        let needs = [
+            outbox(&tasks, well)
+                .unwrap()
+                .hashes,
+            entry
+                .objects
+                .map(|object| Hash::of(&object))
+                .into(),
+        ]
+        .concat();
+        let folder = |hash: &Hash| hash.to_string()[..2].to_owned();
+        let sick = written(&tasks, "Sick", letter(1)).0;
+        let shut = outbox(&tasks, sick)
             .unwrap()
-            .hashes;
-        let clear = |head: &str| {
-            needs
-                .iter()
-                .all(|hash| hash.to_string()[..2] != head[..2])
-        };
-        let (sick, head) = iter::repeat_with(|| {
-            let sick = written(&tasks, "Sick", letter(1)).0;
-            let head = outbox(&tasks, sick).unwrap().head;
-            (sick, head.to_string())
-        })
-        .find(|(_, head)| clear(head))
-        .unwrap();
+            .hashes
+            .iter()
+            .map(folder)
+            .find(|shut| {
+                needs
+                    .iter()
+                    .all(|hash| folder(hash) != *shut)
+            })
+            .expect("a folder only the sick one needs");
         let (service, base) = served(&dir.path().join("server"));
         let blocked = dir
             .path()
             .join("server/objects")
-            .join(&head[..2]);
+            .join(shut);
         let mode = |m| fs::set_permissions(&blocked, Permissions::from_mode(m));
         fs::create_dir_all(&blocked).unwrap();
         mode(0o500).unwrap();

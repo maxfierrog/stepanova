@@ -1629,6 +1629,15 @@ pub(crate) mod test {
         assert_eq!(put(3), Err(Refusal::Rejects(GlyphID::ROOT)));
     }
 
+    #[test]
+    fn a_highlight_is_not_set_to_one_of_another_page() {
+        let mut doc = marked();
+        let id = GlyphID(1);
+        let body = Body::Highlight(highlight());
+        let moved = doc.apply(&Edit::Set { body, id });
+        assert_eq!(moved, Err(Refusal::Rejects(id)));
+    }
+
     fn highlight() -> Highlight {
         let corner = |x, y| Point::new(Sp(x), Sp(y));
         let quad = Rect {

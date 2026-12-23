@@ -262,6 +262,10 @@ impl Chosen {
         let at = Area::sized(LEFT, y + 15, right - LEFT, 41);
         let time = when(self.time, now.settings.clock);
         widget::text(scene, id, at, &time, HEADING, TEXT_PRIMARY);
+        if self.changes.is_empty() {
+            let look = Look::label("Now", SMALL, TEXT_SECONDARY, Align::End);
+            scene.push(id, at, look);
+        }
         let made = self
             .changes
             .iter()
@@ -285,12 +289,10 @@ impl Row {
             0 => Id::Page,
             n => Id::Version(n),
         };
-        lines(
-            scene,
-            id,
-            (area, 0),
-            (&when(self.time, clock), &self.names),
-        );
+        let now = widget::measure("Now", SMALL) + 32;
+        let room = if n == 0 { now } else { 0 };
+        let words = (&*when(self.time, clock), &*self.names);
+        lines(scene, id, (area, room), words);
         match n {
             0 => {
                 let look =
@@ -312,9 +314,15 @@ fn shown(
     (change, now): (&Change<Piece>, &Profile),
 ) {
     let (_, y, right, _) = area.bounds().unwrap_or_default();
-    let words = (&*change.name(), &*change.told());
+    let told = change.told(now.settings.clock);
     let room = widget::breadth("Restore") + 32;
-    lines(scene, Id::Page, (area, room), words);
+    let told = fitted(&told, area.size().0 - room);
+    lines(
+        scene,
+        Id::Page,
+        (area, room),
+        (&change.name(), &told),
+    );
     let label = match now.says(&change.after) {
         false => "Restore",
         true => "Undo",
@@ -324,6 +332,18 @@ fn shown(
         y + (ROW - widget::BUTTON) / 2,
     );
     widget::button(scene, Id::Change(n), at, label);
+}
+
+/// What `told` says a change is, from what to what, in a line of `room`
+/// pixels, each of the two having half of it at least.
+fn fitted(told: &[String], room: i32) -> String {
+    let [was, is] = told else {
+        return told.concat();
+    };
+    let is = format!(" → {is}");
+    let rest = room - widget::measure(&format!("…{is}"), SMALL);
+    let was = widget::wrap(was, SMALL, rest.max(room / 2), 1);
+    format!("{}{is}", was.concat())
 }
 
 /// Adds a row's two lines in `area`, `strong` over `small`, leaving `room` at
@@ -444,6 +464,8 @@ mod test {
 
     use stepanova_core::hash::DeviceID;
     use stepanova_core::version::Head;
+
+    use crate::ui::scene::Node;
 
     const SIZE: (i32, i32) = (1620, 2160);
 
@@ -602,6 +624,68 @@ mod test {
                 .find(Id::Version(2))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_version_the_tablet_is_set_as_is_marked_as_that() {
+        let mut history = History::default();
+        history.open(versions(0..3));
+        history.tap(Id::Version(1), &slept(1));
+        let marked = |history: &History| {
+            words(history)
+                .iter()
+                .any(|word| word == "Now")
+        };
+        assert!(marked(&history));
+        history.tap(Id::Version(1), &slept(0));
+        assert!(!marked(&history), "it has something otherwise");
+    }
+
+    #[test]
+    fn a_long_value_leaves_room_for_the_one_it_would_be() {
+        let long = "Neural networks, Philosophy, Attention and more";
+        let told = |was: &str, is: &str, room| {
+            let told = [was, is].map(str::to_owned);
+            let line = fitted(&told, room);
+            (widget::measure(&line, SMALL) <= room, line)
+        };
+        let whole = told("20 min", "1 h", 500);
+        assert_eq!(whole, (true, "20 min → 1 h".to_owned()));
+        let (fits, line) = told(long, "All documents", 500);
+        assert!(
+            fits && line.ends_with("… → All documents"),
+            "{line}"
+        );
+        let (_, line) = told(long, long, 500);
+        assert!(line.starts_with("Neural networks"), "{line}");
+        let only = fitted(&["Changed".to_owned()], 500);
+        assert_eq!(only, "Changed", "what became of it");
+    }
+
+    #[test]
+    fn the_names_of_many_changes_stop_short_of_the_mark_of_the_latest() {
+        let now = slept(0);
+        let mut history = History::default();
+        history.open(versions(0..3));
+        let scene = drawn(&history, &now);
+        let ends = |row: Id| {
+            let names = scene
+                .nodes()
+                .iter()
+                .filter(|node| node.id == row);
+            let label = |node: &&Node<Id>| match &node.look {
+                Look::Label { text, .. } => text == "Sleep after",
+                _ => false,
+            };
+            names
+                .filter(label)
+                .filter_map(|node| node.area.bounds())
+                .map(|(_, _, right, _)| right)
+                .max()
+        };
+        let mark = 1540 - widget::measure("Now", SMALL);
+        assert!(ends(Id::Page).unwrap() < mark);
+        assert_eq!(ends(Id::Version(1)), Some(1539), "to the margin");
     }
 
     #[test]

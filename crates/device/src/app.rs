@@ -1564,10 +1564,15 @@ impl App {
     }
 
     /// Applies a tap on the History pane's widget `id`. How the tablet is set
-    /// as a version is chosen is a version too, to go back to.
+    /// as a version is chosen is a version too, to go back to, and so is how
+    /// it was left once back at the list, which begins with it.
     fn recall(&mut self, id: history::Id) -> Damage {
-        if let history::Id::Version(_) = id {
+        if let history::Id::Version(_) | history::Id::Others = id {
             self.ports.snapshot();
+        }
+        if let history::Id::Others = id {
+            let past = self.ports.past();
+            self.settings.history.renew(past);
         }
         let now = &self.settings.profile;
         match self
@@ -4475,7 +4480,9 @@ mod test {
         tap(&mut app, history::Id::All);
         assert_eq!(set(&app), now);
         tap(&mut app, history::Id::All);
-        tap(&mut app, history);
+        tap(&mut app, history::Id::Others);
+        let latest = &recounted(&app)[1..3];
+        assert_eq!(latest, ["Thumbnails \u{b7} Writing hand", "Now"]);
         let kept = app.ports.past();
         let hands: Vec<Hand> = kept
             .iter()

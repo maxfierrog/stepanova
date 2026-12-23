@@ -295,18 +295,21 @@ impl Change<Piece> {
         }
     }
 
-    /// From what it changes to what, in a few words: how a preset was
-    /// renamed; or, where both sound the same, what became of it.
-    pub fn told(&self) -> String {
+    /// From what it changes and to what, each in a few words, the hours as
+    /// `clock` tells them: how a preset was renamed; or, where both sound
+    /// the same, only what became of it.
+    pub fn told(&self, clock: Clock) -> Vec<String> {
         let called = (self.before.called(), self.after.called());
         if let (Some(was), Some(is)) = called
             && was != is
         {
-            return format!("\u{201c}{was}\u{201d} → \u{201c}{is}\u{201d}");
+            return [was, is]
+                .map(|name| format!("\u{201c}{name}\u{201d}"))
+                .into();
         }
-        let (from, to) = (self.before.told(), self.after.told());
-        match (&self.before, &self.after) {
-            _ if from != to => format!("{from} → {to}"),
+        let (from, to) = (self.before.timed(clock), self.after.timed(clock));
+        let became = match (&self.before, &self.after) {
+            _ if from != to => return vec![from, to],
             (Piece::Uses(was), Piece::Uses(is)) => {
                 let moved = |(doc, id)| was.get(doc) != Some(id);
                 let gone = was
@@ -323,7 +326,8 @@ impl Change<Piece> {
             },
             (Piece::Routine(..), _) => "Changed".into(),
             _ => "Rearranged".into(),
-        }
+        };
+        vec![became]
     }
 }
 
@@ -439,13 +443,18 @@ impl Piece {
 
     /// What it says, in a few words.
     pub fn told(&self) -> String {
+        self.timed(Clock::Full)
+    }
+
+    /// What it says, in a few words, the hours as `clock` tells them.
+    pub fn timed(&self, clock: Clock) -> String {
         match self {
             Piece::Preset(_, Some(Preset { panels, .. }))
             | Piece::Layout(_, Some(panels)) => arranged(panels),
             Piece::Layout(_, None) => "Standard".into(),
             Piece::Preset(_, None) | Piece::Routine(_, None) => "None".into(),
             Piece::Routine(_, Some(routine)) => match routine.on {
-                Some(_) => routine.when(Clock::Full),
+                Some(_) => routine.when(clock),
                 None => "Off".into(),
             },
             Piece::Locked(Some(0)) => "Locked upright".into(),
@@ -677,7 +686,10 @@ mod test {
                 after: Piece::Routine(2, to),
             };
             profile.put(change.after.clone());
-            format!("{}: {}", change.name(), change.told())
+            let told = change
+                .told(Clock::Full)
+                .join(" → ");
+            format!("{}: {told}", change.name())
         };
         let is = routine(2, "News");
         let off = Routine {
@@ -739,7 +751,10 @@ mod test {
 
     #[test]
     fn a_change_between_what_sounds_the_same_says_what_became_of_it() {
-        let told = |before, after| Change { before, after }.told();
+        let told = |before, after| {
+            let told = Change { before, after }.told(Clock::Full);
+            told.join(" → ")
+        };
         let slid = Preset {
             panels: vec![Docked {
                 place: Some(250),
@@ -769,7 +784,12 @@ mod test {
         let told: Vec<String> = Profile::default()
             .changes(&full())
             .iter()
-            .map(|change| format!("{}: {}", change.name(), change.told()))
+            .map(|change| {
+                let told = change
+                    .told(Clock::Half)
+                    .join(" → ");
+                format!("{}: {told}", change.name())
+            })
             .collect();
         assert_eq!(
             told,
@@ -777,8 +797,8 @@ mod test {
                 "Library pages: All documents → All documents · Papers",
                 "Preset “Reading”: None → 1 panel, 3 items",
                 "Preset “Drawing”: None → 1 panel, 3 items",
-                "Job “News”: None → Every day, 07:00",
-                "Job “Rivers”: None → Every day, 07:00",
+                "Job “News”: None → Every day, 7:00 AM",
+                "Job “Rivers”: None → Every day, 7:00 AM",
                 "PDF panels: Standard → 1 panel, 3 items",
                 "Documents with a preset: 0 → 1",
                 "Thumbnails: First page → Last screen",

@@ -32,6 +32,7 @@ use crate::glyph::Opaque;
 use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
+use crate::profile::Clock;
 use crate::richtext::Block;
 
 /* CONSTANTS */
@@ -336,6 +337,10 @@ impl Control {
     /// What its states say of all that is not the applet's own, in words,
     /// what they say alike of several documents told once.
     pub fn told(&self, now: Now) -> Vec<Told> {
+        let clock = match now(&Value::Config(Piece::Clock(Clock::Full))) {
+            Some(Value::Config(Piece::Clock(clock))) => clock,
+            _ => Clock::Full,
+        };
         let first = self
             .states
             .first()
@@ -344,7 +349,7 @@ impl Control {
             .iter()
             .enumerate()
             .filter(|(_, value)| !matches!(value, Value::Own(..)))
-            .filter_map(|(at, value)| self.tell(at, &now(value)?))
+            .filter_map(|(at, value)| self.tell(at, &now(value)?, clock))
             .fold(Vec::new(), |mut all: Vec<Told>, one| {
                 let alike = all.iter_mut().find(|told| {
                     !told.docs.is_empty()
@@ -360,8 +365,9 @@ impl Control {
             })
     }
 
-    /// What its states say of the thing at `at`, which is as `is` now.
-    fn tell(&self, at: usize, is: &Value) -> Option<Told> {
+    /// What its states say of the thing at `at`, which is as `is` now, the
+    /// hours as `clock` tells them.
+    fn tell(&self, at: usize, is: &Value, clock: Clock) -> Option<Told> {
         let says: Vec<&Value> = self
             .states
             .iter()
@@ -373,9 +379,9 @@ impl Control {
         let told = match now {
             Some(_) => says
                 .iter()
-                .map(|says| says.told())
+                .map(|says| says.told(clock))
                 .collect(),
-            None => vec![is.told()],
+            None => vec![is.told(clock)],
         };
         let gone = |value: &Value| match value {
             Value::Config(piece) => piece.gone(),
@@ -481,10 +487,10 @@ impl Value {
         }
     }
 
-    /// What it says, in a few words.
-    pub fn told(&self) -> String {
+    /// What it says, in a few words, the hours as `clock` tells them.
+    pub fn told(&self, clock: Clock) -> String {
         match self {
-            Value::Config(piece) => piece.told(),
+            Value::Config(piece) => piece.timed(clock),
             Value::Entry(_, fact) => fact.told(),
             Value::Own(_, is) => is.to_string(),
         }
@@ -563,6 +569,7 @@ pub(crate) mod test {
     use crate::codec::Ext;
     use crate::geom::Sp;
     use crate::glyph::Body;
+    use crate::hash::DeviceID;
     use crate::meta::Root;
     use crate::meta::Work;
     use crate::panels::standard;
@@ -571,6 +578,9 @@ pub(crate) mod test {
     use crate::profile::Size;
     use crate::richtext::Figure;
     use crate::richtext::Inline;
+    use crate::routine::DAILY;
+    use crate::routine::Routine;
+    use crate::session::Params;
     use crate::version::Stamp;
 
     fn doc(n: u8) -> DocID {
@@ -899,6 +909,33 @@ pub(crate) mod test {
             assert_eq!(told[0].says, ["None", "3 panels, 17 items"]);
             assert_eq!(told[0].now, Some(now));
         });
+    }
+
+    #[test]
+    fn a_job_is_told_by_the_tablet_s_own_clock() {
+        let routine = Routine {
+            on: Some(DeviceID::new([3; 16])),
+            session: doc(1),
+            params: Params::default(),
+            words: "What is new?".into(),
+            title: "News".into(),
+            times: vec![420],
+            days: DAILY,
+            id: 7,
+        };
+        let is = Value::Config(Piece::Routine(7, Some(routine)));
+        let control = control(Look::Button, vec![vec![is.clone()]]);
+        let told = |clock| {
+            let now = |value: &Value| match value {
+                Value::Config(Piece::Clock(_)) => {
+                    Some(Value::Config(Piece::Clock(clock)))
+                },
+                _ => Some(is.clone()),
+            };
+            control.told(&now)[0].says.concat()
+        };
+        assert_eq!(told(Clock::Full), "Every day, 07:00");
+        assert_eq!(told(Clock::Half), "Every day, 7:00 AM");
     }
 
     #[test]

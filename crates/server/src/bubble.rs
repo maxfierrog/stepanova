@@ -221,12 +221,18 @@ impl World {
     }
 
     /// What each job that `control` makes, or has ask something else or
-    /// otherwise than it does, asks, and how.
+    /// otherwise than it does, asks, and by which model, unless that is the
+    /// one the tablet asks anything by, and stays so.
     fn asked(&self, control: &Control) -> Vec<Part> {
         let routine = |value: Option<&Value>| match value {
             Some(Value::Config(Piece::Routine(_, routine))) => routine.clone(),
             _ => None,
         };
+        let para = |text| Block::Para(vec![Inline::Text(text)]);
+        let usual = self
+            .profile
+            .as_ref()
+            .map(|profile| profile.settings.asks);
         control
             .states
             .iter()
@@ -234,15 +240,19 @@ impl World {
             .filter_map(|value| {
                 let job = routine(Some(value))?;
                 let is = routine(self.says(value).as_ref());
-                let known = is.is_some_and(|is| {
-                    (&is.words, is.params) == (&job.words, job.params)
-                });
-                (!known).then_some(job)
-            })
-            .map(|job| {
-                let para = |text| Block::Para(vec![Inline::Text(text)]);
+                let was = is.as_ref().map(|is| is.params);
+                let same = was.is_none_or(|was| was == job.params);
+                let known = is.is_some_and(|is| is.words == job.words);
+                let how = (!same || usual != Some(job.params))
+                    .then(|| para(job.params.label()));
                 let words = Block::Quote(vec![para(job.words)]);
-                Part::Text(vec![words, para(job.params.label())])
+                (!known || !same).then(|| {
+                    Part::Text(
+                        iter::once(words)
+                            .chain(how)
+                            .collect(),
+                    )
+                })
             })
             .collect()
     }
@@ -1271,7 +1281,7 @@ pub(crate) mod test {
         assert_eq!(after(2), Piece::Routine(1, None));
         let other = json!({ "job": "Rivers", "words": "And <!-- lakes -->?" });
         let button = json!({ "button": "Lakes too", "set": other });
-        let applet = made(&service, json!([{ "row": [button] }])).unwrap();
+        let applet = made(&service, json!([{ "row": [&button] }])).unwrap();
         let [Part::Row(_), Part::Text(said)] = &applet.parts[..] else {
             panic!("the words under the row: {applet:?}");
         };
@@ -1283,6 +1293,15 @@ pub(crate) mod test {
             said.contains("And <!-- lakes -->?"),
             "all of them: {said}"
         );
+        assert!(
+            said.contains("fast"),
+            "not what else is asked by: {said}"
+        );
+        profile.settings.asks = routine.params;
+        set_so(&service, &profile);
+        let applet = made(&service, json!([button])).unwrap();
+        let said = asks(&applet);
+        assert!(!said.contains("fast"), "as all else is: {said}");
         let choice = json!([{ "choice": "News", "options": [
             { "label": "Short", "set": { "job": "Rivers", "words": "?" } },
             { "label": "Long", "set": other },

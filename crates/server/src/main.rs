@@ -206,8 +206,9 @@ struct Serve {
     /// link no one else is on, so only at an address of such a link.
     #[arg(long)]
     open: bool,
-    /// The most tokens the tiers may spend in a day (UTC), all told;
-    /// past it, questions fail until midnight. 0 sets no limit.
+    /// The most tokens the tiers may spend in a day (UTC), all told, ten
+    /// read from the cache counting as one; past it, questions fail until
+    /// midnight. 0 sets no limit.
     #[arg(long, default_value_t = DAILY)]
     daily_tokens: u64,
     /// What answers questions. Without this, Claude Code does if it is

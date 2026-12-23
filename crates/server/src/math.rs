@@ -27,6 +27,7 @@ use tiny_skia::FillRule;
 use crate::apart::Aide;
 use crate::apart::Limits;
 use crate::locked;
+use crate::log;
 use crate::plain::plain;
 use crate::reply::Formula;
 use crate::reply::Tex;
@@ -72,7 +73,11 @@ impl MathJax {
                 let first = n == 0;
                 let question =
                     json!({ "tex": tex, "display": display, "first": first });
-                described(&node.ask(&question).ok()?)
+                let answer = node.ask(&question);
+                let answer = answer.inspect_err(|e| {
+                    log(format_args!("the formula {tex:.80}: {e:#}"));
+                });
+                described(&answer.ok()?)
             })
             .collect()
     }

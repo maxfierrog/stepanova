@@ -38,6 +38,7 @@ use stepanova_core::wire::Item;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Spent;
 
+use crate::log;
 use crate::search::CLOSE;
 use crate::search::OPEN;
 
@@ -375,7 +376,7 @@ impl Db {
         let read = |(doc, card): (DocID, Vec<u8>)| {
             whole(&card)
                 .inspect_err(|e| {
-                    eprintln!("stepanova-server: {doc}'s entry: {e:#}");
+                    log(format_args!("{doc}'s entry: {e:#}"));
                 })
                 .ok()
                 .map(|card| (doc, card))
@@ -568,6 +569,16 @@ impl Db {
             |row| row.get(0),
         )?;
         Ok(tries)
+    }
+
+    /// Has the last start of the job under `ticket` not count, as it was
+    /// stopped by a server that ended.
+    pub fn spare(&mut self, ticket: &Hash) -> Result<()> {
+        self.sql.execute(
+            "UPDATE jobs SET tries = tries - 1 WHERE ticket = ?1",
+            [ticket.bytes()],
+        )?;
+        Ok(())
     }
 
     /// Records that the index is made by the indexer's `version`,
@@ -773,10 +784,10 @@ impl Db {
             .filter_map(|(seq, item)| {
                 Item::read(item)
                     .inspect_err(|e| {
-                        eprintln!(
-                            "stepanova-server: feed row {seq}: {e:#}; \
+                        log(format_args!(
+                            "feed row {seq}: {e:#}; \
                              passed over"
-                        );
+                        ));
                     })
                     .ok()
                     .flatten()

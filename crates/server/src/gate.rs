@@ -73,9 +73,11 @@ use tokio::task::spawn_blocking;
 use crate::claude::Claude;
 use crate::confine::DOOR;
 use crate::harness::Limits;
+use crate::jobs::COSTLY;
 use crate::jobs::SPENT;
-use crate::jobs::spent;
+use crate::jobs::STEPS;
 use crate::locked;
+use crate::log;
 use crate::prices::Usage;
 use crate::tools::Tools;
 
@@ -454,7 +456,7 @@ impl Keeper {
 
     /// Notes that the API did not answer, for `e`; and why, in words.
     fn lost(&self, e: &Error) -> String {
-        eprintln!("stepanova-server: the API: {e:#}");
+        log(format_args!("the API: {e:#}"));
         self.refuses(UNREACHED.into());
         UNREACHED.into()
     }
@@ -482,7 +484,10 @@ impl Keeper {
         if path != MESSAGES {
             return Ok(body);
         }
-        let day = self.day()?;
+        let day = {
+            let service = &self.pass.tools.service;
+            service.day(&service.tables())?
+        };
         ensure!(day < 100, SPENT);
         let limits = &self.pass.limits;
         let mut toll = locked(&self.toll);
@@ -490,14 +495,8 @@ impl Keeper {
         if toll.asked == 1 {
             fs::remove_file(&self.pass.told)?;
         }
-        ensure!(
-            toll.spent.micros <= 2 * limits.micros,
-            "The question reached the limit of what it may cost."
-        );
-        ensure!(
-            toll.asked <= limits.turns + SPARE,
-            "The question reached the limit of its steps."
-        );
+        ensure!(toll.spent.micros <= 2 * limits.micros, "{COSTLY}");
+        ensure!(toll.asked <= limits.turns + SPARE, "{STEPS}");
         let time = part(self.since.elapsed(), limits.time);
         let money = 100 * toll.spent.micros / limits.micros.max(1);
         let near = time.max(money) >= NEAR || day >= DAYS;
@@ -510,19 +509,6 @@ impl Keeper {
             close(&mut body);
         }
         Ok(body)
-    }
-
-    /// How much of the day's tokens are spent, in hundredths.
-    fn day(&self) -> Result<u64> {
-        let service = &self.pass.tools.service;
-        let daily = service
-            .agent
-            .as_ref()
-            .and_then(|agent| agent.daily);
-        let Some(daily) = daily else {
-            return Ok(0);
-        };
-        Ok(100 * spent(&service.tables())? / daily.max(1))
     }
 
     /// The API's reply to `body`, asked at `path` with the headers of
@@ -886,7 +872,7 @@ mod test {
         let heard = api.heard();
         assert_eq!(heard[0], (KEY.into(), asking(MODEL)), "as it was");
         let spent = service.total(today()).unwrap();
-        assert_eq!(spent.tokens, 10 + 200 + 3_000 + 50);
+        assert_eq!(spent.tokens, 10 + 200 + 3_000 / 10 + 50);
         let (status, why) = sent(&gate, at, beta, &asking("claude-fable-5-2"));
         assert_eq!(status, 400, "{why}");
         assert!(

@@ -226,9 +226,13 @@ Each question is held to `--question-dollars` (5), `--question-minutes`
 (30) and `--question-turns` (200 requests to the model): near them, it is
 told to answer with what it has. One whose code takes more than 6 GB of
 memory, 4 GB of disk or 256 processes is ended. `--daily-tokens` holds for
-the day. Every request reads the question so far again, which counts in
-full toward the day's tokens though it costs a tenth or less, so Claude
-Code needs a higher limit than direct questions do.
+the day, for all questions together: what a request reads again of the
+question so far counts as the tenth that it costs. Scheduled jobs wait for
+the next day once half of it is spent.
+
+What the code of a session's questions made is kept for its next one, until
+the session is deleted or was not asked anything for two months, or all
+such folders take more than 20 GB.
 
 `--unconfined` runs it with no sandbox, as the server's own user: it can
 then manage the machine, and so can whatever tricks it. No device can turn

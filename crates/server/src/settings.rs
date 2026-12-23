@@ -49,15 +49,16 @@ const ALL: [(Part, &str); 10] = [
 /* IMPLEMENTATIONS */
 
 /// Has `profile` say what `args` ask of how the tablet is set, by one asking
-/// from the tablet and the session of `asker`: the part that is of, or none
-/// if they ask nothing of it.
+/// from the tablet and the session of `asker`, those `gone` being deleted:
+/// the part that is of, or none if they ask nothing of it.
 pub(crate) fn set(
     profile: &mut Profile,
     args: &Value,
     asker: (DeviceID, DocID),
+    gone: &[DocID],
 ) -> Result<Option<Part>> {
     if let Some(title) = said(args, "job") {
-        let piece = agenda::set(profile, (title, args), asker)?;
+        let piece = agenda::set(profile, (title, args), asker, gone)?;
         let part = piece.part();
         profile.put(piece);
         return Ok(Some(part));
@@ -90,9 +91,13 @@ pub(crate) fn set(
 }
 
 /// How `profile` has tablet `device` set: a setting on each line, with what
-/// else it may be, then its scheduled jobs, and then how the library and
-/// panels are arranged.
-pub(crate) fn told(profile: &Profile, device: DeviceID) -> String {
+/// else it may be, then its scheduled jobs, the sessions of some being
+/// `gone`, and then how the library and panels are arranged.
+pub(crate) fn told(
+    profile: &Profile,
+    device: DeviceID,
+    gone: &[DocID],
+) -> String {
     let settings: Vec<String> = ALL
         .iter()
         .map(|(part, about)| {
@@ -103,7 +108,7 @@ pub(crate) fn told(profile: &Profile, device: DeviceID) -> String {
         })
         .collect();
     let settings = settings.join("\n");
-    let jobs = agenda::told(profile, device);
+    let jobs = agenda::told(profile, device, gone);
     format!(
         "{settings}\n\n{jobs}\n\n{}",
         layout::told(profile)
@@ -186,12 +191,12 @@ mod test {
                 let mut profile = Profile::default();
                 let args = json!({ "setting": part.name(), "to": to });
                 assert_eq!(
-                    set(&mut profile, &args, ASKER).unwrap(),
+                    set(&mut profile, &args, ASKER, &[]).unwrap(),
                     Some(part)
                 );
                 assert_eq!(profile.piece(part).told(), to);
             });
-        let told = told(&Profile::default(), ASKER.0);
+        let told = told(&Profile::default(), ASKER.0, &[]);
         assert!(told.contains("- Clock, how"), "{told}");
     }
 
@@ -202,7 +207,7 @@ mod test {
             let args = json!({ "setting": setting, "to": to });
             format!(
                 "{:#}",
-                set(&mut profile, &args, ASKER).unwrap_err()
+                set(&mut profile, &args, ASKER, &[]).unwrap_err()
             )
         };
         assert!(refused("passcode", json!("none")).contains("no setting"));
@@ -213,7 +218,7 @@ mod test {
         refused("time zone", json!("Nowhere/At_All"));
         assert_eq!(profile, Profile::default(), "nothing is changed");
         let args = json!({ "setting": "sleep after", "to": "1 h" });
-        set(&mut profile, &args, ASKER).unwrap();
+        set(&mut profile, &args, ASKER, &[]).unwrap();
         assert_eq!(
             profile.settings.idle, 60,
             "in any case of letters"

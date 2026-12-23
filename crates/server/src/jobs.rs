@@ -67,6 +67,7 @@ use crate::claude::Completion;
 use crate::claude::Unanswered;
 use crate::db::Db;
 use crate::locked;
+use crate::log;
 use crate::prices::name;
 use crate::reply::Tex;
 use crate::reply::convert;
@@ -88,6 +89,13 @@ const BUBBLES: usize = 5;
 const SKETCHES: usize = 20;
 /// About how many tokens of a session what is asked at set times reads.
 const RECALL: u64 = 20_000;
+/// Why a question goes unanswered that asked for more than it may, or for
+/// what the model does not answer.
+pub(crate) const LONG: &str = "The question took too long.";
+pub(crate) const COSTLY: &str =
+    "The question reached the limit of what it may cost.";
+pub(crate) const STEPS: &str = "The question reached the limit of its steps.";
+pub(crate) const DECLINED: &str = "The model declined the question.";
 /// Why a question goes unanswered that the server began too often.
 const STOPPED: &str = "The server stopped while answering it.";
 /// Why a question goes unanswered once the day's tokens are spent.
@@ -168,6 +176,15 @@ impl Job {
         let room = sketches.len() < SKETCHES;
         sketches.extend(room.then_some(sketch));
         room.then_some(sketches.len())
+    }
+
+    /// The drawing made for it already of `source`, written in `script`.
+    fn known(&self, script: Script, source: &str) -> Option<Sketch> {
+        let sketches = locked(&self.sketches);
+        sketches
+            .iter()
+            .find(|sketch| sketch.shows(script, source))
+            .cloned()
     }
 
     /// `markdown` with the drawings made where it says so.
@@ -308,7 +325,7 @@ impl Service {
         most: u64,
     ) -> Result<Begun> {
         let tries = db.start(ask.ticket, ask.doc)?;
-        let over = self.over(db)?;
+        let over = self.day(db)? >= 100;
         let job = match (tries > most, over) {
             (true, _) => Err(STOPPED),
             (_, true) => Err(SPENT),
@@ -321,14 +338,18 @@ impl Service {
         Ok(Begun { tries, job })
     }
 
-    /// Whether the day's tokens are spent.
-    pub(crate) fn over(&self, db: &Db) -> Result<bool> {
-        let daily = self
-            .agent
-            .as_ref()
-            .and_then(|agent| agent.daily);
-        let spent = spent(db)?;
-        Ok(daily.is_some_and(|daily| spent >= daily))
+    /// How much of the day's tokens `db` has as spent, in hundredths.
+    pub(crate) fn day(&self, db: &Db) -> Result<u64> {
+        let agent = self.agent.as_ref();
+        let Some(daily) = agent.and_then(|agent| agent.daily) else {
+            return Ok(0);
+        };
+        let usage = db.usage(today())?;
+        let spent: u64 = usage
+            .iter()
+            .map(|(_, spent)| spent.tokens)
+            .sum();
+        Ok(100 * spent / daily.max(1))
     }
 
     /// The state of the job under `ticket`, as `db` records it, unless
@@ -383,7 +404,7 @@ impl Service {
             .tables()
             .used(today(), tier, spent);
         if let Err(e) = counted {
-            eprintln!("stepanova-server: usage of {tier:?}: {e:#}");
+            log(format_args!("usage of {tier:?}: {e:#}"));
         }
     }
 
@@ -422,6 +443,7 @@ impl Service {
         job: &Arc<Job>,
         due: Option<&Due>,
     ) {
+        let since = Instant::now();
         let answered = catch_unwind(AssertUnwindSafe(|| {
             let agent = self
                 .agent
@@ -450,16 +472,18 @@ impl Service {
             Ok(Ok(answer)) => JobState::Done(answer),
         };
         if let JobState::Failed(why) = &state {
-            eprintln!("stepanova-server: job {}: {why}", ask.ticket);
+            log(format_args!("job {}: {why}", ask.ticket));
         }
         let state = match (due, state) {
-            (Some(due), JobState::Failed(why)) if due.last => self
-                .excuse(due, &why)
-                .map_or(JobState::Failed(why), JobState::Done),
+            (Some(due), JobState::Failed(why))
+                if due.over(&why, since.elapsed()) =>
+            {
+                self.excuse(due, &why)
+                    .map_or(JobState::Failed(why), JobState::Done)
+            },
             (_, state) => state,
         };
         let mut db = self.tables();
-        locked(&self.running).remove(&ask.ticket);
         let running = matches!(
             db.job(&ask.ticket),
             Ok(Some((JobState::Running, _)))
@@ -472,9 +496,13 @@ impl Service {
                 _ => db.work(ask.ticket, ask.doc, state),
             };
             if let Err(e) = recorded {
-                eprintln!("stepanova-server: job {}: {e:#}", ask.ticket);
+                log(format_args!("job {}: {e:#}", ask.ticket));
             }
         }
+        if running && self.ending.load(Ordering::Relaxed) {
+            let _ = db.spare(&ask.ticket);
+        }
+        locked(&self.running).remove(&ask.ticket);
     }
 
     /// The answer `complete` gives to `prompt`, for `job`, as rich text, its
@@ -515,7 +543,7 @@ impl Service {
         let source = format!("{}{answer}", prompt.above);
         let shows = job.device().is_some();
         let reply = Reply {
-            blocks: self.set(&source, shows)?,
+            blocks: self.set(&source, shows.then_some(job))?,
             source,
         };
         let mut w = Writer::new();
@@ -548,12 +576,12 @@ impl Service {
         })
     }
 
-    /// `markdown` as rich text, its formulas stored, and its drawings, if
-    /// the tablet it is for `shows` them.
+    /// `markdown` as rich text, its formulas stored, and its drawings, those
+    /// made for `job` as they are, if it is for one that shows them.
     pub(crate) fn set(
         &self,
         markdown: &str,
-        shows: bool,
+        job: Option<&Job>,
     ) -> Result<Vec<Block>> {
         let draw = |texs: &[Tex]| match &self.math {
             Some(math) => math(texs),
@@ -564,12 +592,12 @@ impl Service {
             head.is_ok_and(|head| head.is_some())
         };
         let sketch = |lang: &str, source: &str| {
-            let script = Script::named(lang).filter(|_| shows)?;
-            Some(
-                Sketch::of(script, source)
-                    .ok()?
-                    .drawing,
-            )
+            let (job, script) = (job?, Script::named(lang)?);
+            job.known(script, source)
+                .map_or_else(|| Sketch::of(script, source), Ok)
+                .map(|sketch| sketch.drawing)
+                .inspect_err(|e| log(format_args!("a drawing: {e:#}")))
+                .ok()
         };
         let converted = convert(markdown, &draw, &held, &sketch);
         converted
@@ -670,15 +698,6 @@ impl Service {
         }
         Ok(Some(Doc::from(tree, checkpoint.next)?))
     }
-}
-
-/// The tokens the tiers have cost today, all told, as `db` counts them.
-pub(crate) fn spent(db: &Db) -> Result<u64> {
-    let usage = db.usage(today())?;
-    Ok(usage
-        .iter()
-        .map(|(_, spent)| spent.tokens)
-        .sum())
 }
 
 /// Today, in days since 1970 (UTC).
@@ -848,7 +867,7 @@ pub(crate) mod test {
     }
 
     /// The answer to `ask` of `service`, or its failure, once it comes.
-    fn answered(service: &Arc<Service>, ask: &Asked) -> JobState {
+    pub(crate) fn answered(service: &Arc<Service>, ask: &Asked) -> JobState {
         service.handle(Request::Ask(*ask));
         match settled(service, ask.ticket) {
             Response::Job(state) => state,
@@ -1146,6 +1165,27 @@ pub(crate) mod test {
         let failed = Response::Job(JobState::Failed(SPENT.into()));
         assert_eq!(over, failed, "past it");
         settled(&service, Hash::of(b"under"));
+    }
+
+    #[test]
+    fn a_question_stopped_by_a_server_that_ends_loses_no_try() {
+        let (dir, first) = served(blocking(&Arc::default(), &Arc::default()));
+        let ask = ask(&first, b"restarted");
+        drop(first);
+        let ended = (0..2 * TRIES).all(|_| {
+            let (waiting, release) = (Arc::default(), Arc::default());
+            let service = reopened(dir.path(), blocking(&waiting, &release));
+            service.handle(Request::Ask(ask));
+            waited(&waiting);
+            let ending = Arc::clone(&service);
+            let halted = thread::spawn(move || ending.halt());
+            thread::sleep(Duration::from_millis(20));
+            release.store(true, Ordering::Relaxed);
+            halted.join().is_ok()
+        });
+        assert!(ended);
+        let last = reopened(dir.path(), answering("Yes."));
+        assert!(matches!(answered(&last, &ask), JobState::Done(_)));
     }
 
     #[test]

@@ -13,6 +13,7 @@
 //! files stay from one question to the next. A question taken back, or out
 //! of time or memory, ends the program and all it started.
 
+use std::cmp::Reverse;
 use std::env;
 use std::fs;
 use std::fs::DirBuilder;
@@ -43,6 +44,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
+use std::time::SystemTime;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -75,7 +77,10 @@ use crate::gate::Gate;
 use crate::gate::Pass;
 use crate::gate::TOOLS;
 use crate::gate::named;
+use crate::jobs::DECLINED;
 use crate::jobs::Job;
+use crate::jobs::LONG;
+use crate::log;
 use crate::tools::Tools;
 
 /* CONSTANTS */
@@ -115,6 +120,13 @@ const SETTINGS: &str = r#"{"attribution":{"commit":"","pr":""}}"#;
 /// its time and memory it has used.
 const STEP: Duration = Duration::from_millis(100);
 const LOOK: Duration = Duration::from_secs(1);
+/// The most that sessions keep in their folders together, in bytes, and how
+/// long one keeps what it does not use.
+const KEPT: u64 = 20 << 30;
+const UNUSED: Duration = Duration::from_secs(60 * 86_400);
+/// The part of its time that a question may spend on one command, so that it
+/// is told to answer while it can.
+const COMMAND: u32 = 8;
 /// How long the program has to end by itself once told to.
 const GRACE: Duration = Duration::from_secs(3);
 /// How long the program may take to say its version.
@@ -314,11 +326,11 @@ impl Harness {
         let mut run = Run::start(command, asked, &desk)?;
         let said = self.heard(&mut run, job);
         run.end();
-        println!(
-            "stepanova-server: job {}: {}",
+        log(format_args!(
+            "job {}: {}",
             ask.ticket,
             gate.took()
-        );
+        ));
         let said = said?;
         said.answer(gate.refused(), &run.complaint())
     }
@@ -421,6 +433,7 @@ impl Harness {
             },
         };
         let own = |name| env::var_os(name).unwrap_or_default();
+        let longest = (self.limits.time / COMMAND).as_millis();
         let (home, path) = match self.reach {
             Reach::Confined => (desk.run.clone().into(), PATH.into()),
             Reach::Nothing => (desk.run.clone().into(), own("PATH")),
@@ -432,6 +445,7 @@ impl Harness {
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
             .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+            .env("BASH_MAX_TIMEOUT_MS", longest.to_string())
             .env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "32000")
             .env("CLAUDE_CODE_TMPDIR", &desk.run)
             .env("CLAUDE_CONFIG_DIR", &desk.run)
@@ -510,6 +524,7 @@ impl Desk {
         if size(&work) > most && runs(&session).is_empty() {
             removed(&work)?;
         }
+        thinned(&dir.join(FOLDER), ask.doc)?;
         Self::made(work, run)
     }
 
@@ -554,7 +569,7 @@ impl Desk {
 impl Drop for Desk {
     fn drop(&mut self) {
         if let Err(e) = removed(&self.run) {
-            eprintln!("stepanova-server: {}: {e}", self.run.display());
+            log(format_args!("{}: {e}", self.run.display()));
         }
     }
 }
@@ -734,10 +749,7 @@ impl Said {
             .as_str()
             .unwrap_or_default();
         let stops = &result["stop_reason"];
-        ensure!(
-            stops != "refusal",
-            "The model declined the question."
-        );
+        ensure!(stops != "refusal", "{DECLINED}");
         if let Some(fault) = self.fault {
             bail!("{}", refused.unwrap_or(fault));
         }
@@ -749,7 +761,7 @@ impl Said {
             (true, Some(why)) => bail!("{why}"),
             (true, None) if !self.text.trim().is_empty() => (self.text, true),
             (true, None) if result.is_null() && complaint.is_empty() => {
-                bail!("The question took too long.")
+                bail!(LONG)
             },
             (true, None) => {
                 bail!("The agent failed: {word} {}", complaint.trim())
@@ -847,6 +859,36 @@ pub(crate) fn forget(dir: &Path, doc: DocID) -> io::Result<()> {
     }
 }
 
+/// Removes what sessions other than `doc` keep in `folder`, the longest
+/// unused first, until what is left was used of late, and is no more than
+/// all of them may keep.
+fn thinned(folder: &Path, doc: DocID) -> io::Result<()> {
+    let mut held: Vec<(SystemTime, PathBuf)> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|session| *session.file_name() != *doc.to_string())
+        .filter(|session| runs(&session.path()).is_empty())
+        .filter_map(|session| {
+            let used = session
+                .metadata()
+                .ok()?
+                .modified()
+                .ok()?;
+            Some((used, session.path()))
+        })
+        .collect();
+    held.sort_by_key(|(used, _)| Reverse(*used));
+    let mut kept = 0;
+    held.into_iter()
+        .filter(|(used, session)| {
+            kept += size(session);
+            let idle = used.elapsed().unwrap_or_default();
+            kept > KEPT || idle > UNUSED
+        })
+        .try_for_each(|(_, session)| removed(&session))
+}
+
 /// How much of the disk what `folder` holds takes, in bytes; links are not
 /// followed.
 fn size(folder: &Path) -> u64 {
@@ -874,7 +916,7 @@ fn cleared(folder: &Path) {
         .flat_map(|session| runs(session))
         .for_each(|run| {
             if let Err(e) = removed(&run) {
-                eprintln!("stepanova-server: {}: {e}", run.display());
+                log(format_args!("{}: {e}", run.display()));
             }
         });
 }
@@ -952,6 +994,7 @@ fn found() -> Option<PathBuf> {
 pub(crate) mod test {
     use super::*;
 
+    use std::fs::File;
     use std::net::TcpListener;
     use std::process::id;
 
@@ -1264,7 +1307,7 @@ pub(crate) mod test {
         assert!(left.is_empty(), "the job's own folder is gone");
         let spent = trial.service.total(0).unwrap();
         let asked = trial.api.heard().len() as u64;
-        assert_eq!(spent.tokens, asked * (10 + 200 + 3_000 + 50));
+        assert_eq!(spent.tokens, asked * (10 + 200 + 3_000 / 10 + 50));
         let micros = 10 * 2 + 200 * 5 / 2 + 3_000 / 10 + 50 * 10;
         assert_eq!(
             spent.micros,
@@ -1730,6 +1773,28 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn folders_unused_for_long_are_removed() {
+        let dir = tempdir().unwrap();
+        let [old, busy, late, mine] = [1, 2, 3, 4].map(|n| {
+            let doc = DocID::new([n; 16]);
+            let folder = dir.path().join(doc.to_string());
+            fs::create_dir_all(folder.join("work")).unwrap();
+            (doc, folder)
+        });
+        fs::create_dir(busy.1.join(format!("{RUN}1"))).unwrap();
+        let past = SystemTime::now() - 2 * UNUSED;
+        [&old, &busy, &mine]
+            .into_iter()
+            .for_each(|(_, folder)| {
+                let folder = File::open(folder).unwrap();
+                folder.set_modified(past).unwrap();
+            });
+        thinned(dir.path(), mine.0).unwrap();
+        let there = [old, busy, late, mine].map(|(_, folder)| folder.exists());
+        assert_eq!(there, [false, true, true, true]);
+    }
+
+    #[test]
     fn a_folder_too_large_is_emptied_but_not_under_another_answer() {
         let dir = tempdir().unwrap();
         let ask = |ticket: &[u8]| Asked {
@@ -1975,7 +2040,7 @@ pub(crate) mod test {
         let uses = (0..9)
             .map(|n| bash(format!("echo {n}")))
             .collect();
-        let daily = Some(5_000);
+        let daily = Some(900);
         let limits = Limits::USUAL;
         let Some(trial) = Trial::daily(uses, (limits, Reach::Confined), daily)
         else {

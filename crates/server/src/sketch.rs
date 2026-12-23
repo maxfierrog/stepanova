@@ -89,6 +89,7 @@ pub enum Script {
 /* API STRUCTURES */
 
 /// A drawing for an answer.
+#[derive(Clone)]
 pub(crate) struct Sketch {
     pub(crate) drawing: Drawing,
     source: String,
@@ -168,6 +169,11 @@ impl Sketch {
             source,
             script,
         })
+    }
+
+    /// Whether it is what `source`, written in `script`, draws.
+    pub(crate) fn shows(&self, script: Script, source: &str) -> bool {
+        self.script == script && self.source == source.trim()
     }
 
     /// How large it is, and how much smaller an answer shows it.

@@ -24,6 +24,7 @@ use stepanova_core::session::Effort;
 use stepanova_core::session::Tier;
 use stepanova_core::words::alike;
 
+use crate::Service;
 use crate::tools::Kind;
 use crate::tools::fits;
 use crate::tools::said;
@@ -45,13 +46,29 @@ const SAYS: [Kind; 1] = [(
 
 /* IMPLEMENTATIONS */
 
+impl Service {
+    /// The sessions the jobs of `profile` answer in that are deleted.
+    pub(crate) fn gone(&self, profile: &Profile) -> Result<Vec<DocID>> {
+        let db = self.tables();
+        let mut gone = Vec::new();
+        for routine in &profile.routines {
+            if db.head(routine.session)?.is_none() {
+                gone.push(routine.session);
+            }
+        }
+        Ok(gone)
+    }
+}
+
 /// The job of `profile` that `args` name, as they would have it, for the
-/// tablet and the session of `asker`: a new one if there is none so called,
-/// or none if they take it away.
+/// tablet and the session of `asker`, which it answers in if its own is one
+/// of those `gone`: a new one if there is none so called, or none if they
+/// take it away.
 pub(crate) fn set(
     profile: &Profile,
     (title, args): (&str, &Value),
     asker: (DeviceID, DocID),
+    gone: &[DocID],
 ) -> Result<Piece> {
     let args = &fits(args, &SAYS)?;
     let known = profile
@@ -68,14 +85,30 @@ pub(crate) fn set(
     let before = known
         .cloned()
         .map_or_else(blank, Ok)?;
-    let routine = altered(before, args, asker)
+    let mut routine = altered(before, args, asker)
         .with_context(|| format!("The job {title:?}"))?;
+    let other = profile
+        .routines
+        .iter()
+        .any(|other| {
+            other.id != routine.id && alike(&other.title, &routine.title)
+        });
+    if other {
+        bail!("There is a job {:?} already.", routine.title);
+    }
+    if gone.contains(&routine.session) {
+        routine.session = asker.1;
+    }
     Ok(Piece::Routine(routine.id, Some(routine)))
 }
 
 /// The jobs of `profile`, for the agent, one that runs on `device` being
-/// on.
-pub(crate) fn told(profile: &Profile, device: DeviceID) -> String {
+/// on, and one whose session is one of those `gone` answering nowhere.
+pub(crate) fn told(
+    profile: &Profile,
+    device: DeviceID,
+    gone: &[DocID],
+) -> String {
     let jobs: String = profile
         .routines
         .iter()
@@ -92,9 +125,16 @@ pub(crate) fn told(profile: &Profile, device: DeviceID) -> String {
                 true => "on",
             };
             let (when, asks) = (routine.when(Clock::Full), params.label());
+            let lost = match gone.contains(session) {
+                true => {
+                    ", which is deleted, so it does not run until it is \
+                     changed, and answers where that was asked"
+                },
+                false => "",
+            };
             format!(
                 "\n- {title:?}, {on}: {when}, {asks}, answered in the session \
-                 {session}, asked: {words:?}"
+                 {session}{lost}, asked: {words:?}"
             )
         })
         .collect();
@@ -283,7 +323,7 @@ mod test {
                 .extend(with);
             args["job"] = "Rivers".into();
             let profile = Profile::default();
-            set(&profile, ("Rivers", &args), ASKER)
+            set(&profile, ("Rivers", &args), ASKER, &[])
         };
         let off = made(json!({ "on": "false" })).unwrap();
         let Piece::Routine(_, Some(off)) = off else {
@@ -299,5 +339,31 @@ mod test {
         let long = why(json!({ "words": "я".repeat(WORDS + 1) }));
         assert!(long.contains("4001 characters"), "{long}");
         assert!(made(json!({ "words": "я".repeat(WORDS) })).is_ok());
+    }
+
+    #[test]
+    fn a_job_has_a_title_of_its_own_and_a_session_that_is_there() {
+        let mut profile = Profile::default();
+        for title in ["Rivers", "Lakes"] {
+            let args = json!({ "times": ["07:00"], "words": title });
+            let job = set(&profile, (title, &args), ASKER, &[]).unwrap();
+            profile.put(job);
+        }
+        let taken = json!({ "title": "rivers" });
+        assert!(set(&profile, ("Lakes", &taken), ASKER, &[]).is_err());
+        let here = (ASKER.0, DocID::new([3; 16]));
+        let later = json!({ "times": ["08:00"] });
+        let answers = |gone: &[DocID]| {
+            let job = set(&profile, ("Lakes", &later), here, gone).unwrap();
+            match job {
+                Piece::Routine(_, Some(job)) => job.session,
+                other => panic!("a job: {other:?}"),
+            }
+        };
+        assert_eq!(answers(&[]), ASKER.1, "where it did");
+        assert_eq!(answers(&[ASKER.1]), here.1);
+        let told = |gone: &[DocID]| told(&profile, ASKER.0, gone);
+        assert!(!told(&[]).contains("deleted"));
+        assert!(told(&[ASKER.1]).contains("which is deleted"));
     }
 }

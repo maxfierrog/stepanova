@@ -23,6 +23,7 @@ use stepanova_core::wire::Response;
 
 use crate::Service;
 use crate::db::Db;
+use crate::log;
 
 /* CONSTANTS */
 
@@ -46,7 +47,7 @@ impl Service {
             .map_err(anyhow::Error::from)
             .and_then(|version| db.index(doc, head, &said(&version)));
         if let Err(e) = indexed {
-            eprintln!("stepanova-server: index {doc}: {e:#}");
+            log(format_args!("index {doc}: {e:#}"));
         }
     }
 

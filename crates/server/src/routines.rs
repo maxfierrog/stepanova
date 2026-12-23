@@ -1,18 +1,18 @@
 //! # Routines Module
 //!
-//! What the agent is asked at set times. A few times a minute the server
-//! looks at how each tablet is set. A run is due once the tablet's clock
-//! reached a time of a routine that is on for it, if the routine said so by
-//! then, which the versions of the tablet's settings tell. Of the runs
-//! missed, as when the server was off, the latest alone is made up for.
-//! Each has a ticket made of the routine and the time on the tablet's clock,
-//! so none runs twice. A few run at once, and one in each session, which
-//! reads what those before it said, though the tablet has yet to fetch it.
-//! One that fails is tried again until the next is due, a few times at most,
-//! and then what is delivered is why. None runs while the day's tokens are
-//! spent, or for a tablet long gone. The answer waits under its ticket, and
-//! the news tells the tablet of it, which puts it in the session: only the
-//! tablet writes there.
+//! What the agent is asked at set times. A few times a minute the server looks
+//! at how each tablet is set. A run is due once the tablet's clock reached a
+//! time of a routine that is on for it, if the routine said so by then, which
+//! the versions of the tablet's settings tell. Of the runs missed, as when the
+//! server was off, the latest alone is made up for. Each has a ticket made of
+//! the routine and the time on the tablet's clock, so none runs twice. A few
+//! run at once, and one in each session, which reads what those before it said,
+//! though the tablet has yet to fetch it. One that fails is tried again until
+//! the next is due, a few times at most, unless it would only fail again, and
+//! then what is delivered is why. None runs once half of the day's tokens are
+//! spent, or for a tablet long gone. The answer waits under its ticket, and the
+//! news tells the tablet of it, which puts it in the session: only the tablet
+//! writes there.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -57,15 +57,25 @@ use crate::agent::Prompt;
 use crate::agent::repeated;
 use crate::db::Db;
 use crate::jobs::Asker;
+use crate::jobs::COSTLY;
+use crate::jobs::DECLINED;
+use crate::jobs::LONG;
+use crate::jobs::STEPS;
 use crate::locked;
+use crate::log;
 use crate::settings::zoned;
 
 /* CONSTANTS */
 
 /// How often the server looks at what is due.
 const LOOK: Duration = Duration::from_secs(20);
-/// How many seconds after a run began it is tried again, each time it failed.
+/// How many seconds after a run failed it is tried again, each time.
 const RESTS: [i64; 3] = [600, 3_600, 4 * 3_600];
+/// Why a run failed that would only fail again.
+const VAIN: [&str; 4] = [DECLINED, COSTLY, STEPS, LONG];
+/// How much of the day's tokens, in hundredths, are spent before runs wait
+/// for the next day: the rest is for what the person asks.
+const SHARE: u64 = 50;
 /// How many runs the server carries out at once.
 const ABREAST: usize = 2;
 /// How many seconds a run missed is made up for, and a tablet not seen has
@@ -93,8 +103,7 @@ const MONTHS: [&str; 12] = [
 
 /// Keeps the time for the routines of every tablet.
 pub struct Keeper {
-    /// The runs under way, each with the session it answers in.
-    under: Vec<(DocID, JoinHandle<()>)>,
+    under: Vec<Run>,
     agendas: BTreeMap<DeviceID, Agenda>,
     /// Until when each run, or version of how a tablet is set, that may have
     /// failed is left alone, in seconds since 1970.
@@ -111,6 +120,17 @@ struct Agenda {
     zone: TimeZone,
     clock: Clock,
     head: Hash,
+}
+
+/// A run under way.
+struct Run {
+    /// What carries it out.
+    thread: JoinHandle<()>,
+    /// The session it answers in.
+    session: DocID,
+    ticket: Hash,
+    /// How many seconds it is left alone once it ended.
+    rest: i64,
 }
 
 /// A time a routine is to run at.
@@ -134,8 +154,9 @@ pub(crate) struct Due {
     pub(crate) time: String,
     pub(crate) year: i32,
     pub(crate) ticket: Hash,
-    /// Whether it is not tried again.
-    pub(crate) last: bool,
+    /// When it was begun, in seconds since 1970, and how many seconds after
+    /// it failed it is tried again, if it is.
+    begun: (i64, Option<i64>),
     /// When the routine is to run next, in seconds since 1970.
     next: i64,
     /// When it was to run, in seconds since 1970.
@@ -156,6 +177,7 @@ impl Service {
                 .load(Ordering::Relaxed)
             {
                 keeper.look(now());
+                service.shut();
                 thread::sleep(LOOK);
             }
         });
@@ -180,15 +202,19 @@ impl Keeper {
         self.rests
             .retain(|_, until| *until > now);
         self.under
-            .retain(|(_, run)| !run.is_finished());
+            .extract_if(.., |run| run.thread.is_finished())
+            .for_each(|run| {
+                self.rests
+                    .insert(run.ticket, now + run.rest);
+            });
         let due = self
             .due(now)
-            .inspect_err(|e| eprintln!("stepanova-server: routines: {e:#}"))
+            .inspect_err(|e| log(format_args!("routines: {e:#}")))
             .unwrap_or_default();
         due.into_iter().for_each(|due| {
             let (ticket, title) = (due.ticket, due.routine.title.clone());
             if let Err(e) = self.begin(due, now) {
-                eprintln!("stepanova-server: routine {title:?}: {e:#}");
+                log(format_args!("routine {title:?}: {e:#}"));
                 self.rests
                     .insert(ticket, now + RESTS[0]);
             }
@@ -233,7 +259,7 @@ impl Keeper {
                 self.agendas.insert(device, agenda);
             },
             Err(e) => {
-                eprintln!("stepanova-server: routines of {device}: {e:#}");
+                log(format_args!("routines of {device}: {e:#}"));
                 self.rests
                     .insert(head, now + RESTS[0]);
                 self.agendas.remove(&device);
@@ -249,7 +275,7 @@ impl Keeper {
             || self
                 .under
                 .iter()
-                .any(|(doc, _)| *doc == session)
+                .any(|run| run.session == session)
             || self
                 .rests
                 .contains_key(&due.ticket);
@@ -261,14 +287,10 @@ impl Keeper {
             .get(&due.device)
             .map(|agenda| agenda.before(&due))
             .unwrap_or_default();
-        let ticket = due.ticket;
         let begun = self
             .service
             .undertake(due, &before, now)?;
-        if let Some((run, until)) = begun {
-            self.under.push((session, run));
-            self.rests.insert(ticket, until);
-        }
+        self.under.extend(begun);
         Ok(())
     }
 }
@@ -364,7 +386,7 @@ impl Service {
     fn wants(&self, due: &Due) -> Result<bool> {
         let db = self.tables();
         let open = match self.settled(&db, &due.ticket)? {
-            None | Some(JobState::Failed(_)) => !self.over(&db)?,
+            None | Some(JobState::Failed(_)) => self.day(&db)? < SHARE,
             Some(_) => false,
         };
         Ok(
@@ -374,15 +396,14 @@ impl Service {
     }
 
     /// Has the agent answer what is `due` at `now`, on a thread of its own,
-    /// after what the runs `before` it said: that thread, and until when the
-    /// run is not to be tried again. None if there is no such session any
-    /// more, or the run was begun too often, which is then its answer.
+    /// after what the runs `before` it said. None if there is no such session
+    /// any more, or the run was begun too often, which is then its answer.
     fn undertake(
         self: &Arc<Self>,
         due: Due,
         before: &[Hash],
         now: i64,
-    ) -> Result<Option<(JoinHandle<()>, i64)>> {
+    ) -> Result<Option<Run>> {
         let doc = due.routine.session;
         let held = self.tables().head(doc)?;
         let Some((version, _)) = held else {
@@ -415,15 +436,20 @@ impl Service {
         };
         let rest = usize::try_from(begun.tries)
             .ok()
-            .and_then(|tries| RESTS.get(tries.saturating_sub(1)));
-        let until = rest.map_or(now + LATE, |rest| now + rest);
+            .and_then(|tries| RESTS.get(tries.saturating_sub(1)))
+            .copied();
         let due = Due {
-            last: until >= due.next,
+            begun: (now, rest),
             ..due
         };
         let service = Arc::clone(self);
         let run = move || service.run((&ask, &session), &job, Some(&due));
-        Ok(Some((thread::spawn(run), until)))
+        Ok(Some(Run {
+            rest: rest.unwrap_or(LATE),
+            thread: thread::spawn(run),
+            ticket: ask.ticket,
+            session: doc,
+        }))
     }
 
     /// `session` with the answers of the runs `before`, oldest first, that the
@@ -454,7 +480,7 @@ impl Service {
             label: due.routine.params.label(),
             applets: Vec::new(),
             reply: Reply {
-                blocks: self.set(&source, false)?,
+                blocks: self.set(&source, None)?,
                 source,
             },
         })
@@ -493,7 +519,7 @@ impl Agenda {
                     routine: routine.clone(),
                     year: local.year(),
                     at: moment.at,
-                    last: false,
+                    begun: (now, None),
                     device,
                 })
             })
@@ -592,6 +618,14 @@ impl Due {
         }
     }
 
+    /// Whether it is not tried again, having failed for `why`, so long
+    /// `after` it began: as when the next is due by then.
+    pub(crate) fn over(&self, why: &str, after: Duration) -> bool {
+        let (began, rest) = self.begun;
+        let ended = began.saturating_add_unsigned(after.as_secs());
+        VAIN.contains(&why) || rest.is_none_or(|rest| ended + rest >= self.next)
+    }
+
     /// What the agent is asked: the words agreed on, and where they come
     /// from.
     pub(crate) fn asks(&self) -> String {
@@ -641,6 +675,7 @@ mod test {
     use std::sync::atomic::AtomicBool;
     use std::sync::mpsc;
 
+    use anyhow::bail;
     use stepanova_core::codec::seal;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Body;
@@ -663,6 +698,8 @@ mod test {
     use crate::bubble::test::set_at;
     use crate::claude::Completion;
     use crate::claude::Models;
+    use crate::jobs::test::answered;
+    use crate::jobs::test::ask;
     use crate::jobs::test::reopened;
     use crate::jobs::test::served;
     use crate::jobs::test::settled;
@@ -847,14 +884,9 @@ mod test {
             .collect()
     }
 
-    /// Has `keeper` look at what is due `now`, and waits for what it began.
+    /// Has `keeper` look at what is due `now` until all that ended.
     fn look(keeper: &mut Keeper, now: i64) {
-        keeper.look(now);
-        while keeper
-            .under
-            .iter()
-            .any(|(_, run)| !run.is_finished())
-        {
+        while keeper.look(now) > 0 {
             thread::sleep(Duration::from_millis(2));
         }
     }
@@ -1025,6 +1057,64 @@ mod test {
     }
 
     #[test]
+    fn a_run_that_would_only_fail_again_is_not_paid_for_twice() {
+        let asked = Arc::<Mutex<usize>>::default();
+        let kept = Arc::clone(&asked);
+        let answerer = move |_: &Prompt, _: &AtomicBool| {
+            *locked(&kept) += 1;
+            bail!(COSTLY)
+        };
+        let (_dir, service) = agreed(Arc::new(answerer), 0);
+        let mut keeper = Keeper::new(Arc::clone(&service));
+        (0..12).for_each(|n| look(&mut keeper, MONDAY + n * RESTS[0]));
+        assert_eq!(*locked(&asked), 1);
+        let runs = ran(&service);
+        assert!(
+            done(&runs[0].1).ends_with(COSTLY),
+            "and it says so"
+        );
+    }
+
+    #[test]
+    fn a_run_rests_once_it_ended_however_long_it_took() {
+        let due = Due {
+            begun: (MONDAY, Some(600)),
+            next: MONDAY + 3_600,
+            ..agenda(routine(DAILY, &[7 * 60]), i64::MIN)
+                .due(DEVICE, MONDAY)
+                .remove(0)
+        };
+        let over = |secs| due.over("Overloaded.", Duration::from_secs(secs));
+        assert!(
+            !over(2_999) && over(3_000),
+            "as the next is due by then"
+        );
+        let last = Due {
+            begun: (MONDAY, None),
+            ..due.clone()
+        };
+        assert!(last.over("Overloaded.", Duration::ZERO));
+        let (answerer, asked) = counting(|_| None);
+        let (_dir, service) = agreed(answerer, 0);
+        let mut keeper = Keeper::new(Arc::clone(&service));
+        keeper.look(MONDAY);
+        while !keeper.under[0]
+            .thread
+            .is_finished()
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+        look(&mut keeper, MONDAY + 1_800);
+        assert_eq!(
+            locked(&asked).len(),
+            1,
+            "seen to have ended just now"
+        );
+        look(&mut keeper, MONDAY + 1_800 + RESTS[0]);
+        assert_eq!(locked(&asked).len(), 2);
+    }
+
+    #[test]
     fn a_run_that_failed_is_tried_again_though_its_job_was_renamed() {
         let (answerer, _) = counting(|n| (n > 0).then_some("It rose."));
         let (_dir, service) = agreed(answerer, 0);
@@ -1107,7 +1197,7 @@ mod test {
     }
 
     #[test]
-    fn a_run_waits_for_the_next_day_s_tokens() {
+    fn a_run_leaves_half_of_the_day_s_tokens_to_the_person() {
         let (answerer, asked) = counting(|_| Some("It rose."));
         let (dir, service) = agreed(Arc::clone(&answerer), 0);
         drop(service);
@@ -1121,13 +1211,18 @@ mod test {
             .answering(agent);
         let service = Arc::new(service);
         let spent = Spent {
-            tokens: 10,
+            tokens: 5,
             micros: 0,
         };
         service.count(Tier::Fast, spent);
         let mut keeper = Keeper::new(Arc::clone(&service));
         look(&mut keeper, MONDAY);
         assert!(locked(&asked).is_empty() && ran(&service).is_empty());
+        let mine = ask(&service, b"mine");
+        assert!(matches!(
+            answered(&service, &mine),
+            JobState::Done(_)
+        ));
         drop((service, keeper));
         let service = reopened(dir.path(), answerer);
         look(
@@ -1179,7 +1274,7 @@ mod test {
         let under: Vec<DocID> = keeper
             .under
             .iter()
-            .map(|(doc, _)| *doc)
+            .map(|run| run.session)
             .collect();
         assert_eq!(
             under,

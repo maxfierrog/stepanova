@@ -54,6 +54,7 @@ use tokio::sync::oneshot;
 use crate::Service;
 use crate::db::TABLES;
 use crate::db::Watch;
+use crate::log;
 use crate::routines::now;
 
 /* CONSTANTS */
@@ -201,7 +202,7 @@ impl Vault {
         vault.usable()?;
         let last = match vault.copies() {
             Err(e) if held.is_some() && !fresh => {
-                eprintln!("stepanova-server: the vault: {e:#}");
+                log(format_args!("the vault: {e:#}"));
                 vault.library = identity(&vault.dir.join("id"))?;
                 return Ok(vault);
             },
@@ -282,17 +283,17 @@ impl Vault {
                 Err(e) => format!("{e:#}"),
                 Ok(true) => String::new(),
                 Ok(false) => {
-                    println!("stepanova-server: {TAKEN}");
+                    log(TAKEN);
                     return false;
                 },
             };
             if said != wrong && !said.is_empty() {
-                eprintln!("stepanova-server: the vault: {said}");
+                log(format_args!("the vault: {said}"));
             }
             wrong = said;
         }
         if let Err(e) = self.look(service) {
-            eprintln!("stepanova-server: the vault, at the end: {e:#}");
+            log(format_args!("the vault, at the end: {e:#}"));
         }
         true
     }
@@ -397,10 +398,10 @@ impl Vault {
     /// tables come to their place last, once the vault has the copy that
     /// says so, so that a server that gets no further starts over.
     fn bring(&mut self, copy: &Copy) -> Result<()> {
-        println!(
-            "stepanova-server: starting from the vault, as of {}",
+        log(format_args!(
+            "starting from the vault, as of {}",
             copy.time
-        );
+        ));
         let dir = self.dir.to_string_lossy();
         let line = [
             "restore",

@@ -599,7 +599,10 @@ impl Tools {
             .service
             .profile(device)?
             .context("The tablet has not told yet how it is set.")?;
-        Ok(vec![Part::Text(settings::told(&profile, device))])
+        let gone = self.service.gone(&profile)?;
+        Ok(vec![Part::Text(settings::told(
+            &profile, device, &gone,
+        ))])
     }
 
     /// The tablet that waits for the answer, if it shows bubbles.

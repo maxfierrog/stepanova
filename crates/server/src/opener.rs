@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -37,21 +38,24 @@ use crate::tome::Tome;
 /* CONSTANTS */
 
 /// The most memory a file may take to read, in bytes, and how long any part
-/// of it; and how many parts that take more are tried.
+/// of it; and how many parts that take more are tried before it is opened
+/// anew.
 const LIMITS: Limits = (1 << 30, Duration::from_secs(30));
 const TRIES: usize = 2;
+/// How long it is kept open once nothing is asked of it.
+const IDLE: Duration = Duration::from_secs(600);
 /// The most bytes of text given at once.
 pub(crate) const TEXT: usize = 20_000;
 /// What stands for the text of a part that cannot be read.
-const UNREAD: &str = "(This cannot be read.)";
+pub(crate) const UNREAD: &str = "(This cannot be read.)";
 
 /* API STRUCTURES */
 
 /// A PDF or an EPUB, open: what [`Tome`] tells of it, asked of the program
-/// that reads it.
+/// that reads it, with how often that was ended, and when it was asked last.
 pub(crate) struct Reader {
     contents: Vec<(usize, String)>,
-    aide: Mutex<(Aide, usize)>,
+    aide: Mutex<(Aide, usize, Instant)>,
     kind: [String; 2],
     media: Hash,
     len: usize,
@@ -79,7 +83,12 @@ impl Reader {
         Self::within(bytes, media, LIMITS)
     }
 
-    fn within(bytes: &[u8], media: Hash, limits: Limits) -> Result<Self> {
+    /// As [`open`](Self::open), held to `limits`.
+    pub(crate) fn within(
+        bytes: &[u8],
+        media: Hash,
+        limits: Limits,
+    ) -> Result<Self> {
         let mut aide = Aide::at(Task::Book, bytes, limits)?;
         let said = aide.ask(&json!({ "ask": "about" }))?;
         let word = |n: usize| {
@@ -93,11 +102,21 @@ impl Reader {
             .collect();
         Ok(Self {
             len: count(&said["len"]).unwrap_or(0),
-            aide: Mutex::new((aide, 0)),
+            aide: Mutex::new((aide, 0, Instant::now())),
             kind: [word(0), word(1)],
             contents,
             media,
         })
+    }
+
+    /// Whether it is worth keeping open: it was asked something of late, and
+    /// the program was not ended too often.
+    pub(crate) fn serves(&self) -> bool {
+        let Ok(aide) = self.aide.try_lock() else {
+            return true;
+        };
+        let (_, ends, asked) = &*aide;
+        *ends < TRIES && asked.elapsed() < IDLE
     }
 
     /// The hash its file is stored under.
@@ -115,14 +134,9 @@ impl Reader {
         &self.contents
     }
 
-    /// The text of part `n`, from 0, blank if there is none.
-    pub(crate) fn text(&self, n: usize) -> String {
-        self.said(n)
-            .unwrap_or_else(|_| UNREAD.to_owned())
-    }
-
-    /// As [`text`](Self::text), or why it cannot be read.
-    fn said(&self, n: usize) -> Result<String> {
+    /// The text of part `n`, from 0, blank if there is none, or why it cannot
+    /// be read.
+    pub(crate) fn said(&self, n: usize) -> Result<String> {
         let said = self.ask(&json!({ "ask": "text", "part": n }))?;
         Ok(said
             .as_str()
@@ -190,12 +204,13 @@ impl Reader {
 
     /// What the program says to `question`, unless it was ended too often.
     fn ask(&self, question: &Value) -> Result<Value> {
-        let (aide, ends) = &mut *locked(&self.aide);
+        let (aide, ends, asked) = &mut *locked(&self.aide);
         if *ends >= TRIES {
             bail!("It takes too much.");
         }
         let said = aide.ask(question);
         *ends += usize::from(aide.ended());
+        *asked = Instant::now();
         said
     }
 }
@@ -316,23 +331,24 @@ mod test {
     #[test]
     fn a_page_drawn_for_ever_is_one_that_cannot_be_read() {
         let reads = Arc::new(reader(&swelling("Rivers end.")).unwrap());
-        assert_eq!(reads.text(0), "Rivers end.");
-        assert_eq!(reads.text(1), UNREAD);
+        assert_eq!(reads.said(0).unwrap(), "Rivers end.");
+        assert!(reads.said(1).is_err());
         let marks = reads.marks(1);
         let [Mark::Page(paint, area)] = &marks[..] else {
             panic!("it is a page");
         };
         assert!(paint(*area, 1.0).is_none());
         assert_eq!(
-            reads.text(0),
+            reads.said(0).unwrap(),
             "Rivers end.",
             "its other pages are"
         );
+        assert!(reads.serves());
         locked(&reads.aide).1 = TRIES;
-        assert_eq!(
-            reads.text(0),
-            UNREAD,
+        assert!(
+            reads.said(0).is_err(),
             "once it was ended too often"
         );
+        assert!(!reads.serves(), "to be opened anew");
     }
 }

@@ -4,21 +4,23 @@
 //! the left edge, holds the pen, highlighter, and eraser; tapping the pen
 //! while it is held opens its parameters (width and colour) after a subtle
 //! separator, and only tapping it again closes them. The edit panel, docked
-//! to the top short of the status corner, holds undo and redo, then the
-//! version item, which opens the Versions overlay. While a past version is
-//! on view, the instruments, undo and redo are greyed and the version item
-//! is filled. Tapping a
-//! panel's grip hides it, leaving a small grip that shows the instrument in
-//! hand; tapping that shows the panel again. A PDF also has the reading
-//! panel, docked to the right edge: first, previous, the page item (the
-//! current page over the count), next, and last, then the outline. An AI
-//! session has the agent panel there instead: the cutoff, an instrument
-//! whose parameters, the model tier and the effort, open as the pen's do,
-//! and the prompt, a control that sends the question above a fresh cutoff
-//! (play) or takes back one waiting for its answer (pause), greyed when
-//! there is neither. Out of reach of the server the cutoff and play are
-//! greyed, but pause is not: a question taken back offline is taken back
-//! on the server once it is in reach.
+//! to the top short of the status corner, holds the way back to the document
+//! read before this one, undo and redo, the selections, and the version
+//! item, which opens the Versions overlay. While a past version is on view,
+//! the instruments, undo and redo are greyed and the version item is filled.
+//! Tapping a panel's grip hides it, leaving a small grip that shows the
+//! instrument in hand; tapping that shows the panel again. A PDF also has
+//! the reading panel, docked to the right edge: first, previous, the page
+//! item (the current page over the count), next, and last, then the outline.
+//! An AI session has the agent panel there instead: the cutoff, an
+//! instrument whose parameters, the model tier and the effort, open as the
+//! pen's do, and the prompt, a control that sends the question (play) or
+//! takes back one waiting for its answer (pause), greyed when there is
+//! neither; then the same paging, by its turns. Out of reach of the server
+//! the cutoff and play are greyed, but pause is not: a question taken back
+//! offline is taken back on the server once it is in reach. No panel has the
+//! recent documents until the person adds them: they open as the buffer
+//! does, one small picture each, and a tap goes there.
 
 use stepanova_core::hash::Hash as Digest;
 use stepanova_core::meta::Root;
@@ -32,6 +34,7 @@ use std::hash::Hash;
 
 use crate::canvas::buffer::Buffer;
 use crate::canvas::buffer::Entry;
+use crate::ports::Visit;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::icon::Icon;
@@ -80,6 +83,21 @@ const TOOLS: [Tool; 4] = [
     Tool::Eraser,
     Tool::Paste,
 ];
+/// The items that go through the pages of a book, or the turns of a session.
+const PAGING: [Item; 5] = [
+    Item::Paging(Paging::First),
+    Item::Paging(Paging::Previous),
+    Item::Page,
+    Item::Paging(Paging::Next),
+    Item::Paging(Paging::Last),
+];
+/// The items that ask a session's questions.
+const AGENT: [Item; 2] = [Item::Tool(Tool::Cutoff), Item::Prompt];
+/// The code of the newest item there was when arrangements did not say yet
+/// which they knew.
+const UNSAID: u16 = 18;
+/// The code of the newest item there is.
+pub(crate) const NEWEST: u16 = 20;
 /// What stands between an instrument and its parameters.
 const RULE: Slot<'static> = Slot::Item(Item::Rule);
 const THIN: f32 = 12.0;
@@ -129,14 +147,20 @@ pub(crate) enum Id {
     Tier(Tier),
     /// The prompt item.
     Prompt,
+    /// One of the recent documents, latest first.
+    Visit(usize),
     /// The outline item.
     Contents,
     /// The version item.
     Version,
+    /// The recent documents item.
+    Recent,
     Undo,
     Redo,
     /// The page item.
     Page,
+    /// The previous document item.
+    Back,
     /// While the panels are edited, the item at this place of the panel on
     /// this edge.
     Item(Edge, usize),
@@ -196,10 +220,14 @@ pub(crate) enum Item {
     Version,
     /// The prompt item.
     Prompt,
+    /// The documents opened last, to go to one.
+    Recent,
     Undo,
     Redo,
-    /// The page item: the page on view, of how many.
+    /// The page item: the page, or turn, on view, of how many.
     Page,
+    /// The way back to the document read before this one.
+    Back,
     /// A separator between groups of items.
     Rule,
 }
@@ -209,7 +237,7 @@ pub(crate) enum Item {
 pub(crate) enum Prompt {
     /// Takes back the question waiting for its answer.
     Cancel,
-    /// Sends the question above the fresh cutoff.
+    /// Sends the question.
     Send,
     /// Nothing: there is neither, or the agent cannot be used.
     Idle,
@@ -234,6 +262,7 @@ pub(crate) struct Agent {
 #[derive(Clone, Copy, Debug)]
 enum Slot<'a> {
     Entry(usize, &'a Entry, bool),
+    Visit(usize, &'a Visit),
     Width(Width),
     Color(Color),
     Tint(Color),
@@ -248,15 +277,19 @@ enum Slot<'a> {
     Grip,
 }
 
-/// What the panels show of the note on view: its page and count if a book,
-/// its agent if a session, its buffer, and whether it is past.
+/// What the panels show of the note on view: its page, or turn, and their
+/// count, if it has them, its agent if a session, the buffer, the documents
+/// opened before it, whether there is one to go back to, and whether it is
+/// past.
 #[derive(Clone, Copy)]
 pub(crate) struct State<'a> {
     pub(crate) pages: Option<(usize, usize)>,
     pub(crate) editing: Option<Editing>,
     pub(crate) agent: Option<Agent>,
+    pub(crate) recent: &'a [Visit],
     pub(crate) buffer: &'a Buffer,
     pub(crate) past: bool,
+    pub(crate) back: bool,
 }
 
 /// How the panels look while they are edited: whether an item is in hand,
@@ -303,10 +336,12 @@ pub(crate) struct Kit {
 }
 
 /// What the panels show: which are shut to their tabs, and whether the
-/// parameters of the pen or highlighter, and of the cutoff, are open.
+/// parameters of the pen or highlighter, and of the cutoff, are open, and
+/// the recent documents.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Panels {
     pub(crate) params: bool,
+    pub(crate) recent: bool,
     pub(crate) cut: bool,
     shut: u8,
 }
@@ -402,6 +437,7 @@ impl Kit {
     /// Applies a tap on a panel widget. Returns the new nib if the pen now
     /// does something else.
     pub(crate) fn tap(&mut self, id: Id) -> Option<Nib> {
+        self.panels.recent = id == Id::Recent && !self.panels.recent;
         match id {
             Id::Tool(tool) if tool == self.held => {
                 let options = matches!(
@@ -454,6 +490,7 @@ impl Kit {
             },
             Id::Panel(_) | Id::Undo | Id::Redo | Id::Version => None,
             Id::Item(..) | Id::Place(..) => None,
+            Id::Back | Id::Recent | Id::Visit(_) => None,
             Id::Prompt => None,
             Id::Paging(_) | Id::Page | Id::Contents | Id::Entry(_) => None,
         }
@@ -514,50 +551,84 @@ pub(crate) fn frame(
 /// otherwise: a note's markup and edit panels, and a book's reading panel
 /// or a session's agent panel beside them.
 pub(crate) fn arranged(root: Root) -> Vec<Panel> {
-    let markup = (Edge::Left, TOOLS.map(Item::Tool).to_vec());
+    let markup = Panel::new(TOOLS.map(Item::Tool).to_vec(), Edge::Left);
     let edit = vec![
+        Item::Back,
+        Item::Rule,
         Item::Undo,
         Item::Redo,
         Item::Tool(Tool::Lasso),
         Item::Tool(Tool::Rect),
         Item::Version,
     ];
-    let own = match root {
-        Root::Pdf => vec![
-            Item::Paging(Paging::First),
-            Item::Paging(Paging::Previous),
-            Item::Page,
-            Item::Paging(Paging::Next),
-            Item::Paging(Paging::Last),
-            Item::Rule,
-            Item::Contents,
-        ],
-        Root::Session => vec![Item::Tool(Tool::Cutoff), Item::Prompt],
-        Root::Canvas => Vec::new(),
-    };
-    [markup, (Edge::Top, edit), (Edge::Right, own)]
-        .into_iter()
-        .filter(|(_, items)| !items.is_empty())
-        .map(|(edge, items)| Panel::new(items, edge))
-        .collect()
+    completed(vec![markup, Panel::new(edit, Edge::Top)], root)
 }
 
-/// `panels`, arranged for documents of any kind, with what only those of
-/// kind `root` need added where it is by default, if they have none of it:
-/// a session is never without its cutoff and prompt, nor a book its pages.
-pub(crate) fn completed(mut panels: Vec<Panel>, root: Root) -> Vec<Panel> {
-    let common = |item: &Item| item.root().is_none();
-    let has = |panel: &Panel| {
-        panel
-            .items
-            .iter()
-            .any(|item| item.root() == Some(root))
+/// `panels`, arranged for documents of any kind, with what those of kind
+/// `root` need of their own added on the right, each group of it they have
+/// none of: a session is never without its cutoff and prompt, nor its
+/// paging, nor a book its paging and outline.
+pub(crate) fn completed(panels: Vec<Panel>, root: Root) -> Vec<Panel> {
+    let turns = PAGING.to_vec();
+    let own = match root {
+        Root::Pdf => {
+            vec![[&PAGING[..], &[Item::Rule, Item::Contents]].concat()]
+        },
+        Root::Session => vec![AGENT.to_vec(), turns],
+        Root::Canvas => Vec::new(),
     };
-    let lacks = !panels.iter().any(has);
-    arranged(root)
+    own.into_iter()
+        .fold(panels, |mut panels, group| {
+            let has = |panel: &Panel| {
+                panel
+                    .items
+                    .iter()
+                    .any(|item| *item != Item::Rule && group.contains(item))
+            };
+            if !panels.iter().any(has) {
+                join(&mut panels, Panel::new(group, Edge::Right));
+            }
+            panels
+        })
+}
+
+/// `panels`, which the person arranged for documents of kind `root` when
+/// the newest item there was had code `knew`, 0 if they do not say, with
+/// what documents of that kind have come to have since: at the start of the
+/// panel where it is by default, or of whichever has room for it.
+pub(crate) fn caught(panels: Vec<Panel>, root: Root, knew: u16) -> Vec<Panel> {
+    if knew >= NEWEST {
+        return panels;
+    }
+    let mut panels = match (knew, root) {
+        (0, Root::Session) => completed(panels, root),
+        _ => panels,
+    };
+    let news = arranged(root)
         .into_iter()
-        .filter(|panel| lacks && !panel.items.iter().all(common))
-        .for_each(|panel| merge(&mut panels, panel));
+        .flat_map(|panel| {
+            let edge = panel.edge;
+            panel
+                .items
+                .into_iter()
+                .map(move |item| (item, edge))
+        })
+        .filter(|(item, _)| item.code() > knew.max(UNSAID));
+    news.for_each(|(item, edge)| {
+        let held = panels
+            .iter()
+            .any(|panel| panel.items.contains(&item));
+        let roomy = |panel: &&mut Panel| panel.items.len() + 2 <= LONGEST;
+        let there = panels
+            .iter_mut()
+            .filter(roomy)
+            .min_by_key(|panel| panel.edge != edge);
+        if let Some(panel) = there.filter(|_| !held) {
+            panel
+                .items
+                .splice(0..0, [item, Item::Rule]);
+        }
+    });
     panels
 }
 
@@ -639,6 +710,17 @@ fn merge(panels: &mut Vec<Panel>, panel: Panel) {
         Some(there) => there.items.extend(panel.items),
         None => panels.push(panel),
     }
+}
+
+/// As [`merge`], the added items apart from those there.
+fn join(panels: &mut Vec<Panel>, mut panel: Panel) {
+    let shared = panels
+        .iter()
+        .any(|there| there.edge == panel.edge);
+    if shared {
+        panel.items.insert(0, Item::Rule);
+    }
+    merge(panels, panel);
 }
 
 /* Utilities for view */
@@ -789,8 +871,15 @@ fn listed<'a>(panel: &Panel, state: &State<'_>) -> Vec<Slot<'a>> {
 /// are open: the pen's widths and colours, the highlighter's widths, modes
 /// and colours, the eraser's widths and modes, the buffer to paste from,
 /// or, while the cutoff's are open, the tiers and efforts to ask with;
-/// after a rule.
+/// after a rule. The recent documents, if they are open, come instead.
 fn extension<'a>(panel: &Panel, kit: &Kit, state: &State<'a>) -> Vec<Slot<'a>> {
+    if kit.panels.recent && panel.items.contains(&Item::Recent) {
+        let visits = state.recent.iter().enumerate();
+        return [RULE]
+            .into_iter()
+            .chain(visits.map(|(n, visit)| Slot::Visit(n, visit)))
+            .collect();
+    }
     let holds = |tool| {
         panel
             .items
@@ -1020,7 +1109,7 @@ impl Panel {
 
 impl Item {
     /// Every item.
-    const ALL: [Item; 18] = [
+    const ALL: [Item; 20] = [
         Item::Tool(Tool::Pen),
         Item::Tool(Tool::Highlighter),
         Item::Tool(Tool::Eraser),
@@ -1039,6 +1128,8 @@ impl Item {
         Item::Paging(Paging::Previous),
         Item::Paging(Paging::Next),
         Item::Paging(Paging::Last),
+        Item::Back,
+        Item::Recent,
     ];
 
     /// The item's code in a kept preset, which never changes, and is never
@@ -1059,10 +1150,12 @@ impl Item {
             Item::Contents => 12,
             Item::Version => 10,
             Item::Prompt => 11,
+            Item::Recent => 20,
             Item::Undo => 8,
             Item::Redo => 9,
             Item::Page => 13,
             Item::Rule => 14,
+            Item::Back => 19,
         }
     }
 
@@ -1088,6 +1181,8 @@ impl Item {
             Item::Paging(Paging::Last) => "Last",
             Item::Tool(Tool::Pen) => "Pen",
             Item::Contents => "Outline",
+            Item::Recent => "Recent documents",
+            Item::Back => "Previous document",
             Item::Version => "Versions",
             Item::Rule => "Separator",
             Item::Prompt => "Send",
@@ -1106,29 +1201,24 @@ impl Item {
             Item::Contents => Some(Icon::Contents),
             Item::Version => Some(Icon::Version),
             Item::Prompt => Some(Icon::Prompt),
+            Item::Recent => Some(Icon::Pile),
+            Item::Back => Some(Icon::Back),
             Item::Undo => Some(Icon::Undo),
             Item::Redo => Some(Icon::Redo),
             Item::Page | Item::Rule => None,
         }
     }
 
-    /// The only kind of document that can use the item, if it is not for
-    /// any: paging and the outline are a book's, the cutoff and the prompt
-    /// a session's.
-    fn root(self) -> Option<Root> {
-        match self {
-            Item::Paging(_) | Item::Page | Item::Contents => Some(Root::Pdf),
-            Item::Tool(Tool::Cutoff) | Item::Prompt => Some(Root::Session),
-            _ => None,
-        }
-    }
-
-    /// Whether the note on view can use the item.
+    /// Whether the note on view can use the item: paging needs pages or
+    /// turns, the outline a book's pages, and the cutoff and the prompt a
+    /// session.
     fn fits(self, state: &State<'_>) -> bool {
-        match self.root() {
-            Some(Root::Session) => state.agent.is_some(),
-            Some(Root::Pdf) => state.pages.is_some(),
-            Some(Root::Canvas) | None => true,
+        let (paged, asks) = (state.pages.is_some(), state.agent.is_some());
+        match self {
+            Item::Tool(Tool::Cutoff) | Item::Prompt => asks,
+            Item::Paging(_) | Item::Page => paged,
+            Item::Contents => paged && !asks,
+            _ => true,
         }
     }
 
@@ -1141,21 +1231,26 @@ impl Item {
             Item::Version => Id::Version,
             Item::Rule => Id::Panel(edge),
             Item::Prompt => Id::Prompt,
+            Item::Recent => Id::Recent,
             Item::Undo => Id::Undo,
             Item::Redo => Id::Redo,
             Item::Page => Id::Page,
+            Item::Back => Id::Back,
         }
     }
 
     /// Whether the item can be used now, and is in hand: what changes the
     /// note cannot while a past version is on view, nor the cutoff while
-    /// it cannot cut, nor the prompt with nothing to send or take back.
+    /// it cannot cut, nor the prompt with nothing to send or take back, nor
+    /// the ways to other documents with none to go to.
     fn mode(self, kit: &Kit, state: &State<'_>) -> Mode {
         let agent = state.agent;
         let live = match self {
             Item::Tool(Tool::Lasso | Tool::Rect) => true,
             Item::Tool(Tool::Cutoff) => agent.is_some_and(|a| a.cuts),
             Item::Prompt => agent.is_some_and(|a| a.prompt != Prompt::Idle),
+            Item::Recent => !state.recent.is_empty(),
+            Item::Back => state.back,
             Item::Tool(_) | Item::Undo | Item::Redo => !state.past,
             _ => true,
         };
@@ -1164,6 +1259,7 @@ impl Item {
                 Mode::Greyed
             },
             _ if !live => Mode::Greyed,
+            Item::Recent => Mode::Toggle(kit.panels.recent),
             Item::Tool(tool) => Mode::Toggle(tool == kit.held),
             _ => Mode::Button,
         }
@@ -1333,6 +1429,10 @@ fn place<I>(
             let icon = Icon::Tier(level(&Tier::ALL, tier));
             widget::option(scene, Id::Tier(tier).into(), area, icon, chosen);
         },
+        Slot::Visit(n, visit) => {
+            let id = Id::Visit(n).into();
+            widget::cover(scene, id, area, visit.mini.as_ref());
+        },
         Slot::Entry(n, entry, chosen) => {
             let id = Id::Entry(n).into();
             let mini = (entry.mini.as_ref(), entry.linked());
@@ -1391,6 +1491,7 @@ mod test {
 
     use crate::canvas::buffer::test::taken;
     use std::collections::HashMap;
+    use stepanova_core::hash::DocID;
 
     /// The panels of a document of kind `root`, as they are at first.
     fn drawn(
@@ -1401,8 +1502,10 @@ mod test {
     ) -> Scene<Id> {
         let state = State {
             editing: None,
-            pages: None,
+            pages: agent.map(|_| (1, 1)),
             past: false,
+            recent: &[],
+            back: false,
             buffer,
             agent,
         };
@@ -1455,20 +1558,21 @@ mod test {
     }
 
     #[test]
-    fn a_session_has_the_agent_panel_on_the_right_as_designed() {
+    fn a_session_has_the_agent_panel_on_the_right() {
         let mut kit = Kit::default();
-        let cutoff = Point::new(1584, 1064);
-        let prompt = Point::new(1584, 1126);
-        let shown = session(&kit, Prompt::Idle);
+        let shown = session(&kit, Prompt::Send);
+        let middle = |scene: &Scene<Id>, id| scene.find(id);
+        let cutoff = middle(&shown, Id::Tool(Tool::Cutoff)).unwrap();
+        let prompt = middle(&shown, Id::Prompt).unwrap();
+        assert_eq!((cutoff.x, prompt.x), (1586, 1586), "as designed");
+        assert_eq!(prompt.y - cutoff.y, 62);
         assert_eq!(shown.hit(cutoff), Some(Id::Tool(Tool::Cutoff)));
-        let idle = shown.hit(prompt);
-        assert_eq!(
-            idle,
-            Some(Id::Panel(Edge::Right)),
-            "greyed, inert"
-        );
-        let ready = session(&kit, Prompt::Send).hit(prompt);
-        assert_eq!(ready, Some(Id::Prompt));
+        assert_eq!(shown.hit(prompt), Some(Id::Prompt));
+        let page = middle(&shown, Id::Page).unwrap();
+        assert!(page.y > prompt.y, "its turns, under those");
+        let inert = Some(Id::Panel(Edge::Right));
+        let idle = session(&kit, Prompt::Idle);
+        assert_eq!(idle.hit(prompt), inert, "greyed");
         let offline = offered(
             &kit,
             Agent {
@@ -1481,37 +1585,27 @@ mod test {
             Some(Id::Prompt),
             "pause, offline"
         );
-        let inert = offline.hit(cutoff);
-        assert_eq!(
-            inert,
-            Some(Id::Panel(Edge::Right)),
-            "but no cutoff"
-        );
-        assert_eq!(
-            shown.hit(Point::new(1584, 1018)),
-            Some(Id::Grip(Edge::Right))
-        );
-        assert_eq!(
-            shown.hit(Point::new(1584, 1170)),
-            None,
-            "162 tall"
-        );
+        assert_eq!(offline.hit(cutoff), inert, "but no cutoff");
         assert_eq!(scene(&kit).hit(cutoff), None, "a note has none");
         kit.tap(Id::Tool(Tool::Cutoff));
         assert_eq!(kit.held, Tool::Cutoff);
         kit.tap(Id::Tool(Tool::Cutoff));
         assert!(kit.panels.cut, "its parameters open");
         let shown = session(&kit, Prompt::Send);
-        assert_eq!(shown.hit(cutoff), Some(Id::Tool(Tool::Cutoff)));
-        let strongest = Point::new(1584, 1326);
-        let high = Point::new(1584, 1528);
         assert_eq!(
-            shown.hit(strongest),
-            Some(Id::Tier(Tier::Strongest))
+            shown.hit(cutoff),
+            Some(Id::Tool(Tool::Cutoff)),
+            "under the finger still"
         );
-        assert_eq!(shown.hit(high), Some(Id::Effort(Effort::High)));
-        kit.tap(Id::Tier(Tier::Strongest));
-        kit.tap(Id::Effort(Effort::High));
+        let picks = [
+            Id::Tier(Tier::Strongest),
+            Id::Effort(Effort::High),
+        ];
+        picks.into_iter().for_each(|id| {
+            let at = middle(&shown, id).unwrap();
+            assert_eq!(shown.hit(at), Some(id));
+            kit.tap(id);
+        });
         assert_eq!(kit.cut.tier, Tier::Strongest);
         assert_eq!(kit.cut.effort, Effort::High);
     }
@@ -1595,7 +1689,7 @@ mod test {
     #[test]
     fn every_item_keeps_the_code_it_is_stored_as() {
         let codes = Item::ALL.map(Item::code);
-        let pinned: Vec<u16> = (1..=18).collect();
+        let pinned: Vec<u16> = (1..=NEWEST).collect();
         assert_eq!(
             codes.to_vec(),
             pinned,
@@ -1603,7 +1697,7 @@ mod test {
         );
         let read = codes.map(Item::of);
         assert_eq!(read, Item::ALL.map(Some));
-        assert_eq!(Item::of(19), None);
+        assert_eq!(Item::of(NEWEST + 1), None);
     }
 
     const SIZE: (i32, i32) = (1620, 2160);
@@ -1623,6 +1717,8 @@ mod test {
     fn shown(buffer: &Buffer) -> State<'_> {
         State {
             pages: Some((1, 9)),
+            recent: &[],
+            back: true,
             editing: None,
             agent: None,
             past: false,
@@ -1649,9 +1745,9 @@ mod test {
         let note = arranged(Root::Canvas);
         let merged = dock(&note, Edge::Left, Edge::Top).unwrap();
         assert_eq!(merged.len(), 1, "one panel: {merged:?}");
-        assert_eq!(merged[0].items.len(), 9);
+        assert_eq!(merged[0].items.len(), LONGEST);
         assert_eq!(
-            merged[0].items[5],
+            merged[0].items[7],
             Item::Tool(Tool::Pen),
             "at the end"
         );
@@ -1789,11 +1885,101 @@ mod test {
         let session = completed(note.clone(), Root::Session);
         assert_eq!(session, arranged(Root::Session), "sent questions");
         assert_eq!(completed(note.clone(), Root::Canvas), note);
-        let only = vec![Panel::new(vec![Item::Prompt], Edge::Top)];
+        let chosen = vec![Item::Prompt, Item::Paging(Paging::Next)];
+        let only = vec![Panel::new(chosen, Edge::Top)];
         assert_eq!(
             completed(only.clone(), Root::Session),
             only,
             "chosen"
+        );
+        let asks = vec![Panel::new(vec![Item::Prompt], Edge::Right)];
+        let paged = completed(asks, Root::Session);
+        let items = [&[Item::Prompt, Item::Rule], &PAGING[..]].concat();
+        assert_eq!(
+            paged,
+            [Panel::new(items, Edge::Right)],
+            "its turns"
+        );
+    }
+
+    #[test]
+    fn arrangements_kept_before_an_item_was_made_have_it_once() {
+        let older = |root| -> Vec<Panel> {
+            let without = |panel: Panel| {
+                let items = panel.items.into_iter();
+                let edge = panel.edge;
+                match edge {
+                    Edge::Top => Panel::new(items.skip(2).collect(), edge),
+                    _ => Panel::new(items.collect(), edge),
+                }
+            };
+            arranged(root)
+                .into_iter()
+                .map(without)
+                .collect()
+        };
+        [Root::Canvas, Root::Pdf, Root::Session]
+            .into_iter()
+            .for_each(|root| {
+                let now = caught(older(root), root, 0);
+                assert_eq!(now, arranged(root), "{root:?}");
+                let removed = caught(older(root), root, NEWEST);
+                assert_eq!(removed, older(root), "taken away since");
+            });
+        let asks = vec![Panel::new(AGENT.to_vec(), Edge::Right)];
+        let now = caught(asks, Root::Session, 0);
+        let items = [&[Item::Back, Item::Rule], &AGENT[..]].concat();
+        let items = [&items[..], &[Item::Rule], &PAGING[..]].concat();
+        assert_eq!(
+            now,
+            [Panel::new(items, Edge::Right)],
+            "no top panel"
+        );
+    }
+
+    #[test]
+    fn recent_documents_open_beside_their_item_and_close_after() {
+        let mut kit = Kit::default();
+        let recent = [1, 2].map(|n| Visit {
+            doc: DocID::new([n; 16]),
+            mini: None,
+        });
+        let buffer = Buffer::default();
+        let panel = [Panel::new(
+            vec![Item::Recent, Item::Back],
+            Edge::Left,
+        )];
+        let draw = |kit: &Kit, recent: &[Visit]| {
+            let state = State {
+                back: !recent.is_empty(),
+                recent,
+                ..shown(&buffer)
+            };
+            let mut scene = Scene::new();
+            view(&mut scene, SIZE, (kit, &panel), &state);
+            scene
+        };
+        let idle = draw(&kit, &recent);
+        let at = |scene: &Scene<Id>, id| scene.hit(scene.find(id)?);
+        assert_eq!(at(&idle, Id::Recent), Some(Id::Recent));
+        assert_eq!(at(&idle, Id::Back), Some(Id::Back));
+        assert_eq!(idle.find(Id::Visit(0)), None, "shut");
+        kit.tap(Id::Recent);
+        let open = draw(&kit, &recent);
+        assert_eq!(at(&open, Id::Visit(1)), Some(Id::Visit(1)));
+        assert_eq!(kit.tap(Id::Tool(Tool::Pen)), None);
+        assert_eq!(draw(&kit, &recent).find(Id::Visit(0)), None);
+        let alone = draw(&kit, &[]);
+        assert_ne!(
+            at(&alone, Id::Back),
+            Some(Id::Back),
+            "none to go to"
+        );
+        assert!(
+            !arranged(Root::Session)
+                .iter()
+                .any(|panel| panel.items.contains(&Item::Recent)),
+            "only for those who add it"
         );
     }
 
@@ -1807,8 +1993,10 @@ mod test {
                 placing: true,
             }),
             buffer: &buffer,
+            recent: &[],
             pages: None,
             agent: None,
+            back: false,
             past: true,
         };
         let book = arranged(Root::Pdf);
@@ -1852,8 +2040,10 @@ mod test {
                     .for_each(|editing| {
                         let state = State {
                             buffer: &buffer,
+                            recent: &[],
                             pages: None,
                             agent: None,
+                            back: false,
                             past: false,
                             editing,
                         };
@@ -1884,10 +2074,11 @@ mod test {
         assert_eq!(scene.hit(Point::new(33, 1002)), None);
         let tab = scene.hit(Point::new(15, 954));
         assert_eq!(tab, Some(Id::Grip(Edge::Left)));
-        assert_eq!(
-            scene.hit(Point::new(1140, 15)),
-            Some(Id::Grip(Edge::Top))
-        );
+        let tab = scene
+            .find(Id::Grip(Edge::Top))
+            .unwrap();
+        assert!(tab.y < 30, "at the very edge");
+        assert_eq!(scene.hit(tab), Some(Id::Grip(Edge::Top)));
         assert_eq!(scene.hit(Point::new(1377, 33)), None);
     }
 

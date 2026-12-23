@@ -88,6 +88,7 @@ use crate::ports::Loaded;
 use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
+use crate::ports::Visit;
 use crate::reader::worker::Done;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -135,6 +136,7 @@ pub(crate) struct Desk {
     rubbed: Option<Point>,
     panels: Vec<Panel>,
     heard: BTreeMap<DocID, Heard>,
+    recent: Vec<Visit>,
     buffer: Buffer,
     trail: Trail,
     asks: Params,
@@ -197,6 +199,7 @@ impl Desk {
             carried: None,
             rubbed: None,
             buffer: Buffer::default(),
+            recent: Vec::new(),
             trail: Trail::default(),
             sheet: Sheet::default(),
             kit: Kit::default(),
@@ -328,6 +331,11 @@ impl Desk {
                 self.sheet.versions(ports);
                 Outcome::Drawn(None)
             },
+            Id::Panel(panels::Id::Back) if self.trail.is_empty() => {
+                self.go(0, size)
+            },
+            Id::Panel(panels::Id::Visit(n)) => self.go(n, size),
+            Id::Panel(panels::Id::Back) => self.back(),
             Id::Panel(id) => Outcome::Drawn(self.panel(id, ports, size)),
             Id::Outline(id) => {
                 Outcome::Drawn(self.sheet.choose(id, ports, size))
@@ -355,11 +363,35 @@ impl Desk {
             },
             Id::Destinations(id) => self.sheet.lead(id),
             Id::Unsaved => Outcome::Drawn(None),
-            Id::Return => match self.trail.pop() {
-                Some(trace) => Outcome::Return(Box::new(trace)),
-                None => Outcome::Drawn(None),
-            },
+            Id::Return => self.back(),
         }
+    }
+
+    /// Goes back to where the last link was followed from.
+    fn back(&mut self) -> Outcome {
+        match self.trail.pop() {
+            Some(trace) => Outcome::Return(Box::new(trace)),
+            None => Outcome::Drawn(None),
+        }
+    }
+
+    /// Goes to the recent document `n`, off the trail of links, on a `size`
+    /// screen.
+    fn go(&mut self, n: usize, size: (i32, i32)) -> Outcome {
+        self.kit.panels.recent = false;
+        match self.recent.get(n) {
+            Some(visit) => {
+                self.trail.clear(size);
+                Outcome::Open(visit.doc.into(), None)
+            },
+            None => Outcome::Drawn(None),
+        }
+    }
+
+    /// Takes `recent` as the documents opened last before the one on view.
+    pub(crate) fn met(&mut self, recent: Vec<Visit>) {
+        self.kit.panels.recent = false;
+        self.recent = recent;
     }
 
     /// Puts on the desk `version`, the version of a document that is gone
@@ -559,8 +591,8 @@ impl Desk {
     }
 
     /// As [`Sheet::widen`], telling the screen where the note is seen from.
-    pub(crate) fn widen(&mut self, (from, to): (i32, i32), ports: &Ports) {
-        self.sheet.widen(from, to);
+    pub(crate) fn widen(&mut self, wide: i32, ports: &Ports) {
+        self.sheet.widen(wide);
         self.show(ports);
     }
 
@@ -603,7 +635,7 @@ impl Desk {
                 self.select(&stroke)
             },
             Tool::Cutoff => {
-                let damage = self.cut(&stroke);
+                let damage = self.cut(&stroke, ports, size);
                 retired(ports);
                 damage
             },
@@ -642,32 +674,35 @@ impl Desk {
     }
 
     /// Takes `stroke` as the cutoff of the session turn it is drawn
-    /// across, asking with the parameters in hand, unless that turn takes
-    /// none: the stroke's wet look gives way to the cut, or is cleared.
-    fn cut(&mut self, stroke: &Stroke) -> (Area, Class) {
+    /// across, unless that turn takes none: what is below it goes, and the
+    /// rest is sent as the prompt sends it; the tool held before is in hand
+    /// again. The stroke itself is never kept.
+    fn cut(
+        &mut self,
+        stroke: &Stroke,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> (Area, Class) {
         let wet = Shape::of(stroke, &self.sheet.note.view()).bounds;
         let cuts = self
             .agent()
             .is_some_and(|agent| agent.cuts);
-        let cut = match cuts {
-            true => self
-                .sheet
-                .note
-                .cut(stroke, self.kit.cut),
-            false => None,
+        let sent = cuts
+            .then(|| self.send(Some(stroke), ports))
+            .flatten();
+        let Some((area, class)) = sent else {
+            return (wet, Class::Mark);
         };
-        match cut {
-            Some(area) => (area.join(wet), Class::Ui),
-            None => (wet, Class::Mark),
-        }
+        self.kit.held = self.kit.before;
+        self.arm(ports);
+        self.attend((area.join(wet), class), ports, (size, i32::MAX))
     }
 
     /// What the agent panel offers, if the paper on the desk is one the
     /// agent works on: while the session may change and the server is in
     /// reach, the cutoff cuts, and the prompt sends the last turn's
-    /// question, if it asks anything (above its cutoff, or all of it if no
-    /// cutoff was drawn); while the session may change, in reach or not,
-    /// the prompt takes back the question waiting for its answer.
+    /// question, if it asks anything; while the session may change, in reach
+    /// or not, the prompt takes back the question waiting for its answer.
     fn agent(&self) -> Option<Agent> {
         if !self.sheet.paper.agent() {
             return None;
@@ -689,26 +724,30 @@ impl Desk {
         Some(Agent { prompt, cuts })
     }
 
-    /// The model parameters in hand: those the session's last turn was cut
-    /// or sent with, if it is waiting to be sent or answered, or else those
-    /// Settings start new questions with.
+    /// The model parameters in hand: those the session's last turn was sent
+    /// with, if it is waiting to be answered, or else those Settings start
+    /// new questions with.
     fn params(&self) -> Params {
         session::asking(self.sheet.note.doc()).unwrap_or(self.asks)
     }
 
-    /// Sends the last turn's question: above its cutoff, or all of it if no
-    /// cutoff was drawn, cut under its writing first, and open to writing
-    /// again if the version cannot be stamped. Checkpoints the session,
+    /// Sends the last turn's question: what it holds above the cutoff
+    /// `drawn`, the rest of it gone, or all of it if none was; put back as
+    /// it was if the version cannot be stamped. Checkpoints the session,
     /// marks the turn waiting under a ticket of that version and the record
     /// marking it, forgets what was told of it, and poses the question. The
-    /// next question starts at Settings' tier and effort again.
-    fn send(&mut self, ports: &Ports) -> Option<(Area, Class)> {
-        let doc = self.sheet.note.doc();
-        let closed = session::close(doc, self.kit.cut);
-        let retuned = session::retune(doc, self.kit.cut);
-        if let Some(edit) = closed.or(retuned) {
-            self.sheet.note.apply(&edit)?;
-        }
+    /// next question starts at Settings' tier and effort again. Nothing if
+    /// there is no question to send.
+    fn send(
+        &mut self,
+        drawn: Option<&Stroke>,
+        ports: &Ports,
+    ) -> Option<(Area, Class)> {
+        let (note, params) = (&mut self.sheet.note, self.kit.cut);
+        let cut = match drawn {
+            Some(stroke) => note.cut(stroke, params),
+            None => note.close(params),
+        }?;
         self.sheet.save(ports);
         let id = self.sheet.entry.doc?;
         let stamped = self
@@ -716,13 +755,8 @@ impl Desk {
             .entry
             .stamp(self.sheet.note.doc(), ports);
         let Some(head) = stamped else {
-            let reopened = session::reopen(self.sheet.note.doc());
-            return reopened.and_then(|edit| {
-                self.sheet
-                    .note
-                    .apply(&edit)
-                    .map(|area| (area, Class::Ui))
-            });
+            let back = self.sheet.note.undo();
+            return Some((cut.join(back), Class::Ui));
         };
         let seq = self.sheet.entry.seq;
         let doc = self.sheet.note.doc();
@@ -732,7 +766,7 @@ impl Desk {
         ports.pose(asked.doc);
         self.hear((asked.doc, asked.turn), None);
         self.kit.cut = self.asks;
-        Some((area, Class::Ui))
+        Some((cut.join(area), Class::Ui))
     }
 
     /// Applies a tap on the note's panels on a `size` screen.
@@ -766,7 +800,7 @@ impl Desk {
                     self.sheet.retract(ports)
                 },
                 Prompt::Send => {
-                    let sent = self.send(ports)?;
+                    let sent = self.send(None, ports)?;
                     Some(self.attend(sent, ports, (size, i32::MAX)))
                 },
                 Prompt::Idle => None,
@@ -803,10 +837,7 @@ impl Desk {
         self.arm(ports);
         let doc = sheet.entry.doc?;
         let view = sheet.note.view();
-        let last = match sheet.paper.book() {
-            Some(reading) => reading.last(&view),
-            None => view.last(None, geom::Point::default()),
-        };
+        let last = sheet.paper.last(&view);
         let shown = thumbs.map(|thumbs| match thumbs {
             Open::First => sheet.paper.start(None, size.0),
             Open::Last => view,
@@ -1369,7 +1400,9 @@ impl Desk {
                 .as_ref()
                 .map(Editor::editing),
             pages: self.sheet.paging(),
+            back: self.returns() || !self.recent.is_empty(),
             agent: self.agent(),
+            recent: &self.recent,
             buffer: &self.buffer,
         }
     }
@@ -1731,19 +1764,11 @@ pub(crate) mod test {
         desk
     }
 
-    /// Writes a line in the session on `desk`, and cuts it under that.
-    fn cut(desk: &mut Desk, ports: &Ports) {
+    /// Writes a line in the session on `desk`.
+    fn written(desk: &mut Desk, ports: &Ports) {
         desk.retire(
             1,
             drawn(desk, (300, 400), (900, 420)),
-            ports,
-            SIZE,
-        );
-        desk.kit
-            .tap(panels::Id::Tool(Tool::Cutoff));
-        desk.retire(
-            2,
-            drawn(desk, (150, 700), (1400, 710)),
             ports,
             SIZE,
         );
@@ -2796,21 +2821,24 @@ pub(crate) mod test {
 
     #[test]
     fn a_session_is_previewed_as_it_is_seen_ground_and_all() {
-        let (ports, _cmds, _tasks) = ports();
-        let mut desk = Desk::new(Params::default());
-        desk.session(1620, &ports);
-        desk.retire(1, stroke(&desk), &ports, SIZE);
+        let (ports, _cmds, tasks) = ports();
+        let _trees = stamping(tasks);
+        let mut desk = session(&ports);
+        written(&mut desk, &ports);
+        prompt(&mut desk, &ports);
         let left = desk.leave(&ports, SIZE, Some(Open::First));
         let (_, _, picture) = left.unwrap();
         let picture = picture.expect("a preview");
         let pixmap = picture.pixmap();
-        let corner = pixmap.pixel(1, 1).unwrap();
-        assert_eq!(corner.red(), GROUND, "the grey ground");
-        let x = pixmap.width() / 2;
-        let middle = pixmap
-            .pixel(x, pixmap.height() / 2)
-            .unwrap();
-        assert_eq!(middle.red(), 255, "inside the white turn");
+        let red = |part: u32| {
+            let y = pixmap.height() * part / 20;
+            pixmap
+                .pixel(pixmap.width() / 2, y)
+                .unwrap()
+                .red()
+        };
+        assert_eq!(red(1), 255, "the white turn across all of it");
+        assert_eq!(red(16), GROUND, "the grey ground under it");
     }
 
     /// A stroke from `(x0, y0)` to `(x1, y1)`, as `desk` shows its note.
@@ -3031,17 +3059,9 @@ pub(crate) mod test {
     fn a_past_version_of_a_session_is_drawn_as_it_was() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = session(&ports);
+        let before = desk.sheet.note.doc().clone();
         desk.retire(
             1,
-            drawn(&desk, (300, 400), (900, 420)),
-            &ports,
-            SIZE,
-        );
-        let before = desk.sheet.note.doc().clone();
-        desk.kit
-            .tap(panels::Id::Tool(Tool::Cutoff));
-        desk.retire(
-            2,
             drawn(&desk, (150, 700), (1400, 700)),
             &ports,
             SIZE,
@@ -3057,8 +3077,8 @@ pub(crate) mod test {
                 .count()
         };
         desk.arrange();
-        assert!(black(&desk) > 1000, "the working copy's cut");
-        let head = Hash::of(b"before the cut");
+        assert!(black(&desk) > 1000, "the working copy's line");
+        let head = Hash::of(b"before the line");
         desk.recall(Some((head, before)), &ports, SIZE);
         assert_eq!(black(&desk), 0, "the version before it has none");
     }
@@ -3083,10 +3103,17 @@ pub(crate) mod test {
         assert_eq!(
             offered(&desk),
             Some((true, Prompt::Idle)),
-            "uncut"
+            "nothing written"
         );
-        cut(&mut desk, &ports);
-        assert_eq!(offered(&desk), Some((true, Prompt::Send)), "cut");
+        written(&mut desk, &ports);
+        assert_eq!(
+            offered(&desk),
+            Some((true, Prompt::Send)),
+            "written"
+        );
+        desk.sheet
+            .note
+            .close(Params::default());
         let doc = desk.sheet.note.doc();
         let (id, version) = (DocID::new([1; 16]), Hash::of(b"v"));
         let sent = session::send(doc, id, version, 3).unwrap();
@@ -3383,7 +3410,7 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let _trees = stamping(tasks);
         let mut desk = session(&ports);
-        cut(&mut desk, &ports);
+        written(&mut desk, &ports);
         prompt(&mut desk, &ports);
         let away = desk
             .sheet
@@ -3402,7 +3429,7 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let _trees = stamping(tasks);
         let mut desk = session(&ports);
-        cut(&mut desk, &ports);
+        written(&mut desk, &ports);
         desk.panel(panels::Id::Prompt, &ports, SIZE);
         let first = waiting(&desk);
         let why = JobState::Failed("Overloaded.".into());
@@ -3423,7 +3450,7 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let _trees = stamping(tasks);
         let mut desk = session(&ports);
-        cut(&mut desk, &ports);
+        written(&mut desk, &ports);
         desk.panel(panels::Id::Prompt, &ports, SIZE);
         let first = waiting(&desk);
         let why = JobState::Failed("No model is set up.".into());
@@ -3500,7 +3527,10 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let trees = stamping(tasks);
         let mut desk = session(&ports);
-        cut(&mut desk, &ports);
+        written(&mut desk, &ports);
+        desk.sheet
+            .note
+            .close(Params::default());
         let doc = desk.sheet.note.doc();
         let (id, version) = (DocID::new([1; 16]), Digest::of(b"v"));
         let (_, sending) = session::send(doc, id, version, 3).unwrap();
@@ -3513,7 +3543,10 @@ pub(crate) mod test {
             .expect("forked");
         let tree = trees.recv().unwrap();
         assert!(
-            matches!(turn(&tree), Turn::Ask(Stage::Cut(_))),
+            matches!(
+                turn(&tree),
+                Turn::Ask(Stage::Cut(_) | Stage::Open)
+            ),
             "the copy asks nothing: {tree:?}"
         );
     }
@@ -3523,7 +3556,7 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let trees = stamping(tasks);
         let mut desk = session(&ports);
-        cut(&mut desk, &ports);
+        written(&mut desk, &ports);
         desk.kit
             .tap(panels::Id::Tier(Tier::Strongest));
         desk.panel(panels::Id::Prompt, &ports, SIZE);
@@ -3545,42 +3578,77 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_cutoff_takes_the_writing_below_it_and_readies_the_prompt() {
-        let (ports, _cmds, _tasks) = ports();
+    fn a_cutoff_takes_the_writing_below_it_and_sends_the_rest() {
+        let (ports, _cmds, tasks) = ports();
+        let trees = stamping(tasks);
         let mut desk = session(&ports);
         let line = |desk: &Desk, y| drawn(desk, (300, y), (1300, y + 10));
         desk.retire(1, line(&desk, 900), &ports, SIZE);
         desk.retire(2, line(&desk, 1500), &ports, SIZE);
-        assert_eq!(
-            desk.agent()
-                .map(|agent| agent.prompt),
-            Some(Prompt::Send),
-            "uncut, it asks all of it"
-        );
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
         desk.kit
             .tap(panels::Id::Tier(Tier::Strongest));
         desk.retire(3, line(&desk, 1200), &ports, SIZE);
+        desk.arrange();
+        assert_eq!(
+            trees.recv().unwrap().kids[0]
+                .kids
+                .len(),
+            1
+        );
         let doc = desk.sheet.note.doc();
-        let Some(Turn::Ask(Stage::Cut(cut))) = doc.turn(GlyphID(1)) else {
-            panic!("a fresh cutoff");
-        };
-        assert_eq!(cut.params.tier, Tier::Strongest);
         assert_eq!(
             doc.kids(GlyphID(1)).len(),
             1,
             "the lower line went"
         );
-        assert_eq!(
-            desk.agent()
-                .map(|agent| agent.prompt),
-            Some(Prompt::Send)
+        let Some(Turn::Ask(Stage::Pending { cut, .. })) = doc.turn(GlyphID(1))
+        else {
+            panic!("sent as it is cut");
+        };
+        assert_eq!(cut.params.tier, Tier::Strongest);
+        let high = cut
+            .line
+            .iter()
+            .all(|at| desk.sheet.note.view().px(*at).y < 1000);
+        assert!(
+            high,
+            "under the writing left, not where it was drawn"
         );
-        desk.sheet.note.undo();
-        let doc = desk.sheet.note.doc();
-        assert_eq!(doc.kids(GlyphID(1)).len(), 2, "one step back");
-        assert_eq!(doc.turn(GlyphID(1)), Some(&Turn::open()));
+        assert_eq!(desk.kit.held, Tool::Pen, "to write on with");
+        let (top, foot) = rows(&desk);
+        assert!(top > 0 && foot < SIZE.1, "the wait is in sight");
+    }
+
+    #[test]
+    fn sending_or_cutting_a_question_draws_no_line() {
+        let ruled = |tool: Option<Tool>| {
+            let (ports, _cmds, tasks) = ports();
+            let _trees = stamping(tasks);
+            let mut desk = session(&ports);
+            written(&mut desk, &ports);
+            match tool {
+                Some(tool) => {
+                    desk.kit
+                        .tap(panels::Id::Tool(tool));
+                    let line = drawn(&desk, (150, 700), (1400, 710));
+                    desk.retire(2, line, &ports, SIZE);
+                    desk.arrange();
+                },
+                None => prompt(&mut desk, &ports),
+            }
+            waiting(&desk);
+            let area = Area::sized(120, 440, 1300, 400);
+            let mut strip = Strip::new(area, Class::Page);
+            desk.paint(&mut strip);
+            strip
+                .pixels
+                .chunks(1300)
+                .any(|row| row.iter().all(|px| *px == BLACK))
+        };
+        assert!(!ruled(None), "the play button");
+        assert!(!ruled(Some(Tool::Cutoff)), "the cutoff");
     }
 
     #[test]

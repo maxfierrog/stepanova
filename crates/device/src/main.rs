@@ -16,6 +16,7 @@ mod screen;
 mod canvas {
     pub(crate) mod buffer;
     pub(crate) mod desk;
+    pub(crate) mod focus;
     pub(crate) mod layout;
     pub(crate) mod note;
     pub(crate) mod pages;

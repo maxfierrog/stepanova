@@ -211,8 +211,24 @@ impl Settings {
             .for_each(|idle| idle.home = home);
     }
 
-    /// Settings on Display, as `profile` has them.
-    pub(crate) fn new(profile: Profile) -> Self {
+    /// Settings on Display, as `profile` has them, its arrangements brought
+    /// up to the panel items this build has.
+    pub(crate) fn new(mut profile: Profile) -> Self {
+        let knew = profile.knows;
+        profile
+            .layouts
+            .iter_mut()
+            .for_each(|layout| {
+                let kept = layout.panels.iter();
+                let panels = kept
+                    .filter_map(Panel::kept)
+                    .collect();
+                layout.panels = panels::caught(panels, layout.root, knew)
+                    .iter()
+                    .map(Panel::docked)
+                    .collect();
+            });
+        profile.knows = knew.max(panels::NEWEST);
         Self {
             server: Server::new(None),
             wifi: Wifi::default(),

@@ -1383,13 +1383,14 @@ mod test {
 
     use stepanova_core::codec::seal;
     use stepanova_core::digest::Print;
-    use stepanova_core::geom;
+    use stepanova_core::edit::Edit;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::Doc;
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::glyph::Pdf;
+    use stepanova_core::glyph::Tree;
     use stepanova_core::hash::Hash;
     use stepanova_core::meta::Change;
     use stepanova_core::meta::Meta;
@@ -1417,6 +1418,7 @@ mod test {
     use tempfile::tempdir;
     use tokio::runtime::Runtime;
 
+    use crate::canvas::session::test::stroke;
     use crate::os::random::fresh;
     use crate::ports::Loaded;
     use crate::reader::pdf::test::letter;
@@ -1647,7 +1649,13 @@ mod test {
     fn opened(store: &Sender<Task>) -> (DocID, Doc) {
         let doc = fresh();
         let width = Sp(1 << 24);
-        let live = session::new(width);
+        let mut live = session::new(width);
+        let ink = Edit::Insert {
+            tree: Tree::leaf(GlyphID(2), Body::Stroke(stroke(100))),
+            parent: GlyphID(1),
+            at: 0,
+        };
+        live.apply(&ink).unwrap();
         store
             .send(Task::Create {
                 meta: Meta::new("Session".into(), Stamp(1)),
@@ -1659,20 +1667,16 @@ mod test {
         (doc, live)
     }
 
-    /// Cuts the turn of session `doc`, held in `store` as `live`, at height
-    /// `y` with `params`, journaled as record `seq` and checkpointed: the
-    /// version.
+    /// Cuts the turn of session `doc`, held in `store` as `live`, with
+    /// `params`, journaled as record `seq` and checkpointed: the version.
     fn recut(
         store: &Sender<Task>,
         doc: DocID,
         live: &mut Doc,
-        y: i64,
         params: Params,
         seq: u64,
     ) -> Hash {
-        let line =
-            [(0, y), (1 << 24, y)].map(|(x, y)| geom::Point::new(Sp(x), Sp(y)));
-        let edit = session::cutoff(live, GlyphID(1), &line, params).unwrap();
+        let edit = session::close(live, params).unwrap();
         live.apply(&edit).unwrap();
         store
             .send(Task::Journal { edit, doc, seq })
@@ -1710,7 +1714,7 @@ mod test {
     /// cut.
     fn asking(store: &Sender<Task>) -> (Asked, Doc) {
         let (doc, mut live) = opened(store);
-        let head = recut(store, doc, &mut live, 100, Params::default(), 1);
+        let head = recut(store, doc, &mut live, Params::default(), 1);
         (sent(store, doc, &mut live, head, 2), live)
     }
 
@@ -1882,7 +1886,7 @@ mod test {
             effort: Effort::Low,
             tier: Tier::Fast,
         };
-        let v1 = recut(&tasks, doc, &mut live, 100, first, 1);
+        let v1 = recut(&tasks, doc, &mut live, first, 1);
         let quiet = mirrored(&base, &tasks, device);
         let mut cursor = 0;
         passed(&quiet, &[Command::Push(doc)], &mut cursor).unwrap();
@@ -1895,7 +1899,7 @@ mod test {
             effort: Effort::High,
             tier: Tier::Strongest,
         };
-        let v2 = recut(&tasks, doc, &mut live, 200, second, 2);
+        let v2 = recut(&tasks, doc, &mut live, second, 2);
         let asked = sent(&tasks, doc, &mut live, v2, 3);
         let (mirror, answers) = hearing(&base, &tasks, device);
         passed(&mirror, &[], &mut cursor).unwrap();

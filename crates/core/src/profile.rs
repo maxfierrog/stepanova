@@ -48,6 +48,8 @@ const LOCKED: u16 = 24;
 const SHELVES: u16 = 26;
 const SLEEPS: u16 = 28;
 const PAGES: u16 = 30;
+const ANSWERS: u16 = 32;
+const KNOWS: u16 = 34;
 
 /// How many minutes left alone the tablet goes to sleep after, unless the
 /// person says otherwise.
@@ -81,6 +83,18 @@ pub enum Hand {
     Left,
 }
 
+/// How large the text of answers is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Size {
+    /// Between the two.
+    #[default]
+    Medium,
+    /// The smallest.
+    Small,
+    /// The largest.
+    Large,
+}
+
 /// Which screen of a document something uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Open {
@@ -112,6 +126,10 @@ pub struct Profile {
     /// The library's pages, as the person divided them; empty while it has
     /// one, undivided.
     pub pages: Vec<Page>,
+    /// The highest code of a panel item the device had when the person's
+    /// arrangements were last brought up to what it has; 0 if that was
+    /// before revision 28.
+    pub knows: u16,
     /// Tags this build does not know, kept as they were.
     pub ext: Ext,
 }
@@ -160,6 +178,8 @@ pub struct Settings {
     pub open: Open,
     /// The model parameters a new question starts with.
     pub asks: Params,
+    /// How large the text of answers is.
+    pub answers: Size,
     /// How the clock counts hours.
     pub clock: Clock,
     /// The hand the person writes with.
@@ -194,6 +214,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             asks: Params::default(),
+            answers: Size::Medium,
             thumbs: Open::First,
             hand: Hand::Right,
             clock: Clock::Full,
@@ -261,6 +282,12 @@ impl Encode for Profile {
             .iter()
             .map(|(doc, id)| (*doc, *id))
             .collect();
+        let answers = match self.settings.answers {
+            Size::Medium => None,
+            Size::Small => Some(vec![0]),
+            Size::Large => Some(vec![2]),
+        };
+        let knows = self.knows;
         let Settings {
             thumbs,
             open,
@@ -296,6 +323,11 @@ impl Encode for Profile {
             (
                 SLEEPS,
                 (idle != IDLE).then(|| idle.to_le_bytes().to_vec()),
+            ),
+            (ANSWERS, answers),
+            (
+                KNOWS,
+                (knows != 0).then(|| knows.to_le_bytes().to_vec()),
             ),
         ]
         .into_iter()
@@ -348,6 +380,11 @@ impl Decode for Profile {
                 Some([low, high]) => u16::from_le_bytes([*low, *high]),
                 _ => IDLE,
             },
+            answers: match ext.get(ANSWERS) {
+                Some([0]) => Size::Small,
+                Some([2]) => Size::Large,
+                _ => Size::Medium,
+            },
             roams: ext.get(STAYS) != Some(&[1]),
             thumbs: choice(THUMBS, Open::First),
             open: choice(OPEN, Open::Last),
@@ -355,7 +392,13 @@ impl Decode for Profile {
             clock,
             hand,
         };
+        let knows = match ext.get(KNOWS) {
+            Some([low, high]) => u16::from_le_bytes([*low, *high]),
+            _ => 0,
+        };
         let ext = ext
+            .without(ANSWERS)
+            .without(KNOWS)
             .without(THUMBS)
             .without(OPEN)
             .without(TIER)
@@ -381,6 +424,7 @@ impl Decode for Profile {
             layouts: layouts.unwrap_or_default(),
             pages: pages.or(lone).unwrap_or_default(),
             uses: uses.into_iter().collect(),
+            knows,
             zone,
             ext,
         })

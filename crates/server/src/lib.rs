@@ -461,7 +461,7 @@ mod test {
     use stepanova_core::glyph::Tree;
 
     use stepanova_core::codec::seal;
-    use stepanova_core::geom::Point;
+    use stepanova_core::edit::Edit;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::GlyphID;
@@ -474,6 +474,8 @@ mod test {
     use stepanova_core::session::Reply;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
+
+    use crate::agent::test::ink;
 
     fn service() -> (TempDir, Arc<Service>) {
         let dir = tempdir().unwrap();
@@ -506,12 +508,13 @@ mod test {
     fn what_a_session_answered_is_found_by_its_words() {
         let (_dir, service) = service();
         let mut session = session::new(Sp(1 << 20));
-        let line = [
-            Point::new(Sp(0), Sp(10)),
-            Point::new(Sp(900), Sp(10)),
-        ];
-        let cut =
-            session::cutoff(&session, GlyphID(1), &line, Params::default());
+        let written = Edit::Insert {
+            tree: Tree::leaf(GlyphID(2), ink((0, 0), (4, 4))),
+            parent: GlyphID(1),
+            at: 0,
+        };
+        session.apply(&written).unwrap();
+        let cut = session::close(&session, Params::default());
         session
             .apply(&cut.unwrap())
             .unwrap();

@@ -133,6 +133,8 @@ const SEEK: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long after it could not be found out.
 const SOON: Duration = Duration::from_secs(5 * 60);
 const FINGERS: usize = 5;
+/// How many documents opened lately the panels lead to.
+const RECENT: usize = 6;
 /// The least one finger drags the page, in pixels: less is a tap that
 /// slipped.
 const SLIP: f64 = 48.0;
@@ -748,10 +750,12 @@ impl App {
                 let outcome = self
                     .desk
                     .tap(id, &self.ports, self.size);
-                let follows = matches!(
-                    outcome,
-                    Outcome::Open(_, None) | Outcome::Back(_)
-                );
+                let paneled = matches!(id, desk::Id::Panel(_));
+                let follows = !paneled
+                    && matches!(
+                        outcome,
+                        Outcome::Open(_, None) | Outcome::Back(_)
+                    );
                 let damage = self.follow(outcome);
                 match (trace, damage, &mut self.awaited) {
                     (Some(trace), Some(_), _) if follows => {
@@ -1408,7 +1412,7 @@ impl App {
         if turn == self.turn {
             return None;
         }
-        let wide = (self.size.0, turn.size(self.panel).0);
+        let wide = turn.size(self.panel).0;
         self.turn = turn;
         self.size = turn.size(self.panel);
         self.outlined = false;
@@ -1579,6 +1583,8 @@ impl App {
             View::Note => {
                 let doc = self.desk.doc();
                 self.worn = doc.and_then(|doc| self.settings.worn(doc));
+                self.desk
+                    .met(self.shelf.recent(doc, RECENT));
                 self.dress();
                 self.desk.show(&self.ports);
             },
@@ -3574,7 +3580,6 @@ mod test {
         tap(&mut app, panels::Id::Tool(Tool::Cutoff));
         let across = drawn(Width::Medium, &[(150, 900), (1440, 905)]);
         act(&mut app, Report::Stroke(2, across));
-        tap(&mut app, panels::Id::Prompt);
         let doc = app.desk.doc().unwrap();
         app.ports.load(doc).unwrap();
         let listed = fs::read_to_string(dir.path().join("asking")).unwrap();

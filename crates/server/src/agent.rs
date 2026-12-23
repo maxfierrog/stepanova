@@ -428,7 +428,7 @@ fn through(point: Point, chain: &[Place]) -> Point {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     use std::sync::Arc;
@@ -460,7 +460,8 @@ mod test {
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
 
-    fn ink(from: (i64, i64), to: (i64, i64)) -> Body {
+    /// A stroke between two points, in pixels at 65536 sp each.
+    pub(crate) fn ink(from: (i64, i64), to: (i64, i64)) -> Body {
         let spots = [from, to].map(|(x, y)| Spot {
             at: Point::new(Sp(x << 16), Sp(y << 16)),
             pressure: 30_000,

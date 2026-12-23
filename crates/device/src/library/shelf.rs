@@ -60,6 +60,7 @@ use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::ports::Query;
+use crate::ports::Visit;
 use crate::settings::panes::Idle;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -84,6 +85,7 @@ use crate::ui::token::TEXT_INVERSE;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::widget;
+use crate::ui::widget::COVER;
 
 /* CONSTANTS */
 
@@ -235,6 +237,31 @@ impl Shelf {
     /// The catalog entry of `doc`, hidden or not.
     pub(crate) fn filed(&self, doc: DocID) -> Option<Meta> {
         self.catalog.get(doc).cloned()
+    }
+
+    /// The documents opened last, latest first, `most` of them at most: of
+    /// those that are not hidden and are on the tablet, without `here`.
+    pub(crate) fn recent(
+        &self,
+        here: Option<DocID>,
+        most: usize,
+    ) -> Vec<Visit> {
+        let (width, height) = (COVER.0 as u32, COVER.1 as u32);
+        self.catalog
+            .recent()
+            .iter()
+            .filter(|(doc, meta)| {
+                Some(*doc) != here && meta.home == Home::Device
+            })
+            .take(most)
+            .map(|(doc, _)| Visit {
+                mini: self
+                    .previews
+                    .get(doc)
+                    .and_then(|preview| preview.full.shrunk(width, height)),
+                doc: *doc,
+            })
+            .collect()
     }
 
     /// Files `doc` under `meta`, replacing its old entry, with `picture` as

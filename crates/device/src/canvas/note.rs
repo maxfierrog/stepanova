@@ -324,6 +324,14 @@ impl Note {
         self.record(edit)
     }
 
+    /// Cuts the last turn of the session under all it holds, to ask it with
+    /// `params`, in one step of the history. Returns the area to repaint;
+    /// nothing if it asks nothing.
+    pub(crate) fn close(&mut self, params: Params) -> Option<Area> {
+        let edit = session::close(&self.doc, params)?;
+        self.record(edit)
+    }
+
     /// Adds highlights, each on its glyph (a PDF's page, or an answer
     /// whose text it marks), as one step of the history. Returns the area
     /// to repaint, where they settle from the wet stroke that made them.
@@ -432,6 +440,28 @@ impl Note {
             .filter(|kid| found.contains(kid))
             .copied()
             .collect()
+    }
+
+    /// The room all that is on the note takes, in document space, to the
+    /// pixel, if there is anything.
+    pub(crate) fn room(&self) -> Option<geom::Rect> {
+        let written = self
+            .shapes
+            .values()
+            .map(|shape| shape.bounds);
+        let (x0, y0, x1, y1) = self
+            .sunk
+            .iter()
+            .map(|sunk| sunk.area)
+            .chain(written)
+            .fold(Area::default(), Area::join)
+            .bounds()?;
+        Some(geom::Rect {
+            max: self
+                .view
+                .sp(Point::new(x1 + 1, y1 + 1)),
+            min: self.view.sp(Point::new(x0, y0)),
+        })
     }
 
     /// The bounds of glyph `id` in document space, out of all that holds

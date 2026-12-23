@@ -542,7 +542,7 @@ mod test {
                     Point::new(700 + dx, 900),
                     Point::new(700 + dx, 1300),
                 ];
-                view = view.pinch(from, to, 0);
+                view = view.pinch(from, to, &[]);
                 (dx, asked(&view))
             })
             .filter(|(_, n)| *n > 0)

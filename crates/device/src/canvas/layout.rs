@@ -20,18 +20,20 @@ const GAP: i64 = 18 * 65_536;
 /* API STRUCTURES */
 
 /// The frames' places in document space: each a glyph whose kids are in
-/// its own space, such as a PDF's pages.
+/// its own space, such as a PDF's pages; and whether they are all there is,
+/// as a book's are, or go on, as a session's do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Layout {
     frames: Vec<(GlyphID, Point, (Sp, Sp))>,
     index: HashMap<GlyphID, usize>,
+    ends: bool,
 }
 
 /* IMPLEMENTATIONS */
 
 impl Layout {
     /// The `frames`, each a glyph, the top left corner of its space, and
-    /// its size, from the top down.
+    /// its size, from the top down, more to come under them.
     pub(crate) fn new(frames: Vec<(GlyphID, Point, (Sp, Sp))>) -> Self {
         debug_assert!(
             frames
@@ -44,10 +46,14 @@ impl Layout {
             .enumerate()
             .map(|(n, (id, ..))| (*id, n))
             .collect();
-        Self { frames, index }
+        Self {
+            ends: false,
+            frames,
+            index,
+        }
     }
 
-    /// Pages of `sizes`, in order, in a column.
+    /// Pages of `sizes`, in order, in a column, all of them.
     pub(crate) fn column(sizes: &[(Sp, Sp)]) -> Self {
         let width = sizes
             .iter()
@@ -63,7 +69,15 @@ impl Layout {
                 Some((GlyphID::page(n), at, (w, h)))
             })
             .collect();
-        Self::new(frames)
+        Self {
+            ends: true,
+            ..Self::new(frames)
+        }
+    }
+
+    /// Whether the last frame is the end of it all.
+    pub(crate) fn ends(&self) -> bool {
+        self.ends
     }
 
     /// How many frames there are.
@@ -125,24 +139,28 @@ impl Layout {
             .reduce(Rect::join)
     }
 
-    /// The top left corner of page `n` of a book, whose frames are its
-    /// pages.
+    /// The top left corner of the `n`th frame, from 0: in a book, page `n`.
     pub(crate) fn corner(&self, n: usize) -> Point {
-        self.offset(GlyphID::page(n as u32))
+        self.frames
+            .get(n)
+            .map(|(_, at, _)| *at)
             .unwrap_or_default()
     }
 
-    /// The size of page `n` of a book.
+    /// The size of the `n`th frame, from 0.
     pub(crate) fn extent(&self, n: usize) -> (Sp, Sp) {
-        self.size(GlyphID::page(n as u32))
+        self.frames
+            .get(n)
+            .map(|(.., size)| *size)
             .unwrap_or((Sp(0), Sp(0)))
     }
 
-    /// The page of a book nearest to `at`, vertically.
+    /// The number, from 0, of the frame nearest to `at`, vertically.
     pub(crate) fn page(&self, at: Point) -> usize {
         self.at(at)
-            .and_then(GlyphID::number)
-            .unwrap_or(0) as usize
+            .and_then(|id| self.index.get(&id))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The frame nearest to `at`, vertically, if there is one.

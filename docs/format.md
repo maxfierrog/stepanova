@@ -160,6 +160,8 @@ Defined tags:
 | `Profile` | 26  | `SHELVES`| read only: the one page, before 24 |
 | `Profile` | 28  | `SLEEPS` | minutes left alone before sleep, `u16`, little-endian; 0 never |
 | `Profile` | 30  | `PAGES`  | the library's pages, as below      |
+| `Profile` | 32  | `ANSWERS`| one raw byte                       |
+| `Profile` | 34  | `KNOWS`  | `u16`, little-endian               |
 
 `Body`, `Edit`, `Head`, `Card`, `Link`, `Path`, `Portal`, `Buffer`,
 `Message` and `Hello` end with a map that has no defined tags.
@@ -195,7 +197,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 26. It is bumped by every change to any encoder, and
+`codec::REVISION` is 27. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -238,9 +240,12 @@ keep. The store's `FORMAT` line carries it.
 |          | a link is on (`Link` `OWNER`); how many turns a session has |
 |          | (`Meta` `COUNT`); documents whose content is on the server  |
 |          | alone (`Meta` `HOME`); lists numbered from other than 1     |
+| 27       | how large the text of answers is, and which panel items the |
+|          | person's arrangements were made with (`Profile` `ANSWERS`,  |
+|          | `KNOWS`)                                                    |
 |          | (`Block` 2)                                                 |
 
-The device store opens revisions 1 to 25 unchanged (`READS` in
+The device store opens revisions 1 to 26 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -545,11 +550,8 @@ anything in it, is held anywhere and taken nowhere.
 | others    | nothing                                    |
 
 A question holds strokes and portals, and takes new ones only while it is
-open or cut, a cut one no stroke or portal lying wholly below its cut (a
-portal by its frame's corners where it is placed) (loading does
-not check this, so older sessions still load); once it is pending or
-answered, everything below it is frozen: nothing in it is inserted or
-removed. A reply turn holds a `Reply`
+open or cut; once it is pending or answered, everything below it is
+frozen: nothing in it is inserted or removed. A reply turn holds a `Reply`
 as kid 0 only, then highlights, and takes them at any time.
 
 A session takes a turn only at the end of its column, and only after a
@@ -557,10 +559,13 @@ turn that is closed, a reply or an answered question, so at most one
 question is open, cut or pending, and it is last. No turn is ever removed.
 A `Set` of a turn may only move a question from open to cut, from cut to
 open, cut, or pending, and from pending to cut or answered; a reply never
-changes. A question sent with no cutoff drawn is cut a fiftieth of the
-session's width under its lowest writing, across the session; taken back,
-or failed, it returns to that cut and then to open (one batch of two
-`Set`s), so it is written in again.
+changes. A question is cut as it is sent: whatever lies wholly below the
+cutoff drawn across it, if one is, is removed, and its cut's line goes a
+fiftieth of the session's width under its lowest writing, across the
+session. It is never drawn. Taken back, or failed, the question returns to
+that cut and then to open (one batch of two `Set`s), so it is written in
+again. Sessions from before revision 27 may hold cuts drawn anywhere above
+other writing.
 
 - The root has id 0 and the identity place.
 - Every portal has a `Snap` as kid 0.
@@ -774,7 +779,8 @@ Card fields are named by bits of a `uint16`, which are not extension tags:
 | clock | `uint`   | 0 hours 0 to 23, 1 hours 1 to 12; else 0          |
 | ext   | `ext`    | tags `THUMBS`, `OPEN`, `TIER`, `EFFORT`, `HAND`,  |
 |       |          | `PRESETS`, `USES`, `LAYOUTS`, `ZONE`, `STAYS`,    |
-|       |          | `LAMP`, `LOCKED`, `SHELVES`, `SLEEPS`, `PAGES`    |
+|       |          | `LAMP`, `LOCKED`, `SHELVES`, `SLEEPS`, `PAGES`,   |
+|       |          | `ANSWERS`, `KNOWS`                                |
 
 `THUMBS` (what library thumbnails show) and `OPEN` (where documents open)
 each hold one raw byte: 0 for the first screen, 1 for the last. Both are
@@ -803,7 +809,8 @@ them are 0 for a panel where the design puts it, or one more than how far
 along the edge it is, from the top or the left, in thousandths of the
 room it has to move (at most 65535). Each item is a `uint`: 1 pen, 2 highlighter, 3 eraser, 4 paste, 5 lasso, 6
 rectangle, 7 cutoff, 8 undo, 9 redo, 10 versions, 11 send, 12 outline, 13
-page, 14 separator, 15 first page, 16 previous, 17 next, 18 last. Codes
+page, 14 separator, 15 first page, 16 previous, 17 next, 18 last, 19
+previous document, 20 recent documents. Codes
 and edges a device does not know are left out. `USES` holds the preset each document wears: a `uint`
 count, then for each its raw 16-byte identity and its preset's id. All
 three are written only when not empty. A document missing from `USES`, or
@@ -811,6 +818,13 @@ naming no preset, wears its kind's layout, and one whose kind has none
 wears what the device has at first, which is never stored. A tag of
 these that does not read whole counts as absent but is kept as it is,
 until the person makes another. Unknown tags are kept.
+
+`ANSWERS` holds how large the text of answers is, 0 small or 2 large; it is
+written only for those, and a missing tag or any other value reads as
+medium. `KNOWS` holds the highest item code the device had when it last
+brought `LAYOUTS` up to what documents of each kind have at first: it adds
+items newer than that to them, once, and writes its own highest. It is
+missing before revision 27, which reads as 0.
 
 `PAGES` is the library's pages in order, written unless the person left the
 library as it was, one section, "All documents": a `uint` count, then for
@@ -952,16 +966,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 26:
+revision, `blake3`, and a newline. At revision 27:
 
 ```
-stepanova-store 1 26 blake3
+stepanova-store 1 27 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-25 | rewritten for 26, then opens |
+| the line for a revision in `READS`, 1-26 | rewritten for 26, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 
@@ -1501,8 +1515,6 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   are duplicated in `Meta`. Before tags arrive: nest `Card` in `Meta` with
   unchanged bytes, use typed field bits, and keep unknown tags through
   merges.
-- **Last.** It is anchored to a page number; sessions reflow. Anchor it to
-  the glyph that owns the view (a page or a turn).
 - **Server store.** The tables carry a layout (`PRAGMA user_version`) and
   migrate from older ones; values are still stored unsealed.
 - **Figures.** A formula's picture is the one-path SVG `richtext::svg`

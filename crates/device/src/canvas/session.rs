@@ -1,21 +1,21 @@
 //! # Session Module
 //!
 //! An AI session on the desk, as in the session design: its turns in a
-//! column of boxes on the ground. A question's box is outlined; while it
-//! takes writing it reaches well below the writing, growing a screen at a
-//! time, and once sent it closes just under its cut, or under its writing
-//! if any is lower. An answer's box, and the sheet a sent question waits
+//! column of boxes on the ground, as wide as the screen where it opens. A
+//! question's box is outlined; while it takes writing it reaches well below
+//! the writing, growing a screen at a time, and once sent it closes just
+//! under its writing. An answer's box, and the sheet a sent question waits
 //! on, have no outline; the sheet shows the grey line naming the model
 //! tier and effort asked, over a progress mark. An answer is set on its
 //! sheet as rich text, in the reply typography, its grey line under it;
-//! its formulas are drawn from their stored figures once they are read. A
-//! question's cut is drawn where it was drawn, as a black line; what makes
-//! a stroke a cut, rather than writing, is decided here too. Everything
-//! scales with the view. Each turn is a frame whose writing is in its own
-//! space. Sizes follow the session's width, so a session looks the same
-//! whatever width it was made at. The boxes of closed turns, a question
-//! answered and its answer, never change but for the answer's highlights,
-//! so they are arranged once and kept while their turns stay closed.
+//! its formulas are drawn from their stored figures once they are read.
+//! What makes a stroke a cutoff, rather than writing, is decided here too;
+//! none is ever drawn. Everything scales with the view. Each turn is a
+//! frame whose writing is in its own space. Sizes follow the session's
+//! width, so a session looks the same whatever width it was made at. The
+//! boxes of closed turns, a question answered and its answer, never change
+//! but for the answer's highlights, so they are arranged once and kept
+//! while their turns stay closed.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -45,6 +45,7 @@ use stepanova_core::session::Turn;
 use tiny_skia::Path;
 use tiny_skia::Pixmap;
 
+use crate::canvas::focus::Focus;
 use crate::canvas::layout::Layout;
 use crate::canvas::preview::screen;
 use crate::ports::Ports;
@@ -52,13 +53,12 @@ use crate::ui::flow::Flow;
 use crate::ui::flow::Mark;
 use crate::ui::flow::flow;
 use crate::ui::geom::Area;
+use crate::ui::geom::PANEL;
 use crate::ui::geom::Point;
 use crate::ui::icon;
 use crate::ui::ink::Shape;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
-use crate::ui::pixels::BLACK;
-use crate::ui::pixels::Op;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
@@ -78,15 +78,10 @@ use crate::ui::widget::wrap;
 
 /* CONSTANTS */
 
-/// Where the first turn's corner sits on the screen at fit width.
-const CORNER: (i32, i32) = (110, 60);
-/// The width of a turn, in pixels at fit width, at which the sizes below
-/// are given; a new session's turns are as wide at 100 % zoom.
+/// The width of a turn, in pixels, at which the sizes below are given.
 const DESIGN: i64 = 1340;
 /// The least height of a question's box while it takes writing.
 const OPEN: i64 = 2120;
-/// The screen's width not covered by turns at fit width.
-const BESIDE: i32 = 280;
 /// The room kept under the lowest writing in a question's box while it
 /// takes writing, and how much the box grows by at a time.
 const ROOM: i64 = 1080;
@@ -97,12 +92,10 @@ const LITTLE: i64 = 120;
 const WAITING: i64 = 160;
 /// The gap before a question's box.
 const BEFORE: i64 = 40;
-/// The room under a sent question's cut.
+/// The room under a sent question's writing.
 const BELOW: i64 = 55;
 /// The gap before an answer's box, or the sheet waiting for it.
 const AFTER: i64 = 16;
-/// The radius, in pixels, of a cut's line.
-const CUT: i32 = 1;
 /// How far a sheet's grey line and progress mark are set in.
 const INSET: i64 = 60;
 /// The progress mark's dots, darkest first.
@@ -149,13 +142,15 @@ pub(crate) type Heard = BTreeMap<GlyphID, Told>;
 /* API STRUCTURES */
 
 /// A session's turns, arranged: their boxes, those of the turns that never
-/// change again kept for the next arrangement, and the figures read so far.
+/// change again kept for the next arrangement, the figures read so far, and
+/// where the person is among them.
 #[derive(Clone, Debug)]
 pub(crate) struct Turns {
     figures: HashMap<Hash, Option<Drawing>>,
     frozen: HashMap<GlyphID, Bubble>,
     bubbles: Vec<Bubble>,
     layout: Arc<Layout>,
+    focus: Focus,
     width: Sp,
 }
 
@@ -183,8 +178,8 @@ enum Inside {
         id: GlyphID,
         flow: Laid,
     },
-    /// A question's box, outlined, with its cut, if any.
-    Question { cut: Vec<geom::Point> },
+    /// A question's box, outlined.
+    Question,
     /// The sheet a sent question waits on: the grey line naming the tier
     /// and effort asked, over a progress mark.
     Waiting { label: String },
@@ -277,7 +272,7 @@ impl Turns {
                     Inside::Waiting { .. }
                     | Inside::Answer { .. }
                     | Inside::Failed { .. } => px(AFTER),
-                    Inside::Question { .. } => px(BEFORE),
+                    Inside::Question => px(BEFORE),
                 };
                 let top = end.map_or(0, |end| end + gap);
                 let bubble = bubble.down(top);
@@ -299,6 +294,9 @@ impl Turns {
                 .collect(),
             figures: before
                 .map(|before| before.figures.clone())
+                .unwrap_or_default(),
+            focus: before
+                .map(|before| before.focus)
                 .unwrap_or_default(),
             layout: Arc::new(Layout::new(frames)),
             frozen,
@@ -332,11 +330,21 @@ impl Turns {
         Arc::clone(&self.layout)
     }
 
-    /// The view that fits the turns to a `width` pixel screen, the first
-    /// at the top.
-    pub(crate) fn fit(&self, width: i32) -> Viewport {
-        let corner = Point::new(CORNER.0, CORNER.1);
-        Viewport::fit(self.width, width - BESIDE, corner)
+    /// Where the person is among them, and where their frames sit.
+    pub(crate) fn focus(&self) -> (&Focus, &Layout) {
+        (&self.focus, &self.layout)
+    }
+
+    /// The same, to change where they are.
+    pub(crate) fn focus_mut(&mut self) -> (&mut Focus, &Layout) {
+        (&mut self.focus, &self.layout)
+    }
+
+    /// The view of the first turn on a screen `wide` across: as wide as
+    /// that, from the top.
+    pub(crate) fn fit(&mut self, wide: i32) -> Viewport {
+        let (focus, layout) = self.focus_mut();
+        focus.fit(layout, wide)
     }
 
     /// Where `view` shows these turns and `other` differently.
@@ -354,8 +362,8 @@ impl Turns {
             .fold(Area::default(), Area::join)
     }
 
-    /// Paints the ground, and the boxes on it with their cuts, over the
-    /// strip as `view` shows them: only the boxes the strip meets.
+    /// Paints the ground, and the boxes on it, over the strip as `view`
+    /// shows them: only the boxes the strip meets.
     pub(crate) fn paint(&self, view: &Viewport, strip: &mut Strip) {
         let mut scene = Scene::new();
         scene.push((), strip.area, Look::fill(GROUND, 0.0));
@@ -363,7 +371,7 @@ impl Turns {
         seen.iter().for_each(|bubble| {
             let area = area(view, bubble.rect);
             scene.push((), area, Look::fill(PAPER, RADIUS_L));
-            if matches!(bubble.inside, Inside::Question { .. }) {
+            if bubble.inside == Inside::Question {
                 let ring = Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_L);
                 scene.push((), area, ring);
             }
@@ -377,12 +385,6 @@ impl Turns {
         seen.iter()
             .flat_map(|bubble| self.bands(bubble))
             .for_each(|(_, band)| Shape::bands(&band, view).paint(px));
-        seen.iter()
-            .flat_map(|bubble| bubble.cut().windows(2))
-            .for_each(|pair| {
-                let (a, b) = (view.px(pair[0]), view.px(pair[1]));
-                px.segment((a, CUT), (b, CUT), Op::Set(BLACK), &[]);
-            });
     }
 }
 
@@ -410,7 +412,7 @@ impl Turns {
             .map(|bubble| area(view, bubble.rect))
     }
 
-    /// The boxes `view` shows meeting `area`, with their cuts.
+    /// The boxes `view` shows meeting `area`.
     fn seen(&self, view: &Viewport, area: Area) -> Vec<&Bubble> {
         self.bubbles
             .iter()
@@ -437,7 +439,7 @@ impl Turns {
             },
             Inside::Waiting { label } => (slice::from_ref(label), LABEL, true),
             Inside::Failed { why } => (&why[..], LABEL, false),
-            Inside::Question { .. } => return,
+            Inside::Question => return,
         };
         let kind = Type::new(CAPTION.size * scale(1000) as f32 / 1000.0, 400.0);
         let w = view.length(bubble.rect.max.x - bubble.rect.min.x);
@@ -745,37 +747,21 @@ impl Bubble {
     /// The bubble moved `by` down.
     fn down(self, by: i64) -> Self {
         let at = |p: geom::Point| geom::Point::new(p.x, Sp(p.y.0 + by));
-        let inside = match self.inside {
-            Inside::Question { cut } => Inside::Question {
-                cut: cut.into_iter().map(at).collect(),
-            },
-            inside => inside,
-        };
         Bubble {
             rect: Rect {
                 min: at(self.rect.min),
                 max: at(self.rect.max),
             },
-            inside,
-        }
-    }
-
-    /// Its cut, if it is a question's with one.
-    fn cut(&self) -> &[geom::Point] {
-        match &self.inside {
-            Inside::Answer { .. }
-            | Inside::Waiting { .. }
-            | Inside::Failed { .. } => &[],
-            Inside::Question { cut } => cut,
+            inside: self.inside,
         }
     }
 
     /// Its answer's laid out text, if it is an answer's.
     fn flow(&self) -> Option<&Flow> {
         match &self.inside {
-            Inside::Question { .. }
-            | Inside::Waiting { .. }
-            | Inside::Failed { .. } => None,
+            Inside::Waiting { .. }
+            | Inside::Failed { .. }
+            | Inside::Question => None,
             Inside::Answer { flow, .. } => Some(&flow.0),
         }
     }
@@ -791,21 +777,15 @@ impl Bubble {
                 }
                 bubble
             },
-            Inside::Question { .. }
-            | Inside::Waiting { .. }
-            | Inside::Failed { .. } => self.clone(),
+            Inside::Waiting { .. }
+            | Inside::Failed { .. }
+            | Inside::Question => self.clone(),
         }
     }
 
-    /// Where `view` shows the bubble and its cut on the screen.
+    /// Where `view` shows the bubble on the screen.
     fn shown(&self, view: &Viewport) -> Area {
-        self.cut()
-            .iter()
-            .map(|point| {
-                let at = view.px(*point);
-                Area::around(at.x, at.y, CUT)
-            })
-            .fold(area(view, self.rect), Area::join)
+        area(view, self.rect)
     }
 }
 
@@ -832,9 +812,10 @@ impl Told {
     }
 }
 
-/// A new session, as wide as the design: one turn, open to writing.
+/// A new session, as wide as the panel: one turn, open to writing. Writing
+/// is then as large in it as on a note.
 pub(crate) fn blank() -> Doc {
-    session::new(Scale::PANEL.sp(DESIGN))
+    session::new(Scale::PANEL.sp(PANEL.0.into()))
 }
 
 /// The line a cutoff stroke through `points`, in its turn's space, draws
@@ -862,8 +843,9 @@ pub(crate) fn line(
 
 /// The boxes turn `id` of `doc` shows as, with what is `told` of it, if
 /// anything, `width` wide and at the top, each with the frame it is, if
-/// any, sized by `px`: under a question that failed, the sheet saying why;
-/// on the sheet a question waits on, whether its version waits to back up.
+/// any, sized by `px`: a question sent closes under its writing, whatever
+/// its cut; under one that failed, the sheet saying why; on the sheet a
+/// question waits on, whether its version waits to back up.
 fn boxes(
     doc: &Doc,
     (id, told): (GlyphID, Option<&Told>),
@@ -871,12 +853,11 @@ fn boxes(
     px: &impl Fn(i64) -> i64,
 ) -> Vec<Framed> {
     let open = |least: i64, room: i64| {
-        let need = lowest(doc, id, &[]) + px(room);
+        let need = lowest(doc, id) + px(room);
         let step = px(room).max(1);
         let steps = ((need - px(least)).max(0) + step - 1) / step;
         px(least) + steps * px(room)
     };
-    let sent = |line: &[geom::Point]| lowest(doc, id, line) + px(BELOW);
     let sized = |height: i64, inside: Inside| Bubble {
         rect: Rect {
             max: geom::Point::new(width, Sp(height)),
@@ -884,10 +865,7 @@ fn boxes(
         },
         inside,
     };
-    let question = |height: i64, cut: &[geom::Point]| {
-        let cut = cut.to_vec();
-        sized(height, Inside::Question { cut })
-    };
+    let sent = || sized(lowest(doc, id) + px(BELOW), Inside::Question);
     let failed = match told {
         Some(Told::Failed { why, .. }) => {
             let room = DESIGN - 2 * INSET - BUTTON;
@@ -907,24 +885,20 @@ fn boxes(
                 Some(Told::Failed { .. }) | None => cut.params.label(),
             };
             vec![
-                (Some(id), question(sent(&cut.line), &cut.line)),
+                (Some(id), sent()),
                 (
                     None,
                     sized(px(WAITING), Inside::Waiting { label }),
                 ),
             ]
         },
-        Some(Turn::Ask(Stage::Answered { cut, .. } | Stage::Cut(cut))) => {
-            iter::once((Some(id), question(sent(&cut.line), &cut.line)))
-                .chain(failed)
-                .collect()
-        },
-        Some(Turn::Ask(Stage::Open)) => {
+        Some(Turn::Ask(Stage::Answered { .. })) => vec![(Some(id), sent())],
+        Some(Turn::Ask(Stage::Open | Stage::Cut(_))) => {
             let height = match failed {
                 Some(_) => open(0, LITTLE),
                 None => open(OPEN, ROOM),
             };
-            iter::once((Some(id), question(height, &[])))
+            iter::once((Some(id), sized(height, Inside::Question)))
                 .chain(failed)
                 .collect()
         },
@@ -1007,13 +981,12 @@ fn drawing(bytes: &[u8]) -> Option<Drawing> {
     Some((Arc::new(icon::path(d)?), wide))
 }
 
-/// The lowest point of `line` and of the writing in turn `id` of `doc`, in
-/// the turn's space; the top if there is neither.
-fn lowest(doc: &Doc, id: GlyphID, line: &[geom::Point]) -> i64 {
+/// The lowest point of the writing in turn `id` of `doc`, in the turn's
+/// space; the top if there is none.
+fn lowest(doc: &Doc, id: GlyphID) -> i64 {
     doc.kids(id)
         .iter()
         .flat_map(|kid| session::points(doc, *kid))
-        .chain(line.iter().copied())
         .map(|point| point.y.0)
         .max()
         .unwrap_or(0)
@@ -1060,9 +1033,16 @@ pub(crate) mod test {
         Scale::PANEL.sp(n)
     }
 
-    /// A blank session with its first turn moved through `stages`.
+    /// A session with a stroke on its first turn, ending 500 pixels down,
+    /// the turn then moved through `stages`.
     fn staged(stages: Vec<Stage>) -> Doc {
         let mut doc = blank();
+        doc.apply(&Edit::Insert {
+            tree: Tree::leaf(GlyphID(2), Body::Stroke(stroke(490))),
+            parent: GlyphID(1),
+            at: 0,
+        })
+        .unwrap();
         stages
             .into_iter()
             .for_each(|stage| {
@@ -1109,10 +1089,10 @@ pub(crate) mod test {
         Turns::new(doc, None, &Heard::new()).unwrap()
     }
 
-    /// Where `turns`' boxes sit on a Paper Pro's screen at fit width: the
+    /// Where `turns`' boxes sit on a Paper Pro's screen as they open: the
     /// top and foot of each, and whether it is outlined.
     fn shown(turns: &Turns) -> Vec<(i32, i32, bool)> {
-        let view = turns.fit(1620);
+        let view = turns.clone().fit(1620);
         turns
             .bubbles
             .iter()
@@ -1120,7 +1100,7 @@ pub(crate) mod test {
                 (
                     view.px(b.rect.min).y,
                     view.px(b.rect.max).y,
-                    matches!(b.inside, Inside::Question { .. }),
+                    b.inside == Inside::Question,
                 )
             })
             .collect()
@@ -1132,6 +1112,11 @@ pub(crate) mod test {
             panic!("not an answer's sheet: {bubble:?}");
         };
         (*id, &flow.0)
+    }
+
+    /// `n` pixels of the design, on the screen.
+    fn scaled(n: i64) -> i32 {
+        (n * 1620 / DESIGN) as i32
     }
 
     /// A cut level at `y` pixels across a turn.
@@ -1149,7 +1134,7 @@ pub(crate) mod test {
     }
 
     /// A stroke across a turn's space at `y` pixels.
-    fn stroke(y: i32) -> stepanova_core::glyph::Stroke {
+    pub(crate) fn stroke(y: i32) -> stepanova_core::glyph::Stroke {
         let mark = Mark::ink(Width::Medium, Color::Black);
         let mut ink = Ink::new(mark, Viewport::default());
         ink.push(Point::new(100, y), 100);
@@ -1180,27 +1165,24 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_new_session_is_one_open_turn_reaching_past_the_screen() {
-        let turns = drawn(&blank());
-        assert_eq!(
-            shown(&turns),
-            [(60, 2180, true)],
-            "as in the design"
-        );
+    fn a_new_session_is_one_open_turn_filling_the_screen_and_past_it() {
+        let mut turns = drawn(&blank());
+        assert_eq!(shown(&turns), [(0, scaled(OPEN), true)]);
         let corner = geom::Point::default();
         assert_eq!(turns.layout.offset(GlyphID(1)), Some(corner));
         let view = turns.fit(1620);
-        assert_eq!(view.px(corner), Point::new(110, 60));
+        assert_eq!(view.px(corner), Point::new(0, 0));
         let right = view
             .px(turns.bubbles[0].rect.max)
             .x;
-        assert_eq!(right, 1450, "as in the design");
+        assert_eq!(right, 1620, "no ground beside it");
+        assert_eq!(view.zoom(), 100, "writing as large as on a note");
     }
 
     #[test]
     fn a_turn_grows_a_screen_at_a_time_as_writing_nears_its_foot() {
         let mut doc = blank();
-        let low = Tree::leaf(GlyphID(2), Body::Stroke(stroke(1100)));
+        let low = Tree::leaf(GlyphID(2), Body::Stroke(stroke(1400)));
         doc.apply(&Edit::Insert {
             parent: GlyphID(1),
             tree: low,
@@ -1208,10 +1190,7 @@ pub(crate) mod test {
         })
         .unwrap();
         let turns = drawn(&doc);
-        assert_eq!(
-            shown(&turns),
-            [(60, 60 + OPEN as i32 + ROOM as i32, true)]
-        );
+        assert_eq!(shown(&turns), [(0, scaled(OPEN + ROOM), true)]);
     }
 
     #[test]
@@ -1236,9 +1215,17 @@ pub(crate) mod test {
         let failed = Told::failed(why.into(), &returned, GlyphID(1));
         let heard = Heard::from([(GlyphID(1), failed.unwrap())]);
         let turns = Turns::new(&returned, None, &heard).unwrap();
+        let foot = 5 * LITTLE;
         assert_eq!(
             shown(&turns),
-            [(60, 671, true), (687, 847, false)],
+            [
+                (0, scaled(foot), true),
+                (
+                    scaled(foot + AFTER),
+                    scaled(foot + AFTER + WAITING),
+                    false
+                )
+            ],
             "a sheet under the question, as one waiting"
         );
         let said = &turns.bubbles[1].inside;
@@ -1279,14 +1266,14 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_sent_turn_closes_under_its_cut_over_the_sheet_awaiting_its_answer() {
+    fn a_sent_turn_closes_under_its_writing_over_the_sheet_awaiting_its_answer()
+    {
         let pending = pending();
         let turns = drawn(&pending);
-        assert_eq!(
-            shown(&turns),
-            [(60, 671, true), (687, 847, false)],
-            "as in the design"
-        );
+        let at = |under: i64| 500 + scaled(under);
+        let sheet = BELOW + AFTER;
+        let sheet = (at(sheet), at(sheet + WAITING), false);
+        assert_eq!(shown(&turns), [(0, at(BELOW), true), sheet]);
         assert_eq!(
             turns.layout.len(),
             1,
@@ -1318,7 +1305,7 @@ pub(crate) mod test {
         );
         let height = sheet.rect.max.y.0 - sheet.rect.min.y.0;
         let margins = ABOVE + SPACE + LINE + FOOT + tall.ceil() as i64;
-        assert_eq!(height, margins * px(DESIGN).0 / DESIGN);
+        assert_eq!(height, margins * px(1620).0 / DESIGN);
         let again = Turns::new(&doc, Some(&turns), &Heard::new()).unwrap();
         assert_eq!(&again.bubbles[1], sheet, "laid out once");
     }
@@ -1371,7 +1358,7 @@ pub(crate) mod test {
         let [(_, line)] = band.span.quads[..] else {
             panic!("one line's band");
         };
-        let view = marked.fit(1620);
+        let view = marked.clone().fit(1620);
         let on = view.px(geom::Point::new(
             Sp((line.min.x.0 + line.max.x.0) / 2),
             Sp((line.min.y.0 + line.max.y.0) / 2),

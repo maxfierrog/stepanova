@@ -64,6 +64,7 @@ use stepanova_core::profile::Open;
 use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings;
+use stepanova_core::profile::Size;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
 use stepanova_core::richtext::Inline;
@@ -539,6 +540,7 @@ fn samples() -> Vec<Sample> {
     };
     let profile = Profile {
         settings: Settings {
+            answers: Size::Medium,
             asks: Params::default(),
             thumbs: Open::Last,
             open: Open::First,
@@ -665,6 +667,14 @@ fn samples() -> Vec<Sample> {
         },
         ..profile.clone()
     };
+    let knowing = Profile {
+        settings: Settings {
+            answers: Size::Large,
+            ..profile.settings
+        },
+        knows: 20,
+        ..profile.clone()
+    };
     let asking = Profile {
         settings: Settings {
             asks: Params {
@@ -732,6 +742,7 @@ fn samples() -> Vec<Sample> {
         sample("lit profile", &lit),
         sample("shelved profile", &shelved),
         sample("sleeping profile", &sleeping),
+        sample("knowing profile", &knowing),
         sample("pdf row tree", &arranged(Arrange::Row)),
         sample("pdf spreads tree", &arranged(Arrange::Spreads)),
         sample("hiding profile", &hiding),
@@ -750,7 +761,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 26;
+const PINNED: u32 = 27;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");

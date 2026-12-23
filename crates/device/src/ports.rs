@@ -283,6 +283,13 @@ pub(crate) struct Arrival {
     pub(crate) root: Root,
 }
 
+/// A document opened lately: how it looks, small, if it was drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Visit {
+    pub(crate) mini: Option<Picture>,
+    pub(crate) doc: DocID,
+}
+
 /// The app's channels to the screen and the store.
 pub(crate) struct Ports {
     reports: Option<(Sender<Report>, DeviceID)>,

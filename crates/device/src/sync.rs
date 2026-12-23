@@ -27,6 +27,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
@@ -151,11 +152,13 @@ pub(crate) enum Command {
 
 /// Backing up: the one owner of the sync thread, while one runs, so that
 /// one runs only while the device is paired, and one at a time, each
-/// resuming where the store says the last left off.
+/// resuming where the store says the last left off; and `busy` while a pass
+/// is on.
 pub(crate) struct Backup {
     commands: Option<Sender<Command>>,
     current: Arc<AtomicU64>,
     reports: Sender<Report>,
+    busy: Arc<AtomicBool>,
     store: Sender<Task>,
     bond: Option<Bond>,
     device: DeviceID,
@@ -171,12 +174,13 @@ struct Left {
 }
 
 /// The sync thread's lines: to the server, to the store, and to the app,
-/// and who the device is.
+/// and who the device is; and `busy` while a pass is on.
 pub(crate) struct Mirror {
     linked: RefCell<Option<Reach>>,
     pin: Cell<Option<Hash>>,
     current: Arc<AtomicU64>,
     reports: Sender<Report>,
+    busy: Arc<AtomicBool>,
     store: Sender<Task>,
     device: DeviceID,
     remote: Remote,
@@ -232,6 +236,7 @@ impl Mirror {
         Self {
             current: Arc::new(AtomicU64::new(0)),
             linked: RefCell::new(None),
+            busy: Arc::default(),
             pin: Cell::new(None),
             epoch: 0,
             reports,
@@ -271,6 +276,7 @@ impl Backup {
     ) -> Self {
         Self {
             current: Arc::new(AtomicU64::new(0)),
+            busy: Arc::default(),
             key: Key::default(),
             commands: None,
             bond: None,
@@ -309,6 +315,7 @@ impl Backup {
         let (store, reports) = (self.store.clone(), self.reports.clone());
         let mirror = Mirror {
             current: Arc::clone(&self.current),
+            busy: Arc::clone(&self.busy),
             epoch: self.current.load(Ordering::SeqCst),
             pin: Cell::new(bond.pin),
             ..Mirror::new(remote, store, reports, self.device)
@@ -336,6 +343,11 @@ impl Backup {
         Some(remote.carrying(bond.token.clone()))
     }
 
+    /// Whether a pass is on, as it goes.
+    pub(crate) fn busy(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.busy)
+    }
+
     /// Asks the sync thread, if one runs, for `command`.
     pub(crate) fn send(&self, command: Command) {
         if let Some(commands) = &self.commands {
@@ -354,6 +366,7 @@ impl Backup {
             current: Arc::new(AtomicU64::new(0)),
             commands: Some(commands),
             reports: channel().0,
+            busy: Arc::default(),
             key: Key::default(),
             bond: None,
             device: DeviceID::new([0; 16]),
@@ -445,7 +458,12 @@ impl Mirror {
                 },
             }
             waiting.extend(inbox.try_iter());
-            match self.pass(&mut waiting, &mut cursor, &mut pace) {
+            self.busy
+                .store(true, Ordering::SeqCst);
+            let passed = self.pass(&mut waiting, &mut cursor, &mut pace);
+            self.busy
+                .store(false, Ordering::SeqCst);
+            match passed {
                 Ok(left) => {
                     self.reach(Reach::Up);
                     if waiting.contains(&Command::Pull) {

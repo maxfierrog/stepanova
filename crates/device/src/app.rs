@@ -437,9 +437,8 @@ impl App {
         }
     }
 
-    /// Puts the tablet to sleep: what is open is kept and backed up, for
-    /// which there is time while the display holds its voltage, the light
-    /// goes out, and a screen saying so covers it all until it wakes.
+    /// Puts the tablet to sleep: what is open is kept, and backed up, the
+    /// light goes out, and a screen saying so covers it all until it wakes.
     fn sleep(&mut self) -> Damage {
         self.clear();
         self.quick = false;
@@ -2144,6 +2143,7 @@ mod test {
 
     use crate::canvas::panels::Item;
     use crate::canvas::panels::Tool;
+    use crate::sync::Command;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Nib;
@@ -2773,6 +2773,28 @@ mod test {
     }
 
     #[test]
+    fn what_was_just_written_is_backed_up_before_sleep() {
+        let (_dir, mut app) = written();
+        let (sync, commands) = channel();
+        app.ports = app.ports.syncing(sync);
+        let doc = app.desk.doc().unwrap();
+        act(&mut app, Event::Power.into());
+        let sent: Vec<Command> = commands.try_iter().collect();
+        assert_eq!(sent, [Command::Push(doc)]);
+        let loaded = app.ports.load(doc).unwrap();
+        assert_eq!((loaded.kept, loaded.seq), (1, 1), "checkpointed");
+        act(&mut app, Event::Power.into());
+        act(&mut app, Report::Stroke(2, line(800)));
+        act(&mut app, swiped(Side::Left));
+        let loaded = app.ports.load(doc).unwrap();
+        assert_eq!(
+            (loaded.kept, loaded.seq),
+            (2, 2),
+            "and written on"
+        );
+    }
+
+    #[test]
     fn asleep_the_tablet_hides_all_and_wakes_where_it_was() {
         let (mut app, rx, _) = note();
         act(&mut app, Report::Stroke(1, stroke()));
@@ -2984,34 +3006,6 @@ mod test {
         act(&mut app, Report::Down(leaf));
         act(&mut app, Report::Landed(first, Ok(())));
         assert_eq!(app.desk.doc(), here, "before the pen has lifted");
-    }
-
-    #[test]
-    fn what_was_just_written_is_backed_up_on_going_to_sleep() {
-        let (mut app, _rx, tasks) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
-        let store = thread::spawn(move || {
-            let mut kept = 0;
-            tasks
-                .iter()
-                .for_each(|task| match task {
-                    Task::Checkpoint { .. } => kept += 1,
-                    Task::Flush(done) => {
-                        let _ = done.send(());
-                    },
-                    _ => {},
-                });
-            kept
-        });
-        act(&mut app, Event::Power.into());
-        act(&mut app, Event::Wake.into());
-        act(&mut app, Event::Power.into());
-        drop(app);
-        assert_eq!(
-            store.join().unwrap(),
-            1,
-            "once, as nothing changed since"
-        );
     }
 
     #[test]

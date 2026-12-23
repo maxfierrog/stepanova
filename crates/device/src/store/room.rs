@@ -136,7 +136,7 @@ impl Store {
     }
 
     /// Tries once more to save what is held of `doc`, if anything is.
-    fn rescue(&mut self, doc: DocID) {
+    pub(super) fn rescue(&mut self, doc: DocID) {
         let Some(unsaved) = self.unsaved.remove(&doc) else {
             return;
         };

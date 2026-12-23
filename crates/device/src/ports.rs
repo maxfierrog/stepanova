@@ -617,11 +617,16 @@ impl Ports {
         });
     }
 
-    /// Puts the tablet to sleep for as long as `asleep` holds: the app
-    /// hears once it wakes ([`Event::Wake`]).
+    /// Puts the tablet to sleep for as long as `asleep` holds, once what is
+    /// being backed up is: the app hears once it wakes ([`Event::Wake`]).
     pub(crate) fn sleep(&self, asleep: Arc<AtomicBool>) {
+        let busy = self
+            .backup
+            .as_ref()
+            .map(Backup::busy)
+            .unwrap_or_default();
         if let Some((reports, _)) = self.reports.clone() {
-            sleep::begin(asleep, reports);
+            sleep::begin(asleep, busy, reports);
         }
     }
 

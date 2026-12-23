@@ -2561,7 +2561,7 @@ mod test {
         let (telling, heard) = channel();
         let mut store = Store::open(dir.path()).unwrap();
         let doc = store
-            .import(b"%PDF-1.4", &meta())
+            .import(b"%PDF-1.4", &meta(), pdf(b"%PDF-1.4"))
             .unwrap();
         acked(&mut store, doc);
         let content = store.load(doc).unwrap().doc.tree();

@@ -209,7 +209,7 @@ mod test {
         let Response::Feed { items, .. } = feed else {
             panic!("{feed:?}");
         };
-        let Item::Head { head, .. } = items.0[0] else {
+        let Item::Head { head, .. } = items.items[0] else {
             panic!("{items:?}");
         };
         let objects = Objects::beside(&dir.path().join("objects"));

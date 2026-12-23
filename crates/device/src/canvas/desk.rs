@@ -1088,8 +1088,10 @@ impl Desk {
             let offer = self.sheet.offer(chosen);
             chosen.menu(scene, size, &view, &offer);
         }
-        self.trail
-            .view(scene, Id::Return.into(), size);
+        if self.sheet.card.is_none() {
+            self.trail
+                .view(scene, Id::Return.into(), size);
+        }
         let unsaved = self
             .sheet
             .doc()
@@ -1639,6 +1641,17 @@ impl Desk {
         };
         self.sheet.look(view);
         self.show(ports);
+    }
+
+    /// As [`Sheet::stands`].
+    pub(crate) fn stands(
+        &mut self,
+        head: Digest,
+        to: &Location,
+        ports: &Ports,
+    ) -> bool {
+        self.sheet
+            .stands(head, to.part.as_ref(), ports)
     }
 
     /// Puts `version`, a version of the note and its checkpoint, on view,

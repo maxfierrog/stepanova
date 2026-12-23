@@ -1741,15 +1741,19 @@ impl App {
             self.fetch(to);
             return None;
         }
-        let version = to
-            .version
-            .and_then(|head| Some((head, self.ports.version(head)?)));
-        let late = to.version.is_some() && version.is_none();
         let here = self.view == View::Note && self.desk.doc() == Some(to.doc);
         let damage = match here {
             true => (self.area(), Class::Page),
             false => self.load(to.doc)?,
         };
+        let head = to.version.filter(|head| {
+            !self
+                .desk
+                .stands(*head, &to, &self.ports)
+        });
+        let version =
+            head.and_then(|head| Some((head, self.ports.version(head)?)));
+        let late = head.is_some() && version.is_none();
         self.desk
             .recall(version, &self.ports, self.size);
         if let Some(part) = &to.part {
@@ -3344,6 +3348,41 @@ mod test {
             !shows(&app, returns),
             "until something is written"
         );
+    }
+
+    #[test]
+    fn a_link_to_a_note_unchanged_since_opens_it_to_write_on() {
+        let (_dir, mut app) = written();
+        let source = app.desk.doc();
+        lasso(&mut app, 2);
+        tap(&mut app, Act::Link);
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        paste(&mut app, 1200);
+        let holder = app.desk.doc().unwrap();
+        let follow = |app: &mut App| {
+            let back = app
+                .scene
+                .nodes()
+                .iter()
+                .map(|node| node.id)
+                .find(|id| matches!(id, Id::Canvas(desk::Id::Back(_))))
+                .expect("a link shows its tab");
+            tap(app, back);
+            assert_eq!(app.desk.doc(), source);
+            shows(app, panels::Id::Undo)
+        };
+        assert!(
+            follow(&mut app),
+            "the note itself, as it was linked"
+        );
+        tap(&mut app, panels::Id::Tool(Tool::Pen));
+        act(&mut app, Report::Stroke(7, line(1700)));
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, Event::Tap(Point::new(560, 300)).into());
+        assert_eq!(app.desk.doc(), Some(holder));
+        assert!(!follow(&mut app), "as it was linked, read-only");
     }
 
     #[test]

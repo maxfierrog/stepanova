@@ -151,9 +151,9 @@ enum Command {
         #[arg(long)]
         dir: PathBuf,
     },
-    /// Files PDFs into the library in `dir`, each as a new document titled
-    /// by its file name, for devices to pull; whether a server is running
-    /// on it or not.
+    /// Files PDFs and EPUBs into the library in `dir`, each as a new
+    /// document, for devices to pull: a PDF titled by its file name, an EPUB
+    /// as it says itself; whether a server is running on it or not.
     Import {
         /// Where the library is kept.
         #[arg(long)]

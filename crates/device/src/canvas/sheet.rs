@@ -569,6 +569,28 @@ impl Sheet {
         })
     }
 
+    /// Whether the working copy still has what version `head` has of `part`,
+    /// or of the whole note, to write on in its place: an EPUB's text is the
+    /// same in all its versions.
+    pub(super) fn stands(
+        &mut self,
+        head: Digest,
+        part: Option<&Part>,
+        ports: &Ports,
+    ) -> bool {
+        if let Some(Part::Passage(_)) = part {
+            return true;
+        }
+        self.save(ports);
+        let print = self.entry.print(self.note.doc());
+        self.entry
+            .meta
+            .mints
+            .iter()
+            .any(|mint| mint.head == head && mint.print == print)
+            && print.is_some()
+    }
+
     /// Takes back the session's question waiting for its answer, its turn
     /// open to writing again.
     pub(super) fn retract(&mut self, ports: &Ports) -> Option<(Area, Class)> {

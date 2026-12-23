@@ -16,6 +16,7 @@
 //! midway, is tried again whole, ever more slowly, until it can; between
 //! passes, the thread pulls now and then.
 
+use std::any::Any;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -407,20 +408,27 @@ impl Mirror {
         let mut wait = RETRY;
         let run = || AssertUnwindSafe(|| self.run());
         while let Err(panic) = panic::catch_unwind(run()) {
-            let why = panic
-                .downcast_ref::<&str>()
-                .map(|why| (*why).to_owned())
-                .or_else(|| {
-                    panic
-                        .downcast_ref::<String>()
-                        .cloned()
-                })
-                .unwrap_or_default();
-            say!("sync: panicked: {why}");
+            self.panicked(&*panic);
             thread::sleep(wait);
             wait = (wait * 2).min(LONGEST);
-            self.late.set(Command::Sync);
         }
+    }
+
+    /// Says what a pass ended in, and has the next do all there is to do.
+    fn panicked(&self, panic: &(dyn Any + Send)) {
+        let why = panic
+            .downcast_ref::<&str>()
+            .map(|why| (*why).to_owned())
+            .or_else(|| {
+                panic
+                    .downcast_ref::<String>()
+                    .cloned()
+            })
+            .unwrap_or_default();
+        say!("sync: panicked: {why}");
+        self.busy
+            .store(false, Ordering::SeqCst);
+        self.late.set(Command::Sync);
     }
 
     fn run(&self) {
@@ -3119,6 +3127,34 @@ mod test {
             !told,
             "nothing reported of a session that is gone"
         );
+    }
+
+    #[test]
+    fn after_a_pass_that_panicked_all_there_is_to_do_is_done() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (mut mirror, _heard) = hearing(&base, &tasks, device);
+        written(&tasks, "Sent before", letter(2));
+        passed(&mirror, Command::Sync).unwrap();
+        let (doc, _) = written(&tasks, "Notes", letter(1));
+        let (commands, inbox) = channel();
+        mirror.inbox = Some(inbox);
+        let idle = Command::Look;
+        mirror.late.set(idle);
+        commands.send(idle).unwrap();
+        drop(commands);
+        mirror
+            .busy
+            .store(true, Ordering::SeqCst);
+        mirror.panicked(&"out of range");
+        assert!(
+            !mirror.busy.load(Ordering::SeqCst),
+            "it may sleep"
+        );
+        assert!(held(&service, doc).is_none());
+        mirror.run();
+        assert!(held(&service, doc).is_some());
     }
 
     #[test]

@@ -19,6 +19,7 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::Hash;
+use stepanova_core::path::Span;
 use stepanova_core::portal::Origin;
 use stepanova_core::session::Params;
 use stepanova_core::session::Stage;
@@ -45,6 +46,9 @@ pub const SYSTEM: &str = "You answer questions handwritten on an e-paper \
 /// What stands for a question that holds nothing.
 const BLANK: &str = "(The page is blank.)";
 const QUOTES: &str = "The page above quotes:";
+/// What the user's highlights in the answers of a session are told under,
+/// and how many at most, the last.
+const LIT: (&str, usize) = ("The user highlighted in your answers:", 30);
 /// What the model is told when the earliest turns are left out.
 const EARLIER: &str = "(Earlier turns of this session are left out.)";
 /// About how many characters of text make a token, erring high.
@@ -134,7 +138,8 @@ pub struct Prompt {
 /// The question turn `turn` of session `doc` asks: the conversation up to
 /// it, each question answered before as `stored` holds it under its
 /// context, if it does, and otherwise drawn, its images decoded by
-/// `image`; nothing unless the turn is a question cut or sent.
+/// `image`; with it, what is highlighted in the answers by then. Nothing
+/// unless the turn is a question cut or sent.
 pub fn prompt(doc: &Doc, turn: GlyphID, look: &Lookups) -> Option<Prompt> {
     let params = match doc.turn(turn)? {
         Turn::Ask(Stage::Pending { cut, .. } | Stage::Cut(cut)) => cut.params,
@@ -145,7 +150,8 @@ pub fn prompt(doc: &Doc, turn: GlyphID, look: &Lookups) -> Option<Prompt> {
     let at = turns
         .iter()
         .position(|id| *id == turn)?;
-    let turns = turns[..=at]
+    let marks = lit(doc, &turns[..at]);
+    let mut turns: Vec<Said> = turns[..=at]
         .iter()
         .filter_map(|id| {
             let kept = match doc.turn(*id)? {
@@ -161,6 +167,9 @@ pub fn prompt(doc: &Doc, turn: GlyphID, look: &Lookups) -> Option<Prompt> {
             }
         })
         .collect();
+    if let Some(asked) = turns.last_mut() {
+        asked.parts.extend(marks);
+    }
     Some(Prompt {
         left: 0,
         turns,
@@ -228,6 +237,36 @@ fn tokens(part: &Part) -> u64 {
         },
         Part::Text(text) => text.chars().count() as u64 / CHARACTERS + 1,
     }
+}
+
+/// What is highlighted in the answers among `turns` of `doc`, each on a
+/// line under a heading, if anything is.
+fn lit(doc: &Doc, turns: &[GlyphID]) -> Option<Part> {
+    let (heading, most) = LIT;
+    let marks: Vec<&Span> = turns
+        .iter()
+        .filter(|turn| matches!(doc.turn(**turn), Some(Turn::Reply { .. })))
+        .flat_map(|turn| highlighted(doc, *turn))
+        .collect();
+    let left = marks.len().saturating_sub(most);
+    let lines: String = marks[left..]
+        .iter()
+        .map(|span| format!("\n- \"{}\"", span.quote.exact))
+        .collect();
+    (!lines.is_empty()).then(|| Part::Text(format!("{heading}{lines}")))
+}
+
+/// What the highlights on glyph `id` of `doc` are of.
+pub(crate) fn highlighted(
+    doc: &Doc,
+    id: GlyphID,
+) -> impl Iterator<Item = &Span> {
+    doc.kids(id)
+        .iter()
+        .filter_map(|kid| match doc.body(*kid)? {
+            Body::Highlight(mark) => Some(&mark.span),
+            _ => None,
+        })
 }
 
 /// Turn `id` of `doc`, as the model reads it.
@@ -460,6 +499,7 @@ pub(crate) mod test {
     use stepanova_core::session;
     use stepanova_core::session::Cut;
     use stepanova_core::session::Effort;
+    use stepanova_core::session::PLAIN;
     use stepanova_core::session::Reply;
     use stepanova_core::session::Session;
     use stepanova_core::session::Tier;
@@ -769,6 +809,34 @@ pub(crate) mod test {
             replayed.turns[0].parts,
             [Part::Text("As it was read.".into())],
             "an answered question as stored, not drawn again"
+        );
+        let span = Span {
+            extractor: PLAIN,
+            quote: Quote {
+                exact: "Four".into(),
+                ..Quote::default()
+            },
+            quads: Vec::new(),
+            from: 0,
+            to: 4,
+        };
+        let paint = Paint { tone: 1, color: 0 };
+        let mark = Body::Highlight(Highlight { paint, span });
+        doc.apply(&Edit::Insert {
+            parent: GlyphID(3),
+            tree: leaf(7, mark),
+            at: 1,
+        })
+        .unwrap();
+        let lit = prompt(&doc, GlyphID(5), &look).unwrap();
+        assert_eq!(
+            lit.turns[1], asked.turns[1],
+            "the answer as it was"
+        );
+        let told = "The user highlighted in your answers:\n- \"Four\"";
+        assert_eq!(
+            lit.turns[2].parts.last(),
+            Some(&Part::Text(told.into()))
         );
     }
 }

@@ -58,6 +58,7 @@ use crate::claude::Claude;
 use crate::claude::Models;
 use crate::harness::Harness;
 use crate::harness::Limits;
+use crate::harness::test::ready;
 use crate::shelf::test::kept;
 use crate::shelf::test::pasted;
 use crate::shelf::test::quoting;
@@ -114,10 +115,14 @@ impl Talk {
             micros: MOST,
             ..Limits::default()
         };
+        if !ready() {
+            return None;
+        }
         let harness =
-            Harness::find(dir.path(), Arc::clone(&claude), (limits, false));
+            Harness::find(dir.path(), Arc::clone(&claude), (limits, false))
+                .expect("it starts in its sandbox");
         let agent = Agent {
-            harness: Some(harness.ok()?),
+            harness: Some(harness),
             claude: Some(Arc::clone(&claude)),
             ..Agent::new(
                 Arc::new(move |prompt, stop| claude.complete(prompt, stop)),

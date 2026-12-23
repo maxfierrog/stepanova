@@ -90,6 +90,7 @@ use crate::claude::Models;
 use crate::db::Db;
 use crate::db::TABLES;
 use crate::harness::Harness;
+use crate::harness::forget;
 use crate::jobs::Job;
 use crate::reply::Formula;
 use crate::tome::Tome;
@@ -262,12 +263,27 @@ impl Service {
     }
 
     /// Answers `request`, as from a device the server answers: the trusted
-    /// path, in the same process, that the network never takes.
+    /// path, in the same process, that the network never takes. What the
+    /// agent kept for a session goes with it, meanwhile.
     pub fn handle(self: &Arc<Self>, request: Request) -> Response {
-        self.answer(request)
+        let gone = match request {
+            Request::Delete(doc) => Some(doc),
+            _ => None,
+        };
+        let answer = self
+            .answer(request)
             .unwrap_or_else(|e| {
                 Response::refused(Again::Later, format!("{e:#}"))
-            })
+            });
+        if let (Some(doc), Response::Ack { .. }) = (gone, &answer) {
+            let dir = self.dir.clone();
+            thread::spawn(move || {
+                forget(&dir, doc).inspect_err(|e| {
+                    eprintln!("stepanova-server: the folder of {doc}: {e}");
+                })
+            });
+        }
+        answer
     }
 
     /// Stops the questions being answered, as when the server ends, and

@@ -4,17 +4,21 @@
 //! computer's own address, open for one job, to those who hold the job's
 //! secret. Through it the program asks the model, with the job's secret in
 //! place of the API key, which never leaves the server: the gate puts the
-//! key in, lets only the job's own model be asked, counts what each answer
-//! costs as it passes, and holds the question to its limits. Near one of
-//! them the model is told to answer with what it has, with no more tools,
-//! so that a question that takes too long still gets an answer. Through it
-//! too the program uses the library's tools.
+//! key in, lets only the job's own model be asked, and offered only the
+//! tools the program is given, counts what each answer costs as it passes,
+//! and holds the question to its limits. Near one of them the model is told
+//! to answer with what it has, with no more tools, so that a question that
+//! takes too long still gets an answer. Through it too the program uses the
+//! library's tools, with a second secret that the commands it runs are not
+//! told: what they were tricked into cannot use the tools unseen.
 
 use std::convert::Infallible;
+use std::fs;
 use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -22,6 +26,7 @@ use std::time::Instant;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::bail;
 use anyhow::ensure;
 use http_body_util::BodyExt;
 use http_body_util::Channel;
@@ -59,6 +64,7 @@ use tokio::sync::oneshot;
 use tokio::task::spawn_blocking;
 
 use crate::claude::Claude;
+use crate::harness::GIVEN;
 use crate::harness::Limits;
 use crate::jobs::SPENT;
 use crate::jobs::spent;
@@ -73,6 +79,14 @@ const MESSAGES: &str = "/v1/messages";
 const COUNT: &str = "/v1/messages/count_tokens";
 /// Where the library's tools are.
 pub(crate) const TOOLS: &str = "/mcp";
+/// What the names of the library's tools start with, as the program calls
+/// them.
+const LIBRARY: &str = "mcp__library__";
+/// What the kind of the API's own search of the web starts with.
+const SEARCH: &str = "web_search_";
+/// What a request may not name: servers of tools the API would reach, and a
+/// machine of its own to run code on.
+const FOREIGN: [&str; 2] = ["mcp_servers", "container"];
 /// The largest a request may be, in bytes: the API's own limit.
 const LARGEST: usize = 32 << 20;
 /// How much of a limit is used, in hundredths, when the model is told to
@@ -115,6 +129,9 @@ pub(crate) struct Pass {
     pub(crate) claude: Arc<Claude>,
     /// The library's tools.
     pub(crate) tools: Tools,
+    /// The file that tells the program where they are and what opens them:
+    /// gone at its first request, before it can run a command.
+    pub(crate) told: PathBuf,
     /// The model that may be asked.
     pub(crate) model: String,
     /// The tier that pays.
@@ -128,6 +145,8 @@ struct Keeper {
     toll: Mutex<Toll>,
     since: Instant,
     secret: String,
+    /// What opens the library's tools.
+    key: String,
     pass: Pass,
 }
 
@@ -165,6 +184,7 @@ impl Gate {
         let port = listener.local_addr()?.port();
         let keeper = Arc::new(Keeper {
             secret: Hash::new(random()?).to_string(),
+            key: Hash::new(random()?).to_string(),
             toll: Mutex::default(),
             since: Instant::now(),
             pass,
@@ -177,9 +197,15 @@ impl Gate {
         })
     }
 
-    /// The secret that opens it.
+    /// The secret that opens it, but for the library's tools.
     pub(crate) fn secret(&self) -> &str {
         &self.keeper.secret
+    }
+
+    /// The secret that opens the library's tools, which the program is told
+    /// and the commands it runs are not.
+    pub(crate) fn key(&self) -> &str {
+        &self.keeper.key
     }
 
     /// Its port, on this computer's own address.
@@ -246,10 +272,10 @@ async fn converse(keeper: Arc<Keeper>, stream: TcpStream) {
 async fn answer(keeper: Arc<Keeper>, request: Request<Incoming>) -> Reply {
     let (head, body) = request.into_parts();
     let foreign = head.headers.contains_key(ORIGIN);
-    if foreign || !keeper.knows(&head.headers) {
+    let path = head.uri.path().to_owned();
+    if foreign || !keeper.knows(&head.headers, &path) {
         return empty(StatusCode::UNAUTHORIZED);
     }
-    let path = head.uri.path().to_owned();
     let asks = [MESSAGES, COUNT].contains(&path.as_str());
     if !asks && path != TOOLS {
         return empty(StatusCode::NOT_FOUND);
@@ -329,9 +355,13 @@ async fn asked(
 /* Utilities for Keeper */
 
 impl Keeper {
-    /// Whether `headers` hold the secret, as the API or the protocol of the
-    /// tools has it.
-    fn knows(&self, headers: &HeaderMap) -> bool {
+    /// Whether `headers` hold the secret that opens `path`, as the API or
+    /// the protocol of the tools has it.
+    fn knows(&self, headers: &HeaderMap, path: &str) -> bool {
+        let due = match path {
+            TOOLS => &self.key,
+            _ => &self.secret,
+        };
         let given = headers
             .get(AUTHORIZATION)
             .and_then(|held| held.to_str().ok())
@@ -343,7 +373,7 @@ impl Keeper {
                     .ok()
             });
         given.is_some_and(|given| {
-            Hash::of(given.as_bytes()) == Hash::of(self.secret.as_bytes())
+            Hash::of(given.as_bytes()) == Hash::of(due.as_bytes())
         })
     }
 
@@ -363,6 +393,20 @@ impl Keeper {
             body["model"] == model,
             "Only {model} answers this question."
         );
+        ensure!(
+            FOREIGN
+                .iter()
+                .all(|name| body.get(name).is_none()),
+            "The program asked for what the server does not offer."
+        );
+        let offered = body["tools"].as_array();
+        let strange = offered
+            .into_iter()
+            .flatten()
+            .find(|tool| !given(tool));
+        if let Some(tool) = strange {
+            bail!("The program offered a tool it was not given: {tool:.200}");
+        }
         if path != MESSAGES {
             return Ok(body);
         }
@@ -371,6 +415,9 @@ impl Keeper {
         let limits = &self.pass.limits;
         let mut toll = locked(&self.toll);
         toll.asked += 1;
+        if toll.asked == 1 {
+            fs::remove_file(&self.pass.told)?;
+        }
         let over = toll.asked > limits.turns + SPARE
             || toll.spent.micros > 2 * limits.micros;
         ensure!(!over, "The question has used all it may.");
@@ -484,6 +531,21 @@ impl Keeper {
     }
 }
 
+/// Whether the program was given `tool`, which it offers the model: one it
+/// runs itself, or the API's search of the web, the only one that runs
+/// there.
+fn given(tool: &Value) -> bool {
+    let name = tool["name"]
+        .as_str()
+        .unwrap_or_default();
+    match tool["type"].as_str() {
+        None | Some("custom") => {
+            name.starts_with(LIBRARY) || GIVEN.split(',').any(|n| n == name)
+        },
+        Some(kind) => kind.starts_with(SEARCH),
+    }
+}
+
 /// Tells the model that `body` asks to answer now, and to use no tool.
 fn close(body: &mut Value) {
     let tooled = body["tools"]
@@ -570,9 +632,12 @@ mod test {
         let dir = tempdir().unwrap();
         let service = Arc::new(Service::open(dir.path()).unwrap());
         let claude = Claude::new(KEY.into(), Models::all(MODEL), false);
+        let told = dir.path().join("tools.json");
+        fs::write(&told, "").unwrap();
         let tools = Tools {
             filed: AtomicUsize::new(0),
             work: dir.path().to_owned(),
+            ticket: Hash::of(b"asked"),
             job: Arc::new(Job::begun()),
             service: Arc::clone(&service),
             web: Web::new().unwrap(),
@@ -583,6 +648,7 @@ mod test {
             model: MODEL.into(),
             limits,
             tools,
+            told,
         });
         (dir, service, gate.unwrap())
     }
@@ -644,6 +710,48 @@ mod test {
     }
 
     #[test]
+    fn each_secret_opens_its_own_and_the_file_with_one_is_soon_gone() {
+        let api = Api::playing(Vec::new(), "Done.");
+        let (dir, _, gate) = gate(&api, Limits::default());
+        let none = ("accept", "*/*");
+        let body = asking(MODEL);
+        let asks = (MESSAGES, gate.key());
+        assert_eq!(sent(&gate, asks, none, &body).0, 401);
+        let tools = (TOOLS, gate.secret());
+        assert_eq!(sent(&gate, tools, none, &body).0, 401);
+        let told = dir.path().join("tools.json");
+        assert!(told.exists(), "until the model is asked");
+        let asks = (MESSAGES, gate.secret());
+        assert_eq!(sent(&gate, asks, none, &body).0, 200);
+        assert!(!told.exists());
+    }
+
+    #[test]
+    fn a_request_for_what_the_program_was_not_given_goes_no_further() {
+        let api = Api::playing(Vec::new(), "Done.");
+        let (_dir, _, gate) = gate(&api, Limits::default());
+        let at = (MESSAGES, gate.secret());
+        let asked = |name: &str, with: Value| {
+            let mut body = asking(MODEL);
+            body[name] = with;
+            sent(&gate, at, ("accept", "*/*"), &body).0
+        };
+        let server = json!([{ "url": "https://example.org", "name": "x" }]);
+        let fetch = json!([{ "type": "web_fetch_1", "name": "web_fetch" }]);
+        assert_eq!(asked("mcp_servers", server), 400);
+        assert_eq!(asked("container", json!("one")), 400);
+        assert_eq!(asked("tools", fetch), 400);
+        assert_eq!(asked("tools", json!([{ "name": "Task" }])), 400);
+        assert!(api.heard().is_empty(), "nothing went on");
+        let given = json!([
+            { "type": "web_search_1", "name": "web_search" },
+            { "name": "mcp__library__list" },
+            { "name": "Bash" },
+        ]);
+        assert_eq!(asked("tools", given), 200);
+    }
+
+    #[test]
     fn the_model_is_asked_with_the_servers_key_and_its_cost_counted() {
         let api = Api::playing(Vec::new(), "Done.");
         let (_dir, service, gate) = gate(&api, Limits::default());
@@ -697,9 +805,8 @@ mod test {
     fn the_librarys_tools_speak_the_protocol() {
         let api = Api::playing(Vec::new(), "Done.");
         let (_dir, _, gate) = gate(&api, Limits::default());
-        let secret = gate.secret().to_owned();
         let call = |body: Value| {
-            let at = (TOOLS, secret.as_str());
+            let at = (TOOLS, gate.key());
             let (status, reply) = sent(&gate, at, ("accept", "*/*"), &body);
             (status, serde_json::from_str::<Value>(&reply).ok())
         };

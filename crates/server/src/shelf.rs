@@ -36,6 +36,7 @@ use crate::Service;
 use crate::agent::Lookups;
 use crate::agent::Part;
 use crate::agent::above;
+use crate::agent::highlighted;
 use crate::agent::marks;
 use crate::agent::said;
 use crate::agent::snapped;
@@ -254,28 +255,16 @@ impl Volume {
         ties(&self.doc, self.doc.kids(id), 0)
     }
 
-    /// The words highlighted in part `n`, from 0, of an EPUB, whose
-    /// highlights no picture shows, each on a line under a heading.
+    /// The words highlighted in part `n`, from 0, each on a line under a
+    /// heading.
     fn lit(&self, n: usize) -> String {
-        let Some(book) = self
-            .book
-            .as_ref()
-            .filter(|_| self.unit() == "section")
-        else {
-            return String::new();
+        let section = self.unit() == "section";
+        let here = |span: &Span| {
+            let at = self.book.as_ref()?.holds(span)?;
+            Some(at.0 == n)
         };
-        let lines: String = self
-            .doc
-            .kids(GlyphID::ROOT)
-            .iter()
-            .filter_map(|kid| match self.doc.body(*kid)? {
-                Body::Highlight(mark) => Some(&mark.span),
-                _ => None,
-            })
-            .filter(|span| {
-                book.holds(span)
-                    .is_some_and(|at| at.0 == n)
-            })
+        let lines: String = highlighted(&self.doc, self.part(n))
+            .filter(|span| !section || here(span) == Some(true))
             .take(LINKS)
             .map(|span| format!("\n- \"{}\"", span.quote.exact))
             .collect();
@@ -297,12 +286,13 @@ impl Volume {
         (!lines.is_empty()).then(|| format!("Its contents:{lines}"))
     }
 
-    /// Whether anything is written on part `n`, from 0.
+    /// Whether anything is written on part `n`, from 0: more than the
+    /// highlights, which are told in words.
     fn written(&self, n: usize) -> bool {
-        !self
-            .doc
+        self.doc
             .kids(self.part(n))
-            .is_empty()
+            .iter()
+            .any(|kid| !matches!(self.doc.body(*kid), Some(Body::Highlight(_))))
     }
 }
 
@@ -872,6 +862,9 @@ pub(crate) mod test {
     use stepanova_core::path::Extractor;
     use stepanova_core::path::Quote;
     use stepanova_core::portal::Stamped;
+    use stepanova_core::session::PLAIN;
+    use stepanova_core::session::Reply;
+    use stepanova_core::session::Session;
     use stepanova_core::version::Bump;
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
@@ -1262,6 +1255,117 @@ pub(crate) mod test {
             Some((0, 24)),
             "the second of them"
         );
+    }
+
+    #[test]
+    fn a_highlight_on_a_page_is_told_in_words() {
+        let (_dir, service) = served();
+        let id = service
+            .file(
+                &printed(&["One two."]),
+                ("A Book", Work::default()),
+            )
+            .unwrap();
+        let (mut book, _) = latest(&service, id);
+        let span = |extractor, quads| Span {
+            quote: Quote {
+                exact: "One".into(),
+                ..Quote::default()
+            },
+            extractor,
+            from: 0,
+            to: 3,
+            quads,
+        };
+        let mark = |span| {
+            let paint = Paint { tone: 1, color: 0 };
+            Body::Highlight(Highlight { paint, span })
+        };
+        let area = Rect {
+            min: at(72, 80),
+            max: at(200, 95),
+        };
+        let page = Extractor {
+            version: 2,
+            engine: 1,
+        };
+        book.apply(&Edit::Insert {
+            tree: Tree::leaf(GlyphID(1), mark(span(page, vec![(0, area)]))),
+            parent: GlyphID::page(0),
+            at: 0,
+        })
+        .unwrap();
+        kept(&service, (id, "A Book"), &book);
+        let volume = service.volume(id, None).unwrap();
+        let range = Range {
+            pictures: false,
+            to: None,
+            from: 1,
+        };
+        let parts = service
+            .read(&volume, &range)
+            .unwrap();
+        let said = "--- page 1 ---\nOne two.\nHighlighted here by the \
+                    user:\n- \"One\"";
+        assert_eq!(parts[1], Part::Text(said.into()));
+    }
+
+    #[test]
+    fn a_highlight_in_an_answer_is_told_with_it() {
+        let (_dir, service) = served();
+        let mut session = Doc::new(Body::Session(Session {
+            width: Sp(500 << 16),
+        }));
+        let span = Span {
+            extractor: PLAIN,
+            quote: Quote {
+                exact: "Four".into(),
+                ..Quote::default()
+            },
+            quads: Vec::new(),
+            from: 0,
+            to: 4,
+        };
+        let paint = Paint { tone: 1, color: 0 };
+        let mark = Body::Highlight(Highlight { paint, span });
+        let reply = Body::Reply(Arc::new(Reply {
+            blocks: Vec::new(),
+            source: "Four.".into(),
+        }));
+        let turn = Turn::Reply {
+            label: "Fast".into(),
+        };
+        let tree = Tree {
+            kids: vec![
+                Tree::leaf(GlyphID(2), reply),
+                Tree::leaf(GlyphID(3), mark),
+            ],
+            ..Tree::leaf(GlyphID(1), Body::Turn(Box::new(turn)))
+        };
+        let parent = GlyphID::ROOT;
+        session
+            .apply(&Edit::Insert {
+                parent,
+                tree,
+                at: 0,
+            })
+            .unwrap();
+        let id = DocID::new([9; 16]);
+        kept(&service, (id, "AIS"), &session);
+        let volume = service.volume(id, None).unwrap();
+        let range = Range {
+            pictures: false,
+            to: None,
+            from: 1,
+        };
+        let parts = service
+            .read(&volume, &range)
+            .unwrap();
+        let Some(Part::Text(said)) = parts.last() else {
+            panic!("a text: {parts:?}");
+        };
+        let told = "Four.\nHighlighted here by the user:\n- \"Four\"";
+        assert!(said.ends_with(told), "{said}");
     }
 
     #[test]

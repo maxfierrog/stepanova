@@ -19,6 +19,8 @@ use crate::codec::open;
 use crate::codec::seal;
 use crate::digest::Print;
 use crate::edit::Edit;
+use crate::epub::Epub;
+use crate::epub::Setting;
 use crate::geom::Place;
 use crate::geom::Point;
 use crate::geom::Rect;
@@ -199,20 +201,29 @@ fn shape() -> impl Strategy<Value = Shape> {
     ]
 }
 
+fn selector() -> impl Strategy<Value = Selector> {
+    let passage = span().prop_map(|span| {
+        let quads = Vec::new();
+        Selector::Passage(Span { quads, ..span })
+    });
+    prop_oneof![
+        Just(Selector::Whole),
+        shape().prop_map(Selector::Shape),
+        passage,
+    ]
+}
+
 fn portal() -> impl Strategy<Value = Portal> {
-    let path = (
-        any::<[u8; 16]>(),
-        vec(0..40u64, 0..3),
-        proptest::option::of(shape()),
-    )
-        .prop_map(|(doc, chain, shape)| Path {
+    let path = (any::<[u8; 16]>(), vec(0..40u64, 0..3), selector()).prop_map(
+        |(doc, chain, sel)| Path {
             chain: chain
                 .into_iter()
                 .map(GlyphID)
                 .collect(),
-            sel: shape.map_or(Selector::Whole, Selector::Shape),
+            sel,
             doc: DocID::new(doc),
-        });
+        },
+    );
     let origin = (
         path,
         "[A-Za-z ]{0,12}",
@@ -372,16 +383,18 @@ fn meta() -> impl Strategy<Value = Meta> {
                     },
                     mints,
                 });
-                let roots = [Root::Canvas, Root::Pdf, Root::Session];
+                let roots =
+                    [Root::Canvas, Root::Pdf, Root::Epub, Root::Session];
                 let homes = [Home::Device, Home::Wanted, Home::Server];
                 Meta {
-                    root: roots[a.rem_euclid(3) as usize],
+                    root: roots[a.rem_euclid(4) as usize],
                     home: homes[b.rem_euclid(3) as usize],
                     created: Stamp(a),
                     opened: Stamp(b),
                     synced,
                     hidden,
                     locked,
+                    author: count.map(|count| format!("Author {count}")),
                     count,
                     title,
                     last,
@@ -409,8 +422,8 @@ fn profile() -> impl Strategy<Value = Profile> {
     };
     let preset = (any::<u16>(), ".{0,12}", panels())
         .prop_map(|(id, name, panels)| Preset { panels, name, id });
-    let layout = (0..3usize, panels()).prop_map(|(root, panels)| Layout {
-        root: [Root::Canvas, Root::Pdf, Root::Session][root],
+    let layout = (0..4usize, panels()).prop_map(|(root, panels)| Layout {
+        root: [Root::Canvas, Root::Pdf, Root::Epub, Root::Session][root],
         panels,
     });
     let uses = btree_map(
@@ -591,6 +604,55 @@ fn pdf() -> Doc {
     }))
 }
 
+fn epub(setting: Setting) -> Body {
+    let media = Hash::of(b"epub");
+    Body::Epub(Epub { media, setting })
+}
+
+/// Edits an EPUB might be sent: highlights, of its text or another's, how it
+/// is set, and what it takes no part of.
+fn epub_edit() -> impl Strategy<Value = Edit> {
+    let mark = (1..20u64, span(), paint(), 1..4u8, 0..4u32).prop_map(
+        |(id, span, paint, engine, at)| {
+            let quads = Vec::new();
+            let extractor = Extractor { version: 1, engine };
+            let span = Span {
+                extractor,
+                quads,
+                ..span
+            };
+            let body = Body::Highlight(Highlight { span, paint });
+            Edit::Insert {
+                tree: Tree::leaf(GlyphID(id), body),
+                parent: GlyphID::ROOT,
+                at,
+            }
+        },
+    );
+    let set = any::<[u8; 4]>().prop_map(|[size, margin, leading, face]| {
+        let setting = Setting {
+            leading,
+            margin,
+            size,
+            face,
+        };
+        Edit::Set {
+            body: epub(setting),
+            id: GlyphID::ROOT,
+        }
+    });
+    let one = prop_oneof![
+        3 => mark,
+        2 => set,
+        1 => (0..20u64).prop_map(|id| Edit::Remove { id: GlyphID(id) }),
+        1 => page_edit(),
+    ];
+    prop_oneof![
+        4 => one.clone(),
+        1 => vec(one, 1..4).prop_map(Edit::Batch),
+    ]
+}
+
 /// Applies `edits` to `doc`, checking that each it refuses changes nothing,
 /// and that the inverse of each it accepts undoes it, `whole` holding.
 fn undone(
@@ -679,7 +741,9 @@ proptest! {
     fn inverses_restore_the_tree_and_keep_the_page_arena_whole(
         edits in vec(edit(), 1..24),
         marks in vec(page_edit(), 1..24),
+        book in vec(epub_edit(), 1..24),
     ) {
+        undone(Doc::new(epub(Setting::default())), &book, |_| true)?;
         undone(Doc::new(Body::Canvas), &edits, |_| true)?;
         undone(pdf(), &marks, |doc| {
             let pages = doc.tree().kids;
@@ -694,7 +758,9 @@ proptest! {
         edits in vec(edit(), 1..24),
         pages in vec(page_edit(), 1..24),
         turns in vec(session_edit(), 1..32),
+        book in vec(epub_edit(), 1..24),
     ) {
+        reloads(Doc::new(epub(Setting::default())), &book)?;
         reloads(Doc::new(Body::Canvas), &edits)?;
         reloads(pdf(), &pages)?;
         let width = Sp(1 << 20);

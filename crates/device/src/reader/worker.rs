@@ -1,8 +1,8 @@
 //! # Worker Module
 //!
-//! The page renderer's own thread, so rendering a PDF page never holds up
-//! the app. It is asked for pages of one file at one scale; while it works,
-//! requests pile up, and it then renders only those for the file and zoom
+//! The page renderer's own thread, so rendering a page never holds up the
+//! app. It is asked for pages of one volume at one scale; while it works,
+//! requests pile up, and it then renders only those for the volume and zoom
 //! asked for last, and of those only the latest for each page, dropping the
 //! rest as stale. Each page goes back to the app as it is done.
 
@@ -10,7 +10,6 @@ use stepanova_core::hash::Hash;
 
 use std::collections::HashSet;
 use std::iter;
-use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
@@ -20,9 +19,9 @@ use std::time::Duration;
 
 use crate::ports::Report;
 use crate::reader::pdf::Bitmap;
-use crate::reader::pdf::Book;
-use crate::reader::pdf::Bytes;
-use crate::reader::pdf::Press;
+use crate::reader::volume::Press;
+use crate::reader::volume::Source;
+use crate::reader::volume::Volume;
 
 /* CONSTANTS */
 
@@ -30,23 +29,23 @@ const IDLE: Duration = Duration::from_secs(300);
 
 /* API STRUCTURES */
 
-/// A page to render: the window `(x, y, w, h)` of page `page` of the file
-/// `media`, whose bytes are `bytes`, at `scale` pixels per point and moved
-/// by `shift`, a fraction of a pixel, for a view at `zoom`.
+/// A page to render: the window `(x, y, w, h)` of page `page` of the volume
+/// `source` opens, at `scale` pixels per point and moved by `shift`, a
+/// fraction of a pixel, for a view at `zoom`.
 pub(crate) struct Job {
     pub(crate) window: (i32, i32, i32, i32),
     pub(crate) shift: (f32, f32),
-    pub(crate) bytes: Arc<Bytes>,
-    pub(crate) media: Hash,
+    pub(crate) source: Source,
     pub(crate) scale: f32,
     pub(crate) page: usize,
     pub(crate) zoom: u32,
 }
 
-/// A rendered page, for the job of the same file, page, and zoom.
+/// A rendered page, for the job of the same volume, by its key, page, and
+/// zoom.
 pub(crate) struct Done {
     pub(crate) raster: Bitmap,
-    pub(crate) media: Hash,
+    pub(crate) key: Hash,
     pub(crate) page: usize,
     pub(crate) zoom: u32,
 }
@@ -80,14 +79,14 @@ fn merge(waiting: Vec<Job>, newer: Vec<Job>) -> Vec<Job> {
     jobs
 }
 
-/// Of `jobs`, in the order asked, those for the file and zoom asked for
+/// Of `jobs`, in the order asked, those for the volume and zoom asked for
 /// last, and of those only the latest for each page.
 fn latest(mut jobs: Vec<Job>) -> Vec<Job> {
     let Some(last) = jobs.last() else {
         return jobs;
     };
-    let (media, zoom) = (last.media, last.zoom);
-    jobs.retain(|job| job.media == media && job.zoom == zoom);
+    let (key, zoom) = (last.source.key(), last.zoom);
+    jobs.retain(|job| job.source.key() == key && job.zoom == zoom);
     let mut pages = HashSet::new();
     jobs.reverse();
     jobs.retain(|job| pages.insert(job.page));
@@ -102,9 +101,9 @@ fn work(queue: &Receiver<Job>, reply: &Sender<Report>) {
             waiting = next(queue);
             continue;
         };
-        let bytes = Arc::clone(&first.bytes);
-        waiting = match Book::open(bytes, first.media) {
-            Some(book) => serve(&book, jobs, queue, reply),
+        let source = first.source.clone();
+        waiting = match source.open() {
+            Some(book) => serve((&book, source.key()), jobs, queue, reply),
             None => next(queue),
         };
     }
@@ -121,25 +120,25 @@ fn next(queue: &Receiver<Job>) -> Option<Vec<Job>> {
     ))
 }
 
-/// Renders `jobs`, and those that follow for the same file, with one press,
+/// Renders `jobs`, of `book`, whose key is `key`, and those that follow for
+/// it, with one press,
 /// one at a time, taking in newer requests after each so stale ones are
-/// dropped, until jobs for another file arrive, which it returns, none
+/// dropped, until jobs for another volume arrive, which it returns, none
 /// arrive for a while, when it lets the file and its press go, or the app
 /// is gone.
 fn serve(
-    book: &Book,
+    (book, key): (&Volume, Hash),
     mut jobs: Vec<Job>,
     queue: &Receiver<Job>,
     reply: &Sender<Report>,
 ) -> Option<Vec<Job>> {
     let press = book.press();
-    let media = book.media();
     loop {
         if jobs.is_empty() {
             jobs = wait(queue)?;
         }
         match jobs.first() {
-            Some(job) if job.media == media => {},
+            Some(job) if job.source.key() == key => {},
             _ => return Some(jobs),
         }
         render(&press, jobs.remove(0), reply)?;
@@ -176,7 +175,7 @@ impl Job {
         let raster =
             press.render(self.page, self.scale, self.window, self.shift)?;
         Some(Done {
-            media: self.media,
+            key: self.source.key(),
             page: self.page,
             zoom: self.zoom,
             raster,
@@ -188,10 +187,11 @@ impl Job {
 mod test {
     use super::*;
 
+    use crate::reader::pdf::Bytes;
+
     fn job(page: usize, zoom: u32, y: i32) -> Job {
         Job {
-            bytes: Bytes::new(Vec::new()),
-            media: Hash::of(b"pdf"),
+            source: Source::Pdf(Bytes::new(Vec::new()), Hash::of(b"pdf")),
             window: (0, y, 10, 10),
             shift: (0.0, 0.0),
             scale: 1.0,

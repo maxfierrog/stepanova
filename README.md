@@ -11,7 +11,7 @@ its source document and its location inside it, recursively, so the agent sees
 exactly what you see.
 
 The design is developed incrementally through experimentation on the
-device. Notes, PDFs, links and versions, AI sessions, search, and backup to
+device. Notes, PDFs, EPUBs, links and versions, AI sessions, search, and backup to
 a server of your own all work on the emulator, and have begun to be tried
 on a tablet: treat a first run there as a trial.
 
@@ -66,11 +66,11 @@ Cross-compilation, the emulator, and deploying to a device are covered in
    cargo run --release -p stepanova-server -- pair --dir ~/Stepanova
    ```
 
-5. PDFs filed on your computer reach the tablet when it next syncs, the
+5. PDFs and EPUBs filed on your computer reach the tablet when it next syncs, the
    server running meanwhile or not:
 
    ```sh
-   cargo run --release -p stepanova-server -- import --dir ~/Stepanova *.pdf
+   cargo run --release -p stepanova-server -- import --dir ~/Stepanova *.pdf *.epub
    ```
 
 6. For its clock, the tablet asks ipinfo.io, every six hours, which time

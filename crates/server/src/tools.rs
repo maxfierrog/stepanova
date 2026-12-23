@@ -3,7 +3,7 @@
 //! What the agent can do with the library, as tools of the Model Context
 //! Protocol, which the program that answers speaks: JSON-RPC, a request
 //! answered by a reply. It lists and searches the library, reads documents
-//! and follows their links, reads the web, files PDFs, and tells how the
+//! and follows their links, reads the web, files books, and tells how the
 //! server stands. Each tool says in a few words what it is doing, for the
 //! device to show. None deletes, changes or unpairs anything. A file it
 //! takes from the session's folder is one lying in the folder itself, never
@@ -37,18 +37,18 @@ use stepanova_core::wire::Spent;
 
 use crate::Service;
 use crate::agent::Part;
-use crate::book::Book;
 use crate::claude::content;
 use crate::fetch::Fetched;
 use crate::fetch::Web;
 use crate::import::file;
-use crate::import::printed;
+use crate::import::read;
 use crate::jobs::Job;
 use crate::jobs::today;
 use crate::reply::SCHEME;
 use crate::shelf::Range;
 use crate::shelf::clipped;
 use crate::shelf::linked;
+use crate::tome::Tome;
 
 /* CONSTANTS */
 
@@ -178,8 +178,8 @@ impl Tools {
         };
         Ok(vec![Part::Text(format!(
             "By title: {titled}\n\nReplies and highlights that say it:\n\
-             {lines}\n\nWords inside a PDF are found by naming it: give its \
-             id as doc."
+             {lines}\n\nWords inside a PDF or an EPUB are found by naming \
+             it: give its id as doc."
         ))])
     }
 
@@ -232,10 +232,9 @@ impl Tools {
         let url = said(args, "url").context("Give the address.")?;
         let fetched = self.fetched(url)?;
         let name = self.saved(&fetched)?;
-        let text = match (fetched.text(), printed(&fetched.bytes)) {
-            (_, true) => opening(&fetched.bytes),
-            (text, _) => text.map(|text| clipped(&text, TEXT)),
-        };
+        let text = opening(&fetched.bytes)
+            .or_else(|| fetched.text())
+            .map(|text| clipped(&text, TEXT));
         let about = format!(
             "{} is {}, {} bytes, saved in your folder as \"{name}\".",
             fetched.url,
@@ -305,11 +304,11 @@ impl Tools {
                 "The library already holds it, as {link}."
             ))]);
         }
-        if !printed(&bytes) {
-            bail!("It is not a PDF. Only PDFs can be added for now.");
+        if let Err(fault) = read(&bytes) {
+            bail!("Only PDFs and EPUBs can be added, and {fault}.");
         }
-        let book = Book::open(bytes.clone(), media)
-            .context("The PDF is damaged: it cannot be read.")?;
+        let book = Tome::open(bytes.clone(), media)
+            .context("It is damaged: it cannot be read.")?;
         if self
             .filed
             .fetch_add(1, Ordering::Relaxed)
@@ -318,9 +317,10 @@ impl Tools {
             bail!("One question adds at most {FILED} documents.");
         }
         let doc = self.service.file(&bytes, title)?;
-        let (link, pages) = (linked(title, doc), book.len());
+        let (link, count) = (linked(title, doc), book.len());
+        let (_, unit) = book.kind();
         Ok(vec![Part::Text(format!(
-            "Added: {link}, {pages} page(s). It reaches the tablet when that \
+            "Added: {link}, {count} {unit}(s). It reaches the tablet when that \
              next syncs."
         ))])
     }
@@ -384,7 +384,7 @@ impl Tools {
 /* Utilities for Service */
 
 impl Service {
-    /// Files the PDF in `bytes` as a new document titled `title`.
+    /// Files the PDF or EPUB in `bytes` as a new document titled `title`.
     pub(crate) fn file(&self, bytes: &[u8], title: &str) -> Result<DocID> {
         let mut db = self.tables();
         let from = (&self.objects, self.id);
@@ -447,18 +447,20 @@ fn named(args: &Value) -> Result<DocID> {
     })
 }
 
-/// The first pages of the PDF in `bytes`, as text.
+/// The first pages of the PDF or EPUB in `bytes`, if it is one, as text.
 fn opening(bytes: &[u8]) -> Option<String> {
-    let book = Book::open(bytes.to_vec(), Hash::of(bytes))?;
-    let mut text = format!("(A PDF of {} pages.)", book.len());
+    read(bytes).ok()?;
+    let book = Tome::open(bytes.to_vec(), Hash::of(bytes))?;
+    let (name, unit) = book.kind();
+    let mut text = format!("({name}, {} {unit}(s).)", book.len());
     (0..book.len())
         .take_while(|n| {
-            text.push_str(&format!("\n--- page {} ---\n", n + 1));
+            text.push_str(&format!("\n--- {unit} {} ---\n", n + 1));
             text.push_str(&book.text(*n));
             text.len() < TEXT
         })
         .for_each(drop);
-    Some(clipped(&text, TEXT))
+    Some(text)
 }
 
 /// The name a file of kind `kind` found at `url` is kept under: the
@@ -485,6 +487,9 @@ fn kept(url: &str, kind: &str) -> String {
     let name = plain.trim_start_matches(['.', '-']);
     let name = if name.is_empty() { "file" } else { name };
     match kind {
+        "application/epub+zip" if !name.ends_with(".epub") => {
+            format!("{name}.epub")
+        },
         "application/pdf" if !name.ends_with(".pdf") => format!("{name}.pdf"),
         "text/html" if !name.contains(".htm") => format!("{name}.html"),
         _ => name.to_owned(),
@@ -501,6 +506,7 @@ mod test {
     use std::os::unix::fs::symlink;
     use std::thread;
 
+    use stepanova_epub::pack;
     use tempfile::TempDir;
     use tempfile::tempdir;
 
@@ -608,6 +614,40 @@ mod test {
         let sought = json!({ "doc": link, "text": "rivers END" });
         let (found, _) = used(&tools, "search", sought);
         assert!(found.contains("page 1, 1 time(s)"), "{found}");
+    }
+
+    #[test]
+    fn an_epub_is_downloaded_and_added_and_what_is_neither_is_not() {
+        let (_dir, tools) = tools();
+        let text = [
+            "<h1>Springs</h1><p>They rise.</p>",
+            "<h1>Mouths</h1>",
+        ];
+        let book = pack::book(("On Rivers", "Ann"), &text, &[]);
+        let base = site("application/epub+zip", book);
+        let given = json!({ "url": format!("{base}/ebooks/12") });
+        let (text, failed) = used(&tools, "fetch", given);
+        assert!(!failed && text.contains("\"12.epub\""), "{text}");
+        assert!(text.contains("(EPUB, 2 section(s).)"), "{text}");
+        assert!(
+            text.contains("--- section 1 ---\nSprings"),
+            "{text}"
+        );
+        let given = json!({ "file": "12.epub", "title": "On Rivers" });
+        let (added, failed) = used(&tools, "import", given.clone());
+        assert!(
+            !failed && added.contains("2 section(s)"),
+            "{added}"
+        );
+        let (again, _) = used(&tools, "import", given);
+        assert!(again.contains("already holds it"), "{again}");
+        fs::write(tools.work.join("a.epub"), b"PK a book").unwrap();
+        let given = json!({ "file": "a.epub", "title": "A Book" });
+        let (why, failed) = used(&tools, "import", given);
+        assert!(
+            failed && why.contains("Only PDFs and EPUBs"),
+            "{why}"
+        );
     }
 
     #[test]

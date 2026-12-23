@@ -282,7 +282,13 @@ mod test {
             px: (9, 1),
         };
         let page = GlyphID::page(4);
-        let entry = quote(&doc, GlyphID::ROOT, picture, &source, true);
+        let entry = quote(
+            &doc,
+            (GlyphID::ROOT, None),
+            picture,
+            &source,
+            true,
+        );
         let at = Place::IDENTITY.moved(Point::new(Sp(7), Sp(8)));
         let edit = paste(&doc, page, 0, &entry.unwrap(), at);
         doc.apply(&edit).unwrap();

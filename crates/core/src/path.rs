@@ -7,7 +7,8 @@
 //! pages, and the words themselves with a little context on either side,
 //! so a highlight still reads right if the text under it can no longer be
 //! extracted the same way. The stored quads and quote are authoritative for
-//! display.
+//! display. A book that is set anew for every screen has no quads: there a
+//! span is its characters, and its quote says which they were.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -15,12 +16,19 @@ use crate::codec::Error;
 use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
+use crate::codec::bytes;
 use crate::codec::record;
 use crate::codec::tagged;
+use crate::codec::whole;
 use crate::geom::Rect;
 use crate::geom::Shape;
 use crate::glyph::GlyphID;
 use crate::hash::DocID;
+
+/* CONSTANTS */
+
+/// The kind a passage is written as.
+const PASSAGE: u64 = 3;
 
 /* ENUMERATIONS */
 
@@ -29,6 +37,9 @@ use crate::hash::DocID;
 pub enum Selector {
     /// What this shape, in the glyph's own space, holds of it.
     Shape(Shape),
+    /// This run of its text, of which only the characters and the words are
+    /// said, not where they sit.
+    Passage(Span),
     /// All of it.
     Whole,
     /// A selector of a kind a newer build writes, in the frame kept for
@@ -101,7 +112,38 @@ tagged!(Selector {
     0 => Whole,
     1 => Shape(shape),
     2 => Unknown { kind, bytes },
-});
+} (framed, known) { Passage });
+
+impl Selector {
+    /// It in the frame of kinds added after the format froze, if it is one
+    /// of them.
+    fn framed(&self) -> Selector {
+        match self {
+            Selector::Passage(span) => Selector::Unknown {
+                bytes: bytes(span),
+                kind: PASSAGE,
+            },
+            sel => sel.clone(),
+        }
+    }
+
+    /// `sel`, out of its frame if this build knows the kind framed.
+    fn known(sel: Selector) -> Result<Selector> {
+        match sel {
+            Selector::Unknown {
+                kind: PASSAGE,
+                bytes,
+            } => {
+                let span: Span = whole(&bytes)?;
+                match span.quads.is_empty() {
+                    true => Ok(Selector::Passage(span)),
+                    false => Err(Error::Range),
+                }
+            },
+            sel => Ok(sel),
+        }
+    }
+}
 
 impl Encode for Span {
     fn encode(&self, w: &mut Writer) {

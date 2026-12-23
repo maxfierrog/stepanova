@@ -583,7 +583,7 @@ pub(crate) mod test {
             px: (400, 40),
         };
         let of = (&source, GlyphID(1));
-        let entry = capture::quote(of.0, of.1, picture, &taken(), true);
+        let entry = capture::quote(of.0, (of.1, None), picture, &taken(), true);
         assert_eq!(
             told(&entry.unwrap()),
             "The page above quotes:\n- \"Billingsley, Probability and \

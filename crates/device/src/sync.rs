@@ -65,6 +65,7 @@ use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 use thiserror::Error;
 
+use crate::import::Facts;
 use crate::os::log::say;
 use crate::os::map::map;
 use crate::os::net::Failing;
@@ -76,7 +77,6 @@ use crate::os::net::lost;
 use crate::os::net::told;
 use crate::ports::Reach;
 use crate::ports::Report;
-use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
 use crate::store::away::Wanted;
 use crate::store::backup::Acked;
@@ -959,11 +959,11 @@ impl Mirror {
         let mut haul = self.haul(doc)?;
         let gathered = match haul.away.contains(&doc) {
             false => self.gather((head, &mints), &mut haul),
-            true => Ok(None),
+            true => Ok(Facts::default()),
         };
         let objects = haul.fetched.into_iter().collect();
-        let pages = match gathered {
-            Ok(pages) => pages,
+        let facts = match gathered {
+            Ok(facts) => facts,
             Err(e) => {
                 discard(objects);
                 return Err(e);
@@ -972,7 +972,7 @@ impl Mirror {
         let pulled = Pulled {
             objects,
             mints,
-            pages,
+            facts,
             card,
             head,
         };
@@ -996,16 +996,16 @@ impl Mirror {
     }
 
     /// Fetches into `haul` what the device lacks of checkpoint `head` and of
-    /// versions `mints`: the page count of the book `head` holds, if the
-    /// device lacked it.
+    /// versions `mints`: what the file of the book `head` holds says of it,
+    /// if the device lacked it.
     fn gather(
         &self,
         (head, mints): (Option<Hash>, &Option<Vec<Mint>>),
         haul: &mut Haul,
-    ) -> Result<Option<u32>> {
-        let pages = match head {
+    ) -> Result<Facts> {
+        let facts = match head {
             Some(head) => self.fetch(head, haul)?,
-            None => None,
+            None => Facts::default(),
         };
         let versions = mints
             .iter()
@@ -1015,20 +1015,20 @@ impl Mirror {
         self.lacks(versions.collect())?
             .into_iter()
             .try_for_each(|version| self.shown(version, haul).map(drop))?;
-        Ok(pages)
+        Ok(facts)
     }
 
     /// Fetches into `haul` checkpoint `head` as [`Mirror::shown`] does, if
-    /// the device lacks it: the page count of the book it holds, if any.
-    fn fetch(&self, head: Hash, haul: &mut Haul) -> Result<Option<u32>> {
+    /// the device lacks it: what the file of the book it holds says of it,
+    /// if it holds one.
+    fn fetch(&self, head: Hash, haul: &mut Haul) -> Result<Facts> {
         if self.lacks(vec![head])?.is_empty() {
-            return Ok(None);
+            return Ok(Facts::default());
         }
         let tree = self.shown(head, haul)?;
-        Ok(match &tree.body {
-            Body::Pdf(pdf) => self.pages(pdf.media, &haul.fetched),
-            _ => None,
-        })
+        Ok(self
+            .facts(&tree.body, &haul.fetched)
+            .unwrap_or_default())
     }
 
     /// Fetches into `haul` checkpoint `head` and its tree, held, and the
@@ -1100,9 +1100,15 @@ impl Mirror {
             })
     }
 
-    /// The page count of book `media`, read from where `fetched` staged
-    /// it, or else from the store, mapped rather than read.
-    fn pages(&self, media: Hash, fetched: &Fetched) -> Option<u32> {
+    /// What the file of the book whose root is `root` says of it, read from
+    /// where `fetched` staged it, or else from the store, mapped rather than
+    /// read; none if the root is no book's.
+    fn facts(&self, root: &Body, fetched: &Fetched) -> Option<Facts> {
+        let media = match root {
+            Body::Epub(epub) => epub.media,
+            Body::Pdf(pdf) => pdf.media,
+            _ => return None,
+        };
         let bytes = match fetched.get(&media) {
             Some(Kept::Staged(path)) => {
                 Bytes::new(map(&File::open(path).ok()?).ok()?)
@@ -1113,8 +1119,7 @@ impl Mirror {
                     .ok()??,
             ),
         };
-        let book = Book::open(bytes, media)?;
-        u32::try_from(book.len()).ok()
+        Some(Facts::of(root, bytes))
     }
 
     /// Those of `hashes` the device lacks.

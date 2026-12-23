@@ -35,6 +35,7 @@ mod search;
 mod shelf;
 mod spending;
 pub mod tls;
+mod tome;
 mod tools;
 #[cfg(test)]
 mod trial;
@@ -83,7 +84,6 @@ use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 
 use crate::agent::Prompt;
-use crate::book::Book;
 use crate::claude::Claude;
 use crate::claude::Completion;
 use crate::claude::Models;
@@ -92,6 +92,7 @@ use crate::db::TABLES;
 use crate::harness::Harness;
 use crate::jobs::Job;
 use crate::reply::Formula;
+use crate::tome::Tome;
 
 /* CONSTANTS */
 
@@ -141,7 +142,7 @@ pub struct Agent {
 pub struct Service {
     running: Mutex<HashMap<Hash, Arc<Job>>>,
     failing: Mutex<HashSet<Tier>>,
-    books: Mutex<Vec<Arc<Book>>>,
+    books: Mutex<Vec<Arc<Tome>>>,
     tls: Arc<ServerConfig>,
     agent: Option<Agent>,
     math: Option<Draw>,

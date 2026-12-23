@@ -10,7 +10,8 @@
 //! and the snap's digest as what was taken. Copy and Link make the same
 //! portal but for its linked bit. What is taken of a whole glyph names the
 //! glyph instead of a shape: a link, a highlight, a page, or a document; of
-//! the last three a citation is made, with a highlight's words. Pasting
+//! the last three a citation is made, with a highlight's words, as one is of
+//! a passage of a book that has no pages to draw a shape on. Pasting
 //! gives the portal fresh ids from the destination and the place it lands
 //! at.
 
@@ -26,11 +27,14 @@ use crate::geom::Sp;
 use crate::glyph::Body;
 use crate::glyph::Doc;
 use crate::glyph::GlyphID;
+use crate::glyph::Highlight;
+use crate::glyph::Paint;
 use crate::glyph::Raster;
 use crate::glyph::Tree;
 use crate::hash::DocID;
 use crate::path::Path;
 use crate::path::Selector;
+use crate::path::Span;
 use crate::portal::Form;
 use crate::portal::Origin;
 use crate::portal::Portal;
@@ -41,6 +45,8 @@ use crate::version::Stamp;
 
 /// How deep what is captured may nest: well within what a document takes.
 const DEEPEST: usize = 48;
+/// How the words of a passage that is not highlighted are kept.
+const PLAINLY: Paint = Paint { tone: 1, color: 0 };
 
 /* API STRUCTURES */
 
@@ -135,24 +141,29 @@ pub fn whole(entry: Tree, doc: &Doc, id: GlyphID) -> Tree {
     }
 }
 
-/// A portal citing all of glyph `id` of `doc`, taken from `source`, linked
-/// if `linked`: `picture`, the citation as it is set, and for a highlight,
-/// the words it covers, which stay text.
+/// A portal citing all of glyph `id` of `doc`, or `passage` of its text,
+/// taken from `source`, linked if `linked`: `picture`, the citation as it is
+/// set, and for a highlight or a passage, the words it covers, which stay
+/// text.
 pub fn quote(
     doc: &Doc,
-    id: GlyphID,
+    (id, passage): (GlyphID, Option<&Span>),
     picture: Raster,
     source: &Source,
     linked: bool,
 ) -> Option<Tree> {
-    let words = match doc.body(id) {
-        Some(Body::Highlight(highlight)) => {
-            let mut highlight = highlight.clone();
-            highlight.span.quads = Vec::new();
-            Some(Body::Highlight(highlight))
+    let words = match (passage, doc.body(id)) {
+        (Some(span), _) => Some((span.clone(), PLAINLY)),
+        (None, Some(Body::Highlight(Highlight { span, paint }))) => {
+            Some((span.clone(), *paint))
         },
-        _ => None,
+        (None, _) => None,
     };
+    let words = words.map(|(span, paint)| {
+        let quads = Vec::new();
+        let span = Span { quads, ..span };
+        Body::Highlight(Highlight { span, paint })
+    });
     let frame = Rect {
         max: Point::new(picture.width, picture.height),
         min: Point::default(),
@@ -163,7 +174,12 @@ pub fn quote(
         .collect();
     let path = Path {
         chain: chain(doc, id),
-        sel: Selector::Whole,
+        sel: passage.map_or(Selector::Whole, |span| {
+            Selector::Passage(Span {
+                quads: Vec::new(),
+                ..span.clone()
+            })
+        }),
         doc: source.doc,
     };
     let mask = vec![Shape::Rect(frame)];
@@ -302,6 +318,7 @@ pub fn covered(doc: &Doc, id: GlyphID, shape: &Shape) -> bool {
             | Body::Raster(_)
             | Body::Reply(_)
             | Body::Turn(_)
+            | Body::Epub(_)
             | Body::Canvas
             | Body::Pdf(_)
             | Body::Page
@@ -339,6 +356,7 @@ fn moved(tree: &Tree, by: Point) -> Option<Tree> {
         | Body::Raster(_)
         | Body::Reply(_)
         | Body::Turn(_)
+        | Body::Epub(_)
         | Body::Canvas
         | Body::Pdf(_)
         | Body::Page
@@ -748,7 +766,8 @@ mod test {
             .first()
             .copied()
             .unwrap();
-        let entry = quote(&doc, mark, picture, &source(), true).unwrap();
+        let entry =
+            quote(&doc, (mark, None), picture, &source(), true).unwrap();
         let portal = held(&entry);
         assert_eq!(portal.form, Form::Passage);
         assert_eq!(portal.origin.path.chain, [GlyphID::page(0), mark]);
@@ -763,11 +782,43 @@ mod test {
         };
         let kept = entry.kids[0].kids[1].body.clone();
         assert_eq!(words(&kept), words(doc.body(mark).unwrap()));
-        let page = quote(&doc, GlyphID::page(0), picture, &source(), true);
+        let page = quote(
+            &doc,
+            (GlyphID::page(0), None),
+            picture,
+            &source(),
+            true,
+        );
         assert_eq!(
             page.unwrap().kids[0].kids.len(),
             1,
             "a page is only cited"
         );
+    }
+
+    #[test]
+    fn a_passage_is_quoted_from_the_book_that_has_it() {
+        let picture = Raster {
+            height: Sp(100),
+            width: Sp(900),
+            px: (9, 1),
+            png: Hash::of(b"png"),
+        };
+        let marked = marked();
+        let Some(Body::Highlight(highlight)) = marked.body(GlyphID(1)) else {
+            panic!()
+        };
+        let what = (GlyphID::ROOT, Some(&highlight.span));
+        let doc = Doc::new(Body::Canvas);
+        let entry = quote(&doc, what, picture, &source(), true).unwrap();
+        let Selector::Passage(span) = &held(&entry).origin.path.sel else {
+            panic!()
+        };
+        assert!(span.quads.is_empty(), "it sits nowhere");
+        assert_eq!(span.quote.exact, "marked");
+        let kept = &entry.kids[0].kids[1].body;
+        assert!(matches!(kept, Body::Highlight(kept) if kept.span == *span));
+        let whole = open::<Tree>(&seal(&entry)).unwrap();
+        assert_eq!(whole, entry);
     }
 }

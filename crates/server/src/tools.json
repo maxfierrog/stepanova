@@ -20,7 +20,7 @@
     },
     {
       "name": "search",
-      "description": "Searches the library's titles, replies and highlights; or, given doc, the pages of that one document.",
+      "description": "Searches the library's titles, replies and highlights; or, given doc, the text of that one document.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -40,7 +40,7 @@
     },
     {
       "name": "read",
-      "description": "Reads a document of the library, by page (a PDF) or turn (a session): its text, pictures of what is handwritten, and what it links to. Reads as much as fits, and says where to read on.",
+      "description": "Reads a document of the library, by page (a PDF), section (an EPUB) or turn (a session): its text, pictures of what is handwritten, and what it links to. Reads as much as fits, and says where to read on.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -50,7 +50,7 @@
           },
           "from": {
             "type": "integer",
-            "description": "The first page or turn, from 1."
+            "description": "The first page, section or turn, from 1."
           },
           "to": {
             "type": "integer",
@@ -108,7 +108,7 @@
     },
     {
       "name": "import",
-      "description": "Adds a PDF to the user's library, from an address or from a file in your folder. Only once the user has said yes to that document in this session.",
+      "description": "Adds a PDF or an EPUB to the user's library, from an address or from a file in your folder. Only once the user has said yes to that document in this session.",
       "inputSchema": {
         "type": "object",
         "properties": {

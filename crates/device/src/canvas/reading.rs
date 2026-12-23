@@ -1,6 +1,6 @@
 //! # Reading Module
 //!
-//! An open PDF as it is read: its rendered pages, its outline, and where
+//! An open book as it is read: its rendered pages, its outline, and where
 //! the person is in it, which decides how the view moves over the pages
 //! ([`Focus`]).
 
@@ -11,31 +11,34 @@ use stepanova_core::meta::Last;
 use crate::canvas::focus::Focus;
 use crate::canvas::layout::Layout;
 use crate::canvas::pages::Pages;
+use crate::canvas::place::Place;
 use crate::ports::Ports;
 use crate::reader::outline::Heading;
-use crate::reader::pdf::Book;
+use crate::reader::volume::Volume;
 use crate::ui::geom::Area;
 use crate::ui::viewport::Viewport;
 
 /* API STRUCTURES */
 
-/// The PDF being read.
+/// The book being read, and, in an EPUB, the person's `place`.
 pub(crate) struct Reading {
-    contents: Vec<Heading>,
-    pages: Pages,
-    focus: Focus,
+    pub(super) contents: Vec<Heading>,
+    pub(super) place: Place,
+    pub(super) pages: Pages,
+    pub(super) focus: Focus,
 }
 
 /* IMPLEMENTATIONS */
 
 impl Reading {
-    /// The PDF in `book`, its pages laid out in a column.
-    pub(crate) fn new(book: Book) -> Self {
-        let layout = Layout::column(&book.sizes());
+    /// The book `book`, its pages laid out in a column.
+    pub(crate) fn new(book: impl Into<Volume>) -> Self {
+        let book = book.into();
         Self {
             contents: book.outline(),
-            pages: Pages::new(book, layout),
+            place: Place::default(),
             focus: Focus::default(),
+            pages: Pages::of(book),
         }
     }
 
@@ -76,18 +79,25 @@ impl Reading {
 
     /// The view of the first page on a screen `wide` across.
     pub(crate) fn fit(&mut self, wide: i32) -> Viewport {
+        self.blank(wide);
         let (focus, layout) = self.focus_mut();
         focus.fit(layout, wide)
     }
 
     /// The view at `last`, a screen left before, on a screen `wide` across.
     pub(crate) fn resume(&mut self, last: Last, wide: i32) -> Viewport {
+        if self.unset() {
+            return self.later(last, wide);
+        }
         let (focus, layout) = self.focus_mut();
         focus.resume(layout, last, wide)
     }
 
     /// The view on a screen now `wide` across of what `view` showed.
     pub(crate) fn widen(&mut self, view: Viewport, wide: i32) -> Viewport {
+        if self.unset() {
+            return self.fit(wide);
+        }
         let (focus, layout) = self.focus_mut();
         focus.widen(layout, view, wide)
     }
@@ -135,6 +145,7 @@ mod test {
 
     use std::sync::mpsc::channel;
 
+    use crate::reader::pdf::Book;
     use crate::reader::pdf::Bytes;
     use crate::reader::pdf::test::document;
     use crate::reader::worker::Job;

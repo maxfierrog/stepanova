@@ -487,6 +487,14 @@ impl Note {
     /// The bounds of glyph `id` in document space, out of all that holds
     /// it; nothing for a glyph without any, or one that is not there.
     pub(crate) fn spot(&self, id: GlyphID) -> Option<geom::Rect> {
+        if let (true, Some(Body::Highlight(mark))) =
+            (self.flows(id), self.doc.body(id))
+        {
+            return self
+                .lines(&mark.span)
+                .into_iter()
+                .reduce(geom::Rect::join);
+        }
         let up = |at: &GlyphID| {
             (*at != GlyphID::ROOT)
                 .then(|| self.doc.up(*at))
@@ -820,7 +828,7 @@ impl Note {
 impl Note {
     /// Applies `edit` as one step of the history: the area to repaint;
     /// nothing if the note refuses it.
-    fn record(&mut self, edit: Edit) -> Option<Area> {
+    pub(super) fn record(&mut self, edit: Edit) -> Option<Area> {
         self.lift();
         let (area, inverse) = self.run(&edit)?;
         self.done.push(inverse);
@@ -1197,6 +1205,11 @@ impl Note {
                     .into_iter()
                     .chain(inner)
                     .collect()
+            },
+            Body::Highlight(mark) if self.flows(id) => {
+                let lines = self.lines(&mark.span);
+                let shape = Shape::along(&lines, mark.paint, view);
+                vec![(id, Layer::Ink(shape))]
             },
             body => Shape::glyph(body, &view.within(frame))
                 .map(|shape| (id, Layer::Ink(shape)))

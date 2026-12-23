@@ -26,6 +26,7 @@ use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
+use stepanova_core::path::Span;
 use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
@@ -52,6 +53,7 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
 
+use crate::canvas::preview::jacket;
 use crate::canvas::trail::Trace;
 use crate::os::input::Event;
 use crate::os::input::Sample;
@@ -64,8 +66,11 @@ use crate::os::wifi::Errand;
 use crate::os::wifi::Refusal;
 use crate::os::zone;
 use crate::overlay::editor::Rearrangement;
+use crate::reader::edition::Edition;
+use crate::reader::edition::Spec;
 use crate::reader::pdf::Book;
 use crate::reader::pdf::Bytes;
+use crate::reader::tome::Tome;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
 use crate::store::backup::Bond;
@@ -135,6 +140,9 @@ pub(crate) enum Report {
     /// The page worker rendered a page.
     #[from]
     Rendered(Done),
+    /// An EPUB was set.
+    #[from]
+    Set(Arc<Edition>),
     /// The server restored a document, or changed its entry, which is now
     /// this.
     Filed(DocID, Box<Meta>),
@@ -274,14 +282,24 @@ pub(crate) enum Outcome {
     Shelve(Option<(Area, Class)>),
 }
 
+/// What of a document to bring into view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// This region, in the space of the glyph it lies in, such as a page.
+    Region(GlyphID, Rect),
+    /// This run of its text.
+    Passage(Span),
+    /// All of this glyph.
+    Glyph(GlyphID),
+}
+
 /* API STRUCTURES */
 
 /// Where the reader can be: a document, the version of it on view, if not
-/// the working copy, and what to bring into view, if anything: a region, in
-/// the space of the glyph it lies in, such as a page, or all of a glyph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// the working copy, and what to bring into view, if anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Location {
-    pub(crate) region: Option<(GlyphID, Option<Rect>)>,
+    pub(crate) part: Option<Part>,
     pub(crate) version: Option<Hash>,
     pub(crate) doc: DocID,
 }
@@ -346,23 +364,22 @@ impl From<&Origin> for Location {
 
 impl From<&Path> for Location {
     /// Where `path` leads, in the working copy: to the region its shape
-    /// selects of its glyph, or to all of its glyph, unless that is the
-    /// whole document.
+    /// selects of its glyph, to the passage it selects, or to all of its
+    /// glyph, unless that is the whole document.
     fn from(path: &Path) -> Self {
         let leaf = path.chain.last().copied();
-        let region = match &path.sel {
+        let part = match &path.sel {
             Selector::Shape(shape) => {
                 let owner = leaf.unwrap_or(GlyphID::ROOT);
-                Some((owner, Some(shape.bounds())))
+                Some(Part::Region(owner, shape.bounds()))
             },
-            Selector::Whole | Selector::Unknown { .. } => {
-                leaf.map(|leaf| (leaf, None))
-            },
+            Selector::Passage(span) => Some(Part::Passage(span.clone())),
+            Selector::Whole | Selector::Unknown { .. } => leaf.map(Part::Glyph),
         };
         Self {
             doc: path.doc,
             version: None,
-            region,
+            part,
         }
     }
 }
@@ -371,7 +388,7 @@ impl From<DocID> for Location {
     fn from(doc: DocID) -> Self {
         Self {
             version: None,
-            region: None,
+            part: None,
             doc,
         }
     }
@@ -398,6 +415,23 @@ impl Ports {
     /// Asks the page worker to render `job`.
     pub(crate) fn render(&self, job: Job) {
         let _ = self.jobs.send(job);
+    }
+
+    /// Has `tome` set for `spec`, on a thread of its own. The app hears of
+    /// it once it is ([`Report::Set`]), unless something else is wanted of
+    /// the book by then. Its preview is drawn there too, to be there when
+    /// the book is left.
+    pub(crate) fn set(&self, tome: &Arc<Tome>, spec: Spec) {
+        let Some((reports, _)) = self.reports.clone() else {
+            return;
+        };
+        let tome = Arc::clone(tome);
+        thread::spawn(move || {
+            if let Some(edition) = tome.set(spec) {
+                let _ = reports.send(Arc::new(edition).into());
+            }
+            jacket(&tome);
+        });
     }
 
     /// Tells the screen `cmd`.
@@ -755,6 +789,12 @@ impl Ports {
     pub(crate) fn book(&self, media: Hash) -> Option<Book> {
         let bytes = Bytes::new(self.media(media)?);
         Book::open(bytes, media)
+    }
+
+    /// The stored EPUB `media`, opened, unless it is missing or unreadable.
+    pub(crate) fn tome(&self, media: Hash) -> Option<Arc<Tome>> {
+        let bytes = Bytes::new(self.media(media)?);
+        Tome::open(bytes, media)
     }
 
     /// Waits until the store has made everything durable, or gives up after

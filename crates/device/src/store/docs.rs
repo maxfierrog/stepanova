@@ -34,11 +34,9 @@ use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::digest::Print;
 use stepanova_core::edit::Edit;
-use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::Named;
-use stepanova_core::glyph::Pdf;
 use stepanova_core::glyph::Sourced;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
@@ -108,7 +106,7 @@ use crate::store::passcode::Passcode;
 /// tags, so their bytes decode unchanged (a converter that does nothing).
 /// The file holding the passcode.
 const PASSCODE: &str = "passcode";
-const READS: RangeInclusive<u32> = 1..=26;
+const READS: RangeInclusive<u32> = 1..=27;
 const ANSWER: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
@@ -441,17 +439,18 @@ impl Store {
         Meta { count, ..meta }
     }
 
-    /// Files the PDF in `bytes` as a new document with catalog entry `meta`,
-    /// and returns its id. The file is stored once, by its hash.
+    /// Files the book in `bytes`, whose root is `root`, as a new document
+    /// with catalog entry `meta`, and returns its id. The file is stored
+    /// once, by its hash.
     pub(crate) fn import(
         &mut self,
         bytes: &[u8],
         meta: &Meta,
+        root: Body,
     ) -> Result<DocID> {
-        let media = self.objects.put(bytes)?;
-        let arrange = Arrange::Column;
+        self.objects.put(bytes)?;
         let doc = fresh();
-        self.create(doc, meta, Body::Pdf(Pdf { media, arrange }))?;
+        self.create(doc, meta, root)?;
         Ok(doc)
     }
 
@@ -1388,6 +1387,8 @@ mod test {
 
     use std::thread::JoinHandle;
 
+    use stepanova_core::glyph::Arrange;
+    use stepanova_core::glyph::Pdf;
     use stepanova_core::wire::Address;
     use stepanova_core::wire::PROTOCOL;
 
@@ -1459,6 +1460,13 @@ mod test {
 
     fn meta() -> Meta {
         Meta::new("Note, 20 Dec 2026".into(), Stamp(1))
+    }
+
+    /// The root of the PDF in `bytes`.
+    fn pdf(bytes: &[u8]) -> Body {
+        let arrange = Arrange::Column;
+        let media = Hash::of(bytes);
+        Body::Pdf(Pdf { media, arrange })
     }
 
     /// What makes `doc`, a blank note.
@@ -2173,7 +2181,7 @@ mod test {
         let mut store = Store::open(dir.path()).unwrap();
         let file = b"%PDF-1.4 a big book";
         let doc = store
-            .import(file, &meta())
+            .import(file, &meta(), pdf(file))
             .unwrap();
         assert!(
             store.spare().unwrap().is_empty(),
@@ -2219,7 +2227,7 @@ mod test {
         let dir = tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
         let doc = store
-            .import(b"%PDF-1.4", &meta())
+            .import(b"%PDF-1.4", &meta(), pdf(b"%PDF-1.4"))
             .unwrap();
         acked(&mut store, doc);
         let server = stored(&store);
@@ -2261,7 +2269,7 @@ mod test {
         let dir = tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
         let doc = store
-            .import(b"%PDF-1.4", &meta())
+            .import(b"%PDF-1.4", &meta(), pdf(b"%PDF-1.4"))
             .unwrap();
         acked(&mut store, doc);
         store.unload(doc, None).unwrap();
@@ -2283,7 +2291,7 @@ mod test {
         let dir = tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
         let doc = store
-            .import(b"%PDF-1.4", &meta())
+            .import(b"%PDF-1.4", &meta(), pdf(b"%PDF-1.4"))
             .unwrap();
         acked(&mut store, doc);
         store.unload(doc, None).unwrap();
@@ -2317,7 +2325,7 @@ mod test {
         let (_dir, mut store, note) = noted();
         let file = b"%PDF-1.4 a big book";
         let book = store
-            .import(file, &meta())
+            .import(file, &meta(), pdf(file))
             .unwrap();
         acked(&mut store, book);
         let head = store.refs(book).unwrap().head;
@@ -2409,7 +2417,7 @@ mod test {
         let dir = tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
         let doc = store
-            .import(b"%PDF-1.4 bytes", &meta())
+            .import(b"%PDF-1.4 bytes", &meta(), pdf(b"%PDF-1.4 bytes"))
             .unwrap();
         drop(store);
         let mut store = Store::open(dir.path()).unwrap();

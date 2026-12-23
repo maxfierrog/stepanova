@@ -908,7 +908,8 @@ pub(crate) fn tab<I>(
 
 /// Page item: the current page over a short rule and the page count, in a
 /// tool item's width; numbers too wide for it spill a little into the
-/// panel's padding rather than be cut, which holds four digits.
+/// panel's padding rather than be cut, which holds four digits. Dashes
+/// while there are no pages yet.
 pub(crate) fn paging<I>(
     scene: &mut Scene<I>,
     id: I,
@@ -920,8 +921,12 @@ pub(crate) fn paging<I>(
 {
     let (x, y, _, _) = area.bounds().unwrap_or_default();
     let (x, width) = (x - SPILL, ITEM as i32 + 2 * SPILL);
+    let said = |n: usize| match total {
+        0 => "–".to_owned(),
+        _ => n.to_string(),
+    };
     let number = Look::label(
-        &current.to_string(),
+        &said(current),
         SMALL_STRONG,
         TEXT_PRIMARY,
         Align::Center,
@@ -934,7 +939,7 @@ pub(crate) fn paging<I>(
         rule,
     );
     let count = Look::label(
-        &total.to_string(),
+        &said(total),
         CAPTION,
         TEXT_SECONDARY,
         Align::Center,

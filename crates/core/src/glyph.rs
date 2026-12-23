@@ -35,6 +35,9 @@ use crate::codec::whole;
 use crate::edit::Edit;
 use crate::edit::Outcome;
 use crate::edit::Refusal;
+use crate::epub;
+use crate::epub::BOOK;
+use crate::epub::Epub;
 use crate::geom::LIMIT;
 use crate::geom::Place;
 use crate::geom::Point;
@@ -79,6 +82,8 @@ pub enum Body {
     Stroke(Stroke),
     /// The root of a PDF: its pages, as the file has them.
     Pdf(Pdf),
+    /// The root of an EPUB: its text, set as it says, and highlights of it.
+    Epub(Epub),
     /// The root of a handwritten note: an unbounded surface for strokes.
     Canvas,
     /// A PDF page, holding what is written on it in its own space.
@@ -336,7 +341,7 @@ impl Stroke {
 }
 
 impl Body {
-    /// The stored objects the glyph names: a PDF's file, an image, a
+    /// The stored objects the glyph names: a book's file, an image, a
     /// reply's figures, the version a linked portal stamps, kept as long as
     /// the link exists, the version a pending question was sent from,
     /// kept, and backed up, while it waits, or what an opaque glyph says it
@@ -360,6 +365,7 @@ impl Body {
                 .collect(),
             Body::Raster(raster) => vec![Named::File(raster.png)],
             Body::Pdf(pdf) => vec![Named::File(pdf.media)],
+            Body::Epub(epub) => vec![Named::File(epub.media)],
             Body::Opaque(opaque) => opaque.named.clone(),
             Body::Portal(_)
             | Body::Highlight(_)
@@ -376,6 +382,25 @@ impl Body {
         match self {
             Body::Portal(portal) => Some(portal),
             _ => None,
+        }
+    }
+
+    /// It in the frame of kinds added after the format froze, if it is one
+    /// of them.
+    fn framed(&self) -> Body {
+        match self {
+            Body::Epub(epub) => Body::Opaque(Box::new(epub.framed())),
+            body => body.clone(),
+        }
+    }
+
+    /// `body`, out of its frame if this build knows the kind framed.
+    fn known(body: Body) -> Result<Body> {
+        match body {
+            Body::Opaque(frame) if frame.kind == epub::KIND => {
+                Epub::read(&frame).map(Body::Epub)
+            },
+            body => Ok(body),
         }
     }
 }
@@ -564,6 +589,7 @@ impl Doc {
             | Body::Opaque(_)
             | Body::Reply(_)
             | Body::Turn(_)
+            | Body::Epub(_)
             | Body::Canvas
             | Body::Pdf(_)
             | Body::Page
@@ -815,10 +841,32 @@ impl Doc {
         Ok(Edit::Insert { parent, tree, at })
     }
 
+    /// Gives the root `body`, if it is an EPUB's, and that is the same book
+    /// set in another way. No other root ever changes.
+    fn reset(&mut self, body: &Body) -> Outcome<Edit> {
+        let refused = Refusal::Rejects(GlyphID::ROOT);
+        let node = self
+            .nodes
+            .get_mut(&GlyphID::ROOT)
+            .ok_or(refused.clone())?;
+        match (&node.body, body) {
+            (Body::Epub(from), Body::Epub(to)) if from.media == to.media => {
+                let body = mem::replace(&mut node.body, body.clone());
+                let id = GlyphID::ROOT;
+                Ok(Edit::Set { body, id })
+            },
+            _ => Err(refused),
+        }
+    }
+
     /// Gives glyph `id` `body`, of the kind it has, if its parent still
     /// takes it where it is and it still takes every kid it has. Refused for
-    /// the root and anything frozen.
+    /// anything frozen, and for the root but as [`reset`](Self::reset) has
+    /// it.
     fn set(&mut self, id: GlyphID, body: &Body) -> Outcome<Edit> {
+        if id == GlyphID::ROOT {
+            return self.reset(body);
+        }
         let node = self
             .nodes
             .get(&id)
@@ -831,7 +879,7 @@ impl Doc {
             },
             _ => true,
         };
-        if id == GlyphID::ROOT || !kind || !moves {
+        if !kind || !moves {
             return Err(Refusal::Rejects(id));
         }
         if self.frozen(id) {
@@ -981,14 +1029,15 @@ fn accepts(parent: &Body, at: usize, kid: &Body) -> bool {
         (Body::Canvas | Body::Page | Body::Snap, Body::Stroke(_)) => true,
         (Body::Snap, Body::Raster(_) | Body::Highlight(_)) => true,
         (Body::Page, Body::Highlight(_)) | (Body::Pdf(_), Body::Page) => true,
+        (Body::Epub(_), Body::Highlight(_)) => true,
         _ => false,
     }
 }
 
 /// Whether `body` belongs where `parent`, whose body is `host`, would hold
 /// it: a highlight covers some text, all of it on the page that holds it;
-/// or, on a reply, its plain text, with no boxes; or, in a snap, it is the
-/// words quoted, with none either.
+/// or, on a reply or in an EPUB, its plain text, with no boxes; or, in a
+/// snap, it is the words quoted, with none either.
 fn placed(body: &Body, (parent, host): (GlyphID, &Body)) -> bool {
     let Body::Highlight(highlight) = body else {
         return true;
@@ -997,6 +1046,9 @@ fn placed(body: &Body, (parent, host): (GlyphID, &Body)) -> bool {
     if matches!(host, Body::Turn(turn) if matches!(**turn, Turn::Reply { .. }))
     {
         return quads.is_empty() && highlight.span.extractor == PLAIN;
+    }
+    if matches!(host, Body::Epub(_)) {
+        return quads.is_empty() && highlight.span.extractor.engine == BOOK;
     }
     if *host == Body::Snap {
         return quads.is_empty();
@@ -1105,7 +1157,7 @@ tagged!(Body {
     9 => Turn(turn),
     10 => Reply(reply),
     11 => Opaque(opaque),
-} ext);
+} (framed, known) { Epub } ext);
 
 tagged!(Arrange { 0 => Column, 1 => Row, 2 => Spreads });
 

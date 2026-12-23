@@ -79,6 +79,11 @@ impl Default for Focus {
 }
 
 impl Focus {
+    /// How wide the screen it is read on is.
+    pub(crate) fn wide(&self) -> i32 {
+        self.wide
+    }
+
     /// The view of the first frame on a screen `wide` across: as wide as
     /// that, from the top.
     pub(crate) fn fit(&mut self, layout: &Layout, wide: i32) -> Viewport {

@@ -1,9 +1,10 @@
 //! # Import Module
 //!
-//! PDFs filed into the library on the server's own computer, each as a new
-//! document: by its owner, titled by its file name, or by the agent.
-//! Devices pull them as they pull what another device wrote, so a server
-//! running meanwhile need not be told.
+//! PDFs and EPUBs filed into the library on the server's own computer, each
+//! as a new document: by its owner, a PDF titled by its file name and an
+//! EPUB as it titles itself, or by the agent. Devices pull them as they pull
+//! what another device wrote, so a server running meanwhile need not be
+//! told; who wrote a book they read in its file, as they count its words.
 
 use std::fs;
 use std::path::Path;
@@ -14,6 +15,8 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use stepanova_core::codec::seal;
+use stepanova_core::epub;
+use stepanova_core::epub::Setting;
 use stepanova_core::glyph::Arrange;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -27,6 +30,8 @@ use stepanova_core::objects::identity;
 use stepanova_core::objects::random;
 use stepanova_core::version::Head;
 use stepanova_core::version::Stamp;
+use stepanova_epub::book::Epub;
+use stepanova_epub::book::Fault;
 
 use crate::db::Db;
 
@@ -36,39 +41,54 @@ use crate::db::Db;
 const MAGIC: &[u8] = b"%PDF-";
 const LEAD: usize = 1024;
 
+/* TYPE ALIASES */
+
+/// A document filed: its identity, its title, and who wrote it, if its file
+/// says.
+pub type Filed = (DocID, String, Option<String>);
+
+/// What a file is: the root of the document it becomes, given the hash it is
+/// stored under, and its title and author, if it says.
+type Read = (fn(Hash) -> Body, Option<String>, Option<String>);
+
 /* IMPLEMENTATIONS */
 
-/// Files the PDF at `path` into the library kept in `dir`, whether a server
-/// is running on it or not: the document it is from now on, and its title.
-pub fn import(dir: &Path, path: &Path) -> Result<(DocID, String)> {
+/// Files the PDF or EPUB at `path` into the library kept in `dir`, whether a
+/// server is running on it or not.
+pub fn import(dir: &Path, path: &Path) -> Result<Filed> {
     let mut db = Db::held(dir)?;
     let bytes = fs::read(path)
         .with_context(|| format!("Cannot read {}", path.display()))?;
-    if !printed(&bytes) {
-        bail!("{} is not a PDF.", path.display());
-    }
-    let title = path
-        .file_stem()
-        .map_or("Untitled".into(), |stem| {
-            stem.to_string_lossy().into_owned()
-        });
+    let (_, title, author) = match read(&bytes) {
+        Err(Fault::Foreign) => {
+            bail!("{} is neither a PDF nor an EPUB.", path.display())
+        },
+        Err(fault) => bail!("{} cannot be read: {fault}.", path.display()),
+        Ok(read) => read,
+    };
+    let title = title.unwrap_or_else(|| {
+        path.file_stem()
+            .map_or("Untitled".into(), |stem| {
+                stem.to_string_lossy().into_owned()
+            })
+    });
     let objects = Objects::beside(&dir.join("objects"));
     let device = identity(&dir.join("id"))?;
     let (doc, _) = file(&mut db, (&objects, device), &bytes, &title)?;
-    Ok((doc, title))
+    Ok((doc, title, author))
 }
 
-/// Files the PDF in `bytes` as a new document titled `title`, in `db` and
-/// `objects`, as written by `device`: the document, and its head.
+/// Files the PDF or EPUB in `bytes` as a new document titled `title`, in
+/// `db` and `objects`, as written by `device`: the document, and its head.
 pub(crate) fn file(
     db: &mut Db,
     (objects, device): (&Objects, DeviceID),
     bytes: &[u8],
     title: &str,
 ) -> Result<(DocID, Hash)> {
+    let (root, ..) = read(bytes)?;
     let media = objects.put(bytes)?;
-    let arrange = Arrange::Column;
-    let content = Doc::new(Body::Pdf(Pdf { media, arrange }));
+    let content = Doc::new(root(media));
     let head = Head {
         tree: objects.put(&seal(&content.tree()))?,
         next: content.next(),
@@ -84,13 +104,35 @@ pub(crate) fn file(
 }
 
 /// Whether `bytes` start as a PDF does.
-pub(crate) fn printed(bytes: &[u8]) -> bool {
+fn printed(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(LEAD)]
         .windows(MAGIC.len())
         .any(|window| window == MAGIC)
 }
 
 /* Utilities for import */
+
+/// What the file holding `bytes` is, or why it is nothing to read.
+pub(crate) fn read(bytes: &[u8]) -> Result<Read, Fault> {
+    if printed(bytes) {
+        return Ok((pdf, None, None));
+    }
+    let book = Epub::open(bytes)?;
+    let owned = |said: Option<&str>| said.map(str::to_owned);
+    Ok((epub, owned(book.title()), owned(book.author())))
+}
+
+/// The root of the PDF stored as `media`.
+fn pdf(media: Hash) -> Body {
+    let arrange = Arrange::Column;
+    Body::Pdf(Pdf { media, arrange })
+}
+
+/// The root of the EPUB stored as `media`.
+fn epub(media: Hash) -> Body {
+    let setting = Setting::default();
+    Body::Epub(epub::Epub { media, setting })
+}
 
 /// The time now, as documents record it: milliseconds since the epoch.
 fn stamp() -> Stamp {
@@ -108,11 +150,11 @@ mod test {
 
     use stepanova_core::codec::open;
     use stepanova_core::glyph::GlyphID;
-    use stepanova_core::hash::Hash;
     use stepanova_core::version;
     use stepanova_core::wire::Item;
     use stepanova_core::wire::Request;
     use stepanova_core::wire::Response;
+    use stepanova_epub::pack::book;
     use tempfile::tempdir;
 
     use crate::Service;
@@ -124,7 +166,7 @@ mod test {
         let file = dir.path().join("On Rivers.pdf");
         let bytes = b"\n%PDF-1.7 the rest";
         fs::write(&file, bytes).unwrap();
-        let (doc, title) = import(dir.path(), &file).unwrap();
+        let (doc, title, _) = import(dir.path(), &file).unwrap();
         assert_eq!(title, "On Rivers");
         let feed = service.handle(Request::Feed(0, false));
         let Response::Feed { items, .. } = feed else {
@@ -145,12 +187,51 @@ mod test {
         };
         assert_eq!(pdf.media, Hash::of(bytes));
         assert_eq!(service.get(pdf.media).unwrap(), bytes);
-        let (again, _) = import(dir.path(), &file).unwrap();
+        let (again, ..) = import(dir.path(), &file).unwrap();
         assert_ne!(again, doc, "a document of its own each time");
     }
 
     #[test]
-    fn what_is_no_pdf_or_has_no_library_is_refused() {
+    fn an_epub_is_filed_as_it_titles_itself_and_kept_whole() {
+        let dir = tempdir().unwrap();
+        let service = Arc::new(Service::open(dir.path()).unwrap());
+        let file = dir
+            .path()
+            .join("pg1998-images.epub");
+        let named = ("On Rivers &amp; Seas", "A. Writer");
+        let bytes = book(named, &["<p>Water.</p>"], &[]);
+        fs::write(&file, &bytes).unwrap();
+        let (_, title, author) = import(dir.path(), &file).unwrap();
+        assert_eq!(title, "On Rivers & Seas");
+        assert_eq!(author.as_deref(), Some("A. Writer"));
+        let feed = service.handle(Request::Feed(0, false));
+        let Response::Feed { items, .. } = feed else {
+            panic!("{feed:?}");
+        };
+        let Item::Head { head, .. } = items.0[0] else {
+            panic!("{items:?}");
+        };
+        let objects = Objects::beside(&dir.path().join("objects"));
+        let content = version::doc(&objects, &head).unwrap();
+        let Some(Body::Epub(epub)) = content.body(GlyphID::ROOT) else {
+            panic!("no book");
+        };
+        assert_eq!(service.get(epub.media).unwrap(), bytes);
+        fs::write(&file, book(("", ""), &["<p>Water.</p>"], &[])).unwrap();
+        let (_, title, author) = import(dir.path(), &file).unwrap();
+        assert_eq!((title.as_str(), author), ("pg1998-images", None));
+        fs::write(&file, book(named, &[], &[])).unwrap();
+        let broken = import(dir.path(), &file).unwrap_err();
+        assert!(
+            broken
+                .to_string()
+                .contains("damaged"),
+            "{broken}"
+        );
+    }
+
+    #[test]
+    fn what_is_no_book_or_has_no_library_is_refused() {
         let dir = tempdir().unwrap();
         let file = dir.path().join("Book.epub");
         fs::write(&file, b"PK a book").unwrap();
@@ -165,7 +246,7 @@ mod test {
         assert!(
             refused
                 .to_string()
-                .contains("not a PDF"),
+                .contains("neither a PDF nor an EPUB"),
             "{refused}"
         );
         assert!(import(dir.path(), &dir.path().join("none.pdf")).is_err());

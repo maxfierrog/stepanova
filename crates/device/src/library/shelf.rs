@@ -1158,7 +1158,7 @@ impl Shelf {
         });
         let meta = self.catalog.get(doc)?;
         let about = About {
-            facts: about::facts(meta).to_vec(),
+            facts: about::facts(meta),
             title: meta.title.clone(),
         };
         let middle = Area::sized(size.0 / 2, size.1 / 3, 1, 1);

@@ -1,6 +1,6 @@
 //! # Pages Module
 //!
-//! A PDF's pages as the reader shows them: the part of each page within half
+//! A book's pages as the reader shows them: the part of each page within half
 //! a screen of the view, asked of the worker at the view's zoom and kept
 //! while near, painted on the ground between and around the pages. A page
 //! up to two screens' worth of pixels is rendered whole, so turning to a
@@ -22,8 +22,8 @@ use std::sync::Arc;
 use crate::canvas::layout::Layout;
 use crate::ports::Ports;
 use crate::reader::pdf::Bitmap;
-use crate::reader::pdf::Book;
 use crate::reader::text::Layer;
+use crate::reader::volume::Volume;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
 use crate::ui::geom::Area;
@@ -40,15 +40,15 @@ const SLACK: f32 = 0.125;
 
 /* API STRUCTURES */
 
-/// The rendered pages of the open PDF.
+/// The rendered pages of the open book.
 pub(crate) struct Pages {
     rasters: HashMap<usize, Bitmap>,
     texts: HashMap<usize, Layer>,
     asked: HashMap<usize, Request>,
     layout: Arc<Layout>,
-    media: Hash,
+    book: Volume,
     zoom: u32,
-    book: Book,
+    key: Hash,
 }
 
 /* STRUCTURES */
@@ -66,12 +66,12 @@ struct Request {
 
 impl Pages {
     /// The pages of `book`, placed by `layout`, none rendered yet.
-    pub(crate) fn new(book: Book, layout: Layout) -> Self {
+    pub(crate) fn new(book: Volume, layout: Layout) -> Self {
         Self {
             rasters: HashMap::new(),
             texts: HashMap::new(),
             asked: HashMap::new(),
-            media: book.media(),
+            key: book.source().key(),
             zoom: 0,
             layout: Arc::new(layout),
             book,
@@ -132,7 +132,7 @@ impl Pages {
     /// older one arriving first does not make the page be asked again.
     /// Returns whether it was taken.
     pub(crate) fn accept(&mut self, done: Done) -> bool {
-        if done.media != self.media || done.zoom != self.zoom {
+        if done.key != self.key || done.zoom != self.zoom {
             return false;
         }
         let r = &done.raster;
@@ -248,6 +248,7 @@ impl Pages {
         layer
             .spans(number, hit)
             .into_iter()
+            .filter_map(|span| book.marked(page, span))
             .map(|span| (page, Highlight { span, paint }))
             .collect()
     }
@@ -262,8 +263,8 @@ impl Pages {
         Arc::clone(&self.layout)
     }
 
-    /// The PDF.
-    pub(crate) fn book(&self) -> &Book {
+    /// The book.
+    pub(crate) fn book(&self) -> &Volume {
         &self.book
     }
 
@@ -408,8 +409,7 @@ impl Pages {
             window: (wx, wy, wx1 - wx + 1, wy1 - wy + 1),
             scale: view.density(),
             shift,
-            bytes: self.book.bytes(),
-            media: self.media,
+            source: self.book.source(),
             zoom: self.zoom,
             page,
         });
@@ -439,6 +439,8 @@ impl Pages {
 mod test {
     use super::*;
 
+    use crate::reader::pdf::Book;
+
     use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
 
@@ -458,7 +460,7 @@ mod test {
         let layout = Layout::column(&book.sizes());
         let (jobs, queue) = channel();
         let ports = Ports::new(channel().0, channel().0, jobs);
-        (Pages::new(book, layout), ports, queue)
+        (Pages::new(book.into(), layout), ports, queue)
     }
 
     /// A Letter page at fit width on a Paper Pro.

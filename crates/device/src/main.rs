@@ -22,7 +22,9 @@ mod canvas {
     pub(crate) mod pages;
     pub(crate) mod paper;
     pub(crate) mod panels;
+    mod passage;
     mod pick;
+    mod place;
     pub(crate) mod preview;
     mod quote;
     pub(crate) mod reading;
@@ -79,11 +81,19 @@ mod overlay {
     pub(crate) mod asleep;
     pub(crate) mod awaited;
     pub(crate) mod lock;
+    pub(crate) mod typography;
 }
 mod reader {
+    mod breaks;
+    mod compose;
+    pub(crate) mod edition;
     pub(crate) mod outline;
     pub(crate) mod pdf;
+    pub(crate) mod plate;
+    pub(crate) mod setting;
     pub(crate) mod text;
+    pub(crate) mod tome;
+    pub(crate) mod volume;
     pub(crate) mod worker;
 }
 mod settings {

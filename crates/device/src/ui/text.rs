@@ -24,7 +24,6 @@ use skrifa::font::glyph::outline::PathSink;
 use tiny_skia::Path;
 use tiny_skia::PathBuilder;
 
-use std::iter;
 use std::sync::OnceLock;
 
 /* CONSTANTS */
@@ -68,6 +67,12 @@ pub(crate) struct Line {
     pub(crate) width: f32,
 }
 
+/// A face at one size and weight, at hand to set any number of lines in.
+pub(crate) struct Sort {
+    fonts: Vec<(Face, Font)>,
+    size: f32,
+}
+
 /* STRUCTURES */
 
 struct Sink {
@@ -85,54 +90,92 @@ impl Line {
 
     /// Shapes `text` in `face` at `size` pixels per em and weight
     /// `weight`, the characters `face` lacks in the first face after it
-    /// that has them (see [`Face::runs`]).
+    /// that has them (see [`Sort::runs`]).
     pub(crate) fn set(face: Face, text: &str, size: f32, weight: f32) -> Line {
-        let font = face.instance(size, weight);
-        let scale = size / f32::from(font.units_per_em());
-        let (ascent, descent) = extent(&font);
-        let mut sink = Sink {
-            builder: PathBuilder::new(),
-            x: 0.0,
-        };
-        face.runs(text)
-            .into_iter()
-            .for_each(|(run, by)| match by == face {
-                false => {
-                    let font = by.instance(size, weight);
-                    draw((by, &font), run, size, &mut sink);
-                },
-                true => draw((by, &font), run, size, &mut sink),
-            });
-        Line {
-            path: sink.builder.finish(),
-            descent: descent * scale,
-            ascent: ascent * scale,
-            width: sink.x,
-        }
+        Sort::new(face, size, weight).line(text)
     }
-}
 
-impl Line {
     /// How wide `text` is in `face` at `size` pixels per em and weight
-    /// `weight`, as [`Line::set`] sets it, without drawing it: the
-    /// advances of its glyphs alone, each run in the face that sets it.
+    /// `weight`, as [`Line::set`] sets it, without drawing it.
     pub(crate) fn measure(
         face: Face,
         text: &str,
         size: f32,
         weight: f32,
     ) -> f32 {
-        face.runs(text)
+        Sort::new(face, size, weight).width(text)
+    }
+}
+
+impl Sort {
+    /// `face` at `size` pixels per em and weight `weight`, with the faces
+    /// that set what it lacks.
+    pub(crate) fn new(face: Face, size: f32, weight: f32) -> Self {
+        let fonts = face
+            .chain()
             .into_iter()
-            .map(|(run, by)| {
-                let font = by.instance(size, weight);
-                let scale = size / f32::from(font.units_per_em());
-                glyphs((by, &font), run)
-                    .iter()
-                    .map(|(_, advance)| *advance as f32 * scale)
-                    .sum::<f32>()
-            })
+            .map(|face| (face, face.instance(size, weight)))
+            .collect();
+        Self { fonts, size }
+    }
+
+    /// Shapes `text`.
+    pub(crate) fn line(&self, text: &str) -> Line {
+        let mut sink = Sink {
+            builder: PathBuilder::new(),
+            x: 0.0,
+        };
+        self.runs(text)
+            .into_iter()
+            .for_each(|(run, by)| draw(by, run, self.size, &mut sink));
+        let (ascent, descent) = match self.fonts.first() {
+            Some((_, font)) => {
+                let (up, down) = extent(font);
+                (up * self.scale(font), down * self.scale(font))
+            },
+            None => (0.0, 0.0),
+        };
+        Line {
+            path: sink.builder.finish(),
+            width: sink.x,
+            descent,
+            ascent,
+        }
+    }
+
+    /// How wide `text` is, as [`Sort::line`] sets it, without drawing it:
+    /// the advances of its glyphs alone, each run in the face that sets it.
+    pub(crate) fn width(&self, text: &str) -> f32 {
+        self.advances(text)
+            .iter()
+            .map(|(_, advance)| advance)
             .sum()
+    }
+
+    /// Where each character of `text` starts, across, and last, where they
+    /// end. Those set as one, such as those of a ligature, share its width.
+    pub(crate) fn edges(&self, text: &str) -> Vec<f32> {
+        let advances = self.advances(text);
+        let ends = advances
+            .iter()
+            .skip(1)
+            .map(|(at, _)| *at)
+            .chain([text.len()]);
+        let mut edges = Vec::new();
+        let end =
+            advances
+                .iter()
+                .zip(ends)
+                .fold(0.0, |x, ((at, wide), end)| {
+                    let count = text
+                        .get(*at..end)
+                        .map_or(0, |held| held.chars().count());
+                    let part = wide / count.max(1) as f32;
+                    edges.extend((0..count).map(|n| x + part * n as f32));
+                    x + wide
+                });
+        edges.push(end);
+        edges
     }
 }
 
@@ -171,9 +214,79 @@ impl PathSink for Sink {
     }
 }
 
-/* Utilities for Line */
+/* Utilities for Sort */
+
+impl Sort {
+    /// Pixels per unit of `font`'s own.
+    fn scale(&self, font: &Font) -> f32 {
+        self.size / f32::from(font.units_per_em())
+    }
+
+    /// How far each cluster of `text` moves the pen, and the byte it
+    /// starts at.
+    fn advances(&self, text: &str) -> Vec<(usize, f32)> {
+        let mut start = 0;
+        let mut all: Vec<(usize, f32)> = Vec::new();
+        self.runs(text)
+            .into_iter()
+            .for_each(|(run, by)| {
+                let scale = self.scale(&by.1);
+                glyphs(by, run)
+                    .into_iter()
+                    .for_each(|(_, advance, at)| {
+                        let (at, wide) = (start + at, advance as f32 * scale);
+                        match all.last_mut() {
+                            Some((last, sum)) if *last == at => *sum += wide,
+                            _ => all.push((at, wide)),
+                        }
+                    });
+                start += run.len();
+            });
+        all
+    }
+
+    /// `text` in runs, each with the face that sets it: the sort's own,
+    /// where it has the characters; else the first after it that has them,
+    /// Inter then Noto Sans Math; else its own, which draws its box.
+    fn runs<'a>(&self, text: &'a str) -> Vec<(&'a str, &(Face, Font))> {
+        let maps: Vec<_> = self
+            .fonts
+            .iter()
+            .map(|(_, font)| font.charmap())
+            .collect();
+        let by = |ch: char| {
+            maps.iter()
+                .position(|map| map.map_unicode(ch).is_some())
+                .unwrap_or(0)
+        };
+        let marks: Vec<(usize, usize, usize)> = text
+            .char_indices()
+            .map(|(at, ch)| (at, at + ch.len_utf8(), by(ch)))
+            .collect();
+        marks
+            .chunk_by(|a, b| a.2 == b.2)
+            .filter_map(|run| {
+                let ((from, _, n), (_, to, _)) = (run.first()?, run.last()?);
+                Some((&text[*from..*to], self.fonts.get(*n)?))
+            })
+            .collect()
+    }
+}
+
+/* Utilities for Face */
 
 impl Face {
+    /// This face, then those that set what it lacks, in order.
+    fn chain(self) -> Vec<Face> {
+        match self {
+            Face::Italic | Face::Serif | Face::Mono => {
+                vec![self, Face::Inter, Face::Math]
+            },
+            Face::Inter | Face::Exact => vec![self, Face::Math],
+            Face::Math => vec![self],
+        }
+    }
+
     /// The face at `size` pixels per em and weight `weight`: Literata's
     /// optical size follows the size.
     fn instance(self, size: f32, weight: f32) -> Font {
@@ -187,39 +300,6 @@ impl Face {
             .instance_builder()
             .variations(axes)
             .build()
-    }
-
-    /// `text` in runs, each with the face that sets it: this face, where
-    /// it has the characters; else the first after it that has them,
-    /// Inter then Noto Sans Math; else this face, which draws its box.
-    fn runs(self, text: &str) -> Vec<(&str, Face)> {
-        let after: &[Face] = match self {
-            Face::Italic | Face::Serif | Face::Mono => {
-                &[Face::Inter, Face::Math]
-            },
-            Face::Inter | Face::Exact => &[Face::Math],
-            Face::Math => &[],
-        };
-        let maps: Vec<(Face, _)> = iter::once(self)
-            .chain(after.iter().copied())
-            .map(|face| (face, face.font().charmap()))
-            .collect();
-        let by = |ch: char| {
-            maps.iter()
-                .find(|(_, map)| map.map_unicode(ch).is_some())
-                .map_or(self, |(face, _)| *face)
-        };
-        let marks: Vec<(usize, usize, Face)> = text
-            .char_indices()
-            .map(|(at, ch)| (at, at + ch.len_utf8(), by(ch)))
-            .collect();
-        marks
-            .chunk_by(|a, b| a.2 == b.2)
-            .filter_map(|run| {
-                let ((from, _, face), (_, to, _)) = (run.first()?, run.last()?);
-                Some((&text[*from..*to], *face))
-            })
-            .collect()
     }
 
     fn font(self) -> &'static Font {
@@ -239,15 +319,15 @@ impl Face {
     }
 }
 
-/// Shapes `text` in `font`, a face's, at `size` pixels per em, drawing its
-/// outlines into `sink` from where its pen stands, and moving the pen past
-/// them.
-fn draw((face, font): (Face, &Font), text: &str, size: f32, sink: &mut Sink) {
-    let scale = size / f32::from(font.units_per_em());
-    let scaler = ScalerFont::unhinted(font.clone(), Some(size));
-    glyphs((face, font), text)
+/// Shapes `text` in the face `by`, with its font, at `size` pixels per em,
+/// drawing its outlines into `sink` from where its pen stands, and moving the
+/// pen past them.
+fn draw(by: &(Face, Font), text: &str, size: f32, sink: &mut Sink) {
+    let scale = size / f32::from(by.1.units_per_em());
+    let scaler = ScalerFont::unhinted(by.1.clone(), Some(size));
+    glyphs(by, text)
         .into_iter()
-        .for_each(|(glyph, advance)| {
+        .for_each(|(glyph, advance, _)| {
             if let Some(outline) = scaler.outline(glyph) {
                 let _ = outline.draw(DrawMemory::Scratch, &mut *sink);
             }
@@ -255,7 +335,12 @@ fn draw((face, font): (Face, &Font), text: &str, size: f32, sink: &mut Sink) {
         });
 }
 
-fn glyphs((face, font): (Face, &Font), text: &str) -> Vec<(GlyphId, i32)> {
+/// The glyphs `text` is set with in a face, each with how far it moves the
+/// pen, in the font's units, and the byte of `text` it starts from.
+fn glyphs(
+    (face, font): &(Face, Font),
+    text: &str,
+) -> Vec<(GlyphId, i32, usize)> {
     let shaper = ShaperFont::new(font);
     let mut buffer = Buffer::new();
     buffer.push_str(text);
@@ -275,7 +360,10 @@ fn glyphs((face, font): (Face, &Font), text: &str) -> Vec<(GlyphId, i32)> {
         .glyph_infos()
         .iter()
         .zip(buffer.glyph_positions())
-        .map(|(info, pos)| (GlyphId::new(info.glyph_id), pos.x_advance))
+        .map(|(info, pos)| {
+            let glyph = GlyphId::new(info.glyph_id);
+            (glyph, pos.x_advance, info.cluster as usize)
+        })
         .collect()
 }
 
@@ -292,6 +380,26 @@ fn extent(font: &Font) -> (f32, f32) {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// The runs `text` is set in from `face`.
+    fn runs(face: Face, text: &str) -> Vec<(&str, Face)> {
+        Sort::new(face, 30.0, 400.0)
+            .runs(text)
+            .into_iter()
+            .map(|(run, (face, _))| (run, *face))
+            .collect()
+    }
+
+    #[test]
+    fn edges_part_a_line_into_its_characters() {
+        let sort = Sort::new(Face::Serif, 30.0, 400.0);
+        let edges = sort.edges("office ⇒ A");
+        assert_eq!(edges.len(), 11, "one a character, and the end");
+        assert!(edges.is_sorted() && edges[0] == 0.0);
+        let width = sort.width("office ⇒ A");
+        assert!((edges[10] - width).abs() < 0.01);
+        assert_eq!(sort.edges(""), [0.0]);
+    }
 
     #[test]
     fn shapes_digits_with_inter_metrics() {
@@ -359,24 +467,27 @@ mod test {
             (mixed - parts).abs() < 0.5,
             "{mixed} against {parts}"
         );
-        assert_eq!(Face::Serif.runs("a⇒b").len(), 3);
-        assert_eq!(Face::Inter.runs("a⇒b").len(), 1);
+        assert_eq!(runs(Face::Serif, "a⇒b").len(), 3);
+        assert_eq!(runs(Face::Inter, "a⇒b").len(), 1);
     }
 
     #[test]
     fn what_neither_reading_face_has_noto_sans_math_sets() {
         let symbols = "∈∀∃ℝℕ";
-        let runs = Face::Serif.runs(symbols);
-        assert_eq!(runs, [(symbols, Face::Math)]);
-        assert_eq!(Face::Inter.runs(symbols), [(symbols, Face::Math)]);
-        let said = Face::Italic.runs("x ∈ A");
+        let set = runs(Face::Serif, symbols);
+        assert_eq!(set, [(symbols, Face::Math)]);
+        assert_eq!(
+            runs(Face::Inter, symbols),
+            [(symbols, Face::Math)]
+        );
+        let said = runs(Face::Italic, "x ∈ A");
         let faces: Vec<Face> = said
             .iter()
             .map(|(_, face)| *face)
             .collect();
         assert_eq!(faces, [Face::Italic, Face::Math, Face::Italic]);
         let boxed = "中";
-        assert_eq!(Face::Serif.runs(boxed), [(boxed, Face::Serif)]);
+        assert_eq!(runs(Face::Serif, boxed), [(boxed, Face::Serif)]);
         let line = Line::set(Face::Serif, symbols, 30.0, 400.0);
         assert!(line.path.is_some() && line.width > 5.0 * 10.0);
     }

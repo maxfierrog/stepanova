@@ -1,9 +1,10 @@
 //! # Shelf Module
 //!
 //! The library as the agent explores it. A document is read by pages if it
-//! is a PDF, by turns if it is a session, and whole if it is a note: as
-//! text where it has some, and as pictures where it is written by hand,
-//! with what is written over a page drawn on it. What a document links to
+//! is a PDF, by sections if it is an EPUB, by turns if it is a session, and
+//! whole if it is a note: as text where it has some, and as pictures where
+//! it is written by hand, with what is written over a page drawn on it, and
+//! what is highlighted in an EPUB told. What a document links to
 //! is told by title, id and place, and followed in turn as deep as asked,
 //! each document once. A question's own links come with it, each with the
 //! text around what it quotes. What the server does not hold is said to be
@@ -23,6 +24,9 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Root;
+use stepanova_core::path::Path;
+use stepanova_core::path::Selector;
+use stepanova_core::path::Span;
 use stepanova_core::portal::Portal;
 use stepanova_core::session::Turn;
 use stepanova_core::version;
@@ -35,11 +39,11 @@ use crate::agent::marks;
 use crate::agent::said;
 use crate::agent::snapped;
 use crate::agent::words;
-use crate::book::Book;
 use crate::ink::Mark;
 use crate::ink::pictures;
 use crate::locked;
 use crate::reply::SCHEME;
+use crate::tome::Tome;
 
 /* CONSTANTS */
 
@@ -85,7 +89,7 @@ enum Standing {
 pub(crate) struct Volume {
     pub(crate) title: String,
     pub(crate) id: DocID,
-    book: Option<Arc<Book>>,
+    book: Option<Arc<Tome>>,
     doc: Doc,
 }
 
@@ -114,6 +118,7 @@ impl Volume {
     fn unit(&self) -> &'static str {
         match self.doc.body(GlyphID::ROOT) {
             Some(Body::Session(_)) => "turn",
+            Some(Body::Epub(_)) => "section",
             Some(Body::Pdf(_)) => "page",
             _ => "part",
         }
@@ -166,10 +171,31 @@ impl Volume {
         }
     }
 
-    /// Which part, from 0, holds the glyph `chain` leads to, if the
-    /// document has parts.
-    fn holds(&self, chain: &[GlyphID]) -> Option<usize> {
-        let first = chain.first()?;
+    /// The run of text `path` leads to, if it is one of an EPUB.
+    fn span<'a>(&'a self, path: &'a Path) -> Option<&'a Span> {
+        let kid = path.chain.first();
+        match (&path.sel, kid.and_then(|kid| self.doc.body(*kid))) {
+            (Selector::Passage(span), _) => Some(span),
+            (_, Some(Body::Highlight(mark))) => Some(&mark.span),
+            _ => None,
+        }
+    }
+
+    /// The part of an EPUB, from 0, what `path` leads to starts in, and the
+    /// byte of its text the paragraph does, if its file is open.
+    fn starts(&self, path: &Path) -> Option<(usize, usize)> {
+        self.book
+            .as_ref()?
+            .holds(self.span(path)?)
+    }
+
+    /// Which part, from 0, holds what `path` leads to, if the document has
+    /// parts.
+    fn holds(&self, path: &Path) -> Option<usize> {
+        if self.unit() == "section" {
+            return self.starts(path).map(|(n, _)| n);
+        }
+        let first = path.chain.first()?;
         match self.unit() {
             "turn" => self
                 .doc
@@ -235,6 +261,49 @@ impl Volume {
         ties(&self.doc, self.doc.kids(id), 0)
     }
 
+    /// The words highlighted in part `n`, from 0, of an EPUB, whose
+    /// highlights no picture shows, each on a line under a heading.
+    fn lit(&self, n: usize) -> String {
+        let Some(book) = self
+            .book
+            .as_ref()
+            .filter(|_| self.unit() == "section")
+        else {
+            return String::new();
+        };
+        let lines: String = self
+            .doc
+            .kids(GlyphID::ROOT)
+            .iter()
+            .filter_map(|kid| match self.doc.body(*kid)? {
+                Body::Highlight(mark) => Some(&mark.span),
+                _ => None,
+            })
+            .filter(|span| {
+                book.holds(span)
+                    .is_some_and(|at| at.0 == n)
+            })
+            .take(LINKS)
+            .map(|span| format!("\n- \"{}\"", span.quote.exact))
+            .collect();
+        match lines.is_empty() {
+            false => format!("\nHighlighted here by the user:{lines}"),
+            true => lines,
+        }
+    }
+
+    /// The headings of an EPUB, each with the section it starts, on lines
+    /// under a heading, if it has any.
+    fn contents(&self) -> Option<String> {
+        let heads = self.book.as_ref()?.contents();
+        let lines: String = heads
+            .iter()
+            .map(|(n, heading)| format!("\n- section {}: {heading}", n + 1))
+            .collect();
+        let lines = clipped(&lines, TEXT / 4);
+        (!lines.is_empty()).then(|| format!("Its contents:{lines}"))
+    }
+
     /// Whether anything is written on part `n`, from 0.
     fn written(&self, n: usize) -> bool {
         !self
@@ -256,13 +325,14 @@ impl Service {
     ) -> Result<Volume> {
         let volume = self.glanced(id, number)?;
         let book = match volume.doc.body(GlyphID::ROOT) {
+            Some(Body::Epub(epub)) => Some(self.book(epub.media)?),
             Some(Body::Pdf(pdf)) => Some(self.book(pdf.media)?),
             _ => None,
         };
         Ok(Volume { book, ..volume })
     }
 
-    /// As [`volume`](Self::volume), but for its pages, if it is a PDF: its
+    /// As [`volume`](Self::volume), but for its text, if it is a book: its
     /// file is not opened.
     pub(crate) fn glanced(
         &self,
@@ -303,8 +373,8 @@ impl Service {
         })
     }
 
-    /// The PDF stored as `media`, kept open with the last few read.
-    fn book(&self, media: Hash) -> Result<Arc<Book>> {
+    /// The book stored as `media`, kept open with the last few read.
+    fn book(&self, media: Hash) -> Result<Arc<Tome>> {
         let kept = locked(&self.books)
             .iter()
             .find(|book| book.media() == media)
@@ -316,7 +386,7 @@ impl Service {
             .objects
             .read(&media)
             .context("The server lacks its file")?;
-        let book = Book::open(bytes, media).context("Its file is damaged.")?;
+        let book = Tome::open(bytes, media).context("Its file is damaged.")?;
         let book = Arc::new(book);
         let mut books = locked(&self.books);
         books.insert(0, Arc::clone(&book));
@@ -346,6 +416,10 @@ impl Service {
              document's, not the user's.",
             volume.kind()
         ))];
+        let contents = volume
+            .contents()
+            .filter(|_| first == 1);
+        parts.extend(contents.map(Part::Text));
         let (mut size, mut shown) = (0, 0);
         self.looking(|look| {
             for n in first..=last {
@@ -391,10 +465,11 @@ impl Service {
             },
             false => "",
         };
+        let lit = volume.lit(at);
         let links = self.told(&volume.ties(volume.part(at)));
         let body = clipped(&body.unwrap_or_default(), TEXT);
         (
-            format!("--- {unit} {n} ---\n{body}{note}{links}"),
+            format!("--- {unit} {n} ---\n{body}{note}{lit}{links}"),
             drawn,
         )
     }
@@ -424,7 +499,7 @@ impl Service {
         let place = source
             .as_ref()
             .and_then(|source| {
-                let n = source.holds(&origin.path.chain)?;
+                let n = source.holds(&origin.path)?;
                 Some(format!(", {} {}", source.unit(), n + 1))
             })
             .or_else(|| {
@@ -574,15 +649,18 @@ impl Service {
             .volume(doc, Some(&number.to_string()))
             .or_else(|_| self.volume(doc, None))
             .ok()?;
-        let n = source.holds(&origin.path.chain)?;
+        let n = source.holds(&origin.path)?;
         let text = source
             .text(n)
             .filter(|text| !text.trim().is_empty())?;
+        let start = source
+            .starts(&origin.path)
+            .map_or(0, |(_, at)| at);
         let at = tie
             .words
             .as_ref()
-            .and_then(|words| text.find(words.as_str()))
-            .unwrap_or(0);
+            .and_then(|words| text[start..].find(words.as_str()))
+            .map_or(start, |at| start + at);
         let from = before(&text, at.saturating_sub(AROUND / 3));
         let piece = clipped(&text[from..], AROUND);
         let (unit, n) = (source.unit(), n + 1);
@@ -602,6 +680,9 @@ impl Service {
             .find_map(|(doc, _)| {
                 let volume = self.glanced(doc, None).ok()?;
                 match volume.doc.body(GlyphID::ROOT) {
+                    Some(Body::Epub(epub)) if epub.media == media => {
+                        Some((doc, volume.title))
+                    },
                     Some(Body::Pdf(pdf)) if pdf.media == media => {
                         Some((doc, volume.title))
                     },
@@ -693,6 +774,7 @@ impl Volume {
             .map_or("document", |root| match root {
                 Root::Session => "session",
                 Root::Canvas => "handwritten note",
+                Root::Epub => "EPUB",
                 Root::Pdf => "PDF",
             })
     }
@@ -761,6 +843,7 @@ pub(crate) mod test {
     use stepanova_core::capture::paste;
     use stepanova_core::capture::quote;
     use stepanova_core::edit::Edit;
+    use stepanova_core::epub::BOOK;
     use stepanova_core::geom::Place;
     use stepanova_core::geom::Point;
     use stepanova_core::geom::Rect;
@@ -774,11 +857,12 @@ pub(crate) mod test {
     use stepanova_core::meta::Meta;
     use stepanova_core::path::Extractor;
     use stepanova_core::path::Quote;
-    use stepanova_core::path::Span;
     use stepanova_core::portal::Stamped;
     use stepanova_core::version::Bump;
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
+    use stepanova_epub::pack;
+    use stepanova_epub::text::READER;
 
     use crate::book::test::printed;
     use crate::jobs::test::asked;
@@ -872,7 +956,7 @@ pub(crate) mod test {
             width: Sp(128 << 16),
             px: (128, 15),
         };
-        quote(&book, GlyphID(1), picture, &source, true).unwrap()
+        quote(&book, (GlyphID(1), None), picture, &source, true).unwrap()
     }
 
     /// A link to all that note `id` holds.
@@ -1054,6 +1138,113 @@ pub(crate) mod test {
             .read(&volume, &all)
             .unwrap();
         assert!(matches!(parts[2], Part::Image(_)), "handwritten");
+    }
+
+    #[test]
+    fn an_epub_is_read_by_section_with_what_is_highlighted_in_it() {
+        let (_dir, service) = served();
+        let pages = [
+            "<h1>Springs</h1><p>So it goes.</p><p>Up.</p><p>So it goes.</p>",
+            "<h1>Mouths</h1><p>The sea.</p>",
+        ];
+        let file = pack::book(("Rivers", "Ann"), &pages, &[]);
+        let id = service
+            .file(&file, "Rivers")
+            .unwrap();
+        let (mut book, source) = latest(&service, id);
+        let span = |from: u32, exact: &str| Span {
+            extractor: Extractor {
+                version: READER,
+                engine: BOOK,
+            },
+            quote: Quote {
+                exact: exact.into(),
+                ..Quote::default()
+            },
+            to: from + exact.len() as u32,
+            quads: Vec::new(),
+            from,
+        };
+        let highlight = Highlight {
+            paint: Paint { tone: 1, color: 0 },
+            span: span(43, "The sea."),
+        };
+        book.apply(&Edit::Insert {
+            tree: Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
+            parent: GlyphID::ROOT,
+            at: 0,
+        })
+        .unwrap();
+        kept(&service, (id, "Rivers"), &book);
+        let volume = service.volume(id, None).unwrap();
+        let read = |from| {
+            let range = Range {
+                pictures: true,
+                to: None,
+                from,
+            };
+            let parts = service.read(&volume, &range);
+            let texts = parts
+                .unwrap()
+                .into_iter()
+                .map(|part| match part {
+                    Part::Image(_) => panic!("an EPUB has no pictures"),
+                    Part::Text(text) => text,
+                });
+            texts.collect::<Vec<String>>()
+        };
+        let [head, contents, first, second] = &read(1)[..] else {
+            panic!("{:?}", read(1));
+        };
+        assert!(head.starts_with("\"Rivers\", EPUB, 2 section(s)."));
+        assert!(
+            contents.ends_with("- section 1: Springs\n- section 2: Mouths")
+        );
+        assert!(first.starts_with("--- section 1 ---\nSprings\nSo it goes."));
+        assert!(!first.contains("Highlighted"), "{first}");
+        assert!(
+            second.ends_with("by the user:\n- \"The sea.\""),
+            "{second}"
+        );
+        assert_eq!(
+            read(2).len(),
+            2,
+            "the contents only from the start"
+        );
+        let found = service.sought(&volume, "SEA");
+        assert!(
+            found.starts_with("- section 2, 1 time(s)"),
+            "{found}"
+        );
+        let again = span(24, "So it goes.");
+        let png = Pixmap::new(8, 8)
+            .unwrap()
+            .encode_png()
+            .unwrap();
+        let picture = Raster {
+            png: service.objects.put(&png).unwrap(),
+            height: Sp(8 << 16),
+            width: Sp(8 << 16),
+            px: (8, 8),
+        };
+        let of = (GlyphID::ROOT, Some(&again));
+        let entry = quote(&book, of, picture, &source, true).unwrap();
+        let session = pasted(session(&service), GlyphID(1), &entry);
+        let Some(Part::Text(given)) = service.linked(&session, GlyphID(1))
+        else {
+            panic!("a text");
+        };
+        assert!(
+            given.contains("<section 1 of it>\nSprings"),
+            "{given}"
+        );
+        let ties = ties(&session, session.kids(GlyphID(1)), 0);
+        let path = &ties[0].portal.origin.path;
+        assert_eq!(
+            volume.starts(path),
+            Some((0, 24)),
+            "the second of them"
+        );
     }
 
     #[test]

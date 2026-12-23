@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod applet;
 #[cfg(test)]
 mod arb;
 pub mod capture;
@@ -24,6 +25,7 @@ pub mod link;
 pub mod meta;
 pub mod objects;
 pub mod pairing;
+pub mod panels;
 pub mod path;
 pub mod portal;
 pub mod profile;

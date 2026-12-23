@@ -11,6 +11,7 @@
 use anyhow::Error;
 use derive_more::From;
 use memmap2::Mmap;
+use stepanova_core::applet::Value;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom;
 use stepanova_core::geom::Rect;
@@ -284,6 +285,8 @@ pub(crate) enum Outcome {
     Return(Box<Trace>),
     /// Repaint this, if anything.
     Drawn(Option<(Area, Class)>),
+    /// Have things be as these say, which are not of the open note.
+    Change(Vec<Value>),
     /// Keep this change to the presets, then repaint.
     Arrange(Rearrangement),
     /// Keep how the library is divided now, then repaint this, if anything.
@@ -485,6 +488,13 @@ impl Ports {
             doc,
         });
         self.back(Command::Push(doc));
+    }
+
+    /// Writes down that things are to be as `values` say, for the store to
+    /// have them so even if the tablet stops before all of them are; or,
+    /// with none, that they are.
+    pub(crate) fn promise(&self, values: Vec<Value>) {
+        self.keep(Task::Promise(values));
     }
 
     /// Changes the catalog entry of `doc` as `changes` say.

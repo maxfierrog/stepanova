@@ -14,6 +14,7 @@
 
 pub mod agent;
 mod book;
+mod bubble;
 pub mod claude;
 pub mod confine;
 mod db;
@@ -32,6 +33,7 @@ pub mod prices;
 mod real;
 pub mod reply;
 mod search;
+mod settings;
 mod shelf;
 mod spending;
 pub mod tls;
@@ -64,6 +66,7 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use rustls::ServerConfig;
+use stepanova_core::codec::Object;
 use stepanova_core::codec::open;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
@@ -360,7 +363,10 @@ impl Service {
 
     fn answer(self: &Arc<Self>, request: Request) -> Result<Response> {
         match request {
-            Request::Ask(ask) => return self.ask(ask),
+            Request::Pose { ask, device } => {
+                return self.ask(ask, Some(device));
+            },
+            Request::Ask(ask) => return self.ask(ask, None),
             Request::Agent => return self.agent(),
             _ => {},
         }
@@ -419,7 +425,9 @@ impl Service {
             },
             Request::Mint { mint, doc } => self.mint(&mut db, doc, mint)?,
             Request::Cancel(ticket) => self.cancel(&mut db, ticket)?,
-            Request::Ask(_) | Request::Agent => unreachable!("done above"),
+            Request::Pose { .. } | Request::Agent | Request::Ask(_) => {
+                unreachable!("done above")
+            },
             Request::Doing(ticket) => self.doing(&ticket),
             Request::Tiers { since } => self.tiers(&db, since)?,
             Request::Search(text) => self.search(&db, &text)?,
@@ -482,8 +490,9 @@ impl Service {
         })
     }
 
-    /// The card that version `to` of an entry has.
-    fn says(&self, to: Hash) -> Result<Card> {
+    /// What version `to` of something that is no document says: an entry's
+    /// card, or a tablet's profile.
+    fn says<T: Object>(&self, to: Hash) -> Result<T> {
         let head: Head = open(&self.objects.read(&to)?)?;
         Ok(open(&self.objects.read(&head.tree)?)?)
     }
@@ -778,6 +787,7 @@ mod test {
             },
             label: "balanced · medium".into(),
             context: Hash::of(b"context"),
+            applets: Vec::new(),
         };
         let answering = session::settle(&session, &asked, Some(answer));
         session
@@ -1071,7 +1081,12 @@ mod test {
             (at.unwrap().0, db.card(doc).unwrap().unwrap().0)
         };
         let (first, card) = of(&service);
-        assert_eq!(service.says(first).unwrap(), card);
+        assert_eq!(
+            service
+                .says::<Card>(first)
+                .unwrap(),
+            card
+        );
         drop(service);
         Connection::open(dir.path().join(TABLES))
             .unwrap()

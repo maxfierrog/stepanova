@@ -11,6 +11,7 @@
 
 use thiserror::Error;
 
+use std::collections::BTreeMap;
 use std::mem;
 use std::sync::Arc;
 
@@ -680,6 +681,43 @@ impl<T: Decode> Decode for Option<T> {
         r.bool()?
             .then(|| r.get())
             .transpose()
+    }
+}
+
+/// Whether there is a byte, then the byte if so.
+impl Encode for Option<u8> {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.map(u16::from));
+    }
+}
+
+impl Decode for Option<u8> {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        r.bool()?
+            .then(|| r.small())
+            .transpose()
+    }
+}
+
+/// A map: the list of its keys, in their order, each with what it has.
+impl<K: Encode, V: Encode> Encode for BTreeMap<K, V> {
+    fn encode(&self, w: &mut Writer) {
+        w.uint(self.len() as u64);
+        self.iter()
+            .for_each(|(key, value)| {
+                w.put(key);
+                w.put(value);
+            });
+    }
+}
+
+impl<K: Decode + Ord, V: Decode> Decode for BTreeMap<K, V> {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let pairs: Vec<(K, V)> = r.get()?;
+        match pairs.is_sorted_by(|a, b| a.0 < b.0) {
+            true => Ok(pairs.into_iter().collect()),
+            false => Err(Error::Order),
+        }
     }
 }
 

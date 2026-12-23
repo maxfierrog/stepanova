@@ -24,6 +24,10 @@
 
 use stepanova_core::hash::Hash as Digest;
 use stepanova_core::meta::Root;
+use stepanova_core::panels;
+use stepanova_core::panels::ITEMS;
+use stepanova_core::panels::LONGEST;
+use stepanova_core::panels::Listed;
 use stepanova_core::profile::Docked;
 use stepanova_core::profile::Hand;
 use stepanova_core::session::Effort;
@@ -97,15 +101,11 @@ const AGENT: [Item; 2] = [Item::Tool(Tool::Cutoff), Item::Prompt];
 /// which they knew.
 const UNSAID: u16 = 18;
 /// The code of the newest item there is.
-pub(crate) const NEWEST: u16 = 21;
+pub(crate) const NEWEST: u16 = ITEMS.len() as u16;
 /// What stands between an instrument and its parameters.
 const RULE: Slot<'static> = Slot::Item(Item::Rule);
 const THIN: f32 = 12.0;
 const PAGE: f32 = 72.0;
-/// The most items a panel may have, so that it stays on the screen,
-/// however that is turned, and off the status indicator, with a tool's
-/// parameters open, or a place between every two items.
-pub(crate) const LONGEST: usize = 11;
 /// How far the top panel keeps from the corner beside it: clear of the
 /// status indicator, on whichever side that is.
 const CORNER: i32 = STATUS.0 + 2 * INSET.0 + 14;
@@ -120,7 +120,7 @@ const BESIDE: i32 = 96;
 /// How near where the design puts it a panel let go of goes back there.
 const HOME: i32 = 24;
 /// How finely a panel's place along its edge is kept.
-const PARTS: i32 = 1000;
+const PARTS: i32 = panels::PARTS as i32;
 const TAB: i32 = 40;
 
 /* ENUMERATIONS */
@@ -1251,29 +1251,12 @@ impl Item {
 
     /// What the item is called, as the preset editor lists it.
     pub(crate) fn name(self) -> &'static str {
-        match self {
-            Item::Tool(Tool::Highlighter) => "Highlighter",
-            Item::Paging(Paging::Previous) => "Previous",
-            Item::Tool(Tool::Cutoff) => "Cutoff",
-            Item::Tool(Tool::Eraser) => "Eraser",
-            Item::Tool(Tool::Lasso) => "Lasso",
-            Item::Tool(Tool::Rect) => "Rectangle",
-            Item::Tool(Tool::Paste) => "Paste",
-            Item::Paging(Paging::First) => "First",
-            Item::Paging(Paging::Next) => "Next",
-            Item::Paging(Paging::Last) => "Last",
-            Item::Tool(Tool::Pen) => "Pen",
-            Item::Type => "Typography",
-            Item::Contents => "Outline",
-            Item::Recent => "Recent documents",
-            Item::Back => "Previous document",
-            Item::Version => "Versions",
-            Item::Rule => "Separator",
-            Item::Prompt => "Send",
-            Item::Undo => "Undo",
-            Item::Redo => "Redo",
-            Item::Page => "Page",
-        }
+        self.listed().name
+    }
+
+    /// The item as every device and server has it.
+    fn listed(self) -> &'static Listed {
+        &ITEMS[usize::from(self.code()) - 1]
     }
 
     /// The item's icon, if it has one: the page item shows numbers, and a
@@ -1294,19 +1277,9 @@ impl Item {
         }
     }
 
-    /// Whether a document of kind `root` can use the item: paging needs
-    /// pages or turns, the outline a book's pages, how it is set an EPUB's,
-    /// the cutoff and the prompt a session, and the pen and what is pasted go
-    /// on anything but an EPUB.
+    /// Whether a document of kind `root` can use the item.
     fn suits(self, root: Root) -> bool {
-        match self {
-            Item::Tool(Tool::Cutoff) | Item::Prompt => root == Root::Session,
-            Item::Tool(Tool::Paste | Tool::Pen) => root != Root::Epub,
-            Item::Contents => matches!(root, Root::Epub | Root::Pdf),
-            Item::Paging(_) | Item::Page => root != Root::Canvas,
-            Item::Type => root == Root::Epub,
-            _ => true,
-        }
+        self.listed().kinds.contains(&root)
     }
 
     /// Whether the note on view can use the item.

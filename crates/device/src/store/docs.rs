@@ -30,10 +30,14 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use memmap2::Mmap;
+use stepanova_core::applet::Value;
 use stepanova_core::codec::Object;
 use stepanova_core::codec::REVISION;
+use stepanova_core::codec::bytes;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
+use stepanova_core::codec::whole;
+use stepanova_core::config::Piece;
 use stepanova_core::digest::Print;
 use stepanova_core::edit::Edit;
 use stepanova_core::glyph::Body;
@@ -115,6 +119,9 @@ use crate::store::room::Unsaved;
 use crate::store::room::full;
 
 /* CONSTANTS */
+
+/// What the tablet is to be brought to, while it is.
+const PROMISE: &str = "promise";
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
@@ -251,6 +258,9 @@ pub(crate) enum Task {
     Doubt(Reply<()>),
     /// Replaces the device's profile.
     Profile(Profile),
+    /// Writes down that things are to be as these values say, whatever
+    /// happens before they are; or, with none, that they are by now.
+    Promise(Vec<Value>),
     /// Makes a version of how the tablet is set, if it changed since the
     /// latest, without waiting for the person to leave it alone.
     Snapshot,
@@ -523,6 +533,7 @@ impl Store {
         };
         store.held = named(&store.buffer()?);
         store.finish();
+        store.fulfil();
         store.unsettled();
         store.parting = store.leaving();
         Ok(store)
@@ -730,7 +741,7 @@ impl Store {
             .context("The disk's space cannot be read.")?;
         let documents = ["objects", "docs"]
             .into_iter()
-            .map(|dir| bytes(&self.root.join(dir)))
+            .map(|dir| weight(&self.root.join(dir)))
             .sum();
         Ok(Footprint { documents, disk })
     }
@@ -929,6 +940,10 @@ impl Store {
                 self.unsettled();
                 sealed(&profile)
                     .and_then(|bytes| self.keep(PROFILE, Some(bytes)))
+            },
+            Task::Promise(values) => {
+                let kept = (!values.is_empty()).then(|| bytes(&values));
+                self.keep(PROMISE, kept)
             },
             Task::Snapshot => self.snapshot(),
             Task::Past(reply) => reply.send(self.past()),
@@ -1190,6 +1205,41 @@ impl Store {
                     say!("store: {doc} is still there: {e:#}");
                 }
             });
+    }
+
+    /// Has things be as was written down that they are to be, if they were
+    /// not all when the tablet stopped. What cannot be done is logged, and
+    /// not tried again.
+    fn fulfil(&mut self) {
+        let path = self.root.join(PROMISE);
+        let Ok(kept) = fs::read(&path) else {
+            return;
+        };
+        let values: Vec<Value> = whole(&kept).unwrap_or_default();
+        values
+            .into_iter()
+            .for_each(|value| {
+                let done = match value {
+                    Value::Entry(doc, fact) => {
+                        self.change(doc, &[Change::Fact(fact)])
+                    },
+                    Value::Config(piece) => self.set(piece),
+                    Value::Own(..) => Ok(()),
+                };
+                if let Err(e) = done {
+                    say!("store: a change is not made: {e:#}");
+                }
+            });
+        if let Err(e) = self.keep(PROMISE, None) {
+            say!("store: {e:#}");
+        }
+    }
+
+    /// Has the tablet be set as `piece` says.
+    fn set(&mut self, piece: Piece) -> Result<()> {
+        let mut profile = self.profile()?;
+        profile.put(piece);
+        self.keep(PROFILE, Some(sealed(&profile)?))
     }
 
     /// Removes `doc`, whose deletion is recorded. Its questions are taken
@@ -1657,14 +1707,14 @@ fn asked<T>(
 }
 
 /// The bytes the files under `dir` take, every level down.
-fn bytes(dir: &Path) -> u64 {
+fn weight(dir: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
     entries
         .flatten()
         .map(|entry| match entry.file_type() {
-            Ok(kind) if kind.is_dir() => bytes(&entry.path()),
+            Ok(kind) if kind.is_dir() => weight(&entry.path()),
             _ => entry
                 .metadata()
                 .map_or(0, |data| data.len()),
@@ -1743,6 +1793,7 @@ mod test {
     use stepanova_core::wire::Address;
     use stepanova_core::wire::PROTOCOL;
 
+    use stepanova_core::entry::Fact;
     use stepanova_core::link::Link;
     use stepanova_core::meta::Card;
     use stepanova_core::meta::Home;
@@ -1991,6 +2042,7 @@ mod test {
             },
             context: Hash::of(b"context"),
             label: "balanced · medium".into(),
+            applets: Vec::new(),
         };
         let edit = session::settle(&live, &two, Some(answer)).unwrap();
         journal(&mut store, &mut live, edit);
@@ -2283,7 +2335,7 @@ mod test {
         });
         tasks
             .send(Task::Entry {
-                changes: vec![Change::Hidden(true)],
+                changes: vec![Change::Fact(Fact::Hidden(true))],
                 doc,
             })
             .unwrap();
@@ -2527,7 +2579,7 @@ mod test {
         let path = store.dir(doc).join("meta");
         fs::write(&path, b"damaged").unwrap();
         store.task(Task::Entry {
-            changes: vec![Change::Hidden(true)],
+            changes: vec![Change::Fact(Fact::Hidden(true))],
             doc,
         });
         assert_eq!(
@@ -2643,6 +2695,42 @@ mod test {
         }
         store.pushed(doc, acked).unwrap();
         assert_eq!(store.outbox(doc).unwrap(), None);
+    }
+
+    #[test]
+    fn a_change_the_tablet_stopped_in_the_middle_of_is_finished() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let file = b"%PDF-1.4 a book";
+        let doc = store
+            .import(file, &meta(), pdf(file))
+            .unwrap();
+        let tagged = |has| Fact::Tag("New".into(), has);
+        let missing = DocID::new([9; 16]);
+        let values = vec![
+            Value::Entry(missing, tagged(true)),
+            Value::Entry(doc, tagged(true)),
+            Value::Config(Piece::Clock(Clock::Half)),
+        ];
+        store
+            .keep(PROMISE, Some(bytes(&values)))
+            .unwrap();
+        drop(store);
+        let mut store = Store::open(dir.path()).unwrap();
+        assert_eq!(listed(&store, doc).work.tags, ["New"]);
+        let profile = store.profile().unwrap();
+        assert_eq!(
+            profile.settings.clock,
+            Clock::Half,
+            "the rest, though one of them is gone"
+        );
+        store
+            .change(doc, &[Change::Fact(tagged(false))])
+            .unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        let tags = listed(&store, doc).work.tags;
+        assert!(tags.is_empty(), "done once, and not again");
     }
 
     /// Every object of `store`, by its name.
@@ -2820,7 +2908,7 @@ mod test {
         parted(&mut store, doc);
         store.tidy();
         store.task(Task::Entry {
-            changes: vec![Change::Title("Renamed".into())],
+            changes: vec![Change::Fact(Fact::Title("Renamed".into()))],
             doc,
         });
         assert_eq!(store.owed().len(), 1);
@@ -3402,7 +3490,7 @@ mod test {
         };
         assert_eq!(told(&heard), Some((doc, true)), "said");
         store.task(Task::Entry {
-            changes: vec![Change::Title("Begun".into())],
+            changes: vec![Change::Fact(Fact::Title("Begun".into()))],
             doc,
         });
         let edit = wrote(&mut live, 40);

@@ -408,7 +408,7 @@ impl Service {
             .filter(|_| first == 1);
         parts.extend(contents.map(Part::Text));
         let (mut size, mut shown) = (0, 0);
-        self.looking(|look| {
+        self.looking(None, |look| {
             for n in first..=last {
                 let (text, drawn) = self.part(volume, n, (range, look));
                 size += text.len();

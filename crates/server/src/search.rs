@@ -124,6 +124,7 @@ fn text(body: &Body) -> Option<String> {
         | Body::Portal(_)
         | Body::Raster(_)
         | Body::Stroke(_)
+        | Body::Applet(_)
         | Body::Turn(_)
         | Body::Canvas
         | Body::Epub(_)

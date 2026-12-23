@@ -17,6 +17,7 @@ use crate::codec::record;
 use crate::codec::seal;
 use crate::codec::tagged;
 use crate::codec::whole;
+use crate::entry::Fact;
 use crate::geom::Point;
 use crate::glyph::Body;
 use crate::hash::DeviceID;
@@ -48,22 +49,16 @@ const WORK: u16 = 22;
 /// never undone by an old copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// The links the document holds.
-    Links(Vec<Link>),
-    /// Kept out of the library, or not.
-    Hidden(bool),
-    /// What it is called.
-    Title(String),
-    /// Its content cannot change, or can.
-    Locked(bool),
-    /// When it was last opened.
-    Opened(Stamp),
+    /// Who its file says wrote it.
+    Author(Option<String>),
     /// How many pages, turns or words it has.
     Count(Option<u32>),
-    /// Who wrote it.
-    Author(Option<String>),
-    /// The screen it was last left at.
-    Left(Last),
+    /// The links the document holds.
+    Links(Vec<Link>),
+    /// When it was last opened.
+    Opened(Stamp),
+    /// Something of what every device says of it.
+    Fact(Fact),
 }
 
 /// What kind of document an entry is, by its root.
@@ -408,12 +403,13 @@ impl Meta {
         match change {
             Change::Links(links) => self.links = links.clone(),
             Change::Author(author) => self.author = author.clone(),
-            Change::Title(title) => self.title = title.clone(),
-            Change::Hidden(hidden) => self.hidden = *hidden,
-            Change::Locked(locked) => self.locked = *locked,
             Change::Opened(opened) => self.opened = *opened,
             Change::Count(count) => self.count = *count,
-            Change::Left(last) => self.last = Some(*last),
+            Change::Fact(fact) => {
+                let mut card = self.card();
+                card.put(fact.clone());
+                *self = self.clone().carded(card);
+            },
         }
     }
 
@@ -694,7 +690,7 @@ mod test {
     fn a_change_touches_its_own_field_and_nothing_else() {
         let before = Meta::new("Note".into(), Stamp(1));
         let mut meta = before.clone();
-        meta.apply(&Change::Hidden(true));
+        meta.apply(&Change::Fact(Fact::Hidden(true)));
         assert!(meta.hidden);
         assert_eq!(
             Meta {

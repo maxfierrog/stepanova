@@ -19,6 +19,7 @@ use stepanova_core::meta::Root;
 use stepanova_core::profile::Size;
 use stepanova_core::session::Turn;
 
+use crate::canvas::applet::Things;
 use crate::canvas::focus::Focus;
 use crate::canvas::focus::roam;
 use crate::canvas::layout::Layout;
@@ -47,7 +48,7 @@ pub(crate) enum Paper {
     /// A PDF or an EPUB, read page by page.
     Book(Box<Reading>),
     /// An AI session.
-    Session(Turns),
+    Session(Box<Turns>),
     /// A handwritten note.
     #[default]
     Note,
@@ -70,16 +71,19 @@ impl Paper {
                 let tome = ports.tome(epub.media)?;
                 Some(Paper::Book(Box::new(Reading::bound(tome))))
             },
-            Body::Session(_) => Some(Paper::Session(Turns::new(
+            Body::Session(_) => Turns::new(
                 doc,
                 (size, None),
-                &Heard::new(),
-            )?)),
+                (&Heard::new(), &Things::default()),
+            )
+            .map(Box::new)
+            .map(Paper::Session),
             Body::Canvas => Some(Paper::Note),
             Body::Highlight(_)
             | Body::Portal(_)
             | Body::Raster(_)
             | Body::Stroke(_)
+            | Body::Applet(_)
             | Body::Reply(_)
             | Body::Turn(_)
             | Body::Page
@@ -95,9 +99,7 @@ impl Paper {
     pub(crate) fn again(&self, doc: &Doc) -> Option<Paper> {
         match self {
             Paper::Session(turns) => {
-                let before = (turns.size(), Some(turns));
-                let again = Turns::new(doc, before, &Heard::new())?;
-                Some(Paper::Session(again))
+                Some(Paper::Session(Box::new(turns.again(doc)?)))
             },
             Paper::Book(_) | Paper::Note => None,
         }

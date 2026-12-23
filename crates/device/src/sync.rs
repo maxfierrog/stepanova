@@ -59,7 +59,6 @@ use stepanova_core::meta::Sent;
 use stepanova_core::objects::Objects;
 use stepanova_core::pairing::Secret;
 use stepanova_core::pairing::proves;
-use stepanova_core::richtext::Block;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Head;
@@ -118,7 +117,7 @@ const IMPOSTOR: &str = "What answers there is not the code's server.";
 /// Why what this build cannot decode, whose bytes were as named, is left.
 const NEWER: &str = "A newer version of the app wrote it.";
 /// The oldest protocol this build speaks: the first whose news has names.
-const LEAST: u16 = 7;
+const LEAST: u16 = 8;
 /// Why what the store has no room for, or cannot write, is not had.
 const UNKEPT: &str = "The tablet could not store it.";
 /// Why a document the store cannot read whole is not backed up.
@@ -881,10 +880,10 @@ impl Mirror {
             tolerate(self.push(doc), format_args!("push {doc}"))?;
             return Ok(false);
         }
-        let state = match self
-            .remote
-            .ask(Request::Ask(asked))?
-        {
+        let state = match self.remote.ask(Request::Pose {
+            device: self.device,
+            ask: asked,
+        })? {
             Response::Job(state) => state,
             other => bail!("Unexpected answer: {other:?}"),
         };
@@ -921,10 +920,8 @@ impl Mirror {
     /// held until the question is answered.
     fn hold(&self, ticket: Hash, answer: &Answer) -> Result<()> {
         let figures = answer
-            .reply
-            .blocks
-            .iter()
-            .flat_map(Block::figures)
+            .figures()
+            .into_iter()
             .map(Named::File)
             .collect();
         let objects = self
@@ -2156,6 +2153,7 @@ mod test {
     use crate::ports::Ports;
     use crate::ports::Query;
 
+    use stepanova_core::richtext::Block;
     use stepanova_core::wire::Address;
 
     use stepanova_core::wire::NOT_PAIRED;
@@ -2181,6 +2179,7 @@ mod test {
     use stepanova_core::codec::seal;
     use stepanova_core::digest::Print;
     use stepanova_core::edit::Edit;
+    use stepanova_core::entry::Fact;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Body;
@@ -3128,8 +3127,9 @@ mod test {
             Some(Response::refused(Again::Never, "No."))
         });
         let remote = Remote::new(&address);
-        remote.agree(LEAST - 1);
-        let newer = remote.answer(Request::News(None));
+        let news = Request::News(None);
+        remote.agree(news.since() - 1);
+        let newer = remote.answer(news);
         assert_eq!(newer, Err(ELDER.to_owned()), "told why, at once");
         let older = remote.answer(Request::Search("x".into()));
         assert_eq!(
@@ -4135,7 +4135,7 @@ mod test {
         passed(&mirror, &pushes).unwrap();
         let items = fed(&service);
         let (first, last) = (one.min(two), one.max(two));
-        let changes = vec![Change::Title("New".into())];
+        let changes = vec![Change::Fact(Fact::Title("New".into()))];
         tasks
             .send(Task::Entry { changes, doc: last })
             .unwrap();
@@ -4673,7 +4673,7 @@ mod test {
         );
         draw(&tasks, doc, (2, png));
         let mints = minted(&tasks, (doc, png), 1);
-        let changes = vec![Change::Hidden(true)];
+        let changes = vec![Change::Fact(Fact::Hidden(true))];
         tasks
             .send(Task::Entry { changes, doc })
             .unwrap();

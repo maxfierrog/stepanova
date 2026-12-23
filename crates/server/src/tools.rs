@@ -31,6 +31,7 @@ use rustix::fs::OFlags;
 use serde_json::Value;
 use serde_json::json;
 use stepanova_core::VERSION;
+use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
@@ -41,6 +42,7 @@ use stepanova_core::wire::Spent;
 
 use crate::Service;
 use crate::agent::Part;
+use crate::bubble::told;
 use crate::claude::content;
 use crate::fetch::Fetched;
 use crate::fetch::Web;
@@ -49,10 +51,12 @@ use crate::import::read;
 use crate::jobs::Job;
 use crate::jobs::today;
 use crate::reply::SCHEME;
+use crate::settings;
 use crate::shelf::Range;
 use crate::shelf::clipped;
 use crate::shelf::linked;
 use crate::tome::Tome;
+use crate::work::added;
 use crate::work::filled;
 use crate::work::missing;
 
@@ -76,6 +80,8 @@ const ALIKE: usize = 1_000;
 const LOOKS: &str = "Looking through the library";
 /// The tools, as the protocol lists them.
 const LISTED: &str = include_str!("tools.json");
+/// Those of them only a tablet that shows interactive bubbles has use for.
+const BUBBLES: [&str; 2] = ["bubble", "settings"];
 /// The JSON-RPC code of a method unknown.
 const UNKNOWN: i64 = -32_601;
 
@@ -103,9 +109,7 @@ impl Tools {
         let params = &message["params"];
         let result = match message["method"].as_str() {
             Some("initialize") => greeting(params),
-            Some("tools/list") => {
-                serde_json::from_str(LISTED).unwrap_or_default()
-            },
+            Some("tools/list") => self.offered(),
             Some("tools/call") => self.called(params),
             Some("ping") => json!({}),
             _ => {
@@ -123,6 +127,21 @@ impl Tools {
 /* Utilities for Tools */
 
 impl Tools {
+    /// The tools, as the protocol lists them: those for interactive bubbles
+    /// only if the tablet that waits shows them.
+    fn offered(&self) -> Value {
+        let mut listed: Value =
+            serde_json::from_str(LISTED).unwrap_or_default();
+        if let Some(tools) = listed["tools"].as_array_mut() {
+            tools.retain(|tool| {
+                let name = tool["name"].as_str();
+                let shown = self.job.device().is_some();
+                shown || !name.is_some_and(|name| BUBBLES.contains(&name))
+            });
+        }
+        listed
+    }
+
     /// What the call `params` describe gives, or why it failed.
     fn called(&self, params: &Value) -> Value {
         let args = &params["arguments"];
@@ -137,6 +156,8 @@ impl Tools {
         let done = match name {
             _ if self.job.stopped() => Err(anyhow!("Taken back.")),
             "describe" => self.describe(args),
+            "settings" => self.settings(),
+            "bubble" => self.bubble(args),
             "import" => self.import(args),
             "search" => self.search(args),
             "server" => self.server(),
@@ -352,7 +373,47 @@ impl Tools {
         ))])
     }
 
-    /// Fills in what the library says of a document it holds.
+    /// Leaves an interactive bubble under the answer.
+    fn bubble(&self, args: &Value) -> Result<Vec<Part>> {
+        self.job
+            .does("Making something to tap");
+        let device = self.waits()?;
+        let applet = self
+            .service
+            .composed(args, device)?;
+        let now = |value: &_| {
+            self.service
+                .now(value, Some(device))
+        };
+        let told = told(&applet, &now);
+        if !self.job.leave(applet) {
+            bail!("The answer has as many bubbles as it may.");
+        }
+        Ok(vec![Part::Text(format!(
+            "It is left under your answer. The tablet names all it changes \
+             under each control, so the answer need not. It has:\n{told}"
+        ))])
+    }
+
+    /// Tells how the tablet is set.
+    fn settings(&self) -> Result<Vec<Part>> {
+        self.job
+            .does("Looking at the settings");
+        let profile = self
+            .service
+            .profile(self.waits()?)?
+            .context("The tablet has not told yet how it is set.")?;
+        Ok(vec![Part::Text(settings::told(&profile))])
+    }
+
+    /// The tablet that waits for the answer, if it shows bubbles.
+    fn waits(&self) -> Result<DeviceID> {
+        self.job
+            .device()
+            .context("The tablet cannot show an interactive bubble yet.")
+    }
+
+    /// Fills in what the library lacks of a document it holds.
     fn describe(&self, args: &Value) -> Result<Vec<Part>> {
         let doc = named(args)?;
         let title = self
@@ -365,7 +426,7 @@ impl Tools {
         let (card, _) = db
             .card(doc)?
             .context("The server has yet to hear of it from the tablet.")?;
-        let work = filled(args, card.work.clone());
+        let work = added(args, card.work.clone())?;
         if work != card.work {
             let card = Card { work, ..card };
             self.service
@@ -516,7 +577,11 @@ fn counted(args: &Value, name: &str) -> Option<usize> {
 
 /// The document `args` name, by its id or by a link to it.
 fn named(args: &Value) -> Result<DocID> {
-    let given = said(args, "doc").context("Give the document's id.")?;
+    identified(said(args, "doc").context("Give the document's id.")?)
+}
+
+/// The document `given` names, an id or a link.
+pub(crate) fn identified(given: &str) -> Result<DocID> {
     let id = given
         .strip_prefix(SCHEME)
         .unwrap_or(given);
@@ -600,7 +665,7 @@ mod test {
         let tools = Tools {
             web: Web::reaching(|ip| ip.is_loopback()).unwrap(),
             service: Arc::new(service.unwrap()),
-            job: Arc::new(Job::begun()),
+            job: Arc::new(Job::begun(Some(DeviceID::new([4; 16])))),
             filed: AtomicUsize::new(0),
             ticket: Hash::of(b"asked"),
             work,

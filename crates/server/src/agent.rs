@@ -9,6 +9,7 @@
 //! and each reply is the Markdown it was made from. The cut of the turn
 //! asked carries the model parameters.
 
+use stepanova_core::applet::Now;
 use stepanova_core::geom::Place;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
@@ -29,9 +30,11 @@ use tiny_skia::Pixmap;
 
 use std::iter;
 
+use crate::bubble::told;
 use crate::ink::Dab;
 use crate::ink::Mark;
 use crate::ink::pictures;
+use crate::shelf::clipped;
 
 /* CONSTANTS */
 
@@ -58,6 +61,12 @@ const CHARACTERS: u64 = 3;
 const PIXELS: u64 = 750;
 /// The most tokens an image costs.
 const PICTURE: u64 = 4784;
+
+/// The interactive bubbles an answer left, and how each stands.
+const LEFT: &str = "(The interactive bubbles under your answers, and how \
+                    the user has them now:";
+/// How much of an answer is told to say which it is, in characters.
+const OPENING: usize = 60;
 
 /* TYPE ALIASES */
 
@@ -112,6 +121,8 @@ pub struct Lookups<'a> {
     pub stored: Stored<'a>,
     /// Tells of a quoted source.
     pub facts: Facts<'a>,
+    /// Tells how what an interactive bubble is of is.
+    pub now: Now<'a>,
 }
 
 /// One turn of the conversation, as the model reads it.
@@ -152,6 +163,7 @@ pub fn prompt(doc: &Doc, turn: GlyphID, look: &Lookups) -> Option<Prompt> {
         .iter()
         .position(|id| *id == turn)?;
     let marks = lit(doc, &turns[..at]);
+    let left = bubbles(doc, &turns[..at], look.now);
     let mut turns: Vec<Said> = turns[..=at]
         .iter()
         .filter_map(|id| {
@@ -170,6 +182,7 @@ pub fn prompt(doc: &Doc, turn: GlyphID, look: &Lookups) -> Option<Prompt> {
         .collect();
     if let Some(asked) = turns.last_mut() {
         asked.parts.extend(marks);
+        asked.parts.extend(left);
     }
     Some(Prompt {
         left: 0,
@@ -257,6 +270,41 @@ fn lit(doc: &Doc, turns: &[GlyphID]) -> Option<Part> {
     (!lines.is_empty()).then(|| Part::Text(format!("{heading}{lines}")))
 }
 
+/// The interactive bubbles the answers among `turns` of `doc` left, and how
+/// each stands, `now` saying how things are, if there are any.
+fn bubbles(doc: &Doc, turns: &[GlyphID], now: Now) -> Option<Part> {
+    let left: Vec<String> = turns
+        .iter()
+        .filter_map(|turn| {
+            let answer = said_of(doc, *turn)?;
+            let start = clipped(answer.trim(), OPENING);
+            let told: Vec<String> = doc
+                .kids(*turn)
+                .iter()
+                .filter_map(|kid| match doc.body(*kid)? {
+                    Body::Applet(applet) => Some(told(applet, now)),
+                    _ => None,
+                })
+                .collect();
+            let told = told.join("\n");
+            (!told.is_empty()).then(|| format!("Under \"{start}\":\n{told}"))
+        })
+        .collect();
+    let list = left.join("\n");
+    (!left.is_empty()).then(|| Part::Text(format!("{LEFT}\n{list})")))
+}
+
+/// What reply turn `id` of `doc` says, as the agent wrote it.
+fn said_of(doc: &Doc, id: GlyphID) -> Option<&str> {
+    doc.kids(id)
+        .iter()
+        .find_map(|kid| match doc.body(*kid)? {
+            Body::Reply(reply) => Some(&*reply.source),
+            _ => None,
+        })
+        .filter(|source| !source.trim().is_empty())
+}
+
 /// What the highlights on glyph `id` of `doc` are of.
 pub(crate) fn highlighted(
     doc: &Doc,
@@ -272,18 +320,10 @@ pub(crate) fn highlighted(
 
 /// Turn `id` of `doc`, as the model reads it.
 pub(crate) fn said(doc: &Doc, id: GlyphID, look: &Lookups) -> Option<Said> {
-    let reply = |kid: &GlyphID| match doc.body(*kid) {
-        Some(Body::Reply(reply)) => Some(reply.source.clone()),
-        _ => None,
-    };
     let (speaker, parts) = match doc.turn(id)? {
         Turn::Reply { .. } => {
-            let source = doc
-                .kids(id)
-                .iter()
-                .find_map(reply)
-                .filter(|source| !source.trim().is_empty())?;
-            (Speaker::Agent, vec![Part::Text(source)])
+            let source = said_of(doc, id)?;
+            (Speaker::Agent, vec![Part::Text(source.into())])
         },
         Turn::Ask(stage) => {
             let kept = above(doc, id, stage);
@@ -481,6 +521,12 @@ pub(crate) mod test {
 
     use std::sync::Arc;
 
+    use stepanova_core::applet;
+    use stepanova_core::applet::Applet;
+    use stepanova_core::applet::Control;
+    use stepanova_core::applet::Look;
+    use stepanova_core::applet::State;
+    use stepanova_core::applet::Value;
     use stepanova_core::capture;
     use stepanova_core::capture::Source;
     use stepanova_core::edit::Edit;
@@ -571,6 +617,7 @@ pub(crate) mod test {
             image: &none,
             stored: &nothing,
             facts: &newer,
+            now: &|_| None,
         };
         let asked = prompt(&doc, GlyphID(1), &look).unwrap();
         let said = &asked.turns[0].parts;
@@ -772,6 +819,7 @@ pub(crate) mod test {
             image: &none,
             stored: &nothing,
             facts: &same,
+            now: &|_| None,
         };
         let asked = prompt(&doc, GlyphID(5), &look).unwrap();
         assert_eq!(asked.params, params);
@@ -838,6 +886,35 @@ pub(crate) mod test {
         assert_eq!(
             lit.turns[2].parts.last(),
             Some(&Part::Text(told.into()))
+        );
+        let state = |n: u16, label: &str| State {
+            says: vec![Value::Own(0, n)],
+            label: label.into(),
+        };
+        let hint = applet::Part::Control(Control {
+            states: vec![state(0, "Off"), state(1, "On")],
+            label: "Hint".into(),
+            look: Look::Switch,
+        });
+        let applet = Body::Applet(Box::new(Applet {
+            parts: vec![hint],
+            own: vec![1],
+        }));
+        doc.apply(&Edit::Insert {
+            parent: GlyphID(3),
+            tree: leaf(8, applet),
+            at: 2,
+        })
+        .unwrap();
+        let left = prompt(&doc, GlyphID(5), &look).unwrap();
+        assert_eq!(left.turns[1], asked.turns[1], "still as it was");
+        let Some(Part::Text(told)) = left.turns[2].parts.last() else {
+            panic!("how it stands");
+        };
+        assert!(told.starts_with(LEFT), "{told}");
+        assert!(
+            told.contains("Under \"Four.\":\n- switch \"Hint\": at \"On\""),
+            "{told}"
         );
     }
 }

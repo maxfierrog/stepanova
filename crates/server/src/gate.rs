@@ -654,7 +654,7 @@ mod test {
             filed: AtomicUsize::new(0),
             work: dir.path().to_owned(),
             ticket: Hash::of(b"asked"),
-            job: Arc::new(Job::begun()),
+            job: Arc::new(Job::begun(None)),
             service: Arc::clone(&service),
             web: Web::new().unwrap(),
         };

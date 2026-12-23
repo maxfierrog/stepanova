@@ -31,15 +31,19 @@ use anyhow::anyhow;
 use anyhow::bail;
 use serde_json::Value;
 use serde_json::json;
+use stepanova_core::applet::Applet;
+use stepanova_core::applet::Value as Applied;
 use stepanova_core::codec::Reader;
 use stepanova_core::codec::Writer;
 use stepanova_core::codec::open;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::portal::Origin;
+use stepanova_core::richtext::Block;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Reply;
@@ -74,16 +78,21 @@ use crate::reply::convert;
 const TRIES: u64 = 2;
 /// The most characters of the step a job says it is on.
 const STEP: usize = 80;
+/// The most interactive bubbles an answer leaves.
+const BUBBLES: usize = 5;
 /// Why a question goes unanswered once the day's tokens are spent.
 pub(crate) const SPENT: &str =
     "The day's tokens are spent; send it again after midnight (UTC).";
 
 /* API STRUCTURES */
 
-/// A job running: what takes it back, when it began, and the step it is on,
-/// with whether the agent named one itself.
+/// A job running: what takes it back, when it began, the step it is on,
+/// with whether the agent named one itself, the tablet that waits for it, if
+/// that shows interactive bubbles, and those left so far.
 pub struct Job {
     step: Mutex<(String, bool)>,
+    device: Option<DeviceID>,
+    left: Mutex<Vec<Applet>>,
     stop: AtomicBool,
     since: Instant,
 }
@@ -91,13 +100,34 @@ pub struct Job {
 /* IMPLEMENTATIONS */
 
 impl Job {
-    /// One that begins now.
-    pub fn begun() -> Self {
+    /// One that begins now, for `device`, if that is known and shows
+    /// interactive bubbles.
+    pub fn begun(device: Option<DeviceID>) -> Self {
         Job {
             step: Mutex::new(("Thinking".into(), false)),
             stop: AtomicBool::default(),
+            left: Mutex::default(),
             since: Instant::now(),
+            device,
         }
+    }
+
+    /// The tablet that waits for it, if that shows interactive bubbles.
+    pub fn device(&self) -> Option<DeviceID> {
+        self.device
+    }
+
+    /// Leaves `applet` under its answer, unless that has as many as it may.
+    pub fn leave(&self, applet: Applet) -> bool {
+        let mut left = locked(&self.left);
+        let room = left.len() < BUBBLES;
+        left.extend(room.then_some(applet));
+        room
+    }
+
+    /// The interactive bubbles left under its answer.
+    pub fn left(&self) -> Vec<Applet> {
+        locked(&self.left).clone()
     }
 
     /// What is set once it is taken back.
@@ -141,8 +171,31 @@ impl Service {
     /// all. The version is read, and the turn checked, without the tables,
     /// which other requests go on using meanwhile; they are checked again
     /// before the job is recorded, in case the same question came twice.
-    /// The question is drawn, and answered, on the job's own thread.
-    pub(crate) fn ask(self: &Arc<Self>, ask: Asked) -> Result<Response> {
+    /// The question is drawn, and answered, on the job's own thread, for
+    /// `device`, if that shows interactive bubbles: the answer to any other
+    /// has none.
+    pub(crate) fn ask(
+        self: &Arc<Self>,
+        ask: Asked,
+        device: Option<DeviceID>,
+    ) -> Result<Response> {
+        let state = self.asked(ask, device)?;
+        Ok(match (state, device) {
+            (Response::Job(JobState::Done(answer)), None) => {
+                Response::Job(JobState::Done(Answer {
+                    applets: Vec::new(),
+                    ..answer
+                }))
+            },
+            (state, _) => state,
+        })
+    }
+
+    fn asked(
+        self: &Arc<Self>,
+        ask: Asked,
+        device: Option<DeviceID>,
+    ) -> Result<Response> {
         if let Some(state) = self.settled(&self.tables(), &ask.ticket)? {
             return Ok(Response::Job(state));
         }
@@ -189,7 +242,7 @@ impl Service {
             db.work(ask.ticket, ask.doc, failed.clone())?;
             return Ok(Response::Job(failed));
         }
-        let job = Arc::new(Job::begun());
+        let job = Arc::new(Job::begun(device));
         locked(&self.running).insert(ask.ticket, Arc::clone(&job));
         drop(db);
         let service = Arc::clone(self);
@@ -285,7 +338,7 @@ impl Service {
                 .as_ref()
                 .ok_or_else(|| anyhow!("The server has no agent."))?;
             let prompt = self
-                .drawn(version, ask.turn)?
+                .drawn((version, ask.turn), job.device)?
                 .ok_or_else(|| anyhow!("That turn asks nothing."))?
                 .within(agent.budget);
             self.answered(&prompt, job, || match &agent.harness {
@@ -351,20 +404,8 @@ impl Service {
         {
             bail!("The model answered nothing.");
         }
-        let math = self.math.as_ref();
-        let draw =
-            |tex: &str, apart: bool| math.and_then(|draw| draw(tex, apart));
-        let held = |doc: &DocID| {
-            let head = self.tables().head(*doc);
-            head.is_ok_and(|head| head.is_some())
-        };
-        let converted = convert(&completion.markdown, &draw, &held);
-        converted
-            .objects
-            .iter()
-            .try_for_each(|object| self.objects.put(object).map(drop))?;
         let reply = Reply {
-            blocks: converted.blocks,
+            blocks: self.set(&completion.markdown)?,
             source: completion.markdown,
         };
         let mut w = Writer::new();
@@ -390,24 +431,48 @@ impl Service {
             .collect::<Vec<String>>()
             .join(" · ");
         Ok(Answer {
+            applets: job.left(),
             context,
             reply,
             label,
         })
     }
 
+    /// `markdown` as rich text, its formulas stored.
+    pub(crate) fn set(&self, markdown: &str) -> Result<Vec<Block>> {
+        let math = self.math.as_ref();
+        let draw =
+            |tex: &str, apart: bool| math.and_then(|draw| draw(tex, apart));
+        let held = |doc: &DocID| {
+            let head = self.tables().head(*doc);
+            head.is_ok_and(|head| head.is_some())
+        };
+        let converted = convert(markdown, &draw, &held);
+        converted
+            .objects
+            .iter()
+            .try_for_each(|object| self.objects.put(object).map(drop))?;
+        Ok(converted.blocks)
+    }
+
     /// Turn `turn` of `version` as the model reads it, drawn with the
     /// images, stored questions and facts of quoted sources the server
-    /// holds; nothing if it asks nothing.
-    fn drawn(&self, version: &Doc, turn: GlyphID) -> Result<Option<Prompt>> {
-        self.looking(|look| prompt(version, turn, look))
+    /// holds, and how `device` is set; nothing if it asks nothing.
+    fn drawn(
+        &self,
+        (version, turn): (&Doc, GlyphID),
+        device: Option<DeviceID>,
+    ) -> Result<Option<Prompt>> {
+        self.looking(device, |look| prompt(version, turn, look))
     }
 
     /// What `draw` makes with what the server holds: images, stored
-    /// questions, and facts of quoted sources. Fails if one of them cannot
-    /// be read, rather than draw without it.
+    /// questions, facts of quoted sources, and how what interactive bubbles
+    /// are of is, on `device`. Fails if one of them cannot be read, rather
+    /// than draw without it.
     pub(crate) fn looking<T>(
         &self,
+        device: Option<DeviceID>,
         draw: impl FnOnce(&Lookups) -> T,
     ) -> Result<T> {
         let failed = Cell::new(None);
@@ -422,10 +487,12 @@ impl Service {
         let image = |png: &Hash| Pixmap::decode_png(&read(png)?).ok();
         let stored = |context: &Hash| kept(context, &read);
         let facts = |origin: &Origin| self.fact(origin);
+        let now = |value: &Applied| self.now(value, device);
         let look = Lookups {
-            image: &image,
             stored: &stored,
+            image: &image,
             facts: &facts,
+            now: &now,
         };
         let drawn = draw(&look);
         match failed.take() {

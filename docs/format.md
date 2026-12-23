@@ -256,7 +256,8 @@ keep. The store's `FORMAT` line carries it.
 | 29       | what is known of the work a document holds (`Work`, `Meta`  |
 |          | `WORK`, `Card` `KNOWN`)                                     |
 | 30       | the versions of how the device is set: heads whose tree is  |
-|          | a `Profile`, named by the store's `config`                  |
+|          | a `Profile`, named by the store's `config`; interactive     |
+|          | bubbles (`Body` 11, kind 13)                                |
 
 The device store opens revisions 1 to 29 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
@@ -372,12 +373,18 @@ then a file's `hash`; any other value is `Range`.
 | 12   | `Epub` | the EPUB file  | size, margin, leading, face, each a       |
 |      |        |                | `uint8`, then an `ext` with no defined    |
 |      |        |                | tags, dropped                             |
+| 13   | `Applet` | its figures' | `Applet`                                  |
+|      |        | files          |                                           |
 
 `Epub`: a book whose text is set for the screen it is read on, so it has no
 pages of its own. Size, margin, leading and face are how it is set, each a
 step from 0 on a scale of the reader's own (`device::reader::setting`); a
 step past the end of a scale is its last. A frame of kind 12 that does not
 name exactly one file is `Range`.
+
+`Applet`: an interactive bubble (Applet, below). A frame of kind 13 whose
+fields this build cannot read, or that does not name just the files they do,
+in their order, is kept as one of a kind it does not know.
 
 `Pdf`: media is the PDF file's object name. Arrange is 0 for `Column`, 1
 for `Row`, 2 for `Spreads`; any other value is `Range`.
@@ -458,6 +465,45 @@ The kinds of run written in it:
 `Sp`, height `Sp`. Blocks and inlines nest at most 16 deep, counting each
 list, quote, table and run of runs; deeper is `Range`. A reply names every
 figure's object, so sweeps keep them.
+
+### Applet
+
+| Field | Encoding     | Notes                                             |
+| ----- | ------------ | ------------------------------------------------- |
+| parts | `[Part]`     | from the top                                      |
+| own   | `[uint16]`   | its own values, each by its place                 |
+| ext   | `ext`        | none yet                                          |
+
+| Tag | `Part`    | Fields after the tag                                  |
+| --- | --------- | ----------------------------------------------------- |
+| 0   | `Text`    | `[Block]`                                             |
+| 1   | `Control` | look `uint`: 0 button, 1 switch, 2 box to tick, 3     |
+|     |           | choice, 4 slider; label `str`; `[State]`; `ext`       |
+| 2   | `Row`     | `[Part]`, side by side                                |
+| 3   | `While`   | `[Value]`, then `[Part]` shown while all are so       |
+
+Parts nest at most 8 deep. A `State` is a label `str`, a `[Value]`, all that
+is so in it, and an `ext`; the states of a control say how the same things are,
+in the same order.
+
+| Tag | `Value`  | Fields after the tag                                   |
+| --- | -------- | ------------------------------------------------------ |
+| 0   | `Own`    | which of the bubble's own `uint16`, what it is `uint16` |
+| 1   | `Config` | `Piece`                                                |
+| 2   | `Entry`  | doc `raw 16`, `Fact`                                   |
+
+A `Piece` is what a `Profile` says of one part, each as the profile has it: 0
+`Layout`, a root and its panels, if it has its own; 1 `Preset`, an id and the
+preset, if there is one; 2 `Uses`; 3 `Locked`; 4 `Zone`, none if it follows the
+tablet; 5 `Pages`; 6 `Asks`; 7 `Answers`; 8 `Thumbs`; 9 `Clock`; 10 `Open`; 11
+`Hand`; 12 `Idle`. No piece is of a passcode, a pairing or a network. A `Fact`
+is what a `Card` says of one thing: 0 `Title`; 1 `Authors`; 2 `Date`; 3
+`Publisher`; 4 `Edition`; 5 `Language`; 6 `Id`; 7 `Source`; 8 `About`; 9 `Tag`,
+a tag and whether it has it; 10 `Created`; 11 `Hidden`; 12 `Locked`; 13 `Last`.
+Any other tag of any of these is `Range`. (`core::config`, `core::entry`.)
+
+What a value is of is read where it is as the bubble is shown or used; the
+bubble holds nothing of it but what its states say.
 
 ### Stroke
 
@@ -591,12 +637,13 @@ anything in it, is held anywhere and taken nowhere.
 | `Portal`  | `Snap` as kid 0 only, `Stroke` after it    |
 | `Session` | `Turn`                                     |
 | `Turn`    | see below                                  |
-| others    | nothing                                    |
+| others    | nothing, an `Applet` too                   |
 
 A question holds strokes and portals, and takes new ones only while it is
 open or cut; once it is pending or answered, everything below it is
 frozen: nothing in it is inserted or removed. A reply turn holds a `Reply`
-as kid 0 only, then highlights, and takes them at any time.
+as kid 0 only, then highlights and `Applet`s, and takes them at any time. An
+`Applet` is set only to one that differs in its own values alone.
 
 A session takes a turn only at the end of its column, and only after a
 turn that is closed, a reply or an answered question, so at most one
@@ -1023,6 +1070,9 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   fingerprint (BLAKE3) of the certificate the server is trusted by: the one
   it proved the code with as it was paired, or else, empty until then, the
   first it shows. A sync thread runs only while there is a token.
+- `promise` holds the `[Value]` a tap in an interactive bubble is having be so,
+  sealed as nothing, while it does. If the store finds one as it opens, the
+  device stopped in between: it has all of them be so, and removes it.
 - `passcode` is two lines of 64 hex digits: a random salt, and the secret
   `core::pairing::Secret` makes of the four digits with the salt in the
   place of a certificate's fingerprint. There is none until one is set. A
@@ -1409,6 +1459,7 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 18  | `Move`   | `Line`, has from `bool`, from `hash` if has, has   |
 |     |          | to `bool`, to `hash` if has                        |
 | 19  | `Versions` | `Line`, has from `bool`, from `hash` if has      |
+| 20  | `Pose`   | device `raw 16`, then as `Ask`                     |
 
 In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
@@ -1438,6 +1489,11 @@ of the agent's tiers is, and what it cost from day since on, counted in
 days since 1970 (UTC). `Search` asks for the glyphs whose text holds
 every word of the query as a word begins, whatever its case and accents,
 best first, at most 50.
+
+`Pose` is `Ask` from a device that shows interactive bubbles, and says which
+it is: the answer may leave some, made for how that device was last set, as
+its line of versions says. Either may ask for what the other started; `Ask` is
+answered without them. It is protocol 8.
 
 `Doing` asks what is being done for the job under `ticket`, to show while
 it runs. `Agent` asks what answers questions, what it may do, and what it
@@ -1579,6 +1635,8 @@ millionths of a dollar, `uint`.
 |     |             | `hash`                                   |
 | 2   | `Failed`    | why `str`                                |
 | 3   | `Cancelled` |                                          |
+| 4   | `Done`      | as tag 1, then its `[Applet]`, if it has |
+|     |             | any; one without is tag 1                |
 
 An `Answer`'s label is the grey line put under the reply: the model that
 answered, and the tier and effort asked ("Sonnet 5.5 · balanced ·
@@ -1619,18 +1677,18 @@ pushes every document. It does so too if it was told of none. A server says
 its feed's last sequence (tag 4) for devices that speak no protocol newer than
 6, which compare it with their own.
 
-`wire::PROTOCOL` is (3, 7), and the device speaks none older than 7 (`LEAST` in
-`crates/device/src/sync.rs`), the first whose news has names. Its newest
-protocol is bumped with each new request, response, item or refusal, and a side
-sends one only if the protocol both speak has it. Protocol 6 added no message
-but the `Work` in a `Card`, which older builds drop: a device that comes to
-speak it reads the feed again from the start, and so has what it dropped.
-Protocol 3 paired by a code sent, and protocol 4 replaced it with one proved
-(`Pair`, `Grant`; response tags 9 and 10 are not used again). The server's
-device id is its identity: 16 random bytes it makes the first time it opens its
-directory and keeps there in a file `id`. Two hellos agree on the highest
-protocol in both ranges, if any; the device stops when there is none. The
-device keeps the protocol agreed for the requests that follow, and refuses
+`wire::PROTOCOL` is (3, 8), and the device speaks none older than 8 (`LEAST` in
+`crates/device/src/sync.rs`), the first that answers with interactive bubbles.
+Its newest protocol is bumped with each new request, response, item or refusal,
+and a side sends one only if the protocol both speak has it. Protocol 6 added
+no message but the `Work` in a `Card`, which older builds drop: a device that
+comes to speak it reads the feed again from the start, and so has what it
+dropped. Protocol 3 paired by a code sent, and protocol 4 replaced it with one
+proved (`Pair`, `Grant`; response tags 9 and 10 are not used again). The
+server's device id is its identity: 16 random bytes it makes the first time it
+opens its directory and keeps there in a file `id`. Two hellos agree on the
+highest protocol in both ranges, if any; the device stops when there is none.
+The device keeps the protocol agreed for the requests that follow, and refuses
 itself, before sending, any request newer than it (`Request::since`), telling
 the person the server is too old for it. Every exchange starts with a hello, a
 pass's and each query's (pairing, a search, the tiers) alike.

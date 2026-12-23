@@ -14,6 +14,7 @@ mod import;
 mod ports;
 mod screen;
 mod canvas {
+    pub(crate) mod applet;
     pub(crate) mod buffer;
     pub(crate) mod desk;
     pub(crate) mod focus;

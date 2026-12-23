@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::codec::tagged;
 use crate::hash::DocID;
 use crate::meta::Root;
 use crate::profile::Clock;
@@ -335,6 +336,22 @@ impl Piece {
         }
     }
 }
+
+tagged!(Piece {
+    0 => Layout(root, panels),
+    1 => Preset(id, preset),
+    2 => Uses(uses),
+    3 => Locked(turns),
+    4 => Zone(zone),
+    5 => Pages(pages),
+    6 => Asks(params),
+    7 => Answers(size),
+    8 => Thumbs(open),
+    9 => Clock(clock),
+    10 => Open(open),
+    11 => Hand(hand),
+    12 => Idle(minutes),
+});
 
 /// `panels` by how many there are, and items in all.
 fn arranged(panels: &[Docked]) -> String {

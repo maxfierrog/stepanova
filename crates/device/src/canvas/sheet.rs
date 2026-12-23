@@ -11,11 +11,13 @@
 //! first edit), and its versions, minted, shown read-only and forked; its
 //! links and their regions; and choosing, capturing and editing ink.
 
+use stepanova_core::applet::Value;
 use stepanova_core::capture;
 use stepanova_core::capture::Source;
 use stepanova_core::digest::Print;
 use stepanova_core::digest::digest;
 use stepanova_core::edit::Edit;
+use stepanova_core::entry::Fact;
 use stepanova_core::geom;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Scale;
@@ -54,6 +56,8 @@ use std::iter;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::canvas::applet::Choice;
+use crate::canvas::applet::Things;
 use crate::canvas::note::Note;
 use crate::canvas::panels::Access;
 use crate::canvas::panels::Paging;
@@ -67,6 +71,7 @@ use crate::canvas::selection::Offer;
 use crate::canvas::selection::Selection;
 use crate::canvas::selection::Whole;
 use crate::canvas::session::Heard;
+use crate::canvas::session::Known;
 use crate::canvas::session::Turns;
 use crate::os::clock::day;
 use crate::os::clock::stamp;
@@ -128,8 +133,9 @@ pub(super) enum Card {
 /// What the desk holds of the note on it, all of it put down together when
 /// the note is left: the note and its entry, the past version on view, the
 /// kind of paper it is, the card over it, what is chosen on it, the links
-/// that lead to it, how many of its edits, and what heard of its questions,
-/// a session's turns were last arranged with, and what of it is on view.
+/// that lead to it, how many of its edits, what heard of its questions, and
+/// what known of what its interactive bubbles are of, a session's turns were
+/// last arranged with, and what of it is on view.
 #[derive(Default)]
 pub(super) struct Sheet {
     pub(super) arrivals: Vec<Arrival>,
@@ -138,6 +144,7 @@ pub(super) struct Sheet {
     pub(super) card: Option<Card>,
     pub(super) viewing: Viewing,
     pub(super) arranged: u64,
+    pub(super) things: Things,
     pub(super) heard: Heard,
     pub(super) paper: Paper,
     pub(super) entry: Entry,
@@ -215,13 +222,14 @@ impl Sheet {
     }
 
     /// Arranges a session's turns anew, with what is `heard` of its
-    /// questions and its answers' text of `size`, if its note or either of
-    /// those changed since they were last arranged: the area to repaint, if
-    /// any box moved or grew. In another size of text, the turn in focus
-    /// stays where it is on the screen.
+    /// questions, what its interactive bubbles are of as `things` say, and
+    /// its answers' text of `size`, if its note or any of those changed
+    /// since they were last arranged: the area to repaint, if any box
+    /// changed. In another size of text, the turn in focus stays where it
+    /// is on the screen.
     pub(super) fn arrange(
         &mut self,
-        heard: &Heard,
+        (heard, things): Known,
         size: Size,
     ) -> Option<(Area, Class)> {
         let edits = self.note.edits();
@@ -229,12 +237,14 @@ impl Sheet {
             return None;
         };
         let same = turns.size() == size && self.arranged == edits;
-        if same && self.heard == *heard {
+        if same && self.heard == *heard && self.things == *things {
             return None;
         }
         (self.arranged, self.heard) = (edits, heard.clone());
-        let fresh = Turns::new(self.note.doc(), (size, Some(&*turns)), heard)?;
-        if fresh == *turns {
+        self.things = things.clone();
+        let before = (size, Some(&**turns));
+        let fresh = Turns::new(self.note.doc(), before, (heard, things))?;
+        if fresh == **turns {
             return None;
         }
         let view = self.note.view();
@@ -243,7 +253,7 @@ impl Sheet {
         self.note.arrange(fresh.shared());
         kept.into_iter()
             .for_each(|view| self.note.look(view));
-        *turns = fresh;
+        **turns = fresh;
         Some((area, Class::Ui))
     }
 
@@ -979,6 +989,56 @@ impl Sheet {
             .collect()
     }
 
+    /// Where a tap chooses which state of a control of which interactive
+    /// bubble: nowhere on a past version.
+    pub(super) fn choices(&self) -> Vec<(Area, (GlyphID, Choice))> {
+        let turns = match (&self.paper, self.viewing.past()) {
+            (Paper::Session(turns), None) => turns,
+            _ => return Vec::new(),
+        };
+        turns
+            .choices()
+            .into_iter()
+            .map(|(rect, choice)| (self.note.area(rect), choice))
+            .collect()
+    }
+
+    /// Has control `at` of interactive bubble `id` go to state `to`: what of
+    /// that is the bubble's own is changed and journaled, and the rest
+    /// returned, for the app to change. A bubble that cannot be changed goes
+    /// nowhere.
+    pub(super) fn pick(
+        &mut self,
+        id: GlyphID,
+        (at, to): Choice,
+        ports: &Ports,
+    ) -> Vec<Value> {
+        let Some(Body::Applet(applet)) = self.note.doc().body(id) else {
+            return Vec::new();
+        };
+        let now =
+            |value: &Value| applet.now(value, &|value| self.things.now(value));
+        let moves = applet
+            .controls()
+            .get(usize::from(at))
+            .map(|control| control.moves(to.into(), &now))
+            .unwrap_or_default();
+        let (own, outer): (Vec<Value>, Vec<Value>) = moves
+            .into_iter()
+            .partition(|value| matches!(value, Value::Own(..)));
+        if own.is_empty() {
+            return outer;
+        }
+        if !self.access().writable() {
+            return Vec::new();
+        }
+        let body = Body::Applet(Box::new(applet.put(&own)));
+        self.note
+            .turn(&Edit::Set { id, body });
+        self.save(ports);
+        outer
+    }
+
     /// What the session on view calls the document `to` in an answer.
     pub(super) fn cited(&self, to: DocID) -> Option<String> {
         match &self.paper {
@@ -1639,7 +1699,7 @@ pub(crate) fn closed(
     }
     let left = there
         .and(entry.meta.last)
-        .map(Change::Left);
+        .map(|last| Change::Fact(Fact::Last(Some(last))));
     let changes: Vec<Change> = entry
         .counted(&content)
         .into_iter()

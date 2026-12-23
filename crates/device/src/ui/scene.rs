@@ -123,6 +123,28 @@ impl Look {
     }
 }
 
+impl Look {
+    /// It in an area `scale` times as large.
+    pub(crate) fn scaled(&self, scale: f32) -> Look {
+        let mut look = self.clone();
+        match &mut look {
+            Look::Ring { radius, width, .. }
+            | Look::Dashes { radius, width, .. } => {
+                *radius *= scale;
+                *width *= scale;
+            },
+            Look::Path { scale: size, .. } => *size *= scale,
+            Look::Fill { radius, .. } => *radius *= scale,
+            Look::Label { kind, .. } => kind.size *= scale,
+            Look::Icon { .. }
+            | Look::Disc { .. }
+            | Look::Swatch { .. }
+            | Look::Image(_) => {},
+        }
+        look
+    }
+}
+
 impl<I: Copy + Eq + Hash> Scene<I> {
     /// A scene showing nothing.
     pub(crate) fn new() -> Self {

@@ -13,12 +13,20 @@ use proptest::prelude::*;
 
 use std::sync::Arc;
 
+use crate::applet::Applet;
+use crate::applet::Control;
+use crate::applet::Look;
+use crate::applet::Part;
+use crate::applet::State;
+use crate::applet::Value;
 use crate::codec::Ext;
 use crate::codec::Object;
 use crate::codec::open;
 use crate::codec::seal;
+use crate::config::Part as Of;
 use crate::digest::Print;
 use crate::edit::Edit;
+use crate::entry::Fact;
 use crate::epub::Epub;
 use crate::epub::Setting;
 use crate::geom::Place;
@@ -172,6 +180,21 @@ fn body() -> impl Strategy<Value = Body> {
         1 => portal().prop_map(|portal| Body::Portal(Box::new(portal))),
         1 => Just(Body::Turn(Box::new(Turn::open()))),
         1 => Just(Body::Reply(Arc::new(reply()))),
+        1 => (vec(control(), 0..3), any::<u16>()).prop_map(
+            |(controls, own)| {
+                let shown = vec![Value::Own(0, own)];
+                let text = Part::Text(reply().blocks);
+                let parts = controls
+                    .into_iter()
+                    .map(Part::Control)
+                    .chain([Part::While(shown, vec![text])])
+                    .collect();
+                Body::Applet(Box::new(Applet {
+                    parts: vec![Part::Row(parts)],
+                    own: vec![own],
+                }))
+            }
+        ),
         1 => (any::<u64>(), vec(any::<u8>(), 0..8), any::<[u8; 32]>())
             .prop_map(|(kind, bytes, named)| {
                 let named = vec![Named::File(Hash::new(named))];
@@ -188,6 +211,100 @@ fn body() -> impl Strategy<Value = Body> {
             }
         ),
     ]
+}
+
+/// The parts of a device's configuration the controls below are of.
+const PARTS: [Of; 5] = [
+    Of::Answers,
+    Of::Layout(Root::Pdf),
+    Of::Pages,
+    Of::Clock,
+    Of::Uses,
+];
+
+/// All that `profile`, `card` and `own` say of what the controls below are
+/// of.
+fn said(profile: &Profile, card: &Card, own: u16) -> Vec<Value> {
+    let doc = DocID::new([1; 16]);
+    let asked = [
+        Fact::Tag("Rivers".into(), true),
+        Fact::Title(String::new()),
+        Fact::Hidden(false),
+    ];
+    let facts = asked
+        .iter()
+        .map(|fact| Value::Entry(doc, card.fact(fact)));
+    PARTS
+        .into_iter()
+        .map(|part| Value::Config(profile.piece(part)))
+        .chain(facts)
+        .chain([Value::Own(0, own)])
+        .collect()
+}
+
+/// How things may be: a device's configuration, and a card, tagged or not.
+fn world() -> impl Strategy<Value = (Profile, Card, u16)> {
+    let card = ("[a-z]{1,3}", any::<(bool, bool)>()).prop_map(
+        |(title, (hidden, tagged))| {
+            let mut card = Card {
+                hidden,
+                title,
+                ..Meta::new(String::new(), Stamp(0)).card()
+            };
+            card.put(Fact::Tag("Rivers".into(), tagged));
+            card
+        },
+    );
+    (profile(), card, 0..3u16)
+}
+
+/// A control of some of all that [`said`] tells of.
+fn control() -> impl Strategy<Value = Control> {
+    let looks = [
+        Look::Button,
+        Look::Choice,
+        Look::Slider,
+        Look::Switch,
+        Look::Check,
+    ];
+    let which = vec(any::<bool>(), 9);
+    (vec(world(), 2..4), which, 0..looks.len()).prop_map(
+        move |(worlds, which, look)| {
+            let states = worlds
+                .iter()
+                .map(|(profile, card, own)| State {
+                    says: said(profile, card, *own)
+                        .into_iter()
+                        .zip(&which)
+                        .filter(|(_, of)| **of)
+                        .map(|(value, _)| value)
+                        .collect(),
+                    label: card.title.clone(),
+                })
+                .collect();
+            Control {
+                label: String::new(),
+                look: looks[look],
+                states,
+            }
+        },
+    )
+}
+
+/// `world` once `values` are so.
+fn after(
+    (profile, card, own): &(Profile, Card, u16),
+    values: &[Value],
+) -> (Profile, Card, u16) {
+    let mut world = (profile.clone(), card.clone(), *own);
+    values
+        .iter()
+        .for_each(|value| match value {
+            Value::Entry(_, fact) => world.1.put(fact.clone()),
+            Value::Config(piece) => world.0.put(piece.clone()),
+            Value::Own(_, is) => world.2 = *is,
+        });
+    world
 }
 
 fn shape() -> impl Strategy<Value = Shape> {
@@ -793,5 +910,52 @@ proptest! {
         let width = Sp(1 << 20);
         let session = Doc::new(Body::Session(Session { width }));
         prop_assert!(lawful(&reloads(session, &turns)?));
+    }
+
+    #[test]
+    fn a_control_undoes_all_it_makes_and_touches_nothing_else(
+        control in control(),
+        first in world(),
+        other in world(),
+        ways in (0..4usize, 0..4usize),
+        kept in vec(any::<bool>(), 9),
+    ) {
+        let of = |world: &(Profile, Card, u16), value: &Value| {
+            said(&world.0, &world.1, world.2)
+                .into_iter()
+                .find(|says| says.of(value))
+        };
+        let states = &control.states;
+        let (from, to) = (ways.0 % states.len(), ways.1 % states.len());
+        let start = after(&first, &states[from].says);
+        let now = |value: &Value| of(&start, value);
+        let moves = control.moves(to, &now);
+        let made = after(&start, &moves);
+        let so = |value: &Value| of(&made, value);
+        if !states[to].says.is_empty() {
+            let at = control.chosen(&so).unwrap();
+            prop_assert_eq!(&states[at].says, &states[to].says);
+        }
+        let back = after(&made, &control.moves(from, &so));
+        prop_assert_eq!(&back, &start, "exactly as it was");
+        let changed: Vec<Value> = said(&other.0, &other.1, other.2)
+            .into_iter()
+            .zip(&kept)
+            .filter(|(_, kept)| !**kept)
+            .map(|(value, _)| value)
+            .collect();
+        let since = after(&made, &changed);
+        let now = |value: &Value| of(&since, value);
+        let let_be = control.moves(from, &now);
+        let known = |value: &Value| {
+            states
+                .iter()
+                .any(|state| state.says.contains(value))
+        };
+        let_be.iter().for_each(|value| {
+            let is = of(&since, value).unwrap();
+            let own = matches!(is, Value::Own(..));
+            assert!(own || known(&is), "changed since, and let be: {is:?}");
+        });
     }
 }

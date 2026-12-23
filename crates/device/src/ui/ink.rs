@@ -295,6 +295,7 @@ impl Shape {
             Body::Portal(_)
             | Body::Session(_)
             | Body::Raster(_)
+            | Body::Applet(_)
             | Body::Reply(_)
             | Body::Turn(_)
             | Body::Epub(_)

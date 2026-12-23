@@ -57,7 +57,14 @@ use crate::version::Mint;
 /// The protocols this build speaks, oldest to newest. The newest is bumped
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
-pub const PROTOCOL: (u16, u16) = (3, 7);
+pub const PROTOCOL: (u16, u16) = (3, 8);
+/// The states of a job, as they are written: one that left interactive
+/// bubbles is another, which only a device that can show them is told.
+const RUNNING: u64 = 0;
+const DONE: u64 = 1;
+const FAILED: u64 = 2;
+const CANCELLED: u64 = 3;
+const LEFT: u64 = 4;
 /// Where this build's source is, as both sides tell in their hellos.
 pub const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 /// Why a server refuses a device it has not paired with, as both sides
@@ -154,6 +161,14 @@ pub enum Request {
     /// sent from carries the model parameters. Asked again, the answer is
     /// where its job is.
     Ask(Asked),
+    /// Asks as [`Request::Ask`] does, from a device that shows interactive
+    /// bubbles, and whose configuration they may be of. Protocol 8.
+    Pose {
+        /// The device.
+        device: DeviceID,
+        /// The question.
+        ask: Asked,
+    },
     /// Stops the job under a ticket.
     Cancel(Hash),
     /// What each tier is, and what it cost from day `since` on, counted
@@ -622,6 +637,7 @@ tagged!(Request {
     17 => News(after),
     18 => Move { line, from, to },
     19 => Versions { line, from },
+    20 => Pose { ask, device },
 });
 
 tagged!(Response {
@@ -748,6 +764,7 @@ impl Request {
             Request::Versions { .. }
             | Request::Move { .. }
             | Request::News(_) => 7,
+            Request::Pose { .. } => 8,
         }
     }
 }
@@ -774,12 +791,48 @@ impl JobState {
     }
 }
 
-tagged!(JobState {
-    0 => Running,
-    1 => Done(answer),
-    2 => Failed(why),
-    3 => Cancelled,
-});
+impl Encode for JobState {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            JobState::Done(answer) => {
+                let bare = answer.applets.is_empty();
+                w.uint(if bare { DONE } else { LEFT });
+                w.put(&answer.reply);
+                w.put(&answer.label);
+                w.put(&answer.context);
+                if !bare {
+                    w.put(&answer.applets);
+                }
+            },
+            JobState::Failed(why) => {
+                w.uint(FAILED);
+                w.put(why);
+            },
+            JobState::Cancelled => w.uint(CANCELLED),
+            JobState::Running => w.uint(RUNNING),
+        }
+    }
+}
+
+impl Decode for JobState {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(match r.uint()? {
+            tag @ (DONE | LEFT) => JobState::Done(Answer {
+                reply: r.get()?,
+                label: r.get()?,
+                context: r.get()?,
+                applets: match tag {
+                    LEFT => r.get()?,
+                    _ => Vec::new(),
+                },
+            }),
+            FAILED => JobState::Failed(r.get()?),
+            CANCELLED => JobState::Cancelled,
+            RUNNING => JobState::Running,
+            _ => return Err(Error::Range),
+        })
+    }
+}
 
 record!(Hit {
     path,
@@ -871,6 +924,8 @@ mod test {
     use super::*;
 
     use std::collections::BTreeSet;
+
+    use crate::applet::test::sample;
 
     #[test]
     fn a_request_is_sent_only_under_a_protocol_that_has_it() {
@@ -1101,6 +1156,7 @@ mod test {
             Message::Response(Response::Job(JobState::Cancelled), None),
             Message::Response(
                 Response::Job(JobState::Done(Answer {
+                    applets: Vec::new(),
                     reply: Reply {
                         blocks: Vec::new(),
                         source: "Yes.".into(),
@@ -1254,6 +1310,27 @@ mod test {
                 },
                 Some(news),
             ),
+            Message::Request(Request::Pose {
+                device: DeviceID::new([7; 16]),
+                ask: Asked {
+                    turn: GlyphID(4),
+                    version: a,
+                    ticket: b,
+                    doc,
+                },
+            }),
+            Message::Response(
+                Response::Job(JobState::Done(Answer {
+                    applets: vec![sample()],
+                    reply: Reply {
+                        blocks: Vec::new(),
+                        source: "Yes.".into(),
+                    },
+                    label: "Fast".into(),
+                    context: b,
+                })),
+                Some(news),
+            ),
         ];
         messages
             .iter()
@@ -1286,7 +1363,7 @@ mod test {
     const PINNED: &str = include_str!("../tests/messages.txt");
 
     /// How many kinds of message there are.
-    const KINDS: u8 = 31;
+    const KINDS: u8 = 32;
 
     /// The kind of `message`, numbered over requests and then responses.
     /// Every kind is named, so a new one fails to compile here until it
@@ -1311,6 +1388,7 @@ mod test {
                 Request::News(_) => 26,
                 Request::Agent => 23,
                 Request::Ask(_) => 7,
+                Request::Pose { .. } => 31,
             },
             Message::Response(response, _) => match response {
                 Response::Conflict { .. } => 16,

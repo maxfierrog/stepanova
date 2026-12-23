@@ -13,8 +13,10 @@
 //! here; a document enforces them.
 
 use std::fmt;
+use std::iter;
 use std::sync::Arc;
 
+use crate::applet::Applet;
 use crate::codec::Decode;
 use crate::codec::Encode;
 use crate::codec::Error;
@@ -156,10 +158,13 @@ pub struct Asked {
     pub doc: DocID,
 }
 
-/// What the agent answered to a question: its reply, the grey line to put
-/// under it, and the hash of the context it saw.
+/// What the agent answered to a question: its reply, the interactive bubbles
+/// it left under it, the grey line to put under its text, and the hash of
+/// the context it saw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
+    /// The interactive bubbles.
+    pub applets: Vec<Applet>,
     /// The reply.
     pub reply: Reply,
     /// The grey line.
@@ -187,6 +192,22 @@ impl Reply {
         self.blocks
             .iter()
             .map(Block::plain)
+            .collect()
+    }
+}
+
+impl Answer {
+    /// The stored objects its text and its interactive bubbles name.
+    pub fn figures(&self) -> Vec<Hash> {
+        self.reply
+            .blocks
+            .iter()
+            .flat_map(Block::figures)
+            .chain(
+                self.applets
+                    .iter()
+                    .flat_map(Applet::figures),
+            )
             .collect()
     }
 }
@@ -246,11 +267,13 @@ impl Turn {
     }
 
     /// Whether it may hold `kid` at index `at`, at any stage: a reply holds
-    /// its reply first and highlights after it; a question holds ink and
-    /// portals.
+    /// its reply first, and interactive bubbles and highlights after it; a
+    /// question holds ink and portals.
     pub fn holds(&self, at: usize, kid: &Body) -> bool {
         match (self, kid) {
-            (Turn::Reply { .. }, Body::Highlight(_)) => at > 0,
+            (Turn::Reply { .. }, Body::Highlight(_) | Body::Applet(_)) => {
+                at > 0
+            },
             (Turn::Reply { .. }, Body::Reply(_)) => at == 0,
             (Turn::Ask(_), Body::Stroke(_) | Body::Portal(_)) => true,
             _ => false,
@@ -568,25 +591,29 @@ pub fn answer(doc: &Doc, ticket: &Hash, answer: Answer) -> Option<Edit> {
             _ => None,
         })?;
     let Answer {
+        applets,
         context,
         reply,
         label,
     } = answer;
     let next = doc.next();
+    let applets = applets
+        .into_iter()
+        .map(|applet| Body::Applet(Box::new(applet)));
+    let kids: Vec<Tree> = iter::once(Body::Reply(Arc::new(reply)))
+        .chain(applets)
+        .zip(next + 1..)
+        .map(|(body, id)| Tree::leaf(GlyphID(id), body))
+        .collect();
+    let after = next + 1 + kids.len() as u64;
     let reply = Tree {
-        kids: vec![Tree::leaf(
-            GlyphID(next + 1),
-            Body::Reply(Arc::new(reply)),
-        )],
+        kids,
         ..Tree::leaf(
             GlyphID(next),
             Body::Turn(Box::new(Turn::Reply { label })),
         )
     };
-    let open = Tree::leaf(
-        GlyphID(next + 2),
-        Body::Turn(Box::new(Turn::open())),
-    );
+    let open = Tree::leaf(GlyphID(after), Body::Turn(Box::new(Turn::open())));
     let place = |tree, n| Edit::Insert {
         parent: GlyphID::ROOT,
         at: (at + n) as u32,
@@ -681,12 +708,6 @@ record!(Params { tier, effort });
 tagged!(Tier { 0 => Fast, 1 => Balanced, 2 => Strongest });
 
 tagged!(Effort { 0 => Low, 1 => Medium, 2 => High });
-
-record!(Answer {
-    reply,
-    label,
-    context
-});
 
 record!(Reply { blocks, source });
 
@@ -834,8 +855,10 @@ fn clears(a: Point, b: Point, point: Point) -> bool {
 mod test {
     use super::*;
 
+    use crate::applet::test::sample;
     use crate::glyph::test::stroke;
 
+    use crate::applet::Value;
     use crate::geom::Rect;
     use crate::glyph::Highlight;
     use crate::path::Quote;
@@ -843,6 +866,10 @@ mod test {
 
     use crate::glyph::Paint;
     use crate::richtext::Inline;
+
+    fn left(applet: Applet) -> Body {
+        Body::Applet(Box::new(applet))
+    }
 
     fn cut() -> Cut {
         Cut {
@@ -1169,6 +1196,7 @@ mod test {
             source: "Yes.".into(),
         };
         let answered = Answer {
+            applets: vec![sample()],
             context: Hash::of(b"context"),
             label: "Fast · low".into(),
             reply,
@@ -1194,6 +1222,24 @@ mod test {
             doc.body(doc.kids(turns[1])[0]),
             Some(Body::Reply(_))
         ));
+        let bubble = doc.kids(turns[1])[1];
+        assert_eq!(doc.body(bubble), Some(&left(sample())));
+        let chosen = sample().put(&[Value::Own(0, 1)]);
+        let choose = |body| Edit::Set { id: bubble, body };
+        let undo = doc
+            .apply(&choose(left(chosen)))
+            .unwrap();
+        assert_eq!(
+            undo,
+            choose(left(sample())),
+            "a choice can be undone"
+        );
+        doc.apply(&undo).unwrap();
+        assert!(
+            doc.apply(&choose(left(Applet::default())))
+                .is_err(),
+            "what it is never changes"
+        );
         let mark = |quads, extractor| {
             let span = Span {
                 quote: Quote::default(),

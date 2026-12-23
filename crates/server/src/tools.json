@@ -181,7 +181,7 @@
     },
     {
       "name": "describe",
-      "description": "Fills in what the library says of a document it holds: who wrote it, when, and the rest. What you give takes the place of what it said; what you leave out stays. For what you add, and when the user asks.",
+      "description": "Fills in what the library does not say yet of a document it holds: who wrote it, when, and the rest. Tags are added to those it has. It never takes the place of what the library says: to change that, offer it with the bubble tool.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -235,6 +235,34 @@
         "required": [
           "doc"
         ]
+      }
+    },
+    {
+      "name": "bubble",
+      "description": "Leaves an interactive bubble under your answer: words, and controls the user taps to make a change and taps again to take back exactly. Everything that takes the place of something is offered this way, and not done: another setting of the tablet, another title or author, a tag taken off. Give only what is to be: the server knows what is now, and fills in the way back. The tablet names under each control what it changes, from what, to what, and in which documents. Gives back what it would do.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "What it holds, from top to bottom, each an object of one of these kinds.\nWords, in Markdown: {\"text\": \"...\"}.\nOne change, made and taken back: {\"button\": \"Use large text\", \"set\": [...]}, or as something on or off: {\"switch\": \"Large text\", \"set\": [...]}, {\"check\": \"Tag On Rivers\", \"set\": [...]}.\nOne of several, the way it is now among them: {\"choice\": \"Text of answers\", \"options\": [{\"label\": \"Small\", \"set\": [...]}, ...]}, or for steps in an order, {\"slider\": ...}, the same way.\nSome side by side: {\"row\": [parts]}.\nA set lists what is to be. A setting: {\"setting\": \"answers\", \"to\": \"large\"}, as the settings tool names them. A document: {\"doc\": \"<id>\", \"tag\": \"Hydrology\"}, with \"to\": false to take the tag off; or \"title\", \"authors\" (a list), \"date\", \"publisher\", \"edition\", \"language\", \"id\", \"source\", \"about\", \"hidden\" or \"locked\" (true or false). For many documents the same: \"docs\": [\"<id>\", ...].\nA control without a set changes only what the bubble shows. Give it a \"name\", and put after it {\"when\": {\"<name>\": \"<option's label>\"}, \"parts\": [...]}, with true or false for a button, switch or check: those parts show while it stands so."
+          }
+        },
+        "required": [
+          "parts"
+        ]
+      }
+    },
+    {
+      "name": "settings",
+      "description": "Tells how the user's tablet is set now, and what else each setting may be: for the bubble tool.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
       }
     },
     {

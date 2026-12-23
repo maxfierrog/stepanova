@@ -731,6 +731,13 @@ impl Note {
         Some(area)
     }
 
+    /// Applies `edit`, which sets something no step of the history is of, as
+    /// a choice in an interactive bubble: journaled, and no step itself.
+    pub(crate) fn turn(&mut self, edit: &Edit) {
+        self.lift();
+        self.run(edit);
+    }
+
     /// Forgets the history, as when a step of it can no longer be undone
     /// or redone: the document changed under it in a way its record does
     /// not allow.

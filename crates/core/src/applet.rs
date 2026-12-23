@@ -1,0 +1,925 @@
+//! # Applet Module
+//!
+//! An interactive bubble of a session: a tiny app the agent composes of the
+//! few parts there are, and the device runs. It has text, and controls, of
+//! which each is a set of states: a state is what it says, of the applet's
+//! own values, of how the device is set, and of what the library says of
+//! documents. To choose a state is to have all of that be as it says, and
+//! nothing else ever happens: no choice causes another, so every tap ends.
+//!
+//! What a control is of is read as it is, never remembered, so a state is
+//! the one that holds because things are as it says. A thing that is as none
+//! of the states say was changed since by someone else: the control lets it
+//! be, and is of the rest. So a control of two states makes a change and
+//! takes it back, exactly, however often it is used, and never undoes what
+//! the person did meanwhile.
+
+use crate::codec::Decode;
+use crate::codec::Encode;
+use crate::codec::Error;
+use crate::codec::Reader;
+use crate::codec::Result;
+use crate::codec::Writer;
+use crate::codec::bytes;
+use crate::codec::record;
+use crate::codec::tagged;
+use crate::codec::whole;
+use crate::config::Piece;
+use crate::entry::Fact;
+use crate::glyph::Named;
+use crate::glyph::Opaque;
+use crate::hash::DocID;
+use crate::hash::Hash;
+use crate::richtext::Block;
+
+/* CONSTANTS */
+
+/// The kind an applet is written as.
+pub(crate) const KIND: u64 = 13;
+/// How deep parts nest at most.
+pub const DEPTH: u8 = 8;
+
+const TEXT: u64 = 0;
+const CONTROL: u64 = 1;
+const ROW: u64 = 2;
+const WHILE: u64 = 3;
+
+/* TYPE ALIASES */
+
+/// Says how the thing a value is of is now, as a value of the same thing;
+/// nothing if there is no such thing, as of a document that is gone.
+pub type Now<'a> = &'a dyn Fn(&Value) -> Option<Value>;
+
+/* ENUMERATIONS */
+
+/// A part of an applet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Parts shown only while all of the values are so.
+    While(Vec<Value>, Vec<Part>),
+    /// Something to choose a state with.
+    Control(Control),
+    /// Rich text.
+    Text(Vec<Block>),
+    /// Parts side by side.
+    Row(Vec<Part>),
+}
+
+/// How one thing is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    /// What the library says of a document, of one thing.
+    Entry(DocID, Fact),
+    /// What the configuration of the device says, of one part.
+    Config(Piece),
+    /// The applet's own value of this number.
+    Own(u16, u16),
+}
+
+/// How a control shows its states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Look {
+    /// A button named as the state a tap goes on to, round and round.
+    Button,
+    /// An option each, side by side.
+    Choice,
+    /// The stops of a track.
+    Slider,
+    /// A switch, off in the first state and on in the second.
+    Switch,
+    /// A box, ticked in the second state.
+    Check,
+}
+
+/* API STRUCTURES */
+
+/// An interactive bubble: its parts, from the top, and its own values, each
+/// by its number, which only its controls change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applet {
+    /// Its parts.
+    pub parts: Vec<Part>,
+    /// Its own values.
+    pub own: Vec<u16>,
+}
+
+/// A set of states to choose from. All of them say how the same things are,
+/// in the same order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Control {
+    /// The states.
+    pub states: Vec<State>,
+    /// What it is called; empty if its states say enough.
+    pub label: String,
+    /// How it shows them.
+    pub look: Look,
+}
+
+/// A state of a control: what it is called, and how things are in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    /// How things are.
+    pub says: Vec<Value>,
+    /// What it is called.
+    pub label: String,
+}
+
+/// What a control's states say of one thing, in words: of a document, or of
+/// each of several, if they say the same of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    /// What each state says; only how it is, if that is as none of them say.
+    pub says: Vec<String>,
+    /// The documents it is of, if it is of any.
+    pub docs: Vec<DocID>,
+    /// Which of them is how it is, if it is as one says.
+    pub now: Option<usize>,
+    /// What the thing is.
+    pub name: String,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Applet {
+    /// Its controls, each by its number: in the order they are written, also
+    /// those not shown.
+    pub fn controls(&self) -> Vec<&Control> {
+        self.parts
+            .iter()
+            .flat_map(Part::controls)
+            .collect()
+    }
+
+    /// Every value it asks of or changes that is not its own, each thing at
+    /// least once.
+    pub fn values(&self) -> Vec<&Value> {
+        self.parts
+            .iter()
+            .flat_map(Part::values)
+            .filter(|value| !matches!(value, Value::Own(..)))
+            .collect()
+    }
+
+    /// How the thing `value` is of is now, `outer` saying it of what is not
+    /// its own.
+    pub fn now(&self, value: &Value, outer: Now) -> Option<Value> {
+        match value {
+            Value::Entry(..) | Value::Config(_) => outer(value),
+            Value::Own(at, _) => {
+                let is = self.own.get(usize::from(*at))?;
+                Some(Value::Own(*at, *is))
+            },
+        }
+    }
+
+    /// Whether all of `values` are so.
+    pub fn is(&self, values: &[Value], outer: Now) -> bool {
+        values.iter().all(|value| {
+            self.now(value, outer)
+                .is_some_and(|now| now.same(value))
+        })
+    }
+
+    /// It with its own values as `values` say.
+    pub fn put(&self, values: &[Value]) -> Applet {
+        let mut applet = self.clone();
+        values
+            .iter()
+            .for_each(|value| match value {
+                Value::Own(at, to) => {
+                    applet
+                        .own
+                        .get_mut(usize::from(*at))
+                        .into_iter()
+                        .for_each(|own| *own = *to);
+                },
+                Value::Entry(..) | Value::Config(_) => {},
+            });
+        applet
+    }
+
+    /// Whether it may become `to`: only its own values ever change.
+    pub fn moves(&self, to: &Applet) -> bool {
+        self.parts == to.parts && self.own.len() == to.own.len()
+    }
+
+    /// The stored objects its text names.
+    pub(crate) fn figures(&self) -> Vec<Hash> {
+        self.parts
+            .iter()
+            .flat_map(Part::figures)
+            .collect()
+    }
+
+    /// It in the frame of kinds added after the format froze.
+    pub(crate) fn framed(&self) -> Opaque {
+        Opaque {
+            named: self
+                .figures()
+                .into_iter()
+                .map(Named::File)
+                .collect(),
+            bytes: bytes(self),
+            kind: KIND,
+        }
+    }
+
+    /// The applet `frame`, of its kind, holds, if this build knows all of
+    /// its parts.
+    pub(crate) fn read(frame: &Opaque) -> Option<Self> {
+        let applet: Applet = whole(&frame.bytes).ok()?;
+        (applet.framed() == *frame).then_some(applet)
+    }
+}
+
+impl Part {
+    /// The controls in it, in the order they are written.
+    pub fn controls(&self) -> Vec<&Control> {
+        match self {
+            Part::While(_, parts) | Part::Row(parts) => parts
+                .iter()
+                .flat_map(Part::controls)
+                .collect(),
+            Part::Control(control) => vec![control],
+            Part::Text(_) => Vec::new(),
+        }
+    }
+
+    fn values(&self) -> Vec<&Value> {
+        match self {
+            Part::While(values, parts) => values
+                .iter()
+                .chain(parts.iter().flat_map(Part::values))
+                .collect(),
+            Part::Control(control) => control
+                .states
+                .iter()
+                .take(1)
+                .flat_map(|state| &state.says)
+                .collect(),
+            Part::Row(parts) => parts
+                .iter()
+                .flat_map(Part::values)
+                .collect(),
+            Part::Text(_) => Vec::new(),
+        }
+    }
+
+    fn figures(&self) -> Vec<Hash> {
+        match self {
+            Part::While(_, parts) | Part::Row(parts) => parts
+                .iter()
+                .flat_map(Part::figures)
+                .collect(),
+            Part::Text(blocks) => blocks
+                .iter()
+                .flat_map(Block::figures)
+                .collect(),
+            Part::Control(_) => Vec::new(),
+        }
+    }
+}
+
+impl Control {
+    /// Which state holds, `now` saying how things are: the first all it is
+    /// still of is as.
+    pub fn chosen(&self, now: Now) -> Option<usize> {
+        let free = self.free(now);
+        if free.is_empty() {
+            return None;
+        }
+        self.states
+            .iter()
+            .position(|state| {
+                free.iter().all(|(at, is)| {
+                    state
+                        .says
+                        .get(*at)
+                        .is_some_and(|says| says.same(is))
+                })
+            })
+    }
+
+    /// Whether there is anything left to choose: something it is of is
+    /// still as one of its states says.
+    pub fn open(&self, now: Now) -> bool {
+        !self.free(now).is_empty()
+    }
+
+    /// The state a tap on it goes on to, if it is one that goes from each to
+    /// the next: from none, the second, which in a control that makes a
+    /// change is the change made.
+    pub fn next(&self, now: Now) -> Option<usize> {
+        let count = self.states.len();
+        let to = self
+            .chosen(now)
+            .map_or(1, |chosen| chosen + 1);
+        (count > 0 && self.open(now)).then(|| to % count)
+    }
+
+    /// The values that make state `to` hold: what it says of what it is
+    /// still of, and is otherwise now.
+    pub fn moves(&self, to: usize, now: Now) -> Vec<Value> {
+        let Some(state) = self.states.get(to) else {
+            return Vec::new();
+        };
+        self.free(now)
+            .into_iter()
+            .filter_map(|(at, is)| Some((state.says.get(at)?, is)))
+            .filter(|(says, is)| *says != is)
+            .map(|(says, _)| says.clone())
+            .collect()
+    }
+
+    /// What its states say of all that is not the applet's own, in words,
+    /// what they say alike of several documents told once.
+    pub fn told(&self, now: Now) -> Vec<Told> {
+        let first = self
+            .states
+            .first()
+            .map_or(&[][..], |state| &state.says);
+        first
+            .iter()
+            .enumerate()
+            .filter(|(_, value)| !matches!(value, Value::Own(..)))
+            .filter_map(|(at, value)| self.tell(at, &now(value)?))
+            .fold(Vec::new(), |mut all: Vec<Told>, one| {
+                let alike = all.iter_mut().find(|told| {
+                    !told.docs.is_empty()
+                        && told.name == one.name
+                        && told.says == one.says
+                        && told.now == one.now
+                });
+                match alike {
+                    Some(told) => told.docs.extend(one.docs),
+                    None => all.push(one),
+                }
+                all
+            })
+    }
+
+    /// What its states say of the thing at `at`, which is as `is` now.
+    fn tell(&self, at: usize, is: &Value) -> Option<Told> {
+        let says: Vec<&Value> = self
+            .states
+            .iter()
+            .filter_map(|state| state.says.get(at))
+            .collect();
+        let now = says
+            .iter()
+            .position(|says| says.same(is));
+        let told = match now {
+            Some(_) => says
+                .iter()
+                .map(|says| says.told())
+                .collect(),
+            None => vec![is.told()],
+        };
+        Some(Told {
+            docs: is.doc().into_iter().collect(),
+            name: says.first()?.name(),
+            says: told,
+            now,
+        })
+    }
+
+    /// The things it is still of, each by its place in what the states say,
+    /// and how it is now: the applet's own values, and what is as one of its
+    /// states says.
+    fn free(&self, now: Now) -> Vec<(usize, Value)> {
+        let count = self
+            .states
+            .first()
+            .map_or(0, |state| state.says.len());
+        (0..count)
+            .filter_map(|at| {
+                let mut says = self
+                    .states
+                    .iter()
+                    .filter_map(|state| state.says.get(at));
+                let is = now(says.clone().next()?)?;
+                let own = matches!(is, Value::Own(..));
+                (own || says.any(|says| says.same(&is))).then_some((at, is))
+            })
+            .collect()
+    }
+}
+
+impl Value {
+    /// Whether it and `other` say the same of the same thing.
+    pub fn same(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Entry(one, is), Value::Entry(two, then)) => {
+                one == two && is.same(then)
+            },
+            _ => self == other,
+        }
+    }
+
+    /// Whether it and `other` are of the same thing.
+    pub fn of(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Entry(one, is), Value::Entry(two, then)) => {
+                one == two && is.of(then)
+            },
+            (Value::Config(one), Value::Config(two)) => {
+                one.part() == two.part()
+            },
+            (Value::Own(one, _), Value::Own(two, _)) => one == two,
+            _ => false,
+        }
+    }
+
+    /// Whether an applet may change it: anything the person sets, but not
+    /// what a device only notes, as where a document was left.
+    pub fn settable(&self) -> bool {
+        !matches!(
+            self,
+            Value::Entry(_, Fact::Last(_) | Fact::Created(_))
+        )
+    }
+
+    /// The document it is of, if it is of one.
+    pub fn doc(&self) -> Option<DocID> {
+        match self {
+            Value::Config(_) | Value::Own(..) => None,
+            Value::Entry(doc, _) => Some(*doc),
+        }
+    }
+
+    /// What it is of, as the device names it.
+    pub fn name(&self) -> String {
+        match self {
+            Value::Config(Piece::Preset(_, Some(preset))) => {
+                format!("Preset \u{201c}{}\u{201d}", preset.name)
+            },
+            Value::Config(piece) => piece.name().to_owned(),
+            Value::Entry(_, fact) => fact.name(),
+            Value::Own(..) => String::new(),
+        }
+    }
+
+    /// What it says, in a few words.
+    pub fn told(&self) -> String {
+        match self {
+            Value::Config(piece) => piece.told(),
+            Value::Entry(_, fact) => fact.told(),
+            Value::Own(_, is) => is.to_string(),
+        }
+    }
+}
+
+record!(Applet { parts, own } ext);
+
+record!(Control { look, label, states } ext);
+
+record!(State { label, says } ext);
+
+tagged!(Value {
+    0 => Own(at, is),
+    1 => Config(piece),
+    2 => Entry(doc, fact),
+});
+
+tagged!(Look {
+    0 => Button,
+    1 => Switch,
+    2 => Check,
+    3 => Choice,
+    4 => Slider,
+});
+
+impl Encode for Part {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            Part::While(values, parts) => {
+                w.uint(WHILE);
+                w.put(values);
+                w.put(parts);
+            },
+            Part::Control(control) => {
+                w.uint(CONTROL);
+                w.put(control);
+            },
+            Part::Text(blocks) => {
+                w.uint(TEXT);
+                w.put(blocks);
+            },
+            Part::Row(parts) => {
+                w.uint(ROW);
+                w.put(parts);
+            },
+        }
+    }
+}
+
+impl Decode for Part {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        part(r, 0)
+    }
+}
+
+/// The part `r` is at, `depth` deep in others.
+fn part(r: &mut Reader<'_>, depth: u8) -> Result<Part> {
+    if depth >= DEPTH {
+        return Err(Error::Range);
+    }
+    let within = |r: &mut Reader<'_>| r.list(|r| part(r, depth + 1));
+    Ok(match r.uint()? {
+        WHILE => Part::While(r.get()?, within(r)?),
+        CONTROL => Part::Control(r.get()?),
+        ROW => Part::Row(within(r)?),
+        TEXT => Part::Text(r.get()?),
+        _ => return Err(Error::Range),
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod test {
+    use super::*;
+
+    use crate::codec::Ext;
+    use crate::config::Part as Of;
+    use crate::geom::Sp;
+    use crate::glyph::Body;
+    use crate::meta::Card;
+    use crate::meta::Work;
+    use crate::profile::Profile;
+    use crate::profile::Size;
+    use crate::richtext::Figure;
+    use crate::richtext::Inline;
+    use crate::version::Stamp;
+
+    fn doc(n: u8) -> DocID {
+        DocID::new([n; 16])
+    }
+
+    fn text(words: &str) -> Part {
+        Part::Text(vec![Block::Para(vec![Inline::Text(
+            words.into(),
+        )])])
+    }
+
+    fn control(look: Look, states: Vec<Vec<Value>>) -> Control {
+        let states = states
+            .into_iter()
+            .zip(["One", "Two", "Three"])
+            .map(|(says, label)| State {
+                label: label.into(),
+                says,
+            })
+            .collect();
+        Control {
+            label: "Label".into(),
+            states,
+            look,
+        }
+    }
+
+    fn size(size: Size) -> Value {
+        Value::Config(Piece::Answers(size))
+    }
+
+    fn tag(n: u8, tag: &str, has: bool) -> Value {
+        Value::Entry(doc(n), Fact::Tag(tag.into(), has))
+    }
+
+    /// One with every kind of part, value and look.
+    pub(crate) fn sample() -> Applet {
+        let figure = Figure {
+            object: Hash::of(b"svg"),
+            height: Sp(10),
+            width: Sp(20),
+        };
+        let own = |is| vec![Value::Own(0, is)];
+        let sizes = [Size::Small, Size::Medium, Size::Large];
+        Applet {
+            parts: vec![
+                text("Which size reads best?"),
+                Part::Control(control(
+                    Look::Choice,
+                    sizes
+                        .map(|is| vec![size(is)])
+                        .into(),
+                )),
+                Part::Row(vec![
+                    Part::Control(control(
+                        Look::Switch,
+                        [false, true]
+                            .map(|has| vec![tag(1, "Vision", has)])
+                            .into(),
+                    )),
+                    Part::Control(control(Look::Check, vec![own(0), own(1)])),
+                ]),
+                Part::While(
+                    own(1),
+                    vec![Part::Text(vec![Block::Math(figure)])],
+                ),
+                Part::Control(control(Look::Button, vec![own(0), own(1)])),
+                Part::Control(control(Look::Slider, vec![own(0), own(1)])),
+            ],
+            own: vec![0],
+        }
+    }
+
+    /// How things are: a device's profile, and the entries of documents.
+    struct World {
+        cards: Vec<(DocID, Card)>,
+        profile: Profile,
+        applet: Applet,
+    }
+
+    impl World {
+        /// One of `count` documents without tags, and `applet`.
+        fn of(count: u8, applet: Applet) -> Self {
+            let card = Card {
+                title: "Title".into(),
+                work: Work::default(),
+                created: Stamp(1),
+                hidden: false,
+                locked: false,
+                last: None,
+            };
+            World {
+                cards: (1..=count)
+                    .map(|n| (doc(n), card.clone()))
+                    .collect(),
+                profile: Profile::default(),
+                applet,
+            }
+        }
+
+        fn now(&self, value: &Value) -> Option<Value> {
+            self.applet
+                .now(value, &|value| match value {
+                    Value::Entry(doc, fact) => {
+                        let (_, card) = self
+                            .cards
+                            .iter()
+                            .find(|(id, _)| id == doc)?;
+                        Some(Value::Entry(*doc, card.fact(fact)))
+                    },
+                    Value::Config(piece) => {
+                        Some(Value::Config(self.profile.piece(piece.part())))
+                    },
+                    Value::Own(..) => None,
+                })
+        }
+
+        /// Makes all of `values` so.
+        fn put(&mut self, values: Vec<Value>) {
+            self.applet = self.applet.put(&values);
+            values
+                .into_iter()
+                .for_each(|value| match value {
+                    Value::Entry(doc, fact) => self
+                        .cards
+                        .iter_mut()
+                        .filter(|(id, _)| *id == doc)
+                        .for_each(|(_, card)| card.put(fact.clone())),
+                    Value::Config(piece) => self.profile.put(piece),
+                    Value::Own(..) => {},
+                });
+        }
+
+        /// Chooses state `to` of control `n`.
+        fn choose(&mut self, n: usize, to: usize) {
+            let values =
+                self.applet.controls()[n].moves(to, &|value| self.now(value));
+            self.put(values);
+        }
+
+        fn chosen(&self, n: usize) -> Option<usize> {
+            self.applet.controls()[n].chosen(&|value| self.now(value))
+        }
+
+        fn tags(&self) -> Vec<Vec<String>> {
+            self.cards
+                .iter()
+                .map(|(_, card)| card.work.tags.clone())
+                .collect()
+        }
+    }
+
+    /// An applet of one button that tags three documents, and has the text
+    /// of answers be large.
+    fn button() -> Applet {
+        let state = |has, is| {
+            let tags = (1..=3).map(|n| tag(n, "Vision", has));
+            tags.chain([size(is)]).collect()
+        };
+        Applet {
+            parts: vec![Part::Control(control(
+                Look::Button,
+                vec![
+                    state(false, Size::Medium),
+                    state(true, Size::Large),
+                ],
+            ))],
+            own: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_button_makes_its_change_and_takes_it_back_every_time() {
+        let mut world = World::of(3, button());
+        let was = (world.cards.clone(), world.profile.clone());
+        (0..3).for_each(|_| {
+            assert_eq!(world.chosen(0), Some(0));
+            let next = |world: &World| {
+                world.applet.controls()[0].next(&|value| world.now(value))
+            };
+            assert_eq!(next(&world), Some(1));
+            world.choose(0, 1);
+            assert_eq!(world.tags(), vec![vec!["Vision".to_owned()]; 3]);
+            assert_eq!(world.profile.settings.answers, Size::Large);
+            assert_eq!(
+                (world.chosen(0), next(&world)),
+                (Some(1), Some(0))
+            );
+            world.choose(0, 0);
+            assert_eq!((&world.cards, &world.profile), (&was.0, &was.1));
+        });
+    }
+
+    #[test]
+    fn what_the_person_changed_since_is_let_be() {
+        let mut world = World::of(3, button());
+        world.choose(0, 1);
+        world
+            .profile
+            .put(Piece::Answers(Size::Small));
+        world.cards.remove(1);
+        assert_eq!(
+            world.chosen(0),
+            Some(1),
+            "of what is left it holds"
+        );
+        world.choose(0, 0);
+        assert_eq!(world.tags(), vec![Vec::<String>::new(); 2]);
+        assert_eq!(world.profile.settings.answers, Size::Small);
+        world.cards.clear();
+        assert_eq!(world.chosen(0), None);
+        let control = &world.applet.controls()[0];
+        let now = |value: &Value| world.now(value);
+        assert!(
+            !control.open(&now),
+            "nothing is as it says any more"
+        );
+        assert_eq!(control.next(&now), None);
+        assert_eq!(control.moves(1, &now), []);
+    }
+
+    #[test]
+    fn a_change_half_made_can_be_finished_or_taken_back() {
+        let half = || {
+            let mut world = World::of(3, button());
+            world.put(vec![tag(2, "vision", true)]);
+            assert_eq!(world.chosen(0), None, "no state holds");
+            world
+        };
+        let next = half().applet.controls()[0].next(&|v| half().now(v));
+        assert_eq!(next, Some(1), "a tap finishes it");
+        let mut made = half();
+        made.choose(0, 1);
+        assert_eq!(made.chosen(0), Some(1));
+        assert_eq!(made.tags(), vec![vec!["Vision".to_owned()]; 3]);
+        let mut undone = half();
+        undone.choose(0, 0);
+        assert_eq!(undone.chosen(0), Some(0));
+        assert_eq!(undone.tags(), vec![Vec::<String>::new(); 3]);
+    }
+
+    #[test]
+    fn its_own_values_change_only_by_its_controls_and_nothing_else_does() {
+        let mut world = World::of(1, sample());
+        let hidden = |world: &World| {
+            let Part::While(values, _) = &world.applet.parts[3] else {
+                panic!()
+            };
+            !world
+                .applet
+                .is(values, &|value| world.now(value))
+        };
+        assert!(hidden(&world));
+        world.choose(2, 1);
+        assert_eq!(world.applet.own, [1]);
+        assert!(!hidden(&world));
+        assert!(sample().moves(&world.applet));
+        assert_eq!(world.chosen(4), Some(1), "of the same value");
+        world.choose(4, 0);
+        assert_eq!(world.applet, sample());
+        world.put(vec![Value::Own(7, 1)]);
+        assert_eq!(world.applet, sample(), "it has no such value");
+        assert!(!sample().moves(&button()));
+    }
+
+    #[test]
+    fn what_a_control_would_change_is_told_once_for_all_it_is_alike_of() {
+        let world = World::of(3, button());
+        let told = |world: &World| {
+            world.applet.controls()[0].told(&|value| world.now(value))
+        };
+        let of = |name: &str, says: &[&str], docs: &[u8], now| Told {
+            says: says
+                .iter()
+                .map(|says| (*says).into())
+                .collect(),
+            docs: docs
+                .iter()
+                .map(|n| doc(*n))
+                .collect(),
+            name: name.into(),
+            now,
+        };
+        let vision = "Tag \u{201c}Vision\u{201d}";
+        let answers = Piece::Answers(Size::Small).name();
+        assert_eq!(
+            told(&world),
+            [
+                of(vision, &["No", "Yes"], &[1, 2, 3], Some(0)),
+                of(answers, &["Medium", "Large"], &[], Some(0)),
+            ]
+        );
+        let mut since = world;
+        since.put(vec![tag(2, "Vision", true), size(Size::Small)]);
+        assert_eq!(
+            told(&since),
+            [
+                of(vision, &["No", "Yes"], &[1, 3], Some(0)),
+                of(vision, &["No", "Yes"], &[2], Some(1)),
+                of(answers, &["Small"], &[], None),
+            ],
+            "and what was changed since, as it is"
+        );
+        let own = sample();
+        let own = own.controls()[2].told(&|value| since.now(value));
+        assert_eq!(own, [], "its own values are not told");
+    }
+
+    #[test]
+    fn it_names_every_thing_it_is_of_but_its_own_values() {
+        let applet = sample();
+        let values = applet.values();
+        assert_eq!(values.len(), 2);
+        assert!(values[0].of(&size(Size::Large)));
+        assert!(values[1].of(&tag(1, "vision", true)));
+        assert!(!values[1].of(&tag(2, "Vision", true)));
+        assert!(!values[0].of(&Value::Config(
+            Profile::default().piece(Of::Clock)
+        )));
+    }
+
+    #[test]
+    fn an_older_build_keeps_one_as_a_kind_it_does_not_know() {
+        let body = Body::Applet(Box::new(sample()));
+        let written = bytes(&body);
+        assert_eq!(whole::<Body>(&written), Ok(body.clone()));
+        let mut r = Reader::new(&written);
+        assert_eq!(r.uint(), Ok(11), "the frame's tag");
+        let frame: Opaque = r.get().unwrap();
+        assert_eq!(frame.named, [Named::File(Hash::of(b"svg"))]);
+        assert_eq!(body.named(), frame.named);
+    }
+
+    #[test]
+    fn one_with_parts_of_a_newer_build_stays_as_it_came() {
+        let mut w = Writer::new();
+        w.uint(1);
+        w.uint(99);
+        let frame = |bytes, named| {
+            Body::Opaque(Box::new(Opaque {
+                kind: KIND,
+                named,
+                bytes,
+            }))
+        };
+        let newer = frame(w.finish(), Vec::new());
+        assert_eq!(whole(&bytes(&newer)), Ok(newer));
+        let mut more = Writer::new();
+        more.put(&Vec::<Part>::new());
+        more.put(&Vec::<u16>::new());
+        more.put(&Ext::default().with(2, vec![1]));
+        let more = frame(more.finish(), Vec::new());
+        assert_eq!(
+            whole(&bytes(&more)),
+            Ok(more),
+            "or that says more"
+        );
+        let misnamed = frame(bytes(&sample()), Vec::new());
+        assert_eq!(whole(&bytes(&misnamed)), Ok(misnamed));
+    }
+
+    #[test]
+    fn parts_nest_only_so_deep() {
+        let nested = |deep: u8| {
+            let parts = (1..deep).fold(vec![text("in")], |parts, _| {
+                vec![Part::Row(parts)]
+            });
+            let own = Vec::new();
+            whole::<Applet>(&bytes(&Applet { parts, own })).is_ok()
+        };
+        assert!(nested(DEPTH));
+        assert!(!nested(DEPTH + 1));
+    }
+}

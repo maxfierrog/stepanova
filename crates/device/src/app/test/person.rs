@@ -30,6 +30,10 @@ use crate::ui::geom::PANEL;
 /// round corners of a button only as the page is drawn.
 const FEW: usize = 60;
 
+/// The documents there are at first.
+const LETTER: DocID = DocID::new([7; 16]);
+const BOOK: DocID = DocID::new([8; 16]);
+
 /// How many steps a hand takes from one place to the next.
 const STEPS: i32 = 8;
 
@@ -53,6 +57,7 @@ const CHOICES: [Of; 9] = [
 /// it by if anything fails.
 struct Person {
     taps: BTreeMap<String, usize>,
+    heard: Receiver<Report>,
     inputs: Receiver<Input>,
     pages: Receiver<Job>,
     done: Vec<String>,
@@ -65,37 +70,61 @@ struct Person {
 /* IMPLEMENTATIONS */
 
 impl Person {
-    /// The one `seed` makes, with a book of three pages in the library.
+    /// The one `seed` makes, with a letter of three pages and a book in the
+    /// library.
     fn new(seed: u64) -> Self {
         let (dir, tasks) = Stocked::new();
-        let (app, inputs, pages) = begun(tasks, Vec::new(), Profile::default());
+        let (app, inputs, pages, heard) =
+            begun(tasks, Vec::new(), Profile::default());
         let mut person = Self {
             done: vec![format!("person {seed}")],
             dice: Dice::new(seed),
             taps: BTreeMap::new(),
             slate: Slate::new(),
             inputs,
+            heard,
             pages,
             app,
             dir,
         };
         let ports = &person.app.ports;
-        let media = ports.put(letter(3)).unwrap();
-        let arrange = Arrange::Column;
-        let content = Doc::new(Body::Pdf(Pdf { media, arrange }));
-        let doc = DocID::new([7; 16]);
-        let meta = Meta {
-            root: Root::Pdf,
-            count: Some(3),
-            ..Meta::new("Letter".into(), Stamp(0))
+        let page = |n| {
+            let to = format!("<a href='p{}.xhtml'>On</a>", 1 - n);
+            format!("<h1>Part {n}</h1><p>{to} {}</p>", counted(900))
         };
-        ports
-            .fork(doc, meta.clone(), content.tree(), content.next())
-            .unwrap();
-        person
-            .app
-            .shelf
-            .file(doc, meta, None);
+        let pages = [page(0), page(1)];
+        let pages = pages
+            .each_ref()
+            .map(String::as_str);
+        let epub = pack::book(("A Book", "Ann"), &pages, &[]);
+        let files = [
+            (
+                LETTER,
+                letter(3),
+                Root::Pdf,
+                Body::pdf as fn(Hash) -> Body,
+            ),
+            (BOOK, epub, Root::Epub, Body::epub),
+        ];
+        let filed = files.map(|(doc, file, root, body)| {
+            let content = Doc::new(body(ports.put(file).unwrap()));
+            let meta = Meta {
+                root,
+                ..Meta::new(format!("{root:?}"), Stamp(0))
+            };
+            ports
+                .fork(doc, meta.clone(), content.tree(), content.next())
+                .unwrap();
+            (doc, meta)
+        });
+        filed
+            .into_iter()
+            .for_each(|(doc, meta)| {
+                person
+                    .app
+                    .shelf
+                    .file(doc, meta, None);
+            });
         person.act([Report::Link(Reach::Up)]);
         person
     }
@@ -117,6 +146,7 @@ impl Person {
             .heard
             .try_iter()
             .chain(rendered(&self.pages))
+            .chain(self.heard.try_iter())
             .collect();
         if !more.is_empty() {
             self.act(more);
@@ -159,6 +189,18 @@ impl Person {
         self.app.seek = Instant::now() + SEEK;
         self.app.due();
         self.act([]);
+        let unset = |app: &App| {
+            let content = app.desk.content();
+            let root = content.map(|content| content.tree().body);
+            let book = matches!(root, Some(Body::Epub(_)));
+            book && app.desk.sheet.paging().is_none()
+        };
+        while unset(&self.app) {
+            let next = self
+                .heard
+                .recv_timeout(Duration::from_secs(60));
+            self.act([next.unwrap()]);
+        }
     }
 
     fn point(&mut self) -> Point {
@@ -365,7 +407,7 @@ impl Person {
             return;
         };
         let source = "It is so and so. ".repeat(1 + self.dice.roll(90));
-        let link = Inline::link(DocID::new([7; 16]), "On Rivers".into());
+        let link = Inline::link(LETTER, "On Rivers".into());
         let para = vec![Inline::Text(source.clone()), link];
         let parts = (0..1 + self.dice.roll(3))
             .filter_map(|_| self.control())
@@ -429,12 +471,12 @@ impl Person {
         let doc = self
             .dice
             .pick(&docs)
-            .unwrap_or(DocID::new([7; 16]));
-        let roots = [Root::Canvas, Root::Session, Root::Pdf];
+            .unwrap_or(LETTER);
+        let roots = [Root::Canvas, Root::Session, Root::Epub, Root::Pdf];
         let root = self.dice.pick(&roots).unwrap();
         let n = self.dice.roll(100);
         let named = format!("Name {}", n % 5);
-        let panels = standard(roots[n % 3])[n % 2..].to_vec();
+        let panels = standard(roots[n % 4])[n % 2..].to_vec();
         let part = CHOICES[n % CHOICES.len()];
         match self.dice.roll(8) {
             0 => Value::Own(0, 1 + n as u16),
@@ -536,9 +578,7 @@ impl Person {
             let held = self.app.ports.look(doc).unwrap();
             assert_eq!(held.doc.tree(), tree, "kept");
         }
-        self.app
-            .ports
-            .look(DocID::new([7; 16]));
+        self.app.ports.look(LETTER);
         let kept = open::<Profile>(&self.dir.file("profile"));
         let kept = kept.unwrap_or_default();
         let set = &self.app.settings.profile;
@@ -584,7 +624,8 @@ impl Person {
         let store = self.dir.kept();
         let (profile, catalog) = (store.profile().unwrap(), store.catalog());
         let tasks = self.dir.run(store);
-        (self.app, self.inputs, self.pages) = begun(tasks, catalog, profile);
+        (self.app, self.inputs, self.pages, self.heard) =
+            begun(tasks, catalog, profile);
         let after = &self.app.settings.profile;
         assert_eq!(after.changes(&before.0), [], "started again");
         assert_eq!(self.cards(), before.1, "started again");
@@ -608,12 +649,19 @@ fn begun(
     tasks: Sender<Task>,
     catalog: Vec<(DocID, Meta)>,
     profile: Profile,
-) -> (App, Receiver<Input>, Receiver<Job>) {
+) -> (
+    App,
+    Receiver<Input>,
+    Receiver<Job>,
+    Receiver<Report>,
+) {
     let ((screen, inputs), (jobs, pages)) = (channel(), channel());
-    let ports = Ports::new(screen, tasks, jobs);
+    let (reports, heard) = channel();
+    let ports = Ports::new(screen, tasks, jobs)
+        .reporting(reports, DeviceID::new([1; 16]));
     let mut app = App::new(ports, PANEL, catalog, profile);
     app.frame(vec![(app.area(), Class::Page)]);
-    (app, inputs, pages)
+    (app, inputs, pages, heard)
 }
 
 /// What the page worker makes of the jobs in `pages`.

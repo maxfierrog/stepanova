@@ -345,14 +345,6 @@ impl Refs {
             ..self
         }
     }
-
-    /// Whether the latest checkpoint is known to have all that is in
-    /// `other`, which the server holds.
-    pub fn follows(&self, other: Hash) -> bool {
-        self.head == other
-            || self.base == Some(other)
-            || self.past.contains(&other)
-    }
 }
 
 impl Object for Refs {
@@ -448,8 +440,7 @@ mod test {
         let refs = refs
             .based(Some(hash(1)))
             .based(Some(hash(2)));
-        let known = [0, 1, 2, 3].map(|n| refs.follows(hash(n)));
-        assert_eq!(known, [true, true, true, false]);
+        assert_eq!(refs.past, [hash(1)]);
         let again = refs.based(Some(hash(1)));
         assert_eq!(again.past, [hash(2)], "in one place only");
         let lost = again.based(None);
@@ -462,7 +453,6 @@ mod test {
             Some(&hash(last - 1)),
             "the oldest go"
         );
-        assert!(!long.follows(hash(1)));
     }
 
     #[test]

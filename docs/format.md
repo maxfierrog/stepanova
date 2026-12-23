@@ -1072,6 +1072,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `cursor`                       | how far the server's news was followed   |
 | `bond`                         | the server backed up to, and its token   |
 | `passcode`                     | the passcode asked for on waking         |
+| `promise`                      | what a tap in a bubble is having be so   |
 | `deleting`                     | documents the server has yet to delete   |
 | `asking`                       | questions awaiting their answers         |
 | `cancelling`                   | questions to take back from the server   |
@@ -1149,7 +1150,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 ### Writes
 
 `FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `config`, `cursor`,
-`bond`, `passcode`, `deleting`, `asking`, `cancelling`,
+`bond`, `promise`, `passcode`, `deleting`, `asking`, `cancelling`,
 `coverless`, `suspect` and `cover` are replaced whole: written to
 `<name>.tmp`, synced, renamed over the file, and the directory synced. The
 app writes `covering` in place and deletes it when done.
@@ -1838,11 +1839,9 @@ Any error is `Refused`, `Later`, with its message.
   sequence if nothing changed.
 - `Mint`: a version whose number the server holds is `Ack` with its
   sequence if the head matches, else `Refused`, `Never`. A new version is
-  `Ack`ed only if its number follows the latest by one major, minor or
-  patch bump (0.1.0 for the first), the document has a head, the server
-  holds the version's head and its tree, and that head is not the latest
-  version's. It is refused `Later` if the server lacks the head, the tree
-  or the document's head, and `Never` otherwise.
+  `Ack`ed only if its number is greater than the latest's, the document has
+  a head, and the server holds the version's head and its tree. It is
+  refused `Never` if its number is not, and `Later` otherwise.
 
 ## Test vectors
 

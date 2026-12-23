@@ -974,14 +974,9 @@ impl Mirror {
     /// which is reported; if not, pushes its session again.
     fn backed(&self, asked: Asked) -> Result<bool> {
         let Asked { version, doc, .. } = asked;
-        let lacks = match self
-            .remote
-            .ask(Request::Have(vec![version]))?
-        {
-            Response::Missing(lacks) => lacks,
-            other => bail!("Unexpected answer: {other:?}"),
-        };
-        let waits = !lacks.is_empty();
+        let waits = !self
+            .missing(vec![version])?
+            .is_empty();
         self.tell(Report::Backing(asked, waits));
         if waits {
             tolerate(self.push(doc), format_args!("push {doc}"))?;
@@ -4141,8 +4136,8 @@ mod test {
         let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, png) = written(&tasks, "Epoch", letter(1));
         minted(&tasks, (doc, png), 1);
-        tasks.send(Task::Epoch(1)).unwrap();
         entered(&tasks, doc);
+        tasks.send(Task::Epoch(1)).unwrap();
         let acked = |epoch| {
             let acked = Acked {
                 heard: Some(TOLD),

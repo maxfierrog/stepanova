@@ -8,16 +8,18 @@
 //! panic while an EPUB is read is caught: the file reads as unreadable.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::catch_unwind;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use stepanova_core::epub::BOOK;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
-use stepanova_core::path::Span;
+use stepanova_core::path::Extractor;
 use stepanova_epub::book::Epub;
 use stepanova_epub::plate;
 use stepanova_epub::text;
@@ -25,10 +27,11 @@ use stepanova_epub::text::Kind;
 use stepanova_epub::text::Para;
 use stepanova_epub::text::READER;
 use stepanova_epub::text::Text;
+use stepanova_pdf::book::Book;
+use stepanova_pdf::book::Bytes;
+use tiny_skia::Pixmap;
 
-use crate::book::Book;
-use crate::ink::Mark;
-use crate::ink::Painter;
+use crate::locked;
 
 /* CONSTANTS */
 
@@ -46,19 +49,17 @@ const GAP: i64 = 24 << 16;
 pub(crate) enum Tome {
     /// An EPUB.
     Epub(Prose),
-    /// A PDF.
-    Pdf(Box<Book>),
+    /// A PDF, with the text of the pages read so far.
+    Pdf(Box<Book>, Mutex<HashMap<usize, Option<Arc<str>>>>),
 }
 
 /* API STRUCTURES */
 
-/// The EPUB in `bytes`, stored as `media`: its text, in sections, and every
-/// character of it.
+/// The EPUB in `bytes`: its text, in sections, and every character of it.
 pub(crate) struct Prose {
     sections: Vec<Section>,
     plain: Vec<char>,
     bytes: Vec<u8>,
-    media: Hash,
 }
 
 /* STRUCTURES */
@@ -79,30 +80,23 @@ struct Section {
 /* IMPLEMENTATIONS */
 
 impl Tome {
-    /// The PDF or the EPUB in `bytes`, stored as `media`, unless it is
-    /// neither, or cannot be read, or has nothing in it.
-    pub(crate) fn open(bytes: Vec<u8>, media: Hash) -> Option<Self> {
-        let bytes = match Prose::open(bytes, media) {
+    /// The PDF or the EPUB in `bytes`, unless it is neither, or cannot be
+    /// read, or has nothing in it.
+    pub(crate) fn open(bytes: Vec<u8>) -> Option<Self> {
+        let bytes = match Prose::open(bytes) {
             Ok(prose) => return Some(Tome::Epub(prose)),
             Err(bytes) => bytes,
         };
-        let book = Book::open(bytes, media)?;
-        Some(Tome::Pdf(Box::new(book)))
-    }
-
-    /// The hash its file is stored under.
-    pub(crate) fn media(&self) -> Hash {
-        match self {
-            Tome::Epub(prose) => prose.media,
-            Tome::Pdf(book) => book.media(),
-        }
+        let media = Hash::of(&bytes);
+        let book = Book::open(Bytes::new(bytes), media)?;
+        Some(Tome::Pdf(Box::new(book), Mutex::default()))
     }
 
     /// What it is called, and what its parts are.
     pub(crate) fn kind(&self) -> (&'static str, &'static str) {
         match self {
             Tome::Epub(_) => ("EPUB", "section"),
-            Tome::Pdf(_) => ("PDF", "page"),
+            Tome::Pdf(..) => ("PDF", "page"),
         }
     }
 
@@ -110,40 +104,40 @@ impl Tome {
     pub(crate) fn len(&self) -> usize {
         match self {
             Tome::Epub(prose) => prose.sections.len(),
-            Tome::Pdf(book) => book.len(),
+            Tome::Pdf(book, _) => book.count(),
         }
     }
 
-    /// The text of part `n`, from 0, blank if there is none.
-    pub(crate) fn text(&self, n: usize) -> Arc<str> {
+    /// The text of part `n`, from 0, blank if there is none, unless it
+    /// cannot be read.
+    pub(crate) fn text(&self, n: usize) -> Option<Arc<str>> {
         match self {
-            Tome::Pdf(book) => book.text(n),
+            Tome::Pdf(book, texts) => locked(texts)
+                .entry(n)
+                .or_insert_with(|| {
+                    let text: String = book.text(n)?.text.iter().collect();
+                    Some(text.into())
+                })
+                .clone(),
             Tome::Epub(prose) => prose
                 .sections
                 .get(n)
                 .map(|section| section.text.as_str())
-                .unwrap_or_default()
-                .into(),
+                .or(Some(""))
+                .map(Into::into),
         }
     }
 
-    /// What there is to see in part `n`, from 0, in its space: a PDF's page,
-    /// or the images in a section, one under another, a pixel to the point.
-    pub(crate) fn marks(self: &Arc<Self>, n: usize) -> Vec<Mark> {
-        let prose = match &**self {
-            Tome::Pdf(book) => {
-                let tome = Arc::clone(self);
-                let paint: Painter = Box::new(move |area, scale| {
-                    let Tome::Pdf(book) = &*tome else {
-                        return None;
-                    };
-                    Some((book.picture(n, area, scale)?, area))
-                });
-                let page = book.area(n);
-                return page
-                    .map(|area| Mark::Page(paint, area))
-                    .into_iter()
-                    .collect();
+    /// What there is to see in part `n`, from 0, and where in its space: a
+    /// PDF's page, or the images in a section, by their paths in the file,
+    /// one under another, a pixel to the point.
+    pub(crate) fn marks(&self, n: usize) -> Vec<(Rect, Option<String>)> {
+        let prose = match self {
+            Tome::Pdf(book, _) => {
+                let page = book
+                    .area(n)
+                    .map(|area| (area, None));
+                return page.into_iter().collect();
             },
             Tome::Epub(prose) => prose,
         };
@@ -165,30 +159,41 @@ impl Tome {
                     min: Point::new(Sp(0), Sp(*top)),
                 };
                 *top += px(high) + GAP;
-                let tome = Arc::clone(self);
-                let paint: Painter = Box::new(move |_, _| {
-                    let Tome::Epub(prose) = &*tome else {
-                        return None;
-                    };
-                    Some((plate::decode(&prose.file(&path)?)?, area))
-                });
-                Some(Mark::Page(paint, area))
+                Some((area, Some(path)))
             })
             .collect()
     }
 
-    /// Which part, from 0, `span` starts in, and the byte of its text the
-    /// paragraph does, if it is of the characters of an EPUB: where they say
-    /// what it quotes, or else, if it counts them as this build does, where
-    /// they are by its count.
-    pub(crate) fn holds(&self, span: &Span) -> Option<(usize, usize)> {
-        let by = &span.extractor;
+    /// The picture of `area` of part `n`, `scale` pixels to the point, or of
+    /// all of the image at `plate` in it.
+    pub(crate) fn picture(
+        &self,
+        (n, plate): (usize, Option<&str>),
+        area: Rect,
+        scale: f64,
+    ) -> Option<Pixmap> {
+        match self {
+            Tome::Epub(prose) => plate::decode(&prose.file(plate?)?),
+            Tome::Pdf(book, _) => book.picture(n, area, scale as f32),
+        }
+    }
+
+    /// Which part, from 0, the characters of an EPUB from `from` on, as `by`
+    /// counted them, start in, and the byte of its text the paragraph does:
+    /// where they say `exact`, or else, if `by` counts as this build does,
+    /// where they are by its count.
+    pub(crate) fn holds(
+        &self,
+        by: Extractor,
+        from: u32,
+        exact: &str,
+    ) -> Option<(usize, usize)> {
         let prose = match self {
             Tome::Epub(prose) if by.engine == BOOK => prose,
-            Tome::Epub(_) | Tome::Pdf(_) => return None,
+            Tome::Epub(_) | Tome::Pdf(..) => return None,
         };
-        let from = text::find(&prose.plain, span.from, &span.quote.exact)
-            .or((by.version == READER).then_some(span.from))?;
+        let from = text::find(&prose.plain, from, exact)
+            .or((by.version == READER).then_some(from))?;
         prose
             .sections
             .iter()
@@ -204,7 +209,7 @@ impl Tome {
     pub(crate) fn contents(&self) -> Vec<(usize, &str)> {
         let sections = match self {
             Tome::Epub(prose) => prose.sections.as_slice(),
-            Tome::Pdf(_) => &[],
+            Tome::Pdf(..) => &[],
         };
         let headed = sections
             .iter()
@@ -220,9 +225,9 @@ impl Tome {
 /* Utilities for Prose */
 
 impl Prose {
-    /// The EPUB in `bytes`, stored as `media`, or the bytes back, if it
-    /// cannot be read or has no text.
-    fn open(bytes: Vec<u8>, media: Hash) -> Result<Self, Vec<u8>> {
+    /// The EPUB in `bytes`, or the bytes back, if it cannot be read or has no
+    /// text.
+    fn open(bytes: Vec<u8>) -> Result<Self, Vec<u8>> {
         let read = || Some(Epub::open(&bytes).ok()?.text());
         let text = catch_unwind(read).ok().flatten();
         let text = text.unwrap_or_default();
@@ -234,7 +239,6 @@ impl Prose {
                 sections,
                 plain,
                 bytes,
-                media,
             }),
         }
     }
@@ -316,13 +320,10 @@ mod test {
     use super::*;
 
     use stepanova_epub::pack;
-
-    use crate::book::test::printed;
+    use stepanova_pdf::pack::printed;
 
     fn tome(pages: &[&str]) -> Option<Tome> {
-        let bytes = pack::book(("On Rivers", "Ann"), pages, &[]);
-        let media = Hash::of(&bytes);
-        Tome::open(bytes, media)
+        Tome::open(pack::book(("On Rivers", "Ann"), pages, &[]))
     }
 
     #[test]
@@ -336,33 +337,29 @@ mod test {
         ])
         .unwrap();
         assert_eq!(tome.kind(), ("EPUB", "section"));
-        assert_eq!(&*tome.text(0), "For Ann.\n");
-        assert_eq!(&*tome.text(1), "Springs\nThey rise.\n1. One\n");
+        assert_eq!(&*tome.text(0).unwrap(), "For Ann.\n");
+        assert_eq!(
+            &*tome.text(1).unwrap(),
+            "Springs\nThey rise.\n1. One\n"
+        );
         assert_eq!(tome.contents(), [(1, "Springs"), (2, "Mouths")]);
         assert_eq!(tome.len(), 4, "the last chapter in two");
-        assert!((0..4).all(|n| tome.text(n).len() <= LONG));
+        assert!((0..4).all(|n| tome.text(n).unwrap().len() <= LONG));
         assert!(
             tome.text(3)
+                .unwrap()
                 .ends_with("The end.\n")
         );
-        assert_eq!(&*tome.text(4), "", "no such section");
-        assert!(Arc::new(tome).marks(1).is_empty(), "no images");
+        assert_eq!(&*tome.text(4).unwrap(), "", "no such section");
+        assert!(tome.marks(1).is_empty(), "no images");
     }
 
     #[test]
     fn a_passage_is_found_in_its_section() {
         let tome = tome(&["<h1>One</h1><p>a</p>", "<h1>Two</h1>"]).unwrap();
         let holds = |from, engine| {
-            let mut span = Span {
-                extractor: Default::default(),
-                quote: Default::default(),
-                quads: Vec::new(),
-                to: from + 1,
-                from,
-            };
-            span.extractor.version = READER;
-            span.extractor.engine = engine;
-            tome.holds(&span)
+            let version = READER;
+            tome.holds(Extractor { version, engine }, from, "")
         };
         assert_eq!(
             holds(4, BOOK),
@@ -381,35 +378,34 @@ mod test {
             "<h1>Two</h1><p>The end.</p>",
         ];
         let tome = tome(&pages).unwrap();
-        let mut span = Span {
-            extractor: Default::default(),
-            quote: Default::default(),
-            quads: Vec::new(),
-            from: 5,
-            to: 13,
+        let holds = |version, exact: &str| {
+            let engine = BOOK;
+            Some(
+                tome.holds(Extractor { version, engine }, 5, exact)?
+                    .0,
+            )
         };
-        span.extractor.engine = BOOK;
-        span.extractor.version = READER - 1;
-        assert_eq!(tome.holds(&span), None, "it quotes nothing");
-        span.quote.exact = "The end.".into();
-        assert_eq!(tome.holds(&span).unwrap().0, 1);
-        span.quote.exact = "Not in it.".into();
-        assert_eq!(tome.holds(&span), None);
-        span.extractor.version = READER;
-        assert_eq!(tome.holds(&span).unwrap().0, 0, "by its count");
+        assert_eq!(holds(READER - 1, ""), None, "it quotes nothing");
+        assert_eq!(holds(READER - 1, "The end."), Some(1));
+        assert_eq!(holds(READER - 1, "Not in it."), None);
+        assert_eq!(
+            holds(READER, "Not in it."),
+            Some(0),
+            "by its count"
+        );
     }
 
     #[test]
     fn a_pdf_is_read_by_page_and_nothing_else_is() {
         let bytes = printed(&["One.", "Two."]);
-        let tome = Arc::new(Tome::open(bytes, Hash::of(b"")).unwrap());
+        let tome = Tome::open(bytes).unwrap();
         assert_eq!((tome.kind(), tome.len()), (("PDF", "page"), 2));
-        assert_eq!(&*tome.text(1), "Two.");
+        assert_eq!(&*tome.text(1).unwrap(), "Two.");
         assert_eq!(
             (tome.contents().len(), tome.marks(0).len()),
             (0, 1)
         );
         assert!(tome.marks(2).is_empty(), "no such page");
-        assert!(Tome::open(b"a page".to_vec(), Hash::of(b"")).is_none());
+        assert!(Tome::open(b"a page".to_vec()).is_none());
     }
 }

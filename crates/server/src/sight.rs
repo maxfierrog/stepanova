@@ -484,10 +484,10 @@ mod test {
     use stepanova_core::hash::DocID;
     use stepanova_core::meta::Work;
     use stepanova_epub::pack;
+    use stepanova_pdf::pack::printed;
     use tempfile::TempDir;
 
     use crate::agent::test::ink;
-    use crate::book::test::printed;
     use crate::shelf::Edition;
     use crate::shelf::test::kept;
     use crate::shelf::test::latest;

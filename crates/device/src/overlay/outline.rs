@@ -10,7 +10,8 @@
 
 use std::hash::Hash;
 
-use crate::reader::outline::Heading;
+use stepanova_pdf::outline::Heading;
+
 use crate::ui::geom::Area;
 use crate::ui::list;
 use crate::ui::list::Scroll;

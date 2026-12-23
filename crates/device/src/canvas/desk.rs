@@ -1976,6 +1976,12 @@ pub(crate) mod test {
     use stepanova_core::session::Reply;
     use stepanova_core::session::Tier;
     use stepanova_core::version::Stamp;
+    use stepanova_pdf::book::Book;
+    use stepanova_pdf::book::Bytes;
+    use stepanova_pdf::pack::document;
+    use stepanova_pdf::pack::letter;
+    use stepanova_pdf::pack::page;
+    use stepanova_pdf::pack::pages;
     use tiny_skia::Color as Shade;
     use tiny_skia::Pixmap;
 
@@ -1987,12 +1993,6 @@ pub(crate) mod test {
     use crate::canvas::session::test::answered;
     use crate::canvas::session::test::pending;
     use crate::ports::Input;
-    use crate::reader::pdf::Book;
-    use crate::reader::pdf::Bytes;
-    use crate::reader::pdf::test::document;
-    use crate::reader::pdf::test::letter;
-    use crate::reader::pdf::test::page;
-    use crate::reader::pdf::test::pages;
     use crate::reader::worker::Done;
     use crate::reader::worker::Job;
     use crate::store::docs::Loaded;

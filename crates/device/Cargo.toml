@@ -16,11 +16,11 @@ path = "src/main.rs"
 stepanova-core.workspace = true
 stepanova-draw.workspace = true
 stepanova-epub.workspace = true
+stepanova-pdf.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 derive_more.workspace = true
 harfrust = "0.16.2"
-hayro = "=0.10.0"
 hypher = { version = "0.1.8", default-features = false, features = ["alloc", "english"] }
 libc = "0.2.191"
 memmap2 = "0.9.12"
@@ -33,6 +33,7 @@ rustls.workspace = true
 
 [dev-dependencies]
 stepanova-epub = { workspace = true, features = ["pack"] }
+stepanova-pdf = { workspace = true, features = ["pack"] }
 stepanova-server = { path = "../server" }
 tempfile = "3"
 tokio.workspace = true

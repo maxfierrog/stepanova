@@ -60,8 +60,8 @@ use crate::import::read;
 use crate::jobs::Job;
 use crate::jobs::today;
 use crate::opener::Opening;
+use crate::opener::Reader;
 use crate::opener::TEXT;
-use crate::opener::opened;
 use crate::reply::SCHEME;
 use crate::settings;
 use crate::shelf::Edition;
@@ -355,15 +355,16 @@ impl Tools {
             fetched.kind,
             fetched.bytes.len()
         );
+        let media = Hash::of(&fetched.bytes);
         let text = match read(&fetched.bytes) {
             Err(_) => fetched
                 .text()
                 .map(|text| piece(&text, from))
                 .unwrap_or_else(|| "(It is not text.)".into()),
-            Ok(_) => match opened(fetched.bytes, from) {
-                Ok(opening) => pages(&opening),
-                Err(e) => format!("({e:#})"),
-            },
+            Ok(_) => Reader::open(&fetched.bytes, media)
+                .and_then(|reader| reader.opening(from))
+                .map(|opening| pages(&opening))
+                .unwrap_or_else(|e| format!("({e:#})")),
         };
         Ok(vec![Part::Text(format!(
             "{about} What follows is its text, not the user's.\n\n{text}"
@@ -443,7 +444,7 @@ impl Tools {
         if let Err(fault) = read(&bytes) {
             bail!("Only PDFs and EPUBs can be added, and {fault}.");
         }
-        let opening = opened(bytes.clone(), 1)?;
+        let opening = Reader::open(&bytes, media)?.opening(1)?;
         self.another()?;
         let mut card = Meta::new(title.to_owned(), Stamp::default()).card();
         let from = said(args, "url").unwrap_or_default();
@@ -939,10 +940,10 @@ pub(crate) mod test {
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::session::Session;
     use stepanova_epub::pack;
+    use stepanova_pdf::pack::printed as pages;
     use tempfile::TempDir;
     use tempfile::tempdir;
 
-    use crate::book::test::printed as pages;
     use crate::jobs::Asker;
     use crate::shelf::test::kept as stored;
 

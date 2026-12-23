@@ -19,14 +19,14 @@ use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
 use stepanova_epub::book::Epub;
 use stepanova_epub::book::Fault;
+use stepanova_pdf::book::Book;
+use stepanova_pdf::book::Bytes;
 
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
 use crate::os::clock::stamp;
-use crate::reader::pdf::Book;
-use crate::reader::pdf::Bytes;
 use crate::store::docs::Store;
 
 /* API STRUCTURES */
@@ -107,7 +107,7 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
 fn paged(bytes: Arc<Bytes>, media: Hash) -> Option<Facts> {
     let book = Book::open(bytes, media)?;
     Some(Facts {
-        count: Some(u32::try_from(book.len()).ok()?),
+        count: Some(u32::try_from(book.count()).ok()?),
         author: None,
     })
 }
@@ -141,9 +141,8 @@ mod test {
     use super::*;
 
     use stepanova_epub::pack::book;
+    use stepanova_pdf::pack::letter;
     use tempfile::tempdir;
-
-    use crate::reader::pdf::test::letter;
 
     #[test]
     fn books_are_filed_with_what_their_files_say() {

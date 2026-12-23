@@ -33,12 +33,13 @@ const DEPTH: u8 = 8;
 
 /// One entry of an outline.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Heading {
+pub struct Heading {
     /// The page it goes to, from 0, if it could be found.
-    pub(crate) page: Option<usize>,
-    pub(crate) title: String,
+    pub page: Option<usize>,
+    /// What it is called.
+    pub title: String,
     /// How deeply it nests, from 0.
-    pub(crate) depth: u8,
+    pub depth: u8,
 }
 
 /* STRUCTURES */
@@ -54,7 +55,7 @@ struct Reading<'a> {
 /* IMPLEMENTATIONS */
 
 /// The outline of `pdf`, in reading order.
-pub(crate) fn read(pdf: &Pdf) -> Vec<Heading> {
+pub fn read(pdf: &Pdf) -> Vec<Heading> {
     let xref = pdf.xref();
     let Some(catalog) = xref.get::<Dict>(xref.root_id()) else {
         return Vec::new();
@@ -268,9 +269,9 @@ mod test {
 
     use stepanova_core::hash::Hash;
 
-    use crate::reader::pdf::Book;
-    use crate::reader::pdf::Bytes;
-    use crate::reader::pdf::test::document;
+    use crate::book::Book;
+    use crate::book::Bytes;
+    use crate::pack::document;
 
     #[test]
     fn entries_go_to_explicit_named_and_tree_destinations() {

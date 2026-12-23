@@ -17,16 +17,18 @@ use mermaid_rs_renderer::LayoutConfig;
 use mermaid_rs_renderer::RenderOptions;
 use mermaid_rs_renderer::Theme;
 use mermaid_rs_renderer::render_strict;
-use serde_json::json;
+use serde_json::Value;
 use stepanova_core::backdrop::Again;
 use stepanova_draw::drawing::Drawing;
 use tiny_skia::Color;
 use tiny_skia::Pixmap;
 use tiny_skia::Transform;
 
-use crate::apart::Chore;
+use crate::apart::Aide;
+use crate::apart::Limits;
+use crate::apart::Task;
+use crate::apart::answer;
 use crate::apart::given;
-use crate::apart::say;
 use crate::plain::plain;
 use crate::plain::whole;
 
@@ -44,8 +46,7 @@ const SHOWN: usize = 500_000;
 const LONGEST: f32 = 3_000.0;
 const SHORTEST: f32 = 8.0;
 /// The most memory one may take to draw, in bytes, and how long.
-const MEMORY: u64 = 1 << 30;
-const TIME: Duration = Duration::from_secs(10);
+const LIMITS: Limits = (1 << 30, Duration::from_secs(10));
 /// How wide an answer is, in points, its text set at 12.
 const ANSWER: f32 = 600.0;
 /// The size of a diagram's text, in points.
@@ -105,7 +106,7 @@ impl Script {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Script::Mermaid => "mermaid",
             Script::Svg => "svg",
@@ -126,19 +127,9 @@ impl Script {
         if source.len() > SOURCE {
             bail!("It is too long: at most {SOURCE} characters.");
         }
-        let chore = Chore {
-            test: "sketch::test::draws_what_it_is_given",
-            args: ["draw", self.name()],
-            memory: MEMORY,
-            time: TIME,
-        };
-        let said = chore
-            .done(source.as_bytes().to_vec())?
-            .context("It cannot be drawn.")?;
-        if let Some(why) = said["fault"].as_str() {
-            bail!("{why}");
-        }
-        let drawing = said["svg"]
+        let source = source.as_bytes();
+        let drawing = Aide::at(Task::Draw(self), source, LIMITS)?
+            .ask(&Value::Null)?
             .as_str()
             .and_then(|svg| Drawing::read(svg.as_bytes()))
             .context("It cannot be drawn.")?;
@@ -224,21 +215,16 @@ impl Sketch {
     }
 }
 
-/// Says what the drawing on the standard input, written in `script`, shows:
-/// what [`Script::drawn`] runs this program for.
-pub fn draw(script: Script) -> Result<()> {
+/// Tells what the drawing the program is given, written in `script`, shows.
+pub(crate) fn attend(script: Script) -> Result<()> {
     let source = String::from_utf8(given()?)?;
-    say(&match script.plain(&source) {
-        Err(why) => json!({ "fault": format!("{why:#}") }),
-        Ok(drawing) => {
-            let svg = drawing.svg();
-            match svg.len() > DRAWN {
-                true => json!({ "fault": "It holds too much to draw." }),
-                false => json!({ "svg": svg }),
-            }
-        },
-    });
-    Ok(())
+    answer(|_| {
+        let svg = script.plain(&source)?.svg();
+        if svg.len() > DRAWN {
+            bail!("It holds too much to draw.");
+        }
+        Ok(svg.into())
+    })
 }
 
 /// What a line of an answer that stands for drawing `n`, from 1, says.
@@ -412,8 +398,6 @@ fn grey(rgb: u32) -> u32 {
 mod test {
     use super::*;
 
-    use std::env;
-
     const RED: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
                        viewBox=\"0 0 90 40\"><rect width=\"9\" height=\"9\" \
                        fill=\"#c00\"/><text y=\"30\">Rivers</text></svg>";
@@ -426,13 +410,6 @@ mod test {
             .err()
             .map(|why| format!("{why:#}"))
             .unwrap_or_default()
-    }
-
-    #[test]
-    #[ignore = "it is run by the others, as a program of its own"]
-    fn draws_what_it_is_given() {
-        let script = env::var("GIVEN").unwrap();
-        draw(Script::named(&script).unwrap()).unwrap();
     }
 
     #[test]

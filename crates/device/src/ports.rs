@@ -39,6 +39,8 @@ use stepanova_core::wire::JobState;
 use stepanova_core::wire::NOT_PAIRED;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
+use stepanova_pdf::book::Book;
+use stepanova_pdf::book::Bytes;
 
 use tiny_skia::Pixmap;
 
@@ -70,8 +72,6 @@ use crate::os::zone;
 use crate::overlay::editor::Rearrangement;
 use crate::reader::edition::Edition;
 use crate::reader::edition::Spec;
-use crate::reader::pdf::Book;
-use crate::reader::pdf::Bytes;
 use crate::reader::tome::Tome;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;

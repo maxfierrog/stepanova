@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/device", "crates/draw", "crates/epub", "crates/server"]
+members = ["crates/core", "crates/device", "crates/draw", "crates/epub", "crates/pdf", "crates/server"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,7 @@ publish = false
 stepanova-core = { path = "crates/core" }
 stepanova-draw = { path = "crates/draw" }
 stepanova-epub = { path = "crates/epub" }
+stepanova-pdf = { path = "crates/pdf" }
 anyhow = "1"
 thiserror = "2.0.21"
 derive_more = { version = "2", default-features = false, features = ["from"] }

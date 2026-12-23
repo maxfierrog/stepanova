@@ -1,30 +1,61 @@
 //! # Opener Module
 //!
-//! PDFs and EPUBs nobody vouches for, as the agent finds them on the web,
-//! opened by a program of their own.
+//! PDFs and EPUBs, of the library as well as from the web, opened and read
+//! by a program of their own, as nobody vouches for either: a page made to be
+//! drawn for ever is one that cannot be read, and holds nothing else up.
 
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
 use serde_json::json;
+use stepanova_core::geom::Point;
+use stepanova_core::geom::Rect;
+use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
+use stepanova_core::path::Extractor;
+use stepanova_core::path::Span;
+use tiny_skia::Pixmap;
 
-use crate::apart::Chore;
+use crate::apart::Aide;
+use crate::apart::Limits;
+use crate::apart::Task;
+use crate::apart::answer;
 use crate::apart::given;
-use crate::apart::say;
+use crate::ink::Mark;
+use crate::ink::Painter;
+use crate::locked;
 use crate::tome::Tome;
 
 /* CONSTANTS */
 
-/// The most memory a file may take to open, in bytes, and how long.
-const MEMORY: u64 = 1 << 30;
-const TIME: Duration = Duration::from_secs(30);
+/// The most memory a file may take to read, in bytes, and how long any part
+/// of it; and how many parts that take more are tried.
+const LIMITS: Limits = (1 << 30, Duration::from_secs(30));
+const TRIES: usize = 2;
 /// The most bytes of text given at once.
 pub(crate) const TEXT: usize = 20_000;
+/// What stands for the text of a part that cannot be read.
+const UNREAD: &str = "(This cannot be read.)";
 
 /* API STRUCTURES */
+
+/// A PDF or an EPUB, open: what [`Tome`] tells of it, asked of the program
+/// that reads it.
+pub(crate) struct Reader {
+    contents: Vec<(usize, String)>,
+    aide: Mutex<(Aide, usize)>,
+    kind: [String; 2],
+    media: Hash,
+    len: usize,
+}
 
 /// Some of the parts of a file.
 #[derive(Debug, PartialEq, Eq)]
@@ -41,120 +72,233 @@ pub(crate) struct Opening {
 
 /* IMPLEMENTATIONS */
 
-/// Says, on the standard output, what the file on the standard input holds
-/// from part `from` on, counted from 1: what [`opened`] runs this program
-/// for.
-pub fn answer(from: usize) -> Result<()> {
-    let said = Opening::of(given()?, from).map_or(Value::Null, |opening| {
-        json!({
-            "about": opening.about,
-            "next": opening.next,
-            "unit": opening.unit,
-            "text": opening.text,
+impl Reader {
+    /// The PDF or EPUB in `bytes`, stored as `media`; an error if it is
+    /// damaged, or takes more time or memory than a file should.
+    pub(crate) fn open(bytes: &[u8], media: Hash) -> Result<Self> {
+        Self::within(bytes, media, LIMITS)
+    }
+
+    fn within(bytes: &[u8], media: Hash, limits: Limits) -> Result<Self> {
+        let mut aide = Aide::at(Task::Book, bytes, limits)?;
+        let said = aide.ask(&json!({ "ask": "about" }))?;
+        let word = |n: usize| {
+            let word = said["kind"][n].as_str();
+            word.unwrap_or_default().to_owned()
+        };
+        let contents = list(&said["contents"])
+            .iter()
+            .filter_map(|head| Some((count(&head[0])?, head[1].as_str()?)))
+            .map(|(n, heading)| (n, heading.to_owned()))
+            .collect();
+        Ok(Self {
+            len: count(&said["len"]).unwrap_or(0),
+            aide: Mutex::new((aide, 0)),
+            kind: [word(0), word(1)],
+            contents,
+            media,
         })
-    });
-    say(&said);
-    Ok(())
-}
+    }
 
-/// What the PDF or EPUB in `bytes` holds from part `from` on, counted from
-/// 1, as far as is given at once; an error if it is damaged, or takes more
-/// time or memory than a file should.
-pub(crate) fn opened(bytes: Vec<u8>, from: usize) -> Result<Opening> {
-    within(bytes, from, (MEMORY, TIME))
-}
+    /// The hash its file is stored under.
+    pub(crate) fn media(&self) -> Hash {
+        self.media
+    }
 
-impl Opening {
-    /// What the file in `bytes` holds from part `from` on, counted from 1,
-    /// if it can be read.
-    fn of(bytes: Vec<u8>, from: usize) -> Option<Self> {
-        let media = Hash::of(&bytes);
-        let book = Tome::open(bytes, media)?;
-        let (kind, unit) = book.kind();
-        let count = book.len();
-        let mut text = String::new();
-        let shown = (from..=count)
-            .take_while(|n| {
-                let more = text.len() < TEXT;
-                if more {
-                    text.push_str(&format!("\n--- {unit} {n} ---\n"));
-                    text.push_str(&book.text(n - 1));
-                }
-                more
+    /// How many parts it has.
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The headings of an EPUB, with the part, from 0, each starts.
+    pub(crate) fn contents(&self) -> &[(usize, String)] {
+        &self.contents
+    }
+
+    /// The text of part `n`, from 0, blank if there is none.
+    pub(crate) fn text(&self, n: usize) -> String {
+        self.said(n)
+            .unwrap_or_else(|_| UNREAD.to_owned())
+    }
+
+    /// As [`text`](Self::text), or why it cannot be read.
+    fn said(&self, n: usize) -> Result<String> {
+        let said = self.ask(&json!({ "ask": "text", "part": n }))?;
+        Ok(said
+            .as_str()
+            .unwrap_or_default()
+            .to_owned())
+    }
+
+    /// What there is to see in part `n`, from 0, in its space: a PDF's page,
+    /// or the images in a section, one under another, a pixel to the point.
+    pub(crate) fn marks(self: &Arc<Self>, n: usize) -> Vec<Mark> {
+        let marks = self.ask(&json!({ "ask": "marks", "part": n }));
+        list(&marks.unwrap_or_default())
+            .iter()
+            .filter_map(|mark| {
+                let (reader, whole) = (Arc::clone(self), area(&mark[0])?);
+                let plate = mark[1].clone();
+                let paint: Painter = Box::new(move |asked, scale| {
+                    let shown = match plate.is_null() {
+                        false => whole,
+                        true => asked,
+                    };
+                    let picture = json!({
+                        "ask": "picture", "part": n, "plate": plate,
+                        "area": sides(shown), "scale": scale,
+                    });
+                    let png = reader.ask(&picture).ok()?;
+                    let png = STANDARD
+                        .decode(png.as_str()?)
+                        .ok()?;
+                    Some((Pixmap::decode_png(&png).ok()?, shown))
+                });
+                Some(Mark::Page(paint, whole))
             })
-            .count();
-        let next = from + shown;
-        Some(Self {
-            about: format!("{kind}, {count} {unit}(s)"),
-            next: (next <= count).then_some(next),
-            unit: unit.to_owned(),
+            .collect()
+    }
+
+    /// Which part, from 0, `span` starts in, and the byte of its text the
+    /// paragraph does, if it is of the characters of an EPUB.
+    pub(crate) fn holds(&self, span: &Span) -> Option<(usize, usize)> {
+        let place = self.ask(&json!({
+            "by": [span.extractor.version, span.extractor.engine],
+            "exact": span.quote.exact, "from": span.from, "ask": "place",
+        }));
+        let place = place.ok()?;
+        Some((count(&place[0])?, count(&place[1])?))
+    }
+
+    /// Its text from part `from` on, from 1, as far as is given at once, or
+    /// why it cannot be read.
+    pub(crate) fn opening(&self, from: usize) -> Result<Opening> {
+        let [kind, unit] = &self.kind;
+        let (mut text, mut next) = (String::new(), from.max(1));
+        while next <= self.len && text.len() < TEXT {
+            let said = self.said(next - 1)?;
+            text.push_str(&format!("\n--- {unit} {next} ---\n{said}"));
+            next += 1;
+        }
+        Ok(Opening {
+            about: format!("{kind}, {} {unit}(s)", self.len),
+            next: (next <= self.len).then_some(next),
+            unit: unit.clone(),
             text,
         })
     }
 
-    /// What `said`, as [`answer`] says it, holds.
-    fn said(said: &Value) -> Option<Self> {
-        let named = |name: &str| {
-            said[name]
-                .as_str()
-                .map(str::to_owned)
-        };
-        Some(Self {
-            next: said["next"]
-                .as_u64()
-                .map(|next| next as usize),
-            about: named("about")?,
-            unit: named("unit")?,
-            text: named("text")?,
-        })
+    /// What the program says to `question`, unless it was ended too often.
+    fn ask(&self, question: &Value) -> Result<Value> {
+        let (aide, ends) = &mut *locked(&self.aide);
+        if *ends >= TRIES {
+            bail!("It takes too much.");
+        }
+        let said = aide.ask(question);
+        *ends += usize::from(aide.ended());
+        said
     }
 }
 
-/* Utilities for opener */
+/* Utilities for Task */
 
-/// As [`opened`], but within `memory` and `time`.
-fn within(
-    bytes: Vec<u8>,
-    from: usize,
-    (memory, time): (u64, Duration),
-) -> Result<Opening> {
-    let chore = Chore {
-        test: "opener::test::says_what_it_is_given",
-        args: ["open", &from.to_string()],
-        memory,
-        time,
-    };
-    chore
-        .done(bytes)?
-        .and_then(|said| Opening::said(&said))
-        .context("It is damaged: it cannot be read.")
+/// Tells of the PDF or EPUB the program is given what it is asked.
+pub(crate) fn attend() -> Result<()> {
+    let tome = Tome::open(given()?);
+    answer(|question| {
+        let tome = tome
+            .as_ref()
+            .context("It is damaged: it cannot be read.")?;
+        said(tome, question).ok_or_else(|| anyhow!("It cannot be read."))
+    })
+}
+
+/// What `tome` says to `question`.
+fn said(tome: &Tome, question: &Value) -> Option<Value> {
+    let part = count(&question["part"]).unwrap_or(0);
+    match question["ask"].as_str()? {
+        "about" => Some(json!({
+            "contents": tome.contents(),
+            "kind": tome.kind(),
+            "len": tome.len(),
+        })),
+        "marks" => Some(
+            tome.marks(part)
+                .into_iter()
+                .map(|(area, plate)| json!([sides(area), plate]))
+                .collect(),
+        ),
+        "picture" => {
+            let place = (part, question["plate"].as_str());
+            let (area, scale) = (
+                area(&question["area"])?,
+                question["scale"].as_f64()?,
+            );
+            let sheet = tome.picture(place, area, scale)?;
+            Some(json!(STANDARD.encode(sheet.encode_png().ok()?)))
+        },
+        "place" => {
+            let by = |n: usize| count(&question["by"][n]);
+            let by = Extractor {
+                version: u32::try_from(by(0)?).ok()?,
+                engine: u8::try_from(by(1)?).ok()?,
+            };
+            let from = u32::try_from(count(&question["from"])?).ok()?;
+            let exact = question["exact"].as_str()?;
+            Some(json!(tome.holds(by, from, exact)))
+        },
+        "text" => tome
+            .text(part)
+            .map(|text| json!(&*text)),
+        _ => None,
+    }
+}
+
+fn list(said: &Value) -> &[Value] {
+    said.as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+fn count(said: &Value) -> Option<usize> {
+    usize::try_from(said.as_u64()?).ok()
+}
+
+/// The sides of `area`, as [`area`] reads them.
+fn sides(area: Rect) -> [i64; 4] {
+    let Rect { min, max } = area;
+    [min.x, min.y, max.x, max.y].map(|side| side.0)
+}
+
+fn area(said: &Value) -> Option<Rect> {
+    let side = |n: usize| said[n].as_i64().map(Sp);
+    Some(Rect {
+        min: Point::new(side(0)?, side(1)?),
+        max: Point::new(side(2)?, side(3)?),
+    })
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
 
-    use std::env;
+    use stepanova_pdf::pack::printed;
+    use stepanova_pdf::pack::swelling;
 
-    use crate::book::test::printed;
-
-    #[test]
-    #[ignore = "it is run by the others, as a program of its own"]
-    fn says_what_it_is_given() {
-        let from = env::var("GIVEN").unwrap();
-        answer(from.parse().unwrap()).unwrap();
+    fn reader(bytes: &[u8]) -> Result<Reader> {
+        Reader::open(bytes, Hash::of(bytes))
     }
 
     #[test]
     fn a_file_is_read_in_a_program_of_its_own_part_by_part() {
-        let bytes = printed(&["Rivers end."; 1_000]);
-        let first = opened(bytes.clone(), 1).unwrap();
+        let reads = reader(&printed(&["Rivers end."; 1_000])).unwrap();
+        let first = reads.opening(1).unwrap();
         assert_eq!(first.about, "PDF, 1000 page(s)");
         let start = "\n--- page 1 ---\nRivers end.\n--- page 2";
         assert!(first.text.starts_with(start));
         let next = first.next.unwrap();
         assert!((500..1_000).contains(&next), "{next}");
-        let rest = opened(bytes.clone(), next).unwrap();
+        let rest = reads.opening(next).unwrap();
         let start = format!("\n--- page {next} ---\nRivers end.");
         assert!(rest.text.starts_with(&start));
         assert!(
@@ -162,20 +306,33 @@ mod test {
                 .ends_with("page 1000 ---\nRivers end.")
         );
         assert_eq!((rest.next, rest.unit.as_str()), (None, "page"));
-        assert_eq!(opened(bytes, 1_001).unwrap().text, "");
-        let why = opened(b"%PDF-1.7 no more".to_vec(), 1).unwrap_err();
+        assert_eq!(reads.opening(1_001).unwrap().text, "");
+        let why = reader(b"%PDF-1.7 no more")
+            .err()
+            .unwrap();
         assert!(why.to_string().contains("damaged"), "{why}");
     }
 
     #[test]
-    fn a_file_that_takes_too_much_is_given_up() {
-        let bytes = printed(&["Rivers end."; 1_000]);
-        let why = |limits| {
-            within(bytes.clone(), 1, limits)
-                .unwrap_err()
-                .to_string()
+    fn a_page_drawn_for_ever_is_one_that_cannot_be_read() {
+        let reads = Arc::new(reader(&swelling("Rivers end.")).unwrap());
+        assert_eq!(reads.text(0), "Rivers end.");
+        assert_eq!(reads.text(1), UNREAD);
+        let marks = reads.marks(1);
+        let [Mark::Page(paint, area)] = &marks[..] else {
+            panic!("it is a page");
         };
-        assert!(why((0, TIME)).contains("too much memory"));
-        assert!(why((MEMORY, Duration::ZERO)).contains("too much time"));
+        assert!(paint(*area, 1.0).is_none());
+        assert_eq!(
+            reads.text(0),
+            "Rivers end.",
+            "its other pages are"
+        );
+        locked(&reads.aide).1 = TRIES;
+        assert_eq!(
+            reads.text(0),
+            UNREAD,
+            "once it was ended too often"
+        );
     }
 }

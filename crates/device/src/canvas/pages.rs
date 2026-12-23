@@ -14,6 +14,8 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::Hash;
+use stepanova_pdf::book::Bitmap;
+use stepanova_pdf::text::Layer;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -21,8 +23,6 @@ use std::sync::Arc;
 
 use crate::canvas::layout::Layout;
 use crate::ports::Ports;
-use crate::reader::pdf::Bitmap;
-use crate::reader::text::Layer;
 use crate::reader::volume::Volume;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
@@ -439,7 +439,9 @@ impl Pages {
 mod test {
     use super::*;
 
-    use crate::reader::pdf::Book;
+    use stepanova_pdf::book::Book;
+    use stepanova_pdf::book::Bytes;
+    use stepanova_pdf::pack::letter;
 
     use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
@@ -447,8 +449,6 @@ mod test {
     use stepanova_core::geom::Sp;
     use stepanova_core::hash::Hash;
 
-    use crate::reader::pdf::Bytes;
-    use crate::reader::pdf::test::letter;
     use crate::ui::geom::Point;
 
     const FRAME: Area = Area::sized(0, 0, 1620, 2160);

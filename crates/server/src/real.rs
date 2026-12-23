@@ -49,13 +49,14 @@ use stepanova_core::wire::JobState;
 use stepanova_core::wire::Reach;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
+use stepanova_pdf::book::Book;
+use stepanova_pdf::book::Bytes;
+use stepanova_pdf::pack::printed;
 use tempfile::TempDir;
 use tempfile::tempdir;
 
 use crate::Agent;
 use crate::Service;
-use crate::book::Book;
-use crate::book::test::printed;
 use crate::claude::Claude;
 use crate::claude::Models;
 use crate::confine::able;
@@ -278,7 +279,8 @@ fn at(x: i64, y: i64) -> Point {
 /// `text` as ink: printed, and each run of dark pixels drawn as a stroke,
 /// at twice its size.
 fn ink(text: &str) -> Vec<Body> {
-    let page = Book::open(printed(&[text]), Hash::of(b"ink")).unwrap();
+    let page =
+        Book::open(Bytes::new(printed(&[text])), Hash::of(b"ink")).unwrap();
     let area = page.area(0).unwrap();
     let sheet = page.picture(0, area, 2.0).unwrap();
     let wide = sheet.width() as usize;

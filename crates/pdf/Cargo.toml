@@ -1,0 +1,21 @@
+[package]
+name = "stepanova-pdf"
+description = "Reads PDF files for Stepanova: their text, contents and pages."
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+stepanova-core.workspace = true
+hayro = "=0.10.0"
+tiny-skia.workspace = true
+
+[features]
+# Packs PDFs, for the tests of what reads them.
+pack = []
+
+[lints]
+workspace = true

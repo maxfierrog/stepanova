@@ -37,7 +37,7 @@ use stepanova_epub::book::Epub;
 use stepanova_epub::book::Fault;
 
 use crate::db::Db;
-use crate::tome::Tome;
+use crate::opener::Reader;
 
 /* CONSTANTS */
 
@@ -70,11 +70,8 @@ pub fn import(dir: &Path, path: &Path) -> Result<Filed> {
         Err(fault) => bail!("{} cannot be read: {fault}.", path.display()),
         Ok(read) => read,
     };
-    if Tome::open(bytes.clone(), Hash::of(&bytes)).is_none() {
-        bail!(
-            "{} is damaged: it cannot be read.",
-            path.display()
-        );
+    if let Err(why) = Reader::open(&bytes, Hash::of(&bytes)) {
+        bail!("{}: {why:#}", path.display());
     }
     let title = title.unwrap_or_else(|| {
         path.file_stem()
@@ -196,10 +193,10 @@ mod test {
     use stepanova_core::wire::Request;
     use stepanova_core::wire::Response;
     use stepanova_epub::pack::book;
+    use stepanova_pdf::pack::printed;
     use tempfile::tempdir;
 
     use crate::Service;
-    use crate::book::test::printed;
 
     #[test]
     fn a_pdf_is_filed_for_devices_to_pull_from_a_server_running() {

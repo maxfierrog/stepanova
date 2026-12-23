@@ -33,38 +33,53 @@ use stepanova_core::path::Extractor;
 use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
 
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
+use std::panic::resume_unwind;
+
 /* CONSTANTS */
 
 /// What reads text here: hayro (engine 1), by these rules (version 1).
-pub(crate) const EXTRACTOR: Extractor = Extractor {
+pub const EXTRACTOR: Extractor = Extractor {
     version: 2,
     engine: 1,
 };
 
+/// How much a page may ask to be drawn, in glyphs and paths. A small file
+/// whose forms draw one another, and those others again, asks for more than
+/// would ever be done.
+const WORK: usize = 2_000_000;
 const CHARS: usize = 200_000;
 const ADVANCE: f64 = 500.0;
 const DESCENT: f64 = -200.0;
 const CONTEXT: usize = 32;
 const ASCENT: f64 = 800.0;
 const SPACE: f64 = 0.15;
+/// What an image takes to draw, in glyphs and paths.
+const IMAGE: usize = 100;
+/// What a form, or a cut to a shape, takes.
+const CLIP: usize = 4;
 const BP: f64 = 65_536.0;
 
 /* API STRUCTURES */
 
 /// A page's text, with where each character sits.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Layer {
+pub struct Layer {
     /// One box per character, in page space; a line break's is empty.
-    pub(crate) boxes: Vec<Rect>,
+    pub boxes: Vec<Rect>,
     /// The characters, a line break between lines.
-    pub(crate) text: Vec<char>,
+    pub text: Vec<char>,
 }
 
 /* STRUCTURES */
 
 /// The glyphs a page draws, as characters with boxes, in drawing order.
+#[derive(Default)]
 struct Reading {
     glyphs: Vec<(char, Frame)>,
+    /// How much it asked to be drawn, in glyphs and paths.
+    asked: usize,
 }
 
 /// A layer being laid out, with the box of the character last added.
@@ -75,19 +90,11 @@ struct Lines {
 
 /* IMPLEMENTATIONS */
 
-/// The text of `page`.
-pub(crate) fn read(page: &Page<'_>) -> Layer {
-    let cache = InterpreterCache::new();
+/// The text of `page`; nothing if it asks for more than a page may.
+pub fn read(page: &Page<'_>) -> Option<Layer> {
     let (w, h) = page.render_dimensions();
     let frame = Frame::new(0.0, 0.0, f64::from(w), f64::from(h));
-    let transform = page
-        .initial_transform(true)
-        .to_kurbo();
-    let settings = InterpreterSettings::default();
-    let xref = page.xref();
-    let mut context = Context::new(transform, frame, &cache, xref, settings);
-    let mut reading = Reading { glyphs: Vec::new() };
-    interpret_page(page, &mut context, &mut reading);
+    let reading = Reading::of(page, frame)?;
     let mut lines = Lines {
         layer: Layer::default(),
         last: None,
@@ -103,7 +110,12 @@ pub(crate) fn read(page: &Page<'_>) -> Layer {
         .into_iter()
         .filter(|(_, glyph)| meets(glyph))
         .for_each(|(c, glyph)| lines.push(c, glyph.intersect(frame)));
-    lines.layer
+    Some(lines.layer)
+}
+
+/// Whether `page` asks for no more than a page may, so can be drawn.
+pub(crate) fn ends(page: &Page<'_>) -> bool {
+    Reading::of(page, Frame::ZERO).is_some()
 }
 
 impl Layer {
@@ -112,7 +124,7 @@ impl Layer {
     /// lines where every line has a hit, from its first hit to its last, so
     /// lines drawn between two hit lines but never touched (another column,
     /// another table cell) are never covered.
-    pub(crate) fn spans(
+    pub fn spans(
         &self,
         page: u32,
         hit: impl Fn(usize, &Rect) -> bool,
@@ -226,6 +238,7 @@ impl<'a> Device<'a> for Reading {
         props: DrawProps<'a>,
         _: &DrawMode,
     ) {
+        self.ask(run.glyphs().len());
         run.glyphs()
             .iter()
             .for_each(|glyph| {
@@ -246,9 +259,13 @@ impl<'a> Device<'a> for Reading {
             });
     }
 
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
+    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {
+        self.ask(1);
+    }
 
-    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {
+        self.ask(CLIP);
+    }
 
     fn push_transparency_group(
         &mut self,
@@ -260,7 +277,9 @@ impl<'a> Device<'a> for Reading {
     ) {
     }
 
-    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
+    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {
+        self.ask(IMAGE);
+    }
 
     fn pop_clip(&mut self) {}
 
@@ -270,6 +289,32 @@ impl<'a> Device<'a> for Reading {
 /* Utilities for Reading */
 
 impl Reading {
+    /// What `page` draws, shown in `frame`, unless it asks for more than a
+    /// page may.
+    fn of(page: &Page<'_>, frame: Frame) -> Option<Self> {
+        let cache = InterpreterCache::new();
+        let transform = page
+            .initial_transform(true)
+            .to_kurbo();
+        let settings = InterpreterSettings::default();
+        let xref = page.xref();
+        let mut context =
+            Context::new(transform, frame, &cache, xref, settings);
+        let mut reading = Self::default();
+        let read = || interpret_page(page, &mut context, &mut reading);
+        catch_unwind(AssertUnwindSafe(read)).ok()?;
+        Some(reading)
+    }
+
+    /// Asks for `work` more to be drawn. What reads the page cannot be told
+    /// to end, so past what a page may ask it is unwound.
+    fn ask(&mut self, work: usize) {
+        self.asked += work;
+        if self.asked > WORK {
+            resume_unwind(Box::new(()));
+        }
+    }
+
     /// Takes the characters of one glyph drawn in `frame`, sharing its
     /// width between them, up to the page's limit.
     fn take(&mut self, text: &str, frame: Frame) {
@@ -324,15 +369,15 @@ mod test {
 
     use stepanova_core::hash::Hash;
 
-    use crate::reader::pdf::Book;
-    use crate::reader::pdf::Bytes;
-    use crate::reader::pdf::test::page;
-    use crate::reader::pdf::test::sheet;
+    use crate::book::Book;
+    use crate::book::Bytes;
+    use crate::pack::page;
+    use crate::pack::sheet;
 
     fn layer(content: &str) -> Layer {
         let bytes = Bytes::new(page(content));
         let book = Book::open(bytes, Hash::of(b"text")).unwrap();
-        book.text(0)
+        book.text(0).unwrap()
     }
 
     fn text(layer: &Layer) -> String {
@@ -358,7 +403,7 @@ mod test {
             let raster = book
                 .render(0, 1.0, window, (0.0, 0.0))
                 .unwrap();
-            let o = book.text(0).boxes[0];
+            let o = book.text(0).unwrap().boxes[0];
             let (x0, y0) = (px(o.min.x), px(o.min.y));
             let (x1, y1) = (px(o.max.x), px(o.max.y));
             let inked = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y)));

@@ -1476,11 +1476,11 @@ mod test {
     use stepanova_core::hash::Hash as Digest;
     use stepanova_core::shelves::Shelves;
     use stepanova_core::version::Stamp;
+    use stepanova_pdf::pack::letter;
     use tempfile::tempdir;
 
     use crate::library::select::Action;
     use crate::os::map::map;
-    use crate::reader::pdf::test::letter;
     use crate::store::docs::Loaded;
     use crate::store::docs::Task;
     use crate::ui::keyboard::Key;

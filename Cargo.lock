@@ -1873,7 +1873,6 @@ dependencies = [
  "anyhow",
  "derive_more",
  "harfrust",
- "hayro",
  "hypher",
  "libc",
  "memmap2",
@@ -1882,6 +1881,7 @@ dependencies = [
  "stepanova-core",
  "stepanova-draw",
  "stepanova-epub",
+ "stepanova-pdf",
  "stepanova-server",
  "strsim",
  "tempfile",
@@ -1914,13 +1914,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "stepanova-pdf"
+version = "0.1.0"
+dependencies = [
+ "hayro",
+ "stepanova-core",
+ "tiny-skia",
+]
+
+[[package]]
 name = "stepanova-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
- "hayro",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -1937,6 +1945,7 @@ dependencies = [
  "stepanova-core",
  "stepanova-draw",
  "stepanova-epub",
+ "stepanova-pdf",
  "tempfile",
  "thiserror",
  "tiny-skia",

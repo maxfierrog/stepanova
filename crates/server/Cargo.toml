@@ -12,6 +12,7 @@ publish.workspace = true
 stepanova-core.workspace = true
 stepanova-draw.workspace = true
 stepanova-epub.workspace = true
+stepanova-pdf.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 rusqlite.workspace = true
@@ -32,13 +33,13 @@ ureq = { workspace = true, features = ["native-tls"] }
 rustls.workspace = true
 tokio-rustls.workspace = true
 rcgen.workspace = true
-hayro = "=0.10.0"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 tz-rs.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 stepanova-epub = { workspace = true, features = ["pack"] }
+stepanova-pdf = { workspace = true, features = ["pack"] }
 tempfile = "3"
 
 [lints]

@@ -41,6 +41,7 @@ use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
 use stepanova_core::meta::Work;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Stamp;
@@ -588,26 +589,31 @@ impl Tools {
     /// Fills in what the library lacks of a document it holds.
     fn describe(&self, args: &Value) -> Result<Vec<Part>> {
         let doc = named(args)?;
-        let title = self
+        let volume = self
             .service
-            .glanced(doc, Edition::Latest)?
-            .title;
+            .glanced(doc, Edition::Latest)?;
         self.job
-            .does(&format!("Describing {title}"));
+            .does(&match doc == self.ask.doc {
+                false => format!("Describing {}", volume.title),
+                true => "Naming the session".into(),
+            });
         let mut db = self.service.tables();
         let (card, _) = db
             .card(doc)?
             .context("The server has yet to hear of it from the tablet.")?;
         let full = added(args, &card)?;
+        let link = linked(&full.title, doc);
         if full != card {
             self.service
                 .enter(&mut db, doc, full)?;
         }
         drop(db);
-        let link = linked(&title, doc);
+        let wanting = match volume.root() {
+            Root::Session | Root::Canvas => String::new(),
+            Root::Epub | Root::Pdf => self.wanting(doc)?,
+        };
         Ok(vec![Part::Text(format!(
-            "The library now has that of {link}.{}",
-            self.wanting(doc)?
+            "The library now has that of {link}.{wanting}"
         ))])
     }
 
@@ -927,13 +933,18 @@ pub(crate) mod test {
     use std::thread;
     use std::time::Duration;
 
+    use stepanova_core::geom::Sp;
+    use stepanova_core::glyph::Body;
+    use stepanova_core::glyph::Doc;
     use stepanova_core::glyph::GlyphID;
+    use stepanova_core::session::Session;
     use stepanova_epub::pack;
     use tempfile::TempDir;
     use tempfile::tempdir;
 
     use crate::book::test::printed as pages;
     use crate::jobs::Asker;
+    use crate::shelf::test::kept as stored;
 
     /// A tablet that could not send `behind`.
     fn asker(behind: &[DocID]) -> Asker {
@@ -1139,6 +1150,38 @@ pub(crate) mod test {
         assert!(look(json!({ "version": "9.0.0" })).1);
         let (own, failed) = used(&tools, "look", json!({}));
         assert!(failed, "the session is not there: {own}");
+    }
+
+    #[test]
+    fn a_session_nobody_named_is_named_once_and_then_is_the_users() {
+        let (_dir, tools) = tools();
+        let (service, asking) = (&tools.service, tools.ask.doc);
+        assert!(service.unnamed(asking).is_none(), "not there yet");
+        let session = Doc::new(Body::Session(Session { width: Sp(0) }));
+        let title = Root::Session.dated("23 Dec 2026");
+        stored(service, (asking, &title), &session);
+        let Some(Part::Text(told)) = service.unnamed(asking) else {
+            panic!("it is told");
+        };
+        assert!(told.contains(&asking.to_string()), "{told}");
+        let name = |title: &str| {
+            let given = json!({ "doc": asking.to_string(), "title": title });
+            used(&tools, "describe", given)
+        };
+        let (told, failed) = name("Where rivers end");
+        let link = linked("Where rivers end", asking);
+        assert_eq!(
+            (told, failed),
+            (
+                format!("The library now has that of {link}."),
+                false
+            ),
+            "and nobody published it"
+        );
+        assert_eq!(tools.job.step(), "Naming the session");
+        assert!(service.unnamed(asking).is_none());
+        let (why, failed) = name("Rivers");
+        assert!(failed && why.contains("of its title"), "{why}");
     }
 
     #[test]

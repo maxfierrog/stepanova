@@ -13,6 +13,7 @@ use crate::codec::tagged;
 use crate::meta::Card;
 use crate::meta::Last;
 use crate::meta::Work;
+use crate::meta::unnamed;
 use crate::version::Change;
 use crate::version::Stamp;
 
@@ -79,7 +80,8 @@ impl Fact {
         }
     }
 
-    /// Whether it says that nothing is known, or no such tag is there.
+    /// Whether it says that nothing is known, or no such tag is there; a
+    /// title nobody gave says nothing.
     pub fn blank(&self) -> bool {
         match self {
             Fact::Publisher(text)
@@ -87,11 +89,11 @@ impl Fact {
             | Fact::Edition(text)
             | Fact::Source(text)
             | Fact::About(text)
-            | Fact::Title(text)
             | Fact::Date(text)
             | Fact::Id(text) => text.is_empty(),
             Fact::Created(_) | Fact::Hidden(_) | Fact::Locked(_) => false,
             Fact::Authors(authors) => authors.is_empty(),
+            Fact::Title(title) => unnamed(title),
             Fact::Last(last) => last.is_none(),
             Fact::Tag(_, has) => !has,
         }

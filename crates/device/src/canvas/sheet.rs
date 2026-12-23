@@ -1641,7 +1641,7 @@ impl Entry {
     /// kind and the day.
     pub(super) fn blank(root: Root) -> Self {
         let now = stamp();
-        let title = format!("{}, {}", root.name(), day(now));
+        let title = root.dated(&day(now));
         let meta = Meta {
             root,
             ..Meta::new(title, now)

@@ -429,9 +429,9 @@ where
     scene.push(id, area, ring(color, STROKE_DEFAULT, RADIUS_M));
 }
 
-/// Document thumbnail: the preview in an outlined frame, then the title and
-/// up to two lines under it. `at` is its top left pixel; all of it answers
-/// taps.
+/// Document thumbnail: the preview in an outlined frame, then the title, on
+/// two lines at most, and up to two lines `under` it. `at` is its top left
+/// pixel; all of it answers taps.
 pub(crate) fn thumbnail<I>(
     scene: &mut Scene<I>,
     id: I,
@@ -451,13 +451,20 @@ pub(crate) fn thumbnail<I>(
             ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_M),
         );
     }
-    let head = Area::sized(at.0, at.1 + BELOW, PREVIEW.0, 36);
-    text(scene, id, head, title, BODY_STRONG, TEXT_PRIMARY);
-    under
+    let titled = wrap(title, BODY_STRONG, PREVIEW.0, 2);
+    titled
         .iter()
         .zip(0..)
         .for_each(|(line, n)| {
-            let y = at.1 + BELOW + 40 + 34 * n;
+            let y = at.1 + BELOW + 34 * n;
+            let head = Area::sized(at.0, y, PREVIEW.0, 36);
+            text(scene, id, head, line, BODY_STRONG, TEXT_PRIMARY);
+        });
+    under
+        .iter()
+        .zip(titled.len().max(1) as i32..)
+        .for_each(|(line, n)| {
+            let y = at.1 + BELOW + 6 + 34 * n;
             let area = Area::sized(at.0, y, PREVIEW.0, 31);
             let look = Look::label(line, SMALL, TEXT_SECONDARY, Align::Start);
             scene.push(id, area, look);
@@ -1463,6 +1470,31 @@ mod test {
         let [stands, lies] = [0, 1].map(|n| scene.nodes()[n].area);
         assert_eq!(stands, Area::sized(5, 10, 2, 38));
         assert_eq!(lies, Area::sized(10, 5, 38, 2));
+    }
+
+    #[test]
+    fn a_long_title_takes_two_lines_and_all_stays_in_its_place() {
+        let lines = |title: &str| -> Vec<(String, i32)> {
+            let mut scene = Scene::new();
+            let under = ["Ann Lee".to_owned(), "1895".to_owned()];
+            thumbnail(&mut scene, 1, (0, 0), None, (title, &under));
+            let lines = scene.nodes().iter();
+            lines
+                .filter_map(|node| match &node.look {
+                    Look::Label { text, .. } => Some((text.clone(), node.area)),
+                    _ => None,
+                })
+                .map(|(text, area)| (text, area.bounds().unwrap().3))
+                .collect()
+        };
+        assert_eq!(lines("Rivers").len(), 3);
+        let title = "How a power bends a line";
+        let long = lines(title);
+        let [first, second, .., last] = &long[..] else {
+            panic!("it has four lines");
+        };
+        assert_eq!(format!("{} {}", first.0, second.0), title);
+        assert!(last.0 == "1895" && last.1 < THUMB.1, "{last:?}");
     }
 
     #[test]

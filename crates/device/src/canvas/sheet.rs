@@ -34,6 +34,7 @@ use stepanova_core::link;
 use stepanova_core::link::Key;
 use stepanova_core::link::Link;
 use stepanova_core::meta::Change;
+use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::path::Selector;
@@ -547,6 +548,24 @@ impl Sheet {
         let area = self.note.apply(&edit)?;
         self.save(ports);
         Some((area, Class::Ui))
+    }
+
+    /// Goes to the answer to question turn `turn`, now that it is here, as
+    /// the paging items would: its top at the top of a `size` screen. A past
+    /// version on view stays. Returns the area to repaint, if it went.
+    pub(super) fn greet(
+        &mut self,
+        turn: GlyphID,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        if self.viewing.past().is_some() {
+            return None;
+        }
+        let n = reply(self.note.doc(), turn)?;
+        let view = self
+            .paper
+            .reach(&self.note.view(), n)?;
+        Some(self.go(view, size))
     }
 
     /// Brings the sheet the last question waits on, or the one saying why it
@@ -1595,8 +1614,9 @@ pub(super) fn reach(arrival: &Arrival) -> Outcome {
 
 /// Ends question `asked` of a session not on the desk, filed as `meta`, as
 /// its job ended, with `answer` or without one: the session loaded through
-/// `ports`, changed, journaled and checkpointed, as an entry of its own.
-/// Returns the session as it now stands, and its entry.
+/// `ports`, changed, journaled and checkpointed, as an entry of its own. It
+/// opens at the answer from then on. Returns the session as it now stands,
+/// and its entry.
 pub(crate) fn closed(
     asked: &Asked,
     answer: Option<Answer>,
@@ -1609,11 +1629,39 @@ pub(crate) fn closed(
     let edit = session::settle(&content, asked, answer)?;
     content.apply(&edit).ok()?;
     entry.journal(vec![edit], ports);
-    if let Some(count) = entry.counted(&content) {
-        ports.change(asked.doc, vec![count]);
+    let there = reply(&content, asked.turn).zip(entry.meta.last);
+    if let Some((n, last)) = there {
+        entry.meta.last = Some(Last {
+            origin: geom::Point::new(last.origin.x, Sp(0)),
+            page: Some(n as u32),
+            ..last
+        });
+    }
+    let left = there
+        .and(entry.meta.last)
+        .map(Change::Left);
+    let changes: Vec<Change> = entry
+        .counted(&content)
+        .into_iter()
+        .chain(left)
+        .collect();
+    if !changes.is_empty() {
+        ports.change(asked.doc, changes);
     }
     entry.checkpoint(&content, ports);
     Some((content, entry.meta))
+}
+
+/// Which turn of session `doc`, from 0, is the answer to question turn
+/// `turn`, if it has one: the next.
+fn reply(doc: &Doc, turn: GlyphID) -> Option<usize> {
+    let turns = doc.kids(GlyphID::ROOT);
+    let next = turns
+        .iter()
+        .position(|id| *id == turn)?
+        + 1;
+    let answer = doc.turn(*turns.get(next)?)?;
+    matches!(answer, Turn::Reply { .. }).then_some(next)
 }
 
 /// Which question or answer of session `doc` turn `id` is, as follows the

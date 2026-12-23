@@ -1129,9 +1129,10 @@ impl Desk {
         self.sheet.holds(doc)
     }
 
-    /// As [`Sheet::answered`], hearing why the question failed, if it did,
-    /// and showing it on the `size` screen, unless the person has gone
-    /// half a screen from it: asked again, it is asked of the same tier.
+    /// As [`Sheet::answered`], going to the answer, on the `size` screen,
+    /// from wherever the person is; or hearing why the question failed, if
+    /// it did, and showing that, unless they have gone half a screen from
+    /// it: asked again, it is asked of the same tier.
     pub(crate) fn answered(
         &mut self,
         asked: &Asked,
@@ -1143,6 +1144,7 @@ impl Desk {
             JobState::Failed(why) => Some(why.clone()),
             JobState::Done(_) | JobState::Cancelled | JobState::Running => None,
         };
+        let done = matches!(state, JobState::Done(_));
         let params = self.params();
         let damage = self
             .sheet
@@ -1153,7 +1155,11 @@ impl Desk {
         self.hear((asked.doc, asked.turn), told);
         let damage = damage?;
         if !failed {
-            return Some(damage);
+            self.arrange();
+            let there = done
+                .then(|| self.sheet.greet(asked.turn, size))
+                .flatten();
+            return there.or(Some(damage));
         }
         self.kit.cut = params;
         Some(self.attend(damage, (size, size.1 / 2)))
@@ -1860,6 +1866,8 @@ pub(crate) mod test {
 
     use crate::ui::token::GROUND;
 
+    use stepanova_core::session::Answer;
+    use stepanova_core::session::Reply;
     use stepanova_core::session::Tier;
 
     use crate::canvas::reading::Reading;
@@ -3772,6 +3780,44 @@ pub(crate) mod test {
                     top > 0 && foot < SIZE.1,
                     "failed: {top} to {foot}"
                 );
+            });
+    }
+
+    #[test]
+    fn an_answer_is_gone_to_from_wherever_the_person_is() {
+        let answer = Answer {
+            reply: Reply {
+                source: "Three.".into(),
+                blocks: Vec::new(),
+            },
+            label: "Sonnet 5.6 · balanced · medium".into(),
+            context: Digest::of(b"context"),
+        };
+        [0, 300, 4000, -900]
+            .into_iter()
+            .for_each(|away| {
+                let (ports, _cmds, tasks) = ports();
+                let _trees = stamping(tasks);
+                let mut desk = session(&ports);
+                written(&mut desk, &ports);
+                prompt(&mut desk, &ports);
+                let view = desk
+                    .sheet
+                    .note
+                    .view()
+                    .shift(0, away);
+                desk.sheet.look(view);
+                let done = JobState::Done(answer.clone());
+                let asked = waiting(&desk);
+                let shown = desk.answered(&asked, done, &ports, SIZE);
+                let (area, _) = shown.unwrap();
+                assert_eq!(area, Area::sized(0, 0, SIZE.0, SIZE.1));
+                let doc = desk.sheet.note.doc();
+                let turn = doc.kids(GlyphID::ROOT)[1];
+                assert!(matches!(doc.turn(turn), Some(Turn::Reply { .. })));
+                let corner = desk.sheet.corner(turn).unwrap();
+                let top = desk.seen().px(corner).y;
+                assert_eq!(top, 0, "from {away} away");
             });
     }
 

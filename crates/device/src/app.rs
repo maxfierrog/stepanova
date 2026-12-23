@@ -2142,6 +2142,7 @@ fn exit(report: &Report) -> bool {
 mod test {
     use super::*;
 
+    use stepanova_core::geom::Sp;
     use stepanova_core::meta::Root;
     use stepanova_core::profile::Clock;
     use stepanova_core::profile::Hand;
@@ -4318,6 +4319,8 @@ mod test {
         app.leave(false);
         app.go(View::Library);
         app.step([]);
+        let left = app.shelf.filed(doc).unwrap().last;
+        assert_eq!(left.unwrap().page, Some(0), "at the question");
         let waiting = app
             .shelf
             .preview(doc)
@@ -4340,6 +4343,14 @@ mod test {
         let content = app.ports.load(doc).unwrap().doc;
         let turns = content.kids(GlyphID::ROOT);
         assert_eq!(turns.len(), 3, "the turn, its answer, a new turn");
+        let left = app
+            .shelf
+            .filed(doc)
+            .unwrap()
+            .last
+            .unwrap();
+        assert_eq!(left.page, Some(1), "it opens at the answer");
+        assert_eq!(left.origin.y, Sp(0));
         assert!(matches!(
             content.turn(asked.turn),
             Some(Turn::Ask(Stage::Answered { .. }))

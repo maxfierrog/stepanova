@@ -4,8 +4,9 @@
 //! Protocol, which the program that answers speaks: JSON-RPC, a request
 //! answered by a reply. It lists and searches the library, reads documents
 //! and follows their links, reads the web, files books, and tells how the
-//! server stands. Each tool says in a few words what it is doing, for the
-//! device to show. None deletes, changes or unpairs anything. A file it
+//! server stands. With one, the agent names the step it is on, for the
+//! device to show; until it does, each tool says in a few words what it is
+//! doing. None deletes, changes or unpairs anything. A file it
 //! takes from the session's folder is one lying in the folder itself, never
 //! a link to elsewhere: what runs there is not trusted to say where a name
 //! leads.
@@ -64,6 +65,8 @@ const FILED: usize = 10;
 const NAME: usize = 80;
 /// How many files fetched may share a name.
 const ALIKE: usize = 1_000;
+/// What it is said to do as it lists or searches the library.
+const LOOKS: &str = "Looking through the library";
 /// The tools, as the protocol lists them.
 const LISTED: &str = include_str!("tools.json");
 /// The JSON-RPC code of a method unknown.
@@ -122,6 +125,7 @@ impl Tools {
             "links" => self.links(args),
             "list" => self.list(args),
             "read" => self.read(args),
+            "step" => self.step(args),
             _ => Err(anyhow!("There is no such tool.")),
         };
         match done {
@@ -138,8 +142,7 @@ impl Tools {
 
     fn list(&self, args: &Value) -> Result<Vec<Part>> {
         let (text, from) = (said(args, "text"), counted(args, "from"));
-        self.job
-            .does("looking through the library");
+        self.job.does(LOOKS);
         let list = self
             .service
             .listed(text.unwrap_or_default(), from.unwrap_or(1))?;
@@ -154,12 +157,11 @@ impl Tools {
                 .volume(named(args)?, None)?;
             let title = &volume.title;
             self.job
-                .does(&format!("searching {title} for “{text}”"));
+                .does(&format!("Searching {title}"));
             let found = self.service.sought(&volume, text);
             return Ok(vec![Part::Text(found)]);
         }
-        self.job
-            .does(&format!("searching the library for “{text}”"));
+        self.job.does(LOOKS);
         let hits = {
             let db = self.service.tables();
             self.service.search(&db, text)?
@@ -207,10 +209,7 @@ impl Tools {
         };
         let title = &volume.title;
         self.job
-            .does(&match volume.spot(&range) {
-                Some(spot) => format!("reading {title}, {spot}"),
-                None => format!("reading {title}"),
-            });
+            .does(&format!("Reading {title}"));
         self.service.read(&volume, &range)
     }
 
@@ -220,7 +219,7 @@ impl Tools {
             .glanced(named(args)?, None)?;
         let title = &volume.title;
         self.job
-            .does(&format!("following the links of {title}"));
+            .does(&format!("Following the links of {title}"));
         let depth = counted(args, "depth")
             .unwrap_or(1)
             .min(5);
@@ -254,7 +253,7 @@ impl Tools {
             .nth(2)
             .unwrap_or(url);
         self.job
-            .does(&format!("downloading from {host}"));
+            .does(&format!("Reading {host}"));
         self.web.get(url)
     }
 
@@ -290,13 +289,13 @@ impl Tools {
 
     fn import(&self, args: &Value) -> Result<Vec<Part>> {
         let title = said(args, "title").context("Give its title.")?;
+        self.job
+            .does(&format!("Adding {title}"));
         let bytes = match (said(args, "url"), said(args, "file")) {
-            (Some(url), None) => self.fetched(url)?.bytes,
+            (Some(url), None) => self.web.get(url)?.bytes,
             (None, Some(name)) => self.taken(name)?,
             _ => bail!("Give either a url or a file."),
         };
-        self.job
-            .does(&format!("adding {title} to the library"));
         let media = Hash::of(&bytes);
         if let Some((doc, title)) = self.service.holding(media) {
             let link = linked(&title, doc);
@@ -345,9 +344,15 @@ impl Tools {
         Ok(bytes)
     }
 
+    fn step(&self, args: &Value) -> Result<Vec<Part>> {
+        let step = said(args, "name").context("Name the step.")?;
+        self.job.takes(step);
+        Ok(vec![Part::Text("Shown.".into())])
+    }
+
     fn server(&self) -> Result<Vec<Part>> {
         self.job
-            .does("looking at the server");
+            .does("Looking at the server");
         let (devices, docs, first) = {
             let db = self.service.tables();
             (
@@ -522,7 +527,7 @@ mod test {
         let tools = Tools {
             web: Web::reaching(|ip| ip.is_loopback()).unwrap(),
             service: Arc::new(service.unwrap()),
-            job: Arc::new(Job::default()),
+            job: Arc::new(Job::begun()),
             filed: AtomicUsize::new(0),
             work,
         };
@@ -579,12 +584,8 @@ mod test {
         let (text, failed) = used(&tools, "fetch", json!({ "url": url }));
         assert!(!failed && text.contains("Rivers end."), "{text}");
         assert!(text.contains("\"1234.5678.pdf\""), "{text}");
-        assert!(
-            tools
-                .job
-                .doing()
-                .starts_with("downloading from 127.0.0.1")
-        );
+        let step = tools.job.step();
+        assert!(step.starts_with("Reading 127.0.0.1"), "{step}");
         let given = json!({ "file": "1234.5678.pdf", "title": "On Rivers" });
         let (added, failed) = used(&tools, "import", given.clone());
         assert!(!failed, "{added}");
@@ -592,10 +593,7 @@ mod test {
             added.contains("[On Rivers](stepanova:"),
             "{added}"
         );
-        assert_eq!(
-            tools.job.doing(),
-            "adding On Rivers to the library"
-        );
+        assert_eq!(tools.job.step(), "Adding On Rivers");
         let (again, _) = used(&tools, "import", given);
         assert!(again.contains("already holds it"), "{again}");
         let url = json!({ "url": base, "title": "Rivers again" });
@@ -610,10 +608,16 @@ mod test {
         let read = json!({ "doc": link, "from": 2, "to": 2 });
         let (page, _) = used(&tools, "read", read);
         assert!(page.contains("--- page 2 ---\nTwo"), "{page}");
-        assert_eq!(tools.job.doing(), "reading On Rivers, page 2");
+        assert_eq!(tools.job.step(), "Reading On Rivers");
+        let named = json!({ "name": "Finding where rivers end" });
+        let (_, failed) = used(&tools, "step", named);
+        assert!(!failed);
         let sought = json!({ "doc": link, "text": "rivers END" });
         let (found, _) = used(&tools, "search", sought);
         assert!(found.contains("page 1, 1 time(s)"), "{found}");
+        assert_eq!(tools.job.step(), "Finding where rivers end");
+        let (_, failed) = used(&tools, "step", json!({}));
+        assert!(failed, "a step without a name");
     }
 
     #[test]

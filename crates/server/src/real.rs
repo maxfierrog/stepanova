@@ -209,11 +209,11 @@ impl Talk {
             let doing = self
                 .service
                 .handle(Request::Doing(ask.ticket));
-            if let Response::Doing(now) = doing
-                && now != last
+            if let Response::Doing { what, secs } = doing
+                && what != last
             {
-                println!("    ({now})");
-                last = now;
+                println!("    ({secs} s: {what})");
+                last = what;
             }
             thread::sleep(Duration::from_millis(50));
         }

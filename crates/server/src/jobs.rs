@@ -22,6 +22,7 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
+use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -71,24 +72,34 @@ use crate::reply::convert;
 /// How many times a job is started before the server gives it up: once,
 /// and once more if the server stopped while answering it.
 const TRIES: u64 = 2;
-/// The most characters a job says of what it is doing.
-const DOING: usize = 80;
+/// The most characters of the step a job says it is on.
+const STEP: usize = 80;
 /// Why a question goes unanswered once the day's tokens are spent.
 pub(crate) const SPENT: &str =
     "The day's tokens are spent; send it again after midnight (UTC).";
 
 /* API STRUCTURES */
 
-/// A job running: what takes it back, and what it is doing.
-#[derive(Default)]
+/// A job running: what takes it back, when it began, and the step it is on,
+/// with whether the agent named one itself.
 pub struct Job {
-    doing: Mutex<String>,
+    step: Mutex<(String, bool)>,
     stop: AtomicBool,
+    since: Instant,
 }
 
 /* IMPLEMENTATIONS */
 
 impl Job {
+    /// One that begins now.
+    pub fn begun() -> Self {
+        Job {
+            step: Mutex::new(("Thinking".into(), false)),
+            stop: AtomicBool::default(),
+            since: Instant::now(),
+        }
+    }
+
     /// What is set once it is taken back.
     pub fn stop(&self) -> &AtomicBool {
         &self.stop
@@ -99,22 +110,23 @@ impl Job {
         self.stop.load(Ordering::Relaxed)
     }
 
-    /// Says what it does from now on, on one line, cut to what a device
-    /// shows.
+    /// Says what it does from now on, unless the agent named the step it is
+    /// on, which says more.
     pub fn does(&self, what: &str) {
-        let words = what
-            .split_whitespace()
-            .collect::<Vec<&str>>()
-            .join(" ");
-        *locked(&self.doing) = match words.char_indices().nth(DOING) {
-            Some((at, _)) => format!("{}…", words[..at].trim_end()),
-            None => words,
-        };
+        let mut step = locked(&self.step);
+        if !step.1 {
+            step.0 = line(what);
+        }
     }
 
-    /// What it is doing; empty if it has not said.
-    pub fn doing(&self) -> String {
-        locked(&self.doing).clone()
+    /// Takes the step it is on from now on, as the agent names it.
+    pub fn takes(&self, step: &str) {
+        *locked(&self.step) = (line(step), true);
+    }
+
+    /// The step it is on.
+    pub fn step(&self) -> String {
+        locked(&self.step).0.clone()
     }
 }
 
@@ -177,7 +189,7 @@ impl Service {
             db.work(ask.ticket, ask.doc, failed.clone())?;
             return Ok(Response::Job(failed));
         }
-        let job = Arc::new(Job::default());
+        let job = Arc::new(Job::begun());
         locked(&self.running).insert(ask.ticket, Arc::clone(&job));
         drop(db);
         let service = Arc::clone(self);
@@ -217,13 +229,14 @@ impl Service {
         Ok(Response::Tiers(tiers))
     }
 
-    /// What the job under `ticket` is doing, if it runs and says.
+    /// How far the job under `ticket` is, if it runs.
     pub(crate) fn doing(&self, ticket: &Hash) -> Response {
         let running = locked(&self.running);
-        let doing = running
+        let (what, secs) = running
             .get(ticket)
-            .map(|job| job.doing());
-        Response::Doing(doing.unwrap_or_default())
+            .map(|job| (job.step(), job.since.elapsed().as_secs()))
+            .unwrap_or_default();
+        Response::Doing { what, secs }
     }
 
     /// Counts `spent` as what tier `tier` cost today.
@@ -494,6 +507,18 @@ pub(crate) fn today() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     now.as_secs() / 86_400
+}
+
+/// `what` on one line, cut to what a device shows.
+fn line(what: &str) -> String {
+    let words = what
+        .split_whitespace()
+        .collect::<Vec<&str>>()
+        .join(" ");
+    match words.char_indices().nth(STEP) {
+        Some((at, _)) => format!("{}…", words[..at].trim_end()),
+        None => words,
+    }
 }
 
 /// The question stored under `context`, if it is, whole, as `read` reads
@@ -785,28 +810,30 @@ pub(crate) mod test {
         let (waiting, release) = (Arc::default(), Arc::default());
         let (_dir, service) = served(blocking(&waiting, &release));
         let ask = ask(&service, b"doing");
-        let doing = || service.handle(Request::Doing(ask.ticket));
-        assert_eq!(
-            doing(),
-            Response::Doing(String::new()),
-            "no such job"
-        );
+        let doing = || match service.handle(Request::Doing(ask.ticket)) {
+            Response::Doing { what, secs } => (what, secs),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(doing(), (String::new(), 0), "no such job");
         service.handle(Request::Ask(ask));
         let job = locked(&service.running)[&ask.ticket].clone();
-        job.does("reading  On Rivers,\n page 4");
-        let said = "reading On Rivers, page 4".to_owned();
-        assert_eq!(doing(), Response::Doing(said));
-        job.does(&"word ".repeat(100));
+        assert_eq!(doing().0, "Thinking");
+        job.does("Reading  On\n Rivers");
+        assert_eq!(doing().0, "Reading On Rivers");
+        job.takes("Comparing the two papers");
+        job.does("Running code");
+        assert_eq!(
+            doing().0,
+            "Comparing the two papers",
+            "as it says itself"
+        );
+        job.takes(&"word ".repeat(100));
         assert!(
-            job.doing().chars().count() <= DOING + 1,
+            job.step().chars().count() <= STEP + 1,
             "on one line"
         );
         service.handle(Request::Cancel(ask.ticket));
-        assert_eq!(
-            doing(),
-            Response::Doing(String::new()),
-            "taken back"
-        );
+        assert_eq!(doing(), (String::new(), 0), "taken back");
     }
 
     #[test]

@@ -41,6 +41,7 @@ use crate::canvas::desk::Desk;
 use crate::canvas::panels;
 use crate::canvas::paper::Paper;
 use crate::canvas::selection::Act;
+use crate::canvas::session::Progress;
 use crate::canvas::session::Told;
 use crate::canvas::sheet;
 use crate::library::about;
@@ -400,6 +401,7 @@ impl App {
             minute,
             self.look,
             self.desk.due(),
+            self.ticks(),
             owed,
         ]
         .into_iter()
@@ -409,9 +411,25 @@ impl App {
         reports.recv_timeout(deadline.saturating_duration_since(Instant::now()))
     }
 
+    /// When what the open session says of a question it waits on is next to
+    /// change, if it shows.
+    fn ticks(&self) -> Option<Instant> {
+        let shows = self.view == View::Note && !self.covered();
+        shows
+            .then(|| self.desk.ticks())
+            .flatten()
+    }
+
     /// Does what is due: fresh readings once they are stale, or once the
-    /// shown clock has turned, and a checkpoint after a quiet minute.
+    /// shown clock has turned, how long a question has waited, and a
+    /// checkpoint after a quiet minute.
     fn due(&mut self) {
+        if self
+            .ticks()
+            .is_some_and(|tick| tick <= Instant::now())
+        {
+            self.step(Vec::new());
+        }
         let stale = Instant::now() >= self.readings.stale;
         let turned = self.quick && clock::now() != self.readings.now;
         if stale || turned {
@@ -694,15 +712,12 @@ impl App {
                     .hear((asked.doc, asked.turn), Some(told));
                 None
             },
-            Report::Doing(
-                Asked {
-                    ticket, doc, turn, ..
-                },
-                what,
-            ) => {
-                let told =
-                    (!what.is_empty()).then_some(Told::Doing { ticket, what });
-                self.desk.hear((doc, turn), told);
+            Report::Doing(asked, far) => {
+                let progress = Progress::new(asked.ticket, far);
+                self.desk.hear(
+                    (asked.doc, asked.turn),
+                    Some(Told::Doing(progress)),
+                );
                 None
             },
             Report::Link(reach) => {

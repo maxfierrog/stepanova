@@ -159,18 +159,6 @@ impl Volume {
         }
     }
 
-    /// The parts `range` names, as a person does: "page 4", or "pages 4 to
-    /// 6"; nothing if that is all of it.
-    pub(crate) fn spot(&self, range: &Range) -> Option<String> {
-        let (unit, last) = (self.unit(), self.len());
-        let to = range.to.unwrap_or(last).min(last);
-        match range.from.max(1) {
-            1 if to == last => None,
-            from if from >= to => Some(format!("{unit} {from}")),
-            from => Some(format!("{unit}s {from} to {to}")),
-        }
-    }
-
     /// The run of text `path` leads to, if it is one of an EPUB.
     fn span<'a>(&'a self, path: &'a Path) -> Option<&'a Span> {
         let kid = path.chain.first();

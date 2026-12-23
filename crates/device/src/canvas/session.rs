@@ -6,7 +6,8 @@
 //! the writing, growing a screen at a time, and once sent it closes just
 //! under its writing. An answer's box, and the sheet a sent question waits
 //! on, have no outline; the sheet shows the grey line naming the model
-//! tier and effort asked, over a progress mark. An answer is set on its
+//! tier and effort asked, and how long ago, over a progress mark and the
+//! step the agent is on. An answer is set on its
 //! sheet as rich text, in the reply typography, its grey line under it;
 //! its formulas are drawn from their stored figures once they are read.
 //! What makes a stroke a cutoff, rather than writing, is decided here too;
@@ -22,6 +23,8 @@ use std::collections::HashMap;
 use std::iter;
 use std::slice;
 use std::sync::Arc;
+use std::time::Duration;
+use std::time::Instant;
 
 use stepanova_core::geom;
 use stepanova_core::geom::Rect;
@@ -76,6 +79,7 @@ use crate::ui::token::PAPER;
 use crate::ui::token::RADIUS_L;
 use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_DISABLED;
+use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::Type;
 use crate::ui::viewport::Viewport;
@@ -105,6 +109,12 @@ const AFTER: i64 = 16;
 const INSET: i64 = 60;
 /// The progress mark's dots, darkest first.
 const DOTS: [u8; 3] = [ICON_DEFAULT, ICON_MUTED, TEXT_DISABLED];
+/// Where they sit below the top of a waiting sheet, and how far in from
+/// their left the step the question is on begins.
+const DONE: i64 = 104;
+const BESIDE: i64 = 110;
+/// How many seconds what is said of a waiting question stays the same.
+const TICK: u64 = 10;
 /// How long an answer's lines are at most, in ems: more is hard to read.
 const MEASURE: f32 = 60.0;
 /// The room above an answer's text.
@@ -170,9 +180,8 @@ pub(crate) enum Told {
     /// It failed, saying why: told while its turn is as it was when it
     /// failed, whatever is written in it since.
     Failed { why: String, turn: Turn },
-    /// The server works on it, doing this: told while its turn waits under
-    /// this ticket.
-    Doing { ticket: Hash, what: String },
+    /// The server works on it: told while its turn waits under its ticket.
+    Doing(Progress),
     /// The version it was sent from is not yet on the server: told while
     /// its turn waits under this ticket.
     Unbacked(Hash),
@@ -192,8 +201,9 @@ enum Inside {
     /// A question's box, outlined.
     Question,
     /// The sheet a sent question waits on: the grey line naming the tier
-    /// and effort asked, over a progress mark.
-    Waiting { label: String },
+    /// and effort asked, and how long ago, over a progress mark and the
+    /// step it is on.
+    Waiting { label: String, step: String },
     /// The sheet under a question that failed, holding only the grey lines
     /// saying why.
     Failed { why: Vec<String> },
@@ -206,6 +216,18 @@ enum Inside {
 struct Bubble {
     inside: Inside,
     rect: Rect,
+}
+
+/// How far the server is with a question. What shows of it changes only
+/// every [`TICK`] seconds, so that the paper rests in between: `next` is the
+/// step it said last, `step` and `secs` what shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Progress {
+    since: Instant,
+    ticket: Hash,
+    next: String,
+    step: String,
+    secs: u64,
 }
 
 /// An answer's text as laid out once: the same as long as its reply is,
@@ -447,25 +469,24 @@ impl Turns {
             .collect()
     }
 
-    /// Adds the grey lines of `bubble`, and its progress mark if it waits,
-    /// as `view` shows them, as in the design: set in from its corner.
+    /// Adds the grey lines of `bubble`, and its progress mark and step if it
+    /// waits, as `view` shows them, as in the design: set in from its
+    /// corner.
     fn mark(&self, bubble: &Bubble, view: &Viewport, scene: &mut Scene<()>) {
         let scale = |n: i64| view.length(Sp(n * self.width.0 / DESIGN));
         let (x, y) = {
             let corner = view.px(bubble.rect.min);
             (corner.x + scale(INSET), corner.y)
         };
-        let (lines, below, waits) = match &bubble.inside {
+        let (lines, below, step) = match &bubble.inside {
             Inside::Answer { label, flow, .. } => {
                 let text = flow.0.height.ceil() as i64;
-                (
-                    slice::from_ref(label),
-                    ABOVE + text + SPACE,
-                    false,
-                )
+                (slice::from_ref(label), ABOVE + text + SPACE, None)
             },
-            Inside::Waiting { label } => (slice::from_ref(label), LABEL, true),
-            Inside::Failed { why } => (&why[..], LABEL, false),
+            Inside::Waiting { label, step } => {
+                (slice::from_ref(label), LABEL, Some(step))
+            },
+            Inside::Failed { why } => (&why[..], LABEL, None),
             Inside::Question => return,
         };
         let kind = Type::new(CAPTION.size * scale(1000) as f32 / 1000.0, 400.0);
@@ -483,13 +504,20 @@ impl Turns {
             });
         DOTS.iter()
             .zip(0..)
-            .filter(|_| waits)
+            .filter(|_| step.is_some())
             .for_each(|(color, n)| {
                 let (r, gap) = (scale(6), scale(35));
-                let at = (x + scale(4) + n * gap, y + scale(104));
+                let at = (x + scale(4) + n * gap, y + scale(DONE));
                 let area = Area::sized(at.0, at.1, 2 * r, 2 * r);
                 scene.push((), area, Look::Disc { color: *color });
             });
+        step.into_iter().for_each(|step| {
+            let w = w - 2 * scale(INSET) - scale(BESIDE);
+            let y = y + scale(DONE + 6 - LINE / 2);
+            let area = Area::sized(x + scale(BESIDE), y, w, scale(LINE));
+            let look = Look::label(step, kind, TEXT_PRIMARY, Align::Start);
+            scene.push((), area, look);
+        });
     }
 }
 
@@ -896,12 +924,86 @@ impl Told {
     pub(crate) fn holds(&self, doc: &Doc, id: GlyphID) -> bool {
         match self {
             Told::Failed { turn, .. } => doc.turn(id) == Some(turn),
-            Told::Doing { ticket, .. } | Told::Unbacked(ticket) => matches!(
-                doc.turn(id),
-                Some(Turn::Ask(Stage::Pending { ticket: now, .. }))
-                    if now == ticket
-            ),
+            Told::Doing(Progress { ticket, .. }) | Told::Unbacked(ticket) => {
+                matches!(
+                    doc.turn(id),
+                    Some(Turn::Ask(Stage::Pending { ticket: now, .. }))
+                        if now == ticket
+                )
+            },
         }
+    }
+}
+
+impl Told {
+    /// Shows how far it is by now, if it is time to.
+    pub(crate) fn tick(&mut self) {
+        if let Told::Doing(progress) = self {
+            progress.tick(Instant::now());
+        }
+    }
+
+    /// When what shows of it is next to change, if it does by itself.
+    pub(crate) fn ticks(&self) -> Option<Instant> {
+        match self {
+            Told::Failed { .. } | Told::Unbacked(_) => None,
+            Told::Doing(progress) => Some(progress.ticks()),
+        }
+    }
+}
+
+impl Progress {
+    /// That the server took the question under `ticket` `secs` seconds ago,
+    /// and is on `step` of it.
+    pub(crate) fn new(ticket: Hash, (secs, step): (u64, String)) -> Self {
+        let now = Instant::now();
+        Progress {
+            since: now
+                .checked_sub(Duration::from_secs(secs))
+                .unwrap_or(now),
+            secs: secs / TICK * TICK,
+            next: step.clone(),
+            ticket,
+            step,
+        }
+    }
+
+    /// It once the server has said `later`, which shows from the next tick
+    /// on. A server that started again takes the question again: the time
+    /// still counts from the first.
+    pub(crate) fn then(self, later: Progress) -> Self {
+        match self.ticket == later.ticket {
+            true => Progress {
+                since: self.since.min(later.since),
+                next: later.next,
+                ..self
+            },
+            false => later,
+        }
+    }
+
+    fn tick(&mut self, now: Instant) {
+        if now >= self.ticks() {
+            let secs = now
+                .duration_since(self.since)
+                .as_secs();
+            self.secs = secs / TICK * TICK;
+            self.step.clone_from(&self.next);
+        }
+    }
+
+    fn ticks(&self) -> Instant {
+        self.since + Duration::from_secs(self.secs + TICK)
+    }
+}
+
+/// What the grey line of a question that waited `secs` seconds ends with,
+/// such as " · 6m 10s"; nothing at first.
+fn spell(secs: u64) -> String {
+    match (secs / 60, secs % 60) {
+        (0, 0) => String::new(),
+        (0, secs) => format!(" · {secs}s"),
+        (mins, secs) => format!(" · {mins}m {secs}s"),
     }
 }
 
@@ -967,27 +1069,25 @@ fn boxes(
             let height = px(height.max(WAITING));
             Some((None, sized(height, Inside::Failed { why })))
         },
-        Some(Told::Doing { .. } | Told::Unbacked(_)) | None => None,
+        Some(Told::Doing(_) | Told::Unbacked(_)) | None => None,
     };
     match doc.turn(id) {
         Some(Turn::Ask(Stage::Pending { cut, .. })) => {
             let asked = cut.params.label();
-            let label = match told {
-                Some(Told::Unbacked(_)) => {
-                    format!("{asked} · waiting to back up")
+            let (label, step) = match told {
+                Some(Told::Unbacked(_)) => (asked, "Waiting to back up".into()),
+                Some(Told::Doing(Progress { secs, step, .. })) => {
+                    let room = DESIGN - 2 * INSET - BESIDE;
+                    let step = wrap(step, CAPTION, room as i32, 1).concat();
+                    (format!("{asked}{}", spell(*secs)), step)
                 },
-                Some(Told::Doing { what, .. }) => {
-                    let label = format!("{asked} · {what}");
-                    let room = DESIGN - 2 * INSET;
-                    wrap(&label, CAPTION, room as i32, 1).concat()
-                },
-                Some(Told::Failed { .. }) | None => asked,
+                Some(Told::Failed { .. }) | None => (asked, String::new()),
             };
             vec![
                 (Some(id), sent()),
                 (
                     None,
-                    sized(px(WAITING), Inside::Waiting { label }),
+                    sized(px(WAITING), Inside::Waiting { label, step }),
                 ),
             ]
         },
@@ -1313,36 +1413,76 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn what_shows_of_a_wait_changes_every_ten_seconds_and_no_sooner() {
+        let ticket = Hash::of(b"ticket");
+        let said =
+            |secs, step: &str| Progress::new(ticket, (secs, step.into()));
+        let after = |progress: &Progress, secs: u64| {
+            let mut later = progress.clone();
+            later.tick(progress.since + Duration::from_secs(secs));
+            (later.secs, later.step)
+        };
+        let shown = said(11, "Thinking").then(said(14, "Reading"));
+        assert_eq!(
+            after(&shown, 19),
+            (10, "Thinking".into()),
+            "not yet"
+        );
+        assert_eq!(after(&shown, 20), (20, "Reading".into()));
+        assert_eq!(
+            after(&shown, 47),
+            (40, "Reading".into()),
+            "asleep"
+        );
+        let again = shown.then(said(0, "Thinking"));
+        assert_eq!(
+            after(&again, 60).0,
+            60,
+            "the server started again"
+        );
+        let another = Progress::new(Hash::of(b"new"), (0, "Thinking".into()));
+        assert_eq!(again.then(another.clone()), another);
+    }
+
+    #[test]
     fn what_is_told_of_a_question_shows_under_it_while_it_holds() {
         let pending = pending();
         let label = |heard: &Heard| {
             let turns =
                 Turns::new(&pending, (Size::Medium, None), heard).unwrap();
             match &turns.bubbles[1].inside {
-                Inside::Waiting { label } => label.clone(),
+                Inside::Waiting { label, step } => {
+                    (label.clone(), step.clone())
+                },
                 inside => panic!("a waiting sheet: {inside:?}"),
             }
         };
+        let quiet = |label: &str| (label.to_owned(), String::new());
         let asked = cut(556).params.label();
         let unbacked =
             Heard::from([(GlyphID(1), Told::Unbacked(Hash::of(b"ticket")))]);
-        let waits = format!("{asked} · waiting to back up");
-        assert_eq!(label(&unbacked), waits);
+        let waits = "Waiting to back up".to_owned();
+        assert_eq!(label(&unbacked), (asked.clone(), waits));
         let other = Told::Unbacked(Hash::of(b"another ticket"));
-        assert_eq!(label(&Heard::from([(GlyphID(1), other)])), asked);
-        let doing = |what: String| {
-            let ticket = Hash::of(b"ticket");
+        assert_eq!(
+            label(&Heard::from([(GlyphID(1), other)])),
+            quiet(&asked)
+        );
+        let doing = |secs: u64, step: String| {
+            let progress = Progress::new(Hash::of(b"ticket"), (secs, step));
             label(&Heard::from([(
                 GlyphID(1),
-                Told::Doing { ticket, what },
+                Told::Doing(progress),
             )]))
         };
-        let reads = doing("reading On Rivers, page 4".into());
+        let step = "Comparing the two papers".to_owned();
         assert_eq!(
-            reads,
-            format!("{asked} · reading On Rivers, page 4")
+            doing(378, step.clone()),
+            (format!("{asked} · 6m 10s"), step.clone())
         );
-        let long = doing("reading a title that goes on ".repeat(9));
+        assert_eq!(doing(9, step.clone()).0, asked, "only just sent");
+        assert_eq!(doing(59, step).0, format!("{asked} · 50s"));
+        let (_, long) = doing(9, "reading a title that goes on ".repeat(9));
         assert!(long.ends_with('…'), "on one line: {long}");
         let returned = staged(vec![Stage::Cut(cut(556))]);
         let why = "No model is set up.";

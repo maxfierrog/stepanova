@@ -131,6 +131,22 @@
       }
     },
     {
+      "name": "step",
+      "description": "Names the part of the work you begin, on the line the user watches while they wait. Gives nothing back.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Two to six words, such as Comparing the two papers."
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    },
+    {
       "name": "server",
       "description": "Tells how the server stands: its version, the devices paired, and what has been spent.",
       "inputSchema": {

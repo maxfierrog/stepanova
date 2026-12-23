@@ -242,7 +242,6 @@ impl Harness {
         prompt: &Prompt,
         job: &Arc<Job>,
     ) -> Result<Completion> {
-        job.does("reading the question");
         let desk = Desk::set(&service.dir, ask, self.limits.disk)?;
         let model = self
             .claude
@@ -582,8 +581,7 @@ impl Drop for Run {
 /* Utilities for Said */
 
 impl Said {
-    /// Takes in `line` of what the program says, `job` told what it does:
-    /// what it did last, while it thinks what to do next.
+    /// Takes in `line` of what the program says, `job` told what it does.
     fn hear(&mut self, line: &str, job: &Job) {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             return;
@@ -601,7 +599,7 @@ impl Said {
                 blocks.for_each(|block| match block["type"].as_str() {
                     Some("tool_use") => {
                         if let Some(doing) = doing(block) {
-                            job.does(&doing);
+                            job.does(doing);
                         }
                     },
                     Some("text") => {
@@ -612,7 +610,6 @@ impl Said {
                 });
             },
             Some("result") => self.result = Some(event),
-            Some("system") => job.does("thinking"),
             _ => {},
         }
     }
@@ -657,30 +654,15 @@ impl Said {
 
 /// What `call`, the use of one of the program's own tools, does, in a few
 /// words; the library's tools say it themselves.
-fn doing(call: &Value) -> Option<String> {
-    let input = &call["input"];
-    let given = |name: &str| {
-        input[name]
-            .as_str()
-            .unwrap_or_default()
-    };
-    let file = || {
-        let path = Path::new(given("file_path"));
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "a file".into())
-    };
-    Some(match call["name"].as_str()? {
-        "WebSearch" => format!("searching the web for “{}”", given("query")),
-        "Glob" | "Grep" => "looking through its files".into(),
-        "Write" | "Edit" => format!("writing {}", file()),
-        "Read" => format!("reading {}", file()),
-        "Bash" => match given("description") {
-            "" => "running code".into(),
-            what => format!("running code: {what}"),
+fn doing(call: &Value) -> Option<&'static str> {
+    match call["name"].as_str()? {
+        "Write" | "Edit" | "Read" | "Glob" | "Grep" => {
+            Some("Working on its files")
         },
-        _ => return None,
-    })
+        "WebSearch" => Some("Searching the web"),
+        "Bash" => Some("Running code"),
+        _ => None,
+    }
 }
 
 /// What the program is given to read: `prompt`, its conversation as one
@@ -1198,7 +1180,7 @@ mod test {
         let (own, given): (Vec<&str>, Vec<&str>) = names
             .into_iter()
             .partition(|name| !name.starts_with("mcp__library__"));
-        assert_eq!(given.len(), 7, "the library's: {given:?}");
+        assert_eq!(given.len(), 8, "the library's: {given:?}");
         assert!(
             own.iter().all(|name| GIVEN
                 .split(',')
@@ -1244,8 +1226,11 @@ mod test {
         let doing = trial
             .service
             .handle(Request::Doing(ask.ticket));
-        let said = "running code: try it".to_owned();
-        assert_eq!(doing, Response::Doing(said));
+        assert!(
+            matches!(&doing, Response::Doing { what, .. }
+                if what == "Running code"),
+            "{doing:?}"
+        );
         trial
             .service
             .handle(Request::Cancel(ask.ticket));

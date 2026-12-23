@@ -153,8 +153,8 @@ pub(crate) enum Report {
     /// Whether a question waits for the version it was sent from to reach
     /// the server.
     Backing(Asked, bool),
-    /// What the server does for a question now, in a few words.
-    Doing(Asked, String),
+    /// How many seconds ago the server took a question, and the step it is on.
+    Doing(Asked, (u64, String)),
     /// Whether the server can be reached, and if not, why.
     Link(Reach),
     /// A pass over the server ended well: everything asked of it is done.

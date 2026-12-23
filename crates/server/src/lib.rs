@@ -185,6 +185,8 @@ pub struct Service {
     _lock: File,
     dir: PathBuf,
     id: DeviceID,
+    /// Held while a bubble is composed, which numbers what it would make.
+    composing: Mutex<()>,
     open: bool,
     key: Hash,
 }
@@ -234,6 +236,7 @@ impl Service {
             objects: Objects::open(&dir.join("objects"))?,
             running: Mutex::default(),
             seen: Mutex::default(),
+            composing: Mutex::default(),
             ending: AtomicBool::default(),
             db: Mutex::new(db),
             failing: Mutex::default(),

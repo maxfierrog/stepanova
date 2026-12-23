@@ -37,6 +37,7 @@ use stepanova_core::version::Line;
 
 use crate::Service;
 use crate::jobs::Job;
+use crate::locked;
 use crate::settings;
 use crate::shelf::clipped;
 use crate::tools::Kind;
@@ -103,13 +104,15 @@ struct Composer<'a> {
 
 impl Service {
     /// The interactive bubble `args` describe, for the tablet and the session
-    /// of `asker`, under the answer of `job`.
+    /// of `asker`, under the answer of `job`: one at a time, so that no two
+    /// give what they would make the same id.
     pub(crate) fn composed(
         &self,
         args: &Json,
         asker: (DeviceID, DocID),
         job: &Job,
     ) -> Result<Applet> {
+        let _one = locked(&self.composing);
         let mut profile = self.profile(asker.0)?;
         if let Some(profile) = &mut profile {
             let spent = self.tables().spent(asker.0)?;
@@ -696,7 +699,9 @@ fn worded(told: &Told) -> String {
 pub(crate) mod test {
     use super::*;
 
+    use std::collections::BTreeSet;
     use std::sync::Arc;
+    use std::thread;
 
     use serde_json::json;
     use stepanova_core::codec::seal;
@@ -1141,6 +1146,26 @@ pub(crate) mod test {
             .map(|r| &*r.title)
             .collect();
         assert_eq!(titles, ["Rivers", "Lakes"]);
+    }
+
+    #[test]
+    fn jobs_offered_at_once_each_have_an_id_of_their_own() {
+        let (_dir, service, _) = served();
+        let offered = |title: String| {
+            let parts = json!([{ "switch": title, "set": { "job": title,
+                "times": ["07:00"], "words": "What is new?" } }]);
+            given(&made(&service, parts).unwrap())
+        };
+        let ids: BTreeSet<u16> = thread::scope(|scope| {
+            let asked: Vec<_> = (0..12)
+                .map(|n| scope.spawn(move || offered(format!("Job {n}"))))
+                .collect();
+            asked
+                .into_iter()
+                .map(|asked| asked.join().unwrap())
+                .collect()
+        });
+        assert_eq!(ids.len(), 12);
     }
 
     #[test]

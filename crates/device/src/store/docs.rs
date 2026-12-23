@@ -1991,6 +1991,12 @@ pub(crate) mod test {
             [two],
             "until it is back"
         );
+        let wanted = store.wanted().unwrap();
+        assert_eq!(
+            wanted[0].doc, doc,
+            "and it is to come back for that"
+        );
+        assert_eq!(store.entry(doc).unwrap().home, Home::Wanted);
         assert_eq!(filed(&store, Home::Device), [two, later]);
         let answer = Answer {
             reply: session::Reply {

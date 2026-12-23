@@ -616,6 +616,9 @@ impl Store {
             true => Vec::new(),
         };
         if !away {
+            if refs.base.is_none() {
+                self.point(doc, &refs.clone().sent())?;
+            }
             hashes.extend(self.shown(refs.head)?);
             let named = mints
                 .iter()

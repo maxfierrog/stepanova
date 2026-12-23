@@ -28,6 +28,7 @@ use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::objects::replace;
 use stepanova_core::session;
+use stepanova_core::session::Asked;
 use stepanova_core::version::Refs;
 
 use crate::os::log::say;
@@ -218,8 +219,18 @@ impl Store {
 
     /// The documents to come back from the server, and those worn. The
     /// links that stamp them are told as far as the documents holding them
-    /// can be read: one that cannot be keeps no other from coming back.
+    /// can be read: one that cannot be keeps no other from coming back. A
+    /// session that a routine's answer waits for is wanted by that.
     pub(crate) fn wanted(&mut self) -> Result<Vec<Wanted>> {
+        self.asking()
+            .into_iter()
+            .filter(Asked::routine)
+            .try_for_each(|asked| match self.entry(asked.doc) {
+                Ok(meta) if meta.home == Home::Server => {
+                    self.want(asked.doc, true)
+                },
+                _ => Ok(()),
+            })?;
         let worn: Vec<Wanted> = self
             .worn
             .iter()

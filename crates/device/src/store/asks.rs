@@ -89,7 +89,8 @@ impl Store {
     }
 
     /// The questions listed, to ask and to take back: but for those of a
-    /// routine whose session is on the server alone, which wait for it.
+    /// routine whose session is on the server alone, which wait for it to
+    /// come back, as [`Store::wanted`] has it.
     pub(crate) fn questions(&self) -> Result<Questions> {
         let here = |doc: DocID| {
             self.entry(doc)

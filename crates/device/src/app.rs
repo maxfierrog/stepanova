@@ -5513,6 +5513,14 @@ mod test {
         );
     }
 
+    /// Taps at `at`, where a tap just did something, as soon after it as a
+    /// finger does, however long the test took over it.
+    fn again(app: &mut App, at: Point) {
+        let (there, _) = app.flipped.unwrap();
+        app.flipped = Some((there, Instant::now()));
+        act(app, Report::Tap(at));
+    }
+
     #[test]
     fn a_question_sent_with_two_taps_is_not_called_back() {
         let (_dir, mut app) = stored();
@@ -5520,7 +5528,7 @@ mod test {
         act(&mut app, Report::Link(Reach::Up));
         act(&mut app, Report::Stroke(1, line(500)));
         let at = tap(&mut app, panels::Id::Prompt);
-        act(&mut app, Report::Tap(at));
+        again(&mut app, at);
         assert_eq!(waiting(&app).len(), 1);
         app.flipped = Some((at, Instant::now() - TWICE.0));
         act(&mut app, Report::Tap(at));
@@ -5537,7 +5545,7 @@ mod test {
         let before = clock(&app);
         let at = tap(&mut app, desk::Id::State(bubble, (0, 1)));
         assert_ne!(clock(&app), before);
-        act(&mut app, Report::Tap(at));
+        again(&mut app, at);
         assert_ne!(clock(&app), before);
     }
 

@@ -37,7 +37,7 @@ pub mod prices;
 #[cfg(test)]
 mod real;
 pub mod reply;
-mod routines;
+pub mod routines;
 mod search;
 mod settings;
 mod shelf;

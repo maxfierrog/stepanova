@@ -89,10 +89,10 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-/* STRUCTURES */
+/* API STRUCTURES */
 
 /// Keeps the time for the routines of every tablet.
-pub(crate) struct Keeper {
+pub struct Keeper {
     /// The runs under way, each with the session it answers in.
     under: Vec<(DocID, JoinHandle<()>)>,
     agendas: BTreeMap<DeviceID, Agenda>,
@@ -101,6 +101,8 @@ pub(crate) struct Keeper {
     rests: BTreeMap<Hash, i64>,
     service: Arc<Service>,
 }
+
+/* STRUCTURES */
 
 /// The routines a tablet has on, each with since when it says what it does,
 /// as version `head` of how the tablet is set has them.
@@ -161,7 +163,8 @@ impl Service {
 }
 
 impl Keeper {
-    pub(crate) fn new(service: Arc<Service>) -> Self {
+    /// One for the tablets of `service`.
+    pub fn new(service: Arc<Service>) -> Self {
         Self {
             agendas: BTreeMap::new(),
             rests: BTreeMap::new(),
@@ -171,8 +174,9 @@ impl Keeper {
     }
 
     /// Begins the runs due `now` that can begin, the one due first before the
-    /// others. What fails is logged, and looked at again after a while.
-    pub(crate) fn look(&mut self, now: i64) {
+    /// others: how many are under way then. What fails is logged, and looked
+    /// at again after a while.
+    pub fn look(&mut self, now: i64) -> usize {
         self.rests
             .retain(|_, until| *until > now);
         self.under
@@ -189,6 +193,7 @@ impl Keeper {
                     .insert(ticket, now + RESTS[0]);
             }
         });
+        self.under.len()
     }
 
     /// The latest run of each routine due by `now`, for each tablet seen

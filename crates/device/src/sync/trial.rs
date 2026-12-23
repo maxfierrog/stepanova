@@ -7,6 +7,7 @@
 //! a tablet says all is synced only if it is, and once the link holds they
 //! all come to agree.
 
+mod life;
 mod upgrade;
 
 use std::cmp::Ordering as Order;
@@ -23,6 +24,7 @@ use std::io::Write;
 use std::iter;
 use std::net::TcpListener;
 use std::net::TcpStream;
+use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -49,6 +51,7 @@ use stepanova_core::link::Link;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
+use stepanova_core::portal::Buffer;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings;
 use stepanova_core::shelves::SCREEN;
@@ -100,6 +103,9 @@ use crate::sync::test::written;
 /// What goes wrong with each exchange, if anything, as they come.
 type Plan = Box<dyn FnMut() -> Option<Cut> + Send>;
 
+/// What makes a server of the files in a folder.
+type Opener = Box<dyn Fn(&Path) -> Service>;
+
 /// The server at the end of a link, while it runs.
 type Running = Arc<Mutex<Option<Arc<Service>>>>;
 
@@ -122,6 +128,7 @@ struct Far {
     plan: Arc<Mutex<Plan>>,
     address: Address,
     running: Running,
+    opener: Opener,
     root: PathBuf,
 }
 
@@ -175,14 +182,17 @@ struct Dice(u64);
 impl Far {
     /// A server in `root`, with a link that holds.
     fn new(root: &Path) -> Self {
+        Self::with(root, Box::new(opened))
+    }
+
+    /// The same, made by `opener`.
+    fn with(root: &Path, opener: Opener) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address {
             secure: false,
             ..Address::from(listener.local_addr().unwrap())
         };
-        let service = Service::open(root)
-            .unwrap()
-            .opened();
+        let service = opener(root);
         let running = Arc::new(Mutex::new(Some(Arc::new(service))));
         let plan: Plan = Box::new(|| None);
         let plan = Arc::new(Mutex::new(plan));
@@ -200,6 +210,7 @@ impl Far {
             root: root.to_path_buf(),
             running,
             address,
+            opener,
             plan,
         }
     }
@@ -219,13 +230,21 @@ impl Far {
         )
     }
 
-    /// Stops the server while `work` is done on its files.
+    /// Stops the server, once it has done all it was asked, while `work` is
+    /// done on its files.
     fn stopped(&self, work: impl FnOnce(&Path)) {
-        *self.running.lock().unwrap() = None;
-        work(&self.root);
-        let service = Service::open(&self.root)
+        let service = self
+            .running
+            .lock()
             .unwrap()
-            .opened();
+            .take()
+            .unwrap();
+        while Arc::strong_count(&service) > 1 {
+            thread::yield_now();
+        }
+        drop(service);
+        work(&self.root);
+        let service = (self.opener)(&self.root);
         *self.running.lock().unwrap() = Some(Arc::new(service));
     }
 
@@ -306,16 +325,20 @@ impl Tablet {
     /// One pass over the server, for all there is to do; what it said last:
     /// that all is synced, that something is stuck, or nothing.
     fn sync(&self) -> Option<Report> {
+        self.pass()
+            .into_iter()
+            .rfind(|told| {
+                matches!(told, Report::Synced(..) | Report::Stuck(..))
+            })
+    }
+
+    /// The same: all it said.
+    fn pass(&self) -> Vec<Report> {
         let mut first = self.mirror.resumed().unwrap();
         let _ = self
             .mirror
             .pass(&mut first, &mut Pace::default());
-        self.heard
-            .try_iter()
-            .filter(|told| {
-                matches!(told, Report::Synced(..) | Report::Stuck(..))
-            })
-            .last()
+        self.heard.try_iter().collect()
     }
 
     /// Loses its place in the server's news, as where a build before this
@@ -349,6 +372,13 @@ impl Tablet {
             .unwrap();
         let past = ask(&self.tasks, Task::Past).unwrap();
         past.unwrap()[0].head.parent
+    }
+
+    /// Lets go of every object nothing needs.
+    fn swept(&self) {
+        let emptied = Task::Buffer(Buffer::default());
+        self.tasks.send(emptied).unwrap();
+        ask(&self.tasks, Task::Footprint).unwrap();
     }
 
     /// Damages object `hash`.
@@ -709,6 +739,40 @@ fn a_change_is_sent_whole_wherever_the_link_goes_down() {
 }
 
 #[test]
+fn what_was_sent_with_no_answer_is_known_as_its_own() {
+    let stopped = |new: bool, n: usize| {
+        let pair = Pair::new();
+        let one = &pair.tablets[0];
+        let doc = match new {
+            true => one.note("New", b"one"),
+            false => pair.doc,
+        };
+        one.write(doc, b"two");
+        let mut asked = 0;
+        pair.far.cut(move || {
+            asked += 1;
+            (asked > n).then_some(Cut::Answering)
+        });
+        one.sync();
+        pair.far.cut(|| None);
+        [b"three", b"fours"]
+            .into_iter()
+            .for_each(|bytes| {
+                one.swept();
+                one.write(doc, bytes);
+            });
+        pair.agree();
+        let count = 1 + usize::from(new);
+        assert_eq!(one.docs().len(), count, "no copy: {new}, {n}");
+        assert_eq!(one.shows(doc), Some(Hash::of(b"fours")));
+    };
+    [false, true]
+        .into_iter()
+        .flat_map(|new| (0..16).map(move |n| (new, n)))
+        .for_each(|(new, n)| stopped(new, n));
+}
+
+#[test]
 fn a_new_note_is_sent_once_wherever_the_link_goes_down() {
     let work = |pair: &Pair| {
         pair.tablets[0].note("New", b"new");
@@ -768,8 +832,13 @@ fn a_title_put_back_after_a_lost_answer_is_put_back_everywhere() {
 
 impl World {
     fn new(seed: u64) -> Self {
+        Self::with(seed, Box::new(opened))
+    }
+
+    /// One made of `seed`, whose server `opener` makes.
+    fn with(seed: u64, opener: Opener) -> Self {
         let dir = tempdir().unwrap();
-        let far = Far::new(&dir.path().join("server"));
+        let far = Far::with(&dir.path().join("server"), opener);
         let tablets = (0..2)
             .map(|n| {
                 let root = dir
@@ -892,8 +961,8 @@ impl World {
         self.note(n, "loses its place".into());
     }
 
-    /// Syncs tablet `n` over a link that may lose anything.
-    fn sync(&mut self, n: usize) {
+    /// Has the link lose anything, from now on: one exchange in how many.
+    fn weaken(&mut self) -> usize {
         let mut dice = Dice(self.dice.roll(1 << 30) as u64 | 1);
         let odds = [2, 6, 30, 1 << 40][self.dice.roll(4)];
         self.far
@@ -902,6 +971,12 @@ impl World {
                 1 => Some(Cut::Asking),
                 _ => None,
             });
+        odds
+    }
+
+    /// Syncs tablet `n` over a link that may lose anything.
+    fn sync(&mut self, n: usize) {
+        let odds = self.weaken();
         let told = self.tablets[n].sync();
         self.far.cut(|| None);
         let said = match &told {
@@ -1085,6 +1160,25 @@ impl Drop for World {
             println!("\n{}", self.done.join("\n"));
         }
     }
+}
+
+/// A server with its files in `root`, which answers any tablet.
+fn opened(root: &Path) -> Service {
+    Service::open(root)
+        .unwrap()
+        .opened()
+}
+
+/// The seeds to try many worlds of: as many as `WORLDS` says, from `SEED`.
+fn seeds() -> Range<u64> {
+    let given = |name| {
+        env::var(name)
+            .ok()?
+            .parse::<u64>()
+            .ok()
+    };
+    let from = given("SEED").unwrap_or(100);
+    from..from + given("WORLDS").unwrap_or(100)
 }
 
 /// Puts what is kept of `root` in its place, if anything is.
@@ -1302,15 +1396,7 @@ fn whatever_happens_nothing_is_lost_and_all_come_to_agree() {
 #[test]
 #[ignore = "takes minutes: run it after changing how things are synced"]
 fn whatever_happens_in_many_worlds_nothing_is_lost() {
-    let given = |name| {
-        env::var(name)
-            .ok()?
-            .parse::<u64>()
-            .ok()
-    };
-    let from = given("SEED").unwrap_or(100);
-    let count = given("WORLDS").unwrap_or(100);
-    (from..from + count).for_each(lived);
+    seeds().for_each(lived);
 }
 
 #[test]

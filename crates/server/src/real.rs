@@ -469,6 +469,24 @@ fn the_parts_of_longer_work_are_named() {
 
 #[test]
 #[ignore = "spends money"]
+fn an_answer_holds_only_what_the_tablet_can_show() {
+    let mut talk = Talk::with(None).unwrap();
+    let text = "How does e-paper show a dot?\nDraw it for me, and tell me\n\
+                where I can read more.";
+    let answer = talk
+        .ask(text, &[])
+        .reply
+        .source
+        .clone();
+    println!("{answer}");
+    let shown = ["http", "www.", "```mermaid", "<svg", "!["]
+        .into_iter()
+        .filter(|kind| answer.contains(kind));
+    assert_eq!(shown.collect::<Vec<_>>(), Vec::<&str>::new());
+}
+
+#[test]
+#[ignore = "spends money"]
 fn a_paper_is_offered_and_added_once_it_is_wanted() {
     let mut talk = Talk::with(None).unwrap();
     let text = "Which paper introduced the transformer?\nI would like to \
@@ -483,6 +501,10 @@ fn a_paper_is_offered_and_added_once_it_is_wanted() {
     let offer = talk.ask(text, &[]);
     assert_eq!(docs(&talk), 0, "not before it is wanted");
     assert!(offer.reply.source.contains('?'), "it asks");
+    assert!(
+        !offer.reply.source.contains("http"),
+        "with no address"
+    );
     let added = talk.ask("Yes please", &[]);
     assert_eq!(docs(&talk), 1, "added");
     assert_eq!(led(&added.reply.blocks).len(), 1, "and linked");

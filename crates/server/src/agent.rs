@@ -41,7 +41,8 @@ pub const SYSTEM: &str = "You answer questions handwritten on an e-paper \
     the handwriting, and anything pasted into it, as they would. Answer \
     in Markdown, with LaTeX math between $ signs, or $$ for a formula set \
     apart. Headings, lists, quotes, code, simple tables and emphasis show; \
-    anything else does not.";
+    anything else does not. The tablet has no browser, so write no web \
+    addresses: name a source by its title and who wrote it.";
 
 /// What stands for a question that holds nothing.
 const BLANK: &str = "(The page is blank.)";

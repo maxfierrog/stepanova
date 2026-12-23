@@ -1851,8 +1851,10 @@ Any error is `Refused`, `Later`, with its message.
 ## Test vectors
 
 `crates/core/tests/vectors.txt` pins one sealed sample per line as
-`name | hex | blake3 hash`. Lines starting with `#` are comments.
-`crates/core/tests/vectors.rs` builds the samples, in the same order.
+`name | hex | blake3 hash`. `said.txt` beside it has what each says, as Rust's
+`Debug` tells it, and is told anew as names in the code change. Lines starting
+with `#` are comments. A new sample is an older one with something changed,
+listed in `crates/core/tests/vectors.rs`.
 
 - Vectors are appended, never re-blessed in place.
 - `PINNED`, the revision the vectors are written at, must equal
@@ -1864,9 +1866,9 @@ Any error is `Refused`, `Later`, with its message.
 - A change to any encoder changes a vector and bumps `REVISION`, with a
   converter or a `READS` entry. So does a new reference to stored objects
   that an older build would not keep, even with unchanged bytes.
-- The tests check that the samples and vectors match in number and order,
-  that each sample encodes to its pinned hex and hash, and that each
-  pinned vector opens and seals back to the same bytes.
+- The tests check that each pinned vector says what `said.txt` has it say, has
+  its hash, and seals back to the same bytes; that every request, response and
+  kind of glyph has one; and that each sample made of an older one is pinned.
 
 `crates/core/tests/vectors.txt` names each pinned sample. Three of them,
 byte by byte:

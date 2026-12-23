@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
 
+use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use stepanova_core::glyph::Named;
@@ -394,7 +395,8 @@ impl Store {
 
     /// The preview kept of `doc`.
     pub(crate) fn cover(&self, doc: DocID) -> Result<Vec<u8>> {
-        Ok(fs::read(self.dir(doc).join(COVER))?)
+        fs::read(self.dir(doc).join(COVER))
+            .with_context(|| format!("the preview of {doc}"))
     }
 
     /// The documents that may be unloaded, and the bytes each would free:

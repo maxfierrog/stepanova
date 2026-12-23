@@ -680,28 +680,21 @@ impl Mirror {
     /// Fetches the content of the document `wanted`, and hands it to the
     /// store: its latest checkpoint, whole, and its versions as far as they
     /// can be had, noting in `left` why one cannot. Returns whether it is
-    /// still wanted by then.
+    /// still wanted by then. A worn one whose latest checkpoint the server
+    /// does not have either is left to open at an older one, and that noted.
     fn land(&self, wanted: Wanted, left: &mut Left) -> Result<bool> {
-        let Wanted {
-            stamps,
-            latest,
-            mints,
-            doc,
-        } = wanted;
-        let latest = latest.ok_or_else(|| anyhow!(UNREAD))?;
+        let (doc, worn) = (wanted.doc, wanted.worn);
         let mut haul = self.haul(doc)?;
-        let fetched = self
-            .shown(latest, &mut haul)
-            .and_then(|_| {
-                mints
-                    .into_iter()
-                    .try_for_each(|version| self.sought(version, &mut haul))
-            })
-            .and_then(|()| self.linked(stamps, &mut haul));
+        let fetched = self.regain(wanted, &mut haul);
         let objects = haul.fetched;
         if let Err(e) = fetched {
             discard(objects);
-            return Err(e);
+            if !worn || again(&e) != Some(Again::Never) {
+                return Err(e);
+            }
+            self.keep(Task::Lost(doc));
+            left.missed(doc, Some(told(&e)));
+            return Ok(true);
         }
         let landed = self.ask(|reply| Task::Land {
             reply,
@@ -710,6 +703,19 @@ impl Mirror {
         })?;
         left.missed(doc, haul.missed);
         landed.ok_or_else(|| anyhow!(UNKEPT))
+    }
+
+    /// Fetches into `haul` what of the document `wanted` is to come back.
+    fn regain(&self, wanted: Wanted, haul: &mut Haul) -> Result<()> {
+        let latest = wanted
+            .latest
+            .ok_or_else(|| anyhow!(UNREAD))?;
+        self.shown(latest, haul)?;
+        wanted
+            .mints
+            .into_iter()
+            .try_for_each(|version| self.sought(version, haul))?;
+        self.linked(wanted.stamps, haul)
     }
 
     /// Takes back every question the store lists to take back, then asks
@@ -3082,6 +3088,65 @@ mod test {
                 let file = ask(&tasks, media).unwrap();
                 assert!(file.is_some(), "its file, after the {name} cut");
             });
+    }
+
+    #[test]
+    fn a_damaged_checkpoint_is_fetched_not_replaced_by_an_older_one() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let bond = Bond {
+            token: Some("token".into()),
+            address: base.clone(),
+            pin: None,
+        };
+        tasks
+            .send(Task::Pair(bond))
+            .unwrap();
+        let (doc, _) = written(&tasks, "Worn", letter(1));
+        let new = redrawn(&tasks, (doc, 2), &letter(2));
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        let head = held(&service, doc).unwrap();
+        let checkpoint = service.get(head).unwrap();
+        let tree = open::<Head>(&checkpoint)
+            .unwrap()
+            .tree;
+        let wear = |root| {
+            let path = object(&dir.path().join(root), tree);
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, b"worn").unwrap();
+        };
+        let opened = || {
+            let load = |reply| Task::Load { reply, doc };
+            ask(&tasks, load).unwrap()
+        };
+        let landed = || {
+            first(&heard, |report| match report {
+                Report::Landed(of, landed) => Some((of, landed)),
+                _ => None,
+            })
+        };
+        wear("device");
+        assert!(opened().is_none(), "not an older one");
+        passed(&mirror, &[Command::Fetch], &mut 0).unwrap();
+        assert_eq!(landed(), Some((doc, Ok(()))));
+        assert_eq!(
+            media(&load(&tasks, doc).doc.tree().body),
+            Some(new)
+        );
+        assert_eq!(held(&service, doc), Some(head), "untouched");
+        wear("device");
+        wear("server");
+        assert!(opened().is_none());
+        passed(&mirror, &[Command::Fetch], &mut 0).unwrap();
+        assert_eq!(
+            landed(),
+            Some((doc, Ok(()))),
+            "as far as it can be"
+        );
+        let older = load(&tasks, doc).doc.tree();
+        assert_ne!(media(&older.body), Some(new));
     }
 
     /// Wants `doc` back, and has a pass of `mirror` fetch it: what the app

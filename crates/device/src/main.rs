@@ -111,6 +111,7 @@ mod store {
     pub(crate) mod passcode;
     mod gc;
     pub(crate) mod journal;
+    mod worn;
 }
 mod ui {
     pub(crate) mod flow;

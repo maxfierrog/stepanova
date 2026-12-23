@@ -1061,10 +1061,18 @@ applied, opens as an `Edit`, and applies. If a record is left unapplied,
 a segment ended damaged rather than torn, or a segment that did not end
 whole was followed by another, the document is checkpointed as loaded
 and `journal/` is renamed `journal.<s>.<ms>`: `<s>` is the last record
-applied and `<ms>` the time as a `Stamp`. The same happens when the latest
-checkpoint does not open: the document loads from the newest ancestor
-checkpoint, along `Head.parent`, that does, or else from the latest of
-its versions that does.
+applied and `<ms>` the time as a `Stamp`.
+
+If the latest checkpoint does not open, the document loads from the newest
+ancestor checkpoint, along `Head.parent`, that does, is checkpointed as
+that, and its journal is set aside the same way; but not from `refs.base`
+or older while the store is paired. The server then holds a newer one:
+`refs.head` goes back to `refs.base`, the journal is set aside unless it
+follows that, and the sync thread fetches the checkpoint. Only if the
+server does not have it either, or the store is not paired, does the
+document load from an older one, or else from the latest of its versions
+that opens. A new checkpoint made from such an older one has `refs.base` as
+its parent if the server took that, and none otherwise.
 
 ### Sweep
 

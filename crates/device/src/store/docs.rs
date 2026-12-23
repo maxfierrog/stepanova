@@ -209,6 +209,9 @@ pub(crate) enum Task {
     Delete { doc: DocID },
     /// Lists `doc` as deleted on the server too: it is deleting no longer.
     Forget(DocID),
+    /// Has a document open at an older checkpoint: its latest does not
+    /// read, and the server does not have it either.
+    Lost(DocID),
     /// Records that the server says it is `server`, answering on `reply`
     /// whether it is not the server the device last synced with, or went
     /// `back` to an earlier state: then nothing counts as acknowledged, and
@@ -338,13 +341,16 @@ pub(crate) struct Minting {
     pub(crate) seq: u64,
 }
 
-/// The store. `past` is what each document named as it was loaded and in
-/// every edit since, any of which undo may bring back; `promised`, what the
-/// sync thread was told is here of the document it is fetching, and
-/// therefore does not fetch; and `loose`, how many checkpoints were replaced
-/// since the last sweep.
+/// The store. `worn` lists the documents whose latest checkpoint does not
+/// read, though the server took it, each with whether the server turned out
+/// not to have it either; `past` is what each document named as it was
+/// loaded and in every edit since, any of which undo may bring back;
+/// `promised`, what the sync thread was told is here of the document it is
+/// fetching, and therefore does not fetch; and `loose`, how many checkpoints
+/// were replaced since the last sweep.
 pub(crate) struct Store {
     pub(super) past: HashMap<DocID, HashSet<Sourced>>,
+    pub(super) worn: HashMap<DocID, bool>,
     pub(super) journals: HashMap<DocID, Journal>,
     blocked: HashSet<DocID>,
     pub(super) objects: Objects,
@@ -410,6 +416,7 @@ impl Store {
             epoch: 0,
             loose: 0,
             past: HashMap::new(),
+            worn: HashMap::new(),
             holds: HashMap::new(),
             promised: Vec::new(),
             held: Vec::new(),
@@ -552,7 +559,8 @@ impl Store {
     }
 
     /// The same store, telling the app through `telling` whenever a
-    /// document cannot be saved, and when it can again.
+    /// document cannot be saved, and when it can again, and of one that has
+    /// to come back from the server.
     pub(crate) fn telling(self, telling: Sender<Report>) -> Self {
         Self {
             telling: Some(telling),
@@ -690,6 +698,10 @@ impl Store {
                 ticket,
             } => reply.send(self.hold(ticket, &objects)),
             Task::Forget(doc) => self.deleting(doc, false),
+            Task::Lost(doc) => {
+                self.worn.insert(doc, true);
+                Ok(())
+            },
             Task::Serve {
                 reply,
                 server,
@@ -871,28 +883,6 @@ impl Store {
         self.found(doc, meta, &content)
     }
 
-    /// What the newest checkpoint of `doc` that can be read holds, from
-    /// `head` back and then of its versions, and whether that is an older
-    /// one than `head`.
-    fn newest(&self, doc: DocID, head: Hash) -> Result<(Doc, bool)> {
-        let latest = self.version(head);
-        let Err(unread) = latest else {
-            return Ok((latest?, false));
-        };
-        let mints = self
-            .entry(doc)
-            .map(|meta| meta.mints)
-            .unwrap_or_default();
-        version::ancestry(&self.objects, head)
-            .skip(1)
-            .map_while(Result::ok)
-            .map(|(hash, _)| hash)
-            .chain(mints.iter().rev().map(|m| m.head))
-            .find_map(|hash| self.version(hash).ok())
-            .map(|content| (content, true))
-            .ok_or(unread)
-    }
-
     /// The document checkpoint `head` names.
     pub(super) fn version(&self, head: Hash) -> Result<Doc> {
         Ok(version::doc(&self.objects, &head)?)
@@ -984,6 +974,7 @@ impl Store {
     fn delete(&mut self, doc: DocID) -> Result<()> {
         self.journals.remove(&doc);
         self.past.remove(&doc);
+        self.worn.remove(&doc);
         self.unblock(doc);
         fs::remove_dir_all(self.dir(doc))?;
         File::open(self.root.join("docs"))?.sync_all()?;
@@ -1054,23 +1045,15 @@ impl Store {
     fn opened(&mut self, doc: DocID) -> Result<Loaded> {
         let refs = self.refs(doc)?;
         self.here(doc)?;
-        let (content, fell) = self.newest(doc, refs.head)?;
+        let content = match self.version(refs.head) {
+            Ok(content) => content,
+            Err(e) => return self.recover(doc, &refs, e),
+        };
         let mut loaded = Loaded {
             doc: content,
             kept: refs.seq,
             seq: refs.seq,
         };
-        if fell {
-            let aside = format!("journal.{}.{}", loaded.seq, stamp().0);
-            say!(
-                "store: {doc}: its latest checkpoint cannot be \
-                 read; opened at the newest that can, the journal set aside \
-                 as {aside}"
-            );
-            self.repair(doc, &aside, &loaded)?;
-            self.reconciled(doc, &loaded.doc);
-            return Ok(loaded);
-        }
         let dir = self.dir(doc).join("journal");
         let (records, rest) = Journal::replay(&dir, refs.seq)?;
         let total = records.len();
@@ -1095,7 +1078,8 @@ impl Store {
                  records{}; the journal is set aside as {aside}",
                 if rest { " and left a damaged part unread" } else { "" }
             );
-            if let Err(e) = self.repair(doc, &aside, &loaded) {
+            let parent = Some(refs.head);
+            if let Err(e) = self.repair((doc, parent), &aside, &loaded) {
                 say!(
                     "store: {doc}: repair failed: {e:#}; no \
                      journal records until a checkpoint"
@@ -1115,24 +1099,28 @@ impl Store {
         }
     }
 
-    /// Checkpoints what was `loaded` of `doc`, then sets its journal aside
-    /// as `aside`: in that order, so the records kept are never reachable
-    /// only from the journal set aside, which nothing reads.
-    fn repair(
+    /// Checkpoints what was `loaded` of `doc`, as following `parent`, then
+    /// sets its journal aside as `aside`: in that order, so the records kept
+    /// are never reachable only from the journal set aside, which nothing
+    /// reads.
+    pub(super) fn repair(
         &mut self,
-        doc: DocID,
+        (doc, parent): (DocID, Option<Hash>),
         aside: &str,
         loaded: &Loaded,
     ) -> Result<()> {
-        self.journals.remove(&doc);
-        let dir = self.dir(doc);
-        let Refs {
-            head: parent, base, ..
-        } = self.refs(doc)?;
+        let base = self.refs(doc)?.base;
         let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
-        let head = self.head(Some(parent), &tree, next)?;
+        let head = self.head(parent, &tree, next)?;
         let seq = loaded.seq;
         self.point(doc, &Refs { base, head, seq })?;
+        self.shelve(doc, aside)
+    }
+
+    /// Sets the journal of `doc` aside as `aside`, where nothing reads it.
+    pub(super) fn shelve(&mut self, doc: DocID, aside: &str) -> Result<()> {
+        self.journals.remove(&doc);
+        let dir = self.dir(doc);
         match fs::rename(dir.join("journal"), dir.join(aside)) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             moved => Ok(moved?),
@@ -1251,6 +1239,13 @@ impl Store {
             })
     }
 
+    /// Tells the app `report`, if it listens.
+    pub(super) fn tell(&self, report: Report) {
+        if let Some(telling) = &self.telling {
+            let _ = telling.send(report);
+        }
+    }
+
     /// Lists `items` in the root file `name`, a line each, durably.
     pub(super) fn list<T: Display>(
         &self,
@@ -1334,19 +1329,14 @@ impl Store {
             true => "the device is full",
             false => "the device could not write it",
         };
-        if let Some(telling) = &self.telling {
-            let _ = telling.send(Report::Saving(doc, Some(why.to_owned())));
-        }
+        self.tell(Report::Saving(doc, Some(why.to_owned())));
     }
 
     /// Takes records for `doc` again; tells the app if it did not until
     /// now.
     fn unblock(&mut self, doc: DocID) {
-        if !self.blocked.remove(&doc) {
-            return;
-        }
-        if let Some(telling) = &self.telling {
-            let _ = telling.send(Report::Saving(doc, None));
+        if self.blocked.remove(&doc) {
+            self.tell(Report::Saving(doc, None));
         }
     }
 
@@ -2116,6 +2106,112 @@ mod test {
                 .all(|(_, n)| *n == Some(1)),
             "{found:?}"
         );
+    }
+
+    /// Damages the tree of the latest checkpoint of `doc`.
+    fn wear(store: &Store, doc: DocID) {
+        let head = store.refs(doc).unwrap().head;
+        let bytes = store.objects.read(&head).unwrap();
+        let checkpoint: Head = open(&bytes).unwrap();
+        damage(store, checkpoint.tree);
+    }
+
+    /// A bond with a server, as once paired with it.
+    fn bond() -> Bond {
+        Bond {
+            address: Address::parse("server.local").unwrap(),
+            token: Some("token".into()),
+            pin: None,
+        }
+    }
+
+    #[test]
+    fn a_damaged_checkpoint_the_server_has_comes_back_from_it() {
+        let (_dir, mut store, doc) = noted();
+        store.bind(&bond()).unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        wrote(&mut live, 40);
+        store.task(checkpoint(doc, &live, 1));
+        wrote(&mut live, 80);
+        store.task(checkpoint(doc, &live, 2));
+        acked(&mut store, doc);
+        let server = stored(&store);
+        let since = wrote(&mut live, 120);
+        store
+            .journal(doc, 3, &since)
+            .unwrap();
+        let head = store.refs(doc).unwrap().head;
+        wear(&store, doc);
+        assert!(store.load(doc).is_err(), "never at an older one");
+        assert_eq!(
+            store.outbox(doc).unwrap(),
+            None,
+            "nor that pushed"
+        );
+        let wanted = store.wanted().unwrap();
+        assert_eq!(wanted[0].latest, Some(head));
+        assert!(store.land(doc, server).unwrap());
+        assert_eq!(store.wanted().unwrap(), Vec::new());
+        let loaded = store.load(doc).unwrap();
+        assert_eq!(
+            loaded.doc.tree(),
+            live.tree(),
+            "and the ink since"
+        );
+    }
+
+    #[test]
+    fn a_damaged_checkpoint_never_sent_gives_way_to_the_servers() {
+        let (dir, mut store, doc) = noted();
+        store.bind(&bond()).unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        wrote(&mut live, 40);
+        store.task(checkpoint(doc, &live, 1));
+        acked(&mut store, doc);
+        let (sent, server) = (live.tree(), stored(&store));
+        let base = store.refs(doc).unwrap().head;
+        wrote(&mut live, 80);
+        store.task(checkpoint(doc, &live, 2));
+        drop(store);
+        let mut store = Store::open(dir.path()).unwrap();
+        swept(&mut store);
+        damage(&store, store.refs(doc).unwrap().head);
+        assert!(store.load(doc).is_err());
+        let wanted = store.wanted().unwrap();
+        assert_eq!(wanted[0].latest, Some(base));
+        assert!(store.land(doc, server).unwrap());
+        let loaded = store.load(doc).unwrap();
+        assert_eq!(
+            loaded.doc.tree(),
+            sent,
+            "what the server took last"
+        );
+        assert_eq!(store.outbox(doc).unwrap(), None);
+    }
+
+    #[test]
+    fn a_damaged_checkpoint_the_server_lost_too_opens_at_an_older_one() {
+        let (_dir, mut store, doc) = noted();
+        store.bind(&bond()).unwrap();
+        let mut live = Doc::new(Body::Canvas);
+        wrote(&mut live, 40);
+        store.task(checkpoint(doc, &live, 1));
+        let older = live.tree();
+        wrote(&mut live, 80);
+        store.task(checkpoint(doc, &live, 2));
+        acked(&mut store, doc);
+        let base = store.refs(doc).unwrap().head;
+        wear(&store, doc);
+        assert!(store.load(doc).is_err());
+        store.task(Task::Lost(doc));
+        assert_eq!(store.wanted().unwrap(), Vec::new());
+        let loaded = store.load(doc).unwrap();
+        assert_eq!(loaded.doc.tree(), older);
+        let outbox = store.outbox(doc).unwrap().unwrap();
+        assert_eq!(outbox.base, Some(base));
+        let mut chain = version::ancestry(&store.objects, outbox.head);
+        let (_, head) = chain.next().unwrap().unwrap();
+        assert_eq!(head.parent, Some(base), "so the server takes it");
     }
 
     /// Mints `live` as journal record `seq` of `doc`, called `message`.

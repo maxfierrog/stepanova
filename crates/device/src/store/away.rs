@@ -42,13 +42,15 @@ const COVER: &str = "cover";
 
 /// A document to come back from the server: it, its latest checkpoint,
 /// if its refs read, those of its versions, and those that links to it
-/// stamp.
+/// stamp; and whether it is worn, only its latest checkpoint being fetched,
+/// as that alone does not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Wanted {
     pub(crate) stamps: BTreeSet<Hash>,
     pub(crate) latest: Option<Hash>,
     pub(crate) mints: Vec<Hash>,
     pub(crate) doc: DocID,
+    pub(crate) worn: bool,
 }
 
 /* IMPLEMENTATIONS */
@@ -78,6 +80,7 @@ impl Store {
         self.file(doc, &meta)?;
         self.journals.remove(&doc);
         self.past.remove(&doc);
+        self.worn.remove(&doc);
         self.untidy = true;
         match fs::remove_dir_all(dir.join("journal")) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
@@ -87,8 +90,12 @@ impl Store {
 
     /// Has `doc`, whose content is on the server alone, come back once that
     /// is in reach, if `wanted`, or stay there. Leaves any other document
-    /// as it is.
-    pub(super) fn want(&self, doc: DocID, wanted: bool) -> Result<()> {
+    /// as it is; a worn one is sought again, if the server turned out not
+    /// to have it.
+    pub(super) fn want(&mut self, doc: DocID, wanted: bool) -> Result<()> {
+        if let (true, Some(lost)) = (wanted, self.worn.get_mut(&doc)) {
+            *lost = false;
+        }
         let meta = self.entry(doc)?;
         let home = match (meta.home, wanted) {
             (Home::Device, _) => return Ok(()),
@@ -98,27 +105,36 @@ impl Store {
         self.file(doc, &Meta { home, ..meta })
     }
 
-    /// The documents to come back from the server. The links that stamp
-    /// them are told as far as the documents holding them can be read: one
-    /// that cannot be keeps no other from coming back.
+    /// The documents to come back from the server, and those worn. The
+    /// links that stamp them are told as far as the documents holding them
+    /// can be read: one that cannot be keeps no other from coming back.
     pub(super) fn wanted(&mut self) -> Result<Vec<Wanted>> {
+        let worn: Vec<Wanted> = self
+            .worn
+            .iter()
+            .filter(|(_, lost)| !**lost)
+            .map(|(doc, _)| Wanted {
+                stamps: BTreeSet::new(),
+                latest: self.latest(*doc),
+                mints: Vec::new(),
+                worn: true,
+                doc: *doc,
+            })
+            .collect();
         let docs: Vec<(DocID, Meta)> = self
             .catalog()
             .into_iter()
             .filter(|(_, meta)| meta.home == Home::Wanted)
             .collect();
         if docs.is_empty() {
-            return Ok(Vec::new());
+            return Ok(worn);
         }
         let known = (&self.objects, &mut self.known);
         let stamps = gc::gleaned(&self.root, known)?;
         Ok(docs
             .into_iter()
             .map(|(doc, meta)| {
-                let latest = self
-                    .refs(doc)
-                    .ok()
-                    .map(|refs| refs.head);
+                let latest = self.latest(doc);
                 let mints = meta
                     .mints
                     .iter()
@@ -135,9 +151,18 @@ impl Store {
                     latest,
                     mints,
                     doc,
+                    worn: false,
                 }
             })
+            .chain(worn)
             .collect())
+    }
+
+    /// The latest checkpoint of `doc`, if its refs read.
+    fn latest(&self, doc: DocID) -> Option<Hash> {
+        self.refs(doc)
+            .ok()
+            .map(|refs| refs.head)
     }
 
     /// The documents whose content is on the server alone.
@@ -150,23 +175,28 @@ impl Store {
     }
 
     /// Stores `objects`, fetched for `doc`, whose content is then on the
-    /// device again. Returns whether it is still wanted: if not, it stores
-    /// nothing.
+    /// device again, or whose latest checkpoint reads again. Returns whether
+    /// it is still wanted: if not, it stores nothing.
     pub(super) fn land(
         &mut self,
         doc: DocID,
         objects: Vec<(Hash, Kept)>,
     ) -> Result<bool> {
         let entry = self.entry(doc);
+        let worn = self.worn.contains_key(&doc);
         let Some(meta) = entry
             .ok()
-            .filter(|meta| meta.home == Home::Wanted)
+            .filter(|meta| worn || meta.home == Home::Wanted)
         else {
             discard(objects);
             return Ok(false);
         };
         self.adopt(objects)?;
         let content = self.version(self.refs(doc)?.head)?;
+        if worn {
+            self.worn.remove(&doc);
+            return Ok(true);
+        }
         let meta = Meta {
             count: session::count(&content).or(meta.count),
             root: rooted(&content).unwrap_or(meta.root),

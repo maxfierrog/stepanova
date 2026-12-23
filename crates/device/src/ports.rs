@@ -710,7 +710,11 @@ impl Ports {
 
     /// Loads `doc` as of every task asked for before.
     pub(crate) fn load(&self, doc: DocID) -> Option<Loaded> {
-        self.ask(|reply| Task::Load { reply, doc })
+        let loaded = self.ask(|reply| Task::Load { reply, doc });
+        if loaded.is_none() {
+            self.back(Command::Fetch);
+        }
+        loaded
     }
 
     /// What the store takes of its disk, if it can tell.

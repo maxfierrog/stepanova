@@ -293,8 +293,7 @@ impl App {
     ) -> Self {
         let shelf = Shelf::new(catalog).paged(profile.pages.clone());
         let mut desk = Desk::new(profile.settings.asks);
-        desk.letter(profile.settings.answers);
-        desk.hand(profile.settings.hand);
+        desk.suit(&profile.settings);
         Self {
             ports,
             felt: Facing::Up,
@@ -1645,9 +1644,7 @@ impl App {
             self.seek = Instant::now();
         }
         self.readings.now = clock::now();
-        self.desk.hand(now.hand);
-        self.desk.letter(now.answers);
-        self.desk.ask(now.asks);
+        self.desk.suit(&now);
         if (now.thumbs, now.answers) != (then.thumbs, then.answers) {
             self.shelf.redraw();
         }

@@ -30,8 +30,8 @@ use stepanova_core::meta::Root;
 use stepanova_core::portal;
 use stepanova_core::portal::Form;
 use stepanova_core::portal::Origin;
-use stepanova_core::profile::Hand;
 use stepanova_core::profile::Open;
+use stepanova_core::profile::Settings;
 use stepanova_core::profile::Size;
 use stepanova_core::session;
 use stepanova_core::session::Asked;
@@ -239,25 +239,17 @@ impl Desk {
         }
     }
 
-    /// Keeps the panels off the side of `hand`, the one the person writes
-    /// with.
-    pub(crate) fn hand(&mut self, hand: Hand) {
-        self.kit.hand = hand;
-    }
-
-    /// Starts new questions with `asks`, as Settings now say, and so the one
-    /// being written, or to be written next, unless something else was chosen
-    /// for that.
-    pub(crate) fn ask(&mut self, asks: Params) {
+    /// Follows `settings`: the hand the person writes with, which the panels
+    /// keep off, the size of answers, and how new questions are asked, and so
+    /// the one being written, or to be written next, unless something else
+    /// was chosen for that.
+    pub(crate) fn suit(&mut self, settings: &Settings) {
         if self.kit.cut == self.asks {
-            self.kit.cut = asks;
+            self.kit.cut = settings.asks;
         }
-        self.asks = asks;
-    }
-
-    /// Sets the text of answers in `size` from now on.
-    pub(crate) fn letter(&mut self, size: Size) {
-        self.size = size;
+        self.kit.hand = settings.hand;
+        self.size = settings.answers;
+        self.asks = settings.asks;
     }
 
     /// Takes the server as reachable, or not: the agent needs it, so the
@@ -3985,7 +3977,14 @@ pub(crate) mod test {
             ..before
         };
         assert_ne!(harder, before);
-        desk.ask(harder);
+        let suit = |desk: &mut Desk, asks| {
+            let settings = Settings {
+                asks,
+                ..Settings::default()
+            };
+            desk.suit(&settings);
+        };
+        suit(&mut desk, harder);
         assert_eq!(
             desk.kit.cut, harder,
             "changed by a bubble above it"
@@ -3993,7 +3992,7 @@ pub(crate) mod test {
         desk.kit
             .tap(panels::Id::Tier(Tier::Strongest));
         let own = desk.kit.cut;
-        desk.ask(before);
+        suit(&mut desk, before);
         assert_eq!(desk.kit.cut, own, "chosen for it");
         assert_eq!(desk.params(), before, "but not for the next");
     }

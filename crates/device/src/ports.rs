@@ -79,7 +79,6 @@ use crate::store::backup::Bond;
 use crate::store::docs;
 use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
-use crate::store::docs::Store;
 use crate::store::docs::Task;
 use crate::store::docs::tell;
 #[cfg(test)]
@@ -843,7 +842,9 @@ impl Ports {
     /// then is.
     #[cfg(test)]
     pub(crate) fn fate(&self, doc: DocID) -> Option<Fate> {
-        self.ask(tell(move |store| store.cede(doc)))
+        self.ask(|reply| {
+            Task::Tell(Box::new(move |store| reply.send(store.cede(doc))))
+        })
     }
 
     /// Tells the store `doc` is closed: from then on it may change, as it
@@ -854,7 +855,7 @@ impl Ports {
 
     /// What the store takes of its disk, if it can tell.
     pub(crate) fn footprint(&self) -> Option<Footprint> {
-        self.ask(tell(Store::footprint))
+        self.ask(Task::Footprint)
     }
 
     /// Stores `bytes` as a file, kept until the next hold; its hash, or

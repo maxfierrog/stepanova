@@ -3550,7 +3550,7 @@ mod test {
             .send(Task::Profile(profile))
             .unwrap();
         store.send(Task::Snapshot).unwrap();
-        ask(store, tell(Store::footprint)).unwrap();
+        ask(store, Task::Footprint).unwrap();
     }
 
     /// After how many minutes the versions `service` holds of how `device`
@@ -3857,7 +3857,7 @@ mod test {
         let (_keeper, tasks, device) = kept(dir.path());
         written(&tasks, "Notes", b"a file".to_vec());
         asking(&tasks);
-        ask(&tasks, tell(Store::footprint)).unwrap();
+        ask(&tasks, Task::Footprint).unwrap();
         let (posed, poses) = channel();
         let list = dir.path().join("asking");
         assert!(!fs::read(&list).unwrap().is_empty());
@@ -4737,7 +4737,7 @@ mod test {
             .unwrap()
             .expect("the server holds it whole");
         made(store, move |store| store.part(doc)).unwrap();
-        ask(store, tell(Store::footprint)).unwrap();
+        ask(store, Task::Footprint).unwrap();
     }
 
     /// Has `store` unload `doc`, and says nothing of the server holding it.
@@ -4753,7 +4753,7 @@ mod test {
     fn checked(mirror: &Mirror, tasks: &Sender<Task>) {
         passed(mirror, Command::Look).unwrap();
         swept(tasks);
-        ask(tasks, tell(Store::footprint)).unwrap();
+        ask(tasks, Task::Footprint).unwrap();
     }
 
     #[test]
@@ -5021,7 +5021,7 @@ mod test {
             .send(Task::Buffer(Buffer::default()))
             .unwrap();
         store.send(gone).unwrap();
-        ask(store, tell(Store::footprint)).unwrap();
+        ask(store, Task::Footprint).unwrap();
     }
 
     #[test]

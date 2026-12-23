@@ -82,7 +82,6 @@ use crate::ports::Ports;
 use crate::ports::Reach;
 use crate::ports::Report;
 use crate::store::docs::Minting;
-use crate::store::docs::Store;
 use crate::store::docs::Task;
 use crate::store::docs::tell;
 use crate::store::docs::test::taken;
@@ -335,7 +334,7 @@ impl Tablet {
 
     /// The tablet, once its store has done all it was asked.
     fn settled(self) -> Self {
-        ask(&self.tasks, tell(Store::footprint)).unwrap();
+        ask(&self.tasks, Task::Footprint).unwrap();
         self
     }
 
@@ -397,7 +396,7 @@ impl Tablet {
     fn swept(&self) {
         let emptied = Task::Buffer(Buffer::default());
         self.tasks.send(emptied).unwrap();
-        ask(&self.tasks, tell(Store::footprint)).unwrap();
+        ask(&self.tasks, Task::Footprint).unwrap();
     }
 
     /// Damages object `hash`.
@@ -525,7 +524,7 @@ impl Tablet {
 
     /// The documents on the tablet, and their entries.
     fn docs(&self) -> BTreeMap<DocID, Meta> {
-        ask(&self.tasks, tell(Store::footprint)).unwrap();
+        ask(&self.tasks, Task::Footprint).unwrap();
         fs::read_dir(self.root.join("docs"))
             .unwrap()
             .map(Result::unwrap)
@@ -1758,7 +1757,7 @@ fn a_deletion_taken_as_the_power_goes_leaves_nothing() {
     assert!(two.synced());
     let one = one.stopped(|_| fs::remove_file(dir.join("meta")).unwrap());
     assert!(one.synced());
-    ask(&one.tasks, tell(Store::footprint)).unwrap();
+    ask(&one.tasks, Task::Footprint).unwrap();
     assert!(!dir.exists() && !object(&one.root, file).exists());
 }
 
@@ -1873,7 +1872,7 @@ fn a_sweep_during_a_push_takes_nothing_it_sends() {
                 tasks
                     .send(Task::Delete { doc: other })
                     .unwrap();
-                ask(&tasks, tell(Store::footprint)).unwrap();
+                ask(&tasks, Task::Footprint).unwrap();
             }
             None
         });

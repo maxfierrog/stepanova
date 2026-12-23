@@ -221,9 +221,12 @@ impl Editor {
 
     /// Shows `wardrobe` and `panels` once a change is kept; if the note
     /// now wears another arrangement, this is what "Revert" goes back to.
+    /// What is in hand is let go of if the panels changed under it.
     pub(crate) fn kept(&mut self, wardrobe: Wardrobe, panels: Vec<Panel>) {
         if wardrobe.worn != self.wardrobe.worn {
             self.before = panels.clone();
+        }
+        if wardrobe.worn != self.wardrobe.worn || panels != self.panels {
             self.hand = None;
         }
         self.wardrobe = wardrobe;
@@ -657,6 +660,23 @@ mod test {
     fn put(editor: &mut Editor, edge: Edge, at: usize) {
         let upshot = editor.touch(panels::Id::Place(edge, at));
         assert!(matches!(upshot, Upshot::Change(_)), "{upshot:?}");
+    }
+
+    #[test]
+    fn panels_docked_with_an_item_in_hand_let_go_of_it() {
+        let mut editor = editor(None);
+        editor.touch(panels::Id::Item(Edge::Left, 0));
+        assert!(editor.hand.is_some());
+        let mut panels = editor.panels.clone();
+        let left = panels
+            .iter()
+            .position(|panel| panel.edge == Edge::Left)
+            .unwrap();
+        let moved = panels.remove(left);
+        panels[0].items.extend(moved.items);
+        let wardrobe = editor.wardrobe.clone();
+        editor.kept(wardrobe, panels);
+        assert!(editor.hand.is_none(), "it is where it was put");
     }
 
     #[test]

@@ -1088,8 +1088,10 @@ impl Desk {
             let offer = self.sheet.offer(chosen);
             chosen.menu(scene, size, &view, &offer);
         }
-        self.trail
-            .view(scene, Id::Return.into(), size);
+        if self.sheet.card.is_none() {
+            self.trail
+                .view(scene, Id::Return.into(), size);
+        }
         let unsaved = self
             .sheet
             .doc()
@@ -1257,12 +1259,28 @@ impl Desk {
     }
 
     /// Takes that `doc` cannot be saved, and `why`, or can again (none):
-    /// shown over it while it is open.
-    pub(crate) fn saving(&mut self, doc: DocID, why: Option<String>) {
-        match why {
-            Some(why) => self.unsaved.insert(doc, why),
-            None => self.unsaved.remove(&doc),
+    /// shown over it while it is open. If it is, the store gets all of it,
+    /// to hold until it can save it.
+    pub(crate) fn saving(
+        &mut self,
+        doc: DocID,
+        why: Option<String>,
+        ports: &Ports,
+    ) {
+        let Some(why) = why else {
+            self.unsaved.remove(&doc);
+            return;
         };
+        self.unsaved.insert(doc, why);
+        if self.sheet.holds(doc) {
+            self.checkpoint(ports);
+        }
+    }
+
+    /// Whether the open note cannot be saved.
+    fn unsaved(&self) -> bool {
+        self.doc()
+            .is_some_and(|doc| self.unsaved.contains_key(&doc))
     }
 
     /// Erases with the eraser as it is set, going from where it last was,
@@ -1316,12 +1334,18 @@ impl Desk {
 
     /// As [`Sheet::due`].
     pub(crate) fn due(&self) -> Option<Instant> {
-        self.sheet.due()
+        self.sheet.due(self.unsaved())
+    }
+
+    /// As [`Sheet::checkpoint`].
+    pub(crate) fn checkpoint(&mut self, ports: &Ports) {
+        self.sheet.checkpoint(ports);
     }
 
     /// As [`Sheet::idle`].
     pub(crate) fn idle(&mut self, ports: &Ports) {
-        self.sheet.idle(ports)
+        self.sheet
+            .idle(self.unsaved(), ports)
     }
 
     /// As [`Sheet::doc`].
@@ -1634,6 +1658,17 @@ impl Desk {
         };
         self.sheet.look(view);
         self.show(ports);
+    }
+
+    /// As [`Sheet::stands`].
+    pub(crate) fn stands(
+        &mut self,
+        head: Digest,
+        to: &Location,
+        ports: &Ports,
+    ) -> bool {
+        self.sheet
+            .stands(head, to.part.as_ref(), ports)
     }
 
     /// Puts `version`, a version of the note and its checkpoint, on view,
@@ -2277,9 +2312,15 @@ pub(crate) mod test {
         (dir, Ports::new(channel().0, tasks, channel().0))
     }
 
-    /// As [`reading`], the PDF in the store behind `ports`, its text
-    /// highlighted.
+    /// As [`filed`], its text highlighted.
     fn shelved(ports: &Ports) -> Desk {
+        let mut desk = filed(ports);
+        marked(&mut desk, LINE, ports);
+        desk
+    }
+
+    /// As [`reading`], the PDF in the store behind `ports`.
+    fn filed(ports: &Ports) -> Desk {
         let file = page(OUTER);
         let media = ports.put(file.clone()).unwrap();
         let book = Book::open(Bytes::new(file), media).unwrap();
@@ -2296,7 +2337,6 @@ pub(crate) mod test {
         let mut desk = Desk::new(Params::default());
         let paper = Paper::Book(Box::new(Reading::new(book)));
         desk.open(id, meta, loaded, paper, 1620, Open::First);
-        marked(&mut desk, LINE, ports);
         desk
     }
 
@@ -2370,6 +2410,37 @@ pub(crate) mod test {
         let note = Some((Kind::Document, 3));
         assert_eq!(tapped(&mut desk, paper, &ports), note);
         assert_eq!(tapped(&mut blank(), paper, &ports), None, "empty");
+    }
+
+    #[test]
+    fn the_preview_of_a_book_shows_what_is_pasted_on_its_page() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = opened(letter(1));
+        let shot = |desk: &Desk| {
+            let picture = desk
+                .sheet
+                .paper
+                .cover(&desk.sheet.note, SIZE.0)
+                .unwrap();
+            picture.pixmap().data().to_vec()
+        };
+        let before = shot(&desk);
+        desk.buffer
+            .take(taken(0, false), &HashMap::new());
+        pasted(&mut desk, (900, 600), &ports);
+        assert!(before != shot(&desk));
+    }
+
+    #[test]
+    fn a_page_with_nothing_on_it_is_there_to_link() {
+        let (_dir, ports) = stocked();
+        let mut desk = filed(&ports);
+        let on = (300, 1500);
+        let picked = tapped(&mut desk, on, &ports);
+        assert_eq!(picked, Some((Kind::Page, 0)));
+        let id = linked(&mut desk, (400, 800), &ports);
+        let path = &portal(&desk, id).origin.path;
+        assert_eq!(path.chain, [GlyphID::page(0)]);
     }
 
     #[test]

@@ -360,6 +360,9 @@ impl App {
         }
         self.shelf.name(&self.ports);
         self.forget();
+        if let Some(Wish::Ask(Errand::Forget(name))) = self.settings.leave() {
+            self.ports.forget(&name);
+        }
         let strokes = self.desk.len();
         self.leave(false);
         self.ports.flush();
@@ -434,13 +437,13 @@ impl App {
         }
     }
 
-    /// Puts the tablet to sleep: what is open is kept, the light goes out,
-    /// and a screen saying so covers it all until it wakes.
+    /// Puts the tablet to sleep: what is open is kept, and backed up, the
+    /// light goes out, and a screen saying so covers it all until it wakes.
     fn sleep(&mut self) -> Damage {
         self.clear();
         self.quick = false;
         self.loosen();
-        self.desk.save(&self.ports);
+        self.desk.checkpoint(&self.ports);
         self.ports.flush();
         light::set(0.0);
         self.ports
@@ -713,6 +716,7 @@ impl App {
                     .server
                     .synced((print, version), time);
                 if self.view == View::Settings {
+                    self.measure();
                     self.count();
                 }
                 None
@@ -735,7 +739,8 @@ impl App {
                 self.heard(query, answer, key)
             },
             Report::Saving(doc, why) => {
-                self.desk.saving(doc, why);
+                self.desk
+                    .saving(doc, why, &self.ports);
                 None
             },
             Report::Zoned(zone) => self.zoned(zone),
@@ -1740,15 +1745,19 @@ impl App {
             self.fetch(to);
             return None;
         }
-        let version = to
-            .version
-            .and_then(|head| Some((head, self.ports.version(head)?)));
-        let late = to.version.is_some() && version.is_none();
         let here = self.view == View::Note && self.desk.doc() == Some(to.doc);
         let damage = match here {
             true => (self.area(), Class::Page),
             false => self.load(to.doc)?,
         };
+        let head = to.version.filter(|head| {
+            !self
+                .desk
+                .stands(*head, &to, &self.ports)
+        });
+        let version =
+            head.and_then(|head| Some((head, self.ports.version(head)?)));
+        let late = head.is_some() && version.is_none();
         self.desk
             .recall(version, &self.ports, self.size);
         if let Some(part) = &to.part {
@@ -2136,6 +2145,7 @@ mod test {
 
     use crate::canvas::panels::Item;
     use crate::canvas::panels::Tool;
+    use crate::sync::Command;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Nib;
@@ -2765,6 +2775,28 @@ mod test {
     }
 
     #[test]
+    fn what_was_just_written_is_backed_up_before_sleep() {
+        let (_dir, mut app) = written();
+        let (sync, commands) = channel();
+        app.ports = app.ports.syncing(sync);
+        let doc = app.desk.doc().unwrap();
+        act(&mut app, Event::Power.into());
+        let sent: Vec<Command> = commands.try_iter().collect();
+        assert_eq!(sent, [Command::Push(doc)]);
+        let loaded = app.ports.load(doc).unwrap();
+        assert_eq!((loaded.kept, loaded.seq), (1, 1), "checkpointed");
+        act(&mut app, Event::Power.into());
+        act(&mut app, Report::Stroke(2, line(800)));
+        act(&mut app, swiped(Side::Left));
+        let loaded = app.ports.load(doc).unwrap();
+        assert_eq!(
+            (loaded.kept, loaded.seq),
+            (2, 2),
+            "and written on"
+        );
+    }
+
+    #[test]
     fn asleep_the_tablet_hides_all_and_wakes_where_it_was() {
         let (mut app, rx, _) = note();
         act(&mut app, Report::Stroke(1, stroke()));
@@ -3315,6 +3347,41 @@ mod test {
             !shows(&app, returns),
             "until something is written"
         );
+    }
+
+    #[test]
+    fn a_link_to_a_note_unchanged_since_opens_it_to_write_on() {
+        let (_dir, mut app) = written();
+        let source = app.desk.doc();
+        lasso(&mut app, 2);
+        tap(&mut app, Act::Link);
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        paste(&mut app, 1200);
+        let holder = app.desk.doc().unwrap();
+        let follow = |app: &mut App| {
+            let back = app
+                .scene
+                .nodes()
+                .iter()
+                .map(|node| node.id)
+                .find(|id| matches!(id, Id::Canvas(desk::Id::Back(_))))
+                .expect("a link shows its tab");
+            tap(app, back);
+            assert_eq!(app.desk.doc(), source);
+            shows(app, panels::Id::Undo)
+        };
+        assert!(
+            follow(&mut app),
+            "the note itself, as it was linked"
+        );
+        tap(&mut app, panels::Id::Tool(Tool::Pen));
+        act(&mut app, Report::Stroke(7, line(1700)));
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, Event::Tap(Point::new(560, 300)).into());
+        assert_eq!(app.desk.doc(), Some(holder));
+        assert!(!follow(&mut app), "as it was linked, read-only");
     }
 
     #[test]
@@ -3900,9 +3967,15 @@ mod test {
 
     #[test]
     fn a_note_that_cannot_be_saved_says_so_while_it_cannot() {
-        let (mut app, _rx, _tasks) = note();
+        let (mut app, _rx, tasks) = note();
         act(&mut app, Report::Stroke(1, stroke()));
         let doc = app.desk.doc().unwrap();
+        let held = || {
+            tasks
+                .try_iter()
+                .filter(|task| matches!(task, Task::Checkpoint { .. }))
+                .count()
+        };
         let shown = |app: &App| {
             app.scene
                 .nodes()
@@ -3916,8 +3989,14 @@ mod test {
             Report::Saving(DocID::new([7; 16]), full.clone()),
         );
         assert!(!shown(&app), "another note's");
+        assert_eq!(held(), 0);
         act(&mut app, Report::Saving(doc, full));
         assert!(shown(&app), "its own");
+        assert_eq!(held(), 1, "the store has it at once");
+        act(&mut app, Report::Stroke(2, stroke()));
+        let soon = Instant::now() + Duration::from_secs(5);
+        let due = app.desk.due();
+        assert!(due.is_some_and(|due| due <= soon), "and again");
         act(&mut app, Report::Saving(doc, None));
         assert!(!shown(&app), "saved again");
     }

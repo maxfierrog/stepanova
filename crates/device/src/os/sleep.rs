@@ -7,7 +7,8 @@
 //! itself is swallowed by those scripts: that the tablet was asleep is told
 //! by the time of day having gone further than the clock that stands still
 //! meanwhile. While it is plugged in the tablet stays up behind its sleep
-//! screen, still backing up, and is suspended once it no longer is. Nor can
+//! screen, still backing up, and is suspended once it no longer is. What is
+//! being backed up as it goes to sleep is waited for, but not for ever. Nor can
 //! it be suspended while the display still holds its voltage, as it does
 //! for half a minute after it last drew.
 
@@ -36,6 +37,10 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// How long to wait before trying again: while the tablet is plugged in, or
 /// after something kept it from sleeping.
 const AGAIN: Duration = Duration::from_secs(10);
+/// How long what is being backed up is waited for, and how often it is
+/// looked at.
+const PATIENCE: Duration = Duration::from_secs(120);
+const LOOK: Duration = Duration::from_millis(200);
 /// The least time asleep that counts: more than the time of day is ever
 /// put right by at once.
 const SLEPT: Duration = Duration::from_secs(1);
@@ -48,13 +53,19 @@ const LONGEST: Duration = Duration::from_secs(60);
 
 /* IMPLEMENTATIONS */
 
-/// Suspends the tablet once the sleep screen shows, for as long as
-/// `asleep` holds, and tells `keys` once it wakes.
-pub(crate) fn begin(asleep: Arc<AtomicBool>, keys: Sender<Report>) {
+/// Suspends the tablet once the sleep screen shows and backing up, `busy`
+/// while it is, pauses, for as long as `asleep` holds, and tells `keys` once
+/// it wakes.
+pub(crate) fn begin(
+    asleep: Arc<AtomicBool>,
+    busy: Arc<AtomicBool>,
+    keys: Sender<Report>,
+) {
     thread::spawn(move || {
         thread::sleep(SETTLE + held(Path::new(CHIPS)));
         while asleep.load(Ordering::SeqCst) {
-            if !battery::plugged() && suspend() {
+            let still = pauses((&asleep, &busy), PATIENCE);
+            if still && !battery::plugged() && suspend() {
                 let _ = keys.send(Event::Wake.into());
                 return;
             }
@@ -64,6 +75,17 @@ pub(crate) fn begin(asleep: Arc<AtomicBool>, keys: Sender<Report>) {
 }
 
 /* Utilities for begin */
+
+/// Waits while `busy` holds, but no longer than `limit`: whether `asleep`
+/// still does then.
+fn pauses((asleep, busy): (&AtomicBool, &AtomicBool), limit: Duration) -> bool {
+    let from = Instant::now();
+    let still = || asleep.load(Ordering::SeqCst);
+    while still() && busy.load(Ordering::SeqCst) && from.elapsed() < limit {
+        thread::sleep(LOOK);
+    }
+    still()
+}
 
 /// How long the display holds its voltage after it drew, as the one of the
 /// `chips` that powers it says; no time, if none does.
@@ -99,6 +121,30 @@ mod test {
     use std::fs;
 
     use tempfile::tempdir;
+
+    #[test]
+    fn what_is_being_backed_up_is_waited_for_but_not_for_ever() {
+        let (asleep, busy) = (AtomicBool::new(true), AtomicBool::new(true));
+        let from = Instant::now();
+        let limit = Duration::from_millis(500);
+        assert!(pauses((&asleep, &busy), limit));
+        assert!(from.elapsed() >= limit, "waited for");
+        let from = Instant::now();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(LOOK);
+                busy.store(false, Ordering::SeqCst);
+            });
+            assert!(pauses((&asleep, &busy), PATIENCE));
+        });
+        assert!(from.elapsed() >= LOOK, "until it is done");
+        busy.store(true, Ordering::SeqCst);
+        asleep.store(false, Ordering::SeqCst);
+        assert!(
+            !pauses((&asleep, &busy), PATIENCE),
+            "woken meanwhile"
+        );
+    }
 
     #[test]
     fn the_display_is_waited_for_as_long_as_it_says_it_holds() {

@@ -19,6 +19,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
 use std::panic;
@@ -26,6 +27,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
@@ -40,6 +42,7 @@ use anyhow::Error;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
+use stepanova_core::codec;
 use stepanova_core::codec::open;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Named;
@@ -48,6 +51,7 @@ use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
+use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
 use stepanova_core::pairing::Secret;
@@ -60,6 +64,7 @@ use stepanova_core::version::Mint;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Hello;
 use stepanova_core::wire::Item;
+use stepanova_core::wire::Items;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
@@ -70,6 +75,7 @@ use crate::os::log::say;
 use crate::os::map::map;
 use crate::os::net::Failing;
 use crate::os::net::Key;
+use crate::os::net::PARTED;
 use crate::os::net::Refused;
 use crate::os::net::Remote;
 use crate::os::net::again;
@@ -78,6 +84,7 @@ use crate::os::net::told;
 use crate::ports::Reach;
 use crate::ports::Report;
 use crate::reader::pdf::Bytes;
+use crate::store::away::Distant;
 use crate::store::away::Wanted;
 use crate::store::backup::Acked;
 use crate::store::backup::Bond;
@@ -95,6 +102,12 @@ use crate::store::docs::Task;
 /// Why a device does not pair with a server that cannot show it knows the
 /// code.
 const IMPOSTOR: &str = "What answers there is not the code's server.";
+/// Why what this build cannot decode, whose bytes were as named, is left.
+const NEWER: &str = "A newer version of the app wrote it.";
+/// Why what the store has no room for, or cannot write, is not had.
+const UNKEPT: &str = "The tablet could not store it.";
+/// Why a document the store cannot read whole is not backed up.
+const UNREAD: &str = "The tablet cannot read all of it.";
 /// The status a server out of room answers with.
 const FULL: u16 = 507;
 const LONGEST: Duration = Duration::from_secs(15 * 60);
@@ -108,9 +121,9 @@ const WAITING: Duration = Duration::from_secs(60);
 
 /* TYPE ALIASES */
 
-/// The objects fetched for one document, by name: small ones held, files
-/// staged.
-type Fetched = BTreeMap<Hash, Kept>;
+/// The objects fetched for one document: small ones held, files staged;
+/// a checkpoint after all it names, in the order they are to be stored.
+type Fetched = Vec<(Hash, Kept)>;
 
 /// A question as the store lists it: its ticket, and whether it is listed
 /// to take back.
@@ -139,11 +152,13 @@ pub(crate) enum Command {
 
 /// Backing up: the one owner of the sync thread, while one runs, so that
 /// one runs only while the device is paired, and one at a time, each
-/// resuming where the store says the last left off.
+/// resuming where the store says the last left off; and `busy` while a pass
+/// is on.
 pub(crate) struct Backup {
     commands: Option<Sender<Command>>,
     current: Arc<AtomicU64>,
     reports: Sender<Report>,
+    busy: Arc<AtomicBool>,
     store: Sender<Task>,
     bond: Option<Bond>,
     device: DeviceID,
@@ -159,12 +174,13 @@ struct Left {
 }
 
 /// The sync thread's lines: to the server, to the store, and to the app,
-/// and who the device is.
+/// and who the device is; and `busy` while a pass is on.
 pub(crate) struct Mirror {
     linked: RefCell<Option<Reach>>,
     pin: Cell<Option<Hash>>,
     current: Arc<AtomicU64>,
     reports: Sender<Report>,
+    busy: Arc<AtomicBool>,
     store: Sender<Task>,
     device: DeviceID,
     remote: Remote,
@@ -186,10 +202,12 @@ struct Pace {
 #[error("{0}")]
 struct Unheard(String);
 
-/// What is fetched for one document: the objects, staged in the store's; and
-/// the documents whose content is to stay on the server, versions of which
-/// are not fetched for the links that stamp them.
+/// What is fetched for one document: the objects, staged in the store's;
+/// why part of it cannot be had, if any; and the documents whose content is
+/// to stay on the server, versions of which are not fetched for the links
+/// that stamp them.
 struct Haul {
+    missed: Option<String>,
     away: BTreeSet<DocID>,
     fetched: Fetched,
     objects: Objects,
@@ -218,6 +236,7 @@ impl Mirror {
         Self {
             current: Arc::new(AtomicU64::new(0)),
             linked: RefCell::new(None),
+            busy: Arc::default(),
             pin: Cell::new(None),
             epoch: 0,
             reports,
@@ -257,6 +276,7 @@ impl Backup {
     ) -> Self {
         Self {
             current: Arc::new(AtomicU64::new(0)),
+            busy: Arc::default(),
             key: Key::default(),
             commands: None,
             bond: None,
@@ -295,6 +315,7 @@ impl Backup {
         let (store, reports) = (self.store.clone(), self.reports.clone());
         let mirror = Mirror {
             current: Arc::clone(&self.current),
+            busy: Arc::clone(&self.busy),
             epoch: self.current.load(Ordering::SeqCst),
             pin: Cell::new(bond.pin),
             ..Mirror::new(remote, store, reports, self.device)
@@ -322,6 +343,11 @@ impl Backup {
         Some(remote.carrying(bond.token.clone()))
     }
 
+    /// Whether a pass is on, as it goes.
+    pub(crate) fn busy(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.busy)
+    }
+
     /// Asks the sync thread, if one runs, for `command`.
     pub(crate) fn send(&self, command: Command) {
         if let Some(commands) = &self.commands {
@@ -340,6 +366,7 @@ impl Backup {
             current: Arc::new(AtomicU64::new(0)),
             commands: Some(commands),
             reports: channel().0,
+            busy: Arc::default(),
             key: Key::default(),
             bond: None,
             device: DeviceID::new([0; 16]),
@@ -378,7 +405,8 @@ impl Mirror {
     }
 
     /// Where to run again from, as the store says the last pass left off:
-    /// the cursor, and the deletes left, with a pull.
+    /// the cursor, and the deletes left, with a pull, which takes up the
+    /// pushes left too.
     fn resumed(&self) -> Option<(u64, BTreeSet<Command>)> {
         let (cursor, deletes) = self.ask(Task::Resume).ok()??;
         let first = deletes
@@ -430,7 +458,12 @@ impl Mirror {
                 },
             }
             waiting.extend(inbox.try_iter());
-            match self.pass(&waiting, &mut cursor, &mut pace) {
+            self.busy
+                .store(true, Ordering::SeqCst);
+            let passed = self.pass(&mut waiting, &mut cursor, &mut pace);
+            self.busy
+                .store(false, Ordering::SeqCst);
+            match passed {
                 Ok(left) => {
                     self.reach(Reach::Up);
                     if waiting.contains(&Command::Pull) {
@@ -456,23 +489,69 @@ impl Mirror {
 
     /// One pass over the server, in phases: a hello; the pushes among
     /// `commands`; the documents the store wants back; the questions it lists
-    /// that `pace` says are due,
-    /// taken back, then asked; then the deletes among `commands`; and a
-    /// pull, if asked for or if anything was sent, so that the feed is read
-    /// up to its end: a server whose feed ends before went back to an
-    /// earlier state, and takes everything again, as a new one does. What
-    /// the server refuses for good, and lists of questions that cannot be
-    /// read, are logged and passed over; what it cannot do for now is left,
-    /// and returned to be tried again, each document on its own. Once done,
-    /// it says so, with the server's identity, or what is stuck. Fails, for
-    /// the whole pass to be tried again, if the server or the store cannot
-    /// be reached or understood, or stops answering midway.
+    /// that `pace` says are due, taken back, then asked; then the deletes
+    /// among `commands`; and a pull, if asked for or if anything was sent,
+    /// so that the feed is read up to its end: a server whose feed ends
+    /// before went back to an earlier state, and takes everything again, as
+    /// a new one does. What the server refuses for good, and lists of
+    /// questions that cannot be read, are logged and passed over; what it
+    /// cannot do for now is left, and returned to be tried again, each
+    /// document on its own. Once done, it says what is stuck, or, if the
+    /// store owes the server nothing, that all is synced, with the server's
+    /// identity; if a document refused before still waits, or one changed
+    /// meanwhile, it says neither. Fails, for the whole pass to be tried
+    /// again with what `commands` then holds, if the server or the store
+    /// cannot be reached or understood, or stops answering midway.
     fn pass(
         &self,
-        commands: &BTreeSet<Command>,
+        commands: &mut BTreeSet<Command>,
         cursor: &mut u64,
         pace: &mut Pace,
     ) -> Result<Left> {
+        let theirs = self.begin(commands, cursor)?;
+        let mut left = Left::default();
+        let those = |kind: fn(&Command) -> bool| -> Vec<Command> {
+            let found = commands
+                .iter()
+                .filter(|command| kind(command));
+            found.cloned().collect()
+        };
+        let pushes = those(|command| matches!(command, Command::Push(_)));
+        let deletes = those(|command| matches!(command, Command::Delete(_)));
+        let pull = !pushes.is_empty()
+            || !deletes.is_empty()
+            || commands.contains(&Command::Pull);
+        pushes
+            .into_iter()
+            .try_for_each(|command| self.perform(command, cursor, &mut left))?;
+        self.fetches(&mut left)?;
+        tolerate(self.audit(&mut left), "documents unloaded")?;
+        tolerate(self.questions(pace), "questions")?;
+        deletes
+            .into_iter()
+            .chain(pull.then_some(Command::Pull))
+            .try_for_each(|command| self.perform(command, cursor, &mut left))?;
+        match left.why.clone() {
+            Some((doc, why)) => self.tell(Report::Stuck(doc, why)),
+            None if !self.owed()?.is_empty() => {},
+            None => {
+                let key = self.remote.key();
+                self.tell(Report::Synced(key, theirs.version));
+            },
+        }
+        Ok(left)
+    }
+
+    /// Says hello to the server, for its own, and adds to `commands`, before
+    /// anything more can fail, what else the pass is to do: everything, from
+    /// the start of the feed, if the server is new to the device or went
+    /// back to an earlier state; and with every pull, the pushes of whatever
+    /// the store owes the server.
+    fn begin(
+        &self,
+        commands: &mut BTreeSet<Command>,
+        cursor: &mut u64,
+    ) -> Result<Hello> {
         let theirs = greet(&self.remote, self.device)?;
         self.heard();
         self.pinned();
@@ -485,43 +564,24 @@ impl Mirror {
             server,
             back,
         })?;
-        let Some(rebased) = served else {
+        let Some(new) = served else {
             bail!("The store cannot record the server.");
         };
-        if rebased.is_some() {
+        if new {
+            commands.insert(Command::Pull);
             *cursor = 0;
         }
-        let mut left = Left::default();
-        let pushes: BTreeSet<Command> = commands
-            .iter()
-            .filter(|command| matches!(command, Command::Push(_)))
-            .cloned()
-            .chain(
-                rebased
-                    .into_iter()
-                    .flatten()
-                    .map(Command::Push),
-            )
-            .collect();
-        let deletes = commands
-            .iter()
-            .filter(|command| matches!(command, Command::Delete(_)));
-        let sends = !pushes.is_empty() || deletes.clone().next().is_some();
-        pushes
-            .into_iter()
-            .try_for_each(|command| self.perform(command, cursor, &mut left))?;
-        self.fetches(&mut left)?;
-        tolerate(self.questions(pace), "questions")?;
-        let pull = sends || commands.contains(&Command::Pull);
-        deletes
-            .cloned()
-            .chain(pull.then_some(Command::Pull))
-            .try_for_each(|command| self.perform(command, cursor, &mut left))?;
-        self.tell(match left.why.clone() {
-            None => Report::Synced(self.remote.key(), theirs.version),
-            Some((doc, why)) => Report::Stuck(doc, why),
-        });
-        Ok(left)
+        if commands.contains(&Command::Pull) {
+            let owed = self.owed()?;
+            commands.extend(owed.into_iter().map(Command::Push));
+        }
+        Ok(theirs)
+    }
+
+    /// The documents that have something the server has yet to take.
+    fn owed(&self) -> Result<Vec<DocID>> {
+        self.ask(Task::Owed)?
+            .ok_or_else(|| anyhow!("The store cannot say what it owes."))
     }
 
     /// Tells the app the server said hello as one this build can talk to:
@@ -582,7 +642,7 @@ impl Mirror {
         let done = match &command {
             Command::Delete(doc) => self.remove(*doc),
             Command::Push(doc) => self.push(*doc),
-            Command::Pull => self.pull(cursor),
+            Command::Pull => self.pull(cursor, left),
             Command::Asks | Command::Fetch => Ok(()),
         };
         let Err(e) = done else {
@@ -615,7 +675,7 @@ impl Mirror {
             .into_iter()
             .try_for_each(|wanted| {
                 let doc = wanted.doc;
-                let landed = match self.land(wanted) {
+                let landed = match self.land(wanted, left) {
                     Ok(true) => Ok(()),
                     Err(e) if fatal(&e) => return Err(e),
                     Ok(false) => return Ok(()),
@@ -640,29 +700,44 @@ impl Mirror {
     }
 
     /// Fetches the content of the document `wanted`, and hands it to the
-    /// store. Returns whether it is still wanted by then.
-    fn land(&self, wanted: Wanted) -> Result<bool> {
-        let mut haul = self.haul(wanted.doc)?;
-        let fetched = wanted
-            .heads
-            .iter()
-            .try_for_each(|head| {
-                self.shown(*head, &mut haul)
-                    .map(drop)
-            })
-            .and_then(|()| self.linked(wanted.stamps, &mut haul));
-        let objects = haul.fetched.into_iter().collect();
+    /// store: its latest checkpoint, whole, and its versions as far as they
+    /// can be had, noting in `left` why one cannot. Returns whether it is
+    /// still wanted by then. A worn one whose latest checkpoint the server
+    /// does not have either is left to open at an older one, and that noted.
+    fn land(&self, wanted: Wanted, left: &mut Left) -> Result<bool> {
+        let (doc, worn) = (wanted.doc, wanted.worn);
+        let mut haul = self.haul(doc)?;
+        let fetched = self.regain(wanted, &mut haul);
+        let objects = haul.fetched;
         if let Err(e) = fetched {
             discard(objects);
-            return Err(e);
+            if !worn || again(&e) != Some(Again::Never) {
+                return Err(e);
+            }
+            self.keep(Task::Lost(doc));
+            left.missed(doc, Some(told(&e)));
+            return Ok(true);
         }
-        let doc = wanted.doc;
-        self.ask(|reply| Task::Land {
+        let landed = self.ask(|reply| Task::Land {
             reply,
             objects,
             doc,
-        })?
-        .ok_or_else(|| anyhow!("The tablet could not store it."))
+        })?;
+        left.missed(doc, haul.missed);
+        landed.ok_or_else(|| anyhow!(UNKEPT))
+    }
+
+    /// Fetches into `haul` what of the document `wanted` is to come back.
+    fn regain(&self, wanted: Wanted, haul: &mut Haul) -> Result<()> {
+        let latest = wanted
+            .latest
+            .ok_or_else(|| anyhow!(UNREAD))?;
+        self.shown(latest, haul)?;
+        wanted
+            .mints
+            .into_iter()
+            .try_for_each(|version| self.sought(version, haul))?;
+        self.linked(wanted.stamps, haul)
     }
 
     /// Takes back every question the store lists to take back, then asks
@@ -782,6 +857,7 @@ impl Mirror {
             .blocks
             .iter()
             .flat_map(Block::figures)
+            .map(Named::File)
             .collect();
         let objects = self
             .lacks(figures)?
@@ -813,10 +889,12 @@ impl Mirror {
     }
 
     /// Pushes what the server lacks of `doc`, recording what it took even
-    /// if it refuses something.
+    /// if it refuses something. Fails if the store cannot read what to send.
     fn push(&self, doc: DocID) -> Result<()> {
-        let outbox = self.ask(|reply| Task::Outbox { reply, doc })?;
-        let Some(outbox) = outbox.flatten() else {
+        let outbox = self
+            .ask(|reply| Task::Outbox { reply, doc })?
+            .ok_or_else(|| anyhow!(UNREAD))?;
+        let Some(outbox) = outbox else {
             return Ok(());
         };
         let mut acked = Acked {
@@ -837,23 +915,9 @@ impl Mirror {
         (doc, outbox): (DocID, &Outbox),
         acked: &mut Acked,
     ) -> Result<()> {
-        let hashes = outbox.hashes.clone();
-        let Response::Missing(missing) = self
-            .remote
-            .ask(Request::Have(hashes))?
-        else {
-            bail!("The server did not say what it lacks.");
-        };
-        missing
+        self.missing(outbox.hashes.clone())?
             .into_iter()
-            .try_for_each(|hash| {
-                let read =
-                    self.ask(|reply| Task::Media { reply, media: hash })?;
-                let bytes =
-                    read.ok_or_else(|| anyhow!("{hash} cannot be read."))?;
-                self.remote
-                    .put(hash, bytes.as_ref())
-            })?;
+            .try_for_each(|hash| self.put(hash))?;
         let (base, head) = (outbox.base, outbox.head);
         if base != Some(head) {
             self.commit(doc, (base, head))?;
@@ -882,9 +946,78 @@ impl Mirror {
             })
     }
 
-    /// Commits checkpoint `head` of `doc` over `base`, or else over the
-    /// head the server holds, which it takes only if `head` descends from
-    /// it: a checkpoint of the device's own whose acknowledgement was lost.
+    /// Those of `hashes` the server does not hold.
+    fn missing(&self, hashes: Vec<Hash>) -> Result<Vec<Hash>> {
+        let answer = self
+            .remote
+            .ask(Request::Have(hashes))?;
+        let Response::Missing(missing) = answer else {
+            bail!("The server did not say what it lacks.");
+        };
+        Ok(missing)
+    }
+
+    /// Sends the server object `hash`, which the store holds.
+    fn put(&self, hash: Hash) -> Result<()> {
+        let bytes = self
+            .ask(|reply| Task::Media { reply, media: hash })?
+            .ok_or_else(|| anyhow!("{hash} cannot be read."))?;
+        self.remote
+            .put(hash, bytes.as_ref())
+    }
+
+    /// Asks the server whether it still holds the documents on it alone,
+    /// noting in `left` each of which it lacks any. What it lacks of one
+    /// just unloaded, whose content is still here, it is sent; only once it
+    /// holds all of it is the store to let go of that.
+    fn audit(&self, left: &mut Left) -> Result<()> {
+        let distant = self
+            .ask(Task::Distant)?
+            .unwrap_or_default();
+        let hashes: BTreeSet<Hash> = distant
+            .iter()
+            .flat_map(|distant| distant.hashes.iter().copied())
+            .collect();
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        let missing = self.missing(hashes.into_iter().collect())?;
+        let lacked: HashSet<Hash> = missing.into_iter().collect();
+        distant
+            .into_iter()
+            .try_for_each(|distant| self.mend(distant, &lacked, left))
+    }
+
+    /// Sends the server what of `distant` is among those it `lacked`, if it
+    /// is here, and has the store let go of it, or notes in `left` why not.
+    fn mend(
+        &self,
+        distant: Distant,
+        lacked: &HashSet<Hash>,
+        left: &mut Left,
+    ) -> Result<()> {
+        let Distant { hashes, here, doc } = distant;
+        let mut wants = hashes
+            .into_iter()
+            .filter(|hash| lacked.contains(hash));
+        let sent = match here {
+            true => wants.try_for_each(|hash| self.put(hash)),
+            false if wants.next().is_some() => Err(anyhow!(PARTED)),
+            false => return Ok(()),
+        };
+        match sent {
+            Ok(()) => self.keep(Task::Part(doc)),
+            Err(e) if fatal(&e) => return Err(e),
+            Err(e) => left.missed(doc, Some(told(&e))),
+        }
+        Ok(())
+    }
+
+    /// Commits checkpoint `head` of `doc` over `base`, or else over what the
+    /// server says it holds: a head, which it takes only if `head` descends
+    /// from it, as from a checkpoint of the device's own whose
+    /// acknowledgement was lost; or none, the document having been deleted
+    /// from another device, where it comes back with what was written since.
     fn commit(
         &self,
         doc: DocID,
@@ -893,18 +1026,25 @@ impl Mirror {
         let answer = self
             .remote
             .ask(Request::Commit { base, head, doc })?;
-        let Response::Conflict { head: Some(held) } = answer else {
+        let Response::Conflict { head: base } = answer else {
             return taken(answer);
         };
-        let base = Some(held);
         taken(
             self.remote
                 .ask(Request::Commit { base, head, doc })?,
         )
     }
 
-    /// Deletes `doc` on the server.
+    /// Deletes `doc` on the server, if the store has it deleted here: one
+    /// it could not delete is still there.
     fn remove(&self, doc: DocID) -> Result<()> {
+        let listed = self
+            .ask(Task::Resume)?
+            .is_some_and(|(_, deletes)| deletes.contains(&doc));
+        if !listed {
+            say!("sync: {doc} is not deleted here");
+            return Ok(());
+        }
         taken(
             self.remote
                 .ask(Request::Delete(doc))?,
@@ -913,35 +1053,15 @@ impl Mirror {
         Ok(())
     }
 
-    /// Pulls what changed on the server after sequence `cursor`, then moves
-    /// the cursor past it. A document that cannot be taken is logged and
-    /// passed over, until it changes again; if the server cannot send one
-    /// for now, the rest are taken, and the pull fails with the cursor where
-    /// it was, to be tried again, as it does at once if the server is lost
-    /// midway or refuses the device.
-    fn pull(&self, cursor: &mut u64) -> Result<()> {
+    /// Pulls what changed on the server after sequence `cursor`, as
+    /// [`Mirror::changed`] does, then moves the cursor past it; or fails,
+    /// with the cursor where it was, for all of it to be pulled again.
+    fn pull(&self, cursor: &mut u64, left: &mut Left) -> Result<()> {
         let request = Request::Feed(*cursor, false);
         let Response::Feed { items, next } = self.remote.ask(request)? else {
             bail!("The server sent no feed.");
         };
-        let mut late = None;
-        let fell = latest(items.0)
-            .into_iter()
-            .filter(|(_, latest)| !latest.deleted)
-            .find_map(|(doc, latest)| match self.take(doc, latest) {
-                Err(e) if fatal(&e) => Some(e),
-                Err(e) if passing(&e) => {
-                    late.get_or_insert(e);
-                    None
-                },
-                taken => {
-                    self.filed(doc, taken);
-                    None
-                },
-            });
-        if let Some(e) = fell.or(late) {
-            return Err(e);
-        }
+        self.changed(items, left)?;
         if next != *cursor {
             *cursor = next;
             self.keep(Task::Pulled(next));
@@ -949,10 +1069,51 @@ impl Mirror {
         Ok(())
     }
 
+    /// Takes in `items`, what changed on the server: each document on its
+    /// own, noting in `left` the first that cannot be had whole, and why.
+    /// Fails at once if the server is lost midway or refuses the device;
+    /// and, once the others are taken, if the server cannot send one for
+    /// now, the store cannot take one, or an item does not read: each is
+    /// then to be tried again, the last by a build that reads it.
+    fn changed(&self, items: Items, left: &mut Left) -> Result<()> {
+        let Items { items, unread } = items;
+        let mut late = None;
+        let fell = latest(items)
+            .into_iter()
+            .filter(|(_, latest)| !latest.deleted)
+            .find_map(
+                |(doc, latest)| match self.take(doc, latest, left) {
+                    Err(e) if fatal(&e) => Some(e),
+                    Err(e) => {
+                        say!("sync: pull {doc}: {e:#}");
+                        left.missed(doc, Some(told(&e)));
+                        late.get_or_insert(e);
+                        None
+                    },
+                    Ok(meta) => {
+                        self.filed(doc, meta);
+                        None
+                    },
+                },
+            );
+        let unread = (unread > 0).then(|| anyhow!(NEWER));
+        match fell.or(late).or(unread) {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
     /// Hands the store what the server holds of `doc`, with the objects the
-    /// device lacks for it, each fetched once; or without them, if its
-    /// content is to stay on the server. Returns its entry if that changed.
-    fn take(&self, doc: DocID, latest: Latest) -> Result<Option<Meta>> {
+    /// device lacks for it, each fetched once, as far as they can be had;
+    /// or without them, if its content is to stay on the server. Returns
+    /// its entry if that changed, and notes in `left` why something is
+    /// missing.
+    fn take(
+        &self,
+        doc: DocID,
+        latest: Latest,
+        left: &mut Left,
+    ) -> Result<Option<Meta>> {
         let Latest {
             mints, card, head, ..
         } = latest;
@@ -961,7 +1122,7 @@ impl Mirror {
             false => self.gather((head, &mints), &mut haul),
             true => Ok(Facts::default()),
         };
-        let objects = haul.fetched.into_iter().collect();
+        let objects = haul.fetched;
         let facts = match gathered {
             Ok(facts) => facts,
             Err(e) => {
@@ -976,8 +1137,16 @@ impl Mirror {
             card,
             head,
         };
-        self.ask(|reply| Task::Pull { reply, pulled, doc })?
-            .ok_or_else(|| anyhow!("The store could not take {doc}."))
+        let filed = self
+            .ask(|reply| Task::Pull { reply, pulled, doc })?
+            .ok_or_else(|| anyhow!(UNKEPT))?;
+        let away = filed
+            .as_ref()
+            .is_some_and(|meta| meta.home != Home::Device);
+        let unkept =
+            (away && !haul.away.contains(&doc)).then(|| UNKEPT.to_owned());
+        left.missed(doc, haul.missed.or(unkept));
+        Ok(filed)
     }
 
     /// Nothing fetched yet for `doc`.
@@ -990,39 +1159,52 @@ impl Mirror {
             .unwrap_or_default();
         Ok(Haul {
             fetched: Fetched::new(),
+            missed: None,
             objects,
             away,
         })
     }
 
     /// Fetches into `haul` what the device lacks of checkpoint `head` and of
-    /// versions `mints`: what the file of the book `head` holds says of it,
-    /// if the device lacked it.
+    /// versions `mints`, as far as each can be had: what the file of the
+    /// book `head` holds says of it, if the device lacked it.
     fn gather(
         &self,
         (head, mints): (Option<Hash>, &Option<Vec<Mint>>),
         haul: &mut Haul,
     ) -> Result<Facts> {
-        let facts = match head {
-            Some(head) => self.fetch(head, haul)?,
+        let fetched = head.map(|head| self.fetch(head, haul));
+        let facts = match fetched {
+            Some(fetched) => haul
+                .had(fetched)?
+                .unwrap_or_default(),
             None => Facts::default(),
         };
         let versions = mints
             .iter()
             .flatten()
             .map(|mint| mint.head)
-            .filter(|version| !haul.fetched.contains_key(version));
-        self.lacks(versions.collect())?
+            .filter(|version| !haul.has(version));
+        let versions = versions.map(Named::Head).collect();
+        self.lacks(versions)?
             .into_iter()
-            .try_for_each(|version| self.shown(version, haul).map(drop))?;
+            .try_for_each(|version| self.sought(version, haul))?;
         Ok(facts)
+    }
+
+    /// Fetches into `haul` checkpoint `version` as [`Mirror::shown`] does,
+    /// if it can be had.
+    fn sought(&self, version: Hash, haul: &mut Haul) -> Result<()> {
+        let shown = self.shown(version, haul);
+        haul.had(shown).map(drop)
     }
 
     /// Fetches into `haul` checkpoint `head` as [`Mirror::shown`] does, if
     /// the device lacks it: what the file of the book it holds says of it,
     /// if it holds one.
     fn fetch(&self, head: Hash, haul: &mut Haul) -> Result<Facts> {
-        if self.lacks(vec![head])?.is_empty() {
+        let named = vec![Named::Head(head)];
+        if self.lacks(named)?.is_empty() {
             return Ok(Facts::default());
         }
         let tree = self.shown(head, haul)?;
@@ -1031,30 +1213,38 @@ impl Mirror {
             .unwrap_or_default())
     }
 
-    /// Fetches into `haul` checkpoint `head` and its tree, held, and the
-    /// files that tree names which neither the device nor `haul` holds,
-    /// staged as they arrive; then the same of the versions its links
-    /// stamp, but for those of documents whose content is to stay on the
-    /// server. Returns the tree.
+    /// Fetches into `haul` checkpoint `head` as [`Mirror::whole`] does, or
+    /// nothing, if any of it cannot be. Returns its tree.
     fn shown(&self, head: Hash, haul: &mut Haul) -> Result<Tree> {
+        let before = haul.fetched.len();
+        self.whole(head, haul)
+            .inspect_err(|_| discard(haul.fetched.split_off(before)))
+    }
+
+    /// Fetches into `haul` the files the tree of checkpoint `head` names
+    /// which neither the device nor `haul` holds, staged as they arrive;
+    /// then the same of the versions its links stamp, but for those of
+    /// documents whose content is to stay on the server; and last that tree
+    /// and `head`, held. Returns the tree.
+    fn whole(&self, head: Hash, haul: &mut Haul) -> Result<Tree> {
         let checkpoint = self.remote.get(head)?;
-        let name = open::<Head>(&checkpoint)?.tree;
+        let name = open::<Head>(&checkpoint)
+            .map_err(newer)?
+            .tree;
         let bytes = self.remote.get(name)?;
-        let tree: Tree = open(&bytes)?;
-        let held = [(head, checkpoint), (name, bytes)];
-        haul.fetched
-            .extend(held.map(|(hash, bytes)| (hash, Kept::Held(bytes))));
+        let tree: Tree = open(&bytes).map_err(newer)?;
         let files = tree
             .files()
             .into_iter()
-            .filter(|file| !haul.fetched.contains_key(file))
+            .filter(|file| !haul.has(file))
+            .map(Named::File)
             .collect();
         self.lacks(files)?
             .into_iter()
             .try_for_each(|file| {
                 let staged = self.staged(file, &haul.objects)?;
                 haul.fetched
-                    .insert(file, Kept::Staged(staged));
+                    .push((file, Kept::Staged(staged)));
                 anyhow::Ok(())
             })?;
         let heads = tree
@@ -1069,6 +1259,9 @@ impl Mirror {
             })
             .collect();
         self.linked(heads, haul)?;
+        let held = [(name, bytes), (head, checkpoint)];
+        haul.fetched
+            .extend(held.map(|(hash, bytes)| (hash, Kept::Held(bytes))));
         Ok(tree)
     }
 
@@ -1078,7 +1271,8 @@ impl Mirror {
     fn linked(&self, heads: BTreeSet<Hash>, haul: &mut Haul) -> Result<()> {
         let heads = heads
             .into_iter()
-            .filter(|head| !haul.fetched.contains_key(head))
+            .filter(|head| !haul.has(head))
+            .map(Named::Head)
             .collect();
         self.lacks(heads)?
             .into_iter()
@@ -1096,7 +1290,10 @@ impl Mirror {
             .stage(file, &mut body)
             .map_err(|e| match body.cut() {
                 true => e.into(),
-                false => anyhow!("{file} cannot be staged: {e}"),
+                false => {
+                    say!("sync: {file} cannot be staged: {e}");
+                    anyhow!(UNKEPT)
+                },
             })
     }
 
@@ -1109,7 +1306,10 @@ impl Mirror {
             Body::Pdf(pdf) => pdf.media,
             _ => return None,
         };
-        let bytes = match fetched.get(&media) {
+        let staged = fetched
+            .iter()
+            .find(|(hash, _)| *hash == media);
+        let bytes = match staged.map(|(_, kept)| kept) {
             Some(Kept::Staged(path)) => {
                 Bytes::new(map(&File::open(path).ok()?).ok()?)
             },
@@ -1122,21 +1322,16 @@ impl Mirror {
         Some(Facts::of(root, bytes))
     }
 
-    /// Those of `hashes` the device lacks.
-    fn lacks(&self, hashes: Vec<Hash>) -> Result<Vec<Hash>> {
-        self.ask(|reply| Task::Lacks { reply, hashes })?
+    /// Those of `named` the device lacks, or holds only in part.
+    fn lacks(&self, named: Vec<Named>) -> Result<Vec<Hash>> {
+        self.ask(|reply| Task::Lacks { reply, named })?
             .ok_or_else(|| anyhow!("The store cannot say what it lacks."))
     }
 
-    /// Tells the app of `doc`'s entry, if `taken` changed it, or logs why it
-    /// could not be taken.
-    fn filed(&self, doc: DocID, taken: Result<Option<Meta>>) {
-        match taken {
-            Err(e) => say!("sync: pull {doc}: {e:#}"),
-            Ok(Some(meta)) => {
-                self.tell(Report::Filed(doc, Box::new(meta)));
-            },
-            Ok(None) => {},
+    /// Tells the app of `doc`'s entry, if it changed: `meta`.
+    fn filed(&self, doc: DocID, meta: Option<Meta>) {
+        if let Some(meta) = meta {
+            self.tell(Report::Filed(doc, Box::new(meta)));
         }
     }
 
@@ -1170,6 +1365,41 @@ impl Mirror {
     /// stopped.
     fn stale(&self) -> bool {
         self.current.load(Ordering::SeqCst) != self.epoch
+    }
+}
+
+impl Left {
+    /// Notes `why` part of `doc` is missing, if it is, unless something
+    /// failed before.
+    fn missed(&mut self, doc: DocID, why: Option<String>) {
+        let why = why.map(|why| (Some(doc), why));
+        self.why = self.why.take().or(why);
+    }
+}
+
+impl Haul {
+    /// What `done` fetched; or nothing, and why noted, the first time, if it
+    /// cannot be had. Fails if trying again may do, or if that ends the
+    /// pass.
+    fn had<T>(&mut self, done: Result<T>) -> Result<Option<T>> {
+        let e = match done {
+            Ok(fetched) => return Ok(Some(fetched)),
+            Err(e) => e,
+        };
+        if fatal(&e) || passing(&e) {
+            return Err(e);
+        }
+        say!("sync: passed over: {e:#}");
+        self.missed
+            .get_or_insert_with(|| told(&e));
+        Ok(None)
+    }
+
+    /// Whether object `hash` was fetched.
+    fn has(&self, hash: &Hash) -> bool {
+        self.fetched
+            .iter()
+            .any(|(fetched, _)| fetched == hash)
     }
 }
 
@@ -1250,6 +1480,12 @@ fn fatal(e: &Error) -> bool {
         .downcast_ref::<Failing>()
         .is_some_and(|failing| failing.0 == FULL);
     lost(e) || denied || full || e.is::<Gone>()
+}
+
+/// Why an object whose bytes are as named does not decode, as `e` says.
+fn newer(e: codec::Error) -> Error {
+    say!("sync: not read: {e}");
+    anyhow!(NEWER)
 }
 
 /// Whether `done` went well; if not, says why, as of `what`, and passes over
@@ -1419,7 +1655,6 @@ mod test {
     use stepanova_core::version::Bump;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
-    use stepanova_core::wire::Items;
     use stepanova_core::wire::Message;
     use stepanova_core::wire::PROTOCOL;
     use stepanova_core::wire::Spent;
@@ -1619,9 +1854,9 @@ mod test {
         commands: &[Command],
         cursor: &mut u64,
     ) -> Result<()> {
-        let commands = commands.iter().cloned().collect();
+        let mut commands = commands.iter().cloned().collect();
         mirror
-            .pass(&commands, cursor, &mut Pace::default())
+            .pass(&mut commands, cursor, &mut Pace::default())
             .map(drop)
     }
 
@@ -1776,20 +2011,23 @@ mod test {
     /// All the server `service` tells the devices paired with it.
     fn fed(service: &Arc<Service>) -> Vec<Item> {
         match service.handle(Request::Feed(0, false)) {
-            Response::Feed { items, .. } => items.0,
+            Response::Feed { items, .. } => items.items,
             other => panic!("a feed: {other:?}"),
         }
     }
 
+    /// Where the server or the device keeping its files in `root` keeps
+    /// object `hash`.
+    fn object(root: &Path, hash: Hash) -> PathBuf {
+        Objects::beside(&root.join("objects")).path(&hash)
+    }
+
     /// The head the server `service` holds of `doc`, if any.
     fn held(service: &Arc<Service>, doc: DocID) -> Option<Hash> {
-        fed(service)
-            .into_iter()
-            .rev()
-            .find_map(|item| match item {
-                Item::Head { doc: of, head } if of == doc => Some(head),
-                _ => None,
-            })
+        latest(fed(service))
+            .remove(&doc)
+            .filter(|latest| !latest.deleted)
+            .and_then(|latest| latest.head)
     }
 
     /// A server in the clear answering the request numbered `n`, from 0,
@@ -2076,6 +2314,26 @@ mod test {
             !told,
             "nothing reported of a session that is gone"
         );
+    }
+
+    #[test]
+    fn a_note_the_device_could_not_delete_stays_on_the_server() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let device = dir.path().join("device");
+        let (_keeper, tasks, id) = kept(&device);
+        let (doc, _) = written(&tasks, "Kept", letter(1));
+        let (mirror, _heard) = hearing(&base, &tasks, id);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        let head = held(&service, doc);
+        assert!(head.is_some());
+        fs::create_dir(device.join("deleting")).unwrap();
+        tasks
+            .send(Task::Delete { doc })
+            .unwrap();
+        passed(&mirror, &[Command::Delete(doc)], &mut 0).unwrap();
+        assert_eq!(held(&service, doc), head);
+        load(&tasks, doc);
     }
 
     #[test]
@@ -2431,12 +2689,12 @@ mod test {
         fs::create_dir_all(&blocked).unwrap();
         mode(0o500).unwrap();
         let (mirror, heard) = hearing(&base, &tasks, device);
-        let pushes = [sick, well]
+        let mut pushes = [sick, well]
             .map(Command::Push)
             .into();
         let pace = &mut Pace::default();
         let left = mirror
-            .pass(&pushes, &mut 0, pace)
+            .pass(&mut pushes, &mut 0, pace)
             .unwrap();
         assert!(
             held(&service, well).is_some(),
@@ -2459,7 +2717,7 @@ mod test {
         assert_eq!(stuck, Some((Some(sick), why)));
         mode(0o700).unwrap();
         let left = mirror
-            .pass(&left.commands, &mut 0, pace)
+            .pass(&mut left.commands.clone(), &mut 0, pace)
             .unwrap();
         assert!(left.commands.is_empty());
         assert!(held(&service, sick).is_some(), "once it can");
@@ -2583,7 +2841,10 @@ mod test {
             .collect();
         assert_eq!(figures.len(), 1);
         let lacks = ask(&tasks, |reply| Task::Lacks {
-            hashes: figures,
+            named: figures
+                .into_iter()
+                .map(Named::File)
+                .collect(),
             reply,
         });
         assert_eq!(
@@ -2856,15 +3117,262 @@ mod test {
             .join("objects")
             .join("tmp");
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o555)).unwrap();
-        let mirror = mirrored(&base, &tasks, other);
+        let (mirror, heard) = hearing(&base, &tasks, other);
         let mut cursor = 0;
         let pulled = passed(&mirror, &[Command::Pull], &mut cursor);
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(pulled.is_ok(), "{pulled:?}");
-        assert_ne!(
-            cursor, 0,
-            "passed over, not fetched again every poll"
+        assert_ne!(cursor, 0, "not fetched again every poll");
+        let (which, _) = stuck(&heard).expect("not synced");
+        assert_eq!(which, Some(doc));
+        assert_eq!(
+            away(&tasks),
+            BTreeSet::from([doc]),
+            "shown as there"
         );
+        assert_eq!(fetched(&mirror, (&tasks, doc), &heard), Ok(()));
+        load(&tasks, doc);
+    }
+
+    #[test]
+    fn a_checkpoint_is_stored_after_all_it_names() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let mirror = mirrored(&base, &tasks, device);
+        let (_other, theirs, second) = kept(&dir.path().join("other"));
+        let other = mirrored(&base, &theirs, second);
+        (1..9).for_each(|n| {
+            let (doc, png) = written(&tasks, "Book", letter(n));
+            passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+            let head = held(&service, doc).unwrap();
+            let mut haul = other.haul(doc).unwrap();
+            let tree = other
+                .shown(head, &mut haul)
+                .unwrap();
+            let order: Vec<Hash> = haul
+                .fetched
+                .into_iter()
+                .map(|(hash, _)| hash)
+                .collect();
+            assert_eq!(order, [png, Hash::of(&seal(&tree)), head]);
+        });
+    }
+
+    #[test]
+    fn a_restore_cut_short_is_finished_by_the_next_pull() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, png) = written(&tasks, "Book", letter(2));
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        let head = held(&service, doc).unwrap();
+        let checkpoint = service.get(head).unwrap();
+        let tree = open::<Head>(&checkpoint)
+            .unwrap()
+            .tree;
+        let cuts = [vec![head], vec![head, tree]];
+        cuts.iter()
+            .zip(["first", "second"])
+            .for_each(|(stored, name)| {
+                let root = dir.path().join(name);
+                let (_keeper, tasks, device) = kept(&root);
+                stored.iter().for_each(|hash| {
+                    let bytes = service.get(*hash).unwrap();
+                    ask(&tasks, |reply| Task::Put { bytes, reply })
+                        .unwrap()
+                        .unwrap();
+                });
+                let mirror = mirrored(&base, &tasks, device);
+                passed(&mirror, &[Command::Pull], &mut 0).unwrap();
+                load(&tasks, doc);
+                let media = |reply| Task::Media { reply, media: png };
+                let file = ask(&tasks, media).unwrap();
+                assert!(file.is_some(), "its file, after the {name} cut");
+            });
+    }
+
+    #[test]
+    fn a_damaged_checkpoint_is_fetched_not_replaced_by_an_older_one() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let bond = Bond {
+            token: Some("token".into()),
+            address: base.clone(),
+            pin: None,
+        };
+        tasks
+            .send(Task::Pair(bond))
+            .unwrap();
+        let (doc, _) = written(&tasks, "Worn", letter(1));
+        let new = redrawn(&tasks, (doc, 2), &letter(2));
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        let head = held(&service, doc).unwrap();
+        let checkpoint = service.get(head).unwrap();
+        let tree = open::<Head>(&checkpoint)
+            .unwrap()
+            .tree;
+        let wear = |root| {
+            let path = object(&dir.path().join(root), tree);
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, b"worn").unwrap();
+        };
+        let opened = || {
+            let load = |reply| Task::Load { reply, doc };
+            ask(&tasks, load).unwrap()
+        };
+        let landed = || {
+            first(&heard, |report| match report {
+                Report::Landed(of, landed) => Some((of, landed)),
+                _ => None,
+            })
+        };
+        wear("device");
+        assert!(opened().is_none(), "not an older one");
+        passed(&mirror, &[Command::Fetch], &mut 0).unwrap();
+        assert_eq!(landed(), Some((doc, Ok(()))));
+        assert_eq!(
+            media(&load(&tasks, doc).doc.tree().body),
+            Some(new)
+        );
+        assert_eq!(held(&service, doc), Some(head), "untouched");
+        wear("device");
+        wear("server");
+        assert!(opened().is_none());
+        passed(&mirror, &[Command::Fetch], &mut 0).unwrap();
+        assert_eq!(
+            landed(),
+            Some((doc, Ok(()))),
+            "as far as it can be"
+        );
+        let older = load(&tasks, doc).doc.tree();
+        assert_ne!(media(&older.body), Some(new));
+    }
+
+    /// Wants `doc` back, and has a pass of `mirror` fetch it: what the app
+    /// is told, as `heard`.
+    fn fetched(
+        mirror: &Mirror,
+        (store, doc): (&Sender<Task>, DocID),
+        heard: &Receiver<Report>,
+    ) -> Result<(), (String, bool)> {
+        let wanted = true;
+        store
+            .send(Task::Want { doc, wanted })
+            .unwrap();
+        passed(mirror, &[Command::Fetch], &mut 0).unwrap();
+        first(heard, |report| match report {
+            Report::Landed(_, landed) => Some(landed),
+            _ => None,
+        })
+        .expect("told")
+    }
+
+    #[test]
+    fn a_document_the_server_lacks_part_of_is_shown_and_comes_later() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let mirror = mirrored(&base, &tasks, device);
+        let (well, _) = written(&tasks, "Well", letter(1));
+        let (part, png) = written(&tasks, "Part", letter(2));
+        let pushes = [well, part].map(Command::Push);
+        passed(&mirror, &pushes, &mut 0).unwrap();
+        let file = service.get(png).unwrap();
+        fs::remove_file(object(&dir.path().join("server"), png)).unwrap();
+        let (_other, tasks, second) = kept(&dir.path().join("other"));
+        let (mirror, heard) = hearing(&base, &tasks, second);
+        passed(&mirror, &[Command::Pull], &mut 0).unwrap();
+        let why = "The server does not hold all of it.".to_owned();
+        assert_eq!(stuck(&heard), Some((Some(part), why.clone())));
+        load(&tasks, well);
+        assert_eq!(
+            away(&tasks),
+            BTreeSet::from([part]),
+            "shown as there"
+        );
+        let landed = fetched(&mirror, (&tasks, part), &heard);
+        assert_eq!(landed, Err((why, false)));
+        service.put(png, &file).unwrap();
+        assert_eq!(fetched(&mirror, (&tasks, part), &heard), Ok(()));
+        let body = load(&tasks, part).doc.tree().body;
+        assert_eq!(media(&body), Some(png));
+        assert_eq!(away(&tasks), BTreeSet::new());
+    }
+
+    #[test]
+    fn a_document_a_newer_version_wrote_is_shown_not_passed_over() {
+        let dir = tempdir().unwrap();
+        let (service, address) = served(&dir.path().join("server"));
+        let tree = b"a tree of tomorrow";
+        service
+            .put(Hash::of(tree), tree)
+            .unwrap();
+        let head = seal(&Head {
+            device: DeviceID::new([7; 16]),
+            tree: Hash::of(tree),
+            time: Stamp(1),
+            parent: None,
+            next: 1,
+        });
+        service
+            .put(Hash::of(&head), &head)
+            .unwrap();
+        let (base, doc) = (None, fresh());
+        let head = Hash::of(&head);
+        service.handle(Request::Commit { base, head, doc });
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (mirror, heard) = hearing(&address, &tasks, device);
+        passed(&mirror, &[Command::Pull], &mut 0).unwrap();
+        let why = "A newer version of the app wrote it.".to_owned();
+        assert_eq!(stuck(&heard), Some((Some(doc), why)));
+        assert_eq!(away(&tasks), BTreeSet::from([doc]));
+        assert_eq!(outbox(&tasks, doc), None, "nothing of it to send");
+    }
+
+    #[test]
+    fn a_version_the_server_lacks_part_of_keeps_no_document_away() {
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let mirror = mirrored(&base, &tasks, device);
+        let (doc, old) = written(&tasks, "Two", letter(1));
+        minted(&tasks, (doc, old), 1);
+        let new = redrawn(&tasks, (doc, 3), &letter(2));
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        fs::remove_file(object(&dir.path().join("server"), old)).unwrap();
+        let (_other, tasks, second) = kept(&dir.path().join("other"));
+        let (mirror, heard) = hearing(&base, &tasks, second);
+        passed(&mirror, &[Command::Pull], &mut 0).unwrap();
+        let (which, _) = stuck(&heard).expect("a version is missing");
+        assert_eq!(which, Some(doc));
+        let latest = load(&tasks, doc).doc.tree().body;
+        assert_eq!(media(&latest), Some(new));
+        unloaded(&tasks, doc);
+        assert_eq!(fetched(&mirror, (&tasks, doc), &heard), Ok(()));
+        load(&tasks, doc);
+    }
+
+    #[test]
+    fn a_change_that_does_not_read_holds_back_no_other() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let mirror = mirrored(&base, &tasks, device);
+        let (doc, _) = written(&tasks, "Well", letter(1));
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        let (_other, tasks, second) = kept(&dir.path().join("other"));
+        let mirror = mirrored(&base, &tasks, second);
+        let items = Items {
+            items: fed(&service),
+            unread: 1,
+        };
+        let failed = mirror.changed(items, &mut Left::default());
+        assert!(failed.is_err(), "so the cursor stays where it is");
+        load(&tasks, doc);
     }
 
     #[test]
@@ -2934,7 +3442,90 @@ mod test {
         ask(store, |reply| Task::Unload { reply, cover, doc })
             .unwrap()
             .expect("the server holds it whole");
+        store
+            .send(Task::Part(doc))
+            .unwrap();
         ask(store, Task::Footprint).unwrap();
+    }
+
+    /// Has `store` unload `doc`, and says nothing of the server holding it.
+    fn leaves(store: &Sender<Task>, doc: DocID) {
+        let cover = None;
+        ask(store, |reply| Task::Unload { reply, cover, doc })
+            .unwrap()
+            .expect("the server took it whole");
+    }
+
+    /// Has a pass of `mirror` do nothing but what every pass does, and then
+    /// the store of `tasks` let go of what it may.
+    fn checked(mirror: &Mirror, tasks: &Sender<Task>) {
+        passed(mirror, &[Command::Fetch], &mut 0).unwrap();
+        swept(tasks);
+        ask(tasks, Task::Footprint).unwrap();
+    }
+
+    #[test]
+    fn what_the_server_lost_of_a_document_unloaded_is_sent_again() {
+        let dir = tempdir().unwrap();
+        let at = dir.path().join("server");
+        let (service, base) = served(&at);
+        let device = dir.path().join("device");
+        let (_keeper, tasks, id) = kept(&device);
+        let (doc, png) = written(&tasks, "Book", letter(3));
+        let (mirror, heard) = hearing(&base, &tasks, id);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        fs::remove_file(object(&at, png)).unwrap();
+        leaves(&tasks, doc);
+        checked(&mirror, &tasks);
+        assert_eq!(service.get(png).unwrap(), letter(3), "sent again");
+        assert!(
+            !object(&device, png).exists(),
+            "and only then let go of"
+        );
+        let landed = fetched(&mirror, (&tasks, doc), &heard);
+        assert_eq!(landed, Ok(()));
+        assert_eq!(
+            media(&load(&tasks, doc).doc.tree().body),
+            Some(png)
+        );
+    }
+
+    #[test]
+    fn a_document_unloaded_that_the_server_no_longer_has_is_said() {
+        let dir = tempdir().unwrap();
+        let (_first, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, _) = written(&tasks, "Book", letter(3));
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        leaves(&tasks, doc);
+        checked(&mirror, &tasks);
+        assert_eq!(stuck(&heard), None);
+        let (_second, base) = served(&dir.path().join("another"));
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        (0..2).for_each(|_| {
+            passed(&mirror, &[Command::Pull], &mut 0).unwrap();
+            let (of, _) = stuck(&heard).expect("not synced");
+            assert_eq!(of, Some(doc));
+        });
+    }
+
+    #[test]
+    fn a_document_unloaded_as_the_server_changed_is_kept_and_backed_up() {
+        let dir = tempdir().unwrap();
+        let (_first, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, png) = written(&tasks, "Book", letter(3));
+        let (mirror, _heard) = hearing(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        leaves(&tasks, doc);
+        let (service, base) = served(&dir.path().join("another"));
+        let (mirror, _heard) = hearing(&base, &tasks, device);
+        checked(&mirror, &tasks);
+        assert_eq!(away(&tasks), BTreeSet::new());
+        assert_eq!(service.get(png).unwrap(), letter(3));
+        assert!(held(&service, doc).is_some());
+        load(&tasks, doc);
     }
 
     /// What the store lists as away.
@@ -2959,8 +3550,8 @@ mod test {
         let tree = load(&tasks, doc).doc.tree();
         unloaded(&tasks, doc);
         let lacks = || {
-            let hashes = vec![png];
-            ask(&tasks, |reply| Task::Lacks { hashes, reply })
+            let named = vec![Named::File(png)];
+            ask(&tasks, |reply| Task::Lacks { reply, named })
                 .unwrap()
                 .unwrap()
         };
@@ -3031,10 +3622,7 @@ mod test {
         mirror
             .shown(mints[0].head, &mut haul)
             .unwrap();
-        assert!(
-            haul.fetched.contains_key(&png),
-            "asked for by itself"
-        );
+        assert!(haul.has(&png), "asked for by itself");
     }
 
     #[test]
@@ -3107,6 +3695,215 @@ mod test {
         );
     }
 
+    /// Has `store` hold `bytes` as a file, and checkpoints `doc` as record
+    /// `seq` naming it: the file.
+    fn redrawn(
+        store: &Sender<Task>,
+        (doc, seq): (DocID, u64),
+        bytes: &[u8],
+    ) -> Hash {
+        let bytes = bytes.to_vec();
+        let png = ask(store, |reply| Task::Put { bytes, reply })
+            .unwrap()
+            .unwrap();
+        draw(store, doc, (seq, png));
+        png
+    }
+
+    /// The file of the book `doc` is, as `service` holds it, if it does.
+    fn shows(service: &Arc<Service>, doc: DocID) -> Option<Hash> {
+        let head = service
+            .get(held(service, doc)?)
+            .unwrap();
+        let tree = open::<Head>(&head).unwrap().tree;
+        let tree: Tree = open(&service.get(tree).unwrap()).unwrap();
+        media(&tree.body)
+    }
+
+    /// The file of the book `body` is, if it is one.
+    fn media(body: &Body) -> Option<Hash> {
+        match body {
+            Body::Pdf(pdf) => Some(pdf.media),
+            _ => None,
+        }
+    }
+
+    /// Why a pass left something behind, as the last report `heard` of one
+    /// says; nothing if that says all is synced.
+    fn stuck(heard: &Receiver<Report>) -> Option<(Option<DocID>, String)> {
+        heard
+            .try_iter()
+            .filter_map(|report| match report {
+                Report::Stuck(doc, why) => Some(Some((doc, why))),
+                Report::Synced(..) => Some(None),
+                _ => None,
+            })
+            .last()
+            .expect("a pass that ended")
+    }
+
+    /// Sweeps `store`, as it does by itself once a document is deleted.
+    fn swept(store: &Sender<Task>) {
+        let gone = Task::Delete { doc: fresh() };
+        store
+            .send(Task::Buffer(Buffer::default()))
+            .unwrap();
+        store.send(gone).unwrap();
+        ask(store, Task::Footprint).unwrap();
+    }
+
+    #[test]
+    fn an_older_copy_never_replaces_what_another_device_wrote() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_one, ours, first) = kept(&dir.path().join("one"));
+        let (doc, _) = written(&ours, "Shared", letter(1));
+        swept(&ours);
+        let (mirror, heard) = hearing(&base, &ours, first);
+        let push = [Command::Push(doc)];
+        passed(&mirror, &push, &mut 0).unwrap();
+        let (_two, theirs, second) = kept(&dir.path().join("two"));
+        let other = mirrored(&base, &theirs, second);
+        passed(&other, &[Command::Pull], &mut 0).unwrap();
+        let newer = redrawn(&theirs, (doc, 2), b"an hour of work");
+        passed(&other, &push, &mut 0).unwrap();
+        redrawn(&ours, (doc, 2), b"a stray dot");
+        passed(&mirror, &push, &mut 0).unwrap();
+        assert_eq!(shows(&service, doc), Some(newer), "still there");
+        let (stuck, _) = stuck(&heard).expect("said to wait");
+        assert_eq!(stuck, Some(doc));
+    }
+
+    #[test]
+    fn what_is_written_in_a_note_deleted_elsewhere_is_backed_up() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, _) = written(&tasks, "Shared", letter(1));
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        let (push, mut cursor) = ([Command::Push(doc)], 0);
+        passed(&mirror, &push, &mut cursor).unwrap();
+        service.handle(Request::Delete(doc));
+        passed(&mirror, &[Command::Pull], &mut cursor).unwrap();
+        assert_eq!(
+            held(&service, doc),
+            None,
+            "not by its being there"
+        );
+        let newer = redrawn(&tasks, (doc, 2), b"written since");
+        passed(&mirror, &push, &mut cursor).unwrap();
+        assert_eq!(shows(&service, doc), Some(newer));
+        assert_eq!(stuck(&heard), None, "nothing waits");
+        assert_eq!(outbox(&tasks, doc), None);
+    }
+
+    /// A server that says hello as `service` does, and is gone at once.
+    fn leaving(service: &Arc<Service>) -> Address {
+        let mut answers = Some(Response::Hello(service.hello()));
+        faked(move |_, _| answers.take())
+    }
+
+    #[test]
+    fn a_link_lost_after_a_new_servers_hello_drops_no_push() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, _) = written(&tasks, "Unsent", letter(1));
+        let (mut waiting, mut cursor) = ([Command::Fetch].into(), 0);
+        let mut pace = Pace::default();
+        let cut = mirrored(&leaving(&service), &tasks, device).pass(
+            &mut waiting,
+            &mut cursor,
+            &mut pace,
+        );
+        assert!(lost(&cut.unwrap_err()), "right after the hello");
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        mirror
+            .pass(&mut waiting, &mut cursor, &mut pace)
+            .unwrap();
+        assert!(held(&service, doc).is_some());
+        assert_eq!(stuck(&heard), None);
+    }
+
+    #[test]
+    fn a_pass_that_panics_forgets_no_push() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Pull], &mut 0).unwrap();
+        let (doc, _) = written(&tasks, "Unsent", letter(1));
+        let (mut cursor, mut first) = mirror.resumed().unwrap();
+        mirror
+            .pass(&mut first, &mut cursor, &mut Pace::default())
+            .unwrap();
+        assert!(held(&service, doc).is_some());
+    }
+
+    #[test]
+    fn a_folder_that_does_not_read_stops_no_other_and_is_said() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (well, _) = written(&tasks, "Well", letter(1));
+        let (broken, _) = written(&tasks, "Broken", letter(2));
+        ask(&tasks, Task::Waiting).unwrap();
+        let folder = dir
+            .path()
+            .join("device/docs")
+            .join(broken.to_string());
+        fs::remove_file(folder.join("refs")).unwrap();
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        passed(&mirror, &[Command::Pull], &mut 0).unwrap();
+        assert!(held(&service, well).is_some());
+        let (doc, _) = stuck(&heard).expect("not synced");
+        assert_eq!(doc, Some(broken));
+        assert_eq!(ask(&tasks, Task::Waiting).unwrap(), Some(1));
+    }
+
+    #[test]
+    fn a_note_deleted_before_it_was_pushed_is_not_missed() {
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, _) = written(&tasks, "Brief", letter(1));
+        tasks
+            .send(Task::Delete { doc })
+            .unwrap();
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        let commands = [Command::Push(doc), Command::Delete(doc)];
+        passed(&mirror, &commands, &mut 0).unwrap();
+        assert_eq!(stuck(&heard), None);
+    }
+
+    #[test]
+    fn nothing_is_called_synced_while_a_note_was_refused() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, _) = written(&tasks, "Shared", letter(1));
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        let mut cursor = 0;
+        passed(&mirror, &[Command::Push(doc)], &mut cursor).unwrap();
+        assert_eq!(stuck(&heard), None);
+        let (_other, theirs, second) = kept(&dir.path().join("other"));
+        let other = mirrored(&base, &theirs, second);
+        passed(&other, &[Command::Pull], &mut 0).unwrap();
+        redrawn(&theirs, (doc, 2), b"theirs");
+        passed(&other, &[Command::Push(doc)], &mut 0).unwrap();
+        redrawn(&tasks, (doc, 2), b"ours");
+        passed(&mirror, &[Command::Push(doc)], &mut cursor).unwrap();
+        assert!(stuck(&heard).is_some(), "refused");
+        let (new, _) = written(&tasks, "New", letter(2));
+        passed(&mirror, &[Command::Push(new)], &mut cursor).unwrap();
+        assert!(held(&service, new).is_some());
+        let synced = |report| matches!(report, Report::Synced(..));
+        assert!(!heard.try_iter().any(synced), "one still waits");
+        passed(&mirror, &[Command::Pull], &mut cursor).unwrap();
+        let (again, _) = stuck(&heard).expect("said again");
+        assert_eq!(again, Some(doc));
+    }
+
     #[test]
     fn a_library_backs_up_and_restores_with_its_cards_and_versions() {
         let dir = tempdir().unwrap();
@@ -3138,11 +3935,16 @@ mod test {
             })
             .collect();
         assert_eq!(
-            heads.last(),
-            Some(&mints[0].head),
-            "one commit per push, the latest checkpoint: the version's"
+            heads,
+            [mints[0].head],
+            "the version's, the latest"
         );
-        assert_eq!(heads.len(), 2);
+        let feed = service.handle(Request::Feed(0, false));
+        let writes = 5;
+        assert!(
+            matches!(feed, Response::Feed { next, .. } if next == writes),
+            "a head and a card, then one of each and a version"
+        );
         let versions = Item::Mints {
             mints: mints.clone(),
             doc,
@@ -3172,7 +3974,7 @@ mod test {
         assert_eq!(meta.count, Some(2));
         assert_eq!(seal(&load(&tasks, doc).doc.tree()), seal(&tree));
         let lacks = ask(&tasks, |reply| Task::Lacks {
-            hashes: vec![png, mints[0].head],
+            named: vec![Named::File(png), Named::Head(mints[0].head)],
             reply,
         });
         assert_eq!(
@@ -3201,9 +4003,10 @@ mod test {
         let (_service, base) = listening(service);
         let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (mirror, heard) = hearing(&base, &tasks, device);
-        let waiting = BTreeSet::from([Command::Pull]);
+        let mut waiting = BTreeSet::from([Command::Pull]);
         (0..2).for_each(|_| {
-            let failed = mirror.pass(&waiting, &mut 0, &mut Pace::default());
+            let failed =
+                mirror.pass(&mut waiting, &mut 0, &mut Pace::default());
             mirror.fell(&failed.unwrap_err());
         });
         let refused = Reach::Refused(NOT_PAIRED.into());
@@ -3227,7 +4030,7 @@ mod test {
             (
                 Command::Pull,
                 vec![Response::Feed {
-                    items: Items(items),
+                    items: items.into(),
                     next: 1,
                 }],
             ),

@@ -96,6 +96,9 @@ use crate::ui::viewport::middle;
 /* CONSTANTS */
 
 const QUIET: Duration = Duration::from_secs(60);
+/// The same while its edits cannot be journaled, so that nothing else has
+/// what is written.
+const SOON: Duration = Duration::from_secs(5);
 const DPI: f32 = 229.0 / 72.0;
 /// How far around ink or something pasted its outline goes, and around a
 /// highlight, whose lines are close, in panel pixels.
@@ -569,6 +572,28 @@ impl Sheet {
         })
     }
 
+    /// Whether the working copy still has what version `head` has of `part`,
+    /// or of the whole note, to write on in its place: an EPUB's text is the
+    /// same in all its versions.
+    pub(super) fn stands(
+        &mut self,
+        head: Digest,
+        part: Option<&Part>,
+        ports: &Ports,
+    ) -> bool {
+        if let Some(Part::Passage(_)) = part {
+            return true;
+        }
+        self.save(ports);
+        let print = self.entry.print(self.note.doc());
+        self.entry
+            .meta
+            .mints
+            .iter()
+            .any(|mint| mint.head == head && mint.print == print)
+            && print.is_some()
+    }
+
     /// Takes back the session's question waiting for its answer, its turn
     /// open to writing again.
     pub(super) fn retract(&mut self, ports: &Ports) -> Option<(Area, Class)> {
@@ -607,14 +632,19 @@ impl Sheet {
         }
     }
 
-    /// When the note will have been quiet long enough to checkpoint.
-    pub(super) fn due(&self) -> Option<Instant> {
-        self.entry.due()
+    /// When the note will have been quiet long enough to checkpoint, sooner
+    /// if it is `unsaved`.
+    pub(super) fn due(&self, unsaved: bool) -> Option<Instant> {
+        let wait = if unsaved { SOON } else { QUIET };
+        self.entry
+            .edited
+            .map(|edited| edited + wait)
     }
 
-    /// Checkpoints the note if it has been quiet for a minute.
-    pub(super) fn idle(&mut self, ports: &Ports) {
-        if self.entry.quiet() {
+    /// Checkpoints the note if it has been quiet that long.
+    pub(super) fn idle(&mut self, unsaved: bool, ports: &Ports) {
+        let due = self.due(unsaved);
+        if due.is_some_and(|due| due <= Instant::now()) {
             self.checkpoint(ports);
         }
     }
@@ -855,12 +885,12 @@ impl Sheet {
 
     /// Where what is taken of glyph `id` of the note on view ends, chosen
     /// whole: where it lies, and a little around it if it is something on
-    /// the paper, or a note.
+    /// the paper, or a note. A page is there though nothing is on it yet.
     pub(super) fn outline(&self, id: GlyphID) -> Option<geom::Rect> {
         let extent = self.extent(id)?;
-        let by = match self.shown().doc().body(id)? {
-            Body::Stroke(_) | Body::Portal(_) | Body::Canvas => ROUND,
-            Body::Highlight(_) => CLOSE,
+        let by = match self.shown().doc().body(id) {
+            Some(Body::Stroke(_) | Body::Portal(_) | Body::Canvas) => ROUND,
+            Some(Body::Highlight(_)) => CLOSE,
             _ => return Some(extent),
         };
         let by = Scale::PANEL.sp(by);
@@ -1436,11 +1466,6 @@ impl Entry {
         self.kept();
     }
 
-    /// When the note will have been quiet long enough to checkpoint.
-    pub(super) fn due(&self) -> Option<Instant> {
-        self.edited.map(|t| t + QUIET)
-    }
-
     /// Takes the count of the turns `content`, its session, has, if that is
     /// what it is. Returns the change to the entry, if it changed.
     fn counted(&mut self, content: &Doc) -> Option<Change> {
@@ -1450,12 +1475,6 @@ impl Entry {
         }
         self.meta.count = count;
         Some(Change::Count(count))
-    }
-
-    /// Whether the note has been quiet long enough to checkpoint.
-    pub(super) fn quiet(&self) -> bool {
-        self.edited
-            .is_some_and(|t| t.elapsed() >= QUIET)
     }
 
     /// Counts everything journaled as checkpointed, nothing left to wait

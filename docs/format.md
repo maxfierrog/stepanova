@@ -164,8 +164,8 @@ Defined tags:
 | `Profile` | 32  | `ANSWERS`| one raw byte                       |
 | `Profile` | 34  | `KNOWS`  | `u16`, little-endian               |
 
-`Body`, `Edit`, `Head`, `Card`, `Link`, `Path`, `Portal`, `Buffer`,
-`Message` and `Hello` end with a map that has no defined tags.
+`Body`, `Edit`, `Head`, `Card`, `Path`, `Portal`, `Buffer`, `Message` and
+`Hello` end with a map that has no defined tags.
 
 ## Envelope
 
@@ -742,7 +742,8 @@ as absent and is kept as it was.
 `HOME` says that the document's content is on the server alone, all of it
 acknowledged: 2, or 1 if it is to be fetched once the server is in reach.
 The store then holds neither its latest checkpoint nor its versions, those
-that links in other documents stamp included, nor a journal; its preview is
+that links in other documents stamp included, once the server was seen to
+hold them, nor a journal; its preview is
 kept beside its entry, in `docs/<doc>/cover`, a PNG. `HOME` is the device's
 own, and never sent. 0, the content being on the device, is not written.
 
@@ -920,7 +921,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `LOCK`                         | empty; locked while the store is open    |
 | `device`                       | `raw 16`: the `DeviceID`                 |
 | `objects/<xx>/<hash>`          | an object, read-only (mode 0444)         |
-| `objects/tmp/<hash>.<n>`       | an object being written                  |
+| `objects/tmp/<hash>.<p>.<n>`   | an object being written                  |
 | `docs/<doc>/refs`              | sealed `Refs`                            |
 | `docs/<doc>/meta`              | sealed `Meta`                            |
 | `docs/<doc>/journal/<seq>`     | a journal segment                        |
@@ -940,12 +941,16 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `coverless`                    | documents whose previews are not drawn   |
 | `covering`                     | the document whose preview is drawing    |
 | `suspect`                      | the document a `covering` mark named     |
+| `reserve`                      | 4 MiB of zeros, below                    |
 
 - `<hash>` is 64 lowercase hex digits, and `<xx>` its first two. Only
   two-character directories under `objects/` are shards.
 - `<doc>` is a `DocID` in 32 lowercase hex digits. Entries under `docs/`
   whose names do not parse as one are skipped.
 - `objects/` holds trees, heads, and files (PDFs and PNGs).
+- `reserve` holds nothing: it is removed when a checkpoint, an entry, a new
+  document or a deletion finds the disk full, to be written in its room, and
+  made again after a sweep. A store without one is whole.
 - `cursor` is two lines: the decimal `u64` sequence pulled up to, and the
   decimal newest protocol the build that wrote it speaks. The sequence
   is 0, and the feed read from the start, if either line is missing or does
@@ -955,9 +960,9 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   `https://10.11.99.2:7830` (`http://` only for a server typed so); the
   token it gave when the device was paired (Settings, Server), sent with
   every request, empty once unpaired, the address kept; and the hex
-  fingerprint (BLAKE3) of the certificate the server is trusted by, empty
-  until it first shows one, and again after each pairing. A sync thread
-  runs only while there is a token.
+  fingerprint (BLAKE3) of the certificate the server is trusted by: the one
+  it proved the code with as it was paired, or else, empty until then, the
+  first it shows. A sync thread runs only while there is a token.
 - `passcode` is two lines of 64 hex digits: a random salt, and the secret
   `core::pairing::Secret` makes of the four digits with the salt in the
   place of a certificate's fingerprint. There is none until one is set. A
@@ -992,16 +997,15 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 ### Writes
 
 `FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `cursor`,
-`served`, `deleting`, `asking`, `cancelling`, `coverless`, `suspect` and
-`cover` are replaced whole: written to `<name>.tmp`,
-synced, renamed over the file, and the directory synced. The app writes
-`covering` in place and deletes it when done.
+`bond`, `passcode`, `served`, `deleting`, `asking`, `cancelling`,
+`coverless`, `suspect` and `cover` are replaced whole: written to
+`<name>.tmp`, synced, renamed over the file, and the directory synced. The
+app writes `covering` in place and deletes it when done.
 
-An object is written to `objects/tmp/<hash>.<n>`, `<n>` counting the
-process's writes, so that threads writing at once never share a file;
-synced, made read-only,
-renamed into its shard, and the shard synced. `objects/tmp/` is emptied
-when the store opens.
+An object is written to `objects/tmp/<hash>.<p>.<n>`, `<p>` the process and
+`<n>` counting its writes, so that no two writes at once share a file;
+synced, made read-only, renamed into its shard, and the shard synced.
+`objects/tmp/` is emptied when the store opens.
 
 The store writes a sealed value only after the sealed bytes open again.
 
@@ -1061,10 +1065,18 @@ applied, opens as an `Edit`, and applies. If a record is left unapplied,
 a segment ended damaged rather than torn, or a segment that did not end
 whole was followed by another, the document is checkpointed as loaded
 and `journal/` is renamed `journal.<s>.<ms>`: `<s>` is the last record
-applied and `<ms>` the time as a `Stamp`. The same happens when the latest
-checkpoint does not open: the document loads from the newest ancestor
-checkpoint, along `Head.parent`, that does, or else from the latest of
-its versions that does.
+applied and `<ms>` the time as a `Stamp`.
+
+If the latest checkpoint does not open, the document loads from the newest
+ancestor checkpoint, along `Head.parent`, that does, is checkpointed as
+that, and its journal is set aside the same way; but not from `refs.base`
+or older while the store is paired. The server then holds a newer one:
+`refs.head` goes back to `refs.base`, the journal is set aside unless it
+follows that, and the sync thread fetches the checkpoint. Only if the
+server does not have it either, or the store is not paired, does the
+document load from an older one, or else from the latest of its versions
+that opens. A new checkpoint made from such an older one has `refs.base` as
+its parent if the server took that, and none otherwise.
 
 ### Sweep
 
@@ -1079,7 +1091,18 @@ It keeps:
   heads alone (none when there is no base);
 - what the selection buffer's entries name, and the files the app stored
   outside any document since the buffer was last replaced or the store
-  opened.
+  opened;
+- the latest checkpoint of a document unloaded, and those of its versions,
+  while that latest one is still there, until the sync thread has seen that
+  the server holds all they name;
+- until the store closes, what each document named as it was loaded and in
+  every edit since, for undo, unless it was deleted or unloaded; and what
+  the sync thread was told the store holds of a document it is fetching.
+
+It runs when nothing was asked of the store for 2 seconds: after the store
+opens, after a document is deleted, or unloaded and seen to be on the
+server, after every 128 checkpoints, and at the first checkpoint after one
+that failed.
 
 From what it keeps it follows: a head keeps its tree; a tree keeps what its
 glyphs name: a `Pdf`'s or an `Epub`'s media, a `Raster`'s PNG, a reply's
@@ -1372,7 +1395,9 @@ Any other value reads as `Later`.
 ### Item
 
 A feed frames each item with its length. An item whose tag this build
-does not know is skipped; one it knows must fill its frame exactly.
+does not know is skipped. One it knows must fill its frame exactly: one
+that does not, as a newer build's may not, is passed over and counted, and
+the device leaves its cursor before it, to read it again once updated.
 
 | Tag | Item      | Fields after the tag           |
 | --- | --------- | ------------------------------ |
@@ -1499,9 +1524,17 @@ Each device pass starts with `Hello`. Then, per command:
   object; `Commit` if the base is not the head; `Card` with the changed
   fields, if any; then `Mint` for each version not yet sent, in order;
 - delete: `Delete`;
-- pull: `Feed`; then `GET` of each object the device
-  lacks. A pass that pushed or deleted anything ends with one, so that the
-  cursor stands at the feed's end.
+- pull: `Feed`; then `GET` of each object the device lacks: a checkpoint
+  counts as held only with its tree and the files that names. They are
+  stored with each checkpoint after all it names. A new document whose
+  latest checkpoint cannot be had whole, or read, is entered with `HOME` 2:
+  its content on the server alone, to come once wanted. A pass that pushed
+  or deleted anything ends with a pull, so that the cursor stands at the
+  feed's end;
+- documents on the server alone, in every pass: `Have` with the latest
+  checkpoint and the versions of each, or, if its content is still on the
+  device, with all they name; `PUT` of what the server lacks of that; and
+  the person is told of a document it does not hold.
 
 A command refused `Later`, or answered with a status from 500 on, is kept
 and tried again, the gap doubling up to 15 minutes, while the pass goes on
@@ -1524,15 +1557,21 @@ Any error is `Refused`, `Later`, with its message.
 
 - `Commit`: `Ack` with the head's sequence if the head is already the
   server's; else `Conflict` with the server's head (none if it has none)
-  if that is not the base; else `Refused`, `Never`, unless the head
-  descends from the base; else `Ack` with the new sequence. The head descends if the
-  server holds it and its tree, and, with a base, following
-  `Head.parent` through heads it holds reaches the base, or ends at one it
-  does not hold: a device sends every checkpoint since the last the server
-  took, so a gap means that the server lost some, and the device's word is
-  taken.
-- `Feed`: `next` is the sequence of the last item, or `since` if there
-  are none.
+  if that is not the base; else `Refused`, `Later`, unless the server holds
+  the head and its tree; else `Refused`, `Never`, unless the head descends
+  from the base; else `Ack` with the new sequence. Without a base there is
+  nothing to descend from. With one, following `Head.parent` through heads
+  the server holds must reach it, or end at a head the server does not hold
+  while the same device wrote both the head and the base: a device sends
+  every checkpoint since the last the server took, so a gap before one of
+  its own means that the server lost some, and the device's word is taken.
+  Over another device's base it is not: the head may follow an older
+  checkpoint, and what the other device wrote would be replaced. The device
+  answers `Conflict` by committing once more over the head it names, or
+  over none.
+- `Feed`: of the rows after `since`, the latest of each document and item
+  tag, which says all that those before did. `next` is the sequence of the
+  last item, or `since` if there are none.
 - `Card`: the server's card takes the fields the bits name, or the whole
   card if it has none. `Ack` carries the new sequence, or the card's
   sequence if nothing changed.
@@ -1561,11 +1600,8 @@ Any error is `Refused`, `Later`, with its message.
   that each sample encodes to its pinned hex and hash, and that each
   pinned vector opens and seals back to the same bytes.
 
-The pinned samples: note tree, pdf tree, insert, remove, batch, meta,
-profile, head, refs, versioned meta, printed meta, placed tree, portal
-tree, linked meta, raster tree, buffer, based refs, synced meta.
-
-Three of them, byte by byte:
+`crates/core/tests/vectors.txt` names each pinned sample. Three of them,
+byte by byte:
 
 ```
 remove   03 01 01 01 00
@@ -1595,8 +1631,6 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   non-empty `HIDDEN` or `LOCKED` value is rewritten empty.
 - The `REVISION` history does not name `Mint` tag `PRINT`, nor the earlier
   `LAST` value without a page, which `meta.rs` says is not read.
-- The vectors' header says there is one sample of every object kind;
-  `Message` (kind 8) has none.
 - The vectors' header says an encoder change changes a vector, but vectors
   are never re-blessed and every sample must still encode as pinned. The
   code does not say how a change to an existing sample's bytes is pinned.
@@ -1616,8 +1650,9 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   are duplicated in `Meta`. Before tags arrive: nest `Card` in `Meta` with
   unchanged bytes, use typed field bits, and keep unknown tags through
   merges.
-- **Server store.** The tables carry a layout (`PRAGMA user_version`) and
-  migrate from older ones; values are still stored unsealed.
+- **Server store.** The tables carry a layout (`PRAGMA user_version`); a
+  library from before they did is refused, and values are still stored
+  unsealed.
 - **Figures.** A formula's picture is the one-path SVG `richtext::svg`
   writes and `richtext::outline` reads (vector `formula`), with absolute
   commands M, L, Q, C and Z. Whether figure sizes are relative to the em

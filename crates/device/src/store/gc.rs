@@ -41,8 +41,14 @@ use stepanova_core::version;
 use stepanova_core::version::Head;
 use stepanova_core::version::Refs;
 
+use crate::os::log::say;
 use crate::store::docs::stored;
 use crate::store::journal::Journal;
+
+/* TYPE ALIASES */
+
+/// A document, and the folder the store keeps it in.
+type Folder = (DocID, PathBuf);
 
 /* API STRUCTURES */
 
@@ -70,16 +76,14 @@ struct Roots {
 impl Roots {
     /// The roots of the documents under `root`, and `held`.
     fn read(root: &Path, held: &[Sourced]) -> Result<Self> {
-        let names = fs::read_dir(root.join("docs"))?
-            .map(|entry| entry.map(|e| e.file_name()))
-            .collect::<io::Result<Vec<_>>>()?;
-        let docs = names
-            .iter()
-            .filter_map(|name| DocID::parse(name.to_str()?))
-            .map(|doc| {
-                let dir = root
-                    .join("docs")
-                    .join(doc.to_string());
+        Self::of(folders(root)?, held)
+    }
+
+    /// The roots of the documents in `folders`, and `held`.
+    fn of(folders: Vec<Folder>, held: &[Sourced]) -> Result<Self> {
+        let docs = folders
+            .into_iter()
+            .map(|(doc, dir)| {
                 let meta = stored::<Meta>(&dir.join("meta"))?;
                 Ok((doc, dir, meta))
             })
@@ -182,6 +186,29 @@ impl Known {
         Ok(tree)
     }
 
+    /// Whether `objects` holds what `named` names: a checkpoint only with
+    /// its tree and the files that names, and only if both read. Versions
+    /// its links stamp may be missing, as where they come from has none.
+    pub(crate) fn holds(&mut self, objects: &Objects, named: Named) -> bool {
+        let head = match named {
+            Named::File(file) => return objects.has(&file),
+            Named::Head(head) => head,
+        };
+        let Ok(Some(tree)) = self.tree(objects, head) else {
+            return false;
+        };
+        let names = self.names(objects, tree);
+        let whole = names.is_ok_and(|names| {
+            names
+                .iter()
+                .all(|(_, named)| match named {
+                    Named::File(file) => objects.has(file),
+                    Named::Head(_) => true,
+                })
+        });
+        whole && objects.has(&head) && objects.has(&tree)
+    }
+
     /// What tree `tree` names, or nothing if it is not stored.
     fn names(&mut self, objects: &Objects, tree: Hash) -> Result<Vec<Sourced>> {
         if let Some(names) = self.trees.get(&tree) {
@@ -264,6 +291,40 @@ pub(crate) fn stamped(
     docs: Option<&[DocID]>,
 ) -> Result<HashSet<(DocID, Hash)>> {
     Roots::read(root, &[])?.stamps(known, docs)
+}
+
+/// As [`stamped`] of all there is, as far as it can be read: what stamps a
+/// document that cannot be is not told, and hides nothing another stamps.
+/// Only for what may miss some: never to tell what may be let go of.
+pub(crate) fn gleaned(
+    root: &Path,
+    (objects, known): (&Objects, &mut Known),
+) -> Result<HashSet<(DocID, Hash)>> {
+    let stamps = folders(root)?
+        .into_iter()
+        .filter_map(|folder| {
+            let doc = folder.0;
+            Roots::of(vec![folder], &[])
+                .and_then(|roots| roots.stamps((objects, known), None))
+                .inspect_err(|e| say!("store: links of {doc}: {e:#}"))
+                .ok()
+        })
+        .flatten()
+        .collect();
+    Ok(stamps)
+}
+
+/// The folder of every document under `root`.
+fn folders(root: &Path) -> Result<Vec<Folder>> {
+    let docs = root.join("docs");
+    let names = fs::read_dir(&docs)?
+        .map(|entry| entry.map(|e| e.file_name()))
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(names
+        .iter()
+        .filter_map(|name| DocID::parse(name.to_str()?))
+        .map(|doc| (doc, docs.join(doc.to_string())))
+        .collect())
 }
 
 /// What `from` reaches in `objects`, itself included: following checkpoints
@@ -361,7 +422,7 @@ fn size(path: &Path) -> io::Result<u64> {
 }
 
 /// What the trees an edit inserts, and the bodies it sets, name.
-fn named(edit: &Edit) -> Vec<Sourced> {
+pub(crate) fn named(edit: &Edit) -> Vec<Sourced> {
     match edit {
         Edit::Insert { tree, .. } => tree.sourced(),
         Edit::Set { id, body } => Tree::leaf(*id, body.clone()).sourced(),

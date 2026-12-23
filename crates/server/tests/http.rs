@@ -167,6 +167,15 @@ fn objects_and_envelopes_cross_the_link_once_paired() {
         ask(&base, token, Request::Have(vec![hash])),
         Response::Missing(Vec::new())
     );
+    [None, Some("made up")]
+        .into_iter()
+        .for_each(|stranger| {
+            let read = bearing(client().get(&url), stranger).call();
+            assert!(
+                matches!(read, Err(ureq::Error::Status(401, _))),
+                "nobody else reads a note: {stranger:?}"
+            );
+        });
     let mut back = Vec::new();
     bearing(client().get(&url), token)
         .call()

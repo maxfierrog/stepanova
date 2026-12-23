@@ -5,17 +5,22 @@
 //! links it holds stay in the library, and its preview, as it was last
 //! drawn; its latest checkpoint, its versions' and its journal go, with
 //! whatever nothing else names. Only what the server has acknowledged whole
-//! is unloaded. The document comes back once it is wanted and the server is
-//! in reach: the sync thread asks which are wanted, fetches each, and hands
-//! it over to be stored. This is apart from deleting a document, which has
-//! the server let go of it too.
+//! is unloaded, and as it may have lost some of it since, the content goes
+//! only once the sync thread has seen that all of it is there: until then
+//! the document is parting, and is back at once if wanted. After, it comes
+//! back once it is wanted and the server is in reach: the sync thread asks
+//! which are wanted, fetches each, and hands it over to be stored. This is
+//! apart from deleting a document, which has the server let go of it too.
 
 use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
 
 use anyhow::Result;
 use anyhow::bail;
+use stepanova_core::glyph::Named;
+use stepanova_core::glyph::Sourced;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::link::Link;
@@ -25,9 +30,12 @@ use stepanova_core::objects::replace;
 use stepanova_core::session;
 use stepanova_core::version::Refs;
 
+use crate::os::log::say;
+use crate::ports::Report;
 use crate::store::backup::Kept;
 use crate::store::backup::discard;
 use crate::store::backup::owes;
+use crate::store::backup::rooted;
 use crate::store::docs::Store;
 use crate::store::gc;
 use crate::store::journal::Journal;
@@ -39,25 +47,39 @@ const COVER: &str = "cover";
 
 /* API STRUCTURES */
 
-/// A document to come back from the server: it, its latest checkpoint and
-/// those of its versions, and those that links to it stamp.
+/// A document to come back from the server: it, its latest checkpoint,
+/// if its refs read, those of its versions, and those that links to it
+/// stamp; and whether it is worn, only its latest checkpoint being fetched,
+/// as that alone does not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Wanted {
     pub(crate) stamps: BTreeSet<Hash>,
-    pub(crate) heads: BTreeSet<Hash>,
+    pub(crate) latest: Option<Hash>,
+    pub(crate) mints: Vec<Hash>,
     pub(crate) doc: DocID,
+    pub(crate) worn: bool,
+}
+
+/// What the server should hold of a document whose content is on it alone:
+/// its latest checkpoint and its versions; and, if it is parting, the
+/// content still being `here`, all that they name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Distant {
+    pub(crate) hashes: Vec<Hash>,
+    pub(crate) doc: DocID,
+    pub(crate) here: bool,
 }
 
 /* IMPLEMENTATIONS */
 
 impl Store {
-    /// Lets go of the content of `doc`, which the server holds whole, and
-    /// keeps `cover` as its preview. Fails, with nothing let go of, if the
-    /// server has yet to take any of it.
+    /// Has the content of `doc`, which the server took whole, part from the
+    /// tablet, and keeps `cover` as its preview. Fails, with nothing changed,
+    /// if the server has yet to take any of it.
     pub(super) fn unload(
         &mut self,
         doc: DocID,
-        cover: Option<Vec<u8>>,
+        cover: Option<&[u8]>,
     ) -> Result<()> {
         let entry = self.entry(doc)?;
         let meta = self.counted(doc, entry);
@@ -66,15 +88,15 @@ impl Store {
         }
         let dir = self.dir(doc);
         if let Some(cover) = cover {
-            replace(&dir.join(COVER), &cover)?;
+            replace(&dir.join(COVER), cover)?;
         }
         let meta = Meta {
             home: Home::Server,
             ..meta
         };
         self.file(doc, &meta)?;
-        self.journals.remove(&doc);
-        self.untidy = true;
+        self.dismiss(doc);
+        self.parting.insert(doc);
         match fs::remove_dir_all(dir.join("journal")) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
@@ -82,47 +104,178 @@ impl Store {
     }
 
     /// Has `doc`, whose content is on the server alone, come back once that
-    /// is in reach, if `wanted`, or stay there. Leaves any other document
-    /// as it is.
-    pub(super) fn want(&self, doc: DocID, wanted: bool) -> Result<()> {
+    /// is in reach, or at once if it is still parting, if `wanted`, or stay
+    /// there. Leaves any other document as it is; a worn one is sought
+    /// again, if the server turned out not to have it.
+    pub(super) fn want(&mut self, doc: DocID, wanted: bool) -> Result<()> {
+        if let (true, Some(lost)) = (wanted, self.worn.get_mut(&doc)) {
+            *lost = false;
+        }
         let meta = self.entry(doc)?;
         let home = match (meta.home, wanted) {
             (Home::Device, _) => return Ok(()),
             (_, true) => Home::Wanted,
             (_, false) => Home::Server,
         };
-        self.file(doc, &Meta { home, ..meta })
+        self.file(doc, &Meta { home, ..meta })?;
+        if wanted
+            && self.parting.contains(&doc)
+            && self.land(doc, Vec::new())?
+        {
+            self.tell(Report::Landed(doc, Ok(())));
+        }
+        Ok(())
     }
 
-    /// The documents to come back from the server.
+    /// Lets go of the content of `doc`, all of which the server was seen to
+    /// hold.
+    pub(super) fn part(&mut self, doc: DocID) {
+        self.untidy |= self.parting.remove(&doc);
+    }
+
+    /// Takes back every document that is parting, as when the server is not
+    /// the one that took them.
+    pub(super) fn stay(&mut self) {
+        let docs: Vec<DocID> = self
+            .parting
+            .iter()
+            .copied()
+            .collect();
+        docs.into_iter().for_each(|doc| {
+            if let Err(e) = self.want(doc, true) {
+                say!("store: {doc} is not back: {e:#}");
+            }
+        });
+    }
+
+    /// The documents unloaded that are still here, whole, as after the store
+    /// closed before the server was seen to hold them.
+    pub(super) fn leaving(&self) -> HashSet<DocID> {
+        self.away()
+            .into_iter()
+            .filter(|doc| {
+                self.content(*doc)
+                    .is_ok_and(|all| {
+                        all.iter()
+                            .all(|hash| self.objects.has(hash))
+                    })
+            })
+            .collect()
+    }
+
+    /// All that the latest checkpoint of `doc` and its versions name, those
+    /// included. Fails unless they are here.
+    fn content(&self, doc: DocID) -> Result<Vec<Hash>> {
+        let heads = self.heads(doc, &self.entry(doc)?);
+        if heads.is_empty() {
+            bail!("Document {doc} has no refs.");
+        }
+        let shown = heads
+            .into_iter()
+            .map(|head| self.shown(head))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(shown.concat())
+    }
+
+    /// The checkpoints of the documents that are parting, which sweeps keep.
+    pub(super) fn parted(&self) -> Vec<Sourced> {
+        self.parting
+            .iter()
+            .filter_map(|doc| Some((*doc, self.entry(*doc).ok()?)))
+            .flat_map(|(doc, meta)| self.heads(doc, &meta))
+            .map(|head| (None, Named::Head(head)))
+            .collect()
+    }
+
+    /// What the server should hold of each document on it alone.
+    pub(super) fn distant(&self) -> Vec<Distant> {
+        self.catalog()
+            .into_iter()
+            .filter(|(_, meta)| meta.home != Home::Device)
+            .map(|(doc, meta)| {
+                let parting = self.parting.contains(&doc);
+                let whole = parting.then(|| self.content(doc));
+                let whole = whole.and_then(Result::ok);
+                Distant {
+                    here: whole.is_some(),
+                    hashes: whole.unwrap_or_else(|| self.heads(doc, &meta)),
+                    doc,
+                }
+            })
+            .collect()
+    }
+
+    /// The latest checkpoint of `doc`, and those of its versions, as `meta`
+    /// lists them.
+    fn heads(&self, doc: DocID, meta: &Meta) -> Vec<Hash> {
+        let mints = meta
+            .mints
+            .iter()
+            .map(|mint| mint.head);
+        self.latest(doc)
+            .into_iter()
+            .chain(mints)
+            .collect()
+    }
+
+    /// The documents to come back from the server, and those worn. The
+    /// links that stamp them are told as far as the documents holding them
+    /// can be read: one that cannot be keeps no other from coming back.
     pub(super) fn wanted(&mut self) -> Result<Vec<Wanted>> {
+        let worn: Vec<Wanted> = self
+            .worn
+            .iter()
+            .filter(|(_, lost)| !**lost)
+            .map(|(doc, _)| Wanted {
+                stamps: BTreeSet::new(),
+                latest: self.latest(*doc),
+                mints: Vec::new(),
+                worn: true,
+                doc: *doc,
+            })
+            .collect();
         let docs: Vec<(DocID, Meta)> = self
             .catalog()
             .into_iter()
             .filter(|(_, meta)| meta.home == Home::Wanted)
             .collect();
         if docs.is_empty() {
-            return Ok(Vec::new());
+            return Ok(worn);
         }
         let known = (&self.objects, &mut self.known);
-        let stamps = gc::stamped(&self.root, known, None)?;
-        docs.into_iter()
+        let stamps = gc::gleaned(&self.root, known)?;
+        Ok(docs
+            .into_iter()
             .map(|(doc, meta)| {
+                let latest = self.latest(doc);
                 let mints = meta
                     .mints
                     .iter()
-                    .map(|mint| mint.head);
-                let heads = mints
-                    .chain([self.refs(doc)?.head])
+                    .map(|mint| mint.head)
+                    .filter(|head| Some(*head) != latest)
                     .collect();
                 let stamps = stamps
                     .iter()
                     .filter(|(source, _)| *source == doc)
                     .map(|(_, head)| *head)
                     .collect();
-                Ok(Wanted { stamps, heads, doc })
+                Wanted {
+                    stamps,
+                    latest,
+                    mints,
+                    doc,
+                    worn: false,
+                }
             })
-            .collect()
+            .chain(worn)
+            .collect())
+    }
+
+    /// The latest checkpoint of `doc`, if its refs read.
+    fn latest(&self, doc: DocID) -> Option<Hash> {
+        self.refs(doc)
+            .ok()
+            .map(|refs| refs.head)
     }
 
     /// The documents whose content is on the server alone.
@@ -135,30 +288,37 @@ impl Store {
     }
 
     /// Stores `objects`, fetched for `doc`, whose content is then on the
-    /// device again. Returns whether it is still wanted: if not, it stores
-    /// nothing.
+    /// device again, or whose latest checkpoint reads again. Returns whether
+    /// it is still wanted: if not, it stores nothing.
     pub(super) fn land(
         &mut self,
         doc: DocID,
         objects: Vec<(Hash, Kept)>,
     ) -> Result<bool> {
         let entry = self.entry(doc);
+        let worn = self.worn.contains_key(&doc);
         let Some(meta) = entry
             .ok()
-            .filter(|meta| meta.home == Home::Wanted)
+            .filter(|meta| worn || meta.home == Home::Wanted)
         else {
             discard(objects);
             return Ok(false);
         };
         self.adopt(objects)?;
         let content = self.version(self.refs(doc)?.head)?;
+        if worn {
+            self.worn.remove(&doc);
+            return Ok(true);
+        }
         let meta = Meta {
             count: session::count(&content).or(meta.count),
+            root: rooted(&content).unwrap_or(meta.root),
             links: Link::all(&content),
             home: Home::Device,
             ..meta
         };
         self.file(doc, &meta)?;
+        self.parting.remove(&doc);
         self.reconciled(doc, &content);
         Ok(true)
     }
@@ -227,7 +387,8 @@ impl Store {
             .asking
             .iter()
             .any(|asked| asked.doc == doc);
-        if owes(&refs, meta) || meta.unread() || asks {
+        let unsaved = self.unsaved.contains_key(&doc);
+        if owes(&refs, meta) || meta.unread() || unsaved || asks {
             return Ok(false);
         }
         let journal = self.dir(doc).join("journal");
@@ -236,8 +397,12 @@ impl Store {
     }
 
     /// Points `doc`, whose content is on the server alone, at `head`, the
-    /// latest the server holds of it.
-    pub(super) fn follow(&self, doc: DocID, head: Hash) -> Result<()> {
+    /// latest the server holds of it. What was parting of it, if older, is
+    /// let go of.
+    pub(super) fn follow(&mut self, doc: DocID, head: Hash) -> Result<()> {
+        if self.latest(doc) != Some(head) {
+            self.part(doc);
+        }
         let refs = Refs {
             base: Some(head),
             head,

@@ -519,14 +519,15 @@ impl Ports {
             .collect()
     }
 
-    /// Lets go of the content of `doc`, keeping `cover` as its preview;
-    /// nothing if the server does not hold all of it.
+    /// Has the content of `doc` go once the server is seen to hold all of
+    /// it, keeping `cover` as its preview; nothing if it has yet to take any.
     pub(crate) fn unload(
         &self,
         doc: DocID,
         cover: Option<Vec<u8>>,
     ) -> Option<()> {
         self.ask(|reply| Task::Unload { reply, cover, doc })
+            .inspect(|()| self.back(Command::Fetch))
     }
 
     /// Has `doc`, whose content is on the server alone, come back once that
@@ -616,11 +617,16 @@ impl Ports {
         });
     }
 
-    /// Puts the tablet to sleep for as long as `asleep` holds: the app
-    /// hears once it wakes ([`Event::Wake`]).
+    /// Puts the tablet to sleep for as long as `asleep` holds, once what is
+    /// being backed up is: the app hears once it wakes ([`Event::Wake`]).
     pub(crate) fn sleep(&self, asleep: Arc<AtomicBool>) {
+        let busy = self
+            .backup
+            .as_ref()
+            .map(Backup::busy)
+            .unwrap_or_default();
         if let Some((reports, _)) = self.reports.clone() {
-            sleep::begin(asleep, reports);
+            sleep::begin(asleep, busy, reports);
         }
     }
 
@@ -649,6 +655,12 @@ impl Ports {
             let air = wifi::look().inspect_err(told).ok();
             let _ = reports.send(Report::Wifi(air, None));
         });
+    }
+
+    /// Has the network service forget `name` as the app ends, which waits
+    /// for it.
+    pub(crate) fn forget(&self, name: &str) {
+        let _ = wifi::forget(name).inspect_err(|e| say!("wifi: {e:#}"));
     }
 
     /// Finds out which time zone the tablet is in, off the app's thread,
@@ -704,7 +716,11 @@ impl Ports {
 
     /// Loads `doc` as of every task asked for before.
     pub(crate) fn load(&self, doc: DocID) -> Option<Loaded> {
-        self.ask(|reply| Task::Load { reply, doc })
+        let loaded = self.ask(|reply| Task::Load { reply, doc });
+        if loaded.is_none() {
+            self.back(Command::Fetch);
+        }
+        loaded
     }
 
     /// What the store takes of its disk, if it can tell.

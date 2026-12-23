@@ -1054,7 +1054,7 @@ pub(crate) mod test {
         let fed = |service: &Arc<Service>| {
             let since = Request::Feed(0, false);
             match service.handle(since) {
-                Response::Feed { items, .. } => items.0.len(),
+                Response::Feed { items, .. } => items.items.len(),
                 other => panic!("a feed: {other:?}"),
             }
         };

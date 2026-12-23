@@ -212,9 +212,7 @@ impl Paper {
         match self {
             Paper::Book(reading) => match reading.pages().book() {
                 Volume::Epub(edition) => jacket(edition.tome()),
-                Volume::Pdf(book) => {
-                    cover(book, note.doc(), reading.current(&view))
-                },
+                Volume::Pdf(book) => cover(book, note, reading.current(&view)),
             },
             Paper::Session(turns) => preview::session(turns, note, wide),
             Paper::Note => preview(note, view, wide),

@@ -1286,6 +1286,7 @@ read journals set aside or `.old` files.
 | `tls.key`    | the certificate's private key, PKCS#8 DER, 0600 |
 | `LOCK`       | empty, locked by the one server running on it   |
 | `agent/`     | what Claude Code works in, below                |
+| `vault/`     | what its second copy elsewhere is known by      |
 
 `agent/<session>/work` holds the files Claude Code made for a session's
 questions, `<session>` being the session's id in hex, and is kept until the
@@ -1293,7 +1294,11 @@ session is deleted.
 `agent/<session>/run-<ticket>` is one question's own, and is removed when
 that ends, or when the server next starts.
 
-The folder, when the server makes it, is readable by its owner alone.
+`vault/` is there once the server has a vault. In it, `key` is **the key to
+all that is there**, `held` says where it is and whose turn it is, `server.db`
+is a copy of the tables from one moment, and `cache/` is restic's own.
+
+The folder is readable by its owner alone.
 
 `id`, `tls.der` and `tls.key` are made the first time the directory is
 opened, each written whole or not at all, and never again: a file that

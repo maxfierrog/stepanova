@@ -36,6 +36,11 @@ It can be anywhere restic can write:
 | A disk, or a mounted share | `/mnt/stepanova`                              |
 | A machine you reach by SSH | `sftp:user@host:/stepanova`                   |
 
+A share or a disk has to be there before the server starts for the first
+time. If it is missing later, the server goes on without and says so in its
+log; it begins no second vault. To begin a new one on purpose, remove
+`vault/held` from the library's folder first.
+
 A bucket is the least to look after. Give the server a key to that bucket
 alone, and have the bucket keep what is deleted for some weeks, so that
 whoever breaks into the server cannot empty the vault for good. Google Drive
@@ -56,7 +61,11 @@ STEPANOVA_VAULT_KEY=...
 
 **Keep them where neither the server nor the vault is**, such as in a
 password manager, with the bucket's own key. Without them, nobody can read
-the vault, you included.
+the vault, you included. If they get out, begin a new vault at another place,
+and empty the old one: its key cannot be changed for what was copied.
+
+What you delete leaves the vault little by little, the last of it after two
+years.
 
 ## On a machine on the internet
 
@@ -69,19 +78,21 @@ docker compose up -d --build
 docker compose logs
 ```
 
-`stepanova.env` is all the server is told. Leave out the lines of the vault's
-key to begin a new vault, and `recovery` prints it; leave out the first to
-keep a library without AI sessions:
+`stepanova.env` is all the server is told. Without the first line, it keeps a
+library with no AI sessions:
 
 ```sh
 ANTHROPIC_API_KEY=...
 STEPANOVA_VAULT=s3:https://HOST/BUCKET
-STEPANOVA_VAULT_KEY=...
 AWS_ACCESS_KEY_ID=...
 AWS_SECRET_ACCESS_KEY=...
 ```
 
-It answers on port 443, as many public networks let nothing else through.
+This begins a new vault, whose key `recovery` prints. To start from a vault
+that is there, add its key, `STEPANOVA_VAULT_KEY=...`.
+
+It answers on port 443, as many public networks let nothing else through,
+and by IPv4 alone: give a domain name an A record and no AAAA.
 Let that through the company's firewall, if it has one in front; SSH needs a
 key rather than a password, and nothing else needs to be open.
 
@@ -122,8 +133,9 @@ machine, another company's.
 
 If the old machine is lost, begin at the second step: what is lost is what
 reached the server since its last copy, and the tablet sends that again, as
-it sees that the server went back. Import nothing into the library until each
-tablet has synced once.
+it sees that the server went back. A tablet that was cut off since that copy
+is let in again: look at `devices`, and `revoke` it once more. Import nothing
+into the library until each tablet has synced once.
 
 A vault has one server at a time. One that finds another has started from its
 vault since writes nothing more, and ends. To go back to that machine, give
@@ -289,3 +301,13 @@ git pull && docker compose up -d --build
 ```
 
 The server updates first, then the tablets: older ones go on working with it.
+
+Do this once a month too, though nothing changed here, as the image also has
+Debian's libraries and other programs:
+
+```sh
+git pull && docker compose build --pull --no-cache && docker compose up -d
+```
+
+The machine itself wants its updates as well: `sudo apt install
+unattended-upgrades` has it take them by itself.

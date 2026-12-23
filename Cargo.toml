@@ -57,3 +57,25 @@ lto = "thin"
 # Pairing hashes a code over many times on purpose, too slowly unoptimised.
 [profile.dev.package.blake3]
 opt-level = 3
+
+# Tests draw pages made to take as long as any may.
+[profile.dev.package.stepanova-pdf]
+opt-level = 2
+
+[profile.dev.package.hayro-interpret]
+opt-level = 2
+
+[profile.dev.package.hayro-syntax]
+opt-level = 2
+
+[profile.dev.package.hayro]
+opt-level = 2
+
+[profile.dev.package.vello_cpu]
+opt-level = 2
+
+[profile.dev.package.vello_common]
+opt-level = 2
+
+[profile.dev.package.kurbo]
+opt-level = 2

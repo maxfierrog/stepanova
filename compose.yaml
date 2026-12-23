@@ -8,12 +8,15 @@ services:
     restart: unless-stopped
     env_file: stepanova.env
     stop_grace_period: 5m
+    pids_limit: 2000
     read_only: true
     tmpfs: /tmp
     logging:
       driver: local
+    # By IPv6, Docker would hide who calls, and all who do would share what
+    # one address may take of the server.
     ports:
-      - "443:7830"
+      - "0.0.0.0:443:7830"
     volumes:
       - library:/library
     cap_drop:

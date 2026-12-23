@@ -55,6 +55,19 @@ const CURSOR: &str = "cursor";
 /// The file naming the server backed up to, and the token it gave.
 const BOND: &str = "bond";
 
+/* ENUMERATIONS */
+
+/// Something the server has yet to take of what is on the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Owed {
+    /// What a document holds, its entry, or its versions.
+    Doc(DocID),
+    /// That a document is deleted.
+    Deletion(DocID),
+    /// The versions of how the tablet is set.
+    Config,
+}
+
 /* API STRUCTURES */
 
 /// What a push of a document carries besides its entry: the base the server
@@ -173,6 +186,16 @@ impl Bond {
     }
 }
 
+impl Owed {
+    /// The document it is of, unless it is of none.
+    pub(crate) fn doc(self) -> Option<DocID> {
+        match self {
+            Owed::Deletion(doc) | Owed::Doc(doc) => Some(doc),
+            Owed::Config => None,
+        }
+    }
+}
+
 impl Store {
     /// Records that the server's news was taken in up to item `last`.
     pub(crate) fn read(&self, last: NewsID) -> Result<()> {
@@ -276,11 +299,27 @@ impl Store {
         }
     }
 
+    /// All that the server has yet to take: it has what the device has once
+    /// there is nothing. How the tablet is set is among it if where that
+    /// stands does not read, as nothing says the server has it.
+    pub(crate) fn owed(&self) -> Vec<Owed> {
+        let docs = self.pushes().into_iter();
+        let gone = self.pending().into_iter();
+        let config = self
+            .ahead()
+            .unwrap_or(true)
+            .then_some(Owed::Config);
+        docs.map(Owed::Doc)
+            .chain(config)
+            .chain(gone.map(Owed::Deletion))
+            .collect()
+    }
+
     /// The documents that have something the server has yet to take, those
     /// whose refs do not read among them, as nothing says it has them, and
     /// those with something yet to be saved, or journaled as the tablet
     /// stopped.
-    pub(crate) fn owed(&self) -> Vec<DocID> {
+    pub(crate) fn pushes(&self) -> Vec<DocID> {
         let unsaved: HashSet<DocID> = self
             .unsaved
             .keys()
@@ -303,12 +342,6 @@ impl Store {
             .map(|(doc, _)| doc)
             .chain(unsaved.iter().copied())
             .collect()
-    }
-
-    /// Where backing up resumes: how far the server's news was followed,
-    /// and the documents deleted that the server has yet to take as such.
-    pub(crate) fn resume(&self) -> (Trail, Vec<DocID>) {
-        (self.trail(), self.pending())
     }
 
     /// Keeps `bond` as the server backed up to, in place of any before.

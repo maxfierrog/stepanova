@@ -94,7 +94,6 @@ use crate::os::map::map;
 use crate::os::random::fresh;
 use crate::ports::Report;
 use crate::store::backup::Bond;
-use crate::store::backup::Trail;
 use crate::store::gc;
 use crate::store::gc::Known;
 use crate::store::history::PROFILE;
@@ -237,10 +236,6 @@ pub(crate) enum Task {
     /// Answers on the reply with how many documents have something the
     /// server has yet to take.
     Waiting(Reply<usize>),
-    /// Answers on the reply with where backing up resumes: how far the
-    /// server's news was followed, and the documents deleted that the server
-    /// has yet to take as such.
-    Resume(Reply<(Trail, Vec<DocID>)>),
     /// Reads a file stored for a document, such as a PDF, answering on
     /// `reply`.
     Media { reply: Reply<Mmap>, media: Hash },
@@ -732,9 +727,8 @@ impl Store {
                 self.discard(doc)
             },
             Task::Pair(bond) => self.roomy(|store| store.bind(&bond)),
-            Task::Resume(reply) => reply.send(Ok(self.resume())),
             Task::Unpair => self.unpair(),
-            Task::Waiting(reply) => reply.send(Ok(self.owed().len())),
+            Task::Waiting(reply) => reply.send(Ok(self.pushes().len())),
             Task::Entry { doc, changes } => {
                 self.roomy(|store| store.change(doc, &changes))
             },
@@ -1670,6 +1664,7 @@ pub(crate) mod test {
     use crate::store::backup::Acked;
     use crate::store::backup::Kept;
     use crate::store::backup::Pulled;
+    use crate::store::backup::Trail;
     use crate::store::entries::Theirs;
     use crate::store::entries::merged;
 
@@ -2768,7 +2763,7 @@ pub(crate) mod test {
             store.refs(doc).is_ok(),
             "nor is it taken for damaged"
         );
-        assert_eq!(store.owed().len(), 0);
+        assert_eq!(store.pushes().len(), 0);
         assert_eq!(store.wanted().unwrap(), Vec::new());
         store.want(doc, true).unwrap();
         let wanted = store.wanted().unwrap();
@@ -2883,14 +2878,14 @@ pub(crate) mod test {
             changes: vec![Change::Fact(Fact::Title("Renamed".into()))],
             doc,
         });
-        assert_eq!(store.owed().len(), 1);
+        assert_eq!(store.pushes().len(), 1);
         let outbox = store.outbox(doc).unwrap().unwrap();
         let draft = store.draft(doc).unwrap().unwrap();
         let card: Card = open(&draft.objects[0]).unwrap();
         assert_eq!(card.title, "Renamed");
         assert_eq!(outbox.hashes, Vec::new());
         acked(&mut store, doc);
-        assert_eq!(store.owed().len(), 0);
+        assert_eq!(store.pushes().len(), 0);
     }
 
     #[test]
@@ -3466,7 +3461,7 @@ pub(crate) mod test {
             (0, 1),
             "and not as kept"
         );
-        assert_eq!(store.owed(), [doc], "nor as backed up");
+        assert_eq!(store.pushes(), [doc], "nor as backed up");
         jam(&dir, false);
         fs::remove_file(store.dir(doc).join("journal")).unwrap();
         store.retry();

@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::env;
 use std::fs;
+use std::fs::Permissions;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Read;
@@ -25,6 +26,7 @@ use std::iter;
 use std::net::TcpListener;
 use std::net::TcpStream;
 use std::ops::Range;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -76,11 +78,13 @@ use crate::library::shelf::Shelf;
 use crate::os::random::fresh;
 use crate::ports::Loaded;
 use crate::ports::Ports;
+use crate::ports::Reach;
 use crate::ports::Report;
 use crate::store::docs::Minting;
 use crate::store::docs::Task;
 use crate::store::docs::test::taken;
 use crate::store::entries::Names;
+use crate::sync::Command;
 use crate::sync::Latest;
 use crate::sync::Mirror;
 use crate::sync::Pace;
@@ -344,10 +348,9 @@ impl Tablet {
 
     /// The same: all it said.
     fn pass(&self) -> Vec<Report> {
-        let mut first = self.mirror.resumed().unwrap();
         let _ = self
             .mirror
-            .pass(&mut first, &mut Pace::default());
+            .pass(Command::Sync, &mut Pace::default());
         self.heard.try_iter().collect()
     }
 
@@ -513,7 +516,7 @@ impl Tablet {
 
     /// The documents that have something the server has yet to take.
     fn owes(&self) -> Vec<DocID> {
-        made(&self.tasks, |store| Ok(store.owed())).unwrap()
+        made(&self.tasks, |store| Ok(store.pushes())).unwrap()
     }
 }
 
@@ -1349,9 +1352,8 @@ fn a_note_deleted_elsewhere_goes_once_it_is_closed() {
     assert_eq!(one.docs().len(), 1);
     one.title(pair.doc, "Renamed");
     one.shut(pair.doc);
-    let mut first = one.mirror.resumed().unwrap();
     one.mirror
-        .pass(&mut first, &mut Pace::default())
+        .pass(Command::Sync, &mut Pace::default())
         .unwrap();
     let gone = one
         .heard
@@ -1796,6 +1798,27 @@ fn a_version_of_the_settings_that_is_damaged_holds_back_no_other() {
 }
 
 #[test]
+fn settings_that_cannot_be_sent_are_never_told_as_synced() {
+    let pair = Pair::new();
+    let one = &pair.tablets[0];
+    one.set(5);
+    assert!(one.synced());
+    one.set(6);
+    let place = one.root.join("config");
+    fs::set_permissions(&place, Permissions::from_mode(0o000)).unwrap();
+    assert!(matches!(one.sync(), Some(Report::Stuck(None, _))));
+    one.write(pair.doc, b"second");
+    let _ = one
+        .mirror
+        .pass(Command::Look, &mut Pace::default());
+    let told: Vec<Report> = one.heard.try_iter().collect();
+    assert!(
+        matches!(told[..], [.., Report::Rested]),
+        "nor by a look"
+    );
+}
+
+#[test]
 fn a_sweep_during_a_push_takes_nothing_it_sends() {
     (0..16).for_each(|at| {
         let pair = Pair::new();
@@ -1840,6 +1863,54 @@ fn a_book_that_changes_elsewhere_while_open_has_its_new_count() {
     two.shut(doc);
     assert!(two.synced());
     assert_eq!(two.docs()[&doc].count, Some(4));
+}
+
+#[test]
+fn a_pass_that_failed_is_done_whole_whatever_is_asked_next() {
+    let Pair {
+        tablets,
+        doc,
+        _dir,
+        far,
+    } = Pair::new();
+    let [one, _two] = tablets;
+    one.sync();
+    let file = one.write(doc, b"unsent");
+    far.cut(|| Some(Cut::Asking));
+    let Tablet {
+        heard,
+        mirror,
+        tasks,
+        _end,
+        ..
+    } = one;
+    let sync = mirror.spawn();
+    let down = |told: &Report| matches!(told, Report::Link(Reach::Down));
+    assert!(
+        heard
+            .iter()
+            .any(|told| down(&told))
+    );
+    far.cut(|| None);
+    sync.send(Command::Look).unwrap();
+    let synced = |told: &Report| matches!(told, Report::Synced(..));
+    assert!(
+        heard
+            .iter()
+            .any(|told| synced(&told))
+    );
+    drop((sync, tasks));
+    let head = far
+        .latest(Line::Content(doc))
+        .unwrap()
+        .1;
+    let tree: Tree = open(
+        &far.service()
+            .get(head.tree)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(media(&tree.body), Some(file));
 }
 
 #[test]

@@ -883,7 +883,7 @@ impl Desk {
         let (asked, edit) = session::send(doc, id, head, seq + 1)?;
         let area = self.sheet.note.apply(&edit)?;
         self.sheet.save(ports);
-        ports.pose(asked.doc);
+        ports.snapshot();
         self.hear((asked.doc, asked.turn), None);
         self.kit.cut = self.asks;
         Some((cut.join(area), Class::Ui))
@@ -3681,7 +3681,7 @@ pub(crate) mod test {
             .stamp(doc, &Doc::new(Body::Canvas), 1)
             .unwrap();
         let sent: Vec<Command> = commands.try_iter().collect();
-        assert_eq!(sent, [Command::Push(doc)], "as a checkpoint is");
+        assert_eq!(sent, [Command::Sync], "as a checkpoint is");
     }
 
     #[test]

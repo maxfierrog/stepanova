@@ -100,6 +100,12 @@ impl Store {
         Ok(steps.unwrap_or_default())
     }
 
+    /// Whether the server has yet to take any of the versions.
+    pub(super) fn ahead(&self) -> Result<bool> {
+        let refs = self.config()?;
+        Ok(refs.is_some_and(|refs| refs.base != Some(refs.head)))
+    }
+
     /// What a push of the versions carries, or nothing if the server has
     /// them all. Where one of them does not read, those since follow the
     /// last the server took instead.

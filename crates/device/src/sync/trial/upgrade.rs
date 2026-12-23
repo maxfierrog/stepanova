@@ -358,10 +358,9 @@ fn inked(tablet: &Tablet, (doc, seq): (DocID, u64), note: &mut Doc) {
 
 /// Whether a pass of `tablet` brings the answer to a question.
 fn answered(tablet: &Tablet) -> bool {
-    let mut first = tablet.mirror.resumed().unwrap();
     let passed = tablet
         .mirror
-        .pass(&mut first, &mut Pace::default());
+        .pass(Command::Sync, &mut Pace::default());
     passed.unwrap();
     tablet
         .heard

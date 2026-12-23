@@ -492,7 +492,7 @@ impl Ports {
             seq,
             doc,
         });
-        self.back(Command::Push(doc));
+        self.back(Command::Sync);
     }
 
     /// Writes down that things are to be as `values` say, for the store to
@@ -521,29 +521,18 @@ impl Ports {
         });
         self.keep(Task::Entry { doc, changes });
         if shared {
-            self.back(Command::Push(doc));
+            self.back(Command::Sync);
         }
     }
 
-    /// Puts the question just sent from session `doc` to the agent: pushes
-    /// the session, then asks what the store lists, until the agent is
-    /// done with it.
-    pub(crate) fn pose(&self, doc: DocID) {
-        self.snapshot();
-        self.back(Command::Push(doc));
-        self.back(Command::Asks);
-    }
-
-    /// Backs up `docs` and takes in what changed on the server, now.
-    pub(crate) fn sync(&self, docs: Vec<DocID>) {
-        docs.into_iter()
-            .for_each(|doc| self.back(Command::Push(doc)));
-        self.back(Command::Pull);
+    /// Backs up what changed, and takes in what changed on the server, now.
+    pub(crate) fn sync(&self) {
+        self.back(Command::Sync);
     }
 
     /// Takes back what the store lists to take back.
     pub(crate) fn retract(&self) {
-        self.back(Command::Asks);
+        self.back(Command::Look);
     }
 
     /// How many documents have something the server has yet to take, if
@@ -568,14 +557,14 @@ impl Ports {
         cover: Option<Vec<u8>>,
     ) -> Option<()> {
         self.ask(|reply| Task::Unload { reply, cover, doc })
-            .inspect(|()| self.back(Command::Fetch))
+            .inspect(|()| self.back(Command::Look))
     }
 
     /// Has `doc`, whose content is on the server alone, come back once that
     /// is in reach, if `wanted`, or stay there.
     pub(crate) fn want(&self, doc: DocID, wanted: bool) {
         self.keep(Task::Want { doc, wanted });
-        self.back(Command::Fetch);
+        self.back(Command::Look);
     }
 
     /// The preview kept of `doc`, whose content is on the server alone.
@@ -589,7 +578,7 @@ impl Ports {
     /// Deletes `doc` for good.
     pub(crate) fn delete(&self, doc: DocID) {
         self.keep(Task::Delete { doc });
-        self.back(Command::Delete(doc));
+        self.back(Command::Sync);
     }
 
     /// Keeps `profile` as the device's.
@@ -598,15 +587,10 @@ impl Ports {
     }
 
     /// Makes a version of how the tablet is set, if it changed since the
-    /// latest, and backs it up, now.
+    /// latest, and backs it up with all else, now.
     pub(crate) fn snapshot(&self) {
         self.keep(Task::Snapshot);
-        self.back(Command::Config);
-    }
-
-    /// Backs up the versions of how the tablet is set.
-    pub(crate) fn configure(&self) {
-        self.back(Command::Config);
+        self.back(Command::Sync);
     }
 
     /// The versions of how the tablet was set that it holds, latest first.
@@ -765,12 +749,11 @@ impl Ports {
         });
     }
 
-    /// Backs up to the server `bond` names, if the device is paired with
-    /// it, through a sync thread in place of any before: `docs` are
-    /// pushed, and the feed read on from where it was.
-    pub(crate) fn connect(&mut self, bond: &Bond, docs: Vec<DocID>) {
+    /// Backs up to the server `bond` names, if the device is paired with it,
+    /// through a sync thread in place of any before.
+    pub(crate) fn connect(&mut self, bond: &Bond) {
         if let Some(backup) = &mut self.backup {
-            backup.start(bond, docs);
+            backup.start(bond);
         }
     }
 
@@ -782,9 +765,9 @@ impl Ports {
 
     /// Backs up to the server `bond` names from now on, as
     /// [`Ports::connect`] does, the store keeping that it does.
-    pub(crate) fn pair(&mut self, bond: &Bond, docs: Vec<DocID>) {
+    pub(crate) fn pair(&mut self, bond: &Bond) {
         self.keep(Task::Pair(bond.clone()));
-        self.connect(bond, docs);
+        self.connect(bond);
     }
 
     /// Stops backing up, the store forgetting the token the server gave.
@@ -817,7 +800,7 @@ impl Ports {
     fn read(&self, doc: DocID, opens: bool) -> Option<Loaded> {
         let loaded = self.ask(|reply| Task::Load { reply, opens, doc });
         if loaded.is_none() {
-            self.back(Command::Fetch);
+            self.back(Command::Look);
         }
         loaded
     }
@@ -878,7 +861,7 @@ impl Ports {
             seq,
             doc,
         })?;
-        self.back(Command::Push(doc));
+        self.back(Command::Sync);
         Some(head)
     }
 
@@ -894,7 +877,7 @@ impl Ports {
             reply,
             doc,
         })?;
-        self.back(Command::Push(doc));
+        self.back(Command::Sync);
         Some(mints)
     }
 
@@ -914,7 +897,7 @@ impl Ports {
             next,
             doc,
         })?;
-        self.back(Command::Push(doc));
+        self.back(Command::Sync);
         Some(())
     }
 

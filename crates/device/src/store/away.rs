@@ -94,7 +94,9 @@ impl Store {
         self.file(doc, &Meta { home, ..meta })
     }
 
-    /// The documents to come back from the server.
+    /// The documents to come back from the server. The links that stamp
+    /// them are told as far as the documents holding them can be read: one
+    /// that cannot be keeps no other from coming back.
     pub(super) fn wanted(&mut self) -> Result<Vec<Wanted>> {
         let docs: Vec<(DocID, Meta)> = self
             .catalog()
@@ -105,24 +107,26 @@ impl Store {
             return Ok(Vec::new());
         }
         let known = (&self.objects, &mut self.known);
-        let stamps = gc::stamped(&self.root, known, None)?;
-        docs.into_iter()
+        let stamps = gc::gleaned(&self.root, known)?;
+        Ok(docs
+            .into_iter()
             .map(|(doc, meta)| {
                 let mints = meta
                     .mints
                     .iter()
                     .map(|mint| mint.head);
-                let heads = mints
-                    .chain([self.refs(doc)?.head])
-                    .collect();
+                let latest = self
+                    .refs(doc)
+                    .map(|refs| refs.head);
+                let heads = mints.chain(latest).collect();
                 let stamps = stamps
                     .iter()
                     .filter(|(source, _)| *source == doc)
                     .map(|(_, head)| *head)
                     .collect();
-                Ok(Wanted { stamps, heads, doc })
+                Wanted { stamps, heads, doc }
             })
-            .collect()
+            .collect())
     }
 
     /// The documents whose content is on the server alone.

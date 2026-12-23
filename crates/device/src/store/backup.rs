@@ -31,6 +31,7 @@ use stepanova_core::wire::PROTOCOL;
 
 use std::collections::HashSet;
 use std::fs;
+use std::io;
 use std::io::ErrorKind;
 use std::iter;
 use std::path::PathBuf;
@@ -187,18 +188,21 @@ impl Store {
         }
     }
 
-    /// How many documents have something the server has yet to take.
-    pub(super) fn waiting(&self) -> usize {
+    /// The documents that have something the server has yet to take, those
+    /// whose refs do not read among them, as nothing says it has them.
+    pub(super) fn owed(&self) -> Vec<DocID> {
         self.catalog()
-            .iter()
+            .into_iter()
             .filter(|(doc, meta)| {
-                self.refs(*doc).is_ok_and(|refs| {
-                    let here = meta.home == Home::Device;
-                    let held = refs.base == Some(refs.head);
-                    (here || held) && owes(&refs, meta)
-                })
+                let here = meta.home == Home::Device;
+                self.refs(*doc)
+                    .map_or(here, |refs| {
+                        let held = refs.base == Some(refs.head);
+                        (here || held) && owes(&refs, meta)
+                    })
             })
-            .count()
+            .map(|(doc, _)| doc)
+            .collect()
     }
 
     /// Where backing up resumes: the sequence of the feed pulled up to,
@@ -238,7 +242,7 @@ impl Store {
             return Ok(None);
         }
         self.adopt(pulled.objects.clone())?;
-        if !self.dir(doc).join("meta").exists() {
+        if !self.exists(doc) {
             return self.restore(doc, pulled);
         }
         let meta = self.entry(doc)?;
@@ -328,31 +332,29 @@ impl Store {
 
     /// Records `server` as the server the device syncs with. If it is a
     /// new one, or went `back` to an earlier state, nothing counts as
-    /// acknowledged any more and the feed is read from the start: returns
-    /// every document to push again.
-    pub(super) fn serve(
-        &self,
-        server: DeviceID,
-        back: bool,
-    ) -> Result<Option<Vec<DocID>>> {
+    /// acknowledged any more and the feed is read from the start. Returns
+    /// whether that is so. A document whose refs hold nothing that reads is
+    /// passed over, as nothing in them counts as acknowledged either.
+    pub(super) fn serve(&self, server: DeviceID, back: bool) -> Result<bool> {
         let path = self.root.join(SERVED);
         let known = match fs::read(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => false,
             read => read? == server.bytes(),
         };
         if known && !back {
-            return Ok(None);
+            return Ok(false);
         }
-        let docs: Vec<DocID> = self
-            .catalog()
+        self.catalog()
             .into_iter()
             .map(|(doc, _)| doc)
-            .collect();
-        docs.iter()
-            .try_for_each(|doc| self.unsynced(*doc))?;
+            .filter(|doc| {
+                self.refs(*doc)
+                    .map_or_else(|e| e.is::<io::Error>(), |_| true)
+            })
+            .try_for_each(|doc| self.unsynced(doc))?;
         replace(&self.root.join(CURSOR), b"0")?;
         replace(&path, server.bytes())?;
-        Ok(Some(docs))
+        Ok(true)
     }
 
     /// Makes nothing of `doc` count as acknowledged by the server.
@@ -377,8 +379,12 @@ impl Store {
     /// latest and every unsent version's checkpoint, tree, and the files
     /// that tree names. Of a document whose content is on the server
     /// alone, only the entry. Nothing if the server has everything, or if
-    /// it is not known to hold that content, as after it changed.
+    /// it is not known to hold that content, as after it changed; nor if
+    /// there is no such document, as once it is deleted.
     pub(super) fn outbox(&self, doc: DocID) -> Result<Option<Outbox>> {
+        if !self.exists(doc) {
+            return Ok(None);
+        }
         let refs = self.refs(doc)?;
         let meta = self.entry(doc)?;
         let away = meta.home != Home::Device;

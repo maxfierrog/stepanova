@@ -208,11 +208,11 @@ pub(crate) enum Task {
     /// Lists `doc` as deleted on the server too: it is deleting no longer.
     Forget(DocID),
     /// Records that the server says it is `server`, answering on `reply`
-    /// with every document to push again if it is not the server the
-    /// device last synced with, or went `back` to an earlier state: then
-    /// nothing counts as acknowledged, and the feed is read from the start.
+    /// whether it is not the server the device last synced with, or went
+    /// `back` to an earlier state: then nothing counts as acknowledged, and
+    /// the feed is read from the start.
     Serve {
-        reply: Reply<Option<Vec<DocID>>>,
+        reply: Reply<bool>,
         server: DeviceID,
         back: bool,
     },
@@ -230,6 +230,8 @@ pub(crate) enum Task {
     /// Answers on the reply with how many documents have something the
     /// server has yet to take.
     Waiting(Reply<usize>),
+    /// Answers on the reply with those documents.
+    Owed(Reply<Vec<DocID>>),
     /// Answers on the reply with where backing up resumes: the sequence of
     /// the feed pulled up to, and the documents deleted that the server has
     /// yet to take as such.
@@ -661,7 +663,8 @@ impl Store {
             Task::Resume(reply) => reply.send(Ok(self.resume())),
             Task::Unpair => self.unpair(),
             Task::Pin(key) => self.pin(key),
-            Task::Waiting(reply) => reply.send(Ok(self.waiting())),
+            Task::Waiting(reply) => reply.send(Ok(self.owed().len())),
+            Task::Owed(reply) => reply.send(Ok(self.owed())),
             Task::Hold {
                 objects,
                 reply,
@@ -877,7 +880,7 @@ impl Store {
         refs: impl FnOnce(&Self) -> Result<Refs>,
     ) -> Result<()> {
         let dir = self.dir(doc);
-        if dir.join("meta").exists() {
+        if self.exists(doc) {
             bail!("Document {doc} already exists.");
         }
         if dir.exists() {
@@ -1085,6 +1088,12 @@ impl Store {
             &self.dir(doc).join(REFS),
             &sealed(refs)?,
         )?)
+    }
+
+    /// Whether there is a document `doc`: a folder without an entry is
+    /// none, but what a write cut short left of one.
+    pub(super) fn exists(&self, doc: DocID) -> bool {
+        self.dir(doc).join(META).exists()
     }
 
     /// The catalog entry of `doc`, as stored.
@@ -1477,6 +1486,13 @@ mod test {
             next: 1,
             doc,
         }
+    }
+
+    /// Empties object `hash` of `store`, as a worn disk might.
+    fn damage(store: &Store, hash: Hash) {
+        let path = store.objects.path(&hash);
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"").unwrap();
     }
 
     fn checkpoint(doc: DocID, live: &Doc, seq: u64) -> Task {
@@ -2209,7 +2225,7 @@ mod test {
             store.refs(doc).is_ok(),
             "nor is it taken for damaged"
         );
-        assert_eq!(store.waiting(), 0);
+        assert_eq!(store.owed().len(), 0);
         assert_eq!(store.wanted().unwrap(), Vec::new());
         store.want(doc, true).unwrap();
         let wanted = store.wanted().unwrap();
@@ -2278,12 +2294,12 @@ mod test {
             changes: vec![Change::Title("Renamed".into())],
             doc,
         });
-        assert_eq!(store.waiting(), 1);
+        assert_eq!(store.owed().len(), 1);
         let outbox = store.outbox(doc).unwrap().unwrap();
         assert_eq!(outbox.card.unwrap().0.title, "Renamed");
         assert_eq!(outbox.hashes, Vec::new());
         acked(&mut store, doc);
-        assert_eq!(store.waiting(), 0);
+        assert_eq!(store.owed().len(), 0);
     }
 
     #[test]
@@ -2404,9 +2420,19 @@ mod test {
                 .unwrap()
                 .is_some()
         );
+        let broken = fresh();
+        store.task(created(broken));
+        let worn = store.refs(broken).unwrap().head;
+        damage(&store, worn);
         store.want(book, true).unwrap();
         let wanted = store.wanted().unwrap();
-        assert_eq!(wanted[0].stamps, BTreeSet::from([head]));
+        assert_eq!(wanted[0].heads, BTreeSet::from([head]));
+        assert_eq!(
+            wanted[0].stamps,
+            BTreeSet::from([head]),
+            "a note that does not read hides no other's links"
+        );
+        store.delete(broken).unwrap();
         assert!(store.land(book, server).unwrap());
         store.tidy();
         assert!(store.objects.has(&Hash::of(file)));

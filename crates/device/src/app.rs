@@ -2508,6 +2508,7 @@ mod test {
 
     use std::fs;
     use std::fs::Permissions;
+    use std::hint::black_box;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc::channel;
     use std::thread;
@@ -4010,10 +4011,17 @@ mod test {
     /// The picker of a real store, which has a template, kept out of the
     /// library: "Weekly", a note with a stroke on lines printed in grey.
     fn offering() -> (Stocked, App, DocID) {
+        printed("0 0 600 100", "M0 40H600V60H0Z")
+    }
+
+    /// The same, a grey `path` printed again and again in place of the
+    /// lines, each time in a box of `size`.
+    fn printed(size: &str, path: &str) -> (Stocked, App, DocID) {
         let (dir, mut app) = stored();
-        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
-                   viewBox=\"0 0 600 100\"><path d=\"M0 40H600V60H0Z\" \
-                   fill=\"#808080\"/></svg>";
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{size}\">\
+             <path d=\"{path}\" fill=\"#808080\"/></svg>"
+        );
         let drawing = app.ports.put(svg.into()).unwrap();
         let backdrop = Backdrop {
             again: Again::Below,
@@ -4047,6 +4055,61 @@ mod test {
     fn pixel(app: &App, x: i32, y: i32) -> u32 {
         let area = Area::sized(x, y, 1, 1);
         app.strip(area, Class::Page).pixels[0] & 0xff_ffff
+    }
+
+    #[test]
+    #[ignore = "a measure, not a test: run it in a release build"]
+    fn how_long_a_frame_takes() {
+        let mean = |most: u32, act: &mut dyn FnMut()| {
+            let since = Instant::now();
+            (0..most).for_each(|_| act());
+            since.elapsed() / most
+        };
+        let measure = |name: &str, app: &App| {
+            let scene = app.view();
+            let seen = mean(200, &mut || {
+                black_box(app.view());
+            });
+            let told = mean(200, &mut || {
+                black_box(scene.diff(&app.scene));
+            });
+            let page = mean(10, &mut || {
+                black_box(app.strip(app.area(), Class::Page));
+            });
+            println!("{name}: scene {seen:?}, diff {told:?}, page {page:?}");
+        };
+        let dots: String = (0..40)
+            .map(|n| format!("M{} 7h1v1h-1z", 15 * n + 7))
+            .collect();
+        let rings: String = (0..400)
+            .map(|n| {
+                format!(
+                    "M{} {}q9 -20 18 0z",
+                    n % 20 * 30,
+                    n / 20 * 40 + 20
+                )
+            })
+            .collect();
+        [
+            ("dots", "0 0 600 15", &dots),
+            ("rings", "0 0 600 800", &rings),
+        ]
+        .into_iter()
+        .for_each(|(name, size, path)| {
+            let (_dir, mut app, template) = printed(size, path);
+            measure("picker", &app);
+            tap(&mut app, picker::Id::Template(template));
+            measure(name, &app);
+        });
+        let (_dir, mut app) = written();
+        measure("a note", &app);
+        app.go(View::Library);
+        measure("library", &app);
+        app.go(View::Settings);
+        measure("settings", &app);
+        app.step([]);
+        tap(&mut app, sidebar::Id::Group(Group::Agent));
+        measure("agent", &app);
     }
 
     #[test]

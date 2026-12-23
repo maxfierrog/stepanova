@@ -127,10 +127,6 @@ const NEAR: i32 = 6;
 const STILL: f64 = 14.0;
 const BOX: i32 = 24;
 
-/// How far the button sending a failed question again keeps from the
-/// right of its sheet.
-const AGAIN: i32 = 24;
-
 /// The height of the line saying a note cannot be saved, and how far down
 /// the screen it sits.
 const UNSAVED: (i32, i32) = (88, 32);
@@ -1810,11 +1806,11 @@ fn fitted(
     Place::new(num, STEPS, corner)
 }
 
-/// The button sending a failed question again, at the right of the sheet
-/// whose `bounds` are given, centred in its height.
+/// The button sending a failed question again, at the right of the text of
+/// the sheet that says why, whose `bounds` are given, centred in its height.
 fn again(scene: &mut Scene<Id>, (_, y0, x1, y1): (i32, i32, i32, i32)) {
     let label = "Try again";
-    let x = x1 - AGAIN - widget::breadth(label);
+    let x = x1 - widget::breadth(label);
     let y = (y0 + y1 - widget::BUTTON) / 2;
     let width = widget::button(scene, Id::Again, (x, y), label);
     scene.hole(Area::sized(x, y, width, widget::BUTTON));
@@ -3635,6 +3631,18 @@ pub(crate) mod test {
         };
         let shown = turns.failed(&desk.sheet.note.view());
         assert_eq!(shown.len(), 1, "and shown under it");
+        let text = shown[0];
+        desk.link(true);
+        let mut scene = Scene::new();
+        desk.view(&mut scene, SIZE);
+        let ends = |area: Area| area.bounds().unwrap().2;
+        let button = scene
+            .nodes()
+            .iter()
+            .filter(|node| node.id == Id::Again)
+            .map(|node| node.area)
+            .fold(Area::default(), Area::join);
+        assert_eq!(ends(button), ends(text), "in line with the text");
     }
 
     /// Answers every stamp and fork `tasks` asks for, with version "v":

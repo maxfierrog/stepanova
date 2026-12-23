@@ -440,9 +440,14 @@ impl Keeper {
         if toll.asked == 1 {
             fs::remove_file(&self.pass.told)?;
         }
-        let over = toll.asked > limits.turns + SPARE
-            || toll.spent.micros > 2 * limits.micros;
-        ensure!(!over, "The question has used all it may.");
+        ensure!(
+            toll.spent.micros <= 2 * limits.micros,
+            "The question reached the limit of what it may cost."
+        );
+        ensure!(
+            toll.asked <= limits.turns + SPARE,
+            "The question reached the limit of its steps."
+        );
         let time = part(self.since.elapsed(), limits.time);
         let money = 100 * toll.spent.micros / limits.micros.max(1);
         let near = time.max(money) >= NEAR || day >= DAYS;

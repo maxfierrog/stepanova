@@ -34,6 +34,9 @@ use stepanova_core::shelves::Shelves;
 use stepanova_core::shelves::Split;
 
 use crate::shelf::clipped;
+use crate::tools::Kind;
+use crate::tools::fits;
+use crate::tools::flag;
 use crate::tools::meant;
 use crate::tools::said;
 use crate::tools::word;
@@ -61,6 +64,21 @@ const ORDERS: [(&str, Order); 3] = [
 ];
 /// The ways a part is divided, and whether that puts one below the other.
 const WAYS: [(&str, bool); 2] = [("columns", false), ("rows", true)];
+/// What a page, a part of one and a section say, and what is said of the
+/// panels of a kind of document or of a preset.
+const SAYS: [Kind; 9] = [
+    ("pages", &[]),
+    ("preset", &["panels"]),
+    ("panels_of", &["panels"]),
+    ("upright", &["sideways"]),
+    ("sideways", &["upright"]),
+    ("columns", &["share"]),
+    ("rows", &["share"]),
+    ("show", &["title", "sort", "list"]),
+    ("tag", &["title", "sort", "list"]),
+];
+/// What a panel says.
+const PANEL: [Kind; 1] = [("edge", &["items"])];
 
 /* IMPLEMENTATIONS */
 
@@ -68,6 +86,7 @@ const WAYS: [(&str, bool); 2] = [("columns", false), ("rows", true)];
 /// of a kind of document, or of a preset: the part that is of, or none if
 /// they ask nothing of these.
 pub(crate) fn set(profile: &mut Profile, args: &Value) -> Result<Option<Part>> {
+    fits(args, &SAYS)?;
     let piece = if let Some(pages) = args.get("pages") {
         Piece::Pages(divided(pages)?)
     } else if let Some(name) = said(args, "preset") {
@@ -156,6 +175,7 @@ fn divided(given: &Value) -> Result<Vec<Page>> {
 /// The page `given` describes: divided one way for both ways the screen can
 /// be held, or for each its own.
 fn page_of(given: &Value) -> Result<Page> {
+    fits(given, &SAYS)?;
     let wide = (SCREEN.1, SCREEN.0);
     let way = |name: &str, size| {
         given
@@ -187,6 +207,7 @@ fn roomy(given: &Value, size: (i32, i32)) -> Result<Shelves> {
 }
 
 fn part(given: &Value) -> Result<Shelves> {
+    fits(given, &SAYS)?;
     let way = WAYS
         .into_iter()
         .find_map(|(name, below)| Some((given.get(name)?, below)));
@@ -251,7 +272,7 @@ fn section(given: &Value) -> Result<Section> {
     let title = said(given, "title").unwrap_or(filter.title());
     Ok(Section {
         title: clipped(title, NAME),
-        rows: given["list"] == true,
+        rows: flag(given, "list") == Some(true),
         filter,
         order,
     })
@@ -353,6 +374,7 @@ fn arranged(
 
 /// The panel `given`, as far along its edge as the one `before` there.
 fn panel(given: &Value, before: &[Docked]) -> Result<Docked> {
+    fits(given, &PANEL)?;
     let edge = EDGES
         .iter()
         .position(|edge| given["edge"] == *edge)
@@ -412,6 +434,7 @@ fn suited(item: &Listed) -> String {
 mod test {
     use super::*;
 
+    use crate::tools::test::spells;
     use crate::tools::test::tells;
 
     #[test]
@@ -419,6 +442,7 @@ mod test {
         assert!(tells("bubble", &KINDS));
         assert!(tells("bubble", &ORDERS));
         assert!(tells("bubble", &WAYS));
+        assert!(spells("bubble", &SAYS) && spells("bubble", &PANEL));
     }
 
     /// `profile` once it says `args`, or why it does not.

@@ -210,9 +210,8 @@ impl Service {
     /// has it.
     fn agenda(&self, device: DeviceID, head: Hash) -> Result<Agenda> {
         let profile: Profile = self.says(head)?;
-        let named = Some(&profile.zone).filter(|zone| zoned(zone));
-        let zone = match named {
-            Some(zone) => TimeZone::from_posix_tz(zone)?,
+        let zone = match zoned(&profile.zone) {
+            Some(zone) => TimeZone::from_posix_tz(&zone)?,
             None => TimeZone::local().unwrap_or_else(|_| TimeZone::utc()),
         };
         let routines = profile

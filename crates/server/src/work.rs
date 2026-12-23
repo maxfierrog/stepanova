@@ -16,6 +16,7 @@ use stepanova_core::meta::Card;
 use stepanova_core::meta::Work;
 
 use crate::shelf::clipped;
+use crate::tools::flag;
 use crate::tools::said;
 
 /* CONSTANTS */
@@ -43,6 +44,24 @@ const SAYS: [(&str, Said); 8] = [
     ("id", Fact::Id),
 ];
 
+/// All that may be said of documents, and whether a tag is put on them or
+/// taken off.
+pub(crate) const TAKES: [&str; 13] = [
+    "publisher",
+    "language",
+    "edition",
+    "authors",
+    "hidden",
+    "locked",
+    "source",
+    "title",
+    "about",
+    "date",
+    "tag",
+    "id",
+    "to",
+];
+
 /* TYPE ALIASES */
 
 /// Makes what is said of a document of a few words.
@@ -52,10 +71,7 @@ type Said = fn(String) -> Fact;
 
 /// What `args` say of a document, each in a fact.
 pub(crate) fn facts(args: &Value) -> Vec<Fact> {
-    let flag = |name: &str| {
-        args.get(name)
-            .and_then(Value::as_bool)
-    };
+    let has = flag(args, "to").unwrap_or(true);
     let texts = SAYS
         .iter()
         .filter_map(|(name, fact)| {
@@ -64,22 +80,19 @@ pub(crate) fn facts(args: &Value) -> Vec<Fact> {
             Some(fact(clipped(text, most)))
         });
     let tags = each(&args["tags"]);
-    let tag = said(args, "tag").map(|tag| {
-        let has = flag("to").unwrap_or(true);
-        Fact::Tag(clipped(tag, SHORT), has)
-    });
+    let tag = said(args, "tag").map(|tag| clipped(tag, SHORT));
+    let authors = args
+        .get("authors")
+        .filter(|given| given.is_array() || given.is_string());
     texts
-        .chain(
-            args.get("authors")
-                .map(|given| Fact::Authors(each(given))),
-        )
+        .chain(authors.map(|given| Fact::Authors(each(given))))
         .chain(
             tags.into_iter()
-                .map(|tag| Fact::Tag(tag, true)),
+                .chain(tag)
+                .map(|tag| Fact::Tag(tag, has)),
         )
-        .chain(tag)
-        .chain(flag("hidden").map(Fact::Hidden))
-        .chain(flag("locked").map(Fact::Locked))
+        .chain(flag(args, "hidden").map(Fact::Hidden))
+        .chain(flag(args, "locked").map(Fact::Locked))
         .collect()
 }
 
@@ -204,6 +217,7 @@ mod test {
     use stepanova_core::meta::Meta;
     use stepanova_core::version::Stamp;
 
+    use crate::tools::test::spells;
     use crate::tools::test::tells;
 
     /// `work`, once it says what `args` do.
@@ -217,6 +231,12 @@ mod test {
     #[test]
     fn the_agent_is_told_all_it_may_say_of_a_document() {
         assert!(tells("bubble", &SAYS));
+        assert!(spells(
+            "bubble",
+            &[("doc", &TAKES), ("docs", &TAKES)]
+        ));
+        let known = |(word, _): &(&str, Said)| TAKES.contains(word);
+        assert!(SAYS.iter().all(known));
     }
 
     #[test]

@@ -30,6 +30,7 @@ use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
 use rustix::fs::OFlags;
+use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 use stepanova_core::VERSION;
@@ -102,6 +103,12 @@ const AREA: &str = "Give the area as [left, top, right, bottom], in points, \
 const BUBBLES: [&str; 3] = ["bubble", "draw", "settings"];
 /// The JSON-RPC code of a method unknown.
 const UNKNOWN: i64 = -32_601;
+
+/* TYPE ALIASES */
+
+/// A kind of thing the agent writes: the word that says it is one, and those
+/// that go with it.
+pub(crate) type Kind = (&'static str, &'static [&'static str]);
 
 /* API STRUCTURES */
 
@@ -726,10 +733,50 @@ fn extra(name: &str, args: &Value) -> Option<String> {
         .keys()
         .map(String::as_str)
         .collect();
+    let takes = only(&takes);
     Some(format!(
-        "Nothing was done: {name} takes no {other}, only {}.",
-        takes.join(", ")
+        "Nothing was done: {name} takes no {other}, {takes}."
     ))
+}
+
+/// Fails if `given`, a thing of the first of `kinds` whose word it says,
+/// says something else than what goes with that: passed over, that would
+/// seem to have been heeded.
+pub(crate) fn fits(given: &Value, kinds: &[Kind]) -> Result<()> {
+    let said = kinds
+        .iter()
+        .find(|(kind, _)| given.get(kind).is_some());
+    let Some((kind, takes)) = said else {
+        return Ok(());
+    };
+    let other = given
+        .as_object()
+        .into_iter()
+        .flat_map(Map::keys)
+        .find(|word| word != kind && !takes.contains(&word.as_str()));
+    match other {
+        Some(other) => bail!(
+            "{other:?} does not go with {kind:?}, {}.",
+            only(takes)
+        ),
+        None => Ok(()),
+    }
+}
+
+/// That there is nothing but `words`.
+fn only(words: &[&str]) -> String {
+    match words {
+        [] => "nor does anything".into(),
+        words => format!("only {}", words.join(", ")),
+    }
+}
+
+/// Whether `args` say that `name` is so, or is not, if they say either.
+pub(crate) fn flag(args: &Value, name: &str) -> Option<bool> {
+    let given = &args[name];
+    given
+        .as_bool()
+        .or_else(|| given.as_str()?.trim().parse().ok())
 }
 
 /// The text `args` give as `name`, unless it is blank.
@@ -1092,11 +1139,21 @@ pub(crate) mod test {
             .find(|tool| tool["name"] == name);
         let told = tool.unwrap().to_string();
         let told: Vec<&str> = told
-            .split(|c: char| !c.is_alphanumeric())
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
             .collect();
         words
             .iter()
             .all(|(word, _)| told.contains(word))
+    }
+
+    /// As [`tells`], with all that goes with each of `kinds`.
+    pub(crate) fn spells(name: &str, kinds: &[Kind]) -> bool {
+        let with: Vec<(&str, ())> = kinds
+            .iter()
+            .flat_map(|(_, takes)| takes.iter())
+            .map(|word| (*word, ()))
+            .collect();
+        tells(name, kinds) && tells(name, &with)
     }
 
     #[test]

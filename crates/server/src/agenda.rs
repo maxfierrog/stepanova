@@ -23,8 +23,9 @@ use stepanova_core::routine::WORK;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Tier;
 
-use crate::shelf::clipped;
-use crate::tools::identified;
+use crate::tools::Kind;
+use crate::tools::fits;
+use crate::tools::flag;
 use crate::tools::said;
 
 /* CONSTANTS */
@@ -34,6 +35,13 @@ use crate::tools::said;
 const JOBS: usize = 20;
 const TITLE: usize = 60;
 const WORDS: usize = 4_000;
+/// What is said of a job.
+const SAYS: [Kind; 1] = [(
+    "job",
+    &[
+        "remove", "effort", "title", "words", "times", "model", "days", "on",
+    ],
+)];
 
 /* IMPLEMENTATIONS */
 
@@ -45,13 +53,14 @@ pub(crate) fn set(
     (title, args): (&str, &Value),
     asker: (DeviceID, DocID),
 ) -> Result<Piece> {
+    fits(args, &SAYS)?;
     let known = profile
         .routines
         .iter()
         .find(|routine| {
             routine.title.to_lowercase() == title.trim().to_lowercase()
         });
-    if args["remove"] == true {
+    if flag(args, "remove") == Some(true) {
         let id = known
             .map(|routine| routine.id)
             .with_context(|| format!("There is no job {title:?}."))?;
@@ -111,7 +120,7 @@ fn fresh(
         id: profile
             .vacant()
             .context("There are as many jobs as there may be.")?,
-        title: clipped(title.trim(), TITLE),
+        title: title.trim().to_owned(),
         params: profile.settings.asks,
         words: String::new(),
         times: Vec::new(),
@@ -127,9 +136,6 @@ fn altered(
     args: &Value,
     (device, _): (DeviceID, DocID),
 ) -> Result<Routine> {
-    let words = |name: &str, most| {
-        said(args, name).map(|words| clipped(words.trim(), most))
-    };
     let named = |name: &str| said(args, name);
     let tier = named("model")
         .map(|to| {
@@ -151,8 +157,8 @@ fn altered(
     params.tier = tier.unwrap_or(params.tier);
     params.effort = effort.unwrap_or(params.effort);
     let routine = Routine {
-        title: words("title", TITLE).unwrap_or(routine.title),
-        words: words("words", WORDS).unwrap_or(routine.words),
+        title: named("title").map_or(routine.title, str::to_owned),
+        words: named("words").map_or(routine.words, str::to_owned),
         days: match args.get("days") {
             Some(given) => days(given)?,
             None => routine.days,
@@ -161,20 +167,26 @@ fn altered(
             Some(given) => times(given)?,
             None => routine.times,
         },
-        session: match named("session") {
-            Some(session) => identified(session)?,
-            None => routine.session,
-        },
-        on: match args["on"].as_bool() {
+        on: match flag(args, "on") {
             Some(on) => on.then_some(device),
             None => routine.on,
         },
-        id: routine.id,
         params,
+        ..routine
     };
     if routine.words.is_empty() {
         bail!("needs words, what you are to be asked each time.");
     }
+    [
+        ("title", &routine.title, TITLE),
+        ("words", &routine.words, WORDS),
+    ]
+    .into_iter()
+    .map(|(name, text, most)| (name, text.chars().count(), most))
+    .find(|(_, long, most)| long > most)
+    .map_or(Ok(()), |(name, long, most)| {
+        bail!("has {name} of {long} characters, and {most} is the most.")
+    })?;
     if routine.times.is_empty() {
         bail!("needs times, such as [\"07:00\"].");
     }
@@ -245,4 +257,49 @@ fn times(given: &Value) -> Result<Vec<u16>> {
     times.sort_unstable();
     times.dedup();
     Ok(times)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use serde_json::json;
+
+    use crate::tools::test::spells;
+
+    const ASKER: (DeviceID, DocID) =
+        (DeviceID::new([1; 16]), DocID::new([2; 16]));
+
+    #[test]
+    fn the_agent_is_told_every_word_a_job_is_made_of() {
+        assert!(spells("bubble", &SAYS));
+    }
+
+    #[test]
+    fn a_job_is_as_it_is_written_or_not_at_all() {
+        let made = |more: Value| {
+            let mut args = json!({ "times": ["07:00"], "words": "New?" });
+            let with = more.as_object().unwrap().clone();
+            args.as_object_mut()
+                .unwrap()
+                .extend(with);
+            args["job"] = "Rivers".into();
+            let profile = Profile::default();
+            set(&profile, ("Rivers", &args), ASKER)
+        };
+        let off = made(json!({ "on": "false" })).unwrap();
+        let Piece::Routine(_, Some(off)) = off else {
+            panic!("a job: {off:?}");
+        };
+        assert_eq!(off.on, None, "in words too");
+        let why = |more| format!("{:#}", made(more).unwrap_err());
+        let other = why(json!({ "day": ["Friday"] }));
+        assert!(
+            other.contains("\"day\" does not go with"),
+            "{other}"
+        );
+        let long = why(json!({ "words": "я".repeat(WORDS + 1) }));
+        assert!(long.contains("4001 characters"), "{long}");
+        assert!(made(json!({ "words": "я".repeat(WORDS) })).is_ok());
+    }
 }

@@ -12,12 +12,14 @@ use std::io;
 use anyhow::Result;
 use stepanova_core::codec::open;
 use stepanova_core::hash::DocID;
+use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Synced;
 use stepanova_core::version::Head;
 use stepanova_core::version::Refs;
 
 use crate::import::Facts;
+use crate::os::clock::stamp;
 use crate::os::log::say;
 use crate::store::backup::UNTITLED;
 use crate::store::docs::META;
@@ -72,7 +74,8 @@ impl Store {
     /// Puts right the folder of `doc`. Without an entry, it is what a
     /// deletion left, if the server had all it holds or it holds nothing,
     /// and is removed. Otherwise it was cut off before that was written; or,
-    /// where the entry does not read, damaged: it is described anew.
+    /// where the entry does not read, damaged: it is described anew. A copy
+    /// is kept of a damaged entry, which stays until there is another.
     fn whole_again(&mut self, doc: DocID) -> Result<()> {
         let dir = self.dir(doc);
         let entry = stored::<Meta>(&dir.join(META));
@@ -85,10 +88,15 @@ impl Store {
             (Err(e), Some(refs)) => {
                 say!("store: the entry of {doc}: {e:#}");
                 let path = dir.join(META);
-                fs::rename(&path, path.with_extension("old"))?;
+                if let Err(e) = fs::copy(&path, path.with_extension("old")) {
+                    say!("store: it is not kept: {e}");
+                }
                 self.redescribe(doc, &refs)
             },
-            (Ok(_), Some(refs)) if refs.base.is_none() => {
+            (Ok(_), Some(refs))
+                if refs.base != Some(refs.head)
+                    || Journal::left(&dir.join("journal")) =>
+            {
                 self.redescribe(doc, &refs)
             },
             (Err(e), None) => Err(e),
@@ -96,20 +104,33 @@ impl Store {
         }
     }
 
-    /// Files an entry of `doc`, at `refs`, made of what it holds. What the
-    /// server has of it goes over that, for which its news is read from the
-    /// start.
+    /// Files an entry of `doc`, at `refs`, made of what it holds, if that
+    /// reads or the server had some of it. What the server has of it goes
+    /// over that, for which its news is read from the start.
     fn redescribe(&mut self, doc: DocID, refs: &Refs) -> Result<()> {
-        let content = self.version(refs.head)?;
-        let head: Head = open(&self.objects.read(&refs.head)?)?;
-        let blank = Meta::new(UNTITLED.into(), head.time);
+        let content = match self.version(refs.head) {
+            Err(e) if refs.base.is_none() => return Err(e),
+            content => content.ok(),
+        };
+        let head = self.objects.read(&refs.head).ok();
+        let head: Option<Head> = head.and_then(|bytes| open(&bytes).ok());
+        let time = head.map_or_else(stamp, |head| head.time);
+        let blank = Meta::new(UNTITLED.into(), time);
         let synced = refs.base.map(|_| Synced {
             card: blank.card(),
             head: None,
             mints: 0,
         });
         let meta = Meta { synced, ..blank };
-        self.file(doc, &described(meta, &content, Facts::default()))?;
+        let meta = match &content {
+            Some(content) => described(meta, content, Facts::default()),
+            None if refs.base == Some(refs.head) => Meta {
+                home: Home::Server,
+                ..meta
+            },
+            None => meta,
+        };
+        self.roomy(|store| store.file(doc, &meta))?;
         self.reread()
     }
 }

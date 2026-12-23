@@ -372,7 +372,8 @@ impl Db {
     }
 
     /// The state of the job under `ticket`, if there is one, and the
-    /// session it was asked from.
+    /// session it was asked from. One that does not read, left by another
+    /// build, counts as running, and so is asked anew.
     pub fn job(&self, ticket: &Hash) -> Result<Option<(JobState, DocID)>> {
         let row = self.sql.query_row(
             "SELECT state, session FROM jobs WHERE ticket = ?1",
@@ -380,7 +381,10 @@ impl Db {
             |row| Ok((row.get::<_, Vec<u8>>(0)?, DocID::new(row.get(1)?))),
         );
         row.optional()?
-            .map(|(state, session)| Ok((whole(&state)?, session)))
+            .map(|(state, session)| {
+                let state = whole(&state).unwrap_or(JobState::Running);
+                Ok((state, session))
+            })
             .transpose()
     }
 

@@ -6,7 +6,9 @@
 //! person to make. What is not here it cannot change: the passcode, pairing,
 //! the network, the front light, and what may be spent.
 
+use std::fs;
 use std::path::Path;
+use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -19,6 +21,7 @@ use stepanova_core::profile::Profile;
 
 use crate::agenda;
 use crate::layout;
+use crate::tools::fits;
 use crate::tools::said;
 
 /* CONSTANTS */
@@ -62,6 +65,7 @@ pub(crate) fn set(
     let Some(name) = args["setting"].as_str() else {
         return layout::set(profile, args);
     };
+    fits(args, &[("setting", &["to"])])?;
     let (part, _) = ALL
         .into_iter()
         .find(|(part, _)| {
@@ -125,7 +129,7 @@ fn read(part: Part, to: &str) -> Option<Piece> {
     let automatic = to.eq_ignore_ascii_case("automatic");
     match part {
         Part::Zone if automatic => Some(Piece::Zone(None)),
-        Part::Zone => zoned(to).then(|| Piece::Zone(Some(to.into()))),
+        Part::Zone => zoned(to).map(|zone| Piece::Zone(Some(zone))),
         part => part
             .choices()
             .into_iter()
@@ -137,15 +141,26 @@ fn read(part: Part, to: &str) -> Option<Piece> {
     }
 }
 
-/// Whether there is a time zone named `name`, as far as this computer knows.
-pub(crate) fn zoned(name: &str) -> bool {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/_+-".contains(c);
-    let named =
-        name.contains('/') && !name.starts_with('/') && name.chars().all(plain);
-    named
+/// The time zone called `name`, as this computer spells it, if it knows one:
+/// in any case, and with spaces between words, as Settings shows it.
+pub(crate) fn zoned(name: &str) -> Option<String> {
+    let zone = name
+        .split('/')
+        .map(|part| part.trim().replace(' ', "_"))
+        .try_fold(PathBuf::new(), |at, part| {
+            let known = fs::read_dir(Path::new(ZONES).join(&at)).ok()?;
+            let part = known
+                .filter_map(|entry| Some(entry.ok()?.file_name()))
+                .find(|known| known.eq_ignore_ascii_case(&part))?;
+            Some(at.join(part))
+        })?;
+    let there = zone.components().count() > 1
         && Path::new(ZONES)
-            .join(name)
-            .is_file()
+            .join(&zone)
+            .is_file();
+    there
+        .then(|| zone.to_str().map(str::to_owned))
+        .flatten()
 }
 
 #[cfg(test)]
@@ -166,6 +181,7 @@ mod test {
                     .map(move |to| (part, to))
             })
             .filter(|(_, to)| to != "and so on")
+            .chain([(Part::Zone, "America/New York".to_owned())])
             .for_each(|(part, to)| {
                 let mut profile = Profile::default();
                 let args = json!({ "setting": part.name(), "to": to });
@@ -201,6 +217,12 @@ mod test {
         assert_eq!(
             profile.settings.idle, 60,
             "in any case of letters"
+        );
+        let zone = zoned("america/argentina/buenos aires");
+        assert_eq!(
+            zone.as_deref(),
+            Some("America/Argentina/Buenos_Aires"),
+            "as the tablet spells it"
         );
     }
 }

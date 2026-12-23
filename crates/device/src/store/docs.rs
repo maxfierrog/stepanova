@@ -1756,6 +1756,30 @@ pub(crate) mod test {
         Body::Pdf(Pdf { media, arrange })
     }
 
+    /// A store with a note the server has some of: a stroke of it is in a
+    /// checkpoint since, and another in its journal. Holds the store, the
+    /// note, and what it holds.
+    fn owing() -> (TempDir, Store, DocID, Doc) {
+        let (dir, mut store, doc) = noted();
+        let mut live = Doc::new(Body::Canvas);
+        [40, 140, 240]
+            .into_iter()
+            .zip(1..)
+            .for_each(|(y, seq)| {
+                let edit = wrote(&mut live, y);
+                store.task(Task::Journal { edit, doc, seq });
+                if seq < 3 {
+                    store.task(checkpoint(doc, &live, seq));
+                }
+                if seq == 1 {
+                    acked(&mut store, doc);
+                }
+            });
+        let refs = store.refs(doc).unwrap();
+        assert!(refs.base.is_some() && refs.base != Some(refs.head));
+        (dir, store, doc, live)
+    }
+
     /// What makes `doc`, a blank note.
     fn created(doc: DocID) -> Task {
         Task::Create {
@@ -3926,5 +3950,51 @@ pub(crate) mod test {
         assert!(Store::open(dir.path()).is_err());
         drop(first);
         assert!(Store::open(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn a_document_left_without_an_entry_is_kept_with_what_was_never_sent() {
+        let (dir, store, doc, live) = owing();
+        fs::remove_file(store.dir(doc).join(META)).unwrap();
+        drop(store);
+        let mut store = Store::open(dir.path()).unwrap();
+        assert_eq!(listed(&store, doc).title, "Untitled");
+        assert_eq!(store.load(doc).unwrap().doc.tree(), live.tree());
+    }
+
+    #[test]
+    fn a_document_with_nothing_that_reads_is_left_as_it_is() {
+        let (dir, store, doc, _) = owing();
+        let folder = store.dir(doc);
+        damage(&store, store.refs(doc).unwrap().head);
+        drop(store);
+        fs::write(folder.join(META), b"damaged").unwrap();
+        (0..2).for_each(|_| drop(Store::open(dir.path()).unwrap()));
+        assert!(folder.join("journal").exists(), "never sent");
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(listed(&store, doc).home, Home::Device);
+    }
+
+    #[test]
+    fn an_unloaded_document_whose_entry_is_damaged_stays_on_the_server() {
+        let (dir, mut store, doc) = noted();
+        store.task(Task::Pair(bond()));
+        acked(&mut store, doc);
+        store
+            .read(NewsID::new([5; 16]))
+            .unwrap();
+        parted(&mut store, doc);
+        store.tidy();
+        let entry = store.dir(doc).join(META);
+        drop(store);
+        fs::write(&entry, b"damaged").unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(listed(&store, doc).home, Home::Server);
+        assert!(
+            store.trail().read.is_none(),
+            "its entry comes again"
+        );
+        let old = fs::read(entry.with_extension("old")).unwrap();
+        assert_eq!(old, b"damaged", "to look into");
     }
 }

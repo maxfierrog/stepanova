@@ -90,9 +90,10 @@ address: it sends only what the copy lacks.
 
 ## Back it up
 
-The tablet holds your notes too, but a second copy costs little. Copy the
-folder while the server is stopped, so that no file is caught half written;
-the tablet waits, and sends what it could not once the server is back:
+The server may hold the only copy of what you unloaded from the tablet, so
+keep a second one. Copy the folder while the server is stopped, so that no
+file is caught half written; the tablet waits, and sends what it could not
+once the server is back:
 
 ```sh
 sudo systemctl stop stepanova
@@ -101,7 +102,9 @@ sudo systemctl start stepanova
 ```
 
 Keep the copy elsewhere, and as private as the notes: it holds the server's
-key.
+key. If you go back to a copy, import nothing into it until each tablet has
+synced: a tablet sees that the server went back by its having less than
+before, and then sends what is missing.
 
 ## What answers questions
 

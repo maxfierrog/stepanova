@@ -40,8 +40,10 @@ Cross-compilation, the emulator, and deploying to a device are covered in
    Tablet → Software → Advanced*). **This factory-resets it**: sync your
    documents first. The root password is then under *Help → About →
    Copyrights and Licenses*.
-2. Start the server on your computer, its library in a folder you back up,
-   on the USB link's address. With `ANTHROPIC_API_KEY` set, AI sessions are
+2. Start the server on your computer, on the USB link's address. Keep its
+   library out of folders that are synced or backed up while it runs, as
+   that copies files half written; [`docs/hosting.md`](docs/hosting.md)
+   says how to back it up. With `ANTHROPIC_API_KEY` set, AI sessions are
    answered, by Claude Code in a sandbox if it is installed (on macOS; see
    [`docs/hosting.md`](docs/hosting.md)); `--daily-tokens` caps what they
    spend in a day:

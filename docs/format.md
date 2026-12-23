@@ -164,8 +164,8 @@ Defined tags:
 | `Profile` | 32  | `ANSWERS`| one raw byte                       |
 | `Profile` | 34  | `KNOWS`  | `u16`, little-endian               |
 
-`Body`, `Edit`, `Head`, `Card`, `Link`, `Path`, `Portal`, `Buffer`,
-`Message` and `Hello` end with a map that has no defined tags.
+`Body`, `Edit`, `Head`, `Card`, `Path`, `Portal`, `Buffer`, `Message` and
+`Hello` end with a map that has no defined tags.
 
 ## Envelope
 
@@ -921,7 +921,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `LOCK`                         | empty; locked while the store is open    |
 | `device`                       | `raw 16`: the `DeviceID`                 |
 | `objects/<xx>/<hash>`          | an object, read-only (mode 0444)         |
-| `objects/tmp/<hash>.<n>`       | an object being written                  |
+| `objects/tmp/<hash>.<p>.<n>`   | an object being written                  |
 | `docs/<doc>/refs`              | sealed `Refs`                            |
 | `docs/<doc>/meta`              | sealed `Meta`                            |
 | `docs/<doc>/journal/<seq>`     | a journal segment                        |
@@ -960,9 +960,9 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   `https://10.11.99.2:7830` (`http://` only for a server typed so); the
   token it gave when the device was paired (Settings, Server), sent with
   every request, empty once unpaired, the address kept; and the hex
-  fingerprint (BLAKE3) of the certificate the server is trusted by, empty
-  until it first shows one, and again after each pairing. A sync thread
-  runs only while there is a token.
+  fingerprint (BLAKE3) of the certificate the server is trusted by: the one
+  it proved the code with as it was paired, or else, empty until then, the
+  first it shows. A sync thread runs only while there is a token.
 - `passcode` is two lines of 64 hex digits: a random salt, and the secret
   `core::pairing::Secret` makes of the four digits with the salt in the
   place of a certificate's fingerprint. There is none until one is set. A
@@ -997,16 +997,15 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 ### Writes
 
 `FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `cursor`,
-`served`, `deleting`, `asking`, `cancelling`, `coverless`, `suspect` and
-`cover` are replaced whole: written to `<name>.tmp`,
-synced, renamed over the file, and the directory synced. The app writes
-`covering` in place and deletes it when done.
+`bond`, `passcode`, `served`, `deleting`, `asking`, `cancelling`,
+`coverless`, `suspect` and `cover` are replaced whole: written to
+`<name>.tmp`, synced, renamed over the file, and the directory synced. The
+app writes `covering` in place and deletes it when done.
 
-An object is written to `objects/tmp/<hash>.<n>`, `<n>` counting the
-process's writes, so that threads writing at once never share a file;
-synced, made read-only,
-renamed into its shard, and the shard synced. `objects/tmp/` is emptied
-when the store opens.
+An object is written to `objects/tmp/<hash>.<p>.<n>`, `<p>` the process and
+`<n>` counting its writes, so that no two writes at once share a file;
+synced, made read-only, renamed into its shard, and the shard synced.
+`objects/tmp/` is emptied when the store opens.
 
 The store writes a sealed value only after the sealed bytes open again.
 
@@ -1601,11 +1600,8 @@ Any error is `Refused`, `Later`, with its message.
   that each sample encodes to its pinned hex and hash, and that each
   pinned vector opens and seals back to the same bytes.
 
-The pinned samples: note tree, pdf tree, insert, remove, batch, meta,
-profile, head, refs, versioned meta, printed meta, placed tree, portal
-tree, linked meta, raster tree, buffer, based refs, synced meta.
-
-Three of them, byte by byte:
+`crates/core/tests/vectors.txt` names each pinned sample. Three of them,
+byte by byte:
 
 ```
 remove   03 01 01 01 00
@@ -1635,8 +1631,6 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   non-empty `HIDDEN` or `LOCKED` value is rewritten empty.
 - The `REVISION` history does not name `Mint` tag `PRINT`, nor the earlier
   `LAST` value without a page, which `meta.rs` says is not read.
-- The vectors' header says there is one sample of every object kind;
-  `Message` (kind 8) has none.
 - The vectors' header says an encoder change changes a vector, but vectors
   are never re-blessed and every sample must still encode as pinned. The
   code does not say how a change to an existing sample's bytes is pinned.
@@ -1656,8 +1650,9 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   are duplicated in `Meta`. Before tags arrive: nest `Card` in `Meta` with
   unchanged bytes, use typed field bits, and keep unknown tags through
   merges.
-- **Server store.** The tables carry a layout (`PRAGMA user_version`) and
-  migrate from older ones; values are still stored unsealed.
+- **Server store.** The tables carry a layout (`PRAGMA user_version`); a
+  library from before they did is refused, and values are still stored
+  unsealed.
 - **Figures.** A formula's picture is the one-path SVG `richtext::svg`
   writes and `richtext::outline` reads (vector `formula`), with absolute
   commands M, L, Q, C and Z. Whether figure sizes are relative to the em

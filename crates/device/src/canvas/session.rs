@@ -1,22 +1,21 @@
 //! # Session Module
 //!
 //! An AI session on the desk, as in the session design: its turns in a
-//! column of boxes on the ground, as wide as the screen where it opens. A
-//! question's box is outlined; while it takes writing it reaches well below
-//! the writing, growing a screen at a time, and once sent it closes just
-//! under its writing. An answer's box, and the sheet a sent question waits
-//! on, have no outline; the sheet shows the grey line naming the model
-//! tier and effort asked, and how long ago, over a progress mark and the
-//! step the agent is on. An answer is set on its
-//! sheet as rich text, in the reply typography, its grey line under it;
-//! its formulas are drawn from their stored figures once they are read.
-//! What makes a stroke a cutoff, rather than writing, is decided here too;
-//! none is ever drawn. Everything scales with the view. Each turn is a
-//! frame whose writing is in its own space. Sizes follow the session's
-//! width, so a session looks the same whatever width it was made at. The
-//! boxes of closed turns, a question answered and its answer, never change
-//! but for the answer's highlights, so they are arranged once and kept
-//! while their turns stay closed.
+//! column of boxes on the ground, all outlined alike, as wide as the screen
+//! where it opens. While a question's box takes writing it reaches well
+//! below the writing, growing a screen at a time, and once sent it closes
+//! just under its writing. The sheet a sent question waits on shows the
+//! grey line naming the model tier and effort asked, and how long ago, over
+//! a progress mark and the step the agent is on. An answer is set on its
+//! sheet as rich text, in the reply typography, its grey line under it; its
+//! formulas are drawn from their stored figures once they are read. What
+//! makes a stroke a cutoff, rather than writing, is decided here too; none
+//! is ever drawn. Everything scales with the view. Each turn is a frame
+//! whose writing is in its own space. Sizes follow the session's width, so
+//! a session looks the same whatever width it was made at. The boxes of
+//! closed turns, a question answered and its answer, never change but for
+//! the answer's highlights, so they are arranged once and kept while their
+//! turns stay closed.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -203,7 +202,7 @@ enum Inside {
         id: GlyphID,
         flow: Laid,
     },
-    /// A question's box, outlined.
+    /// A question's box.
     Question,
     /// The sheet a sent question waits on: the grey line naming the tier
     /// and effort asked, and how long ago, over a progress mark and the
@@ -426,10 +425,8 @@ impl Turns {
         seen.iter().for_each(|bubble| {
             let area = area(view, bubble.rect);
             scene.push((), area, Look::fill(PAPER, RADIUS_L));
-            if bubble.inside == Inside::Question {
-                let ring = Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_L);
-                scene.push((), area, ring);
-            }
+            let ring = Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_L);
+            scene.push((), area, ring);
         });
         seen.iter()
             .for_each(|bubble| self.mark(bubble, view, &mut scene));
@@ -1360,7 +1357,7 @@ pub(crate) mod test {
     }
 
     /// Where `turns`' boxes sit on a Paper Pro's screen as they open: the
-    /// top and foot of each, and whether it is outlined.
+    /// top and foot of each, and whether it is a question's.
     fn shown(turns: &Turns) -> Vec<(i32, i32, bool)> {
         let view = turns.clone().fit(1620);
         turns
@@ -1461,6 +1458,42 @@ pub(crate) mod test {
         .unwrap();
         let turns = drawn(&doc);
         assert_eq!(shown(&turns), [(0, scaled(OPEN + ROOM), true)]);
+    }
+
+    #[test]
+    fn questions_answers_and_sheets_waiting_are_outlined_alike() {
+        let screen = Area::new(0, 0, PANEL.0, PANEL.1);
+        let edges = |doc: &Doc| -> Vec<Vec<u32>> {
+            let turns = drawn(doc);
+            let view = Viewport::fit(turns.width, PANEL.0, Point::new(0, 0));
+            let mut strip = Strip::new(screen, Class::Page);
+            turns.paint(&view, &mut strip);
+            turns
+                .bubbles
+                .iter()
+                .map(|bubble| area(&view, bubble.rect).clip(screen))
+                .filter_map(|shown| shown.bounds())
+                .map(|(x, top, _, foot)| {
+                    let across = Area::sized(x, (top + foot) / 2, 6, 1);
+                    strip.pixels().copy(across)
+                })
+                .collect()
+        };
+        let waiting = pending();
+        let answered = answered(&waiting, "Three.");
+        [&waiting, &answered]
+            .map(edges)
+            .iter()
+            .for_each(|edges| {
+                assert!(edges.len() > 1, "a question and what is under it");
+                assert_ne!(edges[0][0], edges[0][5], "a line, then paper");
+                assert!(
+                    edges
+                        .iter()
+                        .all(|edge| *edge == edges[0]),
+                    "{edges:x?}"
+                );
+            });
     }
 
     #[test]
